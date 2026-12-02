@@ -468,13 +468,26 @@ public class AgentRunService implements RunStarter {
     @Override
     public ContextStatus contextStatus(String sessionId) {
         List<Message> history = conversations.load(sessionId);
-        int used = ContextCompactor.estimateTokens(history);
-        long wire = com.pilot.core.model.ModelCapacity.active().inputBudget();
+        int historyTokens = ContextCompactor.estimateTokens(history);
+        SessionPrefixSnapshot prefix = history.isEmpty() ? null : sessionPrefixes.get(sessionId);
+        int fixedTokens =
+            prefix == null ? 0
+                : (int)Math.min(Integer.MAX_VALUE, ContextComposition
+                    .estimate(List.of(Message.system(prefix.systemPrompt())), prefix.tools(), prefix.promptSources())
+                    .totalTokens());
+        int used = historyTokens + fixedTokens;
+        long wire = activeInputBudget();
         long local = (long)(properties.contextMaxChars() * 0.80);
         int limit = (int)Math.max(1, Math.min(local, wire));
+        int fixedChars = prefix == null ? 0 : prefix.systemPrompt().length();
         return new ContextStatus(history.size(), used, limit, true,
-            registry.activeRun(sessionId).isEmpty() && history.size() > 3 && used >= 1_000,
-            Math.min(100, Math.round(used * 100f / limit)), segments(history));
+            registry.activeRun(sessionId).isEmpty() && history.size() > 3 && historyTokens >= 1_000,
+            Math.min(100, Math.round(used * 100f / limit)), segments(history, fixedChars));
+    }
+
+    private long activeInputBudget() {
+        ModelCapacity cap = modelClient == null ? null : modelClient.capacity();
+        return cap != null ? cap.inputBudget() : ModelCapacity.active().inputBudget();
     }
 
     /**
@@ -482,12 +495,17 @@ public class AgentRunService implements RunStarter {
      * 压缩折叠的也正是它。角色顺序固定（user / assistant / tool / system），
      * 前端按序叠加成占比条。
      */
-    private static List<ContextStatus.Segment> segments(List<Message> history) {
+    private static List<ContextStatus.Segment> segments(List<Message> history, int fixedSystemChars) {
         Map<String, int[]> byRole = new java.util.LinkedHashMap<>();
         for (Message message : history) {
             int[] totals = byRole.computeIfAbsent(message.role(), ignored -> new int[2]);
             totals[0] += 1;
             totals[1] += message.content() == null ? 0 : message.content().length();
+        }
+        if (fixedSystemChars > 0) {
+            int[] systemTotals = byRole.computeIfAbsent("system", ignored -> new int[2]);
+            systemTotals[0] += 1;
+            systemTotals[1] += fixedSystemChars;
         }
         List<ContextStatus.Segment> segments = new ArrayList<>();
         for (String role : List.of("user", "assistant", "tool", "system")) {
@@ -1461,6 +1479,14 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public void regenerate(String sessionId, String runId, String input, String targetRunId) {
+        regenerate(sessionId, runId, input, targetRunId, List.of(), List.of());
+    }
+
+    @Override
+    public void regenerate(String sessionId, String runId, String input, String targetRunId,
+        List<Attachment> attachments, List<Integer> imagePositions) {
+        List<Attachment> safeAttachments = attachments == null ? List.of() : List.copyOf(attachments);
+        List<Integer> safePositions = imagePositions == null ? List.of() : List.copyOf(imagePositions);
         TaskControlService.TaskContract task = taskControls.load(sessionId);
         String originalInput = task == null ? input : task.originalGoal();
         RunSnapshotService.ConversationCheckpoint checkpoint =
@@ -1469,8 +1495,8 @@ public class AgentRunService implements RunStarter {
             conversations.save(sessionId, checkpoint.messages());
             plans.save(sessionId, checkpoint.plan());
             boolean planMode = "plan".equalsIgnoreCase(checkpoint.mode());
-            launch(sessionId, runId, originalInput, List.of(), List.of(), false, null, task != null, checkpoint.skill(),
-                planMode, false);
+            launch(sessionId, runId, originalInput, safeAttachments, safePositions, false, null, task != null,
+                checkpoint.skill(), planMode, false);
             return;
         }
         List<Message> history = conversations.load(sessionId);
@@ -1484,7 +1510,7 @@ public class AgentRunService implements RunStarter {
         if (lastUser >= 0) {
             conversations.save(sessionId, history.subList(0, lastUser));
         }
-        launch(sessionId, runId, originalInput, List.of(), List.of(), false, null, task != null, null);
+        launch(sessionId, runId, originalInput, safeAttachments, safePositions, false, null, task != null, null);
     }
 
     @Override
@@ -2089,7 +2115,7 @@ public class AgentRunService implements RunStarter {
     }
 
     private int manualCompactionAdmissionLimit() {
-        long wire = ModelCapacity.active().inputBudget();
+        long wire = activeInputBudget();
         long local = (long)(properties.contextMaxChars() * 0.80);
         return (int)Math.max(1, Math.min(Integer.MAX_VALUE, Math.min(local, wire)));
     }

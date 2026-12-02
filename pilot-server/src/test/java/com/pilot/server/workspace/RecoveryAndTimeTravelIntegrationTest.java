@@ -355,6 +355,26 @@ class RecoveryAndTimeTravelIntegrationTest {
         assertTrue(contents.stream().anyMatch(text -> text.contains("第二轮修改后需求")));
     }
 
+    @Test
+    void regenerateReplacesPreviousTurnEventsWithoutDuplicateUserMessage(@TempDir Path workDir) throws Exception {
+        Session session = sessions.createSession("重新生成测试", workDir.toString(), null, false);
+        String run1 = "run_regen_1_" + UUID.randomUUID().toString().substring(0, 8);
+        sessions.publish(session.id(), run1, new RunStarted("请总结模块结构"));
+        snapshots.saveConversation(run1, List.of(), List.of(), "act", null);
+        conversations.save(session.id(), List.of(Message.user("请总结模块结构"), Message.assistant("旧版回答", List.of())));
+
+        model.use((messages, tools) -> new ModelResponse("新版重新生成回答", List.of(), null, null));
+
+        mvc.perform(
+            post("/api/sessions/{id}/regenerate", session.id()).contentType(MediaType.APPLICATION_JSON).content("{}"))
+            .andExpect(status().isOk());
+        awaitIdle(session.id());
+
+        long startedCount =
+            sessions.events(session.id()).stream().filter(e -> e.payload() instanceof RunStarted).count();
+        assertEquals(1L, startedCount, "重新生成后事件流不应残留重复的旧用户 RunStarted 气泡");
+    }
+
     private void awaitIdle(String sessionId) throws InterruptedException {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(15);
         while (System.nanoTime() < deadline) {

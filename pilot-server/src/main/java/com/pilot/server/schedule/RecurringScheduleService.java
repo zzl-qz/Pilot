@@ -130,11 +130,13 @@ public class RecurringScheduleService {
         ZoneId.of(task.timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : task.timezone());
     }
 
+    /** 兼容标准 5 段 Unix cron（自动前置秒字段 0）与 Spring 6 段 cron，并禁止短于一分钟或每秒触发。 */
     static String validateCron(String cron, Instant start, ZoneId zone) {
-        if (cron == null || cron.length() > ScheduleLimits.MAX_CRON_CHARS) {
-            throw new IllegalArgumentException("请填写六段 cron 表达式");
+        if (cron == null || cron.isBlank() || cron.length() > ScheduleLimits.MAX_CRON_CHARS) {
+            throw new IllegalArgumentException("请填写 5 段或 6 段 cron 表达式");
         }
-        var expression = CronExpression.parse(cron);
+        String normalized = normalizeCron(cron);
+        var expression = CronExpression.parse(normalized);
         var first = nextTime(expression, start.atZone(zone));
         var second = first == null ? null : nextTime(expression, first);
         if (first == null || second == null) {
@@ -144,10 +146,19 @@ public class RecurringScheduleService {
             throw new IllegalArgumentException("周期不能短于一分钟");
         }
         // 限制秒字段，避免复杂表达式局部出现每秒触发。
-        if (!cron.trim().split("\\s+")[0].matches("[0-5]?[0-9]")) {
+        if (!normalized.split("\\s+")[0].matches("[0-5]?[0-9]")) {
             throw new IllegalArgumentException("秒字段须为一个固定值（0–59）");
         }
-        return cron.trim();
+        return normalized;
+    }
+
+    static String normalizeCron(String raw) {
+        String trimmed = raw.trim();
+        String[] parts = trimmed.split("\\s+");
+        if (parts.length == 5) {
+            return "0 " + String.join(" ", parts);
+        }
+        return trimmed;
     }
 
     /** 同一个本地时刻只取较早偏移；预览、在线调度和离线恢复共用此规则。 */

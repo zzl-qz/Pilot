@@ -619,6 +619,18 @@ class ScheduleServiceTest {
         assertFalse(Files.exists(wt3), "已取消轮次的隔离 worktree 应被清理回收");
     }
 
+    @Test
+    void recurringSupportsStandardFiveFieldUnixCron() {
+        var r = recurring();
+        var times = r.times("2026-03-07T09:00", "UTC", "0 9 * * *");
+        assertEquals(Instant.parse("2026-03-07T09:00:00Z"), times.runAt());
+        assertEquals(Instant.parse("2026-03-08T09:00:00Z"), times.next().get(1));
+        var task = new ScheduleService.Create("五段计划", source, "检查仓库", clock.instant().plusSeconds(60), "UTC", null,
+            null, true, false);
+        var created = r.create(new RecurringScheduleService.Create(task, "*/5 * * * *", "ONCE"));
+        assertEquals("0 */5 * * * *", created.cron());
+    }
+
     class FakeRunner implements RunStarter {
         final Map<String, String> active = new HashMap<>();
         int starts;

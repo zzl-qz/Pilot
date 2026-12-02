@@ -39,11 +39,27 @@ if (!singleInstanceLocked) {
 if (!smoke && process.env.PILOT_DISABLE_SINGLE_INSTANCE !== '1') app.on('second-instance', () => focusMainShell());
 if (process.env.PILOT_DISABLE_SINGLE_INSTANCE === '1') process.stderr.write('PILOT_DISABLE_SINGLE_INSTANCE is enabled; single-instance protection is disabled.\n');
 if (process.platform === 'win32') app.setAppUserModelId('com.pilot.desktop');
+let lastFatalReportAt = 0;
+function reportMainProcessError(kind, error) {
+  const detail = error && error.stack ? String(error.stack) : String(error);
+  process.stderr.write(`[${new Date().toISOString()}] ${kind}: ${detail}\n`);
+  const now = Date.now();
+  if (smoke || now - lastFatalReportAt < 15000) return;
+  lastFatalReportAt = now;
+  if (app.isReady()) {
+    try {
+      const summary = error && error.message ? String(error.message) : String(error);
+      dialog.showErrorBox('Pilot 桌面端发生异常', `${kind}: ${summary}\n\n详细堆栈已写入进程错误日志。`);
+    } catch {
+      /* 忽略弹窗本身在退出阶段的异常 */
+    }
+  }
+}
 process.on('uncaughtException', (error) => {
-  process.stderr.write('uncaught: ' + (error && error.stack || error) + '\n');
+  reportMainProcessError('uncaughtException', error);
 });
 process.on('unhandledRejection', (error) => {
-  process.stderr.write('unhandled: ' + (error && error.stack || error) + '\n');
+  reportMainProcessError('unhandledRejection', error);
 });
 
 function browserHome() {

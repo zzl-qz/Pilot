@@ -28,6 +28,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunStarted;
+import com.pilot.core.message.Attachment;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
@@ -341,20 +342,27 @@ public class SessionController {
         if (lastUser == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "没有可重新生成的输入");
         }
-        String input = ((RunStarted)lastUser.payload()).input();
+        RunStarted lastStarted = (RunStarted)lastUser.payload();
+        String input = lastStarted.input();
+        List<Attachment> attachments = lastStarted.attachments();
+        List<Integer> imagePositions = lastStarted.imagePositions();
         String targetRunId = lastUser.runId();
         boolean rollbackCode = request != null && Boolean.TRUE.equals(request.rollbackCode());
         RunSnapshotService.ConversationCheckpoint checkpoint =
             snapshots == null || targetRunId == null ? null : snapshots.conversation(targetRunId);
         String claimMode =
             !rollbackCode && checkpoint != null && "plan".equalsIgnoreCase(checkpoint.mode()) ? "plan" : "act";
+        long historyRevision = sessions.historyRevision(id);
         String runId = claimRun(id, claimMode);
         launch(runId, () -> {
             if (rollbackCode) {
                 rollbackRunsSince(id, lastUser.sequence());
             }
-            sessions.publish(id, runId, new RunStarted(input));
-            runStarter.regenerate(id, runId, input, targetRunId);
+            // 先从历史事件流截掉上一轮（含旧用户消息与旧回复），避免界面出现重复的用户气泡。
+            sessions.editHistory(id, lastUser.sequence(), historyRevision, () -> {
+            });
+            sessions.publish(id, runId, new RunStarted(input, attachments, imagePositions));
+            runStarter.regenerate(id, runId, input, targetRunId, attachments, imagePositions);
         });
         return new MessageResponse(id, runId);
     }

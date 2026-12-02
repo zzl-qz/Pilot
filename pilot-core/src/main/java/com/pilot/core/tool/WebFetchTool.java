@@ -17,6 +17,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,9 +29,9 @@ import com.pilot.core.tool.search.WebSearchClients;
 /**
  * 读取公开 HTTP(S) 网页正文（HTML/纯文本/JSON/Markdown/XML）。
  *
- * <p>最多跟随 5 次重定向（共享总超时预算），且每一跳都在发请求前重新执行公网地址与 SSRF 校验。
+ * <p>最多跟随 5 次重定向（共享总超时预算），且每一跳都在发请求前与建连后执行公网地址与 SSRF 校验。
  */
-public final class WebFetchTool implements Tool {
+public final class WebFetchTool implements Tool.ParallelReadOnly {
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final int DEFAULT_MAX_CHARS = 20_000;
     private static final int MIN_MAX_CHARS = 1_000;
@@ -59,7 +60,7 @@ public final class WebFetchTool implements Tool {
     private static final Pattern TAG_TOKEN = Pattern.compile("(?is)<(/?)([a-zA-Z][a-zA-Z0-9]*)\\b([^>]*)>");
     private static final Set<String> CHROME_TAGS = Set.of("nav", "footer", "aside", "header", "form");
 
-    private final HttpClient client;
+    private final Supplier<HttpClient> clientSupplier;
     private final UriValidator validator;
     private final Duration fetchTimeout;
 
@@ -69,15 +70,23 @@ public final class WebFetchTool implements Tool {
     }
 
     public WebFetchTool(HttpClient client) {
-        this(client, WebFetchTool::validate, FETCH_TIMEOUT);
+        this(() -> Objects.requireNonNull(client), WebFetchTool::validate, FETCH_TIMEOUT);
+    }
+
+    public WebFetchTool(Supplier<HttpClient> clientSupplier) {
+        this(clientSupplier, WebFetchTool::validate, FETCH_TIMEOUT);
     }
 
     WebFetchTool(HttpClient client, UriValidator validator) {
-        this(client, validator, FETCH_TIMEOUT);
+        this(() -> Objects.requireNonNull(client), validator, FETCH_TIMEOUT);
     }
 
     WebFetchTool(HttpClient client, UriValidator validator, Duration fetchTimeout) {
-        this.client = Objects.requireNonNull(client);
+        this(() -> Objects.requireNonNull(client), validator, fetchTimeout);
+    }
+
+    WebFetchTool(Supplier<HttpClient> clientSupplier, UriValidator validator, Duration fetchTimeout) {
+        this.clientSupplier = Objects.requireNonNull(clientSupplier);
         this.validator = Objects.requireNonNull(validator);
         this.fetchTimeout = Objects.requireNonNull(fetchTimeout);
     }
@@ -127,7 +136,14 @@ public final class WebFetchTool implements Tool {
                         "text/html,application/xhtml+xml,text/plain,text/markdown,application/json,application/xml;q=0.9")
                     .header("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8").header("Accept-Encoding", "gzip").GET()
                     .build();
-                try (var response = BoundedHttp.open(client, request, hopTimeout, MAX_BYTES)) {
+                HttpClient activeClient = Objects.requireNonNull(clientSupplier.get(), "HTTP 客户端不能为空");
+                try (var response = BoundedHttp.open(activeClient, request, hopTimeout, MAX_BYTES)) {
+                    // 连接建立后再复核一次目标地址解析，降低短 TTL DNS 重绑定窗口风险。
+                    try {
+                        validator.validate(current);
+                    } catch (IOException rejected) {
+                        return "ERROR: 目标地址复核被拒绝: " + rejected.getMessage();
+                    }
                     int status = response.statusCode();
                     if (isRedirect(status)) {
                         String location = response.headers().firstValue("location").orElse("").strip();
@@ -173,7 +189,7 @@ public final class WebFetchTool implements Tool {
                     Charset charset = detectCharset(contentType, body, html);
                     String decoded = stripBom(new String(body, charset));
                     String title = html ? extractTitle(decoded) : "";
-                    String text = html ? extractHtmlText(decoded) : normalizePlainText(decoded);
+                    String text = html ? extractHtmlText(decoded) : normalizeStructuredPlainText(decoded);
                     if (html && looksLikeEmptySpa(decoded, text)) {
                         text = (text.isEmpty() ? "" : text + "\n")
                             + "[静态拉取未提取到有效正文：页面主体可能依赖前端 JavaScript 动态渲染或存在访问限制；可尝试其他搜索来源。]";
@@ -400,6 +416,30 @@ public final class WebFetchTool implements Tool {
         String stripped = ANY_TAG.matcher(withBreaks).replaceAll(" ");
         String decoded = WebSearchClients.decodeEntities(stripped);
         return normalizePlainText(decoded);
+    }
+
+    /** 非 HTML 纯文本/Markdown/JSON/XML 保留原始行首缩进与代码排版，仅统一换行并折叠连续多余空行。 */
+    private static String normalizeStructuredPlainText(String text) {
+        String normalized = text.replace("\r\n", "\n").replace('\r', '\n');
+        String[] lines = normalized.split("\n", -1);
+        StringBuilder out = new StringBuilder(normalized.length());
+        int blankRun = 0;
+        for (int i = 0; i < lines.length; i++) {
+            String line = lines[i].stripTrailing();
+            if (line.isBlank()) {
+                if (out.length() > 0 && blankRun < 2) {
+                    out.append('\n');
+                    blankRun++;
+                }
+                continue;
+            }
+            if (out.length() > 0) {
+                out.append('\n');
+            }
+            out.append(line);
+            blankRun = 0;
+        }
+        return out.toString().stripTrailing();
     }
 
     private static String normalizePlainText(String text) {

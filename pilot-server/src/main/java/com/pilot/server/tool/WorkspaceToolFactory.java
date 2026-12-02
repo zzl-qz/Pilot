@@ -353,7 +353,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             registry.register(searchTool());
         }
         if (view.allowsTool(ToolNames.WEB_FETCH)) {
-            registry.register(new WebFetchTool(webClient));
+            registry.register(fetchTool());
         }
         // 只读任务默认不注册通用命令：命令白名单为空时 run_command 会退回内置可执行白名单，
         // 那已经超出「只读调研」的范围。需要跑命令的调研任务必须显式声明 commands。
@@ -428,7 +428,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             registry.register(searchTool());
         }
         if (view.allowsTool(ToolNames.WEB_FETCH)) {
-            registry.register(new WebFetchTool(webClient));
+            registry.register(fetchTool());
         }
         if (view.allowsTool(CodeDiagnosticsTool.NAME)) {
             LocalCodeChecker code = LocalCodeChecker.installed(root);
@@ -471,6 +471,11 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         return new WebSearchTool(webClient, mapper, webSearchProperties.toConfig());
     }
 
+    private WebFetchTool fetchTool() {
+        WebSearchSettings settings = webSearchSettings;
+        return settings == null ? new WebFetchTool(webClient) : new WebFetchTool(settings::httpClient);
+    }
+
     private ToolRegistry create(Path root, PlanSink planSink) {
         return create(root, planSink, List.of(), "", null);
     }
@@ -494,7 +499,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         registry.register(new GlobFilesTool(validator));
         registry.register(new SearchTool(validator, reads));
         registry.register(searchTool());
-        registry.register(new WebFetchTool(webClient));
+        registry.register(fetchTool());
         registry.register(new EditFileTool(validator, snapshots, reads));
         registry.register(new CreateFileTool(validator, snapshots, reads));
         registry.register(new DeleteFileTool(validator, snapshots, reads));

@@ -28,7 +28,7 @@ import tools.jackson.databind.ObjectMapper;
  * <p>支持多提供商（博查 / Tavily / Brave / Serper / Exa / 本机或自建 SearXNG）
  * 以及免密钥官方公开只读 API 兜底（Wikipedia / GitHub / StackOverflow / arXiv）。
  */
-public final class WebSearchTool implements Tool {
+public final class WebSearchTool implements Tool.ParallelReadOnly {
     public static final URI DEFAULT_ENDPOINT = WebSearchConfig.DEFAULT_ENDPOINT;
     public static final Duration DEFAULT_TIMEOUT = WebSearchConfig.DEFAULT_TIMEOUT;
     private static final Duration COOLDOWN_DURATION = Duration.ofSeconds(45);

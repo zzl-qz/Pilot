@@ -269,6 +269,12 @@ public interface RunStarter extends WorkspaceLockPort {
         regenerate(sessionId, runId, input);
     }
 
+    /** 完整重新生成：同时保留原用户轮次的附件与图片位置，默认转发到四参版本。 */
+    default void regenerate(String sessionId, String runId, String input, String targetRunId,
+        List<Attachment> attachments, List<Integer> imagePositions) {
+        regenerate(sessionId, runId, input, targetRunId);
+    }
+
     /**
      * 续跑：不追加用户消息，直接用已经落盘的对话记忆继续。
      * 与 {@link #regenerate} 的区别是它不改变历史语义，只恢复被中断的那一轮。

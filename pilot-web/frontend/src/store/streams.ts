@@ -18,6 +18,8 @@ import { requireData } from './shared.js';
 const RECONNECT_BASE_MS = 800;
 const RECONNECT_MAX_MS = 15000;
 const CONNECTION_STABLE_MS = 10000;
+const MAX_STREAM_FAILURES = 3;
+const MAX_MIRROR_RETRIES = 6;
 
 /** 统一拥有连接、帧批处理、重连退避和面板轮询，关闭时一起清理。 */
 export function createSessionStreams(
@@ -39,6 +41,8 @@ export function createSessionStreams(
   let streamFailures = 0;
   let streamGeneration = 0;
   let mirrorSource: EventSource | null = null;
+  let mirrorReconnectTimer: ReturnType<typeof setTimeout> | undefined;
+  let mirrorAttempt = 0;
   let commandTimer: ReturnType<typeof setTimeout> | undefined;
   let commandPollInFlight = false;
   let commandPollSession: string | null = null;
@@ -131,7 +135,7 @@ export function createSessionStreams(
     stableConnectionTimer = undefined;
   }
 
-  /** 确认游标不动，丢弃未确认缓存并重新获取；永久坏事件最多自动重试三次。 */
+  /** 确认游标不动，丢弃未确认缓存并重新获取；重复坏事件有限重试后停止。 */
   function recoverEventStream(sessionId: string, reason: string) {
     if (get().sessionId !== sessionId || streamPaused) return;
     streamPaused = true;
@@ -140,13 +144,13 @@ export function createSessionStreams(
     discardQueuedEvents();
     clearTimeout(reconnectTimer);
     reconnectTimer = undefined;
-    const retry = ++streamFailures <= 3;
-      circuitOpen = !retry;
+    const retry = ++streamFailures <= MAX_STREAM_FAILURES;
+    circuitOpen = !retry;
     set(draft => {
       draft.ui.connection = { status: 'error', text: retry ? '正在恢复事件' : '事件恢复失败，请刷新' };
     });
-      if (retry) get().scheduleReconnect(sessionId);
-    else get().showNotice(reason + '，已停止自动重试。请刷新页面；若仍失败，请检查服务端事件数据。');
+    if (retry) get().scheduleReconnect(sessionId);
+    else get().showNotice(reason + '，已暂停自动重试。请刷新页面或检查服务端状态。');
   }
 
   /** 历史编辑后重建显示；不重置输入组件或附件草稿。 */
@@ -182,6 +186,9 @@ export function createSessionStreams(
     circuitOpen = false;
     streamFailures = 0;
     discardQueuedEvents();
+    clearTimeout(mirrorReconnectTimer);
+    mirrorReconnectTimer = undefined;
+    mirrorAttempt = 0;
     if (mirrorSource) {
       mirrorSource.close();
       mirrorSource = null;
@@ -243,11 +250,29 @@ export function createSessionStreams(
         }
       });
     }
+    source.onopen = () => {
+      if (current()) {
+        mirrorAttempt = 0;
+      }
+    };
     source.onerror = () => {
+      const isCurrent = current();
       source.close();
       if (mirrorSource === source) {
         mirrorSource = null;
       }
+      if (!isCurrent || mirrorReconnectTimer != null || mirrorAttempt >= MAX_MIRROR_RETRIES) {
+        return;
+      }
+      const attempt = ++mirrorAttempt;
+      const delay = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(attempt - 1, 4));
+      mirrorReconnectTimer = setTimeout(() => {
+        mirrorReconnectTimer = undefined;
+        if (get().sessionId === sessionId && get().sessionEpoch === sessionEpoch && !mirrorSource) {
+          connectMirror();
+        }
+      }, delay);
+      unrefTimer(mirrorReconnectTimer);
     };
   }
 
