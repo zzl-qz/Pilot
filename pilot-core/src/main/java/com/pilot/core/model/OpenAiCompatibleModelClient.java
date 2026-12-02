@@ -586,7 +586,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             payload.put("tool_call_id", message.toolCallId());
         }
         if (includeReasoning) {
-            String reasoning = message.reasoningContent() == null ? "" : message.reasoningContent();
+            String reasoning = ReasoningEnvelope.displayText(message.reasoningContent());
             if (!reasoning.isBlank()) {
                 payload.put("reasoning_content", reasoning);
             } else if (patchMissingReasoning && "assistant".equals(message.role())) {

@@ -142,15 +142,21 @@ final class DiscoveredModelClient implements ModelClient {
         }
         URI endpoint = URI.create(target.endpoint());
         ModelCapacity boundCapacity = target.capacity();
+        ModelRuntimeSettings.Options runtimeOptions = runtime.options(target);
         if (messages) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.ANTHROPIC_MESSAGES);
+            AnthropicMessagesModelClient.ThinkingConfig thinking =
+                new AnthropicMessagesModelClient.ThinkingConfig(runtimeOptions.thinkingMode(),
+                    runtimeOptions.thinkingBudgetTokens() == null ? 0 : runtimeOptions.thinkingBudgetTokens(),
+                    runtimeOptions.reasoningEffort());
             applied = new AnthropicMessagesModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout,
-                profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity);
+                profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity).withThinking(thinking);
         } else if (capabilities.contains(NativeCapability.WEB_SEARCH)
             || ModelProtocols.OPENAI_RESPONSES.equals(protocol)) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.OPENAI_RESPONSES);
             applied = new OpenAiResponsesModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout,
-                profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity);
+                profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity)
+                .withReasoningEffort(runtimeOptions.reasoningEffort());
         } else {
             // 原有自定义聊天完整路径必须原样保留；只替换明确的其他协议后缀。
             if (endpoint.getPath().endsWith("/messages") || endpoint.getPath().endsWith("/responses")) {

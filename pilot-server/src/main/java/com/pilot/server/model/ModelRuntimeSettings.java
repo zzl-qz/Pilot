@@ -31,11 +31,19 @@ public final class ModelRuntimeSettings {
     public record Options(String provider, String cacheMode, String cacheTtl, Boolean instructionMessages,
         Boolean streamUsage, String compactionMode, String webSearchMode, ModelPricing pricing,
         @JsonDeserialize(using = IntegerSeconds.class) Long timeoutSeconds,
-        @JsonDeserialize(using = IntegerSeconds.class) Long idleTimeoutSeconds) {
+        @JsonDeserialize(using = IntegerSeconds.class) Long idleTimeoutSeconds, String thinkingMode,
+        Integer thinkingBudgetTokens, String reasoningEffort) {
+        public Options(String provider, String cacheMode, String cacheTtl, Boolean instructionMessages,
+            Boolean streamUsage, String compactionMode, String webSearchMode, ModelPricing pricing, Long timeoutSeconds,
+            Long idleTimeoutSeconds) {
+            this(provider, cacheMode, cacheTtl, instructionMessages, streamUsage, compactionMode, webSearchMode,
+                pricing, timeoutSeconds, idleTimeoutSeconds, null, null, null);
+        }
+
         public Options(String provider, String cacheMode, String cacheTtl, Boolean instructionMessages,
             Boolean streamUsage, String compactionMode, String webSearchMode, ModelPricing pricing) {
             this(provider, cacheMode, cacheTtl, instructionMessages, streamUsage, compactionMode, webSearchMode,
-                pricing, null, null);
+                pricing, null, null, null, null, null);
         }
 
         public Options(String provider, String cacheMode, String cacheTtl, Boolean instructionMessages,
@@ -239,7 +247,8 @@ public final class ModelRuntimeSettings {
     }
 
     private static boolean supportsAnthropicWebSearch(String model) {
-        return model != null && model.matches("claude-(?:opus-(?:5-5|5|4-[6-8])|sonnet-(?:5-5|5|4-6))(?:-.*)?");
+        return model != null
+            && model.matches("claude-(?:opus-(?:5-5|5|4-[1-8])|sonnet-(?:5-5|5|4-[5-6])|haiku-4-5|3-7-sonnet)(?:-.*)?");
     }
 
     public boolean nativeWebSearch(ModelSettings.Snapshot model) {

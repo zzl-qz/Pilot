@@ -26,8 +26,43 @@ import com.pilot.core.model.diagnostics.ModelRequestScope;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-/** Anthropic Messages adapter with optional provider-managed web tools. */
+/** Anthropic Messages adapter with optional extended/adaptive thinking and provider-managed web tools. */
 public final class AnthropicMessagesModelClient implements ModelClient {
+    /** 思考正文和签名用这个分隔，只在当前用户轮次回传。 */
+    static final String THINKING_SPLIT = ReasoningEnvelope.THINKING_SPLIT;
+
+    private static final Set<String> VALID_EFFORTS = Set.of("low", "medium", "high", "max");
+    private static final int MIN_THINKING_BUDGET = 1024;
+
+    /**
+     * Anthropic 思考配置。
+     *
+     * @param mode         {@code off} / {@code enabled} / {@code adaptive}
+     * @param budgetTokens {@code enabled} 模式下的思考预算 token（最少 1024，自动小于 {@code max_tokens}）
+     * @param effort       {@code adaptive} 模式下的可选输出强度（low/medium/high/max）
+     */
+    public record ThinkingConfig(String mode, int budgetTokens, String effort) {
+        public static final ThinkingConfig OFF = new ThinkingConfig("off", 0, "");
+
+        public static ThinkingConfig enabled(int budgetTokens) {
+            return new ThinkingConfig("enabled", budgetTokens, "");
+        }
+
+        public static ThinkingConfig adaptive(String effort) {
+            return new ThinkingConfig("adaptive", 0, effort);
+        }
+
+        public ThinkingConfig {
+            mode = mode == null || mode.isBlank() ? "off" : mode.strip().toLowerCase(Locale.ROOT);
+            budgetTokens = Math.max(0, budgetTokens);
+            effort = effort == null ? "" : effort.strip().toLowerCase(Locale.ROOT);
+        }
+
+        public boolean active() {
+            return ("enabled".equals(mode) && budgetTokens >= MIN_THINKING_BUDGET) || "adaptive".equals(mode);
+        }
+    }
+
     private final HttpClient httpClient;
     private final ObjectMapper mapper;
     private final URI endpoint;
@@ -39,6 +74,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     private final ModelProfile profile;
     private volatile ModelCapacity capacityOverride;
     private volatile boolean cacheParametersDisabled;
+    private volatile boolean thinkingParametersDisabled;
+    private volatile ThinkingConfig thinkingConfig = ThinkingConfig.OFF;
 
     public AnthropicMessagesModelClient(HttpClient httpClient, ObjectMapper mapper, URI endpoint, String apiKey,
         String model, Duration timeout, ModelProfile profile, Set<NativeCapability> nativeCapabilities) {
@@ -67,6 +104,11 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         return this;
     }
 
+    public AnthropicMessagesModelClient withThinking(ThinkingConfig value) {
+        this.thinkingConfig = value == null ? ThinkingConfig.OFF : value;
+        return this;
+    }
+
     @Override
     public ModelCapacity capacity() {
         ModelCapacity override = capacityOverride;
@@ -91,6 +133,11 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         String message = failure.getMessage().toLowerCase(Locale.ROOT);
         if (!cacheParametersDisabled && (message.contains("cache_control") || message.contains("ttl"))) {
             cacheParametersDisabled = true;
+            return true;
+        }
+        if (!thinkingParametersDisabled && thinkingConfig.active() && (message.contains("thinking")
+            || message.contains("output_config") || message.contains("budget_tokens"))) {
+            thinkingParametersDisabled = true;
             return true;
         }
         return false;
@@ -172,10 +219,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     private ModelResponse emitBufferedJson(String raw, Consumer<String> textDelta, Consumer<String> reasoningDelta) {
         JsonNode root = ModelHttp.parseJson(mapper, raw);
         ModelResponse parsed = parseJsonResponse(root);
-        String reasoning = parsed.reasoningContent();
-        if (!reasoning.isEmpty()) {
-            int split = reasoning.indexOf(THINKING_SPLIT);
-            ModelHttp.emit(reasoningDelta, split > 0 ? reasoning.substring(0, split) : reasoning);
+        String displayReasoning = ReasoningEnvelope.displayText(parsed.reasoningContent());
+        if (!displayReasoning.isEmpty()) {
+            ModelHttp.emit(reasoningDelta, displayReasoning);
         } else {
             StringBuilder rawThinking = new StringBuilder();
             for (JsonNode block : root.path("content")) {
@@ -238,17 +284,27 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         }
         ModelResponse.FinishReason reason = finishReason(ModelHttp.text(root.get("stop_reason")));
         StringBuilder text = new StringBuilder();
-        StringBuilder thinking = new StringBuilder();
-        String signature = "";
+        List<Map<String, Object>> thinkingBlocks = new ArrayList<>();
         List<ToolCall> calls = new ArrayList<>();
         LinkedHashMap<String, String> citations = new LinkedHashMap<>();
         for (JsonNode block : root.path("content")) {
             String type = ModelHttp.text(block.get("type"));
             if ("thinking".equals(type)) {
-                thinking.append(ModelHttp.text(block.get("thinking")));
-                String signed = ModelHttp.text(block.get("signature"));
-                if (!signed.isBlank()) {
-                    signature = signed;
+                String sig = ModelHttp.text(block.get("signature"));
+                if (!sig.isBlank()) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("type", "thinking");
+                    item.put("thinking", ModelHttp.text(block.get("thinking")));
+                    item.put("signature", sig);
+                    thinkingBlocks.add(item);
+                }
+            } else if ("redacted_thinking".equals(type)) {
+                String data = ModelHttp.text(block.get("data"));
+                if (!data.isBlank()) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("type", "redacted_thinking");
+                    item.put("data", data);
+                    thinkingBlocks.add(item);
                 }
             } else if ("text".equals(type)) {
                 text.append(ModelHttp.text(block.get("text")));
@@ -266,7 +322,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             }
         }
         NativeModelCitations.append(text, citations, url -> url.replace("(", "%28").replace(")", "%29"));
-        String reasoning = signature.isBlank() ? "" : thinking + THINKING_SPLIT + signature;
+        String reasoning = ReasoningEnvelope.encodeAnthropicBlocks(mapper, thinkingBlocks);
         return new ModelResponse(text.toString(), calls, ModelUsageParser.parse(root.get("usage")), reason, reasoning);
     }
 
@@ -301,23 +357,26 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         messages = RequestBudget.enforce(messages, definitions, capacity);
         String topSystem =
             messages.isEmpty() || !"system".equals(messages.getFirst().role()) ? "" : messages.getFirst().content();
-        List<String> tailGuidance = new ArrayList<>();
-        List<Map<String, Object>> conversation = encodeConversation(messages, tailGuidance);
-
-        Map<String, Object> body = new LinkedHashMap<>();
-        body.put("model", model);
-        body.put("max_tokens", capacity.outputTokens());
-        Map<String, Object> cacheMarker = explicitCacheMarker();
-        if (!topSystem.isBlank()) {
-            body.put("system", systemPayload(topSystem, cacheMarker));
-        }
-
         ModelRequestScope.State scope = ModelRequestScope.current();
         boolean toolsDisabled = scope.toolsDisabled();
         boolean hasDefinitions = definitions != null && !definitions.isEmpty();
         List<Map<String, Object>> requestTools = buildRequestTools(definitions, !toolsDisabled || hasDefinitions);
         int customToolsEnd = countCustomTools(definitions);
         boolean sendTools = !requestTools.isEmpty() && (!toolsDisabled || hasDefinitions);
+
+        List<String> tailGuidance = new ArrayList<>();
+        List<Map<String, Object>> conversation = encodeConversation(messages, tailGuidance, sendTools);
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("model", model);
+        int maxTokens = capacity.outputTokens();
+        applyThinkingConfig(body, maxTokens, toolsDisabled);
+        body.put("max_tokens", body.containsKey("max_tokens") ? body.get("max_tokens") : maxTokens);
+        Map<String, Object> cacheMarker = explicitCacheMarker();
+        if (!topSystem.isBlank()) {
+            body.put("system", systemPayload(topSystem, cacheMarker));
+        }
+
         applyCacheMarkers(sendTools ? requestTools : List.of(), customToolsEnd, conversation, cacheMarker,
             "compaction".equals(scope.purpose()));
         // 临时引导（phaseHint、作用域规则等）跨轮易变，必须在对话尾部缓存断点确定之后再追加。
@@ -325,7 +384,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         body.put("messages", conversation);
         if (sendTools) {
             body.put("tools", requestTools);
-            if (toolsDisabled && !nativeCapabilities.isEmpty()) {
+            if (toolsDisabled) {
                 body.put("tool_choice", Map.of("type", "none"));
             }
         }
@@ -335,7 +394,26 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         return body;
     }
 
-    private List<Map<String, Object>> encodeConversation(List<Message> messages, List<String> tailGuidance) {
+    private void applyThinkingConfig(Map<String, Object> body, int maxTokens, boolean toolsDisabled) {
+        ThinkingConfig cfg = thinkingConfig;
+        if (thinkingParametersDisabled || cfg == null || !cfg.active()) {
+            return;
+        }
+        if ("enabled".equals(cfg.mode())) {
+            int budget = Math.max(MIN_THINKING_BUDGET, cfg.budgetTokens());
+            int effectiveMax = maxTokens <= budget ? budget + 1024 : maxTokens;
+            body.put("max_tokens", effectiveMax);
+            body.put("thinking", Map.of("type", "enabled", "budget_tokens", budget));
+        } else if ("adaptive".equals(cfg.mode())) {
+            body.put("thinking", Map.of("type", "adaptive"));
+            if (!toolsDisabled && VALID_EFFORTS.contains(cfg.effort())) {
+                body.put("output_config", Map.of("effort", cfg.effort()));
+            }
+        }
+    }
+
+    private List<Map<String, Object>> encodeConversation(List<Message> messages, List<String> tailGuidance,
+        boolean allowToolBlocks) {
         List<Map<String, Object>> conversation = new ArrayList<>();
         int lastUser = Message.lastRealUserTurnIndex(messages);
         for (int index = 0; index < messages.size(); index++) {
@@ -350,36 +428,83 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 List<Map<String, Object>> results = new ArrayList<>();
                 while (index < messages.size() && "tool".equals(messages.get(index).role())) {
                     Message result = messages.get(index++);
-                    Map<String, Object> item = new LinkedHashMap<>();
-                    item.put("type", "tool_result");
-                    item.put("tool_use_id", result.toolCallId());
-                    item.put("content", result.content());
-                    results.add(item);
+                    if (allowToolBlocks) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("type", "tool_result");
+                        item.put("tool_use_id", result.toolCallId());
+                        item.put("content", result.content());
+                        if (result.content().startsWith("ERROR:")) {
+                            item.put("is_error", true);
+                        }
+                        results.add(item);
+                    } else {
+                        results.add(textBlock("[tool_result:" + result.toolCallId() + "]\n" + result.content()));
+                    }
                 }
                 index--;
-                Map<String, Object> entry = new LinkedHashMap<>();
-                entry.put("role", "user");
-                entry.put("content", results);
-                conversation.add(entry);
+                appendOrMergeMessage(conversation, "user", results);
             } else if (message.hasToolCalls()) {
-                conversation.add(assistantToolUseMessage(message, index > lastUser));
+                if (allowToolBlocks) {
+                    appendOrMergeMessage(conversation, "assistant", assistantToolUseBlocks(message, index > lastUser));
+                } else {
+                    appendOrMergeMessage(conversation, "assistant", flattenToolUseBlocks(message, index > lastUser));
+                }
+            } else if ("assistant".equals(message.role())) {
+                List<Map<String, Object>> blocks = new ArrayList<>();
+                if (index > lastUser) {
+                    blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+                }
+                Object encoded = content(message);
+                if (encoded instanceof String text) {
+                    if (!text.isBlank()) {
+                        if (blocks.isEmpty()) {
+                            appendOrMergeMessage(conversation, "assistant", text);
+                            continue;
+                        }
+                        blocks.add(textBlock(text));
+                    }
+                } else if (encoded instanceof List<?> list) {
+                    for (Object part : list) {
+                        if (part instanceof Map<?, ?> map) {
+                            Map<String, Object> copy = new LinkedHashMap<>();
+                            map.forEach((k, v) -> copy.put(String.valueOf(k), v));
+                            blocks.add(copy);
+                        }
+                    }
+                }
+                if (blocks.isEmpty()) {
+                    blocks.add(textBlock(" "));
+                }
+                appendOrMergeMessage(conversation, "assistant", blocks);
             } else {
-                Map<String, Object> entry = new LinkedHashMap<>();
-                entry.put("role", message.role());
-                entry.put("content", content(message));
-                conversation.add(entry);
+                appendOrMergeMessage(conversation, message.role(), content(message));
             }
         }
         return conversation;
     }
 
-    private static Map<String, Object> assistantToolUseMessage(Message message, boolean replayThinking) {
+    /** 合并连续同角色消息，满足 Anthropic 严格的 user/assistant 交替约束。 */
+    private static void appendOrMergeMessage(List<Map<String, Object>> conversation, String role, Object content) {
+        if (!conversation.isEmpty() && role.equals(conversation.getLast().get("role"))) {
+            Map<String, Object> previous = conversation.removeLast();
+            List<Object> merged = new ArrayList<>(blocksOf(previous.get("content")));
+            merged.addAll(blocksOf(content));
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("role", role);
+            entry.put("content", merged);
+            conversation.add(entry);
+            return;
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("role", role);
+        entry.put("content", content);
+        conversation.add(entry);
+    }
+
+    private List<Map<String, Object>> assistantToolUseBlocks(Message message, boolean replayThinking) {
         List<Map<String, Object>> blocks = new ArrayList<>();
         if (replayThinking) {
-            Map<String, Object> replay = thinkingBlock(message.reasoningContent());
-            if (replay != null) {
-                blocks.add(replay);
-            }
+            blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
         }
         if (!message.content().isBlank()) {
             blocks.add(textBlock(message.content()));
@@ -392,10 +517,24 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             block.put("input", call.args() == null ? Map.of() : call.args());
             blocks.add(block);
         }
-        Map<String, Object> entry = new LinkedHashMap<>();
-        entry.put("role", "assistant");
-        entry.put("content", blocks);
-        return entry;
+        return blocks;
+    }
+
+    private List<Map<String, Object>> flattenToolUseBlocks(Message message, boolean replayThinking) {
+        List<Map<String, Object>> blocks = new ArrayList<>();
+        if (replayThinking) {
+            blocks.addAll(ReasoningEnvelope.decodeAnthropicBlocks(mapper, message.reasoningContent()));
+        }
+        StringBuilder out = new StringBuilder();
+        if (!message.content().isBlank()) {
+            out.append(message.content()).append('\n');
+        }
+        for (ToolCall call : message.toolCalls()) {
+            out.append("[tool_use:").append(call.name()).append(" ").append(call.callId()).append("] ")
+                .append(mapper.writeValueAsString(call.args() == null ? Map.of() : call.args())).append('\n');
+        }
+        blocks.add(textBlock(out.toString().strip()));
+        return blocks;
     }
 
     private int countCustomTools(List<ToolDefinition> definitions) {
@@ -516,9 +655,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         return block;
     }
 
-    /** 思考正文和签名用这个分隔，只在当前用户轮次回传。 */
-    static final String THINKING_SPLIT = "\u001e";
-
     /**
      * 把尾部临时 system 引导并进 messages 末尾，并遵守 user/assistant 交替：
      * 上一条已经是 user（含 tool_result）时并入它，否则单独追加一条 user 消息。
@@ -527,21 +663,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         if (guidance.isEmpty()) {
             return;
         }
-        List<Object> blocks = new ArrayList<>(List.of(textBlock(String.join("\n\n", guidance))));
-        if (!conversation.isEmpty() && "user".equals(conversation.getLast().get("role"))) {
-            Map<String, Object> previous = conversation.removeLast();
-            List<Object> merged = new ArrayList<>(blocksOf(previous.get("content")));
-            merged.addAll(blocks);
-            Map<String, Object> entry = new LinkedHashMap<>();
-            entry.put("role", "user");
-            entry.put("content", merged);
-            conversation.add(entry);
-            return;
-        }
-        Map<String, Object> entry = new LinkedHashMap<>();
-        entry.put("role", "user");
-        entry.put("content", blocks);
-        conversation.add(entry);
+        appendOrMergeMessage(conversation, "user", List.of(textBlock(String.join("\n\n", guidance))));
     }
 
     /** 把任意 content（纯文本或块数组）展开成可合并的块列表。 */
@@ -553,18 +675,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             return new ArrayList<>();
         }
         return new ArrayList<>(List.of(textBlock(content.toString())));
-    }
-
-    private static Map<String, Object> thinkingBlock(String stored) {
-        if (stored == null || stored.isBlank()) {
-            return null;
-        }
-        int split = stored.indexOf(THINKING_SPLIT);
-        if (split <= 0 || split == stored.length() - 1) {
-            return null;
-        }
-        return Map.of("type", "thinking", "thinking", stored.substring(0, split), "signature",
-            stored.substring(split + THINKING_SPLIT.length()));
     }
 
     private static Object content(Message message) {
@@ -602,6 +712,9 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         final String name;
         final JsonNode initialInput;
         final StringBuilder inputJson = new StringBuilder();
+        final StringBuilder thinking = new StringBuilder();
+        final StringBuilder signature = new StringBuilder();
+        String redactedData = "";
 
         StreamBlock(String type, String id, String name, JsonNode initialInput) {
             this.type = type;
@@ -615,8 +728,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         private final Consumer<String> textDelta;
         private final Consumer<String> reasoningDelta;
         private final StringBuilder text = new StringBuilder();
-        private final StringBuilder thinking = new StringBuilder();
-        private final StringBuilder signature = new StringBuilder();
         private final Map<Integer, StreamBlock> blocks = new LinkedHashMap<>();
         private final LinkedHashMap<String, String> citations = new LinkedHashMap<>();
         private final LinkedHashMap<String, Object> mergedUsage = new LinkedHashMap<>();
@@ -638,7 +749,13 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 return;
             }
             anyEvent = true;
-            JsonNode root = ModelHttp.parseJson(mapper, payload);
+            JsonNode root;
+            try {
+                root = mapper.readTree(payload);
+            } catch (RuntimeException e) {
+                throw new ModelClientException(ModelFailureKind.NETWORK, "流式事件 JSON 损坏：" + ModelHttp.snippet(payload),
+                    e);
+            }
             String type = ModelHttp.text(root.get("type"));
             if (type.isBlank()) {
                 type = eventName == null ? "" : eventName;
@@ -678,12 +795,14 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 collectCitations(block.get("citations"), citations);
             } else if ("thinking".equals(type)) {
                 String piece = ModelHttp.text(block.get("thinking"));
-                thinking.append(piece);
+                entry.thinking.append(piece);
                 ModelHttp.emit(reasoningDelta, piece);
                 String sig = ModelHttp.text(block.get("signature"));
                 if (!sig.isBlank()) {
-                    signature.append(sig);
+                    entry.signature.append(sig);
                 }
+            } else if ("redacted_thinking".equals(type)) {
+                entry.redactedData = ModelHttp.text(block.get("data"));
             } else if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
                 int before = text.length();
                 handleServerToolBlock(block, text, citations);
@@ -704,10 +823,14 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 ModelHttp.emit(textDelta, piece);
             } else if ("thinking_delta".equals(deltaType)) {
                 String piece = ModelHttp.text(delta.get("thinking"));
-                thinking.append(piece);
+                if (block != null) {
+                    block.thinking.append(piece);
+                }
                 ModelHttp.emit(reasoningDelta, piece);
             } else if ("signature_delta".equals(deltaType)) {
-                signature.append(ModelHttp.text(delta.get("signature")));
+                if (block != null) {
+                    block.signature.append(ModelHttp.text(delta.get("signature")));
+                }
             } else if ("input_json_delta".equals(deltaType) && block != null) {
                 block.inputJson.append(ModelHttp.text(delta.get("partial_json")));
             } else if ("citations_delta".equals(deltaType)) {
@@ -728,20 +851,25 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             JsonNode error = root.path("error");
             String errType = ModelHttp.text(error.get("type"));
             String message = ModelHttp.text(error.get("message"));
-            String detail = ModelHttp.snippet(errType.isBlank() ? root.toString() : errType + ": " + message);
-            if (NativeToolRejectedException.rejected(400, detail)) {
+            String rawDetail = errType.isBlank() ? root.toString() : errType + ": " + message;
+            String detail = ModelHttp.snippet(rawDetail);
+            if (NativeToolRejectedException.rejected(400, rawDetail)) {
                 throw new NativeToolRejectedException("服务端拒绝原生工具或协议");
             }
-            ModelFailureKind kind;
-            if ("overloaded_error".equals(errType) || "rate_limit_error".equals(errType)
-                || "api_error".equals(errType)) {
-                kind = ModelFailureKind.TRANSIENT;
-            } else if ("invalid_request_error".equals(errType) || "request_too_large".equals(errType)) {
-                kind = ModelFailureSignals.statusKind(400, detail);
-            } else {
-                kind = ModelFailureSignals.contextOverflow(400, detail) ? ModelFailureKind.CONTEXT_OVERFLOW
-                    : ModelFailureKind.PERMANENT;
+            if ("rate_limit_error".equals(errType)) {
+                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L, "模型流返回限流错误：" + detail);
             }
+            if ("overloaded_error".equals(errType) || "api_error".equals(errType)) {
+                int status = "overloaded_error".equals(errType) ? 529 : 500;
+                throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, status, -1L, "模型流返回临时错误：" + detail);
+            }
+            if ("request_too_large".equals(errType)) {
+                throw ModelClientException.httpError(ModelFailureSignals.statusKind(413, rawDetail), 413, -1L,
+                    "模型流返回请求过大：" + detail);
+            }
+            ModelFailureKind kind = "invalid_request_error".equals(errType)
+                ? ModelFailureSignals.statusKind(400, rawDetail) : (ModelFailureSignals.contextOverflow(400, rawDetail)
+                    ? ModelFailureKind.CONTEXT_OVERFLOW : ModelFailureKind.PERMANENT);
             throw new ModelClientException(kind, "模型流返回错误：" + detail);
         }
 
@@ -769,8 +897,25 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 ModelHttp.emit(textDelta, text.substring(beforeCitations));
             }
             ModelUsage usage = mergedUsage.isEmpty() ? null : ModelUsageParser.parse(mapper.valueToTree(mergedUsage));
-            String sig = signature.toString();
-            String reasoning = sig.isBlank() ? "" : thinking + THINKING_SPLIT + sig;
+            List<Map<String, Object>> thinkingBlocks = new ArrayList<>();
+            for (StreamBlock block : blocks.values()) {
+                if ("thinking".equals(block.type)) {
+                    String sig = block.signature.toString();
+                    if (!sig.isBlank()) {
+                        Map<String, Object> item = new LinkedHashMap<>();
+                        item.put("type", "thinking");
+                        item.put("thinking", block.thinking.toString());
+                        item.put("signature", sig);
+                        thinkingBlocks.add(item);
+                    }
+                } else if ("redacted_thinking".equals(block.type) && !block.redactedData.isBlank()) {
+                    Map<String, Object> item = new LinkedHashMap<>();
+                    item.put("type", "redacted_thinking");
+                    item.put("data", block.redactedData);
+                    thinkingBlocks.add(item);
+                }
+            }
+            String reasoning = ReasoningEnvelope.encodeAnthropicBlocks(mapper, thinkingBlocks);
             return new ModelResponse(text.toString(), calls, usage, reason, reasoning);
         }
 

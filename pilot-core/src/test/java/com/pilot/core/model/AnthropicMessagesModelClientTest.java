@@ -103,9 +103,10 @@ class AnthropicMessagesModelClientTest {
                     Message.tool("use-0", "新内容")), List.of());
 
             JsonNode messages = mapper.readTree(requestBody.get()).path("messages");
+            assertEquals(5, messages.size(), "连续 tool_result 与下一条 user 应合并以遵守 Anthropic 交替规则");
             assertFalse(messages.get(1).toString().contains("sig-1"));
-            assertEquals("thinking", messages.get(4).path("content").get(0).path("type").asString());
-            assertEquals("sig-1", messages.get(4).path("content").get(0).path("signature").asString());
+            assertEquals("thinking", messages.get(3).path("content").get(0).path("type").asString());
+            assertEquals("sig-1", messages.get(3).path("content").get(0).path("signature").asString());
             assertTrue(response.reasoningContent().contains("sig-1"));
         } finally {
             server.stop(0);
@@ -426,7 +427,8 @@ class AnthropicMessagesModelClientTest {
         JsonNode root = mapper.valueToTree(body);
         assertEquals(1, root.path("tools").size(), "带工具前缀压缩时必须保留 tools 维持前段缓存");
         assertTrue(root.path("tools").get(0).has("cache_control"));
-        assertFalse(root.has("tool_choice"), "无服务端原生工具时不要发 tool_choice 打断 messages 缓存");
+        assertEquals("none", root.path("tool_choice").path("type").asString(),
+            "toolsDisabled=true 时无论是否有原生工具都必须发送 tool_choice: none 阻止摘要阶段调用工具");
         JsonNode msgs = root.path("messages");
         assertEquals("ephemeral", msgs.get(1).path("content").get(0).path("cache_control").path("type").asString(),
             "压缩断点必须落在主对话最后一条历史消息上，而不是末尾一次性压缩指令");
@@ -443,6 +445,105 @@ class AnthropicMessagesModelClientTest {
         JsonNode shortBody = mapper.valueToTree(
             ModelRequestScope.within("compaction", "ses", true, () -> withNative.requestBody(history, List.of())));
         assertFalse(shortBody.has("tools"), "短摘录模式无 definitions 时不发 tools");
+    }
+
+    @Test
+    void preservesMultipleThinkingBlocksRedactedThinkingEmptySignedThinkingAndThinkingConfig() throws Exception {
+        String multiBlockSse =
+            """
+                event: message_start
+                data: {"type":"message_start","message":{"id":"msg_2","stop_reason":null,"usage":{"input_tokens":15,"output_tokens":1}}}
+
+                event: content_block_start
+                data: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}
+
+                event: content_block_delta
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"第一段思考"}}
+
+                event: content_block_delta
+                data: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}
+
+                event: content_block_start
+                data: {"type":"content_block_start","index":1,"content_block":{"type":"redacted_thinking","data":"redacted_xyz"}}
+
+                event: content_block_start
+                data: {"type":"content_block_start","index":2,"content_block":{"type":"thinking","thinking":""}}
+
+                event: content_block_delta
+                data: {"type":"content_block_delta","index":2,"delta":{"type":"signature_delta","signature":"sig-empty-2"}}
+
+                event: content_block_start
+                data: {"type":"content_block_start","index":3,"content_block":{"type":"tool_use","id":"tu_1","name":"read_file","input":{"path":"A.java"}}}
+
+                event: message_delta
+                data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":10}}
+
+                event: message_stop
+                data: {"type":"message_stop"}
+
+                """;
+        AtomicReference<String> requestBody = new AtomicReference<>();
+        HttpServer server = sseServer(requestBody, multiBlockSse);
+        server.start();
+        try {
+            AnthropicMessagesModelClient client =
+                client(server, Set.of()).withThinking(AnthropicMessagesModelClient.ThinkingConfig.adaptive("high"));
+            StringBuilder liveReasoning = new StringBuilder();
+            ModelResponse response = client.chat(List.of(Message.user("分析")),
+                List.of(new ToolDefinition("read_file", "Read", Map.of("type", "object"))), ignored -> {
+                }, liveReasoning::append);
+
+            JsonNode req = mapper.readTree(requestBody.get());
+            assertEquals("adaptive", req.path("thinking").path("type").asString());
+            assertEquals("high", req.path("output_config").path("effort").asString());
+            assertEquals("第一段思考", liveReasoning.toString());
+            assertEquals("第一段思考", ReasoningEnvelope.displayText(response.reasoningContent()),
+                "displayText 绝不能泄露签名或 redacted 数据");
+
+            // 下一轮必须原样回放 3 个独立推理块且签名互不污染
+            Map<String, Object> nextBody = client.requestBody(
+                List.of(Message.user("分析"), Message.assistant("", response.toolCalls(), response.reasoningContent()),
+                    Message.tool("tu_1", "ERROR: file missing")),
+                List.of(new ToolDefinition("read_file", "Read", Map.of("type", "object"))));
+            JsonNode next = mapper.valueToTree(nextBody);
+            JsonNode assistantBlocks = next.path("messages").get(1).path("content");
+            assertEquals("thinking", assistantBlocks.get(0).path("type").asString());
+            assertEquals("sig-1", assistantBlocks.get(0).path("signature").asString());
+            assertEquals("redacted_thinking", assistantBlocks.get(1).path("type").asString());
+            assertEquals("redacted_xyz", assistantBlocks.get(1).path("data").asString());
+            assertEquals("thinking", assistantBlocks.get(2).path("type").asString());
+            assertEquals("", assistantBlocks.get(2).path("thinking").asString());
+            assertEquals("sig-empty-2", assistantBlocks.get(2).path("signature").asString());
+            assertTrue(next.path("messages").get(2).path("content").get(0).path("is_error").asBoolean());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void mergesAdjacentUserMessagesAndFlattensOrphanToolHistoryWhenToolsOmitted() {
+        AnthropicMessagesModelClient client = new AnthropicMessagesModelClient(HttpClient.newHttpClient(), mapper,
+            URI.create("https://api.anthropic.com/v1/messages"), "key", "claude-sonnet-4-6", Duration.ofSeconds(10),
+            ModelProfile.generic(), Set.of()).withThinking(AnthropicMessagesModelClient.ThinkingConfig.enabled(4096));
+
+        Map<String, Object> withTools =
+            client.requestBody(List.of(Message.user("u1"), Message.user("[模型切换] 切到 Claude")),
+                List.of(new ToolDefinition("read_file", "Read", Map.of("type", "object"))));
+        JsonNode root = mapper.valueToTree(withTools);
+        assertEquals("enabled", root.path("thinking").path("type").asString());
+        assertEquals(4096, root.path("thinking").path("budget_tokens").asInt());
+        assertEquals(1, root.path("messages").size(), "连续 user 消息必须合并以遵守 Anthropic 交替规则");
+
+        Map<String,
+            Object> noTools = client.requestBody(List.of(Message.user("开始"),
+                Message.assistant("", List.of(new ToolCall("t1", "read_file", Map.of("path", "A.java")))),
+                Message.tool("t1", "ok")), List.of());
+        JsonNode noToolsRoot = mapper.valueToTree(noTools);
+        assertFalse(noToolsRoot.has("tools"));
+        assertFalse(noToolsRoot.path("messages").toString().contains("\"tool_use\""),
+            "省略 tools 时不能残余裸 tool_use 块触发 HTTP 400");
+        assertFalse(noToolsRoot.path("messages").toString().contains("\"tool_result\""),
+            "省略 tools 时不能残余裸 tool_result 块触发 HTTP 400");
     }
 
     private static AnthropicMessagesModelClient client(HttpServer server, Set<NativeCapability> capabilities) {

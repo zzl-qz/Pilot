@@ -299,14 +299,20 @@ class CacheWireTest {
             raw.chat(append(history, Message.user("<system-reminder>\n状态变化\n</system-reminder>")), List.of());
 
             assertEquals(2, bodies.size());
-            List<String> first = thinkingTexts(messages(bodies.get(0)));
-            List<String> later = thinkingTexts(messages(bodies.get(1)));
+            JsonNode firstMessages = messages(bodies.get(0));
+            JsonNode laterMessages = messages(bodies.get(1));
+            List<String> first = thinkingTexts(firstMessages);
+            List<String> later = thinkingTexts(laterMessages);
             assertEquals(List.of("新思考"), first, "只回传当前轮的 thinking");
             assertEquals(first, later, "尾部内部提醒不得剥离当前轮 thinking");
-            for (int position = 0; position < messages(bodies.get(0)).size(); position++) {
-                assertEquals(messages(bodies.get(0)).path(position).toString(),
-                    messages(bodies.get(1)).path(position).toString(), "前面消息的字节不能变");
+            assertTrue(alternates(laterMessages), "合并相邻 user 消息后必须满足 user/assistant 交替");
+            int tailIndex = firstMessages.size() - 1;
+            for (int position = 0; position < tailIndex; position++) {
+                assertEquals(firstMessages.path(position).toString(), laterMessages.path(position).toString(),
+                    "前面消息的字节不能变");
             }
+            assertEquals(firstMessages.path(tailIndex).path("content").path(0).toString(),
+                laterMessages.path(tailIndex).path("content").path(0).toString(), "尾部合并 user 消息的前缀块字节不能变");
         } finally {
             server.stop(0);
         }

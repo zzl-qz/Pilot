@@ -204,6 +204,127 @@ class OpenAiResponsesModelClientTest {
         }
     }
 
+    @Test
+    void streamsSseTextReasoningEncryptedItemsToolCallsAndReplaysReasoningInCurrentTurn() throws Exception {
+        AtomicReference<String> requestBody = new AtomicReference<>();
+        String sse =
+            """
+                event: response.reasoning_summary_text.delta
+                data: {"type":"response.reasoning_summary_text.delta","delta":"分析依赖"}
+
+                event: response.output_item.done
+                data: {"type":"response.output_item.done","output_index":0,"item":{"type":"reasoning","id":"rs_1","summary":[{"type":"summary_text","text":"分析依赖"}],"encrypted_content":"enc_blob_1"}}
+
+                event: response.output_text.delta
+                data: {"type":"response.output_text.delta","delta":"开始读取"}
+
+                event: response.output_item.added
+                data: {"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_1","call_id":"call_1","name":"read_file","arguments":""}}
+
+                event: response.function_call_arguments.delta
+                data: {"type":"response.function_call_arguments.delta","item_id":"fc_1","output_index":1,"delta":"{\\"path\\":\\"pom.xml\\"}"}
+
+                event: response.completed
+                data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":40,"output_tokens":12}}}
+
+                """;
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1/responses", exchange -> {
+            requestBody.set(new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8));
+            byte[] payload = sse.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream");
+            exchange.sendResponseHeaders(200, payload.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(payload);
+            }
+        });
+        server.start();
+        try {
+            OpenAiResponsesModelClient client = new OpenAiResponsesModelClient(HttpClient.newHttpClient(), mapper,
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1/responses"), "key", "o3-mini",
+                Duration.ofSeconds(10), ModelProfile.generic()).withReasoningEffort("high");
+            StringBuilder liveText = new StringBuilder();
+            StringBuilder liveReasoning = new StringBuilder();
+            ModelResponse response = client.chat(List.of(Message.user("检查 pom")),
+                List.of(new ToolDefinition("read_file", "Read", Map.of("type", "object"))), liveText::append,
+                liveReasoning::append);
+
+            JsonNode req = mapper.readTree(requestBody.get());
+            assertTrue(req.path("stream").asBoolean());
+            assertEquals("reasoning.encrypted_content", req.path("include").get(0).asString());
+            assertEquals("high", req.path("reasoning").path("effort").asString());
+            assertEquals("开始读取", liveText.toString());
+            assertEquals("分析依赖", liveReasoning.toString());
+            assertEquals("pom.xml", response.toolCalls().getFirst().args().get("path"));
+            assertEquals(ModelResponse.FinishReason.TOOL_CALLS, response.finishReason());
+            assertEquals("分析依赖", ReasoningEnvelope.displayText(response.reasoningContent()));
+
+            // 下一轮工具链应原样回放 encrypted_content reasoning item，上一真实用户轮次不回放
+            Map<String,
+                Object> nextBody = client.requestBody(
+                    List.of(Message.user("旧问题"),
+                        Message.assistant("", List.of(new ToolCall("old", "read_file", Map.of("path", "A.java"))),
+                            response.reasoningContent()),
+                        Message.tool("old", "a"), Message.user("新问题"),
+                        Message.assistant("开始读取", response.toolCalls(), response.reasoningContent()),
+                        Message.tool("call_1", "<project/>")),
+                    List.of(new ToolDefinition("read_file", "Read", Map.of("type", "object"))));
+            JsonNode input = mapper.valueToTree(nextBody).path("input");
+            long reasoningCount = 0;
+            for (JsonNode item : input) {
+                if ("reasoning".equals(item.path("type").asString())) {
+                    reasoningCount++;
+                    assertEquals("enc_blob_1", item.path("encrypted_content").asString());
+                }
+            }
+            assertEquals(1, reasoningCount, "仅应在当前真实用户轮次回放 encrypted reasoning item");
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void classifiesFailedResponsesAndHandlesRefusalParts() throws Exception {
+        HttpServer rateLimitServer = server(new AtomicReference<>(), """
+            {"status":"failed","error":{"code":"rate_limit_exceeded","message":"Rate limit reached"}}
+            """);
+        rateLimitServer.start();
+        try {
+            ModelClientException err = Assertions.assertThrows(ModelClientException.class,
+                () -> client(rateLimitServer).chat(List.of(Message.user("hi")), List.of()));
+            assertEquals(ModelFailureKind.TRANSIENT, err.kind());
+            assertEquals(429, err.statusCode());
+            assertTrue(err.getMessage().contains("rate_limit_exceeded"), err.getMessage());
+        } finally {
+            rateLimitServer.stop(0);
+        }
+
+        HttpServer overflowServer = server(new AtomicReference<>(), """
+            {"status":"failed","error":{"code":"context_length_exceeded","message":"Input exceeds context window"}}
+            """);
+        overflowServer.start();
+        try {
+            ModelClientException err = Assertions.assertThrows(ModelClientException.class,
+                () -> client(overflowServer).chat(List.of(Message.user("hi")), List.of()));
+            assertEquals(ModelFailureKind.CONTEXT_OVERFLOW, err.kind());
+        } finally {
+            overflowServer.stop(0);
+        }
+
+        HttpServer refusalServer = server(new AtomicReference<>(),
+            """
+                {"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"Cannot assist with that."}]}]}
+                """);
+        refusalServer.start();
+        try {
+            ModelResponse resp = client(refusalServer).chat(List.of(Message.user("hi")), List.of());
+            assertEquals("Cannot assist with that.", resp.content());
+            assertEquals(ModelResponse.FinishReason.CONTENT_FILTER, resp.finishReason());
+        } finally {
+            refusalServer.stop(0);
+        }
+    }
+
     private static OpenAiResponsesModelClient client(HttpServer server) {
         return new OpenAiResponsesModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1/chat/completions"), "key",
