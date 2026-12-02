@@ -55,7 +55,11 @@ public class HistoryEditCoordinator {
 
     private DataMaintenance.Scope writeAccess(String key) {
         String sessionId = key.substring(0, key.indexOf(':'));
-        var lock = access[(sessionId.hashCode() & Integer.MAX_VALUE) % access.length].writeLock();
+        ReentrantReadWriteLock rw = access[(sessionId.hashCode() & Integer.MAX_VALUE) % access.length];
+        if (rw.getReadHoldCount() > 0) {
+            throw new IllegalStateException("同一线程持有会话读锁时禁止升级写锁（防自死锁）：" + sessionId);
+        }
+        var lock = rw.writeLock();
         lock.lock();
         return lock::unlock;
     }

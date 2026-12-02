@@ -25,8 +25,8 @@ public class HistoryAccessFilter extends OncePerRequestFilter {
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain chain)
         throws IOException, ServletException {
         String path = request.getRequestURI().substring(request.getContextPath().length());
-        if (!path.startsWith("/api/sessions/")
-            || ("POST".equals(request.getMethod()) && path.endsWith("/checkpoints/restore"))) {
+        if (!path.startsWith("/api/sessions/") || ("POST".equals(request.getMethod())
+            && (path.endsWith("/checkpoints/restore") || path.endsWith("/checkpoints/undo-restore")))) {
             chain.doFilter(request, response);
             return;
         }

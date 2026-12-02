@@ -75,8 +75,10 @@ public class CheckpointController {
         }
         String slot = claim(id);
         try {
+            boolean force = Boolean.TRUE.equals(request.force());
             String operationId = HistoryEditCoordinator.operationId(request.operationId());
-            String operationKey = id + ":" + request.sequence() + ":" + request.mode() + ":" + request.revision();
+            String operationKey =
+                id + ":" + request.sequence() + ":" + request.mode() + ":" + request.revision() + ":" + force;
             var completed = historyEdits.completed(operationId, operationKey, RestoreResponse.class);
             if (completed.isPresent()) {
                 return completed.get();
@@ -95,18 +97,21 @@ public class CheckpointController {
             }
             RunSnapshotService.RollbackReport report = null;
             List<HistoryFileChange> changes = new ArrayList<>();
+            List<HistoryFileChange> codeChanges = List.of();
             if (!"conversation".equals(request.mode())) {
                 requireIdleWorkspace(selection.session(), slot);
                 if (!runs.lockWorkspace(slot, Path.of(workspace(selection.session())))) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试");
                 }
                 RunSnapshotService.RestorePreview preview = codePreview(selection);
-                if (!preview.ready()) {
+                if (!preview.ready() && !(force && preview.canForce())) {
                     return new RestoreResponse(false, selection.input(),
                         new RunSnapshotService.RollbackReport(selection.event().runId(), workspace(selection.session()),
-                            List.of(), List.of(), preview.unavailable(), preview.conflicts()));
+                            List.of(), List.of(), preview.unavailable(), preview.conflicts()),
+                        null);
                 }
-                List<HistoryFileChange> code = snapshots.historyChanges(selection.runIds());
+                List<HistoryFileChange> code = snapshots.historyChanges(selection.runIds(), force);
+                codeChanges = code;
                 changes.addAll(code);
                 report =
                     new RunSnapshotService.RollbackReport(selection.event().runId(), workspace(selection.session()),
@@ -119,21 +124,68 @@ public class CheckpointController {
             if (withConversation) {
                 changes.add(tasks.historyChange(id, selection.event().runId()));
             }
-            RestoreResponse result = new RestoreResponse(true, selection.input(), report);
-            historyEdits.execute(operationId, operationKey, changes, result, mark -> {
-                if (withConversation) {
-                    sessions.editHistory(id, request.sequence(), historyRevision, () -> {
-                        conversations.save(id, checkpoint.messages());
-                        plans.save(id, checkpoint.plan());
-                        mark.run();
-                    });
-                } else {
-                    historyEdits.commitCodeOnly(mark);
+            String undoToken = codeChanges.isEmpty() ? null : snapshots.saveUndoPoint(id, codeChanges);
+            RestoreResponse result = new RestoreResponse(true, selection.input(), report, undoToken);
+            try {
+                historyEdits.execute(operationId, operationKey, changes, result, mark -> {
+                    if (withConversation) {
+                        sessions.editHistory(id, request.sequence(), historyRevision, () -> {
+                            conversations.save(id, checkpoint.messages());
+                            plans.save(id, checkpoint.plan());
+                            mark.run();
+                        });
+                    } else {
+                        historyEdits.commitCodeOnly(mark);
+                    }
+                });
+            } catch (RuntimeException failure) {
+                if (undoToken != null) {
+                    snapshots.clearUndoPoint(id);
                 }
-            });
+                throw failure;
+            }
             if (withConversation) {
                 runs.discardSteering(id);
             }
+            return result;
+        } finally {
+            runs.abandon(slot);
+        }
+    }
+
+    /** 撤销最近一次代码回退（基于回退前自动保存的 preRestoreTree 与文件前后像安全点）。 */
+    @PostMapping("/undo-restore")
+    public UndoRestoreResponse undoRestore(@PathVariable String id,
+        @RequestBody(required = false) UndoRestoreRequest request) {
+        String slot = claim(id);
+        try {
+            Session session = requireSession(id);
+            requireIdleWorkspace(session, slot);
+            if (!runs.lockWorkspace(slot, Path.of(workspace(session)))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试");
+            }
+            String token = request == null ? null : request.token();
+            boolean force = request != null && Boolean.TRUE.equals(request.force());
+            String operationId = HistoryEditCoordinator.operationId(request == null ? null : request.operationId());
+            String operationKey = id + ":undo:" + (token == null ? "latest" : token) + ":" + force;
+            var completed = historyEdits.completed(operationId, operationKey, UndoRestoreResponse.class);
+            if (completed.isPresent()) {
+                return completed.get();
+            }
+            List<HistoryFileChange> changes;
+            try {
+                changes = snapshots.undoHistoryChanges(id, token, force);
+            } catch (IllegalStateException e) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
+            }
+            List<String> restored = changes.stream().filter(change -> change.after() != null)
+                .map(change -> change.root().relativize(change.target()).toString()).toList();
+            List<String> deleted = changes.stream().filter(change -> change.after() == null)
+                .map(change -> change.root().relativize(change.target()).toString()).toList();
+            UndoRestoreResponse result = new UndoRestoreResponse(true, restored, deleted, "已撤销上次代码回退（恢复 "
+                + restored.size() + " 个文件" + (deleted.isEmpty() ? "" : "，移除 " + deleted.size() + " 个文件") + "）");
+            historyEdits.execute(operationId, operationKey, changes, result, historyEdits::commitCodeOnly);
+            snapshots.clearUndoPoint(id);
             return result;
         } finally {
             runs.abandon(slot);
@@ -310,13 +362,18 @@ public class CheckpointController {
         String input) {
     }
 
-    public record Request(Long sequence, String mode, Long revision, String operationId, Boolean isolateWorktree) {
+    public record Request(Long sequence, String mode, Long revision, String operationId, Boolean isolateWorktree,
+        Boolean force) {
         public Request(Long sequence, String mode, Long revision) {
-            this(sequence, mode, revision, null, null);
+            this(sequence, mode, revision, null, null, null);
         }
 
         public Request(Long sequence, String mode, Long revision, String operationId) {
-            this(sequence, mode, revision, operationId, null);
+            this(sequence, mode, revision, operationId, null, null);
+        }
+
+        public Request(Long sequence, String mode, Long revision, String operationId, Boolean isolateWorktree) {
+            this(sequence, mode, revision, operationId, isolateWorktree, null);
         }
     }
 
@@ -324,7 +381,17 @@ public class CheckpointController {
         RunSnapshotService.RestorePreview code) {
     }
 
-    public record RestoreResponse(boolean applied, String input, RunSnapshotService.RollbackReport code) {
+    public record RestoreResponse(boolean applied, String input, RunSnapshotService.RollbackReport code,
+        String undoToken) {
+        public RestoreResponse(boolean applied, String input, RunSnapshotService.RollbackReport code) {
+            this(applied, input, code, null);
+        }
+    }
+
+    public record UndoRestoreRequest(String token, Boolean force, String operationId) {
+    }
+
+    public record UndoRestoreResponse(boolean applied, List<String> restored, List<String> deleted, String message) {
     }
 
     public record ForkResponse(String sessionId, String title, String workspace, String input, String worktreeBranch) {
