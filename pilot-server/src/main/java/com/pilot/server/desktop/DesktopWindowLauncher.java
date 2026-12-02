@@ -18,6 +18,7 @@ import java.util.regex.Pattern;
 
 import jakarta.annotation.PreDestroy;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.core.env.Environment;
@@ -28,8 +29,8 @@ import com.pilot.core.util.HostOs;
 import com.pilot.server.browser.BrowserHome;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.runtime.SourceLayout;
+import com.pilot.server.security.LocalControlGuard;
 
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -41,7 +42,6 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Component
 @Slf4j
-@RequiredArgsConstructor
 public class DesktopWindowLauncher {
     private static final Pattern PID = Pattern.compile("\"pid\"\\s*:\\s*(\\d+)");
     private static final Pattern CONTROL_PORT = Pattern.compile("\"controlPort\"\\s*:\\s*(\\d+)");
@@ -54,7 +54,21 @@ public class DesktopWindowLauncher {
     private final Environment environment;
     private final DesktopShellInstaller installer;
     private final BrowserHome browserHome;
+    private final LocalControlGuard localControlGuard;
     private final Set<Process> launchedProcesses = ConcurrentHashMap.newKeySet();
+
+    @Autowired
+    public DesktopWindowLauncher(Environment environment, DesktopShellInstaller installer, BrowserHome browserHome,
+        LocalControlGuard localControlGuard) {
+        this.environment = environment;
+        this.installer = installer;
+        this.browserHome = browserHome;
+        this.localControlGuard = localControlGuard;
+    }
+
+    DesktopWindowLauncher(Environment environment, DesktopShellInstaller installer, BrowserHome browserHome) {
+        this(environment, installer, browserHome, null);
+    }
 
     @EventListener(ApplicationReadyEvent.class)
     public void open() {
@@ -112,11 +126,13 @@ public class DesktopWindowLauncher {
                 electron = electronBinary(root);
             }
             String url = webUrl();
+            String desktopUrl = localControlGuard != null && localControlGuard.enabled()
+                ? url + "/?" + LocalControlGuard.QUERY_PARAM + "=" + localControlGuard.token() : url;
             electron = prepareDesktopBinary(root, electron, logFile);
             ProcessBuilder builder = new ProcessBuilder(electron.toString(), root.resolve("pilot-desktop").toString());
             builder.directory(root.resolve("pilot-desktop").toFile());
             builder.environment().remove("ELECTRON_RUN_AS_NODE");
-            builder.environment().put("PILOT_URL", url);
+            builder.environment().put("PILOT_URL", desktopUrl);
             builder.environment().put("PILOT_BROWSER_HOME", browserHome.directory().toString());
             builder.environment().put("PILOT_DESKTOP_ENDPOINT", browserHome.desktopEndpoint().toString());
             builder.redirectErrorStream(true);

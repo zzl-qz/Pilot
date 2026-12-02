@@ -27,6 +27,7 @@
 /* 路径缓冲够用即可：单帧占几百字节时，深目录递归才不会把栈吃穿。 */
 #define PILOT_PATH_CHARS 1024
 #define PILOT_MAX_WRITES 16
+#define PILOT_MAX_DENIES 64
 #define PILOT_MAX_COMMAND 32768
 
 static int fail(DWORD code) {
@@ -375,9 +376,9 @@ int main(void) {
     static wchar_t workdir_path[PILOT_PATH_CHARS];
     static wchar_t temp_path[PILOT_PATH_CHARS];
     static wchar_t write_paths[PILOT_MAX_WRITES][PILOT_PATH_CHARS];
-    static wchar_t deny_paths[PILOT_MAX_WRITES][PILOT_PATH_CHARS];
+    static wchar_t deny_paths[PILOT_MAX_DENIES][PILOT_PATH_CHARS];
     const wchar_t *writes[PILOT_MAX_WRITES];
-    const wchar_t *denies[PILOT_MAX_WRITES];
+    const wchar_t *denies[PILOT_MAX_DENIES];
     int write_count = 0;
     int deny_count = 0;
     PSID sid = NULL;
@@ -422,7 +423,7 @@ int main(void) {
                 ++write_count;
             }
         } else if (wcscmp(argv[index], L"--deny") == 0) {
-            if (deny_count < PILOT_MAX_WRITES) {
+            if (deny_count < PILOT_MAX_DENIES) {
                 absolute_path(value, deny_paths[deny_count]);
                 denies[deny_count] = deny_paths[deny_count];
                 ++deny_count;

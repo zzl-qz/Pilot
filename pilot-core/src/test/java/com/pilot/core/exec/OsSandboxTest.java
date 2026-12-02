@@ -5,11 +5,13 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.net.ServerSocket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
@@ -139,15 +141,107 @@ class OsSandboxTest {
 
     @Test
     void bubblewrapLocksWorktreeGitDirectoryAndHooks() throws Exception {
-        Path mainGit = Files.createDirectories(workspace.resolve("repo-main/.git/worktrees/feature"));
+        Path commonGit = Files.createDirectories(workspace.resolve("repo-main/.git"));
+        Path mainGit = Files.createDirectories(commonGit.resolve("worktrees/feature"));
+        Files.writeString(mainGit.resolve("commondir"), "../..\n");
         Path root = Files.createDirectories(workspace.resolve("repo-worktree")).toRealPath();
         Path gitDir = mainGit.toRealPath();
+        Path commonReal = commonGit.toRealPath();
         Files.writeString(root.resolve(".git"), "gitdir: " + root.relativize(gitDir) + "\n");
         List<Path> protectedWrites = OsSandbox.protectedWrites(root);
         assertFalse(protectedWrites.contains(gitDir), "不应锁死整个 .git 目录以免阻断正常 git 写入：" + protectedWrites);
         assertTrue(protectedWrites.contains(gitDir.resolve("config")), protectedWrites.toString());
         assertTrue(protectedWrites.contains(gitDir.resolve("hooks")), protectedWrites.toString());
         assertTrue(protectedWrites.contains(gitDir.resolve("info")), protectedWrites.toString());
+        assertTrue(protectedWrites.contains(commonReal.resolve("hooks")),
+            "worktree commondir hooks 必须只读：" + protectedWrites);
+        assertTrue(protectedWrites.contains(commonReal.resolve("config")),
+            "worktree commondir config 必须只读：" + protectedWrites);
+        assertTrue(protectedWrites.contains(root.resolve(".pilot")), "工作区 .pilot 目录必须只读：" + protectedWrites);
+        assertTrue(protectedWrites.contains(root.resolve(".mcp.json")), "工作区 .mcp.json 必须只读：" + protectedWrites);
+    }
+
+    @Test
+    void seatbeltAndBwrapProtectSensitiveCredentialsAndControlPorts() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("project")).toRealPath();
+        Path fakeHome = Files.createDirectories(workspace.resolve("fake-home")).toRealPath();
+        Path sshDir = Files.createDirectories(fakeHome.resolve(".ssh"));
+        Path pilotDb = Files.writeString(Files.createDirectories(fakeHome.resolve(".pilot")).resolve("pilot.db"), "db");
+        List<Path> sensitive = List.of(sshDir, pilotDb);
+
+        String profile = OsSandbox.seatbeltProfile(List.of(root), OsSandbox.protectedWrites(root), sensitive,
+            Set.of(9999, 45678), true);
+        assertTrue(profile.contains("(deny file-read* (subpath \"" + escaped(sshDir) + "\"))"), profile);
+        assertTrue(profile.contains("(deny file-read* (subpath \"" + escaped(pilotDb) + "\"))"), profile);
+        assertTrue(profile.contains("(deny network-outbound (remote ip \"localhost:9999\"))"), profile);
+        assertTrue(profile.contains("(deny network-outbound (remote ip \"localhost:45678\"))"), profile);
+        assertTrue(profile.contains("(deny mach-lookup (global-name \"com.apple.coreservices.appleevents\"))"),
+            profile);
+
+        List<String> argv = OsSandbox.bwrapCommand(Path.of("/usr/bin/bwrap"), List.of(root),
+            OsSandbox.protectedWrites(root), sensitive, true, List.of("mvn", "test"));
+        assertTrue(argv.contains("--tmpfs") && argv.contains(sshDir.toString()), argv.toString());
+        int devNullIdx = argv.indexOf("/dev/null");
+        assertTrue(devNullIdx > 0 && pilotDb.toString().equals(argv.get(devNullIdx + 1)), argv.toString());
+    }
+
+    @Test
+    @EnabledOnOs({OS.LINUX, OS.MAC})
+    void windowsPassesDenyFlagsForProtectedPaths() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("win-ws")).toRealPath();
+        Path pilotDir = Files.createDirectories(root.resolve(".pilot"));
+        Path mcpFile = Files.writeString(root.resolve(".mcp.json"), "{}");
+        Path runner = Files.writeString(workspace.resolve("ok-win-runner.sh"), "#!/bin/sh\nexit 0\n");
+        assertTrue(runner.toFile().setExecutable(true));
+        String previous = System.getProperty("pilot.windows.sandbox.runner");
+        System.setProperty("pilot.windows.sandbox.runner", runner.toString());
+        try {
+            OsSandbox.Launch launch =
+                OsSandbox.windows(List.of("mvn", "-v"), root, List.of(root), OsSandbox.protectedWrites(root));
+            assertTrue(launch.enforced(), launch.label());
+            assertTrue(launch.command().contains("--deny"), launch.command().toString());
+            assertTrue(launch.command().contains(pilotDir.toString()), launch.command().toString());
+            assertTrue(launch.command().contains(mcpFile.toString()), launch.command().toString());
+        } finally {
+            restoreRunner(previous);
+        }
+    }
+
+    @Test
+    @EnabledOnOs(OS.MAC)
+    void macSandboxBlocksSensitiveReadAndProtectedLocalPort() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("mac-ws")).toRealPath();
+        Path secretDir = Files.createDirectories(workspace.resolve("secret-cred")).toRealPath();
+        Path secretFile = Files.writeString(secretDir.resolve("id_rsa"), "PRIVATE-KEY");
+        OsSandbox.registerSensitivePath(secretDir);
+        try (ServerSocket server = new ServerSocket(0)) {
+            int port = server.getLocalPort();
+            OsSandbox.protectLocalPort(port);
+            try {
+                OsSandbox.Launch readLaunch = OsSandbox.wrap(List.of("/bin/cat", secretFile.toString()), root);
+                Assumptions.assumeTrue(readLaunch.enforced());
+                Process readProc =
+                    new ProcessBuilder(readLaunch.command()).directory(root.toFile()).redirectErrorStream(true).start();
+                String readOut = new String(readProc.getInputStream().readAllBytes());
+                int readExit = readProc.waitFor();
+                Assumptions.assumeTrue(readExit != 71 || !readOut.contains("sandbox_apply: Operation not permitted"),
+                    "外层 Pilot 沙箱禁止嵌套 Seatbelt 执行");
+                assertTrue(readExit != 0 && !readOut.contains("PRIVATE-KEY"), readOut);
+
+                OsSandbox.Launch netLaunch = OsSandbox.wrap(
+                    List.of("python3", "-c", "import socket; socket.create_connection(('127.0.0.1', " + port + "), 2)"),
+                    root);
+                Process netProc =
+                    new ProcessBuilder(netLaunch.command()).directory(root.toFile()).redirectErrorStream(true).start();
+                String netOut = new String(netProc.getInputStream().readAllBytes());
+                int netExit = netProc.waitFor();
+                assertTrue(netExit != 0, "受保护的本机控制端口必须被 Seatbelt 拒绝：" + netOut);
+            } finally {
+                OsSandbox.unprotectLocalPort(port);
+            }
+        } finally {
+            OsSandbox.unregisterSensitivePath(secretDir);
+        }
     }
 
     @Test

@@ -10,6 +10,7 @@ import java.util.Set;
 import java.util.stream.Stream;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -494,22 +495,23 @@ final class CommandPolicy {
 
     // ---- curl：只允许访问本机服务，用来验证开发服务器 ----
 
-    private static final Set<String> CURL_BARE = Set.of("-s", "-S", "-i", "-I", "-v", "-f", "-L", "--silent",
-        "--show-error", "--include", "--head", "--verbose", "--fail", "--location", "--compressed", "--fail-with-body");
+    private static final Set<String> CURL_BARE = Set.of("-s", "-S", "-i", "-I", "-v", "-f", "--silent", "--show-error",
+        "--include", "--head", "--verbose", "--fail", "--compressed", "--fail-with-body");
     private static final Set<String> CURL_VALUED =
         Set.of("-m", "--max-time", "--connect-timeout", "-H", "--header", "-X", "--request", "-w", "--write-out", "-d",
             "--data", "--data-raw", "--data-binary", "--data-urlencode", "--json");
 
-    /** 返回 curl 命令的拒绝原因；符合「只访问本机、不读写本地文件」时返回 null。 */
+    /** 返回 curl 命令的拒绝原因；符合「只访问本机、不读写本地文件、不跟随重定向、不访问 Pilot 控制端口」时返回 null。 */
     static String curl(List<String> tokens) {
         boolean sawUrl = false;
+        Set<Integer> protectedPorts = OsSandbox.protectedLocalPorts();
         for (int i = 1; i < tokens.size(); i++) {
             String token = tokens.get(i);
             if (CURL_BARE.contains(token)) {
                 continue;
             }
             if (token.startsWith("-") && !token.startsWith("--") && token.length() > 2
-                && token.chars().skip(1).allMatch(ch -> "sSiIvfL".indexOf(ch) >= 0)) {
+                && token.chars().skip(1).allMatch(ch -> "sSiIvf".indexOf(ch) >= 0)) {
                 continue;
             }
             if (CURL_VALUED.contains(token)) {
@@ -524,9 +526,10 @@ final class CommandPolicy {
                 continue;
             }
             if (token.startsWith("-")) {
-                return "不支持选项 " + token + "（只开放访问本机服务所需的常用选项，不能读写本地文件或使用代理）";
+                return "不支持选项 " + token + "（只开放访问本机服务所需的常用选项，不能读写本地文件、跟随重定向或使用代理）";
             }
             String host;
+            int port;
             try {
                 URI uri = URI.create(token.contains("://") ? token : "http://" + token);
                 if (uri.getUserInfo() != null) {
@@ -537,11 +540,15 @@ final class CommandPolicy {
                     return "只支持 http/https";
                 }
                 host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+                port = uri.getPort() > 0 ? uri.getPort() : ("https".equals(scheme) ? 443 : 80);
             } catch (IllegalArgumentException e) {
                 return "URL 格式不合法：" + token;
             }
             if (!LOOPBACK_HOSTS.contains(host)) {
                 return "只允许访问本机地址（localhost / 127.0.0.1 / [::1]），外部网页请用 web_fetch：" + token;
+            }
+            if (protectedPorts.contains(port)) {
+                return "禁止访问 Pilot 控制面或桌面调试端口（" + port + "）";
             }
             sawUrl = true;
         }

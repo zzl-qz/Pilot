@@ -9,6 +9,7 @@ import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
@@ -44,11 +45,18 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
     private final AccessControl control;
     private final AccessAudit audit;
     private final SlidingWindowRateLimiter limiter;
+    private final LocalControlGuard localGuard;
 
     public RemoteAccessFilter(SecurityProperties properties, AccessAudit audit) {
+        this(properties, audit, new LocalControlGuard(true, false));
+    }
+
+    @Autowired
+    public RemoteAccessFilter(SecurityProperties properties, AccessAudit audit, LocalControlGuard localGuard) {
         this.properties = properties;
         this.control = new AccessControl(properties);
         this.audit = audit;
+        this.localGuard = localGuard == null ? new LocalControlGuard(true, false) : localGuard;
         this.limiter = properties.tokenMode() && properties.rateLimitPerMinute() > 0
             ? new SlidingWindowRateLimiter(properties.rateLimitPerMinute(), SlidingWindowRateLimiter.DEFAULT_WINDOW)
             : null;
@@ -131,12 +139,47 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
             response.sendRedirect("/");
             return;
         }
+        if (properties.localOnly() && localGuard.enabled()) {
+            if ("GET".equals(request.getMethod()) && ("/".equals(path) || "/index.html".equals(path))) {
+                String providedQuery = request.getParameter(LocalControlGuard.QUERY_PARAM);
+                if (providedQuery != null && localGuard.matches(providedQuery)) {
+                    namedCookie(response, request, LocalControlGuard.COOKIE_NAME, localGuard.token(), 86400);
+                    response.setHeader("Referrer-Policy", "no-referrer");
+                    response.setHeader("Cache-Control", "no-store");
+                    response.sendRedirect("/");
+                    return;
+                }
+                if (!localGuard.strict() && isHtmlNavigation(request)) {
+                    namedCookie(response, request, LocalControlGuard.COOKIE_NAME, localGuard.token(), 86400);
+                }
+            } else if (LocalControlGuard.isProtectedMutation(request.getMethod(), path)) {
+                String guardCookie = cookie(request, LocalControlGuard.COOKIE_NAME);
+                String guardHeader = request.getHeader(LocalControlGuard.HEADER_NAME);
+                if (!localGuard.matches(guardCookie) && !localGuard.matches(guardHeader)) {
+                    deny(response, remote, request,
+                        AccessControl.Decision.reject(403,
+                            "敏感权限控制接口需要有效的工作台会话令牌（请从 Pilot 工作台操作，或携带 " + LocalControlGuard.HEADER_NAME + "）"),
+                        candidate);
+                    return;
+                }
+            }
+        }
         chain.doFilter(request, response);
     }
 
+    private static boolean isHtmlNavigation(HttpServletRequest request) {
+        String accept = request.getHeader("Accept");
+        return accept != null && accept.contains("text/html");
+    }
+
     private void accessCookie(HttpServletResponse response, HttpServletRequest request, String token, int seconds) {
-        response.addHeader("Set-Cookie", COOKIE_NAME + "=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age="
-            + seconds + (request.isSecure() || forwardedHttps(request) ? "; Secure" : ""));
+        namedCookie(response, request, COOKIE_NAME, token, seconds);
+    }
+
+    private void namedCookie(HttpServletResponse response, HttpServletRequest request, String name, String token,
+        int seconds) {
+        response.addHeader("Set-Cookie", name + "=" + token + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + seconds
+            + (request.isSecure() || forwardedHttps(request) ? "; Secure" : ""));
     }
 
     private static boolean forwardedHttps(HttpServletRequest request) {

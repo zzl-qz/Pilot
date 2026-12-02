@@ -15,6 +15,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
@@ -403,5 +404,19 @@ class RunCommandPolicyTest {
 
         String grepOut = tool.execute(Map.of("command", "git grep --no-index root /etc/passwd"));
         assertTrue(grepOut.startsWith("ERROR:") && grepOut.contains("--no-index"), grepOut);
+    }
+
+    @Test
+    void curlRejectsRedirectFlagAndProtectedLocalPorts() {
+        String redirectOut = tool.execute(Map.of("command", "curl -sL http://127.0.0.1:8080/health"));
+        assertTrue(redirectOut.startsWith("ERROR:") && redirectOut.contains("curl"), redirectOut);
+
+        OsSandbox.protectLocalPort(59991);
+        try {
+            String controlOut = tool.execute(Map.of("command", "curl -s http://127.0.0.1:59991/api/settings"));
+            assertTrue(controlOut.startsWith("ERROR:") && controlOut.contains("59991"), controlOut);
+        } finally {
+            OsSandbox.unprotectLocalPort(59991);
+        }
     }
 }

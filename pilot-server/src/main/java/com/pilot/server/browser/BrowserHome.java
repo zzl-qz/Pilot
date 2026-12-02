@@ -8,6 +8,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.server.runtime.SourceLayout;
 import com.pilot.server.store.PilotDataDir;
 
@@ -27,6 +28,7 @@ public final class BrowserHome {
     public BrowserHome(PilotDataDir dataDir, @Value("${pilot.browser.home:}") String configured) {
         this(dataDir, configured, System.getenv("PILOT_DESKTOP_ENDPOINT"), System.getenv("PILOT_BROWSER_HOME"),
             System.getProperty("os.name", ""), System.getenv("LOCALAPPDATA"), System.getProperty("user.home", "."));
+        OsSandbox.registerSensitivePath(desktopEndpoint);
     }
 
     BrowserHome(PilotDataDir dataDir, String configured, String envEndpoint, String envBrowserHome, String osName,

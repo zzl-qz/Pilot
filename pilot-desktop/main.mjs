@@ -71,14 +71,18 @@ function defaultEndpointFile() {
   return join(base, 'run', 'desktop-browser.json');
 }
 
-let cdpPort = Number(process.env.PILOT_DESKTOP_CDP_PORT) || (42000 + randomInt(20000));
-try {
-  cdpPort = await availableCdpPort(cdpPort);
-} catch {
-  /* 端口探测失败时回退原端口 */
+const cdpDisabled = process.env.PILOT_DESKTOP_DISABLE_CDP === '1';
+let cdpPort = 0;
+if (!cdpDisabled) {
+  cdpPort = Number(process.env.PILOT_DESKTOP_CDP_PORT) || (42000 + randomInt(20000));
+  try {
+    cdpPort = await availableCdpPort(cdpPort);
+  } catch {
+    /* 端口探测失败时回退原端口 */
+  }
+  app.commandLine.appendSwitch('remote-debugging-port', String(cdpPort));
+  app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
 }
-app.commandLine.appendSwitch('remote-debugging-port', String(cdpPort));
-app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
 
 const token = randomBytes(24).toString('hex');
 const tabs = new Map();

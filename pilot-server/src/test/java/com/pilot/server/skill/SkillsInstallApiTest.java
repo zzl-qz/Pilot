@@ -26,6 +26,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 import com.pilot.core.session.SessionService;
+import com.pilot.server.security.LocalControlGuard;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -46,6 +47,8 @@ class SkillsInstallApiTest {
     @Autowired
     MockMvc mvc;
     @Autowired
+    LocalControlGuard localControlGuard;
+    @Autowired
     ObjectMapper objectMapper;
     @Autowired
     SessionService sessions;
@@ -61,8 +64,10 @@ class SkillsInstallApiTest {
 
         String token = previewToken("api-review", session);
 
-        mvc.perform(post("/api/skills/install").contentType(MediaType.APPLICATION_JSON).content(
-            json(Map.of("token", token, "skills", List.of("api-review"), "target", "project", "sessionId", session))))
+        mvc.perform(post("/api/skills/install").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(json(
+                Map.of("token", token, "skills", List.of("api-review"), "target", "project", "sessionId", session))))
             .andExpect(status().isOk()).andExpect(jsonPath("$.results[0].name").value("api-review"))
             .andExpect(jsonPath("$.results[0].status").value("installed"));
 
@@ -79,12 +84,15 @@ class SkillsInstallApiTest {
         String session = sessions.createSession("冲突测试", workspace.toString()).id();
 
         String token = previewToken("conflicted", session);
-        mvc.perform(post("/api/skills/install").contentType(MediaType.APPLICATION_JSON).content(
-            json(Map.of("token", token, "skills", List.of("conflicted"), "target", "project", "sessionId", session))))
+        mvc.perform(post("/api/skills/install").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON)
+            .content(json(
+                Map.of("token", token, "skills", List.of("conflicted"), "target", "project", "sessionId", session))))
             .andExpect(status().isOk()).andExpect(jsonPath("$.results[0].status").value("conflict"));
         assertTrue(Files.readString(existing.resolve("SKILL.md")).contains("旧内容"), "冲突时不改动旧目录");
 
-        mvc.perform(post("/api/skills/install").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/skills/install").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON)
             .content(json(Map.of("token", token, "skills", List.of("conflicted"), "target", "project", "sessionId",
                 session, "overwrite", true))))
             .andExpect(status().isOk()).andExpect(jsonPath("$.results[0].status").value("installed"));
@@ -103,16 +111,19 @@ class SkillsInstallApiTest {
             .content(json(Map.of("source", source.resolve("whatever").toString(), "sessionId", "missing"))))
             .andExpect(status().isNotFound());
 
-        mvc.perform(post("/api/skills/install").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/skills/install").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON)
             .content(json(Map.of("token", "no-such-token", "skills", List.of("x"), "target", "user"))))
             .andExpect(status().isBadRequest());
 
         String token = previewToken("whatever", null);
-        mvc.perform(post("/api/skills/install").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/skills/install").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON)
             .content(json(Map.of("token", token, "skills", List.of(), "target", "user"))))
             .andExpect(status().isBadRequest());
 
-        mvc.perform(post("/api/skills/install").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/skills/install").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON)
             .content(json(Map.of("token", token, "skills", List.of("whatever"), "target", "everywhere"))))
             .andExpect(status().isBadRequest());
     }

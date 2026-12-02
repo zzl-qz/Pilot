@@ -10,7 +10,10 @@ import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
@@ -18,17 +21,27 @@ import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.RealPaths;
 
 /**
- * 把一条命令放进当前操作系统能提供的文件系统沙箱。
+ * 把一条命令放进当前操作系统能提供的文件系统与回环控制面沙箱。
  *
- * <p>macOS 用 Seatbelt，Linux 用 bubblewrap。两者都是：默认拒绝写入，工作区和构建缓存可写，
- * {@code .git/config}、{@code hooks}、{@code info} 只读。网络默认放行，因为 Seatbelt 和
- * bubblewrap 都不能按域名放行 Maven Central；要关掉设 {@code PILOT_EXECUTION_COMMAND_NETWORK=false}。
+ * <p>macOS 用 Seatbelt，Linux 用 bubblewrap。两者均默认拒绝工作区外写入，工作区和构建缓存可写，
+ * {@code .git}（含 worktree {@code commondir}）的 {@code config}/{@code hooks}/{@code info} 以及
+ * {@code .pilot}、{@code .mcp.json} 只读，同时屏蔽宿主敏感凭据目录（{@code ~/.ssh}、{@code ~/.aws}、
+ * {@code ~/.gnupg}、{@code ~/.kube}、Pilot 私有数据与桌面端点等）。网络默认放行，但 macOS Seatbelt
+ * 会额外阻止访问 Pilot 自身控制端口与桌面 CDP/控制端口；要完全断网可设
+ * {@code PILOT_EXECUTION_COMMAND_NETWORK=false}。
  *
- * <p>Windows 用独立运行器创建写入受限令牌。未配置运行器时与找不到 sandbox-exec/bwrap 一样在本机执行并标明未隔离；
- * 配置了运行器但缺失或探测失败时命令不启动，不退回无限制进程。
+ * <p>Windows 用独立运行器创建写入受限令牌，并通过 {@code --deny} 锁定工作区与附加目录的 git 元数据与配置。
  */
 public final class OsSandbox {
     private static final List<String> CACHE_DIRS = List.of(".m2", ".gradle", ".npm", ".cache", ".cargo", ".nuget");
+    private static final List<String> SENSITIVE_HOME_SUBPATHS = List.of(".ssh", ".aws", ".gnupg", ".kube",
+        ".docker/config.json", ".netrc", ".git-credentials", ".npmrc", ".pypirc", ".pilot/run", ".pilot/pilot.db",
+        ".pilot/pilot.db-wal", ".pilot/pilot.db-shm", ".pilot/settings.json", ".pilot/workspace-allow.json");
+    private static final List<String> DENIED_MAC_MACH_SERVICES = List.of("com.apple.coreservices.appleevents",
+        "com.apple.appleevents", "com.apple.pasteboard.1", "com.apple.SecurityServer.authorization");
+    private static final Pattern DESKTOP_PORT_JSON = Pattern.compile("\"(?:cdpPort|controlPort)\"\\s*:\\s*(\\d+)");
+    private static final Set<Integer> PROTECTED_LOCAL_PORTS = ConcurrentHashMap.newKeySet();
+    private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
 
     private OsSandbox() {
     }
@@ -51,11 +64,44 @@ public final class OsSandbox {
     public record Launch(List<String> command, String label, boolean enforced) {
     }
 
+    /** 登记需禁止沙箱子进程连接的本机控制端口（如 Pilot 服务端口）。 */
+    public static void protectLocalPort(int port) {
+        if (port > 0 && port <= 65535) {
+            PROTECTED_LOCAL_PORTS.add(port);
+        }
+    }
+
+    public static void unprotectLocalPort(int port) {
+        PROTECTED_LOCAL_PORTS.remove(port);
+    }
+
+    /** 登记额外需禁止沙箱子进程读取的宿主敏感文件或目录（如自定义数据目录或桌面端点）。 */
+    public static void registerSensitivePath(Path path) {
+        if (path != null) {
+            REGISTERED_SENSITIVE_PATHS.add(real(path));
+        }
+    }
+
+    public static void unregisterSensitivePath(Path path) {
+        if (path != null) {
+            REGISTERED_SENSITIVE_PATHS.remove(real(path));
+        }
+    }
+
+    /** 当前需拦截回环访问的本机端口集合（含已登记的服务端口与运行中 Electron 桌面的 CDP/控制端口）。 */
+    public static Set<Integer> protectedLocalPorts() {
+        Set<Integer> ports = new LinkedHashSet<>(PROTECTED_LOCAL_PORTS);
+        for (Path endpoint : desktopEndpointCandidates()) {
+            readDesktopPorts(endpoint, ports);
+        }
+        return Set.copyOf(ports);
+    }
+
     public static Launch wrap(List<String> command, Path workspace) {
         return wrap(command, workspace, List.of());
     }
 
-    /** @param extraWritable 同一项目关联的其他目录：与工作区一样可写，{@code .git} 元数据仍只读 */
+    /** @param extraWritable 同一项目关联的其他目录：与工作区一样可写，{@code .git}/{@code .pilot} 元数据仍只读 */
     public static Launch wrap(List<String> command, Path workspace, List<Path> extraWritable) {
         return wrap(command, workspace, Family.current(), networkAllowed(), extraWritable);
     }
@@ -71,10 +117,13 @@ public final class OsSandbox {
         Path root = real(workspace);
         List<Path> writable = writableRoots(root, family, extraWritable);
         List<Path> locked = protectedWrites(root, extraWritable);
+        List<Path> projectRoots = RealPaths.visible(root, extraWritable, false);
+        List<Path> sensitiveReads = protectedReads(projectRoots);
+        Set<Integer> blockedPorts = protectedLocalPorts();
         return switch (family) {
-            case MAC -> mac(command, root, writable, locked, network);
-            case LINUX -> linux(command, root, writable, locked, network);
-            case WINDOWS -> windows(command, root, writable);
+            case MAC -> mac(command, root, writable, locked, sensitiveReads, blockedPorts, network);
+            case LINUX -> linux(command, root, writable, locked, sensitiveReads, network);
+            case WINDOWS -> windows(command, root, writable, locked);
         };
     }
 
@@ -95,12 +144,12 @@ public final class OsSandbox {
     }
 
     private static Launch mac(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
-        boolean network) {
+        List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network) {
         Path sandboxExec = Path.of("/usr/bin/sandbox-exec");
         if (!Files.isExecutable(sandboxExec)) {
             return new Launch(List.copyOf(command), "隔离：未启用（找不到 /usr/bin/sandbox-exec，命令在本机执行）", false);
         }
-        String profile = seatbeltProfile(writable, locked, network);
+        String profile = seatbeltProfile(writable, locked, sensitiveReads, blockedPorts, network);
         Path file;
         try {
             file = profileFile(profile);
@@ -120,9 +169,13 @@ public final class OsSandbox {
      * Windows 写入限制。没有配置运行器时在本机执行并标明未隔离，和 macOS/Linux 找不到沙箱工具时一致；
      * 配置了运行器但探测失败时返回空命令，调用方不得启动。
      * 运行器参数：{@code --probe} 只建令牌；正式启动再带 {@code --workspace}、{@code --temp}、
-     * 若干 {@code --write} 和命令。
+     * 若干 {@code --write}、{@code --deny} 和命令。
      */
     static Launch windows(List<String> command, Path workspace, List<Path> writable) {
+        return windows(command, workspace, writable, List.of());
+    }
+
+    static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked) {
         Path runner = windowsRunner();
         if (runner == null) {
             return new Launch(List.copyOf(command), "隔离：未启用（Windows 受限令牌运行器未配置，命令在本机执行，写入不受限）", false);
@@ -150,6 +203,12 @@ public final class OsSandbox {
         for (Path root : windowsWriteRoots(writable, workspace)) {
             argv.add("--write");
             argv.add(root.toString());
+        }
+        for (Path deny : locked) {
+            if (Files.exists(deny)) {
+                argv.add("--deny");
+                argv.add(deny.toString());
+            }
         }
         argv.add("--");
         argv.addAll(command);
@@ -220,26 +279,38 @@ public final class OsSandbox {
     }
 
     private static Launch linux(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
-        boolean network) {
+        List<Path> sensitiveReads, boolean network) {
         Path bwrap = findBwrap(workspace);
         if (bwrap == null) {
             return new Launch(List.copyOf(command), "隔离：未启用（找不到 bwrap，命令在本机执行。安装 bubblewrap 后才会限制文件系统）", false);
         }
-        return new Launch(bwrapCommand(bwrap, writable, locked, network, command), label("Linux bubblewrap", network),
-            true);
+        return new Launch(bwrapCommand(bwrap, writable, locked, sensitiveReads, network, command),
+            label("Linux bubblewrap", network), true);
     }
 
     static String seatbeltProfile(List<Path> writable, List<Path> locked, boolean network) {
+        return seatbeltProfile(writable, locked, protectedReads(writable), protectedLocalPorts(), network);
+    }
+
+    static String seatbeltProfile(List<Path> writable, List<Path> locked, List<Path> sensitiveReads,
+        Set<Integer> blockedPorts, boolean network) {
         Path profileDir = profileDirectory();
         StringBuilder profile = new StringBuilder();
         profile.append("(version 1)\n(deny default)\n");
         profile.append("(allow file-read*)\n(allow file-read-metadata)\n");
+        for (Path secret : sensitiveReads) {
+            profile.append("(deny file-read* (subpath \"").append(escape(secret)).append("\"))\n");
+        }
         for (Path root : writable) {
             profile.append("(allow file-write* (subpath \"").append(escape(root)).append("\"))\n");
         }
 
         profile.append("(allow process*)\n(allow signal)\n(allow sysctl-read)\n");
-        profile.append("(allow mach*)\n(allow ipc-posix*)\n");
+        profile.append("(allow mach*)\n");
+        for (String service : DENIED_MAC_MACH_SERVICES) {
+            profile.append("(deny mach-lookup (global-name \"").append(service).append("\"))\n");
+        }
+        profile.append("(allow ipc-posix*)\n");
         profile.append("(allow file-ioctl)\n(allow file-map-executable)\n(allow system-socket)\n");
         // git、编译器会用读写方式打开这些设备。不放行时 git status 会报 Operation not permitted。
         for (String device : List.of("/dev/null", "/dev/zero", "/dev/urandom", "/dev/random", "/dev/tty",
@@ -251,12 +322,24 @@ public final class OsSandbox {
             profile.append("(deny file-write* (subpath \"").append(escape(path)).append("\"))\n");
         }
         profile.append("(deny file-write* (subpath \"").append(escape(profileDir)).append("\"))\n");
-        profile.append(network ? "(allow network*)\n" : "(deny network*)\n");
+        if (network) {
+            profile.append("(allow network*)\n");
+            for (int port : blockedPorts) {
+                profile.append("(deny network-outbound (remote ip \"localhost:").append(port).append("\"))\n");
+            }
+        } else {
+            profile.append("(deny network*)\n");
+        }
         return profile.toString();
     }
 
     static List<String> bwrapCommand(Path bwrap, List<Path> writable, List<Path> locked, boolean network,
         List<String> command) {
+        return bwrapCommand(bwrap, writable, locked, List.of(), network, command);
+    }
+
+    static List<String> bwrapCommand(Path bwrap, List<Path> writable, List<Path> locked, List<Path> sensitiveReads,
+        boolean network, List<String> command) {
         List<String> argv = new ArrayList<>();
         argv.add(bwrap.toString());
         argv.add("--die-with-parent");
@@ -271,18 +354,38 @@ public final class OsSandbox {
             argv.add(root.toString());
             argv.add(root.toString());
         }
+        List<Path> maskedDirs = new ArrayList<>();
+        for (Path secret : sensitiveReads) {
+            if (Files.isDirectory(secret) && maskedDirs.stream().noneMatch(secret::startsWith)) {
+                argv.add("--tmpfs");
+                argv.add(secret.toString());
+                argv.add("--remount-ro");
+                argv.add(secret.toString());
+                maskedDirs.add(secret);
+            }
+        }
+        for (Path secret : sensitiveReads) {
+            if (Files.isRegularFile(secret) && maskedDirs.stream().noneMatch(secret::startsWith)) {
+                argv.add("--ro-bind");
+                argv.add("/dev/null");
+                argv.add(secret.toString());
+            }
+        }
         for (Path path : locked) {
             if (Files.exists(path)) {
                 argv.add("--ro-bind");
                 argv.add(path.toString());
                 argv.add(path.toString());
-            } else if ("hooks".equals(path.getFileName() == null ? "" : path.getFileName().toString())
-                && path.getParent() != null && Files.isDirectory(path.getParent())) {
-                // .git/hooks 尚未创建时用只读空 tmpfs 占位，防止沙箱内新建恶意 Git hook。
-                argv.add("--tmpfs");
-                argv.add(path.toString());
-                argv.add("--remount-ro");
-                argv.add(path.toString());
+            } else {
+                String name = path.getFileName() == null ? "" : path.getFileName().toString();
+                if (("hooks".equals(name) || "info".equals(name)) && path.getParent() != null
+                    && Files.isDirectory(path.getParent())) {
+                    // .git/hooks 或 .git/info 尚未创建时用只读空 tmpfs 占位，防止沙箱内新建恶意 Git hook。
+                    argv.add("--tmpfs");
+                    argv.add(path.toString());
+                    argv.add("--remount-ro");
+                    argv.add(path.toString());
+                }
             }
         }
         if (!network) {
@@ -330,18 +433,28 @@ public final class OsSandbox {
         return protectedWrites(workspace, List.of());
     }
 
-    /** 每个可见根的 git 元数据都只读：多挂一个目录不能连带放开它的 hooks 和配置。 */
+    /** 每个可见根的 git 元数据（含 worktree commondir）、.pilot 目录与 .mcp.json 均保持只读。 */
     static List<Path> protectedWrites(Path workspace, List<Path> extraWritable) {
         List<Path> visible = RealPaths.visible(real(workspace), extraWritable, false);
-        List<Path> locked = new ArrayList<>();
+        Set<Path> locked = new LinkedHashSet<>();
         for (Path path : visible) {
+            locked.add(path.resolve(".pilot"));
+            locked.add(path.resolve(".mcp.json"));
             Path git = path.resolve(".git");
             if (Files.isRegularFile(git)) {
                 try {
                     String pointer = Files.readString(git, StandardCharsets.UTF_8).strip();
                     if (pointer.startsWith("gitdir:")) {
-                        addGitLocks(locked,
-                            git.getParent().resolve(pointer.substring("gitdir:".length()).strip()).normalize());
+                        Path gitDir =
+                            real(git.getParent().resolve(pointer.substring("gitdir:".length()).strip()).normalize());
+                        addGitLocks(locked, gitDir);
+                        Path commonDirFile = gitDir.resolve("commondir");
+                        if (Files.isRegularFile(commonDirFile)) {
+                            String commonRel = Files.readString(commonDirFile, StandardCharsets.UTF_8).strip();
+                            if (!commonRel.isEmpty()) {
+                                addGitLocks(locked, real(gitDir.resolve(commonRel).normalize()));
+                            }
+                        }
                         continue;
                     }
                 } catch (IOException ignored) {
@@ -353,14 +466,105 @@ public final class OsSandbox {
         return List.copyOf(locked);
     }
 
-    private static void addGitLocks(List<Path> locked, Path git) {
+    /** 屏蔽宿主敏感凭据目录与 Pilot 自身敏感运行态文件，防止沙箱内脚本读盘窃取或读取桌面控制令牌。 */
+    static List<Path> protectedReads(List<Path> writable) {
+        Set<Path> candidates = new LinkedHashSet<>();
+        String homeText = System.getProperty("user.home", "");
+        if (!homeText.isBlank()) {
+            Path home = real(Path.of(homeText));
+            for (String sub : SENSITIVE_HOME_SUBPATHS) {
+                candidates.add(real(home.resolve(sub)));
+            }
+        }
+        String dataDir = System.getProperty("pilot.data.dir", "");
+        if (dataDir.isBlank()) {
+            dataDir = System.getenv("PILOT_DATA_DIR");
+        }
+        if (dataDir != null && !dataDir.isBlank()) {
+            Path dir = real(Path.of(dataDir));
+            candidates.add(real(dir.resolve("run")));
+            candidates.add(real(dir.resolve("pilot.db")));
+            candidates.add(real(dir.resolve("pilot.db-wal")));
+            candidates.add(real(dir.resolve("pilot.db-shm")));
+        }
+        candidates.addAll(desktopEndpointCandidates());
+        candidates.addAll(REGISTERED_SENSITIVE_PATHS);
+        List<Path> result = new ArrayList<>();
+        for (Path candidate : candidates) {
+            if (!overlapsWritable(candidate, writable)) {
+                result.add(candidate);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private static boolean hasAncestor(Path candidate, List<Path> ancestors) {
+        for (Path dir : ancestors) {
+            if (candidate.startsWith(dir)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean overlapsWritable(Path candidate, List<Path> workspaceRoots) {
+        for (Path root : workspaceRoots) {
+            if (root.startsWith(candidate) || candidate.startsWith(root)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<Path> desktopEndpointCandidates() {
+        Set<Path> files = new LinkedHashSet<>();
+        String explicit = System.getenv("PILOT_DESKTOP_ENDPOINT");
+        if (explicit != null && !explicit.isBlank()) {
+            files.add(real(Path.of(explicit)));
+        }
+        String browserHome = System.getenv("PILOT_BROWSER_HOME");
+        if (browserHome != null && !browserHome.isBlank()) {
+            files.add(real(Path.of(browserHome).resolve("desktop-browser.json")));
+        }
+        String home = System.getProperty("user.home", "");
+        if (!home.isBlank()) {
+            files.add(real(Path.of(home).resolve(".pilot").resolve("run").resolve("desktop-browser.json")));
+        }
+        if (HostOs.isWindows()) {
+            String localAppData = System.getenv("LOCALAPPDATA");
+            if (localAppData != null && !localAppData.isBlank()) {
+                files.add(real(Path.of(localAppData).resolve("Pilot").resolve("run").resolve("desktop-browser.json")));
+            }
+        }
+        return List.copyOf(files);
+    }
+
+    private static void readDesktopPorts(Path endpoint, Set<Integer> out) {
+        if (endpoint == null || !Files.isRegularFile(endpoint)) {
+            return;
+        }
+        try {
+            String json = Files.readString(endpoint, StandardCharsets.UTF_8);
+            Matcher matcher = DESKTOP_PORT_JSON.matcher(json);
+            while (matcher.find()) {
+                int port = Integer.parseInt(matcher.group(1));
+                if (port > 0 && port <= 65535) {
+                    out.add(port);
+                }
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Ignore unreadable or partially written endpoint files.
+        }
+    }
+
+    private static void addGitLocks(Set<Path> locked, Path git) {
         locked.add(git.resolve("config"));
         locked.add(git.resolve("hooks"));
         locked.add(git.resolve("info"));
     }
 
     private static String label(String backend, boolean network) {
-        return "隔离：已隔离，" + backend + "（工作区可写，构建缓存可写，.git 配置只读，网络" + (network ? "允许" : "关闭") + "）";
+        return "隔离：已隔离，" + backend + "（工作区可写，构建缓存可写，.git/.pilot 只读，敏感凭据拒读，网络" + (network ? "允许" : "关闭") + "）";
     }
 
     private static Path findBwrap(Path workspace) {

@@ -49,6 +49,7 @@ import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.ConversationRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.security.LocalControlGuard;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
@@ -236,6 +237,9 @@ class SessionApiTest {
 
     @Autowired
     private MockMvc mvc;
+
+    @Autowired
+    private LocalControlGuard localControlGuard;
 
     @Autowired
     private ObjectMapper json;
@@ -744,10 +748,15 @@ class SessionApiTest {
     /** 权限档位要能在运行时切换，改完立刻反映到 health，不需要重启。 */
     @Test
     void switchesPermissionModeAtRuntime() throws Exception {
+        // 无会话令牌直接提权必须被拒绝
+        mvc.perform(
+            put("/api/settings/permission-mode").contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"AUTO\"}"))
+            .andExpect(status().isForbidden());
         try {
-            mvc.perform(put("/api/settings/permission-mode").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"mode\":\"AUTO_EDIT\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.permissionMode").value("AUTO_EDIT"));
+            mvc.perform(
+                put("/api/settings/permission-mode").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"AUTO_EDIT\"}"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.permissionMode").value("AUTO_EDIT"));
 
             mvc.perform(get("/api/health")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.permissionMode").value("AUTO_EDIT"));
@@ -756,15 +765,18 @@ class SessionApiTest {
                 .andExpect(jsonPath("$.permissionMode").value("AUTO_EDIT"))
                 .andExpect(jsonPath("$.permissionModes").isArray());
         } finally {
-            mvc.perform(put("/api/settings/permission-mode").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"mode\":\"READ_ONLY\"}")).andExpect(status().isOk());
+            mvc.perform(
+                put("/api/settings/permission-mode").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+                    .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"READ_ONLY\"}"))
+                .andExpect(status().isOk());
         }
     }
 
     @Test
     void rejectsUnknownPermissionMode() throws Exception {
         mvc.perform(
-            put("/api/settings/permission-mode").contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"ROOT\"}"))
+            put("/api/settings/permission-mode").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+                .contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"ROOT\"}"))
             .andExpect(status().isBadRequest());
     }
 

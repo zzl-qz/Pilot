@@ -35,6 +35,7 @@ import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.QuestionBroker;
+import com.pilot.server.security.LocalControlGuard;
 import com.pilot.server.session.question.QuestionController;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"pilot.store=memory"})
@@ -70,6 +71,8 @@ class InteractionControllerTest {
     SessionService sessions;
     @Autowired
     QuestionController questionController;
+    @Autowired
+    LocalControlGuard localControlGuard;
 
     @Test
     void snapshotAndQuestionSessionOwnershipWork() throws Exception {
@@ -162,9 +165,17 @@ class InteractionControllerTest {
         var decision = approvals.register("ses_http", "call_http_reject", "run_command", "npm install",
             Map.of("command", "npm install"));
         try (HttpClient client = HttpClient.newHttpClient()) {
+            HttpRequest unauthenticated =
+                HttpRequest.newBuilder().uri(URI.create("http://127.0.0.1:" + port + "/api/approvals/call_http_reject"))
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString("{\"approved\":true}")).build();
+            assertEquals(403, client.send(unauthenticated, HttpResponse.BodyHandlers.ofString()).statusCode(),
+                "缺少本机控制面会话令牌的审批自批请求必须被拒绝");
+
             HttpRequest request =
                 HttpRequest.newBuilder().uri(URI.create("http://127.0.0.1:" + port + "/api/approvals/call_http_reject"))
                     .header("Content-Type", "application/json")
+                    .header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
                     .POST(HttpRequest.BodyPublishers.ofString("{\"approved\":false,\"reason\":\"请改用 pnpm\"}")).build();
             HttpResponse<String> response = client.send(request, HttpResponse.BodyHandlers.ofString());
             assertEquals(200, response.statusCode());
