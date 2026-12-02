@@ -1,5 +1,11 @@
 package com.pilot.core.model;
 
+import java.awt.Color;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -16,6 +22,7 @@ import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -25,6 +32,12 @@ import java.util.function.Consumer;
 import java.util.function.ToLongFunction;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import javax.imageio.IIOImage;
+import javax.imageio.ImageIO;
+import javax.imageio.ImageWriteParam;
+import javax.imageio.ImageWriter;
+import javax.imageio.stream.MemoryCacheImageOutputStream;
 
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.message.Attachment;
@@ -181,9 +194,112 @@ final class ModelHttp {
             return toObjectMap(mapper, parsed);
         } catch (ModelClientException e) {
             throw e;
-        } catch (RuntimeException e) {
-            throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用参数不是合法 JSON：" + snippet(raw), e);
+        } catch (RuntimeException primaryFailure) {
+            String repaired = repairToolJson(raw);
+            if (repaired != null) {
+                try {
+                    JsonNode parsed = mapper.readTree(repaired);
+                    if (parsed != null && parsed.isObject()) {
+                        return toObjectMap(mapper, parsed);
+                    }
+                } catch (RuntimeException ignored) {
+                }
+            }
+            throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL, "工具调用参数不是合法 JSON：" + snippet(raw),
+                primaryFailure);
         }
+    }
+
+    /** 宽容清理本地/小模型常见格式瑕疵：外层 Markdown 代码块、对象/数组尾逗号及闭合括号后的多余说明文本。 */
+    static String repairToolJson(String raw) {
+        if (raw == null) {
+            return null;
+        }
+        String text = raw.strip();
+        if (text.startsWith("```")) {
+            int nl = text.indexOf('\n');
+            if (nl > 0) {
+                text = text.substring(nl + 1).strip();
+                if (text.endsWith("```")) {
+                    text = text.substring(0, text.length() - 3).strip();
+                }
+            }
+        }
+        String extracted = extractBalancedJsonObject(text);
+        if (extracted == null) {
+            return null;
+        }
+        return stripTrailingCommas(extracted);
+    }
+
+    private static String extractBalancedJsonObject(String text) {
+        int start = text.indexOf('{');
+        if (start < 0) {
+            return null;
+        }
+        int depth = 0;
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = start; i < text.length(); i++) {
+            char c = text.charAt(i);
+            if (inString) {
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+            } else if (c == '{') {
+                depth++;
+            } else if (c == '}') {
+                depth--;
+                if (depth == 0) {
+                    return text.substring(start, i + 1);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static String stripTrailingCommas(String json) {
+        StringBuilder out = new StringBuilder(json.length());
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 0; i < json.length(); i++) {
+            char c = json.charAt(i);
+            if (inString) {
+                out.append(c);
+                if (escaped) {
+                    escaped = false;
+                } else if (c == '\\') {
+                    escaped = true;
+                } else if (c == '"') {
+                    inString = false;
+                }
+                continue;
+            }
+            if (c == '"') {
+                inString = true;
+                out.append(c);
+                continue;
+            }
+            if (c == ',') {
+                int j = i + 1;
+                while (j < json.length() && Character.isWhitespace(json.charAt(j))) {
+                    j++;
+                }
+                if (j < json.length() && (json.charAt(j) == '}' || json.charAt(j) == ']')) {
+                    continue;
+                }
+            }
+            out.append(c);
+        }
+        return out.toString();
     }
 
     static Map<String, Object> parseToolArgs(ObjectMapper mapper, JsonNode node) {
@@ -252,17 +368,106 @@ final class ModelHttp {
         return List.copyOf(parts);
     }
 
-    /** 图片文件丢失时降级为文字占位，不能让整段历史发不出去。 */
-    private static ContentPart imagePart(Attachment image) {
+    /**
+     * 单图内联原始字节软上限（约 3.5 MiB -> Base64 约 4.67 MiB），避免高分辨率截图触发 Anthropic 5 MiB 400 硬拒。
+     */
+    static final int MAX_INLINE_IMAGE_BYTES = 3_500_000;
+    static final int HARD_MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+    private static final int[] IMAGE_SCALE_DIMENSIONS = {2048, 1536, 1024, 768};
+    private static final float[] IMAGE_JPEG_QUALITIES = {0.82f, 0.72f, 0.60f, 0.50f};
+
+    /** 图片文件丢失时降级为文字占位；超大图片自动缩放压缩为 JPEG，避免整段历史发不出去。 */
+    static ContentPart imagePart(Attachment image) {
+        return imagePart(image, MAX_INLINE_IMAGE_BYTES, HARD_MAX_IMAGE_BYTES);
+    }
+
+    static ContentPart imagePart(Attachment image, int softLimitBytes, int hardLimitBytes) {
         Path path = Path.of(image.path());
         if (!Files.isRegularFile(path)) {
             return new TextPart("[图片已不存在：" + image.name() + "]");
         }
         try {
             byte[] bytes = Files.readAllBytes(path);
-            return new ImagePart(image.mimeType(), Base64.getEncoder().encodeToString(bytes));
+            if (bytes.length <= softLimitBytes) {
+                return new ImagePart(image.mimeType(), Base64.getEncoder().encodeToString(bytes));
+            }
+            byte[] compressed = compressLargeImage(bytes, softLimitBytes);
+            if (compressed != null && compressed.length <= hardLimitBytes) {
+                return new ImagePart("image/jpeg", Base64.getEncoder().encodeToString(compressed));
+            }
+            if (bytes.length <= hardLimitBytes) {
+                return new ImagePart(image.mimeType(), Base64.getEncoder().encodeToString(bytes));
+            }
+            return new TextPart("[图片超过单图大小上限且无法自动压缩：" + image.name() + "]");
         } catch (IOException e) {
             throw new ModelClientException(ModelFailureKind.PERMANENT, "读取图片附件失败：" + image.name(), e);
+        }
+    }
+
+    private static byte[] compressLargeImage(byte[] rawBytes, int targetBytes) {
+        try {
+            BufferedImage source = ImageIO.read(new ByteArrayInputStream(rawBytes));
+            if (source == null || source.getWidth() <= 0 || source.getHeight() <= 0) {
+                return null;
+            }
+            byte[] best = null;
+            for (int i = 0; i < IMAGE_SCALE_DIMENSIONS.length; i++) {
+                int maxDim = IMAGE_SCALE_DIMENSIONS[i];
+                BufferedImage scaled = scaleToRgb(source, maxDim);
+                byte[] jpeg = encodeJpeg(scaled, IMAGE_JPEG_QUALITIES[i]);
+                if (jpeg != null) {
+                    if (best == null || jpeg.length < best.length) {
+                        best = jpeg;
+                    }
+                    if (jpeg.length <= targetBytes) {
+                        return jpeg;
+                    }
+                }
+            }
+            return best;
+        } catch (IOException | RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private static BufferedImage scaleToRgb(BufferedImage source, int maxDimension) {
+        int width = source.getWidth();
+        int height = source.getHeight();
+        double ratio = Math.min(1.0, (double)maxDimension / Math.max(width, height));
+        int targetWidth = Math.max(1, (int)Math.round(width * ratio));
+        int targetHeight = Math.max(1, (int)Math.round(height * ratio));
+        BufferedImage rgb = new BufferedImage(targetWidth, targetHeight, BufferedImage.TYPE_INT_RGB);
+        Graphics2D g = rgb.createGraphics();
+        try {
+            g.setColor(Color.WHITE);
+            g.fillRect(0, 0, targetWidth, targetHeight);
+            g.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+            g.drawImage(source, 0, 0, targetWidth, targetHeight, null);
+        } finally {
+            g.dispose();
+        }
+        return rgb;
+    }
+
+    private static byte[] encodeJpeg(BufferedImage image, float quality) throws IOException {
+        Iterator<ImageWriter> writers = ImageIO.getImageWritersByFormatName("jpeg");
+        if (!writers.hasNext()) {
+            return null;
+        }
+        ImageWriter writer = writers.next();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (MemoryCacheImageOutputStream stream = new MemoryCacheImageOutputStream(out)) {
+            writer.setOutput(stream);
+            ImageWriteParam param = writer.getDefaultWriteParam();
+            if (param.canWriteCompressed()) {
+                param.setCompressionMode(ImageWriteParam.MODE_EXPLICIT);
+                param.setCompressionQuality(quality);
+            }
+            writer.write(null, new IIOImage(image, null, null), param);
+            stream.flush();
+            return out.toByteArray();
+        } finally {
+            writer.dispose();
         }
     }
 

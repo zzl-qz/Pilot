@@ -697,16 +697,30 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             return List.of();
         }
         ArrayList<ToolCall> calls = new ArrayList<ToolCall>();
+        java.util.Set<String> usedIds = new java.util.HashSet<>();
+        int ordinal = 0;
         for (JsonNode item : node) {
-            String callId = ModelHttp.text(item.get("id"));
+            ordinal++;
+            String callId = ModelHttp.text(item.get("id")).strip();
             JsonNode function = item.get("function");
-            String name = function == null ? "" : ModelHttp.text(function.get("name"));
-            if (callId.isBlank() || name.isBlank()) {
-                throw new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_call 缺少 id 或 function.name");
+            String name = function == null ? "" : ModelHttp.text(function.get("name")).strip();
+            if (name.isBlank()) {
+                throw new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_call 缺少 function.name");
             }
-            calls.add(new ToolCall(callId, name, ModelHttp.parseToolArgs(objectMapper, function.get("arguments"))));
+            String resolvedId = uniqueCallId(callId, name, ordinal, usedIds);
+            calls.add(new ToolCall(resolvedId, name, ModelHttp.parseToolArgs(objectMapper, function.get("arguments"))));
         }
         return List.copyOf(calls);
+    }
+
+    private static String uniqueCallId(String rawId, String name, int ordinal, java.util.Set<String> usedIds) {
+        String base = rawId == null || rawId.isBlank() ? "call_" + ordinal + "_" + name : rawId;
+        String candidate = base;
+        int suffix = 2;
+        while (!usedIds.add(candidate)) {
+            candidate = base + "_" + suffix++;
+        }
+        return candidate;
     }
 
     private ModelUsage usage(JsonNode node, List<Message> messages, String content, List<ToolCall> calls) {
@@ -862,13 +876,25 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 reasoning.append(piece);
                 ModelHttp.emit(reasoningDelta, piece);
             });
-            List<ToolCall> calls = !usable(finishReason) ? List.of() : toolParts.values().stream().map(part -> {
-                if (part.id.isBlank() || part.name.isBlank()) {
-                    throw new ModelClientException(ModelFailureKind.PERMANENT, "流式 tool_call 缺少 id 或 function.name");
+            List<ToolCall> calls;
+            if (!usable(finishReason)) {
+                calls = List.of();
+            } else {
+                java.util.Set<String> usedIds = new java.util.HashSet<>();
+                ArrayList<ToolCall> built = new ArrayList<>(toolParts.size());
+                int ordinal = 0;
+                for (StreamToolPart part : toolParts.values()) {
+                    ordinal++;
+                    String name = part.name.strip();
+                    if (name.isBlank()) {
+                        throw new ModelClientException(ModelFailureKind.PERMANENT, "流式 tool_call 缺少 function.name");
+                    }
+                    String resolvedId = uniqueCallId(part.id.strip(), name, ordinal, usedIds);
+                    built.add(new ToolCall(resolvedId, name,
+                        ModelHttp.parseToolArgs(objectMapper, part.arguments.toString())));
                 }
-                return new ToolCall(part.id, part.name,
-                    ModelHttp.parseToolArgs(objectMapper, part.arguments.toString()));
-            }).toList();
+                calls = List.copyOf(built);
+            }
             ModelUsage finalUsage =
                 reportedUsage != null ? reportedUsage : estimatedUsage(messages, content.toString(), calls);
             return new ModelResponse(content.toString(), calls, finalUsage, finishReason, reasoning.toString());

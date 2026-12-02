@@ -279,9 +279,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             throw new ModelClientException(ModelFailureKind.PERMANENT,
                 "模型响应缺少 content：" + ModelHttp.snippet(root.toString()));
         }
-        if ("pause_turn".equals(root.path("stop_reason").asString())) {
-            throw new NativeToolRejectedException("原生工具需要分段续传，当前自动切回 Pilot 工具");
-        }
         ModelResponse.FinishReason reason = finishReason(ModelHttp.text(root.get("stop_reason")));
         StringBuilder text = new StringBuilder();
         List<Map<String, Object>> thinkingBlocks = new ArrayList<>();
@@ -328,7 +325,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
 
     private static ModelResponse.FinishReason finishReason(String stopReason) {
         return switch (stopReason == null ? "" : stopReason) {
-            case "max_tokens", "model_context_window_exceeded" -> ModelResponse.FinishReason.LENGTH;
+            case "max_tokens", "model_context_window_exceeded", "pause_turn" -> ModelResponse.FinishReason.LENGTH;
             case "tool_use" -> ModelResponse.FinishReason.TOOL_CALLS;
             case "end_turn", "stop_sequence" -> ModelResponse.FinishReason.STOP;
             case "refusal" -> ModelResponse.FinishReason.CONTENT_FILTER;
@@ -886,9 +883,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         }
 
         ModelResponse finish() {
-            if ("pause_turn".equals(stopReason)) {
-                throw new NativeToolRejectedException("原生工具需要分段续传，当前自动切回 Pilot 工具");
-            }
             ModelResponse.FinishReason reason = finishReason(stopReason);
             List<ToolCall> calls = parseStreamToolCalls(reason);
             int beforeCitations = text.length();

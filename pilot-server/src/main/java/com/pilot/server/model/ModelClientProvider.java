@@ -1,11 +1,14 @@
 package com.pilot.server.model;
 
+import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Supplier;
 
 import com.pilot.core.loop.ModelRetryPolicy;
 import com.pilot.core.message.Message;
@@ -29,11 +32,15 @@ import lombok.extern.slf4j.Slf4j;
  */
 @Slf4j
 public final class ModelClientProvider implements ModelClient {
+    static final Duration DEFAULT_FAILBACK_COOLDOWN = Duration.ofMinutes(3);
+
     private final ModelSettings settings;
     private final Function<ModelSettings.Snapshot, ModelClient> factory;
     private final java.util.function.Supplier<String> revision;
     private volatile Function<ModelSettings.Snapshot, Optional<ModelProfileStore.FallbackTarget>> fallbackResolver =
         ignored -> Optional.empty();
+    private volatile Clock clock = Clock.systemUTC();
+    private volatile Duration failbackCooldown = DEFAULT_FAILBACK_COOLDOWN;
 
     /** 配置与对应客户端一次性发布，避免并发读取时把新配置和旧客户端配在一起。 */
     private record AppliedClient(ModelSettings.Snapshot settings, String revision, ModelClient client) {
@@ -106,21 +113,34 @@ public final class ModelClientProvider implements ModelClient {
         return this;
     }
 
-    /**
-     * 为单次运行创建支持自动故障转移的客户端包装：正常时随主配置热更新，
-     * 触发限流/额度耗尽/服务故障且配置了备用预设时，仅在本次运行内切换到备用预设，不影响其他会话或全局主配置。
-     */
-    public ModelClient forRun() {
-        return new RunFailoverClient();
+    ModelClientProvider withFailbackPolicy(Clock clock, Duration cooldown) {
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+        this.failbackCooldown = Objects.requireNonNull(cooldown, "cooldown must not be null");
+        return this;
     }
 
-    /** 用当前端点和密钥换一个模型名。名字为空时仍用主模型。 */
+    /**
+     * 为单次运行创建支持自动故障转移与冷却期后自动回切主模型的客户端包装：正常时随主配置热更新，
+     * 触发限流/额度耗尽/服务故障且配置了备用预设时，仅在本次运行内切换到备用预设，不影响其他会话或全局主配置；
+     * 若故障属于临时限流/5xx/网络抖动，冷却期满后自动探测主模型健康并在恢复后无缝切回。
+     */
+    public ModelClient forRun() {
+        return new RunFailoverClient(this::snapshot);
+    }
+
+    /** 为子代理指定模型创建具备同样故障转移兜底能力的运行级客户端。 */
+    public ModelClient forRunModel(String model) {
+        ModelClient resolved = clientFor(model);
+        return new RunFailoverClient(() -> resolved);
+    }
+
+    /** 用当前端点和密钥换一个模型名。名字为空时仍用主模型；切换其他模型时不误拷主模型的显式窗口覆盖。 */
     public ModelClient clientFor(String model) {
         ModelSettings.Snapshot current = settings.snapshot();
         if (model == null || model.isBlank() || model.equals(current.model())) {
             return client();
         }
-        return factory.apply(current.withModel(model.strip()));
+        return factory.apply(current.withChildModel(model.strip()));
     }
 
     static boolean isFailoverEligible(Throwable failure) {
@@ -150,13 +170,37 @@ public final class ModelClientProvider implements ModelClient {
         return ModelFailureSignals.billingOrQuota(failure.getMessage());
     }
 
+    /** 仅临时故障（429/5xx/网络/超时）允许冷却后自动探测回切；认证/余额/模型不存在等永久故障不反复撞墙。 */
+    private static boolean isTransientFailbackEligible(Throwable failure) {
+        if (failure == null || ModelFailureSignals.billingOrQuota(failure.getMessage())) {
+            return false;
+        }
+        if (failure instanceof ModelClientException mce) {
+            int status = mce.statusCode();
+            if (status == 401 || status == 402 || status == 403 || status == 404) {
+                return false;
+            }
+        }
+        RuntimeException runtimeFailure = failure instanceof RuntimeException re ? re : new RuntimeException(failure);
+        ModelFailureKind kind = ModelRetryPolicy.classify(runtimeFailure);
+        return kind == ModelFailureKind.TRANSIENT || kind == ModelFailureKind.NETWORK
+            || kind == ModelFailureKind.INCOMPLETE;
+    }
+
     private final class RunFailoverClient implements ModelClient {
+        private final Supplier<ModelClient> primarySupplier;
         private volatile ModelClient backup;
+        private volatile boolean allowFailback;
+        private volatile long nextFailbackProbeMs;
+
+        RunFailoverClient(Supplier<ModelClient> primarySupplier) {
+            this.primarySupplier = primarySupplier;
+        }
 
         @Override
         public ModelClient snapshot() {
             ModelClient active = backup;
-            return active != null ? active : ModelClientProvider.this.snapshot();
+            return active != null ? active : primarySupplier.get();
         }
 
         @Override
@@ -195,25 +239,60 @@ public final class ModelClientProvider implements ModelClient {
             }
             ModelProfileStore.FallbackTarget target = resolved.get();
             backup = factory.apply(target.snapshot());
-            log.warn("主模型调用失败，本次运行自动故障转移至备用预设：name={} model={} endpoint={}", target.name(), target.snapshot().model(),
-                target.snapshot().endpoint());
+            allowFailback = isTransientFailbackEligible(failure);
+            nextFailbackProbeMs = clock.millis() + Math.max(0L, failbackCooldown.toMillis());
+            log.warn("主模型调用失败，本次运行自动故障转移至备用预设：name={} model={} endpoint={} allowFailback={}", target.name(),
+                target.snapshot().model(), target.snapshot().endpoint(), allowFailback);
             return target.name() + "（" + target.snapshot().model() + "）";
         }
 
         @Override
         public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
-            return snapshot().chat(messages, tools);
+            return callWithOptionalFailback(client -> client.chat(messages, tools));
         }
 
         @Override
         public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text) {
-            return snapshot().chat(messages, tools, text);
+            return callWithOptionalFailback(client -> client.chat(messages, tools, text));
         }
 
         @Override
         public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> text,
             Consumer<String> reasoning) {
-            return snapshot().chat(messages, tools, text, reasoning);
+            return callWithOptionalFailback(client -> client.chat(messages, tools, text, reasoning));
+        }
+
+        private ModelResponse callWithOptionalFailback(Function<ModelClient, ModelResponse> invocation) {
+            ModelClient activeBackup = backup;
+            if (activeBackup == null) {
+                return invocation.apply(primarySupplier.get());
+            }
+            if (allowFailback && clock.millis() >= nextFailbackProbeMs) {
+                ModelClient primary = primarySupplier.get();
+                try {
+                    ModelResponse recovered = invocation.apply(primary);
+                    synchronized (this) {
+                        if (backup == activeBackup) {
+                            backup = null;
+                            allowFailback = false;
+                            log.info("主模型已恢复健康，本次运行自动切回主模型");
+                        }
+                    }
+                    return recovered;
+                } catch (RuntimeException probeFailure) {
+                    if (!isFailoverEligible(probeFailure)) {
+                        throw probeFailure;
+                    }
+                    synchronized (this) {
+                        if (backup == activeBackup) {
+                            allowFailback = isTransientFailbackEligible(probeFailure);
+                            nextFailbackProbeMs = clock.millis() + Math.max(0L, failbackCooldown.toMillis());
+                        }
+                    }
+                    log.debug("主模型冷却期探测仍未恢复，继续使用备用预设：{}", probeFailure.getMessage());
+                }
+            }
+            return invocation.apply(activeBackup);
         }
     }
 

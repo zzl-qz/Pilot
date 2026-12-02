@@ -546,6 +546,24 @@ class AnthropicMessagesModelClientTest {
             "省略 tools 时不能残余裸 tool_result 块触发 HTTP 400");
     }
 
+    @Test
+    void pauseTurnReturnsLengthWithoutBlacklistingNativeTools() throws IOException {
+        AtomicReference<String> captured = new AtomicReference<>();
+        String responseJson = """
+            {"stop_reason":"pause_turn","content":[{"type":"text","text":"已完成前半段检索"}]}
+            """;
+        HttpServer srv = server(captured, responseJson);
+        srv.start();
+        try {
+            ModelResponse response =
+                client(srv, Set.of(NativeCapability.WEB_SEARCH)).chat(List.of(Message.user("查一下规范")), List.of());
+            assertEquals(ModelResponse.FinishReason.LENGTH, response.finishReason());
+            assertEquals("已完成前半段检索", response.content());
+        } finally {
+            srv.stop(0);
+        }
+    }
+
     private static AnthropicMessagesModelClient client(HttpServer server, Set<NativeCapability> capabilities) {
         return new AnthropicMessagesModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1"), "key", "claude-test",

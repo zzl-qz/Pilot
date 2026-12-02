@@ -4,6 +4,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.awt.Color;
+import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
@@ -14,11 +16,14 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
+
+import javax.imageio.ImageIO;
 
 import org.junit.jupiter.api.Test;
 
@@ -867,6 +872,66 @@ class OpenAiCompatibleModelClientTest {
         } finally {
             server.stop(0);
         }
+    }
+
+    @Test
+    void repairsMalformedToolJsonSynthesizesMissingIdsAndDeduplicatesCallIds() throws IOException {
+        Map<String, Object> repaired = ModelHttp.parseToolArgs(json, "```json\n{\"path\":\"src/A.java\",}\n```\n说明文字");
+        assertEquals("src/A.java", repaired.get("path"));
+
+        String payload = """
+            {"choices":[{"finish_reason":"tool_calls","message":{"content":"","tool_calls":[
+              {"id":"","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"a.txt\\",}"}},
+              {"id":"dup_1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"b.txt\\"}"}},
+              {"id":"dup_1","type":"function","function":{"name":"read_file","arguments":"{\\"path\\":\\"c.txt\\"}"}}
+            ]}}]}
+            """;
+        HttpServer server = startServer(new AtomicReference<>(), 200, payload);
+        server.start();
+        try {
+            ModelResponse response = client(server).chat(List.of(Message.user("hi")), List.of());
+            assertEquals(3, response.toolCalls().size());
+            assertTrue(!response.toolCalls().get(0).callId().isBlank());
+            assertEquals("dup_1", response.toolCalls().get(1).callId());
+            assertEquals("dup_1_2", response.toolCalls().get(2).callId());
+            assertEquals("a.txt", response.toolCalls().get(0).args().get("path"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void compressesOversizedImageAndDegradesUncompressibleHugeImageGracefully(
+        @org.junit.jupiter.api.io.TempDir Path tempDir) throws IOException {
+        Path pngPath = tempDir.resolve("big.png");
+        BufferedImage image = new BufferedImage(1200, 900, BufferedImage.TYPE_INT_ARGB);
+        var g = image.createGraphics();
+        try {
+            g.setColor(Color.BLUE);
+            g.fillRect(0, 0, 1200, 900);
+            for (int i = 0; i < 600; i += 4) {
+                g.setColor(new Color((i * 37) % 255, (i * 19) % 255, (i * 73) % 255));
+                g.drawLine(i, 0, 1199 - i, 899);
+            }
+        } finally {
+            g.dispose();
+        }
+        ImageIO.write(image, "png", pngPath.toFile());
+        long rawSize = Files.size(pngPath);
+        assertTrue(rawSize > 20_000, "测试 PNG 应有足够体积");
+
+        var attachment = new Attachment("big.png", "image/png", pngPath.toString());
+        ModelHttp.ContentPart compressed = ModelHttp.imagePart(attachment, 15_000, 50_000);
+        assertTrue(compressed instanceof ModelHttp.ImagePart, "大图应自动缩放压缩为 JPEG");
+        ModelHttp.ImagePart imgPart = (ModelHttp.ImagePart)compressed;
+        assertEquals("image/jpeg", imgPart.mimeType());
+        assertTrue(Base64.getDecoder().decode(imgPart.base64()).length < rawSize);
+
+        Path corruptHuge = tempDir.resolve("corrupt.png");
+        Files.write(corruptHuge, new byte[2048]);
+        var corruptAtt = new Attachment("corrupt.png", "image/png", corruptHuge.toString());
+        ModelHttp.ContentPart degraded = ModelHttp.imagePart(corruptAtt, 512, 1024);
+        assertTrue(degraded instanceof ModelHttp.TextPart text && text.text().contains("超过单图大小上限"));
     }
 
     private static OpenAiCompatibleModelClient client(HttpServer server) {

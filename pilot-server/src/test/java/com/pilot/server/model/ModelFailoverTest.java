@@ -5,12 +5,19 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.junit.jupiter.api.Test;
 
@@ -179,6 +186,83 @@ class ModelFailoverTest {
             assertEquals(32_000L, runClient.capacity().contextTokens());
             assertEquals(4_000, runClient.capacity().outputTokens());
             assertEquals(16_000, settings.snapshot().capacity().outputTokens(), "故障转移后全局主模型容量保持不变");
+        } finally {
+            ModelCapacity.activate(null);
+        }
+    }
+
+    @Test
+    void recoversBackToPrimaryAfterTransientCooldownAndSupportsChildFailoverWithoutCopyingPrimaryWindow() {
+        SettingsStore store = memoryStore();
+        ModelSettings settings = new ModelSettings(
+            new ModelProperties("sk-primary", "https://free.example/v1", "primary-big", List.of()), store);
+        settings.updateWindow(200_000L, 32_000);
+        try {
+            ModelProfileStore profiles = new ModelProfileStore(store, settings, MAPPER);
+            String backupId = profiles.create(new ModelProfileStore.SaveRequest("备用", "http://127.0.0.1:11434/v1",
+                "backup-model", "", true, false, 32_000L, 4_000, "", false)).profiles().getFirst().id();
+            profiles.setFallback(backupId);
+
+            AtomicLong nowMs = new AtomicLong(1_000L);
+            Clock fakeClock = new Clock() {
+                @Override
+                public ZoneId getZone() {
+                    return ZoneOffset.UTC;
+                }
+
+                @Override
+                public Clock withZone(ZoneId zone) {
+                    return this;
+                }
+
+                @Override
+                public Instant instant() {
+                    return Instant.ofEpochMilli(nowMs.get());
+                }
+            };
+            AtomicBoolean primaryHealthy = new AtomicBoolean(false);
+            ModelClientProvider provider = new ModelClientProvider(settings, snap -> new ModelClient() {
+                @Override
+                public ModelCapacity capacity() {
+                    return snap.capacity();
+                }
+
+                @Override
+                public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                    if ("backup-model".equals(snap.model())) {
+                        return new ModelResponse("from-backup", List.of(), ModelUsage.unknown(),
+                            ModelResponse.FinishReason.STOP);
+                    }
+                    if (!primaryHealthy.get()) {
+                        throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, 0L, "rate_limit");
+                    }
+                    return new ModelResponse("from-" + snap.model(), List.of(), ModelUsage.unknown(),
+                        ModelResponse.FinishReason.STOP);
+                }
+            }).withFallback(profiles::fallbackTarget).withFailbackPolicy(fakeClock, Duration.ofSeconds(30));
+
+            ModelClient runClient = provider.forRun();
+            assertFalse(runClient
+                .failover(ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, 0L, "rate_limit")).isBlank());
+            assertEquals("from-backup", runClient.chat(List.of(Message.user("1")), List.of()).content());
+
+            // 冷却期未到继续走备用
+            primaryHealthy.set(true);
+            nowMs.addAndGet(10_000L);
+            assertEquals("from-backup", runClient.chat(List.of(Message.user("2")), List.of()).content());
+
+            // 冷却期满后自动探测并切回主模型
+            nowMs.addAndGet(25_000L);
+            assertEquals("from-primary-big", runClient.chat(List.of(Message.user("3")), List.of()).content());
+
+            // 子模型路由不盲目拷贝主模型的 200K/32K 显式窗口覆盖，且支持故障转移
+            ModelClient childRun = provider.forRunModel("deepseek-chat");
+            assertEquals(ModelCapacity.configured().outputTokens(), childRun.capacity().outputTokens(),
+                "异构子模型不应直接套用主模型的 32K 输出覆盖");
+            assertFalse(
+                childRun.failover(ModelClientException.httpError(ModelFailureKind.TRANSIENT, 503, 0L, "unavailable"))
+                    .isBlank());
+            assertEquals("from-backup", childRun.chat(List.of(Message.user("4")), List.of()).content());
         } finally {
             ModelCapacity.activate(null);
         }

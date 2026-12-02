@@ -271,7 +271,7 @@ public final class AgentRunPreparation {
             return null;
         }
         Map<String, ModelClient> routed = new ConcurrentHashMap<>();
-        return model -> routed.computeIfAbsent(model.strip(), name -> new MeteredModelClient(provider.clientFor(name),
+        return model -> routed.computeIfAbsent(model.strip(), name -> new MeteredModelClient(provider.forRunModel(name),
             sessionId + ":subagent:" + name, "subagent", List.of(), reports).withRunContext(sessionId, runId));
     }
 

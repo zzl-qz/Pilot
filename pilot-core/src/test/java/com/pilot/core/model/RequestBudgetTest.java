@@ -9,6 +9,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 
@@ -49,5 +50,14 @@ class RequestBudgetTest {
         } finally {
             ModelCapacity.activate(null);
         }
+    }
+
+    @Test
+    void tokenEstimateIncludesToolCallsAndImageAttachments() {
+        Message callMsg = Message.assistant("",
+            List.of(new ToolCall("c1", "edit_file", Map.of("path", "src/Main.java", "content", "测试内容".repeat(50)))));
+        assertTrue(TokenEstimate.of(List.of(callMsg)) > 100);
+        Message imageMsg = Message.user("看图", List.of(new Attachment("screen.png", "image/png", "/tmp/screen.png")));
+        assertTrue(TokenEstimate.of(List.of(imageMsg)) >= ModelCapacity.active().imageTokens());
     }
 }
