@@ -1,5 +1,6 @@
 package com.pilot.core.hook;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 import com.pilot.core.exec.ExecutionBackends;
@@ -12,14 +13,27 @@ import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.Tool;
 
-import lombok.RequiredArgsConstructor;
+import tools.jackson.databind.ObjectMapper;
 
 /** 只由执行器内部构造；不注册为模型工具。权限规则使用同一个 run_command 名称。 */
-@RequiredArgsConstructor
 public final class HookCommandTool implements Tool {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final int MAX_STDIN_RESPONSE_CHARS = 8_000;
+
     private final Hooks.Command command;
     private final ExecutionBackends.Selection selection;
+    private final HookTrustStore trustStore;
     private Hooks.CommandResult result;
+
+    public HookCommandTool(Hooks.Command command, ExecutionBackends.Selection selection) {
+        this(command, selection, null);
+    }
+
+    public HookCommandTool(Hooks.Command command, ExecutionBackends.Selection selection, HookTrustStore trustStore) {
+        this.command = command;
+        this.selection = selection;
+        this.trustStore = trustStore;
+    }
 
     @Override
     public String name() {
@@ -43,13 +57,22 @@ public final class HookCommandTool implements Tool {
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        return command.requiresTrust();
+        if (!command.requiresTrust()) {
+            return false;
+        }
+        return trustStore == null || !trustStore.isTrusted(command.workspace(), command.fingerprint());
     }
 
     @Override
     public String approvalDescription(Map<String, Object> args) {
         return "配置钩子将执行 shell 命令。本次确认只适用于此命令：\n来源=" + command.source() + "\n工作区=" + command.workspace() + "\n触发="
-            + args.get("event") + " / " + args.get("trigger_tool") + "\n命令=" + command.spec().command();
+            + args.get("event") + " / " + args.get("trigger_tool") + "\n指纹=" + command.fingerprint() + "\n命令="
+            + command.spec().command();
+    }
+
+    @Override
+    public Map<String, Object> approvalBinding(Map<String, Object> args) {
+        return Map.of("hookFingerprint", command.fingerprint(), "source", command.source().toString());
     }
 
     @Override
@@ -65,8 +88,10 @@ public final class HookCommandTool implements Tool {
         var limits = new ExecutionLimits(
             Math.min(command.spec().timeoutSeconds(), base.timeoutSeconds() > 0 ? base.timeoutSeconds() : 300),
             Math.min(32000, base.maxOutputBytes()), base.memoryMb(), base.cpus(), base.pidsLimit());
+        Map<String, String> env = hookEnv(args);
+        String stdinPayload = hookStdinJson(args);
         ExecutionRequest request = ExecutionRequest.shell(command.spec().command(), command.workspace(),
-            command.workspace(), Map.of(), selected.settings().network(), limits);
+            command.workspace(), env, selected.settings().network(), limits).withStdin(stdinPayload);
         String sandboxLabel = "";
         if (!selected.isolated()) {
             OsSandbox.Launch sandbox = OsSandbox.wrap(request.argv(), command.workspace());
@@ -74,15 +99,82 @@ public final class HookCommandTool implements Tool {
                 result = new Hooks.CommandResult("ERROR: " + sandbox.label(), false, false);
                 return result.output();
             }
-            request = new ExecutionRequest(sandbox.command(), request.script(), request.workdir(),
-                request.workspaceRoot(), request.env(), request.network(), request.limits());
+            request =
+                new ExecutionRequest(sandbox.command(), request.script(), request.workdir(), request.workspaceRoot(),
+                    request.env(), request.network(), request.limits(), request.dependencyCache(), request.stdin());
             sandboxLabel = "\n" + sandbox.label();
         }
         ExecutionResult executed = selected.backend().run(request);
-        String output = executed.ok() ? executed.output().strip() : "ERROR: 钩子退出码 " + executed.exitCode()
+        String rawStdout = executed.output() == null ? "" : executed.output().strip();
+        String output = executed.ok() ? rawStdout : "ERROR: 钩子退出码 " + executed.exitCode()
             + (executed.timedOut() ? "（超时）" : "") + "：" + executed.error() + "\n" + executed.output();
-        result = new Hooks.CommandResult(output + sandboxLabel, executed.ok(), true);
+        result = new Hooks.CommandResult(output + sandboxLabel, executed.ok(), true, rawStdout);
         return result.output();
+    }
+
+    private Map<String, String> hookEnv(Map<String, Object> args) {
+        Map<String, String> env = new LinkedHashMap<>();
+        env.put("PILOT_WORKSPACE", command.workspace().toString());
+        env.put("PILOT_HOOK_SOURCE", command.source().toString());
+        if (args == null) {
+            return env;
+        }
+        putIfPresent(env, "PILOT_HOOK_EVENT", args.get("event"));
+        putIfPresent(env, "PILOT_TOOL_NAME", args.get("trigger_tool"));
+        putIfPresent(env, "PILOT_TOOL_CALL_ID", args.get("trigger_call_id"));
+        putIfPresent(env, "PILOT_TOOL_ERROR", args.get("trigger_error"));
+        if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
+            putIfPresent(env, "PILOT_TOOL_PATH", toolArgs.get("path"));
+        }
+        return env;
+    }
+
+    private String hookStdinJson(Map<String, Object> args) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("hook_event_name", args == null ? "" : String.valueOf(args.getOrDefault("event", "")));
+        payload.put("tool_name", args == null ? "" : String.valueOf(args.getOrDefault("trigger_tool", "")));
+        payload.put("cwd", command.workspace().toString());
+        payload.put("workspace", command.workspace().toString());
+        if (args != null) {
+            Object callId = args.get("trigger_call_id");
+            if (callId != null && !callId.toString().isBlank()) {
+                payload.put("tool_call_id", callId.toString());
+            }
+            if (args.get("trigger_args") instanceof Map<?, ?> toolArgs) {
+                payload.put("tool_input", toolArgs);
+            }
+            Object response = args.get("trigger_response");
+            if (response != null) {
+                String text = response.toString();
+                payload.put("tool_response", text.length() > MAX_STDIN_RESPONSE_CHARS
+                    ? text.substring(0, MAX_STDIN_RESPONSE_CHARS) + "…" : text);
+            }
+            Object isError = args.get("trigger_error");
+            if (isError != null) {
+                payload.put("is_error", Boolean.parseBoolean(isError.toString()));
+            }
+            if (args.get("lifecycle_payload") instanceof Map<?, ?> extra) {
+                extra.forEach((k, v) -> {
+                    if (k != null && v != null) {
+                        payload.putIfAbsent(k.toString(), v);
+                    }
+                });
+            }
+        }
+        try {
+            return MAPPER.writeValueAsString(payload) + "\n";
+        } catch (RuntimeException ignored) {
+            return "{}\n";
+        }
+    }
+
+    private static void putIfPresent(Map<String, String> env, String key, Object value) {
+        if (value != null) {
+            String text = value.toString().strip();
+            if (!text.isEmpty()) {
+                env.put(key, text);
+            }
+        }
     }
 
     public Hooks.CommandResult result(String deniedOutput) {

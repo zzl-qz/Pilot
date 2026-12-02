@@ -3,6 +3,8 @@ package com.pilot.core.exec;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
@@ -59,10 +61,23 @@ public final class LocalExecutionBackend implements ExecutionBackend {
         } catch (IOException e) {
             return ExecutionResult.failure(id(), isolation(), "无法启动命令：" + e.getMessage());
         }
-        try {
-            process.getOutputStream().close();
-        } catch (IOException ignored) {
-            // stdin 关闭失败不影响执行
+        String stdinPayload = request.stdin();
+        if (stdinPayload != null && !stdinPayload.isEmpty()) {
+            byte[] bytes = stdinPayload.getBytes(StandardCharsets.UTF_8);
+            Thread.ofVirtual().name("pilot-exec-stdin").start(() -> {
+                try (OutputStream out = process.getOutputStream()) {
+                    out.write(bytes);
+                    out.flush();
+                } catch (IOException ignored) {
+                    // 子进程提前退出或关闭 stdin 时静默结束写入
+                }
+            });
+        } else {
+            try {
+                process.getOutputStream().close();
+            } catch (IOException ignored) {
+                // stdin 关闭失败不影响执行
+            }
         }
 
         CompletableFuture<Captured> output =

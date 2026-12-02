@@ -1684,6 +1684,8 @@ public class AgentRunService implements RunStarter {
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
             .withHooks(com.pilot.core.hook.Hooks.load(toolFactory.resolve(workspace)))
             .withHookExecution(toolFactory.executionSelection())
+            .withHookTrustStore(
+                dataDir == null ? null : new com.pilot.core.hook.HookTrustStore(dataDir.file("hook-trust.json")))
             // 重启接管与分段续跑共用同一 journalGroupId，重复的写文件调用不重复落盘
             .withToolJournal(handle.journalGroupId, journals == null ? com.pilot.core.tool.ToolCallJournal.none()
                 : journals.forWorkspace(sessionId, toolFactory.resolve(workspace)));

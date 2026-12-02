@@ -11,7 +11,9 @@ import java.util.Locale;
 import java.util.Map;
 
 import com.pilot.core.contract.Contracts;
+import com.pilot.core.util.Sha256;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -40,7 +42,9 @@ import tools.jackson.databind.ObjectMapper;
 public final class Hooks {
 
     public enum Event {
-        PRE_TOOL_USE("PreToolUse"), POST_TOOL_USE("PostToolUse");
+        PRE_TOOL_USE("PreToolUse"), POST_TOOL_USE("PostToolUse"), POST_TOOL_USE_FAILURE("PostToolUseFailure"),
+        USER_PROMPT_SUBMIT("UserPromptSubmit"), STOP("Stop"), PRE_COMPACT("PreCompact"),
+        SUBAGENT_START("SubagentStart"), SUBAGENT_STOP("SubagentStop"), NOTIFICATION("Notification");
 
         private final String wireName;
 
@@ -66,7 +70,7 @@ public final class Hooks {
         }
     }
 
-    /** @param blockOnFailure PreToolUse 退出码非 0 时阻止工具执行 */
+    /** @param blockOnFailure PreToolUse / UserPromptSubmit / Stop 退出码非 0 时阻止 */
     public record Spec(String matcher, String command, long timeoutSeconds, boolean blockOnFailure) {
         public Spec {
             matcher = matcher == null || matcher.isBlank() ? "*" : matcher.strip();
@@ -76,15 +80,42 @@ public final class Hooks {
 
         /** {@code *} 全部命中，{@code a|b} 任一命中，末尾 {@code *} 做前缀匹配。 */
         public boolean matches(String toolName) {
+            String target = toolName == null ? "" : toolName;
             return Arrays.stream(matcher.split("\\|")).map(String::strip).filter(part -> !part.isBlank())
-                .anyMatch(part -> part.equals("*") || part.equalsIgnoreCase(toolName)
-                    || part.endsWith("*") && toolName.regionMatches(true, 0, part, 0, part.length() - 1));
+                .anyMatch(part -> part.equals("*") || part.equalsIgnoreCase(target)
+                    || part.endsWith("*") && target.regionMatches(true, 0, part, 0, part.length() - 1));
         }
     }
 
-    /** @param blocked PreToolUse 钩子要求阻止；PostToolUse 恒为 false */
-    public record Result(String output, boolean blocked) {
-        public static final Result NONE = new Result("", false);
+    /** 钩子标准输出中的结构化 JSON 决策（兼容 Claude Code 与 Pilot 钩子协议）。 */
+    public record Decision(String decision, String reason, String additionalContext, Map<String, Object> updatedInput) {
+        public static final Decision NONE = new Decision("", "", "", Map.of());
+
+        public boolean blocks() {
+            return "block".equalsIgnoreCase(decision) || "deny".equalsIgnoreCase(decision);
+        }
+    }
+
+    /**
+     * 钩子执行汇总结果。
+     *
+     * @param output            回注给模型或日志的文本输出
+     * @param blocked           是否要求阻止当前动作（PreToolUse / UserPromptSubmit / Stop）
+     * @param additionalContext 钩子 JSON 协议返回的附加提示上下文
+     * @param updatedInput      PreToolUse 钩子 JSON 协议返回的参数改写（空映射表示不改写）
+     */
+    public record Result(String output, boolean blocked, String additionalContext, Map<String, Object> updatedInput) {
+        public static final Result NONE = new Result("", false, "", Map.of());
+
+        public Result {
+            output = output == null ? "" : output;
+            additionalContext = additionalContext == null ? "" : additionalContext;
+            updatedInput = updatedInput == null ? Map.of() : Map.copyOf(updatedInput);
+        }
+
+        public Result(String output, boolean blocked) {
+            this(output, blocked, "", Map.of());
+        }
     }
 
     /**
@@ -243,14 +274,26 @@ public final class Hooks {
 
     /** 配置只描述命令；执行必须交给当前工具执行器进行权限、审批和隔离检查。 */
     public record Command(Spec spec, Path workspace, Path source, boolean requiresTrust) {
+        /** 命令的稳定 SHA-256 指纹：配置文件、matcher、超时、阻断标记或命令任一改动都会触发重新审批。 */
+        public String fingerprint() {
+            return "sha256:" + Sha256.hex(source + "\0" + spec.matcher() + "\0" + spec.command() + "\0"
+                + spec.blockOnFailure() + "\0" + spec.timeoutSeconds());
+        }
     }
 
-    public record CommandResult(String output, boolean ok, boolean executed) {
+    public record CommandResult(String output, boolean ok, boolean executed, String rawStdout) {
+        public CommandResult(String output, boolean ok, boolean executed) {
+            this(output, ok, executed, output == null ? "" : output);
+        }
     }
 
     @FunctionalInterface
     public interface Runner {
         CommandResult run(Command command);
+    }
+
+    public boolean hasHooks(Event event) {
+        return event != null && !specs.getOrDefault(event, List.of()).isEmpty();
     }
 
     /** 没有执行上下文时拒绝执行，避免新增调用方绕过权限。 */
@@ -265,21 +308,108 @@ public final class Hooks {
             return Result.NONE;
         }
         StringBuilder out = new StringBuilder();
+        StringBuilder extraContext = new StringBuilder();
+        Map<String, Object> updatedInput = new LinkedHashMap<>();
+        boolean canBlockEvent = event == Event.PRE_TOOL_USE || event == Event.USER_PROMPT_SUBMIT || event == Event.STOP;
         for (Command command : matched) {
             CommandResult result = runner.run(command);
-            boolean blocking =
-                event == Event.PRE_TOOL_USE && (!result.executed() || command.spec().blockOnFailure() && !result.ok());
-            if (!result.output().isBlank()) {
-                if (out.length() > 0) {
-                    out.append('\n');
-                }
-                out.append(result.output());
+            Decision decision = result.executed() && result.ok() ? parseDecision(result.rawStdout()) : Decision.NONE;
+            boolean blocking = (event == Event.PRE_TOOL_USE && !result.executed())
+                || (canBlockEvent && ((command.spec().blockOnFailure() && !result.ok()) || decision.blocks()));
+            if (!decision.additionalContext().isBlank()) {
+                appendLine(extraContext, decision.additionalContext());
+            }
+            if (event == Event.PRE_TOOL_USE && !decision.updatedInput().isEmpty()) {
+                updatedInput.putAll(decision.updatedInput());
+            }
+            String displayText = decision.blocks() && !decision.reason().isBlank() ? decision.reason()
+                : !decision.additionalContext().isBlank() && isPureJsonObject(result.rawStdout())
+                    ? decision.additionalContext() : result.output();
+            if (displayText != null && !displayText.isBlank()) {
+                appendLine(out, displayText);
             }
             if (blocking) {
-                return new Result(clip(out.toString()), true);
+                return new Result(clip(out.toString()), true, clip(extraContext.toString()), updatedInput);
             }
         }
-        return new Result(clip(out.toString()), false);
+        return new Result(clip(out.toString()), false, clip(extraContext.toString()), updatedInput);
+    }
+
+    @SuppressWarnings("unchecked")
+    static Decision parseDecision(String stdout) {
+        if (stdout == null || stdout.isBlank()) {
+            return Decision.NONE;
+        }
+        String trimmed = stdout.strip();
+        String candidate = trimmed.startsWith("{") && trimmed.endsWith("}") ? trimmed : lastJsonLine(trimmed);
+        if (candidate == null) {
+            return Decision.NONE;
+        }
+        try {
+            JsonNode node = MAPPER.readTree(candidate);
+            if (node == null || !node.isObject()) {
+                return Decision.NONE;
+            }
+            JsonNode specific = node.path("hookSpecificOutput");
+            String decision = firstNonBlank(node.path("decision").asString(""),
+                specific.path("permissionDecision").asString(""), node.path("permissionDecision").asString(""));
+            if (node.has("continue") && !node.path("continue").asBoolean(true) && decision.isEmpty()) {
+                decision = "block";
+            }
+            String reason = firstNonBlank(node.path("reason").asString(""),
+                specific.path("permissionDecisionReason").asString(""), node.path("systemMessage").asString(""));
+            String additionalContext = firstNonBlank(node.path("additionalContext").asString(""),
+                specific.path("additionalContext").asString(""));
+            JsonNode inputNode = node.has("updatedInput") ? node.path("updatedInput") : specific.path("updatedInput");
+            Map<String, Object> updatedInput = Map.of();
+            if (inputNode.isObject()) {
+                Map<String, Object> converted = MAPPER.convertValue(inputNode, Map.class);
+                if (converted != null && !converted.isEmpty()) {
+                    updatedInput = Map.copyOf(converted);
+                }
+            }
+            if (decision.isEmpty() && reason.isEmpty() && additionalContext.isEmpty() && updatedInput.isEmpty()) {
+                return Decision.NONE;
+            }
+            return new Decision(decision, reason, additionalContext, updatedInput);
+        } catch (RuntimeException ignored) {
+            return Decision.NONE;
+        }
+    }
+
+    private static boolean isPureJsonObject(String text) {
+        if (text == null) {
+            return false;
+        }
+        String trimmed = text.strip();
+        return trimmed.startsWith("{") && trimmed.endsWith("}");
+    }
+
+    private static String lastJsonLine(String text) {
+        String[] lines = text.split("\n");
+        for (int i = lines.length - 1; i >= 0; i--) {
+            String line = lines[i].strip();
+            if (line.startsWith("{") && line.endsWith("}")) {
+                return line;
+            }
+        }
+        return null;
+    }
+
+    private static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.strip();
+            }
+        }
+        return "";
+    }
+
+    private static void appendLine(StringBuilder out, String text) {
+        if (out.length() > 0) {
+            out.append('\n');
+        }
+        out.append(text);
     }
 
     /**

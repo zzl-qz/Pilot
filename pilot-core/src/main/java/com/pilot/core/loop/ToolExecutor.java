@@ -29,6 +29,7 @@ import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.exec.ExecutionBackends;
 import com.pilot.core.hook.HookCommandTool;
+import com.pilot.core.hook.HookTrustStore;
 import com.pilot.core.hook.Hooks;
 import com.pilot.core.hook.Hooks.Result;
 import com.pilot.core.lint.LintGate;
@@ -114,6 +115,7 @@ public final class ToolExecutor {
     /** 连续编辑/补丁失配计数：同一路径连续失败 >=2 次时自动附加自纠偏提示，打断反复猜测原文的死循环。 */
     private final ConcurrentMap<String, AtomicInteger> editFailureStreaks = new ConcurrentHashMap<>();
     private ExecutionBackends.Selection hookExecution;
+    private HookTrustStore hookTrustStore;
 
     /** 写入成功后立刻跑仓库 lint，把修正指令贴进这次工具结果。 */
     public ToolExecutor withLint(LintGate gate, Path workspace) {
@@ -124,6 +126,11 @@ public final class ToolExecutor {
 
     public ToolExecutor withHookExecution(ExecutionBackends.Selection execution) {
         this.hookExecution = execution;
+        return this;
+    }
+
+    public ToolExecutor withHookTrustStore(HookTrustStore trustStore) {
+        this.hookTrustStore = trustStore;
         return this;
     }
 
@@ -184,6 +191,7 @@ public final class ToolExecutor {
         Optional<Tool> tool = tools.find(call.name());
         Availability availability = tool.map(ToolRegistry::available).orElse(Availability.ready());
         ToolCallJournal.Recorded replayed = null;
+        String[] preExtraContext = {""};
         if (tool.isEmpty()) {
             execution = ToolResult.text("ERROR: 未知工具 " + call.name() + "，可用工具: " + availableNames());
         } else if (!availability.available()) {
@@ -195,26 +203,44 @@ public final class ToolExecutor {
             execution = replayed != null
                 ? ToolResult.text(replayed.result() + "\n\n[幂等重放] 这个调用在本次运行中已成功执行过，且文件内容仍与当时一致；" + "本次直接复用结果，没有重复写入。")
                 : executeTool(call, tool.get(), argsSummary, events, beforeStart, () -> {
-                    Result pre = runHooks(Hooks.Event.PRE_TOOL_USE, call, events, beforeStart);
+                    Result pre = runHooks(Hooks.Event.PRE_TOOL_USE, call, null, false, events, beforeStart);
                     if (pre.blocked()) {
                         return ToolResult.text("ERROR: PreToolUse 钩子阻止了 " + call.name() + "：" + pre.output());
                     }
+                    if (!pre.additionalContext().isBlank()) {
+                        preExtraContext[0] = pre.additionalContext();
+                    }
+                    ToolCall effectiveCall = call;
+                    if (!pre.updatedInput().isEmpty()) {
+                        Map<String, Object> mergedArgs = new LinkedHashMap<>();
+                        if (call.args() != null) {
+                            mergedArgs.putAll(call.args());
+                        }
+                        mergedArgs.putAll(pre.updatedInput());
+                        effectiveCall = new ToolCall(call.callId(), call.name(), mergedArgs);
+                    }
+                    ToolCall finalCall = effectiveCall;
                     Supplier<ToolResult> invoke = () -> {
                         invoked.set(true);
-                        return run(tool.get(), call);
+                        return run(tool.get(), finalCall);
                     };
                     // 仅钩子可能引入新的审批等待；普通调用不重复调用自定义权限门。
                     return pre == Result.NONE ? runIfCurrent(beforeStart, invoke)
-                        : runWithCurrentPermission(call, tool.get(), beforeStart, invoke);
+                        : runWithCurrentPermission(finalCall, tool.get(), beforeStart, invoke);
                 });
         }
         String result = execution.text();
         String primaryResult = result;
-        // PostToolUse：把格式化/lint 之类每次都要做的结果直接贴在工具结果后面，不用模型再问一次
+        if (!preExtraContext[0].isBlank()) {
+            result = result + "\n\n[PreToolUse]\n" + preExtraContext[0];
+        }
+        // PostToolUse / PostToolUseFailure：把格式化/lint 或失败诊断钩子结果直接贴在工具结果后面
         if (invoked.get()) {
-            Result post = runHooks(Hooks.Event.POST_TOOL_USE, call, events, beforeStart);
+            boolean failed = !succeeded(primaryResult);
+            Hooks.Event postEvent = failed ? Hooks.Event.POST_TOOL_USE_FAILURE : Hooks.Event.POST_TOOL_USE;
+            Result post = runHooks(postEvent, call, primaryResult, failed, events, beforeStart);
             if (!post.output().isBlank()) {
-                result = result + "\n\n[PostToolUse]\n" + post.output();
+                result = result + "\n\n[" + postEvent.wireName() + "]\n" + post.output();
             }
         }
 
@@ -487,13 +513,52 @@ public final class ToolExecutor {
             : ToolResult.text(ToolResults.skipped(interruption));
     }
 
-    private Result runHooks(Hooks.Event event, ToolCall trigger, Consumer<SessionEvent> events,
-        Supplier<String> guard) {
+    private Result runHooks(Hooks.Event event, ToolCall trigger, String responseText, boolean failed,
+        Consumer<SessionEvent> events, Supplier<String> guard) {
         return hooks.run(event, trigger.name(), command -> {
-            var tool = new HookCommandTool(command, hookExecution);
-            var call = new ToolCall(trigger.callId() + ".hook." + UUID.randomUUID(), tool.name(),
-                Map.of("command", command.spec().command(), "source", command.source().toString(), "event",
-                    event.wireName(), "trigger_tool", trigger.name()));
+            var tool = new HookCommandTool(command, hookExecution, hookTrustStore);
+            Map<String, Object> hookArgs = new LinkedHashMap<>();
+            hookArgs.put("command", command.spec().command());
+            hookArgs.put("source", command.source().toString());
+            hookArgs.put("event", event.wireName());
+            hookArgs.put("trigger_tool", trigger.name());
+            hookArgs.put("trigger_call_id", trigger.callId());
+            if (trigger.args() != null) {
+                hookArgs.put("trigger_args", trigger.args());
+            }
+            if (responseText != null) {
+                hookArgs.put("trigger_response", responseText);
+                hookArgs.put("trigger_error", String.valueOf(failed));
+            }
+            var call = new ToolCall(trigger.callId() + ".hook." + UUID.randomUUID(), tool.name(), hookArgs);
+            events.accept(new ToolStarted(call.callId(), call.name(), tool.approvalDescription(call.args())));
+            long started = System.nanoTime();
+            ToolResult executed =
+                executeTool(call, tool, tool.approvalDescription(call.args()), events, guard, () -> run(tool, call));
+            events.accept(new ToolCompleted(call.callId(), Texts.oneLine(executed.text(), 120),
+                (System.nanoTime() - started) / 1_000_000L));
+            return tool.result(executed.text());
+        });
+    }
+
+    /** 供 AgentLoop 触发非工具级生命周期钩子（UserPromptSubmit / PreCompact / Stop / SubagentStart / SubagentStop / Notification）。 */
+    Result runLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
+        Consumer<SessionEvent> events, Supplier<String> guard) {
+        if (!hooks.hasHooks(event)) {
+            return Result.NONE;
+        }
+        String matchTarget = target == null || target.isBlank() ? event.wireName() : target;
+        return hooks.run(event, matchTarget, command -> {
+            var tool = new HookCommandTool(command, hookExecution, hookTrustStore);
+            Map<String, Object> hookArgs = new LinkedHashMap<>();
+            hookArgs.put("command", command.spec().command());
+            hookArgs.put("source", command.source().toString());
+            hookArgs.put("event", event.wireName());
+            hookArgs.put("trigger_tool", matchTarget);
+            if (payload != null && !payload.isEmpty()) {
+                hookArgs.put("lifecycle_payload", payload);
+            }
+            var call = new ToolCall("hook." + event.wireName() + "." + UUID.randomUUID(), tool.name(), hookArgs);
             events.accept(new ToolStarted(call.callId(), call.name(), tool.approvalDescription(call.args())));
             long started = System.nanoTime();
             ToolResult executed =

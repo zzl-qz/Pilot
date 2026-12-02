@@ -42,6 +42,7 @@ import com.pilot.core.event.RunSteered;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.exec.ExecutionBackends.Selection;
+import com.pilot.core.hook.HookTrustStore;
 import com.pilot.core.hook.Hooks;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.SourceFiles;
@@ -402,6 +403,24 @@ public final class AgentLoop {
         return this;
     }
 
+    public AgentLoop withHookTrustStore(HookTrustStore trustStore) {
+        this.toolExecutor.withHookTrustStore(trustStore);
+        return this;
+    }
+
+    /** 供上层或子代理协同触发 SubagentStart / SubagentStop / Notification 生命周期钩子。 */
+    public Hooks.Result fireLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
+        Consumer<SessionEvent> events) {
+        return toolExecutor.runLifecycleHook(event, target, payload, events == null ? ignored -> {
+        } : events, this::beforeHookGuard);
+    }
+
+    private String beforeHookGuard() {
+        return cancellation.cancelled() ? "运行已取消" : "";
+    }
+
+    private int stopHookBlocks;
+
     private Supplier<String> taskContext = () -> "";
     private BooleanSupplier completionClaim = () -> true;
     /** 模型失败重试的退避、预算与熔断；可在构造后替换以测试或按配置调参。 */
@@ -602,8 +621,24 @@ public final class AgentLoop {
         UsageTracker usage = new UsageTracker(events, this::noteUsage, client::capacity);
         DynamicPollTracker dynamicPolls = new DynamicPollTracker(config.repeatRemindAt(), config.repeatAbortAt());
         LoopContext context = initLoopContext(messages, events, checkpoint);
+        stopHookBlocks = 0;
 
         try {
+            if (hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) {
+                int lastUserIdx = Message.lastRealUserTurnIndex(messages);
+                String promptText = lastUserIdx >= 0 ? messages.get(lastUserIdx).content() : "";
+                Hooks.Result submitHook = toolExecutor.runLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt",
+                    Map.of("prompt", promptText), events, this::beforeHookGuard);
+                if (submitHook.blocked()) {
+                    return finalizeFailure(context, usage, "HOOK_BLOCKED",
+                        "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), false);
+                }
+                if (!submitHook.additionalContext().isBlank()) {
+                    context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.additionalContext());
+                } else if (!submitHook.output().isBlank()) {
+                    context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.output());
+                }
+            }
             for (int step = 1; step <= config.maxSteps(); step++) {
                 if (cancellation.cancelled()) {
                     return stopForCancellation(messages, events);
@@ -924,6 +959,19 @@ public final class AgentLoop {
         if (applySteering(messages, events, pendingInput.get()) || !completionClaim.getAsBoolean()) {
             safeCheckpoint(context.checkpoint(), messages);
             return null;
+        }
+        if (hooks.hasHooks(Hooks.Event.STOP) && stopHookBlocks < 2) {
+            Hooks.Result stopHook = toolExecutor.runLifecycleHook(Hooks.Event.STOP, "stop",
+                Map.of("summary", summary, "changed_files", List.copyOf(context.changedFiles())), events,
+                this::beforeHookGuard);
+            if (stopHook.blocked()) {
+                stopHookBlocks++;
+                String feedback = stopHook.output().isBlank() ? "Stop 钩子要求在结束前补充验证或收尾工作。" : stopHook.output();
+                context.runtimeGuidance().add("[Stop 钩子要求继续]\n" + feedback);
+                events.accept(new RunContinued(1, 1, "Stop 钩子要求继续：" + Texts.oneLine(feedback, 120)));
+                safeCheckpoint(context.checkpoint(), messages);
+                return null;
+            }
         }
         return finishAcceptedTurn(content, reasoning, summary, planSummary, context);
     }
@@ -1332,6 +1380,10 @@ public final class AgentLoop {
             ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         }
         if (!requestFits(messages, guidance) && historyCanShrink(messages)) {
+            if (hooks.hasHooks(Hooks.Event.PRE_COMPACT)) {
+                toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
+                    Map.of("message_count", messages.size(), "char_count", before), events, this::beforeHookGuard);
+            }
             int wireLimit =
                 (int)Math.min(Integer.MAX_VALUE, assessBudget(requestMessages(messages, guidance)).inputLimit());
             int beforeSize = messages.size();

@@ -16,7 +16,7 @@ import java.util.Objects;
  * @param network       是否允许容器访问网络
  */
 public record ExecutionRequest(List<String> argv, String script, Path workdir, Path workspaceRoot,
-    Map<String, String> env, boolean network, ExecutionLimits limits, Path dependencyCache) {
+    Map<String, String> env, boolean network, ExecutionLimits limits, Path dependencyCache, String stdin) {
     public ExecutionRequest {
         // argv 是已分词参数，空参数和首尾空格都有语义，不能像命令文本一样裁剪。
         argv = argv == null ? List.of() : List.copyOf(argv);
@@ -31,16 +31,28 @@ public record ExecutionRequest(List<String> argv, String script, Path workdir, P
         workspaceRoot = workspaceRoot == null ? workdir : workspaceRoot;
         env = env == null ? Map.of() : Map.copyOf(env);
         limits = limits == null ? ExecutionLimits.defaults() : limits;
+        stdin = stdin == null ? "" : stdin;
+    }
+
+    public ExecutionRequest(List<String> argv, String script, Path workdir, Path workspaceRoot, Map<String, String> env,
+        boolean network, ExecutionLimits limits, Path dependencyCache) {
+        this(argv, script, workdir, workspaceRoot, env, network, limits, dependencyCache, "");
     }
 
     public ExecutionRequest(List<String> argv, String script, Path workdir, Path workspaceRoot, Map<String, String> env,
         boolean network, ExecutionLimits limits) {
-        this(argv, script, workdir, workspaceRoot, env, network, limits, null);
+        this(argv, script, workdir, workspaceRoot, env, network, limits, null, "");
     }
 
     /** 专用项目依赖缓存，不能指向宿主用户的 .m2、.npm 或真实工作区。 */
     public ExecutionRequest withDependencyCache(Path cache) {
-        return new ExecutionRequest(argv, script, workdir, workspaceRoot, env, network, limits, cache);
+        return new ExecutionRequest(argv, script, workdir, workspaceRoot, env, network, limits, cache, stdin);
+    }
+
+    /** 附带写给子进程标准输入的文本载荷（例如 Hook 的 JSON 上下文）。 */
+    public ExecutionRequest withStdin(String payload) {
+        return new ExecutionRequest(argv, script, workdir, workspaceRoot, env, network, limits, dependencyCache,
+            payload);
     }
 
     /** 以宿主平台 shell 执行一条命令行（LOCAL 后端的常见入口）。 */
