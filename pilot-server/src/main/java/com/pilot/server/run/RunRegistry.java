@@ -2,75 +2,101 @@ package com.pilot.server.run;
 
 import java.io.IOException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 import org.springframework.stereotype.Component;
 
 /**
- * 进程内活跃运行索引：用于断线重连后校准界面状态。
+ * 进程内活跃运行索引：用于断线重连后校准界面状态，并强制同一物理工作区的写互斥。
  *
- * <p>{@link #claim} 是抢占式入口：同一会话已经有运行时不会覆盖，调用方据此拒绝并发的启动请求。
- * {@link #register} 保留覆盖语义，供内部「自动续跑」在旧 run 尚未注销时接管槽位。
+ * <p>{@link #claim} 是抢占式入口：同一会话已经有运行、或同一/重叠物理目录已有其他写运行占锁时不会覆盖。
+ * {@code plan} 只读运行可与其他会话并行，仍与工作区回退/切分支/交回等独占操作互斥。
+ * {@link #register} 保留同会话覆盖语义，供内部「自动续跑」在旧 run 尚未注销时接管槽位。
  */
 @Component
 public class RunRegistry {
     private final ConcurrentMap<String, String> sessionToRun = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> runToSession = new ConcurrentHashMap<>();
 
-    private final Map<String, String> runWorkspaces = new HashMap<>();
-    private final Map<String, String> workspaceOperations = new HashMap<>();
+    private final Map<String, RunLock> runLocks = new HashMap<>();
+    private final Map<String, List<String>> workspaceOperations = new HashMap<>();
 
     /**
-     * 抢占会话的运行槽位。
+     * 抢占会话的运行槽位（默认写模式）。
      *
-     * @return false 表示该会话已经有别的运行在跑，本次没有占位
+     * @return false 表示该会话已有运行，或目标工作区已被其他写运行/独占操作占住
      */
     public boolean claim(String runId, String sessionId) {
-        return claim(runId, sessionId, null);
+        return claim(runId, sessionId, List.of(), false);
     }
 
-    public synchronized boolean claim(String runId, String sessionId, Path workspace) {
-        String key = workspace == null ? null : workspaceKey(workspace);
-        if (key != null && workspaceOperations.entrySet().stream()
-            .anyMatch(entry -> overlaps(key, entry.getKey()) && !runId.equals(entry.getValue()))) {
+    public boolean claim(String runId, String sessionId, Path workspace) {
+        return claim(runId, sessionId, workspace == null ? List.of() : List.of(workspace), false);
+    }
+
+    public boolean claim(String runId, String sessionId, Path workspace, boolean readOnly) {
+        return claim(runId, sessionId, workspace == null ? List.of() : List.of(workspace), readOnly);
+    }
+
+    public synchronized boolean claim(String runId, String sessionId, List<Path> workspaces, boolean readOnly) {
+        List<String> keys = workspaceKeys(workspaces);
+        if (hasConflictingOperation(runId, keys)) {
             return false;
         }
-        String existing = sessionToRun.putIfAbsent(sessionId, runId);
+        String existing = sessionToRun.get(sessionId);
         if (existing != null && !existing.equals(runId)) {
             return false;
         }
+        if (!readOnly && hasConflictingWriteRun(runId, sessionId, keys)) {
+            return false;
+        }
+        sessionToRun.put(sessionId, runId);
         runToSession.put(runId, sessionId);
-        if (key != null) {
-            runWorkspaces.put(runId, key);
+        if (!keys.isEmpty()) {
+            runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly));
         }
         return true;
     }
 
     /** 无条件登记（覆盖同会话的旧 run），仅用于内部自动续跑。 */
     public void register(String runId, String sessionId) {
-        register(runId, sessionId, null);
+        register(runId, sessionId, List.of(), false);
     }
 
-    public synchronized void register(String runId, String sessionId, Path workspace) {
-        String key = workspace == null ? null : workspaceKey(workspace);
-        if (key != null && workspaceOperations.entrySet().stream()
-            .anyMatch(entry -> overlaps(key, entry.getKey()) && !runId.equals(entry.getValue()))) {
-            throw new IllegalStateException("工作区正在回退或切换分支");
+    public void register(String runId, String sessionId, Path workspace) {
+        register(runId, sessionId, workspace == null ? List.of() : List.of(workspace), false);
+    }
+
+    public void register(String runId, String sessionId, Path workspace, boolean readOnly) {
+        register(runId, sessionId, workspace == null ? List.of() : List.of(workspace), readOnly);
+    }
+
+    public synchronized void register(String runId, String sessionId, List<Path> workspaces, boolean readOnly) {
+        List<String> keys = workspaceKeys(workspaces);
+        if (hasConflictingOperation(runId, keys)) {
+            throw new IllegalStateException("工作区正在回退、切换分支或执行 Git 操作");
         }
-        if (key != null) {
-            runWorkspaces.put(runId, key);
+        if (!readOnly && hasConflictingWriteRun(runId, sessionId, keys)) {
+            throw new IllegalStateException("工作区正被其他会话写入，不能并发修改同一目录");
+        }
+        if (!keys.isEmpty()) {
+            runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly));
         }
         runToSession.put(runId, sessionId);
         sessionToRun.put(sessionId, runId);
     }
 
     public synchronized void unregister(String runId) {
-        runWorkspaces.remove(runId);
-        workspaceOperations.values().removeIf(runId::equals);
+        runLocks.remove(runId);
+        workspaceOperations.remove(runId);
         String sessionId = runToSession.remove(runId);
         if (sessionId != null) {
             sessionToRun.remove(sessionId, runId);
@@ -86,42 +112,149 @@ public class RunRegistry {
     }
 
     public synchronized boolean lockWorkspace(String operationId, Path workspace) {
-        return lockWorkspace(operationId, workspace, null);
+        return lockWorkspace(operationId, workspace == null ? List.of() : List.of(workspace), null);
     }
 
     /** 允许已持锁的父运行 {@code allowedRunId} 在同步交回 worktree 时申请操作锁，仍阻止其他并发运行与操作。 */
     public synchronized boolean lockWorkspace(String operationId, Path workspace, String allowedRunId) {
-        String key = workspaceKey(workspace);
-        if (workspaceOperations.entrySet().stream()
-            .anyMatch(entry -> overlaps(key, entry.getKey()) && !operationId.equals(entry.getValue()))) {
+        return lockWorkspace(operationId, workspace == null ? List.of() : List.of(workspace), allowedRunId);
+    }
+
+    public synchronized boolean lockWorkspace(String operationId, List<Path> workspaces, String allowedRunId) {
+        List<String> keys = workspaceKeys(workspaces);
+        if (keys.isEmpty()) {
             return false;
         }
-        if (runWorkspaces.entrySet().stream().anyMatch(entry -> overlaps(key, entry.getValue())
-            && !operationId.equals(entry.getKey()) && (allowedRunId == null || !allowedRunId.equals(entry.getKey())))) {
+        if (hasConflictingOperation(operationId, keys)) {
             return false;
         }
-        workspaceOperations.put(key, operationId);
+        for (RunLock lock : runLocks.values()) {
+            if (!operationId.equals(lock.runId()) && (allowedRunId == null || !allowedRunId.equals(lock.runId()))
+                && overlapsAny(keys, lock.workspaces())) {
+                return false;
+            }
+        }
+        workspaceOperations.put(operationId, keys);
         return true;
     }
 
     public synchronized boolean isWorkspaceLockedBy(Path workspace, String runId) {
-        if (runId == null || runId.isBlank()) {
+        if (runId == null || runId.isBlank() || workspace == null) {
             return false;
         }
-        String key = workspaceKey(workspace);
-        return runWorkspaces.entrySet().stream()
-            .anyMatch(entry -> runId.equals(entry.getKey()) && overlaps(key, entry.getValue()));
+        RunLock lock = runLocks.get(runId);
+        return lock != null && overlapsAny(List.of(workspaceKey(workspace)), lock.workspaces());
     }
 
     /** 与给定工作区重叠的一次活跃运行；用于把 409 的占用方告诉用户。 */
     public synchronized Optional<Occupant> occupier(Path workspace) {
-        String key = workspaceKey(workspace);
-        return runWorkspaces.entrySet().stream().filter(entry -> overlaps(key, entry.getValue()))
-            .map(entry -> new Occupant(entry.getKey(), runToSession.getOrDefault(entry.getKey(), ""))).findFirst();
+        if (workspace == null) {
+            return Optional.empty();
+        }
+        List<String> keys = List.of(workspaceKey(workspace));
+        for (RunLock lock : runLocks.values()) {
+            if (overlapsAny(keys, lock.workspaces())) {
+                return Optional.of(new Occupant(lock.runId(), lock.sessionId(), lock.readOnly(), false));
+            }
+        }
+        for (Map.Entry<String, List<String>> entry : workspaceOperations.entrySet()) {
+            if (overlapsAny(keys, entry.getValue())) {
+                return Optional.of(new Occupant(entry.getKey(), runToSession.getOrDefault(entry.getKey(), ""), false, true));
+            }
+        }
+        return Optional.empty();
     }
 
-    /** 正在使用某个工作区的一次运行。 */
-    public record Occupant(String runId, String sessionId) {
+    /** 与给定目录集合重叠的写占用方（其他会话的写运行，或正在进行的独占操作）。 */
+    public synchronized Optional<Occupant> writeOccupier(List<Path> workspaces, String excludeSessionId) {
+        List<String> keys = workspaceKeys(workspaces);
+        if (keys.isEmpty()) {
+            return Optional.empty();
+        }
+        for (RunLock lock : runLocks.values()) {
+            if (!lock.readOnly() && (excludeSessionId == null || !excludeSessionId.equals(lock.sessionId()))
+                && overlapsAny(keys, lock.workspaces())) {
+                return Optional.of(new Occupant(lock.runId(), lock.sessionId(), false, false));
+            }
+        }
+        for (Map.Entry<String, List<String>> entry : workspaceOperations.entrySet()) {
+            if (overlapsAny(keys, entry.getValue())) {
+                String owner = runToSession.getOrDefault(entry.getKey(), "");
+                if (excludeSessionId == null || !excludeSessionId.equals(owner)) {
+                    return Optional.of(new Occupant(entry.getKey(), owner, false, true));
+                }
+            }
+        }
+        return Optional.empty();
+    }
+
+    /** 当前运行锁的只读快照，供工作区总览如实呈现谁占着写锁、谁在只读运行。 */
+    public synchronized List<RunLock> activeLocks() {
+        return List.copyOf(runLocks.values());
+    }
+
+    public synchronized Optional<RunLock> lockOfSession(String sessionId) {
+        if (sessionId == null) {
+            return Optional.empty();
+        }
+        String runId = sessionToRun.get(sessionId);
+        return runId == null ? Optional.empty() : Optional.ofNullable(runLocks.get(runId));
+    }
+
+    public static boolean pathsOverlap(List<Path> first, List<Path> second) {
+        return overlapsAny(workspaceKeys(first), workspaceKeys(second));
+    }
+
+    /** 正在使用某个工作区的一次运行或独占操作。 */
+    public record Occupant(String runId, String sessionId, boolean readOnly, boolean operation) {
+        public Occupant(String runId, String sessionId) {
+            this(runId, sessionId, false, false);
+        }
+    }
+
+    /** 一次活跃运行持有的目录集合与读写模式。 */
+    public record RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly) {
+        public RunLock {
+            workspaces = workspaces == null ? List.of() : List.copyOf(workspaces);
+        }
+    }
+
+    private boolean hasConflictingOperation(String selfId, List<String> keys) {
+        if (keys.isEmpty()) {
+            return false;
+        }
+        for (Map.Entry<String, List<String>> entry : workspaceOperations.entrySet()) {
+            if (!selfId.equals(entry.getKey()) && overlapsAny(keys, entry.getValue())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean hasConflictingWriteRun(String selfRunId, String selfSessionId, List<String> keys) {
+        if (keys.isEmpty()) {
+            return false;
+        }
+        for (RunLock lock : runLocks.values()) {
+            if (!lock.readOnly() && !selfRunId.equals(lock.runId()) && !selfSessionId.equals(lock.sessionId())
+                && overlapsAny(keys, lock.workspaces())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static List<String> workspaceKeys(List<Path> workspaces) {
+        if (workspaces == null || workspaces.isEmpty()) {
+            return List.of();
+        }
+        Set<String> unique = new LinkedHashSet<>();
+        for (Path workspace : workspaces) {
+            if (workspace != null) {
+                unique.add(workspaceKey(workspace));
+            }
+        }
+        return new ArrayList<>(unique);
     }
 
     private static String workspaceKey(Path workspace) {
@@ -132,7 +265,21 @@ public class RunRegistry {
         }
     }
 
-    /** 父目录与子目录共享文件，恢复期间必须使用同一套互斥边界。 */
+    private static boolean overlapsAny(List<String> first, List<String> second) {
+        if (first.isEmpty() || second.isEmpty()) {
+            return false;
+        }
+        for (String left : first) {
+            for (String right : second) {
+                if (overlaps(left, right)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 父目录与子目录共享文件，并发写与恢复期间必须使用同一套互斥边界。 */
     private static boolean overlaps(String first, String second) {
         Path left = Path.of(first);
         Path right = Path.of(second);

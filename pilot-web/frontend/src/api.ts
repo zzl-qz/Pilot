@@ -48,9 +48,11 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {},
 export async function readApiError(response: Response, fallback = `HTTP ${response.status}`): Promise<ApiError> {
   let message = fallback;
   let uncertain = false;
+  let payload: Record<string, unknown> | null = null;
   try {
     const body = await response.json() as Record<string, unknown> | null;
     if (body && typeof body === 'object' && !Array.isArray(body)) {
+      payload = body;
       uncertain = body.uncertain === true;
       // Spring 的错误响应体固定带 error（HTTP 状态短语，如「Bad Gateway」），
       // 真正的原因在 message / detail 里。优先 message → detail → error。
@@ -64,9 +66,9 @@ export async function readApiError(response: Response, fallback = `HTTP ${respon
       }
     }
   } catch {
-    return new ApiError(fallback, response.status, false);
+    return new ApiError(fallback, response.status, false, null);
   }
-  return new ApiError(message, response.status, uncertain);
+  return new ApiError(message, response.status, uncertain, payload);
 }
 
 export async function apiJson<T = unknown>(url: RequestInfo | URL, init?: RequestInit, timeoutMs?: number): Promise<T | null> {
@@ -90,8 +92,10 @@ export async function apiJson<T = unknown>(url: RequestInfo | URL, init?: Reques
 }
 
 export class ApiError extends Error {
-  readonly status: number; readonly uncertain: boolean;
-  constructor(message: string, status: number, uncertain = false) { super(message); this.status = status; this.uncertain = uncertain; }
+  readonly status: number; readonly uncertain: boolean; readonly payload: Record<string, unknown> | null;
+  constructor(message: string, status: number, uncertain = false, payload: Record<string, unknown> | null = null) {
+    super(message); this.status = status; this.uncertain = uncertain; this.payload = payload;
+  }
 }
 
 const jsonBody = (method: string, body: unknown, headers?: Record<string, string>) => ({ method, headers: { 'Content-Type': 'application/json', ...headers }, body: JSON.stringify(body) });
@@ -335,10 +339,19 @@ export const api = {
   saveProjectConstraints: (id: string, text: string) => apiJson<ApiResults['saveProjectConstraints']>(`/api/projects/${encodeURIComponent(id)}/constraints`, jsonBody('PUT', { text })),
   readProjectAgents: (id: string) => apiJson<ApiResults['readProjectAgents']>(`/api/projects/${encodeURIComponent(id)}/agents`),
   deleteProject: (id: string) => apiJson<ApiResults['deleteProject']>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
-  worktrees: (body: { workspace: string; branch?: string; title?: string; projectId?: string | null }) => apiJson<ApiResults['worktrees']>('/api/worktrees', jsonBody('POST', body)),
+  worktrees: (body: { workspace: string; branch?: string; title?: string; projectId?: string | null; includeUncommitted?: boolean }) => apiJson<ApiResults['worktrees']>('/api/worktrees', jsonBody('POST', body)),
   worktreeInfo: (path?: string) => apiJson<ApiResults['worktreeInfo']>(`/api/worktrees?path=${encodeURIComponent(path || '')}`),
-  worktreeRemove: (path?: string) => apiJson<ApiResults['worktreeRemove']>(`/api/worktrees?path=${encodeURIComponent(path || '')}`, { method: 'DELETE' }),
-  worktreeHandoff: (sessionId: string) => apiJson<ApiResults['worktreeHandoff']>(`/api/worktrees/handoff?sessionId=${encodeURIComponent(sessionId)}`, { method: 'POST' }),
+  worktreeList: (workspace?: string) => apiJson<ApiResults['worktreeList']>(`/api/worktrees/list${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`),
+  worktreeRemove: (path?: string, deleteBranch = false) => apiJson<ApiResults['worktreeRemove']>(`/api/worktrees?path=${encodeURIComponent(path || '')}&deleteBranch=${deleteBranch}`, { method: 'DELETE' }),
+  worktreeHandoff: (sessionId: string, options?: { threeWay?: boolean; allowConflicts?: boolean; cleanup?: boolean; deleteBranch?: boolean }) => {
+    const params = new URLSearchParams({ sessionId });
+    if (options?.threeWay !== undefined) params.set('threeWay', String(options.threeWay));
+    if (options?.allowConflicts !== undefined) params.set('allowConflicts', String(options.allowConflicts));
+    if (options?.cleanup !== undefined) params.set('cleanup', String(options.cleanup));
+    if (options?.deleteBranch !== undefined) params.set('deleteBranch', String(options.deleteBranch));
+    return apiJson<ApiResults['worktreeHandoff']>(`/api/worktrees/handoff?${params.toString()}`, { method: 'POST' });
+  },
+  worktreePrune: (deleteBranch = true) => apiJson<ApiResults['worktreePrune']>(`/api/worktrees/prune?deleteBranch=${deleteBranch}`, { method: 'POST' }),
   workspaceRoots: () => apiJson<ApiResults['workspaceRoots']>('/api/workspaces/roots'),
   /** 工作区看板：一次拿到该目录下所有会话在做什么；只读，改动仍走各会话自己的接受入口。 */
   workspaceOverview: (path: string) => apiJson<ApiResults['workspaceOverview']>(`/api/workspaces/overview?path=${encodeURIComponent(path)}`),

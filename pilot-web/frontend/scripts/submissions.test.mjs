@@ -147,3 +147,14 @@ test('查询失败、空响应和确认回执失败均不会自动重做任务',
   assert.deepEqual(await f.manager.check(record),{state:'rejected',message:'无效消息',response:{message:'无效消息'}});
   assert.equal(f.calls.length,1); assert.equal(f.data.size,1); assert.equal(f.manager.pending('s').length,0);
 });
+
+test('工作区写锁 409 透传结构化冲突载荷并释放凭据以便一键重试', async () => {
+  const f = fixture();
+  const conflict = { code: 'WORKSPACE_BUSY', occupantSessionId: 'ses-a', occupantSessionTitle: '主会话', gitRepository: true };
+  f.client.sendMessage = async () => { throw new ApiError('工作区正被主会话写入', 409, false, conflict); };
+  const outcome = await f.manager.submit('s', { content: '改代码' }, () => true);
+  assert.equal(outcome.state, 'rejected');
+  assert.equal(outcome.status, 409);
+  assert.deepEqual(outcome.payload, conflict);
+  assert.equal(f.manager.pending('s').length, 0);
+});

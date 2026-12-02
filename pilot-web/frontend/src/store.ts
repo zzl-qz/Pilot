@@ -639,7 +639,9 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         get().composerApi?.setText?.(session.input);
         get().composerApi?.focus?.();
       }
-      get().showNotice('已创建对话分支，原聊天保留');
+      get().showNotice(session.worktreeBranch
+        ? `已创建独立分支 ${session.worktreeBranch}，原聊天与原目录均不受影响`
+        : '已创建对话分支，原聊天保留');
     } catch (error) {
       if (!ownsDialog()) return;
       set((draft) => {
@@ -679,7 +681,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
    * @param branch 从哪条分支检出；留空用当前分支。分支名由菜单里的输入框给出，
    *               不再用 window.prompt——内嵌 webview 里它会被直接吞掉
    */
-  async openWorktree(branch = '') {
+  async openWorktree(branch = '', includeUncommitted = true) {
     const state = get();
     if (state.embeddedSessionId) {
       return;
@@ -690,27 +692,28 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     }
     const current = () => get().sessionId === state.sessionId && get().sessionEpoch === state.sessionEpoch && get().workspace === state.workspace;
     try {
-      const opened = await api.worktrees({ workspace: state.workspace, branch, projectId: state.currentProjectId });
+      const opened = await api.worktrees({ workspace: state.workspace, branch, projectId: state.currentProjectId, includeUncommitted });
       await get().loadSessions();
       if (!current()) return;
       if (opened?.sessionId) {
         if (!await get().activate(opened.sessionId)) return;
       }
-      get().showNotice(`已从 ${opened?.branch || branch || '当前分支'} 建立 worktree，对话在这份检出里进行`);
+      const label = opened?.worktreeBranch || opened?.branch || branch || '当前分支';
+      get().showNotice(`已建立独立分支 ${label}${opened?.carriedUncommitted ? '（已带入当前未提交改动）' : ''}`);
     } catch (error) {
       if (current()) get().showNotice('建立 worktree 失败：' + errorInfo(error).message);
     }
   },
 
-  /** 把 worktree 里的改动交回本地（旧版 handoffWorktree）。 */
-  async handoffWorktree() {
+  /** 把 worktree 里的改动交回本地：默认三方合并，遇到同行冲突时让用户确认是否写入冲突标记以便解决。 */
+  async handoffWorktree(options) {
     const { sessionId, sessionEpoch } = get();
     const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
     if (!sessionId || get().embeddedSessionId) {
       return;
     }
-    try {
-      const handed = await api.worktreeHandoff(sessionId);
+    const opts = { threeWay: true, allowConflicts: false, cleanup: false, deleteBranch: false, ...options };
+    const applyResult = async (handed: Awaited<ReturnType<typeof api.worktreeHandoff>>) => {
       if (!current()) { await get().loadSessions(); return; }
       set((draft) => {
         draft.workspace = handed?.workspace || draft.workspace;
@@ -721,8 +724,28 @@ export const useStore = create<StoreState>()(immer((set, get) => {
       });
       await get().loadSessions();
       if (current()) get().showNotice(handed?.note || 'worktree 改动已交回本地');
+    };
+    try {
+      const handed = await api.worktreeHandoff(sessionId, opts);
+      await applyResult(handed);
     } catch (error) {
-      if (current()) get().showNotice('交回失败：' + errorInfo(error).message);
+      const message = errorInfo(error).message || '未知错误';
+      if (current() && opts.threeWay && !opts.allowConflicts && message.includes('三方合并存在冲突')) {
+        const allow = await get().askConfirm({
+          title: '存在合并冲突',
+          message: `${message}\n\n是否改用三方合并并保留冲突标记（<<<<<<<），随后在对话中直接处理冲突？`,
+          confirmText: '写入冲突标记并交回'
+        });
+        if (!allow || !current()) return;
+        try {
+          const merged = await api.worktreeHandoff(sessionId, { ...opts, allowConflicts: true, cleanup: false });
+          await applyResult(merged);
+        } catch (retryError) {
+          if (current()) get().showNotice('交回失败：' + errorInfo(retryError).message);
+        }
+        return;
+      }
+      if (current()) get().showNotice('交回失败：' + message);
     }
   },
 

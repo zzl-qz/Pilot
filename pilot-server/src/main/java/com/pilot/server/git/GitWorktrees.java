@@ -9,10 +9,12 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 import java.util.regex.Pattern;
@@ -67,9 +69,23 @@ public class GitWorktrees {
         return commit.exit == 0 ? "detached @ " + commit.output.strip() : "";
     }
 
+    /** 只读判断目录是否位于 Git 仓库内（兼容普通仓库与 worktree）。 */
+    public boolean isGitRepository(Path workspace) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
+            return false;
+        }
+        return git(workspace.toAbsolutePath().normalize(), "rev-parse", "--show-toplevel").exit == 0;
+    }
+
     public Created create(Path workspace, String branch) {
+        return create(workspace, branch, CreateOptions.DEFAULT);
+    }
+
+    public Created create(Path workspace, String branch, CreateOptions options) {
+        CreateOptions opts = options == null ? CreateOptions.DEFAULT : options;
         Path root = toplevel(workspace);
         String selected = branch == null ? "" : branch.strip();
+        boolean fromCurrentHead = selected.isEmpty() || "HEAD".equals(selected);
         if (selected.startsWith("-") || (!selected.isEmpty() && !selected.equals("HEAD")
             && git(root, "check-ref-format", "--branch", selected).exit != 0)) {
             throw new IllegalArgumentException("分支名无效：" + selected);
@@ -77,7 +93,7 @@ public class GitWorktrees {
         if (selected.isEmpty()) {
             Exec current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
             if (current.exit != 0) {
-                throw new IllegalArgumentException("读不到当前分支：" + current.output.strip());
+                throw new IllegalArgumentException("读不到当前分支（仓库可能尚无提交）：" + current.output.strip());
             }
             selected = current.output.strip();
             if ("HEAD".equals(selected)) {
@@ -86,16 +102,18 @@ public class GitWorktrees {
         }
         Exec commit = git(root, "rev-parse", "--verify", selected + "^{commit}");
         if (commit.exit != 0) {
-            throw new IllegalArgumentException("分支不存在：" + selected);
+            throw new IllegalArgumentException("分支或提交不存在：" + selected);
         }
+        String baseCommit = commit.output.strip();
         String id = "wt_" + UUID.randomUUID().toString().substring(0, 8);
+        String worktreeBranch = "pilot/" + id;
         Path destination = location(root, id);
         try {
             Files.createDirectories(destination.getParent());
         } catch (IOException e) {
             throw new IllegalArgumentException("无法建立 worktree 目录：" + e.getMessage());
         }
-        Exec added = git(root, "worktree", "add", "--detach", destination.toString(), commit.output.strip());
+        Exec added = git(root, "worktree", "add", "-b", worktreeBranch, destination.toString(), baseCommit);
         if (added.exit != 0) {
             try {
                 FileTrees.delete(destination);
@@ -103,34 +121,108 @@ public class GitWorktrees {
             }
             throw new IllegalArgumentException("创建 worktree 失败：" + added.output.strip());
         }
-        Meta meta = new Meta(id, destination.toString(), root.toString(), selected, commit.output.strip());
+        String baselineCommit = baseCommit;
+        boolean carriedUncommitted = false;
         try {
+            if (opts.includeUncommitted() && fromCurrentHead) {
+                String applied = applyUncommittedBaseline(root, destination, baseCommit);
+                if (applied != null) {
+                    baselineCommit = applied;
+                    carriedUncommitted = true;
+                }
+            }
+            Meta meta = new Meta(id, destination.toString(), root.toString(), selected, baselineCommit, worktreeBranch);
             store(meta);
+            return new Created(meta.id, meta.path, meta.base, meta.branch, meta.commit, meta.worktreeBranch,
+                carriedUncommitted);
         } catch (RuntimeException failure) {
-            Exec removed = git(root, "worktree", "remove", "--force", destination.toString());
-            if (removed.exit != 0) {
-                failure.addSuppressed(new IllegalStateException(removed.output));
-            }
-            try {
-                Files.deleteIfExists(registryDir().resolve(meta.id + ".properties"));
-            } catch (Exception cleanup) {
-                failure.addSuppressed(cleanup);
-            }
+            cleanupFailedCreate(root, destination, id, worktreeBranch, failure);
             throw failure;
         }
-        return new Created(meta.id, meta.path, meta.base, meta.branch, meta.commit);
+    }
+
+    /**
+     * 通过临时 index 把原目录当前未提交改动安全带入新建 worktree 并记为基线提交：
+     * 不修改原目录及其 .git/index；后续 handoff 从基线提交起算 diff，不会重复应用原目录已有脏改动。
+     */
+    private String applyUncommittedBaseline(Path root, Path destination, String baseCommit) {
+        String dirtyDiff = captureDirtyDiff(root, baseCommit);
+        if (dirtyDiff.isBlank()) {
+            return null;
+        }
+        Exec applied = command(destination, Map.of(), dirtyDiff, "apply", "--binary", "--whitespace=nowarn");
+        if (applied.exit != 0) {
+            throw new IllegalArgumentException("带入当前未提交改动失败：" + applied.output.strip());
+        }
+        checked(git(destination, "add", "--all", "--", "."));
+        checked(git(destination, "-c", "user.name=Pilot", "-c", "user.email=pilot@local", "commit", "--no-verify",
+            "-m", "pilot: worktree baseline from uncommitted changes"));
+        return checked(git(destination, "rev-parse", "HEAD")).strip();
+    }
+
+    private String captureDirtyDiff(Path root, String baseCommit) {
+        Path index = null;
+        try {
+            index = Files.createTempFile("pilot-baseline-", ".index");
+            Files.delete(index);
+            var env = Map.of("GIT_INDEX_FILE", index.toAbsolutePath().toString());
+            checked(command(root, env, null, "read-tree", baseCommit));
+            checked(command(root, env, null, "add", "--all", "--", "."));
+            String modes = checked(command(root, env, null, "diff", "--cached", "--raw", baseCommit, "--"));
+            if (Pattern.compile("(?m)^:(?:160000 [0-9]{6}|[0-9]{6} 160000) ").matcher(modes).find()) {
+                return "";
+            }
+            String names = checked(command(root, env, null, "diff", "--cached", "--name-only", "-z", baseCommit, "--"));
+            for (String name : Arrays.stream(names.split("\\u0000")).filter(n -> !n.isEmpty()).toList()) {
+                if (Files.isSymbolicLink(root.resolve(name))) {
+                    return "";
+                }
+            }
+            return checked(command(root, env, null, "diff", "--cached", "--binary", "--full-index", baseCommit, "--"));
+        } catch (IOException e) {
+            throw new IllegalArgumentException("无法读取当前未提交改动：" + e.getMessage(), e);
+        } finally {
+            if (index != null) {
+                try {
+                    Files.deleteIfExists(index);
+                    Files.deleteIfExists(Path.of(index + ".lock"));
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private void cleanupFailedCreate(Path root, Path destination, String id, String worktreeBranch,
+        RuntimeException failure) {
+        Exec removed = git(root, "worktree", "remove", "--force", destination.toString());
+        if (removed.exit != 0) {
+            failure.addSuppressed(new IllegalStateException(removed.output));
+        }
+        if (worktreeBranch != null && !worktreeBranch.isBlank()) {
+            git(root, "branch", "-D", worktreeBranch);
+        }
+        try {
+            Files.deleteIfExists(registryDir().resolve(id + ".properties"));
+        } catch (Exception cleanup) {
+            failure.addSuppressed(cleanup);
+        }
     }
 
     public Optional<Meta> findByPath(Path path) {
         if (path == null) {
             return Optional.empty();
         }
-        Path wanted = path.toAbsolutePath().normalize();
+        String wantedReal = normalizePath(path);
+        Path wantedAbs = path.toAbsolutePath().normalize();
         try (Stream<Path> files = Files.list(registryDir())) {
             for (Path file : files.filter(item -> item.getFileName().toString().endsWith(".properties")).toList()) {
                 Meta meta = load(file);
-                if (meta != null && Path.of(meta.path).toAbsolutePath().normalize().equals(wanted)) {
-                    return Optional.of(meta);
+                if (meta != null) {
+                    Path metaPath = Path.of(meta.path);
+                    if (normalizePath(metaPath).equals(wantedReal)
+                        || metaPath.toAbsolutePath().normalize().equals(wantedAbs)) {
+                        return Optional.of(meta);
+                    }
                 }
             }
         } catch (IOException e) {
@@ -185,7 +277,7 @@ public class GitWorktrees {
     }
 
     public Handoff handoff(Path worktree) {
-        return handoff(worktree, null);
+        return handoff(worktree, HandoffOptions.STRICT);
     }
 
     public synchronized Handoff handoff(Path worktree, String expectedRevision) {
@@ -193,35 +285,157 @@ public class GitWorktrees {
     }
 
     public synchronized Handoff handoff(Path worktree, String expectedRevision, String parentRunId) {
+        return handoff(worktree, new HandoffOptions(expectedRevision, parentRunId, false, false, false, false));
+    }
+
+    public synchronized Handoff handoff(Path worktree, HandoffOptions options) {
+        HandoffOptions opts = options == null ? HandoffOptions.STRICT : options;
         Meta meta = findByPath(worktree).orElseThrow(() -> new IllegalArgumentException("这不是 worktree 对话"));
         String operation = "handoff_" + UUID.randomUUID();
+        boolean cleaned = false;
+        boolean mergedThreeWay = false;
+        List<String> conflictedFiles = List.of();
+        Patch patch;
         try {
             if (registry != null && (!registry.lockWorkspace(operation, Path.of(meta.path))
-                || !registry.lockWorkspace(operation, Path.of(meta.base), parentRunId))) {
+                || !registry.lockWorkspace(operation, Path.of(meta.base), opts.parentRunId()))) {
                 throw new IllegalStateException("执行目录或原目录仍有任务运行，请等待结束后交回");
             }
             if (commands != null && (commands.hasRunningInWorkspace(Path.of(meta.path))
                 || commands.hasRunningInWorkspace(Path.of(meta.base)))) {
                 throw new IllegalStateException("执行目录或原目录仍有后台命令运行，请结束后交回");
             }
-            Patch patch = patch(worktree);
-            if (expectedRevision != null && !expectedRevision.equals(patch.revision)) {
+            patch = patch(worktree);
+            if (opts.expectedRevision() != null && !opts.expectedRevision().equals(patch.revision)) {
                 throw new IllegalStateException("预览后文件已变化，请重新预览再交回");
             }
-            if (!patch.conflict.isBlank()) {
-                throw new IllegalArgumentException(patch.conflict);
-            }
             if (!patch.diff.isBlank()) {
-                Exec applied =
-                    command(Path.of(meta.base), Map.of(), patch.diff, "apply", "--binary", "--whitespace=nowarn");
-                if (applied.exit != 0) {
-                    throw new IllegalArgumentException("交回失败，请检查原目录：" + applied.output.strip());
+                Path basePath = Path.of(meta.base);
+                if (patch.conflict.isBlank()) {
+                    Exec applied =
+                        command(basePath, Map.of(), patch.diff, "apply", "--binary", "--whitespace=nowarn");
+                    if (applied.exit != 0) {
+                        throw new IllegalArgumentException("交回失败，请检查原目录：" + applied.output.strip());
+                    }
+                } else if (!opts.threeWay()) {
+                    throw new IllegalArgumentException(patch.conflict);
+                } else {
+                    List<String> existingUnmerged = unmergedFiles(basePath, Map.of());
+                    if (!existingUnmerged.isEmpty()) {
+                        throw new IllegalArgumentException("原目录存在未解决的合并冲突（" + String.join("、", existingUnmerged) + "），请先处理后再交回");
+                    }
+                    Map<Path, byte[]> backup = snapshotTargets(basePath, patch.files);
+                    ThreeWayOutcome outcome = applyThreeWayWithTempIndex(basePath, patch.diff, patch.files);
+                    mergedThreeWay = true;
+                    if (outcome.exit() != 0) {
+                        conflictedFiles = outcome.conflictedFiles();
+                        if (!opts.allowConflicts() || conflictedFiles.isEmpty()) {
+                            restoreTargets(basePath, backup);
+                            throw new IllegalArgumentException("三方合并存在冲突，尚未交回任何改动：" + outcome.output());
+                        }
+                    }
                 }
             }
-            return new Handoff(meta.base, patch.files.size(), patch.files.isEmpty() ? "没有需要交回的改动" : "改动已交回原目录，独立工作区保留");
         } finally {
             if (registry != null) {
                 registry.unregister(operation);
+            }
+        }
+        if (opts.cleanupAfterHandoff() && conflictedFiles.isEmpty()) {
+            remove(worktree, opts.deleteBranch());
+            cleaned = true;
+        }
+        String note;
+        if (patch.files.isEmpty()) {
+            note = cleaned ? "没有需要交回的改动，独立工作区已清理" : "没有需要交回的改动";
+        } else if (!conflictedFiles.isEmpty()) {
+            note = "已按三方合并写回原目录，以下文件含冲突标记需解决：" + String.join("、", conflictedFiles);
+        } else if (mergedThreeWay) {
+            note = cleaned ? "已通过三方合并交回原目录，并清理独立工作区" : "已通过三方合并交回原目录，独立工作区保留";
+        } else {
+            note = cleaned ? "改动已交回原目录，并清理独立工作区" : "改动已交回原目录，独立工作区保留";
+        }
+        return new Handoff(meta.base, patch.files.size(), note, mergedThreeWay, conflictedFiles, meta.worktreeBranch,
+            cleaned);
+    }
+
+    /**
+     * 在临时 GIT_INDEX_FILE 中对原目录当前工作区状态建索引并执行 {@code git apply --3way}：
+     * 1. 原目录存在未暂存改动（如前一个 worktree 刚交回或用户本地修改）时也能正常三方合并，不会报 does not match index；
+     * 2. 不污染用户真实的 .git/index 暂存区。
+     */
+    private static ThreeWayOutcome applyThreeWayWithTempIndex(Path basePath, String diff, List<String> files) {
+        Path index = null;
+        try {
+            index = Files.createTempFile("pilot-3way-", ".index");
+            Files.delete(index);
+            var env = Map.of("GIT_INDEX_FILE", index.toAbsolutePath().toString());
+            Exec head = git(basePath, "rev-parse", "--verify", "HEAD^{tree}");
+            if (head.exit == 0) {
+                checked(command(basePath, env, null, "read-tree", "HEAD"));
+            }
+            if (!files.isEmpty()) {
+                List<String> addArgs = new ArrayList<>();
+                addArgs.add("add");
+                addArgs.add("--all");
+                addArgs.add("--");
+                addArgs.addAll(files);
+                command(basePath, env, null, addArgs.toArray(String[]::new));
+            }
+            Exec merged = command(basePath, env, diff, "apply", "--3way", "--binary", "--whitespace=nowarn");
+            List<String> conflicted = merged.exit == 0 ? List.of() : unmergedFiles(basePath, env);
+            return new ThreeWayOutcome(merged.exit, merged.output.strip(), conflicted);
+        } catch (IOException e) {
+            return new ThreeWayOutcome(-1, "准备三方合并临时索引失败：" + e.getMessage(), List.of());
+        } finally {
+            if (index != null) {
+                try {
+                    Files.deleteIfExists(index);
+                    Files.deleteIfExists(Path.of(index + ".lock"));
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private record ThreeWayOutcome(int exit, String output, List<String> conflictedFiles) {
+    }
+
+    private static List<String> unmergedFiles(Path basePath, Map<String, String> env) {
+        Exec exec = command(basePath, env, null, "diff", "--name-only", "--diff-filter=U");
+        if (exec.exit != 0 || exec.output.isBlank()) {
+            return List.of();
+        }
+        return Arrays.stream(exec.output.split("\\R")).map(String::strip).filter(s -> !s.isEmpty()).toList();
+    }
+
+    private static Map<Path, byte[]> snapshotTargets(Path basePath, List<String> files) {
+        Map<Path, byte[]> backup = new java.util.LinkedHashMap<>();
+        for (String name : files) {
+            Path target = basePath.resolve(name).normalize();
+            if (!target.startsWith(basePath.normalize())) {
+                continue;
+            }
+            try {
+                backup.put(target, Files.isRegularFile(target) ? Files.readAllBytes(target) : null);
+            } catch (IOException ignored) {
+            }
+        }
+        return backup;
+    }
+
+    private static void restoreTargets(Path basePath, Map<Path, byte[]> backup) {
+        for (Map.Entry<Path, byte[]> entry : backup.entrySet()) {
+            try {
+                if (entry.getValue() == null) {
+                    Files.deleteIfExists(entry.getKey());
+                } else {
+                    if (entry.getKey().getParent() != null) {
+                        Files.createDirectories(entry.getKey().getParent());
+                    }
+                    Files.write(entry.getKey(), entry.getValue());
+                }
+            } catch (IOException ignored) {
             }
         }
     }
@@ -298,30 +512,151 @@ public class GitWorktrees {
     }
 
     public synchronized void remove(Path worktree) {
+        remove(worktree, false);
+    }
+
+    public synchronized void remove(Path worktree, boolean deleteBranch) {
         Meta meta = findByPath(worktree).orElseThrow(() -> new IllegalArgumentException("这不是 worktree 对话"));
         Path base = Path.of(meta.base);
         Path target = Path.of(meta.path);
-        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-            Exec removed = git(base, "worktree", "remove", "--force", meta.path);
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                try {
-                    deleteWithRetry(target);
-                } catch (IOException e) {
-                    throw new IllegalArgumentException("worktree 文件仍被占用，清理失败：" + e.getMessage(), e);
-                }
-                if (removed.exit != 0) {
-                    checked(git(base, "worktree", "prune"));
-                }
-            } else if (removed.exit != 0) {
-                checked(removed);
-            }
-        } else {
-            git(base, "worktree", "prune");
-        }
+        String operation = "remove_wt_" + UUID.randomUUID();
         try {
-            Files.deleteIfExists(registryDir().resolve(meta.id + ".properties"));
+            if (registry != null && !registry.lockWorkspace(operation, target)) {
+                throw new IllegalStateException("worktree 目录仍有任务运行，请先停止后再删除");
+            }
+            if (commands != null && commands.hasRunningInWorkspace(target)) {
+                throw new IllegalStateException("worktree 目录仍有后台命令运行，请先停止后再删除");
+            }
+            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                Exec removed = git(base, "worktree", "remove", "--force", meta.path);
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    try {
+                        deleteWithRetry(target);
+                    } catch (IOException e) {
+                        throw new IllegalArgumentException("worktree 文件仍被占用，清理失败：" + e.getMessage(), e);
+                    }
+                    if (removed.exit != 0) {
+                        checked(git(base, "worktree", "prune"));
+                    }
+                } else if (removed.exit != 0) {
+                    checked(removed);
+                }
+            } else if (Files.isDirectory(base)) {
+                git(base, "worktree", "prune");
+            }
+            if (deleteBranch && meta.worktreeBranch != null && !meta.worktreeBranch.isBlank()
+                && Files.isDirectory(base)) {
+                String baseCurrent = currentBranch(base);
+                if (!meta.worktreeBranch.equals(baseCurrent)) {
+                    git(base, "branch", "-D", meta.worktreeBranch);
+                }
+            }
+            try {
+                Files.deleteIfExists(registryDir().resolve(meta.id + ".properties"));
+            } catch (IOException e) {
+                throw new IllegalArgumentException("worktree 已移除，但登记没删掉：" + e.getMessage());
+            }
+        } finally {
+            if (registry != null) {
+                registry.unregister(operation);
+            }
+        }
+    }
+
+    /** 列出所有已登记的 worktree；{@code baseFilter} 非空时只返回属于该基础仓库（或其重叠范围）的条目。 */
+    public List<Entry> list(List<Path> baseFilter) {
+        List<Meta> metas;
+        try {
+            metas = registrations();
         } catch (IOException e) {
-            throw new IllegalArgumentException("worktree 已移除，但登记没删掉：" + e.getMessage());
+            return List.of();
+        }
+        List<Entry> entries = new ArrayList<>();
+        for (Meta meta : metas) {
+            Path base = Path.of(meta.base);
+            if (baseFilter != null && !baseFilter.isEmpty() && !RunRegistry.pathsOverlap(baseFilter, List.of(base))) {
+                continue;
+            }
+            Path path = Path.of(meta.path);
+            boolean exists = Files.isDirectory(path);
+            List<String> changed = exists ? changedFiles(meta) : List.of();
+            String branchLabel = meta.worktreeBranch != null && !meta.worktreeBranch.isBlank() ? meta.worktreeBranch
+                : exists ? currentBranch(path) : "";
+            entries.add(new Entry(meta.id, meta.path, meta.base, meta.branch, branchLabel, meta.commit, exists,
+                changed));
+        }
+        return List.copyOf(entries);
+    }
+
+    /** 清理没有活跃会话绑定、且当前未运行的孤儿 worktree。 */
+    public synchronized PruneResult pruneOrphans(Set<String> activeSessionWorkspaces, boolean deleteBranch) {
+        Set<String> normalizedActive = new LinkedHashSet<>();
+        if (activeSessionWorkspaces != null) {
+            for (String item : activeSessionWorkspaces) {
+                if (item != null && !item.isBlank()) {
+                    normalizedActive.add(normalizePath(Path.of(item)));
+                }
+            }
+        }
+        List<String> removed = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        List<Meta> metas;
+        try {
+            metas = registrations();
+        } catch (IOException e) {
+            return new PruneResult(List.of(), List.of("无法读取 worktree 登记：" + e.getMessage()));
+        }
+        for (Meta meta : metas) {
+            String key = normalizePath(Path.of(meta.path));
+            if (normalizedActive.contains(key)) {
+                continue;
+            }
+            try {
+                remove(Path.of(meta.path), deleteBranch);
+                removed.add(meta.id);
+            } catch (RuntimeException e) {
+                skipped.add(meta.id + ": " + e.getMessage());
+            }
+        }
+        return new PruneResult(List.copyOf(removed), List.copyOf(skipped));
+    }
+
+    private List<String> changedFiles(Meta meta) {
+        Path copy = Path.of(meta.path);
+        Path index = null;
+        try {
+            index = Files.createTempFile("pilot-status-", ".index");
+            Files.delete(index);
+            var env = Map.of("GIT_INDEX_FILE", index.toAbsolutePath().toString());
+            if (command(copy, env, null, "read-tree", meta.commit).exit != 0) {
+                return List.of();
+            }
+            if (command(copy, env, null, "add", "--all", "--", ".").exit != 0) {
+                return List.of();
+            }
+            Exec names = command(copy, env, null, "diff", "--cached", "--name-only", "-z", meta.commit, "--");
+            if (names.exit != 0 || names.output.isEmpty()) {
+                return List.of();
+            }
+            return Arrays.stream(names.output.split("\\u0000")).filter(n -> !n.isEmpty()).toList();
+        } catch (IOException e) {
+            return List.of();
+        } finally {
+            if (index != null) {
+                try {
+                    Files.deleteIfExists(index);
+                    Files.deleteIfExists(Path.of(index + ".lock"));
+                } catch (IOException ignored) {
+                }
+            }
+        }
+    }
+
+    private static String normalizePath(Path path) {
+        try {
+            return path.toRealPath().toString();
+        } catch (IOException e) {
+            return path.toAbsolutePath().normalize().toString();
         }
     }
 
@@ -377,6 +712,9 @@ public class GitWorktrees {
         properties.setProperty("base", meta.base);
         properties.setProperty("branch", meta.branch);
         properties.setProperty("commit", meta.commit);
+        if (meta.worktreeBranch != null && !meta.worktreeBranch.isBlank()) {
+            properties.setProperty("worktreeBranch", meta.worktreeBranch);
+        }
         Path file = registryDir().resolve(meta.id + ".properties");
         try (OutputStreamWriter writer = new OutputStreamWriter(Files.newOutputStream(file), StandardCharsets.UTF_8)) {
             properties.store(writer, "pilot worktree");
@@ -398,7 +736,8 @@ public class GitWorktrees {
         if (id == null || path == null || base == null) {
             return null;
         }
-        return new Meta(id, path, base, properties.getProperty("branch", ""), properties.getProperty("commit", ""));
+        return new Meta(id, path, base, properties.getProperty("branch", ""), properties.getProperty("commit", ""),
+            properties.getProperty("worktreeBranch", ""));
     }
 
     private static Path toplevel(Path workspace) {
@@ -466,13 +805,46 @@ public class GitWorktrees {
         }
     }
 
-    public record Created(String id, String path, String base, String branch, String commit) {
+    public record CreateOptions(boolean includeUncommitted) {
+        public static final CreateOptions DEFAULT = new CreateOptions(false);
+        public static final CreateOptions WITH_UNCOMMITTED = new CreateOptions(true);
     }
 
-    public record Meta(String id, String path, String base, String branch, String commit) {
+    public record HandoffOptions(String expectedRevision, String parentRunId, boolean threeWay, boolean allowConflicts,
+        boolean cleanupAfterHandoff, boolean deleteBranch) {
+        public static final HandoffOptions STRICT = new HandoffOptions(null, null, false, false, false, false);
     }
 
-    public record Handoff(String base, int files, String note) {
+    public record Created(String id, String path, String base, String branch, String commit, String worktreeBranch,
+        boolean carriedUncommitted) {
+        public Created(String id, String path, String base, String branch, String commit) {
+            this(id, path, base, branch, commit, "", false);
+        }
+    }
+
+    public record Meta(String id, String path, String base, String branch, String commit, String worktreeBranch) {
+        public Meta(String id, String path, String base, String branch, String commit) {
+            this(id, path, base, branch, commit, "");
+        }
+    }
+
+    public record Handoff(String base, int files, String note, boolean threeWay, List<String> conflictedFiles,
+        String worktreeBranch, boolean cleaned) {
+        public Handoff {
+            conflictedFiles = conflictedFiles == null ? List.of() : List.copyOf(conflictedFiles);
+            worktreeBranch = worktreeBranch == null ? "" : worktreeBranch;
+        }
+
+        public Handoff(String base, int files, String note) {
+            this(base, files, note, false, List.of(), "", false);
+        }
+    }
+
+    public record Entry(String id, String path, String base, String baseBranch, String worktreeBranch, String commit,
+        boolean exists, List<String> changedFiles) {
+    }
+
+    public record PruneResult(List<String> removed, List<String> skipped) {
     }
 
     private record Exec(int exit, String output) {

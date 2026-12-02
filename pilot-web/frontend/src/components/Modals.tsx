@@ -196,6 +196,7 @@ export function Modals() {
   const paletteOpen = useStore((state) => state.ui.paletteOpen);
   const checkpoint = useStore((state) => state.ui.checkpointDialog);
   const confirm = useStore((state) => state.ui.confirm);
+  const workspaceConflict = useStore((state) => state.ui.workspaceConflict);
   const mobileConnectionOpen = useStore((state) => state.ui.mobileConnectionOpen);
   const shortcutsOpen = useStore((state) => state.ui.shortcutsOpen);
   const closePicker = () => useStore.getState().setUi({ picker: null });
@@ -211,6 +212,7 @@ export function Modals() {
       {paletteOpen && <Palette />}
       {checkpoint && <CheckpointDialog key={checkpoint.sequence} />}
       {confirm && <ConfirmDialog />}
+      {workspaceConflict && <WorkspaceConflictModal />}
       {shortcutsOpen && <ShortcutsModal />}
       {mobileConnectionOpen && <Modal id="mobile-connection" title="连接手机" width={760} onClose={() => useStore.getState().setUi({ mobileConnectionOpen: false })}>
         <ErrorBoundary name="手机连接" onReset={() => useStore.getState().setUi({ mobileConnectionOpen: false })}><Suspense fallback={null}>
@@ -218,6 +220,43 @@ export function Modals() {
         </Suspense></ErrorBoundary>
       </Modal>}
     </>
+  );
+}
+
+/** 同一物理工作区已有其他写会话在跑时，让用户明确选择隔离并行、排队或只读，不静默撞车。 */
+function WorkspaceConflictModal() {
+  const dialog = useStore((state) => state.ui.workspaceConflict);
+  const [busy, setBusy] = useState(false);
+  const close = () => useStore.getState().setUi({ workspaceConflict: null });
+  if (!dialog) return null;
+  const { conflict, text, attachments, imagePositions } = dialog;
+  const resolve = async (options: { conflictPolicy: 'worktree' | 'queue' | 'plan'; mode?: 'act' | 'plan' }) => {
+    setBusy(true);
+    try {
+      close();
+      await useStore.getState().submitInput(text, attachments, imagePositions, options);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Modal id="workspace-conflict-dialog" title="工作区正被其他会话写入" width={520} onClose={close} dismissible={!busy} footer={<>
+      <Button label="取消" isDisabled={busy} onClick={close} />
+      <Button label="只读 Plan 模式先聊" isDisabled={busy} onClick={() => void resolve({ conflictPolicy: 'plan', mode: 'plan' })} />
+      <Button label="排队等对方结束" isDisabled={busy} onClick={() => void resolve({ conflictPolicy: 'queue' })} />
+      {conflict.gitRepository && (
+        <Button variant="primary" label="新建 Worktree 并行运行" isDisabled={busy}
+          onClick={() => void resolve({ conflictPolicy: 'worktree' })} />
+      )}
+    </>}>
+      <p>{conflict.message}</p>
+      {conflict.workspace && <p className="checkpoint-hint">目标目录：<code>{conflict.workspace}</code></p>}
+      <p className="checkpoint-hint">
+        {conflict.gitRepository
+          ? '推荐使用独立 Worktree：自动新建命名分支并带入当前未提交改动，两路互不干扰，完成后可三方合并回本地或直接推送。'
+          : '当前目录不是 Git 仓库，无法创建 Worktree；你可以排队等待当前任务结束，或先以只读 Plan 模式讨论。'}
+      </p>
+    </Modal>
   );
 }
 
@@ -680,7 +719,7 @@ function CheckpointDialog() {
               </label>
             ))}
           </fieldset>
-          <p className="checkpoint-hint">另开对话：保留原聊天，从此处历史开始新对话，共用现有文件。此操作不创建 Git 分支。</p>
+          <p className="checkpoint-hint">另开对话：保留原聊天，从此处历史开始新对话；若当前目录为 Git 仓库，将自动创建独立 Worktree 分支并带入当前文件状态。</p>
         </>
       )}
     </Modal>

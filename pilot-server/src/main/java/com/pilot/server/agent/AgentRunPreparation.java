@@ -133,6 +133,7 @@ public final class AgentRunPreparation {
     private BrowserRuntime browserRuntime;
     private BrowserEvidenceService browserEvidence;
     private BrowserHandoffBroker browserHandoffs;
+    private GitWorktrees worktrees;
 
     public AgentRunPreparation(SessionService sessions, WorkspaceToolFactory toolFactory, AgentProperties properties,
         MultiAgentProperties multiProperties, TaskControlService taskControls, CommandTaskManager commandTasks,
@@ -179,6 +180,11 @@ public final class AgentRunPreparation {
     @Autowired(required = false)
     public void setDataDir(PilotDataDir dataDir) {
         this.dataDir = dataDir;
+    }
+
+    @Autowired(required = false)
+    public void setWorktrees(GitWorktrees worktrees) {
+        this.worktrees = worktrees;
     }
 
     @Autowired(required = false)
@@ -238,7 +244,7 @@ public final class AgentRunPreparation {
         boolean requestedPlanMode) {
         String workspace = sessions.find(input.sessionId()).map(Session::workspace).orElse(null);
         Path resolvedWorkspace = toolFactory.resolve(workspace);
-        List<Path> extraRoots = projectFolders(input.sessionId());
+        List<Path> extraRoots = projectFolders(input.sessionId(), resolvedWorkspace, this.worktrees);
         PathValidator workspaceValidator = new PathValidator(resolvedWorkspace, extraRoots);
         String rawInput = input.unattended() ? input.automationGoal() : input.input();
         ReviewMode review = ReviewMode.parse(rawInput);
@@ -302,8 +308,9 @@ public final class AgentRunPreparation {
         boolean reviewActive = prepared.review().active();
         boolean planMode = prepared.planMode();
         List<String> inheritedDeferred = prepared.inheritedDeferredTools();
-        // 子 Agent 与父会话共用同一组项目目录，否则多目录项目里的子任务看不见兄弟目录
-        List<Path> extraRoots = projectFolders(sessionId);
+        // 子 Agent 与父会话共用同一组项目目录；worktree 会话保持严格隔离，不回连基础目录或其他共享文件夹
+        List<Path> extraRoots = projectFolders(sessionId, toolFactory.resolve(workspace),
+            ctx.worktrees() != null ? ctx.worktrees() : this.worktrees);
         if (goalPolicy != null) {
             boolean readOnlySession =
                 planMode || reviewActive || properties.permissionMode() == PermissionMode.READ_ONLY
@@ -533,13 +540,33 @@ public final class AgentRunPreparation {
         }
     }
 
-    /** 会话所属项目绑定的其他文件夹；会话只存一个默认工作目录，其余目录按项目取。 */
-    private List<Path> projectFolders(String sessionId) {
+    /** 会话所属项目绑定的其他文件夹；worktree 会话只隔离在自身检出目录内，不连带暴露主目录与共享目录。 */
+    private List<Path> projectFolders(String sessionId, Path resolvedWorkspace, GitWorktrees activeWorktrees) {
+        if (activeWorktrees != null && resolvedWorkspace != null && activeWorktrees.findByPath(resolvedWorkspace).isPresent()) {
+            return List.of();
+        }
         if (projects == null) {
             return List.of();
         }
         return sessions.find(sessionId).map(Session::projectId).flatMap(projects::find).map(Project::folders)
             .orElse(List.of()).stream().map(Path::of).toList();
+    }
+
+    /** 本会话实际会触及的全部可读写目录（主目录 + 项目附加目录），供运行写锁与工具边界使用同一份范围。 */
+    List<Path> sessionWorkspaces(String sessionId, GitWorktrees activeWorktrees) {
+        String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
+        Path primary = toolFactory.resolve(workspace);
+        if (primary == null) {
+            return List.of();
+        }
+        List<Path> extras = projectFolders(sessionId, primary, activeWorktrees != null ? activeWorktrees : this.worktrees);
+        if (extras.isEmpty()) {
+            return List.of(primary);
+        }
+        ArrayList<Path> all = new ArrayList<>(extras.size() + 1);
+        all.add(primary);
+        all.addAll(extras);
+        return List.copyOf(all);
     }
 
     private ToolRegistry reviewTools(String workspace, List<Path> extraRoots) {

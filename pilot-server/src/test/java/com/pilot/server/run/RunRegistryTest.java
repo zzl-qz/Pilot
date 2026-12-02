@@ -69,4 +69,35 @@ class RunRegistryTest {
         Assertions.assertTrue(registry.occupier(workspace).isEmpty());
     }
 
+    @Test
+    void writeRunsAcrossDifferentSessionsAreMutuallyExclusiveWhilePlanRunsMayShareWorkspace() throws Exception {
+        RunRegistry registry = new RunRegistry();
+        Path repo = Files.createDirectories(root.resolve("shared-repo"));
+        Path sub = Files.createDirectories(repo.resolve("sub"));
+        Path extra = Files.createDirectories(root.resolve("extra-folder"));
+
+        Assertions.assertTrue(registry.claim("run-a", "ses-a", java.util.List.of(repo, extra), false));
+        // 不同会话对同一目录、子目录、或共享 extraRoot 的写抢占都应拒绝
+        Assertions.assertFalse(registry.claim("run-b", "ses-b", repo, false));
+        Assertions.assertFalse(registry.claim("run-b2", "ses-b", sub, false));
+        Assertions.assertFalse(registry.claim("run-b3", "ses-b", extra, false));
+        // writeOccupier 精准指出占用方，且排除自身
+        var conflict = registry.writeOccupier(java.util.List.of(sub), "ses-b").orElseThrow();
+        assertEquals("ses-a", conflict.sessionId());
+        assertEquals("run-a", conflict.runId());
+        Assertions.assertTrue(registry.writeOccupier(java.util.List.of(repo), "ses-a").isEmpty());
+        // 只读 plan 会话可以与写会话并行
+        Assertions.assertTrue(registry.claim("run-plan", "ses-plan", repo, true));
+        assertEquals(2, registry.activeLocks().size());
+        // 独占操作锁（如回退/切分支）仍与只读和写运行互斥
+        Assertions.assertFalse(registry.lockWorkspace("op-1", repo));
+
+        registry.unregister("run-a");
+        // 写会话结束后，另一写会话即可获取写锁（即使仍有只读 plan 在跑）
+        Assertions.assertTrue(registry.claim("run-b", "ses-b", repo, false));
+        registry.unregister("run-plan");
+        registry.unregister("run-b");
+        Assertions.assertTrue(registry.lockWorkspace("op-1", repo));
+    }
+
 }

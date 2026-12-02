@@ -490,6 +490,19 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       });
       // 还没开始任务时也可以先记想法：这里读回本机草稿，建成会话时再自动并入
       void get().loadNotes();
+      // 若从某个独立 worktree 会话点「新任务」，草稿自动回落到基础仓库，不占用别的会话的私有 worktree
+      if (options.workspace === undefined && workspace) {
+        const draftEpoch = get().sessionEpoch;
+        void api.worktreeInfo(workspace).then((info) => {
+          if (!info?.worktree || !info.base) return;
+          const state = get();
+          if (state.sessionId || state.sessionEpoch !== draftEpoch || state.workspace !== workspace) return;
+          set((draft) => {
+            draft.workspace = info.base;
+            if (draft.draftSession) draft.draftSession.workspace = info.base;
+          });
+        }).catch(() => {});
+      }
       return null;
     },
 

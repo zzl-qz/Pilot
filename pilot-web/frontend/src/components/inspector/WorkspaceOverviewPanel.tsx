@@ -3,7 +3,7 @@ import { api } from '../../api.js';
 import { useStore } from '../../store.js';
 import { createCoordinationFeed, type CoordinationFeedState } from '../../lib/coordination/feed.js';
 import {
-  alertKindLabel, claimsOwnedBy, connectionLabel, handoffStatusLabel, openFor, otherSessions, readBoard,
+  alertKindLabel, connectionLabel, handoffStatusLabel, openFor, readBoard,
   requestStatusLabel, sessionStatusLabel
 } from '../../lib/coordination/board.js';
 import type { CoordinationBoard, CoordinationSessionView } from '../../types/coordination.js';
@@ -116,15 +116,16 @@ export function WorkspaceOverviewPanel() {
       sessionId: item.sessionId, title: item.title, status: item.running ? 'RUNNING' : 'PAUSED',
       workspace: board?.overview?.workspace || '', online: false, archived: false
     }));
-  const others = snapshot ? otherSessions(snapshot, me) : [];
   const claims = snapshot?.claims || [];
   const alerts = snapshot?.alerts || [];
   const incoming = snapshot ? openFor(snapshot.requests, me, 'incoming') : [];
   const outgoing = snapshot ? openFor(snapshot.requests, me, 'outgoing') : [];
   const incomingTasks = snapshot ? openFor(snapshot.handoffs, me, 'incoming') : [];
   const outgoingTasks = snapshot ? openFor(snapshot.handoffs, me, 'outgoing') : [];
-  const mine = claimsOwnedBy(claims, me);
   const owners = board?.overview?.fileOwners || [];
+  const activeLocks = board?.overview?.activeLocks || [];
+  const worktrees = board?.overview?.worktrees || [];
+  const orphanWorktrees = worktrees.filter((item) => item.orphan);
   const detailOf = (id: string) => board?.overview?.sessions.find((item) => item.sessionId === id);
   const sessionNameOf = (id: string) => {
     if (!id) return '未知会话';
@@ -179,6 +180,55 @@ export function WorkspaceOverviewPanel() {
           </ul>
         </section>
       )}
+      {!error && (
+        <section className="overview-coord-block" data-testid="overview-locks">
+          <h4>工作区写入锁</h4>
+          {activeLocks.length === 0 ? (
+            <p className="overview-line">当前目录空闲，可直接写入。</p>
+          ) : (
+            <ul className="overview-coord-list">
+              {activeLocks.map((lock) => (
+                <li key={lock.runId}>
+                  <div className="overview-coord-copy">
+                    <strong title={lock.sessionId}>{sessionNameOf(lock.sessionId) || lock.sessionTitle}</strong>
+                    <span>{lock.mode === 'plan' ? '只读分析（可并行）' : '独占写锁（同目录其他写会话需隔离或排队）'}</span>
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+      {!error && worktrees.length > 0 && (
+        <section className="overview-coord-block" data-testid="overview-worktrees">
+          <div className="overview-head">
+            <h4>并行 Worktree 分支（{worktrees.length}）</h4>
+            {orphanWorktrees.length > 0 && (
+              <button type="button" className="overview-refresh" disabled={busy}
+                onClick={() => void run(() => api.worktreePrune(true))}>
+                清理 {orphanWorktrees.length} 个孤儿
+              </button>
+            )}
+          </div>
+          <ul className="overview-coord-list">
+            {worktrees.map((wt) => (
+              <li key={wt.id}>
+                <div className="overview-coord-copy">
+                  <code title={wt.path}>{wt.worktreeBranch || wt.id}</code>
+                  <span>
+                    {wt.orphan ? '孤儿检出' : (wt.sessionTitle || wt.sessionId)}
+                    {wt.changedFiles.length > 0 ? ` · ${wt.changedFiles.length} 个改动文件` : ' · 暂无改动'}
+                  </span>
+                </div>
+                {wt.sessionId && wt.sessionId !== sessionId && (
+                  <button type="button" className="overview-refresh"
+                    onClick={() => void useStore.getState().activate(wt.sessionId)}>跳转</button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {!error && owners.length > 0 && (
         <section className="overview-conflicts">
           <h4>同一批文件被多个会话改着</h4>
@@ -205,6 +255,14 @@ export function WorkspaceOverviewPanel() {
                       title={session.lastActivityAt ? `最近活动：${session.lastActivityAt}` : '长时间无新活动'}>疑似停滞</span>
                   )}
                   {session.online && <span className="overview-tag is-online">在线</span>}
+                  {detail?.worktree && (
+                    <span className="overview-tag" title={detail.worktreeBranch || '独立 worktree'}>
+                      {detail.worktreeBranch || 'worktree'}
+                    </span>
+                  )}
+                  {detail?.running && detail.runMode && (
+                    <span className="overview-tag">{detail.runMode === 'plan' ? '只读' : '写入中'}</span>
+                  )}
                   {isCurrent && <span className="overview-tag is-current">当前</span>}
                 </span>
               </div>
@@ -379,7 +437,6 @@ export function WorkspaceOverviewPanel() {
               </ul>
             </div>
           )}
-          {mine.length === 0 && others.length > 0 && <p className="overview-line">本会话目前没有声明占用。</p>}
         </section>
       )}
     </div>

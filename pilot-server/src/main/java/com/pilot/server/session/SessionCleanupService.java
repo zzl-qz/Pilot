@@ -1,5 +1,7 @@
 package com.pilot.server.session;
 
+import java.nio.file.Path;
+
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
@@ -16,6 +18,7 @@ import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserEvidenceService;
+import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.SandboxStore;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
@@ -62,11 +65,17 @@ public class SessionCleanupService {
     private final StorageHealthService storageHealth;
     private BrowserHandoffBroker browserHandoffs;
     private BrowserEvidenceService browserEvidence;
+    private GitWorktrees worktrees;
 
     @Autowired(required = false)
     public void setBrowserServices(BrowserHandoffBroker browserHandoffs, BrowserEvidenceService browserEvidence) {
         this.browserHandoffs = browserHandoffs;
         this.browserEvidence = browserEvidence;
+    }
+
+    @Autowired(required = false)
+    public void setWorktrees(GitWorktrees worktrees) {
+        this.worktrees = worktrees;
     }
 
     public SessionCleanupService(SessionService sessions, ConversationRepository conversations, PlanRepository plans,
@@ -119,6 +128,7 @@ public class SessionCleanupService {
     }
 
     private boolean deleteSession(String sessionId) {
+        String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
         // 子会话不在主列表里，不能依赖某个浏览器的本地标签替服务器做清理。
         for (Session child : sessions.list()) {
             if (sessionId.equals(child.parentSessionId())) {
@@ -159,6 +169,7 @@ public class SessionCleanupService {
         // 会话记录最后删：前面的清理失败时保留会话，调用方可以原样重试 DELETE，
         // 而不是得到一个「会话已 404、文档却还在」的不可恢复状态。
         boolean removed = sessions.delete(sessionId);
+        cleanupSessionWorktree(workspace);
         try {
             if (!attachmentReferences.retainedOwners().contains(AttachmentService.storageDirectory(sessionId))) {
                 attachments.deleteBySession(sessionId);
@@ -167,6 +178,29 @@ public class SessionCleanupService {
             storageHealth.markDegraded("attachment-purge", "读取附件引用失败，已保留附件：" + e.getMessage());
         }
         return removed;
+    }
+
+    /** 删除绑定独立 worktree 的会话后，若已无其他会话引用同一 worktree，联动清理目录与临时分支。 */
+    private void cleanupSessionWorktree(String workspace) {
+        if (worktrees == null || workspace == null || workspace.isBlank()) {
+            return;
+        }
+        Path target = Path.of(workspace);
+        if (worktrees.findByPath(target).isEmpty()) {
+            return;
+        }
+        Path normalized = target.toAbsolutePath().normalize();
+        boolean sharedByAnother = sessions.list().stream()
+            .filter(other -> other.workspace() != null && !other.workspace().isBlank())
+            .anyMatch(other -> Path.of(other.workspace()).toAbsolutePath().normalize().equals(normalized));
+        if (sharedByAnother) {
+            return;
+        }
+        try {
+            worktrees.remove(target, true);
+        } catch (RuntimeException e) {
+            storageHealth.markDegraded("worktree-purge", "清理会话关联 worktree 失败，可稍后在工作区中手动清理：" + e.getMessage());
+        }
     }
 
     /** 删除未完成、但会话仍在，可用同一个 DELETE 请求重试。 */

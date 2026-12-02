@@ -38,7 +38,7 @@ const clearDialogState = () => useStore.getState().setUi({
   settingsOpen: false, schedulesOpen: false, scheduleDraft: null, scheduleTarget: null, scheduleRepeat: false,
   searchOpen: false, resultsOpen: false, resultTarget: null, recurringOpen: false,
   ideasOpen: false, ideaSeed: null, notificationsOpen: false, projectEditor: null, picker: null,
-  exportCopy: null, paletteOpen: false, checkpointDialog: null, confirm: null, shortcutsOpen: false, mobileConnectionOpen: false
+  exportCopy: null, paletteOpen: false, checkpointDialog: null, confirm: null, workspaceConflict: null, shortcutsOpen: false, mobileConnectionOpen: false
 });
 
 /** 应用外壳：左栏 + 主区（topbar / 通知 / 对话 / 输入） + 右侧工作区 + 弹层。 */
@@ -747,6 +747,7 @@ function DeferredModals() {
     || state.ui.paletteOpen
     || state.ui.checkpointDialog
     || state.ui.confirm
+    || state.ui.workspaceConflict
     || state.ui.shortcutsOpen
     || state.ui.mobileConnectionOpen
   ));

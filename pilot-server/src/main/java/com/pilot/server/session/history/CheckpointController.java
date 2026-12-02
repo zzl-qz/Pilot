@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -28,6 +29,7 @@ import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -50,6 +52,12 @@ public class CheckpointController {
     private final TaskControlService tasks;
     private final AttachmentReferences attachmentReferences;
     private final HistoryEditCoordinator historyEdits;
+    private GitWorktrees worktrees;
+
+    @Autowired(required = false)
+    void setWorktrees(GitWorktrees worktrees) {
+        this.worktrees = worktrees;
+    }
 
     @GetMapping
     public Preview preview(@PathVariable String id, @RequestParam long sequence) {
@@ -155,7 +163,21 @@ public class CheckpointController {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "对话检查点不存在或已过期，无法创建分支");
         }
         Session source = selection.session();
-        Session fork = sessions.createSession(source.title() + " · 分支", source.workspace(), source.projectId(), false);
+        String forkWorkspace = source.workspace();
+        GitWorktrees.Created isolated = null;
+        boolean shouldIsolate = !Boolean.FALSE.equals(request.isolateWorktree());
+        if (shouldIsolate && worktrees != null && source.workspace() != null && !source.workspace().isBlank()) {
+            Path sourcePath = Path.of(source.workspace());
+            if (worktrees.isGitRepository(sourcePath)) {
+                try {
+                    isolated = worktrees.create(sourcePath, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+                    forkWorkspace = isolated.path();
+                } catch (IllegalArgumentException ignored) {
+                    // 例如仓库尚无提交时回退到共享目录，不阻断对话分支
+                }
+            }
+        }
+        Session fork = sessions.createSession(source.title() + " · 分支", forkWorkspace, source.projectId(), false);
         try {
             for (EventEnvelope event : selection.events()) {
                 if (event.sequence() >= request.sequence()) {
@@ -171,9 +193,17 @@ public class CheckpointController {
             conversations.delete(fork.id());
             plans.delete(fork.id());
             sessions.delete(fork.id());
+            if (isolated != null) {
+                try {
+                    worktrees.remove(Path.of(isolated.path()), true);
+                } catch (RuntimeException cleanup) {
+                    e.addSuppressed(cleanup);
+                }
+            }
             throw e;
         }
-        return new ForkResponse(fork.id(), fork.title(), fork.workspace(), selection.input());
+        return new ForkResponse(fork.id(), fork.title(), fork.workspace(), selection.input(),
+            isolated == null ? "" : isolated.worktreeBranch());
     }
 
     private SessionEvent copyForkEvent(String sourceSessionId, SessionEvent payload) {
@@ -280,9 +310,13 @@ public class CheckpointController {
         String input) {
     }
 
-    public record Request(Long sequence, String mode, Long revision, String operationId) {
+    public record Request(Long sequence, String mode, Long revision, String operationId, Boolean isolateWorktree) {
         public Request(Long sequence, String mode, Long revision) {
-            this(sequence, mode, revision, null);
+            this(sequence, mode, revision, null, null);
+        }
+
+        public Request(Long sequence, String mode, Long revision, String operationId) {
+            this(sequence, mode, revision, operationId, null);
         }
     }
 
@@ -293,6 +327,9 @@ public class CheckpointController {
     public record RestoreResponse(boolean applied, String input, RunSnapshotService.RollbackReport code) {
     }
 
-    public record ForkResponse(String sessionId, String title, String workspace, String input) {
+    public record ForkResponse(String sessionId, String title, String workspace, String input, String worktreeBranch) {
+        public ForkResponse(String sessionId, String title, String workspace, String input) {
+            this(sessionId, title, workspace, input, "");
+        }
     }
 }

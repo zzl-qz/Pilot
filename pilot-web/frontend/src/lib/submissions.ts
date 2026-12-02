@@ -6,7 +6,13 @@ import { safeLocalStorage, type SafeStorage } from './safe-storage.js';
 export interface PendingSubmission { requestId: string; sessionId: string; createdAt: number; preview: string; tabId?: string; status?: 'in-flight' | 'unknown'; leaseUntil?: number; resolved?: 'accepted' | 'rejected' }
 /** 无法解析的旧凭据：保留原文供核对与导出，不参与任何会话的阻止判断。 */
 export interface CorruptedSubmission { key: string; raw: string }
-type Outcome = { state: SubmissionResult['state'] | 'blocked'; message?: string; response?: SubmissionResult['response'] };
+type Outcome = {
+  state: SubmissionResult['state'] | 'blocked';
+  message?: string;
+  status?: number;
+  payload?: Record<string, unknown> | null;
+  response?: SubmissionResult['response'];
+};
 export type SubmissionOperation = (requestId: string) => ReturnType<typeof api.sendMessage>;
 const PREFIX = 'pilot.pending-submission:';
 const EVENT = 'pilot:submissions-changed';
@@ -135,7 +141,7 @@ export function createSubmissions(client = api, storage: () => SafeStorage = saf
     } catch (error) {
       if (error instanceof ApiError && error.status >= 400 && error.status < 500 && !error.uncertain) {
         try { finish(record, 'rejected'); } catch { return { state: 'unknown', message: unknownMessage }; }
-        return { state: 'rejected', message: error.message };
+        return { state: 'rejected', message: error.message, status: error.status, payload: error.payload };
       }
       // 只读核对一次；5xx、超时、取消及正文读取失败都不是明确拒绝。
       record.status = 'unknown';

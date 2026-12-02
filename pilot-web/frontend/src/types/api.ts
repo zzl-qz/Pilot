@@ -162,8 +162,31 @@ export interface RunAttentionPayload {
   at?: string;
 }
 export type ExecutionMode = 'act' | 'plan';
-export interface InputMessage { content: string; attachments?: Pick<DraftAttachment, 'name' | 'mimeType' | 'dataBase64'>[]; imagePositions?: number[]; skill?: string; mode?: ExecutionMode }
-export interface SubmissionResult { state: 'accepted' | 'rejected' | 'unknown'; status?: number; response?: { message?: string; sessionId?: string; runId?: string } }
+export type ConflictPolicy = 'reject' | 'queue' | 'worktree' | 'plan';
+export interface WorkspaceConflictInfo {
+  code: string;
+  occupantSessionId: string;
+  occupantSessionTitle: string;
+  occupantRunId: string;
+  workspace: string;
+  gitRepository: boolean;
+  operation: boolean;
+  message: string;
+}
+export interface InputMessage {
+  content: string;
+  attachments?: Pick<DraftAttachment, 'name' | 'mimeType' | 'dataBase64'>[];
+  imagePositions?: number[];
+  skill?: string;
+  mode?: ExecutionMode;
+  conflictPolicy?: ConflictPolicy;
+}
+export interface SubmissionResult {
+  state: 'accepted' | 'rejected' | 'unknown';
+  status?: number;
+  payload?: Record<string, unknown> | null;
+  response?: { message?: string; sessionId?: string; runId?: string | null; workspace?: string | null; worktreeBranch?: string | null };
+}
 export type Update<T> = { [K in keyof T]?: T[K] extends readonly unknown[] ? T[K] : T[K] extends object ? Update<T[K]> : T[K] | null };
 /** 文件工作台：工作区里的真实文件就是唯一源，下面只是它的索引与审阅元数据。 */
 export interface WorkbenchFile {
@@ -383,8 +406,10 @@ export interface ApiResults {
   deleteProject: null;
   worktrees: S.WorktreeControllerOpened;
   worktreeInfo: S.WorktreeControllerInfo;
+  worktreeList: S.WorktreeControllerListed[];
   worktreeRemove: ActionResponse;
   worktreeHandoff: S.WorktreeControllerHanded;
+  worktreePrune: S.GitWorktreesPruneResult;
   workspaceRoots: S.WorkspaceServiceRootEntry[];
   workspaceBrowse: S.WorkspaceServiceBrowseResult & { entries?: S.WorkspaceServiceDirectoryEntry[] };
   settings: S.SettingsControllerSettingsResponse;

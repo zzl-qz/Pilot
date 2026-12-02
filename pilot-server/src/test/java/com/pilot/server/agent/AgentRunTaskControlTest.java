@@ -673,10 +673,12 @@ class AgentRunTaskControlTest {
         try (Fixture f = new Fixture(model, null)) {
             f.start(null);
             await(entered);
+            // 用只读 plan 模式排队等待唯一工作线程，避免受同一目录写互斥拦截
             String second = f.sessions.createSession("等待线程", workspace.toString()).id();
-            String queuedRun = f.service.claimRun(second).orElseThrow();
+            String queuedRun = f.service.claimRun(second, "plan").orElseThrow();
             f.sessions.publish(second, queuedRun, new RunStarted("等待执行"));
-            f.service.start(second, queuedRun, "等待执行");
+            f.service.start(second, queuedRun, "等待执行",
+                new RunStarter.StartOptions(List.of(), List.of(), null, null, "plan"));
             assertTrue(f.service.cancel(queuedRun));
             release.countDown();
             f.finished("COMPLETED", "CANCELLED");

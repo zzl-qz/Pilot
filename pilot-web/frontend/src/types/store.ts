@@ -1,5 +1,5 @@
 import type { ApiClient } from '../api.js';
-import type { ApiResults, BrowserActionEvent, BrowserHandoff, BrowserLane, BrowserStatus, ExecutionMode, GlobalPendingApproval, GlobalPendingQuestion, PendingInteractionsSnapshot, UniversalFileResponse } from './api.js';
+import type { ApiResults, BrowserActionEvent, BrowserHandoff, BrowserLane, BrowserStatus, ConflictPolicy, ExecutionMode, GlobalPendingApproval, GlobalPendingQuestion, PendingInteractionsSnapshot, UniversalFileResponse, WorkspaceConflictInfo } from './api.js';
 import type * as S from './server.js';
 import type { ProjectSummary, SessionSummary, ChangeFile } from './core.js';
 import type { ReducerState, PlanItem, RunUsage, Notice } from './thread.js';
@@ -55,6 +55,12 @@ export interface ComposerBridge {
 }
 export interface ConfirmDialog { title: string; message: string; confirmText?: string; danger?: boolean; onConfirm?: () => unknown; onCancel?: () => unknown }
 export interface CheckpointDialog { sequence?: number; loading?: boolean; applying?: boolean; error?: string; info?: S.CheckpointControllerPreview | null }
+export interface WorkspaceConflictDialog {
+  conflict: WorkspaceConflictInfo;
+  text: string;
+  attachments?: DraftAttachment[];
+  imagePositions?: number[];
+}
 export interface UiState {
   exportCopy?: string | null;
   notice: Notice | null; noticeTimer: number | null;
@@ -66,6 +72,7 @@ export interface UiState {
   picker: { title?: string; onPick?: (path: string) => unknown } | null;
   projectEditor: { id: string | null; name?: string; folders?: string[] } | null; skillsInstall: object | null;
   checkpointDialog: CheckpointDialog | null; confirm: ConfirmDialog | null;
+  workspaceConflict?: WorkspaceConflictDialog | null;
   agentsDockOpen: boolean; queueCollapsed: boolean; queueEdit: QueueEditTarget | null; draftFiles: DraftAttachment[];
   connection: { status: string; text: string }; bottomSignal: number; attentionKind: string; browserDot: boolean;
   mirror: MirrorState; changeView: string | null; reviewRunId: string | null; previewPath: string; browserStatus: BrowserStatus | null; usageDays: number;
@@ -135,7 +142,7 @@ export interface StoreActions {
   connectSse(id: string, cursor: number): void; scheduleReconnect(id: string): void; handleEvent(event: EventEnvelope): void;
   flushEvents(): void; settleEvent(event: EventEnvelope, after: StoreState): void;
   registerComposer(bridge: ComposerBridge | null): void; modelReady(): boolean;
-  submitInput(text: string, attachments?: DraftAttachment[], imagePositions?: number[]): Promise<boolean>;
+  submitInput(text: string, attachments?: DraftAttachment[], imagePositions?: number[], options?: { conflictPolicy?: ConflictPolicy; mode?: ExecutionMode }): Promise<boolean>;
   steer(text: string, attachments?: DraftAttachment[]): Promise<boolean>; pauseRun(): Promise<void>; cancelRun(): Promise<void>;
   continueRun(): Promise<false | void>; resendMessage(sequence: number, text: string, attachments?: DraftAttachment[]): Promise<boolean>;
   resolveApproval(id: string, approved: boolean, sessionId?: string, reason?: string): Promise<boolean>;
@@ -160,7 +167,8 @@ export interface StoreActions {
   setSideDraft(id: string, value: string | ((text: string) => string)): void; toggleSideChatPane(): void;
   askSideChat(text: string, quote?: boolean): Promise<void>; takeSideQuote(id: string): string | null;
   switchWorkspace(workspace: string, options?: { throwOnError?: boolean }): Promise<void>;
-  openWorktree(branch?: string): Promise<void>; handoffWorktree(): Promise<void>;
+  openWorktree(branch?: string, includeUncommitted?: boolean): Promise<void>;
+  handoffWorktree(options?: { threeWay?: boolean; allowConflicts?: boolean; cleanup?: boolean; deleteBranch?: boolean }): Promise<void>;
   decideSandbox(id: string, action: string, candidateHash?: string): Promise<boolean>;
   loadChanges(options?: StrictOptions): Promise<void>; restoreChanges(paths: string[] | null, all?: boolean): Promise<ApiResults['restoreChanges'] | null>;
   rollbackRun(id: string): Promise<void>; createBranch(name: string): Promise<{ ok: boolean; error?: string }>; openPreview(path: string, line?: number | null): Promise<void>;

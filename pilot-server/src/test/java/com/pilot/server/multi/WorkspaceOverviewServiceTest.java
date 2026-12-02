@@ -142,6 +142,32 @@ class WorkspaceOverviewServiceTest {
         assertTrue(overview.fileOwners().isEmpty(), overview.fileOwners().toString());
     }
 
+    @Test
+    void reportsRealWriteAndPlanLocksInOverview() {
+        SessionRepository sessions = new InMemorySessionRepository();
+        sessions.create("ses_write", "写会话", workspace.toString(), Instant.now());
+        sessions.create("ses_plan", "只读会话", workspace.toString(), Instant.now());
+        RunRegistry runs = new RunRegistry();
+        assertTrue(runs.claim("run-w", "ses_write", workspace, false));
+        assertTrue(runs.claim("run-p", "ses_plan", workspace, true));
+
+        WorkspaceOverviewService overviewService =
+            new WorkspaceOverviewService(sessions, sandboxes(), runs, commands(), new InMemoryProjectRepository());
+        WorkspaceOverviewService.Overview overview = overviewService.overview(workspace.toString());
+
+        assertEquals(2, overview.activeLocks().size());
+        assertTrue(overview.activeLocks().stream()
+            .anyMatch(lock -> "ses_write".equals(lock.sessionId()) && "write".equals(lock.mode())));
+        assertTrue(overview.activeLocks().stream()
+            .anyMatch(lock -> "ses_plan".equals(lock.sessionId()) && "plan".equals(lock.mode())));
+        var writeSession = overview.sessions().stream().filter(s -> "ses_write".equals(s.sessionId())).findFirst()
+            .orElseThrow();
+        var planSession = overview.sessions().stream().filter(s -> "ses_plan".equals(s.sessionId())).findFirst()
+            .orElseThrow();
+        assertEquals("write", writeSession.runMode());
+        assertEquals("plan", planSession.runMode());
+    }
+
     private WorkspaceOverviewService service(SessionRepository sessions, SandboxStore sandboxes,
         String runningSession) {
         return service(sessions, sandboxes, runningSession, new InMemoryProjectRepository());

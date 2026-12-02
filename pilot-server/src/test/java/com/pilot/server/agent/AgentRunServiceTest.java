@@ -152,9 +152,14 @@ class AgentRunServiceTest {
         try (Fixture fixture = new Fixture(model, 8, false, 2)) {
             String second = fixture.sessions.createSession("第二个任务", workspace.toString()).id();
             fixture.start();
-            String secondRun = fixture.service.claimRun(second).orElseThrow();
+            // 同一物理目录同时只允许一个写会话；另一写会话必须被拦并回报占用方
+            assertTrue(fixture.service.claimRun(second, "act").isEmpty(), "同一目录不应允许两个写会话同时修改");
+            assertTrue(fixture.service.workspaceWriteConflict(second).isPresent());
+            // 只读 plan 会话可与写会话安全并行
+            String secondRun = fixture.service.claimRun(second, "plan").orElseThrow();
             fixture.sessions.publish(second, secondRun, new RunStarted("第二个任务"));
-            fixture.service.start(second, secondRun, "第二个任务");
+            fixture.service.start(second, secondRun, "第二个任务",
+                new RunStarter.StartOptions(List.of(), List.of(), null, null, "plan"));
             await(bothEntered);
             assertEquals(fixture.runId, fixture.service.activeRun(fixture.sessionId).orElseThrow());
             assertEquals(secondRun, fixture.service.activeRun(second).orElseThrow());

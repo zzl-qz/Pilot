@@ -10,6 +10,7 @@ import java.util.Optional;
 
 import jakarta.servlet.http.HttpServletRequest;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -38,9 +39,11 @@ import com.pilot.core.session.SessionStatus;
 import com.pilot.core.skill.SkillProblem;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.RunSubmissionService;
 import com.pilot.server.run.TaskControlService;
+import com.pilot.server.run.WorkspaceBusyException;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.skill.SkillService;
 import com.pilot.server.workspace.WorkspaceService;
@@ -62,6 +65,12 @@ public class SessionController {
     private final SessionCleanupService cleanup;
     private final SkillService skills;
     private final ConversationRepository conversations;
+    private GitWorktrees worktrees;
+
+    @Autowired(required = false)
+    void setWorktrees(GitWorktrees worktrees) {
+        this.worktrees = worktrees;
+    }
 
     /**
      * 在项目下新建对话。
@@ -155,7 +164,15 @@ public class SessionController {
             return agentProperties.workspace();
         }
         try {
-            return workspaces.requireDirectory(raw).toString();
+            Path dir = workspaces.requireDirectory(raw);
+            // 普通「新建对话」不应继承某个旧会话的私有 worktree，自动回到其基础仓库目录
+            if (worktrees != null) {
+                Optional<GitWorktrees.Meta> wt = worktrees.findByPath(dir);
+                if (wt.isPresent()) {
+                    return workspaces.requireDirectory(wt.get().base()).toString();
+                }
+            }
+            return dir.toString();
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
@@ -347,8 +364,15 @@ public class SessionController {
      * 并发请求只有一个能拿到槽位，其余返回 409。
      */
     private String claimRun(String sessionId) {
-        return runStarter.claimRun(sessionId)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行"));
+        Optional<String> claimed = runStarter.claimRun(sessionId, "act");
+        if (claimed.isPresent()) {
+            return claimed.get();
+        }
+        Optional<RunStarter.WorkspaceConflict> conflict = runStarter.workspaceWriteConflict(sessionId);
+        if (conflict.isPresent()) {
+            throw new WorkspaceBusyException(conflict.get());
+        }
+        throw new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行");
     }
 
     /** 启动失败（发布事件或注册运行抛异常）时把槽位还回去，避免会话被永久占住。 */
@@ -486,6 +510,10 @@ public class SessionController {
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
         }
+        String conflictPolicy = normalizeConflictPolicy(request.conflictPolicy());
+        if ("plan".equals(conflictPolicy)) {
+            mode = "plan";
+        }
         if (activeRun != null) {
             ResponseEntity<MessageResponse> queued =
                 tryFollowup(id, activeRun, prepared, queuedRequirements, mode, skill);
@@ -493,18 +521,94 @@ public class SessionController {
                 return queued;
             }
         }
-        // 检查与启动之间可能刚好起了一个 run：抢占失败就退化成追加输入
-        String runId = runStarter.claimRun(id).orElse(null);
+        // 检查与启动之间可能刚好起了一个 run：本会话已占用时退化成追加输入；其他会话占工作区写锁时按冲突策略处理
+        String runId = runStarter.claimRun(id, mode).orElse(null);
         if (runId == null) {
             ResponseEntity<MessageResponse> queued = tryFollowup(id, null, prepared, queuedRequirements, mode, skill);
             if (queued != null) {
                 return queued;
+            }
+            Optional<RunStarter.WorkspaceConflict> conflict = runStarter.workspaceWriteConflict(id);
+            if (conflict.isPresent()) {
+                return handleWorkspaceConflict(session, conflict.get(), conflictPolicy, prepared, queuedRequirements,
+                    request.task(), mode, skill);
             }
             throw new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行");
         }
         RunSubmissionService.start(sessions, runStarter, id, runId, prepared.content(), new RunStarter.StartOptions(
             prepared.attachments(), prepared.imagePositions(), request.task(), skill, mode));
         return ResponseEntity.ok().body(new MessageResponse(id, runId));
+    }
+
+    private ResponseEntity<MessageResponse> handleWorkspaceConflict(Session session,
+        RunStarter.WorkspaceConflict conflict, String policy, AttachmentService.Prepared prepared,
+        RunStarter.QueueRequirements queuedRequirements, TaskControlService.Requirements task, String mode,
+        String skill) {
+        String id = session.id();
+        if ("queue".equals(policy)) {
+            if (runStarter.enqueueWaitingForWorkspace(id, prepared.content(), prepared.attachments(),
+                prepared.imagePositions(), queuedRequirements, mode, skill)) {
+                sessions.touch(id);
+                return ResponseEntity.accepted().body(new MessageResponse(id, null));
+            }
+            // 对方恰好释放了锁：直接抢占启动
+            String retryRun = runStarter.claimRun(id, mode).orElse(null);
+            if (retryRun != null) {
+                RunSubmissionService.start(sessions, runStarter, id, retryRun, prepared.content(),
+                    new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode));
+                return ResponseEntity.ok().body(new MessageResponse(id, retryRun));
+            }
+            throw new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict));
+        }
+        if ("worktree".equals(policy)) {
+            if (worktrees == null) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前服务未启用 worktree 隔离");
+            }
+            String originalWorkspace = session.workspace() == null || session.workspace().isBlank()
+                ? agentProperties.workspace() : session.workspace();
+            GitWorktrees.Created created;
+            try {
+                created = worktrees.create(Path.of(originalWorkspace), "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+            } catch (IllegalArgumentException e) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+            }
+            sessions.moveToWorkspace(id, created.path());
+            String isolatedRun = runStarter.claimRun(id, mode).orElse(null);
+            if (isolatedRun == null) {
+                sessions.moveToWorkspace(id, originalWorkspace);
+                try {
+                    worktrees.remove(Path.of(created.path()), true);
+                } catch (RuntimeException ignored) {
+                }
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "切换 worktree 后仍无法抢占运行槽位");
+            }
+            try {
+                RunSubmissionService.start(sessions, runStarter, id, isolatedRun, prepared.content(),
+                    new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode));
+            } catch (RuntimeException failure) {
+                sessions.moveToWorkspace(id, originalWorkspace);
+                try {
+                    worktrees.remove(Path.of(created.path()), true);
+                } catch (RuntimeException ignored) {
+                }
+                throw failure;
+            }
+            return ResponseEntity.ok()
+                .body(new MessageResponse(id, isolatedRun, created.path(), created.worktreeBranch()));
+        }
+        throw new WorkspaceBusyException(conflict);
+    }
+
+    private static String normalizeConflictPolicy(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "reject";
+        }
+        String normalized = raw.strip().toLowerCase(Locale.ROOT);
+        if (List.of("reject", "queue", "worktree", "plan").contains(normalized)) {
+            return normalized;
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            "不支持的冲突处理策略: " + raw + "，可选: reject / queue / worktree / plan");
     }
 
     private ResponseEntity<MessageResponse> tryFollowup(String sessionId, String activeRun,
@@ -552,22 +656,31 @@ public class SessionController {
     }
 
     public record MessageRequest(String content, List<AttachmentService.Inbound> attachments,
-        TaskControlService.Requirements task, String skill, List<Integer> imagePositions, String mode) {
+        TaskControlService.Requirements task, String skill, List<Integer> imagePositions, String mode,
+        String conflictPolicy) {
         public MessageRequest(String content, List<AttachmentService.Inbound> attachments,
             TaskControlService.Requirements task) {
-            this(content, attachments, task, null, List.of(), null);
+            this(content, attachments, task, null, List.of(), null, null);
         }
 
         public MessageRequest(String content, List<AttachmentService.Inbound> attachments,
             TaskControlService.Requirements task, String skill, List<Integer> imagePositions) {
-            this(content, attachments, task, skill, imagePositions, null);
+            this(content, attachments, task, skill, imagePositions, null, null);
+        }
+
+        public MessageRequest(String content, List<AttachmentService.Inbound> attachments,
+            TaskControlService.Requirements task, String skill, List<Integer> imagePositions, String mode) {
+            this(content, attachments, task, skill, imagePositions, mode, null);
         }
     }
 
     public record ResendRequest(Long sequence, String content) {
     }
 
-    public record MessageResponse(String sessionId, String runId) {
+    public record MessageResponse(String sessionId, String runId, String workspace, String worktreeBranch) {
+        public MessageResponse(String sessionId, String runId) {
+            this(sessionId, runId, null, null);
+        }
     }
 
     public record ActiveRunResponse(String sessionId, String runId) {

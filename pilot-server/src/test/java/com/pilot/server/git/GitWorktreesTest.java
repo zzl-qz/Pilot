@@ -71,7 +71,8 @@ class GitWorktreesTest {
         GitWorktrees worktrees = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()));
         GitWorktrees.Created created = worktrees.create(repo, "");
 
-        assertTrue(worktrees.currentBranch(Path.of(created.path())).startsWith("detached @ "));
+        assertTrue(created.worktreeBranch().startsWith("pilot/wt_"));
+        assertEquals(created.worktreeBranch(), worktrees.currentBranch(Path.of(created.path())));
 
         assertFalse(created.path().startsWith(repo.toString()));
         assertEquals("one\n", Files.readString(Path.of(created.path(), "A.txt")));
@@ -86,8 +87,10 @@ class GitWorktreesTest {
         assertEquals("new\n", Files.readString(repo.resolve("B.txt")));
         assertTrue(Files.exists(Path.of(created.path())));
 
-        worktrees.remove(Path.of(created.path()));
+        worktrees.remove(Path.of(created.path()), true);
         assertTrue(worktrees.findByPath(Path.of(created.path())).isEmpty());
+        // 临时分支已随 remove(..., true) 一并删除
+        assertFalse(gitOutput(repo, "branch", "--list", created.worktreeBranch()).contains(created.worktreeBranch()));
     }
 
     private Path repository() throws Exception {
@@ -221,6 +224,104 @@ class GitWorktreesTest {
         var handoff = service.handoff(copy, null, "run_parent");
         assertEquals(1, handoff.files());
         assertEquals("updated\n", Files.readString(repo.resolve("A.txt")));
+    }
+
+    @Test
+    void carriesUncommittedChangesAsBaselineWithoutMutatingBaseAndHandsBackOnlyNewEdits() throws Exception {
+        Path repo = repository();
+        Files.writeString(repo.resolve("A.txt"), "dirty-from-user\n");
+        Files.writeString(repo.resolve("local-draft.txt"), "draft\n");
+
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()));
+        GitWorktrees.Created created = service.create(repo, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+        Path copy = Path.of(created.path());
+
+        assertTrue(created.carriedUncommitted());
+        assertEquals("dirty-from-user\n", Files.readString(copy.resolve("A.txt")));
+        assertEquals("draft\n", Files.readString(copy.resolve("local-draft.txt")));
+        // 原目录的未提交内容保持原样
+        assertEquals("dirty-from-user\n", Files.readString(repo.resolve("A.txt")));
+
+        Files.writeString(copy.resolve("A.txt"), "dirty-from-user\nagent-addition\n");
+        Files.writeString(copy.resolve("agent-new.txt"), "created-in-wt\n");
+        var handed = service.handoff(copy, new GitWorktrees.HandoffOptions(null, null, true, false, true, true));
+
+        assertEquals(2, handed.files());
+        assertTrue(handed.cleaned());
+        assertEquals("dirty-from-user\nagent-addition\n", Files.readString(repo.resolve("A.txt")));
+        assertEquals("created-in-wt\n", Files.readString(repo.resolve("agent-new.txt")));
+        assertFalse(Files.exists(copy));
+    }
+
+    @Test
+    void threeWayHandoffMergesAdjacentEditsAndHandlesSameLineConflictsSafely() throws Exception {
+        Path repo = repository();
+        Files.writeString(repo.resolve("M.txt"), "line1\nline2\nline3\nline4\nline5\nline6\n");
+        git(repo, "add", "M.txt");
+        git(repo, "commit", "-m", "add M");
+
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()));
+        Path wt1 = Path.of(service.create(repo, "").path());
+        Path wt2 = Path.of(service.create(repo, "").path());
+
+        // wt1 改第 2 行并交回；wt2 改第 4 行（落在 3 行上下文窗口内，普通 git apply 会失败）
+        Files.writeString(wt1.resolve("M.txt"), "line1\nLINE2_WT1\nline3\nline4\nline5\nline6\n");
+        service.handoff(wt1, new GitWorktrees.HandoffOptions(null, null, true, false, true, true));
+
+        Files.writeString(wt2.resolve("M.txt"), "line1\nline2\nline3\nLINE4_WT2\nline5\nline6\n");
+        assertThrows(IllegalArgumentException.class, () -> service.handoff(wt2));
+        var merged = service.handoff(wt2, new GitWorktrees.HandoffOptions(null, null, true, false, true, false));
+        assertTrue(merged.threeWay());
+        assertTrue(merged.conflictedFiles().isEmpty());
+        assertTrue(merged.cleaned());
+        assertEquals("line1\nLINE2_WT1\nline3\nLINE4_WT2\nline5\nline6\n", Files.readString(repo.resolve("M.txt")));
+        // deleteBranch=false 时保留临时分支便于推送/提 PR
+        assertTrue(gitOutput(repo, "branch", "--list", merged.worktreeBranch()).contains(merged.worktreeBranch()));
+
+        // 同行冲突：严格模式原子回退不污染原目录；允许冲突标记模式写入标记并回报冲突清单
+        Path wt3 = Path.of(service.create(repo, "").path());
+        Files.writeString(repo.resolve("M.txt"), "line1\nOURS\nline3\nLINE4_WT2\nline5\nline6\n");
+        Files.writeString(wt3.resolve("M.txt"), "line1\nTHEIRS\nline3\nline4\nline5\nline6\n");
+        assertThrows(IllegalArgumentException.class,
+            () -> service.handoff(wt3, new GitWorktrees.HandoffOptions(null, null, true, false, false, false)));
+        assertEquals("line1\nOURS\nline3\nLINE4_WT2\nline5\nline6\n", Files.readString(repo.resolve("M.txt")));
+
+        var withMarkers =
+            service.handoff(wt3, new GitWorktrees.HandoffOptions(null, null, true, true, false, false));
+        assertTrue(withMarkers.threeWay());
+        assertEquals(List.of("M.txt"), withMarkers.conflictedFiles());
+        assertTrue(Files.readString(repo.resolve("M.txt")).contains("<<<<<<<"));
+    }
+
+    @Test
+    void removeRejectsActiveWorktreeAndPruneCleansOnlyOrphans() throws Exception {
+        Path repo = repository();
+        var registry = new RunRegistry();
+        var service = new GitWorktrees(new PilotDataDir(root.resolve("data").toString()), registry, null);
+        var active = service.create(repo, "");
+        var orphan = service.create(repo, "");
+
+        assertTrue(registry.claim("run_wt", "ses_wt", Path.of(active.path()), false));
+        assertThrows(IllegalStateException.class, () -> service.remove(Path.of(active.path()), true));
+
+        var pruned = service.pruneOrphans(java.util.Set.of(active.path()), true);
+        assertEquals(List.of(orphan.id()), pruned.removed());
+        assertTrue(pruned.skipped().isEmpty());
+        assertFalse(Files.exists(Path.of(orphan.path())));
+        assertTrue(Files.exists(Path.of(active.path())));
+
+        registry.unregister("run_wt");
+        service.remove(Path.of(active.path()), true);
+        assertFalse(Files.exists(Path.of(active.path())));
+    }
+
+    private static String gitOutput(Path directory, String... args) throws Exception {
+        List<String> command = new ArrayList<>();
+        command.add("git");
+        command.addAll(List.of(args));
+        Process process = new ProcessBuilder(command).directory(directory.toFile()).redirectErrorStream(true).start();
+        assertTrue(process.waitFor(30, TimeUnit.SECONDS));
+        return new String(process.getInputStream().readAllBytes());
     }
 
     private static void git(Path directory, String... args) throws Exception {

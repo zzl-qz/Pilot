@@ -1,5 +1,6 @@
 package com.pilot.server.agent;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -151,6 +152,8 @@ public class AgentRunService implements RunStarter {
     private final com.pilot.core.session.PlanRepository plans;
     private final ConcurrentMap<String, RunHandle> runs = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Deque<String>> inboxes = new ConcurrentHashMap<>();
+    /** 等待其他会话释放工作区写锁的会话集合；任意写锁/独占锁释放后主动唤醒。 */
+    private final Set<String> workspaceWaiters = ConcurrentHashMap.newKeySet();
     private final com.pilot.server.store.QueuedMessageRepository queuedMessages;
     private final ConcurrentMap<String, Integer> autoContinueAttempts = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> autoContinueSignature = new ConcurrentHashMap<>();
@@ -730,7 +733,7 @@ public class AgentRunService implements RunStarter {
             runs.put(runId, handle);
             boolean leaseClaimed = false;
             try {
-                registry.register(runId, sessionId, sessionWorkspace(sessionId));
+                registry.register(runId, sessionId, sessionWorkspaces(sessionId), planMode);
                 if (runStates != null) {
                     runStates.begin(sessionId, runId, sessionWorkspace(sessionId).toString());
                     leaseClaimed = true;
@@ -849,8 +852,11 @@ public class AgentRunService implements RunStarter {
                 captureResult(sessionId, runId);
             }
             Deque<String> queue = inbox(sessionId);
+            List<Path> releasedWorkspaces = List.of();
             try {
                 synchronized (queue) {
+                    releasedWorkspaces = registry.lockOfSession(sessionId)
+                        .map(lock -> lock.workspaces().stream().map(Path::of).toList()).orElse(List.of());
                     // 释放槽位和启动排队消息必须连在一起，HTTP 新请求不能抢进交接窗口。
                     registry.unregister(runId);
                     if (!continued
@@ -859,6 +865,9 @@ public class AgentRunService implements RunStarter {
                             || plans.load(sessionId).stream().noneMatch(com.pilot.core.plan.PlanItem::open))) {
                         drainQueue(sessionId, queue);
                     }
+                }
+                if (!continued) {
+                    wakeWaitingWorkspaceSessions(sessionId, releasedWorkspaces);
                 }
             } catch (RuntimeException e) {
                 log.error("会话 {} 的排队消息交接失败，保留队列等待重试", sessionId, e);
@@ -878,15 +887,133 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public java.util.Optional<String> claimRun(String sessionId) {
+        return claimRun(sessionId, "act");
+    }
+
+    @Override
+    public java.util.Optional<String> claimRun(String sessionId, String mode) {
+        boolean readOnly = "plan".equalsIgnoreCase(mode);
         synchronized (inbox(sessionId)) {
             String runId = "run_" + java.util.UUID.randomUUID();
-            return registry.claim(runId, sessionId, sessionWorkspace(sessionId)) ? java.util.Optional.of(runId)
-                : java.util.Optional.empty();
+            return registry.claim(runId, sessionId, sessionWorkspaces(sessionId), readOnly)
+                ? java.util.Optional.of(runId) : java.util.Optional.empty();
         }
+    }
+
+    @Override
+    public Optional<WorkspaceConflict> workspaceWriteConflict(String sessionId) {
+        List<Path> workspaces = sessionWorkspaces(sessionId);
+        Optional<RunRegistry.Occupant> found = registry.writeOccupier(workspaces, sessionId);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        RunRegistry.Occupant occupant = found.get();
+        String occupantId = occupant.sessionId() == null ? "" : occupant.sessionId();
+        String title = occupantId.isBlank() ? "" : sessions.find(occupantId).map(Session::title).orElse(occupantId);
+        Path primary = workspaces.isEmpty() ? sessionWorkspace(sessionId) : workspaces.getFirst();
+        boolean gitRepo = hasGitMetadata(primary);
+        String message;
+        if (occupant.operation()) {
+            message = "工作区正在执行回退、切换分支或 Git 写操作，暂不能同时修改同一目录";
+        } else if (!title.isBlank()) {
+            message = "工作区正被会话「" + title + "」写入，不能同时修改同一目录";
+        } else {
+            message = "工作区正被其他会话写入，不能同时修改同一目录";
+        }
+        return Optional.of(new WorkspaceConflict(WorkspaceConflict.CODE, occupantId, title, occupant.runId(),
+            primary.toString(), gitRepo, occupant.operation(), message));
+    }
+
+    @Override
+    public boolean enqueueWaitingForWorkspace(String sessionId, String text, List<Attachment> attachments,
+        List<Integer> imagePositions, QueueRequirements requirements, String mode, String skill) {
+        boolean hasAttachments = attachments != null && !attachments.isEmpty();
+        if ((text == null || text.isBlank()) && !hasAttachments) {
+            return false;
+        }
+        String content = text == null ? "" : text.strip();
+        String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
+        String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
+        Deque<String> queue = inbox(sessionId);
+        synchronized (queue) {
+            if (registry.activeRun(sessionId).isPresent()) {
+                return false;
+            }
+            if (registry.writeOccupier(sessionWorkspaces(sessionId), sessionId).isEmpty()) {
+                return false;
+            }
+            queue.offer(QueuedMessageCodec.encode(new QueuedMessage(content, attachments, imagePositions, requirements,
+                normalizedMode, normalizedSkill)));
+            persistQueue(sessionId, queue);
+            workspaceWaiters.add(sessionId);
+            // 双重检查：若入队瞬间对方刚好释放了锁，立刻拉起避免漏唤醒
+            if (registry.writeOccupier(sessionWorkspaces(sessionId), sessionId).isEmpty()) {
+                drainQueue(sessionId, queue);
+                if (queue.isEmpty()) {
+                    workspaceWaiters.remove(sessionId);
+                }
+            }
+        }
+        return true;
     }
 
     private Path sessionWorkspace(String sessionId) {
         return toolFactory.resolve(sessions.find(sessionId).map(Session::workspace).orElse(null));
+    }
+
+    private List<Path> sessionWorkspaces(String sessionId) {
+        if (preparation != null) {
+            return preparation.sessionWorkspaces(sessionId, worktrees);
+        }
+        return List.of(sessionWorkspace(sessionId));
+    }
+
+    private static boolean hasGitMetadata(Path dir) {
+        if (dir == null) {
+            return false;
+        }
+        Path current = dir.toAbsolutePath().normalize();
+        while (current != null) {
+            if (Files.exists(current.resolve(".git"))) {
+                return true;
+            }
+            current = current.getParent();
+        }
+        return false;
+    }
+
+    private void wakeWaitingWorkspaceSessions(String finishedSessionId, List<Path> releasedWorkspaces) {
+        if (workspaceWaiters.isEmpty()) {
+            return;
+        }
+        for (String waiterId : List.copyOf(workspaceWaiters)) {
+            if (waiterId.equals(finishedSessionId)) {
+                continue;
+            }
+            List<Path> waiterWorkspaces = sessionWorkspaces(waiterId);
+            if (releasedWorkspaces != null && !releasedWorkspaces.isEmpty()
+                && !RunRegistry.pathsOverlap(releasedWorkspaces, waiterWorkspaces)) {
+                continue;
+            }
+            Deque<String> waiterQueue = inbox(waiterId);
+            synchronized (waiterQueue) {
+                if (waiterQueue.isEmpty()) {
+                    workspaceWaiters.remove(waiterId);
+                    continue;
+                }
+                if (registry.activeRun(waiterId).isPresent() || queuedMessages.held(waiterId)) {
+                    continue;
+                }
+                try {
+                    drainQueue(waiterId, waiterQueue);
+                    if (waiterQueue.isEmpty()) {
+                        workspaceWaiters.remove(waiterId);
+                    }
+                } catch (RuntimeException e) {
+                    log.error("唤醒等待工作区的会话 {} 失败，队列已保留", waiterId, e);
+                }
+            }
+        }
     }
 
     @Override
@@ -915,6 +1042,7 @@ public class AgentRunService implements RunStarter {
     @Override
     public void abandon(String runId) {
         registry.unregister(runId);
+        wakeWaitingWorkspaceSessions(null, List.of());
     }
 
     @Override
@@ -964,6 +1092,11 @@ public class AgentRunService implements RunStarter {
         if (registry.activeRun(sessionId).isPresent()) {
             return "等待本轮结束";
         }
+        Optional<WorkspaceConflict> conflict = workspaceWriteConflict(sessionId);
+        if (conflict.isPresent() && !queued(sessionId).isEmpty()) {
+            String owner = conflict.get().occupantSessionTitle();
+            return owner.isBlank() ? "等待工作区空闲" : "等待工作区空闲（当前被「" + owner + "」占用）";
+        }
         TaskControlService.TaskContract task = taskControls.load(sessionId);
         if (task == null || !TaskControlStatus.COMPLETED.is(task.status())
             || plans.load(sessionId).stream().anyMatch(com.pilot.core.plan.PlanItem::open)) {
@@ -976,6 +1109,7 @@ public class AgentRunService implements RunStarter {
     public void forget(String sessionId) {
         registry.forget(sessionId);
         inboxes.remove(sessionId);
+        workspaceWaiters.remove(sessionId);
         autoContinueAttempts.remove(sessionId);
         autoContinueSignature.remove(sessionId);
         networkReconnectAttempts.remove(sessionId);
@@ -1019,8 +1153,11 @@ public class AgentRunService implements RunStarter {
         if (next == null) {
             return;
         }
-        String runId = claimRun(sessionId).orElse(null);
+        String runId = claimRun(sessionId, next.mode()).orElse(null);
         if (runId == null) {
+            if (workspaceWriteConflict(sessionId).isPresent()) {
+                workspaceWaiters.add(sessionId);
+            }
             return;
         }
         try {

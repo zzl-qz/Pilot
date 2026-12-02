@@ -1,6 +1,6 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import { attachmentBatchError, requireAttachmentLimits } from '../lib/attachments/attachments.js';
-import type { InputMessage } from '../types/api.js';
+import type { InputMessage, WorkspaceConflictInfo } from '../types/api.js';
 import { errorInfo } from '../lib/errors.js';
 import { submissions } from '../lib/submissions.js';
 import { api } from '../api.js';
@@ -26,7 +26,7 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       return false;
     },
 
-    async submitInput(text, attachments, imagePositions) {
+    async submitInput(text, attachments, imagePositions, options) {
       if (!text?.trim() && !attachments?.length) {
         return false;
       }
@@ -65,10 +65,13 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       const payloadContent = skillCall
         ? (skillCall.args || DEFAULT_SKILL_CONTENT)
         : text;
-      const mode = get().ui.executionMode === 'plan' ? 'plan' : 'act';
+      const mode = options?.mode ?? (get().ui.executionMode === 'plan' ? 'plan' : 'act');
       const body: InputMessage = { content: payloadContent, attachments: attachments || [], imagePositions: imagePositions || [], mode };
       if (skillCall) {
         body.skill = skillCall.skill;
+      }
+      if (options?.conflictPolicy) {
+        body.conflictPolicy = options.conflictPolicy;
       }
       const requestBudget = attachmentBudget?.maxRequestBytes;
       if (requestBudget && new TextEncoder().encode(JSON.stringify(body)).length > requestBudget) {
@@ -76,11 +79,11 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         return false;
       }
       const pendingKey = `pending:${Date.now()}:${Math.random()}`;
-      let queueInstead = get().running;
+      let queueInstead = get().running || options?.conflictPolicy === 'queue';
       const result = await submissions.submit(sessionId, body, () => {
         if (get().sessionEpoch !== ownerEpoch || get().sessionId !== sessionId || !get().modelReady()) return false;
-        queueInstead = get().running;
-      const remembered = rememberInput(DRAFT_STORAGE, sessionId, text);
+        queueInstead = get().running || options?.conflictPolicy === 'queue';
+        const remembered = rememberInput(DRAFT_STORAGE, sessionId, text);
         if (!queueInstead) {
           set((draft) => {
             draft.pendingInputs.push(payloadContent);
@@ -102,28 +105,60 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         return true;
       });
       if (result.state === 'accepted') {
+        if (result.response?.workspace && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
+          const nextWorkspace = result.response.workspace;
+          const branch = result.response.worktreeBranch || '';
+          set((draft) => {
+            draft.workspace = nextWorkspace;
+            const listed = draft.sessions.find((item) => item.id === sessionId);
+            if (listed) listed.workspace = nextWorkspace;
+          });
+          get().showNotice(branch ? `已切到独立分支 ${branch} 并行运行` : '已切到独立 worktree 并行运行');
+        } else if (options?.conflictPolicy === 'queue' && !result.response?.runId && get().sessionId === sessionId) {
+          get().showNotice('已加入等待队列，待当前工作区空闲后自动开始');
+        }
         // 接收结果已确定；列表刷新失败不能把已执行的任务重新标成发送失败。
         void get().loadSessions().catch(() => get().showNotice('消息已接收，会话列表刷新失败，请稍后刷新。'));
         if (queueInstead && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
           void get().loadQueue().catch(() => get().showNotice('消息已接收，队列刷新失败，请稍后刷新。'));
         }
-      if (get().sessionId === sessionId && get().sessionEpoch === ownerEpoch && readDraft(DRAFT_STORAGE, sessionId) === text) {
-        dropDraft(DRAFT_STORAGE, sessionId);
+        if (get().sessionId === sessionId && get().sessionEpoch === ownerEpoch && readDraft(DRAFT_STORAGE, sessionId) === text) {
+          dropDraft(DRAFT_STORAGE, sessionId);
         }
         return true;
       }
-      if (result.state === 'rejected' && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) set((draft) => {
-        const index = draft.thread.rows.findIndex(row => row.key === pendingKey && (!('sequence' in row) || row.sequence == null));
-        if (index >= 0) {
-          draft.thread.rows.splice(index, 1);
-          const pending = draft.pendingInputs.findIndex(item => sameUserInput(item, payloadContent));
-          if (pending >= 0) draft.pendingInputs.splice(pending, 1);
+      if (result.state === 'rejected' && get().sessionId === sessionId && get().sessionEpoch === ownerEpoch) {
+        set((draft) => {
+          const index = draft.thread.rows.findIndex(row => row.key === pendingKey && (!('sequence' in row) || row.sequence == null));
+          if (index >= 0) {
+            draft.thread.rows.splice(index, 1);
+            const pending = draft.pendingInputs.findIndex(item => sameUserInput(item, payloadContent));
+            if (pending >= 0) draft.pendingInputs.splice(pending, 1);
+          }
+        });
+        if (result.payload && result.payload.code === 'WORKSPACE_BUSY') {
+          const conflict = parseWorkspaceConflict(result.payload, result.message || '工作区正被其他会话写入');
+          get().setUi({ workspaceConflict: { conflict, text, attachments, imagePositions } });
+          return false;
         }
-      });
+      }
       if (result.message) get().showNotice(result.state === 'rejected' ? '发送失败：' + result.message : result.message);
       return false;
     },
 
 
+  };
+}
+
+function parseWorkspaceConflict(payload: Record<string, unknown>, fallbackMessage: string): WorkspaceConflictInfo {
+  return {
+    code: String(payload.code || 'WORKSPACE_BUSY'),
+    occupantSessionId: String(payload.occupantSessionId || ''),
+    occupantSessionTitle: String(payload.occupantSessionTitle || ''),
+    occupantRunId: String(payload.occupantRunId || ''),
+    workspace: String(payload.workspace || ''),
+    gitRepository: payload.gitRepository === true,
+    operation: payload.operation === true,
+    message: typeof payload.message === 'string' && payload.message.trim() ? payload.message : fallbackMessage
   };
 }

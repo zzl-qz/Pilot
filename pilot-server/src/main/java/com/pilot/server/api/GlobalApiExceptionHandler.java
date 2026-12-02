@@ -4,6 +4,7 @@ import java.io.UncheckedIOException;
 import java.nio.file.InvalidPathException;
 import java.sql.SQLException;
 import java.time.DateTimeException;
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.NoSuchElementException;
 
@@ -27,6 +28,8 @@ import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import com.pilot.core.session.EventTooLargeException;
 import com.pilot.core.session.SessionService;
+import com.pilot.server.run.RunStarter;
+import com.pilot.server.run.WorkspaceBusyException;
 
 /** Convert request and validation failures to stable JSON without exception details. */
 @RestControllerAdvice
@@ -65,6 +68,25 @@ public class GlobalApiExceptionHandler {
             return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
         }
         return response(HttpStatus.NOT_FOUND, fallbackMessage(exception.getMessage(), "请求的资源不存在"));
+    }
+
+    @ExceptionHandler(WorkspaceBusyException.class)
+    public ResponseEntity<Map<String, Object>> workspaceBusy(WorkspaceBusyException exception) {
+        RunStarter.WorkspaceConflict conflict = exception.conflict();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("status", HttpStatus.CONFLICT.value());
+        body.put("error", HttpStatus.CONFLICT.getReasonPhrase());
+        body.put("code", conflict == null ? RunStarter.WorkspaceConflict.CODE : conflict.code());
+        body.put("message", fallbackMessage(exception.getMessage(), "工作区正被其他会话写入"));
+        if (conflict != null) {
+            body.put("occupantSessionId", conflict.occupantSessionId());
+            body.put("occupantSessionTitle", conflict.occupantSessionTitle());
+            body.put("occupantRunId", conflict.occupantRunId());
+            body.put("workspace", conflict.workspace());
+            body.put("gitRepository", conflict.gitRepository());
+            body.put("operation", conflict.operation());
+        }
+        return ResponseEntity.status(HttpStatus.CONFLICT).body(body);
     }
 
     @ExceptionHandler({SessionService.HistoryChangedException.class, IllegalStateException.class})

@@ -68,6 +68,41 @@ html[data-theme] .topbar .crumb-root.workbench-control {
   gap: 8px;
 }
 
+.workbench-worktree-options {
+  display: grid;
+  gap: 6px;
+}
+
+.workbench-worktree-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.workbench-worktree-list {
+  display: grid;
+  gap: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--color-border);
+  font-size: 13px;
+}
+
+.workbench-worktree-list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.workbench-worktree-list ul {
+  margin: 0;
+  padding-left: 16px;
+  display: grid;
+  gap: 4px;
+}
+
 .workbench-deferred-dialog p,
 .workbench-inspector-placeholder p {
   margin: 0 0 12px;

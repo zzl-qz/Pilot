@@ -195,6 +195,28 @@ public interface RunStarter {
         return Optional.of("run_" + UUID.randomUUID());
     }
 
+    /**
+     * 按执行模式（{@code "plan"} 只读可并发 / {@code "act"} 写模式互斥）抢占运行槽位。
+     * 默认转发到无模式版本，测试里的空实现不用改。
+     */
+    default Optional<String> claimRun(String sessionId, String mode) {
+        return claimRun(sessionId);
+    }
+
+    /** 当工作区被其他写会话或独占操作占住时，返回结构化冲突信息供前端决策。 */
+    default Optional<WorkspaceConflict> workspaceWriteConflict(String sessionId) {
+        return Optional.empty();
+    }
+
+    /**
+     * 工作区被其他会话占用时，将本次消息排入本会话队列，待目标工作区写锁释放后自动拉起。
+     * 若入队时对方恰好已释放锁则返回 false，调用方应直接抢占启动。
+     */
+    default boolean enqueueWaitingForWorkspace(String sessionId, String text, List<Attachment> attachments,
+        List<Integer> imagePositions, QueueRequirements requirements, String mode, String skill) {
+        return false;
+    }
+
     /** 释放 {@link #claimRun(String)} 占到但没能启动的槽位。 */
     default void abandon(String runId) {
     }
@@ -202,6 +224,12 @@ public interface RunStarter {
     /** 独占文件恢复/切分支期间的工作区，abandon 时释放；其他会话不能趁此启动。 */
     default boolean lockWorkspace(String operationId, Path workspace) {
         return true;
+    }
+
+    /** 工作区写冲突的结构化详情，供 409 响应与前端直接提供 worktree / 排队 / plan 选项。 */
+    record WorkspaceConflict(String code, String occupantSessionId, String occupantSessionTitle, String occupantRunId,
+        String workspace, boolean gitRepository, boolean operation, String message) {
+        public static final String CODE = "WORKSPACE_BUSY";
     }
 
     /**

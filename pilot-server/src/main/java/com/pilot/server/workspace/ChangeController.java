@@ -2,7 +2,10 @@ package com.pilot.server.workspace;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.UUID;
+import java.util.function.Supplier;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -16,6 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.run.RunStarter;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -28,6 +32,12 @@ public class ChangeController {
     private final SessionService sessions;
     private final ChangeService changes;
     private final AgentProperties properties;
+    private RunStarter runs;
+
+    @Autowired(required = false)
+    void setRuns(RunStarter runs) {
+        this.runs = runs;
+    }
 
     @GetMapping("/diff")
     public ChangeService.ChangeReport diff(@PathVariable String id) {
@@ -59,8 +69,9 @@ public class ChangeController {
     @PostMapping("/diff/restore")
     public ChangeService.RestoreReport restore(@PathVariable String id,
         @RequestBody(required = false) RestoreRequest request) {
-        return changes.restore(workspace(id), request == null ? List.of() : request.paths(),
-            request != null && Boolean.TRUE.equals(request.all()));
+        Path root = workspace(id);
+        return withWorkspaceLock(root, () -> changes.restore(root, request == null ? List.of() : request.paths(),
+            request != null && Boolean.TRUE.equals(request.all())));
     }
 
     /** 读取当前工作区近期提交历史与当前分支名。 */
@@ -84,20 +95,24 @@ public class ChangeController {
         if (request == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空");
         }
-        return changes.commit(workspace(id), request.paths(), Boolean.TRUE.equals(request.all()), request.message());
+        Path root = workspace(id);
+        return withWorkspaceLock(root,
+            () -> changes.commit(root, request.paths(), Boolean.TRUE.equals(request.all()), request.message()));
     }
 
     @PostMapping("/diff/discard-unstaged")
     public ChangeService.GitOperationResult discardUnstaged(@PathVariable String id,
         @RequestBody(required = false) PathRequest request) {
-        return changes.discardUnstaged(workspace(id), request == null ? null : request.path());
+        Path root = workspace(id);
+        return withWorkspaceLock(root, () -> changes.discardUnstaged(root, request == null ? null : request.path()));
     }
 
     @PostMapping("/diff/discard-hunk")
     public ChangeService.GitOperationResult discardHunk(@PathVariable String id,
         @RequestBody(required = false) HunkRequest request) {
-        return changes.discardHunk(workspace(id), request == null ? null : request.path(),
-            request == null ? null : request.hunkPatch());
+        Path root = workspace(id);
+        return withWorkspaceLock(root, () -> changes.discardHunk(root, request == null ? null : request.path(),
+            request == null ? null : request.hunkPatch()));
     }
 
     @GetMapping("/git/branches")
@@ -108,7 +123,8 @@ public class ChangeController {
     @PostMapping("/git/switch")
     public ChangeService.GitOperationResult switchBranch(@PathVariable String id,
         @RequestBody(required = false) BranchRequest request) {
-        return changes.switchBranch(workspace(id), request == null ? null : request.branch());
+        Path root = workspace(id);
+        return withWorkspaceLock(root, () -> changes.switchBranch(root, request == null ? null : request.branch()));
     }
 
     @GetMapping("/git/stash")
@@ -119,13 +135,31 @@ public class ChangeController {
     @PostMapping("/git/stash/push")
     public ChangeService.GitOperationResult stashPush(@PathVariable String id,
         @RequestBody(required = false) StashPushRequest request) {
-        return changes.stashPush(workspace(id), request == null ? null : request.message());
+        Path root = workspace(id);
+        return withWorkspaceLock(root, () -> changes.stashPush(root, request == null ? null : request.message()));
     }
 
     @PostMapping("/git/stash/pop")
     public ChangeService.GitOperationResult stashPop(@PathVariable String id,
         @RequestBody(required = false) StashPopRequest request) {
-        return changes.stashPop(workspace(id), request == null ? null : request.reference());
+        Path root = workspace(id);
+        return withWorkspaceLock(root, () -> changes.stashPop(root, request == null ? null : request.reference()));
+    }
+
+    private <T> T withWorkspaceLock(Path root, Supplier<T> action) {
+        if (runs == null) {
+            return action.get();
+        }
+        String op = "git_" + UUID.randomUUID();
+        if (!runs.lockWorkspace(op, root)) {
+            String detail = runs.workspaceOccupant(root).map(owner -> "（当前占用：" + owner + "）").orElse("");
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "工作区有任务正在运行，请等待结束后再执行 Git 操作" + detail);
+        }
+        try {
+            return action.get();
+        } finally {
+            runs.abandon(op);
+        }
     }
 
     private Path workspace(String id) {

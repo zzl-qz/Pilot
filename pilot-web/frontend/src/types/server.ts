@@ -348,6 +348,7 @@ export interface CheckpointControllerForkResponse {
   title: string;
   workspace: string;
   input: string;
+  worktreeBranch?: string;
 }
 
 /** CheckpointController.java / Preview */
@@ -1046,7 +1047,9 @@ export interface SessionControllerActiveRunResponse {
 /** SessionController.java / MessageResponse */
 export interface SessionControllerMessageResponse {
   sessionId: string;
-  runId: string;
+  runId: string | null;
+  workspace?: string | null;
+  worktreeBranch?: string | null;
 }
 
 /** SessionController.java / PlanResponse */
@@ -1677,6 +1680,10 @@ export interface WorktreeControllerHanded {
   workspace: string;
   files: number;
   note: string;
+  threeWay?: boolean;
+  conflictedFiles?: string[];
+  worktreeBranch?: string;
+  cleaned?: boolean;
 }
 
 /** WorktreeController.java / Info */
@@ -1687,6 +1694,7 @@ export interface WorktreeControllerInfo {
   base: string;
   branch: string;
   commit: string;
+  worktreeBranch?: string;
 }
 
 /** WorktreeController.java / Opened */
@@ -1697,6 +1705,29 @@ export interface WorktreeControllerOpened {
   base: string;
   branch: string;
   commit: string;
+  worktreeBranch?: string;
+  carriedUncommitted?: boolean;
+}
+
+/** WorktreeController.java / Listed */
+export interface WorktreeControllerListed {
+  id: string;
+  path: string;
+  base: string;
+  baseBranch: string;
+  worktreeBranch: string;
+  commit: string;
+  exists: boolean;
+  changedFiles: string[];
+  sessionId: string;
+  sessionTitle: string;
+  orphan: boolean;
+}
+
+/** GitWorktrees.java / PruneResult */
+export interface GitWorktreesPruneResult {
+  removed: string[];
+  skipped: string[];
 }
 
 /** ProjectNotesController.java / NoteHit */
@@ -1722,6 +1753,34 @@ export interface WorkspaceOverviewServiceOverview {
   sessions: WorkspaceOverviewServiceSessionView[];
   fileOwners: WorkspaceOverviewServiceFileOwner[];
   generatedAt: string;
+  coordinationDirectories?: string[];
+  projectId?: string | null;
+  activeLocks?: WorkspaceOverviewServiceWorkspaceLockView[];
+  worktrees?: WorkspaceOverviewServiceWorktreeView[];
+}
+
+/** WorkspaceOverviewService.java / WorkspaceLockView */
+export interface WorkspaceOverviewServiceWorkspaceLockView {
+  runId: string;
+  sessionId: string;
+  sessionTitle: string;
+  mode: string;
+  workspaces: string[];
+}
+
+/** WorkspaceOverviewService.java / WorktreeView */
+export interface WorkspaceOverviewServiceWorktreeView {
+  id: string;
+  path: string;
+  base: string;
+  baseBranch: string;
+  worktreeBranch: string;
+  commit: string;
+  exists: boolean;
+  changedFiles: string[];
+  sessionId: string;
+  sessionTitle: string;
+  orphan: boolean;
 }
 
 /** WorkspaceOverviewService.java / SessionView */
@@ -1733,6 +1792,10 @@ export interface WorkspaceOverviewServiceSessionView {
   arbitrations: WorkspaceOverviewServiceArbitrationView[];
   pendingFiles: (string)[];
   runningCommands: WorkspaceOverviewServiceCommandView[];
+  runMode?: string;
+  workspace?: string;
+  worktree?: boolean;
+  worktreeBranch?: string;
 }
 
 /** WorkspaceOverviewService.java / TaskView */
