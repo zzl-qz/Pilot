@@ -162,7 +162,7 @@ export interface RunAttentionPayload {
   at?: string;
 }
 export type ExecutionMode = 'act' | 'plan';
-export type ConflictPolicy = 'reject' | 'queue' | 'worktree' | 'plan';
+export type ConflictPolicy = 'reject' | 'queue' | 'worktree' | 'plan' | 'coordinate';
 export interface WorkspaceConflictInfo {
   code: string;
   occupantSessionId: string;
@@ -342,6 +342,7 @@ export interface ApiResults {
   history: HistoryPage;
   checkpoints: S.CheckpointControllerPreview;
   restoreCheckpoint: S.CheckpointControllerRestoreResponse;
+  undoRestoreCheckpoint: S.CheckpointControllerUndoRestoreResponse;
   forkCheckpoint: S.CheckpointControllerForkResponse;
   task: S.TaskControlServiceTaskContract;
   saveTask: S.TaskControlServiceTaskContract;

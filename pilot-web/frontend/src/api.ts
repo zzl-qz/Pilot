@@ -229,7 +229,8 @@ export const api = {
     `${sessionBase(id)}/events/${sequence}?revision=${revision}`),
   checkpoints: (id: string, sequence: number) => apiJson<ApiResults['checkpoints']>(`${sessionBase(id)}/checkpoints?sequence=${sequence}`),
   // 回退必须带 mode（code / conversation / both），分支带上 revision 做乐观锁
-  restoreCheckpoint: (id: string, body: { sequence: number; mode: string; revision?: number; operationId?: string }) => apiJson<ApiResults['restoreCheckpoint']>(`${sessionBase(id)}/checkpoints/restore`, jsonBody('POST', body || {})),
+  restoreCheckpoint: (id: string, body: { sequence: number; mode: string; revision?: number; operationId?: string; force?: boolean }) => apiJson<ApiResults['restoreCheckpoint']>(`${sessionBase(id)}/checkpoints/restore`, jsonBody('POST', body || {})),
+  undoRestoreCheckpoint: (id: string, body?: { token?: string; force?: boolean; operationId?: string }) => apiJson<ApiResults['undoRestoreCheckpoint']>(`${sessionBase(id)}/checkpoints/undo-restore`, jsonBody('POST', body || {})),
   forkCheckpoint: (id: string, body: { sequence: number; revision?: number }) => apiJson<ApiResults['forkCheckpoint']>(`${sessionBase(id)}/checkpoints/fork`, jsonBody('POST', body || {})),
   task: (id: string) => apiJson<ApiResults['task']>(`${sessionBase(id)}/task`),
   saveTask: (id: string, body: Update<S.TaskControlServiceRequirements>) => apiJson<ApiResults['saveTask']>(`${sessionBase(id)}/task`, jsonBody('PUT', body)),

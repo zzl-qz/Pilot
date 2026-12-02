@@ -37,6 +37,8 @@ const TOOL_LABELS: Record<string, string> = {
   send_agent_message: '子代理消息',
   wait_agents: '等待子代理',
   close_agent: '中止子代理',
+  merge_agent_worktree: '合入子代理分支',
+  coordinate_session: '跨会话协作',
   dispatch_agents: '派发',
   promote_goal: '提升目标',
   record_research: '记录调研',

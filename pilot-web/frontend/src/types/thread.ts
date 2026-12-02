@@ -21,6 +21,7 @@ export interface AgentView extends AgentSummary {
   worktreeBranch?: string;
   background?: boolean;
   changedFiles?: string[];
+  ownedPaths?: string[];
 }
 export interface RunUsage {
   runId?: string | null;

@@ -905,9 +905,9 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
     if (!sessionId || busy) return;
     setBusy('merge');
     try {
-      const merged = await api.subagentMerge(sessionId, agent.id, { allowConflicts: false, deleteBranch: false });
+      const merged = await api.subagentMerge(sessionId, agent.id, { allowConflicts: false, deleteBranch: true });
       setWorktreeCleared(Boolean(merged?.cleaned));
-      const note = merged?.note || '已三方合入主工作区';
+      const note = merged?.note || '已三方合入主工作区并清理临时分支';
       setActionNote(note);
       useStore.getState().showNotice(note);
       void useStore.getState().loadChanges();
@@ -918,7 +918,7 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
       if (info.status === 409 && errMsg.includes('冲突')) {
         const confirmed = await useStore.getState().askConfirm({
           title: '合并存在文本冲突',
-          message: `${errMsg}\n\n是否把冲突标记写入主工作区文件，由你手动解决冲突？`,
+          message: `${errMsg}\n\n是否把冲突标记写入主工作区文件，由你或 AI 解决冲突？（冲突未解前会安全保留临时分支作备份）`,
           confirmText: '写入冲突标记',
           danger: true
         });
@@ -993,6 +993,9 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
       </summary>
       {open && <div className="agent-body">
         <p className="agent-brief">{agent.task}</p>
+        {!!(agent.ownedPaths?.length) && (
+          <p className="agent-result-facts">负责范围：{agent.ownedPaths.join('、')}</p>
+        )}
         {hasUnmergedWorktree && (
           <div className="agent-worktree-bar" data-agent-worktree={worktreeBranch || agent.id}>
             <span className="agent-worktree-info">

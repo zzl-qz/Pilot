@@ -369,6 +369,15 @@ export interface CheckpointControllerRestoreResponse {
   applied: boolean;
   input: string;
   code: RunSnapshotServiceRollbackReport;
+  undoToken?: string | null;
+}
+
+/** CheckpointController.java / UndoRestoreResponse */
+export interface CheckpointControllerUndoRestoreResponse {
+  applied: boolean;
+  restored: (string)[];
+  deleted: (string)[];
+  message: string;
 }
 
 /** CommandChangeTracker.java / Handle */
@@ -904,12 +913,24 @@ export interface RunRetrying {
   maxAttempts: number;
 }
 
+/** RunSnapshotService.java / FileDiff */
+export interface RunSnapshotServiceFileDiff {
+  path: string;
+  status: string;
+  added: number;
+  removed: number;
+  diff: string;
+  note?: string | null;
+}
+
 /** RunSnapshotService.java / RestorePreview */
 export interface RunSnapshotServiceRestorePreview {
   files: (string)[];
   conflicts: (string)[];
   unavailable: (string)[];
   ready: boolean;
+  canForce?: boolean;
+  diffs?: (RunSnapshotServiceFileDiff)[];
 }
 
 /** RunSnapshotService.java / RollbackReport */
@@ -1335,6 +1356,7 @@ export interface SubagentStarted {
   isolation?: string;
   worktreeBranch?: string;
   background?: boolean;
+  ownedPaths?: string[];
 }
 
 /** SubagentService.java / SubagentSummary */
@@ -1361,6 +1383,7 @@ export interface SubagentServiceSummary {
   createdAt: string;
   updatedAt: string;
   finishedAt?: string | null;
+  ownedPaths?: string[];
 }
 
 export interface SubagentServiceMessage {
@@ -1395,6 +1418,7 @@ export interface SubagentServiceMergeResult {
   conflictedFiles: string[];
   worktreeBranch: string;
   cleaned: boolean;
+  mergedFiles?: string[];
 }
 
 /** SubagentController.java / CancelResponse */

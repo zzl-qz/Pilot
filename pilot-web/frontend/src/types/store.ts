@@ -161,14 +161,15 @@ export interface StoreActions {
   removeQueueItem(index: number): Promise<boolean>; moveQueueItem(from: number, to: number): Promise<boolean>; setQueueHeld(held: boolean): Promise<boolean>; takeBackQueueItem(index: number): Promise<boolean>;
   loadTask(options?: StrictOptions): Promise<void>; saveTask(constraints: string[], acceptance: S.TaskControlServiceAcceptance[]): Promise<void>;
   refreshContext(options?: StrictOptions): Promise<void>; ensureMirror(): void; compactContext(focus?: string): Promise<boolean>;
-  openCheckpoint(sequence: number): Promise<void>; restoreCheckpoint(sequence: number, mode: string, revision: number): Promise<void>;
+  openCheckpoint(sequence: number): Promise<void>; restoreCheckpoint(sequence: number, mode: string, revision: number, force?: boolean): Promise<void>;
+  undoRestoreCheckpoint(token?: string): Promise<void>;
   forkCheckpoint(sequence: number, revision: number): Promise<void>; currentProject(): ProjectSummary | null;
   createSideChat(options?: ForceOptions): Promise<SideChatTab | null>; selectSideChat(id: string): void; closeSideChat(id: string): Promise<boolean>;
   setSideDraft(id: string, value: string | ((text: string) => string)): void; toggleSideChatPane(): void;
   askSideChat(text: string, quote?: boolean): Promise<void>; takeSideQuote(id: string): string | null;
   switchWorkspace(workspace: string, options?: { throwOnError?: boolean }): Promise<void>;
   openWorktree(branch?: string, includeUncommitted?: boolean): Promise<void>;
-  handoffWorktree(options?: { threeWay?: boolean; allowConflicts?: boolean; cleanup?: boolean; deleteBranch?: boolean }): Promise<void>;
+  handoffWorktree(options?: { threeWay?: boolean; allowConflicts?: boolean; cleanup?: boolean; deleteBranch?: boolean; verifyAfterHandoff?: boolean }): Promise<void>;
   decideSandbox(id: string, action: string, candidateHash?: string): Promise<boolean>;
   loadChanges(options?: StrictOptions): Promise<void>; restoreChanges(paths: string[] | null, all?: boolean): Promise<ApiResults['restoreChanges'] | null>;
   rollbackRun(id: string): Promise<void>; createBranch(name: string): Promise<{ ok: boolean; error?: string }>; openPreview(path: string, line?: number | null): Promise<void>;

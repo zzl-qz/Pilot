@@ -23,7 +23,8 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
   const [worktreeBranch, setWorktreeBranch] = useState('');
   const [includeUncommitted, setIncludeUncommitted] = useState(true);
   const [cleanupAfterHandoff, setCleanupAfterHandoff] = useState(true);
-  const [deleteBranchAfterHandoff, setDeleteBranchAfterHandoff] = useState(false);
+  const [deleteBranchAfterHandoff, setDeleteBranchAfterHandoff] = useState(true);
+  const [verifyAfterHandoff, setVerifyAfterHandoff] = useState(false);
   const [inspectionError, setInspectionError] = useState('');
   const [pruning, setPruning] = useState(false);
 
@@ -117,9 +118,13 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
               {cleanupAfterHandoff && (
                 <label className="workbench-worktree-option">
                   <input type="checkbox" checked={deleteBranchAfterHandoff} onChange={(e) => setDeleteBranchAfterHandoff(e.target.checked)} />
-                  <span>同时删除临时分支（不勾选则保留分支便于推送/提 PR）</span>
+                  <span>同时删除临时分支（推荐默认勾选，保持本地分支干净；有冲突时会自动保留作备份）</span>
                 </label>
               )}
+              <label className="workbench-worktree-option">
+                <input type="checkbox" checked={verifyAfterHandoff} onChange={(e) => setVerifyAfterHandoff(e.target.checked)} />
+                <span>无冲突交回后自动在主工作区运行联调测试</span>
+              </label>
             </div>
             <div className="workbench-worktree-actions">
               <Button label="三方合并交回本地" variant="primary" isDisabled={!sessionId}
@@ -128,7 +133,8 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
                   void useStore.getState().handoffWorktree({
                     threeWay: true,
                     cleanup: cleanupAfterHandoff,
-                    deleteBranch: cleanupAfterHandoff && deleteBranchAfterHandoff
+                    deleteBranch: cleanupAfterHandoff && deleteBranchAfterHandoff,
+                    verifyAfterHandoff
                   });
                 }} />
               <Button label="删除这个 worktree" variant="destructive"

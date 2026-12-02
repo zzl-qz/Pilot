@@ -230,7 +230,7 @@ function WorkspaceConflictModal() {
   const close = () => useStore.getState().setUi({ workspaceConflict: null });
   if (!dialog) return null;
   const { conflict, text, attachments, imagePositions } = dialog;
-  const resolve = async (options: { conflictPolicy: 'worktree' | 'queue' | 'plan'; mode?: 'act' | 'plan' }) => {
+  const resolve = async (options: { conflictPolicy: 'worktree' | 'queue' | 'plan' | 'coordinate'; mode?: 'act' | 'plan' }) => {
     setBusy(true);
     try {
       close();
@@ -240,10 +240,14 @@ function WorkspaceConflictModal() {
     }
   };
   return (
-    <Modal id="workspace-conflict-dialog" title="工作区正被其他会话写入" width={520} onClose={close} dismissible={!busy} footer={<>
+    <Modal id="workspace-conflict-dialog" title="工作区正被其他会话写入" width={560} onClose={close} dismissible={!busy} footer={<>
       <Button label="取消" isDisabled={busy} onClick={close} />
-      <Button label="只读 Plan 模式先聊" isDisabled={busy} onClick={() => void resolve({ conflictPolicy: 'plan', mode: 'plan' })} />
-      <Button label="排队等对方结束" isDisabled={busy} onClick={() => void resolve({ conflictPolicy: 'queue' })} />
+      <Button label="只读 Plan" isDisabled={busy} onClick={() => void resolve({ conflictPolicy: 'plan', mode: 'plan' })} />
+      <Button label="排队等待" isDisabled={busy} onClick={() => void resolve({ conflictPolicy: 'queue' })} />
+      {!conflict.operation && (
+        <Button variant={conflict.gitRepository ? 'secondary' : 'primary'} label="协同并行" isDisabled={busy}
+          onClick={() => void resolve({ conflictPolicy: 'coordinate' })} />
+      )}
       {conflict.gitRepository && (
         <Button variant="primary" label="新建 Worktree 并行运行" isDisabled={busy}
           onClick={() => void resolve({ conflictPolicy: 'worktree' })} />
@@ -253,8 +257,8 @@ function WorkspaceConflictModal() {
       {conflict.workspace && <p className="checkpoint-hint">目标目录：<code>{conflict.workspace}</code></p>}
       <p className="checkpoint-hint">
         {conflict.gitRepository
-          ? '推荐使用独立 Worktree：自动新建命名分支并带入当前未提交改动，两路互不干扰，完成后可三方合并回本地或直接推送。'
-          : '当前目录不是 Git 仓库，无法创建 Worktree；你可以排队等待当前任务结束，或先以只读 Plan 模式讨论。'}
+          ? '推荐使用独立 Worktree：自动新建命名分支并带入未提交改动，完成后三方合并回本地并自动清理多余分支；也可选择「协同并行」在同一目录按文件原子认领与协商。'
+          : '当前目录不是 Git 仓库，无法创建 Worktree：可选择「协同并行」（自动启用文件级原子认领与跨会话提醒协商，防互相覆盖与死锁），或排队等待/只读 Plan 分析。'}
       </p>
     </Modal>
   );
@@ -631,14 +635,16 @@ function CheckpointDialog() {
   const dialog = useStore((state) => state.ui.checkpointDialog);
   const info = dialog?.info;
   const code: Partial<S.RunSnapshotServiceRestorePreview> & { ready?: boolean } = info?.code || {};
-  const canCode = Boolean(info) && code.ready !== false && Boolean(code.files?.length)
-    && !code.conflicts?.length && !code.unavailable?.length;
+  const canForce = Boolean(info) && Boolean(code.canForce) && !code.unavailable?.length && Boolean(code.files?.length);
+  const [forceOverride, setForceOverride] = useState(false);
+  const canCode = Boolean(info) && Boolean(code.files?.length) && !code.unavailable?.length
+    && ((code.ready !== false && !code.conflicts?.length) || (forceOverride && canForce));
   const canConversation = Boolean(info?.conversationAvailable);
   const [mode, setMode] = useState('');
   const errorRef = useRef<HTMLParagraphElement>(null);
   useEffect(() => { errorRef.current?.scrollIntoView({ block: 'nearest' }); }, [dialog?.error]);
 
-  // 预览到达后选一个可用范围：两者都能撤就默认「一起撤」
+  // 预览到达或勾选强制覆盖后选一个可用范围：两者都能撤就默认「一起撤」
   useEffect(() => {
     if (!info) {
       return;
@@ -652,7 +658,7 @@ function CheckpointDialog() {
     } else {
       setMode('');
     }
-  }, [info]);
+  }, [info, forceOverride, canCode, canConversation]);
 
   const options = [
     ['both', '一起撤', '还原文件，移除这条消息及之后的对话，并把原消息回填到输入框', canCode && canConversation],
@@ -662,14 +668,16 @@ function CheckpointDialog() {
   const busy = Boolean(dialog?.applying);
   const close = () => useStore.getState().setUi({ checkpointDialog: null });
   const canRestore = options.some(([value, , , enabled]) => mode === value && enabled);
+  const diffs = code.diffs || [];
+  const diffStatusLabel = (status: string) => status === 'delete' ? '删除新建文件' : status === 'recreate' ? '恢复已删文件' : '还原内容';
 
   return (
-    <Modal id="checkpoint-dialog" title="回到这条消息发送前" onClose={close} dismissible={!busy} footer={<>
+    <Modal id="checkpoint-dialog" title="回到这条消息发送前" width={640} onClose={close} dismissible={!busy} footer={<>
       <Button label="取消" isDisabled={busy} onClick={close} />
       <Button id="checkpoint-fork" label="另开对话" isDisabled={!info || !canConversation || busy}
         onClick={() => { if (dialog?.sequence != null && info) void useStore.getState().forkCheckpoint(dialog.sequence, info.revision); }} />
-      <Button id="checkpoint-restore" variant="destructive" label={busy ? '正在处理…' : '确认回退'} isDisabled={!info || !canRestore || busy}
-        onClick={() => { if (dialog?.sequence != null && info && canRestore) void useStore.getState().restoreCheckpoint(dialog.sequence, mode, info.revision); }} />
+      <Button id="checkpoint-restore" variant="destructive" label={busy ? '正在处理…' : (forceOverride && mode !== 'conversation' ? '强制回退（自动建撤销点）' : '确认回退')} isDisabled={!info || !canRestore || busy}
+        onClick={() => { if (dialog?.sequence != null && info && canRestore) void useStore.getState().restoreCheckpoint(dialog.sequence, mode, info.revision, forceOverride && mode !== 'conversation'); }} />
     </>}>
       {dialog?.loading && <p className="pilot-inline-status" role="status">正在检查后续改动…</p>}
       {dialog?.error && <p ref={errorRef} className="pilot-inline-status" role="alert">{dialog.error}</p>}
@@ -677,12 +685,24 @@ function CheckpointDialog() {
         <>
           <blockquote className="checkpoint-excerpt">{info.input || '（这条消息没有可回填的文本）'}</blockquote>
           <p className="checkpoint-hint">
-            将回退这条消息及之后的 {info.runs ?? 0} 轮任务，涉及 {(code.files || []).length} 个文件。{(code.files || []).length > 0 ? '选择还原文件时，这些改动中新建的文件会被删除。' : '没有文件需要还原。'}
+            将回退这条消息及之后的 {info.runs ?? 0} 轮任务，涉及 {(code.files || []).length} 个文件。{(code.files || []).length > 0 ? '选择还原文件时，这些改动中新建的文件会被删除，且系统会自动保存一份回退前撤销点。' : '没有文件需要还原。'}
           </p>
           {!!(code.conflicts || []).length && (
             <div className="checkpoint-block">
-              <p>检测到后续修改，代码回退已被阻止：</p>
+              <p>检测到后续外部修改，默认已阻止覆盖：</p>
               <ul>{(code.conflicts || []).map((path) => <li key={path}>{path}</li>)}</ul>
+              {canForce && (
+                <label className="checkpoint-force-toggle">
+                  <input
+                    id="checkpoint-force-checkbox"
+                    type="checkbox"
+                    checked={forceOverride}
+                    disabled={busy}
+                    onChange={(event) => setForceOverride(event.currentTarget.checked)}
+                  />
+                  <span>仍要强制还原这些文件（系统会在覆盖前自动保存撤销点，支持一键「撤销本次回退」）</span>
+                </label>
+              )}
             </div>
           )}
           {!!(code.unavailable || []).length && (
@@ -691,7 +711,26 @@ function CheckpointDialog() {
               <ul>{(code.unavailable || []).map((text) => <li key={text}>{text}</li>)}</ul>
             </div>
           )}
-          {!!(code.files || []).length && (
+          {diffs.length > 0 ? (
+            <details className="checkpoint-block checkpoint-diff-panel" open={diffs.length <= 3}>
+              <summary>预览回退差异（{diffs.length} 个文件）</summary>
+              <div className="checkpoint-diff-list">
+                {diffs.map((item) => (
+                  <details key={item.path} className="checkpoint-diff-item" open={diffs.length === 1}>
+                    <summary>
+                      <code>{item.path}</code>
+                      <span className="checkpoint-diff-meta">
+                        {diffStatusLabel(item.status)}
+                        {item.added || item.removed ? ` (+${item.added} -${item.removed})` : ''}
+                      </span>
+                    </summary>
+                    {item.note && <p className="checkpoint-hint">{item.note}</p>}
+                    {item.diff && <pre className="checkpoint-diff-patch">{item.diff}</pre>}
+                  </details>
+                ))}
+              </div>
+            </details>
+          ) : !!(code.files || []).length && (
             <details className="checkpoint-block">
               <summary>涉及 {(code.files || []).length} 个文件</summary>
               <ul>{(code.files || []).map((path) => <li key={path}>{path}</li>)}</ul>

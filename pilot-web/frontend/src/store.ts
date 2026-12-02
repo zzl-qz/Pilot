@@ -565,7 +565,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
       get().showNotice('读取检查点失败：' + errorInfo(error).message);
     }
   },
-  async restoreCheckpoint(sequence, mode, revision) {
+  async restoreCheckpoint(sequence, mode, revision, force = false) {
     const { sessionId, sessionEpoch } = get();
     const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
     if (!sessionId) return;
@@ -581,7 +581,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     try {
       const operationId = typeof globalThis.crypto?.getRandomValues === 'function'
         ? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
-      const result = await api.restoreCheckpoint(sessionId, { sequence, mode, revision, operationId });
+      const result = await api.restoreCheckpoint(sessionId, { sequence, mode, revision, operationId, force });
       if (!ownsDialog()) return;
       if (!result?.applied) {
         const code: Partial<S.RunSnapshotServiceRollbackReport> & { unavailable?: string[] } = result?.code || {};
@@ -596,9 +596,16 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         return;
       }
       set((draft) => { draft.ui.checkpointDialog = null; });
-      get().showNotice(mode === 'code'
-        ? '代码已回退，对话保留'
-        : mode === 'conversation' ? '对话已回退，原消息已回填' : '代码与对话都已回退，原消息已回填');
+      const noticeText = mode === 'code'
+        ? (force ? '代码已强制回退（已自动保存撤销点），对话保留' : '代码已回退，对话保留')
+        : mode === 'conversation' ? '对话已回退，原消息已回填'
+          : (force ? '代码与对话已回退（已自动保存撤销点），原消息已回填' : '代码与对话都已回退，原消息已回填');
+      const undoToken = result.undoToken || undefined;
+      get().showNotice(noticeText, undoToken ? {
+        label: '撤销本次回退',
+        durationMs: 12000,
+        onAction: () => void get().undoRestoreCheckpoint(undoToken)
+      } : undefined);
       if (!await get().activate(sessionId)) return;
       // 回退后把这条消息放回输入框，用户改一改就能重发（只撤代码时不动草稿）
       if (mode !== 'code' && result.input) {
@@ -618,6 +625,19 @@ export const useStore = create<StoreState>()(immer((set, get) => {
       set((draft) => {
         draft.ui.checkpointDialog = { ...(draft.ui.checkpointDialog || {}), applying: false, error: errorInfo(error).message };
       });
+    }
+  },
+  async undoRestoreCheckpoint(token) {
+    const { sessionId } = get();
+    if (!sessionId) return;
+    try {
+      const operationId = typeof globalThis.crypto?.getRandomValues === 'function'
+        ? Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('') : undefined;
+      const result = await api.undoRestoreCheckpoint(sessionId, { token, operationId });
+      get().showNotice(result?.message || '已撤销上次代码回退');
+      void get().loadChanges();
+    } catch (error) {
+      get().showNotice('撤销回退失败：' + errorInfo(error).message);
     }
   },
   async forkCheckpoint(sequence, revision) {
@@ -712,7 +732,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     if (!sessionId || get().embeddedSessionId) {
       return;
     }
-    const opts = { threeWay: true, allowConflicts: false, cleanup: false, deleteBranch: false, ...options };
+    const opts = { threeWay: true, allowConflicts: false, cleanup: true, deleteBranch: true, verifyAfterHandoff: false, ...options };
     const applyResult = async (handed: Awaited<ReturnType<typeof api.worktreeHandoff>>) => {
       if (!current()) { await get().loadSessions(); return; }
       set((draft) => {
@@ -723,23 +743,40 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         }
       });
       await get().loadSessions();
-      if (current()) get().showNotice(handed?.note || 'worktree 改动已交回本地');
+      if (current()) {
+        get().showNotice(handed?.note || 'worktree 改动已交回本地');
+        void get().loadChanges();
+      }
     };
     try {
       const handed = await api.worktreeHandoff(sessionId, opts);
       await applyResult(handed);
+      if (current() && opts.verifyAfterHandoff && handed && !(handed.conflictedFiles?.length)) {
+        void get().submitInput('请核对刚刚从独立 Worktree 三方合入主工作区的全部改动，运行对应的编译与联调测试确认无回归。');
+      }
     } catch (error) {
       const message = errorInfo(error).message || '未知错误';
       if (current() && opts.threeWay && !opts.allowConflicts && message.includes('三方合并存在冲突')) {
         const allow = await get().askConfirm({
           title: '存在合并冲突',
-          message: `${message}\n\n是否改用三方合并并保留冲突标记（<<<<<<<），随后在对话中直接处理冲突？`,
+          message: `${message}\n\n是否改用三方合并并保留冲突标记（<<<<<<<），随后在对话中直接让 AI 帮你解决冲突并重跑测试？`,
           confirmText: '写入冲突标记并交回'
         });
         if (!allow || !current()) return;
         try {
-          const merged = await api.worktreeHandoff(sessionId, { ...opts, allowConflicts: true, cleanup: false });
+          const merged = await api.worktreeHandoff(sessionId, { ...opts, allowConflicts: true, cleanup: false, deleteBranch: false });
           await applyResult(merged);
+          const conflicted = merged?.conflictedFiles || [];
+          if (current() && conflicted.length > 0) {
+            const autoFix = await get().askConfirm({
+              title: '让 AI 协助解决合并冲突？',
+              message: `冲突标记已写入：${conflicted.join('、')}。\n\n是否立即让当前会话 AI 读取双边改动、消解冲突标记并运行测试验证？`,
+              confirmText: '立即解决冲突并测试'
+            });
+            if (autoFix && current()) {
+              void get().submitInput(`请逐一读取包含 Git 三方冲突标记的文件（${conflicted.join('、')}），结合双边意图正确消解全部冲突标记并运行相关测试验证。`);
+            }
+          }
         } catch (retryError) {
           if (current()) get().showNotice('交回失败：' + errorInfo(retryError).message);
         }

@@ -908,7 +908,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
           mode: payload.mode || existing?.mode,
           isolation: payload.isolation || existing?.isolation,
           worktreeBranch: payload.worktreeBranch || existing?.worktreeBranch,
-          background: payload.background ?? existing?.background
+          background: payload.background ?? existing?.background,
+          ownedPaths: Array.isArray(payload.ownedPaths) ? payload.ownedPaths : existing?.ownedPaths
         };
         turn.agents[id] = next;
         draft.agents[id] = next;
