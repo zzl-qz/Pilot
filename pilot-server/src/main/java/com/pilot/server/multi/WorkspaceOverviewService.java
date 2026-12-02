@@ -85,8 +85,7 @@ public class WorkspaceOverviewService {
                 sessionByPath.putIfAbsent(normalize(session.workspace()), session);
             }
         }
-        List<GitWorktrees.Entry> listedWorktrees =
-            worktrees == null ? List.of() : worktrees.list(scope.directories());
+        List<GitWorktrees.Entry> listedWorktrees = worktrees == null ? List.of() : worktrees.list(scope.directories());
         Map<String, GitWorktrees.Entry> worktreeByPath = new LinkedHashMap<>();
         List<Path> lockScopeDirs = new ArrayList<>(scope.directories());
         for (GitWorktrees.Entry entry : listedWorktrees) {

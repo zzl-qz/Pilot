@@ -83,16 +83,14 @@ class MultiSessionConcurrencyApiTest {
             // 1. 默认冲突策略：返回结构化 409 WORKSPACE_BUSY，准确指明占用会话与 git 能力
             mvc.perform(post("/api/sessions/{id}/messages", sesB).contentType(MediaType.APPLICATION_JSON)
                 .content(mapper.writeValueAsString(Map.of("content", "修改代码", "mode", "act"))))
-                .andExpect(status().isConflict())
-                .andExpect(jsonPath("$.code").value("WORKSPACE_BUSY"))
+                .andExpect(status().isConflict()).andExpect(jsonPath("$.code").value("WORKSPACE_BUSY"))
                 .andExpect(jsonPath("$.occupantSessionId").value(sesA))
                 .andExpect(jsonPath("$.occupantSessionTitle").value("主会话A"))
                 .andExpect(jsonPath("$.gitRepository").value(true));
 
             // 2. Git 写操作（ChangeController）同样受写锁保护，避免人工点提交/切分支与运行中的 Agent 撞车
             mvc.perform(post("/api/sessions/{id}/git/stash/push", sesB).contentType(MediaType.APPLICATION_JSON)
-                .content(mapper.writeValueAsString(Map.of("message", "wip"))))
-                .andExpect(status().isConflict());
+                .content(mapper.writeValueAsString(Map.of("message", "wip")))).andExpect(status().isConflict());
 
             // 3. plan 只读模式可以安全抢占（不撞写锁）
             String planSlot = runs.claimRun(sesB, "plan").orElseThrow();
@@ -106,8 +104,7 @@ class MultiSessionConcurrencyApiTest {
             assertTrue(runs.queueWaitingReason(sesB).contains("主会话A"));
 
             // 5. 工作区总览真实呈现写入锁与会话模式
-            mvc.perform(get("/api/workspaces/overview").param("path", repo.toString()))
-                .andExpect(status().isOk())
+            mvc.perform(get("/api/workspaces/overview").param("path", repo.toString())).andExpect(status().isOk())
                 .andExpect(jsonPath("$.activeLocks[0].sessionId").value(sesA))
                 .andExpect(jsonPath("$.activeLocks[0].mode").value("write"));
         } finally {
@@ -126,14 +123,12 @@ class MultiSessionConcurrencyApiTest {
         String runA = runs.claimRun(sesA, "act").orElseThrow();
         String isolatedPath = null;
         try {
-            String json = mvc.perform(post("/api/sessions/{id}/messages", sesB)
-                .contentType(MediaType.APPLICATION_JSON)
-                .content(mapper.writeValueAsString(
-                    Map.of("content", "在独立目录并行执行", "mode", "act", "conflictPolicy", "worktree"))))
-                .andExpect(status().isOk())
-                .andExpect(jsonPath("$.runId").isNotEmpty())
-                .andExpect(jsonPath("$.workspace").isNotEmpty())
-                .andExpect(jsonPath("$.worktreeBranch").isNotEmpty())
+            String json = mvc
+                .perform(post("/api/sessions/{id}/messages", sesB).contentType(MediaType.APPLICATION_JSON)
+                    .content(mapper.writeValueAsString(
+                        Map.of("content", "在独立目录并行执行", "mode", "act", "conflictPolicy", "worktree"))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.runId").isNotEmpty())
+                .andExpect(jsonPath("$.workspace").isNotEmpty()).andExpect(jsonPath("$.worktreeBranch").isNotEmpty())
                 .andReturn().getResponse().getContentAsString();
             var tree = mapper.readTree(json);
             isolatedPath = tree.path("workspace").asString();
@@ -162,12 +157,11 @@ class MultiSessionConcurrencyApiTest {
         var first = sessions.publish(source, "run-1", new RunStarted("第一句"));
         snapshots.saveConversation("run-1", List.of(Message.user("第一句")), List.of());
 
-        String json = mvc.perform(post("/api/sessions/{id}/checkpoints/fork", source)
-            .contentType(MediaType.APPLICATION_JSON)
-            .content(mapper.writeValueAsString(Map.of("sequence", first.sequence()))))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$.worktreeBranch").isNotEmpty())
-            .andReturn().getResponse().getContentAsString();
+        String json = mvc
+            .perform(post("/api/sessions/{id}/checkpoints/fork", source).contentType(MediaType.APPLICATION_JSON)
+                .content(mapper.writeValueAsString(Map.of("sequence", first.sequence()))))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.worktreeBranch").isNotEmpty()).andReturn().getResponse()
+            .getContentAsString();
 
         var tree = mapper.readTree(json);
         String forkId = tree.path("sessionId").asString();
@@ -180,10 +174,8 @@ class MultiSessionConcurrencyApiTest {
         assertTrue(worktrees.findByPath(Path.of(forkWorkspace)).isPresent());
 
         // 列表接口可见该 worktree，且归属 forkId 非孤儿
-        mvc.perform(get("/api/worktrees/list").param("workspace", repo.toString()))
-            .andExpect(status().isOk())
-            .andExpect(jsonPath("$[0].sessionId").value(forkId))
-            .andExpect(jsonPath("$[0].orphan").value(false));
+        mvc.perform(get("/api/worktrees/list").param("workspace", repo.toString())).andExpect(status().isOk())
+            .andExpect(jsonPath("$[0].sessionId").value(forkId)).andExpect(jsonPath("$[0].orphan").value(false));
 
         // 删除分支会话后，worktree 目录与临时分支自动回收
         mvc.perform(delete("/api/sessions/{id}", forkId)).andExpect(status().isNoContent());

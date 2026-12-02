@@ -1,10 +1,13 @@
 import type { ToolRow as ToolView, Thinking, AgentView } from "../../types/thread.js";
+import type * as S from "../../types/server.js";
 import type React from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Button } from "@astryxdesign/core/Button";
 import { Spinner } from "@astryxdesign/core/Spinner";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
+import { errorInfo } from "../../lib/errors.js";
 import { writeClipboard } from "../../lib/clipboard.js";
 import { isCommandActive, stripAnsi } from "../../lib/command-tasks.js";
 import { Icon } from "../Icon.jsx";
@@ -831,18 +834,149 @@ export const AgentGroup = memo(function AgentGroup({ agents }: { agents: Record<
 });
 
 const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
+  const sessionId = useStore(state => state.sessionId);
   const sessionLive = useStore(state => agent.status === 'running' && state.running);
   const live = agent.status === 'running' && sessionLive;
   useSecondTick(live);
-  // 回传正文末尾的 <subagent_result> 是给父模型合并用的清单，不该原样糊在界面上
+  // 回传正文末尾的 <subagent_result> / <worktree> 是给父模型合并用的清单，不该原样糊在界面上
   const split = splitSubagentResult(agent.result);
   const facts = manifestFacts(split);
   const tools = (agent.tools || []).length;
   const ms = agent.startedAt ? ((live ? Date.now() : (agent.finishedAt || Date.now())) - agent.startedAt) : null;
   const status = live ? agent.status : (agent.status === 'running' ? 'stopped' : agent.status);
   const [open, setOpen] = useState(false);
+  const [showDetail, setShowDetail] = useState(false);
+  const [detail, setDetail] = useState<S.SubagentServiceDetail | null>(null);
+  const [detailError, setDetailError] = useState('');
+  const [busy, setBusy] = useState<'' | 'detail' | 'cancel' | 'merge' | 'discard'>('');
+  const [worktreeCleared, setWorktreeCleared] = useState(false);
+  const [actionNote, setActionNote] = useState('');
+
+  const worktreeBranch = worktreeCleared ? '' : (detail?.agent?.worktreeBranch ?? agent.worktreeBranch ?? '');
+  const hasUnmergedWorktree = !worktreeCleared && (
+    detail ? Boolean(detail.agent?.hasUnmergedWorktree) : Boolean(agent.worktreePath)
+  );
+
+  const loadDetail = useCallback(async () => {
+    if (!sessionId || !agent.id) return;
+    setBusy('detail');
+    setDetailError('');
+    try {
+      const loaded = await api.subagentDetail(sessionId, agent.id);
+      setDetail(loaded);
+      if (loaded?.agent && !loaded.agent.hasUnmergedWorktree) {
+        setWorktreeCleared(true);
+      }
+    } catch (error) {
+      setDetailError(errorInfo(error).message || '读取子代理详情失败');
+    } finally {
+      setBusy('');
+    }
+  }, [sessionId, agent.id]);
+
+  const toggleDetail = () => {
+    if (showDetail) {
+      setShowDetail(false);
+      return;
+    }
+    setShowDetail(true);
+    void loadDetail();
+  };
+
+  const handleCancel = async () => {
+    if (!sessionId || busy) return;
+    setBusy('cancel');
+    try {
+      const res = await api.subagentCancel(sessionId, agent.id, false);
+      const message = res?.message || '已中止子代理';
+      setActionNote(message);
+      useStore.getState().showNotice(message);
+      if (showDetail) void loadDetail();
+    } catch (error) {
+      const msg = errorInfo(error).message || '中止失败';
+      setActionNote(msg);
+      useStore.getState().showNotice('中止失败：' + msg);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleMerge = async () => {
+    if (!sessionId || busy) return;
+    setBusy('merge');
+    try {
+      const merged = await api.subagentMerge(sessionId, agent.id, { allowConflicts: false, deleteBranch: false });
+      setWorktreeCleared(Boolean(merged?.cleaned));
+      const note = merged?.note || '已三方合入主工作区';
+      setActionNote(note);
+      useStore.getState().showNotice(note);
+      void useStore.getState().loadChanges();
+      if (showDetail) void loadDetail();
+    } catch (error) {
+      const info = errorInfo(error);
+      const errMsg = info.message || '';
+      if (info.status === 409 && errMsg.includes('冲突')) {
+        const confirmed = await useStore.getState().askConfirm({
+          title: '合并存在文本冲突',
+          message: `${errMsg}\n\n是否把冲突标记写入主工作区文件，由你手动解决冲突？`,
+          confirmText: '写入冲突标记',
+          danger: true
+        });
+        if (confirmed) {
+          try {
+            const merged = await api.subagentMerge(sessionId, agent.id, { allowConflicts: true, deleteBranch: false });
+            setWorktreeCleared(Boolean(merged?.cleaned));
+            const note = merged?.note || '已写入冲突标记';
+            setActionNote(note);
+            useStore.getState().showNotice(note);
+            void useStore.getState().loadChanges();
+            if (showDetail) void loadDetail();
+          } catch (retryError) {
+            const msg = errorInfo(retryError).message || '合入失败';
+            setActionNote(msg);
+            useStore.getState().showNotice('合入失败：' + msg);
+          }
+        }
+      } else {
+        setActionNote(errMsg || '合入失败');
+        useStore.getState().showNotice('合入失败：' + (errMsg || '未知错误'));
+      }
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleDiscard = async () => {
+    if (!sessionId || busy) return;
+    const confirmed = await useStore.getState().askConfirm({
+      title: '丢弃子代理 Worktree 分支',
+      message: `将删除分支 ${worktreeBranch || agent.id} 及其独立目录中尚未合入的全部改动，且不会修改主工作区。确认丢弃吗？`,
+      confirmText: '确认丢弃',
+      danger: true
+    });
+    if (!confirmed) return;
+    setBusy('discard');
+    try {
+      await api.subagentDiscard(sessionId, agent.id);
+      setWorktreeCleared(true);
+      setActionNote('已丢弃该子代理的独立 Worktree 分支');
+      useStore.getState().showNotice('已丢弃子代理 Worktree 分支');
+      if (showDetail) void loadDetail();
+    } catch (error) {
+      const msg = errorInfo(error).message || '丢弃失败';
+      setActionNote(msg);
+      useStore.getState().showNotice('丢弃失败：' + msg);
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const modeBadge = agent.isolation === 'worktree' || worktreeBranch
+    ? 'Worktree'
+    : (agent.mode === 'write' ? '可写' : (agent.role === 'verifier' ? '验证' : ''));
+
   return (
-    <details className={`tool-group agent-card is-${status || 'stopped'}`} open={open}
+    <details className={`tool-group agent-card is-${status || 'stopped'}`} data-agent-id={agent.id} open={open}
       onClick={event => { if (isSummaryClick(event)) setOpen(!open); }}>
       <summary className="tool-group-head agent-head">
         <StatusDot variant={agentStatusDotVariant(status)}
@@ -850,12 +984,47 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
         <span className="tool-group-label agent-name" title={agent.task}>
           {agent.name || agentTitle(agent.task) || agent.id}
         </span>
+        {agent.role && <span className="agent-badge mono">{agent.role}</span>}
+        {modeBadge && <span className="agent-badge">{modeBadge}</span>}
+        {agent.background && <span className="agent-badge">后台</span>}
         <span className="agent-state">{agentStatusLabel(status)}</span>
         <span className="tool-group-count">{agentMeta({ tools, ms, status })}</span>
         <span className="tool-group-chevron" aria-hidden="true"><ProcessChevron /></span>
       </summary>
       {open && <div className="agent-body">
         <p className="agent-brief">{agent.task}</p>
+        {hasUnmergedWorktree && (
+          <div className="agent-worktree-bar" data-agent-worktree={worktreeBranch || agent.id}>
+            <span className="agent-worktree-info">
+              独立分支 <code className="mono">{worktreeBranch || 'worktree'}</code>
+              {(agent.changedFiles?.length || detail?.worktreePreview?.files?.length)
+                ? ` · ${detail?.worktreePreview?.files?.length ?? agent.changedFiles?.length ?? 0} 个改动文件待审阅`
+                : ' · 有未合入改动'}
+            </span>
+            <div className="agent-actions-inline">
+              <Button size="sm" label={busy === 'merge' ? '合入中…' : '三方合入主工作区'}
+                isLoading={busy === 'merge'} isDisabled={Boolean(busy) || live}
+                onClick={() => void handleMerge()} />
+              <Button size="sm" variant="ghost" label="丢弃分支"
+                isDisabled={Boolean(busy) || live}
+                onClick={() => void handleDiscard()} />
+            </div>
+          </div>
+        )}
+        <div className="agent-card-toolbar">
+          {sessionId && (
+            <Button size="sm" variant="ghost"
+              label={showDetail ? '收起子会话与 Diff' : '查看子会话与 Diff'}
+              isLoading={busy === 'detail'} isDisabled={busy === 'cancel' || busy === 'merge' || busy === 'discard'}
+              onClick={toggleDetail} />
+          )}
+          {live && sessionId && (
+            <Button size="sm" variant="ghost" label="中止"
+              isLoading={busy === 'cancel'} isDisabled={Boolean(busy)}
+              onClick={() => void handleCancel()} />
+          )}
+          {actionNote && <span className="agent-action-note" role="status">{actionNote}</span>}
+        </div>
         {tools > 0 && (
           <div className="tool-group-list agent-tools">
             {(agent.tools || []).map((tool, index) => {
@@ -887,6 +1056,34 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
           </>
         )}
         {facts.length > 0 && <p className="agent-result-facts">{facts.join(' · ')}</p>}
+        {showDetail && (
+          <div className="agent-detail-drawer" data-agent-detail={agent.id}>
+            {detailError && <p className="agent-action-note" role="alert">{detailError}</p>}
+            {detail?.worktreePreview && detail.worktreePreview.files.length > 0 && (
+              <div className="agent-detail-section">
+                <span className="agent-result-label">Worktree Diff（{detail.worktreePreview.files.join('、')}）</span>
+                <pre className="agent-diff-preview">{detail.worktreePreview.diff || '（无可展示的文本差异）'}</pre>
+              </div>
+            )}
+            {detail && (
+              <div className="agent-detail-section">
+                <span className="agent-result-label">子会话记录（{detail.messages.length} 条消息）</span>
+                {detail.messages.length === 0 ? (
+                  <p className="agent-action-note">暂无持久化消息记录。</p>
+                ) : (
+                  <div className="agent-transcript-list">
+                    {detail.messages.filter(msg => msg.role !== 'system').slice(-12).map((msg, idx) => (
+                      <div key={idx} className={`agent-transcript-item is-${msg.role}`}>
+                        <span className="agent-transcript-role mono">{msg.role}</span>
+                        <pre className="agent-transcript-text">{(msg.content || '').slice(0, 1200)}</pre>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
       </div>}
     </details>
   );

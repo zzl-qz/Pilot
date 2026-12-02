@@ -75,7 +75,7 @@ final class SubagentSupport {
         String systemPrompt = parent.systemPrompt() == null || parent.systemPrompt().isBlank() ? promptAddition
             : parent.systemPrompt() + "\n\n" + promptAddition;
         return new AgentLoop.Config(steps, parent.repeatRemindAt(), parent.repeatAbortAt(), systemPrompt, List::of, 0,
-            parent.contextLimit(), parent.completionChecks());
+            parent.contextLimit(), false);
     }
 
     static ModelClient resolveRoutedClient(ModelClient fallback, String route,

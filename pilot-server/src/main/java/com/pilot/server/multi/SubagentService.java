@@ -1,0 +1,1210 @@
+package com.pilot.server.multi;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.NoSuchElementException;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Function;
+import java.util.function.Supplier;
+
+import jakarta.annotation.PreDestroy;
+
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.stereotype.Component;
+
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.event.RunCompleted;
+import com.pilot.core.event.RunFailureCode;
+import com.pilot.core.event.SessionEvent;
+import com.pilot.core.event.SubagentFinished;
+import com.pilot.core.event.SubagentStarted;
+import com.pilot.core.loop.AgentLoop;
+import com.pilot.core.loop.ExecutionPolicy;
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.ModelClient;
+import com.pilot.core.multi.profile.AgentProfile;
+import com.pilot.core.multi.profile.AgentProfileCatalog;
+import com.pilot.core.permission.PermissionGate;
+import com.pilot.core.permission.PermissionResult;
+import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.session.ConversationRepository;
+import com.pilot.core.session.Session;
+import com.pilot.core.session.SessionService;
+import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
+import com.pilot.core.workspace.AgentScope;
+import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.multi.JdbcSubagentStore.SubagentRecord;
+import com.pilot.server.tool.WorkspaceToolFactory;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 统一的单会话子代理运行时（对标 Claude Code / Codex / OpenCode / Cursor）。
+ *
+ * <p>核心原则：
+ * <ul>
+ *   <li>每个子代理对应一条真实的持久化子 {@link Session}（{@code parentSessionId} 指向父会话），
+ *       对话历史落盘在 {@code conversations}，跨轮可 {@code send_agent_message} 续跑，父会话删除自动级联清理；</li>
+ *   <li>只读调研（{@code explorer}）、审查（{@code reviewer}）与验证（{@code verifier}）直接在当前目录跑，
+ *       无 Docker 也能按 {@link AgentScope} 白名单执行测试命令；</li>
+ *   <li>并发编码隔离走真实 {@link GitWorktrees} 命名分支（携带未提交基线、不泄漏 {@code extraRoots}）：
+ *       无改动退出自动清理，有改动保留分支交回审阅并支持三方合入或丢弃，绝不静默污染主工作区；</li>
+ *   <li>支持同轮同步并发、后台异步运行、运行中实时纠偏（steering）、聚合等待与精准中止。</li>
+ * </ul>
+ */
+@Component
+@Slf4j
+public class SubagentService {
+    static final String READ_ISOLATION_PROMPT =
+        "[子代理隔离] 你是只读探索子代理。只完成派发的子任务，把精炼结论与精确文件行号证据交回父代理。不能改文件，不能创建 Goal，不能再派生子代理。";
+    static final String VERIFY_ISOLATION_PROMPT =
+        "[子代理隔离] 你是只读验证子代理。只读取代码并运行白名单内的构建、测试与诊断命令，如实汇报命令、退出码与关键输出。绝不修改业务源码，不能创建 Goal，不能再派生子代理。";
+    static final String WRITE_ISOLATION_PROMPT =
+        "[子代理隔离] 你是可写实现子代理。严格围绕派发目标修改代码并在当前目录运行必要的编译/测试验证，把改动摘要、文件清单与验证结果交回父代理。不能创建 Goal，不能再派生子代理，不要执行 git push。";
+
+    private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
+        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.DISPATCH_AGENTS, ToolNames.PROMOTE_GOAL, "create_goal",
+        "update_goal", ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH,
+        "ask_user", ToolNames.BROWSER_AGENT);
+    private static final PromptLibrary PROMPTS = PromptLibrary.standard();
+    private static final int MAX_WORKTREE_PREVIEW_CHARS = 4_000;
+
+    private final SessionService sessions;
+    private final ConversationRepository conversations;
+    private final JdbcSubagentStore store;
+    private final WorkspaceToolFactory toolFactory;
+    private final ExecutorService backgroundPool = Executors.newVirtualThreadPerTaskExecutor();
+    private final ConcurrentMap<String, RunSession> runSessions = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, LiveAgent> liveAgents = new ConcurrentHashMap<>();
+    /** 非隔离写子代理同会话单写锁：同一目录不允许多个非 worktree 写子代理并发覆盖。 */
+    private final ConcurrentMap<String, String> activeSharedWriters = new ConcurrentHashMap<>();
+    private GitWorktrees worktrees;
+
+    @Autowired
+    public SubagentService(SessionService sessions, ConversationRepository conversations, JdbcSubagentStore store,
+        WorkspaceToolFactory toolFactory, ObjectProvider<GitWorktrees> worktrees) {
+        this(sessions, conversations, store, toolFactory, worktrees == null ? null : worktrees.getIfAvailable());
+    }
+
+    public SubagentService(SessionService sessions, ConversationRepository conversations, JdbcSubagentStore store,
+        WorkspaceToolFactory toolFactory, GitWorktrees worktrees) {
+        this.sessions = sessions;
+        this.conversations = conversations;
+        this.store = Objects.requireNonNull(store, "store must not be null");
+        this.toolFactory = Objects.requireNonNull(toolFactory, "toolFactory must not be null");
+        this.worktrees = worktrees;
+    }
+
+    @Autowired(required = false)
+    public void setWorktrees(GitWorktrees worktrees) {
+        this.worktrees = worktrees;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        for (LiveAgent live : liveAgents.values()) {
+            live.cancel();
+        }
+        backgroundPool.shutdownNow();
+    }
+
+    /** 一次父 run 期间传给子代理运行时的只读上下文快照。 */
+    public record RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
+        boolean planMode, ModelClient defaultClient, Map<String, ModelClient> alternateModels,
+        Supplier<String> childRoute, Function<String, ModelClient> routedModels, ToolRegistry parentTools,
+        PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
+        Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
+        SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget) {
+        public RunContext {
+            extraRoots = extraRoots == null ? List.of() : List.copyOf(extraRoots);
+            alternateModels = alternateModels == null ? Map.of() : Map.copyOf(alternateModels);
+            childRoute = childRoute == null ? () -> "" : childRoute;
+            routedModels = routedModels == null ? name -> null : routedModels;
+            parentHistory = parentHistory == null ? List::of : parentHistory;
+            events = events == null ? ignored -> {
+            } : events;
+            parentCancelled = parentCancelled == null ? () -> false : parentCancelled;
+            usageSink = usageSink == null ? SpawnAgentTool.UsageSink.none() : usageSink;
+            profiles = profiles == null ? AgentProfileCatalog.EMPTY : profiles;
+            budget = budget == null ? SpawnAgentTool.Budget.DEFAULT : budget;
+        }
+    }
+
+    public record SpawnRequest(String task, String agent, String name, String mode, String isolation,
+        boolean background, String forkTurns, String resumeAgentId, String model) {
+    }
+
+    public record SubagentSummary(String agentId, String parentSessionId, String childSessionId, String name,
+        String role, String mode, String isolation, String workspace, String worktreePath, String worktreeBranch,
+        String task, String status, String stopReason, String summary, List<String> changedFiles, List<String> checks,
+        boolean background, boolean live, boolean hasUnmergedWorktree, String createdAt, String updatedAt,
+        String finishedAt) {
+    }
+
+    public record SubagentDetail(SubagentSummary agent, List<Message> messages, GitWorktrees.Preview worktreePreview) {
+    }
+
+    public record MergeResult(String agentId, String base, int files, String note, boolean threeWay,
+        List<String> conflictedFiles, String worktreeBranch, boolean cleaned) {
+    }
+
+    /** 派生新子代理（或兼容 resumeAgentId 续跑已有子代理）。 */
+    public ToolResult spawn(RunContext ctx, SpawnRequest req) {
+        String task = req == null ? "" : SubagentSupport.text(req.task());
+        if (task.isBlank()) {
+            return ToolResult.text("ERROR: task 不能为空");
+        }
+        String resumeId = SubagentSupport.text(req.resumeAgentId());
+        if (!resumeId.isEmpty()) {
+            return sendMessage(ctx, resumeId, task, !req.background());
+        }
+
+        String agentName = SubagentSupport.text(req.agent());
+        AgentProfile profile = null;
+        if (!agentName.isEmpty()) {
+            profile = ctx.profiles().find(agentName).orElse(null);
+            if (profile == null) {
+                String available = ctx.profiles().nameListText();
+                return ToolResult
+                    .text("ERROR: 引用的代理 " + agentName + " 不存在（可用：" + (available.isEmpty() ? "无" : available) + "）");
+            }
+        }
+
+        String explicitMode = SubagentSupport.text(req.mode()).toLowerCase(Locale.ROOT);
+        if (!explicitMode.isEmpty() && !"read".equals(explicitMode) && !"write".equals(explicitMode)) {
+            return ToolResult.text("ERROR: mode 只支持 read 或 write，收到：" + explicitMode);
+        }
+        String mode =
+            !explicitMode.isEmpty() ? explicitMode : (profile != null && profile.writable() ? "write" : "read");
+        if (profile != null && !profile.writable() && "write".equals(mode)) {
+            return ToolResult.text("ERROR: 代理 " + agentName + " 配置为只读（writable=false），禁止以 write 模式运行");
+        }
+        if (ctx.planMode() && "write".equals(mode)) {
+            return ToolResult.text("ERROR: 当前处于只读 Plan 模式，禁止派生可写子代理");
+        }
+
+        String explicitIsolation = SubagentSupport.text(req.isolation()).toLowerCase(Locale.ROOT);
+        if (!explicitIsolation.isEmpty() && !"none".equals(explicitIsolation)
+            && !"worktree".equals(explicitIsolation)) {
+            return ToolResult.text("ERROR: isolation 只支持 none 或 worktree，收到：" + explicitIsolation);
+        }
+        String isolation = "read".equals(mode) ? "none" : (!explicitIsolation.isEmpty() ? explicitIsolation
+            : (profile != null && profile.wantsWorktree() ? "worktree" : "none"));
+
+        ModelSelection modelSelection =
+            resolveModel(ctx, SubagentSupport.text(req.model()), profile == null ? "" : profile.model());
+        if (modelSelection.error() != null) {
+            return ToolResult.text("ERROR: " + modelSelection.error());
+        }
+
+        RunSession runSession = sessionFor(ctx.parentRunId());
+        int spawnCount = runSession.runSpawns.incrementAndGet();
+        if (spawnCount > ctx.budget().maxSpawnsPerRun()) {
+            runSession.runSpawns.decrementAndGet();
+            return ToolResult.text(
+                "ERROR: 本轮子代理派生次数已达到 " + ctx.budget().maxSpawnsPerRun() + " 次；请先汇总已有子代理结论或复用于 send_agent_message。");
+        }
+
+        String agentId = "agent_" + UUID.randomUUID().toString().substring(0, 8);
+        Path worktreePath = null;
+        String worktreeBranch = "";
+        boolean sharedWriterAcquired = false;
+        if ("write".equals(mode) && "worktree".equals(isolation)) {
+            if (worktrees == null) {
+                runSession.runSpawns.decrementAndGet();
+                return ToolResult.text("ERROR: 当前环境未启用 Git Worktree，无法创建隔离工作区。未修改父工作区。");
+            }
+            try {
+                Path base = toolFactory.resolve(ctx.workspace());
+                GitWorktrees.Created created = worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+                worktreePath = Path.of(created.path());
+                worktreeBranch = created.branch();
+            } catch (RuntimeException failure) {
+                runSession.runSpawns.decrementAndGet();
+                String reason = failure.getMessage() == null ? "无法创建独立 Worktree" : failure.getMessage();
+                return ToolResult.text("ERROR: " + reason + "。未修改父工作区。");
+            }
+        } else if ("write".equals(mode)) {
+            String occupant = activeSharedWriters.putIfAbsent(ctx.parentSessionId(), agentId);
+            if (occupant != null) {
+                runSession.runSpawns.decrementAndGet();
+                return ToolResult.text("ERROR: 当前工作区已有非隔离写子代理 " + occupant
+                    + " 正在运行；并行修改请指定 isolation=worktree（或使用 agent=worker），或先等待其完成。");
+            }
+            sharedWriterAcquired = true;
+        }
+
+        String displayName = SubagentSupport.text(req.name()).isEmpty() ? agentName : SubagentSupport.text(req.name());
+        String childWorkspace = worktreePath != null ? worktreePath.toString() : ctx.workspace();
+        String childSessionId = createChildSession(ctx, displayName, task, childWorkspace,
+            "all".equals(SubagentSupport.text(req.forkTurns())));
+        String now = Instant.now().toString();
+        SubagentRecord initial =
+            new SubagentRecord(agentId, ctx.parentSessionId(), childSessionId, ctx.parentRunId(), displayName,
+                agentName, mode, isolation, childWorkspace, worktreePath == null ? "" : worktreePath.toString(),
+                worktreeBranch, task, "running", "", "", List.of(), List.of(), req.background(), now, now, null);
+        store.save(initial);
+
+        ExecutionPlan plan =
+            new ExecutionPlan(agentId, childSessionId, displayName, agentName, profile, mode, isolation, worktreePath,
+                worktreeBranch, task, false, req.background(), sharedWriterAcquired, modelSelection.client(), initial);
+        return launch(ctx, runSession, plan);
+    }
+
+    /**
+     * 向已有子代理发消息：
+     * - 正在后台运行：投递实时纠偏消息（steering）到其执行队列；
+     * - 空闲/已完成：恢复持久化子会话与原 Worktree 继续执行。
+     */
+    public ToolResult sendMessage(RunContext ctx, String rawAgentId, String rawMessage, boolean wait) {
+        String agentId = SubagentSupport.text(rawAgentId);
+        String message = SubagentSupport.text(rawMessage);
+        if (agentId.isEmpty()) {
+            return ToolResult.text("ERROR: agent_id 不能为空");
+        }
+        if (message.isEmpty()) {
+            return ToolResult.text("ERROR: message 不能为空");
+        }
+        LiveAgent live = liveAgents.get(agentId);
+        if (live != null && live.parentSessionId.equals(ctx.parentSessionId()) && !live.completion.isDone()) {
+            live.steeringQueue.add(Message.user(message));
+            if (!wait) {
+                return ToolResult.text("已向运行中的子代理 " + agentId + " 发送实时纠偏消息，将在下一步生效。可继续推进或调用 wait_agents 等待结果。");
+            }
+            SubagentOutcome outcome = awaitOne(live, ctx.parentCancelled(), 300);
+            if (outcome == null) {
+                return ToolResult.text("ERROR: 等待子代理 " + agentId + " 响应超时或父运行已取消。");
+            }
+            return outcome.toolResult();
+        }
+
+        SubagentRecord existing = store.find(agentId).orElse(null);
+        if (existing == null || !existing.parentSessionId().equals(ctx.parentSessionId())) {
+            return ToolResult.text("ERROR: 没有找到属于当前会话的子代理 " + agentId);
+        }
+        if (ctx.planMode() && "write".equals(existing.mode())) {
+            return ToolResult.text("ERROR: 当前处于只读 Plan 模式，无法恢复可写子代理 " + agentId);
+        }
+
+        AgentProfile profile = existing.role().isEmpty() ? null : ctx.profiles().find(existing.role()).orElse(null);
+        ModelSelection modelSelection = resolveModel(ctx, "", profile == null ? "" : profile.model());
+        if (modelSelection.error() != null) {
+            return ToolResult.text("ERROR: " + modelSelection.error());
+        }
+
+        Path worktreePath = null;
+        String worktreeBranch = existing.worktreeBranch();
+        boolean sharedWriterAcquired = false;
+        if ("write".equals(existing.mode()) && "worktree".equals(existing.isolation())) {
+            if (!existing.worktreePath().isEmpty() && Files.isDirectory(Path.of(existing.worktreePath()))) {
+                worktreePath = Path.of(existing.worktreePath());
+            } else {
+                if (worktrees == null) {
+                    return ToolResult.text("ERROR: 无法为续跑子代理 " + agentId + " 重建 Worktree。");
+                }
+                try {
+                    Path base = toolFactory.resolve(ctx.workspace());
+                    GitWorktrees.Created created =
+                        worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+                    worktreePath = Path.of(created.path());
+                    worktreeBranch = created.branch();
+                    if (sessions != null && !existing.childSessionId().isEmpty()) {
+                        sessions.moveToWorkspace(existing.childSessionId(), worktreePath.toString());
+                    }
+                } catch (RuntimeException failure) {
+                    return ToolResult.text("ERROR: 无法重建 Worktree：" + failure.getMessage());
+                }
+            }
+        } else if ("write".equals(existing.mode())) {
+            String occupant = activeSharedWriters.putIfAbsent(ctx.parentSessionId(), agentId);
+            if (occupant != null && !occupant.equals(agentId)) {
+                return ToolResult.text("ERROR: 当前工作区已有非隔离写子代理 " + occupant + " 正在运行，无法恢复 " + agentId);
+            }
+            sharedWriterAcquired = true;
+        }
+
+        String effectiveWorkspace = worktreePath != null ? worktreePath.toString() : ctx.workspace();
+        SubagentRecord updated = existing.withRunning(ctx.parentRunId(), message, effectiveWorkspace,
+            worktreePath == null ? "" : worktreePath.toString(), worktreeBranch, !wait);
+        store.save(updated);
+
+        RunSession runSession = sessionFor(ctx.parentRunId());
+        ExecutionPlan plan = new ExecutionPlan(agentId, existing.childSessionId(), existing.name(), existing.role(),
+            profile, existing.mode(), existing.isolation(), worktreePath, worktreeBranch, message, true, !wait,
+            sharedWriterAcquired, modelSelection.client(), updated);
+        return launch(ctx, runSession, plan);
+    }
+
+    /** 等待一个或多个后台子代理完成并汇总返回。 */
+    public ToolResult waitAgents(RunContext ctx, List<String> requestedIds, int timeoutSeconds, boolean waitAny) {
+        int clampedTimeout = timeoutSeconds <= 0 ? 120 : Math.min(timeoutSeconds, 600);
+        List<String> targetIds = new ArrayList<>();
+        if (requestedIds != null && !requestedIds.isEmpty()) {
+            for (String raw : requestedIds) {
+                String id = SubagentSupport.text(raw);
+                if (!id.isEmpty() && !targetIds.contains(id)) {
+                    targetIds.add(id);
+                }
+            }
+        } else {
+            for (LiveAgent live : liveAgents.values()) {
+                if (ctx.parentSessionId().equals(live.parentSessionId) && !live.completion.isDone()) {
+                    targetIds.add(live.agentId);
+                }
+            }
+        }
+        if (targetIds.isEmpty()) {
+            return ToolResult.text("当前没有运行中的后台子代理。");
+        }
+
+        Map<String, LiveAgent> tracked = new LinkedHashMap<>();
+        List<LiveAgent> activeTargets = new ArrayList<>();
+        List<String> unknownIds = new ArrayList<>();
+        for (String id : targetIds) {
+            LiveAgent live = liveAgents.get(id);
+            if (live != null && ctx.parentSessionId().equals(live.parentSessionId)) {
+                tracked.put(id, live);
+                activeTargets.add(live);
+                continue;
+            }
+            Optional<SubagentRecord> stored =
+                store.find(id).filter(record -> ctx.parentSessionId().equals(record.parentSessionId()));
+            if (stored.isEmpty()) {
+                unknownIds.add(id);
+            }
+        }
+        if (!unknownIds.isEmpty() && unknownIds.size() == targetIds.size()) {
+            return ToolResult.text("ERROR: 未找到以下子代理：" + String.join("、", unknownIds));
+        }
+
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(clampedTimeout);
+        while (!activeTargets.isEmpty()) {
+            if (ctx.parentCancelled().getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                break;
+            }
+            boolean done = waitAny ? activeTargets.stream().anyMatch(agent -> agent.completion.isDone())
+                : activeTargets.stream().allMatch(agent -> agent.completion.isDone());
+            if (done || System.nanoTime() >= deadlineNanos) {
+                break;
+            }
+            try {
+                Thread.sleep(150L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+
+        StringBuilder report = new StringBuilder();
+        LinkedHashSet<String> allChanged = new LinkedHashSet<>();
+        List<String> allChecks = new ArrayList<>();
+        int pendingCount = 0;
+        for (String id : targetIds) {
+            if (unknownIds.contains(id)) {
+                report.append("### ").append(id).append("（不存在）\n\n");
+                continue;
+            }
+            LiveAgent live = tracked.getOrDefault(id, liveAgents.get(id));
+            if (live != null && !live.completion.isDone()) {
+                pendingCount++;
+                report.append("### ").append(id)
+                    .append("（仍在运行）\n- 状态：running（等待超时或提前返回，可稍后再次 wait_agents 或 close_agent）\n\n");
+                continue;
+            }
+            if (live != null && live.completion.isDone()) {
+                SubagentOutcome outcome = live.completion.getNow(null);
+                if (outcome != null) {
+                    allChanged.addAll(outcome.toolResult().changedPaths());
+                    for (String check : outcome.toolResult().checks()) {
+                        if (!allChecks.contains(check)) {
+                            allChecks.add(check);
+                        }
+                    }
+                    report.append("### ").append(id).append("（").append(outcome.status()).append("）\n")
+                        .append(outcome.toolResult().text()).append("\n\n");
+                    continue;
+                }
+            }
+            SubagentRecord record = store.find(id).orElse(null);
+            if (record != null) {
+                boolean isolated = "worktree".equals(record.isolation()) || !record.worktreePath().isEmpty();
+                if (!isolated) {
+                    allChanged.addAll(record.changedFiles());
+                    for (String check : record.checks()) {
+                        if (!allChecks.contains(check)) {
+                            allChecks.add(check);
+                        }
+                    }
+                }
+                report.append("### ").append(id).append("（").append(record.status()).append("）\n")
+                    .append(record.summary().isBlank() ? "（无文本摘要）" : record.summary());
+                if (!record.worktreeBranch().isEmpty()) {
+                    report.append("\nworktree_branch: ").append(record.worktreeBranch());
+                    if (!record.worktreePath().isEmpty()) {
+                        report.append("\nworktree_path: ").append(record.worktreePath());
+                    }
+                }
+                report.append("\n\n");
+            }
+        }
+        String header = pendingCount == 0 ? "已回收 " + targetIds.size() + " 个子代理结果：\n\n"
+            : "子代理等待返回（仍有 " + pendingCount + " 个在运行）：\n\n";
+        return new ToolResult(header + report.toString().strip(), List.copyOf(allChanged), List.copyOf(allChecks));
+    }
+
+    /** 停止运行中的子代理或关闭空闲子代理；可选择是否同时丢弃其未合入的 Worktree 分支。 */
+    public ToolResult closeAgent(String parentSessionId, String rawAgentId, boolean discardWorktree) {
+        String agentId = SubagentSupport.text(rawAgentId);
+        if (agentId.isEmpty()) {
+            return ToolResult.text("ERROR: agent_id 不能为空");
+        }
+        SubagentRecord record = store.find(agentId).orElse(null);
+        if (record == null || !record.parentSessionId().equals(parentSessionId)) {
+            return ToolResult.text("ERROR: 没有找到属于当前会话的子代理 " + agentId);
+        }
+
+        LiveAgent live = liveAgents.get(agentId);
+        boolean wasRunning = live != null && !live.completion.isDone();
+        if (live != null) {
+            live.cancel();
+            awaitQuietly(live, 5_000L);
+        }
+        record = store.find(agentId).orElse(record);
+
+        String worktreeNote = "";
+        if (!record.worktreePath().isEmpty() && worktrees != null) {
+            Path wt = Path.of(record.worktreePath());
+            if (discardWorktree) {
+                worktreeNote = removeWorktreeAndUpdateRecord(record, wt, "已丢弃 Worktree 分支 " + record.worktreeBranch());
+            } else if (Files.isDirectory(wt)) {
+                try {
+                    GitWorktrees.Preview preview = worktrees.preview(wt);
+                    if (preview.files().isEmpty()) {
+                        worktreeNote = removeWorktreeAndUpdateRecord(record, wt, "Worktree 无改动已自动清理");
+                    } else {
+                        worktreeNote = "Worktree 分支 " + record.worktreeBranch() + " 包含 " + preview.files().size()
+                            + " 个未合入改动已保留，供用户审阅后合入或丢弃。";
+                    }
+                } catch (RuntimeException e) {
+                    worktreeNote = "保留 Worktree 目录：" + record.worktreePath();
+                }
+            }
+        }
+        if ("running".equals(record.status())) {
+            SubagentRecord stopped = record.withFinished("stopped", "CANCELLED",
+                record.summary().isBlank() ? "子代理已手动中止。" : record.summary(), record.changedFiles(), record.checks(),
+                record.workspace(), record.worktreePath(), record.worktreeBranch());
+            store.save(stopped);
+        }
+        String prefix = wasRunning ? "已中止运行中的子代理 " + agentId : "已关闭子代理 " + agentId;
+        return ToolResult.text(worktreeNote.isEmpty() ? prefix + "。" : prefix + "。" + worktreeNote);
+    }
+
+    /** 父 run 结束/取消前清理该 run 遗留的在途后台子代理，避免在父锁释放后继续写工作区。 */
+    public void cancelRunAgents(String parentRunId) {
+        if (parentRunId == null || parentRunId.isBlank()) {
+            return;
+        }
+        List<LiveAgent> matching = liveAgents.values().stream()
+            .filter(agent -> parentRunId.equals(agent.parentRunId) && !agent.completion.isDone()).toList();
+        for (LiveAgent agent : matching) {
+            agent.cancel();
+        }
+        for (LiveAgent agent : matching) {
+            awaitQuietly(agent, 5_000L);
+        }
+        runSessions.remove(parentRunId);
+    }
+
+    /** 删除父会话时联动中止并清理全部子代理元数据（子会话本身由 SessionCleanupService 级联删除）。 */
+    public void deleteByParentSession(String parentSessionId) {
+        if (parentSessionId == null || parentSessionId.isBlank()) {
+            return;
+        }
+        List<LiveAgent> matching =
+            liveAgents.values().stream().filter(agent -> parentSessionId.equals(agent.parentSessionId)).toList();
+        for (LiveAgent agent : matching) {
+            agent.cancel();
+        }
+        for (LiveAgent agent : matching) {
+            awaitQuietly(agent, 3_000L);
+        }
+        activeSharedWriters.remove(parentSessionId);
+        store.deleteByParentSession(parentSessionId);
+    }
+
+    /** 列出父会话下的全部子代理（持久化 + 实时运行状态）。 */
+    public List<SubagentSummary> list(String parentSessionId) {
+        return store.listByParentSession(parentSessionId).stream().map(this::toSummary).toList();
+    }
+
+    /** 查询单个子代理的完整详情（含真实子会话对话历史与实时 Worktree Diff 预览）。 */
+    public Optional<SubagentDetail> detail(String parentSessionId, String agentId) {
+        SubagentRecord record = store.find(agentId).orElse(null);
+        if (record == null || !record.parentSessionId().equals(parentSessionId)) {
+            return Optional.empty();
+        }
+        List<Message> messages = conversations == null || record.childSessionId().isEmpty() ? List.of()
+            : conversations.load(record.childSessionId());
+        GitWorktrees.Preview preview = null;
+        if (worktrees != null && !record.worktreePath().isEmpty()
+            && Files.isDirectory(Path.of(record.worktreePath()))) {
+            try {
+                preview = worktrees.preview(Path.of(record.worktreePath()));
+            } catch (RuntimeException e) {
+                log.debug("读取子代理 {} Worktree 预览失败：{}", agentId, e.getMessage());
+            }
+        }
+        return Optional.of(new SubagentDetail(toSummary(record), messages, preview));
+    }
+
+    /** 把子代理独立 Worktree 分支的改动三方合入主工作区（受 GitWorktrees + RunRegistry 锁保护）。 */
+    public MergeResult mergeWorktree(String parentSessionId, String agentId, boolean allowConflicts,
+        boolean deleteBranch) {
+        SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
+            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
+        LiveAgent live = liveAgents.get(agentId);
+        if (live != null && !live.completion.isDone()) {
+            throw new IllegalStateException("子代理仍在运行，请先等待完成或中止后再合入");
+        }
+        if (worktrees == null || record.worktreePath().isEmpty()) {
+            throw new IllegalStateException("该子代理没有可合入的独立 Worktree 分支");
+        }
+        Path wt = Path.of(record.worktreePath());
+        if (!Files.isDirectory(wt)) {
+            throw new IllegalStateException("子代理 Worktree 目录已不存在：" + record.worktreePath());
+        }
+        GitWorktrees.Handoff handed = worktrees.handoff(wt,
+            new GitWorktrees.HandoffOptions(null, null, true, allowConflicts, true, deleteBranch));
+        if (handed.cleaned()) {
+            if (sessions != null && !record.childSessionId().isEmpty()) {
+                sessions.moveToWorkspace(record.childSessionId(), handed.base());
+            }
+            store.save(record.withWorktreeCleared(handed.base(), "[已三方合入主工作区] " + handed.note()));
+        }
+        return new MergeResult(agentId, handed.base(), handed.files(), handed.note(), handed.threeWay(),
+            handed.conflictedFiles(), handed.worktreeBranch(), handed.cleaned());
+    }
+
+    /** 丢弃子代理独立 Worktree 与临时分支。 */
+    public SubagentSummary discardWorktree(String parentSessionId, String agentId) {
+        SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
+            .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
+        LiveAgent live = liveAgents.get(agentId);
+        if (live != null && !live.completion.isDone()) {
+            throw new IllegalStateException("子代理仍在运行，请先中止后再丢弃 Worktree");
+        }
+        if (worktrees == null || record.worktreePath().isEmpty()) {
+            throw new IllegalStateException("该子代理没有关联的独立 Worktree");
+        }
+        Path wt = Path.of(record.worktreePath());
+        removeWorktreeAndUpdateRecord(record, wt, "[已丢弃独立 Worktree 分支 " + record.worktreeBranch() + "]");
+        return toSummary(store.find(agentId).orElse(record));
+    }
+
+    /* ---------- 内部执行 ---------- */
+
+    private ToolResult launch(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
+        LiveAgent live = new LiveAgent(plan.agentId(), ctx.parentSessionId(), ctx.parentRunId(), plan.childSessionId());
+        liveAgents.put(plan.agentId(), live);
+
+        emit(runSession, ctx.events(),
+            new SubagentStarted(plan.agentId(),
+                plan.profile() == null ? plan.task() : plan.profile().prefixGoal(plan.task()), plan.displayName(),
+                plan.childSessionId(), plan.role(), plan.mode(), plan.isolation(), plan.worktreeBranch(),
+                plan.background()));
+
+        if (plan.background()) {
+            backgroundPool.submit(() -> executeInternal(ctx, runSession, plan, live));
+            StringBuilder note = new StringBuilder();
+            note.append("子代理已在后台启动。\n");
+            note.append("agent_id: ").append(plan.agentId()).append('\n');
+            if (!plan.childSessionId().isEmpty()) {
+                note.append("child_session_id: ").append(plan.childSessionId()).append('\n');
+            }
+            note.append("status: running\n");
+            note.append("mode: ").append(plan.mode()).append(" | isolation: ").append(plan.isolation());
+            if (!plan.worktreeBranch().isEmpty()) {
+                note.append(" | worktree_branch: ").append(plan.worktreeBranch());
+            }
+            note.append("\n可继续主线工作，用 send_agent_message 中途纠偏，并在收尾前用 wait_agents 回收结果或 close_agent 终止。");
+            return ToolResult.text(note.toString());
+        }
+        SubagentOutcome outcome = executeInternal(ctx, runSession, plan, live);
+        return outcome.toolResult();
+    }
+
+    private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live) {
+        live.workerThread = Thread.currentThread();
+        ArtifactCollector artifacts = new ArtifactCollector();
+        AtomicReference<RunCompleted> completion = new AtomicReference<>();
+        boolean slotHeld = false;
+        boolean finishedSent = false;
+        String finalStatus = "failed";
+        String finalStopReason = "UNKNOWN";
+        String finalSummary = "";
+        List<String> finalChanged = List.of();
+        List<String> finalChecks = List.of();
+        String finalWorktreePath = plan.worktreePath() == null ? "" : plan.worktreePath().toString();
+        String finalWorktreeBranch = plan.worktreeBranch();
+        String finalWorkspace = plan.worktreePath() != null ? plan.worktreePath().toString() : ctx.workspace();
+        ToolResult toolResult = ToolResult.text("ERROR: 子代理执行中断");
+
+        try {
+            runSession.parallelSlots.acquire();
+            slotHeld = true;
+
+            AgentScope effectiveScope = buildScope(plan);
+            boolean isolatedSnapshots = !"write".equals(plan.mode()) || plan.worktreePath() != null;
+            List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
+            ToolRegistry childTools = withoutRecursion(
+                toolFactory.scopedLocalRegistryFor(finalWorkspace, effectiveScope, childExtraRoots, isolatedSnapshots));
+            PermissionGate childGate = scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role());
+            int effectiveMaxSteps = resolveMaxSteps(plan.profile(), ctx.budget());
+            AgentLoop.Config childConfig =
+                buildChildConfig(ctx.parentConfig(), effectiveMaxSteps, plan, effectiveScope);
+
+            BooleanSupplier childCancelled = () -> live.cancelled.get() || ctx.parentCancelled().getAsBoolean();
+            ModelClient bounded = SubagentSupport.boundedClient(plan.client(), effectiveMaxSteps + 1,
+                "子代理已达到独立模型请求上限 " + (effectiveMaxSteps + 1) + "，返回已有证据给父代理收尾。", runSession.runRequests,
+                ctx.budget().maxRequestsPerRun(),
+                "本轮所有子代理累计模型请求已达到 " + ctx.budget().maxRequestsPerRun() + "，请由父代理合并已有证据并收尾。", ctx.usageSink());
+
+            AgentLoop loop = new AgentLoop(bounded, childTools, childGate, ctx.approvals(), childConfig,
+                childCancelled::getAsBoolean).withExecutionPolicy(artifacts)
+                .withPendingMessages(live.steeringQueue::poll);
+
+            List<Message> prior = loadPriorMessages(plan.childSessionId());
+            String prompt = buildPrompt(plan);
+            Consumer<SessionEvent> childSink = event -> emit(runSession,
+                e -> SubagentSupport.forwardChildEvent(ctx.events(), e, plan.agentId(), completion, true), event);
+            Consumer<List<Message>> checkpoint = msgs -> saveConversation(plan.childSessionId(), msgs);
+
+            AgentLoop.Result result = loop.run(prompt, prior, childSink, checkpoint);
+            if (result != null && result.conversation() != null && !result.conversation().isEmpty()) {
+                saveConversation(plan.childSessionId(), result.conversation());
+            }
+
+            // Worktree 后置收口：无改动自动清理；有改动保留分支与真实文件清单，不自动写回主工作区
+            WorktreeFinalization wtFinal = finalizeWorktree(ctx, plan, artifacts.changedPaths());
+            finalWorktreePath = wtFinal.worktreePath();
+            finalWorktreeBranch = wtFinal.worktreeBranch();
+            finalWorkspace = wtFinal.worktreePath().isEmpty() ? ctx.workspace() : wtFinal.worktreePath();
+            finalChanged = wtFinal.changedFiles();
+            finalChecks = artifacts.checks();
+            // 独立 Worktree 中的改动与校验尚未合入主工作区，不能上报为父工作区已改文件，否则会误触发父循环的 CompletionGate/LintGate
+            boolean isolatedWorktree = plan.worktreePath() != null;
+            List<String> parentChanged = isolatedWorktree ? List.of() : finalChanged;
+            List<String> parentChecks = isolatedWorktree ? List.of() : finalChecks;
+
+            String manifest = resultManifest(finalChanged, finalChecks, completion.get());
+            String closing = SubagentSupport.truncateSummary(result == null ? "" : result.finalText());
+            if (result != null && result.failed()) {
+                String code = result.failureCode() == null ? "UNKNOWN" : result.failureCode();
+                finalStopReason = code;
+                if (live.cancelled.get() || RunFailureCode.CANCELLED.is(code)) {
+                    finalStatus = "stopped";
+                    finalSummary = closing.isBlank() ? "子代理已中止。" : closing;
+                    String text = "[子代理已中止]\n" + finalSummary + manifest + wtFinal.note() + agentLine(plan);
+                    emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), finalSummary, false, code,
+                        false, plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
+                    finishedSent = true;
+                    toolResult = new ToolResult(text, parentChanged, parentChecks);
+                } else if (SubagentSupport.hasAuthoredConclusion(closing, code)) {
+                    finalStatus = "partial";
+                    String header = "[子代理阶段结算：" + settlementNote(code) + "]";
+                    finalSummary = header + "\n\n" + closing;
+                    String report = finalSummary + manifest + wtFinal.note() + agentLine(plan);
+                    emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, code, true,
+                        plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
+                    finishedSent = true;
+                    toolResult = new ToolResult(report, parentChanged, parentChecks);
+                } else {
+                    finalStatus = "failed";
+                    finalSummary = "子代理未完成：" + code;
+                    String report = "ERROR: " + finalSummary + manifest + wtFinal.note() + agentLine(plan);
+                    emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, code, false,
+                        plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
+                    finishedSent = true;
+                    toolResult = new ToolResult(report, parentChanged, parentChecks);
+                }
+            } else {
+                finalStatus = "done";
+                finalStopReason = "COMPLETED";
+                String summary = closing + manifest;
+                finalSummary = closing.isBlank() ? "子代理完成，但没有返回文本结论。" : closing;
+                String report = closing.isBlank() ? finalSummary + manifest : summary;
+                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), summary, true, "COMPLETED", false,
+                    plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
+                finishedSent = true;
+                toolResult = new ToolResult(report + wtFinal.note() + agentLine(plan), parentChanged, parentChecks);
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            finalStatus = "stopped";
+            finalStopReason = "INTERRUPTED";
+            finalSummary = "子代理等待或执行时被中断。";
+            String report = "ERROR: " + finalSummary;
+            if (!finishedSent) {
+                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, "INTERRUPTED", false,
+                    plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
+                finishedSent = true;
+            }
+            toolResult = ToolResult.text(report);
+        } catch (RuntimeException e) {
+            log.warn("子代理 {} 执行异常", plan.agentId(), e);
+            finalStatus = "failed";
+            finalStopReason = "RUNTIME_ERROR";
+            String reason = "子代理异常：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
+            finalSummary = reason;
+            finalChanged = artifacts.changedPaths();
+            finalChecks = artifacts.checks();
+            if (plan.worktreePath() != null) {
+                try {
+                    WorktreeFinalization wtFinal = finalizeWorktree(ctx, plan, finalChanged);
+                    finalWorktreePath = wtFinal.worktreePath();
+                    finalWorktreeBranch = wtFinal.worktreeBranch();
+                    finalWorkspace = wtFinal.worktreePath().isEmpty() ? ctx.workspace() : wtFinal.worktreePath();
+                    finalChanged = wtFinal.changedFiles();
+                } catch (RuntimeException cleanupError) {
+                    log.debug("异常退出后收口 Worktree 失败 {}", plan.worktreePath(), cleanupError);
+                }
+            }
+            boolean isolatedWorktree = plan.worktreePath() != null;
+            List<String> parentChanged = isolatedWorktree ? List.of() : finalChanged;
+            List<String> parentChecks = isolatedWorktree ? List.of() : finalChecks;
+            String report = "ERROR: " + reason + resultManifest(finalChanged, finalChecks, completion.get());
+            if (!finishedSent) {
+                emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, "RUNTIME_ERROR",
+                    false, plan.childSessionId(), finalWorktreePath, finalWorktreeBranch, finalChanged));
+                finishedSent = true;
+            }
+            toolResult = new ToolResult(report, parentChanged, parentChecks);
+        } finally {
+            if (slotHeld) {
+                runSession.parallelSlots.release();
+            }
+            if (plan.sharedWriterAcquired()) {
+                activeSharedWriters.remove(ctx.parentSessionId(), plan.agentId());
+            }
+            SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
+            store.save(current.withFinished(finalStatus, finalStopReason, finalSummary, finalChanged, finalChecks,
+                finalWorkspace, finalWorktreePath, finalWorktreeBranch));
+            SubagentOutcome outcome = new SubagentOutcome(finalStatus, finalChanged, finalChecks, toolResult);
+            live.completion.complete(outcome);
+            liveAgents.remove(plan.agentId(), live);
+        }
+        return live.completion.getNow(new SubagentOutcome(finalStatus, finalChanged, finalChecks, toolResult));
+    }
+
+    private WorktreeFinalization finalizeWorktree(RunContext ctx, ExecutionPlan plan, List<String> toolChanged) {
+        if (plan.worktreePath() == null || worktrees == null) {
+            return new WorktreeFinalization("", "", toolChanged, "");
+        }
+        Path wt = plan.worktreePath();
+        if (!Files.isDirectory(wt)) {
+            return new WorktreeFinalization("", "", toolChanged, "");
+        }
+        try {
+            GitWorktrees.Preview preview = worktrees.preview(wt);
+            LinkedHashSet<String> mergedFiles = new LinkedHashSet<>(preview.files());
+            mergedFiles.addAll(toolChanged);
+            if (preview.files().isEmpty()) {
+                // 对齐 Claude Code：Worktree 无任何文件改动时自动回收目录与分支，不留垃圾
+                try {
+                    worktrees.remove(wt, true);
+                    if (sessions != null && !plan.childSessionId().isEmpty()) {
+                        sessions.moveToWorkspace(plan.childSessionId(), ctx.workspace());
+                    }
+                } catch (RuntimeException cleanupError) {
+                    log.debug("自动清理空 Worktree {} 失败：{}", wt, cleanupError.getMessage());
+                }
+                return new WorktreeFinalization("", "", List.of(),
+                    "\n\n[Worktree] 本次未产生文件改动，已自动清理临时分支 " + plan.worktreeBranch() + "。");
+            }
+            StringBuilder note = new StringBuilder();
+            note.append("\n\n<worktree>\n");
+            note.append("worktree_branch: ").append(plan.worktreeBranch()).append('\n');
+            note.append("worktree_path: ").append(wt).append('\n');
+            note.append("changed_files: ").append(preview.files()).append('\n');
+            note.append(
+                "status: preserved_for_review（改动保留在独立 Worktree 分支，主工作区未被修改；可继续 send_agent_message 返工，或由用户在界面审阅后三方合入/丢弃）\n");
+            if (preview.diff() != null && !preview.diff().isBlank()) {
+                String diff = preview.diff().strip();
+                if (diff.length() > MAX_WORKTREE_PREVIEW_CHARS) {
+                    diff = diff.substring(0, MAX_WORKTREE_PREVIEW_CHARS) + "\n…（Diff 预览已截断）";
+                }
+                note.append("diff_preview:\n").append(diff).append('\n');
+            }
+            note.append("</worktree>");
+            return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), List.copyOf(mergedFiles),
+                note.toString());
+        } catch (RuntimeException e) {
+            log.warn("检查子代理 Worktree {} 变更失败：{}", wt, e.getMessage());
+            return new WorktreeFinalization(wt.toString(), plan.worktreeBranch(), toolChanged,
+                "\n\n[Worktree] 独立检出保留在 " + wt + "（分支 " + plan.worktreeBranch() + "）。");
+        }
+    }
+
+    private String removeWorktreeAndUpdateRecord(SubagentRecord record, Path wt, String note) {
+        String targetWorkspace = record.workspace();
+        try {
+            Optional<GitWorktrees.Meta> meta = worktrees.findByPath(wt);
+            if (meta.isPresent()) {
+                targetWorkspace = meta.get().base();
+            }
+            if (Files.exists(wt) || meta.isPresent()) {
+                worktrees.remove(wt, true);
+            }
+        } catch (RuntimeException e) {
+            throw new IllegalStateException("清理 Worktree 失败：" + e.getMessage(), e);
+        }
+        if (sessions != null && !record.childSessionId().isEmpty()) {
+            sessions.moveToWorkspace(record.childSessionId(), targetWorkspace);
+        }
+        store.save(record.withWorktreeCleared(targetWorkspace, note));
+        return note;
+    }
+
+    private String createChildSession(RunContext ctx, String displayName, String task, String childWorkspace,
+        boolean inheritParentHistory) {
+        if (sessions == null) {
+            return "";
+        }
+        String parentProjectId = sessions.find(ctx.parentSessionId()).map(Session::projectId).orElse(null);
+        String title =
+            displayName != null && !displayName.isBlank() ? "子代理 · " + displayName : "子代理 · " + abbreviate(task, 24);
+        Session child = sessions.createSession(title, childWorkspace, parentProjectId, false, ctx.parentSessionId());
+        if (inheritParentHistory && conversations != null) {
+            List<Message> parentMessages = ctx.parentHistory().get();
+            if (parentMessages != null && !parentMessages.isEmpty()) {
+                conversations.save(child.id(), parentMessages);
+            }
+        }
+        return child.id();
+    }
+
+    private List<Message> loadPriorMessages(String childSessionId) {
+        if (conversations == null || childSessionId == null || childSessionId.isBlank()) {
+            return List.of();
+        }
+        return conversations.load(childSessionId);
+    }
+
+    private void saveConversation(String childSessionId, List<Message> messages) {
+        if (conversations == null || childSessionId == null || childSessionId.isBlank() || messages == null) {
+            return;
+        }
+        try {
+            conversations.save(childSessionId, messages);
+        } catch (RuntimeException e) {
+            log.debug("保存子会话 {} 对话历史失败：{}", childSessionId, e.getMessage());
+        }
+    }
+
+    private static AgentScope buildScope(ExecutionPlan plan) {
+        boolean writable = "write".equals(plan.mode());
+        if (plan.profile() == null) {
+            return writable ? AgentScope.readWrite(List.of(), List.of()) : AgentScope.readOnly(List.of(), List.of());
+        }
+        return plan.profile().scope().withWritable(writable);
+    }
+
+    private static int resolveMaxSteps(AgentProfile profile, SpawnAgentTool.Budget budget) {
+        if (profile != null && profile.maxSteps() >= 2) {
+            return profile.maxSteps();
+        }
+        return budget.maxSteps();
+    }
+
+    private static AgentLoop.Config buildChildConfig(AgentLoop.Config parent, int maxSteps, ExecutionPlan plan,
+        AgentScope scope) {
+        String isolationPrompt = "write".equals(plan.mode()) ? WRITE_ISOLATION_PROMPT
+            : (!scope.allowCommands().isEmpty() ? VERIFY_ISOLATION_PROMPT : READ_ISOLATION_PROMPT);
+        AgentLoop.Config base = SubagentSupport.subagentConfig(parent, maxSteps, isolationPrompt);
+        if (plan.profile() == null || plan.profile().prompt().isBlank()) {
+            return base;
+        }
+        return SpawnAgentTool.roleConfig(base, plan.profile());
+    }
+
+    private static String buildPrompt(ExecutionPlan plan) {
+        String goal = plan.profile() == null ? plan.task() : plan.profile().prefixGoal(plan.task());
+        String prompt;
+        if (plan.resuming()) {
+            prompt = "继续当前子代理任务。对话历史中已保留你先前的结论与工作上下文，不要从头重复读取未变化文件。新的指令：" + goal;
+        } else if ("write".equals(plan.mode())) {
+            prompt = PROMPTS.render("subagent/task-write", Map.of("task", goal)).strip();
+        } else {
+            prompt = PROMPTS.render("subagent/task", Map.of("task", goal)).strip();
+        }
+        if (plan.worktreePath() != null) {
+            prompt = prompt + "\n当前工作目录是独立 Git Worktree：" + plan.worktreePath() + "（分支 " + plan.worktreeBranch()
+                + "），不要试图访问或修改父工作区。";
+        }
+        return prompt;
+    }
+
+    /**
+     * 作用域权限门：
+     * - 校验工具白名单、路径白名单；
+     * - 只读角色禁止一切写文件工具，但允许声明了 {@code commands} 白名单的角色（如 {@code verifier}）
+     *   执行白名单内的验证命令，再交由父会话权限门把关；
+     * - 透传 {@link PermissionGate#supportsParallelPrecheck()}，让子代理内部也能并发读文件。
+     */
+    static PermissionGate scopedPermissionGate(PermissionGate base, AgentScope scope, String roleName) {
+        String label = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName;
+        return new PermissionGate() {
+            @Override
+            public PermissionResult check(ToolCall call, Tool tool) {
+                if (!scope.allowsTool(call.name())) {
+                    return PermissionResult.deny(label + " 不允许使用工具 " + call.name());
+                }
+                Map<String, Object> callArgs = call.args();
+                if (ToolNames.RUN_COMMAND.equals(call.name())) {
+                    String cmd = callArgs == null ? "" : SubagentSupport.text(callArgs.get("command"));
+                    if (!scope.writable() && scope.allowCommands().isEmpty()) {
+                        return PermissionResult.deny(label + " 为只读角色且未配置命令白名单，禁止执行 run_command");
+                    }
+                    if (!cmd.isEmpty() && (!scope.allowCommands().isEmpty() || !scope.denyCommands().isEmpty())
+                        && !scope.allowsCommand(cmd)) {
+                        return PermissionResult.deny(scope.commandHint(cmd));
+                    }
+                    return base.check(call, tool);
+                }
+                if (!scope.writable() && !tool.readOnly(callArgs)) {
+                    return PermissionResult.deny(label + " 为只读角色，禁止写操作 " + call.name());
+                }
+                if (callArgs != null && (!scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty())) {
+                    for (String key : List.of("path", "from", "to", "source", "destination")) {
+                        String raw = SubagentSupport.text(callArgs.get(key));
+                        if (!raw.isEmpty() && !scope.allowsPath(raw) && !scope.allowsDirectory(raw)) {
+                            String owner = roleName == null || roleName.isBlank() ? "子代理" : "代理 " + roleName + " ";
+                            return PermissionResult.deny("路径 " + raw + " 不在" + owner + "允许范围内");
+                        }
+                    }
+                }
+                return base.check(call, tool);
+            }
+
+            @Override
+            public boolean supportsParallelPrecheck() {
+                return base.supportsParallelPrecheck();
+            }
+        };
+    }
+
+    private static ToolRegistry withoutRecursion(ToolRegistry source) {
+        ToolRegistry copy = new ToolRegistry();
+        source.tools().stream().filter(tool -> !FORBIDDEN_TOOLS.contains(tool.name())).forEach(copy::register);
+        return copy;
+    }
+
+    private ModelSelection resolveModel(RunContext ctx, String requestedModel, String profileModel) {
+        String desired = !requestedModel.isEmpty() ? requestedModel : profileModel;
+        if (!desired.isEmpty()) {
+            ModelClient found = ctx.alternateModels().get(desired);
+            if (found == null) {
+                found = ctx.routedModels().apply(desired);
+            }
+            if (found == null) {
+                String names = String.join("、", ctx.alternateModels().keySet());
+                return new ModelSelection(null,
+                    "模型 " + desired + " 未配置（可用：" + (names.isEmpty() ? "仅父模型" : names) + "）");
+            }
+            return new ModelSelection(found, null);
+        }
+        try {
+            return new ModelSelection(
+                SubagentSupport.resolveRoutedClient(ctx.defaultClient(), ctx.childRoute().get(), ctx.routedModels()),
+                null);
+        } catch (IllegalStateException e) {
+            return new ModelSelection(null, e.getMessage());
+        }
+    }
+
+    private SubagentSummary toSummary(SubagentRecord record) {
+        LiveAgent live = liveAgents.get(record.agentId());
+        boolean isLive = live != null && !live.completion.isDone();
+        boolean hasUnmerged = !record.worktreePath().isEmpty() && Files.isDirectory(Path.of(record.worktreePath()));
+        String status = isLive ? "running" : record.status();
+        return new SubagentSummary(record.agentId(), record.parentSessionId(), record.childSessionId(), record.name(),
+            record.role(), record.mode(), record.isolation(), record.workspace(), record.worktreePath(),
+            record.worktreeBranch(), record.task(), status, record.stopReason(), record.summary(),
+            record.changedFiles(), record.checks(), record.background(), isLive, hasUnmerged, record.createdAt(),
+            record.updatedAt(), record.finishedAt());
+    }
+
+    private RunSession sessionFor(String parentRunId) {
+        String key = parentRunId == null || parentRunId.isBlank() ? "_default" : parentRunId;
+        return runSessions.computeIfAbsent(key, ignored -> new RunSession());
+    }
+
+    private static void emit(RunSession runSession, Consumer<SessionEvent> sink, SessionEvent event) {
+        synchronized (runSession.eventsLock) {
+            sink.accept(event);
+        }
+    }
+
+    private static SubagentOutcome awaitOne(LiveAgent live, BooleanSupplier cancelled, int timeoutSeconds) {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(Math.max(1, timeoutSeconds));
+        while (!live.completion.isDone() && System.nanoTime() < deadline) {
+            if (cancelled.getAsBoolean() || Thread.currentThread().isInterrupted()) {
+                return null;
+            }
+            try {
+                Thread.sleep(100L);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return null;
+            }
+        }
+        return live.completion.getNow(null);
+    }
+
+    private static void awaitQuietly(LiveAgent live, long millis) {
+        try {
+            live.completion.get(millis, TimeUnit.MILLISECONDS);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static String agentLine(ExecutionPlan plan) {
+        StringBuilder out = new StringBuilder("\nagent_id: ").append(plan.agentId());
+        if (!plan.childSessionId().isEmpty()) {
+            out.append("\nchild_session_id: ").append(plan.childSessionId());
+        }
+        return out.toString();
+    }
+
+    private static String settlementNote(String code) {
+        if (RunFailureCode.MAX_STEPS.is(code)) {
+            return "达到探索步数上限（MAX_STEPS），以下为已收集证据的阶段结论；未核实部分由父代理按需补查";
+        }
+        return "提前结束（" + code + "），以下为已收集证据的阶段结论";
+    }
+
+    private static String resultManifest(List<String> changed, List<String> checks, RunCompleted completed) {
+        List<String> openSteps = completed == null ? List.of() : completed.openSteps();
+        return "\n\n<subagent_result>\nchanged_files: " + changed + "\nchecks: " + checks + "\nopen_steps: " + openSteps
+            + "\n</subagent_result>";
+    }
+
+    private static String abbreviate(String text, int max) {
+        String one = text == null ? "" : text.replaceAll("\\s+", " ").strip();
+        return one.length() <= max ? one : one.substring(0, max - 1) + "…";
+    }
+
+    private record ModelSelection(ModelClient client, String error) {
+    }
+
+    private record WorktreeFinalization(String worktreePath, String worktreeBranch, List<String> changedFiles,
+        String note) {
+    }
+
+    private record ExecutionPlan(String agentId, String childSessionId, String displayName, String role,
+        AgentProfile profile, String mode, String isolation, Path worktreePath, String worktreeBranch, String task,
+        boolean resuming, boolean background, boolean sharedWriterAcquired, ModelClient client,
+        SubagentRecord initialRecord) {
+    }
+
+    private record SubagentOutcome(String status, List<String> changedFiles, List<String> checks,
+        ToolResult toolResult) {
+    }
+
+    private static final class RunSession {
+        private final AtomicInteger runSpawns = new AtomicInteger();
+        private final AtomicInteger runRequests = new AtomicInteger();
+        private final Semaphore parallelSlots = new Semaphore(SpawnAgentTool.MAX_PARALLEL_SUBAGENTS);
+        private final Object eventsLock = new Object();
+    }
+
+    private static final class LiveAgent {
+        private final String agentId;
+        private final String parentSessionId;
+        private final String parentRunId;
+        private final String childSessionId;
+        private final AtomicBoolean cancelled = new AtomicBoolean();
+        private final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>();
+        private final CompletableFuture<SubagentOutcome> completion = new CompletableFuture<>();
+        private volatile Thread workerThread;
+
+        private LiveAgent(String agentId, String parentSessionId, String parentRunId, String childSessionId) {
+            this.agentId = agentId;
+            this.parentSessionId = parentSessionId;
+            this.parentRunId = parentRunId;
+            this.childSessionId = childSessionId;
+        }
+
+        private void cancel() {
+            cancelled.set(true);
+            Thread thread = workerThread;
+            if (thread != null) {
+                thread.interrupt();
+            }
+        }
+    }
+
+    private static final class ArtifactCollector implements ExecutionPolicy {
+        private final LinkedHashSet<String> changedPaths = new LinkedHashSet<>();
+        private final ArrayList<String> checks = new ArrayList<>();
+
+        @Override
+        public void beforeRequest(List<Message> history) {
+        }
+
+        @Override
+        public void observed(ToolCall call, com.pilot.core.loop.ToolExecutor.Outcome outcome) {
+            if (outcome == null) {
+                return;
+            }
+            changedPaths.addAll(outcome.changedPaths());
+            for (String check : outcome.checks()) {
+                if (!checks.contains(check)) {
+                    checks.add(check);
+                }
+            }
+        }
+
+        @Override
+        public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+            return null;
+        }
+
+        List<String> changedPaths() {
+            return List.copyOf(changedPaths);
+        }
+
+        List<String> checks() {
+            return List.copyOf(checks);
+        }
+    }
+}

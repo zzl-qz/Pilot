@@ -29,6 +29,7 @@ import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.multi.WorkspaceApplyJournal.State;
+import com.pilot.server.run.RunRegistry;
 import com.pilot.server.session.lookup.SessionLookup;
 
 /**
@@ -46,6 +47,13 @@ public class MultiAgentController {
     private final VerificationGate verification;
     /** 派发记录出口；未配置持久化存储时为空，接口返回空列表。 */
     private final JdbcDispatchStore dispatchStore;
+    /** 运行写锁：接受历史沙箱落地前校验无活跃 Agent 正在写同一目录。 */
+    private RunRegistry runRegistry;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setRunRegistry(RunRegistry runRegistry) {
+        this.runRegistry = runRegistry;
+    }
 
     public MultiAgentController(SessionService sessions, SandboxStore sandboxes, AgentProperties properties,
         VerificationGate verification) {
@@ -158,11 +166,25 @@ public class MultiAgentController {
     public SandboxStore.ApplyReport accept(@PathVariable String id, @PathVariable String sandboxId,
         @RequestBody(required = false) AcceptRequest request) {
         Session session = requireSession(id);
+        Path workspace = workspaceOf(session);
+        String opId = "op_sandbox_accept_" + UUID.randomUUID();
+        boolean locked = false;
+        if (runRegistry != null) {
+            if (!runRegistry.lockWorkspace(opId, workspace)) {
+                String occupant = runRegistry.occupier(workspace)
+                    .map(o -> "会话 " + o.sessionId() + "（" + o.runId() + "）").orElse("其他运行");
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "工作区正在被 " + occupant + " 占用，暂时无法应用沙箱改动");
+            }
+            locked = true;
+        }
         try {
-            Path workspace = workspaceOf(session);
             return sandboxes.withWorkspaceLock(workspace, () -> acceptCandidate(id, sandboxId, workspace, request));
         } catch (IllegalStateException | UncheckedIOException e) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage(), e);
+        } finally {
+            if (locked) {
+                runRegistry.unregister(opId);
+            }
         }
     }
 

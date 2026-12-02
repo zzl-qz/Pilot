@@ -5,7 +5,23 @@ import type * as S from './server.js';
 
 export interface PlanItem extends S.PlanItem { text?: string }
 export interface ToolRow { callId: string; name: string; args: string; status: string; meta: string; body: string; detailSequence?: number; startedAt?: number; finishedAt?: number; agentId: string | null; runId?: string | null }
-export interface AgentView extends AgentSummary { name: string; task: string; status: string; startedAt: number; finishedAt?: number; tools: ToolRow[]; result: string }
+export interface AgentView extends AgentSummary {
+  name: string;
+  task: string;
+  status: string;
+  startedAt: number;
+  finishedAt?: number;
+  tools: ToolRow[];
+  result: string;
+  childSessionId?: string;
+  role?: string;
+  mode?: string;
+  isolation?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  background?: boolean;
+  changedFiles?: string[];
+}
 export interface RunUsage {
   runId?: string | null;
   startedAt?: number;

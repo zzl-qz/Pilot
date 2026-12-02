@@ -159,7 +159,8 @@ public class RunRegistry {
         }
         for (Map.Entry<String, List<String>> entry : workspaceOperations.entrySet()) {
             if (overlapsAny(keys, entry.getValue())) {
-                return Optional.of(new Occupant(entry.getKey(), runToSession.getOrDefault(entry.getKey(), ""), false, true));
+                return Optional
+                    .of(new Occupant(entry.getKey(), runToSession.getOrDefault(entry.getKey(), ""), false, true));
             }
         }
         return Optional.empty();

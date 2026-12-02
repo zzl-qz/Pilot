@@ -24,8 +24,18 @@ const cases = [
   ['run.continued', { attempt: 1, maxAttempts: 3, reason: '继续' }, [start, ['run.failed', { code: 'MAX_STEPS', message: '暂停' }]], state => { assert.equal(state.running, true); assert.equal(state.thread.rows.find(row => row.type === 'result').continued, true); }],
   ['run.retrying', { attempt: 1, delayMs: 100, reason: '重试' }, [start], state => assert.ok(state.modelRetryUntil > 0)],
   ['subagent.started', agent[1], [start], state => assert.equal(state.agents.a.status, 'running')],
-  ['subagent.finished', { agentId: 'a', summary: '真实协议结论', ok: true }, [start, agent], state => { assert.equal(state.agents.a.status, 'done'); assert.equal(state.agents.a.result, '真实协议结论'); }],
-  ['task.updated', { taskId: 't', title: '任务契约', status: 'running', detail: '进行中' }, [], state => assert.equal(state.task.taskId, 't')],
+  ['subagent.finished', { agentId: 'a', summary: '真实协议结论', ok: true, childSessionId: 'ses_child', worktreePath: '/tmp/wt', worktreeBranch: 'pilot/wt_1', changedFiles: ['src/a.ts'] }, [start, agent], state => {
+    assert.equal(state.agents.a.status, 'done');
+    assert.equal(state.agents.a.result, '真实协议结论');
+    assert.equal(state.agents.a.childSessionId, 'ses_child');
+    assert.equal(state.agents.a.worktreeBranch, 'pilot/wt_1');
+    assert.deepEqual(state.agents.a.changedFiles, ['src/a.ts']);
+  }],
+  ['task.updated', { taskId: 't', title: '任务契约', status: 'running', detail: '进行中' }, [], state => {
+    assert.equal(state.task, undefined, '子任务更新不得污染主任务契约');
+    assert.equal(state.timeline[0].title, '子任务 · 任务契约');
+    assert.equal(state.timeline[0].status, 'running');
+  }],
   ['multi.budget', { dispatchId: 'd', status: 'stopped', maxTotalTokens: 100, maxDispatchSeconds: 20, usedTokens: 100, estimatedTokens: 10, reservedTokens: 0, inFlightRequests: 0, cancellationRequested: true }, [], state => assert.equal(state.timeline[0].status, '软停止')],
   ['sandbox.diff', { sandboxId: 'box', agentId: 'a', taskId: 't', path: 'a.ts', added: 1, removed: 0 }, [], state => assert.equal(state.thread.rows[0].sandboxId, 'box')],
   ['arbitration.required', arbitration[1], [], state => { assert.equal(state.thread.rows[0].detail, '冲突报告'); assert.ok(state.pendingArbitrations.arb); }],

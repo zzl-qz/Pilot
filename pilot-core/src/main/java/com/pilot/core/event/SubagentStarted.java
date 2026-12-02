@@ -10,17 +10,31 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  * @param name    给人看的简短名字（如「统计 Java 文件」）；没起名时为 null，序列化时省略，界面会从任务里推一个
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
-public record SubagentStarted(String agentId, String task, String name) implements SessionEvent {
+public record SubagentStarted(String agentId, String task, String name, String childSessionId, String role, String mode,
+    String isolation, String worktreeBranch, Boolean background) implements SessionEvent {
     public SubagentStarted {
         if (agentId == null || agentId.isBlank()) {
             throw new IllegalArgumentException("agentId must not be blank");
         }
         task = task == null ? "" : task;
-        name = name == null || name.isBlank() ? null : name.strip();
+        name = blankToNull(name);
+        childSessionId = blankToNull(childSessionId);
+        role = blankToNull(role);
+        mode = blankToNull(mode);
+        isolation = blankToNull(isolation);
+        worktreeBranch = blankToNull(worktreeBranch);
     }
 
     public SubagentStarted(String agentId, String task) {
-        this(agentId, task, null);
+        this(agentId, task, null, null, null, null, null, null, null);
+    }
+
+    public SubagentStarted(String agentId, String task, String name) {
+        this(agentId, task, name, null, null, null, null, null, null);
+    }
+
+    private static String blankToNull(String value) {
+        return value == null || value.isBlank() ? null : value.strip();
     }
 
     @Override

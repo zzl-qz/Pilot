@@ -37,6 +37,7 @@ import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PermissionRules;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
@@ -76,11 +77,15 @@ import com.pilot.server.git.GitWorktrees.Handoff;
 import com.pilot.server.model.ModelClientProvider;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.BrowserSubagentTool;
+import com.pilot.server.multi.CloseAgentTool;
 import com.pilot.server.multi.DispatchAgentsTool;
 import com.pilot.server.multi.MultiAgentService;
+import com.pilot.server.multi.SendAgentMessageTool;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.multi.SubagentCheckouts;
 import com.pilot.server.multi.SubagentCheckouts.Opened;
+import com.pilot.server.multi.SubagentService;
+import com.pilot.server.multi.WaitAgentsTool;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.BrowserMode;
 import com.pilot.server.run.ReviewMode;
@@ -134,6 +139,7 @@ public final class AgentRunPreparation {
     private BrowserEvidenceService browserEvidence;
     private BrowserHandoffBroker browserHandoffs;
     private GitWorktrees worktrees;
+    private SubagentService subagents;
 
     public AgentRunPreparation(SessionService sessions, WorkspaceToolFactory toolFactory, AgentProperties properties,
         MultiAgentProperties multiProperties, TaskControlService taskControls, CommandTaskManager commandTasks,
@@ -185,6 +191,11 @@ public final class AgentRunPreparation {
     @Autowired(required = false)
     public void setWorktrees(GitWorktrees worktrees) {
         this.worktrees = worktrees;
+    }
+
+    @Autowired(required = false)
+    public void setSubagents(SubagentService subagents) {
+        this.subagents = subagents;
     }
 
     @Autowired(required = false)
@@ -340,14 +351,28 @@ public final class AgentRunPreparation {
         SpawnAgentTool spawnAgent = new SpawnAgentTool(ctx.measuredChild(), tools, ctx.sessionGate(), ctx.approvals(),
             ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
             ctx.profiles()).withScopedTools(
-                scope -> toolFactory.registryForScope(workspace, scope, SandboxSink.rejectAll(), extraRoots));
+                scope -> toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots, !scope.writable()));
         if (ctx.routedChild() != null) {
             spawnAgent.withChildRoute(() -> ctx.modelSettings().snapshot().childModel(), ctx.routedChild());
         }
-        if (ctx.worktrees() != null && !planMode) {
-            attachWorktreeCheckouts(ctx, spawnAgent, extraRoots);
+        if (subagents != null) {
+            SubagentService.RunContext runContext =
+                new SubagentService.RunContext(sessionId, runId, workspace, extraRoots, planMode, ctx.measuredChild(),
+                    Map.of(), ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
+                    ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(),
+                    ctx.approvals(), ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(),
+                    ctx.cancelled(), ctx.childUsage(), ctx.profiles(), SpawnAgentTool.Budget.DEFAULT);
+            spawnAgent.withRuntime(subagents, runContext);
+            tools.register(spawnAgent);
+            tools.register(new SendAgentMessageTool(subagents, runContext));
+            tools.register(new WaitAgentsTool(subagents, runContext));
+            tools.register(new CloseAgentTool(subagents, sessionId));
+        } else {
+            if (ctx.worktrees() != null && !planMode) {
+                attachWorktreeCheckouts(ctx, spawnAgent, extraRoots);
+            }
+            tools.register(spawnAgent);
         }
-        tools.register(spawnAgent);
         if (!planMode && browserRuntime != null) {
             BrowserSubagentTool browserTool =
                 new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(browserRuntime, sessionId, runId,
@@ -359,7 +384,7 @@ public final class AgentRunPreparation {
             }
             tools.register(browserTool);
         }
-        if (multiProperties.enabled() && !planMode) {
+        if (multiProperties.legacyDispatchActive() && !planMode) {
             DispatchAgentsTool dispatchTool = new DispatchAgentsTool(ctx.multiAgent(), sessionId, runId, workspace,
                 ctx.sink(), ctx.cancelled(), ctx.measuredChild(), ctx.profiles(), ctx.childUsage())
                 .withExtraRoots(extraRoots).withParentPermission(
@@ -417,13 +442,21 @@ public final class AgentRunPreparation {
         if (rules.isEmpty()) {
             return base;
         }
-        return (call, tool) -> {
-            var baseline = base.check(call, tool);
-            if (baseline.decision() == PermissionDecision.DENY) {
-                return baseline;
+        return new PermissionGate() {
+            @Override
+            public PermissionResult check(ToolCall call, Tool tool) {
+                var baseline = base.check(call, tool);
+                if (baseline.decision() == PermissionDecision.DENY) {
+                    return baseline;
+                }
+                var ruled = rules.evaluate(call);
+                return ruled != null ? ruled : baseline;
             }
-            var ruled = rules.evaluate(call);
-            return ruled != null ? ruled : baseline;
+
+            @Override
+            public boolean supportsParallelPrecheck() {
+                return base.supportsParallelPrecheck();
+            }
         };
     }
 
@@ -542,7 +575,8 @@ public final class AgentRunPreparation {
 
     /** 会话所属项目绑定的其他文件夹；worktree 会话只隔离在自身检出目录内，不连带暴露主目录与共享目录。 */
     private List<Path> projectFolders(String sessionId, Path resolvedWorkspace, GitWorktrees activeWorktrees) {
-        if (activeWorktrees != null && resolvedWorkspace != null && activeWorktrees.findByPath(resolvedWorkspace).isPresent()) {
+        if (activeWorktrees != null && resolvedWorkspace != null
+            && activeWorktrees.findByPath(resolvedWorkspace).isPresent()) {
             return List.of();
         }
         if (projects == null) {
@@ -559,7 +593,8 @@ public final class AgentRunPreparation {
         if (primary == null) {
             return List.of();
         }
-        List<Path> extras = projectFolders(sessionId, primary, activeWorktrees != null ? activeWorktrees : this.worktrees);
+        List<Path> extras =
+            projectFolders(sessionId, primary, activeWorktrees != null ? activeWorktrees : this.worktrees);
         if (extras.isEmpty()) {
             return List.of(primary);
         }
@@ -579,10 +614,15 @@ public final class AgentRunPreparation {
     private Set<String> sessionTools(ToolRegistry base, boolean planMode, boolean browserMode) {
         Set<String> names = new LinkedHashSet<>(base.names());
         names.add(ToolNames.SPAWN_AGENT);
+        if (subagents != null) {
+            names.add(ToolNames.SEND_AGENT_MESSAGE);
+            names.add(ToolNames.WAIT_AGENTS);
+            names.add(ToolNames.CLOSE_AGENT);
+        }
         if (!planMode && ((browserRuntime != null && browserRuntime.availability().available()) || browserMode)) {
             names.add(ToolNames.BROWSER_AGENT);
         }
-        if (multiProperties.enabled() && !planMode) {
+        if (multiProperties.legacyDispatchActive() && !planMode) {
             names.add(ToolNames.DISPATCH_AGENTS);
         }
         return Set.copyOf(names);

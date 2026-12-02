@@ -444,7 +444,7 @@ class AgentRunServiceTest {
             List<String> names = toolSets.getFirst().stream().map(ToolDefinition::name).toList();
             assertTrue(names.contains("spawn_agent"), "普通 run 应向模型暴露 spawn_agent：" + names);
             String system = requests.getFirst().getFirst().content();
-            assertTrue(system.contains("子代理调研"), "工具可见时系统提示词应带子代理使用场景");
+            assertTrue(system.contains("子代理协同"), "工具可见时系统提示词应带子代理使用场景");
         }
     }
 

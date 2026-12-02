@@ -160,10 +160,10 @@ class WorkspaceOverviewServiceTest {
             .anyMatch(lock -> "ses_write".equals(lock.sessionId()) && "write".equals(lock.mode())));
         assertTrue(overview.activeLocks().stream()
             .anyMatch(lock -> "ses_plan".equals(lock.sessionId()) && "plan".equals(lock.mode())));
-        var writeSession = overview.sessions().stream().filter(s -> "ses_write".equals(s.sessionId())).findFirst()
-            .orElseThrow();
-        var planSession = overview.sessions().stream().filter(s -> "ses_plan".equals(s.sessionId())).findFirst()
-            .orElseThrow();
+        var writeSession =
+            overview.sessions().stream().filter(s -> "ses_write".equals(s.sessionId())).findFirst().orElseThrow();
+        var planSession =
+            overview.sessions().stream().filter(s -> "ses_plan".equals(s.sessionId())).findFirst().orElseThrow();
         assertEquals("write", writeSession.runMode());
         assertEquals("plan", planSession.runMode());
     }

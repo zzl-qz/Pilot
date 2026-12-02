@@ -2301,4 +2301,84 @@ class AgentLoopTest {
             return result;
         }
     }
+
+    @Test
+    void wrappedParallelGateRunsArgumentParallelSafeCallsConcurrently() {
+        CountDownLatch entered = new CountDownLatch(2);
+        AtomicInteger maxInFlight = new AtomicInteger();
+        AtomicInteger inFlight = new AtomicInteger();
+        Tool argParallelTool = new Tool() {
+            @Override
+            public String name() {
+                return "spawn_agent";
+            }
+
+            @Override
+            public String description() {
+                return "arg parallel test";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return true;
+            }
+
+            @Override
+            public boolean readOnly(Map<String, Object> args) {
+                return !"write".equals(args.get("mode"));
+            }
+
+            @Override
+            public boolean parallelSafe(Map<String, Object> args) {
+                return "worktree".equals(args.get("isolation")) || readOnly(args);
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                int current = inFlight.incrementAndGet();
+                maxInFlight.accumulateAndGet(current, Math::max);
+                entered.countDown();
+                try {
+                    entered.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                } finally {
+                    inFlight.decrementAndGet();
+                }
+                return "done-" + args.get("id");
+            }
+        };
+        PermissionGate wrappedGate = new PermissionGate() {
+            private final PermissionGate delegate = new PolicyPermissionGate(PermissionMode.AUTO);
+
+            @Override
+            public PermissionResult check(ToolCall call, Tool tool) {
+                return delegate.check(call, tool);
+            }
+
+            @Override
+            public boolean supportsParallelPrecheck() {
+                return delegate.supportsParallelPrecheck();
+            }
+        };
+        ScriptedModelClient client =
+            new ScriptedModelClient(
+                new ModelResponse("",
+                    List.of(
+                        new ToolCall("c1", "spawn_agent", Map.of("id", "1", "mode", "write", "isolation", "worktree")),
+                        new ToolCall("c2", "spawn_agent",
+                            Map.of("id", "2", "mode", "write", "isolation", "worktree")))),
+                new ModelResponse("两个 worktree 子代理并发完成。", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(argParallelTool), wrappedGate,
+            new AgentLoop.Config(4, 3, "sys", List::of, 0, 120_000, false));
+
+        AgentLoop.Result result = loop.run("并行改两个模块", List.of(), events::add);
+        assertNull(result.failureCode());
+        assertEquals(2, maxInFlight.get(), "包装权限门下的 worktree 子代理必须在同轮真正并发执行");
+    }
 }

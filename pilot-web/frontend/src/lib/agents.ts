@@ -85,7 +85,9 @@ export function agentMeta({ tools = 0, ms = null, status = 'running' }: { tools?
  * 给父模型合并用。界面上把它从正文里摘出来，单独画成一行事实。
  */
 export function splitSubagentResult(raw: unknown) {
-  const text = String(raw || '');
+  let text = String(raw || '');
+  text = text.replace(/\n*<worktree>[\s\S]*?<\/worktree>\s*/g, '\n');
+  text = text.replace(/\n(?:agent_id|child_session_id):\s*\S+\s*$/gm, '').trimEnd();
   const match = /\n*<subagent_result>\n([\s\S]*?)\n?<\/subagent_result>\s*$/.exec(text);
   if (!match) {
     return { text: text.trim(), changed: [], checks: [], openSteps: [], hasManifest: false };

@@ -356,6 +356,11 @@ export interface ApiResults {
   compactContext: { changed?: boolean; message?: string };
   sandboxAction: S.SandboxStoreApplyReport;
   sandboxManifest: S.MultiAgentControllerSandboxManifestReport;
+  subagents: S.SubagentServiceSummary[];
+  subagentDetail: S.SubagentServiceDetail;
+  subagentCancel: S.SubagentControllerCancelResponse;
+  subagentMerge: S.SubagentServiceMergeResult;
+  subagentDiscard: S.SubagentServiceSummary;
   /** 工作区看板：该目录下所有会话的当前状态（只读）。 */
   workspaceOverview: S.WorkspaceOverviewServiceOverview;
   /** 会话间协调：看板一次拉齐协调快照与工作区概览。 */

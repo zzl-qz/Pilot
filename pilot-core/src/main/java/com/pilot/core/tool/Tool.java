@@ -72,6 +72,11 @@ public interface Tool {
         return false;
     }
 
+    /** 按本次调用参数判定是否允许同批并行（例如带独立 worktree 或后台异步的子代理可以并行，共享目录写入则必须串行）。 */
+    default boolean parallelSafe(Map<String, Object> args) {
+        return parallelSafe();
+    }
+
     /** 工具主动声明其全部操作只读，并允许同一批调用并行执行。 */
     interface ParallelReadOnly extends Tool {
         @Override

@@ -215,10 +215,16 @@ public class AgentRunService implements RunStarter {
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<com.pilot.server.schedule.ScheduleService> scheduleService;
     private volatile com.pilot.server.desktop.DesktopViewportReset viewportReset;
+    private volatile com.pilot.server.multi.SubagentService subagents;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setViewportReset(com.pilot.server.desktop.DesktopViewportReset viewportReset) {
         this.viewportReset = viewportReset;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setSubagents(com.pilot.server.multi.SubagentService subagents) {
+        this.subagents = subagents;
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -851,6 +857,9 @@ public class AgentRunService implements RunStarter {
             if (!resultCaptured) {
                 captureResult(sessionId, runId);
             }
+            if (subagents != null) {
+                subagents.cancelRunAgents(runId);
+            }
             Deque<String> queue = inbox(sessionId);
             List<Path> releasedWorkspaces = List.of();
             try {
@@ -1416,8 +1425,7 @@ public class AgentRunService implements RunStarter {
         resolvedWorkspaceRef.set(prepared.resolvedWorkspace());
         workspaceValidatorRef.set(prepared.workspaceValidator());
         PermissionGate sessionGate = handle.planMode ? new PolicyPermissionGate(PermissionMode.READ_ONLY)
-            : unattended && executionTask.automation().fullAccess()
-                ? (call, tool) -> com.pilot.core.permission.PermissionResult.allow()
+            : unattended && executionTask.automation().fullAccess() ? new PolicyPermissionGate(PermissionMode.AUTO)
                 : preparation.withWorkspaceRules(permissionGate, toolFactory.resolve(prepared.workspace()));
         List<Message> activatedHistory = continuation ? history
             : preparation.activateSkill(repositoryContext.withRepositoryBrief(history, prepared.workspace(), sessionId),

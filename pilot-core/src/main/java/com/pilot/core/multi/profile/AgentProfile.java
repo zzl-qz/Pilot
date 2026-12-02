@@ -1,6 +1,7 @@
 package com.pilot.core.multi.profile;
 
 import java.util.List;
+import java.util.Locale;
 
 import com.pilot.core.workspace.AgentScope;
 
@@ -8,15 +9,20 @@ import com.pilot.core.workspace.AgentScope;
  * 一个自定义子代理的角色定义（{@code .pilot/agents/<name>.md}）。
  *
  * <p>对标 Claude Code 的 {@code .claude/agents}：frontmatter 声明权限视图（{@link AgentScope}
- * 的底座——工具名单 / 文件白名单 / 命令前后置白名单 / 是否可写），正文是子代理的角色提示词。
- * {@code dispatch_agents} 的任务可通过 {@code agent: <name>} 引用，免去每次重复声明白名单；
- * 显式写在任务里的字段优先，profile 只补缺省——因此 profile 是「预设」不是「越权放大」。
+ * 的底座——工具名单 / 文件白名单 / 命令前后置白名单 / 是否可写）以及可选的模型、隔离方式与步数上限，
+ * 正文是子代理的角色提示词。
  *
  * <p>与技能（Skill）刻意分层：技能是「怎么做某类事」的指引，代理是「以什么身份与边界做事」
  * 的角色；两者都由目录即协议加载，但解析器与语义互不依赖。
  */
 public record AgentProfile(String name, String description, List<String> tools, List<String> files,
-    List<String> denyFiles, List<String> commands, List<String> denyCommands, boolean writable, String prompt) {
+    List<String> denyFiles, List<String> commands, List<String> denyCommands, boolean writable, String prompt,
+    String model, String isolation, int maxSteps) {
+
+    public AgentProfile(String name, String description, List<String> tools, List<String> files, List<String> denyFiles,
+        List<String> commands, List<String> denyCommands, boolean writable, String prompt) {
+        this(name, description, tools, files, denyFiles, commands, denyCommands, writable, prompt, "", "", 0);
+    }
 
     public AgentProfile {
         name = name == null ? "" : name.strip();
@@ -27,6 +33,14 @@ public record AgentProfile(String name, String description, List<String> tools, 
         commands = commands == null ? List.of() : List.copyOf(commands);
         denyCommands = denyCommands == null ? List.of() : List.copyOf(denyCommands);
         prompt = prompt == null ? "" : prompt.strip();
+        model = model == null ? "" : model.strip();
+        String normIsolation = isolation == null ? "" : isolation.strip().toLowerCase(Locale.ROOT);
+        isolation = "worktree".equals(normIsolation) || "none".equals(normIsolation) ? normIsolation : "";
+        maxSteps = maxSteps <= 0 ? 0 : Math.clamp(maxSteps, 2, 60);
+    }
+
+    public boolean wantsWorktree() {
+        return "worktree".equals(isolation);
     }
 
     /** 该 profile 的权限视图底座：任务里的显式字段应在 server 层覆盖后重建。 */

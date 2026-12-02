@@ -245,6 +245,14 @@ export const api = {
   sandboxAction: (id: string, sandboxId: string, action: string) => apiJson<ApiResults['sandboxAction']>(`${sessionBase(id)}/multi/sandboxes/${encodeURIComponent(sandboxId)}/${action}`, { method: 'POST' }),
   /** 接受前的产物清单与校验结论：近两版差异 + 依赖，避免盲批。 */
   sandboxManifest: (id: string, sandboxId: string) => apiJson<ApiResults['sandboxManifest']>(`${sessionBase(id)}/multi/sandboxes/${encodeURIComponent(sandboxId)}/manifest`),
+  subagents: (id: string) => apiJson<ApiResults['subagents']>(`${sessionBase(id)}/subagents`),
+  subagentDetail: (id: string, agentId: string) => apiJson<ApiResults['subagentDetail']>(`${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}`),
+  subagentCancel: (id: string, agentId: string, discardWorktree = false) =>
+    apiJson<ApiResults['subagentCancel']>(`${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}/cancel?discardWorktree=${discardWorktree ? 'true' : 'false'}`, { method: 'POST' }),
+  subagentMerge: (id: string, agentId: string, options: { allowConflicts?: boolean; deleteBranch?: boolean } = {}) =>
+    apiJson<ApiResults['subagentMerge']>(`${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}/merge`, jsonBody('POST', options)),
+  subagentDiscard: (id: string, agentId: string) =>
+    apiJson<ApiResults['subagentDiscard']>(`${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}/discard`, { method: 'POST' }),
   resolveArbitration: (id: string, arbitrationId: string, body: { choice: string }) => apiJson<ApiResults['resolveArbitration']>(`${sessionBase(id)}/multi/arbitrations/${encodeURIComponent(arbitrationId)}/resolve`, jsonBody('POST', body)),
   diff: (id: string) => apiJson<ApiResults['diff']>(`${sessionBase(id)}/diff`),
   /** 单文件补丁：整份 diff 被截断时按需再取一次。 */

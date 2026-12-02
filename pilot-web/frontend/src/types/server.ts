@@ -168,6 +168,9 @@ export interface AgentProfilesControllerProfilePayload {
   commands: string[];
   denyCommands: string[];
   writable: boolean;
+  model?: string;
+  isolation?: string;
+  maxSteps?: number;
   source: 'project' | 'user' | 'builtin';
   content: string;
   hasUserOverride?: boolean;
@@ -1315,13 +1318,90 @@ export interface SubagentFinished {
   ok: boolean;
   stopReason?: string;
   partial?: boolean;
+  childSessionId?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  changedFiles?: string[];
 }
 
 /** SubagentStarted.java / SubagentStarted */
 export interface SubagentStarted {
   agentId: string;
   task: string;
+  name?: string;
+  childSessionId?: string;
+  role?: string;
+  mode?: string;
+  isolation?: string;
+  worktreeBranch?: string;
+  background?: boolean;
+}
+
+/** SubagentService.java / SubagentSummary */
+export interface SubagentServiceSummary {
+  agentId: string;
+  parentSessionId: string;
+  childSessionId: string;
   name: string;
+  role: string;
+  mode: string;
+  isolation: string;
+  workspace: string;
+  worktreePath: string;
+  worktreeBranch: string;
+  task: string;
+  status: string;
+  stopReason: string;
+  summary: string;
+  changedFiles: string[];
+  checks: string[];
+  background: boolean;
+  live: boolean;
+  hasUnmergedWorktree: boolean;
+  createdAt: string;
+  updatedAt: string;
+  finishedAt?: string | null;
+}
+
+export interface SubagentServiceMessage {
+  role: string;
+  content: string;
+  toolCallId?: string | null;
+}
+
+/** SubagentService.java / SubagentDetail */
+export interface SubagentServiceDetail {
+  agent: SubagentServiceSummary;
+  messages: SubagentServiceMessage[];
+  worktreePreview?: {
+    base: string;
+    path: string;
+    commit: string;
+    files: string[];
+    diff: string;
+    truncated: boolean;
+    revision: string;
+    conflict: string;
+  } | null;
+}
+
+/** SubagentService.java / MergeResult */
+export interface SubagentServiceMergeResult {
+  agentId: string;
+  base: string;
+  files: number;
+  note: string;
+  threeWay: boolean;
+  conflictedFiles: string[];
+  worktreeBranch: string;
+  cleaned: boolean;
+}
+
+/** SubagentController.java / CancelResponse */
+export interface SubagentControllerCancelResponse {
+  agentId: string;
+  message: string;
+  agent?: SubagentServiceSummary | null;
 }
 
 /** TaskControlService.java / Acceptance */

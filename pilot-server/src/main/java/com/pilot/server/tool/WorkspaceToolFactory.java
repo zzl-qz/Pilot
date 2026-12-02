@@ -352,6 +352,92 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         return registry;
     }
 
+    /**
+     * 统一子代理的真实本地工具集：按 {@link AgentScope} 裁剪文件、工具与命令，但直接工作在真实目录
+     * （当前工作区或独立 Git Worktree），不经过内存虚拟沙箱。
+     *
+     * <p>与旧 {@link #registryForScope} 的关键区别：
+     * <ul>
+     *   <li>只读验证角色（如 {@code verifier}，声明了 {@code commands} 白名单）拿到受 {@link AgentScope} 约束的真实
+     *       {@link RunCommandTool}，无需强制 Docker 也能在本机跑定向测试与构建；</li>
+     *   <li>可写角色（如 {@code worker} 在独立 Worktree 中）拿到完整真实文件工具（编辑、创建、删除、移动、补丁、诊断、命令）。</li>
+     * </ul>
+     *
+     * @param isolatedSnapshots 为 {@code true} 时使用 {@link SnapshotSink#none()}，避免独立 Worktree 或只读运行污染父运行快照
+     */
+    public ToolRegistry scopedLocalRegistryFor(String workspace, AgentScope scope, List<Path> extraRoots,
+        boolean isolatedSnapshots) {
+        AgentScope view = scope == null ? AgentScope.readOnly(List.of(), List.of()) : scope;
+        Path root = resolve(workspace);
+        PathValidator validator = new PathValidator(root, extraRoots == null ? List.of() : extraRoots, view);
+        SnapshotSink writeSnapshots = isolatedSnapshots ? SnapshotSink.none() : snapshots;
+        ToolRegistry registry = new ToolRegistry();
+        ReadTracker reads = new ReadTracker();
+        ReadFileTool readFile = null;
+        if (view.allowsTool(ToolNames.READ_FILE)) {
+            readFile = new ReadFileTool(validator, reads);
+            registry.register(readFile);
+        }
+        if (view.allowsTool(ToolNames.LIST_DIR)) {
+            registry.register(new ListDirTool(validator));
+        }
+        if (view.allowsTool(ToolNames.GLOB_FILES)) {
+            registry.register(new GlobFilesTool(validator));
+        }
+        if (view.allowsTool(ToolNames.SEARCH_TEXT)) {
+            registry.register(new SearchTool(validator, reads));
+        }
+        if (view.allowsTool(CodeSymbolTool.NAME)) {
+            registry.register(new CodeSymbolTool(validator));
+        }
+        if (view.allowsTool(GitStatusTool.NAME)) {
+            registry.register(new GitStatusTool(validator, view));
+        }
+        if (view.allowsTool(GitDiffTool.NAME)) {
+            registry.register(new GitDiffTool(validator, view));
+        }
+        if (view.allowsTool(GitLogTool.NAME)) {
+            registry.register(new GitLogTool(validator, view));
+        }
+        if (view.allowsTool(ToolNames.WEB_SEARCH)) {
+            registry.register(searchTool());
+        }
+        if (view.allowsTool(ToolNames.WEB_FETCH)) {
+            registry.register(new WebFetchTool(webClient));
+        }
+        if (view.allowsTool(CodeDiagnosticsTool.NAME)) {
+            LocalCodeChecker code = LocalCodeChecker.installed(root);
+            registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
+        }
+        // 只读验证角色（声明了 commands 白名单）或可写子代理均可运行受 AgentScope + CommandPolicy 约束的本地命令
+        if ((view.writable() || !view.allowCommands().isEmpty()) && view.allowsTool(ToolNames.RUN_COMMAND)) {
+            RunCommandTool cmd =
+                new RunCommandTool(validator, isolatedSnapshots ? CommandChangeTracker.none() : commandChanges());
+            if (readFile != null) {
+                cmd.withReads(readFile.guard());
+            }
+            registry.register(cmd);
+        }
+        if (view.writable()) {
+            if (view.allowsTool(ToolNames.EDIT_FILE)) {
+                registry.register(new EditFileTool(validator, writeSnapshots, reads));
+            }
+            if (view.allowsTool(ToolNames.CREATE_FILE)) {
+                registry.register(new CreateFileTool(validator, writeSnapshots, reads));
+            }
+            if (view.allowsTool(ToolNames.DELETE_FILE)) {
+                registry.register(new DeleteFileTool(validator, writeSnapshots, reads));
+            }
+            if (view.allowsTool(ToolNames.MOVE_FILE)) {
+                registry.register(new MoveFileTool(validator, writeSnapshots, reads));
+            }
+            if (view.allowsTool(ToolNames.APPLY_PATCH)) {
+                registry.register(new ApplyPatchTool(validator, writeSnapshots, reads));
+            }
+        }
+        return registry;
+    }
+
     private WebSearchTool searchTool() {
         WebSearchTool shared = sharedSearchTool;
         if (shared != null) {

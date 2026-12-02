@@ -892,36 +892,49 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
 
     case 'subagent.started': {
       const turn = ensureTurn(draft, event.runId);
-      const id = event.payload?.agentId || event.payload?.id;
-      if (id && !turn.agents[id]) {
-        turn.agents[id] = {
+      const payload = event.payload || {};
+      const id = payload.agentId || payload.id;
+      if (id) {
+        const existing = turn.agents[id];
+        const next = {
+          ...(existing || { tools: [], result: '' }),
           id,
-          name: event.payload?.name || '',
-          task: event.payload?.task || '',
+          name: payload.name || existing?.name || '',
+          task: payload.task || existing?.task || '',
           status: 'running',
-          startedAt: eventTimestamp(event),
-          tools: [],
-          result: ''
+          startedAt: existing?.startedAt || eventTimestamp(event),
+          childSessionId: payload.childSessionId || existing?.childSessionId,
+          role: payload.role || existing?.role,
+          mode: payload.mode || existing?.mode,
+          isolation: payload.isolation || existing?.isolation,
+          worktreeBranch: payload.worktreeBranch || existing?.worktreeBranch,
+          background: payload.background ?? existing?.background
         };
-        draft.agents[id] = turn.agents[id];
+        turn.agents[id] = next;
+        draft.agents[id] = next;
       }
-      record(draft, event, { kind: 'run', tone: 'run', status: '启动', title: `子智能体启动 · ${event.payload?.name || shortAgentId(event.payload?.agentId) || '子任务'}`, detail: event.payload?.task || null });
+      record(draft, event, { kind: 'run', tone: 'run', status: '启动', title: `子智能体启动 · ${payload.name || shortAgentId(payload.agentId) || '子任务'}`, detail: payload.task || null });
       break;
     }
 
     case 'subagent.finished': {
-      const id = event.payload?.agentId || event.payload?.id;
+      const payload = event.payload || {};
+      const id = payload.agentId || payload.id;
       const turn = turnWithAgent(draft, id);
       const agent = id ? turn?.agents?.[id] || draft.agents[id] : undefined;
-      const outcome = subagentOutcome(event.payload?.ok !== false, Boolean(event.payload?.partial));
+      const outcome = subagentOutcome(payload.ok !== false, Boolean(payload.partial));
       if (agent && id) {
         agent.status = outcome.agentStatus;
-        agent.stopReason = event.payload?.stopReason || '';
-        agent.result = event.payload?.result || event.payload?.summary || agent.result || '';
+        agent.stopReason = payload.stopReason || '';
+        agent.result = payload.result || payload.summary || agent.result || '';
         agent.finishedAt = eventTimestamp(event);
+        if (payload.childSessionId) agent.childSessionId = payload.childSessionId;
+        if (payload.worktreePath !== undefined) agent.worktreePath = payload.worktreePath || '';
+        if (payload.worktreeBranch !== undefined) agent.worktreeBranch = payload.worktreeBranch || '';
+        if (Array.isArray(payload.changedFiles)) agent.changedFiles = payload.changedFiles;
         if (draft.agents[id]) draft.agents[id] = { ...agent };
       }
-      record(draft, event, { kind: 'run', tone: outcome.tone, status: outcome.status, title: `子智能体${outcome.status} · ${id}`, detail: preview(event.payload?.result || event.payload?.summary || '', 160) });
+      record(draft, event, { kind: 'run', tone: outcome.tone, status: outcome.status, title: `子智能体${outcome.status} · ${id}`, detail: preview(payload.result || payload.summary || '', 160) });
       break;
     }
 
@@ -949,8 +962,16 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     }
 
     case 'task.updated': {
-      draft.task = { ...(draft.task || {}), ...(event.payload || {}) };
-      record(draft, event, { kind: 'run', tone: 'ok', status: '契约', title: '任务契约更新', detail: null });
+      const payload = (event.payload || {}) as unknown as Record<string, unknown>;
+      if (typeof payload.taskId === 'string' && payload.taskId) {
+        const label = String(payload.title || payload.taskId);
+        const statusText = String(payload.status || '更新');
+        const detail = typeof payload.detail === 'string' && payload.detail ? payload.detail : null;
+        record(draft, event, { kind: 'run', tone: statusText === 'failed' || statusText === 'conflict' ? 'warn' : 'ok', status: statusText, title: `子任务 · ${label}`, detail });
+      } else {
+        draft.task = { ...(draft.task || {}), ...payload };
+        record(draft, event, { kind: 'run', tone: 'ok', status: '契约', title: '任务契约更新', detail: null });
+      }
       break;
     }
 

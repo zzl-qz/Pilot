@@ -123,8 +123,8 @@ public class WorktreeController {
 
     /** 清理已无任何会话引用的孤儿 worktree（可选顺带删除临时分支）。 */
     @PostMapping("/prune")
-    public GitWorktrees.PruneResult prune(
-        @RequestParam(value = "deleteBranch", defaultValue = "true") boolean deleteBranch) {
+    public GitWorktrees.PruneResult
+        prune(@RequestParam(value = "deleteBranch", defaultValue = "true") boolean deleteBranch) {
         Set<String> active = new LinkedHashSet<>();
         for (Session session : sessions.list()) {
             if (session.workspace() != null && !session.workspace().isBlank()) {

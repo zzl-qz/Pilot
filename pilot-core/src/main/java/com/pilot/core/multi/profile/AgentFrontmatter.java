@@ -26,10 +26,10 @@ import org.yaml.snakeyaml.resolver.Resolver;
  */
 final class AgentFrontmatter {
 
-    private static final List<String> KEYS =
-        List.of("name", "description", "tools", "files", "deny-files", "commands", "deny-commands", "writable");
+    private static final List<String> KEYS = List.of("name", "description", "tools", "files", "deny-files", "commands",
+        "deny-commands", "writable", "model", "isolation", "max-steps");
     private static final Set<String> LIST_KEYS = Set.of("tools", "files", "deny-files", "commands", "deny-commands");
-    private static final Set<String> SCALAR_TEXT_KEYS = Set.of("name", "description");
+    private static final Set<String> SCALAR_TEXT_KEYS = Set.of("name", "description", "model", "isolation");
     private static final Pattern YAML_NULL = Pattern.compile("^(?:~|null|Null|NULL|)$");
     private static final Pattern BLOCK_SCALAR_HEADER = Pattern.compile("^[|>][+-]?\\d*[+-]?(?:\\s+#.*)?$");
     private static final int MAX_DESCRIPTION_CHARS = 500;
@@ -40,7 +40,8 @@ final class AgentFrontmatter {
 
     /** 解析结果：frontmatter 各键与剥离声明头之后的正文（角色提示词）。 */
     record Parsed(String name, String description, List<String> tools, List<String> files, List<String> denyFiles,
-        List<String> commands, List<String> denyCommands, boolean writable, String body) {
+        List<String> commands, List<String> denyCommands, boolean writable, String model, String isolation,
+        int maxSteps, String body) {
     }
 
     /**
@@ -99,8 +100,12 @@ final class AgentFrontmatter {
         List<String> commands = listValue(values.get("commands"), "commands");
         List<String> denyCommands = listValue(values.get("deny-commands"), "deny-commands");
         boolean writable = parseWritable(values.get("writable"));
+        String model = stringValue(values, "model");
+        String isolation = parseIsolation(values.get("isolation"));
+        int maxSteps = parseMaxSteps(values.get("max-steps"));
         String body = String.join("\n", lines.subList(end + 1, lines.size())).strip();
-        return new Parsed(name, description, tools, files, denyFiles, commands, denyCommands, writable, body);
+        return new Parsed(name, description, tools, files, denyFiles, commands, denyCommands, writable,
+            model == null ? "" : model, isolation, maxSteps, body);
     }
 
     private static Map<?, ?> parseYamlMap(String header) {
@@ -345,5 +350,42 @@ final class AgentFrontmatter {
             case "false", "no", "0", "" -> false;
             default -> throw new IllegalArgumentException("writable 只接受 true/false：" + raw);
         };
+    }
+
+    private static String parseIsolation(Object raw) {
+        if (raw == null) {
+            return "";
+        }
+        if (!(raw instanceof String textValue)) {
+            throw new IllegalArgumentException("isolation 只接受 none 或 worktree：" + raw);
+        }
+        String text = textValue.strip().toLowerCase(Locale.ROOT);
+        return switch (text) {
+            case "", "none", "worktree" -> text;
+            default -> throw new IllegalArgumentException("isolation 只接受 none 或 worktree：" + raw);
+        };
+    }
+
+    private static int parseMaxSteps(Object raw) {
+        if (raw == null) {
+            return 0;
+        }
+        if (!(raw instanceof String textValue)) {
+            throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
+        }
+        String text = textValue.strip();
+        if (text.isEmpty()) {
+            return 0;
+        }
+        int parsed;
+        try {
+            parsed = Integer.parseInt(text);
+        } catch (NumberFormatException e) {
+            throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
+        }
+        if (parsed < 2 || parsed > 60) {
+            throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
+        }
+        return parsed;
     }
 }

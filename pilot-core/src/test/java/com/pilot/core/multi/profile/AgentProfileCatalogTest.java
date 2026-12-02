@@ -196,10 +196,36 @@ class AgentProfileCatalogTest {
         assertTrue(builtinsOnly.find("explorer").isPresent());
         assertTrue(builtinsOnly.find("reviewer").isPresent());
         assertTrue(builtinsOnly.find("verifier").isPresent());
+        assertTrue(builtinsOnly.find("worker").isPresent());
         assertFalse(builtinsOnly.find("explorer").orElseThrow().writable());
         assertFalse(builtinsOnly.find("reviewer").orElseThrow().writable());
         assertFalse(builtinsOnly.find("verifier").orElseThrow().writable());
+        AgentProfile worker = builtinsOnly.find("worker").orElseThrow();
+        assertTrue(worker.writable());
+        assertTrue(worker.wantsWorktree());
+        assertEquals(30, worker.maxSteps());
+        assertTrue(worker.tools().contains("delete_file"));
+        assertTrue(worker.tools().contains("apply_patch"));
         assertTrue(builtinsOnly.find("verifier").orElseThrow().denyCommands().contains("git push"));
+
+        // 扩展字段 model / isolation / max-steps 解析与校验
+        AgentFrontmatter.Parsed extended = AgentFrontmatter.parse("""
+            ---
+            description: 高配实现角色
+            model: gpt-5-codex
+            isolation: worktree
+            max-steps: 25
+            writable: true
+            ---
+            实现原则
+            """);
+        assertEquals("gpt-5-codex", extended.model());
+        assertEquals("worktree", extended.isolation());
+        assertEquals(25, extended.maxSteps());
+        Assertions.assertThrows(IllegalArgumentException.class,
+            () -> AgentFrontmatter.parse("---\ndescription: d\nisolation: container\n---\nbody"));
+        Assertions.assertThrows(IllegalArgumentException.class,
+            () -> AgentFrontmatter.parse("---\ndescription: d\nmax-steps: 1\n---\nbody"));
 
         // 项目目录同名覆盖内置角色
         write("reviewer.md", """

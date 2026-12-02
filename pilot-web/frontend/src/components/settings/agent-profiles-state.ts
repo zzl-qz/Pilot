@@ -3,7 +3,7 @@ import type * as S from '../../types/server.js';
 export const AGENT_NAME_PATTERN = /^[a-z][a-z0-9-]{0,63}$/;
 export const MAX_AGENT_PROMPT_LINES = 300;
 export const EMPTY_AGENT_PROFILE_TEMPLATE =
-  '---\ndescription: 自定义子代理说明\ntools: [read_file, search_text, glob_files]\nfiles: []\ndeny-files: []\ncommands: []\ndeny-commands: []\nwritable: false\n---\n请在此编写该子代理的角色定位与工作原则。\n';
+  '---\ndescription: 自定义子代理说明\ntools: [read_file, search_text, glob_files]\nfiles: []\ndeny-files: []\ncommands: []\ndeny-commands: []\nwritable: false\nisolation: none\nmax-steps: 18\n---\n请在此编写该子代理的角色定位与工作原则。\n';
 
 export type AgentDraftMode = 'create' | 'edit' | 'override';
 
@@ -47,6 +47,9 @@ export function overrideAgentDraft(profile: S.AgentProfilesControllerProfilePayl
 
 export function summarizeAgentBoundaries(profile: S.AgentProfilesControllerProfilePayload): { label: string; value: string }[] {
   const items: { label: string; value: string }[] = [];
+  if (profile.isolation) items.push({ label: '隔离', value: profile.isolation === 'worktree' ? 'Git Worktree' : '共享目录' });
+  if (profile.model) items.push({ label: '默认模型', value: profile.model });
+  if (profile.maxSteps && profile.maxSteps > 0) items.push({ label: '步数上限', value: String(profile.maxSteps) });
   if (profile.tools?.length) items.push({ label: '工具', value: profile.tools.join('、') });
   if (profile.files?.length) items.push({ label: '文件白名单', value: profile.files.join('、') });
   if (profile.denyFiles?.length) items.push({ label: '文件黑名单', value: profile.denyFiles.join('、') });

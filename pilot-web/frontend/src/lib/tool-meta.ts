@@ -34,6 +34,9 @@ const TOOL_LABELS: Record<string, string> = {
   use_skill: '技能',
   read_tool_output: '读输出',
   spawn_agent: '子代理',
+  send_agent_message: '子代理消息',
+  wait_agents: '等待子代理',
+  close_agent: '中止子代理',
   dispatch_agents: '派发',
   promote_goal: '提升目标',
   record_research: '记录调研',
@@ -378,7 +381,7 @@ function iconKindForTool(name: string): ToolIconKind {
   if (name === 'list_dir') return 'folder';
   if (name === 'browser' || name === 'browser_agent' || name === 'web_search' || name === 'web_fetch') return 'browser';
   if (name === 'update_plan' || name === 'promote_goal') return 'plan';
-  if (name === 'spawn_agent' || name === 'dispatch_agents') return 'agent';
+  if (name === 'spawn_agent' || name === 'send_agent_message' || name === 'wait_agents' || name === 'close_agent' || name === 'dispatch_agents') return 'agent';
   return 'tool';
 }
 

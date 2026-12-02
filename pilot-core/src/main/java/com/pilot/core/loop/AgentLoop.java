@@ -57,7 +57,6 @@ import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionGate;
-import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.TextChange;
@@ -1186,7 +1185,7 @@ public final class AgentLoop {
      * 路障后面的只读调用会再开一组。自定义权限门不预检，整段退回逐个执行。
      */
     private int parallelRun(List<ToolCall> calls, int from) {
-        if (!(permissionGate instanceof PolicyPermissionGate) || !parallelSafe(calls.get(from))) {
+        if (!permissionGate.supportsParallelPrecheck() || !parallelSafe(calls.get(from))) {
             return 1;
         }
         int count = 0;
@@ -1200,8 +1199,8 @@ public final class AgentLoop {
     }
 
     private boolean parallelSafe(ToolCall call) {
-        return tools.find(call.name()).map(tool -> tool.parallelSafe() && permissionGate.check(call, tool).isAllowed())
-            .orElse(false);
+        return tools.find(call.name())
+            .map(tool -> tool.parallelSafe(call.args()) && permissionGate.check(call, tool).isAllowed()).orElse(false);
     }
 
     /** 工具产出的图片；等本批 tool 结果全部落进历史后再统一作为一条 user 消息发出。 */

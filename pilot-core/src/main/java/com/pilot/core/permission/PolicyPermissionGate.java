@@ -58,4 +58,9 @@ public final class PolicyPermissionGate implements PermissionGate {
         PermissionMode current = mode.get();
         return current == null ? PermissionMode.AUTO : current;
     }
+
+    @Override
+    public boolean supportsParallelPrecheck() {
+        return true;
+    }
 }

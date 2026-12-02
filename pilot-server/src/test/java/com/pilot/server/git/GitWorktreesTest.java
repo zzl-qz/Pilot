@@ -11,6 +11,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Assumptions;
@@ -286,8 +287,7 @@ class GitWorktreesTest {
             () -> service.handoff(wt3, new GitWorktrees.HandoffOptions(null, null, true, false, false, false)));
         assertEquals("line1\nOURS\nline3\nLINE4_WT2\nline5\nline6\n", Files.readString(repo.resolve("M.txt")));
 
-        var withMarkers =
-            service.handoff(wt3, new GitWorktrees.HandoffOptions(null, null, true, true, false, false));
+        var withMarkers = service.handoff(wt3, new GitWorktrees.HandoffOptions(null, null, true, true, false, false));
         assertTrue(withMarkers.threeWay());
         assertEquals(List.of("M.txt"), withMarkers.conflictedFiles());
         assertTrue(Files.readString(repo.resolve("M.txt")).contains("<<<<<<<"));
@@ -304,7 +304,7 @@ class GitWorktreesTest {
         assertTrue(registry.claim("run_wt", "ses_wt", Path.of(active.path()), false));
         assertThrows(IllegalStateException.class, () -> service.remove(Path.of(active.path()), true));
 
-        var pruned = service.pruneOrphans(java.util.Set.of(active.path()), true);
+        var pruned = service.pruneOrphans(Set.of(active.path()), true);
         assertEquals(List.of(orphan.id()), pruned.removed());
         assertTrue(pruned.skipped().isEmpty());
         assertFalse(Files.exists(Path.of(orphan.path())));

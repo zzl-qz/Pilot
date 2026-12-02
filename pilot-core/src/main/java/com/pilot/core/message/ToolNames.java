@@ -37,6 +37,9 @@ public final class ToolNames {
 
     /** 以下几个工具由 pilot-server 注册，core 的提示词分段和上下文统计也要认它们。 */
     public static final String SPAWN_AGENT = "spawn_agent";
+    public static final String SEND_AGENT_MESSAGE = "send_agent_message";
+    public static final String WAIT_AGENTS = "wait_agents";
+    public static final String CLOSE_AGENT = "close_agent";
     public static final String DISPATCH_AGENTS = "dispatch_agents";
     public static final String PROMOTE_GOAL = "promote_goal";
     public static final String RECORD_RESEARCH = "record_research";

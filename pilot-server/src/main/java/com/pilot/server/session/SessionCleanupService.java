@@ -20,6 +20,7 @@ import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.SandboxStore;
+import com.pilot.server.multi.SubagentService;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.session.notes.SessionNotes;
@@ -66,6 +67,7 @@ public class SessionCleanupService {
     private BrowserHandoffBroker browserHandoffs;
     private BrowserEvidenceService browserEvidence;
     private GitWorktrees worktrees;
+    private SubagentService subagents;
 
     @Autowired(required = false)
     public void setBrowserServices(BrowserHandoffBroker browserHandoffs, BrowserEvidenceService browserEvidence) {
@@ -76,6 +78,11 @@ public class SessionCleanupService {
     @Autowired(required = false)
     public void setWorktrees(GitWorktrees worktrees) {
         this.worktrees = worktrees;
+    }
+
+    @Autowired(required = false)
+    public void setSubagents(SubagentService subagents) {
+        this.subagents = subagents;
     }
 
     public SessionCleanupService(SessionService sessions, ConversationRepository conversations, PlanRepository plans,
@@ -129,6 +136,9 @@ public class SessionCleanupService {
 
     private boolean deleteSession(String sessionId) {
         String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
+        if (subagents != null) {
+            subagents.deleteByParentSession(sessionId);
+        }
         // 子会话不在主列表里，不能依赖某个浏览器的本地标签替服务器做清理。
         for (Session child : sessions.list()) {
             if (sessionId.equals(child.parentSessionId())) {
@@ -190,9 +200,9 @@ public class SessionCleanupService {
             return;
         }
         Path normalized = target.toAbsolutePath().normalize();
-        boolean sharedByAnother = sessions.list().stream()
-            .filter(other -> other.workspace() != null && !other.workspace().isBlank())
-            .anyMatch(other -> Path.of(other.workspace()).toAbsolutePath().normalize().equals(normalized));
+        boolean sharedByAnother =
+            sessions.list().stream().filter(other -> other.workspace() != null && !other.workspace().isBlank())
+                .anyMatch(other -> Path.of(other.workspace()).toAbsolutePath().normalize().equals(normalized));
         if (sharedByAnother) {
             return;
         }

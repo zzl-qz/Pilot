@@ -9,6 +9,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -155,8 +156,8 @@ public class GitWorktrees {
             throw new IllegalArgumentException("带入当前未提交改动失败：" + applied.output.strip());
         }
         checked(git(destination, "add", "--all", "--", "."));
-        checked(git(destination, "-c", "user.name=Pilot", "-c", "user.email=pilot@local", "commit", "--no-verify",
-            "-m", "pilot: worktree baseline from uncommitted changes"));
+        checked(git(destination, "-c", "user.name=Pilot", "-c", "user.email=pilot@local", "commit", "--no-verify", "-m",
+            "pilot: worktree baseline from uncommitted changes"));
         return checked(git(destination, "rev-parse", "HEAD")).strip();
     }
 
@@ -312,8 +313,7 @@ public class GitWorktrees {
             if (!patch.diff.isBlank()) {
                 Path basePath = Path.of(meta.base);
                 if (patch.conflict.isBlank()) {
-                    Exec applied =
-                        command(basePath, Map.of(), patch.diff, "apply", "--binary", "--whitespace=nowarn");
+                    Exec applied = command(basePath, Map.of(), patch.diff, "apply", "--binary", "--whitespace=nowarn");
                     if (applied.exit != 0) {
                         throw new IllegalArgumentException("交回失败，请检查原目录：" + applied.output.strip());
                     }
@@ -322,7 +322,8 @@ public class GitWorktrees {
                 } else {
                     List<String> existingUnmerged = unmergedFiles(basePath, Map.of());
                     if (!existingUnmerged.isEmpty()) {
-                        throw new IllegalArgumentException("原目录存在未解决的合并冲突（" + String.join("、", existingUnmerged) + "），请先处理后再交回");
+                        throw new IllegalArgumentException(
+                            "原目录存在未解决的合并冲突（" + String.join("、", existingUnmerged) + "），请先处理后再交回");
                     }
                     Map<Path, byte[]> backup = snapshotTargets(basePath, patch.files);
                     ThreeWayOutcome outcome = applyThreeWayWithTempIndex(basePath, patch.diff, patch.files);
@@ -410,7 +411,7 @@ public class GitWorktrees {
     }
 
     private static Map<Path, byte[]> snapshotTargets(Path basePath, List<String> files) {
-        Map<Path, byte[]> backup = new java.util.LinkedHashMap<>();
+        Map<Path, byte[]> backup = new LinkedHashMap<>();
         for (String name : files) {
             Path target = basePath.resolve(name).normalize();
             if (!target.startsWith(basePath.normalize())) {
@@ -582,8 +583,8 @@ public class GitWorktrees {
             List<String> changed = exists ? changedFiles(meta) : List.of();
             String branchLabel = meta.worktreeBranch != null && !meta.worktreeBranch.isBlank() ? meta.worktreeBranch
                 : exists ? currentBranch(path) : "";
-            entries.add(new Entry(meta.id, meta.path, meta.base, meta.branch, branchLabel, meta.commit, exists,
-                changed));
+            entries
+                .add(new Entry(meta.id, meta.path, meta.base, meta.branch, branchLabel, meta.commit, exists, changed));
         }
         return List.copyOf(entries);
     }

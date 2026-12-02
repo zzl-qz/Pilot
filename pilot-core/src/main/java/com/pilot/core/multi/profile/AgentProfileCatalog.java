@@ -199,7 +199,8 @@ public final class AgentProfileCatalog {
             throw new IllegalArgumentException("角色提示词超过 " + MAX_PROMPT_LINES + " 行上限");
         }
         return new AgentProfile(name, parsed.description(), parsed.tools(), parsed.files(), parsed.denyFiles(),
-            parsed.commands(), parsed.denyCommands(), parsed.writable(), parsed.body());
+            parsed.commands(), parsed.denyCommands(), parsed.writable(), parsed.body(), parsed.model(),
+            parsed.isolation(), parsed.maxSteps());
     }
 
     private static void parseAndStore(String name, String source, String text, Map<String, AgentProfile> byName,
