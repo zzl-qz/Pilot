@@ -31,8 +31,8 @@ public record ModelPricing(String currency, BigDecimal input, BigDecimal cachedI
         if (usage == null || !usage.exact()) {
             return Cost.unknown(currency, "模型未返回完整用量");
         }
-        if ((!usage.cacheReadObserved() && !same(input, cachedInput))
-            || (!usage.cacheWriteObserved() && !same(input, cacheWrite))) {
+        if ((!usage.cacheReadObserved() && cachedInput != null && !same(input, cachedInput))
+            || (!usage.cacheWriteObserved() && cacheWrite != null && !same(input, cacheWrite))) {
             return Cost.unknown(currency, "缓存计费用量不完整");
         }
         BigDecimal plain = charge(usage.fullPriceInputTokens(), input);

@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.OffsetDateTime;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
@@ -21,6 +22,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.function.Consumer;
+import java.util.function.ToLongFunction;
+import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.http.BoundedHttp;
@@ -37,6 +40,7 @@ import tools.jackson.databind.ObjectMapper;
 final class ModelHttp {
     private static final Pattern REJECTED_CACHE_400 = Pattern.compile(
         "(?s).*(unknown|unsupported|unrecognized|unexpected|not allowed|not permitted|extra inputs|invalid|不支持).*");
+    private static final Pattern DURATION_PART = Pattern.compile("(\\d+(?:\\.\\d+)?)(ms|s|m|h)");
 
     sealed interface ContentPart permits TextPart, ImagePart {}
 
@@ -128,11 +132,12 @@ final class ModelHttp {
     }
 
     static void throwNativeHttpError(int statusCode, HttpHeaders headers, String rawBody) {
-        String detail = snippet(rawBody);
-        if (NativeToolRejectedException.rejected(statusCode, detail)) {
+        String fullBody = rawBody == null ? "" : rawBody;
+        String detail = snippet(fullBody);
+        if (NativeToolRejectedException.rejected(statusCode, fullBody)) {
             throw new NativeToolRejectedException("服务端未接受原生工具或协议", statusCode == 404 || statusCode == 405);
         }
-        throw ModelClientException.httpError(ModelFailureSignals.statusKind(statusCode, detail), statusCode,
+        throw ModelClientException.httpError(ModelFailureSignals.statusKind(statusCode, fullBody), statusCode,
             retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + "：" + detail);
     }
 
@@ -264,7 +269,10 @@ final class ModelHttp {
     /** 服务端 Retry-After 提示上限（2 分钟），防止异常网关返回超大值卡死重试。 */
     static final long MAX_RETRY_AFTER_MS = 120_000L;
 
-    /** 从响应头解析服务端退避提示（支持 retry-after-ms、Retry-After 秒数/HTTP 日期、x-ratelimit-reset-after）。 */
+    /**
+     * 从响应头解析服务端退避提示（支持 retry-after-ms、Retry-After 秒数/HTTP 日期、
+     * x-ratelimit-reset-after、OpenAI x-ratelimit-reset-* 时长、Anthropic anthropic-ratelimit-*-reset）。
+     */
     static long retryAfterMs(HttpHeaders headers) {
         return retryAfterMs(headers, Instant.now());
     }
@@ -273,6 +281,7 @@ final class ModelHttp {
         if (headers == null) {
             return -1L;
         }
+        Instant clock = now == null ? Instant.now() : now;
         Optional<String> millis = headers.firstValue("retry-after-ms");
         if (millis.isPresent()) {
             long parsed = parseNonNegativeMillis(millis.get(), 1.0);
@@ -282,19 +291,119 @@ final class ModelHttp {
         }
         Optional<String> retryAfter = headers.firstValue("retry-after");
         if (retryAfter.isPresent()) {
-            long parsed = parseRetryAfterValue(retryAfter.get(), now);
+            long parsed = parseRetryAfterValue(retryAfter.get(), clock);
             if (parsed >= 0) {
                 return Math.min(MAX_RETRY_AFTER_MS, parsed);
             }
         }
         Optional<String> resetAfter = headers.firstValue("x-ratelimit-reset-after");
         if (resetAfter.isPresent()) {
-            long parsed = parseNonNegativeMillis(resetAfter.get(), 1_000.0);
+            long parsed = parseDurationMillis(resetAfter.get());
             if (parsed >= 0) {
                 return Math.min(MAX_RETRY_AFTER_MS, parsed);
             }
         }
+        long openAiReset = parsePairedRateLimitHeaders(headers,
+            List.of(new String[] {"x-ratelimit-remaining-requests", "x-ratelimit-reset-requests"},
+                new String[] {"x-ratelimit-remaining-tokens", "x-ratelimit-reset-tokens"}),
+            ModelHttp::parseDurationMillis);
+        if (openAiReset >= 0) {
+            return Math.min(MAX_RETRY_AFTER_MS, openAiReset);
+        }
+        long anthropicReset = parsePairedRateLimitHeaders(headers, List.of(
+            new String[] {"anthropic-ratelimit-requests-remaining", "anthropic-ratelimit-requests-reset"},
+            new String[] {"anthropic-ratelimit-tokens-remaining", "anthropic-ratelimit-tokens-reset"},
+            new String[] {"anthropic-ratelimit-input-tokens-remaining", "anthropic-ratelimit-input-tokens-reset"},
+            new String[] {"anthropic-ratelimit-output-tokens-remaining", "anthropic-ratelimit-output-tokens-reset"}),
+            raw -> parseIsoInstantDelayMs(raw, clock));
+        if (anthropicReset >= 0) {
+            return Math.min(MAX_RETRY_AFTER_MS, anthropicReset);
+        }
         return -1L;
+    }
+
+    private static long parsePairedRateLimitHeaders(HttpHeaders headers, List<String[]> pairs,
+        ToLongFunction<String> parser) {
+        long exhaustedDelay = -1L;
+        long fallbackDelay = -1L;
+        for (String[] pair : pairs) {
+            Optional<String> reset = headers.firstValue(pair[1]);
+            if (reset.isEmpty()) {
+                continue;
+            }
+            long delay = parser.applyAsLong(reset.get());
+            if (delay < 0) {
+                continue;
+            }
+            Optional<String> remaining = headers.firstValue(pair[0]);
+            if (remaining.isPresent() && "0".equals(remaining.get().strip())) {
+                exhaustedDelay = Math.max(exhaustedDelay, delay);
+            } else {
+                fallbackDelay = Math.max(fallbackDelay, delay);
+            }
+        }
+        return exhaustedDelay >= 0 ? exhaustedDelay : fallbackDelay;
+    }
+
+    static long parseDurationMillis(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return -1L;
+        }
+        long numericSeconds = parseNonNegativeMillis(raw, 1_000.0);
+        if (numericSeconds >= 0) {
+            return numericSeconds;
+        }
+        String text = raw.strip().toLowerCase(Locale.ROOT);
+        Matcher matcher = DURATION_PART.matcher(text);
+        int cursor = 0;
+        double totalMs = 0.0;
+        boolean matched = false;
+        while (matcher.find()) {
+            if (matcher.start() != cursor) {
+                return -1L;
+            }
+            matched = true;
+            cursor = matcher.end();
+            double value;
+            try {
+                value = Double.parseDouble(matcher.group(1));
+            } catch (NumberFormatException ignored) {
+                return -1L;
+            }
+            if (Double.isNaN(value) || Double.isInfinite(value) || value < 0) {
+                return -1L;
+            }
+            double unitMs = switch (matcher.group(2)) {
+                case "ms" -> 1.0;
+                case "s" -> 1_000.0;
+                case "m" -> 60_000.0;
+                case "h" -> 3_600_000.0;
+                default -> 0.0;
+            };
+            totalMs += value * unitMs;
+        }
+        if (!matched || cursor != text.length()) {
+            return -1L;
+        }
+        return (long)Math.ceil(totalMs);
+    }
+
+    private static long parseIsoInstantDelayMs(String raw, Instant now) {
+        if (raw == null || raw.isBlank()) {
+            return -1L;
+        }
+        String text = raw.strip();
+        try {
+            Instant target = Instant.parse(text);
+            return Math.max(0L, Duration.between(now, target).toMillis());
+        } catch (DateTimeParseException ignored) {
+            try {
+                Instant target = OffsetDateTime.parse(text).toInstant();
+                return Math.max(0L, Duration.between(now, target).toMillis());
+            } catch (DateTimeParseException ignoredAgain) {
+                return -1L;
+            }
+        }
     }
 
     private static long parseRetryAfterValue(String raw, Instant now) {

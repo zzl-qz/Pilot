@@ -15,10 +15,10 @@ public record ModelResponse(String content, List<ToolCall> toolCalls, ModelUsage
                 return UNKNOWN;
             }
             return switch (value.strip().toLowerCase(Locale.ROOT)) {
-                case "stop" -> STOP;
-                case "tool_calls", "function_call" -> TOOL_CALLS;
-                case "length", "max_tokens" -> LENGTH;
-                case "content_filter" -> CONTENT_FILTER;
+                case "stop", "end_turn", "stop_sequence" -> STOP;
+                case "tool_calls", "function_call", "tool_use" -> TOOL_CALLS;
+                case "length", "max_tokens", "max_output_tokens" -> LENGTH;
+                case "content_filter", "safety", "recitation", "refusal" -> CONTENT_FILTER;
                 case "error" -> ERROR;
                 default -> UNKNOWN;
             };

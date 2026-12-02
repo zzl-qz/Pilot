@@ -184,6 +184,39 @@ class CacheAccountingTest {
     }
 
     @Test
+    void pricesOpenAiAndSimpleRateTablesWithoutCacheWriteObservation() {
+        var openAiPricing = new ModelPricing("USD", new BigDecimal("2"), new BigDecimal("0.2"), null,
+            new BigDecimal("8"), "OpenAI 官方报价");
+        var openAiUsage = parse(
+            "{\"prompt_tokens\":1000,\"completion_tokens\":10,\"prompt_tokens_details\":{\"cached_tokens\":800}}");
+        assertFalse(openAiUsage.cacheWriteObserved());
+        var openAiCost = openAiPricing.estimate(openAiUsage);
+        assertEquals(0, new BigDecimal("0.00064").compareTo(openAiCost.total()));
+
+        var simplePricing = new ModelPricing("USD", new BigDecimal("2"), null, null, new BigDecimal("8"), "基础报价");
+        var plainUsage = parse("{\"prompt_tokens\":1000,\"completion_tokens\":10}");
+        assertEquals(0, new BigDecimal("0.00208").compareTo(simplePricing.estimate(plainUsage).total()));
+        // 若实际返回了缓存命中 token 但未配置 cachedInput 单价，仍不可冒充免费
+        assertNull(simplePricing.estimate(openAiUsage).total());
+    }
+
+    @Test
+    void compositionCountsOnlyActiveTurnReasoningAndStripsMetadataEnvelope() {
+        String longHistoryReasoning = "历史思考".repeat(400);
+        String activeThinking = "当前轮思考";
+        String wrappedActive = ReasoningEnvelope.encodeAnthropicBlocks(json,
+            List.of(Map.of("type", "thinking", "thinking", activeThinking, "signature", "sig-".repeat(200))));
+        var withHistory = ContextComposition
+            .estimate(List.of(Message.user("第一轮"), Message.assistant("第一轮回复", List.of(), longHistoryReasoning),
+                Message.user("第二轮"), Message.assistant("第二轮回复", List.of(), wrappedActive)), List.of(), List.of());
+        var withoutHistory =
+            ContextComposition.estimate(List.of(Message.user("第一轮"), Message.assistant("第一轮回复", List.of(), ""),
+                Message.user("第二轮"), Message.assistant("第二轮回复", List.of(), activeThinking)), List.of(), List.of());
+        assertEquals(withoutHistory.totalTokens(), withHistory.totalTokens(),
+            "历史轮已剥离的思考内容和 Anthropic signature 元数据不应虚增上下文占比");
+    }
+
+    @Test
     void compositionCountsImagesConservativelyInsteadOfTreatingThemAsFree() {
         var parts = List.of(new ContextComposition.Source("system", "fixed"),
             new ContextComposition.Source("rules", "rules text"));

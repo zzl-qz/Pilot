@@ -6,6 +6,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.SortedSet;
 import java.util.TreeSet;
 
@@ -52,12 +53,26 @@ public final class ModelCatalog {
             return appendPath(endpoint, "/models");
         }
         // 完整的协议地址：把协议路由换成同一网关前缀下的模型目录
-        for (String route : List.of("/chat/completions", "/responses", "/completions")) {
-            if (path.endsWith(route)) {
-                return replaceSuffix(endpoint, route, "/models");
+        String normalizedPath = path.endsWith("/") && path.length() > 1 ? path.substring(0, path.length() - 1) : path;
+        for (String route : List.of("/chat/completions", "/responses", "/messages", "/completions")) {
+            if (normalizedPath.endsWith(route)) {
+                return replaceSuffix(endpoint, path.endsWith("/") ? route + "/" : route, "/models");
             }
         }
         return appendPath(endpoint, "/models");
+    }
+
+    static boolean isAnthropicEndpoint(URI endpoint) {
+        if (endpoint == null) {
+            return false;
+        }
+        String host = endpoint.getHost();
+        if (host != null && (host.equalsIgnoreCase("api.anthropic.com")
+            || host.toLowerCase(Locale.ROOT).endsWith(".anthropic.com"))) {
+            return true;
+        }
+        String path = endpoint.getPath();
+        return path != null && (path.endsWith("/messages") || path.endsWith("/messages/"));
     }
 
     /**
@@ -78,9 +93,13 @@ public final class ModelCatalog {
         Duration effectiveTimeout =
             timeout == null || timeout.isNegative() || timeout.isZero() ? REQUEST_TIMEOUT : timeout;
         URI modelsUri = resolveModelsUri(endpoint);
-        HttpRequest.Builder request = ModelHttp.withBearerAuth(
-            HttpRequest.newBuilder(modelsUri).timeout(effectiveTimeout).header("Accept", "application/json").GET(),
-            apiKey);
+        HttpRequest.Builder request =
+            HttpRequest.newBuilder(modelsUri).timeout(effectiveTimeout).header("Accept", "application/json").GET();
+        if (isAnthropicEndpoint(endpoint)) {
+            ModelHttp.withHeaderIfPresent(request, "x-api-key", apiKey).header("anthropic-version", "2023-06-01");
+        } else {
+            ModelHttp.withBearerAuth(request, apiKey);
+        }
 
         BoundedHttp.TextResponse response;
         try {

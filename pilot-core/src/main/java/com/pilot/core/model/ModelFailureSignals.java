@@ -16,6 +16,14 @@ public final class ModelFailureSignals {
         "billing_not_active", "billing hard limit", "payment required", "insufficient balance",
         "credit balance is too low", "quota has been exhausted", "余额不足", "额度已用尽", "额度已耗尽", "欠费");
 
+    private static final List<String> CONTEXT_OVERFLOW_MARKERS =
+        List.of("context_length_exceeded", "maximum context length", "prompt is too long", "too many tokens",
+            "input is too long", "exceeds the context", "exceed context limit", "exceeds context limit",
+            "context window", "token limit", "exceeds the maximum number of tokens", "maximum number of tokens allowed",
+            "prompt token count", "input token count", "token count exceeds", "request_too_large", "request too large",
+            "exceeds the maximum size", "payload too large", "request entity too large",
+            "reduce the length of the messages", "上下文超限", "上下文长度");
+
     private ModelFailureSignals() {
     }
 
@@ -54,16 +62,17 @@ public final class ModelFailureSignals {
      * 各家兼容接口对「输入超过窗口」的说法不一样，但都是 400/413/422，而且重发同一份正文不会变好。
      */
     public static boolean contextOverflow(int statusCode, String body) {
-        if (statusCode != 400 && statusCode != 413 && statusCode != 422) {
+        if (statusCode == 413) {
+            return true;
+        }
+        if (statusCode != 400 && statusCode != 422) {
             return false;
         }
         if (body == null || body.isBlank()) {
             return false;
         }
         String lower = body.toLowerCase(Locale.ROOT);
-        for (String marker : List.of("context_length_exceeded", "maximum context length", "prompt is too long",
-            "too many tokens", "input is too long", "exceeds the context", "context window", "token limit", "上下文超限",
-            "上下文长度")) {
+        for (String marker : CONTEXT_OVERFLOW_MARKERS) {
             if (lower.contains(marker)) {
                 return true;
             }

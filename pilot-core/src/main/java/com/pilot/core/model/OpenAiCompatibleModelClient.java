@@ -11,8 +11,10 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.function.Consumer;
+import java.util.regex.Pattern;
 
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.message.Message;
@@ -33,6 +35,7 @@ import tools.jackson.databind.ObjectMapper;
 public final class OpenAiCompatibleModelClient implements ModelClient {
     /** 调用方没指定时，单次模型请求最多等这么久。 */
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(90);
+    private static final Pattern OPENAI_REASONING_MODEL = Pattern.compile("^(?:o1|o3|o4|gpt-5)(?:$|[\\-._].*)");
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -47,6 +50,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     private ModelProfile profile;
     private volatile boolean cacheParametersDisabled;
     private volatile boolean streamUsageDisabled;
+    /** 兼容网关拒绝 max_tokens / max_completion_tokens 后自动切换并缓存。 */
+    private volatile String outputParameterOverride;
     /**
      * 端点要求 thinking 模式回传历史思考时的补齐档位。
      *
@@ -141,11 +146,62 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     }
 
     Map<String, Object> requestBody(List<Message> messages, List<ToolDefinition> definitions, boolean streaming) {
-        return requestBody(messages, definitions, streaming, reasoningReplay);
+        return requestBody(messages, definitions, streaming, reasoningReplay, resolveOutputParameter());
+    }
+
+    private String resolveOutputParameter() {
+        String override = outputParameterOverride;
+        if (override != null) {
+            return override;
+        }
+        String configured = System.getProperty("pilot.model.chat-output-parameter");
+        if (configured != null && !configured.isBlank()) {
+            if (!java.util.Set.of("max_tokens", "max_completion_tokens").contains(configured)) {
+                throw new IllegalArgumentException("Invalid chat output parameter");
+            }
+            return configured;
+        }
+        return ModelProfile.PROVIDER_OPENAI.equals(profile.provider()) || isOpenAiReasoningModel(model)
+            ? "max_completion_tokens" : "max_tokens";
+    }
+
+    static boolean isOpenAiReasoningModel(String modelName) {
+        if (modelName == null || modelName.isBlank()) {
+            return false;
+        }
+        String normalized = modelName.strip().toLowerCase(Locale.ROOT);
+        int slash = normalized.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < normalized.length()) {
+            normalized = normalized.substring(slash + 1);
+        }
+        return OPENAI_REASONING_MODEL.matcher(normalized).matches();
+    }
+
+    private boolean switchOutputParameterIfRejected(int statusCode, String rawError, String attemptedParam) {
+        if (statusCode != 400 || !sendOutputLimit() || rawError == null || rawError.isBlank()) {
+            return false;
+        }
+        String lower = rawError.toLowerCase(Locale.ROOT);
+        boolean rejectedSignal = lower.contains("unsupported") || lower.contains("unrecognized")
+            || lower.contains("unknown") || lower.contains("not supported") || lower.contains("use '")
+            || lower.contains("extra inputs") || lower.contains("invalid") || lower.contains("不支持");
+        if (!rejectedSignal) {
+            return false;
+        }
+        if ("max_tokens".equals(attemptedParam) && lower.contains("max_tokens")
+            && (lower.contains("max_completion_tokens") || lower.contains("unsupported parameter"))) {
+            outputParameterOverride = "max_completion_tokens";
+            return true;
+        }
+        if ("max_completion_tokens".equals(attemptedParam) && lower.contains("max_completion_tokens")) {
+            outputParameterOverride = "max_tokens";
+            return true;
+        }
+        return false;
     }
 
     private Map<String, Object> requestBody(List<Message> messages, List<ToolDefinition> definitions, boolean streaming,
-        ReasoningReplay replay) {
+        ReasoningReplay replay, String outputParameter) {
         ModelCapacity capacity = capacity();
         messages = RequestBudget.enforce(messages, definitions, capacity);
         List<Map<String, Object>> items = messageItems(messages, replay);
@@ -153,8 +209,6 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             : new ArrayList<>(definitions.stream().map(this::toolPayload).map(LinkedHashMap::new).toList());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
-        String outputParameter = System.getProperty("pilot.model.chat-output-parameter",
-            ModelProfile.PROVIDER_OPENAI.equals(profile.provider()) ? "max_completion_tokens" : "max_tokens");
         if (!java.util.Set.of("max_tokens", "max_completion_tokens").contains(outputParameter)) {
             throw new IllegalArgumentException("Invalid chat output parameter");
         }
@@ -328,10 +382,15 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+        return chatInternal(messages, tools, false);
+    }
+
+    private ModelResponse chatInternal(List<Message> messages, List<ToolDefinition> tools,
+        boolean switchedOutputParam) {
         ReasoningReplay replay = reasoningReplay;
-        HttpRequest request = ModelHttp.withBearerAuth(
-            ModelHttp.jsonPost(endpoint, requestTimeout, objectMapper, requestBody(messages, tools, false, replay)),
-            apiKey).build();
+        String outputParam = resolveOutputParameter();
+        HttpRequest request = ModelHttp.withBearerAuth(ModelHttp.jsonPost(endpoint, requestTimeout, objectMapper,
+            requestBody(messages, tools, false, replay, outputParam)), apiKey).build();
 
         long startedAt = System.nanoTime();
         BoundedHttp.TextResponse response;
@@ -344,38 +403,58 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            String errorBody = ModelHttp.snippet(response.body());
-            if (requiresEarlierReasoningReplay(response.statusCode(), errorBody)
-                && escalateReasoningReplay(messages, replay)) {
-                return chat(messages, tools);
+            String rawError = response.body() == null ? "" : response.body();
+            String errorBody = ModelHttp.snippet(rawError);
+            if (!switchedOutputParam && switchOutputParameterIfRejected(response.statusCode(), rawError, outputParam)) {
+                return chatInternal(messages, tools, true);
             }
-            if (requiresEarlierReasoningReplay(response.statusCode(), errorBody)) {
+            if (requiresEarlierReasoningReplay(response.statusCode(), rawError)
+                && escalateReasoningReplay(messages, replay)) {
+                return chatInternal(messages, tools, switchedOutputParam);
+            }
+            if (requiresEarlierReasoningReplay(response.statusCode(), rawError)) {
                 throw new ModelClientException(ModelFailureKind.PERMANENT,
                     "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(startedAt) + " ms, model=" + model
                         + "）：" + errorBody);
             }
             if ((response.statusCode() == 404 || response.statusCode() == 405)
-                && NativeToolRejectedException.rejected(response.statusCode(), errorBody)) {
+                && NativeToolRejectedException.rejected(response.statusCode(), rawError)) {
                 throw new NativeToolRejectedException("端点未提供当前聊天协议路由", true);
             }
-            throw ModelClientException.httpError(ModelFailureSignals.statusKind(response.statusCode(), errorBody),
+            throw ModelClientException.httpError(ModelFailureSignals.statusKind(response.statusCode(), rawError),
                 response.statusCode(), ModelHttp.retryAfterMs(response.headers()), "模型接口返回 HTTP "
                     + response.statusCode() + "（" + elapsedMs(startedAt) + " ms, model=" + model + "）：" + errorBody);
         }
 
         JsonNode root = ModelHttp.parseJson(objectMapper, response.body());
+        return parseChatCompletion(root, messages, response.body());
+    }
 
+    private ModelResponse parseChatCompletion(JsonNode root, List<Message> messages, String rawBody) {
         JsonNode choices = root.path("choices");
         if (!choices.isArray() || choices.isEmpty()) {
-            throw new ModelClientException(ModelFailureKind.PERMANENT,
-                "模型响应缺少 choices：" + ModelHttp.snippet(response.body()));
+            throw new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 choices：" + ModelHttp.snippet(rawBody));
         }
         JsonNode message = choices.get(0).path("message");
         if (message.isMissingNode()) {
-            throw new ModelClientException(ModelFailureKind.PERMANENT,
-                "模型响应缺少 message：" + ModelHttp.snippet(response.body()));
+            throw new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 message：" + ModelHttp.snippet(rawBody));
         }
-        String content = ModelHttp.text(message.get("content"));
+        String rawContent = ModelHttp.text(message.get("content"));
+        String explicitReasoning = reasoningText(message);
+        String content;
+        String reasoning;
+        if (rawContent.contains("<think>")) {
+            StringBuilder cleanContent = new StringBuilder();
+            StringBuilder extractedReasoning = new StringBuilder(explicitReasoning);
+            ThinkSplit split = new ThinkSplit();
+            split.accept(rawContent, cleanContent::append, extractedReasoning::append);
+            split.finish(cleanContent::append, extractedReasoning::append);
+            content = cleanContent.toString();
+            reasoning = extractedReasoning.toString();
+        } else {
+            content = rawContent;
+            reasoning = explicitReasoning;
+        }
         ModelResponse.FinishReason finishReason =
             ModelResponse.FinishReason.fromWire(ModelHttp.text(choices.get(0).get("finish_reason")));
         if (finishReason == ModelResponse.FinishReason.UNKNOWN) {
@@ -383,56 +462,61 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         List<ToolCall> calls = usable(finishReason) ? toolCalls(message.get("tool_calls")) : List.of();
         return new ModelResponse(content, calls, usage(root.get("usage"), messages, content, calls), finishReason,
-            reasoningText(message));
+            reasoning);
     }
 
     @Override
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
         Consumer<String> reasoningDelta) {
+        return chatStreamInternal(messages, tools, textDelta, reasoningDelta, false);
+    }
+
+    private ModelResponse chatStreamInternal(List<Message> messages, List<ToolDefinition> tools,
+        Consumer<String> textDelta, Consumer<String> reasoningDelta, boolean switchedOutputParam) {
         ReasoningReplay replay = reasoningReplay;
-        HttpRequest request = ModelHttp.withBearerAuth(
-            ModelHttp.jsonPost(endpoint, requestTimeout, objectMapper, requestBody(messages, tools, true, replay)),
-            apiKey).header("Accept", "text/event-stream").build();
+        String outputParam = resolveOutputParameter();
+        HttpRequest request = ModelHttp
+            .withBearerAuth(ModelHttp.jsonPost(endpoint, requestTimeout, objectMapper,
+                requestBody(messages, tools, true, replay, outputParam)), apiKey)
+            .header("Accept", "text/event-stream").build();
 
         long startedAt = System.nanoTime();
         try (var response = BoundedHttp.open(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 try (InputStream stream = response.body()) {
-                    String errorBody = ModelHttp
-                        .snippet(new String(stream.readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8));
-                    if (requiresEarlierReasoningReplay(response.statusCode(), errorBody)
-                        && escalateReasoningReplay(messages, replay)) {
-                        return chat(messages, tools, textDelta, reasoningDelta);
+                    String rawError = new String(stream.readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
+                    String errorBody = ModelHttp.snippet(rawError);
+                    if (!switchedOutputParam
+                        && switchOutputParameterIfRejected(response.statusCode(), rawError, outputParam)) {
+                        return chatStreamInternal(messages, tools, textDelta, reasoningDelta, true);
                     }
-                    if (requiresEarlierReasoningReplay(response.statusCode(), errorBody)) {
+                    if (requiresEarlierReasoningReplay(response.statusCode(), rawError)
+                        && escalateReasoningReplay(messages, replay)) {
+                        return chatStreamInternal(messages, tools, textDelta, reasoningDelta, switchedOutputParam);
+                    }
+                    if (requiresEarlierReasoningReplay(response.statusCode(), rawError)) {
                         throw new ModelClientException(ModelFailureKind.PERMANENT,
                             "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(startedAt) + " ms, model="
                                 + model + "）：" + errorBody);
                     }
                     if ((response.statusCode() == 404 || response.statusCode() == 405)
-                        && NativeToolRejectedException.rejected(response.statusCode(), errorBody)) {
+                        && NativeToolRejectedException.rejected(response.statusCode(), rawError)) {
                         throw new NativeToolRejectedException("端点未提供当前聊天协议路由", true);
                     }
                     throw ModelClientException.httpError(
-                        ModelFailureSignals.statusKind(response.statusCode(), errorBody), response.statusCode(),
+                        ModelFailureSignals.statusKind(response.statusCode(), rawError), response.statusCode(),
                         ModelHttp.retryAfterMs(response.headers()),
                         "模型接口返回 HTTP " + response.statusCode() + "：" + errorBody);
                 }
             }
-            String contentType =
-                response.headers().firstValue("content-type").orElse("").toLowerCase(java.util.Locale.ROOT);
+            String contentType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
             if (contentType.contains("text/html")) {
                 String snippet = ModelHttp
                     .snippet(new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8));
                 throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了 HTML 页面而非 SSE 数据：" + snippet);
             }
-            StringBuilder content = new StringBuilder();
-            StringBuilder reasoning = new StringBuilder();
-            ThinkSplit thoughts = new ThinkSplit();
-            LinkedHashMap<Integer, Map<String, Object>> toolParts = new LinkedHashMap<Integer, Map<String, Object>>();
-            int nextToolIndex = 0;
-            ModelUsage reportedUsage = null;
-            ModelResponse.FinishReason finishReason = ModelResponse.FinishReason.UNKNOWN;
+            StreamAccumulator accumulator = new StreamAccumulator(textDelta, reasoningDelta);
+            StringBuilder sseData = new StringBuilder();
             boolean sawEvent = false;
             try (BufferedReader reader =
                 new java.io.BufferedReader(new java.io.InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
@@ -440,7 +524,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
                     if (!sawEvent) {
                         String trimmed = line.stripLeading();
-                        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+                        String lower = trimmed.toLowerCase(Locale.ROOT);
                         if (lower.startsWith("<html") || lower.startsWith("<!doctype html")) {
                             throw new ModelClientException(ModelFailureKind.PERMANENT,
                                 "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed));
@@ -448,12 +532,19 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                         if (trimmed.startsWith("{")) {
                             StringBuilder rawJson = new StringBuilder(trimmed);
                             String extra;
-                            while (rawJson.length() < BoundedHttp.ERROR_BYTES
+                            while (rawJson.length() < BoundedHttp.JSON_BYTES
                                 && (extra = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
                                 rawJson.append('\n').append(extra);
                             }
-                            throwNonSseJsonError(rawJson.toString());
+                            return handleNonSseJsonResponse(rawJson.toString(), messages, textDelta, reasoningDelta);
                         }
+                    }
+                    if (line.isBlank()) {
+                        if (!sseData.isEmpty()) {
+                            parseAndApplySseFrame(sseData.toString(), accumulator);
+                            sseData.setLength(0);
+                        }
+                        continue;
                     }
                     if (!line.startsWith("data:")) {
                         continue;
@@ -464,96 +555,36 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                         continue;
                     }
                     if (data.equals("[DONE]")) {
+                        if (!sseData.isEmpty()) {
+                            parseAndApplySseFrame(sseData.toString(), accumulator);
+                            sseData.setLength(0);
+                        }
                         break;
                     }
-                    JsonNode root;
-                    try {
-                        root = objectMapper.readTree(data);
-                    } catch (RuntimeException e) {
-                        throw new ModelClientException(ModelFailureKind.INCOMPLETE, "流式模型返回了不完整的 JSON 帧", e);
-                    }
-                    JsonNode error = root.get("error");
-                    if (error != null && !error.isNull()) {
-                        throw streamError(error, data);
-                    }
-                    ModelUsage chunkUsage = reportedUsage(root.get("usage"));
-                    if (chunkUsage != null) {
-                        reportedUsage = chunkUsage;
-                    }
-                    JsonNode choices = root.path("choices");
-                    if (!choices.isArray() || choices.isEmpty()) {
-                        continue;
-                    }
-                    String finish = ModelHttp.text(choices.get(0).get("finish_reason"));
-                    if (!finish.isBlank()) {
-                        finishReason = ModelResponse.FinishReason.fromWire(finish);
-                    }
-                    JsonNode delta = choices.get(0).path("delta");
-                    String thought = reasoningText(delta);
-                    if (!thought.isEmpty()) {
-                        reasoning.append(thought);
-                        ModelHttp.emit(reasoningDelta, thought);
-                    }
-                    JsonNode textNode = delta.get("content");
-                    if (textNode != null && textNode.isString()) {
-                        thoughts.accept(textNode.asString(), piece -> {
-                            content.append(piece);
-                            ModelHttp.emit(textDelta, piece);
-                        }, piece -> {
-                            reasoning.append(piece);
-                            ModelHttp.emit(reasoningDelta, piece);
-                        });
-                    }
-                    JsonNode calls = delta.path("tool_calls");
-                    if (calls.isArray()) {
-                        for (JsonNode call : calls) {
-                            String idPiece = ModelHttp.text(call.get("id"));
-                            JsonNode function = call.path("function");
-                            String namePiece = ModelHttp.text(function.get("name"));
-                            int fallbackIndex = !idPiece.isEmpty() || !namePiece.isEmpty() || toolParts.isEmpty()
-                                ? nextToolIndex : Math.max(0, nextToolIndex - 1);
-                            int index = toolCallIndex(call, fallbackIndex);
-                            nextToolIndex = Math.max(nextToolIndex, index + 1);
-                            @SuppressWarnings("unchecked")
-                            Map<String, Object> part =
-                                toolParts.computeIfAbsent(index, ignored -> new LinkedHashMap<>());
-                            if (!idPiece.isEmpty()) {
-                                part.put("id", part.getOrDefault("id", "") + idPiece);
-                            }
-                            if (!namePiece.isEmpty()) {
-                                part.put("name", part.getOrDefault("name", "") + namePiece);
-                            }
-                            JsonNode argsNode = function.get("arguments");
-                            if (argsNode != null && !argsNode.isNull()) {
-                                String argsPiece = argsNode.isString() ? argsNode.asString() : argsNode.toString();
-                                part.put("arguments", part.getOrDefault("arguments", "") + argsPiece);
-                            }
+                    if (sseData.isEmpty()) {
+                        JsonNode singleLine = tryParseJson(data);
+                        if (singleLine != null) {
+                            accumulator.applyFrame(singleLine, data);
+                        } else {
+                            sseData.append(data);
+                        }
+                    } else {
+                        if (sseData.length() + data.length() + 1 > BoundedHttp.SSE_LINE_CHARS) {
+                            throw new ModelClientException(ModelFailureKind.PERMANENT, "流式 SSE 多行事件超过大小限制");
+                        }
+                        sseData.append('\n').append(data);
+                        JsonNode combined = tryParseJson(sseData.toString());
+                        if (combined != null) {
+                            accumulator.applyFrame(combined, sseData.toString());
+                            sseData.setLength(0);
                         }
                     }
                 }
-            }
-            if (finishReason == ModelResponse.FinishReason.UNKNOWN) {
-                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流在有效 finish_reason 到达前结束，未提交本次输出或执行工具");
-            }
-            thoughts.finish(piece -> {
-                content.append(piece);
-                ModelHttp.emit(textDelta, piece);
-            }, piece -> {
-                reasoning.append(piece);
-                ModelHttp.emit(reasoningDelta, piece);
-            });
-            List<ToolCall> calls = !usable(finishReason) ? List.of() : toolParts.values().stream().map(part -> {
-                String id = (String)part.getOrDefault("id", "");
-                String name = (String)part.getOrDefault("name", "");
-                if (id.isBlank() || name.isBlank()) {
-                    throw new ModelClientException(ModelFailureKind.PERMANENT, "流式 tool_call 缺少 id 或 function.name");
+                if (!sseData.isEmpty()) {
+                    parseAndApplySseFrame(sseData.toString(), accumulator);
                 }
-                String args = (String)part.getOrDefault("arguments", "");
-                return new ToolCall(id, name, ModelHttp.parseToolArgs(objectMapper, args));
-            }).toList();
-            ModelUsage finalUsage =
-                reportedUsage != null ? reportedUsage : estimatedUsage(messages, content.toString(), calls);
-            return new ModelResponse(content.toString(), calls, finalUsage, finishReason, reasoning.toString());
+            }
+            return accumulator.finish(messages);
         } catch (InterruptedException e) {
             throw ModelHttp.wrapInterrupted(e);
         } catch (IOException e) {
@@ -561,6 +592,49 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             // 上层会退避重连，而不是把这个任务判死。
             throw ModelHttp.wrapIo(e, "流式模型请求失败（" + elapsedMs(startedAt) + " ms）：" + e.getMessage());
         }
+    }
+
+    private JsonNode tryParseJson(String payload) {
+        try {
+            JsonNode node = objectMapper.readTree(payload);
+            return node != null && node.isObject() ? node : null;
+        } catch (RuntimeException ignored) {
+            return null;
+        }
+    }
+
+    private void parseAndApplySseFrame(String payload, StreamAccumulator accumulator) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(payload);
+        } catch (RuntimeException e) {
+            throw new ModelClientException(ModelFailureKind.INCOMPLETE, "流式模型返回了不完整的 JSON 帧", e);
+        }
+        accumulator.applyFrame(root, payload);
+    }
+
+    private ModelResponse handleNonSseJsonResponse(String raw, List<Message> messages, Consumer<String> textDelta,
+        Consumer<String> reasoningDelta) {
+        JsonNode root;
+        try {
+            root = objectMapper.readTree(raw);
+        } catch (RuntimeException ignored) {
+            throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了非 SSE 响应：" + ModelHttp.snippet(raw));
+        }
+        if (root != null) {
+            JsonNode error = root.get("error");
+            if (error != null && !error.isNull()) {
+                throw streamError(error, raw);
+            }
+            JsonNode choices = root.path("choices");
+            if (choices.isArray() && !choices.isEmpty()) {
+                ModelResponse parsed = parseChatCompletion(root, messages, raw);
+                ModelHttp.emit(reasoningDelta, parsed.reasoningContent());
+                ModelHttp.emit(textDelta, parsed.content());
+                return parsed;
+            }
+        }
+        throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了非 SSE 响应：" + ModelHttp.snippet(raw));
     }
 
     private static boolean usable(ModelResponse.FinishReason reason) {
@@ -654,27 +728,13 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         return new ModelUsage(TokenEstimate.of(messages), output, 0, false);
     }
 
-    private void throwNonSseJsonError(String raw) {
-        try {
-            JsonNode root = objectMapper.readTree(raw);
-            JsonNode error = root == null ? null : root.get("error");
-            if (error != null && !error.isNull()) {
-                throw streamError(error, raw);
-            }
-        } catch (ModelClientException e) {
-            throw e;
-        } catch (RuntimeException ignored) {
-            // 非合法 JSON，走通用非 SSE 响应失败
-        }
-        throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了非 SSE 响应：" + ModelHttp.snippet(raw));
-    }
-
     private static ModelClientException streamError(JsonNode error, String raw) {
         String detail = error.isObject() ? ModelHttp.text(error.get("message")) : ModelHttp.text(error);
         String errType = error.isObject() ? ModelHttp.text(error.get("type")) : "";
         String errCode = error.isObject() ? ModelHttp.text(error.get("code")) : "";
+        String fullText = detail.isBlank() ? (raw == null ? "" : raw) : detail;
         String summary = detail.isBlank() ? ModelHttp.snippet(raw) : ModelHttp.snippet(detail);
-        String probe = (errType + " " + errCode + " " + summary).toLowerCase(java.util.Locale.ROOT);
+        String probe = (errType + " " + errCode + " " + fullText).toLowerCase(Locale.ROOT);
         ModelFailureKind kind;
         if (ModelFailureSignals.contextOverflow(400, probe)) {
             kind = ModelFailureKind.CONTEXT_OVERFLOW;
@@ -687,6 +747,168 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             kind = ModelFailureKind.PERMANENT;
         }
         return new ModelClientException(kind, "流式模型返回错误帧：" + summary);
+    }
+
+    private final class StreamAccumulator {
+        private final Consumer<String> textDelta;
+        private final Consumer<String> reasoningDelta;
+        private final StringBuilder content = new StringBuilder();
+        private final StringBuilder reasoning = new StringBuilder();
+        private final ThinkSplit thoughts = new ThinkSplit();
+        private final LinkedHashMap<Integer, StreamToolPart> toolParts = new LinkedHashMap<>();
+        private int nextToolIndex;
+        private ModelUsage reportedUsage;
+        private ModelResponse.FinishReason finishReason = ModelResponse.FinishReason.UNKNOWN;
+
+        private StreamAccumulator(Consumer<String> textDelta, Consumer<String> reasoningDelta) {
+            this.textDelta = textDelta;
+            this.reasoningDelta = reasoningDelta;
+        }
+
+        private void applyFrame(JsonNode root, String rawData) {
+            JsonNode error = root.get("error");
+            if (error != null && !error.isNull()) {
+                throw streamError(error, rawData);
+            }
+            ModelUsage chunkUsage = reportedUsage(root.get("usage"));
+            if (chunkUsage != null) {
+                reportedUsage = chunkUsage;
+            }
+            JsonNode choices = root.path("choices");
+            if (!choices.isArray() || choices.isEmpty()) {
+                return;
+            }
+            String finish = ModelHttp.text(choices.get(0).get("finish_reason"));
+            if (!finish.isBlank()) {
+                finishReason = ModelResponse.FinishReason.fromWire(finish);
+            }
+            JsonNode delta = choices.get(0).path("delta");
+            String thought = reasoningText(delta);
+            if (!thought.isEmpty()) {
+                reasoning.append(thought);
+                ModelHttp.emit(reasoningDelta, thought);
+            }
+            JsonNode textNode = delta.get("content");
+            if (textNode != null && textNode.isString()) {
+                thoughts.accept(textNode.asString(), piece -> {
+                    content.append(piece);
+                    ModelHttp.emit(textDelta, piece);
+                }, piece -> {
+                    reasoning.append(piece);
+                    ModelHttp.emit(reasoningDelta, piece);
+                });
+            }
+            JsonNode calls = delta.path("tool_calls");
+            if (calls.isArray()) {
+                for (JsonNode call : calls) {
+                    accumulateToolCall(call);
+                }
+            }
+        }
+
+        private void accumulateToolCall(JsonNode call) {
+            String idPiece = ModelHttp.text(call.get("id"));
+            JsonNode function = call.path("function");
+            String namePiece = ModelHttp.text(function.get("name"));
+            int index = resolveToolCallIndex(call, idPiece, namePiece);
+            nextToolIndex = Math.max(nextToolIndex, index + 1);
+            StreamToolPart part = toolParts.computeIfAbsent(index, ignored -> new StreamToolPart());
+            part.mergeId(idPiece);
+            part.mergeName(namePiece);
+            JsonNode argsNode = function.get("arguments");
+            if (argsNode != null && !argsNode.isNull()) {
+                part.appendArguments(argsNode.isString() ? argsNode.asString() : argsNode.toString());
+            }
+        }
+
+        private int resolveToolCallIndex(JsonNode call, String idPiece, String namePiece) {
+            int explicit = toolCallIndex(call, -1);
+            if (explicit >= 0) {
+                return explicit;
+            }
+            if (toolParts.isEmpty()) {
+                return nextToolIndex;
+            }
+            int lastIndex = Math.max(0, nextToolIndex - 1);
+            StreamToolPart last = toolParts.get(lastIndex);
+            if (!idPiece.isEmpty()) {
+                if (last != null && !last.id.isEmpty() && last.id.equals(idPiece)) {
+                    return lastIndex;
+                }
+                for (Map.Entry<Integer, StreamToolPart> entry : toolParts.entrySet()) {
+                    if (idPiece.equals(entry.getValue().id)) {
+                        return entry.getKey();
+                    }
+                }
+                return nextToolIndex;
+            }
+            if (!namePiece.isEmpty()) {
+                if (last != null && (last.name.isEmpty() || last.name.equals(namePiece))) {
+                    return lastIndex;
+                }
+                return nextToolIndex;
+            }
+            return lastIndex;
+        }
+
+        private ModelResponse finish(List<Message> messages) {
+            if (finishReason == ModelResponse.FinishReason.UNKNOWN) {
+                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流在有效 finish_reason 到达前结束，未提交本次输出或执行工具");
+            }
+            thoughts.finish(piece -> {
+                content.append(piece);
+                ModelHttp.emit(textDelta, piece);
+            }, piece -> {
+                reasoning.append(piece);
+                ModelHttp.emit(reasoningDelta, piece);
+            });
+            List<ToolCall> calls = !usable(finishReason) ? List.of() : toolParts.values().stream().map(part -> {
+                if (part.id.isBlank() || part.name.isBlank()) {
+                    throw new ModelClientException(ModelFailureKind.PERMANENT, "流式 tool_call 缺少 id 或 function.name");
+                }
+                return new ToolCall(part.id, part.name,
+                    ModelHttp.parseToolArgs(objectMapper, part.arguments.toString()));
+            }).toList();
+            ModelUsage finalUsage =
+                reportedUsage != null ? reportedUsage : estimatedUsage(messages, content.toString(), calls);
+            return new ModelResponse(content.toString(), calls, finalUsage, finishReason, reasoning.toString());
+        }
+    }
+
+    private static final class StreamToolPart {
+        private String id = "";
+        private String name = "";
+        private final StringBuilder arguments = new StringBuilder();
+
+        private void mergeId(String piece) {
+            id = mergeIdentifier(id, piece);
+        }
+
+        private void mergeName(String piece) {
+            name = mergeIdentifier(name, piece);
+        }
+
+        private void appendArguments(String piece) {
+            if (piece != null && !piece.isEmpty()) {
+                arguments.append(piece);
+            }
+        }
+
+        private static String mergeIdentifier(String current, String piece) {
+            if (piece == null || piece.isEmpty()) {
+                return current;
+            }
+            if (current.isEmpty()) {
+                return piece;
+            }
+            if (current.equals(piece) || current.startsWith(piece)) {
+                return current;
+            }
+            if (piece.startsWith(current)) {
+                return piece;
+            }
+            return current + piece;
+        }
     }
 
     private static int toolCallIndex(JsonNode call, int fallback) {

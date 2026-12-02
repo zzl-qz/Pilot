@@ -248,6 +248,35 @@ class ModelTransportAcceptanceTest {
 
         var msHeaders = HttpHeaders.of(Map.of("retry-after-ms", List.of("2500")), (a, b) -> true);
         assertEquals(2_500L, ModelHttp.retryAfterMs(msHeaders, now));
+
+        var openAiHeaders = HttpHeaders.of(
+            Map.of("x-ratelimit-remaining-requests", List.of("10"), "x-ratelimit-reset-requests", List.of("250ms"),
+                "x-ratelimit-remaining-tokens", List.of("0"), "x-ratelimit-reset-tokens", List.of("1m5.5s")),
+            (a, b) -> true);
+        assertEquals(65_500L, ModelHttp.retryAfterMs(openAiHeaders, now));
+
+        var anthropicHeaders = HttpHeaders.of(Map.of("anthropic-ratelimit-tokens-remaining", List.of("0"),
+            "anthropic-ratelimit-tokens-reset", List.of("2026-11-23T01:00:12Z")), (a, b) -> true);
+        assertEquals(12_000L, ModelHttp.retryAfterMs(anthropicHeaders, now));
+    }
+
+    @Test
+    void recognizesAnthropicGeminiHttp413AndLongBodyContextOverflow() {
+        assertEquals(ModelFailureKind.CONTEXT_OVERFLOW,
+            ModelFailureSignals.statusKind(400, "{\"error\":{\"message\":\"input tokens exceed context limit\"}}"));
+        assertEquals(ModelFailureKind.CONTEXT_OVERFLOW, ModelFailureSignals.statusKind(400,
+            "{\"error\":{\"message\":\"The input token count exceeds the maximum number of tokens allowed\"}}"));
+        assertEquals(ModelFailureKind.CONTEXT_OVERFLOW, ModelFailureSignals.statusKind(413, ""));
+        assertEquals(ModelFailureKind.CONTEXT_OVERFLOW,
+            ModelFailureSignals.statusKind(413, "{\"error\":{\"type\":\"request_too_large\"}}"));
+        assertEquals(ModelResponse.FinishReason.STOP, ModelResponse.FinishReason.fromWire("end_turn"));
+        assertEquals(ModelResponse.FinishReason.TOOL_CALLS, ModelResponse.FinishReason.fromWire("tool_use"));
+        assertEquals(ModelResponse.FinishReason.CONTENT_FILTER, ModelResponse.FinishReason.fromWire("safety"));
+
+        String longBody = "{\"trace\":\"" + "a".repeat(400) + "\",\"message\":\"request exceeds context limit\"}";
+        ModelClientException thrown = assertThrows(ModelClientException.class,
+            () -> ModelHttp.throwNativeHttpError(400, HttpHeaders.of(Map.of(), (a, b) -> true), longBody));
+        assertEquals(ModelFailureKind.CONTEXT_OVERFLOW, thrown.kind());
     }
 
     private static ModelClient client(Endpoint endpoint, String protocol, Duration timeout) {

@@ -43,7 +43,9 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
         Map<String, Long> totals = new LinkedHashMap<>();
         Map<String, String> calledTools = new HashMap<>();
         int attachments = 0;
-        for (Message message : messages) {
+        int lastRealUser = Message.lastRealUserTurnIndex(messages);
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
             attachments += (int)message.attachments().stream().filter(Attachment::image).count();
             String remaining = message.content();
             if (message.role().equals("system") || message.role().equals("developer")) {
@@ -65,8 +67,11 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
                             : "conversation";
                 add(totals, category, remaining);
             }
-            if (!message.reasoningContent().isBlank()) {
-                add(totals, "conversation", message.reasoningContent());
+            if (i > lastRealUser) {
+                String reasoning = ReasoningEnvelope.displayText(message.reasoningContent());
+                if (!reasoning.isBlank()) {
+                    add(totals, "conversation", reasoning);
+                }
             }
             for (var call : message.toolCalls()) {
                 calledTools.put(call.callId(), call.name());

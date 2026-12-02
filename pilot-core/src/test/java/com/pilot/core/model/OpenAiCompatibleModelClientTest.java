@@ -729,6 +729,146 @@ class OpenAiCompatibleModelClientTest {
         }
     }
 
+    /** LiteLLM/Gemini/vLLM/Ollama 等网关会在每个流式分片重复 id 与 name，不能拼接成 call_1call_1 / read_fileread_file。 */
+    @Test
+    void deduplicatesRepeatedToolCallIdsAndNamesInStreamingDeltas() throws IOException {
+        HttpServer server = startServer(new AtomicReference<>(), 200,
+            """
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"{\\"path\\":"}}]},"finish_reason":null}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"read_file","arguments":"\\"README.md\\"}"}}]},"finish_reason":null}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"id":"call_2","function":{"name":"list_dir","arguments":"{\\"path\\":"}}]},"finish_reason":null}]}
+
+                data: {"choices":[{"delta":{"tool_calls":[{"id":"call_2","function":{"name":"list_dir","arguments":"\\".\\"}"}}]},"finish_reason":"tool_calls"}]}
+
+                data: [DONE]
+
+                """);
+        server.start();
+        try {
+            ModelResponse response = client(server).chat(List.of(Message.user("检查")), List.of(), ignored -> {
+            });
+            assertEquals(2, response.toolCalls().size());
+            assertEquals("call_1", response.toolCalls().get(0).callId());
+            assertEquals("read_file", response.toolCalls().get(0).name());
+            assertEquals("README.md", response.toolCalls().get(0).args().get("path"));
+            assertEquals("call_2", response.toolCalls().get(1).callId());
+            assertEquals("list_dir", response.toolCalls().get(1).name());
+            assertEquals(".", response.toolCalls().get(1).args().get("path"));
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** 部分代理忽略 stream=true 直接返回 200 JSON 补全结果；流式调用应平滑兜底而不是报 PERMANENT。 */
+    @Test
+    void acceptsNonSseJsonCompletionFallbackDuringStreaming() throws IOException {
+        HttpServer server = startServer(new AtomicReference<>(), 200, """
+            {"choices":[{"finish_reason":"end_turn","message":{"role":"assistant","content":"<think>先核对</think>最终答复"}}],
+             "usage":{"prompt_tokens":12,"completion_tokens":5}}
+            """);
+        server.start();
+        try {
+            StringBuilder text = new StringBuilder();
+            StringBuilder thinking = new StringBuilder();
+            ModelResponse response =
+                client(server).chat(List.of(Message.user("hi")), List.of(), text::append, thinking::append);
+            assertEquals("最终答复", response.content());
+            assertEquals("最终答复", text.toString());
+            assertEquals("先核对", response.reasoningContent());
+            assertEquals("先核对", thinking.toString());
+            assertEquals(ModelResponse.FinishReason.STOP, response.finishReason());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** 支持多行 data: 拼接的 SSE 事件以及非流式响应中的 <think> 分离。 */
+    @Test
+    void supportsMultilineSseDataFramesAndNonStreamingThinkSplit() throws IOException {
+        HttpServer multiline = startServer(new AtomicReference<>(), 200, "data: {\"choices\":[{\"delta\":\n"
+            + "data: {\"content\":\"分片\"},\"finish_reason\":\"stop\"}]}\n\n" + "data: [DONE]\n\n");
+        multiline.start();
+        try {
+            StringBuilder text = new StringBuilder();
+            ModelResponse response = client(multiline).chat(List.of(Message.user("hi")), List.of(), text::append);
+            assertEquals("分片", response.content());
+            assertEquals("分片", text.toString());
+        } finally {
+            multiline.stop(0);
+        }
+
+        HttpServer nonStream = startServer(new AtomicReference<>(), 200,
+            "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"<think>内部推理</think>外部答案\"}}]}");
+        nonStream.start();
+        try {
+            ModelResponse response = client(nonStream).chat(List.of(Message.user("hi")), List.of());
+            assertEquals("外部答案", response.content());
+            assertEquals("内部推理", response.reasoningContent());
+        } finally {
+            nonStream.stop(0);
+        }
+    }
+
+    /** 超过 300 字符前缀的错误正文不能在分类前被截断，否则上下文超限会被误判为 PERMANENT。 */
+    @Test
+    void classifiesLongErrorBodyWithoutPreTruncation() throws IOException {
+        String paddedOverflow = "{\"request_id\":\"" + "x".repeat(360)
+            + "\",\"error\":{\"message\":\"This request exceeds the maximum number of tokens allowed\"}}";
+        HttpServer server = startServer(new AtomicReference<>(), 400, paddedOverflow);
+        server.start();
+        try {
+            ModelClientException error = assertThrows(ModelClientException.class,
+                () -> client(server).chat(List.of(Message.user("hi")), List.of()));
+            assertEquals(ModelFailureKind.CONTEXT_OVERFLOW, error.kind());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    /** 经由代理访问 OpenAI 推理模型应默认发 max_completion_tokens；被 400 拒绝输出上限参数时自动切换重试。 */
+    @Test
+    void selectsAndFallsBackOutputLimitParameterAutomatically() throws IOException {
+        var reasoningClient = new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), json,
+            URI.create("https://openrouter.ai/api/v1/chat/completions"), "key", "openai/o3-mini");
+        assertTrue(reasoningClient.requestBody(List.of(Message.user("hi")), List.of(), false)
+            .containsKey("max_completion_tokens"));
+
+        List<String> bodies = new ArrayList<>();
+        HttpServer server = HttpServer.create(new InetSocketAddress("localhost", 0), 0);
+        server.createContext("/v1/chat/completions", exchange -> {
+            String req = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            bodies.add(req);
+            int status;
+            String resp;
+            if (req.contains("\"max_tokens\"")) {
+                status = 400;
+                resp =
+                    "{\"error\":{\"message\":\"Unsupported parameter: 'max_tokens' is not supported with this model. Use 'max_completion_tokens' instead.\"}}";
+            } else {
+                status = 200;
+                resp = "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"content\":\"ok\"}}]}";
+            }
+            byte[] bytes = resp.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(status, bytes.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        server.start();
+        try {
+            ModelResponse response = client(server).chat(List.of(Message.user("hi")), List.of());
+            assertEquals("ok", response.content());
+            assertEquals(2, bodies.size());
+            assertTrue(bodies.get(0).contains("\"max_tokens\""));
+            assertTrue(bodies.get(1).contains("\"max_completion_tokens\""));
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static OpenAiCompatibleModelClient client(HttpServer server) {
         return new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1/chat/completions"), "test-key",
