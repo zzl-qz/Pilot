@@ -97,4 +97,31 @@ class ProjectRuleScopeTest {
         assertTrue(ProjectRuleLoader.scoped(root, List.of("src/hooks/useAuth.ts"), PromptLibrary.classpathOnly())
             .contains("接口与 Hook 规则"));
     }
+
+    @Test
+    void lazyLoadsSubdirAgentsInMonorepoAndExpandsSafeImports() throws Exception {
+        Path docs = Files.createDirectories(root.resolve("docs"));
+        Files.writeString(docs.resolve("shared.md"), "共享编码规范\n@import ../AGENTS.md");
+        Files.writeString(root.resolve("AGENTS.md"), "根目录规则\n@import docs/shared.md\n@import ../../outside.md");
+        Path outside = Files.writeString(root.getParent().resolve("outside-secret-rule.md"), "越界机密");
+
+        String base = ProjectRuleLoader.load(root, PromptLibrary.classpathOnly());
+        assertTrue(base.contains("根目录规则"), base);
+        assertTrue(base.contains("共享编码规范"), base);
+        assertFalse(base.contains("越界机密"), "越界 @import 不得泄露");
+        Files.deleteIfExists(outside);
+
+        Path webDir = Files.createDirectories(root.resolve("packages/web/src"));
+        Files.writeString(root.resolve("packages/AGENTS.md"), "Packages 层规则");
+        Files.writeString(root.resolve("packages/web/AGENTS.md"), "Web 子包规则");
+
+        assertFalse(
+            ProjectRuleLoader.scoped(root, List.of("README.md"), PromptLibrary.classpathOnly()).contains("Web 子包规则"));
+        String scoped =
+            ProjectRuleLoader.scoped(root, List.of("packages\\web\\src\\App.tsx"), PromptLibrary.classpathOnly());
+        assertTrue(scoped.contains("Packages 层规则"), scoped);
+        assertTrue(scoped.contains("Web 子包规则"), scoped);
+        assertTrue(scoped.indexOf("Packages 层规则") < scoped.indexOf("Web 子包规则"), "子目录规则应自上而下生效");
+        assertFalse(scoped.contains("根目录规则"), "scoped 不应重复加载根目录 AGENTS.md");
+    }
 }

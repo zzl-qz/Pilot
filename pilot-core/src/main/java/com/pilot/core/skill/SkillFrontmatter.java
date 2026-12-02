@@ -13,7 +13,7 @@ import org.yaml.snakeyaml.error.YAMLException;
 
 /** 标准 YAML frontmatter；扩展元数据可以保留，但不会提升工具权限或执行代码。 */
 final class SkillFrontmatter {
-    private static final Pattern COMMAND = Pattern.compile("^/[a-z][a-z0-9-]{0,31}$");
+    private static final Pattern COMMAND = Pattern.compile("^/[a-z][a-z0-9_-]{0,31}$");
     // 接受生态中略长于规范建议的描述，仍保留明确的上下文上限。
     private static final int MAX_DESCRIPTION_CHARS = 2048;
     private static final int MAX_HEADER_CHARS = 16384;

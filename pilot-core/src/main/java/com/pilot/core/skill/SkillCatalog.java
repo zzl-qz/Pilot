@@ -40,7 +40,7 @@ public final class SkillCatalog {
     public static final int MAX_FILES = 200;
     public static final int MAX_FILE_LINES = 2000;
     private static final long MAX_FILE_BYTES = 1024L * 1024;
-    private static final Pattern VALID_NAME = Pattern.compile("^[a-z][a-z0-9-]{0,63}$");
+    private static final Pattern VALID_NAME = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
 
     /** 无技能时的共享空目录（enabled=false 或两级目录都不存在）。 */
     public static final SkillCatalog EMPTY = new SkillCatalog(Map.of(), List.of());
@@ -105,7 +105,8 @@ public final class SkillCatalog {
             }
             List<Path> dirs;
             try (Stream<Path> entries = Files.list(root.directory())) {
-                dirs = entries.filter(Files::isDirectory).filter(path -> !Files.isSymbolicLink(path))
+                // 允许符号链接技能目录（如 npx skills add），单文件读取仍按技能目录 realpath 严格限域。
+                dirs = entries.filter(Files::isDirectory)
                     .sorted(Comparator.comparing(path -> path.getFileName().toString())).toList();
             } catch (IOException e) {
                 problems
@@ -203,7 +204,7 @@ public final class SkillCatalog {
             return;
         }
         if (!VALID_NAME.matcher(dirName).matches()) {
-            problems.add(new SkillProblem(dirName, dir.toString(), "目录名必须匹配 ^[a-z][a-z0-9-]{0,63}$"));
+            problems.add(new SkillProblem(dirName, dir.toString(), "目录名必须匹配 ^[a-z][a-z0-9_-]{0,63}$"));
             return;
         }
         String text;
@@ -266,10 +267,16 @@ public final class SkillCatalog {
      */
     private static List<String> listFiles(Path dir) {
         List<String> files = new ArrayList<>();
-        try (Stream<Path> walk = Files.walk(dir, 6)) {
+        Path realDir;
+        try {
+            realDir = dir.toRealPath();
+        } catch (IOException e) {
+            return List.of();
+        }
+        try (Stream<Path> walk = Files.walk(realDir, 6)) {
             walk.filter(Files::isRegularFile).filter(path -> !path.getFileName().toString().equals("SKILL.md"))
-                .filter(path -> !insideGit(dir, path)).limit(MAX_FILES)
-                .forEach(path -> files.add(dir.relativize(path).toString().replace('\\', '/')));
+                .filter(path -> !insideGit(realDir, path)).limit(MAX_FILES)
+                .forEach(path -> files.add(realDir.relativize(path).toString().replace('\\', '/')));
         } catch (IOException e) {
             return List.of();
         }

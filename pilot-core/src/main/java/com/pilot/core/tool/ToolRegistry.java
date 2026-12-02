@@ -32,6 +32,7 @@ public final class ToolRegistry {
      */
     private static final Set<String> DEFERRED = Set.of("office", "browser", "browser_agent", "prepare_runtime",
         "local_resources", "publish_artifact", "dispatch_agents", "mcp_tools", "mcp_call", "remember", "read_memory");
+    private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     /**
      * 已启用的延迟工具，按激活顺序保存。
@@ -39,12 +40,30 @@ public final class ToolRegistry {
      */
     private final CopyOnWriteArrayList<String> enabled = new CopyOnWriteArrayList<>();
 
+    public record EnableResult(List<String> opened, Map<String, String> unavailable, List<String> alreadyCore,
+        List<String> unknown) {
+    }
+
+    public ToolRegistry() {
+        deferredNames.addAll(DEFERRED);
+    }
+
     public void register(Tool tool) {
         Objects.requireNonNull(tool, "tool must not be null");
         Tool previous = tools.putIfAbsent(tool.name(), tool);
         if (previous != null) {
             throw new IllegalArgumentException("tool already registered: " + tool.name());
         }
+    }
+
+    /** 注册为按需延迟加载工具（如动态 MCP/插件工具）：首次请求不带 schema，调用 enable_tools 或直接调用后公开。 */
+    public void registerDeferred(Tool tool) {
+        register(tool);
+        deferredNames.add(tool.name());
+    }
+
+    public boolean isDeferred(String name) {
+        return name != null && deferredNames.contains(name);
     }
 
     public Optional<Tool> find(String name) {
@@ -57,6 +76,9 @@ public final class ToolRegistry {
             return Optional.empty();
         }
         enabled.remove(name);
+        if (!DEFERRED.contains(name)) {
+            deferredNames.remove(name);
+        }
         return Optional.ofNullable(tools.remove(name));
     }
 
@@ -67,6 +89,9 @@ public final class ToolRegistry {
             if (predicate.test(tool)) {
                 tools.remove(tool.name());
                 enabled.remove(tool.name());
+                if (!DEFERRED.contains(tool.name())) {
+                    deferredNames.remove(tool.name());
+                }
             }
         }
     }
@@ -85,33 +110,90 @@ public final class ToolRegistry {
      * 这样中途打开 {@code browser} 只在尾部多一项，不会把它后面按字母序排的核心工具整体推移。
      */
     public List<Tool> availableTools() {
-        List<Tool> core = tools().stream().filter(tool -> !DEFERRED.contains(tool.name()) && listed(tool)).toList();
+        List<Tool> core =
+            tools().stream().filter(tool -> !deferredNames.contains(tool.name()) && listed(tool)).toList();
         List<Tool> extended = enabled.stream().map(tools::get).filter(tool -> tool != null && listed(tool)).toList();
         return Stream.concat(core.stream(), extended.stream()).toList();
     }
 
-    /** 把延迟工具加入后续请求。未知名字忽略，避免模型打错一个名字就把整次调用变成失败。 */
+    /** 把当前可用的延迟工具加入后续请求。未知或暂不可用的工具不会误报已打开。 */
     public List<String> enable(List<String> names) {
+        return enableDetailed(names).opened();
+    }
+
+    /** 校验并开启指定的延迟工具，如实返回已打开、暂不可用、已为核心工具与未知名称四类结果。 */
+    public EnableResult enableDetailed(List<String> names) {
         ArrayList<String> opened = new ArrayList<>();
+        Map<String, String> unavailable = new LinkedHashMap<>();
+        ArrayList<String> alreadyCore = new ArrayList<>();
+        ArrayList<String> unknown = new ArrayList<>();
         if (names == null) {
-            return List.of();
+            return new EnableResult(List.of(), Map.of(), List.of(), List.of());
         }
         for (String name : names) {
-            if (name == null || name.isBlank() || !tools.containsKey(name.strip())) {
+            if (name == null || name.isBlank()) {
                 continue;
             }
             String key = name.strip();
-            if (DEFERRED.contains(key)) {
+            Tool tool = tools.get(key);
+            if (tool == null) {
+                if (!unknown.contains(key)) {
+                    unknown.add(key);
+                }
+                continue;
+            }
+            Availability state = available(tool);
+            if (!state.available()) {
+                unavailable.putIfAbsent(key, state.reason());
+                continue;
+            }
+            if (deferredNames.contains(key)) {
                 enabled.addIfAbsent(key);
-                opened.add(key);
+                if (!opened.contains(key)) {
+                    opened.add(key);
+                }
+            } else if (!alreadyCore.contains(key)) {
+                alreadyCore.add(key);
             }
         }
-        return List.copyOf(opened);
+        return new EnableResult(List.copyOf(opened), Map.copyOf(unavailable), List.copyOf(alreadyCore),
+            List.copyOf(unknown));
+    }
+
+    /** 按关键词搜索已注册的延迟工具（留空返回全部延迟工具）。 */
+    public List<Tool> searchDeferred(String query) {
+        String needle = query == null ? "" : query.strip().toLowerCase();
+        List<Tool> allDeferred = tools().stream().filter(tool -> deferredNames.contains(tool.name())).toList();
+        if (needle.isEmpty() || "*".equals(needle)) {
+            return allDeferred;
+        }
+        String[] terms = needle.split("[\\s,，、/]+");
+        ArrayList<Tool> matched = new ArrayList<>();
+        for (Tool tool : allDeferred) {
+            String hay = (tool.name() + " " + Objects.toString(tool.description(), "")).toLowerCase();
+            boolean hit = hay.contains(needle);
+            if (!hit) {
+                for (String term : terms) {
+                    if (!term.isBlank() && hay.contains(term)) {
+                        hit = true;
+                        break;
+                    }
+                }
+            }
+            if (hit) {
+                matched.add(tool);
+            }
+        }
+        return List.copyOf(matched);
     }
 
     /** 模型直接调用了还没公开的延迟工具时，当场打开，这一次调用照常执行。 */
     public void enableIfDeferred(String name) {
-        if (name != null && DEFERRED.contains(name) && tools.containsKey(name)) {
+        if (name == null || !deferredNames.contains(name)) {
+            return;
+        }
+        Tool tool = tools.get(name);
+        if (tool != null && available(tool).available()) {
             enabled.addIfAbsent(name);
         }
     }
@@ -125,7 +207,7 @@ public final class ToolRegistry {
         if (!available(tool).available()) {
             return false;
         }
-        return !DEFERRED.contains(tool.name()) || enabled.contains(tool.name());
+        return !deferredNames.contains(tool.name()) || enabled.contains(tool.name());
     }
 
     /** 已注册但当前不可用的工具及原因，供系统提示词和界面说明缺口。 */

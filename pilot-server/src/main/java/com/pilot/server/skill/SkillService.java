@@ -50,13 +50,17 @@ public class SkillService {
         return Path.of(target).toAbsolutePath().normalize();
     }
 
-    /** 按工作区扫描三级技能来源（项目级 &gt; 用户级 &gt; 内置）；关闭技能时返回 {@link SkillCatalog#EMPTY}。 */
+    /** 按工作区扫描三级技能来源（项目级 .pilot/.agents/.claude/.cursor &gt; 用户级 &gt; 内置）；关闭技能时返回 {@link SkillCatalog#EMPTY}。 */
     public SkillCatalog catalogFor(String workspace) {
         if (!properties.enabled()) {
             return SkillCatalog.EMPTY;
         }
+        Path root = resolve(workspace);
         List<SkillCatalog.Root> roots = new ArrayList<>();
         roots.add(new SkillCatalog.Root(projectRootFor(workspace), SkillSource.PROJECT));
+        roots.add(new SkillCatalog.Root(root.resolve(".agents").resolve("skills"), SkillSource.PROJECT));
+        roots.add(new SkillCatalog.Root(root.resolve(".claude").resolve("skills"), SkillSource.PROJECT));
+        roots.add(new SkillCatalog.Root(root.resolve(".cursor").resolve("skills"), SkillSource.PROJECT));
         roots.add(new SkillCatalog.Root(userRootOf(), SkillSource.USER));
         return SkillCatalog.scan(roots, Boolean.TRUE.equals(properties.builtin()));
     }

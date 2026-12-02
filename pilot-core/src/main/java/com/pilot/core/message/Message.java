@@ -89,6 +89,10 @@ public record Message(String role, String content, List<ToolCall> toolCalls, Str
     public static final String MODEL_SWITCH_MARKER = "[模型切换]";
     /** 运行时行为检查点提醒前缀；以 user 角色临时追加但不算新一轮真实用户输入。 */
     public static final String RUNTIME_CHECKPOINT_MARKER = "[运行时检查点]";
+    /** 显式激活技能时注入的指引文本前缀；属于技能正文而非用户输入，不能被 ContextPins 整篇钉入 user_requests。 */
+    public static final String SKILL_ACTIVATION_PREFIX = "（用户为本任务指定了技能 ";
+    /** 显式指定不可用技能时的系统提示前缀。 */
+    public static final String SKILL_UNAVAILABLE_PREFIX = "（用户指定了技能 ";
     private static final String RUNTIME_CONTEXT_MARKER = "[Runtime task context]";
 
     /**
@@ -117,7 +121,8 @@ public record Message(String role, String content, List<ToolCall> toolCalls, Str
         String trimmed = text == null ? "" : text.stripLeading();
         return trimmed.startsWith(TOOL_IMAGE_MARKER) || trimmed.startsWith(SYSTEM_REMINDER_PREFIX)
             || trimmed.startsWith(RUNTIME_INJECTION_PREFIX) || trimmed.startsWith(MODEL_SWITCH_MARKER)
-            || trimmed.startsWith(RUNTIME_CHECKPOINT_MARKER) || trimmed.contains(RUNTIME_CONTEXT_MARKER);
+            || trimmed.startsWith(RUNTIME_CHECKPOINT_MARKER) || trimmed.startsWith(SKILL_ACTIVATION_PREFIX)
+            || trimmed.startsWith(SKILL_UNAVAILABLE_PREFIX) || trimmed.contains(RUNTIME_CONTEXT_MARKER);
     }
 
     /**

@@ -1,12 +1,15 @@
 package com.pilot.core.loop;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 
 import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ToolOutputArchiveReference;
 import com.pilot.core.tool.ToolResults;
 
@@ -27,6 +30,7 @@ final class ContextPins {
     /** 字段内截断的头部占比：首尾都留，任务名和验收条件才都在。 */
     private static final int GOAL_HEAD_PERCENT = 65;
     private static final int MAX_ENVIRONMENT_CONSTRAINTS = 8;
+    private static final int MAX_ACTIVE_SKILLS = 16;
 
     private ContextPins() {
     }
@@ -35,20 +39,37 @@ final class ContextPins {
         LinkedHashSet<String> requests = new LinkedHashSet<>();
         LinkedHashSet<String> references = new LinkedHashSet<>();
         LinkedHashSet<String> constraints = new LinkedHashSet<>();
+        LinkedHashSet<String> skills = new LinkedHashSet<>();
+        Map<String, String> skillCalls = new HashMap<>();
         for (Message message : messages.subList(1, end)) {
             String text = message.content();
             if (isHandoff(text)) {
-                unwrap(text, requests, references, constraints, UNWRAP_DEPTH);
-            } else if ("user".equals(message.role()) && !isInternal(text)) {
-                requests.add(text);
+                unwrap(text, requests, references, constraints, skills, UNWRAP_DEPTH);
+            } else if ("user".equals(message.role())) {
+                addActivatedSkill(text, skills);
+                if (!isInternal(text)) {
+                    requests.add(text);
+                }
             }
-            // 只从原始工具消息取引用与环境受限记录；摘要 JSON 中已合并的不二次截取。
+            if (message.hasToolCalls()) {
+                for (ToolCall call : message.toolCalls()) {
+                    if (ToolNames.USE_SKILL.equals(call.name()) && call.args() != null
+                        && call.args().get("name") instanceof String name && !name.isBlank()) {
+                        skillCalls.put(call.callId(), name.strip());
+                    }
+                }
+            }
+            // 只从原始工具消息取引用、激活技能与环境受限记录；摘要 JSON 中已合并的不二次截取。
             if ("tool".equals(message.role())) {
                 addReference(text, references);
                 addEnvironmentConstraint(text, constraints);
+                String skillName = skillCalls.get(message.toolCallId());
+                if (skillName != null && !ToolResults.isError(text) && !ToolResults.isSkipped(text)) {
+                    addBoundedSkill(skillName, skills);
+                }
             }
         }
-        return rendered(1, source, end - 1, requests, references, constraints);
+        return rendered(1, source, end - 1, requests, references, constraints, skills);
     }
 
     /**
@@ -70,48 +91,55 @@ final class ContextPins {
         List<String> requests = new ArrayList<>();
         List<String> references = new ArrayList<>();
         List<String> constraints = new ArrayList<>();
+        List<String> skills = new ArrayList<>();
         metadata.path("evidence_refs").forEach(item -> references.add(item.asText()));
         metadata.path("user_requests").forEach(item -> requests.add(item.asText()));
         if (metadata.path("environment_constraints").isArray()) {
             metadata.path("environment_constraints").forEach(item -> constraints.add(item.asText()));
         }
-        while (!references.isEmpty() && rendered(metadata, requests, references, constraints).length() > max) {
+        if (metadata.path("active_skills").isArray()) {
+            metadata.path("active_skills").forEach(item -> skills.add(item.asText()));
+        }
+        while (!references.isEmpty() && rendered(metadata, requests, references, constraints, skills).length() > max) {
             references.remove(0);
         }
-        while (!constraints.isEmpty() && rendered(metadata, requests, references, constraints).length() > max) {
+        while (!constraints.isEmpty() && rendered(metadata, requests, references, constraints, skills).length() > max) {
             constraints.remove(0);
         }
-        while (requests.size() > 2 && rendered(metadata, requests, references, constraints).length() > max) {
+        while (!skills.isEmpty() && rendered(metadata, requests, references, constraints, skills).length() > max) {
+            skills.remove(0);
+        }
+        while (requests.size() > 2 && rendered(metadata, requests, references, constraints, skills).length() > max) {
             requests.remove(1);
         }
         if (requests.isEmpty()) {
             return emptyMetadata(max);
         }
-        String fitted = rendered(metadata, requests, references, constraints);
+        String fitted = rendered(metadata, requests, references, constraints, skills);
         if (fitted.length() <= max) {
             return fitted;
         }
         if (requests.size() == 2) {
             String withLatest =
-                truncateLatest(metadata, references, constraints, requests.get(0), requests.get(1), max);
+                truncateLatest(metadata, references, constraints, skills, requests.get(0), requests.get(1), max);
             if (!withLatest.isEmpty()) {
                 return withLatest;
             }
             requests.remove(1);
-            fitted = rendered(metadata, requests, references, constraints);
+            fitted = rendered(metadata, requests, references, constraints, skills);
             if (fitted.length() <= max) {
                 return fitted;
             }
         }
-        return truncateGoal(metadata, references, constraints, requests.get(0), max);
+        return truncateGoal(metadata, references, constraints, skills, requests.get(0), max);
     }
 
     /** 同时保留原始目标与最新用户指令的头尾摘录；空间放不下两条时返回空串，回落到只保留原始目标。 */
     private static String truncateLatest(JsonNode metadata, List<String> references, List<String> constraints,
-        String goal, String latest, int max) {
+        List<String> skills, String goal, String latest, int max) {
         int minKeep = Math.min(32, latest.length());
-        if (minKeep <= 0
-            || rendered(metadata, List.of(goal, excerpt(latest, minKeep)), references, constraints).length() > max) {
+        if (minKeep <= 0 || rendered(metadata, List.of(goal, excerpt(latest, minKeep)), references, constraints, skills)
+            .length() > max) {
             return "";
         }
         int low = minKeep;
@@ -119,7 +147,8 @@ final class ContextPins {
         String fitted = "";
         while (low <= high) {
             int keep = (low + high) >>> 1;
-            String candidate = rendered(metadata, List.of(goal, excerpt(latest, keep)), references, constraints);
+            String candidate =
+                rendered(metadata, List.of(goal, excerpt(latest, keep)), references, constraints, skills);
             if (candidate.length() <= max) {
                 fitted = candidate;
                 low = keep + 1;
@@ -131,13 +160,13 @@ final class ContextPins {
     }
 
     private static String rendered(JsonNode metadata, List<String> requests, List<String> references,
-        List<String> constraints) {
+        List<String> constraints, List<String> skills) {
         return rendered(metadata.path("schema_version").asInt(1), metadata.path("source_sha256").asText(""),
-            metadata.path("covered_messages").asInt(0), requests, references, constraints);
+            metadata.path("covered_messages").asInt(0), requests, references, constraints, skills);
     }
 
     private static String rendered(int schemaVersion, String source, int coveredMessages, Iterable<String> requests,
-        Iterable<String> references, Iterable<String> constraints) {
+        Iterable<String> references, Iterable<String> constraints, Iterable<String> skills) {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("schema_version", schemaVersion);
         payload.put("source_sha256", source);
@@ -147,18 +176,21 @@ final class ContextPins {
         if (constraints.iterator().hasNext()) {
             payload.put("environment_constraints", constraints);
         }
+        if (skills.iterator().hasNext()) {
+            payload.put("active_skills", skills);
+        }
         return MARKER + JSON.writeValueAsString(payload) + END;
     }
 
     /** 单条目标自身就超限时只在字段内部截断，外层结构一个字都不动。 */
     private static String truncateGoal(JsonNode metadata, List<String> references, List<String> constraints,
-        String goal, int max) {
+        List<String> skills, String goal, int max) {
         int low = 0;
         int high = goal.length();
         String fitted = "";
         while (low <= high) {
             int keep = (low + high) >>> 1;
-            String candidate = rendered(metadata, List.of(excerpt(goal, keep)), references, constraints);
+            String candidate = rendered(metadata, List.of(excerpt(goal, keep)), references, constraints, skills);
             if (candidate.length() <= max) {
                 fitted = candidate;
                 low = keep + 1;
@@ -215,7 +247,7 @@ final class ContextPins {
     }
 
     private static void unwrap(String text, LinkedHashSet<String> requests, LinkedHashSet<String> references,
-        LinkedHashSet<String> constraints, int depth) {
+        LinkedHashSet<String> constraints, LinkedHashSet<String> skills, int depth) {
         JsonNode metadata = parsedMetadata(text);
         if (metadata == null) {
             // 没有可解析的结构：这份唯一交接记录不能丢。
@@ -228,14 +260,47 @@ final class ContextPins {
         if (metadata.path("environment_constraints").isArray()) {
             metadata.path("environment_constraints").forEach(item -> addBoundedConstraint(item.asText(), constraints));
         }
+        if (metadata.path("active_skills").isArray()) {
+            metadata.path("active_skills").forEach(item -> addBoundedSkill(item.asText(), skills));
+        }
         for (JsonNode item : metadata.path("user_requests")) {
             String request = item.asText();
             if (depth > 1 && request.contains(MARKER)) {
-                unwrap(request, requests, references, constraints, depth - 1);
+                unwrap(request, requests, references, constraints, skills, depth - 1);
             } else if (!isInternal(request)) {
                 requests.add(request);
             }
         }
+    }
+
+    private static void addActivatedSkill(String text, LinkedHashSet<String> skills) {
+        if (text == null) {
+            return;
+        }
+        String trimmed = text.stripLeading();
+        if (!trimmed.startsWith(Message.SKILL_ACTIVATION_PREFIX)) {
+            return;
+        }
+        String rest = trimmed.substring(Message.SKILL_ACTIVATION_PREFIX.length());
+        int comma = rest.indexOf('，');
+        if (comma < 0) {
+            comma = rest.indexOf(',');
+        }
+        if (comma < 0) {
+            comma = rest.indexOf('\n');
+        }
+        String name = (comma > 0 ? rest.substring(0, comma) : rest).strip();
+        addBoundedSkill(name, skills);
+    }
+
+    private static void addBoundedSkill(String skillName, LinkedHashSet<String> skills) {
+        if (skillName == null || skillName.isBlank()) {
+            return;
+        }
+        if (skills.size() >= MAX_ACTIVE_SKILLS && !skills.contains(skillName)) {
+            return;
+        }
+        skills.add(skillName);
     }
 
     private static boolean isHandoff(String text) {

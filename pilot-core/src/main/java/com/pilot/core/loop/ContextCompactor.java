@@ -300,6 +300,7 @@ public final class ContextCompactor {
         int keepChars = Math.max(1, (int)(Math.max(1, charBudget) * PRUNE_KEEP_RATIO));
         int keepTokens = Math.max(1, (int)(Math.max(1, tokenBudget) * PRUNE_KEEP_RATIO));
         Map<String, String> calls = callIndex(messages);
+        Map<String, String> toolNames = callNameIndex(messages);
         int seenChars = 0;
         int seenTokens = 0;
         int pruned = 0;
@@ -314,9 +315,11 @@ public final class ContextCompactor {
             seenTokens += tokens;
             // Only prune observations that the model has already seen. The newest tool result
             // is appended after the previous request and must survive until the next request.
+            // 激活的技能指引（use_skill）不参与第一层占位符清理，避免执行中途失活。
             if (i >= Math.min(observedThroughIndex, messages.size())
                 || (seenChars <= keepChars && seenTokens <= keepTokens) || length < PRUNE_MIN_CHARS
-                || message.content().startsWith(PRUNED_PREFIX) || isUnarchivedToolOutput(message)) {
+                || message.content().startsWith(PRUNED_PREFIX) || isUnarchivedToolOutput(message)
+                || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
             String target = calls.getOrDefault(message.toolCallId(), "工具");
@@ -413,6 +416,7 @@ public final class ContextCompactor {
     }
 
     public static int truncateLongToolOutputs(List<Message> messages, int observedThroughIndex) {
+        Map<String, String> toolNames = callNameIndex(messages);
         int changed = 0;
         for (int i = 0; i < Math.min(messages.size(), observedThroughIndex); i++) {
             Message message = messages.get(i);
@@ -421,7 +425,7 @@ public final class ContextCompactor {
             }
             String content = message.content();
             if (content.length() <= TRUNCATE_TRIGGER_CHARS || content.startsWith(PRUNED_PREFIX)
-                || isUnarchivedToolOutput(message)) {
+                || isUnarchivedToolOutput(message) || ToolNames.USE_SKILL.equals(toolNames.get(message.toolCallId()))) {
                 continue;
             }
             String trimmed = content.substring(0, TRUNCATE_HEAD_CHARS) + "\n" + TRUNCATE_MARK + "\n"
@@ -636,6 +640,17 @@ public final class ContextCompactor {
             total += messages.get(i).content().length();
         }
         return total;
+    }
+
+    /** callId → 工具名，用于判断 use_skill 等需保活的指令型工具输出。 */
+    private static Map<String, String> callNameIndex(List<Message> messages) {
+        Map<String, String> index = new HashMap<>();
+        for (Message message : messages) {
+            for (ToolCall call : message.toolCalls()) {
+                index.put(call.callId(), call.name());
+            }
+        }
+        return index;
     }
 
     /** callId → 「工具名 目标」，用于占位符里告诉模型这条输出原本是什么。 */

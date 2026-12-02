@@ -74,7 +74,15 @@ public final class MemoryStore {
     private static final String INDEX_HEADER = "# 记忆索引（由 Pilot 维护，需要详情时调用 read_memory）\n";
     private static final ConcurrentHashMap<Path, Object> ROOT_LOCKS = new ConcurrentHashMap<>();
 
-    public record Draft(String id, String type, String title, String note, String why, String date, String createdAt) {
+    public record Draft(String id, String type, String title, String note, String why, String date, String createdAt,
+        String scope) {
+        public Draft {
+            scope = scope == null || scope.isBlank() ? SCOPE_PROJECT : scope.strip().toLowerCase(Locale.ROOT);
+        }
+
+        public Draft(String id, String type, String title, String note, String why, String date, String createdAt) {
+            this(id, type, title, note, why, date, createdAt, SCOPE_PROJECT);
+        }
     }
 
     public record Entry(String slug, String scope, String type, String title, String description, String body,
@@ -159,27 +167,56 @@ public final class MemoryStore {
     }
 
     public Draft addDraft(Path workspace, MemoryType type, String title, String note, String why) {
+        String defaultScope = type == MemoryType.USER ? SCOPE_USER : SCOPE_PROJECT;
+        return addDraft(workspace, defaultScope, type, title, note, why);
+    }
+
+    public Draft addDraft(Path workspace, String scope, MemoryType type, String title, String note, String why) {
         synchronized (lock()) {
             MemoryType actualType = type == null ? MemoryType.FEEDBACK : type;
+            String actualScope = scope == null || scope.isBlank()
+                ? (actualType == MemoryType.USER ? SCOPE_USER : SCOPE_PROJECT) : validateScope(scope);
             String cleanNote = validateText(note, "记忆正文 note", MAX_NOTE_CHARS, true);
             String cleanWhy = validateOptionalText(why, "原因 why", MAX_WHY_CHARS, true);
             String cleanTitle = deriveTitle(title, cleanNote);
+            String normalizedCandidate = normalizeForDedup(cleanNote);
 
             Path dir = projectDir(workspace);
             Path file = dir.resolve(DRAFTS_FILE);
             List<Draft> drafts = new ArrayList<>(readDrafts(file));
             for (Draft existing : drafts) {
-                if (actualType.wire().equals(existing.type()) && cleanNote.equals(existing.note())) {
+                if (actualType.wire().equals(existing.type()) && actualScope.equals(existing.scope())
+                    && (cleanNote.equals(existing.note())
+                        || isNearDuplicate(normalizedCandidate, normalizeForDedup(existing.note())))) {
                     return existing;
                 }
             }
             String today = LocalDate.now().toString();
             Draft created = new Draft("mem_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
-                actualType.wire(), cleanTitle, cleanNote, cleanWhy, today, Instant.now().toString());
+                actualType.wire(), cleanTitle, cleanNote, cleanWhy, today, Instant.now().toString(), actualScope);
             drafts.add(created);
             writeJson(file, drafts);
             return created;
         }
+    }
+
+    private static String normalizeForDedup(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.toLowerCase(Locale.ROOT).replaceAll("[\\s\\p{Punct}，。、；：！？（）【】《》“”‘’]+", "");
+    }
+
+    private static boolean isNearDuplicate(String a, String b) {
+        if (a.isEmpty() || b.isEmpty()) {
+            return false;
+        }
+        if (a.equals(b)) {
+            return true;
+        }
+        int minLen = Math.min(a.length(), b.length());
+        int maxLen = Math.max(a.length(), b.length());
+        return minLen >= 10 && minLen * 100 >= maxLen * 85 && (a.contains(b) || b.contains(a));
     }
 
     public List<Draft> listDrafts(Path workspace) {
@@ -213,11 +250,11 @@ public final class MemoryStore {
             if (draftId == null || draftId.isBlank()) {
                 throw new IllegalArgumentException("缺少草稿 id");
             }
-            String targetScope = validateScope(scope);
             Path draftFile = projectDir(workspace).resolve(DRAFTS_FILE);
             List<Draft> drafts = new ArrayList<>(readDrafts(draftFile));
             Draft found = drafts.stream().filter(item -> draftId.equals(item.id())).findFirst()
                 .orElseThrow(() -> new NoSuchElementException("记忆草稿不存在：" + draftId));
+            String targetScope = scope == null || scope.isBlank() ? validateScope(found.scope()) : validateScope(scope);
 
             MemoryType type =
                 typeOverride != null ? typeOverride : MemoryType.parseOrDefault(found.type(), MemoryType.FEEDBACK);
@@ -952,14 +989,17 @@ public final class MemoryStore {
         }
         if (text.length() > MAX_INDEX_CHARS) {
             int end = MAX_INDEX_CHARS;
-            if (Character.isHighSurrogate(text.charAt(end - 1))) {
+            int lineBreak = text.lastIndexOf('\n', end);
+            if (lineBreak > MAX_INDEX_CHARS / 2) {
+                end = lineBreak;
+            } else if (Character.isHighSurrogate(text.charAt(end - 1))) {
                 end--;
             }
             text = text.substring(0, end);
             truncated = true;
         }
         if (truncated) {
-            text = text.stripTrailing() + "\n…（记忆索引超出上限，已截断）";
+            text = text.stripTrailing() + "\n…（记忆索引已截断，可用 read_memory 检索）";
         }
         return new IndexView(text, truncated, entryCount);
     }

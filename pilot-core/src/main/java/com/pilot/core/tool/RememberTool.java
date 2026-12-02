@@ -70,12 +70,18 @@ public final class RememberTool implements Tool, WritesFiles {
     @Override
     public Map<String, Object> parameters() {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("note", ToolSchemas.string("要沉淀的一条经验/决策/偏好/外部指针，一行以内；含时间必须用绝对日期 YYYY-MM-DD"));
+        properties.put("action", Map.of("type", "string", "enum", List.of("save", "update", "delete", "list"),
+            "description", "操作类型：save（默认，记入候选区）/ update（按 slug 更新已采纳记忆）/ delete（按 slug 删除过期或冲突记忆）/ list（列出现有记忆与草稿）"));
+        properties.put("note", ToolSchemas.string("要沉淀或更新的一条经验/决策/偏好/外部指针，一行以内；含时间必须用绝对日期 YYYY-MM-DD（save/update 必填）"));
         properties.put("type", Map.of("type", "string", "enum", List.of("user", "feedback", "project", "reference"),
             "description", "闭合分类：user(用户背景) / feedback(偏好与踩坑，默认) / project(项目决策) / reference(外部系统链接)"));
+        properties.put("scope",
+            Map.of("type", "string", "enum", List.of(MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER), "description",
+                "作用域：project（当前项目）或 user（跨项目个人偏好）；不填时 type=user 默认 user，其余默认 project"));
+        properties.put("slug", ToolSchemas.string("已采纳记忆的唯一标识 slug（action=update 或 delete 必填）"));
         properties.put("title", ToolSchemas.string("简短标题（可选，80 字以内）"));
         properties.put("why", ToolSchemas.string("为什么这样做或触发条件（可选，建议填写）"));
-        return ToolSchemas.object(properties, List.of("note"));
+        return ToolSchemas.object(properties, List.of());
     }
 
     /** 仍走写权限档位（READ_ONLY/plan 模式不可写，ASK 需审批）。 */
@@ -86,6 +92,21 @@ public final class RememberTool implements Tool, WritesFiles {
 
     @Override
     public String execute(Map<String, Object> args) {
+        String rawAction = ToolSupport.stringArg(args, "action");
+        String action = rawAction == null || rawAction.isBlank() ? "save" : rawAction.strip().toLowerCase();
+        String scope = ToolSupport.stringArg(args, "scope");
+        if ("list".equals(action)) {
+            return listMemories(scope);
+        }
+        if ("delete".equals(action)) {
+            return deleteMemory(ToolSupport.stringArg(args, "slug"), scope);
+        }
+        if ("update".equals(action)) {
+            return updateMemory(args, scope);
+        }
+        if (!"save".equals(action)) {
+            return "ERROR: 不支持的 action：" + action + "（仅支持 save / update / delete / list）";
+        }
         String note = ToolSupport.stringArg(args, "note");
         if (note == null || note.isBlank()) {
             return "ERROR: 缺少参数 note";
@@ -102,13 +123,95 @@ public final class RememberTool implements Tool, WritesFiles {
 
         if (store != null) {
             try {
-                MemoryStore.Draft draft = store.addDraft(workspace, type, title, note, why);
-                return "已记入外置候选区（" + draft.id() + "，分类 " + draft.type() + "，未改动工作区代码）。用户在「设置 → 记忆」审阅采纳后才会注入后续会话。";
+                MemoryStore.Draft draft = store.addDraft(workspace, scope, type, title, note, why);
+                return "已记入外置候选区（" + draft.id() + "，作用域 " + draft.scope() + "，分类 " + draft.type()
+                    + "，未改动工作区代码）。用户在「设置 → 记忆」审阅采纳后才会注入后续会话。";
             } catch (RuntimeException e) {
                 return "ERROR: " + e.getMessage();
             }
         }
         return writeLegacyDraft(type, note, why);
+    }
+
+    private String listMemories(String scope) {
+        if (store == null) {
+            return "当前为本地工作区草稿模式，仅支持追加候选条目，不支持结构化列出外置记忆。";
+        }
+        try {
+            StringBuilder out = new StringBuilder();
+            List<MemoryStore.Entry> entries = store.searchEntries(workspace, scope, null, null, 30);
+            if (entries.isEmpty()) {
+                out.append("已采纳记忆：无");
+            } else {
+                out.append("已采纳记忆（").append(entries.size()).append(" 条）：");
+                for (MemoryStore.Entry entry : entries) {
+                    out.append("\n- [").append(entry.slug()).append("] (").append(entry.scope()).append('/')
+                        .append(entry.type()).append(") ").append(entry.title());
+                }
+            }
+            List<MemoryStore.Draft> drafts = store.listDrafts(workspace);
+            if (!drafts.isEmpty()) {
+                out.append("\n待审阅草稿（").append(drafts.size()).append(" 条）：");
+                for (MemoryStore.Draft draft : drafts) {
+                    out.append("\n- [").append(draft.id()).append("] (").append(draft.scope()).append('/')
+                        .append(draft.type()).append(") ").append(draft.title());
+                }
+            }
+            return out.toString();
+        } catch (RuntimeException e) {
+            return "ERROR: " + e.getMessage();
+        }
+    }
+
+    private String updateMemory(Map<String, Object> args, String scope) {
+        if (store == null) {
+            return "ERROR: 当前为本地草稿模式，不支持按 slug 更新已采纳记忆";
+        }
+        String slug = ToolSupport.stringArg(args, "slug");
+        if (slug == null || slug.isBlank()) {
+            return "ERROR: action=update 缺少参数 slug";
+        }
+        String note = ToolSupport.stringArg(args, "note");
+        if (note == null || note.isBlank()) {
+            return "ERROR: action=update 缺少参数 note";
+        }
+        try {
+            var existing = store.readEntry(workspace, scope, slug.strip());
+            if (existing.isEmpty()) {
+                return "ERROR: 未找到可更新的记忆条目：" + slug.strip();
+            }
+            MemoryStore.Entry current = existing.get();
+            String rawType = ToolSupport.stringArg(args, "type");
+            MemoryType type = rawType == null || rawType.isBlank()
+                ? MemoryType.parseOrDefault(current.type(), MemoryType.FEEDBACK) : MemoryType.parse(rawType);
+            String title = ToolSupport.stringArg(args, "title");
+            String why = ToolSupport.stringArg(args, "why");
+            MemoryStore.Entry updated = store.saveEntry(workspace, current.scope(), current.slug(), type,
+                title == null || title.isBlank() ? current.title() : title, note, why);
+            return "已更新记忆条目 [" + updated.slug() + "]（作用域 " + updated.scope() + "，分类 " + updated.type() + "）。";
+        } catch (RuntimeException e) {
+            return "ERROR: " + e.getMessage();
+        }
+    }
+
+    private String deleteMemory(String slug, String scope) {
+        if (store == null) {
+            return "ERROR: 当前为本地草稿模式，不支持删除已采纳记忆";
+        }
+        if (slug == null || slug.isBlank()) {
+            return "ERROR: action=delete 缺少参数 slug";
+        }
+        try {
+            var existing = store.readEntry(workspace, scope, slug.strip());
+            if (existing.isEmpty()) {
+                return "ERROR: 未找到可删除的记忆条目：" + slug.strip();
+            }
+            MemoryStore.Entry current = existing.get();
+            store.deleteEntry(workspace, current.scope(), current.slug());
+            return "已删除过期记忆条目 [" + current.slug() + "]（作用域 " + current.scope() + "）。";
+        } catch (RuntimeException e) {
+            return "ERROR: " + e.getMessage();
+        }
     }
 
     @Override

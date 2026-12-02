@@ -192,6 +192,27 @@ class SkillCatalogTest {
     }
 
     @Test
+    void allowsUnderscoreSkillNamesAndSymlinkedSkillDirectories() throws IOException {
+        Path realStore = Files.createDirectories(dir.resolve("store"));
+        Path target = write(realStore, "can_stu", "---\ndescription: 画图技能\ncommand: /can_stu\n", "画图指引");
+        Files.writeString(target.resolve("guide.md"), "参考说明");
+
+        Path root = Files.createDirectories(dir.resolve("skills"));
+        Path link = root.resolve("can_stu");
+        try {
+            Files.createSymbolicLink(link, target);
+        } catch (IOException | UnsupportedOperationException e) {
+            Assumptions.assumeTrue(false, "本机不支持创建符号链接");
+            return;
+        }
+        var catalog = SkillCatalog.scan(roots(root, dir.resolve("missing-user")));
+        var skill = catalog.find("can_stu").orElseThrow();
+        assertEquals("/can_stu", skill.manifest().command());
+        assertEquals(List.of("guide.md"), skill.files());
+        assertEquals("参考说明", catalog.readFile(skill, "guide.md"));
+    }
+
+    @Test
     void emptyAndMissingRootsYieldEmptyCatalog() {
         assertTrue(SkillCatalog.scan(List.of()).list().isEmpty());
         assertTrue(

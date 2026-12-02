@@ -193,6 +193,35 @@ class ToolRegistryTest {
         assertTrue(registry.unavailable().get("browser").contains("boom"));
     }
 
+    @Test
+    void enableToolsChecksAvailabilitySupportsDynamicDeferredAndQueryDiscovery() {
+        registry.register(tool("read_file", "读文件"));
+        registry.register(tool("mcp_call", "调用 MCP 工具", Availability.unavailable("尚未配置 .mcp.json")));
+        registry.registerDeferred(tool("mcp_linear_search", "搜索 Linear 工单与任务"));
+        EnableToolsTool enableTool = new EnableToolsTool(registry);
+
+        // 未启用前不暴露给模型
+        assertEquals(List.of("read_file"), registry.definitions().stream().map(ToolDefinition::name).toList());
+
+        // 关键词发现
+        String found = enableTool.execute(Map.of("query", "linear"));
+        assertTrue(found.contains("mcp_linear_search"), found);
+
+        // 不可用工具绝不误报“已打开”
+        String unavailableResp = enableTool.execute(Map.of("names", List.of("mcp_call")));
+        assertFalse(unavailableResp.contains("已打开：mcp_call"), unavailableResp);
+        assertTrue(unavailableResp.contains("当前不可用，未打开"), unavailableResp);
+        assertTrue(unavailableResp.contains("尚未配置 .mcp.json"), unavailableResp);
+        assertTrue(registry.enabledDeferredTools().isEmpty());
+
+        // 打开动态延迟工具
+        String okResp = enableTool.execute(Map.of("names", List.of("mcp_linear_search", "nonexistent_tool")));
+        assertTrue(okResp.contains("已打开：mcp_linear_search"), okResp);
+        assertTrue(okResp.contains("未找到以下工具：nonexistent_tool"), okResp);
+        assertEquals(List.of("read_file", "mcp_linear_search"),
+            registry.definitions().stream().map(ToolDefinition::name).toList());
+    }
+
     private static Tool tool(String name, String description, Availability availability) {
         return new Tool() {
             public String name() {

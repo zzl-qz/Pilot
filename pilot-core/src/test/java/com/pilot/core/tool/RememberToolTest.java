@@ -99,4 +99,35 @@ class RememberToolTest {
         String badType = external.execute(Map.of("note", "测试", "type", "unknown"));
         assertTrue(badType.startsWith("ERROR:"), badType);
     }
+
+    @Test
+    void supportsScopeNearDedupAndUpdateDeleteListLifecycle() {
+        MemoryStore store = new MemoryStore(workspace.resolve(".external-data/memory-life"));
+        RememberTool external = new RememberTool(store, workspace);
+
+        String savedUser =
+            external.execute(Map.of("note", "Prefer concise Chinese replies.", "type", "user", "title", "语言偏好"));
+        assertTrue(savedUser.contains("作用域 user"), savedUser);
+        // 近似重复草稿不应重复新增
+        external.execute(Map.of("note", "prefer concise chinese replies", "type", "user"));
+        assertEquals(1, store.listDrafts(workspace).size());
+        assertEquals(MemoryStore.SCOPE_USER, store.listDrafts(workspace).getFirst().scope());
+
+        MemoryStore.Entry approved =
+            store.approveDraft(workspace, store.listDrafts(workspace).getFirst().id(), null, null, null, null, null);
+        assertEquals(MemoryStore.SCOPE_USER, approved.scope());
+
+        String listed = external.execute(Map.of("action", "list"));
+        assertTrue(listed.contains(approved.slug()), listed);
+
+        String updated = external.execute(Map.of("action", "update", "slug", approved.slug(), "note",
+            "Always reply concisely in Chinese with code links."));
+        assertTrue(updated.contains("已更新记忆条目"), updated);
+        assertTrue(store.readEntry(workspace, MemoryStore.SCOPE_USER, approved.slug()).orElseThrow().body()
+            .contains("code links"));
+
+        String deleted = external.execute(Map.of("action", "delete", "slug", approved.slug()));
+        assertTrue(deleted.contains("已删除过期记忆条目"), deleted);
+        assertTrue(store.readEntry(workspace, MemoryStore.SCOPE_USER, approved.slug()).isEmpty());
+    }
 }

@@ -71,6 +71,21 @@ class SkillsApiTest {
             .andExpect(jsonPath("$.userRoot").isNotEmpty());
     }
 
+    @Test
+    void discoversClaudeAndAgentsSkillsWithPilotShadowingPriority() throws Exception {
+        Path claudeSkill = Files.createDirectories(workspace.resolve(".claude/skills/deploy_check"));
+        Files.writeString(claudeSkill.resolve("SKILL.md"), "---\ndescription: Claude 生态技能\n---\n来自 claude");
+        Path agentsShared = Files.createDirectories(workspace.resolve(".agents/skills/shared_rule"));
+        Files.writeString(agentsShared.resolve("SKILL.md"), "---\ndescription: Agents 版本\n---\n来自 agents");
+        Path pilotShared = Files.createDirectories(workspace.resolve(".pilot/skills/shared_rule"));
+        Files.writeString(pilotShared.resolve("SKILL.md"), "---\ndescription: Pilot 优先版本\n---\n来自 pilot");
+
+        String session = sessions.createSession("多生态技能", workspace.toString()).id();
+        mvc.perform(get("/api/skills").param("sessionId", session)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.available[?(@.name == 'deploy_check')].description").value("Claude 生态技能"))
+            .andExpect(jsonPath("$.available[?(@.name == 'shared_rule')].description").value("Pilot 优先版本"));
+    }
+
     private void writeSkill(String name, String description, String command) throws Exception {
         Path dir = Files.createDirectories(workspace.resolve(".pilot/skills").resolve(name));
         Files.writeString(dir.resolve("SKILL.md"), "---\nname: " + name + "\ndescription: " + description

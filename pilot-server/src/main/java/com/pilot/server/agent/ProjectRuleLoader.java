@@ -10,10 +10,14 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.permission.PermissionRules;
@@ -29,6 +33,9 @@ final class ProjectRuleLoader {
     private static final List<String> MEMORY_NAMES = List.of("MEMORY.md");
     private static final int MAX_MEMORY_CHARS = 4_000;
     private static final int MAX_CACHED_RULES = 256;
+    private static final int MAX_IMPORT_DEPTH = 3;
+    private static final Pattern IMPORT_DIRECTIVE =
+        Pattern.compile("^@import\\s+([^\\s]+)$|^@([A-Za-z0-9._/-]+\\.(?:md|txt))$");
     private static final ConcurrentHashMap<Path, CachedRule> RULE_CACHE = new ConcurrentHashMap<>();
 
     private record CachedRule(FileTime modified, long size, String content, List<String> globs) {
@@ -41,7 +48,8 @@ final class ProjectRuleLoader {
         if (workspace == null) {
             return "";
         }
-        Path file = ProjectRulesFile.path(workspace);
+        Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
+        Path file = ProjectRulesFile.path(normalizedWorkspace);
         ProjectRulesFile.Preview preview;
         try {
             preview = ProjectRulesFile.read(file);
@@ -52,50 +60,170 @@ final class ProjectRuleLoader {
         String text = preview.text().strip();
         String base = "";
         if (!text.isEmpty()) {
+            Set<Path> visited = new LinkedHashSet<>();
+            visited.add(file.toAbsolutePath().normalize());
+            text = expandImports(normalizedWorkspace, file.getParent(), text, ProjectRulesFile.MAX_CHARS, 0, visited);
             if (preview.truncated()) {
                 text += "\n…（约定文件过长，已截断）";
             }
             base = prompts.render("system/project-rules", Map.of("source", file.toString(), "rules", text)).strip();
         }
-        return join(base, scoped(workspace, List.of(), prompts, false));
+        return join(base, scoped(normalizedWorkspace, List.of(), prompts, false));
     }
 
-    /** 有 globs 的规则只在本次碰到匹配路径时返回。无 globs 的规则由 {@link #load} 放入基础约定。 */
+    /** 有 globs 的规则及触及路径对应的 Monorepo 子目录 AGENTS.md 只在本次碰到匹配路径时返回。无 globs 的规则由 {@link #load} 放入基础约定。 */
     static String scoped(Path workspace, List<String> touched, PromptLibrary prompts) {
         return scoped(workspace, touched, prompts, true);
     }
 
     private static String scoped(Path workspace, List<String> touched, PromptLibrary prompts, boolean matchedOnly) {
-        Path dir = workspace.resolve(".pilot").resolve("rules");
-        if (!Files.isDirectory(dir)) {
+        if (workspace == null) {
             return "";
         }
+        Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
         StringBuilder out = new StringBuilder();
         int total = 0;
-        try (var files = Files.list(dir)) {
-            for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".md")).sorted().toList()) {
-                CachedRule rule = loadScopedRule(file);
+        Path dir = normalizedWorkspace.resolve(".pilot").resolve("rules");
+        if (Files.isDirectory(dir)) {
+            try (var files = Files.list(dir)) {
+                for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".md")).sorted()
+                    .toList()) {
+                    CachedRule rule = loadScopedRule(file);
+                    if (rule == null || rule.content().isEmpty()) {
+                        continue;
+                    }
+                    boolean matched = rule.globs().isEmpty() ? !matchedOnly : matches(rule.globs(), touched);
+                    if (!matched) {
+                        continue;
+                    }
+                    total = appendRuleBody(out, normalizedWorkspace, file, rule.content(), total);
+                    if (total >= 12_000) {
+                        break;
+                    }
+                }
+            } catch (IOException ignored) {
+                // 目录不可读时不阻断子目录 AGENTS.md 加载
+            }
+        }
+        if (matchedOnly && total < 12_000 && touched != null && !touched.isEmpty()) {
+            for (Path subAgents : discoverSubdirAgents(normalizedWorkspace, touched)) {
+                CachedRule rule = loadScopedRule(subAgents);
                 if (rule == null || rule.content().isEmpty()) {
                     continue;
                 }
-                boolean matched = rule.globs().isEmpty() ? !matchedOnly : matches(rule.globs(), touched);
-                if (!matched) {
-                    continue;
-                }
+                String rel = normalizedWorkspace.relativize(subAgents).toString().replace('\\', '/');
+                String labeled = "<!-- " + rel + " -->\n" + rule.content();
+                total = appendRuleBody(out, normalizedWorkspace, subAgents, labeled, total);
                 if (total >= 12_000) {
-                    out.append("\n…（规则总长度已截断）");
                     break;
                 }
-                int room = Math.min(4_000, 12_000 - total);
-                String content = rule.content();
-                String body = content.length() > room ? content.substring(0, room) + "\n…（规则文件过长，已截断）" : content;
-                out.append("\n\n").append(body);
-                total += body.length();
             }
-        } catch (IOException ignored) {
-            return "";
         }
         return out.toString().strip();
+    }
+
+    private static int appendRuleBody(StringBuilder out, Path workspace, Path file, String rawContent, int total) {
+        if (total >= 12_000) {
+            out.append("\n…（规则总长度已截断）");
+            return total;
+        }
+        int room = Math.min(4_000, 12_000 - total);
+        Set<Path> visited = new LinkedHashSet<>();
+        visited.add(file.toAbsolutePath().normalize());
+        String expanded = expandImports(workspace, file.getParent(), rawContent, room, 0, visited);
+        String body = expanded.length() > room ? expanded.substring(0, room) + "\n…（规则文件过长，已截断）" : expanded;
+        out.append("\n\n").append(body);
+        return total + body.length();
+    }
+
+    /** 按触及路径收集严格位于工作区子目录下的 AGENTS.md（自上而下，不含已全局加载的根目录 AGENTS.md）。 */
+    private static List<Path> discoverSubdirAgents(Path workspace, List<String> touched) {
+        LinkedHashSet<Path> candidates = new LinkedHashSet<>();
+        for (String raw : touched) {
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            String clean = raw.strip().replace('\\', '/');
+            while (clean.startsWith("./")) {
+                clean = clean.substring(2);
+            }
+            if (clean.isEmpty() || clean.startsWith("/") || clean.contains("..")) {
+                continue;
+            }
+            Path resolved = workspace.resolve(clean).normalize();
+            if (!resolved.startsWith(workspace) || resolved.equals(workspace)) {
+                continue;
+            }
+            Path dir = Files.isDirectory(resolved, LinkOption.NOFOLLOW_LINKS) ? resolved : resolved.getParent();
+            List<Path> chain = new ArrayList<>();
+            while (dir != null && dir.startsWith(workspace) && !dir.equals(workspace)) {
+                Path agents = dir.resolve("AGENTS.md");
+                if (!Files.isSymbolicLink(agents) && Files.isRegularFile(agents, LinkOption.NOFOLLOW_LINKS)) {
+                    chain.add(agents);
+                }
+                dir = dir.getParent();
+            }
+            Collections.reverse(chain);
+            candidates.addAll(chain);
+        }
+        return List.copyOf(candidates);
+    }
+
+    /** 展开规则中的 {@code @import rel/path.md} 或独立行 {@code @rel/path.md}，严格限域在工作区内并防环与限深。 */
+    private static String expandImports(Path workspace, Path baseDir, String content, int maxChars, int depth,
+        Set<Path> visited) {
+        if (content == null || content.isEmpty() || depth >= MAX_IMPORT_DEPTH || baseDir == null) {
+            return content == null ? "" : content;
+        }
+        Path realWorkspace;
+        try {
+            realWorkspace = workspace.toRealPath();
+        } catch (IOException ignored) {
+            realWorkspace = workspace.toAbsolutePath().normalize();
+        }
+        StringBuilder out = new StringBuilder();
+        String[] lines = content.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
+        for (int i = 0; i < lines.length; i++) {
+            if (i > 0) {
+                out.append('\n');
+            }
+            String line = lines[i];
+            Matcher matcher = IMPORT_DIRECTIVE.matcher(line.strip());
+            if (!matcher.matches()) {
+                out.append(line);
+                continue;
+            }
+            String rawRef = matcher.group(1) != null ? matcher.group(1) : matcher.group(2);
+            String ref = stripQuotes(rawRef).replace('\\', '/');
+            if (ref.isEmpty() || ref.startsWith("/") || ref.contains(":")) {
+                out.append(line);
+                continue;
+            }
+            Path target = baseDir.resolve(ref).normalize();
+            if (!target.startsWith(workspace) || Files.isSymbolicLink(target)
+                || !Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            Path realTarget;
+            try {
+                realTarget = target.toRealPath();
+            } catch (IOException ignored) {
+                continue;
+            }
+            if (!realTarget.startsWith(realWorkspace) || !visited.add(realTarget)) {
+                continue;
+            }
+            int remaining = maxChars - out.length();
+            if (remaining <= 64) {
+                out.append("…（引用约定超出长度上限，已省略）");
+                break;
+            }
+            String imported = readLimited(realTarget, Math.min(remaining, 4_000));
+            if (!imported.isEmpty()) {
+                out.append(expandImports(workspace, realTarget.getParent(), imported, remaining, depth + 1, visited));
+            }
+        }
+        return out.toString();
     }
 
     private static CachedRule loadScopedRule(Path file) {
