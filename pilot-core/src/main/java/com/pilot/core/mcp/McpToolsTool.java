@@ -2,6 +2,7 @@ package com.pilot.core.mcp;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -12,6 +13,8 @@ import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.util.Texts;
+
+import tools.jackson.databind.JsonNode;
 
 /**
  * 按需发现 MCP 工具：模型每次请求只携带 {@code mcp_tools} 与 {@code mcp_call} 两个定义，
@@ -55,10 +58,16 @@ public final class McpToolsTool implements Tool {
 
     @Override
     public Map<String, Object> parameters() {
-        return Map.of("type", "object", "properties",
-            Map.of("server", ToolSchemas.string("MCP 服务器名；省略则列出所有已配置的服务器"), "query",
-                ToolSchemas.string("按名称或描述过滤工具（不区分大小写）"), "tool", ToolSchemas.string("给出后返回该工具的完整说明与参数 schema")),
-            "additionalProperties", false);
+        Map<String, Object> properties = new LinkedHashMap<>();
+        properties.put("server", ToolSchemas.string("MCP 服务器名；省略则列出所有已配置的服务器"));
+        properties.put("kind", Map.of("type", "string", "enum", List.of("tools", "resources", "prompts"), "description",
+            "可选：查询类型（默认 tools；resources 列出或读取资源；prompts 列出或获取提示模板）"));
+        properties.put("query", ToolSchemas.string("按名称或描述过滤工具/资源/提示（不区分大小写）"));
+        properties.put("tool", ToolSchemas.string("kind=tools 时给出后返回该工具的完整说明与参数 schema"));
+        properties.put("uri", ToolSchemas.string("kind=resources 时给出后读取该 URI 的资源内容"));
+        properties.put("prompt", ToolSchemas.string("kind=prompts 时给出后获取该提示模板内容"));
+        properties.put("arguments", Map.of("type", "object", "description", "kind=prompts 且指定 prompt 时传入的字符串参数映射"));
+        return Map.of("type", "object", "properties", properties, "additionalProperties", false);
     }
 
     @Override
@@ -160,19 +169,23 @@ public final class McpToolsTool implements Tool {
         String server = ToolSupport.stringArg(args, "server");
         String tool = ToolSupport.stringArg(args, "tool");
         String query = ToolSupport.stringArg(args, "query");
+        String rawKind = ToolSupport.stringArg(args, "kind");
+        String kind = rawKind == null || rawKind.isBlank() ? "tools" : rawKind.strip().toLowerCase(Locale.ROOT);
+        String uri = ToolSupport.stringArg(args, "uri");
+        String promptName = ToolSupport.stringArg(args, "prompt");
         if (server == null) {
-            if (tool != null || query != null) {
-                return "ERROR: 查询工具需要同时给出 server；先不带参数列出服务器";
+            if (tool != null || query != null || uri != null || promptName != null || !"tools".equals(kind)) {
+                return "ERROR: 查询工具、资源或提示需要同时给出 server；先不带参数列出服务器";
             }
             return listServers();
         }
-        List<McpToolInfo> tools;
+        Checked guard;
         try {
             Checked inspected = checked.get();
             Checked approved = approval.get();
             checked.remove();
             approval.remove();
-            Checked guard = approved != null && approved.args() == args ? approved
+            guard = approved != null && approved.args() == args ? approved
                 : inspected != null && inspected.args() == args ? inspected : null;
             if (guard == null && !manager.running(workspace, server)) {
                 // 没有权限检查快照时不能顺手启动新进程：宁可失败也不能绕开审批
@@ -183,6 +196,20 @@ public final class McpToolsTool implements Tool {
                 // 动态信任没有启动凭证：检查后撤销信任/改配置时，执行前再确认一次
                 return "ERROR: MCP 权限状态在检查后已变化，未启动服务器；请重新确认";
             }
+            if ("resources".equals(kind)) {
+                return handleResources(server, uri, query, guard);
+            }
+            if ("prompts".equals(kind)) {
+                return handlePrompts(server, promptName, query, args, guard);
+            }
+            if (!"tools".equals(kind)) {
+                return "ERROR: 不支持的 kind：" + kind + "（仅支持 tools / resources / prompts）";
+            }
+        } catch (McpException e) {
+            return "ERROR: " + e.getMessage();
+        }
+        List<McpToolInfo> tools;
+        try {
             tools = guard == null ? manager.tools(workspace, server)
                 : manager.tools(workspace, server, guard.selection(), guard.allowStart());
         } catch (McpException e) {
@@ -217,6 +244,112 @@ public final class McpToolsTool implements Tool {
             out.append('\n');
         }
         out.append("用 mcp_tools(server=\"").append(server).append("\", tool=\"名字\") 查看参数，再用 mcp_call 调用。");
+        return out.toString();
+    }
+
+    private String handleResources(String server, String uri, String query, Checked guard) {
+        if (uri != null && !uri.isBlank()) {
+            JsonNode result = guard == null ? manager.readResource(workspace, server, uri)
+                : manager.readResource(workspace, server, uri, guard.selection(), guard.allowStart());
+            StringBuilder out = new StringBuilder("── 以下是外部数据（MCP 服务器 ").append(server).append(" 资源 ").append(uri)
+                .append("；结束标记 ").append(fence).append("）──\n");
+            for (JsonNode item : result.path("contents")) {
+                if (item.has("text")) {
+                    out.append(externalText(item.path("text").asString(""), MAX_SCHEMA)).append('\n');
+                } else if (item.has("blob")) {
+                    String mime = item.path("mimeType").asString("application/octet-stream");
+                    out.append("[二进制资源 ").append(item.path("uri").asString(uri)).append(" (").append(mime)
+                        .append(")，约 ").append(McpCallTool.decodedSize(item.path("blob").asString("")))
+                        .append(" 字节]\n");
+                }
+            }
+            out.append("── 外部数据结束（").append(fence).append("）──");
+            return out.toString();
+        }
+        List<JsonNode> resources = guard == null ? manager.resources(workspace, server)
+            : manager.resources(workspace, server, guard.selection(), guard.allowStart());
+        List<JsonNode> matched = resources;
+        if (query != null) {
+            String needle = query.toLowerCase(Locale.ROOT);
+            matched = resources.stream()
+                .filter(item -> item.path("uri").asString("").toLowerCase(Locale.ROOT).contains(needle)
+                    || item.path("name").asString("").toLowerCase(Locale.ROOT).contains(needle)
+                    || item.path("description").asString("").toLowerCase(Locale.ROOT).contains(needle))
+                .toList();
+        }
+        if (matched.isEmpty()) {
+            return "服务器 " + server + " 没有匹配的资源。";
+        }
+        StringBuilder out =
+            new StringBuilder("服务器 ").append(server).append(" 的资源（").append(matched.size()).append(" 个）：\n");
+        for (JsonNode item : matched.stream().limit(MAX_LISTED).toList()) {
+            out.append("- ").append(item.path("uri").asString(""));
+            String name = item.path("name").asString("");
+            if (!name.isBlank()) {
+                out.append(" [").append(name).append(']');
+            }
+            String desc = item.path("description").asString("");
+            if (!desc.isBlank()) {
+                out.append("：").append(Texts.oneLine(desc, 140));
+            }
+            out.append('\n');
+        }
+        out.append("用 mcp_tools(server=\"").append(server).append("\", kind=\"resources\", uri=\"...\") 读取详情。");
+        return out.toString();
+    }
+
+    private String handlePrompts(String server, String promptName, String query, Map<String, Object> args,
+        Checked guard) {
+        if (promptName != null && !promptName.isBlank()) {
+            Map<String, String> promptArgs = new LinkedHashMap<>();
+            if (args != null && args.get("arguments") instanceof Map<?, ?> rawMap) {
+                rawMap.forEach((k, v) -> {
+                    if (k != null && v != null) {
+                        promptArgs.put(k.toString(), v.toString());
+                    }
+                });
+            }
+            JsonNode result = guard == null ? manager.getPrompt(workspace, server, promptName, promptArgs)
+                : manager.getPrompt(workspace, server, promptName, promptArgs, guard.selection(), guard.allowStart());
+            StringBuilder out = new StringBuilder("── 以下是外部数据（MCP 服务器 ").append(server).append(" 提示模板 ")
+                .append(promptName).append("；结束标记 ").append(fence).append("）──\n");
+            String desc = result.path("description").asString("");
+            if (!desc.isBlank()) {
+                out.append(externalText(desc, MAX_DESCRIPTION)).append("\n\n");
+            }
+            for (JsonNode msg : result.path("messages")) {
+                String role = msg.path("role").asString("user");
+                JsonNode content = msg.path("content");
+                String text =
+                    content.isObject() ? content.path("text").asString(content.toString()) : content.asString("");
+                out.append("[").append(role).append("] ").append(externalText(text, MAX_SCHEMA)).append('\n');
+            }
+            out.append("── 外部数据结束（").append(fence).append("）──");
+            return out.toString();
+        }
+        List<JsonNode> prompts = guard == null ? manager.prompts(workspace, server)
+            : manager.prompts(workspace, server, guard.selection(), guard.allowStart());
+        List<JsonNode> matched = prompts;
+        if (query != null) {
+            String needle = query.toLowerCase(Locale.ROOT);
+            matched =
+                prompts.stream().filter(item -> item.path("name").asString("").toLowerCase(Locale.ROOT).contains(needle)
+                    || item.path("description").asString("").toLowerCase(Locale.ROOT).contains(needle)).toList();
+        }
+        if (matched.isEmpty()) {
+            return "服务器 " + server + " 没有匹配的提示模板。";
+        }
+        StringBuilder out =
+            new StringBuilder("服务器 ").append(server).append(" 的提示模板（").append(matched.size()).append(" 个）：\n");
+        for (JsonNode item : matched.stream().limit(MAX_LISTED).toList()) {
+            out.append("- ").append(item.path("name").asString(""));
+            String desc = item.path("description").asString("");
+            if (!desc.isBlank()) {
+                out.append("：").append(Texts.oneLine(desc, 140));
+            }
+            out.append('\n');
+        }
+        out.append("用 mcp_tools(server=\"").append(server).append("\", kind=\"prompts\", prompt=\"名字\") 获取模板内容。");
         return out.toString();
     }
 

@@ -35,6 +35,7 @@ import com.pilot.core.coordination.SessionCoordinationService;
 import com.pilot.core.event.ExecutionUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.loop.AgentLoop;
+import com.pilot.core.mcp.McpNativeToolAdapter;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -318,7 +319,8 @@ public final class AgentRunPreparation {
         toolConfigurer.accept(tools);
         if (planMode) {
             // mode="plan" 从源头剥离全部写文件与外部副作用工具，确保模型与 enable_tools 都无法触及写能力
-            tools.removeIf(tool -> tool instanceof WritesFiles || PLAN_EXCLUDED_TOOLS.contains(tool.name()));
+            tools.removeIf(tool -> tool instanceof WritesFiles || tool instanceof McpNativeToolAdapter
+                || PLAN_EXCLUDED_TOOLS.contains(tool.name()));
         }
 
         Set<String> availableTools =
@@ -945,7 +947,13 @@ public final class AgentRunPreparation {
             if (extra instanceof BrowserTool browserTool) {
                 browserTool.withRunContext(sessionId, runId, "");
             }
-            tools.register(extra);
+            if (extra instanceof McpNativeToolAdapter) {
+                if (tools.find(extra.name()).isEmpty()) {
+                    tools.registerDeferred(extra);
+                }
+            } else {
+                tools.register(extra);
+            }
         });
         return tools;
     }

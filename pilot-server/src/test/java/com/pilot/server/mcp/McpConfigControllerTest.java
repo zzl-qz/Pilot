@@ -252,11 +252,11 @@ class McpConfigControllerTest {
                 "{\"remote\": {\"type\": \"http\", \"url\": \"ftp://example.com\"}}")));
         assertEquals(HttpStatus.BAD_REQUEST, badUrl.getStatusCode());
         assertTrue(badUrl.getReason().contains("http/https"), badUrl.getReason());
-        ResponseStatusException disabled =
+        ResponseStatusException unknownField =
             assertThrows(ResponseStatusException.class, () -> controller.importServers(sessionId,
-                new McpConfigController.ImportRequest("{\"off\": {\"command\": \"node\", \"disabled\": true}}")));
-        assertEquals(HttpStatus.BAD_REQUEST, disabled.getStatusCode());
-        assertTrue(disabled.getReason().contains("不允许导入"), disabled.getReason());
+                new McpConfigController.ImportRequest("{\"off\": {\"command\": \"node\", \"unknownFlag\": true}}")));
+        assertEquals(HttpStatus.BAD_REQUEST, unknownField.getStatusCode());
+        assertTrue(unknownField.getReason().contains("不允许导入"), unknownField.getReason());
         ResponseStatusException noCommand = assertThrows(ResponseStatusException.class, () -> controller
             .importServers(sessionId, new McpConfigController.ImportRequest("{\"bare\": {\"args\": [\"-y\"]}}")));
         assertEquals(HttpStatus.BAD_REQUEST, noCommand.getStatusCode());
@@ -425,6 +425,20 @@ class McpConfigControllerTest {
         assertTrue(failure.getReason().contains("pilotPermissions"), failure.getReason());
         // 整批不写入
         assertTrue(manager.servers(workspace).get("evil") == null);
+    }
+
+    @Test
+    void importAcceptsBooleanDisabledFieldAndRejectsNonBoolean() throws IOException {
+        controller.importServers(sessionId, new McpConfigController.ImportRequest(
+            "{\"paused\": {\"command\": \"npx\", \"args\": [\"-y\", \"demo\"], \"disabled\": true}}"));
+        McpServerConfig paused = manager.servers(workspace).get("paused");
+        assertFalse(paused.usable());
+        assertEquals("已禁用", paused.unsupported());
+
+        ResponseStatusException bad =
+            assertThrows(ResponseStatusException.class, () -> controller.importServers(sessionId,
+                new McpConfigController.ImportRequest("{\"bad\": {\"command\": \"npx\", \"disabled\": \"yes\"}}")));
+        assertEquals(HttpStatus.BAD_REQUEST, bad.getStatusCode());
     }
 
     @Test

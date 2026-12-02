@@ -55,7 +55,8 @@ import tools.jackson.databind.node.ObjectNode;
 @RequestMapping("/api/sessions/{id}/mcp/servers")
 public class McpConfigController {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
-    private static final Set<String> IMPORT_FIELDS = Set.of("command", "args", "env", "type", "url", "headers");
+    private static final Set<String> IMPORT_FIELDS =
+        Set.of("command", "args", "env", "type", "url", "headers", "disabled");
     private static final Set<String> REMOTE_TYPES =
         Set.of("http", "streamable-http", "streamable_http", "streamablehttp", "sse");
     /** 与 McpToolsTool.MAX_LISTED 同一展示口径。 */
@@ -353,13 +354,21 @@ public class McpConfigController {
         }
     }
 
-    /** 导入白名单：接受 stdio（command/args/env）与远程 HTTP/SSE（url/headers/type），拒绝本地授权字段与未知字段。 */
+    /** 导入白名单：接受 stdio（command/args/env）与远程 HTTP/SSE（url/headers/type）及 disabled，拒绝本地授权字段与未知字段。 */
     private ObjectNode sanitizeImport(String name, JsonNode entry) {
         for (String field : entry.propertyNames()) {
             if (!IMPORT_FIELDS.contains(field)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 含不允许导入的字段 " + field
-                    + "；只支持 command/args/env/url/headers/type，pilotPermissions 等本地授权请手动配置");
+                    + "；只支持 command/args/env/url/headers/type/disabled，pilotPermissions 等本地授权请手动配置");
             }
+        }
+        JsonNode disabledNode = entry.path("disabled");
+        Boolean disabled = null;
+        if (!disabledNode.isMissingNode()) {
+            if (!disabledNode.isBoolean()) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 disabled 必须是布尔值");
+            }
+            disabled = disabledNode.asBoolean();
         }
         JsonNode typeNode = entry.path("type");
         String type = "";
@@ -394,6 +403,9 @@ public class McpConfigController {
                 validateJsonStringMap(name, "headers", headers);
                 clean.set("headers", headers.deepCopy());
             }
+            if (disabled != null) {
+                clean.put("disabled", disabled);
+            }
             return clean;
         }
         if (!commandNode.isTextual() || commandNode.asString("").strip().isEmpty()) {
@@ -421,6 +433,9 @@ public class McpConfigController {
         }
         if ("stdio".equals(type)) {
             clean.put("type", "stdio");
+        }
+        if (disabled != null) {
+            clean.put("disabled", disabled);
         }
         return clean;
     }

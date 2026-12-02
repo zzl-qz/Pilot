@@ -10,6 +10,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.pilot.core.util.FileTrees;
@@ -39,6 +40,7 @@ public final class McpManager implements AutoCloseable {
     private final Path logDir;
     private final Supplier<String> extraPath;
     private final McpTrustStore trustStore;
+    private final Function<String, String> envLookup;
     private final Map<String, McpClient> clients = new ConcurrentHashMap<>();
     private final Map<String, Object> clientLocks = new ConcurrentHashMap<>();
     private final Map<String, String> failures = new ConcurrentHashMap<>();
@@ -60,11 +62,17 @@ public final class McpManager implements AutoCloseable {
      */
     public McpManager(ObjectMapper mapper, Path userConfig, Path logDir, Supplier<String> extraPath,
         McpTrustStore trustStore) {
+        this(mapper, userConfig, logDir, extraPath, trustStore, System::getenv);
+    }
+
+    McpManager(ObjectMapper mapper, Path userConfig, Path logDir, Supplier<String> extraPath, McpTrustStore trustStore,
+        Function<String, String> envLookup) {
         this.mapper = mapper;
         this.userConfig = userConfig;
         this.logDir = logDir;
         this.extraPath = extraPath == null ? () -> "" : extraPath;
         this.trustStore = trustStore;
+        this.envLookup = envLookup == null ? System::getenv : envLookup;
     }
 
     /** 某个工作区当前配置的全部服务器（按名字排序）。配置文件每次现读；已启动进程的启动配置变化须重启服务。 */
@@ -85,11 +93,21 @@ public final class McpManager implements AutoCloseable {
     }
 
     Selection selection(Path workspace, String server) {
-        Map<String, McpServerConfig> configs = servers(workspace);
-        McpServerConfig config = configs.get(server);
-        if (configs.values().stream()
-            .anyMatch(value -> value.unsupported() != null && value.unsupported().startsWith("配置文件无法解析"))) {
+        Map<String, McpServerConfig> userConfigs = userConfig == null ? Map.of() : load(userConfig);
+        Map<String, McpServerConfig> workspaceConfigs = load(workspace.resolve(".mcp.json"));
+        boolean workspaceBroken = hasParseFailure(workspaceConfigs);
+        boolean userBroken = hasParseFailure(userConfigs);
+        McpServerConfig config;
+        if (workspaceBroken) {
+            // 工作区配置可覆盖或禁用用户级同名条目；工作区 .mcp.json 损坏时必须对全部条目 fail-closed。
             config = new McpServerConfig(server, null, List.of(), Map.of(), "配置文件无法解析，请先修复后再发现工具");
+        } else if (workspaceConfigs.containsKey(server)) {
+            // 工作区合法条目不受用户级配置语法错误波及。
+            config = workspaceConfigs.get(server);
+        } else if (userBroken) {
+            config = new McpServerConfig(server, null, List.of(), Map.of(), "用户级配置文件无法解析，请先修复后再发现工具");
+        } else {
+            config = userConfigs.get(server);
         }
         String extra = Objects.toString(extraPath.get(), "");
         Path canonicalWorkspace = McpClient.canonicalWorkspace(workspace);
@@ -383,6 +401,58 @@ public final class McpManager implements AutoCloseable {
         return client(workspace, server, expected, allowStart).tools(LIST_TIMEOUT);
     }
 
+    public List<JsonNode> resources(Path workspace, String server) {
+        return client(workspace, server).resources(LIST_TIMEOUT);
+    }
+
+    List<JsonNode> resources(Path workspace, String server, Selection expected, boolean allowStart) {
+        return client(workspace, server, expected, allowStart).resources(LIST_TIMEOUT);
+    }
+
+    public JsonNode readResource(Path workspace, String server, String uri) {
+        return client(workspace, server).readResource(uri, LIST_TIMEOUT);
+    }
+
+    JsonNode readResource(Path workspace, String server, String uri, Selection expected, boolean allowStart) {
+        return client(workspace, server, expected, allowStart).readResource(uri, LIST_TIMEOUT);
+    }
+
+    public List<JsonNode> prompts(Path workspace, String server) {
+        return client(workspace, server).prompts(LIST_TIMEOUT);
+    }
+
+    List<JsonNode> prompts(Path workspace, String server, Selection expected, boolean allowStart) {
+        return client(workspace, server, expected, allowStart).prompts(LIST_TIMEOUT);
+    }
+
+    public JsonNode getPrompt(Path workspace, String server, String promptName, Map<String, String> arguments) {
+        return client(workspace, server).getPrompt(promptName, arguments, LIST_TIMEOUT);
+    }
+
+    JsonNode getPrompt(Path workspace, String server, String promptName, Map<String, String> arguments,
+        Selection expected, boolean allowStart) {
+        return client(workspace, server, expected, allowStart).getPrompt(promptName, arguments, LIST_TIMEOUT);
+    }
+
+    /** 为当前工作区已运行 MCP 服务器的工具生成带原生 JSON Schema 的延迟适配器。 */
+    public List<McpNativeToolAdapter> runningNativeTools(Path workspace) {
+        List<McpNativeToolAdapter> adapters = new ArrayList<>();
+        for (String server : servers(workspace).keySet()) {
+            if (!running(workspace, server)) {
+                continue;
+            }
+            for (McpToolInfo info : knownTools(workspace, server)) {
+                adapters.add(new McpNativeToolAdapter(this, workspace, server, info));
+            }
+        }
+        return List.copyOf(adapters);
+    }
+
+    private static boolean hasParseFailure(Map<String, McpServerConfig> configs) {
+        return configs.values().stream()
+            .anyMatch(value -> value.unsupported() != null && value.unsupported().startsWith("配置文件无法解析"));
+    }
+
     record ReadOnlyGrant(McpClient client, McpPermissionPolicy policy, List<McpToolInfo> tools, long revision) {
     }
 
@@ -545,8 +615,8 @@ public final class McpManager implements AutoCloseable {
                 result.put(name, new McpServerConfig(name, null, List.of(), Map.of(), "已禁用"));
                 continue;
             }
-            String command = node.path("command").asString("").strip();
-            String url = node.path("url").asString("").strip();
+            String command = McpEnvExpander.expand(node.path("command").asString("").strip(), envLookup).strip();
+            String url = McpEnvExpander.expand(node.path("url").asString("").strip(), envLookup).strip();
             String type = node.path("type").asString("").strip();
             if (!url.isEmpty() && command.isEmpty()) {
                 String lowerType = type.toLowerCase(java.util.Locale.ROOT);
@@ -562,12 +632,19 @@ public final class McpManager implements AutoCloseable {
                 JsonNode headersNode = node.path("headers");
                 if (headersNode.isObject()) {
                     for (String key : headersNode.propertyNames()) {
-                        headers.put(key, headersNode.path(key).asString(""));
+                        headers.put(key, McpEnvExpander.expand(headersNode.path(key).asString(""), envLookup));
+                    }
+                }
+                McpServerConfig.OAuthConfig oauth = parseOAuth(node.path("oauth"));
+                if (urlError == null && oauth != null && oauth.configured()) {
+                    String oauthErr = McpServerConfig.validateRemoteUrl(oauth.tokenUrl());
+                    if (oauthErr != null) {
+                        urlError = "OAuth tokenUrl 无效：" + oauthErr;
                     }
                 }
                 String normalizedTransport =
                     "sse".equals(lowerType) ? McpServerConfig.TRANSPORT_SSE : McpServerConfig.TRANSPORT_HTTP;
-                result.put(name, McpServerConfig.remote(name, normalizedTransport, url, headers, urlError));
+                result.put(name, McpServerConfig.remote(name, normalizedTransport, url, headers, urlError, oauth));
                 continue;
             }
             if (command.isEmpty()) {
@@ -576,16 +653,30 @@ public final class McpManager implements AutoCloseable {
             }
             List<String> args = new ArrayList<>();
             for (JsonNode arg : node.path("args")) {
-                args.add(arg.asString(""));
+                args.add(McpEnvExpander.expand(arg.asString(""), envLookup));
             }
             Map<String, String> env = new LinkedHashMap<>();
             JsonNode envNode = node.path("env");
             for (String key : envNode.propertyNames()) {
-                env.put(key, envNode.path(key).asString(""));
+                env.put(key, McpEnvExpander.expand(envNode.path(key).asString(""), envLookup));
             }
             result.put(name, new McpServerConfig(name, command, args, env, null));
         }
         return result;
+    }
+
+    private McpServerConfig.OAuthConfig parseOAuth(JsonNode node) {
+        if (node == null || !node.isObject()) {
+            return null;
+        }
+        String tokenUrl = McpEnvExpander.expand(node.path("tokenUrl").asString("").strip(), envLookup).strip();
+        String clientId = McpEnvExpander.expand(node.path("clientId").asString("").strip(), envLookup).strip();
+        String clientSecret = McpEnvExpander.expand(node.path("clientSecret").asString(""), envLookup);
+        String scope = McpEnvExpander.expand(node.path("scope").asString("").strip(), envLookup).strip();
+        if (tokenUrl.isEmpty() && clientId.isEmpty()) {
+            return null;
+        }
+        return new McpServerConfig.OAuthConfig(tokenUrl, clientId, clientSecret, scope);
     }
 
     private static String key(Path workspace, String server) {

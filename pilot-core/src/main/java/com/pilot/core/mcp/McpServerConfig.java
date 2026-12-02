@@ -14,10 +14,29 @@ import java.util.Map;
  * @param unsupported 非空表示配置存在但当前无法使用，原因会原样展示给模型与用户
  */
 public record McpServerConfig(String name, String transport, String command, List<String> args, Map<String, String> env,
-    String url, Map<String, String> headers, String unsupported) {
+    String url, Map<String, String> headers, String unsupported, OAuthConfig oauth) {
     public static final String TRANSPORT_STDIO = "stdio";
     public static final String TRANSPORT_HTTP = "http";
     public static final String TRANSPORT_SSE = "sse";
+
+    /** 远程 MCP 的 OAuth 2.1 客户端凭据配置（toString 脱敏，不输出密钥）。 */
+    public record OAuthConfig(String tokenUrl, String clientId, String clientSecret, String scope) {
+        public OAuthConfig {
+            tokenUrl = tokenUrl == null ? "" : tokenUrl.strip();
+            clientId = clientId == null ? "" : clientId.strip();
+            clientSecret = clientSecret == null ? "" : clientSecret;
+            scope = scope == null ? "" : scope.strip();
+        }
+
+        public boolean configured() {
+            return !tokenUrl.isEmpty() && !clientId.isEmpty();
+        }
+
+        @Override
+        public String toString() {
+            return "OAuthConfig[tokenUrl=" + tokenUrl + ", clientId=" + clientId + ", scope=" + scope + "]";
+        }
+    }
 
     public McpServerConfig {
         transport = normalizeTransport(transport);
@@ -27,16 +46,26 @@ public record McpServerConfig(String name, String transport, String command, Lis
         headers = headers == null ? Map.of() : Map.copyOf(headers);
     }
 
+    public McpServerConfig(String name, String transport, String command, List<String> args, Map<String, String> env,
+        String url, Map<String, String> headers, String unsupported) {
+        this(name, transport, command, args, env, url, headers, unsupported, null);
+    }
+
     /** 向后兼容的 stdio 构造器。 */
     public McpServerConfig(String name, String command, List<String> args, Map<String, String> env,
         String unsupported) {
-        this(name, TRANSPORT_STDIO, command, args, env, "", Map.of(), unsupported);
+        this(name, TRANSPORT_STDIO, command, args, env, "", Map.of(), unsupported, null);
     }
 
     public static McpServerConfig remote(String name, String transport, String url, Map<String, String> headers,
         String unsupported) {
+        return remote(name, transport, url, headers, unsupported, null);
+    }
+
+    public static McpServerConfig remote(String name, String transport, String url, Map<String, String> headers,
+        String unsupported, OAuthConfig oauth) {
         String normalized = TRANSPORT_SSE.equals(normalizeTransport(transport)) ? TRANSPORT_SSE : TRANSPORT_HTTP;
-        return new McpServerConfig(name, normalized, null, List.of(), Map.of(), url, headers, unsupported);
+        return new McpServerConfig(name, normalized, null, List.of(), Map.of(), url, headers, unsupported, oauth);
     }
 
     public boolean isRemote() {

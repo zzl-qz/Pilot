@@ -1,0 +1,213 @@
+package com.pilot.core.mcp;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
+import com.sun.net.httpserver.HttpExchange;
+import com.sun.net.httpserver.HttpServer;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+class McpEnhancementTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    @TempDir
+    Path workspace;
+
+    @Test
+    void expandsEnvVariablesWithDefaultsWithoutLeakingSecretsAndIsolatesBrokenUserConfig() throws Exception {
+        Path userConfig = workspace.resolve("broken-user-mcp.json");
+        Files.writeString(userConfig, "{ broken json");
+        Files.writeString(workspace.resolve(".mcp.json"),
+            MAPPER.writeValueAsString(Map.of("mcpServers",
+                Map.of("svc", Map.of("type", "http", "url", "https://${MCP_HOST:-api.example.com}/mcp", "headers",
+                    Map.of("Authorization", "Bearer ${MCP_TOKEN}", "X-Env", "${MISSING_VAR:-fallback}"))))));
+
+        Map<String, String> env = Map.of("MCP_TOKEN", "s3cr3t-value");
+        try (McpManager manager = new McpManager(MAPPER, userConfig, null, null, null, env::get)) {
+            McpServerConfig cfg = manager.selection(workspace, "svc").config();
+            assertTrue(cfg.usable(), "用户级配置损坏不应阻断合法工作区 MCP 条目");
+            assertEquals("https://api.example.com/mcp", cfg.url());
+            assertEquals("Bearer s3cr3t-value", cfg.headers().get("Authorization"));
+            assertEquals("fallback", cfg.headers().get("X-Env"));
+            assertFalse(cfg.toString().contains("s3cr3t-value"), "toString 不得泄露展开后的敏感令牌");
+        }
+    }
+
+    @Test
+    void supportsOAuthLastEventIdServerPingResourcesPromptsAndNativeAdapter() throws Exception {
+        AtomicInteger tokenHits = new AtomicInteger();
+        AtomicReference<String> lastAuth = new AtomicReference<>();
+        AtomicReference<String> seenLastEventId = new AtomicReference<>();
+        CountDownLatch pingAnswered = new CountDownLatch(1);
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/oauth/token", exchange -> {
+            tokenHits.incrementAndGet();
+            writeJson(exchange, Map.of("access_token", "oauth-tok-99", "token_type", "Bearer", "expires_in", 3600));
+        });
+        server.createContext("/mcp", exchange -> {
+            lastAuth.set(exchange.getRequestHeaders().getFirst("Authorization"));
+            String eventHeader = exchange.getRequestHeaders().getFirst("Last-Event-ID");
+            if (eventHeader != null) {
+                seenLastEventId.set(eventHeader);
+            }
+            JsonNode msg = MAPPER.readTree(exchange.getRequestBody().readAllBytes());
+            if (!msg.has("method") && msg.has("id") && "srv-ping-1".equals(msg.path("id").asString(""))) {
+                pingAnswered.countDown();
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+                return;
+            }
+            String method = msg.path("method").asString("");
+            if ("notifications/initialized".equals(method)) {
+                exchange.sendResponseHeaders(202, -1);
+                exchange.close();
+                return;
+            }
+            long id = msg.path("id").asLong();
+            switch (method) {
+                case "initialize" -> {
+                    exchange.getResponseHeaders().set("Mcp-Session-Id", "s-oauth");
+                    writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result",
+                        Map.of("protocolVersion", McpClient.PROTOCOL_VERSION, "capabilities", Map.of())));
+                }
+                case "tools/list" -> {
+                    // SSE 中夹带服务端主动 ping 请求与 id 字段，验证 Last-Event-ID 追踪与 ping 应答
+                    String sse =
+                        "id: ev-77\ndata: "
+                            + MAPPER.writeValueAsString(Map.of("jsonrpc", "2.0", "id", "srv-ping-1", "method", "ping"))
+                            + "\n\n" + "id: ev-78\ndata: "
+                            + MAPPER
+                                .writeValueAsString(Map.of("jsonrpc", "2.0", "id", id, "result",
+                                    Map.of("tools", List.of(Map.of("name", "lookup_issue", "description",
+                                        "Lookup issue by key", "annotations", Map.of("readOnlyHint", true),
+                                        "inputSchema", Map.of("type", "object", "properties",
+                                            Map.of("key", Map.of("type", "string")), "required", List.of("key")))))))
+                            + "\n\n";
+                    byte[] bytes = sse.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                    exchange.sendResponseHeaders(200, bytes.length);
+                    try (OutputStream out = exchange.getResponseBody()) {
+                        out.write(bytes);
+                    }
+                }
+                case "tools/call" -> {
+                    String key = msg.path("params").path("arguments").path("key").asString("");
+                    writeJson(exchange,
+                        Map.of("jsonrpc", "2.0", "id", id, "result",
+                            Map.of("content", List.of(Map.of("type", "text", "text", "Issue " + key)),
+                                "structuredContent", Map.of("key", key, "status", "OPEN"))));
+                }
+                case "resources/list" ->
+                    writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("resources",
+                        List.of(Map.of("uri", "file:///spec.md", "name", "spec", "description", "API Spec")))));
+                case "resources/read" -> writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result",
+                    Map.of("contents", List.of(Map.of("uri", "file:///spec.md", "text", "# API Spec Body")))));
+                case "prompts/list" -> writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result",
+                    Map.of("prompts", List.of(Map.of("name", "triage", "description", "Triage a bug")))));
+                case "prompts/get" -> writeJson(exchange, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of(
+                    "description", "Triage prompt", "messages",
+                    List.of(Map.of("role", "user", "content", Map.of("type", "text", "text", "Investigate issue"))))));
+                default -> writeJson(exchange,
+                    Map.of("jsonrpc", "2.0", "id", id, "error", Map.of("code", -32601, "message", "unsupported")));
+            }
+        });
+        server.start();
+        try {
+            int port = server.getAddress().getPort();
+            Files.writeString(workspace.resolve(".mcp.json"),
+                MAPPER.writeValueAsString(Map.of("mcpServers",
+                    Map.of("tracker",
+                        Map.of("type", "http", "url", "http://127.0.0.1:" + port + "/mcp", "oauth",
+                            Map.of("tokenUrl", "http://127.0.0.1:" + port + "/oauth/token", "clientId", "cid",
+                                "clientSecret", "${OAUTH_SECRET:-sec}", "scope", "read"))))));
+
+            try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
+                McpToolsTool toolsTool = new McpToolsTool(manager, workspace);
+                // 先走 manager.tools 建立连接并验证 OAuth + SSE ping + Last-Event-ID
+                List<McpToolInfo> tools = manager.tools(workspace, "tracker");
+                assertEquals(1, tools.size());
+                assertTrue(pingAnswered.await(3, TimeUnit.SECONDS), "远端 SSE 主动 ping 应被客户端应答");
+
+                String resList = toolsTool.execute(Map.of("server", "tracker", "kind", "resources"));
+                assertTrue(resList.contains("file:///spec.md"), resList);
+                assertEquals("ev-78", seenLastEventId.get(), "后续请求应携带最新 SSE Last-Event-ID");
+
+                String resBody =
+                    toolsTool.execute(Map.of("server", "tracker", "kind", "resources", "uri", "file:///spec.md"));
+                assertTrue(resBody.contains("# API Spec Body"), resBody);
+
+                String promptList = toolsTool.execute(Map.of("server", "tracker", "kind", "prompts"));
+                assertTrue(promptList.contains("- triage"), promptList);
+                String promptBody =
+                    toolsTool.execute(Map.of("server", "tracker", "kind", "prompts", "prompt", "triage"));
+                assertTrue(promptBody.contains("Investigate issue"), promptBody);
+
+                // 原生类型化工具适配器：保留真实 JSON Schema，且同时保留 content 文本与 structuredContent
+                List<McpNativeToolAdapter> nativeTools = manager.runningNativeTools(workspace);
+                assertEquals(1, nativeTools.size());
+                McpNativeToolAdapter adapter = nativeTools.getFirst();
+                assertEquals("mcp__tracker__lookup_issue", adapter.name());
+                assertTrue(adapter.parameters().toString().contains("key"), adapter.parameters().toString());
+                ToolRegistry registry = new ToolRegistry();
+                registry.registerDeferred(adapter);
+                assertEquals(List.of("mcp__tracker__lookup_issue"), registry.enable(List.of(adapter.name())));
+
+                ToolResult callResult = adapter.executeResult(Map.of("key", "BUG-12"));
+                assertTrue(callResult.text().contains("Issue BUG-12"), callResult.text());
+                assertTrue(callResult.text().contains("\"status\":\"OPEN\""), "同时存在 content 时不应丢弃 structuredContent");
+                assertEquals("Bearer oauth-tok-99", lastAuth.get());
+                assertEquals(1, tokenHits.get(), "OAuth 令牌在有效期内应缓存复用");
+            }
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void rendersBinaryResourceAndRichResourceLinkInMcpCall() {
+        try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
+            McpCallTool callTool = new McpCallTool(manager, workspace);
+            JsonNode payload = MAPPER.valueToTree(Map.of("content",
+                List.of(
+                    Map.of("type", "resource", "resource",
+                        Map.of("uri", "file:///a.bin", "mimeType", "application/pdf", "blob", "AQIDBA==")),
+                    Map.of("type", "resource_link", "uri", "https://docs.example/spec", "name", "Spec", "mimeType",
+                        "text/markdown", "description", "Design doc"))));
+            ToolResult result = callTool.render("svc", "fetch", payload);
+            assertTrue(result.text().contains("二进制资源 file:///a.bin (application/pdf)，约 4 字节"), result.text());
+            assertTrue(result.text().contains("[资源链接 https://docs.example/spec | Spec (text/markdown)：Design doc]"),
+                result.text());
+        }
+    }
+
+    private static void writeJson(HttpExchange exchange, Object payload) throws IOException {
+        byte[] bytes = MAPPER.writeValueAsBytes(payload);
+        exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+        exchange.sendResponseHeaders(200, bytes.length);
+        try (OutputStream out = exchange.getResponseBody()) {
+            out.write(bytes);
+        }
+    }
+}

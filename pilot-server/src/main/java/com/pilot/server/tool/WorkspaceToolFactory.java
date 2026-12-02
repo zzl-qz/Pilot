@@ -196,6 +196,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         if (mcp != null) {
             extras.add(new McpToolsTool(mcp, root));
             extras.add(new McpCallTool(mcp, root));
+            extras.addAll(mcp.runningNativeTools(root));
         }
         // 运行中可能首次追加附件，分叉会话也可能仅引用父会话文件；授权在每次读取时检查。
         if (attachmentReferences != null) {

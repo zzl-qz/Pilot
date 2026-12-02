@@ -25,6 +25,7 @@ import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 
 import com.pilot.core.exec.EnvironmentSanitizer;
@@ -70,6 +71,7 @@ final class McpClient implements AutoCloseable {
     private volatile McpHttpTransport httpTransport;
     private volatile List<McpToolInfo> tools;
     private final AtomicLong toolsRevision = new AtomicLong();
+    private final AtomicInteger consecutiveReadTimeouts = new AtomicInteger();
 
     McpClient(String name, McpServerConfig config, Path workdir, Path logFile, ObjectMapper mapper, String extraPath) {
         this.name = name;
@@ -236,6 +238,82 @@ final class McpClient implements AutoCloseable {
         return request("tools/call", params, timeout);
     }
 
+    /** MCP Resources 列表（支持分页）。 */
+    List<JsonNode> resources(Duration timeout) {
+        return paginatedList("resources/list", "resources", timeout);
+    }
+
+    /** 读取指定 URI 的 MCP Resource 内容。 */
+    JsonNode readResource(String uri, Duration timeout) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("uri", uri);
+        return request("resources/read", params, timeout);
+    }
+
+    /** MCP Prompts 列表（支持分页）。 */
+    List<JsonNode> prompts(Duration timeout) {
+        return paginatedList("prompts/list", "prompts", timeout);
+    }
+
+    /** 获取指定名称的 MCP Prompt 渲染消息。 */
+    JsonNode getPrompt(String promptName, Map<String, String> arguments, Duration timeout) {
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("name", promptName);
+        if (arguments != null && !arguments.isEmpty()) {
+            params.put("arguments", arguments);
+        }
+        return request("prompts/get", params, timeout);
+    }
+
+    private List<JsonNode> paginatedList(String method, String arrayField, Duration timeout) {
+        List<JsonNode> items = new ArrayList<>();
+        long deadline = deadline(timeout);
+        long bytes = 0;
+        var cursors = new HashSet<String>();
+        String cursor = null;
+        for (int page = 0; page < MAX_PAGES; page++) {
+            Map<String, Object> params = new LinkedHashMap<>();
+            if (cursor != null) {
+                params.put("cursor", cursor);
+            }
+            JsonNode result = request(method, params, remainingDuration(deadline));
+            bytes += mapper.writeValueAsBytes(result).length;
+            if (bytes > McpJson.MAX_FRAME_BYTES) {
+                throw new McpException("MCP " + method + " 累计数据超过大小上限");
+            }
+            for (JsonNode item : result.path(arrayField)) {
+                if (items.size() >= 1000) {
+                    return List.copyOf(items);
+                }
+                items.add(item);
+            }
+            cursor = result.path("nextCursor").asString("");
+            if (cursor.isBlank()) {
+                return List.copyOf(items);
+            }
+            if (!cursors.add(cursor)) {
+                throw new McpException("MCP " + method + " 分页游标重复");
+            }
+        }
+        return List.copyOf(items);
+    }
+
+    private static boolean isReadOnlyMetadataMethod(String method) {
+        return "resources/list".equals(method) || "resources/read".equals(method) || "prompts/list".equals(method)
+            || "prompts/get".equals(method);
+    }
+
+    private void sendCancelNotification(long requestId, String reason) {
+        if (!running()) {
+            return;
+        }
+        Map<String, Object> cancel = new LinkedHashMap<>();
+        cancel.put("jsonrpc", "2.0");
+        cancel.put("method", "notifications/cancelled");
+        cancel.put("params", Map.of("requestId", requestId, "reason", reason));
+        write(cancel, deadline(Duration.ofSeconds(2)), new AtomicBoolean());
+    }
+
     private JsonNode request(String method, Map<String, Object> params, Duration timeout) {
         long deadline = deadline(timeout);
         if (!slots.tryAcquire()) {
@@ -255,6 +333,7 @@ final class McpClient implements AutoCloseable {
         }
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         AtomicBoolean dispatched = new AtomicBoolean();
+        AtomicBoolean writtenOk = new AtomicBoolean();
         pending.put(id, future);
         try {
             Map<String, Object> message = new LinkedHashMap<>();
@@ -263,7 +342,9 @@ final class McpClient implements AutoCloseable {
             message.put("method", method);
             message.put("params", params);
             write(message, deadline, dispatched).get(remaining(deadline), TimeUnit.NANOSECONDS);
+            writtenOk.set(true);
             JsonNode reply = future.get(remaining(deadline), TimeUnit.NANOSECONDS);
+            consecutiveReadTimeouts.set(0);
             JsonNode error = reply.path("error");
             if (!error.isMissingNode() && !error.isNull()) {
                 throw new McpException(error.path("message").asString("MCP 服务器返回错误")
@@ -272,10 +353,22 @@ final class McpClient implements AutoCloseable {
             return reply.path("result");
         } catch (TimeoutException e) {
             McpException failure = new McpException("MCP 服务器 " + name + " 调用超时（包含发送与等待响应：" + method + "）");
-            terminate(failure);
+            if (writtenOk.get()) {
+                sendCancelNotification(id, "timeout");
+            }
+            // 对可安全取消的只读元数据请求，单次响应超时只取消本次请求而不强杀进程，连续 3 次超时再熔断重建；
+            // 写/工具调用或发送管道阻塞超时继续立即断开，确保外部副作用状态与连接一致性。
+            boolean softCancel =
+                writtenOk.get() && isReadOnlyMetadataMethod(method) && consecutiveReadTimeouts.incrementAndGet() < 3;
+            if (!softCancel) {
+                terminate(failure);
+            }
             throw outcome(failure, method, dispatched.get());
         } catch (InterruptedException e) {
             McpException failure = new McpException("MCP 调用被中断");
+            if (writtenOk.get()) {
+                sendCancelNotification(id, "interrupted");
+            }
             terminate(failure);
             Thread.currentThread().interrupt();
             throw outcome(failure, method, dispatched.get());

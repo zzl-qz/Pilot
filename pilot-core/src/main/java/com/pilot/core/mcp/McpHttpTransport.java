@@ -51,6 +51,7 @@ final class McpHttpTransport implements AutoCloseable {
     private final ObjectMapper mapper;
     private final Runnable onToolsListChanged;
     private final HttpClient http;
+    private final McpOAuthTokenProvider oauthProvider;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong requestIds = new AtomicLong();
     private final Map<Long, CompletableFuture<JsonNode>> ssePending = new ConcurrentHashMap<>();
@@ -58,6 +59,7 @@ final class McpHttpTransport implements AutoCloseable {
     private volatile boolean connected;
     private volatile boolean legacySseMode;
     private volatile String sessionId;
+    private volatile String lastEventId;
     private volatile URI postEndpoint;
     private volatile InputStream activeSseStream;
     private volatile Thread sseThread;
@@ -75,6 +77,8 @@ final class McpHttpTransport implements AutoCloseable {
         } : onToolsListChanged;
         this.http =
             HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
+        this.oauthProvider = config.oauth() != null && config.oauth().configured()
+            ? new McpOAuthTokenProvider(config.oauth(), this.http, mapper) : null;
         this.legacySseMode = McpServerConfig.TRANSPORT_SSE.equals(config.transport());
         this.postEndpoint = baseUri;
     }
@@ -167,6 +171,10 @@ final class McpHttpTransport implements AutoCloseable {
         if (sentSessionId != null && !sentSessionId.isBlank()) {
             req.header("Mcp-Session-Id", sentSessionId);
         }
+        String sentEventId = lastEventId;
+        if (sentEventId != null && !sentEventId.isBlank()) {
+            req.header("Last-Event-ID", sentEventId);
+        }
         dispatched.set(true);
         HttpResponse<InputStream> response = send(req.build(), method);
         try (InputStream body = response.body()) {
@@ -251,8 +259,13 @@ final class McpHttpTransport implements AutoCloseable {
     }
 
     private void runLegacySseLoop(CompletableFuture<URI> endpointFuture) {
-        HttpRequest req = baseRequest(baseUri, Duration.ofDays(365)).header("Accept", "text/event-stream")
-            .header("Cache-Control", "no-cache").GET().build();
+        HttpRequest.Builder reqBuilder = baseRequest(baseUri, Duration.ofDays(365))
+            .header("Accept", "text/event-stream").header("Cache-Control", "no-cache");
+        String resumeEventId = lastEventId;
+        if (resumeEventId != null && !resumeEventId.isBlank()) {
+            reqBuilder.header("Last-Event-ID", resumeEventId);
+        }
+        HttpRequest req = reqBuilder.GET().build();
         try {
             // 长连接 SSE 空闲期间不能因 30s 空闲超时断开，也无整条连接累计字节上限；
             // 单行和单事件大小由 BoundedHttp.readLine 与 McpJson.MAX_FRAME_BYTES 逐条限幅。
@@ -284,6 +297,11 @@ final class McpHttpTransport implements AutoCloseable {
                     }
                     if (line.startsWith("event:")) {
                         eventName = line.substring("event:".length()).strip();
+                    } else if (line.startsWith("id:")) {
+                        String idValue = line.substring("id:".length()).strip();
+                        if (!idValue.isEmpty() && !idValue.contains("\0")) {
+                            lastEventId = idValue;
+                        }
                     } else if (line.startsWith("data:")) {
                         if (data.length() > 0) {
                             data.append('\n');
@@ -337,6 +355,10 @@ final class McpHttpTransport implements AutoCloseable {
         }
         if ("notifications/tools/list_changed".equals(node.path("method").asString("")) && !node.has("id")) {
             onToolsListChanged.run();
+            return;
+        }
+        if (node.has("method") && node.has("id")) {
+            answerServerRequestAsync(node);
             return;
         }
         if (!node.has("method") && node.has("id")) {
@@ -435,6 +457,13 @@ final class McpHttpTransport implements AutoCloseable {
                     }
                     continue;
                 }
+                if (line.startsWith("id:")) {
+                    String idValue = line.substring("id:".length()).strip();
+                    if (!idValue.isEmpty() && !idValue.contains("\0")) {
+                        lastEventId = idValue;
+                    }
+                    continue;
+                }
                 if (line.startsWith("data:")) {
                     if (data.length() > 0) {
                         data.append('\n');
@@ -468,10 +497,54 @@ final class McpHttpTransport implements AutoCloseable {
             onToolsListChanged.run();
             return null;
         }
+        if (node.has("method") && node.has("id")) {
+            answerServerRequestAsync(node);
+            return null;
+        }
         if (!node.has("method") && node.has("id") && node.path("id").asLong(-1) == requestId) {
             return validateAndUnwrap(node);
         }
         return null;
+    }
+
+    /** 异步应答远端服务器经 SSE 主动发起的 JSON-RPC 请求（如 ping），避免远端挂起等待。 */
+    private void answerServerRequestAsync(JsonNode request) {
+        if (closed.get()) {
+            return;
+        }
+        Map<String, Object> reply = new LinkedHashMap<>();
+        reply.put("jsonrpc", "2.0");
+        reply.put("id", mapper.convertValue(request.path("id"), Object.class));
+        if ("ping".equals(request.path("method").asString(""))) {
+            reply.put("result", Map.of());
+        } else {
+            reply.put("error", Map.of("code", -32601, "message", "Pilot 不支持该方法"));
+        }
+        Thread.ofVirtual().name("pilot-mcp-http-reply-" + name).start(() -> {
+            if (closed.get()) {
+                return;
+            }
+            try {
+                byte[] payload = encodeRaw(reply);
+                URI target = legacySseMode && postEndpoint != null ? postEndpoint : baseUri;
+                HttpRequest.Builder req = baseRequest(target, Duration.ofSeconds(10))
+                    .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
+                    .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
+                    .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
+                String sid = sessionId;
+                if (sid != null && !sid.isBlank()) {
+                    req.header("Mcp-Session-Id", sid);
+                }
+                try (var ignored =
+                    BoundedHttp.open(http, req.build(), Duration.ofSeconds(10), BoundedHttp.ERROR_BYTES)) {
+                    // 仅需把应答投递给服务端
+                }
+            } catch (IOException | InterruptedException | RuntimeException ignored) {
+                if (ignored instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        });
     }
 
     private JsonNode extractRpcResult(byte[] bytes, long requestId) {
@@ -578,13 +651,20 @@ final class McpHttpTransport implements AutoCloseable {
         if (timeout != null) {
             builder.timeout(timeout);
         }
+        boolean hasAuthorization = false;
         for (Map.Entry<String, String> entry : config.headers().entrySet()) {
             String key = entry.getKey() == null ? "" : entry.getKey().strip();
             String value = entry.getValue();
             if (key.isEmpty() || value == null || RESTRICTED_HEADERS.contains(key.toLowerCase(Locale.ROOT))) {
                 continue;
             }
+            if ("authorization".equalsIgnoreCase(key)) {
+                hasAuthorization = true;
+            }
             builder.header(key, value);
+        }
+        if (!hasAuthorization && oauthProvider != null) {
+            builder.header("Authorization", "Bearer " + oauthProvider.bearerToken());
         }
         return builder;
     }

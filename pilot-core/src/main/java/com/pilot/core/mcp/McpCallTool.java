@@ -260,15 +260,56 @@ public final class McpCallTool extends PromptedTool {
                 }
                 case "resource" -> {
                     JsonNode resource = block.path("resource");
-                    append(text, resource.has("text") ? resource.path("text").asString("")
-                        : "[资源 " + resource.path("uri").asString("") + "]");
+                    if (resource.has("text")) {
+                        String uri = resource.path("uri").asString("");
+                        String prefix = uri.isBlank() ? "" : "[资源 " + uri + "]\n";
+                        append(text, prefix + resource.path("text").asString(""));
+                    } else if (resource.has("blob")) {
+                        String mime = resource.path("mimeType").asString("").toLowerCase(Locale.ROOT);
+                        if (mime.startsWith("image/")) {
+                            String note = saveImageData(server, mime, resource.path("blob").asString(""), attachments,
+                                imageBytes);
+                            if (note != null) {
+                                append(text, note);
+                            }
+                        } else {
+                            long size = decodedSize(resource.path("blob").asString(""));
+                            append(text, "[二进制资源 " + resource.path("uri").asString("")
+                                + (mime.isBlank() ? "" : " (" + mime + ")") + "，约 " + size + " 字节]");
+                        }
+                    } else {
+                        append(text, "[资源 " + resource.path("uri").asString("") + "]");
+                    }
                 }
-                case "resource_link" -> append(text, "[资源链接 " + block.path("uri").asString("") + "]");
+                case "resource_link" -> {
+                    String uri = block.path("uri").asString("");
+                    String name = block.path("name").asString("");
+                    String desc = block.path("description").asString("");
+                    String mime = block.path("mimeType").asString("");
+                    StringBuilder link = new StringBuilder("[资源链接 ").append(uri);
+                    if (!name.isBlank()) {
+                        link.append(" | ").append(name);
+                    }
+                    if (!mime.isBlank()) {
+                        link.append(" (").append(mime).append(')');
+                    }
+                    if (!desc.isBlank()) {
+                        link.append("：").append(desc);
+                    }
+                    link.append(']');
+                    append(text, link.toString());
+                }
                 default -> append(text, "[不支持的内容类型 " + block.path("type").asString("?") + "]");
             }
         }
-        if (text.isEmpty() && attachments.isEmpty() && result.has("structuredContent")) {
-            text.append(result.path("structuredContent"));
+        if (result.has("structuredContent") && !result.path("structuredContent").isNull()
+            && !result.path("structuredContent").isMissingNode()) {
+            String structured = result.path("structuredContent").toString();
+            if (text.isEmpty() && attachments.isEmpty()) {
+                text.append(structured);
+            } else {
+                append(text, "[结构化输出]\n" + structured);
+            }
         }
         if (text.isEmpty() && attachments.isEmpty()) {
             text.append("（工具没有返回内容）");
@@ -286,10 +327,16 @@ public final class McpCallTool extends PromptedTool {
     }
 
     private String saveImage(String server, JsonNode block, List<Attachment> attachments, long[] imageBytes) {
+        String mime = block.path("mimeType").asString("image/png").toLowerCase(Locale.ROOT);
+        String encoded = block.path("data").asString("");
+        return saveImageData(server, mime, encoded, attachments, imageBytes);
+    }
+
+    private String saveImageData(String server, String mime, String encoded, List<Attachment> attachments,
+        long[] imageBytes) {
         if (attachments.size() >= MAX_IMAGES) {
             return "[图片数量超过上限（8），已忽略]";
         }
-        String mime = block.path("mimeType").asString("image/png").toLowerCase(Locale.ROOT);
         String extension = switch (mime) {
             case "image/png" -> "png";
             case "image/jpeg", "image/jpg" -> "jpg";
@@ -301,7 +348,6 @@ public final class McpCallTool extends PromptedTool {
             return "[不支持的图片类型 " + mime + "]";
         }
         try {
-            String encoded = block.path("data").asString("");
             if (decodedSize(encoded) > MAX_IMAGE_BYTES - imageBytes[0]) {
                 return "[图片超过单张或累计大小上限（5 MiB），已在解码前拒绝]";
             }
