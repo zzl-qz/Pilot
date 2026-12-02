@@ -347,4 +347,52 @@ class SessionCoordinationServiceTest {
             assertThrows(CoordinationRefusedException.class, () -> env.service.request("s1", "s2", "无项目互不可见", ""))
                 .code());
     }
+
+    @Test
+    void claimOrRenewPreservesBroaderDirectoryClaimAndReleaseBySessionCleansAll(@TempDir Path root) throws IOException {
+        Env env = new Env();
+        Path shared = Files.createDirectories(root.resolve("shared"));
+        Path subDir = Files.createDirectories(shared.resolve("auth"));
+        Path subFile = subDir.resolve("Login.java");
+        env.project(PROJECT, List.of(shared));
+        env.session("s1", shared, PROJECT);
+        env.session("s2", shared, PROJECT);
+
+        CoordinationClaim dirClaim =
+            env.service.claimOrRenew("s1", subDir.toString(), CoordinationClaimKind.DIRECTORY, Duration.ofMinutes(5));
+        env.clock.advance(Duration.ofMinutes(2));
+        CoordinationClaim renewed =
+            env.service.claimOrRenew("s1", subFile.toString(), CoordinationClaimKind.FILE, Duration.ofMinutes(5));
+        assertEquals(dirClaim.id(), renewed.id(), "已有更宽目录占用时应原地续租，不缩窄目录范围");
+        assertTrue(renewed.expiresAt().isAfter(dirClaim.expiresAt()));
+
+        CoordinationRefusedException conflict = assertThrows(CoordinationRefusedException.class,
+            () -> env.service.claimOrRenew("s2", subFile.toString(), CoordinationClaimKind.FILE, null));
+        assertEquals(CoordinationRefusedException.CLAIMED, conflict.code());
+        assertEquals("s1", conflict.ownerSessionId());
+
+        List<String> released = env.service.releaseBySession("s1");
+        assertEquals(1, released.size());
+        assertNotNull(env.service.claimOrRenew("s2", subFile.toString(), CoordinationClaimKind.FILE, null));
+    }
+
+    @Test
+    void wouldCreateWaitCycleDetectsDirectAndTransitiveCycles(@TempDir Path root) throws IOException {
+        Env env = new Env();
+        Path shared = Files.createDirectories(root.resolve("shared"));
+        env.project(PROJECT, List.of(shared));
+        env.session("s1", shared, PROJECT);
+        env.session("s2", shared, PROJECT);
+        env.session("s3", shared, PROJECT);
+
+        assertTrue(env.service.wouldCreateWaitCycle("s1", "s1"));
+        assertFalse(env.service.wouldCreateWaitCycle("s1", "s2"));
+
+        env.service.request("s1", "s2", "请确认接口", "api");
+        assertTrue(env.service.wouldCreateWaitCycle("s2", "s1"), "s1->s2 待处理时 s2->s1 会形成直接死锁环");
+
+        env.service.request("s2", "s3", "请确认模型", "model");
+        assertTrue(env.service.wouldCreateWaitCycle("s3", "s1"), "s1->s2->s3 链下 s3->s1 会形成传递死锁环");
+        assertFalse(env.service.wouldCreateWaitCycle("s1", "s3"), "同向边不会成环");
+    }
 }

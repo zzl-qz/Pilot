@@ -114,4 +114,29 @@ class AgentScopeTest {
         assertTrue(text.contains("禁止访问"));
         assertTrue(text.contains("只读"));
     }
+
+    @Test
+    void writableFilesAllowFullReadButRestrictWritesToOwnedPaths() {
+        AgentScope scope =
+            AgentScope.readWrite(List.of(), List.of()).withWritableFiles(List.of("src/auth", "docs/*.md"));
+
+        // 全仓可读
+        assertTrue(scope.allowsPath("src/billing/Invoice.java"));
+        assertTrue(scope.allowsPath("src/auth/Login.java"));
+        // 写入硬边界仅限 owned_paths
+        assertTrue(scope.allowsWritePath("src/auth/Login.java"));
+        assertTrue(scope.allowsWritePath("docs/README.md"));
+        assertFalse(scope.allowsWritePath("src/billing/Invoice.java"));
+        assertFalse(scope.allowsWritePath("pom.xml"));
+        assertTrue(scope.writeDenialHint("pom.xml").contains("src/auth"));
+    }
+
+    @Test
+    void pathsMayOverlapDetectsDisjointAndOverlappingRanges() {
+        assertFalse(AgentScope.pathsMayOverlap(List.of("src/auth/**"), List.of("src/billing/**")));
+        assertTrue(AgentScope.pathsMayOverlap(List.of("src/auth/**"), List.of("src/auth/Login.java")));
+        assertTrue(AgentScope.pathsMayOverlap(List.of("src/**"), List.of("src/billing/Invoice.java")));
+        // 任一侧未声明范围视为可能重叠
+        assertTrue(AgentScope.pathsMayOverlap(List.of(), List.of("src/auth/**")));
+    }
 }

@@ -31,17 +31,19 @@ import java.util.regex.Pattern;
 public final class AgentScope {
     private final List<String> allowFiles;
     private final List<String> denyFiles;
+    private final List<String> writableFiles;
     private final Set<String> allowTools;
     private final Set<String> denyTools;
     private final List<String> allowCommands;
     private final List<String> denyCommands;
     private final boolean writable;
 
-    private AgentScope(Collection<String> allowFiles, Collection<String> denyFiles, Collection<String> allowTools,
-        Collection<String> denyTools, Collection<String> allowCommands, Collection<String> denyCommands,
-        boolean writable) {
+    private AgentScope(Collection<String> allowFiles, Collection<String> denyFiles, Collection<String> writableFiles,
+        Collection<String> allowTools, Collection<String> denyTools, Collection<String> allowCommands,
+        Collection<String> denyCommands, boolean writable) {
         this.allowFiles = clean(allowFiles, AgentScope::normalizePath);
         this.denyFiles = clean(denyFiles, AgentScope::normalizePath);
+        this.writableFiles = clean(writableFiles, AgentScope::normalizePath);
         this.allowTools = Set.copyOf(clean(allowTools, value -> value.strip().toLowerCase(Locale.ROOT)));
         this.denyTools = Set.copyOf(clean(denyTools, value -> value.strip().toLowerCase(Locale.ROOT)));
         this.allowCommands = clean(allowCommands, value -> String.join(" ", commandTokens(value)));
@@ -51,25 +53,34 @@ public final class AgentScope {
 
     /** 只读审计视图：能读的东西有限，但一律不许写。 */
     public static AgentScope readOnly(Collection<String> allowFiles, Collection<String> denyFiles) {
-        return new AgentScope(allowFiles, denyFiles, List.of(), List.of(), List.of(), List.of(), false);
+        return new AgentScope(allowFiles, denyFiles, List.of(), List.of(), List.of(), List.of(), List.of(), false);
     }
 
     /** 可提交沙箱改动的视图；写入只落到沙箱，不碰真实工作区。 */
     public static AgentScope readWrite(Collection<String> allowFiles, Collection<String> denyFiles) {
-        return new AgentScope(allowFiles, denyFiles, List.of(), List.of(), List.of(), List.of(), true);
+        return new AgentScope(allowFiles, denyFiles, List.of(), List.of(), List.of(), List.of(), List.of(), true);
+    }
+
+    /** 限定该代理可修改的文件/目录范围（可读全仓，仅允许写此清单内路径）；空清单表示不额外收窄写范围。 */
+    public AgentScope withWritableFiles(Collection<String> writableFiles) {
+        return new AgentScope(allowFiles, denyFiles, writableFiles, allowTools, denyTools, allowCommands, denyCommands,
+            writable);
     }
 
     public AgentScope withTools(Collection<String> allowTools, Collection<String> denyTools) {
-        return new AgentScope(allowFiles, denyFiles, allowTools, denyTools, allowCommands, denyCommands, writable);
+        return new AgentScope(allowFiles, denyFiles, writableFiles, allowTools, denyTools, allowCommands, denyCommands,
+            writable);
     }
 
     /** 命令白名单：空允许清单表示沿用 {@code run_command} 的内置可执行白名单。 */
     public AgentScope withCommands(Collection<String> allowCommands, Collection<String> denyCommands) {
-        return new AgentScope(allowFiles, denyFiles, allowTools, denyTools, allowCommands, denyCommands, writable);
+        return new AgentScope(allowFiles, denyFiles, writableFiles, allowTools, denyTools, allowCommands, denyCommands,
+            writable);
     }
 
     public AgentScope withWritable(boolean writable) {
-        return new AgentScope(allowFiles, denyFiles, allowTools, denyTools, allowCommands, denyCommands, writable);
+        return new AgentScope(allowFiles, denyFiles, writableFiles, allowTools, denyTools, allowCommands, denyCommands,
+            writable);
     }
 
     public List<String> allowFiles() {
@@ -78,6 +89,10 @@ public final class AgentScope {
 
     public List<String> denyFiles() {
         return denyFiles;
+    }
+
+    public List<String> writableFiles() {
+        return writableFiles;
     }
 
     public Set<String> allowTools() {
@@ -110,6 +125,51 @@ public final class AgentScope {
             return false;
         }
         return allowFiles.isEmpty() || matchesAny(allowFiles, path);
+    }
+
+    /** 路径是否允许被写入：先满足可读视图与可写开关，再校验负责范围 {@code writableFiles}。 */
+    public boolean allowsWritePath(String relativePath) {
+        if (!writable || !allowsPath(relativePath)) {
+            return false;
+        }
+        if (writableFiles.isEmpty()) {
+            return true;
+        }
+        return matchesAny(writableFiles, normalizePath(relativePath));
+    }
+
+    /**
+     * 保守判定两组路径/通配符范围是否可能重叠（任一组为空视为覆盖全仓，必然重叠）。
+     * 用于判断两个写子代理能否安全免隔离并行，以及提前告警 Worktree 职责重叠。
+     */
+    public static boolean pathsMayOverlap(Collection<String> left, Collection<String> right) {
+        List<String> first = clean(left, AgentScope::normalizePath);
+        List<String> second = clean(right, AgentScope::normalizePath);
+        if (first.isEmpty() || second.isEmpty()) {
+            return true;
+        }
+        for (String a : first) {
+            for (String b : second) {
+                if (patternsMayOverlap(a, b)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    private static boolean patternsMayOverlap(String a, String b) {
+        String prefixA = literalPrefix(a, true);
+        String prefixB = literalPrefix(b, true);
+        if (prefixA.isEmpty() || prefixB.isEmpty()) {
+            return true;
+        }
+        String lowA = prefixA.toLowerCase(Locale.ROOT);
+        String lowB = prefixB.toLowerCase(Locale.ROOT);
+        if (lowA.equals(lowB) || lowA.startsWith(lowB + "/") || lowB.startsWith(lowA + "/")) {
+            return true;
+        }
+        return matches(a, prefixB) || matches(b, prefixA);
     }
 
     /**
@@ -228,7 +288,9 @@ public final class AgentScope {
         if (!denyCommands.isEmpty()) {
             out.append("\n- 禁用命令：").append(String.join(" / ", denyCommands));
         }
-        out.append(writable ? "\n- 改动权限：可以在白名单内提交改动，改动只进沙箱，不会直接写入真实工作区" : "\n- 改动权限：只读，不提交任何文件改动");
+        out.append(writable
+            ? (writableFiles.isEmpty() ? "\n- 改动权限：可以在允许范围内修改文件" : "\n- 可写负责范围（其余文件只读）：\n" + bullets(writableFiles))
+            : "\n- 改动权限：只读，不提交任何文件改动");
         return out.toString();
     }
 
@@ -356,8 +418,8 @@ public final class AgentScope {
 
     @Override
     public String toString() {
-        return "AgentScope{allow=" + allowFiles + ", deny=" + denyFiles + ", tools=" + allowTools + ", commands="
-            + allowCommands + ", writable=" + writable + '}';
+        return "AgentScope{allow=" + allowFiles + ", deny=" + denyFiles + ", writableFiles=" + writableFiles
+            + ", tools=" + allowTools + ", commands=" + allowCommands + ", writable=" + writable + '}';
     }
 
     @Override
@@ -369,18 +431,32 @@ public final class AgentScope {
             return false;
         }
         return writable == scope.writable && allowFiles.equals(scope.allowFiles) && denyFiles.equals(scope.denyFiles)
-            && allowTools.equals(scope.allowTools) && denyTools.equals(scope.denyTools)
-            && allowCommands.equals(scope.allowCommands) && denyCommands.equals(scope.denyCommands);
+            && writableFiles.equals(scope.writableFiles) && allowTools.equals(scope.allowTools)
+            && denyTools.equals(scope.denyTools) && allowCommands.equals(scope.allowCommands)
+            && denyCommands.equals(scope.denyCommands);
     }
 
     @Override
     public int hashCode() {
-        return Objects.hash(allowFiles, denyFiles, allowTools, denyTools, allowCommands, denyCommands, writable);
+        return Objects.hash(allowFiles, denyFiles, writableFiles, allowTools, denyTools, allowCommands, denyCommands,
+            writable);
     }
 
     /** 用于拼错误信息：把白名单说清楚，模型才知道下一步怎么绕。 */
     public String denialHint(String path) {
         return rangeHint("路径 " + path, "文件白名单", "允许范围 ", allowFiles, "禁止范围 ", denyFiles);
+    }
+
+    /** 超出负责写范围时的可行动提示（不阻断只读参考）。 */
+    public String writeDenialHint(String path) {
+        if (!writable) {
+            return "当前子代理为只读权限，禁止写入 " + path;
+        }
+        if (!writableFiles.isEmpty()) {
+            return "路径 " + path + " 不在你负责的可写范围（" + String.join("、", writableFiles)
+                + "）内；你可以读取它作参考，但不得直接修改，如需调整请反馈给父代理协调。";
+        }
+        return denialHint(path);
     }
 
     /** 命令越界时的错误信息。 */

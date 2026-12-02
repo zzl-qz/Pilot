@@ -1,5 +1,7 @@
 package com.pilot.core.event;
 
+import java.util.List;
+
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
@@ -11,7 +13,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record SubagentStarted(String agentId, String task, String name, String childSessionId, String role, String mode,
-    String isolation, String worktreeBranch, Boolean background) implements SessionEvent {
+    String isolation, String worktreeBranch, Boolean background, List<String> ownedPaths) implements SessionEvent {
     public SubagentStarted {
         if (agentId == null || agentId.isBlank()) {
             throw new IllegalArgumentException("agentId must not be blank");
@@ -23,14 +25,20 @@ public record SubagentStarted(String agentId, String task, String name, String c
         mode = blankToNull(mode);
         isolation = blankToNull(isolation);
         worktreeBranch = blankToNull(worktreeBranch);
+        ownedPaths = ownedPaths == null || ownedPaths.isEmpty() ? null : List.copyOf(ownedPaths);
     }
 
     public SubagentStarted(String agentId, String task) {
-        this(agentId, task, null, null, null, null, null, null, null);
+        this(agentId, task, null, null, null, null, null, null, null, null);
     }
 
     public SubagentStarted(String agentId, String task, String name) {
-        this(agentId, task, name, null, null, null, null, null, null);
+        this(agentId, task, name, null, null, null, null, null, null, null);
+    }
+
+    public SubagentStarted(String agentId, String task, String name, String childSessionId, String role, String mode,
+        String isolation, String worktreeBranch, Boolean background) {
+        this(agentId, task, name, childSessionId, role, mode, isolation, worktreeBranch, background, null);
     }
 
     private static String blankToNull(String value) {

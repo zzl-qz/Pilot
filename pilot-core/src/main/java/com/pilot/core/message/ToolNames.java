@@ -40,6 +40,8 @@ public final class ToolNames {
     public static final String SEND_AGENT_MESSAGE = "send_agent_message";
     public static final String WAIT_AGENTS = "wait_agents";
     public static final String CLOSE_AGENT = "close_agent";
+    public static final String MERGE_AGENT_WORKTREE = "merge_agent_worktree";
+    public static final String COORDINATE_SESSION = "coordinate_session";
     public static final String DISPATCH_AGENTS = "dispatch_agents";
     public static final String PROMOTE_GOAL = "promote_goal";
     public static final String RECORD_RESEARCH = "record_research";

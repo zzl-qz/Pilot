@@ -200,6 +200,129 @@ public final class SessionCoordinationService {
         return result;
     }
 
+    /**
+     * 原子认领或续租路径（非阻塞，防死锁）：若调用方已覆盖该路径则直接续租返回；若已被其他会话占用则立即抛出 {@link CoordinationRefusedException}。
+     */
+    public CoordinationClaim claimOrRenew(String callerSessionId, String path, CoordinationClaimKind kind,
+        Duration ttl) {
+        List<WorkspaceEventDraft> out = new ArrayList<>();
+        CoordinationClaim result;
+        synchronized (lock) {
+            sweep(out);
+            Session caller = requireSession(callerSessionId);
+            ProjectCoordinationScope scope = scopes.resolve(caller);
+            String canonicalPath = canonicalPath(path);
+            if (!scope.includes(toPath(canonicalPath))) {
+                throw new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, null, canonicalPath,
+                    "路径不在你的协调范围内：" + canonicalPath);
+            }
+            CoordinationClaimKind claimKind = kind == null ? CoordinationClaimKind.FILE : kind;
+            Instant now = clock.instant();
+            Instant expiresAt = now.plus(ttl == null ? claimTtl : ttl);
+            // 优先检查是否被其他活跃会话占用
+            CoordinationClaim probe = new CoordinationClaim("probe", caller.projectId(), caller.id(), canonicalPath,
+                claimKind, now, expiresAt);
+            for (CoordinationClaim existing : claims) {
+                if (!existing.ownedBy(caller.id()) && existing.overlaps(probe, scope.caseInsensitive())) {
+                    throw new CoordinationRefusedException(CoordinationRefusedException.CLAIMED, existing.sessionId(),
+                        existing.path(), "已被会话 " + existing.sessionId() + " 占用：" + existing.path());
+                }
+            }
+            // 若自身已有更大或相等的占用覆盖该路径，直接原地续租，不缩窄原有目录占用范围
+            result = null;
+            for (int i = 0; i < claims.size(); i++) {
+                CoordinationClaim existing = claims.get(i);
+                if (existing.ownedBy(caller.id()) && existing.covers(canonicalPath, scope.caseInsensitive())) {
+                    result = new CoordinationClaim(existing.id(), existing.projectId(), existing.sessionId(),
+                        existing.path(), existing.kind(), existing.claimedAt(), expiresAt);
+                    claims.set(i, result);
+                    persist();
+                    break;
+                }
+            }
+            if (result == null) {
+                CoordinationClaim created = new CoordinationClaim(newId(), caller.projectId(), caller.id(),
+                    canonicalPath, claimKind, now, expiresAt);
+                claims.removeIf(
+                    existing -> existing.ownedBy(caller.id()) && existing.overlaps(created, scope.caseInsensitive()));
+                claims.add(created);
+                out.add(WorkspaceEventDraft
+                    .of(WorkspaceEventType.FILE_CLAIMED, caller.id(), created.path(), "占用 " + created.path())
+                    .withProject(caller.projectId()).withDetail("claimId", created.id())
+                    .withDetail("kind", created.kind().name()).withDetail("expiresAt", created.expiresAt().toString()));
+                persist();
+                result = created;
+            }
+        }
+        flush(out);
+        return result;
+    }
+
+    /** 释放某个会话持有的全部路径占用（运行结束、取消或会话删除时调用，杜绝幽灵占锁）。 */
+    public List<String> releaseBySession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return List.of();
+        }
+        List<WorkspaceEventDraft> out = new ArrayList<>();
+        List<String> releasedPaths = new ArrayList<>();
+        synchronized (lock) {
+            sweep(out);
+            boolean changed = false;
+            for (Iterator<CoordinationClaim> iterator = claims.iterator(); iterator.hasNext();) {
+                CoordinationClaim claim = iterator.next();
+                if (claim.ownedBy(sessionId)) {
+                    iterator.remove();
+                    releasedPaths.add(claim.path());
+                    out.add(releaseEvent(claim, RELEASED));
+                    changed = true;
+                }
+            }
+            if (changed) {
+                persist();
+            }
+        }
+        flush(out);
+        return List.copyOf(releasedPaths);
+    }
+
+    /** 检查新增一条 {@code fromSessionId -> toSessionId} 的待处理协作请求是否会构成互等闭环（防死锁）。 */
+    public boolean wouldCreateWaitCycle(String fromSessionId, String toSessionId) {
+        if (fromSessionId == null || toSessionId == null || fromSessionId.equals(toSessionId)) {
+            return true;
+        }
+        List<WorkspaceEventDraft> out = new ArrayList<>();
+        boolean cycle = false;
+        synchronized (lock) {
+            sweep(out);
+            Set<String> visited = new HashSet<>();
+            List<String> frontier = new ArrayList<>();
+            frontier.add(toSessionId);
+            while (!frontier.isEmpty()) {
+                String current = frontier.removeLast();
+                if (!visited.add(current)) {
+                    continue;
+                }
+                for (CoordinationRequest req : requests) {
+                    if (!req.status().open()) {
+                        continue;
+                    }
+                    if (req.fromSessionId().equals(current)) {
+                        if (req.toSessionId().equals(fromSessionId)) {
+                            cycle = true;
+                            break;
+                        }
+                        frontier.add(req.toSessionId());
+                    }
+                }
+                if (cycle) {
+                    break;
+                }
+            }
+        }
+        flush(out);
+        return cycle;
+    }
+
     /** 释放自己持有的占用。 */
     public CoordinationClaim release(String callerSessionId, String claimId) {
         List<WorkspaceEventDraft> out = new ArrayList<>();

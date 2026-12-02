@@ -21,25 +21,36 @@ import java.util.Objects;
  * 而不是「能看见但不能读」——隔离必须由后端硬校验保证，提示词只是辅助。
  */
 public final class PathValidator {
+    /** 写文件落盘前的动态守卫（例如跨会话协同模式下的原子文件认领校验）；拒绝时抛出 {@link WorkspaceViolationException}。 */
+    @FunctionalInterface
+    public interface WriteGuard {
+        void checkWrite(Path resolved);
+    }
+
     private final Path root;
     private final List<Path> roots;
     private final AgentScope scope;
+    private final WriteGuard writeGuard;
 
     public PathValidator(Path root) {
-        this(root, List.of(), null);
+        this(root, List.of(), null, null);
     }
 
     /** @param extraRoots 同一项目关联的其他目录：绝对路径可读写，相对路径仍以默认根为起点 */
     public PathValidator(Path root, List<Path> extraRoots) {
-        this(root, extraRoots, null);
+        this(root, extraRoots, null, null);
     }
 
     /** @param scope 子 Agent 的文件白名单；{@code null} 表示不额外限制（仍受工作区根目录约束） */
     public PathValidator(Path root, AgentScope scope) {
-        this(root, List.of(), scope);
+        this(root, List.of(), scope, null);
     }
 
     public PathValidator(Path root, List<Path> extraRoots, AgentScope scope) {
+        this(root, extraRoots, scope, null);
+    }
+
+    private PathValidator(Path root, List<Path> extraRoots, AgentScope scope, WriteGuard writeGuard) {
         Objects.requireNonNull(root, "root must not be null");
         Path absolute = root.toAbsolutePath().normalize();
         if (!Files.isDirectory(absolute)) {
@@ -52,6 +63,19 @@ public final class PathValidator {
         }
         this.scope = scope;
         this.roots = RealPaths.visible(this.root, extraRoots, true);
+        this.writeGuard = writeGuard;
+    }
+
+    private PathValidator(Path root, List<Path> roots, AgentScope scope, WriteGuard writeGuard, boolean resolved) {
+        this.root = root;
+        this.roots = roots;
+        this.scope = scope;
+        this.writeGuard = writeGuard;
+    }
+
+    /** 附加写前动态守卫，返回共享同一根边界的新校验器。 */
+    public PathValidator withWriteGuard(WriteGuard guard) {
+        return new PathValidator(this.root, this.roots, this.scope, guard, true);
     }
 
     public Path root() {
@@ -149,14 +173,22 @@ public final class PathValidator {
     }
 
     private Path checkWritable(Path resolved) {
-        if (resolved.startsWith(root)) {
-            Path relative = root.relativize(resolved);
+        Path owningBound = boundFor(resolved);
+        if (resolved.startsWith(owningBound)) {
+            Path relative = owningBound.relativize(resolved);
             if (relative.getNameCount() > 0) {
                 String first = relative.getName(0).toString();
                 if (first.equalsIgnoreCase(".git") || first.equalsIgnoreCase(".pilot")) {
                     throw new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录");
                 }
             }
+        }
+        String relative = display(resolved);
+        if (scope != null && !".".equals(relative) && !scope.allowsWritePath(relative)) {
+            throw new WorkspaceViolationException(scope.writeDenialHint(relative));
+        }
+        if (writeGuard != null) {
+            writeGuard.checkWrite(resolved);
         }
         return resolved;
     }
