@@ -24,6 +24,7 @@ import java.util.stream.Collectors;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.http.PublicHttpUrls;
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillManifest;
 import com.pilot.core.skill.SkillProblem;
@@ -424,6 +425,15 @@ public class SkillInstallService {
 
         @Override
         public void clone(String url, Path target, String ref, String path) throws Exception {
+            boolean remoteHttp = url != null
+                && (url.regionMatches(true, 0, "http://", 0, 7) || url.regionMatches(true, 0, "https://", 0, 8));
+            if (remoteHttp) {
+                try {
+                    PublicHttpUrls.validate(URI.create(url));
+                } catch (IOException | IllegalArgumentException e) {
+                    throw new InstallException("技能仓库地址被安全策略拒绝：" + e.getMessage());
+                }
+            }
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(60);
             Path hooks = Files.createDirectories(target.getParent().resolve(".empty-hooks"));
             List<String> command = new ArrayList<>(List.of("clone", "--depth", "1", "--single-branch", "--no-tags",
@@ -433,24 +443,35 @@ public class SkillInstallService {
                 command.addAll(List.of("--branch", ref));
             }
             command.addAll(List.of("--", url, target.toString()));
-            run(command, hooks, target, deadline);
+            run(command, hooks, target, deadline, remoteHttp);
             if (commit) {
-                run(List.of("-C", target.toString(), "fetch", "--depth", "1", "origin", ref), hooks, target, deadline);
+                run(List.of("-C", target.toString(), "fetch", "--depth", "1", "origin", ref), hooks, target, deadline,
+                    remoteHttp);
             }
             if (!path.isEmpty()) {
                 run(List.of("-C", target.toString(), "sparse-checkout", "set", "--cone", "--", path), hooks, target,
-                    deadline);
+                    deadline, remoteHttp);
             }
             run(List.of("-C", target.toString(), "checkout", "--detach", commit ? "FETCH_HEAD" : "HEAD"), hooks, target,
-                deadline);
+                deadline, remoteHttp);
         }
 
-        private static void run(List<String> arguments, Path hooks, Path target, long deadline) throws Exception {
+        private static void run(List<String> arguments, Path hooks, Path target, long deadline, boolean remoteHttp)
+            throws Exception {
             List<String> command = new ArrayList<>(List.of("git", "-c", "core.hooksPath=" + hooks));
+            if (remoteHttp) {
+                // 禁止经 HTTP 重定向或子模块跳转到 file:// / ext::，并隔离宿主 git 凭据助手
+                command.addAll(List.of("-c", "protocol.file.allow=never", "-c", "protocol.ext.allow=never", "-c",
+                    "credential.helper="));
+            }
             command.addAll(arguments);
             ProcessBuilder builder = new ProcessBuilder(command).redirectErrorStream(true);
             builder.environment().put("GIT_TERMINAL_PROMPT", "0");
             builder.environment().put("GCM_INTERACTIVE", "Never");
+            if (remoteHttp) {
+                builder.environment().put("GIT_CONFIG_NOSYSTEM", "1");
+                builder.environment().put("GIT_ALLOW_PROTOCOL", "http:https");
+            }
             Process process;
             try {
                 process = builder.start();

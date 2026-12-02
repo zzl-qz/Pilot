@@ -46,4 +46,15 @@ class SkillInstallSourceTest {
         assertThrows(SkillInstallService.InstallException.class,
             () -> SkillInstallSource.parse("https://github.com/a/b/tree/main/x", "other", null));
     }
+
+    @Test
+    void rejectsLoopbackPrivateMetadataAndObfuscatedSsrfTargets() {
+        for (String url : new String[] {"http://localhost/repo", "http://127.0.0.1/repo",
+            "http://169.254.169.254/latest/meta-data", "http://10.0.0.5/repo", "http://192.168.1.2/repo",
+            "http://198.18.0.1/repo", "http://[::1]/repo", "http://[fc00::1]/repo", "http://[64:ff9b::127.0.0.1]/repo",
+            "http://2130706433/repo", "http://metadata.google.internal/repo"}) {
+            assertThrows(SkillInstallService.InstallException.class, () -> SkillInstallSource.parse(url, null, null),
+                url);
+        }
+    }
 }

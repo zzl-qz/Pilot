@@ -1,10 +1,13 @@
 package com.pilot.server.skill;
 
+import java.io.IOException;
 import java.net.URI;
 import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+
+import com.pilot.core.http.PublicHttpUrls;
 
 /** 把技能网页链接解析为仓库、版本和目录；不把网页本身交给 git clone。 */
 record SkillInstallSource(boolean git, String value, String ref, String path) {
@@ -39,6 +42,11 @@ record SkillInstallSource(boolean git, String value, String ref, String path) {
         }
         if (uri.getHost() == null || uri.getUserInfo() != null) {
             throw failure("技能链接必须有主机名且不能内嵌凭据");
+        }
+        try {
+            PublicHttpUrls.validateStatic(uri);
+        } catch (IOException e) {
+            throw failure("技能链接地址被安全策略拒绝：" + e.getMessage());
         }
         String host = uri.getHost().toLowerCase(Locale.ROOT);
         List<String> parts = Arrays.stream(uri.getPath().split("/")).filter(s -> !s.isEmpty()).toList();

@@ -205,4 +205,107 @@ class PermissionRulesTest {
         assertNull(rules.evaluate(command("npm test && echo unsafe")));
         assertEquals(PermissionDecision.DENY, rules.evaluate(edit("src/../.env")).decision());
     }
+
+    @Test
+    void trustedWorkspaceAllowWorksPerWorkspaceWhileRepoAllowStaysIgnored() throws IOException {
+        Path userDir = Files.createDirectories(workspace.resolve("user-home/.pilot"));
+        Path repoA = Files.createDirectories(workspace.resolve("repo-a"));
+        Path repoB = Files.createDirectories(workspace.resolve("repo-b"));
+        PermissionRules.save(repoA, List.of("run_command(evil:*)"), List.of(), List.of());
+
+        PermissionRules.appendTrustedWorkspaceAllow(userDir, repoA, "run_command(mvn test:*)");
+        PermissionRules loadedA = PermissionRules.load(userDir.resolve("settings.json"), repoA);
+        PermissionRules loadedB = PermissionRules.load(userDir.resolve("settings.json"), repoB);
+
+        assertEquals(PermissionDecision.ALLOW, loadedA.evaluate(command("mvn test -q")).decision());
+        assertNull(loadedA.evaluate(command("evil now")), "仓库内 .pilot/settings.json 的 allow 仍必须被忽略");
+        assertTrue(loadedA.loadIssues().stream().anyMatch(issue -> issue.contains("allow")));
+        assertNull(loadedB.evaluate(command("mvn test -q")), "工作区 A 的放行规则不得泄露到工作区 B");
+    }
+
+    @Test
+    void rulesCoverApplyPatchMoveFileWebFetchAndMcpCall() throws IOException {
+        PermissionRules rules = userRules("""
+            {
+              "permissions": {
+                "deny": [
+                  "*(**/.env)",
+                  "web_fetch(*internal*)",
+                  "mcp_call(github/delete_*)"
+                ],
+                "allow": [
+                  "apply_patch(src/**)",
+                  "move_file(src/**)"
+                ]
+              }
+            }
+            """);
+
+        String mixedPatch = """
+            *** Begin Patch
+            *** Update File: src/App.java
+            @@
+            -a
+            +b
+            *** Update File: .env
+            @@
+            -SECRET=1
+            +SECRET=2
+            *** End Patch
+            """;
+        ToolCall patchSecret = new ToolCall("p1", "apply_patch", Map.of("patch", mixedPatch));
+        assertEquals(PermissionDecision.DENY, rules.evaluate(patchSecret).decision());
+
+        String halfAllowedPatch = """
+            *** Begin Patch
+            *** Update File: src/App.java
+            @@
+            -a
+            +b
+            *** Update File: pom.xml
+            @@
+            -1
+            +2
+            *** End Patch
+            """;
+        ToolCall patchPartial = new ToolCall("p2", "apply_patch", Map.of("patch", halfAllowedPatch));
+        assertNull(rules.evaluate(patchPartial), "多文件补丁含未放行目标时不能被部分 allow 放行");
+
+        String safePatch = """
+            *** Begin Patch
+            *** Update File: src/App.java
+            @@
+            -a
+            +b
+            *** End Patch
+            """;
+        assertEquals(PermissionDecision.ALLOW,
+            rules.evaluate(new ToolCall("p3", "apply_patch", Map.of("patch", safePatch))).decision());
+
+        ToolCall moveToEnv = new ToolCall("m1", "move_file", Map.of("source", "src/a.txt", "destination", ".env"));
+        assertEquals(PermissionDecision.DENY, rules.evaluate(moveToEnv).decision());
+        ToolCall moveToDocs =
+            new ToolCall("m2", "move_file", Map.of("source", "src/a.txt", "destination", "docs/a.txt"));
+        assertNull(rules.evaluate(moveToDocs), "move_file 目标不在 allow 范围内不能放行");
+
+        ToolCall internalFetch = new ToolCall("w1", "web_fetch", Map.of("url", "https://api.internal.corp/v1"));
+        assertEquals(PermissionDecision.DENY, rules.evaluate(internalFetch).decision());
+
+        ToolCall mcpDelete = new ToolCall("mc1", "mcp_call", Map.of("server", "github", "tool", "delete_repo"));
+        assertEquals(PermissionDecision.DENY, rules.evaluate(mcpDelete).decision());
+    }
+
+    @Test
+    void denyCommandRulesCannotBeBypassedByChainsPathsOrShellWrappers() throws IOException {
+        PermissionRules rules = userRules("""
+            {"permissions":{"deny":["run_command(rm -rf:*)"]}}
+            """);
+
+        assertEquals(PermissionDecision.DENY, rules.evaluate(command("echo ok && rm -rf /tmp/x")).decision());
+        assertEquals(PermissionDecision.DENY, rules.evaluate(command("/bin/rm -rf /tmp/x")).decision());
+        assertEquals(PermissionDecision.DENY, rules.evaluate(command("sh -c \"rm -rf /tmp/x\"")).decision());
+        assertEquals(PermissionDecision.DENY,
+            rules.evaluate(command("bash -lc 'FOO=1 /usr/bin/rm -rf /tmp/x'")).decision());
+        assertEquals(PermissionDecision.DENY, rules.evaluate(command("cmd /c \"rm -rf /tmp/x\"")).decision());
+    }
 }

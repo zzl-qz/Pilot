@@ -387,6 +387,8 @@ export const api = {
     apiJson<ApiResults['permissionRules']>(`/api/permission-rules?workspace=${encodeURIComponent(workspace)}`, { signal }),
   savePermissionRules: (body: { workspace: string; allow: string[]; deny: string[]; ask: string[] }) =>
     apiJson<ApiResults['savePermissionRules']>('/api/permission-rules', jsonBody('PUT', body)),
+  appendAllowPermissionRule: (body: { workspace: string; rule: string }) =>
+    apiJson<ApiResults['savePermissionRules']>('/api/permission-rules/allow', jsonBody('POST', body)),
   saveModel: (body: Update<S.SettingsControllerModelRequest>) => apiJson<ApiResults['saveModel']>('/api/settings/model', jsonBody('PUT', body)),
   clearModelKey: () => apiJson<ApiResults['clearModelKey']>('/api/settings/model/api-key', { method: 'DELETE' }),
   modelProfiles: (signal?: AbortSignal) => apiJson<ApiResults['modelProfiles']>('/api/settings/model/profiles', { signal }),

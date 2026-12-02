@@ -2,7 +2,6 @@ package com.pilot.core.tool;
 
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.InetAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -22,6 +21,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.http.BoundedHttp;
+import com.pilot.core.http.PublicHttpUrls;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.search.WebSearchClients;
 
@@ -430,32 +430,6 @@ public final class WebFetchTool implements Tool {
     }
 
     static void validate(URI uri) throws IOException {
-        if (!"https".equalsIgnoreCase(uri.getScheme()) && !"http".equalsIgnoreCase(uri.getScheme())) {
-            throw new IOException("仅允许 HTTP(S)");
-        }
-        if (uri.getUserInfo() != null || uri.getHost() == null || uri.getPort() == 0 || uri.getPort() > 65535) {
-            throw new IOException("URL 格式不允许");
-        }
-        String host = uri.getHost();
-        if (host.equalsIgnoreCase("localhost") || host.endsWith(".localhost") || host.endsWith(".local")) {
-            throw new IOException("禁止访问本机地址");
-        }
-        for (InetAddress address : InetAddress.getAllByName(host)) {
-            if (address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
-                || address.isSiteLocalAddress() || address.isMulticastAddress()) {
-                throw new IOException("禁止访问本机或内网地址");
-            }
-            byte[] bytes = address.getAddress();
-            if (bytes.length == 4) {
-                int first = bytes[0] & 0xFF;
-                int second = bytes[1] & 0xFF;
-                if (first == 0 || (first == 100 && (second & 0xC0) == 64)) {
-                    throw new IOException("禁止访问保留或运营商内网地址");
-                }
-            }
-            if (bytes.length == 16 && (bytes[0] & 0xFE) == 0xFC) {
-                throw new IOException("禁止访问 IPv6 ULA 地址");
-            }
-        }
+        PublicHttpUrls.validate(uri);
     }
 }

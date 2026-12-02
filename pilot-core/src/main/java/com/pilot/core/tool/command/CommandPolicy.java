@@ -176,6 +176,10 @@ final class CommandPolicy {
                 if (problem != null) {
                     return problem;
                 }
+                String noIndexProblem = gitNoIndexPathProblem(tokens, workdir, paths);
+                if (noIndexProblem != null) {
+                    return noIndexProblem;
+                }
             }
             case "uniq" -> {
                 if (tokens.subList(1, tokens.size()).stream().filter(token -> !token.startsWith("-")).count() > 1) {
@@ -225,6 +229,92 @@ final class CommandPolicy {
             }
         }
         return null;
+    }
+
+    /** git diff / grep --no-index 允许直接读普通文件，必须把非选项路径参数限制在工作区内。 */
+    private static String gitNoIndexPathProblem(List<String> tokens, Path workdir, PathValidator paths) {
+        int subIndex = CommandRiskGuard.gitSubcommandIndex(tokens);
+        if (subIndex <= 0) {
+            return null;
+        }
+        String sub = tokens.get(subIndex);
+        if (!"diff".equals(sub) && !"grep".equals(sub)) {
+            return null;
+        }
+        List<String> args = tokens.subList(subIndex + 1, tokens.size());
+        if (!args.contains("--no-index")) {
+            return null;
+        }
+        boolean grep = "grep".equals(sub);
+        boolean explicitPattern = grep && args.stream().anyMatch(
+            arg -> arg.equals("-e") || arg.equals("-f") || arg.startsWith("--regexp") || arg.startsWith("--file"));
+        boolean patternPending = grep && !explicitPattern;
+        boolean skipNext = false;
+        boolean pathNext = false;
+        boolean afterSeparator = false;
+        for (String arg : args) {
+            if (pathNext) {
+                pathNext = false;
+                String problem = checkGitNoIndexPath(sub, arg, workdir, paths);
+                if (problem != null) {
+                    return problem;
+                }
+                continue;
+            }
+            if (skipNext) {
+                skipNext = false;
+                continue;
+            }
+            if (!afterSeparator) {
+                if ("--".equals(arg)) {
+                    afterSeparator = true;
+                    continue;
+                }
+                if (grep && ("-f".equals(arg) || "--file".equals(arg))) {
+                    pathNext = true;
+                    continue;
+                }
+                if (grep && arg.startsWith("--file=")) {
+                    String problem = checkGitNoIndexPath(sub, arg.substring("--file=".length()), workdir, paths);
+                    if (problem != null) {
+                        return problem;
+                    }
+                    continue;
+                }
+                if (Set.of("-e", "--regexp", "-U", "--unified", "-S", "-G", "-O", "--output", "--src-prefix",
+                    "--dst-prefix", "--line-prefix", "-A", "-B", "-C", "--max-depth").contains(arg)) {
+                    skipNext = true;
+                    continue;
+                }
+                if (arg.startsWith("-")) {
+                    continue;
+                }
+            }
+            if (patternPending) {
+                patternPending = false;
+                continue;
+            }
+            String problem = checkGitNoIndexPath(sub, arg, workdir, paths);
+            if (problem != null) {
+                return problem;
+            }
+        }
+        return null;
+    }
+
+    private static String checkGitNoIndexPath(String sub, String raw, Path workdir, PathValidator paths) {
+        if ("-".equals(raw) || "/dev/null".equals(raw) || "nul".equalsIgnoreCase(raw)) {
+            return null;
+        }
+        if (raw.startsWith("~")) {
+            return "git " + sub + " --no-index 的路径参数必须在工作区内：" + raw;
+        }
+        try {
+            paths.resolve(workdir.resolve(raw).toString());
+            return null;
+        } catch (RuntimeException e) {
+            return "git " + sub + " --no-index 的路径参数必须在工作区内：" + raw;
+        }
     }
 
     private static String pathProblem(List<String> tokens, Path workdir, PathValidator paths) {
@@ -385,7 +475,7 @@ final class CommandPolicy {
         String sub = tokens.get(subIndex);
         List<String> args = tokens.subList(subIndex + 1, tokens.size());
         for (String arg : args) {
-            if (arg.equals("--output") || arg.startsWith("--output=") || arg.equals("-O")
+            if (arg.equals("--no-index") || arg.equals("--output") || arg.startsWith("--output=") || arg.equals("-O")
                 || arg.startsWith("--open-files-in-pager")) {
                 return false;
             }

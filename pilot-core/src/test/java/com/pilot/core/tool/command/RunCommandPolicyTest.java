@@ -389,4 +389,19 @@ class RunCommandPolicyTest {
         String hugeSummary = CommandToolSupport.summarizeCommand(hugeCmd) + " → exit 0";
         assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.passingKind(hugeSummary), hugeSummary);
     }
+
+    @Test
+    void gitNoIndexIsNeitherReadOnlyNorAllowedToReadOutsideWorkspace() {
+        assertFalse(tool.readOnly(Map.of("command", "git diff --no-index a.txt b.txt")));
+        assertFalse(tool.readOnly(Map.of("command", "git grep --no-index pattern a.txt")));
+
+        String diffOut = tool.execute(Map.of("command", "git diff --no-index /dev/null /etc/passwd"));
+        assertTrue(diffOut.startsWith("ERROR:") && diffOut.contains("--no-index"), diffOut);
+
+        String homeOut = tool.execute(Map.of("command", "git diff --no-index /dev/null ~/.ssh/id_rsa"));
+        assertTrue(homeOut.startsWith("ERROR:") && homeOut.contains("--no-index"), homeOut);
+
+        String grepOut = tool.execute(Map.of("command", "git grep --no-index root /etc/passwd"));
+        assertTrue(grepOut.startsWith("ERROR:") && grepOut.contains("--no-index"), grepOut);
+    }
 }

@@ -10,23 +10,29 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.permission.PermissionDecision;
+import com.pilot.core.permission.PermissionRules;
 import com.pilot.server.workspace.WorkspaceService;
 
 class PermissionRulesControllerTest {
     @TempDir
     Path workspace;
+    @TempDir
+    Path userConfigDir;
 
     private PermissionRulesController controller() {
-        return new PermissionRulesController(new WorkspaceService());
+        return new PermissionRulesController(new WorkspaceService(), () -> userConfigDir);
     }
 
     @Test
-    void updateWritesRulesAndReturnsThemOnGet() throws IOException {
+    void updateWritesAllowToTrustedUserFileAndDenyAskToWorkspace() throws IOException {
         PermissionRulesController controller = controller();
 
         PermissionRulesController.RulesResponse saved =
@@ -36,12 +42,43 @@ class PermissionRulesControllerTest {
         assertEquals(List.of("run_command(mvn test:*)"), saved.allow());
         assertEquals(List.of("run_command(rm -rf:*)"), saved.deny());
         assertEquals(List.of("edit_file(docs/*.md)"), saved.ask());
-        assertTrue(saved.loadIssues().isEmpty());
-        assertTrue(Files.isRegularFile(Path.of(saved.file())), "应真的写到 .pilot/settings.json");
+        assertTrue(saved.loadIssues().isEmpty(), saved.loadIssues().toString());
+        assertTrue(Files.isRegularFile(Path.of(saved.file())), "deny/ask 应写到 .pilot/settings.json");
+        assertTrue(Files.isRegularFile(Path.of(saved.allowFile())), "allow 应写到用户侧受信任文件");
+        assertFalse(Files.readString(Path.of(saved.file())).contains("mvn test"),
+            "工作区 .pilot/settings.json 不应残留不可信 allow 规则");
+
+        // 运行时加载应真实命中该工作区放行规则
+        PermissionRules runtime = PermissionRules.load(userConfigDir.resolve("settings.json"), workspace);
+        assertEquals(PermissionDecision.ALLOW,
+            runtime.evaluate(new ToolCall("c1", "run_command", Map.of("command", "mvn test -q"))).decision());
 
         // 每次请求都重新读盘，改完立刻对下一次读取生效
         PermissionRulesController.RulesResponse reread = controller.get(workspace.toString());
+        assertEquals(saved.allow(), reread.allow());
         assertEquals(saved.deny(), reread.deny());
+    }
+
+    @Test
+    void appendAllowAddsRuleAtomicallyWithoutDroppingExistingRules() {
+        PermissionRulesController controller = controller();
+        controller.appendAllow(
+            new PermissionRulesController.AppendAllowRequest(workspace.toString(), "run_command(mvn test:*)"));
+        PermissionRulesController.RulesResponse second = controller
+            .appendAllow(new PermissionRulesController.AppendAllowRequest(workspace.toString(), "edit_file(src/**)"));
+
+        assertEquals(List.of("run_command(mvn test:*)", "edit_file(src/**)"), second.allow());
+        assertTrue(second.loadIssues().isEmpty());
+    }
+
+    @Test
+    void getReportsUntrustedRepoAllowRulesAsLoadIssue() throws IOException {
+        PermissionRules.save(workspace, List.of("run_command(curl:*)"), List.of(), List.of());
+
+        PermissionRulesController.RulesResponse response = controller().get(workspace.toString());
+
+        assertTrue(response.allow().isEmpty(), "仓库自带的未受信任 allow 规则不得伪装为已生效");
+        assertTrue(response.loadIssues().stream().anyMatch(issue -> issue.contains("allow")));
     }
 
     @Test
@@ -65,6 +102,7 @@ class PermissionRulesControllerTest {
             .update(new PermissionRulesController.RulesRequest(workspace.toString(), List.of(), List.of(), List.of()));
 
         assertTrue(cleared.deny().isEmpty());
+        assertTrue(cleared.loadIssues().isEmpty(), cleared.loadIssues().toString());
         assertFalse(Files.readString(Path.of(cleared.file())).contains("\"permissions\""), "清空后不应留下空 permissions 段");
     }
 

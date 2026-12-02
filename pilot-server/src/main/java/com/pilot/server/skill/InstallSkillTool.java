@@ -4,11 +4,13 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.workspace.PathValidator;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -27,7 +29,8 @@ public record InstallSkillTool(SkillInstallService installer, SkillService skill
 
     @Override
     public boolean readOnly(Map<String, Object> args) {
-        return args != null && "inspect".equals(args.get("action"));
+        // inspect 会触发远端网络/Git 拉取或复制本地目录到暂存区，必须经过审批门禁而非免批只读放行。
+        return false;
     }
 
     @Override
@@ -79,6 +82,14 @@ public record InstallSkillTool(SkillInstallService installer, SkillService skill
                 return "ERROR: overwrite 必须是布尔值";
             }
             if (source != null) {
+                String lower = source.strip().toLowerCase(Locale.ROOT);
+                if (!lower.startsWith("http://") && !lower.startsWith("https://")) {
+                    if (workspace == null || workspace.isBlank()) {
+                        return "ERROR: 安装技能失败：缺少工作区上下文，禁止通过工具读取宿主机本地路径";
+                    }
+                    PathValidator validator = new PathValidator(Path.of(workspace));
+                    source = validator.resolve(source).toString();
+                }
                 var preview = installer.preview(source, workspace, ToolSupport.stringArg(args, "ref"),
                     ToolSupport.stringArg(args, "path"));
                 token = preview.token();

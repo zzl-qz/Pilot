@@ -112,8 +112,8 @@ function PermissionRuleEditor({ workspace }: { workspace: string }) {
       <h3>命令与路径规则</h3>
       <p>每行一条，规则同时命中时按「拒绝 → 询问 → 放行」判定；三类都空着就只看上面的权限模式。</p>
     </div>
-    {!workspace && <p className="settings-status">先选定工作区目录，规则会写进该目录下的 .pilot/settings.json。</p>}
-    {view && <p className="settings-status">当前规则文件 {view.file}</p>}
+    {!workspace && <p className="settings-status">先选定工作区目录，拒绝/询问规则会写进 .pilot/settings.json，放行规则会保存在用户侧受信任配置。</p>}
+    {view && <p className="settings-status">拒绝/询问规则文件 {view.file}{view.allowFile ? `；放行规则安全存放于 ${view.allowFile}` : ''}</p>}
     {!!view?.loadIssues.length && <p className="settings-status" role="alert">规则未生效：{view.loadIssues.join('；')}</p>}
     {draft && <div className="permission-rule-grid">
       {RULE_FIELDS.map(field => <label key={field.key} className="permission-rule-field">

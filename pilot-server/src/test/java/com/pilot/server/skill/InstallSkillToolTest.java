@@ -82,7 +82,7 @@ class InstallSkillToolTest {
     @Test
     void emptySourceReportsFailureInsteadOfAskingToSelectNothing() throws Exception {
         var fixture = fixture(false);
-        Path empty = Files.createDirectories(temp.resolve("empty-source"));
+        Path empty = Files.createDirectories(fixture.workspace().resolve("empty-source"));
         String result = fixture.install.execute(Map.of("action", "install", "source", empty.toString()));
         assertTrue(result.startsWith("ERROR:"), result);
         assertTrue(result.contains("no_valid_skills"), result);
@@ -90,18 +90,34 @@ class InstallSkillToolTest {
     }
 
     @Test
-    void userInstallReportsProjectShadowAndReadonlyModeDeniesInstallation() {
+    void rejectsLocalSourceOutsideWorkspace() throws Exception {
+        var fixture = fixture(false);
+        Files.createDirectories(fixture.workspace());
+        Path outside = Files.createDirectories(temp.resolve("outside-host-dir"));
+        Files.writeString(outside.resolve("SKILL.md"), "---\ndescription: secret\n---\nbody");
+        String result = fixture.install.execute(Map.of("action", "inspect", "source", outside.toString()));
+        assertTrue(result.startsWith("ERROR:"), result);
+        assertFalse(result.contains("inspected"), result);
+    }
+
+    @Test
+    void userInstallReportsProjectShadowAndReadonlyModeDeniesInstallationAndInspect() {
         var fixture = fixture(false);
         fixture.install.execute(Map.of("action", "install", "source", "https://github.com/team/repo"));
         String result = fixture.install
             .execute(Map.of("action", "install", "source", "https://github.com/team/repo", "scope", "user"));
         assertTrue(result.contains("\"available\":false"), result);
         assertTrue(result.contains("同名项目技能"), result);
-        var gate = new PolicyPermissionGate(PermissionMode.READ_ONLY);
-        assertEquals(PermissionDecision.DENY,
-            gate.check(new ToolCall("i", "install_skill", Map.of("action", "install")), fixture.install).decision());
-        assertEquals(PermissionDecision.ALLOW,
-            gate.check(new ToolCall("q", "install_skill", Map.of("action", "inspect")), fixture.install).decision());
+        var readOnlyGate = new PolicyPermissionGate(PermissionMode.READ_ONLY);
+        assertEquals(PermissionDecision.DENY, readOnlyGate
+            .check(new ToolCall("i", "install_skill", Map.of("action", "install")), fixture.install).decision());
+        assertEquals(
+            PermissionDecision.DENY, readOnlyGate
+                .check(new ToolCall("q", "install_skill", Map.of("action", "inspect")), fixture.install).decision(),
+            "inspect 涉及外部下载或目录复制，不能在只读模式下免批放行");
+        var askGate = new PolicyPermissionGate(PermissionMode.ASK);
+        assertEquals(PermissionDecision.ASK, askGate
+            .check(new ToolCall("q2", "install_skill", Map.of("action", "inspect")), fixture.install).decision());
         assertTrue(fixture.install
             .execute(Map.of("action", "install", "source", "https://github.com/team/repo", "overwrite", "true"))
             .startsWith("ERROR:"));

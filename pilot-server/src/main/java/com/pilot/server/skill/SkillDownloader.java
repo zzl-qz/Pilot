@@ -14,6 +14,7 @@ import java.util.Set;
 import java.util.zip.ZipFile;
 
 import com.pilot.core.http.BoundedHttp;
+import com.pilot.core.http.PublicHttpUrls;
 
 /** GitHub 公共技能优先使用有界归档下载；网络或鉴权失败时使用本机 Git。 */
 final class SkillDownloader implements SkillInstallService.Cloner {
@@ -73,16 +74,31 @@ final class SkillDownloader implements SkillInstallService.Cloner {
     }
 
     private static void fetch(URI url, Path target) throws Exception {
-        try (var http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NORMAL)
+        try (var http = HttpClient.newBuilder().followRedirects(HttpClient.Redirect.NEVER)
             .connectTimeout(CONNECT_TIMEOUT).build()) {
-            var request = HttpRequest.newBuilder(url).timeout(DOWNLOAD_TIMEOUT)
-                .header("User-Agent", "Pilot-Skill-Installer").GET().build();
-            try (var response = BoundedHttp.open(http, request, IDLE_TIMEOUT, MAX_BYTES)) {
-                if (response.statusCode() != 200) {
-                    throw new IOException("技能归档 HTTP " + response.statusCode());
+            URI current = url;
+            for (int hop = 0; hop < 6; hop++) {
+                PublicHttpUrls.validate(current);
+                var request = HttpRequest.newBuilder(current).timeout(DOWNLOAD_TIMEOUT)
+                    .header("User-Agent", "Pilot-Skill-Installer").GET().build();
+                try (var response = BoundedHttp.open(http, request, IDLE_TIMEOUT, MAX_BYTES)) {
+                    int status = response.statusCode();
+                    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                        String location = response.headers().firstValue("Location").orElse("");
+                        if (location.isBlank()) {
+                            throw new IOException("技能归档重定向缺少 Location");
+                        }
+                        current = current.resolve(location);
+                        continue;
+                    }
+                    if (status != 200) {
+                        throw new IOException("技能归档 HTTP " + status);
+                    }
+                    Files.copy(response.body(), target);
+                    return;
                 }
-                Files.copy(response.body(), target);
             }
+            throw new IOException("技能归档重定向次数过多");
         }
     }
 

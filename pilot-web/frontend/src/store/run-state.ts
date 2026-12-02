@@ -151,25 +151,25 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
       const entry = pendingApprovals[callId];
       if (!sessionId || !entry || entry.busy) return;
       const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
-      if (!(await get().resolveApproval(callId, true)) || !current() || !cleanRule || !workspace) return;
-      try {
-        const existing = await api.permissionRules(workspace);
-        const allow = Array.isArray(existing?.allow) ? [...existing.allow] : [];
-        if (!allow.includes(cleanRule)) {
-          allow.push(cleanRule);
+      let ruleSaved = false;
+      let ruleError = '';
+      // 先原子写入受信任的工作区放行规则，再释放当前审批，确保当轮下一次工具调用立即命中规则、无并发覆盖竞态。
+      if (cleanRule && workspace) {
+        try {
+          await api.appendAllowPermissionRule({ workspace, rule: cleanRule });
+          ruleSaved = true;
+        } catch (error) {
+          ruleError = errorInfo(error).message || '无法连接服务';
         }
-        await api.savePermissionRules({
-          workspace,
-          allow,
-          deny: Array.isArray(existing?.deny) ? existing.deny : [],
-          ask: Array.isArray(existing?.ask) ? existing.ask : []
-        });
-        if (current()) {
+      }
+      if (!current()) return;
+      if (!(await get().resolveApproval(callId, true)) || !current()) return;
+      if (cleanRule && workspace) {
+        if (ruleSaved) {
           get().showNotice(`已批准并记住允许规则：${cleanRule}`);
+        } else if (ruleError) {
+          get().showNotice(`已批准本次操作，但保存规则失败：${ruleError}`);
         }
-      } catch (error) {
-        if (!current()) return;
-        get().showNotice(`已批准本次操作，但保存规则失败：${errorInfo(error).message}`);
       }
     },
 

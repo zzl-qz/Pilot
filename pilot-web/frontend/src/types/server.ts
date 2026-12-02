@@ -1222,6 +1222,8 @@ export interface PermissionRuleSet {
 export interface PermissionRulesControllerRulesResponse extends PermissionRuleSet {
   workspace: string;
   file: string;
+  /** 用户侧受信任的工作区放行规则文件路径（存放 allow） */
+  allowFile?: string;
   loadIssues: (string)[];
   /** 用户级 ~/.pilot/settings.json 已生效的规则，只读展示 */
   inherited: PermissionRuleSet;
