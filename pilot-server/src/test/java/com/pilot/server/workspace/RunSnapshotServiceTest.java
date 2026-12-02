@@ -556,6 +556,96 @@ class RunSnapshotServiceTest {
         assertEquals("before", Files.readString(target));
     }
 
+    @Test
+    void tracksDiffsRollsBackAndUndoesFilesInsideExtraRoots(@TempDir Path extraDir) throws Exception {
+        Path primaryShared = Files.writeString(workspace.resolve("shared.txt"), "primary-before\n");
+        Path extraShared = Files.writeString(extraDir.resolve("shared.txt"), "extra-before\n");
+        Path extraCreated = extraDir.resolve("nested/new.txt");
+
+        snapshots.bind("run_extra", workspace, List.of(extraDir));
+        snapshots.beforeWrite(primaryShared);
+        Files.writeString(primaryShared, "primary-after\n");
+        snapshots.afterWrite(primaryShared);
+
+        snapshots.beforeWrite(extraShared);
+        Files.writeString(extraShared, "extra-after\n");
+        snapshots.afterWrite(extraShared);
+
+        Files.createDirectories(extraCreated.getParent());
+        snapshots.beforeWrite(extraCreated);
+        Files.writeString(extraCreated, "brand-new\n");
+        snapshots.afterWrite(extraCreated);
+
+        snapshots.finish();
+        snapshots.clear();
+
+        RunSnapshotService.SnapshotMeta meta = snapshots.meta("run_extra");
+        assertNotNull(meta);
+        assertEquals(3, meta.files().size(), "主工作区与 extraRoots 改动都必须纳入快照元数据");
+        ChangeService.RunChangeReport diff = snapshots.changes("run_extra");
+        assertNotNull(diff);
+        assertEquals(3, diff.files().size(), "extraRoots 改动必须进入本轮差异报告");
+        assertTrue(diff.files().stream().anyMatch(f -> f.diff().contains("+extra-after")));
+
+        // 通过 historyChanges + undo 路径验证回退与撤销回退
+        List<HistoryFileChange> changes = snapshots.historyChanges(List.of("run_extra"));
+        assertEquals(3, changes.size());
+        String undoToken = snapshots.saveUndoPoint("ses_extra", changes);
+        assertNotNull(undoToken);
+
+        RunSnapshotService.RollbackReport rollback = snapshots.rollback("run_extra");
+        assertTrue(rollback.failed().isEmpty(), rollback.failed().toString());
+        assertTrue(rollback.conflicts().isEmpty(), rollback.conflicts().toString());
+        assertEquals("primary-before\n", Files.readString(primaryShared), "主目录与 extraRoots 同名文件备份不能互串");
+        assertEquals("extra-before\n", Files.readString(extraShared));
+        assertFalse(Files.exists(extraCreated));
+
+        List<HistoryFileChange> undo = snapshots.undoHistoryChanges("ses_extra", undoToken, false);
+        assertEquals(3, undo.size());
+        for (HistoryFileChange change : undo) {
+            RunSnapshotService.writeContent(change.target(), change.after());
+        }
+        assertEquals("primary-after\n", Files.readString(primaryShared));
+        assertEquals("extra-after\n", Files.readString(extraShared));
+        assertEquals("brand-new\n", Files.readString(extraCreated));
+    }
+
+    @Test
+    void concurrentToolWriteAndAsyncCommandFinishDoNotCorruptSnapshotContext() throws Exception {
+        snapshots.bind("run_concurrent", workspace);
+        int pairs = 20;
+        for (int i = 0; i < pairs; i++) {
+            Files.writeString(workspace.resolve("tool_" + i + ".txt"), "v0");
+            Files.writeString(workspace.resolve("cmd_" + i + ".txt"), "c0");
+        }
+        CommandChangeTracker.Handle handle = snapshots.begin(workspace);
+        for (int i = 0; i < pairs; i++) {
+            Files.writeString(workspace.resolve("cmd_" + i + ".txt"), "c1");
+        }
+        CompletableFuture<CommandChangeTracker.Result> bg =
+            CompletableFuture.supplyAsync(() -> snapshots.finish(handle));
+        for (int i = 0; i < pairs; i++) {
+            Path f = workspace.resolve("tool_" + i + ".txt");
+            snapshots.beforeWrite(f);
+            Files.writeString(f, "v1");
+            snapshots.afterWrite(f);
+        }
+        CommandChangeTracker.Result cmdResult = bg.join();
+        assertTrue(cmdResult.complete(), cmdResult.warning());
+        snapshots.finish();
+        snapshots.clear();
+
+        RunSnapshotService.SnapshotMeta meta = snapshots.meta("run_concurrent");
+        assertNotNull(meta);
+        assertTrue(meta.completed());
+        assertEquals(pairs * 2, meta.files().size());
+        RunSnapshotService.RollbackReport rollback = snapshots.rollback("run_concurrent");
+        assertTrue(rollback.failed().isEmpty(), rollback.failed().toString());
+        assertTrue(rollback.conflicts().isEmpty(), rollback.conflicts().toString());
+        assertEquals("v0", Files.readString(workspace.resolve("tool_0.txt")));
+        assertEquals("c0", Files.readString(workspace.resolve("cmd_0.txt")));
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");

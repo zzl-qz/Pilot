@@ -543,6 +543,57 @@ class AgentRunTaskControlTest {
         unattendedAction(true);
     }
 
+    @Test
+    void unattendedFullAccessStillEnforcesWorkspaceDenyRules() throws Exception {
+        AtomicInteger effects = new AtomicInteger();
+        Tool action = new Tool() {
+            public String name() {
+                return "local_action";
+            }
+
+            public String description() {
+                return "测试无人值守 deny 规则";
+            }
+
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object", "properties", Map.of());
+            }
+
+            public boolean readOnly() {
+                return false;
+            }
+
+            public String execute(Map<String, Object> args) {
+                effects.incrementAndGet();
+                return "不应该被执行";
+            }
+        };
+        AtomicInteger requests = new AtomicInteger();
+        ModelClient model = (messages, tools) -> {
+            if (requests.incrementAndGet() == 1) {
+                return new ModelResponse("", List.of(new ToolCall("denied_call", "local_action", Map.of())));
+            }
+            return done();
+        };
+        try (Fixture f = new Fixture(model, action)) {
+            Path settingsFile = workspace.resolve(".pilot/settings.json");
+            Files.createDirectories(settingsFile.getParent());
+            Files.writeString(settingsFile, "{\"permissions\":{\"deny\":[\"local_action\"]}}");
+            f.start(new TaskControlService.Requirements(List.of(),
+                List.of(new TaskControlService.Acceptance("操作成功", false, "")),
+                new TaskControlService.Automation("scheduled_deny", true, false)));
+            String status = f.finished.poll(8, TimeUnit.SECONDS);
+            assertNotNull(status);
+            assertNotEquals("COMPLETED", status);
+            assertEquals(0, effects.get(), "无人值守 fullAccess 绝不能绕过工作区显式 deny 规则");
+            assertFalse(f.tasks.load(f.id).acceptance().getFirst().checked());
+            assertTrue(
+                f.conversations.load(f.id).stream()
+                    .anyMatch(msg -> "tool".equals(msg.role()) && msg.content().contains("命中 deny 规则")),
+                "被 workspace deny 拦截的工具结果应明确记录拒绝原因");
+        }
+    }
+
     private void unattendedAction(boolean requiresConfirmation) throws Exception {
         AtomicReference<TaskControlService> taskRef = new AtomicReference<>();
         AtomicReference<String> sessionRef = new AtomicReference<>();

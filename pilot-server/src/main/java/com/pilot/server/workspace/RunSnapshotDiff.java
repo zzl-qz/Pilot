@@ -86,9 +86,11 @@ final class RunSnapshotDiff {
         }
 
         try {
-            String before = entry.existed()
-                ? readText(backups, backups.resolve(path).normalize(), entry.originalHash(), MISSING_BACKUP) : null;
-            String after = present ? completedText(workspace, completed, entry) : null;
+            Path entryRoot = RunSnapshotService.entryRoot(workspace, entry);
+            Path backupPath = RunSnapshotService.storagePath(backups, entry);
+            String before =
+                entry.existed() ? readText(backups, backupPath, entry.originalHash(), MISSING_BACKUP) : null;
+            String after = present ? completedText(entryRoot, completed, entry) : null;
             if (before == null && "".equals(after)) {
                 return empty(path, status, "已新建空文件。");
             }
@@ -115,8 +117,8 @@ final class RunSnapshotDiff {
      * <p>优先读轮末另存的副本：磁盘后来被外部改动、甚至文件被删掉，卡片仍然说明这一轮写了什么。
      * 副本读不出来（旧快照根本没有副本、副本超过文本预览上限、副本已损坏）才退回当前磁盘。
      */
-    private static String completedText(Path workspace, Path completed, SnapshotEntry entry) throws IOException {
-        Path kept = completed.resolve(entry.path()).normalize();
+    private static String completedText(Path entryRoot, Path completed, SnapshotEntry entry) throws IOException {
+        Path kept = RunSnapshotService.storagePath(completed, entry);
         if (Files.isRegularFile(kept, LinkOption.NOFOLLOW_LINKS)) {
             try {
                 return readText(completed, kept, entry.completedHash(), COMPLETED_MISMATCH);
@@ -125,7 +127,7 @@ final class RunSnapshotDiff {
                 log.debug("完成态副本不可用，改用当前磁盘 {}", entry.path(), e);
             }
         }
-        return readText(workspace, workspace.resolve(entry.path()).normalize(), entry.completedHash(),
+        return readText(entryRoot, RunSnapshotService.entryTarget(entryRoot, entry), entry.completedHash(),
             CHANGED_EXTERNALLY);
     }
 

@@ -552,6 +552,73 @@ class ScheduleServiceTest {
         assertEquals(1, runner.starts);
     }
 
+    @Test
+    void recurringCleanupPreservesUnreviewedEditsAndRemovesHandedOffEmptyOrCancelledWorktrees() throws Exception {
+        Path repo = Files.createDirectories(root.resolve("recurring-cleanup-repo"));
+        git(repo, "init");
+        git(repo, "config", "user.email", "t@example.com");
+        git(repo, "config", "user.name", "test");
+        Files.writeString(repo.resolve("a.txt"), "baseline");
+        git(repo, "add", ".");
+        git(repo, "commit", "-m", "初始版本");
+        sessions.moveToWorkspace(source, repo.toString());
+        var factory = Mockito.mock(WorkspaceToolFactory.class);
+        Mockito.when(factory.resolve(repo.toString())).thenReturn(repo);
+        var worktrees = new GitWorktrees(new PilotDataDir(root.resolve("recurring-cleanup-data").toString()));
+        service = new ScheduleService(repository, sessions, runner, tasks, null, clock, worktrees, factory);
+        var recurring = recurring();
+
+        var task = new ScheduleService.Create("定期修复", source, "执行修复", clock.instant().plusSeconds(60), "UTC", null,
+            null, true, true);
+        var plan = recurring.create(new RecurringScheduleService.Create(task, "0 * * * * *", "ONCE"));
+
+        // 第 1 轮：产生了实质改动但尚未交接（handedOffAt == null）
+        clock.at = plan.nextAt();
+        recurring.tick();
+        var occ1 = service.get(recurring.get(plan.id()).activeId());
+        Path wt1 = Path.of(occ1.workspace().path());
+        clock.at = occ1.runAt();
+        service.tick();
+        Files.writeString(wt1.resolve("a.txt"), "edited-by-occ1");
+        finish(occ1, "COMPLETED");
+        service.tick();
+
+        // 下一轮 cron 触发时，绝不能删掉第 1 轮未审阅未交接的改动 worktree
+        clock.at = recurring.get(plan.id()).nextAt();
+        recurring.tick();
+        assertTrue(Files.isDirectory(wt1), "未交接且包含改动的隔离 worktree 必须保留给用户审阅");
+        assertEquals("edited-by-occ1", Files.readString(wt1.resolve("a.txt")));
+
+        // 用户完成审阅与交接后，再次清理即可回收 worktree 与临时分支
+        var preview = service.handoffPreview(occ1.id());
+        service.handoff(occ1.id(), preview.revision());
+        assertEquals("edited-by-occ1", Files.readString(repo.resolve("a.txt")));
+        service.cleanupOccurrenceWorkspace(occ1.id());
+        assertFalse(Files.exists(wt1), "已交接的隔离 worktree 应被及时回收，避免长期泄漏");
+        assertTrue(worktrees.findByPath(wt1).isEmpty());
+
+        // 第 2 轮：只读检查无任何改动，结束后应自动回收空 worktree
+        var occ2 = service.get(recurring.get(plan.id()).activeId());
+        Path wt2 = Path.of(occ2.workspace().path());
+        clock.at = occ2.runAt();
+        service.tick();
+        finish(occ2, "COMPLETED");
+        service.tick();
+        clock.at = recurring.get(plan.id()).nextAt();
+        recurring.tick();
+        assertFalse(Files.exists(wt2), "无实质改动的已完成轮次应自动回收空 worktree");
+
+        // 第 3 轮：被取消（即便有临时改动）也应自动回收 worktree
+        var occ3 = service.get(recurring.get(plan.id()).activeId());
+        Path wt3 = Path.of(occ3.workspace().path());
+        clock.at = occ3.runAt();
+        service.tick();
+        Files.writeString(wt3.resolve("a.txt"), "discarded-draft");
+        service.control(occ3.id(), "cancel", null);
+        service.cleanupOccurrenceWorkspace(occ3.id());
+        assertFalse(Files.exists(wt3), "已取消轮次的隔离 worktree 应被清理回收");
+    }
+
     class FakeRunner implements RunStarter {
         final Map<String, String> active = new HashMap<>();
         int starts;

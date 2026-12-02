@@ -113,14 +113,46 @@ public class RunSnapshotService
         this.shadowGit = shadowGit;
     }
 
-    public record SnapshotEntry(String path, boolean existed, String originalHash, String completedHash) {
+    public record SnapshotEntry(String path, boolean existed, String originalHash, String completedHash, String root) {
+        public SnapshotEntry {
+            root = root == null || root.isBlank() ? null : root;
+        }
+
         public SnapshotEntry(String path, boolean existed) {
-            this(path, existed, null, null);
+            this(path, existed, null, null, null);
         }
 
         public SnapshotEntry(String path, boolean existed, String originalHash) {
-            this(path, existed, originalHash, null);
+            this(path, existed, originalHash, null, null);
         }
+
+        public SnapshotEntry(String path, boolean existed, String originalHash, String completedHash) {
+            this(path, existed, originalHash, completedHash, null);
+        }
+    }
+
+    static Path entryRoot(Path primaryWorkspace, SnapshotEntry entry) {
+        return entry.root() == null ? primaryWorkspace : Path.of(entry.root()).toAbsolutePath().normalize();
+    }
+
+    static Path entryTarget(Path primaryWorkspace, SnapshotEntry entry) {
+        return entry.root() == null ? primaryWorkspace.resolve(entry.path()).normalize()
+            : Path.of(entry.path()).toAbsolutePath().normalize();
+    }
+
+    static Path storagePath(Path baseDir, SnapshotEntry entry) {
+        Path normalizedBase = baseDir.toAbsolutePath().normalize();
+        if (entry.root() == null) {
+            return normalizedBase.resolve(entry.path()).normalize();
+        }
+        Path extraRoot = Path.of(entry.root()).toAbsolutePath().normalize();
+        Path target = Path.of(entry.path()).toAbsolutePath().normalize();
+        if (!target.startsWith(extraRoot) || target.equals(extraRoot)) {
+            return normalizedBase;
+        }
+        String rel = extraRoot.relativize(target).toString().replace('\\', '/');
+        String bucket = Sha256.hex(extraRoot.toString().getBytes(StandardCharsets.UTF_8)).substring(0, 16);
+        return normalizedBase.resolve("_extra").resolve(bucket).resolve(rel).normalize();
     }
 
     public record SnapshotMeta(String runId, String workspace, List<SnapshotEntry> files, Boolean completed,
@@ -192,11 +224,24 @@ public class RunSnapshotService
 
     public void bind(String runId, Path workspace, List<Path> extraRoots) {
         Path directory = root.resolve(sanitize(runId));
-        List<Path> normalizedExtra = extraRoots == null ? List.of()
-            : extraRoots.stream().filter(Objects::nonNull).map(RunSnapshotService::canonicalizeRoot).toList();
         Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
-        Context context =
-            new Context(runId, normalizedWorkspace, canonicalizeRoot(workspace), directory, normalizedExtra);
+        Path canonicalWorkspace = canonicalizeRoot(workspace);
+        List<ExtraRoot> normalizedExtra = new ArrayList<>();
+        if (extraRoots != null) {
+            Set<Path> seen = new LinkedHashSet<>();
+            seen.add(canonicalWorkspace);
+            for (Path raw : extraRoots) {
+                if (raw == null) {
+                    continue;
+                }
+                Path normalized = raw.toAbsolutePath().normalize();
+                Path canonical = canonicalizeRoot(raw);
+                if (seen.add(canonical)) {
+                    normalizedExtra.add(new ExtraRoot(normalized, canonical));
+                }
+            }
+        }
+        Context context = new Context(runId, normalizedWorkspace, canonicalWorkspace, directory, normalizedExtra);
         if (shadowGit != null && shadowGit.isAvailable() && Files.isDirectory(normalizedWorkspace)) {
             context.beforeTree = shadowGit.captureTree(normalizedWorkspace).orElse(null);
             if (context.beforeTree != null) {
@@ -255,20 +300,33 @@ public class RunSnapshotService
         return null;
     }
 
-    private static boolean inExtraRoots(Context context, Path absolute) {
+    private static ResolvedTarget resolveTarget(Context context, Path absolute) {
+        Path relative = relativeWithinWorkspace(context, absolute);
+        if (relative != null && !relative.toString().isEmpty()) {
+            String key = relative.toString().replace('\\', '/');
+            return new ResolvedTarget(key, null);
+        }
         if (context.extraRoots.isEmpty()) {
-            return false;
+            return null;
         }
         Path canonical = canonicalizeFile(absolute);
-        for (Path extra : context.extraRoots) {
-            if (canonical.startsWith(extra)) {
-                return true;
+        for (ExtraRoot extra : context.extraRoots) {
+            Path extraRel = null;
+            if (absolute.startsWith(extra.root)) {
+                extraRel = extra.root.relativize(absolute);
+            } else if (canonical.startsWith(extra.canonical)) {
+                extraRel = extra.canonical.relativize(canonical);
+            }
+            if (extraRel != null && !extraRel.toString().isEmpty()) {
+                Path target = extra.root.resolve(extraRel).normalize();
+                String key = target.toString().replace('\\', '/');
+                return new ResolvedTarget(key, extra.root.toString());
             }
         }
-        return false;
+        return null;
     }
 
-    public void finish() {
+    public synchronized void finish() {
         Context context = current.get();
         if (context == null || context.finished) {
             return;
@@ -277,13 +335,15 @@ public class RunSnapshotService
         for (int i = 0; i < context.entries.size(); i++) {
             SnapshotEntry entry = context.entries.get(i);
             try {
-                Path file = context.workspace.resolve(entry.path()).normalize();
+                Path rootDir = entryRoot(context.workspace, entry);
+                Path file = entryTarget(context.workspace, entry);
                 String completedHash =
                     context.writtenHashes.containsKey(entry.path()) ? context.writtenHashes.get(entry.path())
-                        : file.startsWith(context.workspace) ? hashIfRegularFile(file) : null;
-                context.entries.set(i,
-                    new SnapshotEntry(entry.path(), entry.existed(), entry.originalHash(), completedHash));
-                keepCompletedContent(context, entry.path(), completedHash, false);
+                        : file.startsWith(rootDir) ? hashIfRegularFile(file) : null;
+                SnapshotEntry updated =
+                    new SnapshotEntry(entry.path(), entry.existed(), entry.originalHash(), completedHash, entry.root());
+                context.entries.set(i, updated);
+                keepCompletedContent(context, updated, completedHash, false);
             } catch (IOException e) {
                 unavailable.add(entry.path());
                 log.warn("读取 {} 的完成态指纹失败", entry.path(), e);
@@ -362,8 +422,9 @@ public class RunSnapshotService
                             originalHash = hash(beforeBytes.get());
                         }
                         String completedHash = hashIfRegularFile(target);
-                        entries.put(rel, new SnapshotEntry(rel, existed, originalHash, completedHash));
-                        copyCompletedSnapshot(workspace, completedDir, rel, completedHash);
+                        SnapshotEntry added = new SnapshotEntry(rel, existed, originalHash, completedHash);
+                        entries.put(rel, added);
+                        copyCompletedSnapshot(workspace, completedDir, added, completedHash);
                     } catch (IOException e) {
                         unavailable.add(rel);
                         log.warn("崩溃恢复补齐 {} 快照失败", rel, e);
@@ -378,10 +439,13 @@ public class RunSnapshotService
                 continue;
             }
             try {
-                Path target = workspace.resolve(entry.path()).normalize();
-                String completedHash = target.startsWith(workspace) ? hashIfRegularFile(target) : null;
-                finalized.add(new SnapshotEntry(entry.path(), entry.existed(), entry.originalHash(), completedHash));
-                copyCompletedSnapshot(workspace, completedDir, entry.path(), completedHash);
+                Path rootDir = entryRoot(workspace, entry);
+                Path target = entryTarget(workspace, entry);
+                String completedHash = target.startsWith(rootDir) ? hashIfRegularFile(target) : null;
+                SnapshotEntry done =
+                    new SnapshotEntry(entry.path(), entry.existed(), entry.originalHash(), completedHash, entry.root());
+                finalized.add(done);
+                copyCompletedSnapshot(workspace, completedDir, done, completedHash);
             } catch (IOException e) {
                 unavailable.add(entry.path());
                 finalized.add(entry);
@@ -423,9 +487,10 @@ public class RunSnapshotService
         return recovered;
     }
 
-    private void copyCompletedSnapshot(Path workspace, Path completedDir, String key, String completedHash) {
-        Path target = completedDir.resolve(key).normalize();
-        if (target.equals(completedDir) || !target.startsWith(completedDir)) {
+    private void copyCompletedSnapshot(Path workspace, Path completedDir, SnapshotEntry entry, String completedHash) {
+        Path normalizedCompleted = completedDir.toAbsolutePath().normalize();
+        Path target = storagePath(normalizedCompleted, entry);
+        if (target.equals(normalizedCompleted) || !target.startsWith(normalizedCompleted)) {
             return;
         }
         try {
@@ -433,15 +498,16 @@ public class RunSnapshotService
                 Files.deleteIfExists(target);
                 return;
             }
-            Path source = workspace.resolve(key).normalize();
-            if (!source.startsWith(workspace) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
+            Path rootDir = entryRoot(workspace, entry);
+            Path source = entryTarget(workspace, entry);
+            if (!source.startsWith(rootDir) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
                 || Files.size(source) > MAX_SNAPSHOT_BYTES) {
                 return;
             }
             Files.createDirectories(target.getParent());
             Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            log.debug("保存恢复完成态副本失败 {}", key, e);
+            log.debug("保存恢复完成态副本失败 {}", entry.path(), e);
         }
     }
 
@@ -458,8 +524,9 @@ public class RunSnapshotService
         Set<String> restored = new LinkedHashSet<>();
         for (SnapshotEntry entry : context.entries) {
             try {
-                Path file = context.workspace.resolve(entry.path()).normalize();
-                if (!file.startsWith(context.workspace) || Files.isSymbolicLink(file)) {
+                Path rootDir = entryRoot(context.workspace, entry);
+                Path file = entryTarget(context.workspace, entry);
+                if (!file.startsWith(rootDir) || Files.isSymbolicLink(file)) {
                     continue;
                 }
                 if (!entry.existed()) {
@@ -467,7 +534,7 @@ public class RunSnapshotService
                         restored.add(entry.path());
                     }
                 } else if (entry.originalHash() != null && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                    && file.toRealPath().startsWith(context.workspace.toRealPath())
+                    && file.toRealPath().startsWith(rootDir.toRealPath())
                     && entry.originalHash().equals(hashIfRegularFile(file))) {
                     restored.add(entry.path());
                 }
@@ -873,8 +940,9 @@ public class RunSnapshotService
         if (!entry.existed()) {
             return null;
         }
-        Path backup = context.directory().resolve("files").resolve(key).normalize();
-        if (!backup.startsWith(context.directory().resolve("files").normalize()) || !Files.isRegularFile(backup)) {
+        Path filesDir = context.directory().resolve("files").toAbsolutePath().normalize();
+        Path backup = storagePath(filesDir, entry);
+        if (backup.equals(filesDir) || !backup.startsWith(filesDir) || !Files.isRegularFile(backup)) {
             throw new IllegalStateException("写前快照不可读: " + key);
         }
         try {
@@ -892,20 +960,17 @@ public class RunSnapshotService
     }
 
     @Override
-    public void beforeWrite(Path file) {
+    public synchronized void beforeWrite(Path file) {
         Context context = current.get();
-        if (context == null) {
+        if (context == null || context.finished) {
             return;
         }
         Path absolute = file.toAbsolutePath().normalize();
-        Path relative = relativeWithinWorkspace(context, absolute);
-        if (relative == null) {
-            if (inExtraRoots(context, absolute)) {
-                return;
-            }
+        ResolvedTarget resolved = resolveTarget(context, absolute);
+        if (resolved == null) {
             throw new IllegalStateException("拒绝快照工作区之外的路径: " + absolute);
         }
-        String key = relative.toString().replace('\\', '/');
+        String key = resolved.key;
         if (!context.recorded.add(key)) {
             try {
                 if (context.writtenHashes.containsKey(key)
@@ -919,41 +984,54 @@ public class RunSnapshotService
         }
 
         boolean existed = Files.isRegularFile(absolute);
+        String originalHash;
+        try {
+            originalHash = hashIfRegularFile(absolute);
+        } catch (IOException e) {
+            context.recorded.remove(key);
+            throw new UncheckedIOException("读取文件指纹失败: " + key, e);
+        }
+        SnapshotEntry entry = new SnapshotEntry(key, existed, originalHash, null, resolved.root);
         if (existed) {
             try {
                 long size = Files.size(absolute);
                 if (size > MAX_SNAPSHOT_BYTES) {
                     log.warn("{} 有 {} 字节，超过快照上限，跳过备份；本次运行无法回滚这个文件", key, size);
                 } else {
-                    Path target = context.directory().resolve("files").resolve(relative);
+                    Path filesDir = context.directory().resolve("files").toAbsolutePath().normalize();
+                    Path target = storagePath(filesDir, entry);
+                    if (target.equals(filesDir) || !target.startsWith(filesDir)) {
+                        throw new IllegalStateException("非法快照备份路径: " + key);
+                    }
                     Files.createDirectories(target.getParent());
                     Files.copy(absolute, target, StandardCopyOption.REPLACE_EXISTING);
                 }
             } catch (IOException e) {
+                context.recorded.remove(key);
                 throw new UncheckedIOException("备份 " + key + " 失败", e);
             }
         }
-        try {
-            context.entries.add(new SnapshotEntry(key, existed, hashIfRegularFile(absolute)));
-        } catch (IOException e) {
-            throw new UncheckedIOException("读取文件指纹失败: " + key, e);
-        }
+        context.entries.add(entry);
         persist(context);
     }
 
     @Override
-    public void afterWrite(Path file) {
+    public synchronized void afterWrite(Path file) {
         Context context = current.get();
-        if (context == null) {
+        if (context == null || context.finished) {
             return;
         }
         Path absolute = file.toAbsolutePath().normalize();
-        Path relative = relativeWithinWorkspace(context, absolute);
-        if (relative == null) {
+        ResolvedTarget resolved = resolveTarget(context, absolute);
+        if (resolved == null) {
             return;
         }
-        String key = relative.toString().replace('\\', '/');
+        String key = resolved.key;
         if (!context.recorded.contains(key)) {
+            return;
+        }
+        SnapshotEntry entry = findEntry(context, key);
+        if (entry == null) {
             return;
         }
         try {
@@ -962,7 +1040,16 @@ public class RunSnapshotService
             context.conflicts.add(key);
             throw new UncheckedIOException("记录工具写入指纹失败: " + key, e);
         }
-        keepCompletedContent(context, key, context.writtenHashes.get(key), true);
+        keepCompletedContent(context, entry, context.writtenHashes.get(key), true);
+    }
+
+    private static SnapshotEntry findEntry(Context context, String key) {
+        for (SnapshotEntry candidate : context.entries) {
+            if (candidate.path().equals(key)) {
+                return candidate;
+            }
+        }
+        return null;
     }
 
     /** Import a command-discovered change using the pre-command bytes, never the already changed file. */
@@ -973,18 +1060,15 @@ public class RunSnapshotService
 
     private synchronized void externalChangeForRun(String runId, Path file, SnapshotSink.FileSnapshot original) {
         Context context = resolveContext(runId);
-        if (context == null) {
+        if (context == null || context.finished) {
             return;
         }
         Path absolute = file.toAbsolutePath().normalize();
-        Path relative = relativeWithinWorkspace(context, absolute);
-        if (relative == null || relative.toString().isEmpty()) {
-            if (inExtraRoots(context, absolute)) {
-                return;
-            }
+        ResolvedTarget resolved = resolveTarget(context, absolute);
+        if (resolved == null) {
             throw new IllegalStateException("拒绝记录工作区之外的命令变更: " + absolute);
         }
-        String key = relative.toString().replace('\\', '/');
+        String key = resolved.key;
         try {
             String currentHash = hashIfRegularFile(absolute);
             if (!context.recorded.add(key)) {
@@ -994,7 +1078,10 @@ public class RunSnapshotService
                     context.conflicts.add(key);
                 }
                 context.writtenHashes.put(key, currentHash);
-                keepCompletedContent(context, key, currentHash, true);
+                SnapshotEntry existing = findEntry(context, key);
+                if (existing != null) {
+                    keepCompletedContent(context, existing, currentHash, true);
+                }
                 persist(context);
                 return;
             }
@@ -1002,20 +1089,22 @@ public class RunSnapshotService
             boolean existed = original != null && original.existed();
             byte[] content = original == null ? null : original.content();
             String originalHash = original == null ? null : original.hash();
+            if (existed && content != null && (originalHash == null || originalHash.isBlank())) {
+                originalHash = hash(content);
+            }
+            SnapshotEntry entry = new SnapshotEntry(key, existed, originalHash, currentHash, resolved.root);
             if (existed && content != null) {
-                Path target = context.directory().resolve("files").resolve(relative).normalize();
-                if (!target.startsWith(context.directory().resolve("files").normalize())) {
+                Path filesDir = context.directory().resolve("files").toAbsolutePath().normalize();
+                Path target = storagePath(filesDir, entry);
+                if (target.equals(filesDir) || !target.startsWith(filesDir)) {
                     throw new IllegalStateException("非法命令快照路径: " + key);
                 }
                 Files.createDirectories(target.getParent());
                 Files.write(target, content);
-                if (originalHash == null || originalHash.isBlank()) {
-                    originalHash = hash(content);
-                }
             }
-            context.entries.add(new SnapshotEntry(key, existed, originalHash, currentHash));
+            context.entries.add(entry);
             context.writtenHashes.put(key, currentHash);
-            keepCompletedContent(context, key, currentHash, true);
+            keepCompletedContent(context, entry, currentHash, true);
             persist(context);
         } catch (IOException e) {
             throw new UncheckedIOException("记录命令变更失败: " + key, e);
@@ -1031,9 +1120,9 @@ public class RunSnapshotService
      *
      * @param replace 写完之后立刻存的是最新内容，要覆盖旧副本；轮末补存时不能覆盖写的时候留下的那一份
      */
-    private void keepCompletedContent(Context context, String key, String completedHash, boolean replace) {
-        Path directory = context.directory().resolve(COMPLETED_DIR).normalize();
-        Path target = directory.resolve(key).normalize();
+    private void keepCompletedContent(Context context, SnapshotEntry entry, String completedHash, boolean replace) {
+        Path directory = context.directory().resolve(COMPLETED_DIR).toAbsolutePath().normalize();
+        Path target = storagePath(directory, entry);
         if (target.equals(directory) || !target.startsWith(directory)) {
             return;
         }
@@ -1045,15 +1134,16 @@ public class RunSnapshotService
             if (!replace && Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)) {
                 return;
             }
-            Path source = context.workspace.resolve(key).normalize();
-            if (!source.startsWith(context.workspace) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
+            Path rootDir = entryRoot(context.workspace, entry);
+            Path source = entryTarget(context.workspace, entry);
+            if (!source.startsWith(rootDir) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
                 || Files.size(source) > MAX_SNAPSHOT_BYTES) {
                 return;
             }
             Files.createDirectories(target.getParent());
             Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (IOException e) {
-            log.debug("保存 {} 的完成态副本失败", key, e);
+            log.debug("保存 {} 的完成态副本失败", entry.path(), e);
         }
     }
 
@@ -1108,8 +1198,15 @@ public class RunSnapshotService
     }
 
     /** 回退前自动创建的撤销点：用于「撤销本次回退」。 */
-    public record UndoFile(String path, byte[] beforeRestore, byte[] afterRestore, String beforeHash,
-        String afterHash) {
+    public record UndoFile(String path, byte[] beforeRestore, byte[] afterRestore, String beforeHash, String afterHash,
+        String root) {
+        public UndoFile {
+            root = root == null || root.isBlank() ? null : root;
+        }
+
+        public UndoFile(String path, byte[] beforeRestore, byte[] afterRestore, String beforeHash, String afterHash) {
+            this(path, beforeRestore, afterRestore, beforeHash, afterHash, null);
+        }
     }
 
     public record UndoRecord(String token, String sessionId, String workspace, String preRestoreTree, String createdAt,
@@ -1163,8 +1260,11 @@ public class RunSnapshotService
         String token = "undo_" + UUID.randomUUID().toString().substring(0, 12);
         List<UndoFile> files = new ArrayList<>(appliedChanges.size());
         for (HistoryFileChange change : appliedChanges) {
-            String rel = workspace.relativize(change.target()).toString().replace('\\', '/');
-            files.add(new UndoFile(rel, change.before(), change.after(), hash(change.before()), hash(change.after())));
+            Path entryRoot = change.root().toAbsolutePath().normalize();
+            String rel = entryRoot.relativize(change.target()).toString().replace('\\', '/');
+            String rootValue = entryRoot.equals(workspace) ? null : entryRoot.toString();
+            files.add(new UndoFile(rel, change.before(), change.after(), hash(change.before()), hash(change.after()),
+                rootValue));
         }
         UndoRecord record =
             new UndoRecord(token, sessionId, workspace.toString(), preRestoreTree, Instant.now().toString(), files);
@@ -1205,9 +1305,10 @@ public class RunSnapshotService
         Path workspace = Path.of(record.workspace()).toAbsolutePath().normalize();
         List<HistoryFileChange> changes = new ArrayList<>(record.files().size());
         for (UndoFile file : record.files()) {
-            Path target = workspace.resolve(file.path()).normalize();
+            Path entryRoot = file.root() == null ? workspace : Path.of(file.root()).toAbsolutePath().normalize();
+            Path target = entryRoot.resolve(file.path()).normalize();
             try {
-                if (!safePath(workspace, target)) {
+                if (!safePath(entryRoot, target)) {
                     throw new IllegalStateException("撤销目标路径不安全：" + file.path());
                 }
                 String currentHash = hashIfRegularFile(target);
@@ -1215,7 +1316,7 @@ public class RunSnapshotService
                     throw new IllegalStateException("文件 " + file.path() + " 在回退后已被再次修改，拒绝自动覆盖");
                 }
                 byte[] currentBytes = currentHash == null ? null : Files.readAllBytes(target);
-                changes.add(new HistoryFileChange(workspace, target, currentBytes, file.beforeRestore()));
+                changes.add(new HistoryFileChange(entryRoot, target, currentBytes, file.beforeRestore()));
             } catch (IOException e) {
                 throw new UncheckedIOException("准备撤销回退文件失败: " + file.path(), e);
             }
@@ -1370,9 +1471,10 @@ public class RunSnapshotService
                 continue;
             }
             for (SnapshotEntry entry : meta.files()) {
-                Path target = workspace.resolve(entry.path()).normalize();
+                Path entryRoot = entryRoot(workspace, entry);
+                Path target = entryTarget(workspace, entry);
                 try {
-                    if (!safePath(workspace, target)) {
+                    if (!safePath(entryRoot, target)) {
                         plan.conflicts.add(entry.path());
                         plan.unsafePaths.add(entry.path());
                         continue;
@@ -1384,7 +1486,7 @@ public class RunSnapshotService
                     }
                     lastHash.put(entry.path(), entry.completedHash());
                     if (!plan.actions.containsKey(entry.path())) {
-                        Path backup = root.resolve(sanitize(runId)).resolve("files").resolve(entry.path()).normalize();
+                        Path backup = storagePath(root.resolve(sanitize(runId)).resolve("files"), entry);
                         byte[] content =
                             entry.existed() && Files.isRegularFile(backup) ? Files.readAllBytes(backup) : null;
                         if (entry.existed()
@@ -1399,7 +1501,7 @@ public class RunSnapshotService
                         String currentHash = hashIfRegularFile(target);
                         byte[] previous = currentHash == null ? null : Files.readAllBytes(target);
                         plan.actions.put(entry.path(),
-                            new RestoreAction(entry.path(), workspace, target, content, currentHash, previous));
+                            new RestoreAction(entry.path(), entryRoot, target, content, currentHash, previous));
                     }
                 } catch (IOException e) {
                     plan.unavailable.add(entry.path());
@@ -1552,12 +1654,18 @@ public class RunSnapshotService
         return runId.replaceAll("[^A-Za-z0-9._-]", "_").toLowerCase(Locale.ROOT);
     }
 
+    private record ExtraRoot(Path root, Path canonical) {
+    }
+
+    private record ResolvedTarget(String key, String root) {
+    }
+
     private static final class Context {
         private final String runId;
         private final Path workspace;
         private final Path canonicalWorkspace;
         private final Path directory;
-        private final List<Path> extraRoots;
+        private final List<ExtraRoot> extraRoots;
         private final Set<String> recorded = new LinkedHashSet<>();
         private final List<SnapshotEntry> entries = new ArrayList<>();
         private boolean completed;
@@ -1567,7 +1675,8 @@ public class RunSnapshotService
         private final Map<String, String> writtenHashes = new LinkedHashMap<>();
         private final Set<String> conflicts = new LinkedHashSet<>();
 
-        private Context(String runId, Path workspace, Path canonicalWorkspace, Path directory, List<Path> extraRoots) {
+        private Context(String runId, Path workspace, Path canonicalWorkspace, Path directory,
+            List<ExtraRoot> extraRoots) {
             this.runId = runId;
             this.workspace = workspace;
             this.canonicalWorkspace = canonicalWorkspace;

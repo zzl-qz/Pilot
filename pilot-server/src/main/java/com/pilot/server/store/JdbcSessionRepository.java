@@ -1,5 +1,6 @@
 package com.pilot.server.store;
 
+import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
@@ -24,7 +25,8 @@ import lombok.RequiredArgsConstructor;
 /** SQLite 版会话存储：会话与事件两张表，事件序号在事务内自增。 */
 @RequiredArgsConstructor
 public final class JdbcSessionRepository implements SessionRepository {
-    private static final int WRITE_ATTEMPTS = 3;
+    public static final long MAX_EVENT_PAYLOAD_BYTES = 8L * 1024 * 1024;
+    private static final int WRITE_ATTEMPTS = 4;
     private static final String COLUMNS =
         "id, title, workspace, created_at, status, project_id, is_blank, archived, parent_session_id, updated_at, pinned, unread, title_manual, history_revision";
     private static final String UPDATED_AT = SqliteStore.normalizedInstantSql("updated_at");
@@ -244,7 +246,7 @@ public final class JdbcSessionRepository implements SessionRepository {
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     long rowBytes = rows.getLong("bytes");
-                    if (rowBytes > 8L * 1024 * 1024) {
+                    if (rowBytes > MAX_EVENT_PAYLOAD_BYTES) {
                         throw new EventTooLargeException();
                     }
                     bytes += rowBytes;
@@ -263,15 +265,25 @@ public final class JdbcSessionRepository implements SessionRepository {
         }
     }
 
-    /** 跨会话查询（type 上没有索引，量级靠时间窗口控制；usage 聚合单次最多几千行）。 */
+    /**
+     * 跨会话按类型与时间窗口查询：先用可走索引 {@code idx_events_result_time(type, created_at DESC)} 的秒级前缀过滤，
+     * 再用归一化纳秒表达式做精确过滤，兼容旧库变长小数秒格式的同时避免全表扫描。
+     */
     @Override
     public List<EventEnvelope> eventsOfType(String type, Instant since) {
         String createdAt = SqliteStore.normalizedInstantSql("created_at");
-        String sql = "SELECT session_id, sequence, run_id, type, payload, created_at FROM events "
-            + "WHERE type = ? AND " + createdAt + " >= ? ORDER BY " + createdAt + ", session_id, sequence";
+        String canonicalSince = SqliteStore.canonicalInstant(since);
+        boolean canUsePrefixIndex = since.getEpochSecond() >= 0 && canonicalSince.length() >= 19;
+        String rangeGuard = canUsePrefixIndex ? " AND created_at >= ?" : "";
+        String sql = "SELECT session_id, sequence, run_id, type, payload, created_at FROM events " + "WHERE type = ?"
+            + rangeGuard + " AND " + createdAt + " >= ? ORDER BY " + createdAt + ", session_id, sequence";
         return queryEvents(sql, statement -> {
-            statement.setString(1, type);
-            statement.setString(2, SqliteStore.canonicalInstant(since));
+            int idx = 1;
+            statement.setString(idx++, type);
+            if (canUsePrefixIndex) {
+                statement.setString(idx++, canonicalSince.substring(0, 19));
+            }
+            statement.setString(idx, canonicalSince);
         }, null, false, "跨会话事件查询失败: " + type);
     }
 
@@ -289,23 +301,27 @@ public final class JdbcSessionRepository implements SessionRepository {
     @Override
     public EventEnvelope append(String sessionId, String runId, Instant timestamp, SessionEvent event,
         SessionStatus status) {
+        String encoded = codec.encode(event);
+        if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_EVENT_PAYLOAD_BYTES) {
+            throw new EventTooLargeException();
+        }
         SQLException last = null;
         for (int attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
             try {
-                return appendOnce(sessionId, runId, timestamp, event, status);
+                return appendOnce(sessionId, runId, timestamp, event, encoded, status);
             } catch (SQLException e) {
                 last = e;
-                if (!isBusy(e)) {
+                if (!SqliteStore.isBusy(e)) {
                     break;
                 }
-                sleep(attempt * 30L);
+                SqliteStore.sleepBeforeRetry(attempt);
             }
         }
         throw new IllegalStateException("写入事件失败: " + sessionId, last);
     }
 
     private EventEnvelope appendOnce(String sessionId, String runId, Instant timestamp, SessionEvent event,
-        SessionStatus status) throws SQLException {
+        String encodedPayload, SessionStatus status) throws SQLException {
         try (Connection connection = store.open()) {
             connection.setAutoCommit(false);
             try {
@@ -335,7 +351,7 @@ public final class JdbcSessionRepository implements SessionRepository {
                     insert.setLong(2, sequence);
                     insert.setString(3, runId);
                     insert.setString(4, event.type().wireName());
-                    insert.setString(5, codec.encode(event));
+                    insert.setString(5, encodedPayload);
                     insert.setString(6, timestamp.toString());
                     insert.executeUpdate();
                 }
@@ -416,18 +432,5 @@ public final class JdbcSessionRepository implements SessionRepository {
             rows.getInt("is_blank") == 1, rows.getInt("archived") == 1, rows.getString("parent_session_id"),
             Instant.parse(rows.getString("updated_at")), rows.getInt("pinned") == 1, rows.getInt("unread") == 1,
             rows.getInt("title_manual") == 1, rows.getLong("history_revision"));
-    }
-
-    private static boolean isBusy(SQLException e) {
-        String message = e.getMessage();
-        return message != null && (message.contains("SQLITE_BUSY") || message.contains("database is locked"));
-    }
-
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
     }
 }

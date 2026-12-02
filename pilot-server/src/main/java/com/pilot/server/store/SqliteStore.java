@@ -54,6 +54,8 @@ public final class SqliteStore {
     }
 
     public static final String ACTIVE_CHECKPOINT_STATUSES = "'RUNNING', 'INTERRUPTED', 'PAUSED'";
+    private static final int WRITE_RETRY_ATTEMPTS = 4;
+    private static final long[] WRITE_RETRY_DELAYS_MS = {25L, 60L, 120L};
 
     private static final Binder NO_BIND = statement -> {
     };
@@ -234,30 +236,48 @@ public final class SqliteStore {
                 throw failure;
             }
         }
-        try (Connection connection = open(); Statement statement = connection.createStatement()) {
-            statement.execute("BEGIN IMMEDIATE");
-            Transaction scope = new Transaction(connection);
-            transaction.set(scope);
-            try {
-                T result = work.get();
-                if (scope.rollbackOnly) {
-                    throw new IllegalStateException("事务已标记回滚，不能提交部分历史修改");
-                }
-                statement.execute("COMMIT");
-                return result;
-            } catch (RuntimeException | Error | SQLException failure) {
+        RuntimeException lastRuntime = null;
+        SQLException lastSql = null;
+        for (int attempt = 1; attempt <= WRITE_RETRY_ATTEMPTS; attempt++) {
+            try (Connection connection = open(); Statement statement = connection.createStatement()) {
+                statement.execute("BEGIN IMMEDIATE");
+                Transaction scope = new Transaction(connection);
+                transaction.set(scope);
                 try {
-                    statement.execute("ROLLBACK");
-                } catch (SQLException rollback) {
-                    failure.addSuppressed(rollback);
+                    T result = work.get();
+                    if (scope.rollbackOnly) {
+                        throw new IllegalStateException("事务已标记回滚，不能提交部分历史修改");
+                    }
+                    statement.execute("COMMIT");
+                    return result;
+                } catch (RuntimeException | Error | SQLException failure) {
+                    try {
+                        statement.execute("ROLLBACK");
+                    } catch (SQLException rollback) {
+                        failure.addSuppressed(rollback);
+                    }
+                    throw failure;
+                } finally {
+                    transaction.remove();
                 }
-                throw failure;
-            } finally {
-                transaction.remove();
+            } catch (SQLException failure) {
+                lastSql = failure;
+                if (!isBusy(failure) || attempt >= WRITE_RETRY_ATTEMPTS) {
+                    throw new IllegalStateException("历史事务失败", failure);
+                }
+                sleepBeforeRetry(attempt);
+            } catch (RuntimeException failure) {
+                lastRuntime = failure;
+                if (!isBusy(failure) || attempt >= WRITE_RETRY_ATTEMPTS) {
+                    throw failure;
+                }
+                sleepBeforeRetry(attempt);
             }
-        } catch (SQLException failure) {
-            throw new IllegalStateException("历史事务失败", failure);
         }
+        if (lastRuntime != null) {
+            throw lastRuntime;
+        }
+        throw new IllegalStateException("历史事务失败", lastSql);
     }
 
     public SqliteStore(Path path) {
@@ -310,12 +330,49 @@ public final class SqliteStore {
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.get(0));
     }
 
-    /** 执行一条写语句并返回影响行数。 */
+    /** 执行一条写语句并返回影响行数；非共享事务写路径遇到短暂 SQLITE_BUSY 自动退避重试。 */
     public int update(String sql, Binder binder, String failure) {
-        try (Connection connection = open()) {
-            return exec(connection, sql, binder);
-        } catch (SQLException e) {
-            throw new IllegalStateException(failure, e);
+        int maxAttempts = transaction.get() == null ? WRITE_RETRY_ATTEMPTS : 1;
+        SQLException last = null;
+        for (int attempt = 1; attempt <= maxAttempts; attempt++) {
+            try (Connection connection = open()) {
+                return exec(connection, sql, binder);
+            } catch (SQLException e) {
+                last = e;
+                if (!isBusy(e) || attempt >= maxAttempts) {
+                    break;
+                }
+                sleepBeforeRetry(attempt);
+            }
+        }
+        throw new IllegalStateException(failure, last);
+    }
+
+    /** 判断异常链中是否包含 SQLite 锁竞争错误（SQLITE_BUSY / SQLITE_LOCKED / database is locked）。 */
+    public static boolean isBusy(Throwable error) {
+        Throwable cursor = error;
+        for (int depth = 0; cursor != null && depth < 8; depth++, cursor = cursor.getCause()) {
+            if (cursor instanceof SQLException sql) {
+                int code = sql.getErrorCode();
+                if (code == 5 || code == 6) {
+                    return true;
+                }
+                String message = sql.getMessage();
+                if (message != null && (message.contains("SQLITE_BUSY") || message.contains("SQLITE_LOCKED")
+                    || message.contains("database is locked") || message.contains("database table is locked"))) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    static void sleepBeforeRetry(int attempt) {
+        int index = Math.min(Math.max(0, attempt - 1), WRITE_RETRY_DELAYS_MS.length - 1);
+        try {
+            Thread.sleep(WRITE_RETRY_DELAYS_MS[index]);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
     }
 
@@ -627,13 +684,32 @@ public final class SqliteStore {
         }
     }
 
+    /** 执行轻量 SQLite 完整性检查，供启动期与诊断接口核验底层页结构。 */
+    public boolean quickCheck() {
+        try (Connection connection = open(); Statement statement = connection.createStatement();
+            ResultSet rows = statement.executeQuery("PRAGMA quick_check(1)")) {
+            return rows.next() && "ok".equalsIgnoreCase(rows.getString(1));
+        } catch (SQLException e) {
+            return false;
+        }
+    }
+
     private void initialize() {
         try {
             Path parent = path.getParent();
             if (parent != null) {
                 Files.createDirectories(parent);
             }
+            boolean existing = Files.isRegularFile(path) && Files.size(path) > 0;
             try (Connection connection = open(); Statement statement = connection.createStatement()) {
+                if (existing) {
+                    try (ResultSet rows = statement.executeQuery("PRAGMA quick_check(1)")) {
+                        String status = rows.next() ? rows.getString(1) : "no result";
+                        if (!"ok".equalsIgnoreCase(status)) {
+                            throw new IllegalStateException("SQLite 数据库未通过完整性检查（PRAGMA quick_check）：" + status);
+                        }
+                    }
+                }
                 statement.execute("PRAGMA journal_mode = WAL");
                 statement.execute("PRAGMA wal_autocheckpoint = 1000");
                 for (String ddl : SCHEMA) {
@@ -643,6 +719,8 @@ public final class SqliteStore {
             }
             restrictDatabasePermissions(path);
             log.info("SQLite 存储已就绪: {}", path);
+        } catch (IllegalStateException e) {
+            throw e;
         } catch (Exception e) {
             throw new IllegalStateException("初始化 SQLite 存储失败: " + path, e);
         }

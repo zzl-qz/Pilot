@@ -1,8 +1,11 @@
 package com.pilot.server.store;
 
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
@@ -17,8 +20,8 @@ import lombok.RequiredArgsConstructor;
 /**
  * SQLite 版对话记忆：一条消息一行，按 seq 排序读回。
  *
- * <p>整表替换而不是增量追加：一次运行的消息量在几十到几百条，替换的确定性更高，
- * 也避免压缩后「删一半」时出现残留。
+ * <p>在事务内按前缀比对增量落盘：正常步进只追加新增尾部消息（避免每步全删全插的 O(N^2) 写放大），
+ * 上下文压缩、截断或改写时再精准删除分叉点之后的旧行并写入新后缀，兼顾确定性与吞吐。
  */
 @RequiredArgsConstructor
 public final class JdbcConversationRepository implements ConversationRepository {
@@ -43,35 +46,79 @@ public final class JdbcConversationRepository implements ConversationRepository 
 
     @Override
     public void save(String sessionId, List<Message> messages) {
+        if (messages == null || messages.isEmpty()) {
+            delete(sessionId);
+            return;
+        }
         String now = Instant.now().toString();
-        List<SqliteStore.Binder> rows = new ArrayList<>();
-        for (int seq = 0; seq < messages.size(); seq++) {
-            Message message = messages.get(seq);
-            int position = seq + 1;
+        List<SerializedRow> incoming = new ArrayList<>(messages.size());
+        for (int i = 0; i < messages.size(); i++) {
+            Message message = messages.get(i);
             String toolCalls = message.toolCalls().isEmpty() ? null : mapper.writeValueAsString(message.toolCalls());
             String attachments =
                 message.attachments().isEmpty() ? null : mapper.writeValueAsString(message.attachments());
             String imagePositions =
                 message.imagePositions().isEmpty() ? null : mapper.writeValueAsString(message.imagePositions());
-            rows.add(statement -> {
-                statement.setString(1, sessionId);
-                statement.setInt(2, position);
-                statement.setString(3, message.role());
-                statement.setString(4, message.content());
-                statement.setString(5, toolCalls);
-                statement.setString(6, message.toolCallId());
-                statement.setString(7, attachments);
-                statement.setString(8, imagePositions);
-                statement.setString(9, message.reasoningContent().isBlank() ? null : message.reasoningContent());
-                statement.setString(10, now);
-            });
+            String reasoning = message.reasoningContent().isBlank() ? null : message.reasoningContent();
+            incoming.add(new SerializedRow(i + 1, message.role(), message.content(), toolCalls, message.toolCallId(),
+                attachments, imagePositions, reasoning));
         }
         store.inTransaction(connection -> {
-            store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ?",
-                statement -> statement.setString(1, sessionId));
-            store.batch(connection, "INSERT INTO conversation_messages "
-                + "(session_id, seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content, created_at) "
-                + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", rows);
+            int existingCount = 0;
+            int commonPrefix = 0;
+            boolean prefixBroken = false;
+            try (PreparedStatement query = connection.prepareStatement(
+                "SELECT seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content "
+                    + "FROM conversation_messages WHERE session_id = ? ORDER BY seq")) {
+                query.setString(1, sessionId);
+                try (ResultSet rows = query.executeQuery()) {
+                    while (rows.next()) {
+                        int index = existingCount++;
+                        if (!prefixBroken && index < incoming.size() && incoming.get(index).matches(rows)) {
+                            commonPrefix = index + 1;
+                        } else {
+                            prefixBroken = true;
+                        }
+                    }
+                }
+            }
+            if (commonPrefix == existingCount && commonPrefix == incoming.size()) {
+                return;
+            }
+            if (commonPrefix < existingCount) {
+                if (commonPrefix == 0) {
+                    store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ?",
+                        statement -> statement.setString(1, sessionId));
+                } else {
+                    int keepThrough = commonPrefix;
+                    store.exec(connection, "DELETE FROM conversation_messages WHERE session_id = ? AND seq > ?",
+                        statement -> {
+                            statement.setString(1, sessionId);
+                            statement.setInt(2, keepThrough);
+                        });
+                }
+            }
+            if (commonPrefix < incoming.size()) {
+                List<SqliteStore.Binder> tail = new ArrayList<>(incoming.size() - commonPrefix);
+                for (int i = commonPrefix; i < incoming.size(); i++) {
+                    SerializedRow row = incoming.get(i);
+                    tail.add(statement -> {
+                        statement.setString(1, sessionId);
+                        statement.setInt(2, row.seq);
+                        statement.setString(3, row.role);
+                        statement.setString(4, row.content);
+                        statement.setString(5, row.toolCalls);
+                        statement.setString(6, row.toolCallId);
+                        statement.setString(7, row.attachments);
+                        statement.setString(8, row.imagePositions);
+                        statement.setString(9, row.reasoning);
+                        statement.setString(10, now);
+                    });
+                }
+                store.batch(connection, "INSERT INTO conversation_messages "
+                    + "(session_id, seq, role, content, tool_calls, tool_call_id, attachments, image_positions, reasoning_content, created_at) "
+                    + "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)", tail);
+            }
         }, "保存对话记忆失败: " + sessionId);
     }
 
@@ -86,5 +133,15 @@ public final class JdbcConversationRepository implements ConversationRepository 
             return List.of();
         }
         return mapper.readValue(json, type);
+    }
+
+    private record SerializedRow(int seq, String role, String content, String toolCalls, String toolCallId,
+        String attachments, String imagePositions, String reasoning) {
+        boolean matches(ResultSet rows) throws java.sql.SQLException {
+            return rows.getInt(1) == seq && Objects.equals(rows.getString(2), role)
+                && Objects.equals(rows.getString(3), content) && Objects.equals(rows.getString(4), toolCalls)
+                && Objects.equals(rows.getString(5), toolCallId) && Objects.equals(rows.getString(6), attachments)
+                && Objects.equals(rows.getString(7), imagePositions) && Objects.equals(rows.getString(8), reasoning);
+        }
     }
 }

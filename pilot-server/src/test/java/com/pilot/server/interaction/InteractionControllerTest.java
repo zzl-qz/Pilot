@@ -157,7 +157,36 @@ class InteractionControllerTest {
             assertTrue(attnFrame.contains("run.attention"), attnFrame);
             String payload = readUntil(reader, "全部测试已通过");
             assertTrue(payload.contains("\"kind\":\"done\""), payload);
+            String lastId = extractLastId(attnFrame + payload);
+            assertNotNull(lastId, "SSE 事件必须携带事件 ID 以支持 Last-Event-ID 断线重放");
+
+            // 客户端断开期间产生的新提醒，重连携带 Last-Event-ID 应完整补发
+            socket.close();
+            hub.publishRunAttention(owner.id(), "run_missed", "attention", "FAILED", null, "断线期间失败提醒");
+            try (Socket reconnected = new Socket("127.0.0.1", port)) {
+                reconnected.setSoTimeout(5000);
+                var out2 = reconnected.getOutputStream();
+                out2.write(("GET /api/interactions/events HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                    + "\r\nAccept: text/event-stream\r\nLast-Event-ID: " + lastId + "\r\nConnection: close\r\n\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+                out2.flush();
+                BufferedReader reader2 =
+                    new BufferedReader(new InputStreamReader(reconnected.getInputStream(), StandardCharsets.UTF_8));
+                String replayed = readUntil(reader2, "断线期间失败提醒");
+                assertTrue(replayed.contains("run_missed"), replayed);
+                assertFalse(replayed.contains("全部测试已通过"), "断线前已收到的事件不应重复补发");
+            }
         }
+    }
+
+    private static String extractLastId(String text) {
+        String id = null;
+        for (String line : text.split("\n")) {
+            if (line.startsWith("id:")) {
+                id = line.substring(3).strip();
+            }
+        }
+        return id;
     }
 
     @Test

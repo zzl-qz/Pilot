@@ -1538,9 +1538,12 @@ public class AgentRunService implements RunStarter {
         }, handle.planMode);
         resolvedWorkspaceRef.set(prepared.resolvedWorkspace());
         workspaceValidatorRef.set(prepared.workspaceValidator());
-        PermissionGate sessionGate = handle.planMode ? new PolicyPermissionGate(PermissionMode.READ_ONLY)
+        Path resolvedWorkspace = toolFactory.resolve(prepared.workspace());
+        PermissionGate baseGate = handle.planMode ? new PolicyPermissionGate(PermissionMode.READ_ONLY)
             : unattended && executionTask.automation().fullAccess() ? new PolicyPermissionGate(PermissionMode.AUTO)
-                : preparation.withWorkspaceRules(permissionGate, toolFactory.resolve(prepared.workspace()));
+                : permissionGate;
+        // 无论规划模式还是无人值守 fullAccess，显式用户/工作区 deny 与 ask 规则均持续生效，且保留并行只读预检能力。
+        PermissionGate sessionGate = preparation.withWorkspaceRules(baseGate, resolvedWorkspace);
         List<Message> activatedHistory = continuation ? history
             : preparation.activateSkill(repositoryContext.withRepositoryBrief(history, prepared.workspace(), sessionId),
                 prepared.workspace(), handle.skill);

@@ -5,11 +5,15 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.sql.DriverManager;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
@@ -22,6 +26,7 @@ import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.ToolCompleted;
+import com.pilot.core.session.EventTooLargeException;
 import com.pilot.core.session.NoSuchSessionException;
 import com.pilot.core.session.RunCheckpoint;
 import com.pilot.core.session.Session;
@@ -226,5 +231,88 @@ class JdbcSessionRepositoryTest {
     void appendingToUnknownSessionFails() {
         assertThrows(NoSuchSessionException.class,
             () -> repository.append("ses_missing", "run_1", Instant.now(), new RunStarted("x"), SessionStatus.RUNNING));
+    }
+
+    @Test
+    void rejectsOversizedEventPayloadOnWriteToPreventPoisoningReplay() {
+        Instant now = Instant.parse("2026-01-01T00:00:00Z");
+        repository.create("ses_big", "防毒丸", null, now);
+        repository.append("ses_big", "run_1", now, new RunStarted("正常消息"), SessionStatus.RUNNING);
+
+        String oversized = "x".repeat((int)JdbcSessionRepository.MAX_EVENT_PAYLOAD_BYTES + 1024);
+        assertThrows(EventTooLargeException.class, () -> repository.append("ses_big", "run_1", now.plusSeconds(1),
+            new ToolCompleted("call_big", oversized, 1L), SessionStatus.RUNNING));
+
+        assertEquals(1, repository.eventCount("ses_big"), "超限事件不得落盘污染历史");
+        List<EventEnvelope> replayed = repository.replayPage("ses_big", 0, 10, 50);
+        assertEquals(1, replayed.size(), "历史回放应继续正常可用");
+    }
+
+    @Test
+    void eventsOfTypeUsesCompositeIndexAndMatchesSubsecondTimestamps() throws Exception {
+        Instant base = Instant.parse("2026-01-01T00:00:00Z");
+        repository.create("ses_idx", "索引测试", null, base);
+        repository.append("ses_idx", "r1", base, new RunCompleted("0", List.of(), List.of()), SessionStatus.COMPLETED);
+        repository.append("ses_idx", "r2", Instant.parse("2026-01-01T00:00:00.1Z"),
+            new RunCompleted("1", List.of(), List.of()), SessionStatus.COMPLETED);
+        repository.append("ses_idx", "r3", Instant.parse("2026-01-01T00:00:00.5Z"),
+            new RunCompleted("2", List.of(), List.of()), SessionStatus.COMPLETED);
+        repository.append("ses_idx", "r4", base.plusSeconds(2), new RunCompleted("3", List.of(), List.of()),
+            SessionStatus.COMPLETED);
+
+        List<EventEnvelope> filtered =
+            repository.eventsOfType("run.completed", Instant.parse("2026-01-01T00:00:00.2Z"));
+        assertEquals(List.of("r3", "r4"), filtered.stream().map(EventEnvelope::runId).toList());
+
+        SqliteStore store = new SqliteStore(database);
+        String createdAt = SqliteStore.normalizedInstantSql("created_at");
+        List<String> plan = new ArrayList<>();
+        try (var conn = store.open();
+            var stmt = conn.prepareStatement("EXPLAIN QUERY PLAN SELECT session_id, sequence, run_id, type, payload, "
+                + "created_at FROM events WHERE type = ? AND created_at >= ? AND " + createdAt + " >= ? ORDER BY "
+                + createdAt + ", session_id, sequence")) {
+            stmt.setString(1, "run.completed");
+            stmt.setString(2, "2026-01-01T00:00:00");
+            stmt.setString(3, SqliteStore.canonicalInstant(Instant.parse("2026-01-01T00:00:00.2Z")));
+            try (var rows = stmt.executeQuery()) {
+                while (rows.next()) {
+                    plan.add(rows.getString("detail"));
+                }
+            }
+        }
+        assertTrue(
+            plan.stream().anyMatch(line -> line.contains("idx_events_result_time") && line.contains("created_at>")),
+            "eventsOfType 应利用复合索引 idx_events_result_time 的时间列范围扫描，实际计划：" + plan);
+    }
+
+    @Test
+    void sqliteStoreRetriesTransientWriteLocksAndDetectsCorruptDatabase() throws Exception {
+        SqliteStore store = new SqliteStore(database);
+        assertTrue(store.quickCheck());
+
+        // 另一条连接短暂持有写锁，验证 SqliteStore.update 与 transaction 均能平滑重试成功
+        CountDownLatch lockHeld = new CountDownLatch(1);
+        Thread locker = new Thread(() -> {
+            try (var conn = DriverManager.getConnection("jdbc:sqlite:" + database); var stmt = conn.createStatement()) {
+                stmt.execute("BEGIN IMMEDIATE");
+                lockHeld.countDown();
+                Thread.sleep(60);
+                stmt.execute("COMMIT");
+            } catch (Exception ignored) {
+            }
+        });
+        locker.start();
+        assertTrue(lockHeld.await(2, TimeUnit.SECONDS));
+        store.update("INSERT INTO settings(key, value) VALUES ('k1', 'v1')", "写入配置失败");
+        store.transaction(() -> store.update("INSERT INTO settings(key, value) VALUES ('k2', 'v2')", "事务写入失败"));
+        locker.join(2000);
+        assertEquals("v1", store.queryOne("SELECT value FROM settings WHERE key='k1'", s -> {
+        }, r -> r.getString(1), "read").orElseThrow());
+        assertEquals("v2", store.queryOne("SELECT value FROM settings WHERE key='k2'", s -> {
+        }, r -> r.getString(1), "read").orElseThrow());
+
+        Path corrupt = tempDir.resolve("corrupt.db");
+        Files.writeString(corrupt, "not a valid sqlite database payload");
+        assertThrows(IllegalStateException.class, () -> new SqliteStore(corrupt));
     }
 }

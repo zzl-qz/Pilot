@@ -131,14 +131,35 @@ public class ScheduleService {
     void cleanupOccurrenceWorkspace(String id) {
         var job = get(id);
         if (!ScheduleState.terminal(job.state()) || runs.activeRun(job.sessionId()).isPresent() || worktrees == null
-            || job.workspace() == null || !WorkspaceMode.ISOLATED.is(job.workspace().mode())
-            || job.workspace().handedOffAt() != null) {
+            || job.workspace() == null || !WorkspaceMode.ISOLATED.is(job.workspace().mode())) {
+            return;
+        }
+        Path target = Path.of(job.workspace().path());
+        if (worktrees.findByPath(target).isEmpty()) {
+            return;
+        }
+        boolean safeToRemove = job.workspace().handedOffAt() != null || ScheduleState.CANCELLED.is(job.state());
+        if (!safeToRemove) {
+            if (!Files.exists(target)) {
+                safeToRemove = true;
+            } else {
+                try {
+                    // 未交接且仍有实质改动的隔离产出必须保留给用户审阅；仅无改动的只读轮次自动回收。
+                    safeToRemove = worktrees.preview(target).files().isEmpty();
+                } catch (RuntimeException e) {
+                    log.debug("跳过清理周期任务 {} 隔离 worktree（无法确认改动状态）：{}", id, e.getMessage());
+                    return;
+                }
+            }
+        }
+        if (!safeToRemove) {
             return;
         }
         var session = sessions.find(job.sessionId()).orElse(null);
-        if (session == null || Objects.equals(session.workspace(), job.workspace().path())) {
+        if (session == null || Objects.equals(session.workspace(), job.workspace().path())
+            || Objects.equals(session.workspace(), job.workspace().base())) {
             try {
-                worktrees.remove(Path.of(job.workspace().path()));
+                worktrees.remove(target, true);
             } catch (RuntimeException e) {
                 log.warn("清理周期任务 {} 隔离 worktree 失败：{}", id, e.getMessage());
             }

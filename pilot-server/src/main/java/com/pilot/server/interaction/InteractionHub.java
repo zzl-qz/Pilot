@@ -2,14 +2,24 @@ package com.pilot.server.interaction;
 
 import java.io.IOException;
 import java.time.Instant;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.Deque;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 import jakarta.annotation.PreDestroy;
 
@@ -31,29 +41,54 @@ import tools.jackson.databind.ObjectMapper;
 /**
  * 全局交互中心：实时汇集所有会话的待审批、待选择与运行注意力信号（完成/失败/需介入），
  * 通过全局 SSE 推向工作台与桌面独立提醒，解决切换会话或切出窗口后看不到等待事项的问题。
+ *
+ * <p>每个订阅连接拥有独立的有界发送队列与异步写入线程，慢客户端背压时直接驱逐断开，
+ * 绝不在 Agent 主循环或审批/提问回调线程上同步阻塞写网络；同时维护有界事件缓冲支持 {@code Last-Event-ID} 断线补发。
  */
 @Service
 public class InteractionHub {
+    static final int DEFAULT_MAX_SUBSCRIBERS = 64;
+    static final int DEFAULT_QUEUE_CAPACITY = 128;
+    static final int DEFAULT_REPLAY_CAPACITY = 64;
     private static final long HEARTBEAT_SECONDS = 25;
 
     private final ApprovalBroker approvals;
     private final QuestionBroker questions;
     private final SessionService sessions;
     private final ObjectMapper objectMapper;
-    private final ConcurrentHashMap<SseEmitter, Object> subscribers = new ConcurrentHashMap<>();
+    private final int maxSubscribers;
+    private final int queueCapacity;
+    private final int replayCapacity;
+    private final ConcurrentHashMap<SseEmitter, Subscriber> subscribers = new ConcurrentHashMap<>();
+    private final Deque<SseFrame> attentionHistory = new ArrayDeque<>();
+    private final AtomicLong eventIds = new AtomicLong();
+    private final AtomicLong subscriberIds = new AtomicLong();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final ExecutorService delivery;
     private final ScheduledExecutorService heartbeat;
     private final Runnable brokerListener = this::broadcastSnapshot;
 
+    @org.springframework.beans.factory.annotation.Autowired
     public InteractionHub(ApprovalBroker approvals, QuestionBroker questions, SessionService sessions,
         ObjectMapper objectMapper) {
+        this(approvals, questions, sessions, objectMapper, DEFAULT_MAX_SUBSCRIBERS, DEFAULT_QUEUE_CAPACITY,
+            DEFAULT_REPLAY_CAPACITY);
+    }
+
+    InteractionHub(ApprovalBroker approvals, QuestionBroker questions, SessionService sessions,
+        ObjectMapper objectMapper, int maxSubscribers, int queueCapacity, int replayCapacity) {
         this.approvals = Objects.requireNonNull(approvals, "approvals must not be null");
         this.questions = Objects.requireNonNull(questions, "questions must not be null");
         this.sessions = Objects.requireNonNull(sessions, "sessions must not be null");
         this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+        this.maxSubscribers = Math.max(1, maxSubscribers);
+        this.queueCapacity = Math.max(4, queueCapacity);
+        this.replayCapacity = Math.max(1, replayCapacity);
         if (approvals instanceof InMemoryApprovalBroker memory) {
             memory.addListener(brokerListener);
         }
         questions.addListener(brokerListener);
+        this.delivery = Executors.newVirtualThreadPerTaskExecutor();
         this.heartbeat = Executors.newSingleThreadScheduledExecutor(runnable -> {
             Thread thread = new Thread(runnable, "pilot-interactions-heartbeat");
             thread.setDaemon(true);
@@ -80,26 +115,65 @@ public class InteractionHub {
     }
 
     public SseEmitter subscribe() {
-        SseEmitter emitter = new SseEmitter(0L);
-        Object lock = new Object();
-        subscribers.put(emitter, lock);
-        emitter.onCompletion(() -> subscribers.remove(emitter, lock));
-        emitter.onTimeout(() -> drop(emitter, lock));
-        emitter.onError(ignored -> drop(emitter, lock));
-        sendTo(emitter, lock, "interactions.snapshot", toJson(snapshot()));
+        return subscribe(null);
+    }
+
+    public SseEmitter subscribe(String lastEventId) {
+        return subscribe(lastEventId, new SseEmitter(0L));
+    }
+
+    SseEmitter subscribe(String lastEventId, SseEmitter emitter) {
+        if (closed.get()) {
+            completeQuietly(emitter);
+            return emitter;
+        }
+        evictOverflowSubscribers();
+        Subscriber subscriber = new Subscriber(subscriberIds.incrementAndGet(), emitter, queueCapacity);
+        emitter.onCompletion(() -> closeSubscriber(subscriber, false));
+        emitter.onTimeout(() -> closeSubscriber(subscriber, true));
+        emitter.onError(ignored -> closeSubscriber(subscriber, true));
+        String snapshotJson = toJson(snapshot());
+        synchronized (attentionHistory) {
+            long latest = eventIds.get();
+            Long parsedLast = parseLastEventId(lastEventId, latest);
+            List<SseFrame> replay = new ArrayList<>();
+            if (parsedLast != null) {
+                for (SseFrame frame : attentionHistory) {
+                    if (frame.id > parsedLast) {
+                        replay.add(frame);
+                    }
+                }
+            }
+            long snapshotWatermark = parsedLast != null && !replay.isEmpty() ? parsedLast : latest;
+            enqueue(subscriber, SseFrame.event(snapshotWatermark, "interactions.snapshot", snapshotJson));
+            for (SseFrame frame : replay) {
+                enqueue(subscriber, frame);
+            }
+            if (subscriber.closed.get()) {
+                return emitter;
+            }
+            subscribers.put(emitter, subscriber);
+        }
+        startWriter(subscriber);
         return emitter;
     }
 
+    int subscriberCount() {
+        return subscribers.size();
+    }
+
     public void broadcastSnapshot() {
-        if (subscribers.isEmpty()) {
+        if (closed.get() || subscribers.isEmpty()) {
             return;
         }
-        sendAll("interactions.snapshot", toJson(snapshot()));
+        String payload = toJson(snapshot());
+        long watermark = eventIds.get();
+        enqueueAll(SseFrame.event(watermark, "interactions.snapshot", payload));
     }
 
     public void publishRunAttention(String sessionId, String runId, String kind, String outcome, String title,
         String summary) {
-        if (subscribers.isEmpty()) {
+        if (closed.get()) {
             return;
         }
         String sid = clean(sessionId);
@@ -107,7 +181,21 @@ public class InteractionHub {
             : sid.isEmpty() ? "当前对话" : sessions.find(sid).map(Session::title).orElse("当前对话");
         RunAttentionEvent payload = new RunAttentionEvent(sid, clean(runId), clean(kind), clean(outcome), resolvedTitle,
             summary == null ? "" : summary.strip(), Instant.now());
-        sendAll("run.attention", toJson(payload));
+        String json = toJson(payload);
+        SseFrame frame;
+        List<Subscriber> targets;
+        synchronized (attentionHistory) {
+            long id = eventIds.incrementAndGet();
+            frame = SseFrame.event(id, "run.attention", json);
+            attentionHistory.addLast(frame);
+            while (attentionHistory.size() > replayCapacity) {
+                attentionHistory.removeFirst();
+            }
+            targets = List.copyOf(subscribers.values());
+        }
+        for (Subscriber subscriber : targets) {
+            enqueue(subscriber, frame);
+        }
     }
 
     String sessionTitle(String sessionId) {
@@ -125,66 +213,176 @@ public class InteractionHub {
         return value == null ? "" : value.strip();
     }
 
+    private static Long parseLastEventId(String raw, long latest) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            long parsed = Long.parseLong(raw.strip());
+            return parsed >= 0 && parsed <= latest ? parsed : null;
+        } catch (NumberFormatException ignored) {
+            return null;
+        }
+    }
+
     private String toJson(Object value) {
         return objectMapper.writeValueAsString(value);
     }
 
-    private void sendAll(String name, String data) {
-        for (Map.Entry<SseEmitter, Object> entry : subscribers.entrySet()) {
-            sendTo(entry.getKey(), entry.getValue(), name, data);
+    private void evictOverflowSubscribers() {
+        while (subscribers.size() >= maxSubscribers) {
+            Subscriber oldest = subscribers.values().stream().min(Comparator.comparingLong(s -> s.order)).orElse(null);
+            if (oldest == null) {
+                break;
+            }
+            closeSubscriber(oldest, true);
         }
     }
 
-    private void sendTo(SseEmitter emitter, Object lock, String name, String data) {
-        synchronized (lock) {
-            if (!subscribers.containsKey(emitter)) {
-                return;
+    private void enqueueAll(SseFrame frame) {
+        for (Subscriber subscriber : subscribers.values()) {
+            enqueue(subscriber, frame);
+        }
+    }
+
+    private void enqueue(Subscriber subscriber, SseFrame frame) {
+        if (subscriber.closed.get()) {
+            return;
+        }
+        if (!subscriber.queue.offer(frame)) {
+            closeSubscriber(subscriber, true);
+        }
+    }
+
+    private void startWriter(Subscriber subscriber) {
+        try {
+            subscriber.writer = delivery.submit(() -> drain(subscriber));
+        } catch (RuntimeException rejected) {
+            closeSubscriber(subscriber, true);
+        }
+    }
+
+    private void drain(Subscriber subscriber) {
+        try {
+            while (!subscriber.closed.get()) {
+                SseFrame frame = subscriber.queue.take();
+                if (frame.close || subscriber.closed.get()) {
+                    break;
+                }
+                sendFrame(subscriber, frame);
             }
-            try {
-                emitter.send(SseEmitter.event().name(name).data(data));
-            } catch (IOException | IllegalStateException error) {
-                subscribers.remove(emitter, lock);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+        } finally {
+            boolean shouldComplete = subscriber.closed.compareAndSet(false, true);
+            subscribers.remove(subscriber.emitter, subscriber);
+            subscriber.queue.clear();
+            if (shouldComplete) {
+                completeQuietly(subscriber.emitter);
             }
+        }
+    }
+
+    private void sendFrame(Subscriber subscriber, SseFrame frame) {
+        try {
+            if (frame.heartbeat) {
+                subscriber.emitter.send(SseEmitter.event().comment("ping"));
+            } else {
+                var builder = SseEmitter.event();
+                if (frame.id >= 0) {
+                    builder.id(Long.toString(frame.id));
+                }
+                builder.name(frame.name).data(frame.data);
+                subscriber.emitter.send(builder);
+            }
+        } catch (IOException | IllegalStateException error) {
+            closeSubscriber(subscriber, false);
         }
     }
 
     private void sendHeartbeat() {
-        for (Map.Entry<SseEmitter, Object> entry : subscribers.entrySet()) {
-            SseEmitter emitter = entry.getKey();
-            Object lock = entry.getValue();
-            synchronized (lock) {
-                if (!subscribers.containsKey(emitter)) {
-                    continue;
-                }
-                try {
-                    emitter.send(SseEmitter.event().comment("ping"));
-                } catch (IOException | IllegalStateException error) {
-                    subscribers.remove(emitter, lock);
-                }
-            }
+        if (closed.get() || subscribers.isEmpty()) {
+            return;
+        }
+        enqueueAll(SseFrame.HEARTBEAT);
+    }
+
+    private void closeSubscriber(Subscriber subscriber, boolean completeEmitter) {
+        if (!subscriber.closed.compareAndSet(false, true)) {
+            subscribers.remove(subscriber.emitter, subscriber);
+            return;
+        }
+        subscribers.remove(subscriber.emitter, subscriber);
+        subscriber.queue.clear();
+        subscriber.queue.offer(SseFrame.CLOSE);
+        Future<?> task = subscriber.writer;
+        if (task != null) {
+            task.cancel(true);
+        }
+        if (completeEmitter) {
+            completeQuietly(subscriber.emitter);
         }
     }
 
-    private void drop(SseEmitter emitter, Object lock) {
-        subscribers.remove(emitter, lock);
+    private static void completeQuietly(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (IllegalStateException ignored) {
+            // 已断开的连接无需重复结束
+        }
     }
 
     @EventListener(ContextClosedEvent.class)
     @PreDestroy
     public void shutdown() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
         if (approvals instanceof InMemoryApprovalBroker memory) {
             memory.removeListener(brokerListener);
         }
         questions.removeListener(brokerListener);
         heartbeat.shutdownNow();
-        for (Map.Entry<SseEmitter, Object> entry : subscribers.entrySet()) {
-            SseEmitter emitter = entry.getKey();
-            subscribers.remove(emitter, entry.getValue());
-            try {
-                emitter.complete();
-            } catch (IllegalStateException ignored) {
-                // 已断开的连接无需重复结束
-            }
+        for (Subscriber subscriber : List.copyOf(subscribers.values())) {
+            closeSubscriber(subscriber, true);
+        }
+        delivery.shutdownNow();
+    }
+
+    private static final class Subscriber {
+        final long order;
+        final SseEmitter emitter;
+        final BlockingQueue<SseFrame> queue;
+        final AtomicBoolean closed = new AtomicBoolean(false);
+        volatile Future<?> writer;
+
+        Subscriber(long order, SseEmitter emitter, int capacity) {
+            this.order = order;
+            this.emitter = emitter;
+            this.queue = new ArrayBlockingQueue<>(capacity);
+        }
+    }
+
+    private static final class SseFrame {
+        static final SseFrame HEARTBEAT = new SseFrame(-1, null, null, true, false);
+        static final SseFrame CLOSE = new SseFrame(-1, null, null, false, true);
+
+        final long id;
+        final String name;
+        final String data;
+        final boolean heartbeat;
+        final boolean close;
+
+        private SseFrame(long id, String name, String data, boolean heartbeat, boolean close) {
+            this.id = id;
+            this.name = name;
+            this.data = data;
+            this.heartbeat = heartbeat;
+            this.close = close;
+        }
+
+        static SseFrame event(long id, String name, String data) {
+            return new SseFrame(id, name, data, false, false);
         }
     }
 
