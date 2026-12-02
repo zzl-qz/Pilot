@@ -593,6 +593,43 @@ class AgentLoopTest {
         assertTrue(eventTypes().contains("run.completed"));
     }
 
+    /** 相同参数的失败工具调用连续达到 repeatAbortAt 时硬熔断，防止死循环烧光步数与预算。 */
+    @Test
+    void abortsOnIdenticalRepeatedErrorCallsAtRepeatAbortAt() {
+        CountingTool tool = new CountingTool("edit_file", "ERROR: 原文未匹配");
+        ToolCall call = new ToolCall("e1", "edit_file", Map.of("path", "a.txt", "old", "x", "new", "y"));
+        ScriptedModelClient client =
+            new ScriptedModelClient(new ModelResponse("", List.of(call)), new ModelResponse("", List.of(call)),
+                new ModelResponse("", List.of(call)), new ModelResponse("不该执行到这里", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(tool), new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(20, 2, 3, "你是测试代理"));
+
+        AgentLoop.Result result = loop.run("修改 a.txt", List.of(), events::add);
+
+        assertEquals("NO_PROGRESS", result.failureCode());
+        assertEquals(3, tool.executions.get());
+        assertTrue(result.finalText().contains("熔断停止"), result.finalText());
+    }
+
+    /** 即使不是 ERROR，完全相同的无新结果调用连续超过兜底安全上限也要硬熔断，防止 500 步空转。 */
+    @Test
+    void abortsRunawayNonErrorRepeatLoopAtSafetyCeiling() {
+        CountingTool tool = new CountingTool("read_file", "same-content");
+        ToolCall call = new ToolCall("r1", "read_file", Map.of("path", "pom.xml"));
+        List<ModelResponse> responses = new ArrayList<>();
+        for (int i = 0; i < 15; i++) {
+            responses.add(new ModelResponse("", List.of(call)));
+        }
+        ScriptedModelClient client = new ScriptedModelClient(responses.toArray(ModelResponse[]::new));
+        AgentLoop loop =
+            new AgentLoop(client, registry(tool), readOnlyGate(), new AgentLoop.Config(30, 3, 5, "你是测试代理"));
+
+        AgentLoop.Result result = loop.run("读 pom.xml", List.of(), events::add);
+
+        assertEquals("NO_PROGRESS", result.failureCode());
+        assertEquals(12, tool.executions.get());
+    }
+
     @Test
     void stopsWhenTheBrowserPageHasNothingToClickThreeTimes() {
         String empty = "页面: Pilot\n地址: http://localhost:5185/\n可交互元素: 0（用 [ref=eN] 作为 click/fill 的 ref）";

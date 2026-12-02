@@ -1,5 +1,6 @@
 package com.pilot.core.tool;
 
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
@@ -28,10 +29,11 @@ public final class VerificationCheck {
     private static final Pattern SUMMARY = Pattern.compile("^(.*) → exit (-?\\d+)\\z", Pattern.DOTALL);
     private static final Pattern ENV_ASSIGNMENT = Pattern.compile("^[a-z_][a-z0-9_]*=.*$");
     private static final Set<String> ENV_WRAPPERS = Set.of("env", "cross-env");
-    private static final Set<String> TEST_RUNNERS =
-        Set.of("jest", "vitest", "mocha", "ava", "jasmine", "playwright", "cypress", "pytest", "unittest");
-    private static final Set<String> ANALYZERS =
-        Set.of("tsc", "eslint", "mypy", "pyright", "ruff", "checkstyle", "detekt");
+    private static final Set<String> TEST_RUNNERS = Set.of("jest", "vitest", "mocha", "ava", "jasmine", "playwright",
+        "cypress", "pytest", "unittest", "rspec", "phpunit");
+    private static final Set<String> ANALYZERS = Set.of("tsc", "eslint", "mypy", "pyright", "ruff", "checkstyle",
+        "detekt", "shellcheck", "flake8", "pylint", "rubocop", "phpstan", "psalm");
+    private static final Set<String> RUN_WRAPPERS = Set.of("uv", "poetry", "pipenv");
     private static final Set<String> SCRIPT_TESTS =
         Set.of("test", "e2e", "integration", "smoke", "behavior", "behaviour");
     private static final Set<String> SCRIPT_BUILDS = Set.of("build", "compile", "package", "assemble");
@@ -62,12 +64,91 @@ public final class VerificationCheck {
             return Kind.OTHER;
         }
         String normalized = command.strip().toLowerCase(Locale.ROOT);
-        if (normalized.contains("&&") || normalized.contains("||") || normalized.contains(";")
-            || normalized.contains("|") || normalized.contains("\n") || normalized.contains("\r")) {
+        if (normalized.contains("\n") || normalized.contains("\r")) {
             return Kind.OTHER;
         }
-        List<String> tokens = Arrays.stream(normalized.split("\\s+")).filter(token -> !token.isBlank()).toList();
-        return classifyTokens(tokens);
+        // 仅允许 && 串行链：任何一步失败都会让整条命令返回非 0；
+        // 管道 |、分号 ;、回退 || 或后台 & 可能掩盖上游测试失败退出码，一律保守判 OTHER。
+        List<String> segments = splitAndChain(normalized);
+        if (segments == null || segments.isEmpty()) {
+            return Kind.OTHER;
+        }
+        Kind best = Kind.OTHER;
+        for (String segment : segments) {
+            List<String> tokens =
+                Arrays.stream(segment.strip().split("\\s+")).filter(token -> !token.isBlank()).toList();
+            Kind kind = classifyTokens(tokens);
+            if (priority(kind) > priority(best)) {
+                best = kind;
+            }
+        }
+        return best;
+    }
+
+    private static int priority(Kind kind) {
+        return switch (kind) {
+            case TEST -> 4;
+            case BUILD -> 3;
+            case STATIC_ANALYSIS -> 2;
+            case FORMAT_CHECK -> 1;
+            case OTHER -> 0;
+        };
+    }
+
+    /** 按未加引号的 {@code &&} 拆分子命令；若出现未加引号的 {@code |}、{@code ||}、{@code ;} 或单个 {@code &} 则返回 null。 */
+    private static List<String> splitAndChain(String command) {
+        List<String> segments = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        char quote = 0;
+        boolean escaped = false;
+        for (int i = 0; i < command.length(); i++) {
+            char ch = command.charAt(i);
+            if (escaped) {
+                current.append(ch);
+                escaped = false;
+                continue;
+            }
+            if (ch == '\\' && quote != '\'') {
+                current.append(ch);
+                escaped = true;
+                continue;
+            }
+            if (quote != 0) {
+                if (ch == quote) {
+                    quote = 0;
+                }
+                current.append(ch);
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+                current.append(ch);
+                continue;
+            }
+            if (ch == '|' || ch == ';') {
+                return null;
+            }
+            if (ch == '&') {
+                if (i + 1 < command.length() && command.charAt(i + 1) == '&') {
+                    String part = current.toString().strip();
+                    if (part.isEmpty()) {
+                        return null;
+                    }
+                    segments.add(part);
+                    current.setLength(0);
+                    i++;
+                    continue;
+                }
+                return null;
+            }
+            current.append(ch);
+        }
+        String tail = current.toString().strip();
+        if (tail.isEmpty()) {
+            return null;
+        }
+        segments.add(tail);
+        return segments;
     }
 
     private static Kind classifyTokens(List<String> tokens) {
@@ -108,11 +189,26 @@ public final class VerificationCheck {
         if ("ctest".equals(executable)) {
             return Kind.TEST;
         }
+        if (RUN_WRAPPERS.contains(executable)) {
+            return args.size() >= 2 && "run".equals(args.getFirst()) ? classifyTokens(args.subList(1, args.size()))
+                : Kind.OTHER;
+        }
+        if ("bundle".equals(executable)) {
+            return args.size() >= 2 && "exec".equals(args.getFirst()) ? classifyTokens(args.subList(1, args.size()))
+                : Kind.OTHER;
+        }
         if (Set.of("python", "python3").contains(executable)) {
             return classifyPython(args);
         }
-        if ("javac".equals(executable) || "rustc".equals(executable) || "tsc".equals(executable)) {
+        if ("tsc".equals(executable)) {
+            return Kind.BUILD;
+        }
+        if ("javac".equals(executable) || "rustc".equals(executable)) {
             return args.isEmpty() ? Kind.OTHER : Kind.BUILD;
+        }
+        if ("biome".equals(executable)) {
+            return !args.isEmpty() && Set.of("check", "lint", "ci").contains(args.getFirst()) ? Kind.STATIC_ANALYSIS
+                : Kind.OTHER;
         }
         if (TEST_RUNNERS.contains(executable) || ANALYZERS.contains(executable) || "prettier".equals(executable)) {
             return classifyRunner(tokens);
@@ -128,6 +224,24 @@ public final class VerificationCheck {
         }
         if ("dotnet".equals(executable)) {
             return classifyDotnet(args);
+        }
+        if ("swift".equals(executable)) {
+            return !args.isEmpty() && "test".equals(args.getFirst()) ? Kind.TEST
+                : !args.isEmpty() && "build".equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
+        }
+        if ("mix".equals(executable)) {
+            return !args.isEmpty() && "test".equals(args.getFirst()) ? Kind.TEST
+                : !args.isEmpty() && "compile".equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
+        }
+        if ("bazel".equals(executable) || "bazelisk".equals(executable)) {
+            return !args.isEmpty() && "test".equals(args.getFirst()) ? Kind.TEST
+                : !args.isEmpty() && "build".equals(args.getFirst()) ? Kind.BUILD : Kind.OTHER;
+        }
+        if ("cmake".equals(executable)) {
+            return args.contains("--build") ? Kind.BUILD : Kind.OTHER;
+        }
+        if ("deno".equals(executable)) {
+            return classifyDeno(args);
         }
         if ("make".equals(executable)) {
             return classifyMake(args);
@@ -163,7 +277,13 @@ public final class VerificationCheck {
      * ({@code -c}/{@code -lc}), arbitrary scripts and nested operators remain untrusted/OTHER.
      */
     private static Kind classifyShellWrapper(List<String> args) {
-        if (args.isEmpty() || args.getFirst().startsWith("-")) {
+        if (args.isEmpty()) {
+            return Kind.OTHER;
+        }
+        if ("-n".equals(args.getFirst()) && args.size() >= 2 && !args.get(1).startsWith("-")) {
+            return Kind.STATIC_ANALYSIS;
+        }
+        if (args.getFirst().startsWith("-")) {
             return Kind.OTHER;
         }
         String script = bare(args.getFirst());
@@ -313,17 +433,30 @@ public final class VerificationCheck {
     private static Kind classifyPython(List<String> args) {
         if (args.size() >= 2 && "-m".equals(args.getFirst())) {
             String module = args.get(1);
-            if (Set.of("pytest", "unittest").contains(module)) {
+            if (Set.of("pytest", "unittest", "doctest").contains(module)) {
                 return Kind.TEST;
             }
-            if ("compileall".equals(module)) {
+            if (Set.of("compileall", "py_compile").contains(module)) {
                 return Kind.BUILD;
             }
-            if (Set.of("mypy", "pyright", "ruff").contains(module)) {
+            if (Set.of("mypy", "pyright", "ruff", "flake8", "pylint").contains(module)) {
                 return Kind.STATIC_ANALYSIS;
             }
         }
         return Kind.OTHER;
+    }
+
+    private static Kind classifyDeno(List<String> args) {
+        if (args.isEmpty()) {
+            return Kind.OTHER;
+        }
+        return switch (args.getFirst()) {
+            case "test" -> Kind.TEST;
+            case "compile" -> Kind.BUILD;
+            case "check", "lint" -> Kind.STATIC_ANALYSIS;
+            case "fmt" -> args.contains("--check") ? Kind.FORMAT_CHECK : Kind.OTHER;
+            default -> Kind.OTHER;
+        };
     }
 
     private static Kind classifyGo(List<String> args) {

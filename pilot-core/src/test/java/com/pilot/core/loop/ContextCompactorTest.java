@@ -316,6 +316,7 @@ class ContextCompactorTest {
         assertEquals(original, requests.getFirst().subList(0, original.size()), "前缀必须与当前会话一致");
         assertEquals(original.size() + 1, requests.getFirst().size(), "末尾只追加一条整理指令");
         assertTrue(requests.getFirst().getLast().content().contains("不调用工具"));
+        assertTrue(requests.getFirst().getLast().content().contains("摘要范围边界"), "前缀复用模式应声明将原文保留的尾段边界，避免重复概括");
         assertEquals(definitions, sentTools.getFirst());
         assertFalse(ModelRequestScope.current().toolsDisabled(), "调用栈退出后必须恢复");
     }
@@ -512,6 +513,57 @@ class ContextCompactorTest {
         int dropped = ContextCompactor.dropOldestGroups(forDrop, 7_000);
         assertTrue(dropped > 0, "硬裁剪遇到未归档工具输出时也不能永久卡死直至 CONTEXT_TOO_LARGE");
         assertTrue(forDrop.get(1).content().contains("未归档"));
+    }
+
+    @Test
+    void compactionTracksApplyPatchDeleteAndMoveFileInModifiedFiles() {
+        List<Message> messages = history(10, 3_000);
+        String patch = """
+            *** Begin Patch
+            *** Update File: src/App.java
+            *** Add File: src/NewHelper.java
+            *** Delete File: src/Legacy.java
+            *** Move to: src/Renamed.java
+            *** End Patch
+            """;
+        messages.add(1, Message.assistant("patch", List.of(new ToolCall("p1", "apply_patch", Map.of("patch", patch)))));
+        messages.add(2, Message.tool("p1", "已应用补丁"));
+        messages.add(3, Message.assistant("move", List.of(
+            new ToolCall("m1", "move_file", Map.of("source", "src/OldName.java", "destination", "src/NewName.java")))));
+        messages.add(4, Message.tool("m1", "已移动"));
+        messages.add(5,
+            Message.assistant("del", List.of(new ToolCall("d1", "delete_file", Map.of("path", "src/Removed.java")))));
+        messages.add(6, Message.tool("d1", "已删除"));
+
+        assertTrue(new ContextCompactor(summarizing("摘要"), 2).compact(messages, 12_000).compacted());
+        String summary = messages.get(1).content();
+        assertTrue(summary.contains("src/App.java"), summary);
+        assertTrue(summary.contains("src/NewHelper.java"), summary);
+        assertTrue(summary.contains("src/Legacy.java"), summary);
+        assertTrue(summary.contains("src/Renamed.java"), summary);
+        assertTrue(summary.contains("src/OldName.java"), summary);
+        assertTrue(summary.contains("src/NewName.java"), summary);
+        assertTrue(summary.contains("src/Removed.java"), summary);
+    }
+
+    @Test
+    void hardDropKeepsTrailingToolImagesBoundToTheirToolCallGroup() {
+        ArrayList<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.assistant("shot", List.of(new ToolCall("b1", "browser", Map.of("action", "screenshot")))));
+        messages.add(Message.tool("b1", "a".repeat(4_000)));
+        messages.add(Message.toolImages("工具截图", List.of(new Attachment("page.png", "image/png", "/tmp/page.png"))));
+        for (int i = 1; i < 8; i++) {
+            messages.add(
+                Message.assistant("step " + i, List.of(new ToolCall("c" + i, "read_file", Map.of("path", "f" + i)))));
+            messages.add(Message.tool("c" + i, "x".repeat(3_000)));
+        }
+
+        int dropped = ContextCompactor.dropOldestGroups(messages, 7_000);
+        assertTrue(dropped >= 3);
+        // 第 2 条消息（紧随硬裁剪摘要之后）绝不能是失去对应 tool 结果的孤立 toolImages 消息
+        assertFalse(messages.get(2).isToolImages(), "工具图片应随其所属 tool_calls 组一起折叠，不可孤立残留");
+        assertToolPairsIntact(messages);
     }
 
     private static List<Message> history(int groups, int charsPerTool) {

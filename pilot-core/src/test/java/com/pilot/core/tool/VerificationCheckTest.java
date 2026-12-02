@@ -104,4 +104,30 @@ class VerificationCheckTest {
             assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand(rejected), rejected);
         }
     }
+
+    @Test
+    void supportsAndChainsAndExpandedToolchainsWhileRejectingExitCodeMaskingOperators() {
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.passingKind("cd backend && pytest -q → exit 0"));
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.passingKind("cd pilot-web/frontend && npm run build && npm test → exit 0"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("uv run pytest tests/"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("poetry run mypy src/"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("bundle exec rspec"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("phpunit tests/"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("swift test"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("mix test"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("bazel test //..."));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("cmake --build build"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("deno test"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("shellcheck run.sh"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("bash -n deploy.sh"));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("python3 -m py_compile app.py"));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("tsc"));
+
+        // 管道、分号、||、后台 & 仍可能掩盖上游测试退出码，不得放行
+        for (String unsafe : List.of("pytest | tail -n 20", "pytest || true", "pytest; echo done",
+            "pytest & echo ok")) {
+            assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand(unsafe), unsafe);
+        }
+    }
 }

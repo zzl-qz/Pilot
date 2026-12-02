@@ -90,7 +90,7 @@ public final class AgentLoop {
 
     /**
      * @param repeatRemindAt       相同调用连续得到相同结果达到该次数时注入提醒；0 表示不提醒
-     * @param repeatAbortAt         保留兼容：重复调用不再中断运行
+     * @param repeatAbortAt         相同失败调用连续重复达到该次数时硬熔断（非失败重复调用的安全上限为 {@code max(repeatAbortAt * 2, 12)}）
      * @param plan                  当前计划快照；启用完成检查时未完成项阻止成功收尾
      * @param maxPlanContinues      保留兼容字段；完成门固定最多提醒两次
      * @param contextLimit          上下文预算（按字符估算）；太小会频繁压缩、丢细节
@@ -189,6 +189,8 @@ public final class AgentLoop {
     }
 
     private static final int DEFAULT_CONTEXT_LIMIT = 120_000;
+    /** 非失败类相同工具调用连续重复的兜底熔断下限，避免失控模型空转耗尽 maxSteps。 */
+    private static final int MIN_NON_ERROR_REPEAT_ABORT = 12;
     /** 动态后台状态即使暂时不变也可能稍后完成；给它比普通重复调用更宽的有界观察窗口。 */
     private static final int MIN_DYNAMIC_POLL_ABORT = 8;
     private static final int MAX_PARALLEL_READS = 10;
@@ -769,7 +771,15 @@ public final class AgentLoop {
         if (!batch.interrupted()) {
             if (!awaitingDynamicObservation) {
                 int repeated = repeatState.record(signature, batch.outcomes());
-                // 重复调用只提醒、不中断：是否换理由模型自己判断，运行不再因此失败。
+                boolean allFailed = !batch.outcomes().isEmpty() && batch.outcomes().stream()
+                    .allMatch(o -> ToolResults.isError(o.result()) || ToolResults.isSkipped(o.result()));
+                int abortAt = allFailed ? config.repeatAbortAt() : (int)Math.min(Integer.MAX_VALUE,
+                    Math.max(MIN_NON_ERROR_REPEAT_ABORT, config.repeatAbortAt() * 2L));
+                if (repeated >= abortAt) {
+                    String toolNames = calls.stream().map(ToolCall::name).distinct().collect(Collectors.joining(", "));
+                    throw new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS, "工具调用 " + toolNames + " 连续 " + repeated
+                        + " 次以相同参数返回相同" + (allFailed ? "错误" : "结果") + "，已熔断停止以避免空转消耗；请调整思路或补充缺失条件后继续。");
+                }
                 if (config.repeatRemindAt() > 0 && repeated >= config.repeatRemindAt()) {
                     context.runtimeGuidance().add(repeatReminder(calls, repeated));
                     context.events().accept(new RunContinued(1, 1, "重复调用提醒：连续第 " + repeated + " 次无新结果"));
@@ -2237,11 +2247,19 @@ public final class AgentLoop {
         private int count;
 
         private int record(String signature, List<ToolExecutor.Outcome> outcomes) {
-            List<String> results = outcomes.stream().map(ToolExecutor.Outcome::result).toList();
+            List<String> results = outcomes.stream().map(o -> normalizeOutcome(o.result())).toList();
             count = signature.equals(lastSignature) && results.equals(lastOutcomes) ? count + 1 : 1;
             lastSignature = signature;
             lastOutcomes = results;
             return count;
+        }
+
+        private static String normalizeOutcome(String result) {
+            if (result == null) {
+                return "";
+            }
+            int hint = result.indexOf("\n\n[自纠偏提示]");
+            return hint >= 0 ? result.substring(0, hint) : result;
         }
 
         private void reset() {

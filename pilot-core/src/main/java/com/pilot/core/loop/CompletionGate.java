@@ -48,9 +48,13 @@ final class CompletionGate {
     private static final List<String> SCRATCH_SUFFIXES = List.of(".tmp", ".bak", ".orig", ".rej");
     /** 只改这些后缀的文档不算「改了代码」，不强制跑构建。 */
     private static final Set<String> DOC_SUFFIXES = Set.of(".md", ".txt", ".rst", ".adoc");
-    /** 这些后缀是图片/字体/锁文件等非代码资源，不触发构建或测试门。 */
-    private static final Set<String> ASSET_SUFFIXES = Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico",
-        ".svg", ".woff", ".woff2", ".ttf", ".otf", ".map", ".lock", ".snap");
+    /** 这些后缀是图片/字体/锁文件/纯数据等非代码资源，不触发构建或测试门。 */
+    private static final Set<String> ASSET_SUFFIXES =
+        Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf",
+            ".map", ".lock", ".snap", ".csv", ".tsv", ".log", ".example", ".sample");
+    /** 纯仓库元信息文件（非可执行代码），改动不强制跑构建或测试。 */
+    private static final Set<String> META_FILE_NAMES = Set.of(".gitignore", ".gitattributes", ".editorconfig",
+        ".dockerignore", ".npmignore", "license", "license.txt", "notice", "authors", "changelog");
 
     /**
      * @param attempt 第几次提醒
@@ -427,15 +431,20 @@ final class CompletionGate {
         return values.stream().map(value -> "- " + value).collect(Collectors.joining("\n"));
     }
 
-    /** 改动里是否包含代码文件；纯文档、非代码资源与临时暂存文件不强制跑构建。 */
+    /** 改动里是否包含代码文件；纯文档、元信息、非代码资源与临时暂存文件不强制跑构建。 */
     private static boolean touchesCode(Collection<String> changedFiles) {
         return changedFiles.stream().anyMatch(path -> {
             if (scratchToken(path) != null) {
                 return false;
             }
-            String lower = path.toLowerCase(Locale.ROOT);
-            return DOC_SUFFIXES.stream().noneMatch(lower::endsWith)
-                && ASSET_SUFFIXES.stream().noneMatch(lower::endsWith);
+            String normalized = path.replace('\\', '/').toLowerCase(Locale.ROOT);
+            int slash = normalized.lastIndexOf('/');
+            String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+            if (META_FILE_NAMES.contains(leaf)) {
+                return false;
+            }
+            return DOC_SUFFIXES.stream().noneMatch(normalized::endsWith)
+                && ASSET_SUFFIXES.stream().noneMatch(normalized::endsWith);
         });
     }
 

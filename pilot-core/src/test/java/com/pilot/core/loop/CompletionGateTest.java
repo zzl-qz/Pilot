@@ -662,4 +662,14 @@ class CompletionGateTest {
         assertNotNull(nudge, "act 模式下实现类目标无改动仍应催促动手");
         assertTrue(nudge.reason().contains("无任何改动"), nudge.reason());
     }
+
+    @Test
+    void metadataOnlyChangesDoNotRequireBuildVerification() {
+        for (String file : List.of(".gitignore", ".editorconfig", ".env.example", "LICENSE", "docs/data.csv")) {
+            CompletionGate gate = new CompletionGate(true, "更新仓库配置文件");
+            CompletionGate.Nudge nudge = gate.evaluate(Set.of(file), List.of(), List.of(), List.of());
+            assertNotNull(nudge, file);
+            assertTrue(nudge.reason().contains("自审"), file + ": " + nudge.reason());
+        }
+    }
 }

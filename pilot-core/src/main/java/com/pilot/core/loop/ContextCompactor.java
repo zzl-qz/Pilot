@@ -218,7 +218,7 @@ public final class ContextCompactor {
         String sourceFingerprint = sourceFingerprint(sourceSnapshot);
         String summary;
         try {
-            summary = summarize(messages, transcript, focusInstruction);
+            summary = summarize(messages, end, transcript, focusInstruction);
         } catch (RuntimeException e) {
             // 摘要失败不能拖垮长任务：交给调用方的截断 / 硬裁剪兜底
             return Outcome.none(beforeChars);
@@ -510,11 +510,12 @@ public final class ContextCompactor {
         return "[上下文交接摘要（自动生成，已折叠 " + covered + " 条较早消息）]\n";
     }
 
-    private String summarize(List<Message> history, String transcript, String focusInstruction) {
+    private String summarize(List<Message> history, int foldEnd, String transcript, String focusInstruction) {
         var profile = client.profile();
         List<ToolDefinition> definitions = tools.get();
         String focus = focusNote(focusInstruction);
-        String instruction = "请只生成当前对话的交接摘要，不调用工具。保留目标、约束、已完成工作、验证证据和剩余事项。\n" + SUMMARY_PROMPT + focus;
+        String tailBoundary = prefixTailBoundaryNote(history, foldEnd);
+        String instruction = "请只生成当前对话的交接摘要，不调用工具。保留目标、约束、已完成工作、验证证据和剩余事项。\n" + SUMMARY_PROMPT + tailBoundary + focus;
         int input = estimateTokens(history) + estimateTokens(String.valueOf(definitions));
         int tokenBudget = Math.max(0, tokenLimit.getAsInt());
         int charBudget = Math.max(0, charLimit.getAsInt());
@@ -573,6 +574,19 @@ public final class ContextCompactor {
             return "";
         }
         return SUMMARY_TAGS.matcher(cleaned).replaceAll("").strip();
+    }
+
+    private static String prefixTailBoundaryNote(List<Message> history, int foldEnd) {
+        if (history == null || foldEnd <= 1 || foldEnd >= history.size()) {
+            return "";
+        }
+        int keptCount = history.size() - foldEnd;
+        String anchor = render(history.get(foldEnd)).replaceAll("\\s+", " ").strip();
+        if (anchor.length() > 120) {
+            anchor = anchor.substring(0, 120) + "…";
+        }
+        return "\n\n【摘要范围边界】末尾最近 " + keptCount + " 条消息（自「" + anchor
+            + "」起）将被原文保留在交接摘要之后，请仅总结这之前的较早对话，切勿重复概括即将原文保留的最近消息。";
     }
 
     private static String focusNote(String focusInstruction) {
@@ -638,6 +652,20 @@ public final class ContextCompactor {
     private static String describe(ToolCall call) {
         Map<String, Object> args = call.args();
         Object target = args == null ? null : args.get("path");
+        if (target == null && args != null && ToolNames.MOVE_FILE.equals(call.name())) {
+            Object source = args.get("source");
+            Object dest = args.get("destination");
+            if (source != null || dest != null) {
+                return call.name() + " " + String.valueOf(source) + " -> " + String.valueOf(dest);
+            }
+        }
+        if (target == null && args != null && ToolNames.APPLY_PATCH.equals(call.name())
+            && args.get("patch") instanceof String patch) {
+            List<String> patchPaths = extractPatchPaths(patch);
+            if (!patchPaths.isEmpty()) {
+                return call.name() + " " + String.join(", ", patchPaths);
+            }
+        }
         if (target == null && args != null) {
             target = args.get("pattern");
         }
@@ -648,7 +676,7 @@ public final class ContextCompactor {
     }
 
     /**
-     * 把消息切成组：assistant(tool_calls) 与其后的 tool 结果是一组，其余每条单独一组。
+     * 把消息切成组：assistant(tool_calls) 与其后的 tool 结果及紧随的工具图片是一组，其余每条单独一组。
      * index 0 是 system，不参与分组。
      */
     private static List<int[]> groups(List<Message> messages) {
@@ -659,6 +687,9 @@ public final class ContextCompactor {
             if (messages.get(i).hasToolCalls()) {
                 i++;
                 while (i < messages.size() && "tool".equals(messages.get(i).role())) {
+                    i++;
+                }
+                while (i < messages.size() && messages.get(i).isToolImages()) {
                     i++;
                 }
             } else {
@@ -721,18 +752,30 @@ public final class ContextCompactor {
                 inheritedFiles(message.content(), read, modified);
             }
             for (ToolCall call : message.toolCalls()) {
-                Object value = call.args() == null ? null : call.args().get("path");
-                if (!(value instanceof String path) || !validTrackedPath(path)) {
-                    continue;
-                }
                 String result = results.get(call.callId());
                 if (result == null || result.isBlank() || ToolResults.isError(result)
                     || ToolResults.isSkipped(result)) {
                     continue;
                 }
+                Map<String, Object> args = call.args();
+                if (args == null) {
+                    continue;
+                }
                 switch (call.name()) {
-                    case ToolNames.READ_FILE -> read.add(path);
-                    case ToolNames.EDIT_FILE, ToolNames.CREATE_FILE -> modified.add(path);
+                    case ToolNames.READ_FILE -> addTrackedPath(read, args.get("path"));
+                    case ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.DELETE_FILE ->
+                        addTrackedPath(modified, args.get("path"));
+                    case ToolNames.MOVE_FILE -> {
+                        addTrackedPath(modified, args.get("source"));
+                        addTrackedPath(modified, args.get("destination"));
+                    }
+                    case ToolNames.APPLY_PATCH -> {
+                        if (args.get("patch") instanceof String patch) {
+                            for (String patchPath : extractPatchPaths(patch)) {
+                                addTrackedPath(modified, patchPath);
+                            }
+                        }
+                    }
                     default -> {
                     }
                 }
@@ -788,6 +831,34 @@ public final class ContextCompactor {
                 active.add(value);
             }
         }
+    }
+
+    private static void addTrackedPath(Set<String> target, Object value) {
+        if (value instanceof String path) {
+            String trimmed = path.strip();
+            if (validTrackedPath(trimmed)) {
+                target.add(trimmed);
+            }
+        }
+    }
+
+    private static List<String> extractPatchPaths(String patch) {
+        if (patch == null || patch.isBlank()) {
+            return List.of();
+        }
+        LinkedHashSet<String> paths = new LinkedHashSet<>();
+        for (String line : patch.lines().toList()) {
+            for (String prefix : List.of("*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: ")) {
+                if (line.startsWith(prefix)) {
+                    String candidate = line.substring(prefix.length()).strip();
+                    if (validTrackedPath(candidate)) {
+                        paths.add(candidate);
+                    }
+                    break;
+                }
+            }
+        }
+        return List.copyOf(paths);
     }
 
     private static boolean validTrackedPath(String path) {
