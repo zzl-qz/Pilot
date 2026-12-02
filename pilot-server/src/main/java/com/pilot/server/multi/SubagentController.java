@@ -60,7 +60,9 @@ public class SubagentController {
         @RequestBody(required = false) MergeRequest request) {
         SessionLookup.require(sessions, id);
         boolean allowConflicts = request != null && Boolean.TRUE.equals(request.allowConflicts());
-        boolean deleteBranch = request != null && Boolean.TRUE.equals(request.deleteBranch());
+        // 无冲突合入后默认删除多余的临时 pilot/wt_* 分支（显式传 false 可保留分支用于推送/提 PR）
+        boolean deleteBranch =
+            request == null || request.deleteBranch() == null || Boolean.TRUE.equals(request.deleteBranch());
         try {
             return subagents.mergeWorktree(id, agentId, allowConflicts, deleteBranch);
         } catch (NoSuchElementException e) {

@@ -47,6 +47,15 @@ public class RunRegistry {
     }
 
     public synchronized boolean claim(String runId, String sessionId, List<Path> workspaces, boolean readOnly) {
+        return claim(runId, sessionId, workspaces, readOnly, false);
+    }
+
+    /**
+     * 抢占运行槽位；{@code collaborative = true} 表示用户明确启用同目录协同并行（如非 Git 目录多会话协同），
+     * 允许与其他写运行共存（仍与独占操作互斥），并把同目录活跃写运行统一升级为协同态以激活文件级原子认领。
+     */
+    public synchronized boolean claim(String runId, String sessionId, List<Path> workspaces, boolean readOnly,
+        boolean collaborative) {
         List<String> keys = workspaceKeys(workspaces);
         if (hasConflictingOperation(runId, keys)) {
             return false;
@@ -55,40 +64,51 @@ public class RunRegistry {
         if (existing != null && !existing.equals(runId)) {
             return false;
         }
-        if (!readOnly && hasConflictingWriteRun(runId, sessionId, keys)) {
+        if (!readOnly && !collaborative && hasConflictingWriteRun(runId, sessionId, keys)) {
             return false;
+        }
+        if (!readOnly && collaborative) {
+            promoteOverlappingWriteLocks(keys);
         }
         sessionToRun.put(sessionId, runId);
         runToSession.put(runId, sessionId);
         if (!keys.isEmpty()) {
-            runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly));
+            runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly, collaborative));
         }
         return true;
     }
 
     /** 无条件登记（覆盖同会话的旧 run），仅用于内部自动续跑。 */
     public void register(String runId, String sessionId) {
-        register(runId, sessionId, List.of(), false);
+        register(runId, sessionId, List.of(), false, false);
     }
 
     public void register(String runId, String sessionId, Path workspace) {
-        register(runId, sessionId, workspace == null ? List.of() : List.of(workspace), false);
+        register(runId, sessionId, workspace == null ? List.of() : List.of(workspace), false, false);
     }
 
     public void register(String runId, String sessionId, Path workspace, boolean readOnly) {
-        register(runId, sessionId, workspace == null ? List.of() : List.of(workspace), readOnly);
+        register(runId, sessionId, workspace == null ? List.of() : List.of(workspace), readOnly, false);
     }
 
     public synchronized void register(String runId, String sessionId, List<Path> workspaces, boolean readOnly) {
+        register(runId, sessionId, workspaces, readOnly, false);
+    }
+
+    public synchronized void register(String runId, String sessionId, List<Path> workspaces, boolean readOnly,
+        boolean collaborative) {
         List<String> keys = workspaceKeys(workspaces);
         if (hasConflictingOperation(runId, keys)) {
             throw new IllegalStateException("工作区正在回退、切换分支或执行 Git 操作");
         }
-        if (!readOnly && hasConflictingWriteRun(runId, sessionId, keys)) {
+        if (!readOnly && !collaborative && hasConflictingWriteRun(runId, sessionId, keys)) {
             throw new IllegalStateException("工作区正被其他会话写入，不能并发修改同一目录");
         }
+        if (!readOnly && collaborative) {
+            promoteOverlappingWriteLocks(keys);
+        }
         if (!keys.isEmpty()) {
-            runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly));
+            runLocks.put(runId, new RunLock(runId, sessionId, keys, readOnly, collaborative));
         }
         runToSession.put(runId, sessionId);
         sessionToRun.put(sessionId, runId);
@@ -213,10 +233,47 @@ public class RunRegistry {
         }
     }
 
+    /** 该物理工作区当前是否存在 2 个及以上并发写会话（用于动态启用文件级原子认领守卫，单会话零开销）。 */
+    public synchronized boolean hasConcurrentWriters(Path workspace) {
+        if (workspace == null) {
+            return false;
+        }
+        List<String> keys = List.of(workspaceKey(workspace));
+        Set<String> writerSessions = new LinkedHashSet<>();
+        for (RunLock lock : runLocks.values()) {
+            if (!lock.readOnly() && overlapsAny(keys, lock.workspaces())) {
+                writerSessions.add(lock.sessionId());
+                if (writerSessions.size() >= 2) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** 当前工作区是否已有其他协同写会话正在运行。 */
+    private void promoteOverlappingWriteLocks(List<String> keys) {
+        if (keys.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, RunLock> entry : new ArrayList<>(runLocks.entrySet())) {
+            RunLock lock = entry.getValue();
+            if (!lock.readOnly() && !lock.collaborative() && overlapsAny(keys, lock.workspaces())) {
+                runLocks.put(entry.getKey(),
+                    new RunLock(lock.runId(), lock.sessionId(), lock.workspaces(), false, true));
+            }
+        }
+    }
+
     /** 一次活跃运行持有的目录集合与读写模式。 */
-    public record RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly) {
+    public record RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly,
+        boolean collaborative) {
         public RunLock {
             workspaces = workspaces == null ? List.of() : List.copyOf(workspaces);
+        }
+
+        public RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly) {
+            this(runId, sessionId, workspaces, readOnly, false);
         }
     }
 

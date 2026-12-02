@@ -60,6 +60,7 @@ import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.workspace.AgentScope;
+import com.pilot.core.workspace.PathValidator.WriteGuard;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.JdbcSubagentStore.SubagentRecord;
 import com.pilot.server.tool.WorkspaceToolFactory;
@@ -91,9 +92,9 @@ public class SubagentService {
         "[子代理隔离] 你是可写实现子代理。严格围绕派发目标修改代码并在当前目录运行必要的编译/测试验证，把改动摘要、文件清单与验证结果交回父代理。不能创建 Goal，不能再派生子代理，不要执行 git push。";
 
     private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
-        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.DISPATCH_AGENTS, ToolNames.PROMOTE_GOAL, "create_goal",
-        "update_goal", ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH,
-        "ask_user", ToolNames.BROWSER_AGENT);
+        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
+        ToolNames.DISPATCH_AGENTS, ToolNames.PROMOTE_GOAL, "create_goal", "update_goal", ToolNames.UPDATE_PLAN,
+        ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH, "ask_user", ToolNames.BROWSER_AGENT);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     private static final int MAX_WORKTREE_PREVIEW_CHARS = 4_000;
 
@@ -104,8 +105,9 @@ public class SubagentService {
     private final ExecutorService backgroundPool = Executors.newVirtualThreadPerTaskExecutor();
     private final ConcurrentMap<String, RunSession> runSessions = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, LiveAgent> liveAgents = new ConcurrentHashMap<>();
-    /** 非隔离写子代理同会话单写锁：同一目录不允许多个非 worktree 写子代理并发覆盖。 */
-    private final ConcurrentMap<String, String> activeSharedWriters = new ConcurrentHashMap<>();
+    /** 非隔离写子代理同会话写锁表：支持声明互不重叠 owned_paths 的子代理安全并行，未声明或路径重叠时严格互斥（绝不阻塞防死锁）。 */
+    private final Object sharedWriterLock = new Object();
+    private final Map<String, List<ActiveWriter>> activeSharedWriters = new LinkedHashMap<>();
     private GitWorktrees worktrees;
 
     @Autowired
@@ -142,7 +144,8 @@ public class SubagentService {
         Supplier<String> childRoute, Function<String, ModelClient> routedModels, ToolRegistry parentTools,
         PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
         Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
-        SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget) {
+        SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget,
+        WriteGuard writeGuard) {
         public RunContext {
             extraRoots = extraRoots == null ? List.of() : List.copyOf(extraRoots);
             alternateModels = alternateModels == null ? Map.of() : Map.copyOf(alternateModels);
@@ -156,24 +159,47 @@ public class SubagentService {
             profiles = profiles == null ? AgentProfileCatalog.EMPTY : profiles;
             budget = budget == null ? SpawnAgentTool.Budget.DEFAULT : budget;
         }
+
+        public RunContext(String parentSessionId, String parentRunId, String workspace, List<Path> extraRoots,
+            boolean planMode, ModelClient defaultClient, Map<String, ModelClient> alternateModels,
+            Supplier<String> childRoute, Function<String, ModelClient> routedModels, ToolRegistry parentTools,
+            PermissionGate permissionGate, ApprovalBroker approvals, AgentLoop.Config parentConfig,
+            Supplier<List<Message>> parentHistory, Consumer<SessionEvent> events, BooleanSupplier parentCancelled,
+            SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget) {
+            this(parentSessionId, parentRunId, workspace, extraRoots, planMode, defaultClient, alternateModels,
+                childRoute, routedModels, parentTools, permissionGate, approvals, parentConfig, parentHistory, events,
+                parentCancelled, usageSink, profiles, budget, null);
+        }
     }
 
     public record SpawnRequest(String task, String agent, String name, String mode, String isolation,
-        boolean background, String forkTurns, String resumeAgentId, String model) {
+        boolean background, String forkTurns, String resumeAgentId, String model, List<String> ownedPaths) {
+        public SpawnRequest {
+            ownedPaths = normalizeOwnedPaths(ownedPaths);
+        }
+
+        public SpawnRequest(String task, String agent, String name, String mode, String isolation, boolean background,
+            String forkTurns, String resumeAgentId, String model) {
+            this(task, agent, name, mode, isolation, background, forkTurns, resumeAgentId, model, List.of());
+        }
     }
 
     public record SubagentSummary(String agentId, String parentSessionId, String childSessionId, String name,
         String role, String mode, String isolation, String workspace, String worktreePath, String worktreeBranch,
         String task, String status, String stopReason, String summary, List<String> changedFiles, List<String> checks,
         boolean background, boolean live, boolean hasUnmergedWorktree, String createdAt, String updatedAt,
-        String finishedAt) {
+        String finishedAt, List<String> ownedPaths) {
     }
 
     public record SubagentDetail(SubagentSummary agent, List<Message> messages, GitWorktrees.Preview worktreePreview) {
     }
 
     public record MergeResult(String agentId, String base, int files, String note, boolean threeWay,
-        List<String> conflictedFiles, String worktreeBranch, boolean cleaned) {
+        List<String> conflictedFiles, String worktreeBranch, boolean cleaned, List<String> mergedFiles) {
+        public MergeResult(String agentId, String base, int files, String note, boolean threeWay,
+            List<String> conflictedFiles, String worktreeBranch, boolean cleaned) {
+            this(agentId, base, files, note, threeWay, conflictedFiles, worktreeBranch, cleaned, List.of());
+        }
     }
 
     /** 派生新子代理（或兼容 resumeAgentId 续跑已有子代理）。 */
@@ -234,30 +260,39 @@ public class SubagentService {
         }
 
         String agentId = "agent_" + UUID.randomUUID().toString().substring(0, 8);
+        List<String> ownedPaths = req.ownedPaths();
         Path worktreePath = null;
         String worktreeBranch = "";
+        String downgradeNote = "";
         boolean sharedWriterAcquired = false;
         if ("write".equals(mode) && "worktree".equals(isolation)) {
-            if (worktrees == null) {
-                runSession.runSpawns.decrementAndGet();
-                return ToolResult.text("ERROR: 当前环境未启用 Git Worktree，无法创建隔离工作区。未修改父工作区。");
+            Path base = toolFactory.resolve(ctx.workspace());
+            if (worktrees == null || !worktrees.isGitRepository(base)) {
+                isolation = "none";
+                downgradeNote = "当前目录不是 Git 仓库，已自动降级为主工作区安全写入模式（受快照与路径范围保护）。";
+            } else {
+                try {
+                    GitWorktrees.Created created =
+                        worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+                    worktreePath = Path.of(created.path());
+                    worktreeBranch = created.worktreeBranch();
+                } catch (RuntimeException failure) {
+                    String reason = failure.getMessage() == null ? "无法创建独立 Worktree" : failure.getMessage();
+                    if (isRecoverableNonWorktreeError(reason)) {
+                        isolation = "none";
+                        downgradeNote = "当前仓库暂无法创建 Worktree（" + reason + "），已自动降级为主工作区安全写入模式。";
+                    } else {
+                        runSession.runSpawns.decrementAndGet();
+                        return ToolResult.text("ERROR: " + reason + "。未修改父工作区。");
+                    }
+                }
             }
-            try {
-                Path base = toolFactory.resolve(ctx.workspace());
-                GitWorktrees.Created created = worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
-                worktreePath = Path.of(created.path());
-                worktreeBranch = created.branch();
-            } catch (RuntimeException failure) {
+        }
+        if ("write".equals(mode) && "none".equals(isolation)) {
+            String conflict = acquireSharedWriter(ctx.parentSessionId(), agentId, ownedPaths);
+            if (conflict != null) {
                 runSession.runSpawns.decrementAndGet();
-                String reason = failure.getMessage() == null ? "无法创建独立 Worktree" : failure.getMessage();
-                return ToolResult.text("ERROR: " + reason + "。未修改父工作区。");
-            }
-        } else if ("write".equals(mode)) {
-            String occupant = activeSharedWriters.putIfAbsent(ctx.parentSessionId(), agentId);
-            if (occupant != null) {
-                runSession.runSpawns.decrementAndGet();
-                return ToolResult.text("ERROR: 当前工作区已有非隔离写子代理 " + occupant
-                    + " 正在运行；并行修改请指定 isolation=worktree（或使用 agent=worker），或先等待其完成。");
+                return ToolResult.text("ERROR: " + conflict);
             }
             sharedWriterAcquired = true;
         }
@@ -267,15 +302,15 @@ public class SubagentService {
         String childSessionId = createChildSession(ctx, displayName, task, childWorkspace,
             "all".equals(SubagentSupport.text(req.forkTurns())));
         String now = Instant.now().toString();
-        SubagentRecord initial =
-            new SubagentRecord(agentId, ctx.parentSessionId(), childSessionId, ctx.parentRunId(), displayName,
-                agentName, mode, isolation, childWorkspace, worktreePath == null ? "" : worktreePath.toString(),
-                worktreeBranch, task, "running", "", "", List.of(), List.of(), req.background(), now, now, null);
+        SubagentRecord initial = new SubagentRecord(agentId, ctx.parentSessionId(), childSessionId, ctx.parentRunId(),
+            displayName, agentName, mode, isolation, childWorkspace,
+            worktreePath == null ? "" : worktreePath.toString(), worktreeBranch, task, "running", "", "", List.of(),
+            List.of(), req.background(), now, now, null, ownedPaths);
         store.save(initial);
 
-        ExecutionPlan plan =
-            new ExecutionPlan(agentId, childSessionId, displayName, agentName, profile, mode, isolation, worktreePath,
-                worktreeBranch, task, false, req.background(), sharedWriterAcquired, modelSelection.client(), initial);
+        ExecutionPlan plan = new ExecutionPlan(agentId, childSessionId, displayName, agentName, profile, mode,
+            isolation, worktreePath, worktreeBranch, task, false, req.background(), sharedWriterAcquired,
+            modelSelection.client(), initial, ownedPaths, downgradeNote);
         return launch(ctx, runSession, plan);
     }
 
@@ -322,31 +357,37 @@ public class SubagentService {
 
         Path worktreePath = null;
         String worktreeBranch = existing.worktreeBranch();
+        String effectiveIsolation = existing.isolation();
+        String downgradeNote = "";
         boolean sharedWriterAcquired = false;
-        if ("write".equals(existing.mode()) && "worktree".equals(existing.isolation())) {
+        if ("write".equals(existing.mode()) && "worktree".equals(effectiveIsolation)) {
             if (!existing.worktreePath().isEmpty() && Files.isDirectory(Path.of(existing.worktreePath()))) {
                 worktreePath = Path.of(existing.worktreePath());
             } else {
-                if (worktrees == null) {
-                    return ToolResult.text("ERROR: 无法为续跑子代理 " + agentId + " 重建 Worktree。");
-                }
-                try {
-                    Path base = toolFactory.resolve(ctx.workspace());
-                    GitWorktrees.Created created =
-                        worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
-                    worktreePath = Path.of(created.path());
-                    worktreeBranch = created.branch();
-                    if (sessions != null && !existing.childSessionId().isEmpty()) {
-                        sessions.moveToWorkspace(existing.childSessionId(), worktreePath.toString());
+                Path base = toolFactory.resolve(ctx.workspace());
+                if (worktrees == null || !worktrees.isGitRepository(base)) {
+                    effectiveIsolation = "none";
+                    worktreeBranch = "";
+                    downgradeNote = "当前目录不是 Git 仓库，续跑已自动降级为主工作区安全写入模式。";
+                } else {
+                    try {
+                        GitWorktrees.Created created =
+                            worktrees.create(base, "", GitWorktrees.CreateOptions.WITH_UNCOMMITTED);
+                        worktreePath = Path.of(created.path());
+                        worktreeBranch = created.worktreeBranch();
+                        if (sessions != null && !existing.childSessionId().isEmpty()) {
+                            sessions.moveToWorkspace(existing.childSessionId(), worktreePath.toString());
+                        }
+                    } catch (RuntimeException failure) {
+                        return ToolResult.text("ERROR: 无法重建 Worktree：" + failure.getMessage());
                     }
-                } catch (RuntimeException failure) {
-                    return ToolResult.text("ERROR: 无法重建 Worktree：" + failure.getMessage());
                 }
             }
-        } else if ("write".equals(existing.mode())) {
-            String occupant = activeSharedWriters.putIfAbsent(ctx.parentSessionId(), agentId);
-            if (occupant != null && !occupant.equals(agentId)) {
-                return ToolResult.text("ERROR: 当前工作区已有非隔离写子代理 " + occupant + " 正在运行，无法恢复 " + agentId);
+        }
+        if ("write".equals(existing.mode()) && "none".equals(effectiveIsolation)) {
+            String conflict = acquireSharedWriter(ctx.parentSessionId(), agentId, existing.ownedPaths());
+            if (conflict != null) {
+                return ToolResult.text("ERROR: " + conflict);
             }
             sharedWriterAcquired = true;
         }
@@ -358,8 +399,8 @@ public class SubagentService {
 
         RunSession runSession = sessionFor(ctx.parentRunId());
         ExecutionPlan plan = new ExecutionPlan(agentId, existing.childSessionId(), existing.name(), existing.role(),
-            profile, existing.mode(), existing.isolation(), worktreePath, worktreeBranch, message, true, !wait,
-            sharedWriterAcquired, modelSelection.client(), updated);
+            profile, existing.mode(), effectiveIsolation, worktreePath, worktreeBranch, message, true, !wait,
+            sharedWriterAcquired, modelSelection.client(), updated, existing.ownedPaths(), downgradeNote);
         return launch(ctx, runSession, plan);
     }
 
@@ -589,6 +630,16 @@ public class SubagentService {
     /** 把子代理独立 Worktree 分支的改动三方合入主工作区（受 GitWorktrees + RunRegistry 锁保护）。 */
     public MergeResult mergeWorktree(String parentSessionId, String agentId, boolean allowConflicts,
         boolean deleteBranch) {
+        return mergeWorktree(parentSessionId, agentId, allowConflicts, deleteBranch, null);
+    }
+
+    /**
+     * 把子代理独立 Worktree 分支的改动三方合入主工作区。
+     *
+     * @param parentRunId 由父 Agent 工具在运行中发起合入时传入，允许重入自身持有的主工作区写锁；UI 调用传 {@code null}
+     */
+    public MergeResult mergeWorktree(String parentSessionId, String agentId, boolean allowConflicts,
+        boolean deleteBranch, String parentRunId) {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
             .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
         LiveAgent live = liveAgents.get(agentId);
@@ -602,8 +653,14 @@ public class SubagentService {
         if (!Files.isDirectory(wt)) {
             throw new IllegalStateException("子代理 Worktree 目录已不存在：" + record.worktreePath());
         }
+        List<String> previewFiles = List.of();
+        try {
+            previewFiles = worktrees.preview(wt).files();
+        } catch (RuntimeException ignored) {
+            previewFiles = record.changedFiles();
+        }
         GitWorktrees.Handoff handed = worktrees.handoff(wt,
-            new GitWorktrees.HandoffOptions(null, null, true, allowConflicts, true, deleteBranch));
+            new GitWorktrees.HandoffOptions(null, parentRunId, true, allowConflicts, true, deleteBranch));
         if (handed.cleaned()) {
             if (sessions != null && !record.childSessionId().isEmpty()) {
                 sessions.moveToWorkspace(record.childSessionId(), handed.base());
@@ -611,7 +668,7 @@ public class SubagentService {
             store.save(record.withWorktreeCleared(handed.base(), "[已三方合入主工作区] " + handed.note()));
         }
         return new MergeResult(agentId, handed.base(), handed.files(), handed.note(), handed.threeWay(),
-            handed.conflictedFiles(), handed.worktreeBranch(), handed.cleaned());
+            handed.conflictedFiles(), handed.worktreeBranch(), handed.cleaned(), previewFiles);
     }
 
     /** 丢弃子代理独立 Worktree 与临时分支。 */
@@ -640,7 +697,7 @@ public class SubagentService {
             new SubagentStarted(plan.agentId(),
                 plan.profile() == null ? plan.task() : plan.profile().prefixGoal(plan.task()), plan.displayName(),
                 plan.childSessionId(), plan.role(), plan.mode(), plan.isolation(), plan.worktreeBranch(),
-                plan.background()));
+                plan.background(), plan.ownedPaths()));
 
         if (plan.background()) {
             backgroundPool.submit(() -> executeInternal(ctx, runSession, plan, live));
@@ -654,6 +711,12 @@ public class SubagentService {
             note.append("mode: ").append(plan.mode()).append(" | isolation: ").append(plan.isolation());
             if (!plan.worktreeBranch().isEmpty()) {
                 note.append(" | worktree_branch: ").append(plan.worktreeBranch());
+            }
+            if (!plan.ownedPaths().isEmpty()) {
+                note.append(" | owned_paths: ").append(plan.ownedPaths());
+            }
+            if (!plan.downgradeNote().isEmpty()) {
+                note.append('\n').append(plan.downgradeNote());
             }
             note.append("\n可继续主线工作，用 send_agent_message 中途纠偏，并在收尾前用 wait_agents 回收结果或 close_agent 终止。");
             return ToolResult.text(note.toString());
@@ -685,8 +748,10 @@ public class SubagentService {
             AgentScope effectiveScope = buildScope(plan);
             boolean isolatedSnapshots = !"write".equals(plan.mode()) || plan.worktreePath() != null;
             List<Path> childExtraRoots = plan.worktreePath() != null ? List.of() : ctx.extraRoots();
-            ToolRegistry childTools = withoutRecursion(
-                toolFactory.scopedLocalRegistryFor(finalWorkspace, effectiveScope, childExtraRoots, isolatedSnapshots));
+            WriteGuard childWriteGuard =
+                plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
+            ToolRegistry childTools = withoutRecursion(toolFactory.scopedLocalRegistryFor(finalWorkspace,
+                effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard));
             PermissionGate childGate = scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role());
             int effectiveMaxSteps = resolveMaxSteps(plan.profile(), ctx.budget());
             AgentLoop.Config childConfig =
@@ -813,7 +878,7 @@ public class SubagentService {
                 runSession.parallelSlots.release();
             }
             if (plan.sharedWriterAcquired()) {
-                activeSharedWriters.remove(ctx.parentSessionId(), plan.agentId());
+                releaseSharedWriter(ctx.parentSessionId(), plan.agentId());
             }
             SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
             store.save(current.withFinished(finalStatus, finalStopReason, finalSummary, finalChanged, finalChecks,
@@ -827,7 +892,8 @@ public class SubagentService {
 
     private WorktreeFinalization finalizeWorktree(RunContext ctx, ExecutionPlan plan, List<String> toolChanged) {
         if (plan.worktreePath() == null || worktrees == null) {
-            return new WorktreeFinalization("", "", toolChanged, "");
+            String note = plan.downgradeNote().isEmpty() ? "" : "\n\n[说明] " + plan.downgradeNote();
+            return new WorktreeFinalization("", "", toolChanged, note);
         }
         Path wt = plan.worktreePath();
         if (!Files.isDirectory(wt)) {
@@ -856,7 +922,7 @@ public class SubagentService {
             note.append("worktree_path: ").append(wt).append('\n');
             note.append("changed_files: ").append(preview.files()).append('\n');
             note.append(
-                "status: preserved_for_review（改动保留在独立 Worktree 分支，主工作区未被修改；可继续 send_agent_message 返工，或由用户在界面审阅后三方合入/丢弃）\n");
+                "status: preserved_for_review（改动保留在独立 Worktree 分支，主工作区未被修改；验收无误后请调用 merge_agent_worktree(agent_id) 三方合入主工作区并清理临时分支，或继续 send_agent_message 返工）\n");
             if (preview.diff() != null && !preview.diff().isBlank()) {
                 String diff = preview.diff().strip();
                 if (diff.length() > MAX_WORKTREE_PREVIEW_CHARS) {
@@ -932,10 +998,13 @@ public class SubagentService {
 
     private static AgentScope buildScope(ExecutionPlan plan) {
         boolean writable = "write".equals(plan.mode());
-        if (plan.profile() == null) {
-            return writable ? AgentScope.readWrite(List.of(), List.of()) : AgentScope.readOnly(List.of(), List.of());
+        AgentScope scope = plan.profile() == null
+            ? (writable ? AgentScope.readWrite(List.of(), List.of()) : AgentScope.readOnly(List.of(), List.of()))
+            : plan.profile().scope().withWritable(writable);
+        if (writable && !plan.ownedPaths().isEmpty()) {
+            scope = scope.withWritableFiles(plan.ownedPaths());
         }
-        return plan.profile().scope().withWritable(writable);
+        return scope;
     }
 
     private static int resolveMaxSteps(AgentProfile profile, SpawnAgentTool.Budget budget) {
@@ -969,6 +1038,12 @@ public class SubagentService {
         if (plan.worktreePath() != null) {
             prompt = prompt + "\n当前工作目录是独立 Git Worktree：" + plan.worktreePath() + "（分支 " + plan.worktreeBranch()
                 + "），不要试图访问或修改父工作区。";
+        } else if (!plan.downgradeNote().isEmpty()) {
+            prompt = prompt + "\n" + plan.downgradeNote();
+        }
+        if (!plan.ownedPaths().isEmpty()) {
+            prompt = prompt + "\n你的负责可写范围（owned_paths）：" + String.join("、", plan.ownedPaths())
+                + "（可读全仓作参考，禁止修改范围外的文件，如需改公共文件请在结论中向父代理说明）。";
         }
         return prompt;
     }
@@ -1060,7 +1135,64 @@ public class SubagentService {
             record.role(), record.mode(), record.isolation(), record.workspace(), record.worktreePath(),
             record.worktreeBranch(), record.task(), status, record.stopReason(), record.summary(),
             record.changedFiles(), record.checks(), record.background(), isLive, hasUnmerged, record.createdAt(),
-            record.updatedAt(), record.finishedAt());
+            record.updatedAt(), record.finishedAt(), record.ownedPaths());
+    }
+
+    private String acquireSharedWriter(String parentSessionId, String agentId, List<String> ownedPaths) {
+        synchronized (sharedWriterLock) {
+            List<ActiveWriter> active =
+                activeSharedWriters.computeIfAbsent(parentSessionId, ignored -> new ArrayList<>());
+            for (ActiveWriter existing : active) {
+                if (existing.agentId().equals(agentId)) {
+                    continue;
+                }
+                if (ownedPaths.isEmpty() || existing.ownedPaths().isEmpty()
+                    || AgentScope.pathsMayOverlap(ownedPaths, existing.ownedPaths())) {
+                    String scopeHint =
+                        existing.ownedPaths().isEmpty() ? "整个工作区" : String.join("、", existing.ownedPaths());
+                    return "当前工作区已有非隔离写子代理 " + existing.agentId() + "（负责范围：" + scopeHint
+                        + "）正在运行；请等待其完成、改用 Git Worktree 隔离，或为并行写子代理指定互不重叠的 owned_paths。";
+                }
+            }
+            active.add(new ActiveWriter(agentId, ownedPaths));
+            return null;
+        }
+    }
+
+    private void releaseSharedWriter(String parentSessionId, String agentId) {
+        synchronized (sharedWriterLock) {
+            List<ActiveWriter> active = activeSharedWriters.get(parentSessionId);
+            if (active == null) {
+                return;
+            }
+            active.removeIf(item -> item.agentId().equals(agentId));
+            if (active.isEmpty()) {
+                activeSharedWriters.remove(parentSessionId);
+            }
+        }
+    }
+
+    private static boolean isRecoverableNonWorktreeError(String reason) {
+        if (reason == null) {
+            return false;
+        }
+        String lower = reason.toLowerCase(Locale.ROOT);
+        return lower.contains("不是 git 仓库") || lower.contains("没有提交") || lower.contains("尚未提交")
+            || lower.contains("not a git repository") || lower.contains("invalid reference") || lower.contains("unborn")
+            || lower.contains("no commit");
+    }
+
+    private static List<String> normalizeOwnedPaths(List<String> raw) {
+        if (raw == null || raw.isEmpty()) {
+            return List.of();
+        }
+        LinkedHashSet<String> cleaned = new LinkedHashSet<>();
+        for (String item : raw) {
+            if (item != null && !item.isBlank()) {
+                cleaned.add(item.replace('\\', '/').strip());
+            }
+        }
+        return List.copyOf(cleaned);
     }
 
     private RunSession sessionFor(String parentRunId) {
@@ -1130,10 +1262,13 @@ public class SubagentService {
         String note) {
     }
 
+    private record ActiveWriter(String agentId, List<String> ownedPaths) {
+    }
+
     private record ExecutionPlan(String agentId, String childSessionId, String displayName, String role,
         AgentProfile profile, String mode, String isolation, Path worktreePath, String worktreeBranch, String task,
         boolean resuming, boolean background, boolean sharedWriterAcquired, ModelClient client,
-        SubagentRecord initialRecord) {
+        SubagentRecord initialRecord, List<String> ownedPaths, String downgradeNote) {
     }
 
     private record SubagentOutcome(String status, List<String> changedFiles, List<String> checks,

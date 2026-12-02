@@ -33,7 +33,8 @@ public final class JdbcSubagentStore {
     public record SubagentRecord(String agentId, String parentSessionId, String childSessionId, String parentRunId,
         String name, String role, String mode, String isolation, String workspace, String worktreePath,
         String worktreeBranch, String task, String status, String stopReason, String summary, List<String> changedFiles,
-        List<String> checks, boolean background, String createdAt, String updatedAt, String finishedAt) {
+        List<String> checks, boolean background, String createdAt, String updatedAt, String finishedAt,
+        List<String> ownedPaths) {
         public SubagentRecord {
             agentId = text(agentId);
             parentSessionId = text(parentSessionId);
@@ -55,6 +56,17 @@ public final class JdbcSubagentStore {
             createdAt = text(createdAt);
             updatedAt = text(updatedAt);
             finishedAt = finishedAt == null || finishedAt.isBlank() ? null : finishedAt.strip();
+            ownedPaths = ownedPaths == null ? List.of() : List.copyOf(ownedPaths);
+        }
+
+        public SubagentRecord(String agentId, String parentSessionId, String childSessionId, String parentRunId,
+            String name, String role, String mode, String isolation, String workspace, String worktreePath,
+            String worktreeBranch, String task, String status, String stopReason, String summary,
+            List<String> changedFiles, List<String> checks, boolean background, String createdAt, String updatedAt,
+            String finishedAt) {
+            this(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode, isolation, workspace,
+                worktreePath, worktreeBranch, task, status, stopReason, summary, changedFiles, checks, background,
+                createdAt, updatedAt, finishedAt, List.of());
         }
 
         public SubagentRecord withRunning(String nextRunId, String nextTask, String nextWorkspace,
@@ -62,7 +74,7 @@ public final class JdbcSubagentStore {
             String now = Instant.now().toString();
             return new SubagentRecord(agentId, parentSessionId, childSessionId, nextRunId, name, role, mode, isolation,
                 nextWorkspace, nextWorktreePath, nextWorktreeBranch, nextTask, "running", "", summary, changedFiles,
-                checks, nextBackground, createdAt, now, null);
+                checks, nextBackground, createdAt, now, null, ownedPaths);
         }
 
         public SubagentRecord withFinished(String nextStatus, String nextStopReason, String nextSummary,
@@ -71,7 +83,7 @@ public final class JdbcSubagentStore {
             String now = Instant.now().toString();
             return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
                 isolation, nextWorkspace, nextWorktreePath, nextWorktreeBranch, task, nextStatus, nextStopReason,
-                nextSummary, nextChangedFiles, nextChecks, background, createdAt, now, now);
+                nextSummary, nextChangedFiles, nextChecks, background, createdAt, now, now, ownedPaths);
         }
 
         public SubagentRecord withWorktreeCleared(String nextWorkspace, String note) {
@@ -80,7 +92,7 @@ public final class JdbcSubagentStore {
                 note == null || note.isBlank() ? summary : (summary.isBlank() ? note : summary + "\n\n" + note);
             return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
                 isolation, nextWorkspace, "", "", task, status, stopReason, nextSummary, changedFiles, checks,
-                background, createdAt, now, finishedAt);
+                background, createdAt, now, finishedAt, ownedPaths);
         }
     }
 
@@ -106,7 +118,8 @@ public final class JdbcSubagentStore {
             background INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
-            finished_at TEXT
+            finished_at TEXT,
+            owned_paths TEXT NOT NULL DEFAULT '[]'
         )""", "CREATE INDEX IF NOT EXISTS idx_subagents_parent ON subagents(parent_session_id, created_at)"};
 
     private static final TypeReference<List<String>> STRING_LIST = new TypeReference<>() {};
@@ -129,6 +142,18 @@ public final class JdbcSubagentStore {
                     for (String ddl : SCHEMA) {
                         statement.execute(ddl);
                     }
+                    boolean hasOwnedPaths = false;
+                    try (ResultSet cols = statement.executeQuery("PRAGMA table_info(subagents)")) {
+                        while (cols.next()) {
+                            if ("owned_paths".equalsIgnoreCase(cols.getString("name"))) {
+                                hasOwnedPaths = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!hasOwnedPaths) {
+                        statement.execute("ALTER TABLE subagents ADD COLUMN owned_paths TEXT NOT NULL DEFAULT '[]'");
+                    }
                 }
             }, "初始化子代理表失败");
         }
@@ -145,8 +170,8 @@ public final class JdbcSubagentStore {
         store.update("""
             INSERT INTO subagents (agent_id, parent_session_id, child_session_id, parent_run_id, name, role, mode,
                 isolation, workspace, worktree_path, worktree_branch, task, status, stop_reason, summary,
-                changed_files, checks, background, created_at, updated_at, finished_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                changed_files, checks, background, created_at, updated_at, finished_at, owned_paths)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(agent_id) DO UPDATE SET
                 parent_run_id = excluded.parent_run_id,
                 name = excluded.name,
@@ -164,7 +189,8 @@ public final class JdbcSubagentStore {
                 checks = excluded.checks,
                 background = excluded.background,
                 updated_at = excluded.updated_at,
-                finished_at = excluded.finished_at
+                finished_at = excluded.finished_at,
+                owned_paths = excluded.owned_paths
             """, st -> {
             st.setString(1, record.agentId());
             st.setString(2, record.parentSessionId());
@@ -187,6 +213,7 @@ public final class JdbcSubagentStore {
             st.setString(19, record.createdAt());
             st.setString(20, record.updatedAt());
             st.setString(21, record.finishedAt());
+            st.setString(22, encodeList(record.ownedPaths()));
         }, "保存子代理状态失败");
     }
 
@@ -201,7 +228,7 @@ public final class JdbcSubagentStore {
         List<SubagentRecord> rows = store.query("""
             SELECT agent_id, parent_session_id, child_session_id, parent_run_id, name, role, mode, isolation,
                    workspace, worktree_path, worktree_branch, task, status, stop_reason, summary,
-                   changed_files, checks, background, created_at, updated_at, finished_at
+                   changed_files, checks, background, created_at, updated_at, finished_at, owned_paths
             FROM subagents WHERE agent_id = ?
             """, st -> st.setString(1, key), this::mapRow, "查询子代理失败");
         return rows.isEmpty() ? Optional.empty() : Optional.of(rows.getFirst());
@@ -219,7 +246,7 @@ public final class JdbcSubagentStore {
         return store.query("""
             SELECT agent_id, parent_session_id, child_session_id, parent_run_id, name, role, mode, isolation,
                    workspace, worktree_path, worktree_branch, task, status, stop_reason, summary,
-                   changed_files, checks, background, created_at, updated_at, finished_at
+                   changed_files, checks, background, created_at, updated_at, finished_at, owned_paths
             FROM subagents WHERE parent_session_id = ? ORDER BY created_at ASC
             """, st -> st.setString(1, key), this::mapRow, "列出子代理失败");
     }
@@ -258,7 +285,7 @@ public final class JdbcSubagentStore {
             rs.getString("worktree_branch"), rs.getString("task"), rs.getString("status"), rs.getString("stop_reason"),
             rs.getString("summary"), decodeList(rs.getString("changed_files")), decodeList(rs.getString("checks")),
             rs.getInt("background") == 1, rs.getString("created_at"), rs.getString("updated_at"),
-            rs.getString("finished_at"));
+            rs.getString("finished_at"), decodeList(rs.getString("owned_paths")));
     }
 
     private String encodeList(List<String> items) {

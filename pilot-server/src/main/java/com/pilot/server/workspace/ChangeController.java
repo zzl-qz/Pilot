@@ -19,7 +19,6 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.config.AgentProperties;
-import com.pilot.server.run.RunStarter;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -32,10 +31,10 @@ public class ChangeController {
     private final SessionService sessions;
     private final ChangeService changes;
     private final AgentProperties properties;
-    private RunStarter runs;
+    private WorkspaceLockPort runs;
 
     @Autowired(required = false)
-    void setRuns(RunStarter runs) {
+    void setRuns(WorkspaceLockPort runs) {
         this.runs = runs;
     }
 

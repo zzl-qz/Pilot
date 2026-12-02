@@ -46,6 +46,7 @@ import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.WorkspaceBusyException;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.skill.SkillService;
+import com.pilot.server.workspace.RunSnapshotService;
 import com.pilot.server.workspace.WorkspaceService;
 
 import lombok.RequiredArgsConstructor;
@@ -66,10 +67,16 @@ public class SessionController {
     private final SkillService skills;
     private final ConversationRepository conversations;
     private GitWorktrees worktrees;
+    private RunSnapshotService snapshots;
 
     @Autowired(required = false)
     void setWorktrees(GitWorktrees worktrees) {
         this.worktrees = worktrees;
+    }
+
+    @Autowired(required = false)
+    void setSnapshots(RunSnapshotService snapshots) {
+        this.snapshots = snapshots;
     }
 
     /**
@@ -325,18 +332,29 @@ public class SessionController {
         }
     }
 
-    /** 用上一次的用户输入重跑一轮，历史里不会重复这条用户消息。 */
+    /** 用上一次的用户输入重跑一轮，优先按检查点精确恢复模型记忆，历史里不会重复这条用户消息。 */
     @PostMapping("/{id}/regenerate")
-    public MessageResponse regenerate(@PathVariable String id) {
+    public MessageResponse regenerate(@PathVariable String id,
+        @RequestBody(required = false) RegenerateRequest request) {
         requireSession(id);
-        String input = lastUserInput(id);
-        if (input == null) {
+        EventEnvelope lastUser = lastUserEvent(id);
+        if (lastUser == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "没有可重新生成的输入");
         }
-        String runId = claimRun(id);
+        String input = ((RunStarted)lastUser.payload()).input();
+        String targetRunId = lastUser.runId();
+        boolean rollbackCode = request != null && Boolean.TRUE.equals(request.rollbackCode());
+        RunSnapshotService.ConversationCheckpoint checkpoint =
+            snapshots == null || targetRunId == null ? null : snapshots.conversation(targetRunId);
+        String claimMode =
+            !rollbackCode && checkpoint != null && "plan".equalsIgnoreCase(checkpoint.mode()) ? "plan" : "act";
+        String runId = claimRun(id, claimMode);
         launch(runId, () -> {
+            if (rollbackCode) {
+                rollbackRunsSince(id, lastUser.sequence());
+            }
             sessions.publish(id, runId, new RunStarted(input));
-            runStarter.regenerate(id, runId, input);
+            runStarter.regenerate(id, runId, input, targetRunId);
         });
         return new MessageResponse(id, runId);
     }
@@ -351,7 +369,8 @@ public class SessionController {
         if (!runStarter.resumable(id)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "没有可继续的对话记忆");
         }
-        String runId = claimRun(id);
+        String resumeMode = runStarter.resumableExecutionMode(id);
+        String runId = claimRun(id, resumeMode);
         launch(runId, () -> {
             sessions.publish(id, runId, new RunStarted("（继续上一次未完成的任务）"));
             runStarter.resume(id, runId);
@@ -364,7 +383,11 @@ public class SessionController {
      * 并发请求只有一个能拿到槽位，其余返回 409。
      */
     private String claimRun(String sessionId) {
-        Optional<String> claimed = runStarter.claimRun(sessionId, "act");
+        return claimRun(sessionId, "act");
+    }
+
+    private String claimRun(String sessionId, String mode) {
+        Optional<String> claimed = runStarter.claimRun(sessionId, mode);
         if (claimed.isPresent()) {
             return claimed.get();
         }
@@ -401,9 +424,11 @@ public class SessionController {
         requireContentWithinLimit(request.content());
         List<EventEnvelope> events = sessions.events(id);
         String original = null;
+        String targetRunId = null;
         for (EventEnvelope event : events) {
             if (event.sequence() == request.sequence() && event.payload() instanceof RunStarted started) {
                 original = started.input();
+                targetRunId = event.runId();
                 break;
             }
         }
@@ -421,12 +446,17 @@ public class SessionController {
         }
         String content = request.content().strip();
         String originalInput = original;
+        String rewindRunId = targetRunId;
         int originalOccurrence = occurrence;
+        boolean rollbackCode = Boolean.TRUE.equals(request.rollbackCode());
         long historyRevision = sessions.historyRevision(id);
         String runId = claimRun(id);
         launch(runId, () -> {
+            if (rollbackCode) {
+                rollbackRunsSince(id, request.sequence());
+            }
             sessions.editHistory(id, request.sequence(), historyRevision,
-                () -> runStarter.rewindBeforeUserInput(id, originalOccurrence, originalInput));
+                () -> runStarter.rewindToRun(id, rewindRunId, originalOccurrence, originalInput));
             sessions.publish(id, runId, new RunStarted(content));
             runStarter.start(id, runId, content);
         });
@@ -443,14 +473,40 @@ public class SessionController {
     public record PlanResponse(List<PlanItem> plan) {
     }
 
-    private String lastUserInput(String sessionId) {
+    private EventEnvelope lastUserEvent(String sessionId) {
         List<EventEnvelope> events = sessions.events(sessionId);
         for (int i = events.size() - 1; i >= 0; i--) {
-            if (events.get(i).payload() instanceof RunStarted started && !"（继续上一次未完成的任务）".equals(started.input())) {
-                return started.input();
+            EventEnvelope event = events.get(i);
+            if (event.payload() instanceof RunStarted started && !"（继续上一次未完成的任务）".equals(started.input())) {
+                return event;
             }
         }
         return null;
+    }
+
+    private void rollbackRunsSince(String sessionId, long sequence) {
+        if (snapshots == null) {
+            return;
+        }
+        List<String> runIds = sessions.events(sessionId).stream().filter(event -> event.sequence() >= sequence)
+            .map(EventEnvelope::runId)
+            .filter(runId -> runId != null && !runId.isBlank() && !runId.startsWith("compact_")).distinct().toList();
+        if (runIds.isEmpty()) {
+            return;
+        }
+        RunSnapshotService.RestorePreview preview = snapshots.preview(runIds);
+        if (!preview.ready()) {
+            String reason = !preview.conflicts().isEmpty() ? "检测到外部修改，已拒绝自动覆盖：" + String.join("、", preview.conflicts())
+                : String.join("；", preview.unavailable());
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "代码无法安全回退：" + (reason.isBlank() ? "请先在检查点窗口确认" : reason));
+        }
+        if (!preview.files().isEmpty()) {
+            RunSnapshotService.RollbackReport report = snapshots.rollback(runIds);
+            if (!report.conflicts().isEmpty() || !report.failed().isEmpty()) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "代码回退未完成，请打开检查点窗口查看详情");
+            }
+        }
     }
 
     @PostMapping("/{id}/steer")
@@ -596,6 +652,23 @@ public class SessionController {
             return ResponseEntity.ok()
                 .body(new MessageResponse(id, isolatedRun, created.path(), created.worktreeBranch()));
         }
+        if ("coordinate".equals(policy)) {
+            if (conflict.operation()) {
+                throw new WorkspaceBusyException(conflict);
+            }
+            String collabRun = runStarter.claimRun(id, mode, true).orElse(null);
+            if (collabRun == null) {
+                throw new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict));
+            }
+            RunSubmissionService.start(sessions, runStarter, id, collabRun, prepared.content(),
+                new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode,
+                    true));
+            if (conflict.occupantSessionId() != null && !conflict.occupantSessionId().isBlank()) {
+                runStarter.steer(conflict.occupantSessionId(), "[跨会话协作通知] 会话「" + session.title() + "」(" + id
+                    + ") 已加入当前目录协同并行工作，系统已启用文件级原子认领防冲突；请专注各自负责范围，如遇重叠文件或接口依赖可通过 coordinate_session 协商。");
+            }
+            return ResponseEntity.ok().body(new MessageResponse(id, collabRun));
+        }
         throw new WorkspaceBusyException(conflict);
     }
 
@@ -604,11 +677,11 @@ public class SessionController {
             return "reject";
         }
         String normalized = raw.strip().toLowerCase(Locale.ROOT);
-        if (List.of("reject", "queue", "worktree", "plan").contains(normalized)) {
+        if (List.of("reject", "queue", "worktree", "plan", "coordinate").contains(normalized)) {
             return normalized;
         }
         throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-            "不支持的冲突处理策略: " + raw + "，可选: reject / queue / worktree / plan");
+            "不支持的冲突处理策略: " + raw + "，可选: reject / queue / worktree / plan / coordinate");
     }
 
     private ResponseEntity<MessageResponse> tryFollowup(String sessionId, String activeRun,
@@ -674,7 +747,13 @@ public class SessionController {
         }
     }
 
-    public record ResendRequest(Long sequence, String content) {
+    public record ResendRequest(Long sequence, String content, Boolean rollbackCode) {
+        public ResendRequest(Long sequence, String content) {
+            this(sequence, content, false);
+        }
+    }
+
+    public record RegenerateRequest(Boolean rollbackCode) {
     }
 
     public record MessageResponse(String sessionId, String runId, String workspace, String worktreeBranch) {

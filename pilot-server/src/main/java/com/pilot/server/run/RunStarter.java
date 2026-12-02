@@ -7,11 +7,12 @@ import java.util.UUID;
 
 import com.pilot.core.message.Attachment;
 import com.pilot.core.util.Sha256;
+import com.pilot.server.workspace.WorkspaceLockPort;
 
 /**
  * 一次运行的启动器。控制器只依赖这个接口，真正跑模型的是 {@code AgentRunService}。
  */
-public interface RunStarter {
+public interface RunStarter extends WorkspaceLockPort {
     void start(String sessionId, String runId, String input);
 
     /**
@@ -52,10 +53,15 @@ public interface RunStarter {
 
     /** 启动选项参数对象，避免长参数列表继续膨胀。 */
     record StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
-        TaskControlService.Requirements task, String skill, String mode) {
+        TaskControlService.Requirements task, String skill, String mode, boolean collaborative) {
         public StartOptions {
             attachments = attachments == null ? List.of() : List.copyOf(attachments);
             imagePositions = imagePositions == null ? List.of() : List.copyOf(imagePositions);
+        }
+
+        public StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
+            TaskControlService.Requirements task, String skill, String mode) {
+            this(attachments, imagePositions, task, skill, mode, false);
         }
     }
 
@@ -203,6 +209,11 @@ public interface RunStarter {
         return claimRun(sessionId);
     }
 
+    /** 支持同目录协同并行（{@code collaborative=true}）的运行槽位抢占；默认回落标准模式。 */
+    default Optional<String> claimRun(String sessionId, String mode, boolean collaborative) {
+        return claimRun(sessionId, mode);
+    }
+
     /** 当工作区被其他写会话或独占操作占住时，返回结构化冲突信息供前端决策。 */
     default Optional<WorkspaceConflict> workspaceWriteConflict(String sessionId) {
         return Optional.empty();
@@ -253,6 +264,11 @@ public interface RunStarter {
         start(sessionId, runId, input);
     }
 
+    /** 按上一轮检查点精确恢复模型记忆并重新生成（压缩后依然准确）；默认转发到三参版本。 */
+    default void regenerate(String sessionId, String runId, String input, String targetRunId) {
+        regenerate(sessionId, runId, input);
+    }
+
     /**
      * 续跑：不追加用户消息，直接用已经落盘的对话记忆继续。
      * 与 {@link #regenerate} 的区别是它不改变历史语义，只恢复被中断的那一轮。
@@ -264,6 +280,11 @@ public interface RunStarter {
     /** 该会话是否存在可续跑的记忆。 */
     default boolean resumable(String sessionId) {
         return false;
+    }
+
+    /** 返回上次可恢复运行的执行模式（{@code "plan"} 或 {@code "act"}），避免 /continue 静默提权。 */
+    default String resumableExecutionMode(String sessionId) {
+        return "act";
     }
 
     /** 当前模型记忆的上下文占用；token 是保守估算，端点 usage 不适合反推整段记忆。 */
@@ -423,5 +444,13 @@ public interface RunStarter {
      * @param originalInput 改之前的原文，用来在记忆里定位
      */
     default void rewindBeforeUserInput(String sessionId, int occurrence, String originalInput) {
+    }
+
+    /**
+     * 优先按 {@code targetRunId} 的对话检查点精确恢复模型记忆（解决压缩后文本匹配失效），
+     * 检查点缺失时回退到 {@link #rewindBeforeUserInput}。
+     */
+    default void rewindToRun(String sessionId, String targetRunId, int fallbackOccurrence, String fallbackInput) {
+        rewindBeforeUserInput(sessionId, fallbackOccurrence, fallbackInput);
     }
 }

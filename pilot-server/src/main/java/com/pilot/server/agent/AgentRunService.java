@@ -216,6 +216,7 @@ public class AgentRunService implements RunStarter {
     private org.springframework.beans.factory.ObjectProvider<com.pilot.server.schedule.ScheduleService> scheduleService;
     private volatile com.pilot.server.desktop.DesktopViewportReset viewportReset;
     private volatile com.pilot.server.multi.SubagentService subagents;
+    private volatile com.pilot.core.coordination.SessionCoordinationService coordination;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setViewportReset(com.pilot.server.desktop.DesktopViewportReset viewportReset) {
@@ -225,6 +226,11 @@ public class AgentRunService implements RunStarter {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setSubagents(com.pilot.server.multi.SubagentService subagents) {
         this.subagents = subagents;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCoordination(com.pilot.core.coordination.SessionCoordinationService coordination) {
+        this.coordination = coordination;
     }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
@@ -321,10 +327,11 @@ public class AgentRunService implements RunStarter {
     /** 带显式执行模式（plan / act，缺省按 act）的完整启动入口。 */
     @Override
     public void start(String sessionId, String runId, String input, StartOptions options) {
-        StartOptions opts = options == null ? new StartOptions(List.of(), List.of(), null, null, null) : options;
+        StartOptions opts = options == null ? new StartOptions(List.of(), List.of(), null, null, null, false) : options;
+        preparation.resetNegotiationForSession(sessionId);
         launch(sessionId, runId, input, opts.attachments(), opts.imagePositions(), false, opts.task(), false,
             opts.skill() == null || opts.skill().isBlank() ? null : opts.skill().strip(),
-            "plan".equalsIgnoreCase(opts.mode()));
+            "plan".equalsIgnoreCase(opts.mode()), opts.collaborative());
     }
 
     @Override
@@ -429,15 +436,33 @@ public class AgentRunService implements RunStarter {
         }
     }
 
-    /** 续跑：不追加用户消息，用落盘的记忆接着跑。 */
+    /** 续跑：不追加用户消息，用落盘的记忆与上次检查点的模式/技能/账本组/延迟工具接着跑。 */
     @Override
     public void resume(String sessionId, String runId) {
-        launch(sessionId, runId, null, List.of(), true);
+        com.pilot.core.session.RunCheckpoint previous =
+            runStates == null ? null : runStates.latest(sessionId).orElse(null);
+        boolean planMode = previous != null && previous.isPlanMode();
+        String skill = previous == null ? null : previous.skill();
+        String journalGroupId = previous == null ? runId : previous.journalGroupId();
+        if (previous != null && !previous.deferredTools().isEmpty() && deferredTools.snapshot(sessionId) == null) {
+            deferredTools.remember(sessionId, previous.deferredTools());
+        }
+        launch(sessionId, runId, null, List.of(), List.of(), true, null, false, skill, planMode, false, journalGroupId,
+            previous == null ? null : previous.updatedAt());
     }
 
     @Override
     public boolean resumable(String sessionId) {
         return registry.activeRun(sessionId).isEmpty() && !conversations.load(sessionId).isEmpty();
+    }
+
+    @Override
+    public String resumableExecutionMode(String sessionId) {
+        if (runStates == null) {
+            return "act";
+        }
+        return runStates.latest(sessionId).filter(com.pilot.core.session.RunCheckpoint::isPlanMode)
+            .map(ignored -> "plan").orElse("act");
     }
 
     @Override
@@ -677,6 +702,19 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
+    public void rewindToRun(String sessionId, String targetRunId, int fallbackOccurrence, String fallbackInput) {
+        RunSnapshotService.ConversationCheckpoint checkpoint =
+            targetRunId == null || targetRunId.isBlank() ? null : snapshots.conversation(targetRunId);
+        if (checkpoint != null) {
+            conversations.save(sessionId, checkpoint.messages());
+            plans.save(sessionId, checkpoint.plan());
+            discardSteering(sessionId);
+            return;
+        }
+        rewindBeforeUserInput(sessionId, fallbackOccurrence, fallbackInput);
+    }
+
+    @Override
     public void rewindBeforeUserInput(String sessionId, int occurrence, String originalInput) {
         if (occurrence < 1 || originalInput == null) {
             return;
@@ -734,17 +772,40 @@ public class AgentRunService implements RunStarter {
     private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
         List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
         boolean regenerate, String skill, boolean planMode) {
+        launch(sessionId, runId, input, attachments, imagePositions, continuation, requirements, regenerate, skill,
+            planMode, false);
+    }
+
+    private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
+        List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
+        boolean regenerate, String skill, boolean planMode, boolean collaborative) {
+        launch(sessionId, runId, input, attachments, imagePositions, continuation, requirements, regenerate, skill,
+            planMode, collaborative, runId, null);
+    }
+
+    private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
+        List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
+        boolean regenerate, String skill, boolean planMode, boolean collaborative, String journalGroupId,
+        java.time.Instant previousCheckpointAt) {
         synchronized (inbox(sessionId)) {
-            RunHandle handle = new RunHandle(sessionId, skill, planMode);
+            String effectiveJournalGroup =
+                journalGroupId == null || journalGroupId.isBlank() ? runId : journalGroupId.strip();
+            RunHandle handle =
+                new RunHandle(sessionId, skill, planMode, collaborative, effectiveJournalGroup, previousCheckpointAt);
             runs.put(runId, handle);
             boolean leaseClaimed = false;
             try {
-                registry.register(runId, sessionId, sessionWorkspaces(sessionId), planMode);
+                registry.register(runId, sessionId, sessionWorkspaces(sessionId), planMode, collaborative);
                 if (runStates != null) {
-                    runStates.begin(sessionId, runId, sessionWorkspace(sessionId).toString());
+                    List<String> knownDeferred = deferredTools.snapshot(sessionId);
+                    runStates.begin(sessionId, runId, sessionWorkspace(sessionId).toString(),
+                        planMode ? com.pilot.core.session.RunCheckpoint.MODE_PLAN
+                            : com.pilot.core.session.RunCheckpoint.MODE_ACT,
+                        skill, effectiveJournalGroup, knownDeferred == null ? List.of() : knownDeferred);
                     leaseClaimed = true;
                 }
-                snapshots.saveConversation(runId, conversations.load(sessionId), plans.load(sessionId));
+                snapshots.saveConversation(runId, conversations.load(sessionId), plans.load(sessionId),
+                    planMode ? "plan" : "act", skill);
                 taskControls.snapshot(sessionId, runId);
                 TaskControlService.TaskContract previous = taskControls.load(sessionId);
                 if (!continuation && !regenerate && previous != null && TaskControlStatus.WAITING.is(previous.status())
@@ -876,6 +937,7 @@ public class AgentRunService implements RunStarter {
                     }
                 }
                 if (!continued) {
+                    releaseSessionClaimsAndNotifyPeers(sessionId);
                     wakeWaitingWorkspaceSessions(sessionId, releasedWorkspaces);
                 }
             } catch (RuntimeException e) {
@@ -883,6 +945,29 @@ public class AgentRunService implements RunStarter {
             } finally {
                 metrics.recordRun(status, System.currentTimeMillis() - startedAt);
             }
+        }
+    }
+
+    /** 运行结束时自动释放本会话持有的路径占用，并向等待的并发会话发送非阻塞提醒（绝不在锁内调用 steer）。 */
+    private void releaseSessionClaimsAndNotifyPeers(String sessionId) {
+        var coord = coordination;
+        if (coord == null || sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        try {
+            List<String> released = coord.releaseBySession(sessionId);
+            if (released.isEmpty()) {
+                return;
+            }
+            var snap = coord.snapshot(sessionId);
+            String title = sessions.find(sessionId).map(Session::title).filter(t -> !t.isBlank()).orElse(sessionId);
+            String notice = "[跨会话协作通知] 并发会话「" + title + "」(" + sessionId + ") 已结束本轮并释放了 " + released.size()
+                + " 处路径占用；若你的任务与其存在联动，请在收尾前运行完整联调测试验证。";
+            snap.requests().stream().filter(req -> req.status().open() && sessionId.equals(req.toSessionId()))
+                .map(com.pilot.core.coordination.CoordinationRequest::fromSessionId).distinct()
+                .forEach(peerId -> steer(peerId, notice));
+        } catch (RuntimeException e) {
+            log.debug("释放会话 {} 协作路径占用失败：{}", sessionId, e.getMessage());
         }
     }
 
@@ -901,10 +986,15 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public java.util.Optional<String> claimRun(String sessionId, String mode) {
+        return claimRun(sessionId, mode, false);
+    }
+
+    @Override
+    public java.util.Optional<String> claimRun(String sessionId, String mode, boolean collaborative) {
         boolean readOnly = "plan".equalsIgnoreCase(mode);
         synchronized (inbox(sessionId)) {
             String runId = "run_" + java.util.UUID.randomUUID();
-            return registry.claim(runId, sessionId, sessionWorkspaces(sessionId), readOnly)
+            return registry.claim(runId, sessionId, sessionWorkspaces(sessionId), readOnly, collaborative)
                 ? java.util.Optional.of(runId) : java.util.Optional.empty();
         }
     }
@@ -1123,6 +1213,14 @@ public class AgentRunService implements RunStarter {
         autoContinueSignature.remove(sessionId);
         networkReconnectAttempts.remove(sessionId);
         deferredTools.forget(sessionId);
+        preparation.resetNegotiationForSession(sessionId);
+        if (coordination != null) {
+            try {
+                coordination.releaseBySession(sessionId);
+            } catch (RuntimeException ignored) {
+            }
+        }
+        snapshots.clearUndoPoint(sessionId);
         sessionPrefixes.remove(sessionId);
         try {
             queuedMessages.clearHold(sessionId);
@@ -1274,7 +1372,8 @@ public class AgentRunService implements RunStarter {
         try {
             publish(sessionId, runId, new RunStarted("（继续上一次未完成的任务）"));
             publish(sessionId, runId, new RunContinued(attempt, cap, reason));
-            launch(sessionId, runId, null, List.of(), List.of(), true, null, false, null, handle.planMode);
+            launch(sessionId, runId, null, List.of(), List.of(), true, null, false, handle.skill, handle.planMode,
+                handle.collaborative, handle.journalGroupId, java.time.Instant.now());
             return true;
         } catch (RuntimeException e) {
             if (onFailure != null) {
@@ -1357,8 +1456,23 @@ public class AgentRunService implements RunStarter {
     /** 重新生成：先丢掉上一轮对话（含最后一条用户消息），再用同样的输入重跑，避免历史重复。 */
     @Override
     public void regenerate(String sessionId, String runId, String input) {
+        regenerate(sessionId, runId, input, null);
+    }
+
+    @Override
+    public void regenerate(String sessionId, String runId, String input, String targetRunId) {
         TaskControlService.TaskContract task = taskControls.load(sessionId);
         String originalInput = task == null ? input : task.originalGoal();
+        RunSnapshotService.ConversationCheckpoint checkpoint =
+            targetRunId == null || targetRunId.isBlank() ? null : snapshots.conversation(targetRunId);
+        if (checkpoint != null) {
+            conversations.save(sessionId, checkpoint.messages());
+            plans.save(sessionId, checkpoint.plan());
+            boolean planMode = "plan".equalsIgnoreCase(checkpoint.mode());
+            launch(sessionId, runId, originalInput, List.of(), List.of(), false, null, task != null, checkpoint.skill(),
+                planMode, false);
+            return;
+        }
         List<Message> history = conversations.load(sessionId);
         int lastUser = -1;
         for (int i = history.size() - 1; i >= 0; i--) {
@@ -1482,10 +1596,10 @@ public class AgentRunService implements RunStarter {
         SpawnAgentTool.UsageSink childUsage = childUsageSink(goalPolicy, runUsage, sessionId, runId);
         var profiles = preparation.profilesFor(workspace);
         ApprovalBroker sessionApprovals = ApprovalBroker.forSession(approvals, sessionId);
-        preparation.configureExecutionTools(
-            new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy, sessionId, runId, workspace, unattended,
-                executionTask, measuredChild, routedChild, runContext.sessionGate(), config, cancelled, childUsage,
-                profiles, sink, sessionApprovals, conversations, modelSettings, multiAgent, worktrees));
+        preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy,
+            sessionId, runId, workspace, unattended, executionTask, measuredChild, routedChild,
+            runContext.sessionGate(), config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations,
+            modelSettings, multiAgent, worktrees, (targetId, notice) -> steer(targetId, notice)));
         if (!reviewActive) {
             recordPrefixSnapshot(sessionId, prepared);
         }
@@ -1510,7 +1624,12 @@ public class AgentRunService implements RunStarter {
         Path resolvedWorkspace = prepared.resolvedWorkspace();
         ReviewMode review = prepared.review();
         ToolRegistry tools = prepared.tools();
-        Consumer<List<Message>> checkpoint = messages -> conversations.save(sessionId, messages);
+        Consumer<List<Message>> checkpoint = messages -> {
+            conversations.save(sessionId, messages);
+            if (!review.active() && runStates != null) {
+                runStates.updateDeferredTools(runId, tools.enabledDeferredTools());
+            }
+        };
         PermissionGate sessionGate = runContext.sessionGate();
         // 与会话数据库、快照保持一致，统一落在数据目录（默认项目下的 .pilot）
         JsonlTraceRecorder traceRecorder =
@@ -1536,13 +1655,17 @@ public class AgentRunService implements RunStarter {
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
             .withHooks(com.pilot.core.hook.Hooks.load(toolFactory.resolve(workspace)))
             .withHookExecution(toolFactory.executionSelection())
-            // 重启接管后重复的写文件调用不重复落盘
-            .withToolJournal(runId, journals == null ? com.pilot.core.tool.ToolCallJournal.none()
+            // 重启接管与分段续跑共用同一 journalGroupId，重复的写文件调用不重复落盘
+            .withToolJournal(handle.journalGroupId, journals == null ? com.pilot.core.tool.ToolCallJournal.none()
                 : journals.forWorkspace(sessionId, toolFactory.resolve(workspace)));
 
         com.pilot.core.tool.ReadGuard readGuard = runContext.readGuard();
         if (readGuard != null) {
             loop.withContextShrinkListener(readGuard::invalidateDeliveredViews);
+            if (continuation) {
+                preparation.warmReadGuardFromHistory(readGuard, prepared.workspaceValidator(), history,
+                    handle.previousCheckpointAt);
+            }
         }
         runContext.configurePreflight().accept(loop);
         activeLoopRef.set(loop);
@@ -1602,7 +1725,11 @@ public class AgentRunService implements RunStarter {
             return TaskControlStatus.FAILED.name();
         } finally {
             if (!review.active()) {
-                deferredTools.remember(sessionId, tools.enabledDeferredTools());
+                List<String> enabledDeferred = tools.enabledDeferredTools();
+                deferredTools.remember(sessionId, enabledDeferred);
+                if (runStates != null) {
+                    runStates.updateDeferredTools(runId, enabledDeferred);
+                }
                 refreshPrefixTools(sessionId, tools.definitions());
             }
             try {
@@ -2019,6 +2146,12 @@ public class AgentRunService implements RunStarter {
         private final String skill;
         /** 显式只读分析/规划模式（mode="plan"）：剥离写工具并置 readOnlySession=true。 */
         private final boolean planMode;
+        /** 同目录协同并行模式（conflictPolicy="coordinate"）：跨自动续跑保持协同态。 */
+        private final boolean collaborative;
+        /** 跨重启与跨分段共享的幂等账本组 ID。 */
+        private final String journalGroupId;
+        /** 续跑前检查点的更新时间，用于 ReadGuard 安全预热（仅登记未变文件）。 */
+        private final java.time.Instant previousCheckpointAt;
         private volatile boolean accepting = true;
         private volatile boolean paused;
         private volatile boolean sawRetryOrWakeup;
@@ -2028,10 +2161,14 @@ public class AgentRunService implements RunStarter {
         private volatile Future<?> future;
         volatile Thread workerThread;
 
-        private RunHandle(String sessionId, String skill, boolean planMode) {
+        private RunHandle(String sessionId, String skill, boolean planMode, boolean collaborative,
+            String journalGroupId, java.time.Instant previousCheckpointAt) {
             this.sessionId = sessionId;
             this.skill = skill == null || skill.isBlank() ? null : skill.strip();
             this.planMode = planMode;
+            this.collaborative = collaborative;
+            this.journalGroupId = journalGroupId;
+            this.previousCheckpointAt = previousCheckpointAt;
         }
     }
 

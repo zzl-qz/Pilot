@@ -61,9 +61,9 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
     /** 同一轮子代理同时运行的上限。第 5 个等待空位，而不是失败。 */
     static final int MAX_PARALLEL_SUBAGENTS = 4;
     private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
-        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.DISPATCH_AGENTS, ToolNames.PROMOTE_GOAL, "create_goal",
-        "update_goal", ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH,
-        "ask_user", ToolNames.BROWSER_AGENT);
+        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
+        ToolNames.DISPATCH_AGENTS, ToolNames.PROMOTE_GOAL, "create_goal", "update_goal", ToolNames.UPDATE_PLAN,
+        ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH, "ask_user", ToolNames.BROWSER_AGENT);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
     /** 子代理单轮预算：支持大型多模块仓库按需调优，同时测试可压小步数快速验证边界。 */
@@ -216,7 +216,9 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
         props.put("mode", Map.of("type", "string", "enum", List.of("read", "write"), "description",
             "执行模式：不填时按 agent 角色默认（只读角色为 read，worker 等可写角色为 write）"));
         props.put("isolation", Map.of("type", "string", "enum", List.of("none", "worktree"), "description",
-            "隔离方式：并行改代码或使用 worker 时用 worktree（独立 Git 分支，无改动自动清理、有改动保留交回审阅）；只读任务自动为 none"));
+            "隔离方式：并行改代码或使用 worker 时用 worktree（Git 仓建独立分支，非 Git 仓自动降级为主工作区安全写入）；只读任务自动为 none"));
+        props.put("owned_paths", Map.of("type", "array", "items", Map.of("type", "string"), "description",
+            "可选：写子代理负责修改的路径/通配符列表（如 [\"src/auth/**\"]）。子代理仍可读全仓，但严禁越界写范围外文件；非 Git 目录下互不重叠的 owned_paths 支持安全并行"));
         props.put("background", ToolSchemas.bool("是否后台异步运行（默认 false 同步等待；同轮多个只读或 worktree 调用无需开启也会自动并发）"));
         props.put("fork_turns", Map.of("type", "string", "enum", List.of("none", "all"), "description",
             "none = 干净独立上下文（默认，推荐）；all = 继承当前父对话记忆"));
@@ -257,7 +259,11 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
         if (bool(args == null ? null : args.get("background"))) {
             return true;
         }
-        return "worktree".equals(resolveIsolation(args));
+        if ("worktree".equals(resolveIsolation(args))) {
+            return true;
+        }
+        // 显式声明了 owned_paths 的写子代理允许进入同轮并行，由 SubagentService 原子校验路径互不重叠
+        return !stringList(args == null ? null : args.get("owned_paths")).isEmpty();
     }
 
     private String resolveMode(Map<String, Object> args) {
@@ -313,7 +319,8 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
                     bool(args == null ? null : args.get("background")),
                     args == null ? "" : SubagentSupport.text(args.get("fork_turns")),
                     args == null ? "" : SubagentSupport.text(args.get("resumeAgentId")),
-                    args == null ? "" : SubagentSupport.text(args.get("model")));
+                    args == null ? "" : SubagentSupport.text(args.get("model")),
+                    stringList(args == null ? null : args.get("owned_paths")));
             return runtime.spawn(runtimeContext, req);
         }
         return executeStandalone(args);
@@ -586,6 +593,24 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
         List<String> openSteps = completed == null ? List.of() : completed.openSteps();
         return "\n\n<subagent_result>\n" + "changed_files: " + artifacts.changedPaths() + "\n" + "checks: "
             + artifacts.checks() + "\n" + "open_steps: " + openSteps + "\n" + "</subagent_result>";
+    }
+
+    private static List<String> stringList(Object raw) {
+        if (raw == null) {
+            return List.of();
+        }
+        if (raw instanceof List<?> list) {
+            List<String> out = new ArrayList<>();
+            for (Object item : list) {
+                String value = SubagentSupport.text(item);
+                if (!value.isEmpty()) {
+                    out.add(value);
+                }
+            }
+            return List.copyOf(out);
+        }
+        String single = SubagentSupport.text(raw);
+        return single.isEmpty() ? List.of() : List.of(single);
     }
 
     private static final class ArtifactCollector implements ExecutionPolicy {

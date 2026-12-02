@@ -1,6 +1,9 @@
 package com.pilot.server.agent;
 
+import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -22,6 +25,13 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.browser.BrowserHandoffBroker;
 import com.pilot.core.browser.BrowserTool;
+import com.pilot.core.coordination.CoordinationClaim;
+import com.pilot.core.coordination.CoordinationClaimKind;
+import com.pilot.core.coordination.CoordinationRefusedException;
+import com.pilot.core.coordination.CoordinationRequest;
+import com.pilot.core.coordination.CoordinationSessionView;
+import com.pilot.core.coordination.CoordinationSnapshot;
+import com.pilot.core.coordination.SessionCoordinationService;
 import com.pilot.core.event.ExecutionUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.loop.AgentLoop;
@@ -67,6 +77,7 @@ import com.pilot.core.tool.command.StopCommandTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
@@ -78,7 +89,9 @@ import com.pilot.server.model.ModelClientProvider;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.BrowserSubagentTool;
 import com.pilot.server.multi.CloseAgentTool;
+import com.pilot.server.multi.CoordinateSessionTool;
 import com.pilot.server.multi.DispatchAgentsTool;
+import com.pilot.server.multi.MergeAgentWorktreeTool;
 import com.pilot.server.multi.MultiAgentService;
 import com.pilot.server.multi.SendAgentMessageTool;
 import com.pilot.server.multi.SpawnAgentTool;
@@ -89,6 +102,7 @@ import com.pilot.server.multi.WaitAgentsTool;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.BrowserMode;
 import com.pilot.server.run.ReviewMode;
+import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.skill.InstallSkillTool;
 import com.pilot.server.skill.SkillInstallService;
@@ -111,9 +125,9 @@ import lombok.extern.slf4j.Slf4j;
 public final class AgentRunPreparation {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具。 */
-    private static final Set<String> PLAN_EXCLUDED_TOOLS =
-        Set.of("publish_artifact", "propose_skill", "install_skill", "prepare_runtime", "stop_command", "command_input",
-            ToolNames.DISPATCH_AGENTS, ToolNames.BROWSER_AGENT, "office", "browser", "mcp_call");
+    private static final Set<String> PLAN_EXCLUDED_TOOLS = Set.of("publish_artifact", "propose_skill", "install_skill",
+        "prepare_runtime", "stop_command", "command_input", ToolNames.MERGE_AGENT_WORKTREE, ToolNames.DISPATCH_AGENTS,
+        ToolNames.BROWSER_AGENT, "office", "browser", "mcp_call");
 
     private final SessionService sessions;
     private final WorkspaceToolFactory toolFactory;
@@ -140,6 +154,10 @@ public final class AgentRunPreparation {
     private BrowserHandoffBroker browserHandoffs;
     private GitWorktrees worktrees;
     private SubagentService subagents;
+    private SessionCoordinationService coordination;
+    private RunRegistry runRegistry;
+    private final CoordinateSessionTool.NegotiationGuard negotiationGuard =
+        new CoordinateSessionTool.NegotiationGuard();
 
     public AgentRunPreparation(SessionService sessions, WorkspaceToolFactory toolFactory, AgentProperties properties,
         MultiAgentProperties multiProperties, TaskControlService taskControls, CommandTaskManager commandTasks,
@@ -196,6 +214,20 @@ public final class AgentRunPreparation {
     @Autowired(required = false)
     public void setSubagents(SubagentService subagents) {
         this.subagents = subagents;
+    }
+
+    @Autowired(required = false)
+    public void setCoordination(SessionCoordinationService coordination) {
+        this.coordination = coordination;
+    }
+
+    @Autowired(required = false)
+    public void setRunRegistry(RunRegistry runRegistry) {
+        this.runRegistry = runRegistry;
+    }
+
+    public void resetNegotiationForSession(String sessionId) {
+        negotiationGuard.resetForSession(sessionId);
     }
 
     @Autowired(required = false)
@@ -305,7 +337,19 @@ public final class AgentRunPreparation {
         Function<String, ModelClient> routedChild, PermissionGate sessionGate, AgentLoop.Config config,
         BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage, AgentProfileCatalog profiles,
         Consumer<SessionEvent> sink, ApprovalBroker approvals, ConversationRepository conversations,
-        ModelSettings modelSettings, MultiAgentService multiAgent, GitWorktrees worktrees) {
+        ModelSettings modelSettings, MultiAgentService multiAgent, GitWorktrees worktrees,
+        CoordinateSessionTool.PeerNotifier peerNotifier) {
+        ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
+            String workspace, boolean unattended, TaskControlService.TaskContract executionTask,
+            ModelClient measuredChild, Function<String, ModelClient> routedChild, PermissionGate sessionGate,
+            AgentLoop.Config config, BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage,
+            AgentProfileCatalog profiles, Consumer<SessionEvent> sink, ApprovalBroker approvals,
+            ConversationRepository conversations, ModelSettings modelSettings, MultiAgentService multiAgent,
+            GitWorktrees worktrees) {
+            this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
+                routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
+                modelSettings, multiAgent, worktrees, null);
+        }
     }
 
     void configureExecutionTools(ExecutionToolsContext ctx) {
@@ -356,22 +400,31 @@ public final class AgentRunPreparation {
             spawnAgent.withChildRoute(() -> ctx.modelSettings().snapshot().childModel(), ctx.routedChild());
         }
         if (subagents != null) {
+            Path resolvedWorkspace = toolFactory.resolve(workspace);
+            PathValidator.WriteGuard childGuard = collaborativeWriteGuard(sessionId, resolvedWorkspace);
             SubagentService.RunContext runContext =
                 new SubagentService.RunContext(sessionId, runId, workspace, extraRoots, planMode, ctx.measuredChild(),
                     Map.of(), ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
                     ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(),
                     ctx.approvals(), ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(),
-                    ctx.cancelled(), ctx.childUsage(), ctx.profiles(), SpawnAgentTool.Budget.DEFAULT);
+                    ctx.cancelled(), ctx.childUsage(), ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard);
             spawnAgent.withRuntime(subagents, runContext);
             tools.register(spawnAgent);
             tools.register(new SendAgentMessageTool(subagents, runContext));
             tools.register(new WaitAgentsTool(subagents, runContext));
             tools.register(new CloseAgentTool(subagents, sessionId));
+            if (!planMode) {
+                tools.register(new MergeAgentWorktreeTool(subagents, runContext));
+            }
         } else {
             if (ctx.worktrees() != null && !planMode) {
                 attachWorktreeCheckouts(ctx, spawnAgent, extraRoots);
             }
             tools.register(spawnAgent);
+        }
+        if (coordination != null) {
+            tools.register(new CoordinateSessionTool(coordination, workspaceOverview, sessions,
+                toolFactory.resolve(workspace), sessionId, ctx.peerNotifier(), negotiationGuard));
         }
         if (!planMode && browserRuntime != null) {
             BrowserSubagentTool browserTool =
@@ -415,9 +468,134 @@ public final class AgentRunPreparation {
     }
 
     public String currentTaskContext(String sessionId) {
-        return taskControls.stablePrompt(sessionId) + "\n历史目标或验收范围不明时，先 read_task_history 恢复用户原文，不能按摘要自行缩小范围。" + "\n\n"
-            + PROMPTS.render("system/today", Map.of("today", LocalDate.now().toString())).strip() + "\n\n"
-            + planBrief(sessionId);
+        StringBuilder out = new StringBuilder();
+        out.append(taskControls.stablePrompt(sessionId))
+            .append("\n历史目标或验收范围不明时，先 read_task_history 恢复用户原文，不能按摘要自行缩小范围。\n\n")
+            .append(PROMPTS.render("system/today", Map.of("today", LocalDate.now().toString())).strip()).append("\n\n")
+            .append(planBrief(sessionId));
+        String peerContext = peerCoordinationBrief(sessionId);
+        if (!peerContext.isEmpty()) {
+            out.append("\n\n").append(peerContext);
+        }
+        return out.toString();
+    }
+
+    /**
+     * 同工作区/项目存在其他并发会话、未合入 Worktree、活跃路径占用或发给本会话的协作请求时，
+     * 注入精简实时协同态势；单会话独自工作时返回空串（零 Token 开销）。
+     */
+    String peerCoordinationBrief(String sessionId) {
+        if (coordination == null || sessionId == null || sessionId.isBlank()) {
+            return "";
+        }
+        try {
+            CoordinationSnapshot snap = coordination.snapshot(sessionId);
+            Session self = sessions.find(sessionId).orElse(null);
+            Path selfRoot = self == null ? null : toolFactory.resolve(self.workspace());
+            List<CoordinationSessionView> activePeers = snap.sessions().stream()
+                .filter(peer -> !sessionId.equals(peer.sessionId()) && (peer.online()
+                    || "RUNNING".equalsIgnoreCase(peer.status()) || "WAITING_APPROVAL".equalsIgnoreCase(peer.status())))
+                .toList();
+            List<CoordinationClaim> peerClaims =
+                snap.claims().stream().filter(claim -> !claim.ownedBy(sessionId)).toList();
+            List<CoordinationRequest> incomingRequests = snap.requests().stream()
+                .filter(req -> req.status().open() && sessionId.equals(req.toSessionId())).toList();
+            List<WorkspaceOverviewService.WorktreeView> peerWorktrees = List.of();
+            if (workspaceOverview != null && selfRoot != null) {
+                try {
+                    peerWorktrees = workspaceOverview.overview(selfRoot.toString()).worktrees().stream()
+                        .filter(wt -> !sessionId.equals(wt.sessionId()) && !wt.changedFiles().isEmpty()).toList();
+                } catch (RuntimeException ignored) {
+                }
+            }
+            if (activePeers.isEmpty() && peerClaims.isEmpty() && incomingRequests.isEmpty()
+                && peerWorktrees.isEmpty()) {
+                return "";
+            }
+            StringBuilder brief = new StringBuilder("[并发会话协作态势]\n");
+            if (selfRoot != null && runRegistry != null && runRegistry.hasConcurrentWriters(selfRoot)) {
+                brief.append("- 注意：当前目录正由多个会话协同编辑，系统已自动启用文件级原子认领；改文件前避免触碰他人负责范围，如需协调请调用 coordinate_session。\n");
+            }
+            if (!activePeers.isEmpty()) {
+                brief.append("- 其他活跃会话：");
+                brief.append(
+                    activePeers.stream().map(p -> "「" + p.title() + "」(" + p.sessionId() + ", " + p.status() + ")")
+                        .collect(Collectors.joining("；")))
+                    .append('\n');
+            }
+            if (!peerClaims.isEmpty()) {
+                brief.append("- 其他会话已占用的路径（禁止直接覆盖，需改请先 coordinate_session 协商）：");
+                brief.append(peerClaims.stream()
+                    .map(c -> relativeDisplay(selfRoot, c.path()) + " ← " + sessionTitleOf(c.sessionId()))
+                    .collect(Collectors.joining("；"))).append('\n');
+            }
+            if (!peerWorktrees.isEmpty()) {
+                brief.append("- 同仓库其他未合入 Worktree：");
+                brief.append(peerWorktrees.stream().map(wt -> wt.worktreeBranch() + "（" + wt.changedFiles() + "）")
+                    .collect(Collectors.joining("；"))).append('\n');
+            }
+            if (!incomingRequests.isEmpty()) {
+                brief.append("- 发给本会话的待处理协作请求（请尽快评估并用 coordinate_session respond 回应）：\n");
+                for (CoordinationRequest req : incomingRequests) {
+                    brief.append("  - [").append(req.id()).append("] 来自「").append(sessionTitleOf(req.fromSessionId()))
+                        .append("」：").append(req.reason()).append('\n');
+                }
+            }
+            return brief.toString().strip();
+        } catch (RuntimeException ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * 写前动态守卫（严格非阻塞，绝不嵌套锁）：
+     * - 同工作区存在 2 个及以上并发写会话时，写文件前原子认领该路径；已被他人占用立即拒绝并给出对方会话与协商指令；
+     * - 单会话模式下仅在他人显式认领该路径时拦截，常规单会话几乎零开销。
+     */
+    PathValidator.WriteGuard collaborativeWriteGuard(String sessionId, Path resolvedRoot) {
+        if (coordination == null || resolvedRoot == null || sessionId == null || sessionId.isBlank()) {
+            return null;
+        }
+        return resolved -> {
+            boolean concurrent = runRegistry != null && runRegistry.hasConcurrentWriters(resolvedRoot);
+            try {
+                if (concurrent) {
+                    coordination.claimOrRenew(sessionId, resolved.toString(), CoordinationClaimKind.FILE, null);
+                } else {
+                    coordination.requireUnclaimed(sessionId, resolved.toString());
+                }
+            } catch (CoordinationRefusedException e) {
+                if (CoordinationRefusedException.CLAIMED.equals(e.code())) {
+                    String owner = sessionTitleOf(e.ownerSessionId());
+                    throw new WorkspaceViolationException("路径 " + relativeDisplay(resolvedRoot, resolved.toString())
+                        + " 正被并发会话「" + owner + "」(" + e.ownerSessionId()
+                        + ") 占用。请先处理其他无关文件，或调用 coordinate_session(action=\"notify\", target_session_id=\""
+                        + e.ownerSessionId() + "\", message=\"...\") 与对方协商后再修改。");
+                }
+            }
+        };
+    }
+
+    private String sessionTitleOf(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return "其他会话";
+        }
+        return sessions.find(sessionId).map(Session::title).filter(t -> !t.isBlank()).orElse(sessionId);
+    }
+
+    private static String relativeDisplay(Path root, String absPath) {
+        if (root == null || absPath == null) {
+            return absPath == null ? "" : absPath;
+        }
+        try {
+            Path p = Path.of(absPath).toAbsolutePath().normalize();
+            if (p.startsWith(root)) {
+                String rel = root.relativize(p).toString().replace('\\', '/');
+                return rel.isEmpty() ? "." : rel;
+            }
+        } catch (RuntimeException ignored) {
+        }
+        return absPath;
     }
 
     public Supplier<String> taskContextSource(String sessionId) {
@@ -467,6 +645,54 @@ public final class AgentRunPreparation {
             }
         }
         return null;
+    }
+
+    /**
+     * 续跑/重启恢复时按历史中成功执行的 {@code read_file} 预热 {@link ReadGuard}：
+     * 仅当文件在检查点时刻之后未被外部修改（mtime &lt;= {@code checkpointUpdatedAt}）时才登记为已观察，
+     * 既避免重启后被迫重读全部未变文件，也绝不放过外部编辑过的陈旧内容导致盲写。
+     */
+    public void warmReadGuardFromHistory(ReadGuard readGuard, PathValidator validator, List<Message> history,
+        Instant checkpointUpdatedAt) {
+        if (readGuard == null || validator == null || history == null || history.isEmpty()
+            || checkpointUpdatedAt == null) {
+            return;
+        }
+        Map<String, String> toolResults = new LinkedHashMap<>();
+        for (Message msg : history) {
+            if ("tool".equals(msg.role()) && msg.toolCallId() != null) {
+                toolResults.put(msg.toolCallId(), msg.content() == null ? "" : msg.content());
+            }
+        }
+        for (Message msg : history) {
+            if (!"assistant".equals(msg.role()) || msg.toolCalls() == null) {
+                continue;
+            }
+            for (ToolCall call : msg.toolCalls()) {
+                if (!ToolNames.READ_FILE.equals(call.name()) || call.args() == null) {
+                    continue;
+                }
+                String result = toolResults.get(call.callId());
+                if (result == null || result.startsWith("ERROR")) {
+                    continue;
+                }
+                Object rawPath = call.args().get("path");
+                if (!(rawPath instanceof String pathText) || pathText.isBlank()) {
+                    continue;
+                }
+                try {
+                    Path resolved = validator.resolve(pathText.strip());
+                    if (!Files.isRegularFile(resolved)) {
+                        continue;
+                    }
+                    Instant modified = Files.getLastModifiedTime(resolved).toInstant();
+                    if (!modified.isAfter(checkpointUpdatedAt)) {
+                        readGuard.observed(resolved);
+                    }
+                } catch (IOException | RuntimeException ignored) {
+                }
+            }
+        }
     }
 
     public PreFlightLocator.Result configurePreflight(AgentLoop loop, PreparedRun prepared, String input,
@@ -618,6 +844,12 @@ public final class AgentRunPreparation {
             names.add(ToolNames.SEND_AGENT_MESSAGE);
             names.add(ToolNames.WAIT_AGENTS);
             names.add(ToolNames.CLOSE_AGENT);
+            if (!planMode) {
+                names.add(ToolNames.MERGE_AGENT_WORKTREE);
+            }
+        }
+        if (coordination != null) {
+            names.add(ToolNames.COORDINATE_SESSION);
         }
         if (!planMode && ((browserRuntime != null && browserRuntime.availability().available()) || browserMode)) {
             names.add(ToolNames.BROWSER_AGENT);
@@ -655,13 +887,17 @@ public final class AgentRunPreparation {
     private ToolRegistry sessionTools(String sessionId, String runId, String workspace, PlanSink planSink,
         List<Path> extraRoots) {
         ToolRegistry tools = new ToolRegistry();
+        Path resolvedWorkspace = toolFactory.resolve(workspace);
+        PathValidator.WriteGuard writeGuard = collaborativeWriteGuard(sessionId, resolvedWorkspace);
         toolFactory.usePlan(() -> plans.load(sessionId));
         toolFactory.useSession(sessionId);
+        toolFactory.useWriteGuard(writeGuard);
         try {
             toolFactory.registryFor(workspace, extraRoots, planSink).tools().stream()
                 .filter(tool -> !ToolNames.RUN_COMMAND.equals(tool.name()) && !EnableToolsTool.NAME.equals(tool.name()))
                 .forEach(tools::register);
         } finally {
+            toolFactory.useWriteGuard(null);
             toolFactory.useSession(null);
             toolFactory.usePlan(null);
         }

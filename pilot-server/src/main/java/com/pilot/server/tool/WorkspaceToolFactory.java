@@ -119,6 +119,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     private final ThreadLocal<Supplier<List<PlanItem>>> plans = ThreadLocal.withInitial(() -> List::of);
     /** 建工具表时绑定当前会话，让 ask_user 记录等待归属。 */
     private final ThreadLocal<String> currentSession = ThreadLocal.withInitial(() -> "");
+    /** 建工具表时绑定动态写前守卫（用于并发会话文件级原子认领）。 */
+    private final ThreadLocal<PathValidator.WriteGuard> currentWriteGuard = new ThreadLocal<>();
 
     @Autowired(required = false)
     public void setExecution(Selection execution) {
@@ -234,12 +236,18 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
 
     /** @param extraRoots 项目关联的其他文件夹：绝对路径可读写，相对路径仍按默认工作区 */
     public ToolRegistry registryFor(String workspace, List<Path> extraRoots, PlanSink planSink) {
-        return create(resolve(workspace), planSink, extraRoots, currentSession.get());
+        return create(resolve(workspace), planSink, extraRoots, currentSession.get(), currentWriteGuard.get());
     }
 
     /** 带会话 ID 的工具集，让 ask_user 等交互等待与具体会话绑定。 */
     public ToolRegistry registryFor(String workspace, List<Path> extraRoots, PlanSink planSink, String sessionId) {
-        return create(resolve(workspace), planSink, extraRoots, sessionId);
+        return create(resolve(workspace), planSink, extraRoots, sessionId, null);
+    }
+
+    /** 带动态写前守卫（用于跨会话协同路径认领校验）的会话级工具集。 */
+    public ToolRegistry registryFor(String workspace, List<Path> extraRoots, PlanSink planSink, String sessionId,
+        PathValidator.WriteGuard writeGuard) {
+        return create(resolve(workspace), planSink, extraRoots, sessionId, writeGuard);
     }
 
     /** 只在构建这一次工具表时有效，用完要清掉。 */
@@ -257,6 +265,15 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             currentSession.remove();
         } else {
             currentSession.set(sessionId.strip());
+        }
+    }
+
+    /** 只在构建这一次工具表时有效，用完要清掉。 */
+    public void useWriteGuard(PathValidator.WriteGuard writeGuard) {
+        if (writeGuard == null) {
+            currentWriteGuard.remove();
+        } else {
+            currentWriteGuard.set(writeGuard);
         }
     }
 
@@ -367,9 +384,17 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
      */
     public ToolRegistry scopedLocalRegistryFor(String workspace, AgentScope scope, List<Path> extraRoots,
         boolean isolatedSnapshots) {
+        return scopedLocalRegistryFor(workspace, scope, extraRoots, isolatedSnapshots, null);
+    }
+
+    public ToolRegistry scopedLocalRegistryFor(String workspace, AgentScope scope, List<Path> extraRoots,
+        boolean isolatedSnapshots, PathValidator.WriteGuard writeGuard) {
         AgentScope view = scope == null ? AgentScope.readOnly(List.of(), List.of()) : scope;
         Path root = resolve(workspace);
         PathValidator validator = new PathValidator(root, extraRoots == null ? List.of() : extraRoots, view);
+        if (writeGuard != null) {
+            validator = validator.withWriteGuard(writeGuard);
+        }
         SnapshotSink writeSnapshots = isolatedSnapshots ? SnapshotSink.none() : snapshots;
         ToolRegistry registry = new ToolRegistry();
         ReadTracker reads = new ReadTracker();
@@ -447,11 +472,19 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     }
 
     private ToolRegistry create(Path root, PlanSink planSink) {
-        return create(root, planSink, List.of(), "");
+        return create(root, planSink, List.of(), "", null);
     }
 
     private ToolRegistry create(Path root, PlanSink planSink, List<Path> extraRoots, String sessionId) {
+        return create(root, planSink, extraRoots, sessionId, null);
+    }
+
+    private ToolRegistry create(Path root, PlanSink planSink, List<Path> extraRoots, String sessionId,
+        PathValidator.WriteGuard writeGuard) {
         PathValidator validator = new PathValidator(root, extraRoots);
+        if (writeGuard != null) {
+            validator = validator.withWriteGuard(writeGuard);
+        }
         ToolRegistry registry = new ToolRegistry();
         // 每次 run 一份「先读后改」记录：read_file 登记过的文件才允许 edit_file
         // （刚创建或刚编辑过的文件同样登记，连续编辑不受影响）
