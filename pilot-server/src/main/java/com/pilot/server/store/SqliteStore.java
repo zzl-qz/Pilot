@@ -173,7 +173,11 @@ public final class SqliteStore {
                 owner TEXT,
                 lease_expires_at TEXT,
                 heartbeat_at TEXT,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                execution_mode TEXT NOT NULL DEFAULT 'act',
+                skill TEXT,
+                journal_group_id TEXT,
+                deferred_tools TEXT NOT NULL DEFAULT '[]'
             )""", "CREATE INDEX IF NOT EXISTS idx_run_checkpoints_session ON run_checkpoints(session_id, status)",
         // 工具调用幂等账本：同一运行里参数相同的写文件调用只真正执行一次。
         """
@@ -555,6 +559,10 @@ public final class SqliteStore {
         addColumnIfMissing(statement, "session_notes", "link_kind", "TEXT");
         addColumnIfMissing(statement, "session_notes", "link_id", "TEXT");
         addColumnIfMissing(statement, "plan_items", "note", "TEXT NOT NULL DEFAULT ''");
+        addColumnIfMissing(statement, "run_checkpoints", "execution_mode", "TEXT NOT NULL DEFAULT 'act'");
+        addColumnIfMissing(statement, "run_checkpoints", "skill", "TEXT");
+        addColumnIfMissing(statement, "run_checkpoints", "journal_group_id", "TEXT");
+        addColumnIfMissing(statement, "run_checkpoints", "deferred_tools", "TEXT NOT NULL DEFAULT '[]'");
         // 索引依赖上面补出来的列，必须放在补列之后
         statement.execute("CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, created_at)");
         // 按父会话找侧边对话（关闭父对话时一并清理）走这条索引

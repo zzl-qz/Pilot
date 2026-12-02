@@ -3,6 +3,8 @@ package com.pilot.server.workspace;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileAlreadyExistsException;
@@ -14,7 +16,9 @@ import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -22,6 +26,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -33,6 +38,7 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.Message;
+import com.pilot.core.multi.UnifiedDiff;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.command.CommandChangeTracker;
@@ -80,19 +86,31 @@ public class RunSnapshotService
         "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", ".analysis", ".parcel-cache",
         ".pnpm-store", ".yarn", "profiles", ".pilot-eval", ".pilot-maintenance");
 
+    private static final String UNDO_DIR = "_undo";
+    private static final String INTERNAL_SHADOW_DIR = "_shadow-git";
+    private static final int MAX_PREVIEW_DIFF_CHARS = 64 * 1024;
+    private static final int MAX_PREVIEW_DIFF_FILES = 40;
+
     private final ObjectMapper mapper;
     private final Path root;
+    private final ShadowGitSnapshotStore shadowGit;
     private final ThreadLocal<Context> current = new ThreadLocal<>();
     private final Map<String, Context> activeContexts = new ConcurrentHashMap<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public RunSnapshotService(ObjectMapper mapper, PilotDataDir dataDir) {
-        this(mapper, dataDir.file("snapshots"));
+        this(mapper, dataDir.file("snapshots"),
+            new ShadowGitSnapshotStore(dataDir.file("shadow-git"), dataDir.file("snapshots")));
     }
 
     RunSnapshotService(ObjectMapper mapper, Path root) {
+        this(mapper, root, new ShadowGitSnapshotStore(root.resolve(INTERNAL_SHADOW_DIR), root));
+    }
+
+    RunSnapshotService(ObjectMapper mapper, Path root, ShadowGitSnapshotStore shadowGit) {
         this.mapper = mapper;
         this.root = root.toAbsolutePath().normalize();
+        this.shadowGit = shadowGit;
     }
 
     public record SnapshotEntry(String path, boolean existed, String originalHash, String completedHash) {
@@ -106,23 +124,40 @@ public class RunSnapshotService
     }
 
     public record SnapshotMeta(String runId, String workspace, List<SnapshotEntry> files, Boolean completed,
-        List<String> conflicts) {
+        List<String> conflicts, String beforeTree, String afterTree, Boolean recovered) {
         public SnapshotMeta {
             completed = Boolean.TRUE.equals(completed);
             conflicts = conflicts == null ? List.of() : List.copyOf(conflicts);
+            beforeTree = beforeTree == null || beforeTree.isBlank() ? null : beforeTree;
+            afterTree = afterTree == null || afterTree.isBlank() ? null : afterTree;
+            recovered = Boolean.TRUE.equals(recovered);
+        }
+
+        public SnapshotMeta(String runId, String workspace, List<SnapshotEntry> files, Boolean completed,
+            List<String> conflicts) {
+            this(runId, workspace, files, completed, conflicts, null, null, false);
         }
     }
 
-    /** 独立保存每轮开始时的模型记忆，压缩、重复输入和进程重启都不影响定位。 */
-    public record ConversationCheckpoint(List<Message> messages, List<PlanItem> plan) {
+    /** 独立保存每轮开始时的模型记忆与执行模式，压缩、重复输入和进程重启都不影响定位。 */
+    public record ConversationCheckpoint(List<Message> messages, List<PlanItem> plan, String mode, String skill) {
+        public ConversationCheckpoint(List<Message> messages, List<PlanItem> plan) {
+            this(messages, plan, null, null);
+        }
     }
 
     public void saveConversation(String runId, List<Message> messages, List<PlanItem> plan) {
+        saveConversation(runId, messages, plan, null, null);
+    }
+
+    public void saveConversation(String runId, List<Message> messages, List<PlanItem> plan, String mode, String skill) {
         Path directory = root.resolve(sanitize(runId));
         try {
             Files.createDirectories(directory);
-            Files.writeString(directory.resolve("conversation.json"),
-                mapper.writeValueAsString(new ConversationCheckpoint(List.copyOf(messages), List.copyOf(plan))));
+            String normalizedMode = mode == null || mode.isBlank() ? null : mode.strip();
+            String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
+            Files.writeString(directory.resolve("conversation.json"), mapper.writeValueAsString(
+                new ConversationCheckpoint(List.copyOf(messages), List.copyOf(plan), normalizedMode, normalizedSkill)));
         } catch (IOException e) {
             throw new UncheckedIOException("保存消息检查点失败", e);
         }
@@ -159,8 +194,19 @@ public class RunSnapshotService
         Path directory = root.resolve(sanitize(runId));
         List<Path> normalizedExtra = extraRoots == null ? List.of()
             : extraRoots.stream().filter(Objects::nonNull).map(RunSnapshotService::canonicalizeRoot).toList();
-        Context context = new Context(runId, workspace.toAbsolutePath().normalize(), canonicalizeRoot(workspace),
-            directory, normalizedExtra);
+        Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
+        Context context =
+            new Context(runId, normalizedWorkspace, canonicalizeRoot(workspace), directory, normalizedExtra);
+        if (shadowGit != null && shadowGit.isAvailable() && Files.isDirectory(normalizedWorkspace)) {
+            context.beforeTree = shadowGit.captureTree(normalizedWorkspace).orElse(null);
+            if (context.beforeTree != null) {
+                try {
+                    persist(context);
+                } catch (RuntimeException e) {
+                    log.debug("写入运行前 Shadow Git 基线失败 {}", runId, e);
+                }
+            }
+        }
         current.set(context);
         activeContexts.put(runId, context);
     }
@@ -244,6 +290,9 @@ public class RunSnapshotService
             }
         }
         context.completed = unavailable.isEmpty();
+        if (shadowGit != null && shadowGit.isAvailable() && Files.isDirectory(context.workspace)) {
+            context.afterTree = shadowGit.captureTree(context.workspace).orElse(null);
+        }
         SnapshotMeta meta = persist(context);
         context.finished = true;
         activeContexts.remove(context.runId, context);
@@ -255,6 +304,145 @@ public class RunSnapshotService
             log.warn("保存本轮差异失败 {}", context.runId, e);
         }
         cleanupCommandSnapshots(context);
+    }
+
+    /**
+     * 崩溃收敛：当进程在运行中途异常退出（{@code completed=false}）后重启时，
+     * 结合启动前捕获的 Shadow Git {@code beforeTree} 与已落盘的 {@code files/} 备份，
+     * 把中途写入或命令产生的改动补齐为可回退、可审阅的完整检查点，避免整条历史回退链锁死。
+     */
+    public synchronized boolean recoverInterruptedRun(String runId) {
+        if (runId == null || runId.isBlank() || activeContexts.containsKey(runId)) {
+            return false;
+        }
+        SnapshotMeta meta = meta(runId);
+        if (meta == null || meta.completed()) {
+            return false;
+        }
+        boolean hasBeforeTree = shadowGit != null && ShadowGitSnapshotStore.isValidTree(meta.beforeTree());
+        if (!hasBeforeTree && meta.files().isEmpty()) {
+            return false;
+        }
+        Path workspace = Path.of(meta.workspace()).toAbsolutePath().normalize();
+        if (!Files.isDirectory(workspace)) {
+            return false;
+        }
+        Path directory = root.resolve(sanitize(runId));
+        Path filesDir = directory.resolve("files").normalize();
+        Path completedDir = directory.resolve(COMPLETED_DIR).normalize();
+        Map<String, SnapshotEntry> entries = new LinkedHashMap<>();
+        for (SnapshotEntry existing : meta.files()) {
+            entries.put(existing.path(), existing);
+        }
+        String afterTree = null;
+        Set<String> unavailable = new LinkedHashSet<>();
+        if (hasBeforeTree && shadowGit.isAvailable()) {
+            afterTree = shadowGit.captureTree(workspace).orElse(null);
+            if (afterTree != null) {
+                List<String> diffPaths = shadowGit.diffNames(workspace, meta.beforeTree(), afterTree).orElse(List.of());
+                Set<String> ignored = gitIgnoredUntracked(workspace, diffPaths);
+                for (String rel : diffPaths) {
+                    if (ignored.contains(rel) || entries.containsKey(rel)) {
+                        continue;
+                    }
+                    Path target = workspace.resolve(rel).normalize();
+                    try {
+                        if (!safePath(workspace, target)) {
+                            continue;
+                        }
+                        Optional<byte[]> beforeBytes = shadowGit.readBlob(workspace, meta.beforeTree(), rel);
+                        boolean existed = beforeBytes.isPresent();
+                        String originalHash = null;
+                        if (existed) {
+                            Path backup = filesDir.resolve(rel).normalize();
+                            if (!backup.startsWith(filesDir)) {
+                                continue;
+                            }
+                            writeContent(backup, beforeBytes.get());
+                            originalHash = hash(beforeBytes.get());
+                        }
+                        String completedHash = hashIfRegularFile(target);
+                        entries.put(rel, new SnapshotEntry(rel, existed, originalHash, completedHash));
+                        copyCompletedSnapshot(workspace, completedDir, rel, completedHash);
+                    } catch (IOException e) {
+                        unavailable.add(rel);
+                        log.warn("崩溃恢复补齐 {} 快照失败", rel, e);
+                    }
+                }
+            }
+        }
+        List<SnapshotEntry> finalized = new ArrayList<>(entries.size());
+        for (SnapshotEntry entry : entries.values()) {
+            if (entry.completedHash() != null) {
+                finalized.add(entry);
+                continue;
+            }
+            try {
+                Path target = workspace.resolve(entry.path()).normalize();
+                String completedHash = target.startsWith(workspace) ? hashIfRegularFile(target) : null;
+                finalized.add(new SnapshotEntry(entry.path(), entry.existed(), entry.originalHash(), completedHash));
+                copyCompletedSnapshot(workspace, completedDir, entry.path(), completedHash);
+            } catch (IOException e) {
+                unavailable.add(entry.path());
+                finalized.add(entry);
+                log.warn("崩溃恢复读取 {} 完成态指纹失败", entry.path(), e);
+            }
+        }
+        SnapshotMeta updated = new SnapshotMeta(meta.runId(), meta.workspace(), finalized, unavailable.isEmpty(),
+            meta.conflicts(), meta.beforeTree(), afterTree, true);
+        try {
+            writeContent(directory.resolve(META_FILE), mapper.writeValueAsBytes(updated));
+            RunChangeReport changes = RunSnapshotDiff.capture(updated, filesDir, completedDir, unavailable);
+            writeContent(directory.resolve(CHANGES_FILE), mapper.writeValueAsBytes(changes));
+        } catch (IOException | RuntimeException e) {
+            log.warn("保存崩溃恢复快照失败 {}", runId, e);
+            return false;
+        }
+        Path commands = directory.resolve("commands");
+        if (Files.isDirectory(commands)) {
+            try {
+                FileTrees.delete(commands);
+            } catch (IOException ignored) {
+            }
+        }
+        log.info("已收敛崩溃中断运行的快照 {}（{} 个文件，ShadowGit={}）", runId, finalized.size(), hasBeforeTree);
+        return true;
+    }
+
+    /** 批量收敛一组崩溃中断运行的快照，返回成功收敛的数量。 */
+    public synchronized int recoverAllInterruptedRuns(Collection<String> runIds) {
+        if (runIds == null || runIds.isEmpty()) {
+            return 0;
+        }
+        int recovered = 0;
+        for (String runId : runIds) {
+            if (recoverInterruptedRun(runId)) {
+                recovered++;
+            }
+        }
+        return recovered;
+    }
+
+    private void copyCompletedSnapshot(Path workspace, Path completedDir, String key, String completedHash) {
+        Path target = completedDir.resolve(key).normalize();
+        if (target.equals(completedDir) || !target.startsWith(completedDir)) {
+            return;
+        }
+        try {
+            if (completedHash == null) {
+                Files.deleteIfExists(target);
+                return;
+            }
+            Path source = workspace.resolve(key).normalize();
+            if (!source.startsWith(workspace) || !Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
+                || Files.size(source) > MAX_SNAPSHOT_BYTES) {
+                return;
+            }
+            Files.createDirectories(target.getParent());
+            Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (IOException e) {
+            log.debug("保存恢复完成态副本失败 {}", key, e);
+        }
     }
 
     public void clear() {
@@ -311,6 +499,16 @@ public class RunSnapshotService
         Path directory = commandTrackingDirectory(context.runId, id);
         try {
             Files.createDirectories(directory);
+            if (shadowGit != null && shadowGit.isAvailable() && budgetNanos > 0
+                && getClass() == RunSnapshotService.class) {
+                Optional<String> tree = shadowGit.captureTree(normalized);
+                if (tree.isPresent()) {
+                    CommandBaseline baseline =
+                        new CommandBaseline(normalized.toString(), Map.of(), List.of(), tree.get());
+                    Files.writeString(directory.resolve("baseline.json"), mapper.writeValueAsString(baseline));
+                    return new CommandChangeTracker.Handle(context.runId, id);
+                }
+            }
             long deadline = System.nanoTime() + budgetNanos;
             CommandBaseline baseline = commandInventory(normalized, directory.resolve("files"), deadline, Map.of());
             Files.writeString(directory.resolve("baseline.json"), mapper.writeValueAsString(baseline));
@@ -390,6 +588,12 @@ public class RunSnapshotService
         try {
             CommandBaseline baseline = mapper.readValue(Files.readString(baselineFile), CommandBaseline.class);
             Path workspace = Path.of(baseline.workspace()).toAbsolutePath().normalize();
+            if (ShadowGitSnapshotStore.isValidTree(baseline.shadowTree()) && shadowGit != null) {
+                CommandChangeTracker.Result shadowResult =
+                    finishShadowCommand(handle, workspace, baseline.shadowTree());
+                Files.writeString(resultFile, mapper.writeValueAsString(shadowResult));
+                return shadowResult;
+            }
             CommandBaseline after = commandInventory(workspace, null, 0, baseline.files());
             Set<String> untracked = new LinkedHashSet<>(baseline.skipped());
             untracked.addAll(after.skipped());
@@ -442,10 +646,39 @@ public class RunSnapshotService
         }
     }
 
+    private CommandChangeTracker.Result finishShadowCommand(CommandChangeTracker.Handle handle, Path workspace,
+        String beforeTree) {
+        Optional<String> afterTreeOpt = shadowGit.captureTree(workspace);
+        if (afterTreeOpt.isEmpty()) {
+            return new CommandChangeTracker.Result(List.of(), false, "命令执行后捕获 Shadow Git 快照失败");
+        }
+        Optional<List<String>> diffOpt = shadowGit.diffNames(workspace, beforeTree, afterTreeOpt.get());
+        if (diffOpt.isEmpty()) {
+            return new CommandChangeTracker.Result(List.of(), false, "计算 Shadow Git 命令变更失败");
+        }
+        List<String> changed = diffOpt.get();
+        Set<String> ignoredOutputs = gitIgnoredUntracked(workspace, changed);
+        if (!ignoredOutputs.isEmpty()) {
+            changed = changed.stream().filter(name -> !ignoredOutputs.contains(name)).toList();
+        }
+        for (String name : changed) {
+            Optional<byte[]> beforeBytes = shadowGit.readBlob(workspace, beforeTree, name);
+            boolean existed = beforeBytes.isPresent();
+            byte[] content = beforeBytes.orElse(null);
+            String beforeHash = existed ? hash(content) : "";
+            externalChangeForRun(handle.runId(), workspace.resolve(name),
+                new SnapshotSink.FileSnapshot(existed, content, beforeHash));
+        }
+        return new CommandChangeTracker.Result(changed, true, "");
+    }
+
     /** 释放占磁盘的整仓 files/ 副本与 baseline.json，保留轻量的 result.json 供同轮幂等重复查询。 */
     private void pruneCommandBaseline(Path directory) {
         try {
-            FileTrees.delete(directory.resolve("files"));
+            Path files = directory.resolve("files");
+            if (Files.exists(files)) {
+                FileTrees.delete(files);
+            }
             Files.deleteIfExists(directory.resolve("baseline.json"));
         } catch (IOException e) {
             log.warn("清理命令临时快照副本失败 {}", directory, e);
@@ -600,10 +833,15 @@ public class RunSnapshotService
         return root.resolve(sanitize(runId)).resolve("commands").resolve(id).normalize();
     }
 
-    record CommandBaseline(String workspace, Map<String, CommandFile> files, List<String> skipped) {
+    record CommandBaseline(String workspace, Map<String, CommandFile> files, List<String> skipped, String shadowTree) {
         CommandBaseline {
             files = files == null ? Map.of() : Map.copyOf(files);
             skipped = skipped == null ? List.of() : List.copyOf(skipped);
+            shadowTree = shadowTree == null || shadowTree.isBlank() ? null : shadowTree;
+        }
+
+        CommandBaseline(String workspace, Map<String, CommandFile> files, List<String> skipped) {
+            this(workspace, files, skipped, null);
         }
     }
 
@@ -846,28 +1084,216 @@ public class RunSnapshotService
         }
     }
 
-    public record RestorePreview(List<String> files, List<String> conflicts, List<String> unavailable, boolean ready) {
+    /** 回退预览的单文件 Unified Diff 详情（展示从「当前磁盘」回退到「目标检查点」的变化）。 */
+    public record FileDiff(String path, String status, int added, int removed, String diff, String note) {
+    }
+
+    public record RestorePreview(List<String> files, List<String> conflicts, List<String> unavailable, boolean ready,
+        boolean canForce, List<FileDiff> diffs) {
+        public RestorePreview {
+            files = files == null ? List.of() : List.copyOf(files);
+            conflicts = conflicts == null ? List.of() : List.copyOf(conflicts);
+            unavailable = unavailable == null ? List.of() : List.copyOf(unavailable);
+            diffs = diffs == null ? List.of() : List.copyOf(diffs);
+        }
+
         public RestorePreview(List<String> files, List<String> conflicts, List<String> unavailable) {
-            this(files, conflicts, unavailable, conflicts.isEmpty() && unavailable.isEmpty());
+            this(files, conflicts, unavailable, conflicts.isEmpty() && unavailable.isEmpty(),
+                !conflicts.isEmpty() && unavailable.isEmpty(), List.of());
+        }
+
+        public RestorePreview(List<String> files, List<String> conflicts, List<String> unavailable, boolean ready) {
+            this(files, conflicts, unavailable, ready, !conflicts.isEmpty() && unavailable.isEmpty(), List.of());
+        }
+    }
+
+    /** 回退前自动创建的撤销点：用于「撤销本次回退」。 */
+    public record UndoFile(String path, byte[] beforeRestore, byte[] afterRestore, String beforeHash,
+        String afterHash) {
+    }
+
+    public record UndoRecord(String token, String sessionId, String workspace, String preRestoreTree, String createdAt,
+        List<UndoFile> files) {
+        public UndoRecord {
+            files = files == null ? List.of() : List.copyOf(files);
         }
     }
 
     /** runIds 按时间升序。先合成最终恢复目标，再检查整个链，避免逐轮回滚误判或部分覆盖。 */
     public synchronized RestorePreview preview(List<String> runIds) {
         RestorePlan plan = prepare(runIds);
+        boolean ready = plan.conflicts.isEmpty() && plan.unavailable.isEmpty();
+        boolean canForce = !plan.conflicts.isEmpty() && plan.unavailable.isEmpty() && plan.unsafePaths.isEmpty()
+            && !plan.actions.isEmpty();
+        List<FileDiff> diffs = buildPreviewDiffs(plan.actions.values());
         return new RestorePreview(List.copyOf(plan.actions.keySet()), List.copyOf(plan.conflicts),
-            List.copyOf(plan.unavailable));
+            List.copyOf(plan.unavailable), ready, canForce, diffs);
     }
 
     /** 仅准备文件前后像，由历史操作日志统一应用和恢复。 */
     public synchronized List<HistoryFileChange> historyChanges(List<String> runIds) {
+        return historyChanges(runIds, false);
+    }
+
+    /**
+     * 准备文件前后像。{@code force=true} 时允许覆盖外部修改（前提是目标路径均通过安全校验且快照完好），
+     * 调用方应在应用前调用 {@link #saveUndoPoint} 保存回退前安全点。
+     */
+    public synchronized List<HistoryFileChange> historyChanges(List<String> runIds, boolean force) {
         RestorePlan plan = prepare(runIds);
-        if (!plan.conflicts.isEmpty() || !plan.unavailable.isEmpty()) {
+        if (!plan.unavailable.isEmpty() || !plan.unsafePaths.isEmpty()) {
+            throw new IllegalStateException("检查点文件不可用或路径不安全，无法回退，请重新预览");
+        }
+        if (!force && !plan.conflicts.isEmpty()) {
             throw new IllegalStateException("检查点文件已变化或不可用，请重新预览");
         }
         return plan.actions.values().stream()
             .map(action -> new HistoryFileChange(action.workspace, action.target, action.previous, action.content))
             .toList();
+    }
+
+    /** 在执行代码回退前落盘一份安全撤销点（同时记录 Shadow Git preRestoreTree 与精确前后字节）。 */
+    public synchronized String saveUndoPoint(String sessionId, List<HistoryFileChange> appliedChanges) {
+        if (sessionId == null || sessionId.isBlank() || appliedChanges == null || appliedChanges.isEmpty()) {
+            return null;
+        }
+        Path workspace = appliedChanges.getFirst().root().toAbsolutePath().normalize();
+        String preRestoreTree =
+            shadowGit != null && shadowGit.isAvailable() ? shadowGit.captureTree(workspace).orElse(null) : null;
+        String token = "undo_" + UUID.randomUUID().toString().substring(0, 12);
+        List<UndoFile> files = new ArrayList<>(appliedChanges.size());
+        for (HistoryFileChange change : appliedChanges) {
+            String rel = workspace.relativize(change.target()).toString().replace('\\', '/');
+            files.add(new UndoFile(rel, change.before(), change.after(), hash(change.before()), hash(change.after())));
+        }
+        UndoRecord record =
+            new UndoRecord(token, sessionId, workspace.toString(), preRestoreTree, Instant.now().toString(), files);
+        try {
+            Path file = undoFile(sessionId);
+            writeContent(file, mapper.writeValueAsBytes(record));
+            return token;
+        } catch (IOException e) {
+            log.warn("保存回退撤销点失败 {}", sessionId, e);
+            return null;
+        }
+    }
+
+    /** 读取指定会话最近一次代码回退自动创建的撤销点。 */
+    public synchronized Optional<UndoRecord> undoPoint(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return Optional.empty();
+        }
+        Path file = undoFile(sessionId);
+        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+            return Optional.empty();
+        }
+        try {
+            return Optional.of(mapper.readValue(Files.readString(file), UndoRecord.class));
+        } catch (IOException e) {
+            log.warn("读取回退撤销点失败 {}", sessionId, e);
+            return Optional.empty();
+        }
+    }
+
+    /** 为「撤销本次回退」构造反向文件变更列表；若期间被外部再次修改且未强制则拒绝覆盖。 */
+    public synchronized List<HistoryFileChange> undoHistoryChanges(String sessionId, String expectedToken,
+        boolean force) {
+        UndoRecord record = undoPoint(sessionId).orElseThrow(() -> new IllegalStateException("没有可撤销的代码回退记录"));
+        if (expectedToken != null && !expectedToken.isBlank() && !expectedToken.equals(record.token())) {
+            throw new IllegalStateException("撤销点已过期，请刷新后重试");
+        }
+        Path workspace = Path.of(record.workspace()).toAbsolutePath().normalize();
+        List<HistoryFileChange> changes = new ArrayList<>(record.files().size());
+        for (UndoFile file : record.files()) {
+            Path target = workspace.resolve(file.path()).normalize();
+            try {
+                if (!safePath(workspace, target)) {
+                    throw new IllegalStateException("撤销目标路径不安全：" + file.path());
+                }
+                String currentHash = hashIfRegularFile(target);
+                if (!force && !Objects.equals(currentHash, file.afterHash())) {
+                    throw new IllegalStateException("文件 " + file.path() + " 在回退后已被再次修改，拒绝自动覆盖");
+                }
+                byte[] currentBytes = currentHash == null ? null : Files.readAllBytes(target);
+                changes.add(new HistoryFileChange(workspace, target, currentBytes, file.beforeRestore()));
+            } catch (IOException e) {
+                throw new UncheckedIOException("准备撤销回退文件失败: " + file.path(), e);
+            }
+        }
+        return List.copyOf(changes);
+    }
+
+    /** 清理指定会话的撤销点。 */
+    public synchronized void clearUndoPoint(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(undoFile(sessionId));
+        } catch (IOException ignored) {
+        }
+    }
+
+    private Path undoFile(String sessionId) {
+        return root.resolve(UNDO_DIR).resolve(sanitize(sessionId) + ".json").normalize();
+    }
+
+    private List<FileDiff> buildPreviewDiffs(Collection<RestoreAction> actions) {
+        if (actions == null || actions.isEmpty()) {
+            return List.of();
+        }
+        List<FileDiff> diffs = new ArrayList<>();
+        int remainingChars = MAX_PREVIEW_DIFF_CHARS;
+        for (RestoreAction action : actions) {
+            if (diffs.size() >= MAX_PREVIEW_DIFF_FILES) {
+                break;
+            }
+            String status = action.content == null ? "delete" : action.previous == null ? "recreate" : "restore";
+            String currentText = decodePreviewText(action.previous);
+            String targetText = decodePreviewText(action.content);
+            boolean currentBinary = action.previous != null && currentText == null;
+            boolean targetBinary = action.content != null && targetText == null;
+            if (currentBinary || targetBinary) {
+                diffs.add(new FileDiff(action.path, status, 0, 0, "", "二进制或超出预览上限文件"));
+                continue;
+            }
+            String patch = action.content == null ? UnifiedDiff.deleteFile(action.path, currentText)
+                : UnifiedDiff.create(action.path, currentText, targetText);
+            if (patch.isEmpty()) {
+                diffs.add(new FileDiff(action.path, status, 0, 0, "", "内容与检查点一致"));
+                continue;
+            }
+            int[] stats = UnifiedDiff.countChanges(patch);
+            String note = null;
+            if (patch.length() > remainingChars) {
+                if (remainingChars > 256) {
+                    patch = patch.substring(0, remainingChars) + "\n...（差异过长已截断）";
+                    remainingChars = 0;
+                    note = "预览差异已截断";
+                } else {
+                    patch = "";
+                    note = "预览总长度已达上限，省略逐行补丁";
+                }
+            } else {
+                remainingChars -= patch.length();
+            }
+            diffs.add(new FileDiff(action.path, status, stats[0], stats[1], patch, note));
+        }
+        return List.copyOf(diffs);
+    }
+
+    private static String decodePreviewText(byte[] bytes) {
+        if (bytes == null) {
+            return null;
+        }
+        if (bytes.length > ChangeService.MAX_TEXT_PREVIEW_BYTES || Texts.isBinary(bytes)) {
+            return null;
+        }
+        try {
+            return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
     }
 
     public synchronized RollbackReport rollback(String runId) {
@@ -948,6 +1374,7 @@ public class RunSnapshotService
                 try {
                     if (!safePath(workspace, target)) {
                         plan.conflicts.add(entry.path());
+                        plan.unsafePaths.add(entry.path());
                         continue;
                     }
                     if (lastHash.containsKey(entry.path())
@@ -1061,6 +1488,7 @@ public class RunSnapshotService
         final Map<String, RestoreAction> actions = new LinkedHashMap<>();
         final Set<String> conflicts = new LinkedHashSet<>();
         final Set<String> unavailable = new LinkedHashSet<>();
+        final Set<String> unsafePaths = new LinkedHashSet<>();
     }
 
     private static String hashIfRegularFile(Path file) throws IOException {
@@ -1083,6 +1511,10 @@ public class RunSnapshotService
         int removed = 0;
         try (Stream<Path> entries = Files.list(root)) {
             for (Path directory : entries.filter(Files::isDirectory).toList()) {
+                String dirName = directory.getFileName().toString();
+                if (UNDO_DIR.equals(dirName) || INTERNAL_SHADOW_DIR.equals(dirName)) {
+                    continue;
+                }
                 try {
                     Path metaFile = directory.resolve(META_FILE);
                     String runId = Files.isRegularFile(metaFile)
@@ -1106,8 +1538,9 @@ public class RunSnapshotService
     private SnapshotMeta persist(Context context) {
         Path directory = context.directory();
         try {
-            SnapshotMeta meta = new SnapshotMeta(context.runId, context.workspace.toString(),
-                List.copyOf(context.entries), context.completed, List.copyOf(context.conflicts));
+            SnapshotMeta meta =
+                new SnapshotMeta(context.runId, context.workspace.toString(), List.copyOf(context.entries),
+                    context.completed, List.copyOf(context.conflicts), context.beforeTree, context.afterTree, false);
             writeContent(directory.resolve(META_FILE), mapper.writeValueAsBytes(meta));
             return meta;
         } catch (IOException e) {
@@ -1129,6 +1562,8 @@ public class RunSnapshotService
         private final List<SnapshotEntry> entries = new ArrayList<>();
         private boolean completed;
         private boolean finished;
+        private String beforeTree;
+        private String afterTree;
         private final Map<String, String> writtenHashes = new LinkedHashMap<>();
         private final Set<String> conflicts = new LinkedHashSet<>();
 

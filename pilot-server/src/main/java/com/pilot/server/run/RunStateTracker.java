@@ -95,10 +95,17 @@ public class RunStateTracker {
 
     /** 新运行开始：先原子写入起点并抢占租约，绝不覆盖其他实例持有的活跃租约。 */
     public void begin(String sessionId, String runId, String workspace) {
+        begin(sessionId, runId, workspace, RunCheckpoint.MODE_ACT, null, runId, List.of());
+    }
+
+    /** 新运行开始（带完整可恢复模式/技能/幂等账本组/延迟工具快照）。 */
+    public void begin(String sessionId, String runId, String workspace, String executionMode, String skill,
+        String journalGroupId, List<String> deferredTools) {
         Instant now = Instant.now();
         boolean claimed = false;
         try {
-            RunCheckpoint initial = RunCheckpoint.start(runId, sessionId, workspace, instanceId, now, DEFAULT_LEASE);
+            RunCheckpoint initial = RunCheckpoint.start(runId, sessionId, workspace, instanceId, now, DEFAULT_LEASE,
+                executionMode, skill, journalGroupId, deferredTools);
             if (!repository.claimStart(initial, now, DEFAULT_LEASE)) {
                 recordLostLease(runId, "运行租约已由其他实例持有");
                 throw new IllegalStateException("运行租约已被其他实例占用：" + runId);
@@ -115,6 +122,23 @@ public class RunStateTracker {
             }
             persistenceFailure(runId, "写入运行检查点失败", e);
             throw e;
+        }
+    }
+
+    /** 更新运行检查点里已激活的延迟工具集合，重启后可直接恢复 MCP/浏览器等工具可见性。 */
+    public void updateDeferredTools(String runId, List<String> tools) {
+        if (runId == null || runId.isBlank() || tools == null) {
+            return;
+        }
+        try {
+            repository.find(runId).ifPresent(existing -> {
+                RunCheckpoint updated = existing.withDeferredTools(tools, Instant.now());
+                if (!updated.deferredTools().equals(existing.deferredTools())) {
+                    repository.save(updated);
+                }
+            });
+        } catch (RuntimeException e) {
+            log.debug("持久化延迟工具快照失败 {}: {}", runId, e.getMessage());
         }
     }
 
@@ -183,6 +207,17 @@ public class RunStateTracker {
             return repository.activeForSession(sessionId);
         } catch (RuntimeException e) {
             persistenceFailure(null, "读取会话检查点失败", e);
+            return Optional.empty();
+        }
+    }
+
+    /** 读取会话最近一次检查点（优先活跃/可恢复项，否则取最新终态），供 /continue 保留执行模式与账本组。 */
+    public Optional<RunCheckpoint> latest(String sessionId) {
+        try {
+            Optional<RunCheckpoint> active = repository.activeForSession(sessionId);
+            return active.isPresent() ? active : repository.latestForSession(sessionId);
+        } catch (RuntimeException e) {
+            persistenceFailure(null, "读取会话最新检查点失败", e);
             return Optional.empty();
         }
     }

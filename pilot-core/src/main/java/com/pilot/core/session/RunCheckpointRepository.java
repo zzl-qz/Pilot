@@ -36,6 +36,11 @@ public interface RunCheckpointRepository {
 
     Optional<RunCheckpoint> activeForSession(String sessionId);
 
+    /** 该会话最近一次检查点（不限终态，供 /continue 恢复模式、账本组与延迟工具）。 */
+    default Optional<RunCheckpoint> latestForSession(String sessionId) {
+        return activeForSession(sessionId);
+    }
+
     /** 所有仍可恢复的检查点（RUNNING / INTERRUPTED / PAUSED），按更新时间升序。 */
     List<RunCheckpoint> resumable();
 

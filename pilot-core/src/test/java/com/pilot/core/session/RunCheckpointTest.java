@@ -7,6 +7,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
@@ -65,5 +66,25 @@ class RunCheckpointTest {
             () -> RunCheckpoint.start("", "ses_1", "/work", "a", NOW, Duration.ofSeconds(1)));
         assertThrows(IllegalArgumentException.class,
             () -> RunCheckpoint.start("run_1", null, "/work", "a", NOW, Duration.ofSeconds(1)));
+    }
+
+    @Test
+    void preservesExecutionModeSkillJournalGroupAndDeferredToolsAcrossTransitions() {
+        RunCheckpoint checkpoint = RunCheckpoint.start("run_2", "ses_1", "/work", "a", NOW, Duration.ofSeconds(30),
+            "plan", "security-audit", "run_1", List.of("browser", "mcp_call"));
+
+        assertTrue(checkpoint.isPlanMode());
+        assertEquals("plan", checkpoint.executionMode());
+        assertEquals("security-audit", checkpoint.skill());
+        assertEquals("run_1", checkpoint.journalGroupId());
+        assertEquals(List.of("browser", "mcp_call"), checkpoint.deferredTools());
+
+        RunCheckpoint next =
+            checkpoint.advance(2, "call_1", "read ok", "next", RunCheckpoint.PHASE_MODEL, NOW.plusSeconds(5))
+                .withDeferredTools(List.of("browser", "mcp_call", "office"), NOW.plusSeconds(6));
+        assertTrue(next.isPlanMode());
+        assertEquals("security-audit", next.skill());
+        assertEquals("run_1", next.journalGroupId());
+        assertEquals(List.of("browser", "mcp_call", "office"), next.deferredTools());
     }
 }

@@ -5,6 +5,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
@@ -28,8 +29,8 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
         store.update("""
             INSERT INTO run_checkpoints (run_id, session_id, phase, step, last_tool_call_id,
                 last_successful_step, next_action, workspace, status, owner, lease_expires_at,
-                heartbeat_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                heartbeat_at, updated_at, execution_mode, skill, journal_group_id, deferred_tools)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(run_id) DO UPDATE SET
                 phase = excluded.phase, step = excluded.step,
                 last_tool_call_id = excluded.last_tool_call_id,
@@ -37,7 +38,9 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
                 next_action = excluded.next_action, workspace = excluded.workspace,
                 status = excluded.status, owner = excluded.owner,
                 lease_expires_at = excluded.lease_expires_at,
-                heartbeat_at = excluded.heartbeat_at, updated_at = excluded.updated_at
+                heartbeat_at = excluded.heartbeat_at, updated_at = excluded.updated_at,
+                execution_mode = excluded.execution_mode, skill = excluded.skill,
+                journal_group_id = excluded.journal_group_id, deferred_tools = excluded.deferred_tools
             """, statement -> bindCheckpointColumns(statement, checkpoint, true), "保存运行检查点失败: " + checkpoint.runId());
     }
 
@@ -48,8 +51,8 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
             store.update("""
                 INSERT OR IGNORE INTO run_checkpoints (run_id, session_id, phase, step, last_tool_call_id,
                     last_successful_step, next_action, workspace, status, owner, lease_expires_at,
-                    heartbeat_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    heartbeat_at, updated_at, execution_mode, skill, journal_group_id, deferred_tools)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """, statement -> bindCheckpointColumns(statement, checkpoint, false),
                 "创建运行检查点起点失败: " + checkpoint.runId());
             return claimLease(checkpoint.runId(), checkpoint.owner(), at, lease);
@@ -72,6 +75,16 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
             """.formatted(SqliteStore.ACTIVE_CHECKPOINT_STATUSES, updatedAt),
             statement -> statement.setString(1, sessionId), JdbcRunCheckpointRepository::map,
             "读取会话检查点失败: " + sessionId);
+    }
+
+    @Override
+    public Optional<RunCheckpoint> latestForSession(String sessionId) {
+        String updatedAt = SqliteStore.normalizedInstantSql("updated_at");
+        return store.queryOne("""
+            SELECT * FROM run_checkpoints WHERE session_id = ?
+            ORDER BY %s DESC LIMIT 1
+            """.formatted(updatedAt), statement -> statement.setString(1, sessionId), JdbcRunCheckpointRepository::map,
+            "读取会话最新检查点失败: " + sessionId);
     }
 
     @Override
@@ -156,6 +169,10 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
         statement.setString(11, includeLease ? text(checkpoint.leaseExpiresAt()) : null);
         statement.setString(12, text(checkpoint.heartbeatAt()));
         statement.setString(13, text(checkpoint.updatedAt()));
+        statement.setString(14, checkpoint.executionMode());
+        statement.setString(15, checkpoint.skill());
+        statement.setString(16, checkpoint.journalGroupId());
+        statement.setString(17, encodeTools(checkpoint.deferredTools()));
     }
 
     private static RunCheckpoint map(ResultSet rows) throws SQLException {
@@ -163,7 +180,71 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
             rows.getInt("step"), rows.getString("last_tool_call_id"), rows.getString("last_successful_step"),
             rows.getString("next_action"), rows.getString("workspace"), rows.getString("status"),
             rows.getString("owner"), instant(rows.getString("lease_expires_at")),
-            instant(rows.getString("heartbeat_at")), instant(rows.getString("updated_at")));
+            instant(rows.getString("heartbeat_at")), instant(rows.getString("updated_at")),
+            optionalString(rows, "execution_mode"), optionalString(rows, "skill"),
+            optionalString(rows, "journal_group_id"), decodeTools(optionalString(rows, "deferred_tools")));
+    }
+
+    private static String optionalString(ResultSet rows, String column) {
+        try {
+            return rows.getString(column);
+        } catch (SQLException ignored) {
+            return null;
+        }
+    }
+
+    private static String encodeTools(List<String> tools) {
+        if (tools == null || tools.isEmpty()) {
+            return "[]";
+        }
+        StringBuilder sb = new StringBuilder("[");
+        for (int i = 0; i < tools.size(); i++) {
+            if (i > 0) {
+                sb.append(',');
+            }
+            String value = tools.get(i).replace("\\", "\\\\").replace("\"", "\\\"");
+            sb.append('"').append(value).append('"');
+        }
+        return sb.append(']').toString();
+    }
+
+    private static List<String> decodeTools(String raw) {
+        if (raw == null || raw.isBlank() || "[]".equals(raw.strip())) {
+            return List.of();
+        }
+        String trimmed = raw.strip();
+        if (!trimmed.startsWith("[") || !trimmed.endsWith("]")) {
+            return List.of();
+        }
+        List<String> out = new ArrayList<>();
+        StringBuilder current = new StringBuilder();
+        boolean inString = false;
+        boolean escaped = false;
+        for (int i = 1; i < trimmed.length() - 1; i++) {
+            char ch = trimmed.charAt(i);
+            if (!inString) {
+                if (ch == '"') {
+                    inString = true;
+                    current.setLength(0);
+                }
+                continue;
+            }
+            if (escaped) {
+                current.append(ch);
+                escaped = false;
+            } else if (ch == '\\') {
+                escaped = true;
+            } else if (ch == '"') {
+                inString = false;
+                String item = current.toString().strip();
+                if (!item.isEmpty()) {
+                    out.add(item);
+                }
+            } else {
+                current.append(ch);
+            }
+        }
+        return List.copyOf(out);
     }
 
     private static Instant instant(String value) {

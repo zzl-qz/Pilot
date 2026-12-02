@@ -26,7 +26,9 @@ public final class InMemoryRunCheckpointRepository implements RunCheckpointRepos
         checkpoints.putIfAbsent(checkpoint.runId(),
             new RunCheckpoint(checkpoint.runId(), checkpoint.sessionId(), checkpoint.phase(), checkpoint.step(),
                 checkpoint.lastToolCallId(), checkpoint.lastSuccessfulStep(), checkpoint.nextAction(),
-                checkpoint.workspace(), checkpoint.status(), null, null, checkpoint.heartbeatAt(), at));
+                checkpoint.workspace(), checkpoint.status(), null, null, checkpoint.heartbeatAt(), at,
+                checkpoint.executionMode(), checkpoint.skill(), checkpoint.journalGroupId(),
+                checkpoint.deferredTools()));
         return claimLease(checkpoint.runId(), checkpoint.owner(), at, lease);
     }
 
@@ -39,6 +41,12 @@ public final class InMemoryRunCheckpointRepository implements RunCheckpointRepos
     public synchronized Optional<RunCheckpoint> activeForSession(String sessionId) {
         return checkpoints.values().stream().filter(checkpoint -> checkpoint.sessionId().equals(sessionId))
             .filter(RunCheckpoint::resumable).max(java.util.Comparator.comparing(RunCheckpoint::updatedAt));
+    }
+
+    @Override
+    public synchronized Optional<RunCheckpoint> latestForSession(String sessionId) {
+        return checkpoints.values().stream().filter(checkpoint -> checkpoint.sessionId().equals(sessionId))
+            .max(java.util.Comparator.comparing(RunCheckpoint::updatedAt));
     }
 
     @Override
@@ -61,7 +69,8 @@ public final class InMemoryRunCheckpointRepository implements RunCheckpointRepos
             new RunCheckpoint(checkpoint.runId(), checkpoint.sessionId(), checkpoint.phase(), checkpoint.step(),
                 checkpoint.lastToolCallId(), checkpoint.lastSuccessfulStep(), checkpoint.nextAction(),
                 checkpoint.workspace(), checkpoint.status(), owner, RunCheckpoint.leaseExpiry(at, lease),
-                checkpoint.heartbeatAt(), at));
+                checkpoint.heartbeatAt(), at, checkpoint.executionMode(), checkpoint.skill(),
+                checkpoint.journalGroupId(), checkpoint.deferredTools()));
         return true;
     }
 
@@ -85,7 +94,8 @@ public final class InMemoryRunCheckpointRepository implements RunCheckpointRepos
             new RunCheckpoint(checkpoint.runId(), checkpoint.sessionId(), checkpoint.phase(), checkpoint.step(),
                 checkpoint.lastToolCallId(), checkpoint.lastSuccessfulStep(), checkpoint.nextAction(),
                 checkpoint.workspace(), status == null ? RunCheckpoint.STATUS_COMPLETED : status, null, null,
-                checkpoint.heartbeatAt(), now == null ? Instant.now() : now));
+                checkpoint.heartbeatAt(), now == null ? Instant.now() : now, checkpoint.executionMode(),
+                checkpoint.skill(), checkpoint.journalGroupId(), checkpoint.deferredTools()));
     }
 
     @Override

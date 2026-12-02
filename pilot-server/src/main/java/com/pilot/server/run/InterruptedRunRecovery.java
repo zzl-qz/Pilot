@@ -52,10 +52,16 @@ public class InterruptedRunRecovery implements ApplicationRunner {
     private final RunStateTracker tracker;
     private final RecoveryReportService report;
     private RunRegistry registry;
+    private com.pilot.server.workspace.RunSnapshotService snapshots;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     void useRegistry(RunRegistry registry) {
         this.registry = registry;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    void useSnapshots(com.pilot.server.workspace.RunSnapshotService snapshots) {
+        this.snapshots = snapshots;
     }
 
     /** 兼容测试与无检查点场景。 */
@@ -83,7 +89,9 @@ public class InterruptedRunRecovery implements ApplicationRunner {
         Instant now = Instant.now();
         List<InterruptedRun> interrupted = runs.markInterrupted(now);
         Set<String> handled = new HashSet<>();
+        Set<String> interruptedRunIds = new HashSet<>();
         for (InterruptedRun run : interrupted) {
+            interruptedRunIds.add(run.runId());
             // 空白会话（从未发过消息）没有被中断的运行可言：给它补 run.failed 只会在界面上
             // 凭空造出一张「运行已中断 · 继续执行」的卡片，所以直接跳过，状态留原样。
             if (skippable(run.sessionId())) {
@@ -100,7 +108,25 @@ public class InterruptedRunRecovery implements ApplicationRunner {
             // 有检查点时用检查点里的 runId，界面才能把「继续」关联到同一次运行
             String runId =
                 tracker == null ? null : tracker.current(session.id()).map(RunCheckpoint::runId).orElse(null);
+            if (runId != null) {
+                interruptedRunIds.add(runId);
+            }
             closeSession(session.id(), runId == null ? "run_recovered-" + UUID.randomUUID() : runId);
+        }
+        if (tracker != null) {
+            for (RunCheckpoint checkpoint : tracker.resumable()) {
+                interruptedRunIds.add(checkpoint.runId());
+            }
+        }
+        if (snapshots != null && !interruptedRunIds.isEmpty()) {
+            try {
+                int converged = snapshots.recoverAllInterruptedRuns(interruptedRunIds);
+                if (converged > 0) {
+                    log.info("已收敛 {} 个崩溃中断运行的文件快照，检查点可继续回退", converged);
+                }
+            } catch (RuntimeException e) {
+                log.warn("崩溃中断快照收敛失败", e);
+            }
         }
         if (tracker == null || report == null) {
             return;
@@ -138,6 +164,12 @@ public class InterruptedRunRecovery implements ApplicationRunner {
                     continue;
                 }
                 String runId = checkpoint.map(RunCheckpoint::runId).orElse("run_recovered-" + UUID.randomUUID());
+                if (snapshots != null) {
+                    try {
+                        snapshots.recoverInterruptedRun(runId);
+                    } catch (RuntimeException ignored) {
+                    }
+                }
                 closeSession(session.id(), runId, "运行长时间没有心跳，已中断。进度已保存，可点「继续执行」接着跑。");
             }
         } catch (RuntimeException e) {
