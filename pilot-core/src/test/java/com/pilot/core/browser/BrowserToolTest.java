@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -409,6 +410,18 @@ class BrowserToolTest {
 
         assertEquals("ok", browser.execute(Map.of("action", "close")));
         assertFalse(backend.controlActive);
+    }
+
+    @Test
+    void computesNavigationTimeoutForForwardAndDynamicTimeoutForBatch() {
+        assertEquals(Duration.ofSeconds(45), BrowserTool.timeout("forward", Map.of()));
+        assertEquals(Duration.ofSeconds(30), BrowserTool.timeout("download", Map.of()));
+        assertEquals(Duration.ofSeconds(45),
+            BrowserTool.timeout("batch", Map.of("steps", List.of(Map.of(), Map.of()))));
+        assertEquals(Duration.ofSeconds(115),
+            BrowserTool.timeout("batch", Map.of("steps", Collections.nCopies(10, Map.of()))));
+        assertEquals(Duration.ofSeconds(300),
+            BrowserTool.timeout("batch", Map.of("steps", Collections.nCopies(50, Map.of()))));
     }
 
     @Test

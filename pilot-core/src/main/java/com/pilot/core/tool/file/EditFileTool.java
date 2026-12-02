@@ -1,7 +1,6 @@
 package com.pilot.core.tool.file;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
@@ -12,6 +11,7 @@ import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.WritesFiles;
+import com.pilot.core.util.FileTrees;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -49,17 +49,17 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             return guardError;
         }
         try {
-            String content;
+            EditableText.DecodedText decoded;
             ExactEditBatch.Applied applied;
             try {
-                content = EditableText.readForReplacement(file, rawPath);
-                applied = ExactEditBatch.apply(content, edits);
+                decoded = EditableText.readDecodedForReplacement(file, rawPath);
+                applied = ExactEditBatch.apply(decoded.text(), edits);
             } catch (IllegalArgumentException e) {
                 reads.invalidateDeliveredView(file);
                 return "ERROR: " + e.getMessage();
             }
             snapshots.beforeWrite(file);
-            Files.writeString(file, applied.content(), StandardCharsets.UTF_8);
+            FileTrees.writeAtomic(file, decoded.encode(applied.content()));
             snapshots.afterWrite(file);
             reads.observed(file);
             reads.noteWrite();

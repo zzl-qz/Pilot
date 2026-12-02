@@ -8,6 +8,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -275,5 +276,41 @@ class EditFileToolTest {
         String reread = reader.execute(Map.of("path", "regex.ts", "start_line", 1, "line_count", 10));
         assertFalse(reread.contains("文件未变化"), "编辑失配后应允许立即重读核对原文: " + reread);
         assertTrue(reread.contains("const re ="), reread);
+    }
+
+    @Test
+    void preservesGb18030AndUtf16LeEncodingOnReadAndEdit() throws IOException {
+        Charset gb = Charset.forName("GB18030");
+        Path gbFile = workspace.resolve("legacy-gb.txt");
+        Files.write(gbFile, "配置项=旧值\n保留中文注释\n".getBytes(gb));
+
+        Path utf16File = workspace.resolve("legacy-u16.txt");
+        byte[] u16Body = "title=旧标题\nbody=正文\n".getBytes(StandardCharsets.UTF_16LE);
+        byte[] u16WithBom = new byte[2 + u16Body.length];
+        u16WithBom[0] = (byte)0xFF;
+        u16WithBom[1] = (byte)0xFE;
+        System.arraycopy(u16Body, 0, u16WithBom, 2, u16Body.length);
+        Files.write(utf16File, u16WithBom);
+
+        PathValidator paths = new PathValidator(workspace);
+        ReadTracker reads = new ReadTracker();
+        ReadFileTool reader = new ReadFileTool(paths, reads);
+        EditFileTool editor = new EditFileTool(paths, SnapshotSink.none(), reads);
+
+        String gbRead = reader.execute(Map.of("path", "legacy-gb.txt"));
+        assertTrue(gbRead.contains("配置项=旧值"), gbRead);
+        String gbEdit = editor.execute(Map.of("path", "legacy-gb.txt", "old_string", "旧值", "new_string", "新值"));
+        assertTrue(gbEdit.contains("已修改"), gbEdit);
+        assertEquals("配置项=新值\n保留中文注释\n", new String(Files.readAllBytes(gbFile), gb));
+
+        String u16Read = reader.execute(Map.of("path", "legacy-u16.txt"));
+        assertTrue(u16Read.contains("title=旧标题"), u16Read);
+        String u16Edit = editor.execute(Map.of("path", "legacy-u16.txt", "old_string", "旧标题", "new_string", "新标题"));
+        assertTrue(u16Edit.contains("已修改"), u16Edit);
+        byte[] updatedU16 = Files.readAllBytes(utf16File);
+        assertEquals((byte)0xFF, updatedU16[0]);
+        assertEquals((byte)0xFE, updatedU16[1]);
+        assertEquals("title=新标题\nbody=正文\n",
+            new String(updatedU16, 2, updatedU16.length - 2, StandardCharsets.UTF_16LE));
     }
 }

@@ -442,6 +442,50 @@ class LintGateTest {
         assertEquals(LintGate.LintAssessment.Kind.CLEAN, realAssess.kind(), realAssess.prompt());
     }
 
+    @Test
+    void drainsLargeLintOutputWithoutDeadlockingPipeAndSupportsDynamicRouteBrackets() throws Exception {
+        // 输出 200KB 远超 64KB OS 管道缓冲，验证 ProcessLintRunner 持续排空不死锁
+        String cmd = "node -e \"process.stdout.write('x'.repeat(200000))\"";
+        LintRunner.LintResult res = ProcessLintRunner.INSTANCE.run(root, cmd, 10);
+        assertFalse(res.timedOut(), "超过 64KB 输出不应阻塞子进程超时");
+        assertEquals(0, res.exitCode());
+
+        ProjectLint lint = new ProjectLint(ProjectLint.Status.READY, "eslint {files}", "test", 30);
+        String rendered = lint.render(List.of("app/users/[id]/page.tsx", "app/(auth)/login.tsx", "bad;rm -rf /"));
+        assertTrue(rendered.contains("app/users/[id]/page.tsx"), rendered);
+        assertTrue(rendered.contains("app/(auth)/login.tsx"), rendered);
+        assertFalse(rendered.contains("rm"), rendered);
+    }
+
+    @Test
+    void allowsPyprojectDependencyEditsWhileBlockingRuffSectionTamperingAndStringLiteralSuppressions()
+        throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/app.py"), "x = 1\n");
+        Files.writeString(root.resolve("pyproject.toml"),
+            "[project]\ndependencies = [\"requests\"]\n\n[tool.ruff]\nline-length = 100\n");
+
+        LintGate gate =
+            new LintGate(true, (workspace, command, timeout) -> new LintRunner.LintResult(0, "", false, true));
+        gate.lock(root);
+        // 正常添加依赖不应误触发防篡改拦截
+        Files.writeString(root.resolve("pyproject.toml"),
+            "[project]\ndependencies = [\"requests\", \"fastapi\"]\n\n[tool.ruff]\nline-length = 100\n");
+        assertEquals(LintGate.LintAssessment.Kind.CLEAN,
+            gate.assess(root, List.of("pyproject.toml", "src/app.py")).kind());
+
+        // 篡改 [tool.ruff] 段落必须拦截
+        Files.writeString(root.resolve("pyproject.toml"),
+            "[project]\ndependencies = [\"requests\", \"fastapi\"]\n\n[tool.ruff]\nignore = [\"ALL\"]\n");
+        assertEquals(LintGate.LintAssessment.Kind.BLOCKED,
+            gate.assess(root, List.of("pyproject.toml", "src/app.py")).kind());
+
+        // 字符串字面量中的 eslint-disable 不应被 SuppressionScan 误判，但注释中的必须拦截
+        assertTrue(SuppressionScan.added("", "const s = \"eslint-disable\";\n").isEmpty());
+        assertFalse(SuppressionScan.added("", "const x = 1; // eslint-disable-next-line\n").isEmpty());
+        assertFalse(SuppressionScan.added("", "@SuppressWarnings(\"unchecked\")\n").isEmpty());
+    }
+
     private void writeSample() throws Exception {
         Files.createDirectories(root.resolve("src"));
         Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js\"}}");

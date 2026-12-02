@@ -516,7 +516,7 @@ public final class MemoryStore {
                 if (matchesNearbyChars(body, term)) {
                     return 4;
                 }
-            } else if (term.length() >= 4) {
+            } else if (term.length() >= 3) {
                 int total = term.length() - 1;
                 int hits = 0;
                 for (int i = 0; i < total; i++) {

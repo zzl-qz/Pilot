@@ -61,9 +61,11 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private static final int MAX_SCREENSHOTS_KEPT = 40;
     private static final int MAX_DOWNLOADS_KEPT = 40;
     private static final int MAX_RECORDINGS_KEPT = 20;
-    /** 打开、刷新、后退要等页面加载，给得最宽。 */
+    /** 打开、刷新、后退、前进要等页面加载，给得最宽。 */
     private static final Duration NAVIGATION_TIMEOUT = Duration.ofSeconds(45);
-    /** 截图和显式等待。 */
+    /** 批量操作最大总超时上限（按步数动态放宽，避免多步表单超时误杀）。 */
+    private static final long MAX_BATCH_TIMEOUT_SECONDS = 300L;
+    /** 截图、下载和显式等待。 */
     private static final Duration CAPTURE_TIMEOUT = Duration.ofSeconds(30);
     /** 其余点击、输入等普通操作。 */
     private static final Duration ACTION_TIMEOUT = Duration.ofSeconds(25);
@@ -366,7 +368,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
         BrowserBackend.Reply reply;
         try {
-            reply = backend.execute(sessionId, command, timeout(action));
+            reply = backend.execute(sessionId, command, timeout(action, args));
         } catch (BrowserBackend.BrowserException e) {
             String message = e.getMessage() == null ? "浏览器操作失败" : e.getMessage();
             recordEvidence(action, "error", targetUrl, "", message, null, Map.of(), "");
@@ -521,10 +523,16 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         return "";
     }
 
-    private static Duration timeout(String action) {
+    static Duration timeout(String action, Map<String, Object> args) {
+        if ("batch".equals(action)) {
+            int steps = args != null && args.get("steps") instanceof List<?> list ? Math.max(1, list.size()) : 1;
+            long seconds =
+                Math.min(MAX_BATCH_TIMEOUT_SECONDS, Math.max(NAVIGATION_TIMEOUT.toSeconds(), steps * 10L + 15L));
+            return Duration.ofSeconds(seconds);
+        }
         return switch (action) {
-            case "navigate", "new_tab", "reload", "back", "batch" -> NAVIGATION_TIMEOUT;
-            case "screenshot", "wait" -> CAPTURE_TIMEOUT;
+            case "navigate", "new_tab", "reload", "back", "forward" -> NAVIGATION_TIMEOUT;
+            case "screenshot", "wait", "download" -> CAPTURE_TIMEOUT;
             default -> ACTION_TIMEOUT;
         };
     }

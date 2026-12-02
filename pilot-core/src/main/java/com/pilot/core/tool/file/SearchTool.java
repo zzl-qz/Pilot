@@ -1,9 +1,9 @@
 package com.pilot.core.tool.file;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
@@ -29,7 +29,6 @@ import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
-import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 
 /**
@@ -130,11 +129,15 @@ public final class SearchTool implements Tool.ParallelReadOnly {
 
     private String executeFilesOnly(Path base, String patternText, Pattern pattern, String glob) {
         Map<String, Integer> counts = allowRipgrep ? runRipgrepCounts(base, patternText, glob) : null;
+        WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         if (counts == null) {
-            counts = fallbackCounts(base, pattern, glob);
+            FallbackCountsResult fallback = fallbackCounts(base, pattern, glob);
+            counts = fallback.counts();
+            fallbackStatus = fallback.status();
         }
         if (counts.isEmpty()) {
-            return "未找到匹配项: " + patternText;
+            return fallbackStatus.incomplete() ? "未找到匹配项: " + patternText + "\n… " + fallbackStatus.notice()
+                : "未找到匹配项: " + patternText;
         }
         List<Map.Entry<String, Integer>> sorted =
             counts.entrySet().stream().sorted(Comparator.<Map.Entry<String, Integer>>comparingInt(Map.Entry::getValue)
@@ -152,14 +155,20 @@ public final class SearchTool implements Tool.ParallelReadOnly {
         if (truncated) {
             out.append("\n… 结果已截断（共 ").append(sorted.size()).append(" 个文件，仅显示前 ").append(MAX_MATCHES).append(" 个）");
         }
+        if (fallbackStatus.incomplete()) {
+            out.append("\n… ").append(fallbackStatus.notice());
+        }
         return out.toString();
     }
 
     private String executeContent(Path base, String patternText, Pattern pattern, String glob, int contextLines) {
         int limit = contextLines > 0 ? MAX_CONTEXT_OUTPUT_LINES : MAX_MATCHES;
         List<String> matches = allowRipgrep ? runRipgrep(base, patternText, glob, contextLines, limit) : null;
+        WalkStatus fallbackStatus = WalkStatus.COMPLETE;
         if (matches == null) {
-            matches = fallback(base, pattern, glob, contextLines, limit);
+            FallbackMatchesResult fallback = fallback(base, pattern, glob, contextLines, limit);
+            matches = fallback.matches();
+            fallbackStatus = fallback.status();
         }
         boolean truncated = matches.size() > limit;
         if (truncated) {
@@ -169,10 +178,17 @@ public final class SearchTool implements Tool.ParallelReadOnly {
             }
         }
         if (matches.isEmpty()) {
-            return "未找到匹配项: " + patternText;
+            return fallbackStatus.incomplete() ? "未找到匹配项: " + patternText + "\n… " + fallbackStatus.notice()
+                : "未找到匹配项: " + patternText;
         }
-        String body = String.join("\n", matches);
-        return truncated ? body + "\n… 结果已截断（上限 " + limit + " 行）" : body;
+        StringBuilder body = new StringBuilder(String.join("\n", matches));
+        if (truncated) {
+            body.append("\n… 结果已截断（上限 ").append(limit).append(" 行）");
+        }
+        if (fallbackStatus.incomplete()) {
+            body.append("\n… ").append(fallbackStatus.notice());
+        }
+        return body.toString();
     }
 
     private Map<String, Integer> runRipgrepCounts(Path base, String regex, String glob) {
@@ -357,50 +373,60 @@ public final class SearchTool implements Tool.ParallelReadOnly {
         return true;
     }
 
-    private Map<String, Integer> fallbackCounts(Path base, Pattern pattern, String glob) {
+    private FallbackCountsResult fallbackCounts(Path base, Pattern pattern, String glob) {
         Map<String, Integer> counts = new LinkedHashMap<>();
-        walkFiles(base, glob, file -> {
+        WalkStatus status = walkFiles(base, glob, file -> {
             int count = countFileMatches(file, pattern);
             if (count > 0) {
                 counts.put(paths.display(file), count);
             }
             return false;
         });
-        return counts;
+        return new FallbackCountsResult(counts, status);
     }
 
     /**
-     * rg 不可用（或超时）时的兜底扫描。边遍历边匹配，到时间或文件预算即返回已有结果。
+     * rg 不可用（或超时）时的兜底扫描。边遍历边匹配，到时间或文件预算即返回已有结果并附截断提示。
      */
-    private List<String> fallback(Path base, Pattern pattern, String glob, int contextLines, int limit) {
+    private FallbackMatchesResult fallback(Path base, Pattern pattern, String glob, int contextLines, int limit) {
         ArrayList<String> matches = new ArrayList<>();
-        walkFiles(base, glob,
+        WalkStatus status = walkFiles(base, glob,
             file -> matches.size() > limit || searchFile(file, pattern, contextLines, limit, matches));
-        return matches;
+        return new FallbackMatchesResult(matches, status);
     }
 
     /** 遍历匹配 {@code glob} 与白名单的普通文件；{@code stopAfter} 返回 {@code true} 时立即终止遍历。 */
-    private void walkFiles(Path base, String glob, Predicate<Path> stopAfter) {
+    private WalkStatus walkFiles(Path base, String glob, Predicate<Path> stopAfter) {
+        Pattern compiledGlob = glob == null ? null : compileGlobSafe(glob);
+        boolean basenameOnly = glob != null && !glob.replace('\\', '/').contains("/");
         if (Files.isRegularFile(base)) {
-            if (glob == null || matchesGlob(base.getFileName().toString(), glob)) {
+            if (compiledGlob == null || compiledGlob.matcher(base.getFileName().toString()).matches()) {
                 stopAfter.test(base);
             }
-            return;
+            return WalkStatus.COMPLETE;
         }
+        IgnoreRules ignoreRules = IgnoreRules.load(paths.root());
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(FALLBACK_BUDGET_SECONDS);
         int[] seen = {0};
+        boolean[] timedOut = {false};
+        boolean[] capped = {false};
         try {
             Files.walkFileTree(base, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
-                    if (System.nanoTime() > deadline || seen[0] > FALLBACK_MAX_FILES) {
+                    if (System.nanoTime() > deadline) {
+                        timedOut[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (seen[0] > FALLBACK_MAX_FILES) {
+                        capped[0] = true;
                         return FileVisitResult.TERMINATE;
                     }
                     if (attributes.isSymbolicLink()) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     if (!dir.equals(base) && (SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())
-                        || !paths.allowsDirectory(dir))) {
+                        || !paths.allowsDirectory(dir) || ignoreRules.isIgnored(dir, true))) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
@@ -408,14 +434,23 @@ public final class SearchTool implements Tool.ParallelReadOnly {
 
                 @Override
                 public FileVisitResult visitFile(Path file, BasicFileAttributes attributes) {
-                    if (System.nanoTime() > deadline || seen[0]++ > FALLBACK_MAX_FILES) {
+                    if (System.nanoTime() > deadline) {
+                        timedOut[0] = true;
                         return FileVisitResult.TERMINATE;
                     }
-                    if (attributes.isSymbolicLink() || !paths.allows(file)) {
+                    if (seen[0]++ > FALLBACK_MAX_FILES) {
+                        capped[0] = true;
+                        return FileVisitResult.TERMINATE;
+                    }
+                    if (attributes.isSymbolicLink() || !paths.allows(file) || ignoreRules.isIgnored(file, false)) {
                         return FileVisitResult.CONTINUE;
                     }
-                    if (glob != null && !matchesGlob(base.relativize(file).toString().replace('\\', '/'), glob)) {
-                        return FileVisitResult.CONTINUE;
+                    if (compiledGlob != null) {
+                        String candidate = basenameOnly ? file.getFileName().toString()
+                            : base.relativize(file).toString().replace('\\', '/');
+                        if (!compiledGlob.matcher(candidate).matches()) {
+                            return FileVisitResult.CONTINUE;
+                        }
                     }
                     return stopAfter.test(file) ? FileVisitResult.TERMINATE : FileVisitResult.CONTINUE;
                 }
@@ -428,26 +463,200 @@ public final class SearchTool implements Tool.ParallelReadOnly {
         } catch (IOException ignored) {
             // 保留已扫描到的匹配结果
         }
+        if (timedOut[0]) {
+            return new WalkStatus(true, "兜底扫描已超时（" + FALLBACK_BUDGET_SECONDS + " 秒），结果可能不完整，请缩小 path 或 glob");
+        }
+        if (capped[0]) {
+            return new WalkStatus(true, "兜底扫描已达文件数上限（" + FALLBACK_MAX_FILES + " 个文件），结果可能不完整，请缩小 path 或 glob");
+        }
+        return WalkStatus.COMPLETE;
     }
 
-    private static boolean matchesGlob(String path, String glob) {
-        String normalized = glob.replace('\\', '/');
+    static boolean matchesGlob(String path, String glob) {
+        String normalizedPath = path.replace('\\', '/');
+        String normalizedGlob = glob.replace('\\', '/');
+        if (!normalizedGlob.contains("/")) {
+            int slash = normalizedPath.lastIndexOf('/');
+            normalizedPath = slash >= 0 ? normalizedPath.substring(slash + 1) : normalizedPath;
+        }
+        return compileGlob(normalizedGlob).matcher(normalizedPath).matches();
+    }
+
+    private static Pattern compileGlobSafe(String glob) {
+        try {
+            return compileGlob(glob);
+        } catch (IllegalArgumentException ignored) {
+            return Pattern.compile("^" + Pattern.quote(glob) + "$");
+        }
+    }
+
+    /** 跨平台 glob 编译：支持零层或多层递归通配符（双星号斜杠）、单层星号、问号、花括号分组与字符类。 */
+    static Pattern compileGlob(String glob) {
+        String normalized = glob == null ? "" : glob.replace('\\', '/');
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
         StringBuilder regex = new StringBuilder("^");
+        int braceDepth = 0;
         for (int i = 0; i < normalized.length(); i++) {
             char ch = normalized.charAt(i);
             if (ch == '*') {
-                regex.append("[^/]*");
+                if (i + 1 < normalized.length() && normalized.charAt(i + 1) == '*') {
+                    i++;
+                    if (i + 1 < normalized.length() && normalized.charAt(i + 1) == '/') {
+                        i++;
+                        regex.append("(?:.*/)?");
+                    } else {
+                        regex.append(".*");
+                    }
+                } else {
+                    regex.append("[^/]*");
+                }
             } else if (ch == '?') {
                 regex.append("[^/]");
+            } else if (ch == '{') {
+                braceDepth++;
+                regex.append("(?:");
+            } else if (ch == '}') {
+                if (braceDepth == 0) {
+                    throw new IllegalArgumentException("未匹配的 '}'");
+                }
+                braceDepth--;
+                regex.append(')');
+            } else if (ch == ',' && braceDepth > 0) {
+                regex.append('|');
+            } else if (ch == '[') {
+                int close = normalized.indexOf(']', i + 1);
+                if (close < 0) {
+                    throw new IllegalArgumentException("未闭合的字符类 '['");
+                }
+                String content = normalized.substring(i + 1, close);
+                regex.append('[');
+                if (content.startsWith("!") || content.startsWith("^")) {
+                    regex.append('^');
+                    content = content.substring(1);
+                }
+                regex.append(content.replace("\\", "\\\\"));
+                regex.append(']');
+                i = close;
+            } else if (ch == '/' && i + 3 == normalized.length() && normalized.endsWith("/**")) {
+                regex.append("(?:/.*)?");
+                i += 2;
             } else {
                 regex.append(Pattern.quote(String.valueOf(ch)));
             }
         }
-        regex.append('$');
-        if (!normalized.contains("/")) {
-            path = Path.of(path).getFileName().toString();
+        if (braceDepth != 0) {
+            throw new IllegalArgumentException("未闭合的 '{'");
         }
-        return path.matches(regex.toString());
+        regex.append('$');
+        return Pattern.compile(regex.toString());
+    }
+
+    /** 轻量级 {@code .gitignore}/{@code .ignore} 规则匹配器（供 {@link GlobFilesTool} 与无 rg 兜底扫描复用）。 */
+    static final class IgnoreRules {
+        private static final IgnoreRules EMPTY = new IgnoreRules(null, List.of());
+
+        private record Rule(boolean negated, boolean dirOnly, boolean anchored, Pattern pattern) {
+            boolean matches(String relativePath, String basename, boolean directory) {
+                if (dirOnly && !directory) {
+                    return false;
+                }
+                if (anchored) {
+                    return pattern.matcher(relativePath).matches();
+                }
+                return pattern.matcher(basename).matches() || pattern.matcher(relativePath).matches();
+            }
+        }
+
+        private final Path root;
+        private final List<Rule> rules;
+
+        private IgnoreRules(Path root, List<Rule> rules) {
+            this.root = root;
+            this.rules = rules;
+        }
+
+        static IgnoreRules load(Path root) {
+            if (root == null || !Files.isDirectory(root)) {
+                return EMPTY;
+            }
+            List<Rule> parsed = new ArrayList<>();
+            for (String fileName : List.of(".gitignore", ".ignore")) {
+                Path file = root.resolve(fileName);
+                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                try {
+                    if (Files.size(file) > 256 * 1024) {
+                        continue;
+                    }
+                    String text = EditableText.decode(Files.readAllBytes(file)).text();
+                    for (String rawLine : text.lines().toList()) {
+                        Rule rule = parseLine(rawLine);
+                        if (rule != null) {
+                            parsed.add(rule);
+                        }
+                    }
+                } catch (IOException ignored) {
+                    // 忽略不可读的 ignore 文件
+                }
+            }
+            return parsed.isEmpty() ? EMPTY : new IgnoreRules(root.toAbsolutePath().normalize(), List.copyOf(parsed));
+        }
+
+        private static Rule parseLine(String rawLine) {
+            if (rawLine == null) {
+                return null;
+            }
+            String line = rawLine.strip();
+            if (line.isEmpty() || line.startsWith("#")) {
+                return null;
+            }
+            boolean negated = false;
+            if (line.startsWith("!")) {
+                negated = true;
+                line = line.substring(1).strip();
+            }
+            if (line.isEmpty()) {
+                return null;
+            }
+            boolean dirOnly = line.endsWith("/");
+            if (dirOnly) {
+                line = line.substring(0, line.length() - 1);
+            }
+            if (line.isEmpty()) {
+                return null;
+            }
+            boolean anchored = line.startsWith("/") || line.contains("/");
+            if (line.startsWith("/")) {
+                line = line.substring(1);
+            }
+            try {
+                return new Rule(negated, dirOnly, anchored, compileGlob(line));
+            } catch (IllegalArgumentException ignored) {
+                return null;
+            }
+        }
+
+        boolean isIgnored(Path candidate, boolean directory) {
+            if (root == null || rules.isEmpty() || candidate == null) {
+                return false;
+            }
+            Path normalized = candidate.toAbsolutePath().normalize();
+            if (!normalized.startsWith(root) || normalized.equals(root)) {
+                return false;
+            }
+            String relative = root.relativize(normalized).toString().replace('\\', '/');
+            String basename = normalized.getFileName().toString();
+            boolean ignored = false;
+            for (Rule rule : rules) {
+                if (rule.matches(relative, basename, directory)) {
+                    ignored = !rule.negated();
+                }
+            }
+            return ignored;
+        }
     }
 
     private static String[] readTextLines(Path file) {
@@ -456,10 +665,10 @@ public final class SearchTool implements Tool.ParallelReadOnly {
                 return null;
             }
             byte[] bytes = Files.readAllBytes(file);
-            if (Texts.isBinary(bytes)) {
+            if (EditableText.isBinary(bytes)) {
                 return null;
             }
-            return new String(bytes, StandardCharsets.UTF_8).split("\\R", -1);
+            return EditableText.decode(bytes).text().split("\\R", -1);
         } catch (IOException ignored) {
             return null;
         }
@@ -602,5 +811,15 @@ public final class SearchTool implements Tool.ParallelReadOnly {
     }
 
     private record ParsedRgLine(String file, String lineNumber, String content, boolean context) {
+    }
+
+    private record WalkStatus(boolean incomplete, String notice) {
+        private static final WalkStatus COMPLETE = new WalkStatus(false, "");
+    }
+
+    private record FallbackCountsResult(Map<String, Integer> counts, WalkStatus status) {
+    }
+
+    private record FallbackMatchesResult(List<String> matches, WalkStatus status) {
     }
 }

@@ -46,7 +46,7 @@ public final class ProcessLintRunner implements LintRunner {
         try {
             boolean finished = process.waitFor(Math.max(1, timeoutSeconds), TimeUnit.SECONDS);
             if (!finished) {
-                process.destroyForcibly();
+                ProcessSupport.terminate(process);
                 reader.join(1_000);
                 return new LintResult(-1, clip(decode(output)), true, true);
             }
@@ -54,7 +54,7 @@ public final class ProcessLintRunner implements LintRunner {
             return new LintResult(process.exitValue(), clip(decode(output)), false, true);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
-            process.destroyForcibly();
+            ProcessSupport.terminate(process);
             return LintResult.failedToStart("lint 被中断");
         }
     }
@@ -108,8 +108,12 @@ public final class ProcessLintRunner implements LintRunner {
         try {
             byte[] buf = new byte[4096];
             int n;
-            while ((n = input.read(buf)) >= 0 && output.size() < MAX_OUTPUT_BYTES) {
-                output.write(buf, 0, Math.min(n, MAX_OUTPUT_BYTES - output.size()));
+            // 输出超限时仍必须持续读空子进程管道，防止子进程在写满 64KB OS 管道缓冲区后永久死锁。
+            while ((n = input.read(buf)) >= 0) {
+                int remaining = MAX_OUTPUT_BYTES - output.size();
+                if (remaining > 0) {
+                    output.write(buf, 0, Math.min(n, remaining));
+                }
             }
         } catch (Exception ignored) {
             // 进程被超时杀掉时读端会断，输出保留已经拿到的部分

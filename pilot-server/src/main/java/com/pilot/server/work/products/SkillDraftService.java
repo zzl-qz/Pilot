@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.NoSuchElementException;
 import java.util.Objects;
 
@@ -274,8 +275,38 @@ public class SkillDraftService {
         }
     }
 
-    private static String content(String name, String description, String body) {
-        return "---\nname: " + name + "\ndescription: " + description + "\n---\n\n" + body + "\n";
+    static String content(String name, String description, String body) {
+        return "---\nname: " + yamlScalar(name) + "\ndescription: " + yamlScalar(description) + "\n---\n\n" + body
+            + "\n";
+    }
+
+    static String yamlScalar(String value) {
+        String text = value == null ? "" : value;
+        if (isSafePlainYamlScalar(text)) {
+            return text;
+        }
+        String escaped = text.replace("\\", "\\\\").replace("\"", "\\\"").replace("\t", "\\t");
+        return "\"" + escaped + "\"";
+    }
+
+    private static boolean isSafePlainYamlScalar(String text) {
+        if (text.isEmpty() || text.startsWith(" ") || text.endsWith(" ") || text.startsWith("-")
+            || text.startsWith("?")) {
+            return false;
+        }
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (List.of("true", "false", "null", "yes", "no", "on", "off", "~").contains(lower)) {
+            return false;
+        }
+        for (int i = 0; i < text.length(); i++) {
+            char ch = text.charAt(i);
+            if (ch < 0x20 || ch == ':' || ch == '#' || ch == '[' || ch == ']' || ch == '{' || ch == '}' || ch == ','
+                || ch == '&' || ch == '*' || ch == '!' || ch == '|' || ch == '>' || ch == '\'' || ch == '"' || ch == '%'
+                || ch == '@' || ch == '`' || ch == '\\') {
+                return false;
+            }
+        }
+        return true;
     }
 
     private static String hash(String content) {

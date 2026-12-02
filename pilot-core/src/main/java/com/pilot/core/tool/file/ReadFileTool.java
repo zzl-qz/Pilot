@@ -3,7 +3,7 @@ package com.pilot.core.tool.file;
 import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -186,25 +186,26 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
 
     private static boolean looksBinary(Path file) throws IOException {
         try (InputStream in = Files.newInputStream(file)) {
-            return Texts.isBinary(in.readNBytes(Texts.BINARY_SAMPLE_BYTES));
+            return EditableText.isBinary(in.readNBytes(Texts.BINARY_SAMPLE_BYTES));
         }
     }
 
     private static ReadResult readSlice(Path file, int startLine, int lineCount) throws IOException {
+        Charset charset = EditableText.detectCharset(file);
         if (startLine < 0) {
-            int total = countLines(file);
+            int total = countLines(file, charset);
             if (total == 0) {
                 return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
             }
             long resolved = (long)total + startLine + 1;
             boolean clamped = resolved < 1;
             int start = clamped ? 1 : (int)resolved;
-            List<String> lines = collect(file, start, lineCount);
+            List<String> lines = collect(file, charset, start, lineCount);
             String clampNote = clamped ? "（负向起点超出文件开头，已从第 1 行读起）" : "";
             int end = lines.isEmpty() ? 0 : start + lines.size() - 1;
             return new ReadResult(render(start, lines, total, "", clampNote), !lines.isEmpty(), start, end, total);
         }
-        Slice slice = scanSlice(file, startLine, lineCount);
+        Slice slice = scanSlice(file, charset, startLine, lineCount);
         if (slice.total == 0) {
             return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
         }
@@ -216,8 +217,8 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
         return new ReadResult(render(startLine, slice.lines, slice.total, "", ""), true, startLine, end, slice.total);
     }
 
-    private static Slice scanSlice(Path file, int startLine, int lineCount) throws IOException {
-        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+    private static Slice scanSlice(Path file, Charset charset, int startLine, int lineCount) throws IOException {
+        try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
             Scan scan = new Scan(reader);
             List<String> window = new ArrayList<>();
             int seen = 0;
@@ -228,15 +229,16 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
                 }
                 seen++;
                 if (seen >= startLine && window.size() < lineCount) {
-                    window.add(chunk.display());
+                    String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
+                    window.add(line);
                 }
             }
             return new Slice(window, seen);
         }
     }
 
-    private static int countLines(Path file) throws IOException {
-        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+    private static int countLines(Path file, Charset charset) throws IOException {
+        try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
             Scan scan = new Scan(reader);
             int seen = 0;
             while (scan.readLine() != null) {
@@ -246,8 +248,8 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
         }
     }
 
-    private static List<String> collect(Path file, int startLine, int lineCount) throws IOException {
-        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+    private static List<String> collect(Path file, Charset charset, int startLine, int lineCount) throws IOException {
+        try (BufferedReader reader = Files.newBufferedReader(file, charset)) {
             Scan scan = new Scan(reader);
             List<String> window = new ArrayList<>();
             int seen = 0;
@@ -258,11 +260,16 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
                 }
                 seen++;
                 if (seen >= startLine) {
-                    window.add(chunk.display());
+                    String line = seen == 1 ? stripLeadingBom(chunk.display()) : chunk.display();
+                    window.add(line);
                 }
             }
             return window;
         }
+    }
+
+    private static String stripLeadingBom(String line) {
+        return line.startsWith("\uFEFF") ? line.substring(1) : line;
     }
 
     private static String render(int startLine, List<String> lines, int total, String blockNote, String afterTotal) {

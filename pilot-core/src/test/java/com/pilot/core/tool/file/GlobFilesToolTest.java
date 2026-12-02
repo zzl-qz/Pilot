@@ -91,4 +91,26 @@ class GlobFilesToolTest {
         assertTrue(result.contains("src/open/A.java"), result);
         assertFalse(result.contains("secret"), result);
     }
+
+    @Test
+    void matchesZeroDirectoryDoubleStarAndRespectsGitignore() throws IOException {
+        file("src/Top.java", 2_000);
+        file("src/nested/Deep.java", 1_000);
+        file("ignored.log", 3_000);
+        file("keep.log", 4_000);
+        file("gen/out.java", 5_000);
+        Files.writeString(workspace.resolve(".gitignore"), "*.log\n!keep.log\ngen/\n");
+
+        GlobFilesTool tool = new GlobFilesTool(new PathValidator(workspace));
+        String javaHits = tool.execute(Map.of("pattern", "src/**/Top.java"));
+        assertTrue(javaHits.contains("src/Top.java"), javaHits);
+
+        String allJava = tool.execute(Map.of("pattern", "**/*.java"));
+        assertTrue(allJava.contains("src/Top.java") && allJava.contains("src/nested/Deep.java"), allJava);
+        assertFalse(allJava.contains("gen/out.java"), allJava);
+
+        String logs = tool.execute(Map.of("pattern", "**/*.log"));
+        assertTrue(logs.contains("keep.log"), logs);
+        assertFalse(logs.contains("ignored.log"), logs);
+    }
 }

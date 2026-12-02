@@ -6,10 +6,14 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.nio.file.attribute.FileTime;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.permission.PermissionRules;
@@ -24,6 +28,11 @@ final class ProjectRuleLoader {
     /** 记忆与约定是两种内容：记忆是沉淀事实，预算独立，避免互相挤占。 */
     private static final List<String> MEMORY_NAMES = List.of("MEMORY.md");
     private static final int MAX_MEMORY_CHARS = 4_000;
+    private static final int MAX_CACHED_RULES = 256;
+    private static final ConcurrentHashMap<Path, CachedRule> RULE_CACHE = new ConcurrentHashMap<>();
+
+    private record CachedRule(FileTime modified, long size, String content, List<String> globs) {
+    }
 
     private ProjectRuleLoader() {
     }
@@ -65,12 +74,11 @@ final class ProjectRuleLoader {
         int total = 0;
         try (var files = Files.list(dir)) {
             for (Path file : files.filter(path -> path.getFileName().toString().endsWith(".md")).sorted().toList()) {
-                String content = readLimited(file, 4_000);
-                if (content.isEmpty()) {
+                CachedRule rule = loadScopedRule(file);
+                if (rule == null || rule.content().isEmpty()) {
                     continue;
                 }
-                String globs = globs(content);
-                boolean matched = globs.isEmpty() ? !matchedOnly : matches(globs, touched);
+                boolean matched = rule.globs().isEmpty() ? !matchedOnly : matches(rule.globs(), touched);
                 if (!matched) {
                     continue;
                 }
@@ -79,6 +87,7 @@ final class ProjectRuleLoader {
                     break;
                 }
                 int room = Math.min(4_000, 12_000 - total);
+                String content = rule.content();
                 String body = content.length() > room ? content.substring(0, room) + "\n…（规则文件过长，已截断）" : content;
                 out.append("\n\n").append(body);
                 total += body.length();
@@ -87,6 +96,31 @@ final class ProjectRuleLoader {
             return "";
         }
         return out.toString().strip();
+    }
+
+    private static CachedRule loadScopedRule(Path file) {
+        Path normalized = file.toAbsolutePath().normalize();
+        BasicFileAttributes attrs;
+        try {
+            attrs = Files.readAttributes(normalized, BasicFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        } catch (IOException ignored) {
+            RULE_CACHE.remove(normalized);
+            return null;
+        }
+        if (!attrs.isRegularFile()) {
+            return null;
+        }
+        CachedRule cached = RULE_CACHE.get(normalized);
+        if (cached != null && cached.size() == attrs.size() && cached.modified().equals(attrs.lastModifiedTime())) {
+            return cached;
+        }
+        String content = readLimited(normalized, 4_000);
+        CachedRule fresh = new CachedRule(attrs.lastModifiedTime(), attrs.size(), content, parseGlobs(content));
+        if (RULE_CACHE.size() >= MAX_CACHED_RULES) {
+            RULE_CACHE.clear();
+        }
+        RULE_CACHE.put(normalized, fresh);
+        return fresh;
     }
 
     private static String join(String base, String extra) {
@@ -99,22 +133,100 @@ final class ProjectRuleLoader {
         return base + "\n\n" + extra;
     }
 
-    private static String globs(String content) {
+    /**
+     * 解析规则文件的路径作用域：支持标准 YAML frontmatter（{@code --- ... ---} 内的 {@code globs:} / {@code paths:}，
+     * 含引号、逗号分隔、行内数组 {@code [...]} 与多行列表 {@code - "..."}）以及兼容旧版顶行 {@code globs: ...}。
+     */
+    static List<String> parseGlobs(String content) {
+        if (content == null || content.isBlank()) {
+            return List.of();
+        }
         String normalized = content.replace("\r\n", "\n").replace('\r', '\n');
-        for (String line : normalized.split("\n", 4)) {
-            String stripped = line.strip();
-            if (stripped.startsWith("globs:")) {
-                return stripped.substring("globs:".length()).strip();
+        if (normalized.startsWith("\uFEFF")) {
+            normalized = normalized.substring(1);
+        }
+        String[] lines = normalized.split("\n", -1);
+        int start = 0;
+        int end = Math.min(lines.length, 6);
+        if (lines.length >= 2 && "---".equals(lines[0].strip())) {
+            int closing = -1;
+            for (int i = 1; i < lines.length; i++) {
+                String s = lines[i].strip();
+                if ("---".equals(s) || "...".equals(s)) {
+                    closing = i;
+                    break;
+                }
+            }
+            if (closing > 1) {
+                start = 1;
+                end = closing;
             }
         }
-        return "";
+        List<String> patterns = new ArrayList<>();
+        boolean readingList = false;
+        for (int i = start; i < end; i++) {
+            String rawLine = lines[i];
+            String stripped = rawLine.strip();
+            if (stripped.isEmpty() || stripped.startsWith("#")) {
+                continue;
+            }
+            if (readingList) {
+                if (stripped.startsWith("-")) {
+                    String item = stripQuotes(stripped.substring(1).strip());
+                    if (!item.isEmpty()) {
+                        patterns.add(item);
+                    }
+                    continue;
+                }
+                if (rawLine.startsWith(" ") || rawLine.startsWith("\t")) {
+                    continue;
+                }
+                readingList = false;
+            }
+            String lower = stripped.toLowerCase(Locale.ROOT);
+            String value = null;
+            if (lower.startsWith("globs:")) {
+                value = stripped.substring("globs:".length()).strip();
+            } else if (lower.startsWith("paths:")) {
+                value = stripped.substring("paths:".length()).strip();
+            }
+            if (value == null) {
+                continue;
+            }
+            if (value.isEmpty()) {
+                readingList = true;
+                continue;
+            }
+            if (value.startsWith("[") && value.endsWith("]")) {
+                value = value.substring(1, value.length() - 1).strip();
+            }
+            for (String part : value.split(",")) {
+                String cleaned = stripQuotes(part.strip());
+                if (!cleaned.isEmpty()) {
+                    patterns.add(cleaned);
+                }
+            }
+        }
+        return List.copyOf(patterns);
     }
 
-    private static boolean matches(String globs, List<String> touched) {
+    private static String stripQuotes(String value) {
+        if (value == null || value.length() < 2) {
+            return value == null ? "" : value;
+        }
+        char first = value.charAt(0);
+        char last = value.charAt(value.length() - 1);
+        if ((first == '"' && last == '"') || (first == '\'' && last == '\'')) {
+            return value.substring(1, value.length() - 1).strip();
+        }
+        return value;
+    }
+
+    private static boolean matches(List<String> globs, List<String> touched) {
         if (touched == null || touched.isEmpty()) {
             return false;
         }
-        for (String glob : globs.split(",")) {
+        for (String glob : globs) {
             String pattern = glob.strip().replace('\\', '/');
             if (pattern.isEmpty()) {
                 continue;

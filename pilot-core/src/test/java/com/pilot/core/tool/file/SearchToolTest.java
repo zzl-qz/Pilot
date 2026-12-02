@@ -157,6 +157,22 @@ class SearchToolTest {
     }
 
     @Test
+    void fallbackSupportsDoubleStarGlobAndGitignore() throws IOException {
+        Files.createDirectories(workspace.resolve("src/sub"));
+        Files.writeString(workspace.resolve("src/sub/Deep.java"), "needle-token\n");
+        Files.createDirectories(workspace.resolve("generated"));
+        Files.writeString(workspace.resolve("generated/Skip.java"), "needle-token\n");
+        Files.writeString(workspace.resolve(".gitignore"), "generated/\n");
+
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), null, false);
+        String result = fallback.execute(Map.of("pattern", "needle-token", "glob", "src/**/*.java"));
+        assertTrue(result.contains("src/sub/Deep.java:1: needle-token"), result);
+        assertFalse(result.contains("generated/Skip.java"), result);
+        assertTrue(SearchTool.matchesGlob("src/App.java", "src/**/*.java"));
+        assertTrue(SearchTool.matchesGlob("src/a/b/App.ts", "src/**/*.{ts,tsx}"));
+    }
+
+    @Test
     void rejectsInvalidOptionalParameters() {
         assertTrue(tool.execute(Map.of("pattern", "alpha", "files_only", "maybe")).startsWith("ERROR:"));
         assertTrue(tool.execute(Map.of("pattern", "alpha", "context_lines", -1)).startsWith("ERROR:"));

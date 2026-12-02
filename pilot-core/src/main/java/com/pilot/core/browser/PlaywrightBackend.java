@@ -51,6 +51,8 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     private static final Duration START_TIMEOUT = Duration.ofSeconds(15);
     /** 关页面只是尽力而为，等太久没意义。 */
     private static final Duration CLOSE_TIMEOUT = Duration.ofSeconds(5);
+    /** 单会话超时后探测共享 sidecar 存活的轻量心跳上限。 */
+    private static final Duration PING_TIMEOUT = Duration.ofSeconds(3);
     /** 开关画面镜像、把页面切到前台这类轻量指令的等待上限。 */
     private static final Duration PAGE_SIGNAL_TIMEOUT = Duration.ofSeconds(10);
     private static final long REPROBE_INTERVAL_MS = 60_000L;
@@ -423,6 +425,11 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     }
 
     private JsonNode request(String sessionId, String op, Map<String, Object> arguments, Duration timeout) {
+        return request(sessionId, op, arguments, timeout, true);
+    }
+
+    private JsonNode request(String sessionId, String op, Map<String, Object> arguments, Duration timeout,
+        boolean isolateTimeout) {
         long id = ids.getAndIncrement();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         pending.put(id, future);
@@ -446,7 +453,15 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
             }
             return reply;
         } catch (TimeoutException e) {
-            // 超时后 sidecar 的状态不可信：直接重置，下次调用重新拉起。
+            pending.remove(id);
+            if (isolateTimeout && sessionId != null && !"ping".equals(op) && !"probe".equals(op) && !"close".equals(op)
+                && isSidecarHealthy()) {
+                // sidecar 事件循环仍健康：仅中止超时会话，不杀死共享 Chromium，保护其他并行会话的页面状态。
+                closeSessionQuietly(sessionId);
+                throw new BrowserException(
+                    "浏览器操作超过 " + timeout.toSeconds() + " 秒没有响应，已重置当前会话页面（其他会话不受影响）；请重新 navigate 后再试。");
+            }
+            // sidecar 本身无响应或全局握手超时：整进程重置，下次调用重新拉起。
             stopProcess();
             throw new BrowserException("浏览器操作超过 " + timeout.toSeconds() + " 秒没有响应，已重置浏览器；页面状态已丢失，请重新 navigate 后再试。");
         } catch (InterruptedException e) {
@@ -460,6 +475,28 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
             throw new BrowserException("无法与浏览器进程通信：" + e.getMessage());
         } finally {
             pending.remove(id);
+        }
+    }
+
+    private boolean isSidecarHealthy() {
+        synchronized (lifecycle) {
+            if (process == null || !process.isAlive()) {
+                return false;
+            }
+        }
+        try {
+            request(null, "ping", Map.of(), PING_TIMEOUT, false);
+            return true;
+        } catch (BrowserException ignored) {
+            return false;
+        }
+    }
+
+    private void closeSessionQuietly(String sessionId) {
+        try {
+            request(sessionId, "close", Map.of(), CLOSE_TIMEOUT, false);
+        } catch (BrowserException ignored) {
+            // 会话关闭失败不覆盖原始超时错误
         }
     }
 

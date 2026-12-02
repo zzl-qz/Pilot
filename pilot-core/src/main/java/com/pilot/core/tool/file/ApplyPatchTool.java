@@ -26,6 +26,7 @@ import com.pilot.core.tool.file.PatchParser.Hunk;
 import com.pilot.core.tool.file.PatchParser.Kind;
 import com.pilot.core.tool.file.PatchParser.Line;
 import com.pilot.core.tool.file.PatchParser.Operation;
+import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 
@@ -96,17 +97,23 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
         }
 
         List<String> applied = new ArrayList<>();
+        List<AppliedStep> committed = new ArrayList<>();
         Set<String> changed = new LinkedHashSet<>();
         try {
             for (Planned step : plan) {
-                write(step);
+                committed.add(write(step));
                 applied.add(step.summary());
                 changed.addAll(step.changed());
             }
         } catch (IOException | RuntimeException e) {
+            List<String> rollbackErrors = rollback(committed);
+            if (rollbackErrors.isEmpty()) {
+                return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。已自动回滚本次补丁的全部已写步骤，工作区文件已恢复原状。", List.of(),
+                    List.of());
+            }
             String done = applied.isEmpty() ? "没有文件被修改" : "已写入：" + String.join("；", applied);
-            return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。" + done + "。请 read_file 核对当前状态后再继续。",
-                List.copyOf(changed), List.of());
+            return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。" + done + "；部分回滚失败（"
+                + String.join("；", rollbackErrors) + "）。请 read_file 核对当前状态后再继续。", List.copyOf(changed), List.of());
         }
         String text = "已应用补丁（" + plan.size() + " 个文件）：\n" + String.join("\n", applied);
         return new ToolResult(text, List.copyOf(changed), List.of());
@@ -130,8 +137,11 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
         }
     }
 
-    private record Planned(Kind kind, Path file, Path target, String before, String content, String summary,
+    private record Planned(Kind kind, Path file, Path target, byte[] originalBytes, byte[] encodedBytes, String summary,
         List<String> changed) {
+    }
+
+    private record AppliedStep(Kind kind, Path file, Path target, byte[] originalBytes) {
     }
 
     private List<Planned> plan(List<Operation> operations) throws IOException {
@@ -149,13 +159,14 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
                         throw new PatchException("文件已存在: " + shown + "，修改请用 Update File");
                     }
                     String content = String.join("\n", op.addLines()) + (op.addLines().isEmpty() ? "" : "\n");
-                    plan.add(new Planned(Kind.ADD, file, null, null, content,
+                    plan.add(new Planned(Kind.ADD, file, null, null, content.getBytes(StandardCharsets.UTF_8),
                         "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown)));
                 }
                 case DELETE -> {
                     requireExistingFile(file, shown);
                     requireObserved(file, shown);
-                    plan.add(new Planned(Kind.DELETE, file, null, null, null, "删除 " + shown, List.of(shown)));
+                    plan.add(new Planned(Kind.DELETE, file, null, Files.readAllBytes(file), null, "删除 " + shown,
+                        List.of(shown)));
                 }
                 case UPDATE -> {
                     Planned update = planUpdate(op, file, shown);
@@ -173,10 +184,11 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
     private Planned planUpdate(Operation op, Path file, String shown) throws IOException {
         requireExistingFile(file, shown);
         requireObserved(file, shown);
-        String content = EditableText.readForPatch(file, shown);
+        EditableText.DecodedText decoded = EditableText.readDecodedForPatch(file, shown);
+        byte[] originalBytes = Files.readAllBytes(file);
         PatchedText updated;
         try {
-            updated = applyHunks(content, op.hunks(), shown);
+            updated = applyHunks(decoded.text(), op.hunks(), shown);
         } catch (PatchException e) {
             reads.invalidateDeliveredView(file);
             throw e;
@@ -196,7 +208,8 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
         String rangeNote = updated.lineRanges().isEmpty() ? "" : "，" + String.join(", ", updated.lineRanges());
         String summary = (moved ? "重命名 " + shown + " → " + targetShown : "修改 " + shown) + "（+" + updated.added() + " -"
             + updated.removed() + rangeNote + "）";
-        return new Planned(Kind.UPDATE, file, moved ? target : null, content, updated.text(), summary, changed);
+        return new Planned(Kind.UPDATE, file, moved ? target : null, originalBytes, decoded.encode(updated.text()),
+            summary, changed);
     }
 
     private static final java.util.regex.Pattern UNIFIED_HEADER =
@@ -369,44 +382,105 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
 
     // ---- 落盘 ----
 
-    private void write(Planned step) throws IOException {
+    private AppliedStep write(Planned step) throws IOException {
         switch (step.kind()) {
             case ADD -> {
                 Files.createDirectories(step.file().getParent());
                 snapshots.beforeWrite(step.file());
-                Files.writeString(step.file(), step.content(), StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW,
-                    StandardOpenOption.WRITE);
+                boolean created = false;
+                try (var out =
+                    Files.newOutputStream(step.file(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                    created = true;
+                    out.write(step.encodedBytes());
+                } catch (IOException e) {
+                    if (created) {
+                        Files.deleteIfExists(step.file());
+                    }
+                    throw e;
+                }
                 snapshots.afterWrite(step.file());
                 reads.observed(step.file());
                 reads.noteWrite();
+                return new AppliedStep(Kind.ADD, step.file(), null, null);
             }
             case DELETE -> {
                 snapshots.beforeWrite(step.file());
                 Files.delete(step.file());
                 snapshots.afterWrite(step.file());
                 reads.noteWrite();
+                return new AppliedStep(Kind.DELETE, step.file(), null, step.originalBytes());
             }
             case UPDATE -> {
                 if (step.target() == null) {
                     snapshots.beforeWrite(step.file());
-                    Files.writeString(step.file(), step.content(), StandardCharsets.UTF_8);
+                    FileTrees.writeAtomic(step.file(), step.encodedBytes());
                     snapshots.afterWrite(step.file());
                     reads.observed(step.file());
                     reads.noteWrite();
+                    return new AppliedStep(Kind.UPDATE, step.file(), null, step.originalBytes());
                 } else {
                     Files.createDirectories(step.target().getParent());
                     snapshots.beforeWrite(step.file());
                     snapshots.beforeWrite(step.target());
-                    Files.writeString(step.target(), step.content(), StandardCharsets.UTF_8,
-                        StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-                    Files.delete(step.file());
+                    boolean created = false;
+                    try (var out =
+                        Files.newOutputStream(step.target(), StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                        created = true;
+                        out.write(step.encodedBytes());
+                    } catch (IOException e) {
+                        if (created) {
+                            Files.deleteIfExists(step.target());
+                        }
+                        throw e;
+                    }
+                    try {
+                        Files.delete(step.file());
+                    } catch (IOException e) {
+                        Files.deleteIfExists(step.target());
+                        throw e;
+                    }
                     snapshots.afterWrite(step.file());
                     snapshots.afterWrite(step.target());
                     reads.observed(step.target());
                     reads.noteWrite();
+                    return new AppliedStep(Kind.UPDATE, step.file(), step.target(), step.originalBytes());
                 }
             }
             default -> throw new IllegalStateException("不支持的补丁操作类型：" + step.kind());
         }
+    }
+
+    private List<String> rollback(List<AppliedStep> committed) {
+        List<String> errors = new ArrayList<>();
+        for (int i = committed.size() - 1; i >= 0; i--) {
+            AppliedStep step = committed.get(i);
+            try {
+                switch (step.kind()) {
+                    case ADD -> {
+                        Files.deleteIfExists(step.file());
+                        snapshots.afterWrite(step.file());
+                    }
+                    case DELETE -> {
+                        FileTrees.writeAtomic(step.file(), step.originalBytes());
+                        snapshots.afterWrite(step.file());
+                        reads.observed(step.file());
+                    }
+                    case UPDATE -> {
+                        FileTrees.writeAtomic(step.file(), step.originalBytes());
+                        snapshots.afterWrite(step.file());
+                        reads.observed(step.file());
+                        if (step.target() != null) {
+                            Files.deleteIfExists(step.target());
+                            snapshots.afterWrite(step.target());
+                        }
+                    }
+                    default -> {
+                    }
+                }
+            } catch (IOException | RuntimeException rollbackError) {
+                errors.add(paths.display(step.file()) + ": " + rollbackError.getMessage());
+            }
+        }
+        return errors;
     }
 }

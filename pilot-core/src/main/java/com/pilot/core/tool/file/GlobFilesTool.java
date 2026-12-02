@@ -1,17 +1,16 @@
 package com.pilot.core.tool.file;
 
 import java.io.IOException;
-import java.nio.file.FileSystems;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.PathMatcher;
 import java.nio.file.SimpleFileVisitor;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Pattern;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.Tool;
@@ -86,28 +85,23 @@ public final class GlobFilesTool implements Tool.ParallelReadOnly {
             return "ERROR: 不是目录: " + (rawPath == null ? "." : rawPath);
         }
 
-        PathMatcher matcher;
-        PathMatcher topLevel = null;
+        Pattern compiled;
         try {
-            matcher = FileSystems.getDefault().getPathMatcher("glob:" + normalized);
-            // Java 的 **/ 至少要一层目录；用户写 **/*.java 时也应命中 base 下的顶层文件
-            if (normalized.startsWith("**/")) {
-                topLevel = FileSystems.getDefault().getPathMatcher("glob:" + normalized.substring(3));
-            }
+            compiled = SearchTool.compileGlob(normalized);
         } catch (RuntimeException e) {
             return "ERROR: glob 非法: " + e.getMessage();
         }
 
+        SearchTool.IgnoreRules ignoreRules = SearchTool.IgnoreRules.load(paths.root());
         List<Hit> hits = new ArrayList<>();
         int[] visited = {0};
-        PathMatcher top = topLevel;
         try {
             Files.walkFileTree(base, new SimpleFileVisitor<>() {
                 @Override
                 public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attributes) {
                     if (!dir.equals(base) && (attributes.isSymbolicLink()
                         || SearchTool.SKIPPED_DIRECTORIES.contains(dir.getFileName().toString())
-                        || !paths.allowsDirectory(dir))) {
+                        || !paths.allowsDirectory(dir) || ignoreRules.isIgnored(dir, true))) {
                         return FileVisitResult.SKIP_SUBTREE;
                     }
                     return FileVisitResult.CONTINUE;
@@ -118,8 +112,11 @@ public final class GlobFilesTool implements Tool.ParallelReadOnly {
                     if (++visited[0] > MAX_VISITED) {
                         return FileVisitResult.TERMINATE;
                     }
-                    Path relative = base.relativize(file);
-                    if ((matcher.matches(relative) || (top != null && top.matches(relative))) && paths.allows(file)) {
+                    if (attributes.isSymbolicLink() || ignoreRules.isIgnored(file, false)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    String relative = base.relativize(file).toString().replace('\\', '/');
+                    if (compiled.matcher(relative).matches() && paths.allows(file)) {
                         hits.add(new Hit(paths.display(file), attributes.lastModifiedTime().toMillis()));
                     }
                     return FileVisitResult.CONTINUE;

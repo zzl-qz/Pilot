@@ -345,6 +345,44 @@ class ApplyPatchToolTest {
     }
 
     @Test
+    void rollsBackCommittedFilesWhenLaterStepFailsMidPatch() throws IOException {
+        write("first.txt", "one\n");
+        write("second.txt", "two\n");
+        SnapshotSink failOnSecond = new SnapshotSink() {
+            @Override
+            public void beforeWrite(Path path) {
+                if ("second.txt".equals(path.getFileName().toString())) {
+                    throw new IllegalStateException("disk full");
+                }
+            }
+
+            @Override
+            public void afterWrite(Path path) {
+            }
+        };
+        ApplyPatchTool failingTool =
+            new ApplyPatchTool(new PathValidator(workspace), failOnSecond, ReadGuard.allowAll());
+        ToolResult result = failingTool.executeResult(Map.of("patch", """
+            *** Begin Patch
+            *** Update File: first.txt
+            -one
+            +ONE
+            *** Add File: created.txt
+            +temp
+            *** Update File: second.txt
+            -two
+            +TWO
+            *** End Patch
+            """));
+
+        assertTrue(result.text().contains("已自动回滚"), result.text());
+        assertEquals("one\n", Files.readString(workspace.resolve("first.txt")));
+        assertEquals("two\n", Files.readString(workspace.resolve("second.txt")));
+        assertFalse(Files.exists(workspace.resolve("created.txt")));
+        assertTrue(result.changedPaths().isEmpty());
+    }
+
+    @Test
     void isNotReadOnlyAndExposesNoSinglePath() {
         assertFalse(tool.readOnly());
         assertEquals(null, tool.changedPath(new ToolCall("1", "apply_patch", Map.of())));

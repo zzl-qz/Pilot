@@ -36,18 +36,28 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
             return "ERROR: 非法路径: " + rawPath;
         }
 
+        boolean created = false;
         try {
             Files.createDirectories(file.getParent());
             snapshots.beforeWrite(file);
-            Files.writeString(file, content, StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW,
-                StandardOpenOption.WRITE);
+            byte[] payload = content.getBytes(StandardCharsets.UTF_8);
+            try (var out = Files.newOutputStream(file, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
+                created = true;
+                out.write(payload);
+            }
             snapshots.afterWrite(file);
             // 刚创建的文件视为已读：后续 edit_file 不会被「先读后改」拦截
             reads.observed(file);
             reads.noteWrite();
-            int bytes = content.getBytes(StandardCharsets.UTF_8).length;
-            return "已创建 " + paths.display(file) + "（" + bytes + " 字节，" + (int)content.lines().count() + " 行）";
+            return "已创建 " + paths.display(file) + "（" + payload.length + " 字节，" + (int)content.lines().count() + " 行）";
         } catch (IOException e) {
+            if (created) {
+                try {
+                    Files.deleteIfExists(file);
+                } catch (IOException ignored) {
+                    // 清理失败不覆盖主异常
+                }
+            }
             return "ERROR: 创建失败: " + e.getMessage();
         }
     }

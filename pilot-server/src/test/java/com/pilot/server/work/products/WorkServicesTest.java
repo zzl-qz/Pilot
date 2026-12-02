@@ -22,6 +22,7 @@ import java.util.NoSuchElementException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.yaml.snakeyaml.Yaml;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -293,6 +294,20 @@ class WorkServicesTest {
         Files.createDirectories(skillFile().getParent());
         Files.write(skillFile(), new byte[] {(byte)0xff});
         assertThrows(UncheckedIOException.class, this::propose);
+    }
+
+    @Test
+    void skillDraftEscapesYamlSpecialCharactersInFrontmatter() throws Exception {
+        String description = "修复: API #2 \"quoted\" [v1]";
+        var draft = drafts.propose(session, "r-yaml", "yaml-safe", description, "步骤 1", "依据");
+        drafts.decide(session, draft.id(), draft.version(), "approve");
+        String written = Files.readString(workspace.resolve(".pilot/skills/yaml-safe/SKILL.md"));
+        int secondFence = written.indexOf("\n---", 4);
+        String frontmatter = written.substring(4, secondFence);
+        @SuppressWarnings("unchecked")
+        var parsed = (Map<String, Object>)new Yaml().load(frontmatter);
+        assertEquals("yaml-safe", parsed.get("name"));
+        assertEquals(description, parsed.get("description"));
     }
 
     @Test

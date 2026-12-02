@@ -65,4 +65,36 @@ class ProjectRuleScopeTest {
         assertFalse(ProjectRuleLoader.scoped(root, List.of("pilot-web/src/App.tsx.bak"), PromptLibrary.classpathOnly())
             .contains("组件规则"));
     }
+
+    @Test
+    void parsesFullYamlFrontmatterWithPathsQuotedGlobsAndMultilineLists() throws Exception {
+        Path rules = Files.createDirectories(root.resolve(".pilot/rules"));
+        Files.writeString(rules.resolve("frontmatter.md"), """
+            ---
+            title: Backend Rules
+            description: >
+              Apply to backend services
+            alwaysApply: false
+            paths:
+              - "pilot-server/**/*.java"
+              - 'config/*.yml'
+            ---
+            必须遵守后端规则
+            """);
+        Files.writeString(rules.resolve("inline-array.md"), """
+            ---
+            globs: ["src/api/*.ts", "src/hooks/*.ts"]
+            ---
+            接口与 Hook 规则
+            """);
+
+        assertFalse(
+            ProjectRuleLoader.scoped(root, List.of("README.md"), PromptLibrary.classpathOnly()).contains("必须遵守后端规则"));
+        assertTrue(ProjectRuleLoader.scoped(root, List.of("pilot-server/src/App.java"), PromptLibrary.classpathOnly())
+            .contains("必须遵守后端规则"));
+        assertTrue(ProjectRuleLoader.scoped(root, List.of("config/app.yml"), PromptLibrary.classpathOnly())
+            .contains("必须遵守后端规则"));
+        assertTrue(ProjectRuleLoader.scoped(root, List.of("src/hooks/useAuth.ts"), PromptLibrary.classpathOnly())
+            .contains("接口与 Hook 规则"));
+    }
 }

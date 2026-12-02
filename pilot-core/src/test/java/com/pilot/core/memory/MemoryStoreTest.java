@@ -230,5 +230,10 @@ class MemoryStoreTest {
         List<MemoryStore.Entry> phraseHits = store.searchEntries(workspace, null, "单元测试指令", null, 10);
         assertFalse(phraseHits.isEmpty());
         assertEquals(mavenTest.slug(), phraseHits.getFirst().slug());
+
+        // 3 字中文词组（如「单测项」「发布流」）也应通过 bigram 召回，避免 2/4 字间隙漏召回
+        List<MemoryStore.Entry> threeCharHits = store.searchEntries(workspace, null, "发布流", null, 10);
+        assertFalse(threeCharHits.isEmpty());
+        assertEquals(bodyOnly.slug(), threeCharHits.getFirst().slug());
     }
 }

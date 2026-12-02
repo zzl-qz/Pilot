@@ -135,9 +135,17 @@ class RunCommandPolicyTest {
 
         assertTrue(result.contains("退出码: 0"), result);
         assertTrue(result.contains("from-prefix"), result);
+        String devPrefix = tool.execute(Map.of("command",
+            "PORT=3001 DEBUG=app:* RUST_LOG=debug PYTHONPATH=src SPRING_PROFILES_ACTIVE=test node -p \"[process.env.PORT,process.env.DEBUG,process.env.RUST_LOG,process.env.PYTHONPATH,process.env.SPRING_PROFILES_ACTIVE].join(',')\""));
+        assertTrue(devPrefix.contains("退出码: 0"), devPrefix);
+        assertTrue(devPrefix.contains("3001,app:*,debug,src,test"), devPrefix);
         assertTrue(tool.execute(Map.of("command", "LD_PRELOAD=/bad.so ls")).contains("LD_PRELOAD"));
         assertTrue(tool.execute(Map.of("command", "DYLD_INSERT_LIBRARIES=/bad.dylib ls")).contains("DYLD_"));
         assertTrue(tool.execute(Map.of("command", "PATH=/tmp ls")).contains("PATH"));
+        assertTrue(tool.execute(Map.of("command", "NODE_OPTIONS=--inspect ls")).contains("NODE_OPTIONS"));
+        assertTrue(tool.execute(Map.of("command", "PYTHONSTARTUP=/tmp/x.py ls")).contains("PYTHONSTARTUP"));
+        assertTrue(tool.execute(Map.of("command", "GIT_CONFIG_PARAMETERS=foo ls")).contains("GIT_CONFIG_PARAMETERS"));
+        assertTrue(tool.execute(Map.of("command", "PILOT_LOCAL_TOKEN=fake ls")).contains("PILOT_LOCAL_TOKEN"));
         assertTrue(tool.execute(Map.of("command", "sudo ls")).contains("提权"));
     }
 

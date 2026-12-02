@@ -9,6 +9,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Predicate;
 
+import com.pilot.core.util.HostOs;
+
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -16,13 +18,14 @@ import tools.jackson.databind.ObjectMapper;
  * 工作区 {@code .pilot/settings.json} 的 quality.command 优先于自动发现。
  */
 public record ProjectLint(Status status, String command, String source, int timeoutSeconds) {
-    private static final List<String> RULE_FILES =
-        List.of(".pilot/settings.json", "biome.json", "biome.jsonc", "eslint.config.js", "eslint.config.mjs",
-            "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts", "eslint.config.cts", ".eslintrc",
-            ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yaml", ".eslintrc.yml", "ruff.toml",
-            ".ruff.toml", "pyproject.toml", ".golangci.yml", ".golangci.yaml", ".golangci.toml", "phpcs.xml",
-            "phpcs.xml.dist", ".rubocop.yml", ".rubocop.yaml", "analysis_options.yaml", "clippy.toml", ".clippy.toml",
-            "deno.json", "deno.jsonc", "config/quality/rules.json", "config/java/checkstyle-strict.xml");
+    private static final List<String> RULE_FILES = List.of(".pilot/settings.json", "biome.json", "biome.jsonc",
+        "eslint.config.js", "eslint.config.mjs", "eslint.config.cjs", "eslint.config.ts", "eslint.config.mts",
+        "eslint.config.cts", ".eslintrc", ".eslintrc.js", ".eslintrc.cjs", ".eslintrc.json", ".eslintrc.yaml",
+        ".eslintrc.yml", "ruff.toml", ".ruff.toml", ".golangci.yml", ".golangci.yaml", ".golangci.toml", "phpcs.xml",
+        "phpcs.xml.dist", ".rubocop.yml", ".rubocop.yaml", "analysis_options.yaml", "clippy.toml", ".clippy.toml",
+        "deno.json", "deno.jsonc", "config/quality/rules.json", "config/java/checkstyle-strict.xml");
+    private static final List<String> PYPROJECT_LINT_SECTIONS = List.of("[tool.ruff", "[tool.mypy", "[tool.flake8",
+        "[tool.pylint", "[tool.pyright", "[tool.isort", "[tool.black");
     private static final int DEFAULT_TIMEOUT_SECONDS = 60;
     private static final int MAX_TIMEOUT_SECONDS = 180;
     private static final int DIGEST_CHARS = 20_000;
@@ -129,6 +132,7 @@ public record ProjectLint(Status status, String command, String source, int time
         for (String name : RULE_FILES) {
             out.append(name).append('=').append(readSmall(root.resolve(name))).append('\n');
         }
+        out.append("pyproject.lint=").append(pyprojectLintSections(root)).append('\n');
         for (String token : lint.command().split("\\s+")) {
             if (token.contains("/") || token.endsWith(".js") || token.endsWith(".mjs") || token.endsWith(".cjs")
                 || token.endsWith(".py") || token.endsWith(".sh")) {
@@ -155,13 +159,44 @@ public record ProjectLint(Status status, String command, String source, int time
         }
         StringBuilder out = new StringBuilder();
         for (String file : relativeFiles) {
-            if (file == null || !file.matches("[A-Za-z0-9_./\\\\-]+")) {
+            // 允许 Next.js / SvelteKit 路由目录中的 [id]、(group)、@slot 等字符，同时继续严禁所有 shell 注入元字符。
+            if (file == null || !file.matches("[A-Za-z0-9_./\\\\@+\\-,\\[\\]()]+")) {
                 continue;
             }
             if (!out.isEmpty()) {
                 out.append(' ');
             }
-            out.append(file.replace('\\', '/'));
+            String normalized = file.replace('\\', '/');
+            if (needsShellQuoting(normalized)) {
+                out.append(HostOs.isWindows() ? "\"" + normalized + "\"" : "'" + normalized + "'");
+            } else {
+                out.append(normalized);
+            }
+        }
+        return out.toString();
+    }
+
+    private static boolean needsShellQuoting(String path) {
+        return path.indexOf('[') >= 0 || path.indexOf(']') >= 0 || path.indexOf('(') >= 0 || path.indexOf(')') >= 0;
+    }
+
+    /** 仅提取 pyproject.toml 中的 lint/格式工具段纳入防篡改摘要，避免正常增删项目依赖触发误拦。 */
+    private static String pyprojectLintSections(Path root) {
+        String text = readSmall(root.resolve("pyproject.toml"));
+        if (text.isBlank()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        boolean insideLint = false;
+        for (String line : text.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1)) {
+            String stripped = line.strip();
+            if (stripped.startsWith("[")) {
+                String lower = stripped.toLowerCase(Locale.ROOT);
+                insideLint = PYPROJECT_LINT_SECTIONS.stream().anyMatch(lower::startsWith);
+            }
+            if (insideLint) {
+                out.append(line).append('\n');
+            }
         }
         return out.toString();
     }
