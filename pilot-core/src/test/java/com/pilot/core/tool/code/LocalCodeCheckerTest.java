@@ -147,4 +147,36 @@ class LocalCodeCheckerTest {
         assertTrue(diag.startsWith("ERROR: Maven 检查失败"), diag);
         assertTrue(diag.contains("dependency missing"), diag);
     }
+
+    @Test
+    void avoidsCrossLanguageMisroutingAndSupportsGradleSubmoduleAndTsSolution() throws Exception {
+        // 多语言仓库：有 pom.xml 且 mvn 可用，但前端没有 tsc，查 .ts 文件不得误路由到 mvn
+        Files.writeString(workspace.resolve("pom.xml"), "<project/>");
+        Path tsDir = Files.createDirectories(workspace.resolve("web/src"));
+        Files.writeString(workspace.resolve("web/tsconfig.json"),
+            "{\"files\": [], \"references\": [{\"path\": \"./tsconfig.app.json\"}]}");
+        Files.writeString(tsDir.resolve("app.ts"), "export const x: number = 1;\n");
+
+        LocalCodeChecker noTsc = new LocalCodeChecker(workspace, "mvn"::equals, (dir, cmd) -> "SHOULD_NOT_RUN");
+        assertEquals(null, noTsc.resolvePlanForTest("web/src/app.ts"));
+        assertTrue(noTsc.diagnose("web/src/app.ts").startsWith("ERROR: 没有可用的代码检查器"));
+
+        // 有 tsc 时，solution 风格 tsconfig.json（files: [] + references）必须带 -b --noEmit
+        LocalCodeChecker withTsc = new LocalCodeChecker(workspace, "tsc"::equals, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan tsPlan = withTsc.resolvePlanForTest("web/src/app.ts");
+        assertNotNull(tsPlan);
+        assertEquals(List.of("tsc", "-b", "--noEmit", "--pretty", "false"), tsPlan.command());
+
+        // Gradle 多模块仓库：针对子模块文件限定 :services:billing:compileTestJava
+        Path gradleRoot = Files.createDirectories(workspace.resolve("gradle-mono"));
+        Files.writeString(gradleRoot.resolve("settings.gradle.kts"), "include(\":services:billing\")\n");
+        Path billingSrc = Files.createDirectories(gradleRoot.resolve("services/billing/src/main/java"));
+        Files.writeString(gradleRoot.resolve("services/billing/build.gradle.kts"), "");
+        Files.writeString(billingSrc.resolve("Bill.java"), "class Bill {}\n");
+
+        LocalCodeChecker gradle = new LocalCodeChecker(gradleRoot, "gradle"::equals, (dir, cmd) -> "");
+        LocalCodeChecker.CheckPlan gPlan = gradle.resolvePlanForTest("services/billing/src/main/java/Bill.java");
+        assertNotNull(gPlan);
+        assertEquals(List.of("gradle", ":services:billing:compileTestJava", "--console=plain"), gPlan.command());
+    }
 }

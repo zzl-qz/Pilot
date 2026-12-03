@@ -43,6 +43,8 @@ import com.pilot.core.tool.WebSearchTool;
 import com.pilot.core.tool.code.CodeDiagnosticsTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.code.LocalCodeChecker;
+import com.pilot.core.tool.code.LspManager;
+import com.pilot.core.tool.code.LspTool;
 import com.pilot.core.tool.command.CommandChangeTracker;
 import com.pilot.core.tool.command.PrepareRuntimeTool;
 import com.pilot.core.tool.command.RunCommandTool;
@@ -104,6 +106,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             return size() > CACHE_LIMIT;
         }
     };
+    private final Map<String, LspManager> lspManagers = new java.util.concurrent.ConcurrentHashMap<>();
     /** 可选能力：测试里手工构造本工厂时不注入，对应工具就不存在。 */
     private BrowserBackend browser;
     private McpManager mcp;
@@ -218,6 +221,13 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     @PreDestroy
     void closeWebClient() {
         webClient.close();
+        lspManagers.values().forEach(LspManager::close);
+        lspManagers.clear();
+    }
+
+    private LspManager lspManagerFor(Path root) {
+        String key = HostOs.isWindows() ? root.toString().toLowerCase(Locale.ROOT) : root.toString();
+        return lspManagers.computeIfAbsent(key, ignored -> new LspManager(root));
     }
 
     /** 独立非缓存工具集：供子代理临时 worktree 使用，每次分配独立 ReadTracker 且不污染全局缓存。 */
@@ -524,6 +534,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         LocalCodeChecker code = LocalCodeChecker.installed(root);
         registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
         registry.register(new CodeSymbolTool(validator));
+        registry.registerDeferred(new LspTool(validator, lspManagerFor(root)));
         registry.register(new GitStatusTool(validator));
         registry.register(new GitDiffTool(validator));
         registry.register(new GitLogTool(validator));

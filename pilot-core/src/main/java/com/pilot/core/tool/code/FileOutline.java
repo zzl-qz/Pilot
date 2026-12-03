@@ -44,8 +44,15 @@ public final class FileOutline {
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case", "catch",
         "try", "finally", "synchronized", "return", "throw", "new", "super", "this", "assert", "yield", "do", "await",
         "typeof", "delete", "void", "constructor", "import", "export", "from", "package");
-    private static final Set<String> CODE_EXTENSIONS = Set.of("java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs",
-        "cjs", "py", "go", "rs", "c", "h", "cpp", "hpp", "cs", "rb", "php", "swift", "scala", "md", "markdown");
+    private static final Set<String> CODE_EXTENSIONS =
+        Set.of("java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "rs", "c", "h", "cc", "cpp",
+            "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
+
+    private static final Pattern INLINE_ANNOTATION = Pattern.compile("^@[A-Za-z_][\\w$.]*(?:\\([^)]*\\))?\\s+");
+    private static final Pattern C_FAMILY_TYPE = Pattern.compile(
+        "^\\s*(?:(?:public|protected|private|internal|static|sealed|abstract|partial|readonly|ref|unsafe|extern|typedef|template\\s*<[^>]*>)\\s+)*(class|struct|interface|enum|record|namespace|union)\\s+([A-Za-z_][\\w:]*)");
+    private static final Pattern C_FAMILY_FUNC = Pattern.compile(
+        "^\\s*(?:(?:public|protected|private|internal|static|virtual|override|abstract|sealed|async|inline|constexpr|extern|friend|explicit|unsafe|const|unsigned|signed|struct|typename)\\s+)*(?:[A-Za-z_~][\\w:<>*&\\[\\],\\s]*?\\s+)([A-Za-z_~][\\w:~]*)\\s*\\(([^;{}]*?)\\)\\s*(?:const\\s*)?(?:noexcept\\s*)?(?:override\\s*)?(?:final\\s*)?(?:where\\s+[^{]+)?\\{");
 
     private static final Pattern JAVA_TYPE = Pattern.compile(
         "^\\s*(?:(?:public|protected|private|static|final|abstract|sealed|non-sealed|strictfp)\\s+)*(@?interface|class|record|enum)\\s+([A-Za-z_][\\w$]*)");
@@ -361,6 +368,7 @@ public final class FileOutline {
             case "py" -> extractPython(lines);
             case "go" -> extractGo(lines);
             case "rs" -> extractRust(lines);
+            case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs" -> extractCFamily(lines);
             case "md", "markdown" -> extractMarkdown(lines);
             default -> extractGeneric(lines);
         };
@@ -370,22 +378,40 @@ public final class FileOutline {
         List<Symbol> symbols = new ArrayList<>();
         scanCStyleLines(lines, (i, raw) -> {
             String trimmed = raw.strip();
-            if (trimmed.startsWith("@") || trimmed.startsWith("import ") || trimmed.startsWith("package ")) {
+            if (trimmed.startsWith("import ") || trimmed.startsWith("package ")) {
                 return;
             }
-            Matcher typeMatch = JAVA_TYPE.matcher(raw);
+            String effective = stripLeadingAnnotations(trimmed);
+            if (effective.isEmpty()) {
+                return;
+            }
+            String effectiveLine = effective.equals(trimmed) ? raw : " ".repeat(leadingSpaces(raw)) + effective;
+            Matcher typeMatch = JAVA_TYPE.matcher(effectiveLine);
             if (typeMatch.find()) {
                 String kind = typeMatch.group(1).replace("@", "");
                 String name = typeMatch.group(2);
                 symbols.add(new Symbol(i + 1, name, kind, clipSignature(trimmed), leadingSpaces(raw) >= 4));
                 return;
             }
-            Symbol method = matchJavaMethod(lines, i, raw, trimmed);
+            Symbol method = matchJavaMethod(lines, i, effectiveLine, effective, trimmed);
             if (method != null) {
                 symbols.add(method);
             }
         });
         return symbols;
+    }
+
+    /** 剥离行首内联注解（如 {@code @Override public void run()}），纯注解行返回空串。 */
+    private static String stripLeadingAnnotations(String trimmed) {
+        String current = trimmed;
+        while (current.startsWith("@") && !current.startsWith("@interface ")) {
+            Matcher matcher = INLINE_ANNOTATION.matcher(current);
+            if (!matcher.find()) {
+                return "";
+            }
+            current = current.substring(matcher.end()).stripLeading();
+        }
+        return current;
     }
 
     /** 跳过 C 风格块注释、单行注释与空白行，向回调传递非注释代码行的索引与原文。 */
@@ -411,7 +437,7 @@ public final class FileOutline {
         }
     }
 
-    private static Symbol matchJavaMethod(String[] lines, int index, String raw, String trimmed) {
+    private static Symbol matchJavaMethod(String[] lines, int index, String raw, String trimmed, String displayLine) {
         // 方法签名里不会在 '(' 前出现 '='，排除字段初始化与 lambda 赋值
         int paren = trimmed.indexOf('(');
         int eq = trimmed.indexOf('=');
@@ -433,7 +459,8 @@ public final class FileOutline {
             || beforeName.endsWith("->")) {
             return null;
         }
-        return new Symbol(index + 1, name, "method", clipSignature(trimTrailingBrace(candidate.strip())), true);
+        String shown = displayLine.equals(trimmed) ? candidate.strip() : displayLine;
+        return new Symbol(index + 1, name, "method", clipSignature(trimTrailingBrace(shown)), true);
     }
 
     private static String joinJavaSignature(String[] lines, int index, String raw, String trimmed) {
@@ -453,8 +480,7 @@ public final class FileOutline {
 
     private static List<Symbol> extractKotlin(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
-        for (int i = 0; i < lines.length; i++) {
-            String raw = lines[i];
+        scanCStyleLines(lines, (i, raw) -> {
             Matcher matcher = KT_DECL.matcher(raw);
             if (matcher.find()) {
                 String kw = matcher.group(1);
@@ -463,7 +489,7 @@ public final class FileOutline {
                 boolean nested = "fun".equals(kw) && leadingSpaces(raw) >= 2;
                 symbols.add(new Symbol(i + 1, name, kind, clipSignature(trimTrailingBrace(raw.strip())), nested));
             }
-        }
+        });
         return symbols;
     }
 
@@ -502,28 +528,70 @@ public final class FileOutline {
 
     private static List<Symbol> extractPython(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
+        String tripleQuote = null;
         for (int i = 0; i < lines.length; i++) {
-            Matcher matcher = PYTHON_DECL.matcher(lines[i]);
+            String raw = lines[i];
+            String trimmed = raw.strip();
+            if (tripleQuote != null) {
+                if (countTripleQuotes(trimmed, tripleQuote) % 2 == 1) {
+                    tripleQuote = null;
+                }
+                continue;
+            }
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                continue;
+            }
+            String opened = openingTripleQuote(trimmed);
+            if (opened != null) {
+                if (countTripleQuotes(trimmed, opened) % 2 == 1) {
+                    tripleQuote = opened;
+                }
+                continue;
+            }
+            Matcher matcher = PYTHON_DECL.matcher(raw);
             if (matcher.find()) {
                 boolean nested = !matcher.group(1).isEmpty();
                 String kind = "class".equals(matcher.group(2)) ? "class" : (nested ? "method" : "function");
-                symbols.add(new Symbol(i + 1, matcher.group(3), kind, clipSignature(lines[i].strip()), nested));
+                symbols.add(new Symbol(i + 1, matcher.group(3), kind, clipSignature(trimmed), nested));
             }
         }
         return symbols;
     }
 
+    private static String openingTripleQuote(String trimmed) {
+        String candidate = trimmed;
+        if (candidate.length() >= 4 && "rRuUfFbB".indexOf(candidate.charAt(0)) >= 0) {
+            candidate = candidate.substring(1);
+        }
+        if (candidate.startsWith("\"\"\"")) {
+            return "\"\"\"";
+        }
+        if (candidate.startsWith("'''")) {
+            return "'''";
+        }
+        return null;
+    }
+
+    private static int countTripleQuotes(String text, String quote) {
+        int count = 0;
+        int pos = 0;
+        while ((pos = text.indexOf(quote, pos)) >= 0) {
+            count++;
+            pos += 3;
+        }
+        return count;
+    }
+
     private static List<Symbol> extractGo(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
-        for (int i = 0; i < lines.length; i++) {
-            String raw = lines[i];
+        scanCStyleLines(lines, (i, raw) -> {
             Matcher typeMatch = GO_TYPE.matcher(raw);
             if (typeMatch.find()) {
                 String kind = "struct".equals(typeMatch.group(2)) || "interface".equals(typeMatch.group(2))
                     ? typeMatch.group(2) : "type";
                 symbols.add(
                     new Symbol(i + 1, typeMatch.group(1), kind, clipSignature(trimTrailingBrace(raw.strip())), false));
-                continue;
+                return;
             }
             Matcher fn = GO_FUNC.matcher(raw);
             if (fn.find()) {
@@ -531,19 +599,18 @@ public final class FileOutline {
                 symbols.add(new Symbol(i + 1, fn.group(2), method ? "method" : "function",
                     clipSignature(trimTrailingBrace(raw.strip())), method));
             }
-        }
+        });
         return symbols;
     }
 
     private static List<Symbol> extractRust(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
-        for (int i = 0; i < lines.length; i++) {
-            String raw = lines[i];
+        scanCStyleLines(lines, (i, raw) -> {
             Matcher typeMatch = RUST_TYPE.matcher(raw);
             if (typeMatch.find()) {
                 symbols.add(new Symbol(i + 1, typeMatch.group(2), typeMatch.group(1),
                     clipSignature(trimTrailingBrace(raw.strip())), false));
-                continue;
+                return;
             }
             Matcher fnMatch = RUST_FN.matcher(raw);
             if (fnMatch.find()) {
@@ -551,7 +618,41 @@ public final class FileOutline {
                 symbols.add(new Symbol(i + 1, fnMatch.group(1), nested ? "method" : "function",
                     clipSignature(trimTrailingBrace(raw.strip())), nested));
             }
-        }
+        });
+        return symbols;
+    }
+
+    private static List<Symbol> extractCFamily(String[] lines) {
+        List<Symbol> symbols = new ArrayList<>();
+        scanCStyleLines(lines, (i, raw) -> {
+            String trimmed = raw.strip();
+            if (trimmed.startsWith("#") || trimmed.startsWith("using ")) {
+                return;
+            }
+            Matcher typeMatch = C_FAMILY_TYPE.matcher(raw);
+            if (typeMatch.find()) {
+                String kw = typeMatch.group(1);
+                String kind = "union".equals(kw) ? "struct" : kw;
+                symbols.add(new Symbol(i + 1, typeMatch.group(2), kind, clipSignature(trimTrailingBrace(trimmed)),
+                    leadingSpaces(raw) >= 4));
+                return;
+            }
+            int paren = trimmed.indexOf('(');
+            int eq = trimmed.indexOf('=');
+            if (paren < 0 || (eq >= 0 && eq < paren)) {
+                return;
+            }
+            Matcher fnMatch = C_FAMILY_FUNC.matcher(raw);
+            if (fnMatch.find()) {
+                String name = fnMatch.group(1);
+                String simple = name.contains("::") ? name.substring(name.lastIndexOf("::") + 2) : name;
+                if (!CONTROL_KEYWORDS.contains(simple)) {
+                    boolean nested = leadingSpaces(raw) >= 2 || name.contains("::");
+                    symbols.add(new Symbol(i + 1, name, nested ? "method" : "function",
+                        clipSignature(trimTrailingBrace(trimmed)), nested));
+                }
+            }
+        });
         return symbols;
     }
 
@@ -579,15 +680,18 @@ public final class FileOutline {
 
     private static List<Symbol> extractGeneric(String[] lines) {
         List<Symbol> symbols = new ArrayList<>();
-        for (int i = 0; i < lines.length; i++) {
-            Matcher matcher = GENERIC_DECL.matcher(lines[i]);
+        scanCStyleLines(lines, (i, raw) -> {
+            if (raw.stripLeading().startsWith("#")) {
+                return;
+            }
+            Matcher matcher = GENERIC_DECL.matcher(raw);
             if (matcher.find()) {
                 String kw = matcher.group(1);
                 String kind = ("func".equals(kw) || "def".equals(kw) || "fn".equals(kw)) ? "function" : kw;
-                symbols.add(new Symbol(i + 1, matcher.group(2), kind, kw + " " + matcher.group(2),
-                    leadingSpaces(lines[i]) >= 2));
+                symbols.add(
+                    new Symbol(i + 1, matcher.group(2), kind, kw + " " + matcher.group(2), leadingSpaces(raw) >= 2));
             }
-        }
+        });
         return symbols;
     }
 

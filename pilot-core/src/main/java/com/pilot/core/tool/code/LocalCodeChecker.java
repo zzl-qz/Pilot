@@ -157,9 +157,9 @@ public final class LocalCodeChecker {
             if (startDir == null || !startDir.startsWith(workspace)) {
                 startDir = workspace;
             }
-            CheckPlan byExtension = resolveByFileHint(target, startDir);
-            if (byExtension != null) {
-                return byExtension;
+            if (isKnownLanguageFile(target)) {
+                // 明确后缀的源码文件只路由到同语言检查器，缺检查器时直接返回 null，绝不误路由到其它语言（例如用 mvn 去检查 .ts）
+                return resolveByFileHint(target, startDir);
             }
             CheckPlan upward = findUpwardPlan(startDir, target);
             if (upward != null) {
@@ -171,6 +171,15 @@ public final class LocalCodeChecker {
             return rootPlan;
         }
         return findNestedSubprojectPlan();
+    }
+
+    private static boolean isKnownLanguageFile(Path target) {
+        if (!Files.isRegularFile(target)) {
+            return false;
+        }
+        String lower = target.getFileName().toString().toLowerCase(Locale.ROOT);
+        return lower.endsWith(".ts") || lower.endsWith(".tsx") || lower.endsWith(".mts") || lower.endsWith(".cts")
+            || lower.endsWith(".java") || lower.endsWith(".go") || lower.endsWith(".py") || lower.endsWith(".rs");
     }
 
     private CheckPlan resolveByFileHint(Path target, Path startDir) {
@@ -310,16 +319,35 @@ public final class LocalCodeChecker {
     }
 
     private CheckPlan buildTypeScriptPlan(Path projectDir) {
+        List<String> args = typeScriptArgs(projectDir);
         Path localBin = resolveLocalNodeBin(projectDir, "tsc");
         if (localBin != null) {
-            List<String> cmd = buildExecutableCommand(localBin, List.of("--noEmit", "--pretty", "false"));
+            List<String> cmd = buildExecutableCommand(localBin, args);
             return new CheckPlan(Kind.TYPESCRIPT, "tsc", projectDir, cmd, FAST_TIMEOUT_SECONDS);
         }
         if (installed.test("tsc")) {
-            List<String> cmd = buildPathCommand("tsc", List.of("--noEmit", "--pretty", "false"));
+            List<String> cmd = buildPathCommand("tsc", args);
             return new CheckPlan(Kind.TYPESCRIPT, "tsc", projectDir, cmd, FAST_TIMEOUT_SECONDS);
         }
         return null;
+    }
+
+    /** Solution 风格 tsconfig.json（"files": [] 且含 "references"）用 -b --noEmit 或 tsconfig.app.json，避免空跑零校验。 */
+    private static List<String> typeScriptArgs(Path projectDir) {
+        Path tsconfig = projectDir.resolve("tsconfig.json");
+        if (Files.isRegularFile(tsconfig)) {
+            try {
+                String content = Files.readString(tsconfig);
+                boolean hasReferences = content.contains("\"references\"");
+                boolean emptyFiles = Pattern.compile("\"files\"\\s*:\\s*\\[\\s*]").matcher(content).find();
+                if (hasReferences && emptyFiles) {
+                    return List.of("-b", "--noEmit", "--pretty", "false");
+                }
+            } catch (IOException ignored) {
+                // 回退默认 --noEmit
+            }
+        }
+        return List.of("--noEmit", "--pretty", "false");
     }
 
     private CheckPlan buildGoPlan(Path moduleDir, Path target) {
@@ -391,7 +419,14 @@ public final class LocalCodeChecker {
         if (wrapper == null && !installed.test("gradle")) {
             return null;
         }
-        List<String> args = List.of("compileTestJava", "--console=plain");
+        String task = "compileTestJava";
+        if (!moduleDir.equals(rootDir) && moduleDir.startsWith(rootDir)) {
+            String rel = rootDir.relativize(moduleDir).toString().replace('\\', '/');
+            if (!rel.isBlank()) {
+                task = ":" + rel.replace('/', ':') + ":compileTestJava";
+            }
+        }
+        List<String> args = List.of(task, "--console=plain");
         List<String> cmd = wrapper != null ? buildWrapperCommand(wrapper, args) : buildPathCommand("gradle", args);
         return new CheckPlan(Kind.GRADLE, "gradle", rootDir, cmd, BUILD_TIMEOUT_SECONDS);
     }

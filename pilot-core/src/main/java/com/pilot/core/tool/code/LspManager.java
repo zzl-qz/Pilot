@@ -1,0 +1,238 @@
+package com.pilot.core.tool.code;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.function.Function;
+
+import com.pilot.core.runtime.ExecutablePath;
+import com.pilot.core.util.FileNames;
+import com.pilot.core.util.HostOs;
+
+/**
+ * 跨平台 LSP 语言服务器管理器：按文件扩展名发现本机语言服务器（macOS/Linux/Windows）、懒启动并复用会话。
+ */
+public final class LspManager implements AutoCloseable {
+    private static final boolean WINDOWS = HostOs.isWindows();
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
+
+    public record ServerSpec(String languageKey, String languageId, List<String> command, String installHint) {
+    }
+
+    private final Path workspace;
+    private final Function<String, List<String>> customCommandResolver;
+    private final Duration timeout;
+    private final ConcurrentMap<String, LspClient> clients = new ConcurrentHashMap<>();
+
+    public LspManager(Path workspace) {
+        this(workspace, null, DEFAULT_TIMEOUT);
+    }
+
+    LspManager(Path workspace, Function<String, List<String>> customCommandResolver, Duration timeout) {
+        this.workspace = Objects.requireNonNull(workspace, "workspace must not be null").toAbsolutePath().normalize();
+        this.customCommandResolver = customCommandResolver;
+        this.timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
+    }
+
+    /** 按文件扩展名映射到 LSP 语言标识。 */
+    public static String languageIdForExtension(String ext) {
+        String lower = ext == null ? "" : ext.toLowerCase(Locale.ROOT);
+        return switch (lower) {
+            case "ts", "mts", "cts" -> "typescript";
+            case "tsx" -> "typescriptreact";
+            case "js", "mjs", "cjs" -> "javascript";
+            case "jsx" -> "javascriptreact";
+            case "py" -> "python";
+            case "go" -> "go";
+            case "rs" -> "rust";
+            case "c", "h" -> "c";
+            case "cc", "cpp", "cxx", "hpp", "hh" -> "cpp";
+            case "java" -> "java";
+            default -> "";
+        };
+    }
+
+    public static String languageKeyForExtension(String ext) {
+        String id = languageIdForExtension(ext);
+        return switch (id) {
+            case "typescript", "typescriptreact", "javascript", "javascriptreact" -> "typescript";
+            case "c", "cpp" -> "cpp";
+            default -> id;
+        };
+    }
+
+    /** 探测指定文件对应的本机 LSP 服务器规格；不支持的语言或本机未安装时返回 command 为空的规格并带安装提示。 */
+    public ServerSpec detectForFile(Path file) {
+        String ext = FileNames.extension(file.getFileName().toString());
+        String langKey = languageKeyForExtension(ext);
+        String langId = languageIdForExtension(ext);
+        if (langKey.isEmpty()) {
+            return new ServerSpec("", "", List.of(), "暂不支持 ." + ext + " 的 LSP 协议，请使用 code_symbol / search_text");
+        }
+        if (customCommandResolver != null) {
+            List<String> custom = customCommandResolver.apply(langKey);
+            return new ServerSpec(langKey, langId, custom == null ? List.of() : List.copyOf(custom),
+                installHint(langKey));
+        }
+        List<String> command = resolveServerCommand(langKey, file.getParent());
+        return new ServerSpec(langKey, langId, command, installHint(langKey));
+    }
+
+    /** 返回工作区环境下各主要语言的 LSP 检测状态（是否检测到二进制、是否已在运行）。 */
+    public Map<String, String> statusSummary() {
+        Map<String, String> status = new LinkedHashMap<>();
+        for (String lang : List.of("typescript", "python", "go", "rust", "cpp", "java")) {
+            LspClient active = clients.get(lang);
+            if (active != null && active.isAlive()) {
+                status.put(lang, "running");
+                continue;
+            }
+            List<String> cmd = customCommandResolver != null ? customCommandResolver.apply(lang)
+                : resolveServerCommand(lang, workspace);
+            status.put(lang, (cmd != null && !cmd.isEmpty()) ? "available (" + cmd.getFirst() + ")" : "not installed");
+        }
+        return status;
+    }
+
+    public synchronized LspClient clientFor(ServerSpec spec) throws IOException {
+        if (spec == null || spec.command().isEmpty()) {
+            throw new IOException(spec == null ? "未知语言服务器" : spec.installHint());
+        }
+        LspClient existing = clients.get(spec.languageKey());
+        if (existing != null && existing.isAlive()) {
+            return existing;
+        }
+        if (existing != null) {
+            clients.remove(spec.languageKey(), existing);
+            existing.close();
+        }
+        LspClient started = LspClient.startProcess(workspace, spec.command(), timeout);
+        clients.put(spec.languageKey(), started);
+        return started;
+    }
+
+    /** 供测试注入已连接的内存管道 LspClient。 */
+    void registerClientForTest(String languageKey, LspClient client) {
+        clients.put(languageKey, client);
+    }
+
+    private List<String> resolveServerCommand(String langKey, Path nearDir) {
+        return switch (langKey) {
+            case "typescript" -> {
+                Path local = resolveLocalNodeBin(nearDir, "typescript-language-server");
+                if (local != null) {
+                    yield wrapExecutable(local, List.of("--stdio"));
+                }
+                Path global = resolveOnPath("typescript-language-server");
+                yield global != null ? wrapExecutable(global, List.of("--stdio")) : List.of();
+            }
+            case "python" -> {
+                for (String bin : List.of("basedpyright-langserver", "pyright-langserver")) {
+                    Path resolved = resolveOnPath(bin);
+                    if (resolved != null) {
+                        yield wrapExecutable(resolved, List.of("--stdio"));
+                    }
+                }
+                Path pylsp = resolveOnPath("pylsp");
+                yield pylsp != null ? wrapExecutable(pylsp, List.of()) : List.of();
+            }
+            case "go" -> {
+                Path gopls = resolveOnPath("gopls");
+                yield gopls != null ? wrapExecutable(gopls, List.of()) : List.of();
+            }
+            case "rust" -> {
+                Path ra = resolveOnPath("rust-analyzer");
+                yield ra != null ? wrapExecutable(ra, List.of()) : List.of();
+            }
+            case "cpp" -> {
+                Path clangd = resolveOnPath("clangd");
+                yield clangd != null ? wrapExecutable(clangd, List.of()) : List.of();
+            }
+            case "java" -> {
+                Path jdtls = resolveOnPath("jdtls");
+                yield jdtls != null ? wrapExecutable(jdtls, List.of()) : List.of();
+            }
+            default -> List.of();
+        };
+    }
+
+    private Path resolveLocalNodeBin(Path nearDir, String binary) {
+        Path cursor = nearDir != null && nearDir.startsWith(workspace) ? nearDir : workspace;
+        while (cursor != null && cursor.startsWith(workspace)) {
+            Path binDir = cursor.resolve("node_modules").resolve(".bin");
+            if (Files.isDirectory(binDir)) {
+                if (WINDOWS) {
+                    for (String suffix : List.of(".cmd", ".exe", ".bat")) {
+                        Path candidate = binDir.resolve(binary + suffix);
+                        if (Files.isRegularFile(candidate)) {
+                            return candidate;
+                        }
+                    }
+                } else {
+                    Path candidate = binDir.resolve(binary);
+                    if (Files.isRegularFile(candidate)) {
+                        return candidate;
+                    }
+                }
+            }
+            if (cursor.equals(workspace)) {
+                break;
+            }
+            cursor = cursor.getParent();
+        }
+        return null;
+    }
+
+    private static Path resolveOnPath(String binary) {
+        String path = ExecutablePath.inherited(System.getenv());
+        if (path == null || path.isBlank()) {
+            return null;
+        }
+        return ExecutablePath.executableCandidates(ExecutablePath.directories(path), binary, WINDOWS)
+            .filter(Files::isRegularFile).findFirst().orElse(null);
+    }
+
+    private static List<String> wrapExecutable(Path executable, List<String> args) {
+        List<String> cmd = new ArrayList<>();
+        String lower = executable.getFileName().toString().toLowerCase(Locale.ROOT);
+        if (WINDOWS && (lower.endsWith(".cmd") || lower.endsWith(".bat"))) {
+            cmd.add("cmd.exe");
+            cmd.add("/c");
+        }
+        cmd.add(executable.toAbsolutePath().toString());
+        cmd.addAll(args);
+        return List.copyOf(cmd);
+    }
+
+    private static String installHint(String langKey) {
+        return switch (langKey) {
+            case "typescript" ->
+                "未找到 typescript-language-server；可改用 code_symbol / code_diagnostics，或安装 typescript-language-server";
+            case "python" ->
+                "未找到 pyright-langserver / basedpyright-langserver / pylsp；可改用 code_symbol / code_diagnostics";
+            case "go" -> "未找到 gopls；可改用 code_symbol / code_diagnostics，或安装 gopls";
+            case "rust" -> "未找到 rust-analyzer；可改用 code_symbol / code_diagnostics";
+            case "cpp" -> "未找到 clangd；可改用 code_symbol / code_diagnostics";
+            case "java" -> "未找到 jdtls；可改用 code_symbol / code_diagnostics（Maven/Gradle）";
+            default -> "当前语言暂未配置本地 LSP 服务器；请改用 code_symbol / search_text";
+        };
+    }
+
+    @Override
+    public void close() {
+        List<LspClient> toClose = new ArrayList<>(clients.values());
+        clients.clear();
+        for (LspClient client : toClose) {
+            client.close();
+        }
+    }
+}

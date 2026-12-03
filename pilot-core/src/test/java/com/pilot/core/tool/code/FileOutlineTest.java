@@ -182,4 +182,63 @@ class FileOutlineTest {
         assertTrue(tool.execute(Map.of()).startsWith("ERROR:"));
         assertTrue(tool.execute(Map.of("query", "createOrder", "path", "../outside")).startsWith("ERROR:"));
     }
+
+    @Test
+    void handlesJavaInlineAnnotationsCommentStrippingDocstringsAndCFamily() throws Exception {
+        Files.writeString(workspace.resolve("Annotated.java"), """
+            @Deprecated public class Annotated {
+                @Override public String render(String input) { return input; }
+                @SuppressWarnings("all") private static int calc(int a) { return a; }
+            }
+            """);
+        Files.writeString(workspace.resolve("clean.py"), """
+            \"\"\"
+            class FakeDocClass:
+                def fake_doc_fn(self):
+                    pass
+            \"\"\"
+            # def fake_comment_fn():
+            def real_fn():
+                return 1
+            """);
+        Files.writeString(workspace.resolve("clean.go"), """
+            /*
+            func FakeCommented() {}
+            */
+            // func FakeLineCommented() {}
+            func RealGoFunc() {}
+            """);
+        Files.writeString(workspace.resolve("engine.cpp"), """
+            namespace core {
+            struct Packet { int id; };
+            class Router {
+                int dispatch(const Packet& pkt) const { return pkt.id; }
+            };
+            }
+            """);
+
+        CodeSymbolTool tool = new CodeSymbolTool(new PathValidator(workspace));
+
+        String javaOut = tool.execute(Map.of("path", "Annotated.java"));
+        assertTrue(javaOut.contains("L1: @Deprecated public class Annotated"), javaOut);
+        assertTrue(javaOut.contains("L2: @Override public String render"), javaOut);
+        assertTrue(javaOut.contains("L3: @SuppressWarnings(\"all\") private static int calc"), javaOut);
+
+        String pyOut = tool.execute(Map.of("path", "clean.py"));
+        assertTrue(pyOut.contains("L7: def real_fn():"), pyOut);
+        assertFalse(pyOut.contains("FakeDocClass"), pyOut);
+        assertFalse(pyOut.contains("fake_doc_fn"), pyOut);
+        assertFalse(pyOut.contains("fake_comment_fn"), pyOut);
+
+        String goOut = tool.execute(Map.of("path", "clean.go"));
+        assertTrue(goOut.contains("L5: func RealGoFunc()"), goOut);
+        assertFalse(goOut.contains("FakeCommented"), goOut);
+        assertFalse(goOut.contains("FakeLineCommented"), goOut);
+
+        String cppOut = tool.execute(Map.of("path", "engine.cpp"));
+        assertTrue(cppOut.contains("L1: namespace core"), cppOut);
+        assertTrue(cppOut.contains("L2: struct Packet"), cppOut);
+        assertTrue(cppOut.contains("L3: class Router"), cppOut);
+        assertTrue(cppOut.contains("L4: int dispatch"), cppOut);
+    }
 }

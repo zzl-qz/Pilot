@@ -1,0 +1,455 @@
+package com.pilot.core.tool.code;
+
+import java.io.BufferedInputStream;
+import java.io.ByteArrayOutputStream;
+import java.io.Closeable;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import com.pilot.core.exec.ProcessSupport;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * 标准 JSON-RPC 2.0 over stdio LSP 客户端（严格按 UTF-8 字节数编解码 {@code Content-Length} 头）。
+ *
+ * <p>负责单台语言服务器的初始化握手、文档同步（{@code didOpen}/{@code didChange}）、定义跳转、引用查找、
+ * 悬停类型、文档符号与 {@code textDocument/publishDiagnostics} 诊断采集。
+ */
+public final class LspClient implements AutoCloseable {
+    private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(10);
+    private static final int MAX_FRAME_BYTES = 16 * 1024 * 1024;
+
+    private final ObjectMapper mapper;
+    private final Path workspace;
+    private final Process process;
+    private final InputStream input;
+    private final OutputStream output;
+    private final Duration timeout;
+    private final AtomicInteger idSeq = new AtomicInteger(1);
+    private final ConcurrentMap<Integer, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, DocumentState> openedDocuments = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, List<JsonNode>> diagnosticsByUri = new ConcurrentHashMap<>();
+    private final Object writeLock = new Object();
+    private final AtomicBoolean closed = new AtomicBoolean(false);
+    private final Thread readerThread;
+
+    private record DocumentState(int version, String contentHash) {
+    }
+
+    public static LspClient startProcess(Path workspace, List<String> command, Duration timeout) throws IOException {
+        Objects.requireNonNull(workspace, "workspace must not be null");
+        if (command == null || command.isEmpty()) {
+            throw new IllegalArgumentException("LSP command must not be empty");
+        }
+        ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
+        Process process = builder.start();
+        // 持续排空 stderr，防止子进程写满缓冲区卡死
+        Thread.ofVirtual().name("lsp-stderr-drain").start(() -> drainQuietly(process.getErrorStream()));
+        LspClient client = new LspClient(workspace, process, process.getInputStream(), process.getOutputStream(),
+            timeout == null ? DEFAULT_TIMEOUT : timeout);
+        try {
+            client.initialize();
+            return client;
+        } catch (IOException | RuntimeException e) {
+            client.close();
+            throw e;
+        }
+    }
+
+    /** 供测试注入内存管道流，不依赖外部真实语言服务器二进制。 */
+    static LspClient connectStreams(Path workspace, InputStream in, OutputStream out, Duration timeout)
+        throws IOException {
+        LspClient client = new LspClient(workspace, null, in, out, timeout == null ? DEFAULT_TIMEOUT : timeout);
+        try {
+            client.initialize();
+            return client;
+        } catch (IOException | RuntimeException e) {
+            client.close();
+            throw e;
+        }
+    }
+
+    private LspClient(Path workspace, Process process, InputStream input, OutputStream output, Duration timeout) {
+        this.mapper = JsonMapper.builder().build();
+        this.workspace = workspace.toAbsolutePath().normalize();
+        this.process = process;
+        this.input = new BufferedInputStream(Objects.requireNonNull(input, "input must not be null"));
+        this.output = Objects.requireNonNull(output, "output must not be null");
+        this.timeout = timeout == null ? DEFAULT_TIMEOUT : timeout;
+        this.readerThread = Thread.ofVirtual().name("lsp-jsonrpc-reader").start(this::readLoop);
+    }
+
+    public boolean isAlive() {
+        if (closed.get()) {
+            return false;
+        }
+        return process == null || process.isAlive();
+    }
+
+    private void initialize() throws IOException {
+        String rootUri = workspace.toUri().toString();
+        Map<String,
+            Object> capabilities = Map.of("textDocument",
+                Map.of("definition", Map.of("linkSupport", true), "references", Map.of(), "hover",
+                    Map.of("contentFormat", List.of("markdown", "plaintext")), "documentSymbol",
+                    Map.of("hierarchicalDocumentSymbolSupport", true), "publishDiagnostics", Map.of()));
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("processId", ProcessHandle.current().pid());
+        params.put("rootUri", rootUri);
+        params.put("rootPath", workspace.toString());
+        params.put("capabilities", capabilities);
+        params.put("workspaceFolders", List.of(Map.of("uri", rootUri, "name",
+            workspace.getFileName() == null ? "workspace" : workspace.getFileName().toString())));
+        request("initialize", params);
+        notify("initialized", Map.of());
+    }
+
+    /** 按需向服务器打开或刷新文档内容，使定位与诊断基于磁盘最新代码。 */
+    public void syncDocument(Path file, String languageId) throws IOException {
+        Path normalized = file.toAbsolutePath().normalize();
+        String uri = normalized.toUri().toString();
+        String text = Files.readString(normalized, StandardCharsets.UTF_8);
+        String hash = Integer.toHexString(text.hashCode()) + ":" + text.length();
+        DocumentState previous = openedDocuments.get(uri);
+        if (previous == null) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("uri", uri);
+            item.put("languageId", languageId);
+            item.put("version", 1);
+            item.put("text", text);
+            notify("textDocument/didOpen", Map.of("textDocument", item));
+            openedDocuments.put(uri, new DocumentState(1, hash));
+            return;
+        }
+        if (previous.contentHash().equals(hash)) {
+            return;
+        }
+        int nextVersion = previous.version() + 1;
+        Map<String, Object> docId = Map.of("uri", uri, "version", nextVersion);
+        notify("textDocument/didChange",
+            Map.of("textDocument", docId, "contentChanges", List.of(Map.of("text", text))));
+        openedDocuments.put(uri, new DocumentState(nextVersion, hash));
+    }
+
+    public JsonNode definition(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter)
+        throws IOException {
+        syncDocument(file, languageId);
+        return request("textDocument/definition", positionParams(file, zeroBasedLine, zeroBasedCharacter));
+    }
+
+    public JsonNode references(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter,
+        boolean includeDeclaration) throws IOException {
+        syncDocument(file, languageId);
+        Map<String, Object> params = new LinkedHashMap<>(positionParams(file, zeroBasedLine, zeroBasedCharacter));
+        params.put("context", Map.of("includeDeclaration", includeDeclaration));
+        return request("textDocument/references", params);
+    }
+
+    public JsonNode hover(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter) throws IOException {
+        syncDocument(file, languageId);
+        return request("textDocument/hover", positionParams(file, zeroBasedLine, zeroBasedCharacter));
+    }
+
+    public JsonNode documentSymbols(Path file, String languageId) throws IOException {
+        syncDocument(file, languageId);
+        return request("textDocument/documentSymbol",
+            Map.of("textDocument", Map.of("uri", file.toAbsolutePath().normalize().toUri().toString())));
+    }
+
+    /** 返回最近收到的 publishDiagnostics；如尚未推送，给服务器极短窗口（最多 300ms）回报。 */
+    public List<JsonNode> diagnostics(Path file, String languageId) throws IOException {
+        syncDocument(file, languageId);
+        String uriKey = canonicalUriKey(file.toAbsolutePath().normalize().toUri().toString());
+        List<JsonNode> existing = diagnosticsByUri.get(uriKey);
+        if (existing != null) {
+            return existing;
+        }
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(300);
+        while (System.nanoTime() < deadline && isAlive()) {
+            existing = diagnosticsByUri.get(uriKey);
+            if (existing != null) {
+                return existing;
+            }
+            try {
+                Thread.sleep(25);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                break;
+            }
+        }
+        return diagnosticsByUri.getOrDefault(uriKey, List.of());
+    }
+
+    private static Map<String, Object> positionParams(Path file, int zeroBasedLine, int zeroBasedCharacter) {
+        return Map.of("textDocument", Map.of("uri", file.toAbsolutePath().normalize().toUri().toString()), "position",
+            Map.of("line", Math.max(0, zeroBasedLine), "character", Math.max(0, zeroBasedCharacter)));
+    }
+
+    JsonNode request(String method, Object params) throws IOException {
+        if (!isAlive()) {
+            throw new IOException("LSP 服务器已退出");
+        }
+        int id = idSeq.getAndIncrement();
+        CompletableFuture<JsonNode> future = new CompletableFuture<>();
+        pending.put(id, future);
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("jsonrpc", "2.0");
+        message.put("id", id);
+        message.put("method", method);
+        if (params != null) {
+            message.put("params", params);
+        }
+        try {
+            writeMessage(message);
+            JsonNode response = future.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            if (response.has("error") && !response.get("error").isNull()) {
+                JsonNode err = response.get("error");
+                String msg = err.has("message") ? err.get("message").asText() : err.toString();
+                throw new IOException("LSP 请求失败（" + method + "）：" + msg);
+            }
+            return response.get("result");
+        } catch (TimeoutException e) {
+            pending.remove(id);
+            throw new IOException("LSP 请求超时（" + method + "，" + timeout.toSeconds() + "s）", e);
+        } catch (InterruptedException e) {
+            pending.remove(id);
+            Thread.currentThread().interrupt();
+            throw new IOException("LSP 请求被中断（" + method + "）", e);
+        } catch (ExecutionException e) {
+            pending.remove(id);
+            Throwable cause = e.getCause();
+            if (cause instanceof IOException io) {
+                throw io;
+            }
+            throw new IOException("LSP 请求异常（" + method + "）：" + (cause == null ? e.getMessage() : cause.getMessage()),
+                cause);
+        }
+    }
+
+    void notify(String method, Object params) throws IOException {
+        if (!isAlive()) {
+            throw new IOException("LSP 服务器已退出");
+        }
+        Map<String, Object> message = new LinkedHashMap<>();
+        message.put("jsonrpc", "2.0");
+        message.put("method", method);
+        if (params != null) {
+            message.put("params", params);
+        }
+        writeMessage(message);
+    }
+
+    private void writeMessage(Map<String, Object> payload) throws IOException {
+        byte[] body = mapper.writeValueAsBytes(payload);
+        byte[] header = ("Content-Length: " + body.length + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
+        synchronized (writeLock) {
+            output.write(header);
+            output.write(body);
+            output.flush();
+        }
+    }
+
+    private void readLoop() {
+        try {
+            while (!closed.get()) {
+                int contentLength = readContentLength();
+                if (contentLength < 0) {
+                    break;
+                }
+                if (contentLength > MAX_FRAME_BYTES) {
+                    throw new IOException("LSP 消息体超过上限：" + contentLength);
+                }
+                byte[] body = input.readNBytes(contentLength);
+                if (body.length < contentLength) {
+                    break;
+                }
+                JsonNode node = mapper.readTree(body);
+                dispatchIncoming(node);
+            }
+        } catch (IOException | RuntimeException e) {
+            failAllPending(new IOException("LSP 传输连接关闭：" + e.getMessage(), e));
+        } finally {
+            failAllPending(new IOException("LSP 服务器连接已结束"));
+        }
+    }
+
+    private int readContentLength() throws IOException {
+        int contentLength = -1;
+        while (true) {
+            String line = readHeaderLine();
+            if (line == null) {
+                return -1;
+            }
+            if (line.isEmpty()) {
+                if (contentLength >= 0) {
+                    return contentLength;
+                }
+                continue;
+            }
+            int colon = line.indexOf(':');
+            if (colon > 0) {
+                String key = line.substring(0, colon).strip().toLowerCase(Locale.ROOT);
+                if ("content-length".equals(key)) {
+                    contentLength = Integer.parseInt(line.substring(colon + 1).strip());
+                }
+            }
+        }
+    }
+
+    private String readHeaderLine() throws IOException {
+        ByteArrayOutputStream buf = new ByteArrayOutputStream();
+        int b;
+        while ((b = input.read()) != -1) {
+            if (b == '\n') {
+                byte[] raw = buf.toByteArray();
+                int len = raw.length;
+                if (len > 0 && raw[len - 1] == '\r') {
+                    len--;
+                }
+                return new String(raw, 0, len, StandardCharsets.US_ASCII);
+            }
+            buf.write(b);
+        }
+        return buf.size() == 0 ? null : buf.toString(StandardCharsets.US_ASCII);
+    }
+
+    private void dispatchIncoming(JsonNode message) {
+        if (message == null || !message.isObject()) {
+            return;
+        }
+        boolean hasId = message.has("id") && !message.get("id").isNull();
+        boolean hasMethod = message.has("method") && message.get("method").isTextual();
+        if (hasId && !hasMethod) {
+            int id = message.get("id").asInt(-1);
+            CompletableFuture<JsonNode> waiter = pending.remove(id);
+            if (waiter != null) {
+                waiter.complete(message);
+            }
+            return;
+        }
+        if (hasMethod) {
+            String method = message.get("method").asText();
+            if ("textDocument/publishDiagnostics".equals(method)) {
+                JsonNode params = message.get("params");
+                if (params != null && params.has("uri")) {
+                    String uri = params.get("uri").asText("");
+                    List<JsonNode> items = new ArrayList<>();
+                    JsonNode diags = params.get("diagnostics");
+                    if (diags != null && diags.isArray()) {
+                        for (JsonNode d : diags) {
+                            items.add(d);
+                        }
+                    }
+                    diagnosticsByUri.put(canonicalUriKey(uri), List.copyOf(items));
+                }
+                return;
+            }
+            // 服务端主动发来的请求（如 workspace/configuration、client/registerCapability）回复空成功避免阻塞
+            if (hasId) {
+                Map<String, Object> reply = new LinkedHashMap<>();
+                reply.put("jsonrpc", "2.0");
+                reply.put("id", message.get("id"));
+                reply.put("result", null);
+                try {
+                    writeMessage(reply);
+                } catch (IOException ignored) {
+                    // 连接已断开
+                }
+            }
+        }
+    }
+
+    private void failAllPending(IOException cause) {
+        for (Map.Entry<Integer, CompletableFuture<JsonNode>> entry : pending.entrySet()) {
+            CompletableFuture<JsonNode> removed = pending.remove(entry.getKey());
+            if (removed != null) {
+                removed.completeExceptionally(cause);
+            }
+        }
+    }
+
+    private static void drainQuietly(InputStream stream) {
+        if (stream == null) {
+            return;
+        }
+        try (stream) {
+            byte[] buf = new byte[2048];
+            while (stream.read(buf) != -1) {
+                // 丢弃语言服务器调试 stderr，避免阻塞管道
+            }
+        } catch (IOException ignored) {
+            // 退出时关闭
+        }
+    }
+
+    @Override
+    public void close() {
+        if (!closed.compareAndSet(false, true)) {
+            return;
+        }
+        try {
+            if (process == null || process.isAlive()) {
+                Map<String, Object> exit = Map.of("jsonrpc", "2.0", "method", "exit");
+                writeMessage(exit);
+            }
+        } catch (IOException ignored) {
+            // 退出阶段忽略管道已关
+        }
+        closeQuietly(output);
+        closeQuietly(input);
+        if (process != null) {
+            ProcessSupport.terminate(process);
+        }
+        readerThread.interrupt();
+        failAllPending(new IOException("LSP 客户端已关闭"));
+    }
+
+    /** 统一 URI 索引键：解决 macOS /var 与 /private/var 符号链接及 Windows 盘符大小写差异。 */
+    private static String canonicalUriKey(String rawUri) {
+        if (rawUri == null || rawUri.isBlank()) {
+            return "";
+        }
+        try {
+            Path path = Path.of(URI.create(rawUri));
+            Path normalized = Files.exists(path) ? path.toRealPath() : path.toAbsolutePath().normalize();
+            String canonical = normalized.toUri().toString();
+            return com.pilot.core.util.HostOs.isWindows() ? canonical.toLowerCase(Locale.ROOT) : canonical;
+        } catch (IOException | RuntimeException e) {
+            return rawUri;
+        }
+    }
+
+    private static void closeQuietly(Closeable closeable) {
+        if (closeable == null) {
+            return;
+        }
+        try {
+            closeable.close();
+        } catch (IOException ignored) {
+            // 忽略关闭异常
+        }
+    }
+}
