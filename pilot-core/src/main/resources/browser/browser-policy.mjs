@@ -61,14 +61,68 @@ export async function publicHttps(value, resolve = lookup, hosts = null) {
   } catch { return false; }
 }
 
-export async function externalRequestAllowed({ url, method, navigation, origin, actionApproved, hosts }, resolve = lookup) {
+const MULTI_LABEL_SUFFIXES = new Set([
+  'co.uk', 'org.uk', 'ac.uk', 'gov.uk', 'com.cn', 'net.cn', 'org.cn', 'gov.cn',
+  'com.au', 'net.au', 'org.au', 'co.jp', 'ne.jp', 'or.jp', 'com.hk', 'com.tw', 'co.kr', 'com.sg'
+]);
+
+/** 提取近似可注册站点域（如 api.example.com -> example.com），用于受控跨子域 API/OAuth 判定。 */
+export function registrableSite(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
+  if (!host || isIP(host)) return host;
+  const labels = host.split('.').filter(Boolean);
+  if (labels.length <= 2) return host;
+  const lastTwo = labels.slice(-2).join('.');
+  if (MULTI_LABEL_SUFFIXES.has(lastTwo) && labels.length >= 3) {
+    return labels.slice(-3).join('.');
+  }
+  return lastTwo;
+}
+
+export function sameSiteHost(hostA, hostB) {
+  const a = registrableSite(hostA);
+  const b = registrableSite(hostB);
+  return Boolean(a) && a === b;
+}
+
+export async function externalRequestAllowed({
+  url, method, navigation, origin, actionApproved, hosts,
+  allowCrossSubdomain = true, allowedRedirectHosts = []
+}, resolve = lookup) {
   if (!await publicHttps(url, resolve, hosts)) return false;
   const target = new URL(url);
-  if (navigation && target.origin !== origin) return false;
+  const originUrl = origin ? new URL(origin) : null;
+  const exactOrigin = originUrl ? target.origin === originUrl.origin : false;
+  const sameSite = allowCrossSubdomain && originUrl ? sameSiteHost(target.hostname, originUrl.hostname) : false;
+  const explicitRedirect = Array.isArray(allowedRedirectHosts) && allowedRedirectHosts.length > 0
+    && hostDecision(target.hostname, { allow: allowedRedirectHosts, deny: hosts?.deny || [] }) === 'allow';
+  if (navigation && !exactOrigin && !sameSite && !explicitRedirect) return false;
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
-    return actionApproved && target.origin === origin;
+    return Boolean(actionApproved) && (exactOrigin || sameSite || explicitRedirect);
   }
   return true;
+}
+
+/** 根据平台与运行环境能力决定 Chromium 启动参数；仅在确实受限于 root/容器/无 userns 或显式配置时才加 --no-sandbox。 */
+export function buildChromiumLaunchArgs({
+  env = process.env,
+  platform = process.platform,
+  isRoot = typeof process.getuid === 'function' ? process.getuid() === 0 : false,
+  inContainer = false,
+  usernsDisabled = false,
+  forceNoSandbox = false
+} = {}) {
+  const extra = String(env.PILOT_BROWSER_ARGS || '').split(/\s+/).filter(Boolean);
+  const args = ['--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check'];
+  const explicit = String(env.PILOT_BROWSER_NO_SANDBOX || 'auto').trim().toLowerCase();
+  const needNoSandbox = forceNoSandbox
+    || explicit === 'true'
+    || explicit === '1'
+    || (explicit !== 'false' && explicit !== '0' && platform === 'linux' && (isRoot || inContainer || usernsDisabled));
+  if (needNoSandbox && !extra.includes('--no-sandbox')) {
+    args.push('--no-sandbox');
+  }
+  return [...args, ...extra];
 }
 
 /** 判断主机名是否为本机回环地址（localhost / *.localhost / 127.0.0.0/8 / ::1）。 */

@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { cdpEndpoint, classifySensitivePage, externalAgentHostAllowed, hostDecision, hostRulesFromEnv,
-  inspectDownloadSafety, loopbackOrigin, parseHosts, publicHttps, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
+import { buildChromiumLaunchArgs, cdpEndpoint, classifySensitivePage, externalAgentHostAllowed,
+  externalRequestAllowed, hostDecision, hostRulesFromEnv, inspectDownloadSafety, loopbackOrigin, parseHosts,
+  publicHttps, registrableSite, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
   sanitizeDownloadFilename, sensitivePageUrl, sensitiveRulesFromEnv } from '../../main/resources/browser/browser-policy.mjs';
 
 test('parseHosts 接受逗号与空白两种分隔，并统一小写去空白', () => {
@@ -149,4 +150,57 @@ test('sanitizeDownloadFilename 防护截断后与点前空格导致的 Windows �
   assert.ok(longReserved.startsWith('_'), longReserved);
   assert.ok(longReserved.endsWith('.txt'), longReserved);
   assert.ok(longReserved.length <= 120, String(longReserved.length));
+});
+
+test('同站子域与显式 OAuth 跳转放行生效，同时阻止跨站越权 POST', async () => {
+  const resolve = async () => [{ address: '93.184.216.34' }];
+  assert.equal(registrableSite('api.shop.example.com'), 'example.com');
+  assert.equal(registrableSite('login.service.co.uk'), 'service.co.uk');
+  assert.equal(sameSiteHost('app.example.com', 'api.example.com'), true);
+  assert.equal(sameSiteHost('app.example.com', 'evil.org'), false);
+
+  // 已审批的外网交互允许同站子域 POST（如 app.example.com -> api.example.com）
+  assert.equal(await externalRequestAllowed({
+    url: 'https://api.example.com/v1/submit',
+    method: 'POST',
+    navigation: false,
+    origin: 'https://app.example.com',
+    actionApproved: true,
+    hosts: { allow: ['*.example.com'], deny: [] }
+  }, resolve), true);
+
+  // 未审批或跨站 POST 仍被拦截
+  assert.equal(await externalRequestAllowed({
+    url: 'https://evil.org/steal',
+    method: 'POST',
+    navigation: false,
+    origin: 'https://app.example.com',
+    actionApproved: true,
+    hosts: { allow: [], deny: [] }
+  }, resolve), false);
+
+  // 显式 OAuth 回调域在允许列表中可完成导航跳转
+  assert.equal(await externalRequestAllowed({
+    url: 'https://sso.partner.test/oauth/callback',
+    method: 'GET',
+    navigation: true,
+    origin: 'https://app.example.com',
+    actionApproved: false,
+    hosts: { allow: [], deny: [] },
+    allowedRedirectHosts: ['sso.partner.test']
+  }, resolve), true);
+});
+
+test('buildChromiumLaunchArgs 按平台与能力按需附加 --no-sandbox', () => {
+  // macOS 与 Windows 默认不无条件关闭 Chromium 沙箱
+  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'darwin', isRoot: false }).includes('--no-sandbox'), false);
+  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'win32', isRoot: false }).includes('--no-sandbox'), false);
+  // Linux 常规非 root 桌面默认保留沙箱；root / 容器 / userns 禁用时自动加 --no-sandbox
+  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'linux', isRoot: false, inContainer: false, usernsDisabled: false }).includes('--no-sandbox'), false);
+  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'linux', isRoot: true }).includes('--no-sandbox'), true);
+  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'linux', inContainer: true }).includes('--no-sandbox'), true);
+  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'linux', usernsDisabled: true }).includes('--no-sandbox'), true);
+  // 显式环境变量可覆盖默认策略
+  assert.equal(buildChromiumLaunchArgs({ env: { PILOT_BROWSER_NO_SANDBOX: 'true' }, platform: 'darwin' }).includes('--no-sandbox'), true);
+  assert.equal(buildChromiumLaunchArgs({ env: { PILOT_BROWSER_NO_SANDBOX: 'false' }, platform: 'linux', isRoot: true }).includes('--no-sandbox'), false);
 });

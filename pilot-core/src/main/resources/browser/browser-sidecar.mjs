@@ -18,9 +18,9 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { publicHttps, externalRequestAllowed, externalMutations, requireExternalApproval, hostDecision,
   hostRulesFromEnv, cdpEndpoint, externalAgentHostAllowed, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
-  sensitivePageUrl, classifySensitivePage, sensitiveRulesFromEnv, loopbackOrigin,
-  inspectDownloadSafety, maxDownloadBytesFromEnv, sanitizeDownloadFilename } from './browser-policy.mjs';
-import { writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+  sensitivePageUrl, classifySensitivePage, sensitiveRulesFromEnv, loopbackOrigin, parseHosts,
+  buildChromiumLaunchArgs, inspectDownloadSafety, maxDownloadBytesFromEnv, sanitizeDownloadFilename } from './browser-policy.mjs';
+import { writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { pathToFileURL } from 'node:url';
@@ -58,6 +58,8 @@ const DEFAULT_MIRROR_WIDTH = 960;
 const DEFAULT_MIRROR_QUALITY = 55;
 // 外网主机清单由 Java 侧配置写入环境变量；进程启动时读一次，改配置后重启 sidecar 即生效。
 const HOST_RULES = hostRulesFromEnv();
+const OAUTH_REDIRECT_HOSTS = parseHosts(process.env.PILOT_BROWSER_OAUTH_HOSTS);
+const ALLOW_LOCAL_CROSS_PORT = String(process.env.PILOT_BROWSER_ALLOW_LOCAL_CROSS_PORT || '').toLowerCase() === 'true';
 const SENSITIVE_RULES = sensitiveRulesFromEnv();
 const MAX_DOWNLOAD_BYTES = maxDownloadBytesFromEnv();
 // 外部 CDP 端点：用户自己开着的 Chrome。只接受回环地址，写错就当没配。
@@ -168,10 +170,35 @@ function candidateExecutables() {
   });
 }
 
-function launchArgs() {
-  const extra = (process.env.PILOT_BROWSER_ARGS || '').split(/\s+/).filter(Boolean);
-  // 命令沙箱里再套 Chrome 自己的沙箱会直接起不来。验证用的浏览器关掉这层。
-  return ['--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check', '--no-sandbox', ...extra];
+function detectLinuxContainerOrUsernsDisabled() {
+  if (process.platform !== 'linux') return { inContainer: false, usernsDisabled: false };
+  const inContainer = existsSync('/.dockerenv') || existsSync('/run/.containerenv');
+  let usernsDisabled = false;
+  try {
+    if (existsSync('/proc/sys/kernel/unprivileged_userns_clone')) {
+      usernsDisabled = readFileSync('/proc/sys/kernel/unprivileged_userns_clone', 'utf8').trim() === '0';
+    }
+  } catch {
+    // 忽略受限 proc 读取
+  }
+  return { inContainer, usernsDisabled };
+}
+
+function launchArgs(forceNoSandbox = false) {
+  const probe = detectLinuxContainerOrUsernsDisabled();
+  return buildChromiumLaunchArgs({
+    env: process.env,
+    platform: process.platform,
+    inContainer: probe.inContainer,
+    usernsDisabled: probe.usernsDisabled,
+    forceNoSandbox
+  });
+}
+
+function isSandboxLaunchFailure(error) {
+  const msg = String(error && error.message ? error.message : error).toLowerCase();
+  return msg.includes('sandbox') || msg.includes('suid') || msg.includes('user namespace')
+    || msg.includes('operation not permitted') || msg.includes('zygote');
 }
 
 let presentHeaded = false;
@@ -192,23 +219,33 @@ async function launchManagedBrowser({ headless, onDisconnect }) {
   }
   const failures = [];
   for (const executablePath of executables) {
-    try {
-      const browser = await chromium.launch({ executablePath, headless, args: launchArgs(), timeout: 20000 });
-      browser.__executable = executablePath;
-      browser.__headless = headless;
-      browser.on('disconnected', () => {
-        onDisconnect(browser);
-        for (const [id, current] of sessions) {
-          if (!current.desktop && !current.external && current.browser === browser) {
-            current.dead = true;
-            sessions.delete(id);
+    const initialArgs = launchArgs(false);
+    const attempts = initialArgs.includes('--no-sandbox')
+      ? [initialArgs]
+      : [initialArgs, launchArgs(true)];
+    for (let idx = 0; idx < attempts.length; idx++) {
+      try {
+        const browser = await chromium.launch({ executablePath, headless, args: attempts[idx], timeout: 20000 });
+        browser.__executable = executablePath;
+        browser.__headless = headless;
+        browser.on('disconnected', () => {
+          onDisconnect(browser);
+          for (const [id, current] of sessions) {
+            if (!current.desktop && !current.external && current.browser === browser) {
+              current.dead = true;
+              sessions.delete(id);
+            }
           }
+          send({ event: 'browser-closed', reason: 'disconnected' });
+        });
+        return browser;
+      } catch (error) {
+        if (idx === 0 && attempts.length > 1 && isSandboxLaunchFailure(error)) {
+          continue;
         }
-        send({ event: 'browser-closed', reason: 'disconnected' });
-      });
-      return browser;
-    } catch (error) {
-      failures.push(`${executablePath}: ${String(error.message || error).split('\n')[0]}`);
+        failures.push(`${executablePath}: ${String(error.message || error).split('\n')[0]}`);
+        break;
+      }
     }
   }
   throw new Error('浏览器启动失败：' + failures.join('；'));
@@ -352,6 +389,8 @@ async function captureRecordingFrame(session, reason = '', force = false) {
 
 function attachPage(session, page) {
   session.page = page;
+  session.ownedPages ||= new Set();
+  session.ownedPages.add(page);
   if (!session.desktop) {
     const tabId = registerLocalTab(session, page);
     if (tabId) session.activeTabId = tabId;
@@ -364,7 +403,14 @@ function attachPage(session, page) {
     return;
   }
   session.attachedPages.add(page);
+  page.on('popup', (popup) => {
+    if (!session.dead && popup) {
+      session.ownedPages.add(popup);
+      attachPage(session, popup);
+    }
+  });
   page.on('close', () => {
+    session.ownedPages?.delete(page);
     if (session.tabs && session.pageToTabId) {
       const closedTabId = session.pageToTabId.get(page);
       if (closedTabId) session.tabs.delete(closedTabId);
@@ -437,6 +483,10 @@ function attachPage(session, page) {
       method: request.method(),
       url: sanitizeDiagnosticUrl(request.url()),
       type: request.resourceType(),
+      startedAt: Date.now(),
+      durationMs: null,
+      contentType: '',
+      bodyPreview: '',
       status: null,
       failure: null
     };
@@ -446,14 +496,27 @@ function attachPage(session, page) {
   page.on('response', (response) => {
     const request = response.request();
     const entry = request.__entry;
+    const headers = typeof response.headers === 'function' ? response.headers() : {};
+    const contentType = String(headers['content-type'] || '');
     if (entry) {
       entry.status = response.status();
+      entry.durationMs = entry.startedAt ? Math.max(0, Date.now() - entry.startedAt) : null;
+      entry.contentType = contentType;
       appendLog(session, `[network] ${entry.method} ${entry.url} → ${response.status()}`);
+      if ((entry.type === 'fetch' || entry.type === 'xhr')
+        && /(?:json|text|xml|javascript|problem)/i.test(contentType)
+        && !sensitivePageUrl(page.url(), SENSITIVE_RULES)) {
+        response.text().then((rawBody) => {
+          if (rawBody) {
+            const clipped = rawBody.length > 1500 ? rawBody.slice(0, 1500) + '…' : rawBody;
+            entry.bodyPreview = sanitizeDiagnosticText(clipped.replace(/\s+/g, ' ').trim());
+          }
+        }).catch(() => {});
+      }
     }
     session.downloadResponses ||= new Map();
-    const headers = typeof response.headers === 'function' ? response.headers() : {};
     session.downloadResponses.set(response.url(), {
-      contentType: String(headers['content-type'] || ''),
+      contentType,
       status: response.status(),
       redirects: redirectChainOf(request)
     });
@@ -596,6 +659,7 @@ function createSessionState(id, context, page, overrides = {}) {
   return {
     id, context, page, browser: null, console: [], network: [], dead: false,
     desktop: false, external: false, desktopTabId: null,
+    ownedPages: new Set(page ? [page] : []), mockRoutes: [],
     tabs: new Map(), pageToTabId: new WeakMap(), activeTabId: null, tabSeq: 0,
     allowedLoopbackOrigins: new Set(), currentLoopbackOrigin: null, blockedOrigins: [], downloadResponses: new Map(),
     mirror: false, capture: false,
@@ -1112,25 +1176,64 @@ async function createSession(id) {
   return createLocalSession(id, browser);
 }
 
+function sameLoopbackPort(originA, originB) {
+  if (!originA || !originB) return false;
+  if (originA === originB) return true;
+  try {
+    const a = new URL(originA);
+    const b = new URL(originB);
+    return a.protocol === b.protocol && a.port === b.port && Boolean(loopbackOrigin(originA)) && Boolean(loopbackOrigin(originB));
+  } catch {
+    return false;
+  }
+}
+
+function matchMockRoute(routes, url, method) {
+  if (!Array.isArray(routes) || routes.length === 0) return null;
+  for (let i = routes.length - 1; i >= 0; i--) {
+    const rule = routes[i];
+    if (rule.method && rule.method !== '*' && rule.method !== method.toUpperCase()) continue;
+    if (rule.regex ? rule.regex.test(url) : url.includes(rule.urlPattern)) return rule;
+  }
+  return null;
+}
+
 async function createLocalSession(id, browser) {
-  const context = await browser.newContext({
+  const contextOptions = {
     viewport: DEFAULT_VIEWPORT,
     acceptDownloads: true,
     serviceWorkers: 'block'
-  });
+  };
+  const preloadState = process.env.PILOT_BROWSER_STORAGE_STATE;
+  if (preloadState && existsSync(preloadState)) {
+    contextOptions.storageState = preloadState;
+  }
+  const context = await browser.newContext(contextOptions);
   const session = createSessionState(id, context, null, {
     browser,
     mirror: mirrorRequested.has(id),
     capture: mirrorCapture.get(id) !== false
   });
-  // 主框架导航只允许当前已授权的本机源或外网 origin，跨端口/跨源重定向一律拦截并记录。
+  // 主框架导航只允许当前已授权的本机源或外网 origin；支持同站子域/OAuth 放行与本地 mock_route。
   await context.route('**/*', async (route) => {
     const request = route.request();
     const reqUrl = request.url();
+    if (!session.externalOrigin && session.mockRoutes?.length > 0 && loopbackOrigin(reqUrl)) {
+      const matched = matchMockRoute(session.mockRoutes, reqUrl, request.method());
+      if (matched) {
+        return route.fulfill({
+          status: matched.status,
+          contentType: matched.contentType,
+          headers: matched.headers || {},
+          body: matched.body
+        });
+      }
+    }
     if (session.externalOrigin) {
       const allowed = await externalRequestAllowed({ url: reqUrl, method: request.method(),
         navigation: request.isNavigationRequest(), origin: session.externalOrigin,
-        actionApproved: Boolean(session.actionApproved), hosts: HOST_RULES });
+        actionApproved: Boolean(session.actionApproved), hosts: HOST_RULES,
+        allowCrossSubdomain: true, allowedRedirectHosts: OAUTH_REDIRECT_HOSTS });
       if (!allowed) {
         if (request.isNavigationRequest() && request.frame() === session.page?.mainFrame()) {
           recordBlockedOrigin(session, session.page?.url(), reqUrl, 'cross_origin_redirect');
@@ -1148,13 +1251,19 @@ async function createLocalSession(id, browser) {
         pushLimited(session.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截对非本机地址的导航：${reqUrl}`), at: '' });
         return route.abort('blockedbyclient');
       }
+      if (ALLOW_LOCAL_CROSS_PORT) {
+        session.allowedLoopbackOrigins.add(targetOrigin);
+        return route.continue();
+      }
+      const allowedByOrigin = sameLoopbackPort(targetOrigin, session.currentLoopbackOrigin)
+        || session.allowedLoopbackOrigins.has(targetOrigin);
       if (session.historyNavigating) {
-        if (session.allowedLoopbackOrigins.size > 0 && !session.allowedLoopbackOrigins.has(targetOrigin)) {
+        if (session.allowedLoopbackOrigins.size > 0 && !allowedByOrigin) {
           recordBlockedOrigin(session, session.page?.url(), reqUrl, 'cross_port_redirect');
           pushLimited(session.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口导航：${reqUrl}`), at: '' });
           return route.abort('blockedbyclient');
         }
-      } else if (session.currentLoopbackOrigin && targetOrigin !== session.currentLoopbackOrigin) {
+      } else if (session.currentLoopbackOrigin && !allowedByOrigin) {
         recordBlockedOrigin(session, session.page?.url(), reqUrl, 'cross_port_redirect');
         pushLimited(session.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口重定向：${reqUrl}`), at: '' });
         return route.abort('blockedbyclient');
@@ -1688,7 +1797,25 @@ const PICK_FN = new Function('arg', `
   };
 `);
 
-async function snapshot(current) {
+async function captureAriaTree(page) {
+  try {
+    if (typeof page.locator === 'function') {
+      const locator = page.locator('body');
+      if (typeof locator.ariaSnapshot === 'function') {
+        const raw = await locator.ariaSnapshot({ timeout: 3000 });
+        if (typeof raw === 'string' && raw.trim()) {
+          const clean = sanitizeDiagnosticText(raw.trim());
+          return clean.length > 8000 ? clean.slice(0, 8000) + '\n…（ARIA 树已截断）' : clean;
+        }
+      }
+    }
+  } catch {
+    // 某些旧版页面或刚卸载帧可能不支持 ariaSnapshot，安全回退到 DOM 快照
+  }
+  return '';
+}
+
+async function snapshot(current, includeAria = true) {
   const page = pageOf(current);
   const result = await page.evaluate(`(${SNAPSHOT_SCRIPT})`.concat(`(${JSON.stringify({ nodes: MAX_SNAPSHOT_NODES, chars: MAX_SNAPSHOT_CHARS })})`));
   current.refFrames = result && result.refFrames ? result.refFrames : {};
@@ -1700,7 +1827,14 @@ async function snapshot(current) {
   if (result.freshTask) {
     header.push('这是没有工作区和附件的新任务页。要验收缩略图或删除，先在页面上选好工作区并放入附件，不要回到源码里把同一文件再读一遍。');
   }
-  return header.concat('', result.lines).join('\n');
+  const sections = header.concat('', result.lines);
+  if (includeAria) {
+    const aria = await captureAriaTree(page);
+    if (aria) {
+      sections.push('', '[无障碍结构树 (ARIA)]', aria);
+    }
+  }
+  return sections.join('\n');
 }
 
 async function screenshotMasks(page) {
@@ -2166,7 +2300,7 @@ const handlers = {
     const blocked = sensitiveMessage(page, '已隐藏页面内容');
     const gate = await detectHumanGate(page);
     return {
-      text: blocked || sanitizeDiagnosticText(await snapshot(current)),
+      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria !== false)),
       url: page.url(),
       title: await pageTitle(page),
       gate,
@@ -2813,16 +2947,117 @@ const handlers = {
       entries = entries.filter((entry) => entry.url.toLowerCase().includes(needle));
     }
     if (args.clear) current.network.length = 0;
+    const includeBody = Boolean(args.includeBody);
     const file = sessionLogPath(current);
     const diag = sessionDiagnostics(current);
     if (entries.length === 0) return { text: `没有匹配的网络请求。\n完整日志: ${file}`, ...diag };
     const shown = entries.slice(-100);
     return {
       text: `网络请求 ${entries.length} 条（显示最近 ${shown.length} 条）。完整日志: ${file}\n`
-        + shown.map((entry) => `${entry.method} ${sanitizeDiagnosticUrl(entry.url)} → ${entry.failure ? 'FAILED ' + sanitizeDiagnosticText(entry.failure)
-          : entry.status === null ? '(等待响应)' : entry.status} [${entry.type}]`).join('\n'),
+        + shown.map((entry) => {
+          const timing = entry.durationMs != null ? ` ${entry.durationMs}ms` : '';
+          const status = entry.failure ? 'FAILED ' + sanitizeDiagnosticText(entry.failure)
+            : entry.status === null ? '(等待响应)' : entry.status;
+          const line = `${entry.method} ${sanitizeDiagnosticUrl(entry.url)} → ${status}${timing} [${entry.type}]`;
+          return includeBody && entry.bodyPreview ? `${line}\n    body: ${entry.bodyPreview}` : line;
+        }).join('\n'),
       ...diag
     };
+  },
+
+  async storage_state(args, current) {
+    if (current.external || current.desktop) {
+      throw new Error('storage_state 仅支持隔离的本地浏览器会话，不能导出/覆盖用户桌面或外部 Chrome 登录态。');
+    }
+    const mode = String(args.mode || 'list').toLowerCase();
+    const rawName = String(args.name || 'default').trim();
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(rawName)) {
+      throw new Error('storage_state 的 name 只允许 1-64 位字母、数字、下划线或连字符。');
+    }
+    const stateDir = join(process.cwd(), 'browser-states');
+    mkdirSync(stateDir, { recursive: true });
+    const filePath = join(stateDir, `${rawName}.json`);
+    if (mode === 'list') {
+      const names = readdirSync(stateDir).filter((f) => f.endsWith('.json')).map((f) => f.slice(0, -5)).sort();
+      return { text: names.length ? `已保存的浏览器状态（${names.length} 份）：\n${names.map((n) => `- ${n}`).join('\n')}` : '当前没有已保存的浏览器状态。' };
+    }
+    if (mode === 'clear') {
+      if (existsSync(filePath)) rmSync(filePath, { force: true });
+      return { text: `已清理浏览器状态：${rawName}` };
+    }
+    if (mode === 'save') {
+      await current.context.storageState({ path: filePath });
+      return { text: `已保存浏览器会话状态（storageState）：${rawName}` };
+    }
+    if (mode === 'load') {
+      if (!existsSync(filePath)) {
+        throw new Error(`找不到已保存的浏览器状态：${rawName}`);
+      }
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8'));
+      if (Array.isArray(parsed?.cookies) && parsed.cookies.length > 0) {
+        await current.context.addCookies(parsed.cookies);
+      }
+      if (Array.isArray(parsed?.origins) && parsed.origins.length > 0) {
+        const origins = parsed.origins;
+        await current.context.addInitScript((savedOrigins) => {
+          for (const item of savedOrigins) {
+            if (item && item.origin === window.location.origin && Array.isArray(item.localStorage)) {
+              for (const kv of item.localStorage) {
+                try { window.localStorage.setItem(kv.name, kv.value); } catch { /* ignore */ }
+              }
+            }
+          }
+        }, origins);
+        const page = current.page;
+        if (page && !page.isClosed()) {
+          await page.evaluate((savedOrigins) => {
+            for (const item of savedOrigins) {
+              if (item && item.origin === window.location.origin && Array.isArray(item.localStorage)) {
+                for (const kv of item.localStorage) {
+                  try { window.localStorage.setItem(kv.name, kv.value); } catch { /* ignore */ }
+                }
+              }
+            }
+          }, origins).catch(() => {});
+        }
+      }
+      return { text: `已加载浏览器会话状态（storageState）：${rawName}` };
+    }
+    throw new Error(`未知 storage_state mode：${mode}（支持 save / load / clear / list）`);
+  },
+
+  async mock_route(args, current) {
+    if (current.external || current.desktop || current.externalOrigin) {
+      throw new Error('mock_route 仅支持本机回环隔离会话，不能拦截外部网站或共享浏览器请求。');
+    }
+    const mode = String(args.mode || 'list').toLowerCase();
+    current.mockRoutes ||= [];
+    if (mode === 'list') {
+      if (current.mockRoutes.length === 0) return { text: '当前没有活动的本地网络 Mock 规则。' };
+      return {
+        text: `已配置 ${current.mockRoutes.length} 条本地网络 Mock：\n`
+          + current.mockRoutes.map((r, i) => `${i + 1}. [${r.method}] ${r.urlPattern} → HTTP ${r.status} (${r.contentType})`).join('\n')
+      };
+    }
+    if (mode === 'clear') {
+      current.mockRoutes.length = 0;
+      return { text: '已清空全部本地网络 Mock 规则。' };
+    }
+    if (mode === 'add') {
+      const urlPattern = String(args.urlPattern || '').trim();
+      if (!urlPattern) throw new Error('mock_route(add) 需要 urlPattern（URL 子串或含 * 的通配模式）。');
+      const status = Math.min(599, Math.max(100, Math.round(Number(args.status) || 200)));
+      const method = String(args.method || '*').trim().toUpperCase();
+      const contentType = String(args.contentType || 'application/json; charset=utf-8').trim();
+      const body = args.body == null ? '' : String(args.body);
+      const regex = urlPattern.includes('*')
+        ? new RegExp('^' + urlPattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$')
+        : null;
+      current.mockRoutes.push({ urlPattern, regex, method, status, contentType, body });
+      if (current.mockRoutes.length > 32) current.mockRoutes.shift();
+      return { text: `已添加本地网络 Mock：[${method}] ${urlPattern} → HTTP ${status}` };
+    }
+    throw new Error(`未知 mock_route mode：${mode}（支持 add / clear / list）`);
   },
 
   async wait(args, current) {
@@ -3147,9 +3382,18 @@ async function dispatch(request) {
       await notifyDesktopControl(existing);
       sessions.delete(request.session);
       try {
-        // 外部 CDP 与桌面内置浏览器的 Context 属于共享上下文：只关我们开的那一个标签。
-        if (existing.external || existing.desktop) await existing.page.close();
-        else await existing.context.close();
+        // 外部 CDP 与桌面内置浏览器的 Context 属于共享上下文：关闭本会话拥有的全部页面（含被采纳的 popup 弹窗）。
+        if (existing.external || existing.desktop) {
+          const pages = new Set(existing.ownedPages || []);
+          if (existing.page) pages.add(existing.page);
+          for (const owned of pages) {
+            if (owned && !owned.isClosed()) {
+              await owned.close().catch(() => {});
+            }
+          }
+        } else {
+          await existing.context.close();
+        }
       } catch {
         // 浏览器已退出
       }

@@ -99,8 +99,16 @@ public final class BrowserCommand {
             case "dialog" -> dialog(args, command);
             case "batch" -> batch(args, command, paths);
             case "record" -> record(args, command);
+            case "storage_state" -> storageState(args, command);
+            case "mock_route" -> mockRoute(args, command);
             case "upload" -> upload(args, command, paths);
             case "resize" -> resize(args, command);
+            case "snapshot" -> {
+                if (args.get("aria") instanceof Boolean aria) {
+                    command.put("aria", aria);
+                }
+                yield null;
+            }
             case "screenshot", "inspect" -> {
                 copyFlag(args, command, "fullPage");
                 yield null;
@@ -310,6 +318,52 @@ public final class BrowserCommand {
         return null;
     }
 
+    private static String storageState(Map<String, Object> args, Map<String, Object> command) {
+        String mode = ToolSupport.stringArg(args, "mode");
+        String lower = mode == null ? "list" : mode.toLowerCase(Locale.ROOT);
+        if (!Set.of("save", "load", "clear", "list").contains(lower)) {
+            return "storage_state 的 mode 必须是 save、load、clear 或 list";
+        }
+        command.put("mode", lower);
+        String name = ToolSupport.stringArg(args, "name");
+        if (name != null) {
+            if (!name.matches("[A-Za-z0-9_-]{1,64}")) {
+                return "storage_state 的 name 只允许 1-64 位字母、数字、下划线或连字符";
+            }
+            command.put("name", name);
+        }
+        return null;
+    }
+
+    private static String mockRoute(Map<String, Object> args, Map<String, Object> command) {
+        String mode = ToolSupport.stringArg(args, "mode");
+        String lower = mode == null ? "list" : mode.toLowerCase(Locale.ROOT);
+        if (!Set.of("add", "clear", "list").contains(lower)) {
+            return "mock_route 的 mode 必须是 add、clear 或 list";
+        }
+        command.put("mode", lower);
+        if ("add".equals(lower)) {
+            String pattern = ToolSupport.stringArg(args, "urlPattern");
+            if (pattern == null) {
+                return "mock_route(add) 需要 urlPattern";
+            }
+            command.put("urlPattern", pattern);
+            copy(args, command, "method");
+            copy(args, command, "contentType");
+            if (args.get("body") instanceof String body) {
+                command.put("body", body);
+            }
+            if (args.get("status") != null) {
+                Integer status = intInRange(args.get("status"), 100, 599);
+                if (status == null) {
+                    return "mock_route 的 status 必须是 100–599 的整数";
+                }
+                command.put("status", status);
+            }
+        }
+        return null;
+    }
+
     /** upload：数量与大小有上限，每个文件都要解析成工作区或产物目录内的普通文件。 */
     private static String upload(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
         List<String> files = strings(args.get("files"));
@@ -420,6 +474,7 @@ public final class BrowserCommand {
         } else {
             copy(args, command, "filter");
             copyFlag(args, command, "failedOnly");
+            copyFlag(args, command, "includeBody");
         }
         copyFlag(args, command, "clear");
     }

@@ -46,16 +46,17 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private static final Set<String> OBSERVATIONS =
         Set.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "snapshot", "screenshot", "console",
             "network", "wait", "close", "text", "links", "tabs", "inspect", "resize", "record");
-    private static final Set<String> INTERACTIONS =
-        Set.of("click", "dblclick", "right_click", "hover", "fill", "type", "press", "select", "check", "uncheck",
-            "scroll", "drag", "dialog", "batch", "upload", "download", "switch_tab", "close_tab");
+    private static final Set<String> INTERACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
+        "press", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch", "upload", "download", "switch_tab",
+        "close_tab", "storage_state", "mock_route");
     /** 用户接管（paused）时拦截的动作：交互类 + 会打断用户的导航/新标签/关闭/脚本。观察类与 handoff 放行。 */
     private static final Set<String> PAUSED_BLOCKS =
         union(INTERACTIONS, Set.of("navigate", "new_tab", "reload", "back", "forward", "close", "evaluate", "resize"));
-    private static final List<String> ACTIONS = List.of("navigate", "new_tab", "handoff", "reload", "back", "forward",
-        "snapshot", "click", "dblclick", "right_click", "hover", "fill", "type", "press", "select", "check", "uncheck",
-        "scroll", "drag", "dialog", "batch", "upload", "download", "screenshot", "record", "console", "network", "text",
-        "links", "tabs", "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect", "resize");
+    private static final List<String> ACTIONS =
+        List.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "snapshot", "click", "dblclick",
+            "right_click", "hover", "fill", "type", "press", "select", "check", "uncheck", "scroll", "drag", "dialog",
+            "batch", "upload", "download", "screenshot", "record", "console", "network", "storage_state", "mock_route",
+            "text", "links", "tabs", "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect", "resize");
     private static final List<String> ACTIONS_NO_EVALUATE =
         ACTIONS.stream().filter(action -> !"evaluate".equals(action)).toList();
     private static final int MAX_SCREENSHOTS_KEPT = 40;
@@ -153,8 +154,19 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("stopOnError", ToolSchemas.bool("batch 单步失败时是否立即中止，默认 true"));
         properties.put("delayMs",
             Map.of("type", "integer", "minimum", 0, "maximum", 1000, "description", "batch 各步之间的等待毫秒数（0–1000）"));
-        properties.put("mode", Map.of("type", "string", "enum", List.of("start", "stop", "status"), "description",
-            "record 动作模式：start 开始录屏、stop 停止并保存可回放录像、status 查看录制计数"));
+        properties.put("mode",
+            Map.of("type", "string", "enum", List.of("start", "stop", "status", "save", "load", "clear", "list", "add"),
+                "description",
+                "record（start/stop/status）、storage_state（save/load/clear/list）或 mock_route（add/clear/list）的子模式"));
+        properties.put("name", ToolSchemas.string("storage_state 的状态名称（1-64 位字母数字下划线连字符，默认 default）"));
+        properties.put("urlPattern", ToolSchemas.string("mock_route(add) 要拦截的本地 URL 子串或含 * 的通配模式"));
+        properties.put("method", ToolSchemas.string("mock_route(add) HTTP 方法（默认 * 匹配全部）"));
+        properties.put("status", Map.of("type", "integer", "minimum", 100, "maximum", 599, "description",
+            "mock_route(add) 返回的 HTTP 状态码（默认 200）"));
+        properties.put("contentType", ToolSchemas.string("mock_route(add) 响应 Content-Type（默认 application/json）"));
+        properties.put("body", ToolSchemas.string("mock_route(add) 返回的响应正文"));
+        properties.put("includeBody", ToolSchemas.bool("network 是否包含已脱敏的 fetch/xhr 响应体预览；默认 false"));
+        properties.put("aria", ToolSchemas.bool("snapshot 是否附加无障碍结构树（ARIA Tree）；默认 true"));
         properties.put("tabId", ToolSchemas.string("标签编号，来自 tabs 动作（用于 switch_tab / close_tab）"));
         properties.put("kind", Map.of("type", "string", "enum", List.of("auth", "captcha", "payment", "manual"),
             "description", "handoff 的接管类型：auth（登录/MFA）、captcha（人机验证）、payment（支付）、manual（人工协助）"));

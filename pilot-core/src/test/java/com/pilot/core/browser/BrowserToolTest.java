@@ -413,6 +413,27 @@ class BrowserToolTest {
     }
 
     @Test
+    void validatesAndForwardsStorageStateMockRouteNetworkBodyAndAriaSnapshot() {
+        BrowserTool browser = tool();
+        assertEquals("ok", browser.execute(Map.of("action", "storage_state", "mode", "save", "name", "qa_user-1")));
+        assertEquals(Map.of("op", "storage_state", "mode", "save", "name", "qa_user-1"), backend.commands.getLast());
+        assertTrue(
+            browser.execute(Map.of("action", "storage_state", "mode", "save", "name", "../evil")).startsWith("ERROR:"));
+
+        assertEquals("ok", browser.execute(Map.of("action", "mock_route", "mode", "add", "urlPattern", "*/api/user*",
+            "method", "GET", "status", 503, "contentType", "application/json", "body", "{\"err\":true}")));
+        assertEquals(503, backend.commands.getLast().get("status"));
+        assertEquals("*/api/user*", backend.commands.getLast().get("urlPattern"));
+        assertTrue(browser.execute(Map.of("action", "mock_route", "mode", "add")).startsWith("ERROR:"));
+
+        assertEquals("ok", browser.execute(Map.of("action", "network", "filter", "/api", "includeBody", true)));
+        assertEquals(Boolean.TRUE, backend.commands.getLast().get("includeBody"));
+
+        assertEquals("ok", browser.execute(Map.of("action", "snapshot", "aria", false)));
+        assertEquals(Boolean.FALSE, backend.commands.getLast().get("aria"));
+    }
+
+    @Test
     void computesNavigationTimeoutForForwardAndDynamicTimeoutForBatch() {
         assertEquals(Duration.ofSeconds(45), BrowserTool.timeout("forward", Map.of()));
         assertEquals(Duration.ofSeconds(30), BrowserTool.timeout("download", Map.of()));
