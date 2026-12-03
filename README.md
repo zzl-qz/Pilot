@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs-public/images/pilot-icon.png" width="88" height="88" alt="Pilot app icon">
+
 # Pilot
 
 **A Local-First, Verifiable Coding & Task Execution Agent**

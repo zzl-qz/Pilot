@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs-public/images/pilot-icon.png" width="88" height="88" alt="Pilot 应用图标">
+
 # Pilot
 
 **面向本机工作区的可验证 Coding 与任务执行 Agent**

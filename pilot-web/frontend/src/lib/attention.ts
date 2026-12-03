@@ -18,15 +18,17 @@ export function tabTitleWithCount(base: unknown, kind: string, urgentCount = 0) 
   return tabTitle(name, kind);
 }
 
-/** 圆环 + 箭头的品牌图标；有状态时右下角加一枚状态色圆点。 */
+/** Pilot 的 P 字标图标；有状态时右下角加一枚状态色圆点。 */
 export function faviconHref(kind: string) {
   const badge = BADGE[kind]
-    ? `%3Ccircle cx='25' cy='25' r='6.5' fill='${encodeURIComponent(BADGE[kind])}' stroke='%23171717' stroke-width='2'/%3E`
+    ? `%3Ccircle cx='25' cy='25' r='6.5' fill='${encodeURIComponent(BADGE[kind])}' stroke='%230B1220' stroke-width='2'/%3E`
     : '';
   return "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E"
-    + "%3Crect width='32' height='32' rx='9' fill='%23171717'/%3E"
-    + "%3Ccircle cx='16' cy='16' r='9.5' fill='none' stroke='%238c8c8c' stroke-width='1.8'/%3E"
-    + "%3Cpath d='M16 8.6l4.6 13.6L16 19.4l-4.6 2.8z' fill='%236cb4f0'/%3E"
+    + "%3Cdefs%3E%3ClinearGradient id='g' x1='4' y1='2' x2='28' y2='30' gradientUnits='userSpaceOnUse'%3E"
+    + "%3Cstop offset='0' stop-color='%234F8CFF'/%3E%3Cstop offset='.55' stop-color='%233B5BFF'/%3E%3Cstop offset='1' stop-color='%236E3BFF'/%3E"
+    + "%3C/linearGradient%3E%3C/defs%3E"
+    + "%3Crect width='32' height='32' rx='8.5' fill='url(%23g)'/%3E"
+    + "%3Cg transform='translate(-2.108 -2.808) scale(0.034)'%3E%3Cpath d='M370 232H457A235 180 0 0 1 482 591Q457 594 457 616V738A54 54 0 0 1 403 792H386A54 54 0 0 1 332 738V270A38 38 0 0 1 370 232ZM457 322A155 90 0 0 1 457 502Z' fill='%23FFFFFF' fill-rule='evenodd'/%3E%3C/g%3E"
     + badge
     + '%3C/svg%3E';
 }
