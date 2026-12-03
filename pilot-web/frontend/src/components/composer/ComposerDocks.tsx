@@ -216,8 +216,9 @@ function ApprovalCard({
   const toolName = item.name || (item as { tool?: string }).tool || '';
   const formattedArgs = formatApprovalArgs(toolName, item.args);
   const isMcp = toolName === 'mcp_tools' || toolName === 'mcp_call';
+  const isUnsandboxedOnce = Boolean(item.structuredArgs?.unsandboxed) || item.structuredArgs?.sandboxMode === 'unsandboxed_once';
   const risk = classifyApprovalRisk(toolName, item.args, item.structuredArgs);
-  const allowSuggestion = !isMcp && workspace ? suggestAllowRule(toolName, item.args, item.structuredArgs) : null;
+  const allowSuggestion = !isMcp && !isUnsandboxedOnce && workspace ? suggestAllowRule(toolName, item.args, item.structuredArgs) : null;
 
   const submitRejectWithReason = () => {
     if (ime.composingRef.current || item.busy) return;
@@ -280,7 +281,7 @@ function ApprovalCard({
           onClick={() => resolve(item.callId, false)}
         />
         <Button
-          label="批准"
+          label={isUnsandboxedOnce ? '允许本次出沙箱执行' : '批准'}
           size="sm"
           variant="primary"
           isDisabled={item.busy}

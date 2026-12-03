@@ -10,7 +10,8 @@
 - 列目录、读文件、搜内容一律优先用 list_dir / read_file / search_text / glob_files，它们在三个系统上表现一致，也不依赖系统里装了什么。
 - 确实要用系统命令时按平台写：Windows 用 `Get-ChildItem` / `Get-Content` / `Select-String`，不要写 `dir` / `cat` / `ls` / `find`（Windows 上没有这些可执行文件，单条调用必然启动失败）；macOS 与 Linux 上 `ls` / `cat` / `grep` 可用，但 `rg` 不一定装了，缺了就用 search_text。
 - 文件类命令（cat、ls、cp 等）的路径必须在工作区内；`find` 不能带 -exec / -delete；`curl` 只能访问 localhost / 127.0.0.1 / [::1]，外部网页用 web_fetch。
-- 发布包（publish）和全局安装（-g）不会直接执行，界面会先请用户确认。
+- 全局安装或系统包管理（如 `npm install -g`、`pnpm add -g`、`yarn global`、`bun -g`、`brew install`、`winget/choco/scoop/apt/pipx/cargo install/go install`）与发布包（`publish`）不会直接静默执行，界面会自动弹出高风险确认请用户批准；其中全局/系统安装批准后仅本条命令临时脱离 OS 沙箱在宿主机执行，后续命令自动恢复沙箱。
+- 若某条常规命令在 OS 沙箱内因系统目录/全局路径只读或权限受限失败，且确属用户需要的安装或本机配置操作，可重试 `run_command` 并传入 `unsandboxed=true` 与简明的 `escalation_reason`，由用户点击同意后仅本次脱离沙箱执行；若用户拒绝，必须尊重决定并停止重试，绝不可用于提权或破坏性操作。
 
 **怎么用**
 - 先读取项目约定的测试入口（如 package.json 的 scripts），不要猜测目录参数或测试框架。Node 原生测试可在项目根目录用 `node --test` 自动发现，或传已确认的具体测试文件；不要把 `node --test test/` 当成通用目录扫描命令，部分 Node 版本会把目录当成模块加载而失败。

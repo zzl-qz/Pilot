@@ -47,11 +47,21 @@ final class CommandPolicy {
         "merge", "pull", "fetch", "stash", "tag", "cherry-pick", "revert");
     static final Set<String> INSPECTION_FLAGS =
         Set.of("-v", "--version", "-version", "version", "-h", "--help", "help");
-    private static final Set<String> INSPECTION_FLAG_DASHED_TOOLS = Set.of("git", "java", "javac", "mvn", "gradle",
-        "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "python", "python3", "pip", "pip3", "uv", "pytest", "ruby",
-        "bundle", "php", "composer", "dotnet", "go", "cargo", "rustc", "tsc", "make", "cmake", "ctest");
-    private static final Set<String> INSPECTION_SUBCOMMAND_TOOLS = Set.of("git", "mvn", "gradle", "npm", "pnpm", "yarn",
-        "bun", "deno", "pip", "pip3", "uv", "bundle", "composer", "dotnet", "go", "cargo", "rustc");
+    private static final Set<String> INSPECTION_FLAG_DASHED_TOOLS =
+        Set.of("git", "java", "javac", "mvn", "gradle", "node", "npm", "npx", "pnpm", "yarn", "bun", "deno", "python",
+            "python3", "pip", "pip3", "pipx", "uv", "pytest", "ruby", "bundle", "php", "composer", "dotnet", "go",
+            "cargo", "rustc", "tsc", "make", "cmake", "ctest", "brew", "winget", "choco", "scoop");
+    private static final Set<String> INSPECTION_SUBCOMMAND_TOOLS =
+        Set.of("git", "mvn", "gradle", "npm", "pnpm", "yarn", "bun", "deno", "pip", "pip3", "pipx", "uv", "bundle",
+            "composer", "dotnet", "go", "cargo", "rustc", "brew", "winget", "choco", "scoop");
+    private static final Set<String> BREW_MUTATING = Set.of("install", "reinstall", "upgrade", "uninstall", "remove",
+        "rm", "tap", "untap", "update", "link", "unlink", "cleanup", "services", "cask", "pin", "unpin");
+    private static final Set<String> WINDOWS_PKG_MUTATING = Set.of("install", "upgrade", "uninstall", "remove",
+        "update", "reinstall", "bucket", "source", "pin", "unpin", "cleanup", "import");
+    private static final Set<String> LINUX_PKG_MUTATING = Set.of("install", "reinstall", "upgrade", "dist-upgrade",
+        "full-upgrade", "update", "remove", "purge", "autoremove", "add", "del", "refresh", "dup", "in", "rm");
+    private static final Set<String> PIPX_MUTATING = Set.of("install", "reinstall", "reinstall-all", "upgrade",
+        "upgrade-all", "uninstall", "uninstall-all", "inject", "uninject");
     private static final Set<String> BLOCKED_PREFIX_ENV = Set.of("PATH", "PATHEXT", "HOME", "USERPROFILE", "HOMEDRIVE",
         "HOMEPATH", "XDG_CONFIG_HOME", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "SSL_CERT_FILE",
         "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "IFS", "BASH_ENV", "ENV", "ZDOTDIR", "CDPATH", "FPATH", "SHELLOPTS",
@@ -98,14 +108,14 @@ final class CommandPolicy {
         return Stream.of(INSPECTION, FILE_MUTATORS, DEVELOPMENT).flatMap(Set::stream).sorted().toList();
     }
 
-    /** 无论什么档位都不允许的动作：发布、全局安装。返回错误文本，允许时返回 null。 */
+    /** 隔离容器子任务中禁止的动作：发布包、全局安装。返回错误文本，允许时返回 null。 */
     static String forbidden(List<String> tokens) {
+        String publish = publishReason(tokens);
+        if (publish != null) {
+            return publish;
+        }
         String executable = leaf(tokens.getFirst());
         List<String> args = tokens.subList(1, tokens.size());
-        if (Set.of("npm", "pnpm", "yarn", "bun", "cargo", "composer", "uv", "pip", "pip3").contains(executable)
-            && args.stream().anyMatch(arg -> arg.equals("publish"))) {
-            return "禁止发布包：publish 需要用户在终端手动执行";
-        }
         if (Set.of("npm", "pnpm", "yarn", "bun").contains(executable)
             && args.stream().anyMatch(arg -> arg.equals("-g") || arg.equals("--global") || arg.equals("global"))) {
             return "禁止全局安装或修改全局配置；依赖请安装到工作区内";
@@ -113,8 +123,106 @@ final class CommandPolicy {
         return null;
     }
 
+    private static String publishReason(List<String> tokens) {
+        String executable = leaf(tokens.getFirst());
+        List<String> args = tokens.subList(1, tokens.size());
+        if (Set.of("npm", "pnpm", "yarn", "bun", "cargo", "composer", "uv", "pip", "pip3").contains(executable)
+            && args.stream().anyMatch(arg -> arg.equals("publish"))) {
+            return "发布包到远程仓库（publish）需要用户明确确认后才执行";
+        }
+        return null;
+    }
+
     /**
-     * 完全放行也要先问的动作：发布包、全局安装、强推/远端删除受保护分支、敏感凭证外发。
+     * 识别需要写入宿主机/全局工具目录的包管理或全局安装命令（三平台通用）。
+     * 这类命令不再写死禁止，而是走「单条命令临时脱离 OS 沙箱」逐次弹窗确认；用户同意后仅本条命令在真机执行。
+     */
+    static String hostInstallEscalationReason(List<String> tokens) {
+        if (tokens == null || tokens.isEmpty()) {
+            return null;
+        }
+        String executable = leaf(tokens.getFirst());
+        List<String> args = tokens.subList(1, tokens.size());
+        if (args.isEmpty()) {
+            return null;
+        }
+        String firstSub = firstNonFlag(args);
+        if (Set.of("npm", "pnpm", "yarn", "bun").contains(executable)
+            && args.stream().anyMatch(arg -> arg.equals("-g") || arg.equals("--global") || arg.equals("global"))) {
+            return "全局包安装或全局配置修改（" + executable + " -g），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if (("brew".equals(executable) || "port".equals(executable)) && BREW_MUTATING.contains(firstSub)) {
+            return "系统包管理器安装或变更（" + executable + " " + firstSub + "），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if (Set.of("winget", "choco", "scoop").contains(executable) && WINDOWS_PKG_MUTATING.contains(firstSub)) {
+            return "Windows 包管理器安装或变更（" + executable + " " + firstSub + "），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if (Set.of("apt", "apt-get", "dnf", "yum", "zypper", "apk", "snap", "flatpak").contains(executable)
+            && LINUX_PKG_MUTATING.contains(firstSub)) {
+            return "Linux 包管理器安装或变更（" + executable + " " + firstSub + "），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("pacman".equals(executable) && isPacmanMutating(args)) {
+            return "Linux 包管理器安装或变更（pacman），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("pipx".equals(executable) && PIPX_MUTATING.contains(firstSub)) {
+            return "Python 全局工具安装或变更（pipx " + firstSub + "），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if (("pip".equals(executable) || "pip3".equals(executable))
+            && ("install".equals(firstSub) || "uninstall".equals(firstSub))
+            && args.stream().anyMatch(arg -> arg.equals("--user") || arg.equals("--break-system-packages"))) {
+            return "Python 用户/系统级包安装（" + executable + " " + firstSub + "），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("uv".equals(executable) && "tool".equals(firstSub) && args.stream()
+            .anyMatch(arg -> Set.of("install", "upgrade", "uninstall").contains(arg.toLowerCase(Locale.ROOT)))) {
+            return "uv 全局工具安装或变更（uv tool），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("cargo".equals(executable) && ("install".equals(firstSub) || "uninstall".equals(firstSub))) {
+            return "Rust 全局工具安装或卸载（cargo " + firstSub + "），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("go".equals(executable) && "install".equals(firstSub)) {
+            return "Go 全局工具安装（go install），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("gem".equals(executable) && Set.of("install", "uninstall", "update").contains(firstSub)) {
+            return "Ruby 全局包安装或变更（gem " + firstSub + "），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("composer".equals(executable) && "global".equals(firstSub)) {
+            return "Composer 全局包安装或变更（composer global），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        if ("dotnet".equals(executable) && "tool".equals(firstSub)
+            && args.stream().anyMatch(arg -> arg.equals("-g") || arg.equals("--global")) && args.stream()
+                .anyMatch(arg -> Set.of("install", "update", "uninstall").contains(arg.toLowerCase(Locale.ROOT)))) {
+            return ".NET 全局工具安装或变更（dotnet tool -g），需要临时脱离 OS 沙箱在宿主机执行";
+        }
+        return null;
+    }
+
+    private static String firstNonFlag(List<String> args) {
+        for (String arg : args) {
+            if (!arg.startsWith("-")) {
+                return arg.toLowerCase(Locale.ROOT);
+            }
+        }
+        return "";
+    }
+
+    private static boolean isPacmanMutating(List<String> args) {
+        for (String arg : args) {
+            if (!arg.startsWith("-") || arg.startsWith("--")) {
+                continue;
+            }
+            if (arg.startsWith("-S") && !arg.contains("s") && !arg.contains("i") && !arg.contains("g")
+                && !arg.contains("l")) {
+                return true;
+            }
+            if (arg.startsWith("-R") || arg.startsWith("-U")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 完全放行也要先问的动作：发布包、全局/系统包安装、强推/远端删除受保护分支、敏感凭证外发。
      * 提权与删根目录/家目录/越界删除在 {@link #blocked} 里直接拒绝。
      */
     static boolean confirms(List<String> tokens) {
@@ -123,9 +231,13 @@ final class CommandPolicy {
 
     /** 返回不可绕过二次确认的原因；普通命令返回 null。 */
     static String confirmReason(List<String> tokens) {
-        String forbidden = forbidden(tokens);
-        if (forbidden != null) {
-            return forbidden;
+        String publish = publishReason(tokens);
+        if (publish != null) {
+            return publish;
+        }
+        String hostInstall = hostInstallEscalationReason(tokens);
+        if (hostInstall != null) {
+            return hostInstall;
         }
         return CommandRiskGuard.confirmReason(tokens);
     }

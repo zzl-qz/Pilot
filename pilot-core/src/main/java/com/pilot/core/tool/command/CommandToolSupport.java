@@ -44,6 +44,15 @@ final class CommandToolSupport {
     static final String NESTED_SANDBOX_HINT =
         ToolResults.NESTED_SANDBOX_HINT_PREFIX + "（当前命令已在系统沙箱内运行，macOS Seatbelt / Linux bwrap 禁止在沙箱内再次创建子沙箱），"
             + "这属于外层沙箱环境限制而非业务代码缺陷。请优先运行与本次改动直接相关的定向单测并明确区分环境限制，不要反复排查无关的沙箱隔离测试。";
+    static final String SANDBOX_ESCALATION_HINT = "[沙箱提示] 该命令在 OS 沙箱内因系统目录或全局路径写入受限而失败。如果这是用户需要的系统工具或全局包安装，"
+        + "可重新调用 run_command 并传入 unsandboxed=true 与 escalation_reason，向用户弹窗申请仅本条命令临时脱离 OS 沙箱在宿主机执行。";
+    private static final Pattern SANDBOX_DENIAL_ERR =
+        Pattern.compile("(?i)(?:operation not permitted|read-only file system|\\beacces\\b|\\beperm\\b|\\berofs\\b|"
+            + "permission denied|access is denied|拒绝访问|不允许的操作)");
+    private static final Pattern HOST_INSTALL_CONTEXT = Pattern
+        .compile("(?i)(?:/opt/homebrew|/usr/local|/usr/lib|/usr/bin|/library|\\\\appdata\\\\|program files|programdata|"
+            + "site-packages|homebrew|cellar|caskroom|\\bbrew\\b|npm err!|\\bpnpm\\b|\\byarn\\b|\\bwinget\\b|"
+            + "\\bchoco\\b|\\bscoop\\b|\\bpipx\\b|\\bdpkg\\b|\\bapt\\b|\\.cargo/bin|go/bin|--global|\\s-g\\b)");
 
     private CommandToolSupport() {
     }
@@ -169,6 +178,26 @@ final class CommandToolSupport {
 
     static String nestedSandboxHint(CommandTaskManager tasks, CommandTaskManager.Task task) {
         return nestedSandboxHint(tasks, task, null);
+    }
+
+    /** 沙箱内命令因系统/全局目录只读或权限受限失败时，提示模型可携带 unsandboxed=true 向用户发起单次出沙箱审批。 */
+    static String sandboxEscalationHint(String output, Integer exitCode) {
+        if (output == null || output.isBlank() || exitCode == null || exitCode == 0) {
+            return "";
+        }
+        if (!nestedSandboxHint(output, exitCode).isEmpty()) {
+            return "";
+        }
+        return SANDBOX_DENIAL_ERR.matcher(output).find() && HOST_INSTALL_CONTEXT.matcher(output).find()
+            ? SANDBOX_ESCALATION_HINT : "";
+    }
+
+    static String sandboxEscalationHint(CommandTaskManager tasks, CommandTaskManager.Task task) {
+        if (tasks == null || task == null || running(task) || CommandTaskStatus.COMPLETED.is(task.status())) {
+            return "";
+        }
+        LogTail tail = readLogTail(tasks, task, null, SANDBOX_LOG_TAIL_CHARS);
+        return tail == null ? "" : sandboxEscalationHint(tail.text(), task.exitCode());
     }
 
     /** 收集敏感环境变量值（按长度降序去重），供流式与同步输出脱敏共享。 */

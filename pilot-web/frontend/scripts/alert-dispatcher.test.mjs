@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 const { DEFAULT_ALERT_PREFS, resetSoundCooldown } = await import('../src/lib/sound.ts');
+const { classifyApprovalRisk, suggestAllowRule } = await import('../src/lib/attention.ts');
 const {
   buildApprovalFloatingAlert,
   buildQuestionFloatingAlert,
@@ -131,4 +132,23 @@ test('同一事件键在去重窗口内不会重复弹窗与双倍通知，各�
   assert.equal(mutedRes.sounded, false);
   assert.equal(mutedRes.notified, 'none');
   assert.equal(floatingCalls.length, 1);
+});
+
+test('单次出沙箱审批始终归类为高风险且不提供永久白名单建议', () => {
+  const risk = classifyApprovalRisk(
+    'run_command',
+    '申请临时脱离 OS 沙箱在宿主机执行',
+    { command: 'brew install jq', unsandboxed: true, sandboxMode: 'unsandboxed_once', highRisk: true }
+  );
+  assert.equal(risk.highRisk, true);
+  assert.equal(risk.category, '脱离沙箱（仅本次）');
+  assert.equal(
+    suggestAllowRule('run_command', 'brew install jq', { command: 'brew install jq', unsandboxed: true, sandboxMode: 'unsandboxed_once', highRisk: true }),
+    null
+  );
+  // 即使未显式带 unsandboxed 标记，三平台全局安装也归类为高风险且不生成永久白名单建议
+  for (const cmd of ['npm install -g typescript', 'brew install jq', 'winget install Git.Git', 'apt install jq']) {
+    assert.equal(classifyApprovalRisk('run_command', cmd, { command: cmd }).highRisk, true, cmd);
+    assert.equal(suggestAllowRule('run_command', cmd, { command: cmd }), null, cmd);
+  }
 });

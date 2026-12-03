@@ -200,9 +200,10 @@ public final class ToolExecutor {
                 + "。不要重复调用；如实告诉用户该能力缺失，并改用其他可用工具或说明无法验证的部分。");
         } else {
             replayed = replay(call, tool.get());
+            AtomicBoolean userApproved = new AtomicBoolean(false);
             execution = replayed != null
                 ? ToolResult.text(replayed.result() + "\n\n[幂等重放] 这个调用在本次运行中已成功执行过，且文件内容仍与当时一致；" + "本次直接复用结果，没有重复写入。")
-                : executeTool(call, tool.get(), argsSummary, events, beforeStart, () -> {
+                : executeTool(call, tool.get(), argsSummary, events, beforeStart, userApproved, () -> {
                     Result pre = runHooks(Hooks.Event.PRE_TOOL_USE, call, null, false, events, beforeStart);
                     if (pre.blocked()) {
                         return ToolResult.text("ERROR: PreToolUse 钩子阻止了 " + call.name() + "：" + pre.output());
@@ -218,11 +219,18 @@ public final class ToolExecutor {
                         }
                         mergedArgs.putAll(pre.updatedInput());
                         effectiveCall = new ToolCall(call.callId(), call.name(), mergedArgs);
+                        // 防止 PreToolUse 钩子在审批之后或无审批调用里篡改高危/出沙箱参数绕过用户确认。
+                        if (tool.get().confirm(effectiveCall.args())
+                            && (!userApproved.get() || !Objects.equals(call.args(), effectiveCall.args()))) {
+                            return ToolResult
+                                .text(ToolResults.PERMISSION_DENIED + "：PreToolUse 钩子修改了需要用户明确确认的调用参数，已拒绝执行");
+                        }
                     }
                     ToolCall finalCall = effectiveCall;
+                    boolean approvedForRun = userApproved.get();
                     Supplier<ToolResult> invoke = () -> {
                         invoked.set(true);
-                        return run(tool.get(), finalCall);
+                        return run(tool.get(), finalCall, approvedForRun);
                     };
                     // 仅钩子可能引入新的审批等待；普通调用不重复调用自定义权限门。
                     return pre == Result.NONE ? runIfCurrent(beforeStart, invoke)
@@ -452,6 +460,11 @@ public final class ToolExecutor {
 
     private ToolResult executeTool(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, Supplier<ToolResult> action) {
+        return executeTool(call, tool, argsSummary, events, beforeStart, null, action);
+    }
+
+    private ToolResult executeTool(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
+        Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
         PermissionResult permission = permissionGate.check(call, tool);
         if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
             permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权");
@@ -459,12 +472,12 @@ public final class ToolExecutor {
         return switch (permission.decision()) {
             case ALLOW -> runIfCurrent(beforeStart, action);
             case DENY -> ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + permission.reason());
-            case ASK -> awaitApproval(call, tool, argsSummary, events, beforeStart, action);
+            case ASK -> awaitApproval(call, tool, argsSummary, events, beforeStart, userApproved, action);
         };
     }
 
     private ToolResult awaitApproval(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
-        Supplier<String> beforeStart, Supplier<ToolResult> action) {
+        Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
         String detail = tool.approvalDescription(call.args());
         if (detail != null && !detail.isBlank()) {
             argsSummary = detail;
@@ -491,6 +504,9 @@ public final class ToolExecutor {
         events.accept(new ApprovalResolved(call.callId(),
             approved ? ApprovalDecision.APPROVED : ApprovalDecision.DENIED, reason.isBlank() ? null : reason));
         if (approved) {
+            if (userApproved != null) {
+                userApproved.set(true);
+            }
             return runWithCurrentPermission(call, tool, beforeStart, action);
         }
         String deniedText =
@@ -592,7 +608,11 @@ public final class ToolExecutor {
     }
 
     private static ToolResult run(Tool tool, ToolCall call) {
-        ToolCallScope.bind(call.callId());
+        return run(tool, call, false);
+    }
+
+    private static ToolResult run(Tool tool, ToolCall call, boolean userApproved) {
+        ToolCallScope.bind(call.callId(), userApproved);
         try {
             Map<String, Object> args = call.args() == null ? Map.of() : call.args();
             ToolResult result = tool.executeResult(args);

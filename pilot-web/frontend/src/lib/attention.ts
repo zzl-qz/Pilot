@@ -61,9 +61,11 @@ const HIGH_RISK_PATTERNS = [
   /git\s+clean\b[^\n]*-[^\s]*f/i,
   /\bsudo\b/i,
   /chmod\s+777\b/i,
-  /\b(npm|yarn|pnpm)\s+publish\b/i,
+  /\b(npm|yarn|pnpm|bun)\s+publish\b/i,
   /\bmvn\s+deploy\b/i,
-  /\b(npm|pnpm)\s+(install|add|i)\s+-g\b/i,
+  /\b(npm|pnpm|bun)\s+(install|add|i|uninstall|remove|update)\b[^\n]*(\s-g\b|--global\b)/i,
+  /\byarn\s+global\b/i,
+  /\b(brew|port|winget|choco|scoop|apt|apt-get|dnf|yum|zypper|apk|pipx)\s+(install|reinstall|upgrade|uninstall|remove|purge|update|tap|add|del)\b/i,
   /\bpip3?\s+install\b/i,
   /\b(drop\s+(table|database)|truncate\s+table)\b/i,
   /\bcurl\b[^\n]*\|\s*(sh|bash|zsh|pwsh|powershell)\b/i
@@ -77,8 +79,10 @@ export function classifyApprovalRisk(
   const name = String(toolName || '').trim();
   const command = typeof structuredArgs?.command === 'string' ? structuredArgs.command : '';
   const summary = command || (typeof argsSummary === 'string' ? argsSummary.trim() : '');
+  const unsandboxedOnce = Boolean(structuredArgs?.unsandboxed) || structuredArgs?.sandboxMode === 'unsandboxed_once';
   let category = '工具操作';
-  if (name === 'run_command' || name === 'command_input' || name === 'stop_command') category = '执行命令';
+  if (unsandboxedOnce) category = '脱离沙箱（仅本次）';
+  else if (name === 'run_command' || name === 'command_input' || name === 'stop_command') category = '执行命令';
   else if (name === 'edit_file' || name === 'create_file' || name === 'apply_patch' || name === 'office') category = '修改文件';
   else if (name === 'mcp_tools' || name === 'mcp_call') category = '外部工具';
   else if (name === 'browser' || name === 'browser_agent') category = '浏览器操作';
@@ -86,7 +90,8 @@ export function classifyApprovalRisk(
   const browserAction = typeof structuredArgs?.browserAction === 'string' ? structuredArgs.browserAction.toLowerCase() : '';
   const browserHighRisk = name === 'browser' && ['evaluate', 'upload', 'download'].includes(browserAction);
   const textToInspect = `${command}\n${String(argsSummary || '')}`;
-  const highRisk = Boolean(structuredArgs?.highRisk) || browserHighRisk || HIGH_RISK_PATTERNS.some((pattern) => pattern.test(textToInspect));
+  const highRisk = unsandboxedOnce || Boolean(structuredArgs?.highRisk) || browserHighRisk
+    || HIGH_RISK_PATTERNS.some((pattern) => pattern.test(textToInspect));
   return { category, highRisk, summary };
 }
 

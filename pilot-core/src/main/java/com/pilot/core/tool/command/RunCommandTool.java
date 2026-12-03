@@ -24,6 +24,7 @@ import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolCallScope;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.ToolSchemas;
@@ -154,6 +155,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         properties.put("workdir", ToolSchemas.string("可选，工作目录：工作区内的相对路径（例如 pilot-web），或项目其他文件夹的绝对路径；默认工作区根目录"));
         properties.put("timeoutSeconds",
             Map.of("type", "integer", "minimum", 0, "maximum", 600, "description", "前台默认 120 秒，后台默认 0（不设超时），最大 600 秒"));
+        properties.put("unsandboxed",
+            Map.of("type", "boolean", "default", false, "description",
+                "可选：仅当命令确需写入工作区外（如 brew install、npm install -g、winget/choco/scoop/apt/pipx 等全局安装）并受 OS 沙箱限制时设为 true；"
+                    + "会触发一次明确的用户确认弹窗，批准后仅本条命令临时脱离 OS 沙箱在宿主机执行，后续命令自动恢复沙箱"));
+        properties.put("escalation_reason",
+            ToolSchemas.string("可选：当 unsandboxed=true 时简明说明为何需要脱离 OS 沙箱在宿主机执行（例如：安装本机缺失的 jq 工具）"));
         if (commandTasks != null) {
             properties.put("background",
                 Map.of("type", "boolean", "default", false, "description", "后台运行并立即返回任务 ID；默认 false，等待命令结束"));
@@ -178,30 +185,64 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (preparation.error() != null) {
             // 准备失败不等于只读：例如 Windows 上缺少可用 shell 时链式命令只是无法执行，
             // 仍要按命令本身判断，否则会绕过审批。
-            return staticReadOnly(ToolSupport.stringArg(args, "command"));
+            return !requestedUnsandboxed(args) && staticReadOnly(ToolSupport.stringArg(args, "command"));
         }
-        // 后台任务会常驻进程，哪怕命令本身是查看类也要走审批。
-        return !preparation.prepared().background() && preparation.prepared().readOnly();
+        // 后台任务会常驻进程、出沙箱命令会直接访问宿主机，哪怕命令本身是查看类也要走审批。
+        return !preparation.prepared().background() && !preparation.prepared().unsandboxed()
+            && preparation.prepared().readOnly();
     }
 
     @Override
     public boolean confirm(Map<String, Object> args) {
-        return confirmReason(args) != null;
+        return confirmInfo(args) != null;
     }
 
     @Override
     public String approvalDescription(Map<String, Object> args) {
-        String reason = confirmReason(args);
-        if (reason == null) {
+        ConfirmInfo info = confirmInfo(args);
+        if (info == null) {
             return null;
         }
         String raw = ToolSupport.stringArg(args, "command");
-        return raw == null || raw.isBlank() ? reason : reason + "（命令：" + redact(raw.strip()) + "）";
+        String commandText = raw == null || raw.isBlank() ? "" : redact(raw.strip());
+        if (info.unsandboxed()) {
+            StringBuilder out = new StringBuilder("申请临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）\n");
+            out.append("原因：").append(info.reason());
+            if (!commandText.isEmpty()) {
+                out.append("\n命令：").append(commandText);
+            }
+            out.append("\n说明：点击允许后仅本条命令跳过 OS 沙箱在真机运行，后续命令仍自动恢复沙箱隔离；如不信任请拒绝。");
+            return out.toString();
+        }
+        return commandText.isEmpty() ? info.reason() : info.reason() + "（命令：" + commandText + "）";
     }
 
-    private String confirmReason(Map<String, Object> args) {
+    @Override
+    public Map<String, Object> approvalBinding(Map<String, Object> args) {
+        ConfirmInfo info = confirmInfo(args);
+        if (info == null) {
+            return Map.of();
+        }
+        Map<String, Object> binding = new java.util.LinkedHashMap<>();
+        binding.put("highRisk", true);
+        if (info.unsandboxed()) {
+            binding.put("unsandboxed", true);
+            binding.put("sandboxMode", "unsandboxed_once");
+            binding.put("escalationReason", Texts.oneLine(info.reason(), 200));
+        }
+        return Map.copyOf(binding);
+    }
+
+    private record ConfirmInfo(String reason, boolean unsandboxed) {
+    }
+
+    private ConfirmInfo confirmInfo(Map<String, Object> args) {
         String raw = ToolSupport.stringArg(args, "command");
         if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        Object unsandboxedArg = args == null ? null : args.get("unsandboxed");
+        if (unsandboxedArg != null && !(unsandboxedArg instanceof Boolean)) {
             return null;
         }
         CommandChain.Parsed parsed = CommandChain.parse(raw);
@@ -210,24 +251,50 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         List<List<String>> segmentTokens = new ArrayList<>();
         String firstConfirm = null;
+        String hostInstallReason = null;
         for (CommandChain.Segment segment : parsed.segments()) {
             CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
             if (prefix.error() != null || prefix.tokens().isEmpty()) {
                 return null;
             }
             List<String> tokens = prefix.tokens();
-            if (CommandPolicy.blocked(tokens, paths.root(), paths) != null) {
+            if (CommandPolicy.blocked(tokens, paths.root(), paths) != null || SelfProtection.check(tokens) != null
+                || CommandPolicy.arguments(tokens, paths.root(), paths) != null) {
                 return null;
             }
             segmentTokens.add(tokens);
+            if (hostInstallReason == null) {
+                hostInstallReason = CommandPolicy.hostInstallEscalationReason(tokens);
+            }
             if (firstConfirm == null) {
                 firstConfirm = CommandPolicy.confirmReason(tokens);
             }
         }
-        if (firstConfirm != null) {
-            return firstConfirm;
+        String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
+        if (unsandboxedReason != null) {
+            return new ConfirmInfo(unsandboxedReason, true);
         }
-        return CommandRiskGuard.confirmChainReason(segmentTokens);
+        if (firstConfirm != null) {
+            return new ConfirmInfo(firstConfirm, false);
+        }
+        String chainReason = CommandRiskGuard.confirmChainReason(segmentTokens);
+        return chainReason == null ? null : new ConfirmInfo(chainReason, false);
+    }
+
+    private static boolean requestedUnsandboxed(Map<String, Object> args) {
+        return args != null && Boolean.TRUE.equals(args.get("unsandboxed"));
+    }
+
+    private static String unsandboxedReason(Map<String, Object> args, String autoDetectedReason) {
+        String custom = ToolSupport.stringArg(args, "escalation_reason");
+        String cleanedCustom = custom == null || custom.isBlank() ? null : Texts.oneLine(redact(custom.strip()), 200);
+        if (autoDetectedReason != null) {
+            return cleanedCustom == null ? autoDetectedReason : autoDetectedReason + "（" + cleanedCustom + "）";
+        }
+        if (requestedUnsandboxed(args)) {
+            return cleanedCustom != null ? cleanedCustom : "模型申请临时脱离 OS 沙箱在宿主机执行该命令";
+        }
+        return null;
     }
 
     /**
@@ -249,7 +316,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 return true;
             }
             List<String> tokens = prefix.tokens();
-            if (CommandPolicy.blocked(tokens, paths.root(), paths) != null || CommandPolicy.forbidden(tokens) != null
+            if (CommandPolicy.blocked(tokens, paths.root(), paths) != null || SelfProtection.check(tokens) != null
+                || (!CommandPolicy.confirms(tokens) && CommandPolicy.forbidden(tokens) != null)
                 || CommandPolicy.arguments(tokens, paths.root(), paths) != null) {
                 return true;
             }
@@ -270,6 +338,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return ToolResult.text(preparation.error());
         }
         Prepared prepared = preparation.prepared();
+        if (prepared.unsandboxed() && !ToolCallScope.userApproved()) {
+            return ToolResult.text(
+                "ERROR: 该命令需要临时脱离 OS 沙箱在宿主机执行（" + prepared.unsandboxedReason() + "），必须经过用户逐次明确审批；当前调用未获得用户批准，已拒绝执行。");
+        }
         String raw = ToolSupport.stringArg(args, "command");
         String cacheKey = raw + "\n" + prepared.workdir();
         String repeated = repeatedLook(raw);
@@ -304,11 +376,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         boolean terminal;
         if (commandTasks == null) {
             text = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
-                prepared.env());
+                prepared.env(), prepared.unsandboxed());
             terminal = true;
         } else {
-            ManagedRun managed = runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(),
-                prepared.background(), prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive());
+            ManagedRun managed =
+                runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.background(),
+                    prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive(), prepared.unsandboxed());
             text = managed.text();
             terminal = managed.terminal();
         }
@@ -451,6 +524,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         List<SegmentCheck> checks = new ArrayList<>(segments.size());
         boolean readOnly = true;
         boolean trackChanges = false;
+        String hostInstallReason = null;
         for (CommandChain.Segment segment : segments) {
             SegmentCheck check = checkSegment(segment, workdir);
             if (check.error() != null) {
@@ -459,8 +533,28 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             checks.add(check);
             readOnly &= check.readOnly();
             trackChanges |= check.trackChanges();
+            if (hostInstallReason == null) {
+                hostInstallReason = CommandPolicy.hostInstallEscalationReason(check.tokens());
+            }
         }
         boolean redirected = checks.stream().anyMatch(check -> check.redirect() != null);
+
+        Object unsandboxedArg = args == null ? null : args.get("unsandboxed");
+        if (unsandboxedArg != null && !(unsandboxedArg instanceof Boolean)) {
+            return Preparation.error("ERROR: unsandboxed 必须是布尔值");
+        }
+        Object escalationArg = args == null ? null : args.get("escalation_reason");
+        if (escalationArg != null && !(escalationArg instanceof String)) {
+            return Preparation.error("ERROR: escalation_reason 必须是字符串");
+        }
+        String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
+        boolean unsandboxed = unsandboxedReason != null;
+        if (unsandboxed) {
+            if (paths.scope() != null && !paths.scope().writable()) {
+                return Preparation.error("ERROR: 只读任务不允许脱离 OS 沙箱执行");
+            }
+            readOnly = false;
+        }
 
         Object backgroundArg = args == null ? null : args.get("background");
         if (backgroundArg != null && !(backgroundArg instanceof Boolean)) {
@@ -493,7 +587,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             SegmentCheck only = checks.getFirst();
             List<String> command = withWrapper(only.tokens());
             return new Preparation(new Prepared(command, only.tokens(), workdir, background, timeoutMs, trackChanges,
-                readOnly, only.env(), interactive, shellLabel(command)), null);
+                readOnly, only.env(), interactive, shellLabel(command), unsandboxed, unsandboxedReason), null);
         }
         // 串联或重定向才进 shell。每段仍用解析出的绝对路径，shell 只负责连接符和已经校验过的重定向。
         List<List<String>> checked = checks.stream().map(SegmentCheck::tokens).toList();
@@ -510,11 +604,13 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             List<String> commandLine =
                 List.of(shell.toString(), "-NoProfile", "-NonInteractive", "-Command", scriptText);
             return new Preparation(new Prepared(commandLine, List.of(display), workdir, background, timeoutMs,
-                trackChanges, readOnly, Map.of(), false, shellLabel(commandLine)), null);
+                trackChanges, readOnly, Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason),
+                null);
         }
         String scriptText = script(withWrapperSegments(checked), checks, operators, segments);
         return new Preparation(new Prepared(List.of("/bin/sh", "-c", scriptText), List.of(display), workdir, background,
-            timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of("/bin/sh"))), null);
+            timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of("/bin/sh")), unsandboxed,
+            unsandboxedReason), null);
     }
 
     private List<List<String>> withWrapperSegments(List<List<String>> checked) {
@@ -831,8 +927,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private ManagedRun runManaged(List<String> command, List<String> displayTokens, Path workdir, boolean background,
-        long timeoutMs, CommandChangeTracker.Handle tracking, Map<String, String> env, boolean interactive) {
-        CommandLaunch launch = launch(command, workdir, env);
+        long timeoutMs, CommandChangeTracker.Handle tracking, Map<String, String> env, boolean interactive,
+        boolean unsandboxed) {
+        CommandLaunch launch = launch(command, workdir, env, unsandboxed);
         if (launch.builder() == null) {
             return new ManagedRun("ERROR: " + launch.label(), true);
         }
@@ -901,6 +998,11 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         String sandboxHint = CommandToolSupport.nestedSandboxHint(commandTasks, task);
         if (!sandboxHint.isEmpty()) {
             rendered = sandboxHint + "\n" + rendered;
+        } else if (!unsandboxed) {
+            String escalationHint = CommandToolSupport.sandboxEscalationHint(commandTasks, task);
+            if (!escalationHint.isEmpty()) {
+                rendered = escalationHint + "\n" + rendered;
+            }
         }
         rendered += formatCompletedOutput(taskId);
         return new ManagedRun(launch.label() + "\n" + rendered, true);
@@ -1046,9 +1148,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private String run(List<String> command, List<String> displayTokens, Path workdir, long timeoutMs,
-        Map<String, String> env) {
+        Map<String, String> env, boolean unsandboxed) {
         long startedAt = System.nanoTime();
-        CommandLaunch launch = launch(command, workdir, env);
+        CommandLaunch launch = launch(command, workdir, env, unsandboxed);
         if (launch.builder() == null) {
             return "ERROR: " + launch.label();
         }
@@ -1092,8 +1194,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             text += "\n… 输出已截断（同步执行上限 " + MAX_SYNC_OUTPUT_BYTES + " 字节）…";
         }
         long latencyMs = Math.max(0L, (System.nanoTime() - startedAt) / 1_000_000L);
-        String rendered =
-            render(String.join(" ", displayTokens), command, finished ? exitCode(process) : -1, latencyMs, text);
+        String rendered = render(String.join(" ", displayTokens), command, finished ? exitCode(process) : -1, latencyMs,
+            text, unsandboxed);
         rendered = launch.label() + "\n工作目录: " + workdir + "\n" + rendered;
         return finished ? rendered : "ERROR: 命令超时（" + (timeoutMs / 1000) + " 秒）已被终止\n" + rendered;
     }
@@ -1101,32 +1203,47 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /**
      * 先丢掉凭据和与构建无关的变量，再把 JDK 指到当前运行时。
      * 子进程不再继承服务进程的整份环境。
+     * 仅在用户本次明确批准出沙箱后才跳过 {@link OsSandbox#wrap}，否则一律走系统沙箱。
      */
-    private CommandLaunch launch(List<String> command, Path workdir, Map<String, String> extra) {
-        OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots());
-        if (sandbox.command().isEmpty()) {
-            return new CommandLaunch(null, sandbox.label());
+    private CommandLaunch launch(List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed) {
+        List<String> actualCommand;
+        String label;
+        if (unsandboxed) {
+            actualCommand = command;
+            label = "隔离：已按用户本次批准临时脱离 OS 沙箱在宿主机执行（仅本条命令生效）";
+        } else {
+            OsSandbox.Launch sandbox = OsSandbox.wrap(command, paths.root(), paths.roots());
+            if (sandbox.command().isEmpty()) {
+                return new CommandLaunch(null, sandbox.label());
+            }
+            actualCommand = sandbox.command();
+            label = sandbox.label();
         }
         ProcessBuilder builder =
-            new ProcessBuilder(sandbox.command()).directory(workdir.toFile()).redirectErrorStream(true);
+            new ProcessBuilder(actualCommand).directory(workdir.toFile()).redirectErrorStream(true);
         CommandRuntimeEnvironment.prepareEnvironment(builder.environment());
         // 显式前缀放在 JDK 默认值之后，这样 JAVA_HOME=/path mvn 才会用到用户指定的值。
         if (extra != null) {
             builder.environment().putAll(extra);
         }
-        return new CommandLaunch(builder, sandbox.label());
+        return new CommandLaunch(builder, label);
     }
 
     private record CommandLaunch(ProcessBuilder builder, String label) {
     }
 
     private static String render(String displayCommand, List<String> actual, int exitCode, long latencyMs,
-        String output) {
+        String output, boolean unsandboxed) {
         StringBuilder out = new StringBuilder();
         if (exitCode != 0) {
             String sandboxHint = CommandToolSupport.nestedSandboxHint(output, exitCode);
             if (!sandboxHint.isEmpty()) {
                 out.append(sandboxHint).append('\n');
+            } else if (!unsandboxed) {
+                String escalationHint = CommandToolSupport.sandboxEscalationHint(output, exitCode);
+                if (!escalationHint.isEmpty()) {
+                    out.append(escalationHint).append('\n');
+                }
             }
         }
         out.append("命令: ").append(displayCommand).append('\n').append("退出码: ").append(exitCode).append('\n')
@@ -1232,7 +1349,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     private record Prepared(List<String> command, List<String> displayTokens, Path workdir, boolean background,
         long timeoutMs, boolean trackChanges, boolean readOnly, Map<String, String> env, boolean interactive,
-        String shell) {
+        String shell, boolean unsandboxed, String unsandboxedReason) {
     }
 
     private record Preparation(Prepared prepared, String error) {
