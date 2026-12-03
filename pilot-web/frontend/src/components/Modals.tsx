@@ -544,6 +544,22 @@ function runPaletteAction(action: string) {
       break;
     case 'new-session':
       state.startNewSession();
+      requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+      break;
+    case 'pick-workspace':
+      state.setUi({ picker: { title: '切换工作区' } });
+      break;
+    case 'toggle-theme': {
+      const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+      state.setTheme(next);
+      state.showNotice(next === 'dark' ? '已切换至深色外观' : '已切换至浅色外观');
+      break;
+    }
+    case 'toggle-sidebar':
+      state.setUi((ui) => ({ sidebarOpen: !ui.sidebarOpen }));
+      break;
+    case 'focus-composer':
+      requestAnimationFrame(() => useStore.getState().composerApi?.focus());
       break;
     case 'open-context':
       state.setUi({ inspectorOpen: true, inspectorTab: 'usage' });

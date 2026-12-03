@@ -50,12 +50,17 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
 ];
 
 const COMMAND_PALETTE_ACTIONS = [
+  { label: '新任务（当前工作区）', hint: shortcut('N'), keywords: ['任务', '工作区', 'workspace', 'new'], action: 'new-session' },
+  { label: '切换工作区目录', hint: '', keywords: ['工作区', '目录', '切换', '文件夹', 'workspace', 'folder', 'project'], action: 'pick-workspace' },
+  { label: '切换浅色 / 深色主题', hint: '', keywords: ['主题', '外观', '浅色', '深色', '明暗', 'dark', 'light', 'theme'], action: 'toggle-theme' },
+  { label: '收起 / 展开侧栏', hint: shortcut('B'), keywords: ['侧栏', '导航', 'sidebar', 'rail'], action: 'toggle-sidebar' },
+  { label: '切换活动/变更面板', hint: shortcut('J'), keywords: ['活动', '变更', '审阅', '面板', 'activity', 'changes', 'inspector'], action: 'toggle-activity' },
+  { label: '打开设置', hint: shortcut(','), keywords: ['设置', '主题', '外观', '强调色', '模型', 'settings', 'theme'], action: 'open-settings' },
+  { label: '查看全部快捷键速查表', hint: shortcut('/'), keywords: ['快捷键', '热键', 'shortcut', 'keymap', 'help'], action: 'open-shortcuts' },
+  { label: '聚焦输入框', hint: '', keywords: ['输入', '聚焦', 'composer', 'focus'], action: 'focus-composer' },
+  { label: '查看上下文与压缩', hint: '', keywords: ['上下文', '压缩', 'context', 'compact', 'token'], action: 'open-context' },
   { label: '刷新工作台数据（保留草稿）', hint: 'F5', keywords: ['刷新', '同步', 'refresh', 'sync'], action: 'refresh-workbench' },
   { label: '重新载入工作台界面', hint: shortcut('R'), keywords: ['刷新', '重新载入', '界面', 'reload'], action: 'reload-workbench' },
-  { label: '新任务（当前工作区）', hint: shortcut('N'), keywords: ['任务', '工作区', 'workspace', 'new'], action: 'new-session' },
-  { label: '查看上下文与压缩', hint: '', keywords: ['上下文', '压缩', 'context', 'compact', 'token'], action: 'open-context' },
-  { label: '切换活动/变更面板', hint: shortcut('J'), keywords: ['活动', '变更', '面板', 'activity', 'changes'], action: 'toggle-activity' },
-  { label: '打开设置', hint: shortcut(','), keywords: ['设置', '主题', '外观', '强调色', 'settings', 'theme'], action: 'open-settings' },
   { label: '刷新变更', hint: '', keywords: ['变更', '刷新', 'diff'], action: 'refresh-changes' },
   { label: '复制会话 ID', hint: '', keywords: ['会话', '复制', 'id', 'session'], action: 'copy-session-id' },
   { label: '清空当前视图', hint: '', keywords: ['清空', '重置', '视图', 'reset'], action: 'reset-view' },
@@ -63,7 +68,6 @@ const COMMAND_PALETTE_ACTIONS = [
   { label: '开启 / 关闭桌面通知', hint: '', keywords: ['通知', '提醒', '后台', 'notification', 'notify'], action: 'toggle-notify' },
   { label: '打开提醒与提示音设置', hint: '', keywords: ['提醒', '声音', '提示音', '悬浮窗', 'sound', 'alert'], action: 'open-alerts' },
   { label: '开启 / 关闭提示音', hint: '', keywords: ['提示音', '声音', '静音', 'sound', 'audio', 'mute'], action: 'toggle-sound' },
-  { label: '查看全部快捷键速查表', hint: shortcut('/'), keywords: ['快捷键', '热键', 'shortcut', 'keymap', 'help'], action: 'open-shortcuts' },
   { label: '重新连接事件流', hint: '', keywords: ['重连', '事件', '连接', 'reconnect'], action: 'reconnect' }
 ];
 

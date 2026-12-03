@@ -6,47 +6,54 @@
 }
 
 #settings .settings-layout {
-  /* 184px 分类栏 + 1px 分隔线 + 正文，其内侧留出 24px 统一边距。 */
+  /* 192px 分类栏 + 1px 分隔线 + 正文，对齐 macOS System Settings 黄金比例。 */
   display: grid;
-  grid-template-columns: 184px minmax(0, 1fr);
+  grid-template-columns: 192px minmax(0, 1fr);
   width: 100%;
-  height: min(650px, calc(100vh - 96px));
-  height: min(650px, calc(100dvh - 96px));
+  height: min(660px, calc(100vh - 96px));
+  height: min(660px, calc(100dvh - 96px));
   overflow: hidden;
 }
 #settings .settings-nav {
-  gap: 3px;
-  padding: 14px 10px;
+  gap: 2px;
+  padding: 12px 10px;
   overflow: auto;
-  background: var(--bg-soft);
+  background: var(--side-bg);
   border-right: 1px solid var(--line-soft);
 }
 #settings .settings-category {
   flex: none;
   justify-content: flex-start;
-  min-height: 36px;
+  min-height: 34px;
   padding-inline: 11px;
-  color: var(--muted);
-  font-size: 14px;
+  border-radius: 8px;
+  color: var(--ink-2);
+  font-size: 13.5px;
+  font-weight: 450;
 }
 #settings .settings-category[aria-current="page"] {
   background: var(--ui-selected);
   color: var(--ink);
   font-weight: 600;
 }
+html[data-theme="light"] #settings .settings-category[aria-current="page"] {
+  background: rgba(0, 0, 0, 0.065);
+}
 #settings .settings-section-select { display: none; }
 #settings .settings-body {
-  padding: 22px 24px 26px;
+  padding: 24px 28px 28px;
   overflow: auto;
   scrollbar-gutter: stable;
   overscroll-behavior: contain;
   scroll-padding: 12px;
+  background: var(--bg);
 }
 #settings .settings-body:focus-visible { outline-offset: -3px; }
 .settings-page-heading { margin: 0 0 20px; }
 .settings-page-heading h2 {
-  margin: 0 0 4px;
-  font: 600 24px/1.25 var(--sans);
+  margin: 0 0 5px;
+  font: 650 22px/1.25 var(--sans);
+  letter-spacing: -0.025em;
   color: var(--ink);
 }
 .settings-page-heading p, #settings .settings-group-heading p, #settings .settings-row p {
@@ -58,12 +65,13 @@
 #settings .settings-group {
   min-width: 0;
   margin: 0;
-  padding: 16px 0;
+  padding: 18px 0;
   border-top: 1px solid var(--line-soft);
 }
 #settings .settings-group h3 {
-  margin: 0 0 8px;
-  font: 600 15px/1.4 var(--sans);
+  margin: 0 0 6px;
+  font: 600 14.5px/1.4 var(--sans);
+  letter-spacing: -0.012em;
   color: var(--ink);
 }
 #settings .settings-group-heading { margin-bottom: 14px; }
@@ -76,16 +84,20 @@
   align-items: start;
   gap: 14px 20px;
 }
-.settings-accents { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
-#settings .settings-accents p { flex-basis: 100%; margin-top: 4px; }
-.settings-swatch[aria-pressed="true"] { background: var(--ui-selected); border: 1px solid var(--muted); }
-.settings-color { display: block; width: 16px; height: 16px; border-radius: 50%; border: 1px solid #0002; }
-.settings-color.is-sky { background: #5b9dff; }
-.settings-color.is-blue { background: #4f72d6; }
-.settings-color.is-violet { background: #8661c9; }
-.settings-color.is-green { background: #3a9664; }
-.settings-color.is-amber { background: #cf861d; }
-.settings-color.is-rose { background: #c25173; }
+.settings-accents { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+#settings .settings-accents p { flex-basis: 100%; margin-top: 6px; }
+.settings-swatch { border-radius: 999px; }
+.settings-swatch[aria-pressed="true"] {
+  background: var(--ui-selected);
+  border: 1.5px solid var(--accent);
+}
+.settings-color { display: block; width: 18px; height: 18px; border-radius: 50%; border: 1px solid rgba(0, 0, 0, 0.12); }
+.settings-color.is-sky { background: #0071e3; }
+.settings-color.is-blue { background: #3653d9; }
+.settings-color.is-violet { background: #6d44d9; }
+.settings-color.is-green { background: #1c7c47; }
+.settings-color.is-amber { background: #d97706; }
+.settings-color.is-rose { background: #e11d48; }
 
 .settings-form { display: grid; gap: 12px; min-width: 0; }
 .settings-field-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
@@ -217,7 +229,7 @@
 #settings .mcp-server-item { padding: 8px 10px; border: 1px solid var(--line-soft); border-radius: 8px; background: var(--panel); display: grid; gap: 6px; }
 #settings .mcp-server-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; min-width: 0; }
 #settings .mcp-server-name { font: 600 13px/1.4 var(--mono); color: var(--ink); }
-#settings .mcp-source-tag { flex: none; padding: 0 5px; border-radius: 4px; font-size: 10.5px; background: var(--ui-hover, rgba(255, 255, 255, 0.05)); color: var(--dim); }
+#settings .mcp-source-tag { flex: none; padding: 0 6px; border-radius: 5px; font-size: 11px; background: var(--ui-hover, rgba(255, 255, 255, 0.05)); color: var(--muted); }
 #settings .mcp-source-tag.is-user { color: var(--accent, var(--ink)); }
 #settings .cap-tag.is-on { color: var(--ok, var(--ink)); }
 #settings .cap-tag.is-stale { color: var(--warn); }

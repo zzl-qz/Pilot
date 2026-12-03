@@ -516,6 +516,20 @@ function Workbench() {
                 onClick={() => useStore.getState().setUi({ agentsDockOpen: !useStore.getState().ui.agentsDockOpen })}
               />
             )}
+            {!embedded && (
+              <button
+                id="topbar-spotlight"
+                type="button"
+                className="topbar-spotlight"
+                aria-label="打开命令面板"
+                title={`搜索会话与快捷命令 (${shortcut('K')})`}
+                onClick={() => useStore.getState().setUi({ paletteOpen: true })}
+              >
+                <Icon name="search" />
+                <span>命令</span>
+                <kbd>{shortcut('K')}</kbd>
+              </button>
+            )}
             {!embedded && <Button id="refresh-workbench" className="workbench-control"
               label="刷新工作台数据" icon={<Icon name="refresh" />} isIconOnly variant="ghost"
               aria-busy={Boolean(refreshing)} isDisabled={Boolean(refreshing)}
