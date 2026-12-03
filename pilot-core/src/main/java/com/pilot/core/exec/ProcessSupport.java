@@ -161,16 +161,24 @@ public final class ProcessSupport {
         }
     }
 
-    /** 强制终止进程及其全部后代进程；单条后代终止失败不阻断其余清理。 */
+    /** 强制终止进程及其全部后代进程（Windows 辅以 taskkill /T /F，POSIX 辅以独立进程组清理）；单条失败不阻断其余清理。 */
     public static void terminate(Process process) {
         if (process == null) {
             return;
         }
+        long pid = safePid(process);
         List<ProcessHandle> descendants = List.of();
         try {
             descendants = process.descendants().toList();
         } catch (RuntimeException ignored) {
             // 受限环境或测试桩可能不支持 descendants
+        }
+        if (pid > 0) {
+            if (WINDOWS) {
+                runBestEffort(List.of("taskkill", "/PID", Long.toString(pid), "/T", "/F"));
+            } else {
+                signalPosixProcessGroupIfLeader(pid, "-KILL");
+            }
         }
         try {
             process.toHandle().destroyForcibly();
@@ -191,11 +199,15 @@ public final class ProcessSupport {
         if (process == null) {
             return;
         }
+        long pid = safePid(process);
         List<ProcessHandle> descendants = List.of();
         try {
             descendants = process.descendants().toList();
         } catch (RuntimeException ignored) {
             // 受限环境或测试桩可能不支持 descendants
+        }
+        if (!WINDOWS && pid > 0) {
+            signalPosixProcessGroupIfLeader(pid, "-TERM");
         }
         for (ProcessHandle handle : descendants) {
             try {
@@ -219,6 +231,98 @@ public final class ProcessSupport {
             }
         }
         terminate(process);
+    }
+
+    /**
+     * 向运行中的子进程发送中断信号（SIGINT / Ctrl+C）。
+     * POSIX 通过 {@code kill -INT} 投递（若子进程为独立进程组首进程则投递整个组）；Windows 返回 {@code false}，由调用方回退写入 {@code \u0003}。
+     */
+    public static boolean sendInterrupt(Process process) {
+        if (process == null || !process.isAlive() || WINDOWS) {
+            return false;
+        }
+        long pid = safePid(process);
+        if (pid <= 1 || pid == ProcessHandle.current().pid()) {
+            return false;
+        }
+        if (isIndependentPosixGroupLeader(pid)) {
+            return runBestEffort(List.of("kill", "-INT", "-" + pid));
+        }
+        return runBestEffort(List.of("kill", "-INT", Long.toString(pid)));
+    }
+
+    private static long safePid(Process process) {
+        try {
+            return process.pid();
+        } catch (RuntimeException e) {
+            return -1L;
+        }
+    }
+
+    /** 仅当目标进程自己是独立 PGID 首进程（且不等于 Pilot 自身 PGID）时才发进程组信号，防止误伤自身。 */
+    private static void signalPosixProcessGroupIfLeader(long pid, String signal) {
+        if (pid <= 1 || pid == ProcessHandle.current().pid()) {
+            return;
+        }
+        if (isIndependentPosixGroupLeader(pid)) {
+            runBestEffort(List.of("kill", signal, "-" + pid));
+        }
+    }
+
+    private static boolean isIndependentPosixGroupLeader(long pid) {
+        long selfPid = ProcessHandle.current().pid();
+        if (pid <= 1 || pid == selfPid) {
+            return false;
+        }
+        String pgid = readSingleLineCommand(List.of("ps", "-o", "pgid=", "-p", Long.toString(pid)));
+        if (!Long.toString(pid).equals(pgid)) {
+            return false;
+        }
+        String selfPgid = readSingleLineCommand(List.of("ps", "-o", "pgid=", "-p", Long.toString(selfPid)));
+        return !pgid.equals(selfPgid);
+    }
+
+    private static String readSingleLineCommand(List<String> command) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder(command).redirectErrorStream(true).start();
+            p.getOutputStream().close();
+            if (!p.waitFor(1, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return "";
+            }
+            return decode(readBoundedBytes(p.getInputStream(), 256)).strip();
+        } catch (IOException | RuntimeException e) {
+            return "";
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (p != null) {
+                p.destroyForcibly();
+            }
+            return "";
+        }
+    }
+
+    private static boolean runBestEffort(List<String> command) {
+        Process p = null;
+        try {
+            p = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.DISCARD).start();
+            p.getOutputStream().close();
+            if (!p.waitFor(2, TimeUnit.SECONDS)) {
+                p.destroyForcibly();
+                return false;
+            }
+            return p.exitValue() == 0;
+        } catch (IOException | RuntimeException e) {
+            return false;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            if (p != null) {
+                p.destroyForcibly();
+            }
+            return false;
+        }
     }
 
     /** 保留至多 {@code maxBytes} 字节，超出上限仍继续排空流避免阻塞写端，结束时关闭流。 */

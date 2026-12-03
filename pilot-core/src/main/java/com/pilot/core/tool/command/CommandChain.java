@@ -15,15 +15,23 @@ import java.util.List;
  */
 final class CommandChain {
     static final int MAX_SEGMENTS = 8;
+    private static final int MAX_HEREDOC_CHARS = 256 * 1024;
 
     /**
-     * @param mergeStderr 该段带 {@code 2>&1}；受管命令本来就合并输出，多段脚本里需要原样保留
-     * @param redirectTo 引号外的 {@code >} 或 {@code >>} 目标，尚未校验是否在工作区内
-     * @param append {@code true} 表示 {@code >>}
+     * @param mergeStderr   该段带 {@code 2>&1}；受管命令本来就合并输出，多段脚本里需要原样保留
+     * @param discardStderr 该段带 {@code 2>/dev/null} 或 {@code 2> NUL}；丢弃标准错误而不写任何文件
+     * @param redirectTo    引号外的 {@code >} 或 {@code >>} 目标，尚未校验是否在工作区内
+     * @param append        {@code true} 表示 {@code >>}
+     * @param stdinText     安全单条命令字面量 heredoc（{@code <<'EOF' ... EOF}）内容，通过管道喂给 stdin，不经 shell 解释
      */
-    record Segment(List<String> tokens, boolean mergeStderr, String redirectTo, boolean append) {
+    record Segment(List<String> tokens, boolean mergeStderr, boolean discardStderr, String redirectTo, boolean append,
+        String stdinText) {
         Segment(List<String> tokens, boolean mergeStderr) {
-            this(tokens, mergeStderr, null, false);
+            this(tokens, mergeStderr, false, null, false, null);
+        }
+
+        Segment(List<String> tokens, boolean mergeStderr, String redirectTo, boolean append) {
+            this(tokens, mergeStderr, false, redirectTo, append, null);
         }
     }
 
@@ -37,16 +45,144 @@ final class CommandChain {
         }
     }
 
+    private record HeredocSplit(String header, String body, String error) {
+    }
+
     private CommandChain() {
     }
 
     static Parsed parse(String raw) {
+        String effective = raw;
+        String heredocBody = null;
+        if (raw.indexOf('\n') >= 0 || raw.indexOf('\r') >= 0) {
+            HeredocSplit split = tryExtractHeredoc(raw);
+            if (split == null) {
+                return Parsed.error("命令不能包含换行；多条命令用 && 连接，或分次调用");
+            }
+            if (split.error() != null) {
+                return Parsed.error(split.error());
+            }
+            effective = split.header();
+            heredocBody = split.body();
+        }
+        return parseSingleLine(effective, heredocBody);
+    }
+
+    /** 仅识别显式单条命令的字面量 heredoc（{@code cmd <<'EOF'\n...\nEOF} 或 {@code cmd <<EOF\n...\nEOF}），不展开变量也不执行替换。 */
+    private static HeredocSplit tryExtractHeredoc(String raw) {
+        String normalized = raw.replace("\r\n", "\n").replace('\r', '\n');
+        int firstNewline = normalized.indexOf('\n');
+        if (firstNewline < 0) {
+            return null;
+        }
+        String firstLine = normalized.substring(0, firstNewline);
+        int markerPos = findUnquotedHeredoc(firstLine);
+        if (markerPos < 0) {
+            return null;
+        }
+        int cursor = markerPos + 2;
+        if (cursor < firstLine.length() && firstLine.charAt(cursor) == '-') {
+            cursor++;
+        }
+        while (cursor < firstLine.length() && (firstLine.charAt(cursor) == ' ' || firstLine.charAt(cursor) == '\t')) {
+            cursor++;
+        }
+        if (cursor >= firstLine.length()) {
+            return new HeredocSplit(null, null, "heredoc 缺少结束标记（例如 <<'EOF'）");
+        }
+        char delimQuote = 0;
+        if (firstLine.charAt(cursor) == '\'' || firstLine.charAt(cursor) == '"') {
+            delimQuote = firstLine.charAt(cursor++);
+        }
+        int start = cursor;
+        while (cursor < firstLine.length()) {
+            char c = firstLine.charAt(cursor);
+            if (delimQuote != 0) {
+                if (c == delimQuote) {
+                    break;
+                }
+            } else if (Character.isWhitespace(c) || "&|;<>".indexOf(c) >= 0) {
+                break;
+            }
+            cursor++;
+        }
+        String delimiter = firstLine.substring(start, cursor);
+        if (delimQuote != 0) {
+            if (cursor >= firstLine.length() || firstLine.charAt(cursor) != delimQuote) {
+                return new HeredocSplit(null, null, "heredoc 标记引号没有闭合");
+            }
+            cursor++;
+        }
+        if (!delimiter.matches("[A-Za-z_][A-Za-z0-9_-]{0,63}")) {
+            return new HeredocSplit(null, null, "heredoc 结束标记只允许字母、数字、下划线或连字符：" + delimiter);
+        }
+        String header = (firstLine.substring(0, markerPos) + firstLine.substring(cursor)).strip();
+        if (header.isEmpty()) {
+            return new HeredocSplit(null, null, "heredoc 缺少主命令");
+        }
+        String rest = normalized.substring(firstNewline + 1);
+        String[] bodyLines = rest.split("\n", -1);
+        int closing = -1;
+        for (int idx = 0; idx < bodyLines.length; idx++) {
+            if (bodyLines[idx].strip().equals(delimiter)) {
+                closing = idx;
+                break;
+            }
+        }
+        if (closing < 0) {
+            return new HeredocSplit(null, null, "heredoc 缺少结束行：" + delimiter);
+        }
+        for (int after = closing + 1; after < bodyLines.length; after++) {
+            if (!bodyLines[after].isBlank()) {
+                return new HeredocSplit(null, null, "heredoc 结束标记后不能再跟其他命令，请分次调用");
+            }
+        }
+        StringBuilder body = new StringBuilder();
+        for (int idx = 0; idx < closing; idx++) {
+            if (idx > 0) {
+                body.append('\n');
+            }
+            body.append(bodyLines[idx]);
+        }
+        if (closing > 0) {
+            body.append('\n');
+        }
+        if (body.length() > MAX_HEREDOC_CHARS) {
+            return new HeredocSplit(null, null, "heredoc 内容超过上限（256 KiB）");
+        }
+        return new HeredocSplit(header, body.toString(), null);
+    }
+
+    private static int findUnquotedHeredoc(String line) {
+        char quote = 0;
+        for (int i = 0; i + 1 < line.length(); i++) {
+            char ch = line.charAt(i);
+            if (quote != 0) {
+                if (isDoubleQuoteEscape(quote, line, i)) {
+                    i++;
+                } else if (ch == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (ch == '\'' || ch == '"') {
+                quote = ch;
+            } else if (ch == '<' && line.charAt(i + 1) == '<'
+                && (i + 2 >= line.length() || line.charAt(i + 2) != '<')) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static Parsed parseSingleLine(String raw, String heredocBody) {
         List<Segment> segments = new ArrayList<>();
         List<String> operators = new ArrayList<>();
         List<String> tokens = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         boolean hasToken = false;
         boolean mergeStderr = false;
+        boolean discardStderr = false;
         String redirectTo = null;
         boolean append = false;
         char quote = 0;
@@ -107,7 +243,26 @@ final class CommandChain {
                         break;
                     }
                     if (hasToken && current.toString().equals("2")) {
-                        return Parsed.error("不支持把标准错误重定向到文件；只放行 2>&1");
+                        // 允许跨平台丢弃标准错误：2>/dev/null、2> /dev/null、2> NUL / 2>nul
+                        int cursor = i + 1;
+                        while (cursor < length && (raw.charAt(cursor) == ' ' || raw.charAt(cursor) == '\t')) {
+                            cursor++;
+                        }
+                        int end = cursor;
+                        while (end < length && !Character.isWhitespace(raw.charAt(end))
+                            && "&|;<>".indexOf(raw.charAt(end)) < 0) {
+                            end++;
+                        }
+                        String stderrTarget = raw.substring(cursor, end);
+                        if ("/dev/null".equals(stderrTarget) || "nul".equalsIgnoreCase(stderrTarget)
+                            || "$null".equalsIgnoreCase(stderrTarget)) {
+                            current.setLength(0);
+                            hasToken = false;
+                            discardStderr = true;
+                            i = end - 1;
+                            break;
+                        }
+                        return Parsed.error("不支持把标准错误重定向到文件；只放行 2>&1 或 2>/dev/null");
                     }
                     if (redirectTo != null) {
                         return Parsed.error("一条命令只支持一个输出重定向");
@@ -182,10 +337,12 @@ final class CommandChain {
                     if (tokens.isEmpty()) {
                         return Parsed.error("连接符 " + operator + " 前缺少命令");
                     }
-                    segments.add(new Segment(List.copyOf(tokens), mergeStderr, redirectTo, append));
+                    segments
+                        .add(new Segment(List.copyOf(tokens), mergeStderr, discardStderr, redirectTo, append, null));
                     operators.add(operator);
                     tokens = new ArrayList<>();
                     mergeStderr = false;
+                    discardStderr = false;
                     redirectTo = null;
                     append = false;
                 }
@@ -211,10 +368,18 @@ final class CommandChain {
             }
             operators.removeLast();
         } else {
-            segments.add(new Segment(List.copyOf(tokens), mergeStderr, redirectTo, append));
+            segments.add(new Segment(List.copyOf(tokens), mergeStderr, discardStderr, redirectTo, append, null));
         }
         if (segments.size() > MAX_SEGMENTS) {
             return Parsed.error("单次最多 " + MAX_SEGMENTS + " 条命令串联，请拆开执行");
+        }
+        if (heredocBody != null) {
+            if (segments.size() != 1) {
+                return Parsed.error("heredoc 只支持单条命令，不能与管道或串联符混用");
+            }
+            Segment only = segments.getFirst();
+            segments.set(0, new Segment(only.tokens(), only.mergeStderr(), only.discardStderr(), only.redirectTo(),
+                only.append(), heredocBody));
         }
         return new Parsed(List.copyOf(segments), List.copyOf(operators), null);
     }

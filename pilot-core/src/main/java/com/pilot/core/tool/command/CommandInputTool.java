@@ -1,6 +1,8 @@
 package com.pilot.core.tool.command;
 
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
@@ -36,14 +38,29 @@ public final class CommandInputTool implements Tool {
 
     @Override
     public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("taskId", ToolSchemas.string("run_command 返回的任务 ID"), "text",
-            ToolSchemas.string("要写入标准输入的内容；不自动补换行，该回车就自己写 \\n"), "endInput",
-            ToolSchemas.bool("写完关闭标准输入（发送 EOF），之后不能再写；默认 false"), "ownerSessionId",
-            CommandToolSupport.OWNER_SESSION_PARAMETER), List.of("taskId"));
+        Map<String, Object> props = new LinkedHashMap<>();
+        props.put("taskId", ToolSchemas.string("run_command 返回的任务 ID"));
+        props.put("text", ToolSchemas.string("要写入标准输入的内容；不自动补换行，该回车就自己写 \\n"));
+        props.put("endInput", ToolSchemas.bool("写完关闭标准输入（发送 EOF），之后不能再写；默认 false"));
+        props.put("signal", Map.of("type", "string", "enum", List.of("SIGINT", "CTRL_C"), "description",
+            "可选：向运行中命令发送中断信号（SIGINT / Ctrl+C）"));
+        props.put("ownerSessionId", CommandToolSupport.OWNER_SESSION_PARAMETER);
+        return ToolSchemas.object(props, List.of("taskId"));
     }
 
     @Override
     public String execute(Map<String, Object> args) {
+        Object rawSignal = args == null ? null : args.get("signal");
+        if (rawSignal != null && !(rawSignal instanceof String)) {
+            return "ERROR: signal 必须是字符串（支持 SIGINT 或 CTRL_C）";
+        }
+        String signal = rawSignal == null ? "" : ((String)rawSignal).strip().toUpperCase(Locale.ROOT);
+        if (!signal.isEmpty()) {
+            if (!"SIGINT".equals(signal) && !"CTRL_C".equals(signal)) {
+                return "ERROR: 不支持的信号 " + rawSignal + "；仅支持 SIGINT / CTRL_C";
+            }
+            return CommandToolSupport.withTaskId(args, id -> sendInterrupt(id, args));
+        }
         Object rawText = args == null ? null : args.get("text");
         if (rawText != null && !(rawText instanceof String)) {
             return "ERROR: text 必须是字符串";
@@ -55,9 +72,18 @@ public final class CommandInputTool implements Tool {
         String text = rawText == null ? "" : (String)rawText;
         boolean endInput = Boolean.TRUE.equals(rawEnd);
         if (text.isEmpty() && !endInput) {
-            return "ERROR: text 和 endInput 至少给一个，否则这次调用什么也没做";
+            return "ERROR: text、endInput 和 signal 至少给一个，否则这次调用什么也没做";
         }
         return CommandToolSupport.withTaskId(args, id -> write(id, text, endInput, args));
+    }
+
+    private String sendInterrupt(String id, Map<String, Object> args) {
+        CommandTaskManager.InterruptResult result =
+            tasks.interrupt(sessionId, id, CommandToolSupport.ownerSession(args));
+        if (result == null) {
+            return "ERROR: 当前会话没有该命令任务";
+        }
+        return result.note() + "\n" + CommandToolSupport.render(result.task(), false);
     }
 
     private String write(String id, String text, boolean endInput, Map<String, Object> args) {

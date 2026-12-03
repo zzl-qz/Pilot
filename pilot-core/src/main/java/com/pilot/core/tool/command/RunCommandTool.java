@@ -166,6 +166,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 Map.of("type", "boolean", "default", false, "description", "后台运行并立即返回任务 ID；默认 false，等待命令结束"));
             properties.put("interactive", Map.of("type", "boolean", "default", false, "description",
                 "保留标准输入，启动后用 command_input 写输入（需要 background=true 且只有单条命令）；默认 false"));
+            properties.put("pty", Map.of("type", "boolean", "default", false, "description",
+                "可选：启用伪终端（PTY）模式以支持依赖 isatty 的交互式命令行程序（需要 background=true 且 interactive=true，仅单条命令；macOS/Linux 自动启用，Windows 显式回退管道模式）；默认 false"));
         }
         return ToolSchemas.object(properties, List.of("command"));
     }
@@ -376,12 +378,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         boolean terminal;
         if (commandTasks == null) {
             text = run(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.timeoutMs(),
-                prepared.env(), prepared.unsandboxed());
+                prepared.env(), prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText());
             terminal = true;
         } else {
-            ManagedRun managed =
-                runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(), prepared.background(),
-                    prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive(), prepared.unsandboxed());
+            ManagedRun managed = runManaged(prepared.command(), prepared.displayTokens(), prepared.workdir(),
+                prepared.background(), prepared.timeoutMs(), tracking, prepared.env(), prepared.interactive(),
+                prepared.unsandboxed(), prepared.discardStderr(), prepared.stdinText(), prepared.ptyNote());
             text = managed.text();
             terminal = managed.terminal();
         }
@@ -570,6 +572,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return Preparation.error("ERROR: interactive 必须是布尔值");
         }
         boolean interactive = Boolean.TRUE.equals(interactiveArg);
+        Object ptyArg = args == null ? null : args.get("pty");
+        if (ptyArg != null && !(ptyArg instanceof Boolean)) {
+            return Preparation.error("ERROR: pty 必须是布尔值");
+        }
+        boolean pty = Boolean.TRUE.equals(ptyArg);
+        String stdinText = segments.size() == 1 ? segments.getFirst().stdinText() : null;
         if (interactive) {
             if (commandTasks == null) {
                 return Preparation.error("ERROR: 当前运行环境不支持交互式命令");
@@ -581,13 +589,34 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             if (chained || redirected) {
                 return Preparation.error("ERROR: interactive 只支持单条命令，不能串联、管道或重定向");
             }
+            if (stdinText != null) {
+                return Preparation.error("ERROR: heredoc 与 interactive=true 不能混用");
+            }
+        }
+        if (pty) {
+            if (commandTasks == null) {
+                return Preparation.error("ERROR: 当前运行环境不支持 PTY 伪终端命令");
+            }
+            if (!background || !interactive) {
+                return Preparation.error("ERROR: pty=true 需要同时设置 background=true 与 interactive=true");
+            }
+            if (chained || redirected) {
+                return Preparation.error("ERROR: pty=true 只支持单条命令，不能串联、管道或重定向");
+            }
         }
 
         if (!chained && !redirected) {
             SegmentCheck only = checks.getFirst();
             List<String> command = withWrapper(only.tokens());
+            String ptyNote = "";
+            if (pty) {
+                CommandPty.Wrapped wrapped = CommandPty.wrap(command);
+                command = wrapped.command();
+                ptyNote = wrapped.note();
+            }
             return new Preparation(new Prepared(command, only.tokens(), workdir, background, timeoutMs, trackChanges,
-                readOnly, only.env(), interactive, shellLabel(command), unsandboxed, unsandboxedReason), null);
+                readOnly, only.env(), interactive, shellLabel(command), unsandboxed, unsandboxedReason,
+                segments.getFirst().discardStderr(), stdinText, ptyNote), null);
         }
         // 串联或重定向才进 shell。每段仍用解析出的绝对路径，shell 只负责连接符和已经校验过的重定向。
         List<List<String>> checked = checks.stream().map(SegmentCheck::tokens).toList();
@@ -603,14 +632,15 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             String scriptText = chainScript(resolved, checks, operators, segments);
             List<String> commandLine =
                 List.of(shell.toString(), "-NoProfile", "-NonInteractive", "-Command", scriptText);
-            return new Preparation(new Prepared(commandLine, List.of(display), workdir, background, timeoutMs,
-                trackChanges, readOnly, Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason),
+            return new Preparation(
+                new Prepared(commandLine, List.of(display), workdir, background, timeoutMs, trackChanges, readOnly,
+                    Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason, false, stdinText, ""),
                 null);
         }
         String scriptText = script(withWrapperSegments(checked), checks, operators, segments);
         return new Preparation(new Prepared(List.of("/bin/sh", "-c", scriptText), List.of(display), workdir, background,
             timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of("/bin/sh")), unsandboxed,
-            unsandboxedReason), null);
+            unsandboxedReason, false, stdinText, ""), null);
     }
 
     private List<List<String>> withWrapperSegments(List<List<String>> checked) {
@@ -707,6 +737,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         if (segment.mergeStderr()) {
             out.append(" 2>&1");
+        } else if (segment.discardStderr()) {
+            out.append(WINDOWS ? " 2>$null" : " 2>/dev/null");
         }
         if (WINDOWS) {
             out.append(" }");
@@ -928,8 +960,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     private ManagedRun runManaged(List<String> command, List<String> displayTokens, Path workdir, boolean background,
         long timeoutMs, CommandChangeTracker.Handle tracking, Map<String, String> env, boolean interactive,
-        boolean unsandboxed) {
-        CommandLaunch launch = launch(command, workdir, env, unsandboxed);
+        boolean unsandboxed, boolean discardStderr, String stdinText, String ptyNote) {
+        CommandLaunch launch = launch(command, workdir, env, unsandboxed, discardStderr);
         if (launch.builder() == null) {
             return new ManagedRun("ERROR: " + launch.label(), true);
         }
@@ -937,13 +969,15 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         CommandTaskManager.Task task;
         try {
             task = commandTasks.start(sessionId, String.join(" ", displayTokens), builder, background, timeoutMs,
-                tracking.active() ? tracking : null, interactive);
+                tracking.active() ? tracking : null, interactive, stdinText);
         } catch (RuntimeException e) {
             return new ManagedRun(launchFailure(command, displayTokens, String.valueOf(e.getMessage())), true);
         }
         String taskId = task.taskId();
         if (background && CommandToolSupport.running(task)) {
-            return new ManagedRun(CommandToolSupport.render(task), false);
+            String renderedBg = CommandToolSupport.render(task);
+            return new ManagedRun(ptyNote == null || ptyNote.isBlank() ? renderedBg : ptyNote + "\n" + renderedBg,
+                false);
         }
         boolean longCommand = ForegroundPace.expectsLong(String.join(" ", displayTokens));
         long heldFrom = System.nanoTime();
@@ -1148,9 +1182,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private String run(List<String> command, List<String> displayTokens, Path workdir, long timeoutMs,
-        Map<String, String> env, boolean unsandboxed) {
+        Map<String, String> env, boolean unsandboxed, boolean discardStderr, String stdinText) {
         long startedAt = System.nanoTime();
-        CommandLaunch launch = launch(command, workdir, env, unsandboxed);
+        CommandLaunch launch = launch(command, workdir, env, unsandboxed, discardStderr);
         if (launch.builder() == null) {
             return "ERROR: " + launch.label();
         }
@@ -1162,10 +1196,22 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         } catch (IOException e) {
             return launchFailure(command, displayTokens, String.valueOf(e.getMessage()));
         }
-        try {
-            process.getOutputStream().close();
-        } catch (IOException ignored) {
-            // stdin 关闭失败不影响执行
+        if (stdinText != null && !stdinText.isEmpty()) {
+            byte[] payload = stdinText.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            Thread.ofVirtual().start(() -> {
+                try (java.io.OutputStream stdin = process.getOutputStream()) {
+                    stdin.write(payload);
+                    stdin.flush();
+                } catch (IOException ignored) {
+                    // 子进程提前退出时停止写入
+                }
+            });
+        } else {
+            try {
+                process.getOutputStream().close();
+            } catch (IOException ignored) {
+                // stdin 关闭失败不影响执行
+            }
         }
 
         CompletableFuture<CapturedOutput> output =
@@ -1205,7 +1251,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
      * 子进程不再继承服务进程的整份环境。
      * 仅在用户本次明确批准出沙箱后才跳过 {@link OsSandbox#wrap}，否则一律走系统沙箱。
      */
-    private CommandLaunch launch(List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed) {
+    private CommandLaunch launch(List<String> command, Path workdir, Map<String, String> extra, boolean unsandboxed,
+        boolean discardStderr) {
         List<String> actualCommand;
         String label;
         if (unsandboxed) {
@@ -1219,8 +1266,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             actualCommand = sandbox.command();
             label = sandbox.label();
         }
-        ProcessBuilder builder =
-            new ProcessBuilder(actualCommand).directory(workdir.toFile()).redirectErrorStream(true);
+        ProcessBuilder builder = new ProcessBuilder(actualCommand).directory(workdir.toFile());
+        if (discardStderr) {
+            builder.redirectErrorStream(false).redirectError(ProcessBuilder.Redirect.DISCARD);
+        } else {
+            builder.redirectErrorStream(true);
+        }
         CommandRuntimeEnvironment.prepareEnvironment(builder.environment());
         // 显式前缀放在 JDK 默认值之后，这样 JAVA_HOME=/path mvn 才会用到用户指定的值。
         if (extra != null) {
@@ -1349,7 +1400,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     private record Prepared(List<String> command, List<String> displayTokens, Path workdir, boolean background,
         long timeoutMs, boolean trackChanges, boolean readOnly, Map<String, String> env, boolean interactive,
-        String shell, boolean unsandboxed, String unsandboxedReason) {
+        String shell, boolean unsandboxed, String unsandboxedReason, boolean discardStderr, String stdinText,
+        String ptyNote) {
     }
 
     private record Preparation(Prepared prepared, String error) {

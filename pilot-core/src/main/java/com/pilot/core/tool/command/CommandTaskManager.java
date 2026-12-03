@@ -31,6 +31,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.SecretScrubber;
@@ -71,15 +72,21 @@ public final class CommandTaskManager implements AutoCloseable {
     private final long outputLimit;
     private final int concurrencyLimit;
     private final int retainedLimit;
+    private final boolean rollingLogs;
     private final Map<String, Entry> entries = new ConcurrentHashMap<>();
     private final ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor();
     private volatile boolean closed;
 
     public CommandTaskManager(Path storage, ObjectMapper mapper) {
-        this(storage, mapper, DEFAULT_OUTPUT_LIMIT, 16, 128);
+        this(storage, mapper, DEFAULT_OUTPUT_LIMIT, 16, 128, true);
     }
 
     CommandTaskManager(Path storage, ObjectMapper mapper, long outputLimit, int concurrencyLimit, int retainedLimit) {
+        this(storage, mapper, outputLimit, concurrencyLimit, retainedLimit, false);
+    }
+
+    CommandTaskManager(Path storage, ObjectMapper mapper, long outputLimit, int concurrencyLimit, int retainedLimit,
+        boolean rollingLogs) {
         this.storage = Objects.requireNonNull(storage).toAbsolutePath().normalize();
         this.mapper = Objects.requireNonNull(mapper);
         if (outputLimit < 1 || concurrencyLimit < 1 || retainedLimit < concurrencyLimit) {
@@ -88,6 +95,7 @@ public final class CommandTaskManager implements AutoCloseable {
         this.outputLimit = outputLimit;
         this.concurrencyLimit = concurrencyLimit;
         this.retainedLimit = retainedLimit;
+        this.rollingLogs = rollingLogs;
         recover();
     }
 
@@ -101,12 +109,17 @@ public final class CommandTaskManager implements AutoCloseable {
         return start(sessionId, displayCommand, builder, background, timeoutMillis, changeTracking, false);
     }
 
-    /**
-     * @param interactive 保留标准输入不关闭，之后可用 {@link #input} 逐次写入。
-     *        默认关闭，让等输入的交互式命令立刻拿到 EOF 而不是一直挂到超时。
-     */
     public synchronized Task start(String sessionId, String displayCommand, ProcessBuilder builder, boolean background,
         long timeoutMillis, CommandChangeTracker.Handle changeTracking, boolean interactive) {
+        return start(sessionId, displayCommand, builder, background, timeoutMillis, changeTracking, interactive, null);
+    }
+
+    /**
+     * @param interactive 保留标准输入不关闭，之后可用 {@link #input} 逐次写入。
+     * @param stdinText   非交互模式下可选的一次性初始标准输入（用于字面量 heredoc），写完自动关闭 EOF。
+     */
+    public synchronized Task start(String sessionId, String displayCommand, ProcessBuilder builder, boolean background,
+        long timeoutMillis, CommandChangeTracker.Handle changeTracking, boolean interactive, String stdinText) {
         sessionDirectory(sessionId);
         Objects.requireNonNull(builder, "builder must not be null");
         if (closed || Files.exists(sessionDirectory(sessionId).resolve(".closed"))) {
@@ -135,8 +148,12 @@ public final class CommandTaskManager implements AutoCloseable {
         try {
             // 元数据先于进程落盘：进程存在之前记录必须已在盘上，崩溃恢复才不会漏掉在跑的命令。
             persist(entry);
-            builder.directory(workdir.toFile()).redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.PIPE)
+            builder.directory(workdir.toFile()).redirectOutput(ProcessBuilder.Redirect.PIPE)
                 .redirectInput(ProcessBuilder.Redirect.PIPE);
+            // 仅在调用方未显式丢弃 stderr（如 2>/dev/null）时才合并 stderr 到 stdout。
+            if (builder.redirectError() != ProcessBuilder.Redirect.DISCARD) {
+                builder.redirectErrorStream(true);
+            }
             entry.process = builder.start();
             // pid 必须立刻可见：状态查询、进程树停止和所有权判定都依赖它，
             // 不能等子进程发现做完，否则会读到 pid 为空的运行中任务。
@@ -150,7 +167,19 @@ public final class CommandTaskManager implements AutoCloseable {
             // 状态先落盘再发布：观察者看到某个状态时，它的元数据一定已经在盘上。
             entries.put(id, entry);
             if (!interactive) {
-                entry.process.getOutputStream().close();
+                if (stdinText != null && !stdinText.isEmpty()) {
+                    byte[] payload = stdinText.getBytes(StandardCharsets.UTF_8);
+                    workers.submit(() -> {
+                        try (OutputStream stdin = entry.process.getOutputStream()) {
+                            stdin.write(payload);
+                            stdin.flush();
+                        } catch (IOException ignored) {
+                            // 子进程提前退出时停止写入
+                        }
+                    });
+                } else {
+                    entry.process.getOutputStream().close();
+                }
             }
             entry.reader = workers.submit(() -> readOutput(entry));
             entry.discover();
@@ -210,6 +239,41 @@ public final class CommandTaskManager implements AutoCloseable {
             }
         }
         return entry.task;
+    }
+
+    public record InterruptResult(Task task, String note) {
+    }
+
+    /**
+     * 向仍在运行的命令发送 SIGINT（Ctrl+C）。
+     * macOS/Linux 通过原生 {@code kill -INT} 投递；Windows 下若通道可写则向 stdin 写入 {@code \u0003}，否则明确告知改用 stop_command。
+     */
+    public InterruptResult interrupt(String sessionId, String taskId, String ownerSessionId) {
+        Entry entry = owned(ownerOf(sessionId, ownerSessionId), taskId);
+        if (entry == null) {
+            return null;
+        }
+        if (!running(entry.task)) {
+            throw new IllegalStateException("命令已结束（" + entry.task.status() + "），无法发送 SIGINT");
+        }
+        if (ProcessSupport.sendInterrupt(entry.process)) {
+            return new InterruptResult(entry.task, "已向进程发送 SIGINT（Ctrl+C）；用 command_status / command_logs 观察响应。");
+        }
+        synchronized (entry.inputLock) {
+            if (entry.stdinOpen && entry.process != null && entry.process.isAlive()) {
+                try {
+                    OutputStream stdin = entry.process.getOutputStream();
+                    stdin.write(0x03);
+                    stdin.flush();
+                    return new InterruptResult(entry.task,
+                        "已向交互标准输入发送 Ctrl+C（0x03）；Windows 管道模式下若目标进程未响应，请使用 stop_command 终止进程树。");
+                } catch (IOException e) {
+                    entry.stdinOpen = false;
+                    throw new IllegalStateException("发送 Ctrl+C 失败：" + e.getMessage());
+                }
+            }
+        }
+        throw new IllegalStateException("当前平台/管道模式无法直接投递 SIGINT（未打开交互输入）；请改用 stop_command 终止命令。");
     }
 
     /** 距离最近一次新输出过了多久。还没有任何输出时，从进程启动算起。 */
@@ -327,7 +391,7 @@ public final class CommandTaskManager implements AutoCloseable {
             }
             long next = actual + text.codePointCount(0, text.length());
             return new LogChunk(taskId, actual, next, text.toString(), !running(entry.task) && next >= entry.logPoints,
-                CommandTaskStatus.OUTPUT_LIMIT.is(entry.task.status()));
+                entry.logRolled || CommandTaskStatus.OUTPUT_LIMIT.is(entry.task.status()));
         }
     }
 
@@ -433,6 +497,10 @@ public final class CommandTaskManager implements AutoCloseable {
             int count;
             while ((count = in.read(buffer)) >= 0) {
                 String decoded = decoder.decode(buffer, count, false);
+                if (rollingLogs) {
+                    append(entry, SecretScrubber.scrub(redactor.accept(decoded, false)));
+                    continue;
+                }
                 int accepted = (int)Math.min(decoded.length(), outputLimit - inputChars);
                 inputChars += accepted;
                 append(entry,
@@ -446,6 +514,9 @@ public final class CommandTaskManager implements AutoCloseable {
                 append(entry, SecretScrubber.scrub(redactor.accept(decoder.decode(new byte[0], 0, true), false)));
                 // A cap may cut a secret halfway; discard that withheld suffix instead of exposing a partial credential.
                 append(entry, SecretScrubber.scrub(redactor.accept("", true)));
+                if (rollingLogs) {
+                    flushRolledLog(entry, true);
+                }
             }
         } catch (IOException e) {
             if (entry.stopStatus == null) {
@@ -464,6 +535,10 @@ public final class CommandTaskManager implements AutoCloseable {
             return;
         }
         synchronized (entry.logLock) {
+            if (rollingLogs) {
+                appendRolling(entry, output);
+                return;
+            }
             long available = outputLimit - entry.logBytes;
             int end = 0;
             long bytes = 0;
@@ -487,6 +562,115 @@ public final class CommandTaskManager implements AutoCloseable {
             if (end < output.length()) {
                 requestStop(entry, CommandTaskStatus.OUTPUT_LIMIT, "命令输出达到上限 " + outputLimit + " 字节，已终止进程树");
             }
+        }
+    }
+
+    /** 滚动日志模式：超过磁盘上限时不杀死正在运行的进程，而是保留开头 + 截断说明 + 最新尾部，并严格控制磁盘 <= outputLimit。 */
+    private void appendRolling(Entry entry, String output) throws IOException {
+        long outputBytes = utf8Bytes(output);
+        if (!entry.logRolled && entry.logBytes + outputBytes <= outputLimit) {
+            Files.writeString(logFile(entry.task), output, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
+                StandardOpenOption.APPEND);
+            entry.logBytes += outputBytes;
+            entry.logPoints += output.codePointCount(0, output.length());
+            entry.lastOutputNanos = System.nanoTime();
+            return;
+        }
+        if (!entry.logRolled) {
+            entry.logRolled = true;
+            String existing =
+                Files.exists(logFile(entry.task)) ? Files.readString(logFile(entry.task), StandardCharsets.UTF_8) : "";
+            String combinedInitial = existing + output;
+            String marker = "\n…（日志超过 " + outputLimit + " 字节上限，已滚动保留开头与最新尾部，命令继续运行）…\n";
+            long markerBytes = utf8Bytes(marker);
+            long usable = Math.max(0L, outputLimit - markerBytes);
+            long headBudget = Math.max(0L, usable / 3);
+            long tailBudget = Math.max(0L, usable - headBudget);
+            entry.rolledMarker = marker;
+            entry.rolledHead = headPrefixByBytes(combinedInitial, headBudget);
+            entry.rolledTailBudget = tailBudget;
+            entry.rolledTail = new StringBuilder();
+            appendBoundedTail(entry.rolledTail, combinedInitial, tailBudget);
+            entry.lastOutputNanos = System.nanoTime();
+            flushRolledLogLocked(entry, false);
+            return;
+        }
+        appendBoundedTail(entry.rolledTail, output, entry.rolledTailBudget);
+        entry.lastOutputNanos = System.nanoTime();
+        flushRolledLogLocked(entry, false);
+    }
+
+    private void flushRolledLog(Entry entry, boolean force) throws IOException {
+        synchronized (entry.logLock) {
+            flushRolledLogLocked(entry, force);
+        }
+    }
+
+    private void flushRolledLogLocked(Entry entry, boolean force) throws IOException {
+        if (!entry.logRolled) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (!force && now - entry.lastRolledFlushNanos < TimeUnit.MILLISECONDS.toNanos(200)) {
+            return;
+        }
+        entry.lastRolledFlushNanos = now;
+        String combined = entry.rolledHead + entry.rolledMarker + entry.rolledTail;
+        byte[] encoded = combined.getBytes(StandardCharsets.UTF_8);
+        if (encoded.length > outputLimit) {
+            combined = headPrefixByBytes(combined, outputLimit);
+            encoded = combined.getBytes(StandardCharsets.UTF_8);
+        }
+        Files.write(logFile(entry.task), encoded, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING);
+        entry.logBytes = encoded.length;
+        entry.logPoints = combined.codePointCount(0, combined.length());
+    }
+
+    private static long utf8Bytes(String text) {
+        long bytes = 0;
+        for (int i = 0; i < text.length();) {
+            int cp = text.codePointAt(i);
+            bytes += cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+            i += Character.charCount(cp);
+        }
+        return bytes;
+    }
+
+    private static String headPrefixByBytes(String text, long maxBytes) {
+        if (maxBytes <= 0 || text.isEmpty()) {
+            return "";
+        }
+        int end = 0;
+        long bytes = 0;
+        while (end < text.length()) {
+            int cp = text.codePointAt(end);
+            int size = cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+            if (bytes + size > maxBytes) {
+                break;
+            }
+            bytes += size;
+            end += Character.charCount(cp);
+        }
+        return text.substring(0, end);
+    }
+
+    private static void appendBoundedTail(StringBuilder tail, String chunk, long maxBytes) {
+        if (maxBytes <= 0 || chunk.isEmpty()) {
+            return;
+        }
+        tail.append(chunk);
+        long bytes = utf8Bytes(tail.toString());
+        if (bytes <= maxBytes) {
+            return;
+        }
+        int drop = 0;
+        while (drop < tail.length() && bytes > maxBytes) {
+            int cp = tail.codePointAt(drop);
+            bytes -= cp <= 0x7f ? 1 : cp <= 0x7ff ? 2 : cp <= 0xffff ? 3 : 4;
+            drop += Character.charCount(cp);
+        }
+        if (drop > 0) {
+            tail.delete(0, drop);
         }
     }
 
@@ -527,7 +711,7 @@ public final class CommandTaskManager implements AutoCloseable {
         entry.discover();
         entry.descendants.values().stream().filter(OwnedProcess::alive)
             .forEach(child -> child.handle.destroyForcibly());
-        entry.process.destroyForcibly();
+        ProcessSupport.terminate(entry.process);
         try {
             entry.process.waitFor(2, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
@@ -772,6 +956,12 @@ public final class CommandTaskManager implements AutoCloseable {
         private long stoppingAt;
         private long logBytes;
         private long logPoints;
+        private volatile boolean logRolled;
+        private String rolledHead = "";
+        private String rolledMarker = "";
+        private long rolledTailBudget;
+        private StringBuilder rolledTail;
+        private long lastRolledFlushNanos;
         private final long startedNanos = System.nanoTime();
         private long lastOutputNanos;
         private Process process;
