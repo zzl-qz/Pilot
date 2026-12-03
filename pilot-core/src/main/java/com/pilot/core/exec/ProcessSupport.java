@@ -234,21 +234,38 @@ public final class ProcessSupport {
     }
 
     /**
-     * 向运行中的子进程发送中断信号（SIGINT / Ctrl+C）。
-     * POSIX 通过 {@code kill -INT} 投递（若子进程为独立进程组首进程则投递整个组）；Windows 返回 {@code false}，由调用方回退写入 {@code \u0003}。
+     * 向运行中的子进程及其后代进程发送中断信号（SIGINT / Ctrl+C）。
+     * POSIX 优先由深到浅投递后代（兼容 sandbox-exec、pty.spawn 等新会话包装器），再投递顶层进程/进程组；
+     * Windows 返回 {@code false}，由调用方回退写入 {@code \u0003}。
      */
     public static boolean sendInterrupt(Process process) {
         if (process == null || !process.isAlive() || WINDOWS) {
             return false;
         }
+        long selfPid = ProcessHandle.current().pid();
         long pid = safePid(process);
-        if (pid <= 1 || pid == ProcessHandle.current().pid()) {
+        if (pid <= 1 || pid == selfPid) {
             return false;
         }
-        if (isIndependentPosixGroupLeader(pid)) {
-            return runBestEffort(List.of("kill", "-INT", "-" + pid));
+        boolean delivered = false;
+        List<ProcessHandle> descendants = List.of();
+        try {
+            descendants = process.descendants().toList();
+        } catch (RuntimeException ignored) {
+            // 忽略并发退出时的进程树枚举异常
         }
-        return runBestEffort(List.of("kill", "-INT", Long.toString(pid)));
+        for (int i = descendants.size() - 1; i >= 0; i--) {
+            long childPid = descendants.get(i).pid();
+            if (childPid > 1 && childPid != selfPid && childPid != pid) {
+                delivered |= runBestEffort(List.of("kill", "-INT", Long.toString(childPid)));
+            }
+        }
+        if (isIndependentPosixGroupLeader(pid)) {
+            delivered |= runBestEffort(List.of("kill", "-INT", "-" + pid));
+        } else {
+            delivered |= runBestEffort(List.of("kill", "-INT", Long.toString(pid)));
+        }
+        return delivered;
     }
 
     private static long safePid(Process process) {

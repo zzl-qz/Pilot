@@ -53,6 +53,7 @@ public final class LspClient implements AutoCloseable {
     private final ConcurrentMap<String, DocumentState> openedDocuments = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, List<JsonNode>> diagnosticsByUri = new ConcurrentHashMap<>();
     private final Object writeLock = new Object();
+    private final Object docSyncLock = new Object();
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final Thread readerThread;
 
@@ -127,31 +128,33 @@ public final class LspClient implements AutoCloseable {
         notify("initialized", Map.of());
     }
 
-    /** 按需向服务器打开或刷新文档内容，使定位与诊断基于磁盘最新代码。 */
+    /** 按需向服务器打开或刷新文档内容，使定位与诊断基于磁盘最新代码。加锁防止并发首次访问重复发送 didOpen。 */
     public void syncDocument(Path file, String languageId) throws IOException {
         Path normalized = file.toAbsolutePath().normalize();
         String uri = normalized.toUri().toString();
-        String text = Files.readString(normalized, StandardCharsets.UTF_8);
-        String hash = Integer.toHexString(text.hashCode()) + ":" + text.length();
-        DocumentState previous = openedDocuments.get(uri);
-        if (previous == null) {
-            Map<String, Object> item = new LinkedHashMap<>();
-            item.put("uri", uri);
-            item.put("languageId", languageId);
-            item.put("version", 1);
-            item.put("text", text);
-            notify("textDocument/didOpen", Map.of("textDocument", item));
-            openedDocuments.put(uri, new DocumentState(1, hash));
-            return;
+        synchronized (docSyncLock) {
+            String text = Files.readString(normalized, StandardCharsets.UTF_8);
+            String hash = Integer.toHexString(text.hashCode()) + ":" + text.length();
+            DocumentState previous = openedDocuments.get(uri);
+            if (previous == null) {
+                Map<String, Object> item = new LinkedHashMap<>();
+                item.put("uri", uri);
+                item.put("languageId", languageId);
+                item.put("version", 1);
+                item.put("text", text);
+                notify("textDocument/didOpen", Map.of("textDocument", item));
+                openedDocuments.put(uri, new DocumentState(1, hash));
+                return;
+            }
+            if (previous.contentHash().equals(hash)) {
+                return;
+            }
+            int nextVersion = previous.version() + 1;
+            Map<String, Object> docId = Map.of("uri", uri, "version", nextVersion);
+            notify("textDocument/didChange",
+                Map.of("textDocument", docId, "contentChanges", List.of(Map.of("text", text))));
+            openedDocuments.put(uri, new DocumentState(nextVersion, hash));
         }
-        if (previous.contentHash().equals(hash)) {
-            return;
-        }
-        int nextVersion = previous.version() + 1;
-        Map<String, Object> docId = Map.of("uri", uri, "version", nextVersion);
-        notify("textDocument/didChange",
-            Map.of("textDocument", docId, "contentChanges", List.of(Map.of("text", text))));
-        openedDocuments.put(uri, new DocumentState(nextVersion, hash));
     }
 
     public JsonNode definition(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter)

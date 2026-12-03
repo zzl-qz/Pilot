@@ -16,8 +16,28 @@ import com.pilot.core.util.HostOs;
  * </ul>
  */
 final class CommandPty {
+    /**
+     * 基于 {@code pty.fork()} 的跨 POSIX 伪终端桥接脚本：
+     * 相比 {@code pty.spawn()}，显式把 {@code SIGINT}/{@code SIGTERM} 转发给子进程组，并在每轮
+     * {@code select} 后以 {@code WNOHANG} 检查子进程退出，彻底规避 macOS 上管道 stdin 打开导致 {@code pty.spawn} 挂死的问题。
+     */
     private static final String PYTHON_PTY_BRIDGE =
-        "import pty,sys; code=pty.spawn(sys.argv[1:]); sys.exit((code >> 8) if (code & 0xff)==0 else 128+(code & 0x7f))";
+        "import os,pty,select,signal,sys\n" + "pid,fd=pty.fork()\n" + "if pid==0:\n"
+            + "    os.execvp(sys.argv[1],sys.argv[1:])\n" + "def fwd(s,f):\n" + "    try: os.killpg(pid,s)\n"
+            + "    except OSError:\n" + "        try: os.kill(pid,s)\n" + "        except OSError: pass\n"
+            + "signal.signal(signal.SIGINT,fwd)\n" + "signal.signal(signal.SIGTERM,fwd)\n" + "def exit_code(st):\n"
+            + "    return (st>>8) if (st&0xff)==0 else 128+(st&0x7f)\n" + "stdin_open=True\n" + "while True:\n"
+            + "    rlist=[fd]+([0] if stdin_open else [])\n" + "    try: r,_,_=select.select(rlist,[],[],0.2)\n"
+            + "    except InterruptedError: continue\n" + "    if fd in r:\n" + "        try: data=os.read(fd,4096)\n"
+            + "        except OSError: break\n" + "        if not data: break\n" + "        os.write(1,data)\n"
+            + "    if 0 in r:\n" + "        data=os.read(0,4096)\n" + "        if not data: stdin_open=False\n"
+            + "        else:\n" + "            try: os.write(fd,data)\n" + "            except OSError: break\n"
+            + "    wpid,st=os.waitpid(pid,os.WNOHANG)\n" + "    if wpid!=0:\n" + "        while True:\n"
+            + "            try:\n" + "                r2,_,_=select.select([fd],[],[],0.05)\n"
+            + "                if not r2: break\n" + "                d=os.read(fd,4096)\n"
+            + "                if not d: break\n" + "                os.write(1,d)\n"
+            + "            except OSError: break\n" + "        sys.exit(exit_code(st))\n" + "_,st=os.waitpid(pid,0)\n"
+            + "sys.exit(exit_code(st))\n";
 
     record Wrapped(List<String> command, boolean active, String note) {
     }
