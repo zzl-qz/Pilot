@@ -138,12 +138,6 @@ public final class WebFetchTool implements Tool.ParallelReadOnly {
                     .build();
                 HttpClient activeClient = Objects.requireNonNull(clientSupplier.get(), "HTTP 客户端不能为空");
                 try (var response = BoundedHttp.open(activeClient, request, hopTimeout, MAX_BYTES)) {
-                    // 连接建立后再复核一次目标地址解析，降低短 TTL DNS 重绑定窗口风险。
-                    try {
-                        validator.validate(current);
-                    } catch (IOException rejected) {
-                        return "ERROR: 目标地址复核被拒绝: " + rejected.getMessage();
-                    }
                     int status = response.statusCode();
                     if (isRedirect(status)) {
                         String location = response.headers().firstValue("location").orElse("").strip();
@@ -164,6 +158,12 @@ public final class WebFetchTool implements Tool.ParallelReadOnly {
                         }
                         current = next;
                         continue;
+                    }
+                    // 非重定向响应读取正文前再复核一次目标地址解析，降低短 TTL DNS 重绑定窗口风险。
+                    try {
+                        validator.validate(current);
+                    } catch (IOException rejected) {
+                        return "ERROR: 目标地址复核被拒绝: " + rejected.getMessage();
                     }
                     if (status != 200) {
                         return "ERROR: 网页返回 HTTP " + status;

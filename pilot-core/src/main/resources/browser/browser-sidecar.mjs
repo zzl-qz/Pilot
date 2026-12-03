@@ -1804,7 +1804,26 @@ async function captureAriaTree(page) {
       if (typeof locator.ariaSnapshot === 'function') {
         const raw = await locator.ariaSnapshot({ timeout: 3000 });
         if (typeof raw === 'string' && raw.trim()) {
-          const clean = sanitizeDiagnosticText(raw.trim());
+          let masked = raw.trim();
+          const secrets = await page.evaluate((selector) => {
+            const values = [];
+            for (const el of document.querySelectorAll(selector)) {
+              const v = typeof el.value === 'string' ? el.value.trim() : '';
+              if (v.length >= 2) values.push(v);
+            }
+            for (const overlay of document.querySelectorAll('[data-pilot-agent-overlay]')) {
+              const t = (overlay.innerText || overlay.textContent || '').trim();
+              if (t.length >= 2) values.push(t);
+            }
+            return values;
+          }, SENSITIVE_FIELD_SELECTOR).catch(() => []);
+          for (const secret of secrets) {
+            if (secret) masked = masked.split(secret).join('[已遮挡]');
+          }
+          masked = masked.split('\n')
+            .filter((line) => !line.includes('停止控制 (Stop)') && !line.includes('Pilot 正在操作'))
+            .join('\n');
+          const clean = sanitizeDiagnosticText(masked);
           return clean.length > 8000 ? clean.slice(0, 8000) + '\n…（ARIA 树已截断）' : clean;
         }
       }
