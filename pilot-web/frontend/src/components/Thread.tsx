@@ -519,7 +519,6 @@ function EmptyState() {
     && settingsData?.modelApiKeySet
     && (settingsData.modelEndpoint === undefined || settingsData.modelEndpoint.trim())
   );
-  const soundEnabled = useStore(state => state.alertPrefs.soundEnabled);
   const [onboardingDismissed, setOnboardingDismissed] = useState(() => safeLocalStorage().getItem('pilot.onboarding.dismissed') === '1');
   const [scope, setScope] = useState<ApiResults['worktreeInfo'] | null>(null);
   const [scopeUnavailable, setScopeUnavailable] = useState(false);
@@ -533,11 +532,13 @@ function EmptyState() {
     return () => { alive = false; };
   }, [workspace]);
   const prompts = [
-    { title: '了解项目', sub: '识别技术栈、入口与运行方式', prompt: '分析当前工作区的结构、技术栈和启动方式，先读取项目实际配置和说明。' },
-    { title: '调研问题', sub: '核对来源，交付可下载的报告', prompt: '请帮我调研以下问题，优先查阅原始来源，说明时间与不确定性，整理为报告并保存到成果面板。调研问题：' },
-    { title: '整理资料', sub: '提取要点、核对数据与缺失项', prompt: '请根据我提供的文件整理要点或表格，核对数字和来源，缺失数据不要猜测，并将结果保存到成果面板。具体要求：' }
+    { icon: 'folder', title: '了解项目', sub: '梳理目录结构、技术栈与运行方式', prompt: '分析当前工作区的结构、技术栈和启动方式，先读取项目实际配置和说明。' },
+    { icon: 'code', title: '定位并修复', sub: '排查报错根因、改动代码并验证', prompt: '请先读取当前工作区相关代码与报错线索，定位根因后给出修改方案并完成验证。具体问题：' },
+    { icon: 'note', title: '调研与整理', sub: '核对来源与数据，输出结构化结论', prompt: '请根据我提供的问题或资料整理要点与结论，优先核对原始来源，缺失信息不要猜测，并将结果保存到成果面板。具体要求：' }
   ];
   const showOnboarding = Boolean(settingsData && !onboardingDismissed && (!modelConfigured || !workspace));
+  const completedSteps = Number(modelConfigured) + Number(Boolean(workspace));
+  const showScopeCard = !showOnboarding || Boolean(workspace);
   return (
     <div className="thread-scroll-region conversation-thread">
       <div className="thread is-empty">
@@ -548,7 +549,10 @@ function EmptyState() {
             {showOnboarding && (
               <div className="onboarding-checklist" role="region" aria-label="首次使用就绪检查">
                 <div className="onboarding-head">
-                  <strong>就绪检查</strong>
+                  <div className="onboarding-head-title">
+                    <strong>就绪检查</strong>
+                    <span className="onboarding-progress">{completedSteps} / 2</span>
+                  </div>
                   <button
                     type="button"
                     className="onboarding-dismiss"
@@ -562,37 +566,40 @@ function EmptyState() {
                 </div>
                 <ul className="onboarding-steps">
                   <li className={modelConfigured ? 'is-done' : ''}>
-                    <span>{modelConfigured ? '✓ 模型服务与密钥已就绪' : '1. 配置对话模型与 API Key'}</span>
+                    <span className="onboarding-step-label">
+                      <span className="onboarding-step-dot" aria-hidden="true">{modelConfigured ? '✓' : ''}</span>
+                      <span>{modelConfigured ? '模型服务与密钥已就绪' : '1. 配置对话模型与 API Key'}</span>
+                    </span>
                     {!modelConfigured && (
                       <Button size="sm" variant="primary" label="去配置"
                         onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' })} />
                     )}
                   </li>
                   <li className={workspace ? 'is-done' : ''}>
-                    <span>{workspace ? '✓ 已绑定工作区目录' : '2. 选择项目代码目录'}</span>
+                    <span className="onboarding-step-label">
+                      <span className="onboarding-step-dot" aria-hidden="true">{workspace ? '✓' : ''}</span>
+                      <span>{workspace ? '已绑定工作区目录' : '2. 选择项目代码目录'}</span>
+                    </span>
                     {!workspace && (
-                      <Button size="sm" variant="ghost" label="选择目录"
+                      <Button size="sm" variant="secondary" label="选择目录"
                         onClick={() => useStore.getState().setUi({ picker: { title: '选择任务工作区' } })} />
                     )}
-                  </li>
-                  <li className={soundEnabled ? 'is-done' : ''}>
-                    <span>{soundEnabled ? '✓ 任务完成提示音与提醒已开启' : '3. 开启完成提示音与后台悬浮提醒'}</span>
-                    <Button size="sm" variant="ghost" label="提醒设置"
-                      onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'alerts' })} />
                   </li>
                 </ul>
               </div>
             )}
-            <div className="conversation-scope">
-              <Icon name="folder" />
-              <div>
-                <strong>{project?.name || '当前工作区'}</strong>
-                <span title={workspace}>{workspace || '尚未选择工作区'}</span>
-                {scope?.branch && <span>{scope.worktree ? '源分支' : 'Git 分支'} · {scope.branch}{scope.worktree ? ' · 独立 worktree' : ''}</span>}
-                {scopeUnavailable && <span role="status">工作区详情暂不可用</span>}
+            {showScopeCard && (
+              <div className="conversation-scope">
+                <Icon name="folder" />
+                <div>
+                  <strong>{project?.name || '当前工作区'}</strong>
+                  <span title={workspace}>{workspace || '尚未选择工作区'}</span>
+                  {scope?.branch && <span>{scope.worktree ? '源分支' : 'Git 分支'} · {scope.branch}{scope.worktree ? ' · 独立 worktree' : ''}</span>}
+                  {scopeUnavailable && <span role="status">工作区详情暂不可用</span>}
+                </div>
+                <Button size="sm" variant="ghost" label={workspace ? '切换' : '选择工作区'} onClick={() => useStore.getState().setUi({ picker: { title: '选择任务工作区' } })} />
               </div>
-              <Button size="sm" label="选择工作区" onClick={() => useStore.getState().setUi({ picker: { title: '选择任务工作区' } })} />
-            </div>
+            )}
             <ul className="conversation-prompts" aria-label="任务示例">
               {prompts.map(item => (
                 <li key={item.title}>
@@ -604,6 +611,9 @@ function EmptyState() {
                       state.composerApi?.appendText((state.composerApi.getText().trim() ? '\n' : '') + item.prompt);
                       state.composerApi?.focus();
                     }}>
+                    <span className="conversation-prompt-badge" aria-hidden="true">
+                      <Icon name={item.icon} />
+                    </span>
                     <span className="conversation-prompt-copy">
                       <span className="conversation-prompt-title">{item.title}</span>
                       <span className="conversation-prompt-note">{item.sub}</span>
@@ -613,12 +623,12 @@ function EmptyState() {
               ))}
             </ul>
             <p className="empty-keys">
+              <span><kbd>{modifierKey}</kbd><kbd>K</kbd> 命令面板</span>
               <span><kbd>{modifierKey}</kbd><kbd>N</kbd> 新任务</span>
               <span><kbd>Shift</kbd><kbd>Tab</kbd> 切模式</span>
               <span><kbd>@</kbd> 引用文件</span>
               <span><kbd>/</kbd> 快捷指令</span>
               <span><kbd>{modifierKey}</kbd><kbd>/</kbd> 全部快捷键</span>
-              <span><kbd>Esc</kbd> 停止</span>
             </p>
           </section>
         </div>
