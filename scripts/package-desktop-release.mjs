@@ -91,6 +91,7 @@ export function macInfoPlist(version = '0.1.0') {
 <dict>
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>CFBundleExecutable</key><string>Pilot</string>
+  <key>CFBundleIconFile</key><string>Pilot.icns</string>
   <key>CFBundleIdentifier</key><string>com.pilot.desktop</string>
   <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
   <key>CFBundleName</key><string>Pilot</string>
@@ -136,14 +137,16 @@ export function windowsNsisScript(arch = 'x64', version = '0.1.0') {
     `!define APP_VERSION "${version}"`,
     `OutFile "Pilot-Windows-${arch}-Setup.exe"`,
     `InstallDir "$LOCALAPPDATA\\Pilot"`,
+    `Icon "pilot.ico"`,
+    `UninstallIcon "pilot.ico"`,
     `RequestExecutionLevel user`,
     `Page directory`,
     `Page instfiles`,
     `Section "Install"`,
     `  SetOutPath "$INSTDIR"`,
     `  File /r "bundle\\*.*"`,
-    `  CreateShortcut "$DESKTOP\\Pilot.lnk" "$INSTDIR\\Pilot.cmd"`,
-    `  CreateShortcut "$SMPROGRAMS\\Pilot.lnk" "$INSTDIR\\Pilot.cmd"`,
+    `  CreateShortcut "$DESKTOP\\Pilot.lnk" "$INSTDIR\\Pilot.cmd" "" "$INSTDIR\\pilot.ico" 0`,
+    `  CreateShortcut "$SMPROGRAMS\\Pilot.lnk" "$INSTDIR\\Pilot.cmd" "" "$INSTDIR\\pilot.ico" 0`,
     `  WriteUninstaller "$INSTDIR\\Uninstall.exe"`,
     `SectionEnd`,
     `Section "Uninstall"`,
@@ -359,6 +362,9 @@ export async function packageRelease(rawOptions) {
       appDir = path.join(appBundle, 'Contents/Resources/app');
       await mkdir(path.join(appBundle, 'Contents/MacOS'), { recursive: true });
       await mkdir(appDir, { recursive: true });
+      const resourcesDir = path.join(appBundle, 'Contents/Resources');
+      await mkdir(resourcesDir, { recursive: true });
+      await cp(path.join(ROOT, 'pilot-desktop/assets/icon.icns'), path.join(resourcesDir, 'Pilot.icns'));
       await writeFile(path.join(appBundle, 'Contents/Info.plist'), macInfoPlist(options.version));
       const launcher = path.join(appBundle, 'Contents/MacOS/Pilot');
       await writeFile(launcher, macLauncherScript());
@@ -369,6 +375,10 @@ export async function packageRelease(rawOptions) {
       runtimeDir = path.join(bundle, 'runtime');
       appDir = path.join(bundle, 'app');
       await mkdir(appDir, { recursive: true });
+      const iconIco = path.join(ROOT, 'pilot-desktop/assets/icon.ico');
+      // bundle 里的图标随安装写入 $INSTDIR，供桌面/开始菜单快捷方式引用；stage 里的一份给 NSIS 编译器当安装器图标。
+      await cp(iconIco, path.join(bundle, 'pilot.ico'));
+      await cp(iconIco, path.join(stage, 'pilot.ico'));
       await writeFile(path.join(bundle, 'Pilot.cmd'), windowsLauncherCmd());
       await writeFile(path.join(stage, 'pilot-installer.nsi'), windowsNsisScript(options.arch, options.version));
       artifacts.push('bundle/Pilot.cmd', 'pilot-installer.nsi');
@@ -382,6 +392,9 @@ export async function packageRelease(rawOptions) {
       await chmod(appRun, 0o755);
       await writeFile(path.join(appImageDir, 'Pilot.desktop'), linuxDesktopEntry());
       await cp(path.join(ROOT, 'pilot-desktop/assets/icon.png'), path.join(appImageDir, 'pilot.png'));
+      const hicolorDir = path.join(appImageDir, 'usr/share/icons/hicolor/1024x1024/apps');
+      await mkdir(hicolorDir, { recursive: true });
+      await cp(path.join(ROOT, 'pilot-desktop/assets/icon.png'), path.join(hicolorDir, 'pilot.png'));
       artifacts.push('Pilot.AppDir');
     } else {
       throw new Error(`不支持的目标平台：${options.platform}`);

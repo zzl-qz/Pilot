@@ -4,7 +4,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -28,6 +28,15 @@ function setPlist(plist, key, value) {
   }
 }
 
+/** Electron 的 Info.plist 可能带 CFBundleIconName（asset catalog）；留着它会盖过 CFBundleIconFile，Dock 仍显示 Electron 原子图标。 */
+function deletePlist(plist, key) {
+  try {
+    execFileSync(buddy, ['-c', `Delete :${key}`, plist], { stdio: 'pipe' });
+  } catch {
+    // 键本来就不存在。
+  }
+}
+
 function brandBundle(bundle, oldName, newName, identifier) {
   const contents = join(bundle, 'Contents');
   const plist = join(contents, 'Info.plist');
@@ -35,6 +44,7 @@ function brandBundle(bundle, oldName, newName, identifier) {
     CFBundleName: newName, CFBundleDisplayName: newName,
     CFBundleIdentifier: identifier, CFBundleExecutable: newName
   })) setPlist(plist, key, value);
+  deletePlist(plist, 'CFBundleIconName');
   renameSync(join(contents, 'MacOS', oldName), join(contents, 'MacOS', newName));
 }
 
@@ -88,7 +98,15 @@ export function prepareDevelopmentHost(root = desktopRoot) {
       renameSync(helper, join(frameworks, newName + '.app'));
     }
     setPlist(join(contents, 'Info.plist'), 'NSMicrophoneUsageDescription', 'Pilot 使用麦克风将你的语音转为消息草稿。');
-    buildIcon(icon, contents, staging);
+    try {
+      buildIcon(icon, contents, staging);
+    } catch (error) {
+      // sips/iconutil 不可用时退回仓库里已生成的 .icns，避免 Dock 退回 Electron 默认图标。
+      const fallback = join(root, 'assets', 'icon.icns');
+      if (!existsSync(fallback)) throw error;
+      copyFileSync(fallback, join(contents, 'Resources', 'Pilot.icns'));
+      setPlist(join(contents, 'Info.plist'), 'CFBundleIconFile', 'Pilot.icns');
+    }
     execFileSync('/usr/bin/codesign', ['--force', '--deep', '--sign', '-', bundle], { stdio: 'pipe' });
     execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', bundle], { stdio: 'pipe' });
     writeFileSync(join(staging, 'ready.json'), JSON.stringify({ fingerprint, appName, bundleId }));

@@ -51,12 +51,17 @@ test('platform launchers bind localhost and enable native access cleanly', () =>
   assert.ok(mac.includes('--enable-native-access=ALL-UNNAMED'));
   assert.ok(mac.includes('--server.address=127.0.0.1'));
   assert.ok(macInfoPlist('1.2.3').includes('<string>1.2.3</string>'));
+  assert.ok(macInfoPlist('1.2.3').includes('CFBundleIconFile'));
+  assert.ok(macInfoPlist('1.2.3').includes('Pilot.icns'));
 
   const win = windowsLauncherCmd();
   assert.ok(win.includes('\r\n'));
   assert.ok(win.includes('runtime\\bin\\java.exe'));
   assert.ok(win.includes('--server.address=127.0.0.1'));
-  assert.ok(windowsNsisScript('x64', '1.2.3').includes('Pilot-Windows-x64-Setup.exe'));
+  const nsis = windowsNsisScript('x64', '1.2.3');
+  assert.ok(nsis.includes('Pilot-Windows-x64-Setup.exe'));
+  assert.ok(nsis.includes('Icon "pilot.ico"'));
+  assert.ok(nsis.includes('$INSTDIR\\pilot.ico'));
 
   const linux = linuxAppRunScript();
   assert.ok(linux.includes('usr/lib/pilot/runtime/bin/java'));

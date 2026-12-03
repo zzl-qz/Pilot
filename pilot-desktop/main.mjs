@@ -768,8 +768,12 @@ workbench.on('pilot-browser-workspace', (_event, value) => {
   workspace = String(value || '');
 });
 
+function appIconPath() {
+  return join(here, 'assets', 'icon.png');
+}
+
 function appIcon() {
-  const file = join(here, 'assets', 'icon.png');
+  const file = appIconPath();
   if (!existsSync(file)) return undefined;
   const image = nativeImage.createFromPath(file);
   return image.isEmpty() ? undefined : image;
@@ -1034,11 +1038,17 @@ function installMenu() {
 }
 
 app.whenReady().then(async () => {
+  const icon = appIcon();
+  const iconPath = appIconPath();
+  // 先换 Dock 图标，再等本地服务就绪；否则启动慢时会一直显示 Electron 默认图标。
+  if (icon && process.platform === 'darwin' && app.dock) app.dock.setIcon(icon);
+  app.setAboutPanelOptions({
+    applicationName: 'Pilot',
+    applicationVersion: '0.0.1',
+    ...(process.platform === 'darwin' && existsSync(iconPath) ? { iconPath } : {})
+  });
   loadRecents();
   await startControl();
-  const icon = appIcon();
-  if (icon && process.platform === 'darwin' && app.dock) app.dock.setIcon(icon);
-  app.setAboutPanelOptions({ applicationName: 'Pilot', applicationVersion: '0.0.1' });
   installMenu();
   const initialBounds = smoke
     ? { width: 800, height: 600, maximized: false }
