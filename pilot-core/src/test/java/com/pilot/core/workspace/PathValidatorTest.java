@@ -23,11 +23,17 @@ class PathValidatorTest {
     @Test
     void writableResolutionRejectsProtectedWorkspaceDirectoriesCaseInsensitively() {
         PathValidator validator = new PathValidator(workspace);
-        for (String path : List.of(".git/config", ".PILOT/settings.json")) {
+        for (String path : List.of(".git/config", ".PILOT/settings.json", "subrepo/.git/hooks/pre-commit",
+            "packages/app/.pilot/rules/r.md")) {
             WorkspaceViolationException exception =
                 assertThrows(WorkspaceViolationException.class, () -> validator.resolveWritable(path));
             Assertions.assertTrue(exception.getMessage().contains("禁止写入"));
         }
+        PathValidator withExtra = new PathValidator(workspace, List.of(other));
+        assertThrows(WorkspaceViolationException.class,
+            () -> withExtra.resolveWritable(other.resolve(".git/hooks/post-checkout").toString()));
+        assertThrows(WorkspaceViolationException.class,
+            () -> withExtra.resolveWritable(other.resolve("nested/.pilot/settings.json").toString()));
         Assertions.assertEquals(validator.resolve("src/new.txt"), validator.resolveWritable("src/new.txt"));
     }
 

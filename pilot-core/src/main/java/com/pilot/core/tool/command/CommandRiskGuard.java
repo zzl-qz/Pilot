@@ -55,6 +55,12 @@ final class CommandRiskGuard {
         Pattern.compile("(?i)\\b(?:rm|rmdir|del|erase|rd|remove-item|ri)\\b[^;&|\\n]*(?:\\s|/)(?:/\\*?(?:\\s|$|[\"'])|"
             + "~(?:[/\\\\]|\\s|$|[\"'])|\\$\\{?home\\}?|\\$env:(?:home|userprofile)|%(?:userprofile|systemdrive)%|"
             + "[a-z]:[/\\\\]\\*?(?:\\s|$|[\"']))");
+    private static final Pattern INLINE_SCRIPT_DESTRUCTIVE_FS =
+        Pattern.compile("(?i)(?:shutil\\.rmtree|os\\.remove|os\\.unlink|pathlib\\.path\\([^)]*\\)\\.(?:unlink|rmdir)|"
+            + "(?:fs|require\\s*\\(\\s*['\"](?:node:)?fs(?:/promises)?['\"]\\s*\\))\\.(?:rm|rmdir|unlink)(?:sync)?|"
+            + "fileutils\\.rm_rf?|remove_tree|rmtree)\\s*\\(\\s*(?:r?['\"]"
+            + "(?:/(?:etc|usr|var|bin|sbin|system|users|home|root)?/?|\\\\|~(?:[/\\\\][^'\"]*)?|[a-z]:[/\\\\]{1,2}|\\.\\.[/\\\\])"
+            + "|os\\.path\\.expanduser|os\\.environ)");
     private static final Pattern INLINE_FORCE_PUSH =
         Pattern.compile("(?i)\\bgit\\b[^;&|\\n]*\\bpush\\b[^;&|\\n]*(?:--force(?:-with-lease|-if-includes)?|\\s-f\\b)");
     private static final Pattern INLINE_NETWORK_CALL =
@@ -102,6 +108,18 @@ final class CommandRiskGuard {
         return null;
     }
 
+    /** 拦截通过 python -c / node -e / ruby -e / perl -e / php -r 等内联脚本绕过的危险删盘或越界删除。 */
+    static String blockedScriptInline(List<String> tokens) {
+        String script = inlineRuntimeScript(tokens);
+        if (script == null) {
+            return null;
+        }
+        if (INLINE_DESTRUCTIVE_DELETE.matcher(script).find() || INLINE_SCRIPT_DESTRUCTIVE_FS.matcher(script).find()) {
+            return "禁止通过内联脚本（python/node/ruby/perl/php）删除根目录、家目录或工作区外的文件";
+        }
+        return null;
+    }
+
     /** 单条命令段的不可绕过二次确认原因；无需强制确认时返回 null。 */
     static String confirmReason(List<String> tokens) {
         String gitPushReason = protectedGitPushReason(tokens);
@@ -115,6 +133,10 @@ final class CommandRiskGuard {
         String script = inlineShellScript(tokens);
         if (script != null && INLINE_FORCE_PUSH.matcher(script).find()) {
             return "高危命令需二次确认：嵌套 shell 试图执行强制推送";
+        }
+        String runtimeScript = inlineRuntimeScript(tokens);
+        if (runtimeScript != null && INLINE_FORCE_PUSH.matcher(runtimeScript).find()) {
+            return "高危命令需二次确认：内联脚本试图执行强制推送";
         }
         return null;
     }
@@ -426,6 +448,29 @@ final class CommandRiskGuard {
             return SAFE_ENV_SUFFIXES.stream().noneMatch(leaf::endsWith);
         }
         return leaf.endsWith(".pem") || leaf.endsWith(".key") || leaf.endsWith(".p12") || leaf.endsWith(".pfx");
+    }
+
+    private static String inlineRuntimeScript(List<String> tokens) {
+        if (tokens.size() < 3) {
+            return null;
+        }
+        String executable = CommandPolicy.leaf(tokens.getFirst());
+        Set<String> flags = switch (executable) {
+            case "python", "python3" -> Set.of("-c");
+            case "node" -> Set.of("-e", "--eval", "-p", "--print");
+            case "ruby", "perl" -> Set.of("-e", "-E");
+            case "php" -> Set.of("-r");
+            default -> Set.of();
+        };
+        if (flags.isEmpty()) {
+            return null;
+        }
+        for (int i = 1; i < tokens.size() - 1; i++) {
+            if (flags.contains(tokens.get(i))) {
+                return tokens.get(i + 1);
+            }
+        }
+        return null;
     }
 
     private static String inlineShellScript(List<String> tokens) {

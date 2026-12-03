@@ -176,9 +176,9 @@ public final class PathValidator {
         Path owningBound = boundFor(resolved);
         if (resolved.startsWith(owningBound)) {
             Path relative = owningBound.relativize(resolved);
-            if (relative.getNameCount() > 0) {
-                String first = relative.getName(0).toString();
-                if (first.equalsIgnoreCase(".git") || first.equalsIgnoreCase(".pilot")) {
+            for (int i = 0; i < relative.getNameCount(); i++) {
+                String segment = relative.getName(i).toString();
+                if (segment.equalsIgnoreCase(".git") || segment.equalsIgnoreCase(".pilot")) {
                     throw new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录");
                 }
             }

@@ -629,6 +629,10 @@ final class CommandPolicy {
         if (shellBlocked != null) {
             return shellBlocked;
         }
+        String scriptBlocked = CommandRiskGuard.blockedScriptInline(tokens);
+        if (scriptBlocked != null) {
+            return scriptBlocked;
+        }
         return CommandRiskGuard.blockedDelete(tokens, workdir, paths);
     }
 }

@@ -3,6 +3,7 @@ package com.pilot.core.tool.command;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.regex.Pattern;
 
 /**
  * 命令层的自保护：不允许从工具里杀掉正在服务本次运行的进程（以及它的父进程）。
@@ -11,6 +12,17 @@ import java.util.Set;
  * {@code stop_command}，它只停本会话启动并记录了 taskId 的进程。
  */
 final class SelfProtection {
+    private static final Pattern SHELL_KILL_CALL =
+        Pattern.compile("(?i)(?:^|[;&|\\s`$(])(?:kill|pkill|killall|taskkill|stop-process)\\b");
+    private static final Pattern PYTHON_KILL_CALL = Pattern
+        .compile("(?i)\\b(?:os\\.kill(?:pg)?|signal\\.sig(?:kill|term)|psutil\\.process|taskkill|pkill|killall)\\b");
+    private static final Pattern RUBY_KILL_CALL =
+        Pattern.compile("(?i)\\b(?:process\\.kill|taskkill|pkill|killall)\\b");
+    private static final Pattern PHP_KILL_CALL =
+        Pattern.compile("(?i)\\b(?:posix_kill|proc_terminate|taskkill|pkill|killall)\\b");
+    private static final Pattern PERL_KILL_CALL = Pattern.compile(
+        "(?i)\\b(?:kill\\s*\\(|kill\\s+(?:['\"]?(?:9|term|kill|int)['\"]?|-[a-z0-9]+)\\s*,|taskkill|pkill|killall)\\b");
+
     private SelfProtection() {
     }
 
@@ -28,6 +40,23 @@ final class SelfProtection {
         if ("node".equals(executable) && args.stream().anyMatch(arg -> arg.contains("process.kill")
             || arg.contains("taskkill") || arg.contains("stop-process") || arg.contains("child_process"))) {
             return "不要在 node -e 脚本里杀进程；停止后台任务请用 stop_command，避免误杀 Pilot 自身";
+        }
+        if (Set.of("python", "python3").contains(executable)
+            && args.stream().anyMatch(arg -> PYTHON_KILL_CALL.matcher(arg).find())) {
+            return "不要在 python 脚本里杀进程；停止后台任务请用 stop_command，避免误杀 Pilot 自身";
+        }
+        if ("ruby".equals(executable) && args.stream().anyMatch(arg -> RUBY_KILL_CALL.matcher(arg).find())) {
+            return "不要在 ruby 脚本里杀进程；停止后台任务请用 stop_command，避免误杀 Pilot 自身";
+        }
+        if ("php".equals(executable) && args.stream().anyMatch(arg -> PHP_KILL_CALL.matcher(arg).find())) {
+            return "不要在 php 脚本里杀进程；停止后台任务请用 stop_command，避免误杀 Pilot 自身";
+        }
+        if ("perl".equals(executable) && args.stream().anyMatch(arg -> PERL_KILL_CALL.matcher(arg).find())) {
+            return "不要在 perl 脚本里杀进程；停止后台任务请用 stop_command，避免误杀 Pilot 自身";
+        }
+        if (Set.of("sh", "bash", "zsh", "dash", "fish", "cmd", "powershell", "pwsh").contains(executable)
+            && args.stream().anyMatch(arg -> SHELL_KILL_CALL.matcher(arg).find())) {
+            return "不要在嵌套 shell 脚本里杀进程；停止后台任务请用 stop_command，避免误杀 Pilot 自身";
         }
         return null;
     }

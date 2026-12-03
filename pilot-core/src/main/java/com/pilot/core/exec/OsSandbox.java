@@ -143,18 +143,30 @@ public final class OsSandbox {
         return !"false".equalsIgnoreCase(System.getProperty("pilot.os.sandbox", "true"));
     }
 
+    static boolean strictMode() {
+        String property = System.getProperty("pilot.sandbox.strict");
+        if (property != null && !property.isBlank()) {
+            return Boolean.parseBoolean(property.strip());
+        }
+        String env = System.getenv("PILOT_SANDBOX_STRICT");
+        return env != null && Boolean.parseBoolean(env.strip());
+    }
+
     private static Launch mac(List<String> command, Path workspace, List<Path> writable, List<Path> locked,
         List<Path> sensitiveReads, Set<Integer> blockedPorts, boolean network) {
         Path sandboxExec = Path.of("/usr/bin/sandbox-exec");
         if (!Files.isExecutable(sandboxExec)) {
-            return new Launch(List.copyOf(command), "隔离：未启用（找不到 /usr/bin/sandbox-exec，命令在本机执行）", false);
+            String reason = "隔离：未启用（找不到 /usr/bin/sandbox-exec" + (strictMode() ? "，严格沙箱模式下拒绝在本机裸跑）" : "，命令在本机执行）");
+            return strictMode() ? refused(reason) : new Launch(List.copyOf(command), reason, false);
         }
         String profile = seatbeltProfile(writable, locked, sensitiveReads, blockedPorts, network);
         Path file;
         try {
             file = profileFile(profile);
         } catch (IOException e) {
-            return new Launch(List.copyOf(command), "隔离：未启用（Seatbelt 配置写不出去：" + e.getMessage() + "，命令在本机执行）", false);
+            String reason =
+                "隔离：未启用（Seatbelt 配置写不出去：" + e.getMessage() + (strictMode() ? "，严格沙箱模式下拒绝在本机裸跑）" : "，命令在本机执行）");
+            return strictMode() ? refused(reason) : new Launch(List.copyOf(command), reason, false);
         }
         List<String> argv = new ArrayList<>();
         argv.add(sandboxExec.toString());
@@ -178,6 +190,9 @@ public final class OsSandbox {
     static Launch windows(List<String> command, Path workspace, List<Path> writable, List<Path> locked) {
         Path runner = windowsRunner();
         if (runner == null) {
+            if (strictMode()) {
+                return refused("隔离：命令未启动（严格沙箱模式下未配置 Windows 受限令牌运行器 pilot.windows.sandbox.runner，拒绝在本机裸跑）");
+            }
             return new Launch(List.copyOf(command), "隔离：未启用（Windows 受限令牌运行器未配置，命令在本机执行，写入不受限）", false);
         }
         if (!Files.isRegularFile(runner)) {
@@ -282,6 +297,9 @@ public final class OsSandbox {
         List<Path> sensitiveReads, boolean network) {
         Path bwrap = findBwrap(workspace);
         if (bwrap == null) {
+            if (strictMode()) {
+                return refused("隔离：命令未启动（严格沙箱模式下找不到 bwrap，请先安装 bubblewrap）");
+            }
             return new Launch(List.copyOf(command), "隔离：未启用（找不到 bwrap，命令在本机执行。安装 bubblewrap 后才会限制文件系统）", false);
         }
         return new Launch(bwrapCommand(bwrap, writable, locked, sensitiveReads, network, command),
@@ -373,19 +391,29 @@ public final class OsSandbox {
         }
         for (Path path : locked) {
             if (Files.exists(path)) {
+                continue;
+            }
+            String name = path.getFileName() == null ? "" : path.getFileName().toString();
+            if (("hooks".equals(name) || "info".equals(name) || ".pilot".equals(name)) && path.getParent() != null
+                && Files.isDirectory(path.getParent())) {
+                // .git/hooks、.git/info 或 .pilot 尚未创建时用只读空 tmpfs 占位，防止沙箱内新建恶意配置或 Git hook。
+                argv.add("--tmpfs");
+                argv.add(path.toString());
+                argv.add("--remount-ro");
+                argv.add(path.toString());
+            } else if (("config".equals(name) || ".mcp.json".equals(name)) && path.getParent() != null
+                && Files.isDirectory(path.getParent())) {
+                // .git/config 或 .mcp.json 尚未创建时绑定只读 /dev/null 占位，阻止在沙箱内写入恶意配置。
+                argv.add("--ro-bind");
+                argv.add("/dev/null");
+                argv.add(path.toString());
+            }
+        }
+        for (Path path : locked) {
+            if (Files.exists(path)) {
                 argv.add("--ro-bind");
                 argv.add(path.toString());
                 argv.add(path.toString());
-            } else {
-                String name = path.getFileName() == null ? "" : path.getFileName().toString();
-                if (("hooks".equals(name) || "info".equals(name)) && path.getParent() != null
-                    && Files.isDirectory(path.getParent())) {
-                    // .git/hooks 或 .git/info 尚未创建时用只读空 tmpfs 占位，防止沙箱内新建恶意 Git hook。
-                    argv.add("--tmpfs");
-                    argv.add(path.toString());
-                    argv.add("--remount-ro");
-                    argv.add(path.toString());
-                }
             }
         }
         if (!network) {
@@ -438,9 +466,8 @@ public final class OsSandbox {
         List<Path> visible = RealPaths.visible(real(workspace), extraWritable, false);
         Set<Path> locked = new LinkedHashSet<>();
         for (Path path : visible) {
-            locked.add(path.resolve(".pilot"));
-            locked.add(path.resolve(".mcp.json"));
             Path git = path.resolve(".git");
+            boolean handledGit = false;
             if (Files.isRegularFile(git)) {
                 try {
                     String pointer = Files.readString(git, StandardCharsets.UTF_8).strip();
@@ -455,13 +482,17 @@ public final class OsSandbox {
                                 addGitLocks(locked, real(gitDir.resolve(commonRel).normalize()));
                             }
                         }
-                        continue;
+                        handledGit = true;
                     }
                 } catch (IOException ignored) {
                     // Fall back to conventional .git paths if worktree metadata cannot be read.
                 }
             }
-            addGitLocks(locked, git);
+            if (!handledGit) {
+                addGitLocks(locked, git);
+            }
+            locked.add(path.resolve(".pilot"));
+            locked.add(path.resolve(".mcp.json"));
         }
         return List.copyOf(locked);
     }

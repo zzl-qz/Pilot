@@ -261,6 +261,36 @@ class OsSandboxTest {
     }
 
     @Test
+    void strictSandboxModeFailsClosedWhenPlatformSandboxUnavailableAndBwrapMasksMissingConfigFiles() throws Exception {
+        Path root = Files.createDirectories(workspace.resolve("strict-ws")).toRealPath();
+        Files.createDirectories(root.resolve(".git"));
+        // .git/config 与 .mcp.json 均不存在时，bwrap 也应挂载 /dev/null 只读占位
+        List<String> argv = OsSandbox.bwrapCommand(Path.of("/usr/bin/bwrap"), List.of(root),
+            OsSandbox.protectedWrites(root), true, List.of("git", "status"));
+        assertTrue(argv.contains(root.resolve(".git/config").toString()), argv.toString());
+        assertTrue(argv.contains(root.resolve(".mcp.json").toString()), argv.toString());
+        assertTrue(argv.contains(root.resolve(".pilot").toString()), argv.toString());
+
+        String prevStrict = System.getProperty("pilot.sandbox.strict");
+        String prevRunner = System.getProperty("pilot.windows.sandbox.runner");
+        System.setProperty("pilot.sandbox.strict", "true");
+        System.clearProperty("pilot.windows.sandbox.runner");
+        try {
+            OsSandbox.Launch winStrict = OsSandbox.wrap(List.of("mvn", "-v"), root, OsSandbox.Family.WINDOWS, true);
+            assertTrue(winStrict.command().isEmpty(), "严格沙箱模式下 Windows 缺运行器应 fail-closed：" + winStrict.label());
+            assertFalse(winStrict.enforced());
+            assertTrue(winStrict.label().contains("严格沙箱"), winStrict.label());
+        } finally {
+            if (prevStrict == null) {
+                System.clearProperty("pilot.sandbox.strict");
+            } else {
+                System.setProperty("pilot.sandbox.strict", prevStrict);
+            }
+            restoreRunner(prevRunner);
+        }
+    }
+
+    @Test
     void windowsRefusesWhenConfiguredRunnerIsMissing() {
         String previous =
             System.setProperty("pilot.windows.sandbox.runner", workspace.resolve("missing-runner.exe").toString());

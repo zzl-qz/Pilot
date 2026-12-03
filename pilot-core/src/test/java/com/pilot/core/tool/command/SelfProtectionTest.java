@@ -14,4 +14,14 @@ class SelfProtectionTest {
             assertNotNull(SelfProtection.check(List.of(command)), command);
         }
     }
+
+    @Test
+    void blocksSelfKillAttemptsAcrossScriptRuntimesAndNestedShells() {
+        assertNotNull(SelfProtection.check(List.of("python3", "-c", "import os; os.kill(1, 9)")));
+        assertNotNull(SelfProtection.check(List.of("python", "-c", "import signal, os; os.killpg(1, signal.SIGKILL)")));
+        assertNotNull(SelfProtection.check(List.of("ruby", "-e", "Process.kill('KILL', 1234)")));
+        assertNotNull(SelfProtection.check(List.of("php", "-r", "posix_kill(1234, 9);")));
+        assertNotNull(SelfProtection.check(List.of("sh", "-c", "kill -9 1234")));
+        assertNotNull(SelfProtection.check(List.of("powershell", "-Command", "Stop-Process -Id 1234 -Force")));
+    }
 }

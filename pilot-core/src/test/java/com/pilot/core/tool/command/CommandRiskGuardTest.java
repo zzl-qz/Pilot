@@ -139,4 +139,20 @@ class CommandRiskGuardTest {
         assertTrue(tool.readOnly(Map.of("command", "curl -sS http://localhost:3000/health")));
         assertFalse(tool.confirm(Map.of("command", "cat .env.example")));
     }
+
+    @Test
+    void blocksDestructiveInlineScriptsAndConfirmsInlineForcePushAcrossRuntimes() {
+        String[] blockedScripts = {"python3 -c \"import shutil; shutil.rmtree('/')\"",
+            "python -c \"import shutil, os; shutil.rmtree(os.path.expanduser('~'))\"",
+            "node -e \"require('fs').rmSync('/', {recursive:true, force:true})\"",
+            "ruby -e \"require 'fileutils'; FileUtils.rm_rf('/etc')\"", "php -r \"system('rm -rf /');\""};
+        for (String command : blockedScripts) {
+            String result = tool.execute(Map.of("command", command));
+            assertTrue(result.startsWith("ERROR: "), "危险内联脚本应被硬拒绝: " + command + " -> " + result);
+            assertTrue(result.contains("禁止"), command + " -> " + result);
+        }
+        assertTrue(
+            tool.confirm(Map.of("command", "python3 -c \"import os; os.system('git push --force origin main')\"")));
+        assertFalse(tool.confirm(Map.of("command", "python3 -c \"print('hello')\"")));
+    }
 }
