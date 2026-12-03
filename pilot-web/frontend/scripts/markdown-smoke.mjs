@@ -95,6 +95,15 @@ async function run(page, name, url) {
   assert.equal(await page.locator('#stream ol').count(), 1, '逐字增长的真实编号列表不能拆成多个 ol');
   assert.equal(await page.locator('#stream ol li').count(), 4, '逐字增长的编号列表必须恰好保留四项');
   assert.equal(await page.locator('#stream ol').innerText(), 'ALPHA\nBRAVO\nCHARLIE\nDELTA');
+  await page.evaluate(() => {
+    stream.reset();
+    const text = '前言\n\n## 一句话：这套东西防的是“张冠李戴”\n\n---\n\n## 一句话：这套东西防的是“张冠李戴”\n\n结尾段落';
+    for (let index = 1; index <= text.length; index += 1) stream.update(text.slice(0, index));
+  });
+  assert.equal(await page.locator('#stream h2').count(), 2, '逐字增长的标题不能残留半截 h2 或重复整块');
+  assert.equal(await page.locator('#stream h2').first().innerText(), '一句话：这套东西防的是“张冠李戴”');
+  assert.equal(await page.locator('#stream hr').count(), 1, '分隔线逐字出现时不能重复');
+  assert.equal(await page.evaluate(() => stream.repairs), 0, '正常流式不该触发兜底重建');
   await page.evaluate(() => stream.update('# 稳定标题'));
   assert.equal(await page.locator('#stream p').count(), 0);
   await page.evaluate(() => stream.reset());
