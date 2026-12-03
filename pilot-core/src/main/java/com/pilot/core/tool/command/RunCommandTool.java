@@ -185,9 +185,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     public boolean readOnly(Map<String, Object> args) {
         Preparation preparation = prepare(args);
         if (preparation.error() != null) {
-            // 准备失败不等于只读：例如 Windows 上缺少可用 shell 时链式命令只是无法执行，
-            // 仍要按命令本身判断，否则会绕过审批。
-            return !requestedUnsandboxed(args) && staticReadOnly(ToolSupport.stringArg(args, "command"));
+            // 仅 Windows 缺少 PowerShell 这类环境问题需要回退静态只读判定；
+            // 其余确定被安全策略拒绝的命令直接放行到执行层返回 ERROR，避免先弹审批再报错。
+            if (preparation.error().contains("Windows 上执行命令需要 PowerShell")) {
+                return !requestedUnsandboxed(args) && staticReadOnly(ToolSupport.stringArg(args, "command"));
+            }
+            return true;
         }
         // 后台任务会常驻进程、出沙箱命令会直接访问宿主机，哪怕命令本身是查看类也要走审批。
         return !preparation.prepared().background() && !preparation.prepared().unsandboxed()
@@ -239,48 +242,15 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private ConfirmInfo confirmInfo(Map<String, Object> args) {
-        String raw = ToolSupport.stringArg(args, "command");
-        if (raw == null || raw.isBlank()) {
+        Preparation preparation = prepare(args, false);
+        if (preparation.error() != null) {
             return null;
         }
-        Object unsandboxedArg = args == null ? null : args.get("unsandboxed");
-        if (unsandboxedArg != null && !(unsandboxedArg instanceof Boolean)) {
-            return null;
+        Prepared prepared = preparation.prepared();
+        if (prepared.unsandboxed()) {
+            return new ConfirmInfo(prepared.unsandboxedReason(), true);
         }
-        CommandChain.Parsed parsed = CommandChain.parse(raw);
-        if (parsed.error() != null) {
-            return null;
-        }
-        List<List<String>> segmentTokens = new ArrayList<>();
-        String firstConfirm = null;
-        String hostInstallReason = null;
-        for (CommandChain.Segment segment : parsed.segments()) {
-            CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
-            if (prefix.error() != null || prefix.tokens().isEmpty()) {
-                return null;
-            }
-            List<String> tokens = prefix.tokens();
-            if (CommandPolicy.blocked(tokens, paths.root(), paths) != null || SelfProtection.check(tokens) != null
-                || CommandPolicy.arguments(tokens, paths.root(), paths) != null) {
-                return null;
-            }
-            segmentTokens.add(tokens);
-            if (hostInstallReason == null) {
-                hostInstallReason = CommandPolicy.hostInstallEscalationReason(tokens);
-            }
-            if (firstConfirm == null) {
-                firstConfirm = CommandPolicy.confirmReason(tokens);
-            }
-        }
-        String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
-        if (unsandboxedReason != null) {
-            return new ConfirmInfo(unsandboxedReason, true);
-        }
-        if (firstConfirm != null) {
-            return new ConfirmInfo(firstConfirm, false);
-        }
-        String chainReason = CommandRiskGuard.confirmChainReason(segmentTokens);
-        return chainReason == null ? null : new ConfirmInfo(chainReason, false);
+        return prepared.confirmReason() == null ? null : new ConfirmInfo(prepared.confirmReason(), false);
     }
 
     private static boolean requestedUnsandboxed(Map<String, Object> args) {
@@ -477,6 +447,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private Preparation prepare(Map<String, Object> args) {
+        return prepare(args, true);
+    }
+
+    private Preparation prepare(Map<String, Object> args, boolean enforceScope) {
         String raw = ToolSupport.stringArg(args, "command");
         if (raw == null) {
             return Preparation.error("ERROR: 缺少参数 command");
@@ -524,20 +498,31 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
         boolean chained = segments.size() > 1;
         List<SegmentCheck> checks = new ArrayList<>(segments.size());
+        List<List<String>> effectiveSegments = new ArrayList<>(segments.size());
         boolean readOnly = true;
         boolean trackChanges = false;
         String hostInstallReason = null;
+        String firstConfirm = null;
         for (CommandChain.Segment segment : segments) {
-            SegmentCheck check = checkSegment(segment, workdir);
+            SegmentCheck check = checkSegment(segment, workdir, enforceScope);
             if (check.error() != null) {
                 return Preparation.error("ERROR: " + check.error());
             }
             checks.add(check);
+            effectiveSegments.add(check.effectiveTokens());
             readOnly &= check.readOnly();
             trackChanges |= check.trackChanges();
             if (hostInstallReason == null) {
-                hostInstallReason = CommandPolicy.hostInstallEscalationReason(check.tokens());
+                hostInstallReason = check.hostInstallReason();
             }
+            if (firstConfirm == null) {
+                firstConfirm = check.confirmReason();
+            }
+        }
+        String chainConfirm = CommandRiskGuard.confirmChainReason(effectiveSegments);
+        String confirmReason = firstConfirm != null ? firstConfirm : chainConfirm;
+        if (confirmReason != null) {
+            readOnly = false;
         }
         boolean redirected = checks.stream().anyMatch(check -> check.redirect() != null);
 
@@ -615,7 +600,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 ptyNote = wrapped.note();
             }
             return new Preparation(new Prepared(command, only.tokens(), workdir, background, timeoutMs, trackChanges,
-                readOnly, only.env(), interactive, shellLabel(command), unsandboxed, unsandboxedReason,
+                readOnly, only.env(), interactive, shellLabel(command), unsandboxed, unsandboxedReason, confirmReason,
                 segments.getFirst().discardStderr(), stdinText, ptyNote), null);
         }
         // 串联或重定向才进 shell。每段仍用解析出的绝对路径，shell 只负责连接符和已经校验过的重定向。
@@ -632,15 +617,14 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             String scriptText = chainScript(resolved, checks, operators, segments);
             List<String> commandLine =
                 List.of(shell.toString(), "-NoProfile", "-NonInteractive", "-Command", scriptText);
-            return new Preparation(
-                new Prepared(commandLine, List.of(display), workdir, background, timeoutMs, trackChanges, readOnly,
-                    Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason, false, stdinText, ""),
-                null);
+            return new Preparation(new Prepared(commandLine, List.of(display), workdir, background, timeoutMs,
+                trackChanges, readOnly, Map.of(), false, shellLabel(commandLine), unsandboxed, unsandboxedReason,
+                confirmReason, false, stdinText, ""), null);
         }
         String scriptText = script(withWrapperSegments(checked), checks, operators, segments);
         return new Preparation(new Prepared(List.of("/bin/sh", "-c", scriptText), List.of(display), workdir, background,
             timeoutMs, trackChanges, readOnly, Map.of(), false, shellLabel(List.of("/bin/sh")), unsandboxed,
-            unsandboxedReason, false, stdinText, ""), null);
+            unsandboxedReason, confirmReason, false, stdinText, ""), null);
     }
 
     private List<List<String>> withWrapperSegments(List<List<String>> checked) {
@@ -762,15 +746,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return parts;
     }
 
-    private record SegmentCheck(List<String> tokens, Map<String, String> env, boolean readOnly, boolean trackChanges,
-        Path redirect, boolean append, String error) {
+    private record SegmentCheck(List<String> tokens, List<String> effectiveTokens, Map<String, String> env,
+        boolean readOnly, boolean trackChanges, Path redirect, boolean append, String hostInstallReason,
+        String confirmReason, String error) {
         static SegmentCheck error(String message) {
-            return new SegmentCheck(List.of(), Map.of(), false, false, null, false, message);
+            return new SegmentCheck(List.of(), List.of(), Map.of(), false, false, null, false, null, null, message);
         }
     }
 
     /** 单个命令段的全部静态校验；通过后返回规范化的参数与「只读 / 是否需要追踪变更」。 */
-    private SegmentCheck checkSegment(CommandChain.Segment segment, Path workdir) {
+    private SegmentCheck checkSegment(CommandChain.Segment segment, Path workdir, boolean enforceScope) {
         CommandPolicy.Prefix prefix = CommandPolicy.prefix(segment.tokens());
         if (prefix.error() != null) {
             return SegmentCheck.error(prefix.error());
@@ -789,34 +774,43 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             tokens = new ArrayList<>(tokens);
             tokens.set(0, executable);
         }
-        String blocked = CommandPolicy.blocked(tokens, workdir, paths);
+        CommandPolicy.Unwrapped unwrapped = CommandPolicy.unwrapWrappers(tokens);
+        if (unwrapped.error() != null) {
+            return SegmentCheck.error(unwrapped.error());
+        }
+        List<String> effectiveTokens = unwrapped.tokens().isEmpty() ? tokens : unwrapped.tokens();
+        String effectiveExecutable = CommandPolicy.leaf(effectiveTokens.getFirst());
+        String stdinText = segment.stdinText();
+
+        String blocked = CommandPolicy.blocked(effectiveTokens, workdir, paths, stdinText);
         if (blocked != null) {
             return SegmentCheck.error(blocked);
         }
-        String selfProtection = SelfProtection.check(tokens);
+        String selfProtection = SelfProtection.check(effectiveTokens, stdinText);
         if (selfProtection != null) {
             return SegmentCheck.error(selfProtection);
         }
-        boolean confirm = CommandPolicy.confirms(tokens);
-        if (!confirm) {
-            String forbidden = CommandPolicy.forbidden(tokens);
+        String hostInstallReason = CommandPolicy.hostInstallEscalationReason(effectiveTokens);
+        String confirmReason = CommandPolicy.confirmReason(effectiveTokens, stdinText);
+        if (confirmReason == null) {
+            String forbidden = CommandPolicy.forbidden(effectiveTokens);
             if (forbidden != null) {
                 return SegmentCheck.error(forbidden);
             }
         }
 
-        AgentScope scope = paths.scope();
+        AgentScope scope = enforceScope ? paths.scope() : null;
         if (scope != null && !scope.writable() && segment.redirectTo() != null) {
             return SegmentCheck.error("只读任务不允许输出重定向写文件");
         }
-        if (scope != null && !scope.allowsCommandArgs(tokens)) {
+        if (scope != null && (!scope.allowsCommandArgs(tokens) || !scope.allowsCommandArgs(effectiveTokens))) {
             return SegmentCheck.error(scope.commandHint(String.join(" ", tokens)));
         }
-        String selectorProblem = packageDirectoryProblem(tokens, workdir);
+        String selectorProblem = packageDirectoryProblem(effectiveTokens, workdir);
         if (selectorProblem != null) {
             return SegmentCheck.error(selectorProblem);
         }
-        String argumentProblem = CommandPolicy.arguments(tokens, workdir, paths);
+        String argumentProblem = CommandPolicy.arguments(effectiveTokens, workdir, paths);
         if (argumentProblem != null) {
             return SegmentCheck.error(argumentProblem);
         }
@@ -826,9 +820,9 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         if (CommandPolicy.INSPECTION.contains(executable) || "curl".equals(executable)) {
             trackChanges = false;
         }
-        if ("git".equals(executable)) {
-            int subIndex = CommandRiskGuard.gitSubcommandIndex(tokens);
-            String sub = subIndex > 0 ? tokens.get(subIndex).toLowerCase(Locale.ROOT) : "";
+        if ("git".equals(effectiveExecutable)) {
+            int subIndex = CommandRiskGuard.gitSubcommandIndex(effectiveTokens);
+            String sub = subIndex > 0 ? effectiveTokens.get(subIndex).toLowerCase(Locale.ROOT) : "";
             if (CommandPolicy.GIT_READONLY.contains(sub)) {
                 trackChanges = false;
             } else {
@@ -836,16 +830,16 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                     return SegmentCheck.error("只读任务不允许 git " + sub + "，改动请通过沙箱写工具提交");
                 }
                 if (CommandPolicy.GIT_WRITE.contains(sub)) {
-                    String problem = checkGitWrite(tokens, sub, subIndex);
+                    String problem = checkGitWrite(effectiveTokens, sub, subIndex);
                     if (problem != null) {
                         return SegmentCheck.error(problem);
                     }
                 }
             }
         }
-        if (scope != null && !scope.writable() && (CommandPolicy.FILE_MUTATORS.contains(executable)
-            || Set.of("rm", "rmdir", "del", "erase", "unlink").contains(executable))) {
-            return SegmentCheck.error("只读任务不允许 " + executable + "，改动请通过沙箱写工具提交");
+        if (scope != null && !scope.writable() && (CommandPolicy.FILE_MUTATORS.contains(effectiveExecutable)
+            || Set.of("rm", "rmdir", "del", "erase", "unlink").contains(effectiveExecutable))) {
+            return SegmentCheck.error("只读任务不允许 " + effectiveExecutable + "，改动请通过沙箱写工具提交");
         }
         Path redirect = null;
         if (segment.redirectTo() != null) {
@@ -859,8 +853,10 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             }
             trackChanges = true;
         }
-        boolean segmentReadOnly = redirect == null && CommandPolicy.readOnly(tokens);
-        return new SegmentCheck(tokens, prefix.env(), segmentReadOnly, trackChanges, redirect, segment.append(), null);
+        boolean segmentReadOnly = redirect == null && confirmReason == null && CommandPolicy.readOnly(tokens)
+            && CommandPolicy.readOnly(effectiveTokens);
+        return new SegmentCheck(tokens, effectiveTokens, prefix.env(), segmentReadOnly, trackChanges, redirect,
+            segment.append(), hostInstallReason, confirmReason, null);
     }
 
     /** Package-manager directory selectors must stay inside the same workspace boundary as workdir. */
@@ -1400,8 +1396,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     private record Prepared(List<String> command, List<String> displayTokens, Path workdir, boolean background,
         long timeoutMs, boolean trackChanges, boolean readOnly, Map<String, String> env, boolean interactive,
-        String shell, boolean unsandboxed, String unsandboxedReason, boolean discardStderr, String stdinText,
-        String ptyNote) {
+        String shell, boolean unsandboxed, String unsandboxedReason, String confirmReason, boolean discardStderr,
+        String stdinText, String ptyNote) {
     }
 
     private record Preparation(Prepared prepared, String error) {

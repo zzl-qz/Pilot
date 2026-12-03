@@ -27,6 +27,9 @@ public final class PublicHttpUrls {
             throw new IOException("URL 格式不允许");
         }
         String host = stripBrackets(uri.getHost()).toLowerCase(Locale.ROOT);
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
         if (host.isEmpty()) {
             throw new IOException("URL 缺少主机名");
         }

@@ -188,6 +188,12 @@ final class CommandToolSupport {
         if (!nestedSandboxHint(output, exitCode).isEmpty()) {
             return "";
         }
+        // 绝不对提权命令（sudo/su/doas/pkexec/runas）提示脱离沙箱重试
+        String lower = output.toLowerCase(Locale.ROOT);
+        if (lower.contains("/sudo:") || lower.contains(": sudo:") || lower.contains("/doas:")
+            || lower.contains("/pkexec:") || lower.contains("/su:")) {
+            return "";
+        }
         return SANDBOX_DENIAL_ERR.matcher(output).find() && HOST_INSTALL_CONTEXT.matcher(output).find()
             ? SANDBOX_ESCALATION_HINT : "";
     }

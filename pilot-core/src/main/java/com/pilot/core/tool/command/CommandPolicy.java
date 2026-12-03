@@ -231,6 +231,10 @@ final class CommandPolicy {
 
     /** 返回不可绕过二次确认的原因；普通命令返回 null。 */
     static String confirmReason(List<String> tokens) {
+        return confirmReason(tokens, null);
+    }
+
+    static String confirmReason(List<String> tokens, String stdinText) {
         String publish = publishReason(tokens);
         if (publish != null) {
             return publish;
@@ -239,7 +243,7 @@ final class CommandPolicy {
         if (hostInstall != null) {
             return hostInstall;
         }
-        return CommandRiskGuard.confirmReason(tokens);
+        return CommandRiskGuard.confirmReason(tokens, stdinText);
     }
 
     /** 参数中的危险选项与路径越界。返回错误文本，通过时返回 null。 */
@@ -731,17 +735,211 @@ final class CommandPolicy {
         return null;
     }
 
+    /** 命令包装器剥离结果（处理 env/nohup/nice/timeout/command/time/stdbuf/exec），确保内层命令与 env 赋值受同一套安全护栏约束。 */
+    record Unwrapped(List<String> tokens, String error) {
+        static Unwrapped error(String message) {
+            return new Unwrapped(List.of(), message);
+        }
+    }
+
+    static Unwrapped unwrapWrappers(List<String> tokens) {
+        if (tokens == null || tokens.isEmpty()) {
+            return new Unwrapped(List.of(), null);
+        }
+        List<String> current = tokens;
+        for (int depth = 0; depth < 8 && !current.isEmpty(); depth++) {
+            String exec = leaf(current.getFirst());
+            int nextIdx = -1;
+            switch (exec) {
+                case "env" -> {
+                    Unwrapped envResult = unwrapEnv(current);
+                    if (envResult.error() != null) {
+                        return envResult;
+                    }
+                    if (envResult.tokens().equals(current)) {
+                        return new Unwrapped(current, null);
+                    }
+                    current = envResult.tokens();
+                    continue;
+                }
+                case "nohup", "exec" -> nextIdx = skipDoubleDash(current, 1);
+                case "command" -> {
+                    int idx = 1;
+                    boolean queryOnly = false;
+                    while (idx < current.size()) {
+                        String t = current.get(idx);
+                        if ("--".equals(t)) {
+                            idx++;
+                            break;
+                        }
+                        if ("-v".equals(t) || "-V".equals(t)) {
+                            queryOnly = true;
+                            idx++;
+                            continue;
+                        }
+                        if (t.startsWith("-") && t.length() > 1) {
+                            idx++;
+                            continue;
+                        }
+                        break;
+                    }
+                    if (queryOnly) {
+                        return new Unwrapped(current, null);
+                    }
+                    nextIdx = idx;
+                }
+                case "nice" -> {
+                    int idx = 1;
+                    while (idx < current.size()) {
+                        String t = current.get(idx);
+                        if ("--".equals(t)) {
+                            idx++;
+                            break;
+                        }
+                        if ("-n".equals(t) || "--adjustment".equals(t)) {
+                            idx += 2;
+                            continue;
+                        }
+                        if (t.startsWith("-")) {
+                            idx++;
+                            continue;
+                        }
+                        break;
+                    }
+                    nextIdx = idx;
+                }
+                case "time" -> {
+                    int idx = 1;
+                    while (idx < current.size()) {
+                        String t = current.get(idx);
+                        if ("--".equals(t)) {
+                            idx++;
+                            break;
+                        }
+                        if (t.startsWith("-") && t.length() > 1) {
+                            idx++;
+                            continue;
+                        }
+                        break;
+                    }
+                    nextIdx = idx;
+                }
+                case "timeout", "gtimeout" -> {
+                    int idx = 1;
+                    while (idx < current.size()) {
+                        String t = current.get(idx);
+                        if ("--".equals(t)) {
+                            idx++;
+                            break;
+                        }
+                        if (Set.of("-k", "--kill-after", "-s", "--signal").contains(t)) {
+                            idx += 2;
+                            continue;
+                        }
+                        if (t.startsWith("-")) {
+                            idx++;
+                            continue;
+                        }
+                        break;
+                    }
+                    // 跳过 timeout 的 duration 参数，进入被包装的真实命令
+                    if (idx < current.size()) {
+                        idx++;
+                    }
+                    nextIdx = idx;
+                }
+                case "stdbuf" -> {
+                    int idx = 1;
+                    while (idx < current.size()) {
+                        String t = current.get(idx);
+                        if ("--".equals(t)) {
+                            idx++;
+                            break;
+                        }
+                        if (Set.of("-i", "-o", "-e").contains(t)) {
+                            idx += 2;
+                            continue;
+                        }
+                        if (t.startsWith("-")) {
+                            idx++;
+                            continue;
+                        }
+                        break;
+                    }
+                    nextIdx = idx;
+                }
+                default -> {
+                    return new Unwrapped(current, null);
+                }
+            }
+            if (nextIdx <= 0 || nextIdx >= current.size()) {
+                return new Unwrapped(current, null);
+            }
+            current = List.copyOf(current.subList(nextIdx, current.size()));
+        }
+        return new Unwrapped(current, null);
+    }
+
+    private static int skipDoubleDash(List<String> tokens, int start) {
+        return start < tokens.size() && "--".equals(tokens.get(start)) ? start + 1 : start;
+    }
+
+    private static Unwrapped unwrapEnv(List<String> tokens) {
+        int idx = 1;
+        while (idx < tokens.size()) {
+            String t = tokens.get(idx);
+            if ("--".equals(t)) {
+                idx++;
+                break;
+            }
+            if ("-S".equals(t) || t.startsWith("-S") && t.length() > 2 || "--split-string".equals(t)
+                || t.startsWith("--split-string=")) {
+                return Unwrapped.error("禁止通过 env -S/--split-string 二次拆分执行命令");
+            }
+            if (Set.of("-u", "--unset", "-C", "--chdir", "--block-signal", "--default-signal", "--ignore-signal")
+                .contains(t)) {
+                idx += 2;
+                continue;
+            }
+            if (t.startsWith("-") && t.length() > 1) {
+                idx++;
+                continue;
+            }
+            int eq = t.indexOf('=');
+            if (eq > 0 && t.substring(0, eq).matches("[A-Za-z_][A-Za-z0-9_]*")) {
+                String problem = unsafeEnv(t.substring(0, eq));
+                if (problem != null) {
+                    return Unwrapped.error(problem);
+                }
+                idx++;
+                continue;
+            }
+            break;
+        }
+        if (idx >= tokens.size()) {
+            return new Unwrapped(tokens, null);
+        }
+        return new Unwrapped(List.copyOf(tokens.subList(idx, tokens.size())), null);
+    }
+
     /** 提权、删根目录/家目录/工作区根与越界删除先拒绝，错误原因对着具体动作，不提命令名单。 */
     static String blocked(List<String> tokens, Path workdir, PathValidator paths) {
+        return blocked(tokens, workdir, paths, null);
+    }
+
+    static String blocked(List<String> tokens, Path workdir, PathValidator paths, String stdinText) {
+        if (tokens == null || tokens.isEmpty()) {
+            return null;
+        }
         String executable = leaf(tokens.getFirst());
         if (Set.of("sudo", "su", "doas", "pkexec", "runas").contains(executable)) {
             return "禁止提权，请在工作区内直接运行命令";
         }
-        String shellBlocked = CommandRiskGuard.blockedShellInline(tokens);
+        String shellBlocked = CommandRiskGuard.blockedShellInline(tokens, stdinText);
         if (shellBlocked != null) {
             return shellBlocked;
         }
-        String scriptBlocked = CommandRiskGuard.blockedScriptInline(tokens);
+        String scriptBlocked = CommandRiskGuard.blockedScriptInline(tokens, stdinText);
         if (scriptBlocked != null) {
             return scriptBlocked;
         }
