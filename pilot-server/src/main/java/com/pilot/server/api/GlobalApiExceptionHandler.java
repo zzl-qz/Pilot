@@ -1,24 +1,32 @@
 package com.pilot.server.api;
 
+import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.file.InvalidPathException;
 import java.sql.SQLException;
 import java.time.DateTimeException;
 import java.util.LinkedHashMap;
+import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
+
+import jakarta.servlet.http.HttpServletResponse;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
+import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.http.converter.HttpMessageNotWritableException;
 import org.springframework.web.ErrorResponse;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.context.request.RequestContextHolder;
+import org.springframework.web.context.request.ServletRequestAttributes;
 import org.springframework.web.context.request.async.AsyncRequestNotUsableException;
 import org.springframework.web.context.request.async.AsyncRequestTimeoutException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
@@ -36,6 +44,9 @@ public class GlobalApiExceptionHandler {
 
     @ExceptionHandler(ResponseStatusException.class)
     public ResponseEntity<Map<String, Object>> responseStatus(ResponseStatusException exception) {
+        if (isEventStreamOrCommitted(currentResponse())) {
+            return null;
+        }
         HttpStatusCode code = exception.getStatusCode();
         HttpStatus resolved = HttpStatus.resolve(code.value());
         String error = resolved == null ? String.valueOf(code.value()) : resolved.getReasonPhrase();
@@ -70,6 +81,9 @@ public class GlobalApiExceptionHandler {
 
     @ExceptionHandler({SessionService.HistoryChangedException.class, IllegalStateException.class})
     public ResponseEntity<Map<String, Object>> conflict(RuntimeException exception) {
+        if (isEventStreamOrCommitted(currentResponse())) {
+            return null;
+        }
         if (exception instanceof StructuredConflict structured) {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("status", HttpStatus.CONFLICT.value());
@@ -125,8 +139,29 @@ public class GlobalApiExceptionHandler {
         // SSE/长连接对端主动断开或异步超时，不向 text/event-stream 写 JSON 响应体也不刷异常堆栈。
     }
 
+    @ExceptionHandler(HttpMessageNotWritableException.class)
+    public ResponseEntity<Map<String, Object>> messageNotWritable(HttpMessageNotWritableException exception,
+        HttpServletResponse response) {
+        if (isEventStreamOrCommitted(response) || isEventStreamPresetFailure(exception)) {
+            // SSE 异步连接中断触发容器 /error 分发时，响应已预设为 text/event-stream 或已提交，不可再写 JSON 错误体。
+            log.debug("忽略已提交或 SSE 响应上的错误体写入失败: {}", exception.getMessage());
+            return null;
+        }
+        log.error("响应序列化失败", exception);
+        return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
+    }
+
     @ExceptionHandler(Exception.class)
     public ResponseEntity<Map<String, Object>> fallback(Exception exception) {
+        HttpServletResponse current = currentResponse();
+        if (isEventStreamOrCommitted(current)) {
+            if (hasCause(exception, IOException.class)) {
+                log.debug("SSE 或已提交响应连接中断，跳过 JSON 错误输出: {}", exception.getMessage());
+            } else {
+                log.warn("SSE 或已提交响应发生异常，跳过 JSON 错误输出", exception);
+            }
+            return null;
+        }
         if (exception instanceof ErrorResponse errorResponse) {
             HttpStatusCode code = errorResponse.getStatusCode();
             HttpStatus resolved = HttpStatus.resolve(code.value());
@@ -137,6 +172,27 @@ public class GlobalApiExceptionHandler {
         }
         log.error("未处理的接口异常", exception);
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
+    }
+
+    private static HttpServletResponse currentResponse() {
+        var attributes = RequestContextHolder.getRequestAttributes();
+        return attributes instanceof ServletRequestAttributes servlet ? servlet.getResponse() : null;
+    }
+
+    private static boolean isEventStreamOrCommitted(HttpServletResponse response) {
+        if (response == null) {
+            return false;
+        }
+        if (response.isCommitted()) {
+            return true;
+        }
+        String contentType = response.getContentType();
+        return contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith(MediaType.TEXT_EVENT_STREAM_VALUE);
+    }
+
+    private static boolean isEventStreamPresetFailure(HttpMessageNotWritableException exception) {
+        String message = exception.getMessage();
+        return message != null && message.toLowerCase(Locale.ROOT).contains(MediaType.TEXT_EVENT_STREAM_VALUE);
     }
 
     private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
@@ -153,6 +209,9 @@ public class GlobalApiExceptionHandler {
     }
 
     private static ResponseEntity<Map<String, Object>> response(HttpStatus status, String message) {
+        if (isEventStreamOrCommitted(currentResponse())) {
+            return null;
+        }
         return ResponseEntity.status(status)
             .body(Map.of("status", status.value(), "error", status.getReasonPhrase(), "message", message));
     }
