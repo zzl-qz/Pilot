@@ -1,161 +1,9 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { nextSmoothLength, safeSliceLength } from '../src/lib/content/stream-smoother.js';
+import { loadMarkdownModules } from './markdown-test-dom.mjs';
 
-class FakeNode {
-  constructor(tag, text = '') {
-    this.tag = tag;
-    this.nodeName = tag.toUpperCase();
-    this.tagName = tag.toUpperCase();
-    this.nodeType = tag === '#text' ? 3 : 1;
-    this._text = text;
-    this.childNodes = [];
-    this.parentNode = null;
-    this.dataset = {};
-    this.attrs = {};
-    this.style = {};
-    this.className = '';
-    this.listeners = {};
-    this.classList = {
-      add: (...names) => {
-        const set = new Set(this.className.split(/\s+/).filter(Boolean));
-        names.forEach(n => set.add(n));
-        this.className = [...set].join(' ');
-      },
-      remove: (...names) => {
-        const set = new Set(this.className.split(/\s+/).filter(Boolean));
-        names.forEach(n => set.delete(n));
-        this.className = [...set].join(' ');
-      },
-      toggle: (name, force) => {
-        const set = new Set(this.className.split(/\s+/).filter(Boolean));
-        const has = set.has(name);
-        const next = force === undefined ? !has : Boolean(force);
-        if (next) set.add(name);
-        else set.delete(name);
-        this.className = [...set].join(' ');
-        return next;
-      },
-      contains: name => this.className.split(/\s+/).includes(name),
-    };
-  }
-  get children() { return this.childNodes.filter(c => c.tag !== '#text'); }
-  get firstChild() { return this.childNodes[0] ?? null; }
-  get firstElementChild() { return this.children[0] ?? null; }
-  get nodeValue() { return this.tag === '#text' ? this._text : null; }
-  set nodeValue(value) { if (this.tag === '#text') this._text = String(value ?? ''); }
-  get textContent() {
-    if (this.tag === '#text') return this._text;
-    if (this.childNodes.length === 0) return this._text;
-    return this.childNodes.map(c => c.textContent).join('');
-  }
-  set textContent(value) {
-    this._text = String(value ?? '');
-    this.childNodes = [];
-  }
-  append(...nodes) {
-    for (const item of nodes) {
-      if (item == null) continue;
-      if (typeof item === 'string') {
-        const tn = new FakeNode('#text', item);
-        tn.parentNode = this;
-        this.childNodes.push(tn);
-      } else if (item.tag === '#fragment') {
-        for (const child of [...item.childNodes]) {
-          child.parentNode = this;
-          this.childNodes.push(child);
-        }
-        item.childNodes = [];
-      } else {
-        item.parentNode = this;
-        this.childNodes.push(item);
-      }
-    }
-  }
-  appendChild(node) { this.append(node); return node; }
-  replaceChild(next, old) {
-    const idx = this.childNodes.indexOf(old);
-    if (idx >= 0) {
-      next.parentNode = this;
-      old.parentNode = null;
-      this.childNodes[idx] = next;
-    }
-    return old;
-  }
-  removeChild(old) {
-    const idx = this.childNodes.indexOf(old);
-    if (idx >= 0) {
-      old.parentNode = null;
-      this.childNodes.splice(idx, 1);
-    }
-    return old;
-  }
-  replaceChildren(...nodes) {
-    this.childNodes = [];
-    this._text = '';
-    this.append(...nodes);
-  }
-  replaceWith(next) {
-    if (!this.parentNode) return;
-    const idx = this.parentNode.childNodes.indexOf(this);
-    if (idx >= 0) {
-      next.parentNode = this.parentNode;
-      this.parentNode.childNodes[idx] = next;
-    }
-  }
-  remove() {
-    if (!this.parentNode) return;
-    const idx = this.parentNode.childNodes.indexOf(this);
-    if (idx >= 0) this.parentNode.childNodes.splice(idx, 1);
-    this.parentNode = null;
-  }
-  setAttribute(name, value) { this.attrs[name] = String(value); }
-  getAttribute(name) { return this.attrs[name] ?? null; }
-  addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); }
-  querySelector(selector) {
-    const match = node => {
-      if (selector.startsWith('.')) return node.classList.contains(selector.slice(1));
-      return node.tag === selector.toLowerCase();
-    };
-    const walk = list => {
-      for (const child of list) {
-        if (child.tag !== '#text' && match(child)) return child;
-        const found = walk(child.childNodes);
-        if (found) return found;
-      }
-      return null;
-    };
-    return walk(this.childNodes);
-  }
-  querySelectorAll(selector) {
-    const out = [];
-    const match = node => selector.startsWith('.')
-      ? node.classList.contains(selector.slice(1))
-      : node.tag === selector.toLowerCase();
-    const walk = list => {
-      for (const child of list) {
-        if (child.tag !== '#text' && match(child)) out.push(child);
-        walk(child.childNodes);
-      }
-    };
-    walk(this.childNodes);
-    return out;
-  }
-}
-
-const previousDocument = globalThis.document;
-const previousHTMLElement = globalThis.HTMLElement;
-const previousNode = globalThis.Node;
-globalThis.HTMLElement = FakeNode;
-globalThis.Node = { TEXT_NODE: 3, ELEMENT_NODE: 1 };
-globalThis.document = {
-  createElement: tag => new FakeNode(tag),
-  createDocumentFragment: () => new FakeNode('#fragment'),
-  createTextNode: text => new FakeNode('#text', text),
-};
-
-const { markdownBlockRecords, patchMarkdownBlock } = await import('../src/lib/content/markdown-render.js');
-const { createBlockStreamRenderer } = await import('../src/lib/content/markdown-stream.js');
+const { FakeNode, markdownBlockRecords, patchMarkdownBlock, createBlockStreamRenderer } = await loadMarkdownModules();
 
 test('stream-smoother 安全切分代理对并按积压自适应平滑推进', () => {
   const withEmoji = '你好🚀世界';
@@ -241,8 +89,31 @@ test('流式未闭合的 Mermaid / HTML / 块级数学推迟富预览渲染，�
   assert.equal(host.children[0].classList.contains('md-math'), true, '闭合后应升级为正式块级公式节点');
 });
 
-test.after(() => {
-  globalThis.document = previousDocument;
-  globalThis.HTMLElement = previousHTMLElement;
-  globalThis.Node = previousNode;
+test('块区间必须是非零行区间，否则流式尾块会被当成可复用而留下半截标题', () => {
+  const records = markdownBlockRecords(['## 标题', '---', '段落'].map(String));
+  assert.deepEqual(records.map(record => [record.start, record.end]), [[0, 1], [1, 2], [2, 3]]);
+});
+
+test('流式增长中的标题与分隔线只保留最新一份，不残留半截 h2 也不重复整块', () => {
+  const host = new FakeNode('div');
+  const renderer = createBlockStreamRenderer(host, {
+    parse: (lines, startLine, options) => markdownBlockRecords(lines, startLine, options),
+    patch: patchMarkdownBlock,
+  });
+  const full = '开头段落。\n\n## 一句话：这套东西防的是“张冠李戴”\n\n---\n\n## 一句话：这套东西防的是“张冠李戴”\n\n收尾段落。';
+
+  // 逐字流式：每帧只多一个字符，标题行会经历多次「半截 -> 完整」
+  for (let end = 1; end <= full.length; end += 1) {
+    renderer.update(full.slice(0, end), { streaming: true });
+  }
+  renderer.update(full, { streaming: false });
+
+  const shape = host.children.map(node => `${node.tag}:${node.textContent}`);
+  assert.deepEqual(shape, [
+    'p:开头段落。',
+    'h2:一句话：这套东西防的是“张冠李戴”',
+    'hr:',
+    'h2:一句话：这套东西防的是“张冠李戴”',
+    'p:收尾段落。',
+  ]);
 });

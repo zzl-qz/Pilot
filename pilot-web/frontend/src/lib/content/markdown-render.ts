@@ -150,9 +150,20 @@ function markdownBlockRecords(
   const records: MarkdownBlock[] = [];
   let i = 0;
 
-  /** blocks 的每一次 Push 都带上当前块的起止行；end 是不包含的下标。 */
-  const push = (node: Node, start: number, extra?: Partial<Omit<MarkdownBlock, 'node' | 'start' | 'end'>>) => {
-    records.push({ node, start: start + offset, end: i + offset, ...extra });
+  /**
+   * blocks 的每一次 Push 都带上当前块的起止行；end 是不包含的下标。
+   *
+   * <p>end 必须由调用方在「已经消费完这个块」之后显式传入，不能默认取 i：
+   * 忘了推进 i 的写法会让 block 变成零长度区间，流式增量渲染就无法把变化映射回这个块，
+   * 结果是旧的半截节点留在 DOM 里、新的完整节点追加在后面（标题、分隔线最明显）。
+   * 这里直接拒绝非法区间，改错会立刻在测试里炸出来，不会退化成静默的重复渲染。
+   */
+  const push = (node: Node, start: number, end: number,
+    extra?: Partial<Omit<MarkdownBlock, 'node' | 'start' | 'end'>>) => {
+    if (!(end > start)) {
+      throw new Error(`Markdown 块区间必须非空：start=${start} end=${end}`);
+    }
+    records.push({ node, start: start + offset, end: end + offset, ...extra });
   };
 
   while (i < lines.length) {
@@ -179,11 +190,11 @@ function markdownBlockRecords(
       }
       const tex = math.join('\n');
       if (streaming && !closed) {
-        push(codeBlock(tex, 'math', { deferRichPreview: true }), start, {
+        push(codeBlock(tex, 'math', { deferRichPreview: true }), start, i, {
           settled: false, kind: 'math-streaming', language: 'math', code: tex
         });
       } else {
-        push(mathBlock(tex), start, { settled: true, kind: 'math' });
+        push(mathBlock(tex), start, i, { settled: true, kind: 'math' });
       }
       continue;
     }
@@ -193,7 +204,7 @@ function markdownBlockRecords(
       i = source.next;
       const code = source.lines.join('\n');
       const deferRichPreview = streaming && !source.closed;
-      push(codeBlock(code, source.language, { deferRichPreview }), start, {
+      push(codeBlock(code, source.language, { deferRichPreview }), start, i, {
         settled: !deferRichPreview, kind: 'code', language: source.language, code
       });
       continue;
@@ -221,15 +232,15 @@ function markdownBlockRecords(
       const kind = outputKind(language, joined);
       const isRich = kind !== 'code' && kind !== 'diff';
       const deferRichPreview = streaming && !closed && isRich;
-      push(codeBlock(joined, language, { deferRichPreview }), start, {
+      push(codeBlock(joined, language, { deferRichPreview }), start, i, {
         settled: !deferRichPreview, kind: deferRichPreview ? `${kind}-streaming` : kind, language, code: joined
       });
       continue;
     }
 
     if (RULE_PATTERN.test(line)) {
-      push(document.createElement('hr'), start);
       i++;
+      push(document.createElement('hr'), start, i);
       continue;
     }
 
@@ -237,15 +248,15 @@ function markdownBlockRecords(
     if (heading) {
       const node = document.createElement('h' + heading[1].length);
       node.append(inlineFragment(heading[2]));
-      push(node, start);
       i++;
+      push(node, start, i);
       continue;
     }
 
     if (isTableStart(lines, i)) {
       const table = buildTable(lines, i);
       i = table.next;
-      push(table.node, start);
+      push(table.node, start, i);
       continue;
     }
 
@@ -267,14 +278,14 @@ function markdownBlockRecords(
       }
       if (depth >= MAX_QUOTE_DEPTH) blockquote.append(document.createTextNode(content.join('\n')));
       else for (const node of markdownBlockRecords(content, 0, depth + 1).map((record) => record.node)) blockquote.append(node);
-      push(blockquote, start);
+      push(blockquote, start, i);
       continue;
     }
 
     if (LIST_PATTERN.test(line)) {
       const list = buildList(lines, i);
       i = list.next;
-      push(list.node, start);
+      push(list.node, start, i);
       continue;
     }
 
@@ -303,7 +314,7 @@ function markdownBlockRecords(
       }
       node.append(inlineFragment(part));
     });
-    push(node, start);
+    push(node, start, i);
   }
 
   return records;
