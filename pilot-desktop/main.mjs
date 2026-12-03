@@ -768,12 +768,17 @@ workbench.on('pilot-browser-workspace', (_event, value) => {
   workspace = String(value || '');
 });
 
-function appIconPath() {
+function appIconFile() {
+  // Windows 的标题栏/任务栏对 ICO 的多尺寸支持最好；PNG 在部分 Windows 版本会退回 exe 图标。
+  if (process.platform === 'win32') {
+    const ico = join(here, 'assets', 'icon.ico');
+    if (existsSync(ico)) return ico;
+  }
   return join(here, 'assets', 'icon.png');
 }
 
 function appIcon() {
-  const file = appIconPath();
+  const file = appIconFile();
   if (!existsSync(file)) return undefined;
   const image = nativeImage.createFromPath(file);
   return image.isEmpty() ? undefined : image;
@@ -1039,7 +1044,7 @@ function installMenu() {
 
 app.whenReady().then(async () => {
   const icon = appIcon();
-  const iconPath = appIconPath();
+  const iconPath = appIconFile();
   // 先换 Dock 图标，再等本地服务就绪；否则启动慢时会一直显示 Electron 默认图标。
   if (icon && process.platform === 'darwin' && app.dock) app.dock.setIcon(icon);
   app.setAboutPanelOptions({
@@ -1059,7 +1064,7 @@ app.whenReady().then(async () => {
     height: initialBounds.height,
     title: 'Pilot',
     backgroundColor: '#111111',
-    icon,
+    icon: process.platform === 'win32' ? appIconFile() : icon,
     webPreferences: {
       preload: join(here, 'preload.cjs'),
       contextIsolation: true,
@@ -1068,6 +1073,8 @@ app.whenReady().then(async () => {
       additionalArguments: [`--pilot-workbench-origin=${origin}`]
     }
   });
+  // Windows 下 electron.exe 自带原子图标；创建后显式再设一次，标题栏和任务栏才会切成 Pilot。
+  if (process.platform === 'win32') shell.setIcon(appIconFile());
   if (initialBounds.maximized && !smoke) {
     shell.maximize();
   }
@@ -1093,7 +1100,9 @@ app.whenReady().then(async () => {
   });
   if (!smoke && icon && typeof Tray === 'function') {
     try {
-      const trayIcon = process.platform === 'darwin' ? icon.resize({ width: 18, height: 18 }) : icon;
+      const trayIcon = process.platform === 'darwin'
+        ? icon.resize({ width: 18, height: 18 })
+        : process.platform === 'win32' ? appIconFile() : icon;
       tray = new Tray(trayIcon);
       tray.on('click', () => {
         focusMainShell();
