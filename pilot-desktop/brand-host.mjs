@@ -62,9 +62,46 @@ function buildIcon(source, contents, staging) {
   rmSync(iconset, { recursive: true });
 }
 
-export function prepareDevelopmentHost(root = desktopRoot) {
+async function prepareWindowsHost(root, sourceBinary) {
+  const icon = join(root, 'assets', 'icon.ico');
+  if (!existsSync(icon)) return sourceBinary;
+  const target = join(dirname(sourceBinary), 'Pilot.exe');
+  const marker = target + '.icon.json';
+  const iconHash = createHash('sha256').update(readFileSync(icon)).digest('hex');
+  const sourceMtime = statSync(sourceBinary).mtimeMs;
+  try {
+    const cached = JSON.parse(readFileSync(marker, 'utf8'));
+    if (existsSync(target) && cached.iconHash === iconHash && cached.sourceMtime === sourceMtime) return target;
+  } catch {
+    // 缓存缺失或损坏时重建。
+  }
+  try {
+    const { NtExecutable, NtExecutableResource, Resource, Data } = await import('resedit');
+    const executable = NtExecutable.from(readFileSync(sourceBinary), { ignoreCert: true });
+    const resources = NtExecutableResource.from(executable);
+    const groups = Resource.IconGroupEntry.fromEntries(resources.entries);
+    const group = groups[0] ?? { id: 1, lang: 1033 };
+    const iconFile = Data.IconFile.from(readFileSync(icon));
+    Resource.IconGroupEntry.replaceIconsForResource(
+      resources.entries,
+      group.id,
+      group.lang,
+      iconFile.icons.map((item) => item.data)
+    );
+    resources.outputResource(executable);
+    writeFileSync(target, Buffer.from(executable.generate()));
+    writeFileSync(marker, JSON.stringify({ iconHash, sourceMtime }));
+    return target;
+  } catch (error) {
+    console.error(`Pilot: 桌面壳图标替换失败，继续使用 Electron 默认图标（${error.message}）`);
+    return sourceBinary;
+  }
+}
+
+export async function prepareDevelopmentHost(root = desktopRoot) {
   const sourceBinary = electronBinary(root);
   if (!existsSync(sourceBinary)) throw new Error('还没有安装桌面壳，请进入 pilot-desktop 目录执行 npm install。');
+  if (process.platform === 'win32') return prepareWindowsHost(root, sourceBinary);
   if (process.platform !== 'darwin') return sourceBinary;
 
   const sourceApp = resolve(sourceBinary, '../../..');
@@ -124,7 +161,7 @@ export function prepareDevelopmentHost(root = desktopRoot) {
 
 if (process.argv[1] && realpathSync(process.argv[1]) === realpathSync(script)) {
   try {
-    console.log(prepareDevelopmentHost());
+    console.log(await prepareDevelopmentHost());
   } catch (error) {
     console.error('准备 Pilot 开发壳失败：' + error.message);
     process.exitCode = 1;

@@ -232,7 +232,7 @@ public class DesktopWindowLauncher {
 
     /** 使用 Electron 自带的 Node 准备开发壳，IDEA 不需要额外配置 node 的 PATH。 */
     static Path prepareDesktopBinary(Path root, Path electron, Path logFile) throws IOException {
-        if (!HostOs.isMac()) {
+        if (!HostOs.isMac() && !HostOs.isWindows()) {
             return electron;
         }
         ProcessBuilder prepare =

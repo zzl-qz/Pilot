@@ -17,5 +17,8 @@
   },
   "devDependencies": {
     "electron": "45.2.1"
+  },
+  "dependencies": {
+    "resedit": "^3.1.1"
   }
 }

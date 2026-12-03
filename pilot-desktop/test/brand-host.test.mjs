@@ -12,12 +12,12 @@ test('保留各平台原始 Electron 入口，供开发壳准备及非 macOS 启
   assert.equal(electronBinary(root, 'linux'), join(root, 'node_modules/electron/dist/electron'));
 });
 
-test('macOS 开发壳有独立身份和有效签名，重复准备复用产物且不修改依赖', { skip: process.platform !== 'darwin' }, () => {
+test('macOS 开发壳有独立身份和有效签名，重复准备复用产物且不修改依赖', { skip: process.platform !== 'darwin' }, async () => {
   const source = electronBinary();
   const sourcePlist = resolve(source, '../../Info.plist');
   const original = readFileSync(sourcePlist);
   const nodePath = readFileSync(join(desktopRoot, 'node_modules/electron/path.txt'));
-  const binary = prepareDevelopmentHost();
+  const binary = await prepareDevelopmentHost();
   assert.equal(binary.endsWith('/Pilot.app/Contents/MacOS/Pilot'), true);
   assert.notEqual(binary, source);
   const app = resolve(binary, '../../..');
@@ -37,7 +37,7 @@ test('macOS 开发壳有独立身份和有效签名，重复准备复用产物�
   }
   execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
   const modified = statSync(plist).mtimeMs;
-  assert.equal(prepareDevelopmentHost(), binary);
+  assert.equal(await prepareDevelopmentHost(), binary);
   assert.equal(statSync(plist).mtimeMs, modified, '第二次准备不重写或重新签名');
   assert.deepEqual(readFileSync(sourcePlist), original);
   assert.deepEqual(readFileSync(join(desktopRoot, 'node_modules/electron/path.txt')), nodePath);

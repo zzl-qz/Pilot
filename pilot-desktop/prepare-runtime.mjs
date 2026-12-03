@@ -61,7 +61,7 @@ export async function prepareDesktopRuntime({root=desktopRoot,env=process.env,pl
   await run(process.execPath,[installer],{cwd:root,env:childEnv,stdio:'inherit',windowsHide:true});
   if(!runtimeReady(root,platform,arch))throw new Error('桌面运行时版本、架构或执行权限校验未通过，请检查安装目录');
  }
- return {ready:true,binary:brand(root)};
+ return {ready:true,binary:await brand(root)};
 }
 let direct=false;
 try{

@@ -37,7 +37,7 @@ function command(session, op, args = {}) {
   });
 }
 try {
-  desktop = await _electron.launch({ executablePath: prepareDevelopmentHost(),
+  desktop = await _electron.launch({ executablePath: await prepareDevelopmentHost(),
     args: [root, `--user-data-dir=${join(temp, 'profile')}`], env });
   await desktop.firstWindow();
   const info = JSON.parse(await readFile(join(temp, 'desktop-browser.json'), 'utf8'));
