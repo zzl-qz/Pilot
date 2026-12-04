@@ -2,12 +2,9 @@ package com.pilot.server.skill;
 
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
-import java.util.Objects;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
-import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -20,7 +17,6 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.skill.SkillManifest;
 import com.pilot.core.skill.SkillProblem;
 import com.pilot.core.skill.SkillSource;
-import com.pilot.server.api.ApiErrors;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -107,12 +103,6 @@ public class SkillsController {
             SessionLookup.workspaceOrNull(sessions, request.sessionId()), Boolean.TRUE.equals(request.overwrite()));
         return ResponseEntity.ok(new InstallResponse(result.results().stream()
             .map(outcome -> new OutcomePayload(outcome.name(), outcome.status(), outcome.reason())).toList()));
-    }
-
-    /** 安装器失败统一 400 带中文原因（include-message: always，前端直接展示）。 */
-    @ExceptionHandler(SkillInstallService.InstallException.class)
-    public ResponseEntity<Map<String, String>> onInstallFailure(SkillInstallService.InstallException e) {
-        return ApiErrors.message(HttpStatus.BAD_REQUEST, Objects.requireNonNullElse(e.getMessage(), "安装失败"));
     }
 
     public record PreviewRequest(String source, String sessionId, String ref, String path) {

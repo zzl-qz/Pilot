@@ -29,6 +29,7 @@ import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillManifest;
 import com.pilot.core.skill.SkillProblem;
 import com.pilot.core.util.FileTrees;
+import com.pilot.kit.wire.ApiStatus;
 import com.pilot.server.store.PilotDataDir;
 
 import lombok.extern.slf4j.Slf4j;
@@ -54,7 +55,8 @@ public class SkillInstallService {
     /** 暂存目录名：仓库名/来源目录名只能是安全段（防穿越），不必满足技能名规则。 */
     private static final Pattern REPO_NAME = Pattern.compile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$");
 
-    /** 安装器对用户可读的失败；controller 统一映射 400 带原因。 */
+    /** 安装器对用户可读的失败；全局异常处理器统一映射 400 带原因。 */
+    @ApiStatus(value = 400, fallback = "安装失败")
     public static final class InstallException extends RuntimeException {
         public InstallException(String message) {
             super(message);

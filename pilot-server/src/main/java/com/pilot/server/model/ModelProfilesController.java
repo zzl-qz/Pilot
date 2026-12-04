@@ -1,6 +1,5 @@
 package com.pilot.server.model;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -9,7 +8,6 @@ import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import lombok.RequiredArgsConstructor;
 
@@ -27,52 +25,28 @@ public final class ModelProfilesController {
 
     @PostMapping
     public ModelProfileStore.ProfilesView create(@RequestBody(required = false) ModelProfileStore.SaveRequest request) {
-        try {
-            return profiles.create(request);
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        return profiles.create(request);
     }
 
     @PutMapping("/{id}")
     public ModelProfileStore.ProfilesView update(@PathVariable String id,
         @RequestBody(required = false) ModelProfileStore.SaveRequest request) {
-        try {
-            return profiles.update(id, request);
-        } catch (ModelProfileStore.NotFoundException e) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        return profiles.update(id, request);
     }
 
     @DeleteMapping("/{id}")
     public ModelProfileStore.ProfilesView delete(@PathVariable String id) {
-        try {
-            return profiles.delete(id);
-        } catch (ModelProfileStore.NotFoundException e) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
-        }
+        return profiles.delete(id);
     }
 
     @PostMapping("/{id}/activate")
     public ModelProfileStore.ProfilesView activate(@PathVariable String id) {
-        try {
-            return profiles.activate(id);
-        } catch (ModelProfileStore.NotFoundException e) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        return profiles.activate(id);
     }
 
     @PutMapping("/fallback")
     public ModelProfileStore.ProfilesView setFallback(@RequestBody(required = false) FallbackRequest request) {
-        try {
-            return profiles.setFallback(request == null ? "" : request.profileId());
-        } catch (ModelProfileStore.NotFoundException e) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage());
-        }
+        return profiles.setFallback(request == null ? "" : request.profileId());
     }
 
     public record FallbackRequest(String profileId) {

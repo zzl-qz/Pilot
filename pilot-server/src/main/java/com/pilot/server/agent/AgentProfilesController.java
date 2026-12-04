@@ -64,12 +64,7 @@ public class AgentProfilesController {
         if (request == null || request.content() == null) {
             throw bad("代理定义不能为空");
         }
-        AgentProfile profile;
-        try {
-            profile = AgentProfileCatalog.parseProfile(name, request.content());
-        } catch (IllegalArgumentException e) {
-            throw bad(e.getMessage());
-        }
+        AgentProfile profile = AgentProfileCatalog.parseProfile(name, request.content());
         Path root = profiles.userRoot().toAbsolutePath().normalize();
         Path target = resolveProfileFile(root, name);
         try {

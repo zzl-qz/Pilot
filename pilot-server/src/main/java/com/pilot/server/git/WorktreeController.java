@@ -40,19 +40,10 @@ public class WorktreeController {
         if (request == null || request.workspace() == null || request.workspace().isBlank()) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "workspace 不能为空");
         }
-        Path workspace;
-        try {
-            workspace = workspaces.requireDirectory(request.workspace());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
-        GitWorktrees.Created created;
-        try {
-            boolean includeUncommitted = Boolean.TRUE.equals(request.includeUncommitted());
-            created = worktrees.create(workspace, request.branch(), new GitWorktrees.CreateOptions(includeUncommitted));
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        Path workspace = workspaces.requireDirectory(request.workspace());
+        boolean includeUncommitted = Boolean.TRUE.equals(request.includeUncommitted());
+        GitWorktrees.Created created =
+            worktrees.create(workspace, request.branch(), new GitWorktrees.CreateOptions(includeUncommitted));
         String title = request.title() == null || request.title().isBlank() ? "worktree " + created.branch()
             : request.title().strip();
         String projectId = request.projectId() == null || request.projectId().isBlank() ? null : request.projectId();
@@ -95,15 +86,8 @@ public class WorktreeController {
         @RequestParam(value = "cleanup", defaultValue = "false") boolean cleanup,
         @RequestParam(value = "deleteBranch", defaultValue = "false") boolean deleteBranch) {
         Session session = sessions.find(sessionId).orElseThrow(SessionLookup::missing);
-        GitWorktrees.Handoff handed;
-        try {
-            handed = worktrees.handoff(Path.of(session.workspace()),
-                new GitWorktrees.HandoffOptions(null, null, threeWay, allowConflicts, cleanup, deleteBranch));
-        } catch (IllegalStateException e) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        GitWorktrees.Handoff handed = worktrees.handoff(Path.of(session.workspace()),
+            new GitWorktrees.HandoffOptions(null, null, threeWay, allowConflicts, cleanup, deleteBranch));
         sessions.moveToWorkspace(sessionId, handed.base());
         return new Handed(sessionId, handed.base(), handed.files(), handed.note(), handed.threeWay(),
             handed.conflictedFiles(), handed.worktreeBranch(), handed.cleaned());
@@ -112,13 +96,7 @@ public class WorktreeController {
     @DeleteMapping
     public void remove(@RequestParam("path") String path,
         @RequestParam(value = "deleteBranch", defaultValue = "false") boolean deleteBranch) {
-        try {
-            worktrees.remove(Path.of(path), deleteBranch);
-        } catch (IllegalStateException e) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        worktrees.remove(Path.of(path), deleteBranch);
     }
 
     /** 清理已无任何会话引用的孤儿 worktree（可选顺带删除临时分支）。 */

@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.wire.ApiStatus;
 import com.pilot.server.config.EndpointSecurity;
 import com.pilot.server.store.SettingsStore;
 
@@ -331,6 +332,7 @@ public class ModelProfileStore {
         return value == null || value.isBlank();
     }
 
+    @ApiStatus(value = 404, fallback = "未找到指定的模型预设")
     public static final class NotFoundException extends RuntimeException {
         public NotFoundException(String message) {
             super(message);

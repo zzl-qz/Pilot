@@ -16,6 +16,7 @@ import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
+import com.pilot.kit.wire.ApiStatus;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.store.SettingsStore;
 
@@ -276,6 +277,7 @@ public class VoiceService {
         return upstream.isBlank() ? message : message + "（上游： " + upstream + "）";
     }
 
+    @ApiStatus(value = 502, fallback = "语音转写服务调用失败")
     public static class VoiceException extends RuntimeException {
         public VoiceException(String message) {
             super(message);

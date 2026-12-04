@@ -13,7 +13,6 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.pilot.core.model.ModelClientException;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.server.attachment.AttachmentLimits;
 import com.pilot.server.model.ModelCatalogService;
@@ -69,15 +68,11 @@ public class SettingsController {
         if (request == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空");
         }
-        try {
-            models.update(request.endpoint(), request.model(), request.apiKey(),
-                Boolean.TRUE.equals(request.clearApiKey()));
-            models.updateWindow(request.contextTokens(), request.maxOutputTokens());
-            if (request.childModel() != null) {
-                models.updateChild(request.childModel());
-            }
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        models.update(request.endpoint(), request.model(), request.apiKey(),
+            Boolean.TRUE.equals(request.clearApiKey()));
+        models.updateWindow(request.contextTokens(), request.maxOutputTokens());
+        if (request.childModel() != null) {
+            models.updateChild(request.childModel());
         }
         return current();
     }
@@ -105,13 +100,7 @@ public class SettingsController {
     public ModelsResponse listModels(@RequestBody(required = false) ModelsRequest request) {
         String endpoint = request == null ? null : request.endpoint();
         String apiKey = request == null ? null : request.apiKey();
-        try {
-            return new ModelsResponse(catalog.fetchAvailableModels(endpoint, apiKey));
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        } catch (ModelClientException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, e.getMessage());
-        }
+        return new ModelsResponse(catalog.fetchAvailableModels(endpoint, apiKey));
     }
 
     @PostMapping("/model/scan-local")

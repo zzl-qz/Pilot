@@ -34,8 +34,8 @@ import org.springframework.web.multipart.MaxUploadSizeExceededException;
 import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
-import com.pilot.core.session.EventTooLargeException;
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.wire.ApiStatus;
 
 /** Convert request and validation failures to stable JSON without exception details. */
 @RestControllerAdvice
@@ -63,11 +63,6 @@ public class GlobalApiExceptionHandler {
     @ExceptionHandler(MaxUploadSizeExceededException.class)
     public ResponseEntity<Map<String, Object>> payloadTooLarge(MaxUploadSizeExceededException exception) {
         return response(HttpStatus.PAYLOAD_TOO_LARGE, "上传内容超过大小限制");
-    }
-
-    @ExceptionHandler(EventTooLargeException.class)
-    public ResponseEntity<Map<String, Object>> eventTooLarge(EventTooLargeException exception) {
-        return response(HttpStatus.PAYLOAD_TOO_LARGE, fallbackMessage(exception.getMessage(), "事件内容超过大小限制"));
     }
 
     @ExceptionHandler(NoSuchElementException.class)
@@ -162,6 +157,10 @@ public class GlobalApiExceptionHandler {
             }
             return null;
         }
+        ApiStatus declared = findApiStatus(exception);
+        if (declared != null) {
+            return annotatedResponse(declared, exception.getMessage());
+        }
         if (exception instanceof ErrorResponse errorResponse) {
             HttpStatusCode code = errorResponse.getStatusCode();
             HttpStatus resolved = HttpStatus.resolve(code.value());
@@ -172,6 +171,25 @@ public class GlobalApiExceptionHandler {
         }
         log.error("未处理的接口异常", exception);
         return response(HttpStatus.INTERNAL_SERVER_ERROR, "服务器处理请求失败");
+    }
+
+    private static ApiStatus findApiStatus(Throwable exception) {
+        for (Class<?> type = exception.getClass(); type != null && type != Object.class; type = type.getSuperclass()) {
+            ApiStatus status = type.getAnnotation(ApiStatus.class);
+            if (status != null) {
+                return status;
+            }
+        }
+        return null;
+    }
+
+    private static ResponseEntity<Map<String, Object>> annotatedResponse(ApiStatus declared, String rawMessage) {
+        HttpStatus resolved = HttpStatus.resolve(declared.value());
+        HttpStatusCode code = resolved != null ? resolved : HttpStatusCode.valueOf(declared.value());
+        String error = resolved == null ? String.valueOf(declared.value()) : resolved.getReasonPhrase();
+        String defaultFallback = declared.fallback().isBlank() ? error : declared.fallback();
+        String message = fallbackMessage(rawMessage, defaultFallback);
+        return ResponseEntity.status(code).body(Map.of("status", code.value(), "error", error, "message", message));
     }
 
     private static HttpServletResponse currentResponse() {
@@ -187,7 +205,8 @@ public class GlobalApiExceptionHandler {
             return true;
         }
         String contentType = response.getContentType();
-        return contentType != null && contentType.toLowerCase(Locale.ROOT).startsWith(MediaType.TEXT_EVENT_STREAM_VALUE);
+        return contentType != null
+            && contentType.toLowerCase(Locale.ROOT).startsWith(MediaType.TEXT_EVENT_STREAM_VALUE);
     }
 
     private static boolean isEventStreamPresetFailure(HttpMessageNotWritableException exception) {

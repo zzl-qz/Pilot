@@ -1,5 +1,7 @@
 package com.pilot.core.model;
 
+import com.pilot.kit.wire.ApiStatus;
+
 /**
  * 模型调用失败（网络、HTTP 状态、响应结构或工具参数解析）。
  *
@@ -7,6 +9,7 @@ package com.pilot.core.model;
  * 鉴权/权限/模型不支持则立刻失败。分类为空表示没有显式归类，上层退回文本判定，
  * 以兼容测试里的简化异常和第三方 {@link ModelClient} 实现。
  */
+@ApiStatus(value = 502, fallback = "上游模型服务请求失败")
 public class ModelClientException extends RuntimeException {
     private final ModelFailureKind kind;
     private final int statusCode;

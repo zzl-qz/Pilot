@@ -50,21 +50,13 @@ public class WebSearchSettingsController {
         if (request == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空");
         }
-        try {
-            settings.update(request.toCommand());
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        settings.update(request.toCommand());
         return currentView();
     }
 
     @DeleteMapping("/api-key")
     public WebSearchSettings.View clearApiKey(@RequestParam(required = false) String provider) {
-        try {
-            settings.clearApiKey(provider);
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        settings.clearApiKey(provider);
         return currentView();
     }
 
@@ -73,17 +65,10 @@ public class WebSearchSettingsController {
     public TestResponse test(@RequestBody(required = false) TestRequest request) {
         String query = request == null || request.query() == null || request.query().isBlank() ? "Spring Boot 3"
             : request.query().strip();
-        WebSearchConfig config;
-        HttpClient tempClient = null;
-        try {
-            WebSearchSettings.UpdateCommand overrides = request == null ? null : request.toOverrides();
-            config = settings.probeConfig(overrides, WebSearchConfig.PublicSources.DEFAULT);
-            if (request != null && request.proxy() != null) {
-                tempClient = settings.createTemporaryClientIfNeeded(request.proxy());
-            }
-        } catch (IllegalArgumentException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
-        }
+        WebSearchSettings.UpdateCommand overrides = request == null ? null : request.toOverrides();
+        WebSearchConfig config = settings.probeConfig(overrides, WebSearchConfig.PublicSources.DEFAULT);
+        HttpClient tempClient =
+            request != null && request.proxy() != null ? settings.createTemporaryClientIfNeeded(request.proxy()) : null;
         try {
             HttpClient client = tempClient != null ? tempClient : settings.httpClient();
             WebSearchTool tool = new WebSearchTool(client, mapper, config);

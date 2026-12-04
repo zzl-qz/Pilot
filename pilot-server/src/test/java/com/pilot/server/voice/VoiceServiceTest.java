@@ -20,6 +20,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import com.pilot.server.api.GlobalApiExceptionHandler;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.store.InMemorySettingsStore;
@@ -49,7 +50,8 @@ class VoiceServiceTest {
     @Test
     void multipartRequestUsesConfiguredProviderAndReturnsChineseDraft() throws Exception {
         try (Fixture f = new Fixture()) {
-            var mvc = MockMvcBuilders.standaloneSetup(new VoiceController(f.service)).build();
+            var mvc = MockMvcBuilders.standaloneSetup(new VoiceController(f.service))
+                .setControllerAdvice(new GlobalApiExceptionHandler()).build();
             mvc.perform(multipart("/api/voice/transcriptions")
                 .file(new MockMultipartFile("file", "录音.webm", "audio/webm;codecs=opus", new byte[] {1, 2, 3})))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.text").value("请检查队列引导"));
@@ -89,7 +91,8 @@ class VoiceServiceTest {
                 () -> f.service.transcribe(new byte[maxBytes + 1], "audio/webm"));
             assertThrows(IllegalArgumentException.class, () -> f.service.transcribe(new byte[] {1}, "text/plain"));
             assertNull(f.body.get());
-            var mvc = MockMvcBuilders.standaloneSetup(new VoiceController(f.service)).build();
+            var mvc = MockMvcBuilders.standaloneSetup(new VoiceController(f.service))
+                .setControllerAdvice(new GlobalApiExceptionHandler()).build();
             mvc.perform(
                 multipart("/api/voice/transcriptions").file(new MockMultipartFile("file", new byte[maxBytes + 1])))
                 .andExpect(status().isPayloadTooLarge());
