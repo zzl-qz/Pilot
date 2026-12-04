@@ -8,10 +8,12 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code close_agent}：停止运行中的子代理或关闭不再需要的子代理（可选丢弃其未合入 Worktree）。
  */
+@ToolMeta(name = ToolNames.CLOSE_AGENT, readOnly = true)
 public final class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
     public record Args(@Param(required = true, name = "agent_id", desc = "要中止或关闭的子代理 ID") String agentId,
         @Param(required = false, name = "discard_worktree",
@@ -22,14 +24,9 @@ public final class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
     private final String parentSessionId;
 
     public CloseAgentTool(SubagentService service, String parentSessionId) {
-        super(ToolNames.CLOSE_AGENT, Args.class);
+        super(Args.class);
         this.service = Objects.requireNonNull(service, "service must not be null");
         this.parentSessionId = Objects.requireNonNull(parentSessionId, "parentSessionId must not be null");
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
     }
 
     @Override

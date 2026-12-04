@@ -15,11 +15,13 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 按 glob 在整个子树里找文件，一次调用替代逐层 list_dir。
  * 跳过依赖与构建产物目录；结果按修改时间从新到旧排列，最近改过的文件最先出现。
  */
+@ToolMeta(name = ToolNames.GLOB_FILES, parallelSafe = true)
 public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args> {
     private static final int DEFAULT_LIMIT = 200;
     private static final int MAX_LIMIT = 1000;
@@ -34,7 +36,7 @@ public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesToo
     private final PathValidator paths;
 
     public GlobFilesTool(PathValidator paths) {
-        super(ToolNames.GLOB_FILES, Args.class);
+        super(Args.class);
         this.paths = paths;
     }
 

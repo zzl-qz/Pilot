@@ -283,13 +283,18 @@ class McpConfigControllerTest {
 
         McpConfigController.ImportResponse imported = controller.importServers(sessionId,
             new McpConfigController.ImportRequest(
-                "{\"sse-remote\": {\"type\": \"sse\", \"url\": \"https://sse.example.com/events\", "
+                "{\"http-remote\": {\"type\": \"http\", \"url\": \"https://mcp.example.com/events\", "
                     + "\"headers\": {\"X-Token\": \"abc\"}}}"));
-        assertEquals(List.of("sse-remote"), imported.imported());
-        McpServerConfig cfg = manager.servers(workspace).get("sse-remote");
+        assertEquals(List.of("http-remote"), imported.imported());
+        McpServerConfig cfg = manager.servers(workspace).get("http-remote");
         assertTrue(cfg.isRemote());
-        assertEquals("sse", cfg.transport());
-        assertEquals("https://sse.example.com/events", cfg.url());
+        assertEquals("http", cfg.transport());
+        assertEquals("https://mcp.example.com/events", cfg.url());
+
+        ResponseStatusException legacySse = assertThrows(ResponseStatusException.class,
+            () -> controller.importServers(sessionId, new McpConfigController.ImportRequest(
+                "{\"old-sse\": {\"type\": \"sse\", \"url\": \"https://sse.example.com/events\"}}")));
+        assertEquals(HttpStatus.BAD_REQUEST, legacySse.getStatusCode());
     }
 
     @Test

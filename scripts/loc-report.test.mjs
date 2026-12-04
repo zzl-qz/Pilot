@@ -6,7 +6,6 @@ import {
   countLines,
   findDuplicateBlocks,
   findOrphanTypes,
-  findUnreachableTsTypes,
   isGeneratedPath
 } from './loc-report.mjs';
 
@@ -55,21 +54,6 @@ test('findOrphanTypes 区分入口类、被引用类与零引用类', () => {
   assert.equal(byName.has('ActiveHelper'), false);
   assert.equal(byName.get('MyController')?.entryPoint, true);
   assert.equal(byName.get('DeadHelper')?.entryPoint, false);
-});
-
-test('findUnreachableTsTypes 区分间接可达嵌套类型与真正死类型', () => {
-  const serverEntry = {
-    path: 'types/server.ts',
-    text: [
-      'export interface OuterDto { inner: InnerDto; }',
-      'export interface InnerDto { value: string; }',
-      'export interface TrulyDeadDto { unused: number; }'
-    ].join('\n')
-  };
-  const consumer = { path: 'api.ts', text: 'import type { OuterDto } from "./types/server.js";\nlet x: OuterDto;' };
-  const result = findUnreachableTsTypes([serverEntry, consumer], serverEntry);
-  assert.deepEqual(result.externallyUnreferenced.map((d) => d.name), ['InnerDto', 'TrulyDeadDto']);
-  assert.deepEqual(result.trulyUnreachable.map((d) => d.name), ['TrulyDeadDto']);
 });
 
 test('collectMetrics 产出完整模块统计与合理基线数量级', () => {

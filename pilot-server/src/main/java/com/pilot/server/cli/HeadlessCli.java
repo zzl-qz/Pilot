@@ -606,7 +606,7 @@ public final class HeadlessCli {
         registry.register(new ReadFileTool(paths, reads));
         registry.register(new ListDirTool(paths));
         registry.register(new GlobFilesTool(paths));
-        registry.register(new SearchTool(paths, reads));
+        registry.register(new SearchTool(paths));
         registry.register(new GitStatusTool(paths));
         registry.register(new GitDiffTool(paths));
         registry.register(new GitLogTool(paths));

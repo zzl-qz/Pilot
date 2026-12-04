@@ -1,30 +1,21 @@
 package com.pilot.core.tool;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.time.LocalDate;
 import java.util.List;
 import java.util.Objects;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.memory.MemoryType;
 import com.pilot.core.message.ToolCall;
-import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
 /**
- * {@code remember}：把值得跨会话记住的条目写入外置候选区（不会修改目标代码仓库）。
+ * {@code remember}：把值得跨会话记住的条目写入外置候选区（{@link MemoryStore}，不会修改目标代码仓库）。
  *
- * <p>优先写入 {@link MemoryStore}（位于 Pilot 数据目录），带闭合四分类与 {@code why} 依据；
- * 仅在未装配 {@code MemoryStore} 的纯工作区单测场景下回退写工作区 {@code .pilot/memory-draft.md}。
- * 候选条目不会自动注入提示词，只有用户在「设置 → 记忆」审阅采纳后才进入 {@code MEMORY.md}。
- *
- * <p>仍标记为 {@link WritesFiles} 走写操作权限档位控制（{@code READ_ONLY}/只读规划模式自动剥离，
- * {@code ASK} 需用户批准），但外置模式下 {@link #changedPath(ToolCall)} 返回 {@code null}，
- * 避免标脏工作区代码检查。
+ * <p>候选条目不会自动注入提示词，只有用户在「设置 → 记忆」审阅采纳后才进入长期记忆。
+ * 仍标记为 {@link WritesFiles} 走写操作权限档位控制（{@code READ_ONLY}/只读规划模式自动剥离，
+ * {@code ASK} 需用户批准），{@link #changedPath(ToolCall)} 始终返回 {@code null}，避免标脏工作区代码检查。
  */
 @ToolMeta(name = "remember")
 public final class RememberTool extends BoundTool<RememberTool.Args> implements WritesFiles {
@@ -44,40 +35,13 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
         @Param(desc = "为什么这样做或触发条件（可选，建议填写）", required = false) String why){
     }
 
-    /** 兼容回退路径：仅无外置 MemoryStore 时使用。 */
-    static final String DRAFT_PATH = ".pilot/memory-draft.md";
-    private static final String DRAFT_HEADER = """
-        # 记忆候选区（agent 沉淀，等待人工审阅）
-
-        这里是 agent 通过 remember 工具追加的候选条目，不会注入任何提示词。
-        审阅后把值得长期保留的整理进同目录或工作区的 MEMORY.md（那份才会注入），
-        其余直接删除；建议定期清空本文件。
-        """;
-    private static final int MAX_NOTE_CHARS = MemoryStore.MAX_NOTE_CHARS;
-
-    private final PathValidator paths;
-    private final SnapshotSink snapshots;
     private final MemoryStore store;
     private final Path workspace;
-
-    public RememberTool(PathValidator paths) {
-        this(paths, SnapshotSink.none());
-    }
-
-    public RememberTool(PathValidator paths, SnapshotSink snapshots) {
-        super(Args.class);
-        this.paths = Objects.requireNonNull(paths, "paths must not be null");
-        this.snapshots = snapshots == null ? SnapshotSink.none() : snapshots;
-        this.store = null;
-        this.workspace = null;
-    }
 
     public RememberTool(MemoryStore store, Path workspace) {
         super(Args.class);
         this.store = Objects.requireNonNull(store, "store must not be null");
         this.workspace = Objects.requireNonNull(workspace, "workspace must not be null");
-        this.paths = null;
-        this.snapshots = SnapshotSink.none();
     }
 
     @Override
@@ -106,25 +70,16 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
         } catch (IllegalArgumentException e) {
             return "ERROR: " + e.getMessage();
         }
-        String title = args.title();
-        String why = args.why();
-
-        if (store != null) {
-            try {
-                MemoryStore.Draft draft = store.addDraft(workspace, scope, type, title, note, why);
-                return "已记入外置候选区（" + draft.id() + "，作用域 " + draft.scope() + "，分类 " + draft.type()
-                    + "，未改动工作区代码）。用户在「设置 → 记忆」审阅采纳后才会注入后续会话。";
-            } catch (RuntimeException e) {
-                return "ERROR: " + e.getMessage();
-            }
+        try {
+            MemoryStore.Draft draft = store.addDraft(workspace, scope, type, args.title(), note, args.why());
+            return "已记入外置候选区（" + draft.id() + "，作用域 " + draft.scope() + "，分类 " + draft.type()
+                + "，未改动工作区代码）。用户在「设置 → 记忆」审阅采纳后才会注入后续会话。";
+        } catch (RuntimeException e) {
+            return "ERROR: " + e.getMessage();
         }
-        return writeLegacyDraft(type, note, why);
     }
 
     private String listMemories(String scope) {
-        if (store == null) {
-            return "当前为本地工作区草稿模式，仅支持追加候选条目，不支持结构化列出外置记忆。";
-        }
         try {
             StringBuilder out = new StringBuilder();
             List<MemoryStore.Entry> entries = store.searchEntries(workspace, scope, null, null, 30);
@@ -152,9 +107,6 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
     }
 
     private String updateMemory(Args args, String scope) {
-        if (store == null) {
-            return "ERROR: 当前为本地草稿模式，不支持按 slug 更新已采纳记忆";
-        }
         String slug = args.slug();
         if (slug == null || slug.isBlank()) {
             return "ERROR: action=update 缺少参数 slug";
@@ -173,9 +125,8 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
             MemoryType type = rawType == null || rawType.isBlank()
                 ? MemoryType.parseOrDefault(current.type(), MemoryType.FEEDBACK) : MemoryType.parse(rawType);
             String title = args.title();
-            String why = args.why();
             MemoryStore.Entry updated = store.saveEntry(workspace, current.scope(), current.slug(), type,
-                title == null || title.isBlank() ? current.title() : title, note, why);
+                title == null || title.isBlank() ? current.title() : title, note, args.why());
             return "已更新记忆条目 [" + updated.slug() + "]（作用域 " + updated.scope() + "，分类 " + updated.type() + "）。";
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
@@ -183,9 +134,6 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
     }
 
     private String deleteMemory(String slug, String scope) {
-        if (store == null) {
-            return "ERROR: 当前为本地草稿模式，不支持删除已采纳记忆";
-        }
         if (slug == null || slug.isBlank()) {
             return "ERROR: action=delete 缺少参数 slug";
         }
@@ -204,44 +152,6 @@ public final class RememberTool extends BoundTool<RememberTool.Args> implements 
 
     @Override
     public String changedPath(ToolCall call) {
-        if (store != null) {
-            return null;
-        }
-        try {
-            return paths.display(paths.resolve(DRAFT_PATH));
-        } catch (RuntimeException e) {
-            return null;
-        }
-    }
-
-    private String writeLegacyDraft(MemoryType type, String rawNote, String rawWhy) {
-        String note = rawNote.strip();
-        if (note.length() > MAX_NOTE_CHARS) {
-            return "ERROR: note 超过 " + MAX_NOTE_CHARS + " 字符上限，请提炼成一行";
-        }
-        Path file;
-        try {
-            file = paths.resolve(DRAFT_PATH);
-        } catch (RuntimeException e) {
-            return "ERROR: " + e.getMessage();
-        }
-        try {
-            Files.createDirectories(file.getParent());
-            boolean first = !Files.exists(file);
-            snapshots.beforeWrite(file);
-            if (first) {
-                Files.writeString(file, DRAFT_HEADER, StandardCharsets.UTF_8);
-            }
-            String line = "\n- [" + LocalDate.now() + "] [" + type.wire() + "] " + note.replace("\n", " ");
-            if (rawWhy != null && !rawWhy.isBlank()) {
-                line += " (Why: " + rawWhy.strip().replace("\n", " ") + ")";
-            }
-            Files.writeString(file, line + "\n", StandardCharsets.UTF_8, java.nio.file.StandardOpenOption.APPEND);
-            snapshots.afterWrite(file);
-            return "已记入候选区 " + paths.display(file) + "（用户审阅后整理进 MEMORY.md 才会注入后续会话）。"
-                + (first ? " 首次创建，文件头已说明审阅规则。" : "");
-        } catch (IOException e) {
-            return "ERROR: 写入候选区失败: " + e.getMessage();
-        }
+        return null;
     }
 }

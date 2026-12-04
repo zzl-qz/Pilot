@@ -5,6 +5,7 @@ import java.util.Objects;
 
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 列出本机所有会话的命令任务，运行中的排在前面。
@@ -13,6 +14,7 @@ import com.pilot.kit.schema.Param;
  * 「那是谁的、还活着没有」，然后带着 {@code ownerSessionId} 去查 command_status、command_logs
  * 或 stop_command。只读，不会停止任何进程。
  */
+@ToolMeta(name = CommandTasksTool.NAME, parallelSafe = true)
 public final class CommandTasksTool extends BoundTool.ParallelReadOnly<CommandTasksTool.Args> {
     public static final String NAME = "command_tasks";
     private static final int DEFAULT_LIMIT = 20;
@@ -26,7 +28,7 @@ public final class CommandTasksTool extends BoundTool.ParallelReadOnly<CommandTa
     private final CommandTaskManager tasks;
 
     public CommandTasksTool(CommandTaskManager tasks) {
-        super(NAME, Args.class);
+        super(Args.class);
         this.tasks = Objects.requireNonNull(tasks);
     }
 

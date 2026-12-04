@@ -17,11 +17,13 @@ import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 删除工作区内的单个普通文件，并在删除前写入运行快照以便一键回滚。
  * 拒绝目录、符号链接、越界路径以及本次运行未读过的文件。
  */
+@ToolMeta(name = ToolNames.DELETE_FILE)
 public final class DeleteFileTool extends BoundTool<DeleteFileTool.Args> implements WritesFiles {
     public record Args(@Param(required = true, desc = "工作区内待删除的相对文件路径（仅支持普通文件）") String path) {
     }
@@ -35,7 +37,7 @@ public final class DeleteFileTool extends BoundTool<DeleteFileTool.Args> impleme
     }
 
     public DeleteFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
-        super(ToolNames.DELETE_FILE, Args.class);
+        super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;

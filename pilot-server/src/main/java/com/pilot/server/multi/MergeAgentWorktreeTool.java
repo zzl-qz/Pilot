@@ -12,6 +12,7 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code merge_agent_worktree}：由父代理将已完成 {@code worker} 子代理的独立 Git Worktree 改动
@@ -20,6 +21,7 @@ import com.pilot.kit.schema.Param;
  * <p>合入时传入 {@code parentRunId} 重入父运行持有的主工作区写锁（仍拒绝其他会话写冲突），
  * 串行执行避免多子代理并发回贴竞态；成功合入后把合并文件上报给父循环，驱动父代理做联调验证。
  */
+@ToolMeta(name = ToolNames.MERGE_AGENT_WORKTREE)
 public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Args> implements WritesFiles {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
@@ -36,7 +38,7 @@ public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTo
     private final SubagentService.RunContext context;
 
     public MergeAgentWorktreeTool(SubagentService subagents, SubagentService.RunContext context) {
-        super(ToolNames.MERGE_AGENT_WORKTREE, Args.class);
+        super(Args.class);
         this.subagents = Objects.requireNonNull(subagents, "subagents must not be null");
         this.context = Objects.requireNonNull(context, "context must not be null");
     }

@@ -2,8 +2,12 @@ package com.pilot.core.tool;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 会话作用域内分页恢复原始观察；永不重新执行工具。 */
+@ToolMeta(name = ToolNames.READ_TOOL_OUTPUT,
+    description = "按存档引用的 run_id、call_id 分页读取本会话原始工具输出，不重放命令或修改。offset 为字符偏移，limit 最大 16000。找不到时明确返回错误。",
+    parallelSafe = true)
 public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutputTool.Args> {
     public record Args(@Param(required = true, name = "run_id", desc = "存档引用的运行 ID") String runId,
         @Param(required = true, name = "call_id", desc = "存档引用的工具调用 ID") String callId,
@@ -14,13 +18,8 @@ public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToo
     private final ToolCallJournal journal;
 
     public ReadToolOutputTool(ToolCallJournal journal) {
-        super(ToolNames.READ_TOOL_OUTPUT, Args.class);
+        super(Args.class);
         this.journal = journal;
-    }
-
-    @Override
-    public String description() {
-        return "按存档引用的 run_id、call_id 分页读取本会话原始工具输出，不重放命令或修改。offset 为字符偏移，limit 最大 16000。找不到时明确返回错误。";
     }
 
     @Override

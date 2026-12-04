@@ -12,6 +12,7 @@ import java.util.Optional;
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.memory.MemoryType;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code read_memory}：按 {@code slug} 读取 {@code topics/<slug>.md} 正文，或按关键词/分类检索外置记忆。
@@ -19,6 +20,7 @@ import com.pilot.kit.schema.Param;
  * <p>配合启动时注入的 {@code MEMORY.md} 静态薄索引使用：只在真正需要详情或检索时按需调用，
  * 且更新日期陈旧度的提示仅在 {@code read_memory} 读取结果里动态计算，绝不改写系统提示字节，零前缀缓存损耗。
  */
+@ToolMeta(name = ReadMemoryTool.NAME, parallelSafe = true)
 public final class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Args> {
     public static final String NAME = "read_memory";
     static final int STALE_DAYS = 7;
@@ -40,7 +42,7 @@ public final class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryT
     }
 
     public ReadMemoryTool(MemoryStore store, Path workspace, Clock clock) {
-        super(NAME, Args.class);
+        super(Args.class);
         this.store = Objects.requireNonNull(store, "store must not be null");
         this.workspace = Objects.requireNonNull(workspace, "workspace must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");

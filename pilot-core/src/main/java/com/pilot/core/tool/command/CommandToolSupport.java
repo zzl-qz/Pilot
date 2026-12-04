@@ -11,13 +11,11 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
-import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import com.pilot.core.tool.ToolResults;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.util.WireEnum;
 
 /** 命令工具共用的状态表示；日志内容不参与判断验证是否通过。 */
@@ -38,9 +36,6 @@ final class CommandToolSupport {
     private static final Pattern TEST_REPORT_FAIL_ATTR = Pattern.compile("(?:failures|errors)=\"[1-9][0-9]*\"");
     private static final Pattern CONSOLE_TEST_FAILURE = Pattern.compile(
         "(?i)(?:surefire-reports|failsafe-reports|\\[ERROR\\]\\s+(?:Failures|Errors):|Failures:\\s*[1-9]|Errors:\\s*[1-9])");
-    /** command_status / command_logs / stop_command 共用的跨会话归属参数。 */
-    static final Map<String, Object> OWNER_SESSION_PARAMETER =
-        Map.of("type", "string", "description", "可选：该任务所属会话 ID（command_tasks 输出里的会话列）。只在操作不属于当前会话的任务时传；不传就只找当前会话。");
     static final String NESTED_SANDBOX_HINT =
         ToolResults.NESTED_SANDBOX_HINT_PREFIX + "（当前命令已在系统沙箱内运行，macOS Seatbelt / Linux bwrap 禁止在沙箱内再次创建子沙箱），"
             + "这属于外层沙箱环境限制而非业务代码缺陷。请优先运行与本次改动直接相关的定向单测并明确区分环境限制，不要反复排查无关的沙箱隔离测试。";
@@ -59,30 +54,6 @@ final class CommandToolSupport {
 
     static boolean running(CommandTaskManager.Task task) {
         return task != null && CommandTaskStatus.active(task.status());
-    }
-
-    /**
-     * command_logs、stop_command、command_input 共用的入口：取 taskId，交给具体动作，
-     * 把管理器抛出的参数错误与状态错误统一成一行 ERROR 文本。
-     * 动作返回 null 表示当前会话没有该任务，由调用方决定提示什么。
-     */
-    static String withTaskId(Map<String, Object> args, Function<String, String> action) {
-        String id = ToolSupport.stringArg(args, "taskId");
-        if (id == null) {
-            return "ERROR: 缺少参数 taskId";
-        }
-        try {
-            return action.apply(id);
-        } catch (IllegalArgumentException | IllegalStateException e) {
-            return "ERROR: " + e.getMessage();
-        }
-    }
-
-    /** 读取跨会话归属参数；空串视为未传。 */
-    static String ownerSession(Map<String, Object> args) {
-        Object value = args == null ? null : args.get("ownerSessionId");
-        String owner = value == null ? "" : value.toString().strip();
-        return owner.isEmpty() ? null : owner;
     }
 
     static String render(CommandTaskManager.Task task) {
@@ -374,31 +345,6 @@ final class CommandToolSupport {
             return new String(in.readNBytes(MAX_REPORT_READ_BYTES), StandardCharsets.UTF_8);
         } catch (IOException ignored) {
             return "";
-        }
-    }
-
-    static long integerArg(Map<String, Object> args, String name, long fallback, long min, long max) {
-        Object value = args == null ? null : args.get(name);
-        if (value == null) {
-            return fallback;
-        }
-        try {
-            long parsed;
-            if (value instanceof Number number) {
-                double numeric = number.doubleValue();
-                if (!Double.isFinite(numeric) || numeric != Math.rint(numeric) || numeric < min || numeric > max) {
-                    throw new NumberFormatException();
-                }
-                parsed = number.longValue();
-            } else {
-                parsed = Long.parseLong(value.toString().strip());
-            }
-            if (parsed < min || parsed > max) {
-                throw new NumberFormatException();
-            }
-            return parsed;
-        } catch (NumberFormatException e) {
-            throw new IllegalArgumentException(name + " 必须是 " + min + " 到 " + max + " 之间的整数");
         }
     }
 }

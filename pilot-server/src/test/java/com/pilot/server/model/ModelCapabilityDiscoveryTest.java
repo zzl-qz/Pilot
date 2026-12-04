@@ -216,7 +216,7 @@ class ModelCapabilityDiscoveryTest {
             await(service, models.snapshot(), "auto");
             fixture.rejectBusiness = true;
             var client = new DiscoveredModelClient(models.snapshot(), runtime, HttpClient.newHttpClient(), JSON,
-                Duration.ofSeconds(2), false);
+                Duration.ofSeconds(2));
             var reports = new ArrayList<RequestReport>();
             var localCalls = new AtomicInteger();
             ToolRegistry registry = new ToolRegistry();
@@ -268,7 +268,7 @@ class ModelCapabilityDiscoveryTest {
             var runtime = new ModelRuntimeSettings(store, models, JSON);
             runtime.setCapabilityDiscovery(service);
             var client = new DiscoveredModelClient(models.snapshot(), runtime, HttpClient.newHttpClient(), JSON,
-                Duration.ofSeconds(2), false);
+                Duration.ofSeconds(2));
             var loop = new AgentLoop(client, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO),
                 new AgentLoop.Config(3, 3, "test"));
             var result = loop.run("research", List.of(), ignored -> {
@@ -313,7 +313,7 @@ class ModelCapabilityDiscoveryTest {
             runtime.setCapabilityDiscovery(service);
             await(service, models.snapshot(), "auto");
             var client = new DiscoveredModelClient(models.snapshot(), runtime, HttpClient.newHttpClient(), JSON,
-                Duration.ofSeconds(2), false);
+                Duration.ofSeconds(2));
             client.chat(List.of(Message.user("check")), List.of());
             assertTrue(client.disableRejectedNativeTools(new NativeToolRejectedException("unsupported web_search")));
             assertTrue(client.nativeCapabilities().isEmpty());
@@ -350,7 +350,7 @@ class ModelCapabilityDiscoveryTest {
             var runtime = new ModelRuntimeSettings(store, models, JSON);
             runtime.setCapabilityDiscovery(service);
             var client = new DiscoveredModelClient(models.snapshot(), runtime, HttpClient.newHttpClient(), JSON,
-                Duration.ofSeconds(2), false);
+                Duration.ofSeconds(2));
             assertEquals("done", client.chat(List.of(Message.user("hello")), List.of()).content());
             assertEquals(List.of("/opaque-chat"), fixture.paths);
         }

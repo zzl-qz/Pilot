@@ -14,11 +14,8 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
-import java.util.concurrent.Executors;
-import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -172,72 +169,22 @@ class McpHttpTransportTest {
     }
 
     @Test
-    void legacySseAndAutomatic405FallbackWorkEndToEnd() throws Exception {
-        BlockingQueue<String> events = new LinkedBlockingQueue<>();
-        AtomicBoolean sseOpen = new AtomicBoolean(true);
+    void rejectsLegacy405WithoutFallingBackToDeprecatedSse() throws Exception {
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
-        server.setExecutor(Executors.newCachedThreadPool());
         server.createContext("/sse", exchange -> {
-            if ("POST".equals(exchange.getRequestMethod())) {
-                // 模拟仅支持旧 SSE 的服务端对 POST 返回 405，触发自动回退
-                exchange.sendResponseHeaders(405, -1);
-                exchange.close();
-                return;
-            }
-            exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
-            exchange.sendResponseHeaders(200, 0);
-            try (OutputStream out = exchange.getResponseBody()) {
-                out.write("event: endpoint\ndata: /messages\n\n".getBytes(StandardCharsets.UTF_8));
-                out.flush();
-                while (sseOpen.get()) {
-                    String next = events.poll(200, TimeUnit.MILLISECONDS);
-                    if (next != null) {
-                        out.write(("event: message\ndata: " + next + "\n\n").getBytes(StandardCharsets.UTF_8));
-                        out.flush();
-                    }
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-            } catch (IOException ignored) {
-                // Manager closes the SSE stream after completing the test call.
-            }
-        });
-        server.createContext("/messages", exchange -> {
-            String body = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
-            JsonNode msg = MAPPER.readTree(body);
-            String method = msg.path("method").asString("");
-            exchange.sendResponseHeaders(202, -1);
+            exchange.sendResponseHeaders(405, -1);
             exchange.close();
-            if ("notifications/initialized".equals(method)) {
-                return;
-            }
-            long id = msg.path("id").asLong();
-            if ("initialize".equals(method)) {
-                events.offer(MAPPER.writeValueAsString(Map.of("jsonrpc", "2.0", "id", id, "result",
-                    Map.of("protocolVersion", "2024-11-05", "capabilities", Map.of()))));
-            } else if ("tools/list".equals(method)) {
-                events.offer(MAPPER.writeValueAsString(Map.of("jsonrpc", "2.0", "id", id, "result",
-                    Map.of("tools", List.of(Map.of("name", "legacy_echo", "description", "SSE echo"))))));
-            } else if ("tools/call".equals(method)) {
-                events.offer(MAPPER.writeValueAsString(Map.of("jsonrpc", "2.0", "id", id, "result",
-                    Map.of("content", List.of(Map.of("type", "text", "text", "sse-ok"))))));
-            }
         });
         server.start();
         try {
             String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/sse";
-            // 未显式指定 sse（默认 http），应由 405 自动回退到旧 SSE
             Files.writeString(workspace.resolve(".mcp.json"),
                 MAPPER.writeValueAsString(Map.of("mcpServers", Map.of("legacy", Map.of("url", url)))));
             try (McpManager manager = new McpManager(MAPPER, null, null, null)) {
-                List<McpToolInfo> tools = manager.tools(workspace, "legacy");
-                assertEquals(1, tools.size());
-                assertEquals("legacy_echo", tools.getFirst().name());
-                JsonNode res = manager.call(workspace, "legacy", "legacy_echo", Map.of());
-                assertEquals("sse-ok", res.path("content").get(0).path("text").asString());
+                McpException ex = assertThrows(McpException.class, () -> manager.tools(workspace, "legacy"));
+                assertTrue(ex.getMessage().contains("405"), ex.getMessage());
             }
         } finally {
-            sseOpen.set(false);
             server.stop(0);
         }
     }
@@ -249,9 +196,9 @@ class McpHttpTransportTest {
 
         McpServerConfig a = McpServerConfig.remote("r", "http", "https://a.test/mcp", Map.of("X-Key", "1"), null);
         McpServerConfig b = McpServerConfig.remote("r", "http", "https://a.test/mcp", Map.of("X-Key", "2"), null);
-        McpServerConfig c = McpServerConfig.remote("r", "sse", "https://a.test/mcp", Map.of("X-Key", "1"), null);
+        McpServerConfig c = McpServerConfig.remote("r", "http", "https://b.test/mcp", Map.of("X-Key", "1"), null);
         assertNotEquals(McpTrustStore.hash(a), McpTrustStore.hash(b), "请求头变化必须改变配置指纹");
-        assertNotEquals(McpTrustStore.hash(a), McpTrustStore.hash(c), "传输方式变化必须改变配置指纹");
+        assertNotEquals(McpTrustStore.hash(a), McpTrustStore.hash(c), "地址变化必须改变配置指纹");
 
         HttpServer redirectServer = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         redirectServer.createContext("/mcp", exchange -> {

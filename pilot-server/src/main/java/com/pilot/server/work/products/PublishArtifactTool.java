@@ -5,10 +5,12 @@ import java.util.Map;
 
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 import tools.jackson.databind.ObjectMapper;
 
 /** 将工作区内已生成的交付文件保存为当前运行的独立快照。 */
+@ToolMeta(name = "publish_artifact")
 public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
     public record Args(@Param(required = true, desc = "工作区内已生成的交付文件路径") String path,
         @Param(required = true, desc = "交付成果标题") String title,
@@ -22,7 +24,7 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
     private final String runId;
 
     public PublishArtifactTool(WorkProductService products, ObjectMapper mapper, String sessionId, String runId) {
-        super("publish_artifact", Args.class);
+        super(Args.class);
         this.products = products;
         this.mapper = mapper;
         this.sessionId = sessionId;

@@ -9,6 +9,7 @@ import java.util.Locale;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 结构化进程视图：把本机正在运行的进程列成稳定字段，供模型观察端口占用、确认残留进程。
@@ -16,6 +17,7 @@ import com.pilot.kit.schema.Param;
  * <p>只读。看不到的字段留空，不猜；结束或接管别人的进程不在这个工具范围内，
  * 那需要操作系统权限，也应当由用户明确授权。
  */
+@ToolMeta(name = ProcessListTool.NAME, parallelSafe = true)
 public final class ProcessListTool extends BoundTool.ParallelReadOnly<ProcessListTool.Args> {
     public static final String NAME = "process_list";
     private static final int DEFAULT_LIMIT = 50;
@@ -27,7 +29,7 @@ public final class ProcessListTool extends BoundTool.ParallelReadOnly<ProcessLis
     }
 
     public ProcessListTool() {
-        super(NAME, Args.class);
+        super(Args.class);
     }
 
     @Override

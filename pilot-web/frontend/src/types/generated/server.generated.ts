@@ -200,7 +200,7 @@ export interface McpConfigControllerServerPayload {
   trustState: string;
   trustNote: string;
   configHash: string;
-  transport?: 'stdio' | 'http' | 'sse' | string;
+  transport?: 'stdio' | 'http' | string;
   args?: (string)[];
   url?: string;
   envKeys?: (string)[];
@@ -213,7 +213,7 @@ export interface McpConfigControllerAddRequest {
   command?: string;
   args?: string;
   env?: Record<string, string>;
-  transport?: 'stdio' | 'http' | 'sse' | string;
+  transport?: 'stdio' | 'http' | string;
   url?: string;
   headers?: Record<string, string>;
   preserveExistingSecrets?: boolean;

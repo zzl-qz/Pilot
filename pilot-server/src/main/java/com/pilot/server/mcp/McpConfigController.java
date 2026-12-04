@@ -58,7 +58,7 @@ public class McpConfigController {
     private static final Set<String> IMPORT_FIELDS =
         Set.of("command", "args", "env", "type", "url", "headers", "disabled");
     private static final Set<String> REMOTE_TYPES =
-        Set.of("http", "streamable-http", "streamable_http", "streamablehttp", "sse");
+        Set.of("http", "streamable-http", "streamable_http", "streamablehttp");
     /** 与 McpToolsTool.MAX_LISTED 同一展示口径。 */
     private static final int MAX_LISTED_TOOLS = 80;
 
@@ -106,6 +106,10 @@ public class McpConfigController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "名称只能包含字母、数字、点、下划线和连字符，长度 1–64");
         }
         String rawTransport = request.transport() == null ? "" : request.transport().strip().toLowerCase(Locale.ROOT);
+        if (!rawTransport.isEmpty() && !"stdio".equals(rawTransport) && !REMOTE_TYPES.contains(rawTransport)) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "传输类型 " + request.transport().strip() + " 不支持（仅支持 stdio / http）");
+        }
         String url = request.url() == null ? "" : request.url().strip();
         String command = request.command() == null ? "" : request.command().strip();
         boolean remote = REMOTE_TYPES.contains(rawTransport) || (!url.isEmpty() && command.isEmpty());
@@ -118,8 +122,7 @@ public class McpConfigController {
         if (remote) {
             validateRemoteUrl(url, "");
             Map<String, String> headers = sanitizeStringMap(request.headers(), "headers");
-            String normalizedType =
-                "sse".equals(rawTransport) ? McpServerConfig.TRANSPORT_SSE : McpServerConfig.TRANSPORT_HTTP;
+            String normalizedType = McpServerConfig.TRANSPORT_HTTP;
             updateConfig(manager, root -> {
                 ObjectNode servers = serversNode(root);
                 JsonNode existing = servers.path(name);
@@ -379,7 +382,7 @@ public class McpConfigController {
             type = typeNode.asString("").strip().toLowerCase(Locale.ROOT);
             if (!"stdio".equals(type) && !REMOTE_TYPES.contains(type)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                    "服务器 " + name + " 的传输类型 " + typeNode.asString() + " 不支持（仅支持 stdio / http / sse）");
+                    "服务器 " + name + " 的传输类型 " + typeNode.asString() + " 不支持（仅支持 stdio / http）");
             }
         }
         JsonNode urlNode = entry.path("url");
@@ -396,7 +399,7 @@ public class McpConfigController {
             String url = urlNode.asString().strip();
             validateRemoteUrl(url, "服务器 " + name + "：");
             ObjectNode clean = mapper.createObjectNode();
-            clean.put("type", "sse".equals(type) ? McpServerConfig.TRANSPORT_SSE : McpServerConfig.TRANSPORT_HTTP);
+            clean.put("type", McpServerConfig.TRANSPORT_HTTP);
             clean.put("url", url);
             JsonNode headers = entry.path("headers");
             if (!headers.isMissingNode()) {

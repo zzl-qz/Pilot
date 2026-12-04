@@ -307,8 +307,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         }
     }
 
-    private void registerScopedReadTools(ToolRegistry registry, PathValidator validator, AgentScope view,
-        ReadTracker reads) {
+    private void registerScopedReadTools(ToolRegistry registry, PathValidator validator, AgentScope view) {
         if (view.allowsTool(ToolNames.LIST_DIR)) {
             registry.register(new ListDirTool(validator));
         }
@@ -316,7 +315,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             registry.register(new GlobFilesTool(validator));
         }
         if (view.allowsTool(ToolNames.SEARCH_TEXT)) {
-            registry.register(new SearchTool(validator, reads));
+            registry.register(new SearchTool(validator));
         }
         if (view.allowsTool(CodeSymbolTool.NAME)) {
             registry.register(new CodeSymbolTool(validator));
@@ -372,7 +371,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             readFile = new ReadFileTool(validator, reads);
             registry.register(readFile);
         }
-        registerScopedReadTools(registry, validator, view, reads);
+        registerScopedReadTools(registry, validator, view);
         if (view.allowsTool(CodeDiagnosticsTool.NAME)) {
             LocalCodeChecker code = LocalCodeChecker.installed(root);
             registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
@@ -440,7 +439,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         registry.register(new ReadFileTool(validator, reads));
         registry.register(new ListDirTool(validator));
         registry.register(new GlobFilesTool(validator));
-        registry.register(new SearchTool(validator, reads));
+        registry.register(new SearchTool(validator));
         registry.register(searchTool());
         registry.register(fetchTool());
         registry.register(new EditFileTool(validator, snapshots, reads));
@@ -451,8 +450,6 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             MemoryStore memoryStore = new MemoryStore(dataDir.file("memory"));
             registry.register(new RememberTool(memoryStore, root));
             registry.register(new ReadMemoryTool(memoryStore, root));
-        } else {
-            registry.register(new RememberTool(validator, snapshots));
         }
         registry.register(new OfficeTool(validator, snapshots));
         registry.register(new PrepareRuntimeTool(validator));

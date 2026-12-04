@@ -8,8 +8,11 @@ import java.util.function.Supplier;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 改完代码后的行级诊断。没有检查器时不向模型声明。 */
+@ToolMeta(name = CodeDiagnosticsTool.NAME, description = "查看已改文件或项目的行级编译/类型诊断。每行格式为 文件:行号: 说明。没有检查器时不要调用。",
+    readOnly = true)
 public final class CodeDiagnosticsTool extends BoundTool.ReadOnly<CodeDiagnosticsTool.Args> {
     public static final String NAME = "code_diagnostics";
     static final String NO_DIAGNOSTICS = "无诊断错误。";
@@ -27,14 +30,9 @@ public final class CodeDiagnosticsTool extends BoundTool.ReadOnly<CodeDiagnostic
 
     /** ready 用非空文本表示检查器存在；diagnose 非空时按路径真正执行检查。 */
     public CodeDiagnosticsTool(Supplier<String> ready, Function<String, String> diagnose) {
-        super(NAME, Args.class);
+        super(Args.class);
         this.checker = ready == null ? () -> "" : ready;
         this.diagnose = diagnose;
-    }
-
-    @Override
-    public String description() {
-        return "查看已改文件或项目的行级编译/类型诊断。每行格式为 文件:行号: 说明。没有检查器时不要调用。";
     }
 
     @Override

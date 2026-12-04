@@ -14,8 +14,8 @@ abstract class GitReadTool<T> extends BoundTool.ParallelReadOnly<T> {
     private final PathValidator paths;
     private final AgentScope scope;
 
-    GitReadTool(String name, Class<T> argsType, PathValidator paths, AgentScope scope) {
-        super(name, argsType);
+    GitReadTool(Class<T> argsType, PathValidator paths, AgentScope scope) {
+        super(argsType);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.scope = scope;
     }

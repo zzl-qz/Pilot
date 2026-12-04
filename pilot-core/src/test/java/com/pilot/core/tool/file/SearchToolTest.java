@@ -126,7 +126,7 @@ class SearchToolTest {
     @Test
     void filesOnlyReturnsFileCountsInBothRipgrepAndFallback() throws IOException {
         Files.writeString(workspace.resolve("many.txt"), "alpha 1\nalpha 2\nalpha 3\n");
-        SearchTool fallback = new SearchTool(new PathValidator(workspace), null, false);
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
 
         for (SearchTool candidate : List.of(tool, fallback)) {
             String result = candidate.execute(Map.of("pattern", "alpha", "files_only", true));
@@ -142,7 +142,7 @@ class SearchToolTest {
     void contextLinesIncludesSurroundingLinesAndHandlesDashedFilenames() throws IOException {
         Files.writeString(workspace.resolve("2026-11-20-log.txt"),
             "line1\nline2\ntarget-alpha\nline4\nline5\nline6\nline7\ntarget-alpha-2\nline9\n");
-        SearchTool fallback = new SearchTool(new PathValidator(workspace), null, false);
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
 
         for (SearchTool candidate : List.of(tool, fallback)) {
             String result =
@@ -164,7 +164,7 @@ class SearchToolTest {
         Files.writeString(workspace.resolve("generated/Skip.java"), "needle-token\n");
         Files.writeString(workspace.resolve(".gitignore"), "generated/\n");
 
-        SearchTool fallback = new SearchTool(new PathValidator(workspace), null, false);
+        SearchTool fallback = new SearchTool(new PathValidator(workspace), false);
         String result = fallback.execute(Map.of("pattern", "needle-token", "glob", "src/**/*.java"));
         assertTrue(result.contains("src/sub/Deep.java:1: needle-token"), result);
         assertFalse(result.contains("generated/Skip.java"), result);

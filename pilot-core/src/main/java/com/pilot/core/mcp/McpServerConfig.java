@@ -6,18 +6,17 @@ import java.util.Locale;
 import java.util.Map;
 
 /**
- * 一个 MCP 服务器的配置（支持本地 stdio 与远程 Streamable HTTP / SSE 传输）。
+ * 一个 MCP 服务器的配置（支持本地 stdio 与远程 Streamable HTTP 传输）。
  *
- * @param transport   {@code "stdio"}、{@code "http"}（Streamable HTTP）或 {@code "sse"}
- * @param url         远程服务器地址（仅 http / sse 使用）
- * @param headers     远程请求自定义头（仅 http / sse 使用；toString 中自动脱敏）
+ * @param transport   {@code "stdio"} 或 {@code "http"}（Streamable HTTP）
+ * @param url         远程服务器地址（仅 http 使用）
+ * @param headers     远程请求自定义头（仅 http 使用；toString 中自动脱敏）
  * @param unsupported 非空表示配置存在但当前无法使用，原因会原样展示给模型与用户
  */
 public record McpServerConfig(String name, String transport, String command, List<String> args, Map<String, String> env,
     String url, Map<String, String> headers, String unsupported, OAuthConfig oauth) {
     public static final String TRANSPORT_STDIO = "stdio";
     public static final String TRANSPORT_HTTP = "http";
-    public static final String TRANSPORT_SSE = "sse";
 
     /** 远程 MCP 的 OAuth 2.1 客户端凭据配置（toString 脱敏，不输出密钥）。 */
     public record OAuthConfig(String tokenUrl, String clientId, String clientSecret, String scope) {
@@ -64,12 +63,11 @@ public record McpServerConfig(String name, String transport, String command, Lis
 
     public static McpServerConfig remote(String name, String transport, String url, Map<String, String> headers,
         String unsupported, OAuthConfig oauth) {
-        String normalized = TRANSPORT_SSE.equals(normalizeTransport(transport)) ? TRANSPORT_SSE : TRANSPORT_HTTP;
-        return new McpServerConfig(name, normalized, null, List.of(), Map.of(), url, headers, unsupported, oauth);
+        return new McpServerConfig(name, TRANSPORT_HTTP, null, List.of(), Map.of(), url, headers, unsupported, oauth);
     }
 
     public boolean isRemote() {
-        return TRANSPORT_HTTP.equals(transport) || TRANSPORT_SSE.equals(transport);
+        return TRANSPORT_HTTP.equals(transport);
     }
 
     public boolean usable() {
@@ -120,7 +118,6 @@ public record McpServerConfig(String name, String transport, String command, Lis
         }
         return switch (raw.strip().toLowerCase(Locale.ROOT)) {
             case "http", "streamable-http", "streamable_http", "streamablehttp" -> TRANSPORT_HTTP;
-            case "sse" -> TRANSPORT_SSE;
             default -> TRANSPORT_STDIO;
         };
     }

@@ -6,6 +6,7 @@ import java.util.Objects;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 向以 {@code interactive=true} 启动的命令写标准输入。
@@ -14,6 +15,7 @@ import com.pilot.kit.schema.Param;
  * 写的是纯文本加管道，不是终端：程序若依赖 isatty（行编辑、彩色提示、进度条）仍会走非交互分支，
  * 需要真终端时得另配 PTY。
  */
+@ToolMeta(name = ToolNames.COMMAND_INPUT)
 public final class CommandInputTool extends BoundTool<CommandInputTool.Args> {
     public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
         @Param(required = false, strip = false, desc = "要写入标准输入的内容；不自动补换行，该回车就自己写 \\n") String text,
@@ -28,7 +30,7 @@ public final class CommandInputTool extends BoundTool<CommandInputTool.Args> {
     private final String sessionId;
 
     public CommandInputTool(CommandTaskManager tasks, String sessionId) {
-        super(ToolNames.COMMAND_INPUT, Args.class);
+        super(Args.class);
         this.tasks = Objects.requireNonNull(tasks);
         this.sessionId = Objects.requireNonNull(sessionId);
     }

@@ -14,8 +14,10 @@ import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 查询当前会话的命令，允许有界等待，不重启命令。 */
+@ToolMeta(name = ToolNames.COMMAND_STATUS, readOnly = true)
 public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusTool.Args> implements ProducesCheck {
     public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
         @Param(required = false, min = 0, max = 60,
@@ -33,7 +35,7 @@ public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusToo
     }
 
     public CommandStatusTool(CommandTaskManager tasks, String sessionId, CommandChangeTracker changes) {
-        super(ToolNames.COMMAND_STATUS, Args.class);
+        super(Args.class);
         this.tasks = Objects.requireNonNull(tasks);
         this.sessionId = Objects.requireNonNull(sessionId);
         this.changes = changes == null ? CommandChangeTracker.none() : changes;

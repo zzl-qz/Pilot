@@ -6,8 +6,10 @@ import java.util.List;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 并行只读工具：查看当前仓库或指定路径的最近提交历史。 */
+@ToolMeta(name = GitLogTool.NAME, parallelSafe = true)
 public final class GitLogTool extends GitReadTool<GitLogTool.Args> {
     public static final String NAME = "git_log";
     private static final int DEFAULT_LIMIT = 10;
@@ -24,7 +26,7 @@ public final class GitLogTool extends GitReadTool<GitLogTool.Args> {
     }
 
     public GitLogTool(PathValidator paths, AgentScope scope) {
-        super(NAME, Args.class, paths, scope);
+        super(Args.class, paths, scope);
     }
 
     @Override

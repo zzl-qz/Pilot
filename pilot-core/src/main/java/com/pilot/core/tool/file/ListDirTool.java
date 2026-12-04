@@ -11,8 +11,10 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 列出工作区内的一个目录，标记子目录与文件大小。 */
+@ToolMeta(name = ToolNames.LIST_DIR, parallelSafe = true)
 public final class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
     private static final int MAX_ENTRIES = 300;
 
@@ -22,7 +24,7 @@ public final class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Ar
     private final PathValidator paths;
 
     public ListDirTool(PathValidator paths) {
-        super(ToolNames.LIST_DIR, Args.class);
+        super(Args.class);
         this.paths = paths;
     }
 

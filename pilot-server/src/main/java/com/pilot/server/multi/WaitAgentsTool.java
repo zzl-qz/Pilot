@@ -7,10 +7,12 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code wait_agents}：等待一个或多个后台子代理完成并汇总回收结果。
  */
+@ToolMeta(name = ToolNames.WAIT_AGENTS, readOnly = true)
 public final class WaitAgentsTool extends BoundTool.ReadOnly<WaitAgentsTool.Args> {
     public record Args(
         @Param(required = false, name = "agent_ids", desc = "要等待的子代理 ID 列表；留空表示等待当前会话全部运行中的后台子代理") List<
@@ -25,7 +27,7 @@ public final class WaitAgentsTool extends BoundTool.ReadOnly<WaitAgentsTool.Args
     private final SubagentService.RunContext context;
 
     public WaitAgentsTool(SubagentService service, SubagentService.RunContext context) {
-        super(ToolNames.WAIT_AGENTS, Args.class);
+        super(Args.class);
         this.service = Objects.requireNonNull(service, "service must not be null");
         this.context = Objects.requireNonNull(context, "context must not be null");
     }

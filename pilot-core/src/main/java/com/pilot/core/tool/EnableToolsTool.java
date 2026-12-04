@@ -6,11 +6,15 @@ import java.util.Map;
 import java.util.stream.Collectors;
 
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 把低频工具的参数说明留到真正要用的那一轮再放进请求，同时支持按关键词发现可用的扩展工具。
  * 每次请求少带一整份用不到的 schema，长任务才不容易被固定底噪顶满。
  */
+@ToolMeta(name = EnableToolsTool.NAME,
+    description = "发现或打开还没放进本次请求的扩展工具。传 names 打开指定工具（例如 browser、office、mcp_call、remember、read_memory），或传 query 按关键词检索可用扩展工具；如实反馈工具是否可用。",
+    readOnly = true)
 public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
     public static final String NAME = "enable_tools";
 
@@ -21,13 +25,8 @@ public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Ar
     private final ToolRegistry registry;
 
     public EnableToolsTool(ToolRegistry registry) {
-        super(NAME, Args.class);
+        super(Args.class);
         this.registry = registry;
-    }
-
-    @Override
-    public String description() {
-        return "发现或打开还没放进本次请求的扩展工具。传 names 打开指定工具（例如 browser、office、mcp_call、remember、read_memory），或传 query 按关键词检索可用扩展工具；如实反馈工具是否可用。";
     }
 
     @Override

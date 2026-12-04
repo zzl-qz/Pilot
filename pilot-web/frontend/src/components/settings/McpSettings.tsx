@@ -238,7 +238,7 @@ const ZERO_KEY_MCP_TEMPLATES: ReadonlyArray<{
   label: string;
   desc: string;
   name: string;
-  transport: 'stdio' | 'http' | 'sse';
+  transport: 'stdio' | 'http';
   command: string;
   args: string;
 }> = [
@@ -255,12 +255,11 @@ function formatArgsForInput(args?: string[]): string {
   return args.map(item => /[\s"']/.test(item) ? JSON.stringify(item) : item).join(' ');
 }
 
-function normalizeTransport(raw?: string): 'stdio' | 'http' | 'sse' {
-  if (raw === 'http' || raw === 'sse') return raw;
-  return 'stdio';
+function normalizeTransport(raw?: string): 'stdio' | 'http' {
+  return raw === 'http' ? 'http' : 'stdio';
 }
 
-/** 表单模式：字段逐项填写，支持本地命令（stdio）与远程 Streamable HTTP / SSE，解析与校验在后端。 */
+/** 表单模式：字段逐项填写，支持本地命令（stdio）与远程 Streamable HTTP，解析与校验在后端。 */
 function McpAddForm({ initial, onCancel, onDone }: {
   initial?: S.McpConfigControllerServerPayload;
   onCancel?: () => void;
@@ -268,7 +267,7 @@ function McpAddForm({ initial, onCancel, onDone }: {
 }) {
   const sessionId = useStore(state => state.sessionId);
   const isEdit = Boolean(initial);
-  const [transport, setTransport] = useState<'stdio' | 'http' | 'sse'>(() => normalizeTransport(initial?.transport));
+  const [transport, setTransport] = useState<'stdio' | 'http'>(() => normalizeTransport(initial?.transport));
   const [name, setName] = useState(initial?.name || '');
   const [command, setCommand] = useState(initial?.commandOnly || '');
   const [args, setArgs] = useState(() => formatArgsForInput(initial?.args));
@@ -280,7 +279,7 @@ function McpAddForm({ initial, onCancel, onDone }: {
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState(isEdit
     ? '修改后保存将覆盖原用户级配置；已保存的密钥/环境变量留空即保留原值。'
-    : '可点上方免 Key 模板快速填入，或自行填写本地命令（stdio）/ 远程 HTTP / SSE 地址后保存。');
+    : '可点上方免 Key 模板快速填入，或自行填写本地命令（stdio）/ 远程 Streamable HTTP 地址后保存。');
   const [hasError, setHasError] = useState(false);
   const isRemote = transport !== 'stdio';
 
@@ -358,10 +357,9 @@ function McpAddForm({ initial, onCancel, onDone }: {
       ))}
     </div>}
     <SegmentedControl id="mcp-add-transport" label="传输方式" value={transport}
-      onChange={value => setTransport(value as 'stdio' | 'http' | 'sse')}>
+      onChange={value => setTransport(value as 'stdio' | 'http')}>
       <SegmentedControlItem value="stdio" label="本地命令 (stdio)" />
       <SegmentedControlItem value="http" label="远程 Streamable HTTP" />
-      <SegmentedControlItem value="sse" label="远程 SSE" />
     </SegmentedControl>
     {!isRemote ? <>
       <div className="mcp-add-fields">
@@ -392,7 +390,7 @@ function McpAddForm({ initial, onCancel, onDone }: {
         <TextInput id="mcp-add-name" label="名称" value={name} placeholder="remote-docs" isDisabled={busy || isEdit}
           hasSpellCheck={false} onChange={setName} />
         <TextInput id="mcp-add-url" label="服务器 URL" value={url} inputMode="url"
-          placeholder={transport === 'sse' ? 'https://example.com/sse' : 'https://example.com/mcp'} isDisabled={busy}
+          placeholder="https://example.com/mcp" isDisabled={busy}
           hasSpellCheck={false} onChange={setUrl} />
       </div>
       <div className="mcp-env-editor">

@@ -140,13 +140,6 @@ public interface ReadGuard {
     }
 
     /**
-     * 兼容保留方法；不再以整文件 3 次硬墙拦截大文件正常分页，请改用 {@link #checkDelivered}。
-     */
-    default boolean deliverRead(Path file) {
-        return true;
-    }
-
-    /**
      * 检查同一未变文件的读取请求是否已被已交付行区间高比例覆盖。
      *
      * @param file      目标文件路径

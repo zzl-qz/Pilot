@@ -620,11 +620,10 @@ public final class McpManager implements AutoCloseable {
             String type = node.path("type").asString("").strip();
             if (!url.isEmpty() && command.isEmpty()) {
                 String lowerType = type.toLowerCase(java.util.Locale.ROOT);
-                if (!lowerType.isEmpty() && !"http".equals(lowerType) && !"sse".equals(lowerType)
-                    && !"streamable-http".equals(lowerType) && !"streamable_http".equals(lowerType)
-                    && !"streamablehttp".equals(lowerType)) {
+                if (!lowerType.isEmpty() && !"http".equals(lowerType) && !"streamable-http".equals(lowerType)
+                    && !"streamable_http".equals(lowerType) && !"streamablehttp".equals(lowerType)) {
                     result.put(name, McpServerConfig.remote(name, McpServerConfig.TRANSPORT_HTTP, url, Map.of(),
-                        "不支持的传输类型：" + type + "（支持 stdio / http / sse）"));
+                        "不支持的传输类型：" + type + "（支持 stdio / http）"));
                     continue;
                 }
                 String urlError = McpServerConfig.validateRemoteUrl(url);
@@ -642,9 +641,8 @@ public final class McpManager implements AutoCloseable {
                         urlError = "OAuth tokenUrl 无效：" + oauthErr;
                     }
                 }
-                String normalizedTransport =
-                    "sse".equals(lowerType) ? McpServerConfig.TRANSPORT_SSE : McpServerConfig.TRANSPORT_HTTP;
-                result.put(name, McpServerConfig.remote(name, normalizedTransport, url, headers, urlError, oauth));
+                result.put(name,
+                    McpServerConfig.remote(name, McpServerConfig.TRANSPORT_HTTP, url, headers, urlError, oauth));
                 continue;
             }
             if (command.isEmpty()) {

@@ -44,24 +44,6 @@ public final class ToolSupport {
         return (int)Math.max(min, Math.min(max, parsed));
     }
 
-    /** 取布尔参数；支持布尔值与 {@code "true"}/{@code "false"} 字符串，缺失或无法识别时返回 {@code fallback}。 */
-    public static boolean boolArg(Map<String, Object> args, String name, boolean fallback) {
-        Object raw = args == null ? null : args.get(name);
-        if (raw instanceof Boolean value) {
-            return value;
-        }
-        if (raw instanceof String text) {
-            String stripped = text.strip();
-            if ("true".equalsIgnoreCase(stripped)) {
-                return true;
-            }
-            if ("false".equalsIgnoreCase(stripped)) {
-                return false;
-            }
-        }
-        return fallback;
-    }
-
     /** 解析单文件工具用于记录改动的工作区路径。 */
     public static String changedWorkspacePath(PathValidator paths, ToolCall call) {
         String rawPath = ToolSupport.stringArg(call == null ? null : call.args(), "path");

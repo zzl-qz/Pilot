@@ -25,7 +25,6 @@ import java.util.regex.PatternSyntaxException;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
@@ -55,15 +54,11 @@ public final class SearchTool implements Tool.ParallelReadOnly {
     private final boolean allowRipgrep;
 
     public SearchTool(PathValidator paths) {
-        this(paths, null, true);
-    }
-
-    public SearchTool(PathValidator paths, ReadGuard reads) {
-        this(paths, reads, true);
+        this(paths, true);
     }
 
     /** 包级构造：测试可关闭 rg，强制验证无 rg 环境下的 Java 兜底路径。 */
-    SearchTool(PathValidator paths, ReadGuard reads, boolean allowRipgrep) {
+    SearchTool(PathValidator paths, boolean allowRipgrep) {
         this.paths = paths;
         this.allowRipgrep = allowRipgrep;
     }

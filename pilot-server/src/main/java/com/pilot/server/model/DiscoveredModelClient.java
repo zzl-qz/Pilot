@@ -27,7 +27,6 @@ final class DiscoveredModelClient implements ModelClient {
     private final tools.jackson.databind.ObjectMapper mapper;
     private final Duration timeout;
     private final Duration idleTimeout;
-    private final boolean promptCaching;
     private final ModelProfile profile;
     private volatile boolean rejected;
     private ModelCapabilityDiscovery.Report rejectedReport;
@@ -37,19 +36,18 @@ final class DiscoveredModelClient implements ModelClient {
     private ModelClient applied;
 
     DiscoveredModelClient(ModelSettings.Snapshot target, ModelRuntimeSettings runtime, HttpClient http,
-        tools.jackson.databind.ObjectMapper mapper, Duration timeout, boolean promptCaching) {
-        this(target, runtime, http, mapper, timeout, timeout, promptCaching);
+        tools.jackson.databind.ObjectMapper mapper, Duration timeout) {
+        this(target, runtime, http, mapper, timeout, timeout);
     }
 
     DiscoveredModelClient(ModelSettings.Snapshot target, ModelRuntimeSettings runtime, HttpClient http,
-        tools.jackson.databind.ObjectMapper mapper, Duration timeout, Duration idleTimeout, boolean promptCaching) {
+        tools.jackson.databind.ObjectMapper mapper, Duration timeout, Duration idleTimeout) {
         this.idleTimeout = idleTimeout;
         this.target = target;
         this.runtime = runtime;
         this.http = http;
         this.mapper = mapper;
         this.timeout = timeout;
-        this.promptCaching = promptCaching;
         this.profile = runtime.profile(target);
     }
 
@@ -163,8 +161,7 @@ final class DiscoveredModelClient implements ModelClient {
                 endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.CHAT_COMPLETIONS);
             }
             applied = new OpenAiCompatibleModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout)
-                .withProfile(profile).withPromptCaching(promptCaching).withIdleTimeout(idleTimeout)
-                .withCapacity(boundCapacity);
+                .withProfile(profile).withIdleTimeout(idleTimeout).withCapacity(boundCapacity);
         }
         appliedPlan = plan;
         return applied;

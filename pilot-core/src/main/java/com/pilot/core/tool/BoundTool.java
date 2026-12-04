@@ -41,15 +41,6 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
         this.schema = SchemaGen.of(argsType);
     }
 
-    protected BoundTool(String name, Class<T> argsType) {
-        ToolMeta meta = getClass().getAnnotation(ToolMeta.class);
-        this.name = Objects.requireNonNull(name, "name must not be null");
-        this.description = meta == null ? "" : meta.description();
-        this.readOnly = meta != null && (meta.readOnly() || meta.parallelSafe());
-        this.argsType = Objects.requireNonNull(argsType, "argsType must not be null");
-        this.schema = SchemaGen.of(argsType);
-    }
-
     @Override
     public String name() {
         return name;
@@ -104,10 +95,6 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
             super(argsType);
         }
 
-        protected ReadOnly(String name, Class<T> argsType) {
-            super(name, argsType);
-        }
-
         @Override
         public boolean readOnly() {
             return true;
@@ -118,10 +105,6 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
     public abstract static class ParallelReadOnly<T> extends BoundTool<T> implements Tool.ParallelReadOnly {
         protected ParallelReadOnly(Class<T> argsType) {
             super(argsType);
-        }
-
-        protected ParallelReadOnly(String name, Class<T> argsType) {
-            super(name, argsType);
         }
 
         @Override

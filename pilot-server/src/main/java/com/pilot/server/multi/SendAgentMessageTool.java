@@ -7,10 +7,12 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code send_agent_message}：向已有子代理发送追问/返工消息或向运行中后台子代理实时纠偏。
  */
+@ToolMeta(name = ToolNames.SEND_AGENT_MESSAGE)
 public final class SendAgentMessageTool extends BoundTool<SendAgentMessageTool.Args> {
     public record Args(
         @Param(required = true, name = "agent_id", desc = "目标子代理 ID（由 spawn_agent 返回，如 agent_1a2b3c4d）") String agentId,
@@ -22,7 +24,7 @@ public final class SendAgentMessageTool extends BoundTool<SendAgentMessageTool.A
     private final SubagentService.RunContext context;
 
     public SendAgentMessageTool(SubagentService service, SubagentService.RunContext context) {
-        super(ToolNames.SEND_AGENT_MESSAGE, Args.class);
+        super(Args.class);
         this.service = Objects.requireNonNull(service, "service must not be null");
         this.context = Objects.requireNonNull(context, "context must not be null");
     }

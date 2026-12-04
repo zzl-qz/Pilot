@@ -47,8 +47,6 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     private final Duration requestTimeout;
     private volatile ModelCapacity capacityOverride;
     private Duration idleTimeout;
-    /** 是否给 system 提示词打显式缓存标记；默认关闭，只在端点支持 cache_control 时启用。 */
-    private volatile boolean promptCaching;
     private ModelProfile profile;
     private volatile boolean cacheParametersDisabled;
     private volatile boolean streamUsageDisabled;
@@ -81,16 +79,6 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         this.idleTimeout = requestTimeout;
         this.profile = ModelProfile.resolve(this.endpoint, model, ModelProfile.AUTO, ModelProfile.AUTO, "", null, null,
             ModelProfile.COMPACTION_SHORT, null);
-    }
-
-    /**
-     * 打开后给 system 提示词加 {@code cache_control: ephemeral}，长系统提示词在多轮里只按缓存价计费。
-     * 只应对支持该字段的端点开启；OpenAI 官方端点自动缓存，保持关闭即可。
-     */
-    public OpenAiCompatibleModelClient withPromptCaching(boolean enabled) {
-        this.promptCaching = enabled && !profile.provider().equals(ModelProfile.PROVIDER_OPENAI)
-            && !profile.provider().equals(ModelProfile.PROVIDER_DEEPSEEK);
-        return this;
     }
 
     public OpenAiCompatibleModelClient withProfile(ModelProfile value) {
@@ -253,8 +241,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     /** 三个边界：工具、固定 system、最近可缓存消息。不会随着对话积累无限标记。 */
     private void applyCacheMarkers(List<Map<String, Object>> tools, List<Map<String, Object>> items,
         List<Message> messages) {
-        if (cacheParametersDisabled || !((promptCaching && !profile.cacheMode().equals(ModelProfile.CACHE_NONE))
-            || profile.cacheMode().equals(ModelProfile.CACHE_EXPLICIT))) {
+        if (cacheParametersDisabled || !profile.cacheMode().equals(ModelProfile.CACHE_EXPLICIT)) {
             return;
         }
         Map<String, Object> marker = new LinkedHashMap<>();

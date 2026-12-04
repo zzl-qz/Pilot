@@ -5,8 +5,10 @@ import java.util.Objects;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 日志游标由管理器产生，每次只读取有界文本。 */
+@ToolMeta(name = ToolNames.COMMAND_LOGS, readOnly = true)
 public final class CommandLogsTool extends BoundTool.ReadOnly<CommandLogsTool.Args> {
     public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
         @Param(required = false, min = 0, desc = "首次传 0，之后原样传上次 nextOffset") Long offset,
@@ -19,7 +21,7 @@ public final class CommandLogsTool extends BoundTool.ReadOnly<CommandLogsTool.Ar
     private final String sessionId;
 
     public CommandLogsTool(CommandTaskManager tasks, String sessionId) {
-        super(ToolNames.COMMAND_LOGS, Args.class);
+        super(Args.class);
         this.tasks = Objects.requireNonNull(tasks);
         this.sessionId = Objects.requireNonNull(sessionId);
     }

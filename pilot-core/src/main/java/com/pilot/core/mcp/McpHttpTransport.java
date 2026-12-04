@@ -18,11 +18,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -34,8 +29,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /**
- * 远程 MCP 传输层：支持现代 Streamable HTTP（JSON + SSE 响应 + Mcp-Session-Id），
- * 以及传统 HTTP+SSE（GET 发现 endpoint + POST 发请求 + SSE 收回包）。
+ * 远程 MCP Streamable HTTP 传输层（支持 JSON 与 SSE 流式响应、Mcp-Session-Id 与断线重初始化）。
  *
  * <p>安全边界：不跟随重定向（防跨站或降级泄露 Authorization 头）、强制响应体积上限、
  * 异常消息永不输出请求头明文。
@@ -54,15 +48,10 @@ final class McpHttpTransport implements AutoCloseable {
     private final McpOAuthTokenProvider oauthProvider;
     private final AtomicBoolean closed = new AtomicBoolean();
     private final AtomicLong requestIds = new AtomicLong();
-    private final Map<Long, CompletableFuture<JsonNode>> ssePending = new ConcurrentHashMap<>();
 
     private volatile boolean connected;
-    private volatile boolean legacySseMode;
     private volatile String sessionId;
     private volatile String lastEventId;
-    private volatile URI postEndpoint;
-    private volatile InputStream activeSseStream;
-    private volatile Thread sseThread;
 
     McpHttpTransport(String name, McpServerConfig config, ObjectMapper mapper, Runnable onToolsListChanged) {
         String invalid = McpServerConfig.validateRemoteUrl(config.url());
@@ -79,31 +68,15 @@ final class McpHttpTransport implements AutoCloseable {
             HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
         this.oauthProvider = config.oauth() != null && config.oauth().configured()
             ? new McpOAuthTokenProvider(config.oauth(), this.http, mapper) : null;
-        this.legacySseMode = McpServerConfig.TRANSPORT_SSE.equals(config.transport());
-        this.postEndpoint = baseUri;
     }
 
     boolean running() {
-        if (closed.get() || !connected) {
-            return false;
-        }
-        if (legacySseMode) {
-            Thread thread = sseThread;
-            return thread != null && thread.isAlive();
-        }
-        return true;
+        return !closed.get() && connected;
     }
 
     void start(long initializeId, Map<String, Object> initParams, long deadline) {
         if (closed.get() || connected) {
             throw new McpException("MCP 客户端不能重复启动");
-        }
-        if (legacySseMode) {
-            startLegacySse(deadline);
-            request(initializeId, "initialize", initParams, deadline, new AtomicBoolean());
-            sendNotification("notifications/initialized", deadline);
-            connected = true;
-            return;
         }
         try {
             postStreamable(initializeId, "initialize", initParams, deadline, new AtomicBoolean(), true);
@@ -111,12 +84,6 @@ final class McpHttpTransport implements AutoCloseable {
             connected = true;
         } catch (ExpiredSessionException expired) {
             initializeExpiredSession(requestIds.incrementAndGet(), initParams, deadline, expired.sessionId);
-            connected = true;
-        } catch (FallbackToLegacySseException fallback) {
-            legacySseMode = true;
-            startLegacySse(deadline);
-            request(initializeId, "initialize", initParams, deadline, new AtomicBoolean());
-            sendNotification("notifications/initialized", deadline);
             connected = true;
         } catch (McpException e) {
             close();
@@ -128,14 +95,11 @@ final class McpHttpTransport implements AutoCloseable {
         if (closed.get()) {
             throw new McpException("MCP 服务器 " + name + " 已关闭");
         }
-        if (legacySseMode) {
-            return requestLegacySse(id, method, params, deadline, dispatched);
-        }
         try {
-            return postStreamable(id, method, params, deadline, dispatched, false);
+            return postStreamable(id, method, params, deadline, dispatched, true);
         } catch (ExpiredSessionException expired) {
             initializeExpiredSession(requestIds.incrementAndGet(), initializeParams(), deadline, expired.sessionId);
-            return postStreamable(id, method, params, deadline, dispatched, false, false);
+            return postStreamable(id, method, params, deadline, dispatched, false);
         }
     }
 
@@ -146,7 +110,7 @@ final class McpHttpTransport implements AutoCloseable {
             return;
         }
         sessionId = null;
-        postStreamable(id, "initialize", params, deadline, new AtomicBoolean(), false, false);
+        postStreamable(id, "initialize", params, deadline, new AtomicBoolean(), false);
         sendNotification("notifications/initialized", deadline);
     }
 
@@ -156,12 +120,7 @@ final class McpHttpTransport implements AutoCloseable {
     }
 
     private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,
-        AtomicBoolean dispatched, boolean allowSseFallback) {
-        return postStreamable(id, method, params, deadline, dispatched, allowSseFallback, true);
-    }
-
-    private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,
-        AtomicBoolean dispatched, boolean allowSseFallback, boolean retryExpiredSession) {
+        AtomicBoolean dispatched, boolean retryExpiredSession) {
         byte[] payload = encodeRequest(id, method, params);
         HttpRequest.Builder req = baseRequest(baseUri, remainingDuration(deadline))
             .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
@@ -181,9 +140,6 @@ final class McpHttpTransport implements AutoCloseable {
             int code = response.statusCode();
             if (code == 404 && retryExpiredSession && sentSessionId != null && !sentSessionId.isBlank()) {
                 throw new ExpiredSessionException(sentSessionId);
-            }
-            if (allowSseFallback && code == 405) {
-                throw new FallbackToLegacySseException();
             }
             response.headers().firstValue("Mcp-Session-Id").filter(v -> !v.isBlank())
                 .ifPresent(v -> sessionId = v.strip());
@@ -213,8 +169,7 @@ final class McpHttpTransport implements AutoCloseable {
         message.put("jsonrpc", "2.0");
         message.put("method", method);
         byte[] payload = encodeRaw(message);
-        URI target = legacySseMode ? postEndpoint : baseUri;
-        HttpRequest.Builder req = baseRequest(target, remainingDuration(deadline))
+        HttpRequest.Builder req = baseRequest(baseUri, remainingDuration(deadline))
             .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
             .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
@@ -231,208 +186,6 @@ final class McpHttpTransport implements AutoCloseable {
             }
         } catch (IOException ignored) {
             // 通知本身无需响应体
-        }
-    }
-
-    private void startLegacySse(long deadline) {
-        CompletableFuture<URI> endpointFuture = new CompletableFuture<>();
-        Thread thread = new Thread(() -> runLegacySseLoop(endpointFuture), "pilot-mcp-sse-" + name);
-        thread.setDaemon(true);
-        sseThread = thread;
-        thread.start();
-        try {
-            URI discovered = endpointFuture.get(remainingNanos(deadline), TimeUnit.NANOSECONDS);
-            postEndpoint = discovered;
-        } catch (TimeoutException e) {
-            close();
-            throw new McpException("连接远程 MCP SSE 服务器 " + name + " 超时（未收到 endpoint 事件）");
-        } catch (InterruptedException e) {
-            close();
-            Thread.currentThread().interrupt();
-            throw new McpException("连接远程 MCP SSE 服务器被中断");
-        } catch (ExecutionException e) {
-            close();
-            Throwable cause = e.getCause();
-            throw cause instanceof McpException me ? me
-                : new McpException("连接远程 MCP SSE 服务器失败：" + (cause == null ? e.getMessage() : cause.getMessage()));
-        }
-    }
-
-    private void runLegacySseLoop(CompletableFuture<URI> endpointFuture) {
-        HttpRequest.Builder reqBuilder = baseRequest(baseUri, Duration.ofDays(365))
-            .header("Accept", "text/event-stream").header("Cache-Control", "no-cache");
-        String resumeEventId = lastEventId;
-        if (resumeEventId != null && !resumeEventId.isBlank()) {
-            reqBuilder.header("Last-Event-ID", resumeEventId);
-        }
-        HttpRequest req = reqBuilder.GET().build();
-        try {
-            // 长连接 SSE 空闲期间不能因 30s 空闲超时断开，也无整条连接累计字节上限；
-            // 单行和单事件大小由 BoundedHttp.readLine 与 McpJson.MAX_FRAME_BYTES 逐条限幅。
-            HttpResponse<InputStream> response = boundedSend(req, Duration.ofDays(365), Integer.MAX_VALUE);
-            int code = response.statusCode();
-            if (code < 200 || code >= 300) {
-                try (InputStream err = response.body()) {
-                    String snippet = readErrorSnippet(err);
-                    endpointFuture.completeExceptionally(new McpException(
-                        "远程 MCP SSE 握手失败（HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet) + "）"));
-                }
-                return;
-            }
-            try (InputStream stream = response.body();
-                BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                activeSseStream = stream;
-                String eventName = "";
-                StringBuilder data = new StringBuilder();
-                String line;
-                while (!closed.get() && (line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-                    if (line.isEmpty()) {
-                        dispatchSseEvent(eventName, data.toString(), endpointFuture);
-                        eventName = "";
-                        data.setLength(0);
-                        continue;
-                    }
-                    if (line.startsWith(":")) {
-                        continue;
-                    }
-                    if (line.startsWith("event:")) {
-                        eventName = line.substring("event:".length()).strip();
-                    } else if (line.startsWith("id:")) {
-                        String idValue = line.substring("id:".length()).strip();
-                        if (!idValue.isEmpty() && !idValue.contains("\0")) {
-                            lastEventId = idValue;
-                        }
-                    } else if (line.startsWith("data:")) {
-                        if (data.length() > 0) {
-                            data.append('\n');
-                        }
-                        String piece = line.substring("data:".length());
-                        if (piece.startsWith(" ")) {
-                            piece = piece.substring(1);
-                        }
-                        if (data.length() + piece.length() > McpJson.MAX_FRAME_BYTES) {
-                            throw new McpException("远程 MCP SSE 单条事件超过大小上限");
-                        }
-                        data.append(piece);
-                    }
-                }
-                if (data.length() > 0) {
-                    dispatchSseEvent(eventName, data.toString(), endpointFuture);
-                }
-            }
-        } catch (IOException | InterruptedException | McpException e) {
-            if (e instanceof InterruptedException) {
-                Thread.currentThread().interrupt();
-            }
-            McpException failure =
-                e instanceof McpException me ? me : new McpException("远程 MCP SSE 连接断开：" + e.getMessage());
-            endpointFuture.completeExceptionally(failure);
-            failAllPending(failure);
-        } finally {
-            activeSseStream = null;
-            McpException ended = new McpException("远程 MCP SSE 服务器 " + name + " 已关闭连接");
-            endpointFuture.completeExceptionally(ended);
-            failAllPending(ended);
-        }
-    }
-
-    private void dispatchSseEvent(String eventName, String payload, CompletableFuture<URI> endpointFuture) {
-        if (payload == null || payload.isBlank()) {
-            return;
-        }
-        if ("endpoint".equals(eventName)) {
-            try {
-                URI resolved = resolveSseEndpoint(payload.strip());
-                endpointFuture.complete(resolved);
-            } catch (McpException e) {
-                endpointFuture.completeExceptionally(e);
-            }
-            return;
-        }
-        JsonNode node = McpJson.parse(payload.getBytes(StandardCharsets.UTF_8));
-        if (node == null || node.isMissingNode()) {
-            return;
-        }
-        if ("notifications/tools/list_changed".equals(node.path("method").asString("")) && !node.has("id")) {
-            onToolsListChanged.run();
-            return;
-        }
-        if (node.has("method") && node.has("id")) {
-            answerServerRequestAsync(node);
-            return;
-        }
-        if (!node.has("method") && node.has("id")) {
-            CompletableFuture<JsonNode> future = ssePending.get(node.path("id").asLong(-1));
-            if (future != null) {
-                future.complete(node);
-            }
-        }
-    }
-
-    private URI resolveSseEndpoint(String raw) {
-        URI resolved;
-        try {
-            resolved = baseUri.resolve(raw);
-        } catch (IllegalArgumentException e) {
-            throw new McpException("远程 MCP SSE 返回非法 endpoint：" + raw);
-        }
-        String invalid = McpServerConfig.validateRemoteUrl(resolved.toString());
-        if (invalid != null) {
-            throw new McpException(invalid);
-        }
-        if ("https".equalsIgnoreCase(baseUri.getScheme()) && !"https".equalsIgnoreCase(resolved.getScheme())) {
-            throw new McpException("远程 MCP SSE 不允许从 https 降级到 http endpoint");
-        }
-        if (!baseUri.getHost().equalsIgnoreCase(resolved.getHost())) {
-            throw new McpException("远程 MCP SSE 返回了跨主机的 endpoint，已拒绝以防认证头泄露");
-        }
-        return resolved;
-    }
-
-    private JsonNode requestLegacySse(long id, String method, Map<String, Object> params, long deadline,
-        AtomicBoolean dispatched) {
-        URI target = postEndpoint;
-        if (target == null) {
-            throw new McpException("远程 MCP SSE 尚未就绪");
-        }
-        CompletableFuture<JsonNode> future = new CompletableFuture<>();
-        ssePending.put(id, future);
-        try {
-            byte[] payload = encodeRequest(id, method, params);
-            HttpRequest req = baseRequest(target, remainingDuration(deadline))
-                .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
-                .POST(HttpRequest.BodyPublishers.ofByteArray(payload)).build();
-            dispatched.set(true);
-            HttpResponse<InputStream> response = send(req, method);
-            try (InputStream body = response.body()) {
-                int code = response.statusCode();
-                if (code < 200 || code >= 300) {
-                    String snippet = readErrorSnippet(body);
-                    throw new McpException(
-                        "远程 MCP SSE 请求失败（HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet) + "）");
-                }
-                byte[] bytes = readBounded(body, McpJson.MAX_FRAME_BYTES);
-                if (bytes.length > 0 && isJsonContentType(response)) {
-                    JsonNode direct = McpJson.parse(bytes);
-                    if (direct != null && direct.isObject() && direct.has("jsonrpc")) {
-                        return validateAndUnwrap(direct);
-                    }
-                }
-            }
-            JsonNode reply = future.get(remainingNanos(deadline), TimeUnit.NANOSECONDS);
-            return validateAndUnwrap(reply);
-        } catch (TimeoutException e) {
-            throw new McpException("远程 MCP 服务器 " + name + " 调用超时（" + method + "）");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            throw new McpException("远程 MCP 调用被中断");
-        } catch (ExecutionException e) {
-            Throwable cause = e.getCause();
-            throw cause instanceof McpException me ? me : new McpException("远程 MCP 调用失败：" + cause);
-        } catch (IOException e) {
-            throw new McpException("读取远程 MCP SSE 响应失败：" + e.getMessage());
-        } finally {
-            ssePending.remove(id);
         }
     }
 
@@ -526,8 +279,7 @@ final class McpHttpTransport implements AutoCloseable {
             }
             try {
                 byte[] payload = encodeRaw(reply);
-                URI target = legacySseMode && postEndpoint != null ? postEndpoint : baseUri;
-                HttpRequest.Builder req = baseRequest(target, Duration.ofSeconds(10))
+                HttpRequest.Builder req = baseRequest(baseUri, Duration.ofSeconds(10))
                     .header("Content-Type", "application/json").header("Accept", "application/json, text/event-stream")
                     .header("MCP-Protocol-Version", McpClient.PROTOCOL_VERSION)
                     .POST(HttpRequest.BodyPublishers.ofByteArray(payload));
@@ -710,21 +462,8 @@ final class McpHttpTransport implements AutoCloseable {
         }
     }
 
-    private static boolean isJsonContentType(HttpResponse<?> response) {
-        String ct = response.headers().firstValue("Content-Type").orElse("").toLowerCase(Locale.ROOT);
-        return ct.contains("application/json") || ct.contains("+json");
-    }
-
-    private static long remainingNanos(long deadline) {
-        return Math.max(1L, deadline - System.nanoTime());
-    }
-
     private static Duration remainingDuration(long deadline) {
-        return Duration.ofNanos(remainingNanos(deadline));
-    }
-
-    private void failAllPending(McpException failure) {
-        ssePending.values().forEach(future -> future.completeExceptionally(failure));
+        return Duration.ofNanos(Math.max(1L, deadline - System.nanoTime()));
     }
 
     @Override
@@ -735,17 +474,7 @@ final class McpHttpTransport implements AutoCloseable {
         connected = false;
         String sid = sessionId;
         sessionId = null;
-        InputStream sse = activeSseStream;
-        activeSseStream = null;
-        if (sse != null) {
-            try {
-                sse.close();
-            } catch (IOException ignored) {
-                // 忽略已关闭流
-            }
-        }
-        failAllPending(new McpException("远程 MCP 服务器 " + name + " 已关闭"));
-        if (sid != null && !sid.isBlank() && !legacySseMode) {
+        if (sid != null && !sid.isBlank()) {
             try {
                 HttpRequest deleteReq =
                     baseRequest(baseUri, Duration.ofSeconds(3)).header("Mcp-Session-Id", sid).DELETE().build();
@@ -758,16 +487,8 @@ final class McpHttpTransport implements AutoCloseable {
                 }
             }
         }
-        if (http instanceof AutoCloseable closeable) {
-            try {
-                closeable.close();
-            } catch (Exception ignored) {
-                // JDK 25 HttpClient supports close; this remains compatible with older JDKs.
-            }
-        }
+        http.close();
     }
-
-    private static final class FallbackToLegacySseException extends RuntimeException {}
 
     private static final class ExpiredSessionException extends RuntimeException {
         private final String sessionId;

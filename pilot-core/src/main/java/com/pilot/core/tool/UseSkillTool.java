@@ -9,6 +9,7 @@ import com.pilot.core.skill.Skill;
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillManifest;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 加载技能指引（SKILL.md 正文）或技能目录内的参考文件——渐进式披露的第二、三层入口。
@@ -20,6 +21,7 @@ import com.pilot.kit.schema.Param;
  * <p>本工具只读（READ_ONLY 全放行）：技能是知识，读知识不需要审批；指引建议的所有动作
  * 仍走既有工具与权限模型——技能是提示词不是代码，不新增任何执行面或权限面。
  */
+@ToolMeta(name = ToolNames.USE_SKILL, readOnly = true)
 public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
     public record Args(@Param(required = true, desc = "技能目录或 install_skill 返回的技能名，必须完全一致") String name,
         @Param(required = false, desc = "可选；技能目录内相对路径（如 references/api.md）。缺省返回 SKILL.md 正文") String file) {
@@ -32,7 +34,7 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
     }
 
     public UseSkillTool(Supplier<SkillCatalog> catalogs) {
-        super(ToolNames.USE_SKILL, Args.class);
+        super(Args.class);
         this.catalogs = catalogs;
     }
 

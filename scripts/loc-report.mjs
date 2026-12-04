@@ -252,50 +252,6 @@ export function findOrphanTypes(allEntries, targetEntries = allEntries) {
   return orphans;
 }
 
-/** 计算声明文件内导出类型的传递可达性，区分「仅文件内间接引用」与「真正零引用死类型」。 */
-export function findUnreachableTsTypes(allEntries, targetEntry) {
-  if (!targetEntry) return { externallyUnreferenced: [], trulyUnreachable: [] };
-  const declared = extractDeclaredTypes(targetEntry);
-  const declaredNames = new Set(declared.map((d) => d.name));
-  const externalTexts = allEntries.filter((e) => e.path !== targetEntry.path).map((e) => e.text).join('\n');
-  const externallyReferenced = new Set();
-  const identRe = /\b[A-Z][A-Za-z0-9_]*\b/g;
-  let m;
-  while ((m = identRe.exec(externalTexts)) !== null) {
-    if (declaredNames.has(m[0])) externallyReferenced.add(m[0]);
-  }
-  // 解析每个声明块体（从当前导出行到下一个导出声明前），沿文件内引用做 BFS 闭包
-  const sorted = [...declared].sort((a, b) => a.line - b.line);
-  const lines = targetEntry.text.split('\n');
-  const deps = new Map();
-  for (let i = 0; i < sorted.length; i++) {
-    const start = sorted[i].line - 1;
-    const end = i + 1 < sorted.length ? sorted[i + 1].line - 1 : lines.length;
-    const body = lines.slice(start, end).join('\n');
-    const refs = new Set();
-    let hit;
-    while ((hit = identRe.exec(body)) !== null) {
-      if (hit[0] !== sorted[i].name && declaredNames.has(hit[0])) refs.add(hit[0]);
-    }
-    deps.set(sorted[i].name, refs);
-  }
-  const reachable = new Set(externallyReferenced);
-  const queue = [...externallyReferenced];
-  while (queue.length) {
-    const cur = queue.shift();
-    for (const next of deps.get(cur) ?? []) {
-      if (!reachable.has(next)) {
-        reachable.add(next);
-        queue.push(next);
-      }
-    }
-  }
-  return {
-    externallyUnreferenced: sorted.filter((d) => !externallyReferenced.has(d.name)),
-    trulyUnreachable: sorted.filter((d) => !reachable.has(d.name))
-  };
-}
-
 export function collectMetrics() {
   const byModule = [];
   const byLanguage = {};
@@ -350,11 +306,6 @@ export function collectMetrics() {
   const javaDups = findDuplicateBlocks(javaEntries, 6);
   const tsDups = findDuplicateBlocks(tsEntries, 6);
   const javaOrphans = findOrphanTypes(javaEntries);
-  const tsAllForRefs = handEntries.filter((e) => e.lang === 'ts' || e.lang === 'js');
-  const serverTypesEntry = tsEntries.find((e) => e.path === 'pilot-web/frontend/src/types/server.ts');
-  const serverTypeReach = findUnreachableTsTypes(tsAllForRefs, serverTypesEntry);
-  const unusedServerTypes = serverTypeReach.externallyUnreferenced;
-  const deadServerTypes = serverTypeReach.trulyUnreachable;
   const stylesLines = handEntries
     .filter((e) => e.path === 'pilot-web/frontend/src/styles.css' || e.path === 'pilot-web/frontend/src/components/conversation.css')
     .reduce((sum, e) => sum + e.lines, 0);
@@ -373,8 +324,6 @@ export function collectMetrics() {
       over600Java: over600.filter((e) => e.lang === 'java').length,
       under60Java: under60.filter((e) => e.lang === 'java').length,
       coreCssLines: stylesLines,
-      unusedServerTsInterfaces: unusedServerTypes.length,
-      deadServerTsInterfaces: deadServerTypes.length,
       javaOrphanCandidates: javaOrphans.length,
       javaOrphanNonEntry: javaOrphans.filter((item) => !item.entryPoint).length,
       javaDuplicateBlocks6: javaDups.blockCount,
@@ -385,8 +334,6 @@ export function collectMetrics() {
     byModule,
     byLanguage,
     largestFiles: over600.slice(0, 20).map(({ path, lines, lang }) => ({ path, lines, lang })),
-    unusedServerInterfaces: unusedServerTypes.map(({ name, line }) => ({ name, line })),
-    deadServerInterfaces: deadServerTypes.map(({ name, line }) => ({ name, line })),
     javaOrphanCandidates: javaOrphans.map(({ name, path, line, entryPoint }) => ({ name, path, line, entryPoint }))
   };
 }
@@ -407,7 +354,7 @@ function formatTable(metrics, baseline) {
   lines.push(`测试代码：${s.testFiles} 文件 / ${s.testLines} 行（测试 : 源码 = ${s.testToSourceRatio}）`);
   lines.push(`大文件 (>600 行)：总计 ${s.over600Total} 个（Java ${s.over600Java} 个）；小文件 (<60 行 Java)：${s.under60Java} 个`);
   lines.push(`重复块 (6 行滑窗)：Java ${s.javaDuplicateBlocks6} 块（约 ${s.javaDuplicateLines6} 行） / TS ${s.tsDuplicateBlocks6} 块（约 ${s.tsDuplicateLines6} 行）`);
-  lines.push(`零引用候选：Java ${s.javaOrphanCandidates} 个（非入口 ${s.javaOrphanNonEntry} 个）/ types/server.ts 无引用接口 ${s.unusedServerTsInterfaces} 个`);
+  lines.push(`零引用候选：Java ${s.javaOrphanCandidates} 个（非入口 ${s.javaOrphanNonEntry} 个）`);
   lines.push(`核心 CSS（styles.css + conversation.css）：${s.coreCssLines} 行`);
   if (baseline?.summary) {
     const b = baseline.summary;
@@ -417,7 +364,6 @@ function formatTable(metrics, baseline) {
     lines.push(`=== 对比基线（${baseline.collectedAt ?? 'unknown'}）===`);
     lines.push(`L_hand：${b.lHandLines} → ${s.lHandLines}（${diff >= 0 ? '+' : ''}${diff} 行，${pct}%）`);
     lines.push(`Java >600 行文件：${b.over600Java} → ${s.over600Java}`);
-    lines.push(`types/server.ts 无引用接口：${b.unusedServerTsInterfaces} → ${s.unusedServerTsInterfaces}`);
     lines.push(`核心 CSS 行数：${b.coreCssLines} → ${s.coreCssLines}`);
   }
   return lines.join('\n');

@@ -18,10 +18,12 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 跨平台移动或重命名工作区内的普通文件，自动创建目标父目录并写入运行快照以支持回滚。
  */
+@ToolMeta(name = ToolNames.MOVE_FILE)
 public final class MoveFileTool extends BoundTool<MoveFileTool.Args> implements WritesFiles {
     public record Args(@Param(required = true, desc = "工作区内源文件的相对路径（仅支持普通文件）") String source,
         @Param(required = true, desc = "工作区内目标文件的相对路径，不存在的父目录会自动创建") String destination,
@@ -37,7 +39,7 @@ public final class MoveFileTool extends BoundTool<MoveFileTool.Args> implements 
     }
 
     public MoveFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
-        super(ToolNames.MOVE_FILE, Args.class);
+        super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;

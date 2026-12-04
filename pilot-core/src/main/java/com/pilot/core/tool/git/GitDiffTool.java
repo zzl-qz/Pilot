@@ -6,8 +6,10 @@ import java.util.List;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 并行只读工具：查看工作区或暂存区 Git diff，带按路径过滤与行数截断保护。 */
+@ToolMeta(name = GitDiffTool.NAME, parallelSafe = true)
 public final class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
     public static final String NAME = "git_diff";
     private static final int DEFAULT_MAX_LINES = 200;
@@ -24,7 +26,7 @@ public final class GitDiffTool extends GitReadTool<GitDiffTool.Args> {
     }
 
     public GitDiffTool(PathValidator paths, AgentScope scope) {
-        super(NAME, Args.class, paths, scope);
+        super(Args.class, paths, scope);
     }
 
     @Override
