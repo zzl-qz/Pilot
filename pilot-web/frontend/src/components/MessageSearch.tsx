@@ -211,7 +211,12 @@ function MessageSearchDialog() {
       if (activated === false) throw new Error('无法打开该对话，请刷新搜索结果后重试。');
       if (useStore.getState().sessionId !== hit.sessionId) throw new Error('对话已变化，请重新选择。');
       useStore.getState().setUi({
-        navigationTarget: { sessionId: hit.sessionId, sequence: hit.anchor, around: true },
+        navigationTarget: {
+          sessionId: hit.sessionId,
+          sequence: hit.blockId ? hit.sequence : hit.anchor,
+          blockId: hit.blockId ?? null,
+          around: true
+        },
         searchOpen: false
       });
     });
@@ -219,12 +224,14 @@ function MessageSearchDialog() {
 
   function bookmark(hit: MessageLibraryHit) {
     void runAction('bookmark', async () => {
-      const result = await api.saveBookmark(hit.sessionId, hit.anchor);
+      const result = hit.blockId
+        ? await api.saveBlockBookmark(hit.sessionId, hit.blockId)
+        : await api.saveBookmark(hit.sessionId, hit.anchor);
       if (!result) throw new Error('书签保存失败，请重试。');
       bookmarksChanged(hit.sessionId);
       if (!alive.current) return;
       setSavedAnchors(current => new Set(current).add(anchorKey(hit)));
-      setFeedback('已收藏所在轮次。');
+      setFeedback(hit.blockId ? '已收藏命中的消息块。' : '已收藏所在轮次。');
     });
   }
 

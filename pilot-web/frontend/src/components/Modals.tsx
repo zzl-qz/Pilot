@@ -13,7 +13,7 @@ import { api } from '../api.js';
 import { Icon, FileIcon } from './Icon.jsx';
 import { writeClipboard } from '../lib/clipboard.js';
 import { downloadSessionExport, exportFailureMessage, saveSessionMarkdown } from '../lib/session-export.js';
-import { buildTranscript } from '../lib/transcript.js';
+import { buildThreadTranscript } from '../lib/transcript.js';
 import { SessionActionDialog } from './SessionActionDialog.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { filterPaletteActions } from '../lib/commands.js';
@@ -25,7 +25,6 @@ const SettingsModal = lazy(() => import('./Settings.jsx').then(m => ({ default: 
 const MobileConnectionContent = lazy(() => import('./MobileConnection.jsx').then(m => ({ default: m.MobileConnectionContent })));
 import { reverifyPrompt } from '../lib/verification/products.js';
 import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
-import { toolArgsText, toolLabel } from '../lib/tool-meta.js';
 
 export { Modal };
 
@@ -615,23 +614,12 @@ async function exportTranscript() {
   try {
     const result = state.sessionId
       ? await downloadSessionExport(state.sessionId, state.sessionTitle)
-      : await saveSessionMarkdown(state.sessionTitle, () => {
-          const rows = state.thread.rows.filter((row) => row.type === 'user' || row.type === 'turn');
-          const messages: { role: string; text?: string; summary?: string }[] = [];
-          for (const row of rows) {
-            if (row.type === 'user') {
-              messages.push({ role: 'user', text: row.text });
-            } else {
-              for (const tool of row.tools || []) {
-                messages.push({ role: 'tools', summary: `${toolLabel(tool.name)} ${toolArgsText(tool.name, tool.args) || ''}`.trim() });
-              }
-              if (row.reply?.text) {
-                messages.push({ role: 'assistant', text: row.reply.text });
-              }
-            }
-          }
-          return buildTranscript({ title: state.sessionTitle, workspace: state.workspace, exportedAt: new Date().toLocaleString(), messages });
-        });
+      : await saveSessionMarkdown(state.sessionTitle, () => buildThreadTranscript({
+          title: state.sessionTitle,
+          workspace: state.workspace,
+          exportedAt: new Date().toLocaleString(),
+          rows: state.thread.rows
+        }));
     if (result.mode === 'manual') state.setUi({ exportCopy: result.text });
     else state.showNotice(result.notice);
   } catch (error) {

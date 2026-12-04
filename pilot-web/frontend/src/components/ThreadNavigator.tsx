@@ -1,6 +1,6 @@
 import type { ThreadRow, UserRow } from '../types/thread.js';
-interface NavEntry { id: string; key: string; sequence: number | null; title: string; preview: string }
-type JumpEntry = Pick<NavEntry, 'id' | 'key' | 'sequence'>;
+interface NavEntry { id: string; key: string; sequence: number | null; blockId?: string | null; title: string; preview: string }
+type JumpEntry = Pick<NavEntry, 'id' | 'key' | 'sequence' | 'blockId'>;
 interface NavigatorProps { rows: ThreadRow[]; scrollRef: { current?: HTMLElement | null }; contentRef: { current?: HTMLElement | null }; stopFollowing: () => void; beforeJump: () => void }
 import { errorInfo } from '../lib/errors.js';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -56,8 +56,23 @@ function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, befor
   }, [rows, bookmarks]);
   const identities = entries.map(e => `${e.id}:${e.key}`).join('|');
   const saved = new Set(bookmarks.map(e => String(e.sequence)));
-  const target = useCallback((entry: JumpEntry) => [...(contentRef.current?.querySelectorAll<HTMLElement>('[data-nav-key]') || [])]
-    .find(el => el.dataset.navKey === entry.key || (entry.sequence != null && el.dataset.sequence === String(entry.sequence))), [contentRef]);
+  const target = useCallback((entry: JumpEntry) => {
+    const container = contentRef.current;
+    if (!container) return undefined;
+    if (entry.blockId) {
+      const byBlock = [...container.querySelectorAll<HTMLElement>('[data-block-id]')]
+        .find(el => el.dataset.blockId === entry.blockId);
+      if (byBlock) return byBlock;
+    }
+    const navMatch = [...container.querySelectorAll<HTMLElement>('[data-nav-key]')]
+      .find(el => el.dataset.navKey === entry.key || (entry.sequence != null && el.dataset.sequence === String(entry.sequence)));
+    if (navMatch) return navMatch;
+    if (entry.sequence != null) {
+      return [...container.querySelectorAll<HTMLElement>('[data-sequence]')]
+        .find(el => el.dataset.sequence === String(entry.sequence));
+    }
+    return undefined;
+  }, [contentRef]);
   useEffect(() => {
     const scroll = scrollRef.current, content = contentRef.current;
     if (!scroll || !content) return;
@@ -106,7 +121,12 @@ function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, befor
   }, [session]);
   useEffect(() => {
     if (!navigationTarget || navigationTarget.sessionId !== session || !Number.isFinite(navigationTarget.sequence)) return;
-    const entry = { id: String(navigationTarget.sequence), key: '', sequence: navigationTarget.sequence };
+    const entry: JumpEntry = {
+      id: navigationTarget.blockId || String(navigationTarget.sequence),
+      key: '',
+      sequence: navigationTarget.sequence,
+      blockId: navigationTarget.blockId ?? null
+    };
     void jump(entry, false, { around: Boolean(navigationTarget.around) });
     useStore.getState().setUi({ navigationTarget: null });
   }, [navigationTarget]);

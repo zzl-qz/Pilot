@@ -11,14 +11,12 @@ import { useStickToBottom } from "use-stick-to-bottom";
 import { useStore } from "../store.js";
 import { api } from "../api.js";
 import { historyPrefetchDistance } from "../lib/history.js";
-import { MarkdownBody } from "./MarkdownBody.jsx";
-import { writeClipboard } from "../lib/clipboard.js";
 import { formatClock, formatCount, formatTime } from "../thread-utils.js";
 import { Icon } from "./Icon.jsx";
 import { ErrorBoundary } from "./ErrorBoundary.jsx";
 import { safeLocalStorage } from "../lib/safe-storage.js";
 import { UserMessage } from "./thread/UserMessageRow.js";
-import { TurnProcess } from "./thread/ProcessDetails.js";
+import { AssistantTurnBlocks } from "./thread/AssistantBlocks.js";
 import { ResultCard, SandboxCard, ArbitrationCard } from "./thread/OutcomeCards.js";
 import { ProcessChevron, isSummaryClick, useSecondTick, elapsedSeconds } from "./thread/process-helpers.js";
 import "./conversation.css";
@@ -652,85 +650,15 @@ const RowView = memo(function RowView({ row, isLast, duplicate, hasPrecedingRepl
 });
 
 const Turn = memo(function Turn({ row, isLast }: { row: TurnRow; isLast: boolean }) {
-  // 正文 = 已落库的 delta + 还在路上的 preview；两者不能都拼进 text（会重复）
-  const replyText = `${row.reply.text || ''}${row.reply.preview || ''}`;
   // 历史回合不订阅全局 running，避免每次启停新任务都重绘整页历史消息。
   const activeRunning = useStore((state) => isLast && state.running);
   const agentCount = Object.keys(row.agents || {}).length;
-  const commentaries = row.commentaries || [];
-  const hasProcess = Boolean(row.thinking) || row.tools.length > 0 || agentCount > 0;
-  /*
-   * 「重新生成」走 /regenerate：后端用上一条用户输入重跑，历史里不会多一条重复的用户消息。
-   * 只在最后一轮、且没有任务在跑时给入口，避免对中间轮次重放出错乱的历史。
-   */
-  const canRegenerate = isLast && !activeRunning && !row.reply.live && Boolean(replyText);
-  // Codex 式元信息行：作者留在头部，复制/重新生成与时间一起放到正文下面。
-  const replyAt = row.stats?.finishedAt || row.stats?.startedAt;
-  const replyTime = formatTime(replyAt);
   return (
     <div className={`turn-shell${row.reply.live || (isLast && activeRunning) ? ' is-live' : ''}`} data-row-key={row.key} data-run={row.runIds?.join(',') || undefined}>
-      {commentaries.length > 0 && (
-        <div className="turn-commentaries">
-          {commentaries.map((note, idx) => (
-            <div key={idx} className="turn-commentary">
-              <MarkdownBody text={note} />
-            </div>
-          ))}
-        </div>
-      )}
-      {hasProcess && (
-        <ErrorBoundary name="运行详情">
-          <TurnProcess thinking={row.thinking} tools={row.tools} agents={row.agents} />
-        </ErrorBoundary>
-      )}
-      {(replyText || row.reply.live) && (
-        <article className={`msg msg-assistant${row.reply.live ? ' is-streaming' : ''}`}>
-          <header className="conversation-reply-head">
-            <span className="who">Pilot</span>
-            {row.reply.live && <span className="conversation-streaming" role="status">
-              <span className="conversation-streaming-dot" aria-hidden="true" />正在输出
-            </span>}
-          </header>
-          {replyText && <div className="bubble"><MarkdownBody text={replyText} streaming={row.reply.live} /></div>}
-          {replyText && (
-            <footer className={`conversation-reply-foot${row.reply.live ? ' is-placeholder' : ''}`} aria-hidden={row.reply.live || undefined}>
-              {!row.reply.live && (
-                <>
-                  <CopyControl text={replyText} label="复制这条回复" />
-                  {canRegenerate && <IconButton className="message-action" size="sm" variant="ghost"
-                    label="重新生成" icon={<Icon name="refresh" />} onClick={() => useStore.getState().regenerate()} />}
-                  {replyTime && <span className="conversation-reply-time">{replyTime}</span>}
-                </>
-              )}
-            </footer>
-          )}
-        </article>
-      )}
+      <AssistantTurnBlocks row={row} isLast={isLast} activeRunning={activeRunning} />
       <TurnStats stats={row.stats} reports={row.requests} agentCount={agentCount} />
     </div>
   );
-});
-
-/**
- * 复制按钮：图标点一下变对勾、1.4 秒后复原（旧版 copyControl 的手感）。
- * 剪贴板写入走 lib/clipboard 的双通道，内嵌 webview 里也能复制上。
- */
-const CopyControl = memo(function CopyControl({ text, label }: { text: string; label: string }) {
-  const [done, setDone] = useState(false);
-  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  useEffect(() => () => clearTimeout(timer.current), []);
-  async function copy() {
-    const ok = await writeClipboard(text);
-    if (!ok) {
-      useStore.getState().showNotice('复制失败，请手动选择文本');
-      return;
-    }
-    setDone(true);
-    clearTimeout(timer.current);
-    timer.current = setTimeout(() => setDone(false), 1400);
-  }
-  return <IconButton className={'copy-control message-action' + (done ? ' is-done' : '')}
-    label={done ? '已复制回复' : label} size="sm" variant="ghost" icon={<Icon name={done ? 'check' : 'copy'} />} onClick={copy} />;
 });
 
 const TurnStats = memo(function TurnStats({ stats, reports, agentCount }: { stats: RunUsage | null; reports?: RequestReport[]; agentCount: number }) {

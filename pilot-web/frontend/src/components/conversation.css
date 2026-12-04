@@ -359,9 +359,37 @@ html[data-theme] .conversation-thread .turn-commentaries {
   gap: 6px;
 }
 html[data-theme] .conversation-thread .turn-commentary {
-  padding: 2px 0 2px 12px;
+  position: relative;
+  padding: 2px 64px 2px 12px;
   border-inline-start: 2px solid color-mix(in srgb, var(--ink) 14%, transparent);
+  border-radius: 4px;
   color: var(--ink-2);
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+html[data-theme] .conversation-thread .turn-commentary .block-micro-actions {
+  position: absolute;
+  top: 0;
+  inset-inline-end: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+}
+html[data-theme] .conversation-thread .turn-commentary:hover .block-micro-actions,
+html[data-theme] .conversation-thread .turn-commentary:focus-within .block-micro-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+html[data-theme] .conversation-thread .assistant-text-block + .assistant-text-block {
+  margin-top: 12px;
+}
+html[data-theme] .conversation-thread [data-block-id].is-navigation-target {
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent);
+  transition: background-color 0.28s ease, box-shadow 0.28s ease;
 }
 html[data-theme] .conversation-thread .turn-commentary .bubble-md {
   max-width: 74ch;
