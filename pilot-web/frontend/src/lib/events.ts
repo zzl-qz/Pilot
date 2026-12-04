@@ -14,7 +14,7 @@ import type { ResultRow, ThreadRow } from '../types/thread.js';
  * <p>它们没有落库序号，推进游标会让之后的正式事件因「序号更小」被当成重复丢掉；
  * 但它们又必须参与渲染（流式输出就靠它们），所以「应用」与「推进游标」要分开判断。
  */
-const EPHEMERAL_EVENTS = new Set(['assistant.preview', 'assistant.reasoning']);
+const EPHEMERAL_EVENTS = new Set(['assistant.preview', 'assistant.reasoning', 'assistant.block.preview']);
 
 export function isEphemeral(type: string) {
   return EPHEMERAL_EVENTS.has(type);

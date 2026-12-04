@@ -1,3 +1,6 @@
+import type { ThreadRow } from '../types/thread.js';
+import { resolveTurnBlocks } from './assistant-blocks.js';
+
 /**
  * 把一次对话导出成 Markdown，方便归档、贴进 issue 或交给同事。
  * messages: [{ role: 'user' | 'assistant' | 'tools', text, summary }]
@@ -28,6 +31,41 @@ export function buildTranscript({ title, workspace, exportedAt, messages }: { ti
     lines.push('## 对话', '', ...bodyLines);
   }
   return redact(lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd()) + '\n';
+}
+
+/** 按块序列导出线程 Markdown，与服务端 SessionExport 的块结构顺序保持一致。 */
+export function buildThreadTranscript({ title, workspace, exportedAt, rows }: {
+  title?: string;
+  workspace?: string;
+  exportedAt?: string;
+  rows: readonly ThreadRow[];
+}) {
+  const messages: { role: string; text?: string; summary?: string }[] = [];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    if (row.type === 'user') {
+      messages.push({ role: 'user', text: row.text });
+      continue;
+    }
+    if (row.type !== 'turn') continue;
+    const blocks = resolveTurnBlocks(row);
+    const pendingTools: string[] = [];
+    const flushTools = () => {
+      if (!pendingTools.length) return;
+      messages.push({ role: 'tools', summary: pendingTools.join('；') });
+      pendingTools.length = 0;
+    };
+    for (const block of blocks) {
+      if (block.kind === 'tool' && block.toolCall && !block.toolCall.agentId) {
+        const args = block.toolCall.args ? ` ${block.toolCall.args.replace(/\r?\n/g, ' ').trim()}` : '';
+        pendingTools.push(`${block.toolCall.name}${args}`);
+      } else if (block.kind === 'text' && block.text?.trim()) {
+        flushTools();
+        messages.push({ role: 'assistant', text: block.text });
+      }
+    }
+    flushTools();
+  }
+  return buildTranscript({ title, workspace, exportedAt, messages });
 }
 
 function safeBody(text: string, limit: number) {

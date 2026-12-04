@@ -385,7 +385,7 @@ export function createSessionStreams(
       reconnectTimer = undefined;
       streamPaused = false;
       const revision = get().historyRevision;
-      const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events?after=${cursor}${revision == null ? '' : `&revision=${revision}`}&protocol=2`);
+      const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events?after=${cursor}${revision == null ? '' : `&revision=${revision}`}&protocol=3`);
       eventSource = source;
       const current = () => eventSource === source && get().sessionId === sessionId;
       const handle = (message: MessageEvent<string>) => {
@@ -421,7 +421,8 @@ export function createSessionStreams(
           if (control.sessionId !== sessionId || !snapshot || snapshot.historyRevision !== get().historyRevision
               || !Number.isSafeInteger(snapshot.baseSequence) || !Number.isSafeInteger(snapshot.previewOffset)
               || snapshot.previewOffset < 0 || typeof snapshot.previewId !== 'string' || typeof snapshot.runId !== 'string'
-              || typeof snapshot.text !== 'string' || typeof snapshot.reasoning !== 'string' || typeof snapshot.complete !== 'boolean') {
+              || typeof snapshot.text !== 'string' || typeof snapshot.reasoning !== 'string' || typeof snapshot.complete !== 'boolean'
+              || (snapshot.blocks != null && !Array.isArray(snapshot.blocks))) {
             throw new Error('临时输出状态无效');
           }
           get().flushEvents();

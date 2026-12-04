@@ -63,6 +63,57 @@ export interface ArtifactManifest {
   createdAt: string;
 }
 
+/** AssistantBlockKind / AssistantBlockPhase / AssistantBlockToolCall / AssistantBlock */
+export type AssistantBlockKind = 'text' | 'reasoning' | 'tool';
+export type AssistantBlockPhase = 'commentary' | 'final';
+
+export interface AssistantBlockToolCall {
+  callId: string;
+  name: string;
+  args: string;
+  status: string;
+  body?: string;
+  meta?: string;
+  agentId?: string | null;
+}
+
+export interface AssistantBlockSnapshot {
+  blockId: string;
+  ordinal: number;
+  kind: AssistantBlockKind;
+  revision: number;
+  settled: boolean;
+  aborted?: boolean;
+  phase?: AssistantBlockPhase | null;
+  text?: string;
+  toolCall?: AssistantBlockToolCall | null;
+  provenance?: 'streamed' | 'reconstructed';
+}
+
+export interface AssistantBlockEvent {
+  blockId: string;
+  ordinal: number;
+  kind: AssistantBlockKind;
+  revision: number;
+  delta?: string;
+  text?: string;
+  toolCall?: AssistantBlockToolCall | null;
+  settled: boolean;
+  aborted?: boolean;
+  phase?: AssistantBlockPhase | null;
+}
+
+export interface AssistantBlockPreview {
+  blockId: string;
+  ordinal: number;
+  kind: AssistantBlockKind;
+  revision: number;
+  delta?: string;
+  toolCall?: AssistantBlockToolCall | null;
+  reset?: boolean;
+  phase?: AssistantBlockPhase | null;
+}
+
 /** AssistantDelta.java / AssistantDelta */
 export interface AssistantDelta {
   text: string;
@@ -519,6 +570,7 @@ export interface MessageLibraryBookmark {
   title: string;
   preview: string;
   key: string;
+  blockId?: string | null;
 }
 
 /** MessageLibrary.java / Hit */
@@ -530,6 +582,7 @@ export interface MessageLibraryHit {
   role: string;
   text: string;
   bookmarked: boolean;
+  blockId?: string | null;
 }
 
 /** MessageLibrary.java / ImportResult */

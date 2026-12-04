@@ -162,6 +162,8 @@ export const api = {
   bookmarks: (session: string) => apiJson<ApiResults['bookmarks']>(`/api/library/${encodeURIComponent(session)}/bookmarks`),
   saveBookmark: (session: string, sequence: number) => apiJson<ApiResults['saveBookmark']>(`/api/library/${encodeURIComponent(session)}/bookmarks/${sequence}`, { method: 'PUT' }),
   deleteBookmark: (session: string, sequence: number) => apiJson<ApiResults['deleteBookmark']>(`/api/library/${encodeURIComponent(session)}/bookmarks/${sequence}`, { method: 'DELETE' }),
+  saveBlockBookmark: (session: string, blockId: string) => apiJson<ApiResults['saveBookmark']>(`/api/library/${encodeURIComponent(session)}/bookmarks/blocks/${encodeURIComponent(blockId)}`, { method: 'PUT' }),
+  deleteBlockBookmark: (session: string, blockId: string) => apiJson<ApiResults['deleteBookmark']>(`/api/library/${encodeURIComponent(session)}/bookmarks/blocks/${encodeURIComponent(blockId)}`, { method: 'DELETE' }),
   importBookmarks: (session: string, sequences: number[]) => apiJson<ApiResults['importBookmarks']>(`/api/library/${encodeURIComponent(session)}/bookmarks/import`, jsonBody('POST', { sequences })),
   /** 会话想法：只是用户自己的记事，保存与修改都不会发送消息或进入执行队列。 */
   notes: (session: string) => apiJson<ApiResults['notes']>(`${sessionBase(session)}/notes`),

@@ -19,6 +19,14 @@ import {
   trimHistoryWindowAtRows
 } from './lib/history.js';
 import { classifyRunFailure, isEphemeral, isRunEnd, planProgressLabel, type RUN_END_EVENTS } from './lib/events.js';
+import {
+  applyBlockEvent,
+  applyBlockPreview,
+  applyLiveBlockSnapshot,
+  mergeTurnBlocks,
+  settleTurnBlocks,
+  syncDerivedTurnFields
+} from './lib/assistant-blocks.js';
 import { eventTimestamp, parseAsk, parseTimestamp, toolArgsText, toolLabel } from './lib/tool-meta.js';
 import { shortAgentId } from './lib/agents.js';
 import { preview, estimateTokens, sameUserInput } from './thread-utils.js';
@@ -163,6 +171,7 @@ function settleTurn(turn: TurnRow, finishedAt: number) {
     turn.thinking.live = false;
     turn.thinking.finishedAt = turn.thinking.finishedAt || finishedAt;
   }
+  settleTurnBlocks(turn, finishedAt, false);
 }
 
 /** 会话已经不在跑：每一段里还转着的工具、思考和用量都停在结束时刻，不再用「现在」继续加秒。 */
@@ -220,6 +229,9 @@ function settleRun(draft: ReducerState, event: EventMetadata) {
     if (turn.thinking?.live) {
       turn.thinking.live = false;
       turn.thinking.finishedAt = finishedAt;
+    }
+    if ((event as { type?: string }).type === 'run.cancelled') {
+      settleTurnBlocks(turn, finishedAt, true);
     }
     turn.end = event.sequence;
   }
@@ -443,22 +455,27 @@ export function restoreLiveOutput(draft: ReducerState, snapshot: LiveOutput) {
   if (snapshot.runId && draft.runId && snapshot.runId !== draft.runId) throw new Error('临时输出运行不匹配');
   const startedAt = parseTimestamp(snapshot.reasoningStartedAt);
   const finishedAt = parseTimestamp(snapshot.reasoningFinishedAt);
-  const turn = openTurn(draft) || (snapshot.text || snapshot.reasoning || startedAt != null ? ensureTurn(draft) : null);
+  const hasBlocks = Array.isArray(snapshot.blocks) && snapshot.blocks.length > 0;
+  const turn = openTurn(draft) || (snapshot.text || snapshot.reasoning || hasBlocks || startedAt != null ? ensureTurn(draft, snapshot.runId) : null);
   if (turn) {
-    turn.reply.preview = snapshot.text;
-    if (snapshot.text) turn.reply.live = true;
-    replaceReasoning(turn, snapshot.reasoning);
+    if (hasBlocks) {
+      applyLiveBlockSnapshot(turn, snapshot.blocks, { runId: snapshot.runId, timestamp: startedAt ?? Date.now() });
+    } else if (!turn.hasNativeBlocks) {
+      turn.reply.preview = snapshot.text;
+      if (snapshot.text) turn.reply.live = true;
+      replaceReasoning(turn, snapshot.reasoning);
+    }
     if (startedAt != null) {
       turn.thinking ??= { text: '', live: true, action: '' };
       turn.thinking.startedAt = turn.thinking.startedAt == null ? startedAt : Math.min(turn.thinking.startedAt, startedAt);
       turn.thinking.finishedAt = finishedAt ?? null;
       turn.thinking.live = finishedAt == null;
       turn.thinking.action = '';
-    } else if (turn.thinking && snapshot.text) {
+    } else if (turn.thinking && (snapshot.text || turn.reply.preview)) {
       // 旧服务端没有计时元数据：仍能判断正文已经开始，但不伪造思考时长。
       turn.thinking.live = false;
     }
-    draft.liveOutputTokens = estimateTokens(turn.reply.text + snapshot.text);
+    draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
   }
   draft.thread.previewId = snapshot.previewId;
   draft.thread.previewOffset = snapshot.previewOffset;
@@ -607,11 +624,39 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       break;
     }
 
+    case 'assistant.block.preview': {
+      const turn = ensureTurn(draft, event.runId);
+      applyBlockPreview(turn, event.payload, {
+        runId: event.runId,
+        sequence: event.sequence,
+        timestamp: eventTimestamp(event)
+      });
+      draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
+      if (event.payload?.kind === 'text' && event.payload?.delta) settleThinking(turn, event);
+      break;
+    }
+
+    case 'assistant.block': {
+      const turn = ensureTurn(draft, event.runId);
+      applyBlockEvent(turn, event.payload, {
+        runId: event.runId,
+        sequence: event.sequence,
+        timestamp: eventTimestamp(event),
+        detailAvailable: event.detailAvailable
+      });
+      draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
+      if (event.payload?.kind === 'text' && !event.payload?.aborted) {
+        settleThinking(turn, event);
+        record(draft, event, { kind: 'run', tone: 'text', status: '增量', title: null, detail: preview(event.payload?.text || event.payload?.delta || '', 160) });
+      }
+      break;
+    }
+
     case 'assistant.preview': {
       // 请求重试或输出被判为逐行复读：上一次尝试的片段作废，既不进正文也不进活动流。
       if (event.payload?.reset) {
         const previous = openTurn(draft);
-        if (previous) {
+        if (previous && !previous.hasNativeBlocks) {
           previous.reply.preview = '';
           draft.liveOutputTokens = estimateTokens(previous.reply.text || '');
         }
@@ -619,6 +664,7 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       }
       // 预览只是「模型还在吐字」，落库的 assistant.delta 才是正文：两段不能都往正文里接。
       const turn = ensureTurn(draft, event.runId);
+      if (turn.hasNativeBlocks) break;
       turn.reply.preview = (turn.reply.preview || '') + (event.payload?.text || '');
       turn.reply.live = true;
       draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
@@ -629,7 +675,14 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
 
     case 'assistant.delta': {
       const turn = ensureTurn(draft, event.runId);
+      if (turn.hasNativeBlocks) {
+        if (turn.thinking) turn.thinking.preview = '';
+        thread.previewId = ''; thread.previewOffset = 0;
+        settleThinking(turn, event);
+        break;
+      }
       turn.reply.text += event.payload?.text || '';
+      turn.replySequence = event.sequence;
       if (turn.thinking) turn.thinking.preview = '';
       thread.previewId = ''; thread.previewOffset = 0;
       turn.reply.preview = '';
@@ -642,11 +695,13 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
 
     case 'assistant.reasoning': {
       const turn = openTurn(draft);
+      if (turn?.hasNativeBlocks) break;
       if (event.payload?.reset) {
         if (turn) replaceReasoning(turn, '');
         break;
       }
       const activeTurn = turn || ensureTurn(draft, event.runId);
+      if (activeTurn.hasNativeBlocks) break;
       const text = event.payload?.text || '';
       if (!text) break;
       if (!activeTurn.thinking) {
@@ -664,13 +719,15 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       const turn = ensureTurn(draft, event.runId);
       // 调工具前那句还在往外吐的「我先去看…」保留为只增不删的过程说明（append-only），
       // 不再清空后塞进折叠思考块，避免气泡凭空消失引发整页高度塌陷。
-      const commentary = `${turn.reply.text || ''}${turn.reply.preview || ''}`.trim();
-      if (turn.reply.live && commentary) {
-        turn.commentaries ??= [];
-        if (turn.commentaries[turn.commentaries.length - 1] !== commentary) {
-          turn.commentaries.push(commentary);
+      if (!turn.hasNativeBlocks) {
+        const commentary = `${turn.reply.text || ''}${turn.reply.preview || ''}`.trim();
+        if (turn.reply.live && commentary) {
+          turn.commentaries ??= [];
+          if (turn.commentaries[turn.commentaries.length - 1] !== commentary) {
+            turn.commentaries.push(commentary);
+          }
+          turn.reply = { text: '', preview: '', live: false, needsBreak: true, breakReason: '', committed: turn.reply.committed };
         }
-        turn.reply = { text: '', preview: '', live: false, needsBreak: true, breakReason: '', committed: turn.reply.committed };
       }
       // 思考块的摘要行显示「思考中 12 秒 · 执行命令」这种当前动作
       if (turn.thinking && turn.thinking.live) {
@@ -1138,7 +1195,8 @@ function mergeSplitTurn(older: TurnRow, newer: TurnRow, keepKey: string): TurnRo
     : (older.stats?.startedAt ?? newer.stats?.startedAt);
   const finishedAt = newer.stats?.finishedAt ?? older.stats?.finishedAt ?? null;
   const stats = newer.stats || older.stats ? { ...(older.stats || {}), ...(newer.stats || {}), startedAt, finishedAt } : null;
-  return {
+  const mergedBlocks = mergeTurnBlocks(older, newer);
+  const merged: TurnRow = {
     ...newer,
     key: keepKey,
     start: Math.min(older.start, newer.start),
@@ -1149,10 +1207,14 @@ function mergeSplitTurn(older: TurnRow, newer: TurnRow, keepKey: string): TurnRo
     thinking,
     commentaries,
     reply: { ...newer.reply, text: replyText },
+    replySequence: newer.replySequence ?? older.replySequence,
+    ...mergedBlocks,
     stats,
     agents: { ...(older.agents || {}), ...(newer.agents || {}) },
     requests: requests.length ? requests : undefined
   };
+  if (merged.hasNativeBlocks) syncDerivedTurnFields(merged);
+  return merged;
 }
 
 function replayHistoryEvents(draft: ReducerState, events: EventEnvelope[]): ThreadRow[] {

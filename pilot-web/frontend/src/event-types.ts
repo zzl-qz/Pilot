@@ -7,6 +7,8 @@ export const EVENT_TYPES = [
   'assistant.delta',
   'assistant.preview',
   'assistant.reasoning',
+  'assistant.block',
+  'assistant.block.preview',
   'context.compacted',
   'plan.updated',
   'run.steered',

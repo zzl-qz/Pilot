@@ -1,4 +1,5 @@
 import type { CompactionRow, PlanRow, RunUsage, ThreadRow, TurnRow } from '../types/thread.js';
+import { hasVisibleReplyBlock, mergeTurnBlocks, syncDerivedTurnFields } from './assistant-blocks.js';
 
 export interface CompactionGroupRow {
   type: 'compaction-group';
@@ -16,7 +17,7 @@ export interface ThreadDisplayModel {
 }
 
 function hasVisibleReply(turn: TurnRow): boolean {
-  return Boolean((turn.reply?.text || '').trim() || (turn.reply?.preview || '').trim() || turn.reply?.live);
+  return hasVisibleReplyBlock(turn);
 }
 
 /**
@@ -57,7 +58,8 @@ function mergeTurns(base: TurnRow, next: TurnRow): TurnRow {
   for (const note of next.commentaries || []) {
     if (note && mergedCommentaries[mergedCommentaries.length - 1] !== note) mergedCommentaries.push(note);
   }
-  return {
+  const mergedBlocks = mergeTurnBlocks(base, next);
+  const merged: TurnRow = {
     ...next,
     key: base.key,
     start: Math.min(base.start, next.start),
@@ -67,10 +69,14 @@ function mergeTurns(base: TurnRow, next: TurnRow): TurnRow {
     toolIndex: { ...(base.toolIndex || {}), ...(next.toolIndex || {}) },
     thinking: next.thinking || base.thinking,
     commentaries: mergedCommentaries.length ? mergedCommentaries : undefined,
+    replySequence: next.replySequence ?? base.replySequence,
+    ...mergedBlocks,
     agents: { ...(base.agents || {}), ...(next.agents || {}) },
     requests: mergedRequests.length ? mergedRequests : undefined,
     stats: mergeStats(base.stats, next.stats)
   };
+  if (merged.hasNativeBlocks) syncDerivedTurnFields(merged);
+  return merged;
 }
 
 /**
