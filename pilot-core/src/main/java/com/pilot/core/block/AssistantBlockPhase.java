@@ -1,0 +1,32 @@
+package com.pilot.core.block;
+
+import com.fasterxml.jackson.annotation.JsonCreator;
+import com.fasterxml.jackson.annotation.JsonValue;
+
+/** 正文块在回合中的语义阶段：工具调用前的过程说明，或最终答复。 */
+public enum AssistantBlockPhase {
+    COMMENTARY("commentary"), FINAL("final");
+
+    private final String wireName;
+
+    AssistantBlockPhase(String wireName) {
+        this.wireName = wireName;
+    }
+
+    @JsonValue
+    public String wireName() {
+        return wireName;
+    }
+
+    @JsonCreator
+    public static AssistantBlockPhase fromWire(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        return switch (raw.strip().toLowerCase()) {
+            case "commentary" -> COMMENTARY;
+            case "final" -> FINAL;
+            default -> throw new IllegalArgumentException("unsupported assistant block phase: " + raw);
+        };
+    }
+}

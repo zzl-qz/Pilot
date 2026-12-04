@@ -9,10 +9,14 @@ public enum EventType {
     /** 只推给当前界面，不落库。刷新之后以落库的 assistant.delta 为准。 */
     ASSISTANT_PREVIEW("assistant.preview"),
     /** 模型推理增量。和预览一样只推给当前界面，不写入会话历史。 */
-    ASSISTANT_REASONING("assistant.reasoning"), CONTEXT_COMPACTED("context.compacted"), PLAN_UPDATED("plan.updated"),
-    RUN_STEERED("run.steered"), RUN_CONTINUED("run.continued"), RUN_RETRYING("run.retrying"),
-    SUBAGENT_STARTED("subagent.started"), SUBAGENT_FINISHED("subagent.finished"), TASK_UPDATED("task.updated"),
-    MULTI_AGENT_BUDGET_UPDATED("multi.budget"), SANDBOX_DIFF("sandbox.diff"),
+    ASSISTANT_REASONING("assistant.reasoning"),
+    /** 协议 v2 持久化助手消息块（定稿全文、工具块或作废审计）。 */
+    ASSISTANT_BLOCK("assistant.block"),
+    /** 协议 v2 临时助手消息块增量，不落库，用于实时打字与断线恢复快照。 */
+    ASSISTANT_BLOCK_PREVIEW("assistant.block.preview"), CONTEXT_COMPACTED("context.compacted"),
+    PLAN_UPDATED("plan.updated"), RUN_STEERED("run.steered"), RUN_CONTINUED("run.continued"),
+    RUN_RETRYING("run.retrying"), SUBAGENT_STARTED("subagent.started"), SUBAGENT_FINISHED("subagent.finished"),
+    TASK_UPDATED("task.updated"), MULTI_AGENT_BUDGET_UPDATED("multi.budget"), SANDBOX_DIFF("sandbox.diff"),
     ARBITRATION_REQUIRED("arbitration.required"), ARBITRATION_RESOLVED("arbitration.resolved"),
     TOOL_STARTED("tool.started"), APPROVAL_REQUIRED("approval.required"), APPROVAL_RESOLVED("approval.resolved"),
     TOOL_COMPLETED("tool.completed"), RUN_FAILED("run.failed"), RUN_CANCELLED("run.cancelled"),
@@ -28,5 +32,10 @@ public enum EventType {
 
     public String wireName() {
         return wireName;
+    }
+
+    /** 是否为不落库的临时实时预览事件。 */
+    public boolean ephemeral() {
+        return this == ASSISTANT_PREVIEW || this == ASSISTANT_REASONING || this == ASSISTANT_BLOCK_PREVIEW;
     }
 }
