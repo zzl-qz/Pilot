@@ -509,3 +509,44 @@ node scripts/loc-report.mjs               # P0 新增
 - 零引用类型：主源码内按类型名全文检索，排除声明所在文件后计数为 0 记为候选；`@RestController`、`@Component` 等入口需人工判定。
 - 无引用接口：在 `pilot-web/frontend/src` 内除声明文件外检索符号名。
 - 存量坏味道：`node scripts/quality-gate.mjs --all --ts-only`。
+
+---
+
+## 附录 D：P0–P7 落地实测记录与验收快照
+
+### D.1 分阶段落地与提交清单
+
+| 阶段 | 提交 | 关键落地内容 |
+| --- | --- | --- |
+| P0 | `64875488` | `scripts/loc-report.mjs`、`config/quality/rules.json`、`scripts/quality-gate.mjs` 三条棘轮门禁（`duplicate-block` / `large-file-growth` / `orphan-ts-interface`）与 `evaluation/refactor-baseline/metrics.json` 基线 |
+| P1 | `7c220bcf` | 新增零业务依赖 `pilot-kit` 模块、`test-jar` 共享夹具（`FixedClock`/`SseFixtureServer`/`SseFixtureRecorder`/`ScriptedModel`/`FakeTool`/`EventAssert`）、三家协议 15 份离线 SSE 录放基线与 `PackageDependencyTest` 架构门禁（`kit ↛ core/server`） |
+| P2 | `b80fa96f` | `kit-schema` 反射引擎（`Param`/`TypeMapper`/`SchemaGen`/`TsEmitter`）、`config/schema-types.json` 与 `scripts/gen-schema.mjs` 单源生成；`types/server.ts` 从 **1,985 行 → 8 行**，无引用接口 **51 → 0** |
+| P3 | `69a22825` | `kit-provider` 统一传输层与中间件链（`SseReader`/`WireClient`/`WireAdapter`/`WireMiddleware`）、三家客户端收敛到共享流式支撑 `ProviderStreamSupport`，并落地 **139 行** `GeminiGenerateContentAdapter` 第四家协议 POC（低于 ≤150 行目标） |
+| P4 | `e9a82fc7` | `kit-tool`（`TypedTool`/`ArgsBinder`）+ `pilot-core` `BoundTool<T>` + `GitReadTool<T>`，完成 **25 个**真实核心/服务工具迁移，自动同步生成 `tools.generated.ts` 供 `tool-meta.ts` 消费 |
+| P5 | `a54a5687` | `kit-wire` JSON-RPC 2.0 内核与 `/api/rpc`（特性开关保护，零 REST URL 破坏），扩展单源生成 **8 份**多语言产物：`openapi.json`（**257 条路径**）、Kotlin `WireTypes.generated.kt`（已接入 `pilot-mobile` 并通过 Gradle 单测）、TypeScript SDK 与 Python SDK |
+| P6 | `f7fc32ca` | `kit-ext` 跨进程 stdio JSON-RPC 插件宿主（`PluginHost`/`PluginProcess`/`PluginManifest`）与 `ExternalPluginTool`（注册契约 `ext.plugin_host@1`），附可运行的 Node.js（`examples/plugins/hello-ts`）与 Python 3（`examples/plugins/hello-py`）热加载示例插件，通过崩溃/超时/越权隔离测试 |
+| P7a | `d996b68e` | 桌面三平台启动脚本自动挂载 `pilot-server.jsa` AppCDS 缓存、跨平台统一启动 shim `scripts/pilot-launch.mjs` 与 `scripts/startup-bench.mjs` 启动基准 |
+| P7b | `086dac9e` | 合并 `SessionCoordinationService.claim / claimOrRenew` 重复占锁逻辑、清理 `AgentLoop`/`CompletionGate` 零调用 `projectConstraints` 死管道、收敛 `store.ts` 5 个分散并发加载序列守卫为 `beginSessionLoad` |
+
+### D.2 基线 vs 终态实测度量（`evaluation/refactor-final/metrics.json`）
+
+| 指标 | P0 基线 | P7 终态 | 变化 |
+| --- | ---: | ---: | --- |
+| 总手写代码 `L_hand` | 178,218 行（879 文件） | **178,107 行**（908 文件） | -111 行（新建 `pilot-kit` +2,202 行，同时在业务/前端消除约 2,313 行手写胶水与重复实现） |
+| 单源生成产物 | 0 文件 | **8 文件**（模块内 4 份 / 2,250 行 + `schema/` 与 `sdk/` 4 份） | TS / JSON Schema / OpenAPI 3.1 / Kotlin / Python 四语言同源 |
+| `types/server.ts` 手写行数 | 1,985 行 | **8 行** | **-1,977 行（-99.6%）** |
+| `types/server.ts` 无引用接口 | 51 个 | **0 个** | **-51（100% 清零）** |
+| Java 6 行滑窗重复块 | 175 块（1,231 行） | **125 块（999 行）** | **-50 块 / -232 行（-28.6%）** |
+| 新增第 4 家 Provider 行数 | 584–883 行/家 | **139 行**（`GeminiGenerateContentAdapter`） | 达到 ≤150 行目标 |
+| 已迁移声明式 `BoundTool<T>` | 0 个 | **25 个**（18 core + 7 server） | 其余高复杂度工具可按同模式渐进迁移 |
+| OpenAPI 3.1 自动覆盖路径 | 0 条 | **257 条**（含 `/api/rpc`） | `gen-schema.mjs --check` 防漂移 |
+| 测试代码规模 | 90,000+ 行 | **566 文件 / 93,000 行**（测试:源码 = 0.522） | 覆盖单元、SSE 录放、对抗隔离与多语言编译校验 |
+
+### D.3 启动性能实测与热点发现（`evaluation/refactor-p7/startup-metrics.json`）
+
+- **测试环境**：macOS arm64（Apple Silicon），OpenJDK 25，隔离外网运行时拉取（`--pilot.runtime.provision=false --pilot.browser.enabled=false --pilot.web-search.local-enabled=false`），每模式 3 次冷启动采样：
+  - Fat JAR 启动至 `/api/health` 就绪中位数：**2,458 ms**（`[2734, 2458, 2158]`）
+  - Spring Boot 解压 + AppCDS（`pilot-server.jsa` 47 MiB，训练耗时 3,109 ms）就绪中位数：**1,495 ms**（`[1461, 1495, 1503]`）
+  - **实测提速：-963 ms（-39.2%）**
+- **实测发现的后续大热点**：首次使用空白 `PILOT_DATA_DIR` 启动时，`BundledRuntime.start()` 在 `SmartLifecycle(Integer.MIN_VALUE)` 阶段同步执行 `curl` 下载便携 Python 运行时，会阻塞 Tomcat 监听约 19–20 s。本次未擅自改动其默认同步语义；后续将其改为后台异步预热即可把冷环境首启也收敛到 1.5 s 级别。
+- **关于 CSS 与剩余业务模块**：全量选择器审计确认 `styles.css` 与 `conversation.css` 绝大多数规则通过静态类名、动态模板类名（`ft-*`/`is-*`/`tone-*`）及主题 token 处于活跃使用状态，仅 1 处单行被覆盖规则；遵循第 2.4 节红线未做破坏性硬删。剩余业务工具迁移与 REST 控制器向 RPC 渐进收缩可沿 P4/P5 基础设施持续推进。
