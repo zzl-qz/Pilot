@@ -8,6 +8,7 @@ import java.util.Objects;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -17,7 +18,7 @@ import tools.jackson.databind.ObjectMapper;
  * 通过 {@code ToolRegistry.registerDeferred} 按需暴露，权限与结果定界完全复用 {@link McpCallTool}。
  */
 public final class McpNativeToolAdapter implements Tool {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Jsons.mapper();
 
     private final McpManager manager;
     private final Path workspace;

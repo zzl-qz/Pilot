@@ -24,6 +24,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -45,7 +46,7 @@ import tools.jackson.databind.ObjectMapper;
  * 用户通过界面记住的工作区放行规则保存在用户目录 {@code ~/.pilot/workspace-allow.json} 中并按工作区隔离。
  */
 public final class PermissionRules {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final Logger LOG = LoggerFactory.getLogger(PermissionRules.class);
     private static final Object TRUSTED_ALLOW_LOCK = new Object();
     private static final Set<String> POSIX_SHELLS = Set.of("sh", "bash", "zsh", "dash", "ksh", "fish");

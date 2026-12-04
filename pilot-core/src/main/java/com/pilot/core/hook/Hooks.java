@@ -12,9 +12,9 @@ import java.util.Map;
 
 import com.pilot.core.contract.Contracts;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
-import tools.jackson.databind.ObjectMapper;
 
 /**
  * 确定性钩子：与 Claude Code / Codex 一致，把「编辑后自动格式化」「写文件前跑检查」这类
@@ -128,7 +128,6 @@ public final class Hooks {
     }
 
     private static final int MAX_OUTPUT_CHARS = 8_000;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
 
     private final Map<Event, List<Command>> specs;
     /** 因契约不满足而没有加载的钩子组；只用于诊断与升级前预览，不参与执行。 */
@@ -165,7 +164,7 @@ public final class Hooks {
         }
         Map<?, ?> root;
         try {
-            root = MAPPER.readValue(Files.readAllBytes(file), Map.class);
+            root = Jsons.readMapFile(file);
         } catch (IOException | RuntimeException e) {
             skipped.add(new Skipped("配置文件", "读取配置失败 " + file + "：" + e.getMessage()));
             return;
@@ -209,9 +208,9 @@ public final class Hooks {
             if (!(item instanceof Map<?, ?> group)) {
                 continue;
             }
-            String matcher = text(group.get("matcher"));
-            long timeout = number(group.get("timeoutSeconds"));
-            boolean block = Boolean.parseBoolean(text(group.get("blockOnFailure")));
+            String matcher = Jsons.asText(group.get("matcher"));
+            long timeout = Jsons.asLong(group.get("timeoutSeconds"), 0);
+            boolean block = Boolean.parseBoolean(Jsons.asText(group.get("blockOnFailure")));
             // 契约声明：这一组钩子依赖哪些能力。缺必需契约时整组不加载，并记下原因，
             // 而不是让它悄悄不触发——钩子失效本来就不报错，再静默跳过就根本查不出来。
             List<String> requires = contractRefs(group.get("requires"));
@@ -224,14 +223,14 @@ public final class Hooks {
             if (group.get("hooks") instanceof List<?> nested) {
                 for (Object hook : nested) {
                     if (hook instanceof Map<?, ?> entry) {
-                        String command = text(entry.get("command"));
+                        String command = Jsons.asText(entry.get("command"));
                         if (!command.isBlank()) {
                             specs.add(new Spec(matcher, command, timeout, block));
                         }
                     }
                 }
             }
-            String direct = text(group.get("command"));
+            String direct = Jsons.asText(group.get("command"));
             if (!direct.isBlank()) {
                 specs.add(new Spec(matcher, direct, timeout, block));
             }
@@ -248,28 +247,9 @@ public final class Hooks {
             return list.stream().filter(entry -> entry instanceof String).map(entry -> ((String)entry).strip())
                 .filter(entry -> !entry.isBlank()).toList();
         }
-        String raw = text(value);
+        String raw = Jsons.asText(value);
         return raw.isBlank() ? List.of()
             : Arrays.stream(raw.split("[,，\\s]+")).filter(entry -> !entry.isBlank()).toList();
-    }
-
-    private static String text(Object value) {
-        return value == null ? "" : String.valueOf(value).strip();
-    }
-
-    private static long number(Object value) {
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
-        String raw = text(value);
-        if (raw.isBlank()) {
-            return 0;
-        }
-        try {
-            return Long.parseLong(raw);
-        } catch (NumberFormatException e) {
-            return 0;
-        }
     }
 
     /** 配置只描述命令；执行必须交给当前工具执行器进行权限、审批和隔离检查。 */
@@ -346,7 +326,7 @@ public final class Hooks {
             return Decision.NONE;
         }
         try {
-            JsonNode node = MAPPER.readTree(candidate);
+            JsonNode node = Jsons.readTree(candidate);
             if (node == null || !node.isObject()) {
                 return Decision.NONE;
             }
@@ -363,7 +343,7 @@ public final class Hooks {
             JsonNode inputNode = node.has("updatedInput") ? node.path("updatedInput") : specific.path("updatedInput");
             Map<String, Object> updatedInput = Map.of();
             if (inputNode.isObject()) {
-                Map<String, Object> converted = MAPPER.convertValue(inputNode, Map.class);
+                Map<String, Object> converted = Jsons.mapper().convertValue(inputNode, Map.class);
                 if (converted != null && !converted.isEmpty()) {
                     updatedInput = Map.copyOf(converted);
                 }

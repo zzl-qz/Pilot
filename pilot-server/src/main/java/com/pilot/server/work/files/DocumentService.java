@@ -21,6 +21,7 @@ import com.pilot.core.util.FileNames;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.store.AutomationStore;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.work.products.WorkProductService;
@@ -62,7 +63,7 @@ public class DocumentService {
     public record Download(Path file, String filename, String mediaType) {
     }
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Jsons.mapper();
 
     private final AutomationStore store;
     private final PilotDataDir dataDir;

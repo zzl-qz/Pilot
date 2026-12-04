@@ -10,8 +10,7 @@ import java.util.Map;
 import java.util.function.Predicate;
 
 import com.pilot.core.util.HostOs;
-
-import tools.jackson.databind.ObjectMapper;
+import com.pilot.kit.wire.Jsons;
 
 /**
  * 从仓库根目录的清单发现 lint 命令。只读根上的固定文件，不遍历目录。
@@ -29,7 +28,6 @@ public record ProjectLint(Status status, String command, String source, int time
     private static final int DEFAULT_TIMEOUT_SECONDS = 60;
     private static final int MAX_TIMEOUT_SECONDS = 180;
     private static final int DIGEST_CHARS = 20_000;
-    private static final ObjectMapper MAPPER = new ObjectMapper();
     /**
      * 根目录清单的探测顺序：靠前的优先，命中即用。顺序变化会改变发现结果，
      * 所以表本身是可读的唯一事实源，{@link #fromMarker} 只负责按序取第一条。
@@ -207,16 +205,16 @@ public record ProjectLint(Status status, String command, String source, int time
             return null;
         }
         try {
-            Map<?, ?> json = MAPPER.readValue(Files.readAllBytes(file), Map.class);
-            Object scripts = json.get("scripts");
+            Map<?, ?> json = Jsons.readMapFile(file);
+            Object scripts = json == null ? null : json.get("scripts");
             if (!(scripts instanceof Map<?, ?> map)) {
                 return null;
             }
-            String lint = text(map.get("lint"));
+            String lint = Jsons.asText(map.get("lint"));
             if (!lint.isBlank()) {
                 return new ProjectLint(Status.READY, runner(root) + " {files}", "package.json scripts.lint", timeout);
             }
-            String check = text(map.get("check"));
+            String check = Jsons.asText(map.get("check"));
             if (looksLikeLint(check)) {
                 return new ProjectLint(Status.READY, runner(root, "check") + " {files}", "package.json scripts.check",
                     timeout);
@@ -301,10 +299,10 @@ public record ProjectLint(Status status, String command, String source, int time
             return "";
         }
         try {
-            Map<?, ?> json = MAPPER.readValue(Files.readAllBytes(file), Map.class);
-            Object scripts = json.get("scripts");
+            Map<?, ?> json = Jsons.readMapFile(file);
+            Object scripts = json == null ? null : json.get("scripts");
             if (scripts instanceof Map<?, ?> map) {
-                return text(map.get(name));
+                return Jsons.asText(map.get(name));
             }
         } catch (IOException | RuntimeException ignored) {
             return "";
@@ -329,35 +327,17 @@ public record ProjectLint(Status status, String command, String source, int time
             return Settings.ABSENT;
         }
         try {
-            Map<?, ?> root = MAPPER.readValue(Files.readAllBytes(file), Map.class);
+            Map<?, ?> root = Jsons.readMapFile(file);
             Object quality = root == null ? null : root.get("quality");
             if (!(quality instanceof Map<?, ?> map)) {
                 return Settings.ABSENT;
             }
-            boolean disabled = "false".equalsIgnoreCase(text(map.get("enabled")));
-            int timeout = (int)number(map.get("timeoutSeconds"));
-            return new Settings(disabled, text(map.get("command")), timeout < 1 ? DEFAULT_TIMEOUT_SECONDS : timeout);
+            boolean disabled = "false".equalsIgnoreCase(Jsons.asText(map.get("enabled")));
+            int timeout = (int)Jsons.asLong(map.get("timeoutSeconds"), 0);
+            return new Settings(disabled, Jsons.asText(map.get("command")),
+                timeout < 1 ? DEFAULT_TIMEOUT_SECONDS : timeout);
         } catch (IOException | RuntimeException ignored) {
             return Settings.ABSENT;
-        }
-    }
-
-    private static String text(Object value) {
-        return value == null ? "" : String.valueOf(value).strip();
-    }
-
-    private static long number(Object value) {
-        if (value instanceof Number number) {
-            return number.longValue();
-        }
-        String raw = text(value);
-        if (raw.isBlank()) {
-            return 0;
-        }
-        try {
-            return Long.parseLong(raw);
-        } catch (NumberFormatException e) {
-            return 0;
         }
     }
 

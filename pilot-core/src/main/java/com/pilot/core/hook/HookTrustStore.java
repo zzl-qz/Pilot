@@ -12,6 +12,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 import com.pilot.core.util.FileTrees;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -21,7 +22,7 @@ import tools.jackson.databind.ObjectMapper;
  * 均未发生变化时免去每次触发重复弹窗；一旦配置文件被改动，指纹随之改变并立即退回逐次审批。
  */
 public final class HookTrustStore {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Jsons.mapper();
     private final Path file;
     private final Map<String, Set<String>> trustedByWorkspace = new ConcurrentHashMap<>();
 

@@ -36,6 +36,7 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.RealPaths;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;
@@ -69,7 +70,7 @@ public final class MemoryStore {
     private static final Pattern LEGACY_DATE_TAG = Pattern.compile("^\\[(\\d{4}-\\d{2}-\\d{2})]\\s*");
     private static final Pattern LEGACY_TYPE_TAG =
         Pattern.compile("^\\[(user|feedback|project|reference)]\\s*", Pattern.CASE_INSENSITIVE);
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final TypeReference<List<Draft>> DRAFT_LIST = new TypeReference<>() {};
     private static final String INDEX_HEADER = "# 记忆索引（由 Pilot 维护，需要详情时调用 read_memory）\n";
     private static final ConcurrentHashMap<Path, Object> ROOT_LOCKS = new ConcurrentHashMap<>();

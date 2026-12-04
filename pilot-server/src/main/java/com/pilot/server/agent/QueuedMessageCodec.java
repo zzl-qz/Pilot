@@ -2,10 +2,10 @@ package com.pilot.server.agent;
 
 import java.util.List;
 
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.run.RunStarter.QueuedMessage;
 
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 排队消息在 {@code queued_messages.content} 里的存储格式。
@@ -15,7 +15,7 @@ import tools.jackson.databind.json.JsonMapper;
  */
 final class QueuedMessageCodec {
     private static final String PREFIX = "\u0001pilot-queue-v1\u0001";
-    private static final ObjectMapper MAPPER = JsonMapper.builder().build();
+    private static final ObjectMapper MAPPER = Jsons.mapper();
 
     private QueuedMessageCodec() {
     }

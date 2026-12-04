@@ -11,11 +11,11 @@ import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.browser.BrowserHome;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import lombok.RequiredArgsConstructor;
 
@@ -29,7 +29,7 @@ public final class DesktopViewportReset {
     /** 只连本机的浏览器控制端口，连不上就立刻放弃，不拖慢窗口启动。 */
     private static final Duration CONNECT_TIMEOUT = Duration.ofMillis(300);
     private static final Duration REQUEST_TIMEOUT = Duration.ofMillis(400);
-    private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final ObjectMapper JSON = Jsons.mapper();
 
     private final HttpClient client = HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).build();
     private final BrowserHome browserHome;

@@ -12,13 +12,14 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ToolOutputArchiveReference;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** 压缩元数据由程序维护；用户原文及证据引用不交给摘要模型重写。 */
 final class ContextPins {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Jsons.mapper();
     private static final String MARKER = "\n<pilot_context_metadata>";
     private static final String END = "</pilot_context_metadata>";
     private static final String HANDOFF_PREFIX = "[上下文交接摘要";

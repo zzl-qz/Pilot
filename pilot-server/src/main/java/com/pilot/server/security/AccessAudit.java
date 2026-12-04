@@ -9,10 +9,10 @@ import java.time.Instant;
 
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;
-import tools.jackson.databind.json.JsonMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -25,7 +25,7 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 @Slf4j
 public class AccessAudit {
-    private static final ObjectMapper JSON = JsonMapper.builder().build();
+    private static final ObjectMapper JSON = Jsons.mapper();
 
     private record Entry(String at, String remote, String method, String path, int status, String reason,
         boolean token) {

@@ -12,12 +12,13 @@ import java.util.function.Consumer;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
 
 /** 覆盖主调用、压缩、子代理和失败尝试的统一记账边界。 */
 public final class MeteredModelClient extends DelegatingModelClient {
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Jsons.mapper();
     private final String group;
     private final String purpose;
     private final List<ContextComposition.Source> sources;

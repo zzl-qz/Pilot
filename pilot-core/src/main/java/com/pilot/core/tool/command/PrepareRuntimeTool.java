@@ -17,12 +17,13 @@ import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
 
 /** 在明确批准后准备工作区私有 Python 环境；固定来源/配方，不接受任意安装命令。 */
 public final class PrepareRuntimeTool implements Tool {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final String STATUS_FILE = "status.txt";
     /** 写进状态文件的标记，只给人排查环境问题用，程序不回读。 */
     private static final String STATUS_PREPARING = "PREPARING";

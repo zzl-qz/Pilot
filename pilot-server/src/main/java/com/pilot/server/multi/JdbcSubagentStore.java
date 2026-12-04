@@ -15,6 +15,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.wire.Jsons;
 import com.pilot.server.store.SqliteStore;
 
 import tools.jackson.core.type.TypeReference;
@@ -135,7 +136,7 @@ public final class JdbcSubagentStore {
 
     public JdbcSubagentStore(SqliteStore store, ObjectMapper mapper) {
         this.store = store;
-        this.mapper = mapper == null ? new ObjectMapper() : mapper;
+        this.mapper = mapper == null ? Jsons.mapper() : mapper;
         if (this.store != null) {
             this.store.inTransaction(connection -> {
                 try (Statement statement = connection.createStatement()) {

@@ -19,6 +19,7 @@ import org.apache.pdfbox.text.PDFTextStripper;
 
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -26,7 +27,7 @@ import tools.jackson.databind.ObjectMapper;
 /** PDF：真实生成、逐页渲染与文本读回。中文必须嵌入可用字体，缺字体时明确拒绝。 */
 final class OfficePdf {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Jsons.mapper();
     private static final float LEFT = 50f;
     private static final float RIGHT = 50f;
     private static final float TOP = 790f;

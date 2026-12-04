@@ -10,6 +10,7 @@ import java.util.Map;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolNames;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -22,7 +23,7 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
     }
 
     private static final Map<String, String> LABELS = labels();
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Jsons.mapper();
 
     private static Map<String, String> labels() {
         Map<String, String> map = new LinkedHashMap<>();

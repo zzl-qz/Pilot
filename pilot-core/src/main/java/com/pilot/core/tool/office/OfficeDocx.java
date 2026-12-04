@@ -12,13 +12,15 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.apache.poi.xwpf.usermodel.XWPFParagraph;
 import org.apache.poi.xwpf.usermodel.XWPFRun;
 
+import com.pilot.kit.wire.Jsons;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** Word 文档：真实 OOXML，仅使用 POI XWPF，不依赖本机 Office。 */
 final class OfficeDocx {
 
-    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final ObjectMapper JSON = Jsons.mapper();
 
     private OfficeDocx() {
     }

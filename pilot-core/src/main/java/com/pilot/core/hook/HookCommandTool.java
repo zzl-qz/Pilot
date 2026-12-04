@@ -12,12 +12,13 @@ import com.pilot.core.exec.ExecutionSettings;
 import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.Tool;
+import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
 
 /** 只由执行器内部构造；不注册为模型工具。权限规则使用同一个 run_command 名称。 */
 public final class HookCommandTool implements Tool {
-    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final int MAX_STDIN_RESPONSE_CHARS = 8_000;
 
     private final Hooks.Command command;
