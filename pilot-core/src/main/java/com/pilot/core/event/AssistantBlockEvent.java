@@ -19,16 +19,7 @@ public record AssistantBlockEvent(String blockId, int ordinal, AssistantBlockKin
     AssistantBlockPhase phase) implements SessionEvent {
 
     public AssistantBlockEvent {
-        if (blockId == null || blockId.isBlank()) {
-            throw new IllegalArgumentException("blockId must not be blank");
-        }
-        if (ordinal < 0) {
-            throw new IllegalArgumentException("ordinal must not be negative");
-        }
-        Objects.requireNonNull(kind, "kind must not be null");
-        if (revision < 1) {
-            throw new IllegalArgumentException("revision must start at 1");
-        }
+        AssistantBlock.validateHeader(blockId, ordinal, kind, revision);
         boolean isAborted = Boolean.TRUE.equals(aborted);
         if (kind == AssistantBlockKind.TOOL && !isAborted) {
             Objects.requireNonNull(toolCall, "toolCall must not be null for tool block");

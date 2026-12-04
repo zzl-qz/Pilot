@@ -9,6 +9,7 @@ import java.util.UUID;
 
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.util.Texts;
 import com.pilot.kit.wire.ApiStatus;
 import com.pilot.server.config.EndpointSecurity;
 import com.pilot.server.store.SettingsStore;
@@ -71,7 +72,7 @@ public class ModelProfileStore {
         String apiKey = resolveCreateKey(request);
         Long context = positiveLong(request.contextTokens());
         Integer output = positiveInt(request.maxOutputTokens());
-        String child = trimToEmpty(request.childModel());
+        String child = Texts.clean(request.childModel());
 
         String id = "prof_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         StoredProfile created = new StoredProfile(id, name, endpoint, model, apiKey, context, output, child);
@@ -93,14 +94,15 @@ public class ModelProfileStore {
             throw new NotFoundException("未找到指定的模型预设: " + id);
         }
         StoredProfile existing = profiles.get(index);
-        String name = blank(request.name()) ? existing.name() : requireValidName(request.name());
+        String name = Texts.isBlank(request.name()) ? existing.name() : requireValidName(request.name());
         ensureUniqueName(name, existing.id());
-        String endpoint = blank(request.endpoint()) ? existing.endpoint() : requireHttpEndpoint(request.endpoint());
-        String model = blank(request.model()) ? existing.model() : request.model().strip();
+        String endpoint =
+            Texts.isBlank(request.endpoint()) ? existing.endpoint() : requireHttpEndpoint(request.endpoint());
+        String model = Texts.isBlank(request.model()) ? existing.model() : request.model().strip();
         String apiKey;
         if (Boolean.TRUE.equals(request.clearApiKey())) {
             apiKey = "";
-        } else if (!blank(request.apiKey())) {
+        } else if (!Texts.isBlank(request.apiKey())) {
             apiKey = request.apiKey().strip();
         } else {
             apiKey = EndpointSecurity.sameOrigin(existing.endpoint(), endpoint) ? existing.apiKey() : "";
@@ -151,7 +153,7 @@ public class ModelProfileStore {
 
     /** 指定或清除主模型失败时自动切换的备用预设；传空或空白表示取消自动故障转移。 */
     public synchronized ProfilesView setFallback(String id) {
-        if (blank(id)) {
+        if (Texts.isBlank(id)) {
             fallbackProfileId = "";
             persist();
             return list();
@@ -167,7 +169,7 @@ public class ModelProfileStore {
 
     /** 解析当前配置对应的自动故障转移目标；未配置、已删除或与当前模型/端点一致时返回空。 */
     public synchronized Optional<FallbackTarget> fallbackTarget(ModelSettings.Snapshot current) {
-        if (blank(fallbackProfileId)) {
+        if (Texts.isBlank(fallbackProfileId)) {
             return Optional.empty();
         }
         int index = findIndex(fallbackProfileId);
@@ -175,8 +177,8 @@ public class ModelProfileStore {
             return Optional.empty();
         }
         StoredProfile target = profiles.get(index);
-        if (current != null && target.endpoint().equals(trimToEmpty(current.endpoint()))
-            && target.model().equals(trimToEmpty(current.model()))) {
+        if (current != null && target.endpoint().equals(Texts.clean(current.endpoint()))
+            && target.model().equals(Texts.clean(current.model()))) {
             return Optional.empty();
         }
         return Optional.of(new FallbackTarget(target.id(), target.name(), toSnapshot(target)));
@@ -186,7 +188,7 @@ public class ModelProfileStore {
         if (Boolean.TRUE.equals(request.clearApiKey())) {
             return "";
         }
-        if (!blank(request.apiKey())) {
+        if (!Texts.isBlank(request.apiKey())) {
             return request.apiKey().strip();
         }
         if (Boolean.TRUE.equals(request.inheritCurrentKey())) {
@@ -198,13 +200,13 @@ public class ModelProfileStore {
     }
 
     private String resolveEffectiveActive(ModelSettings.Snapshot current) {
-        if (blank(activeProfileId)) {
+        if (Texts.isBlank(activeProfileId)) {
             return "";
         }
         for (StoredProfile profile : profiles) {
             if (profile.id().equals(activeProfileId)) {
-                boolean matches = profile.endpoint().equals(trimToEmpty(current.endpoint()))
-                    && profile.model().equals(trimToEmpty(current.model()));
+                boolean matches = profile.endpoint().equals(Texts.clean(current.endpoint()))
+                    && profile.model().equals(Texts.clean(current.model()));
                 return matches ? profile.id() : "";
             }
         }
@@ -216,7 +218,7 @@ public class ModelProfileStore {
     }
 
     private int findIndex(String id) {
-        if (blank(id)) {
+        if (Texts.isBlank(id)) {
             return -1;
         }
         String needle = id.strip();
@@ -250,12 +252,12 @@ public class ModelProfileStore {
             List<StoredProfile> loaded = mapper.readValue(raw, new TypeReference<List<StoredProfile>>() {});
             if (loaded != null) {
                 for (StoredProfile item : loaded) {
-                    if (item != null && !blank(item.id()) && !blank(item.name()) && !blank(item.endpoint())
-                        && !blank(item.model())) {
+                    if (item != null && !Texts.isBlank(item.id()) && !Texts.isBlank(item.name())
+                        && !Texts.isBlank(item.endpoint()) && !Texts.isBlank(item.model())) {
                         profiles.add(new StoredProfile(item.id().strip(), item.name().strip(), item.endpoint().strip(),
                             item.model().strip(), item.apiKey() == null ? "" : item.apiKey(),
                             positiveLong(item.contextTokens()), positiveInt(item.maxOutputTokens()),
-                            trimToEmpty(item.childModel())));
+                            Texts.clean(item.childModel())));
                     }
                 }
             }
@@ -295,7 +297,7 @@ public class ModelProfileStore {
     }
 
     private static String requireNonBlank(String value, String message) {
-        if (blank(value)) {
+        if (Texts.isBlank(value)) {
             throw new IllegalArgumentException(message);
         }
         return value.strip();
@@ -322,14 +324,6 @@ public class ModelProfileStore {
 
     private static Integer positiveInt(Integer value) {
         return value != null && value > 0 ? value : null;
-    }
-
-    private static String trimToEmpty(String value) {
-        return value == null ? "" : value.strip();
-    }
-
-    private static boolean blank(String value) {
-        return value == null || value.isBlank();
     }
 
     @ApiStatus(value = 404, fallback = "未找到指定的模型预设")

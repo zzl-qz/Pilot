@@ -2,6 +2,7 @@ package com.pilot.core.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.charset.StandardCharsets;
@@ -73,5 +74,26 @@ class UtilHelpersTest {
         }
         assertTrue(leftovers.isEmpty(), "不应残留临时文件: " + leftovers);
         assertFalse(Files.isDirectory(strict));
+    }
+
+    @Test
+    void textsGuardsHandleUnicodeWhitespaceDefaultsAndClamping() {
+        assertTrue(Texts.isBlank(null));
+        assertTrue(Texts.isBlank(" \t\u3000\n "));
+        assertFalse(Texts.isBlank(" pilot "));
+
+        assertEquals("", Texts.clean(null));
+        assertEquals("pilot", Texts.clean("\u3000 pilot \n"));
+        assertEquals("fallback", Texts.cleanOr(" \u3000 ", "fallback"));
+        assertEquals("ok", Texts.cleanOr(" ok ", "fallback"));
+        assertEquals("ok", Texts.requireNonBlank(" ok ", "必填"));
+        assertEquals("缺少名称",
+            assertThrows(IllegalArgumentException.class, () -> Texts.requireNonBlank("  ", "缺少名称")).getMessage());
+
+        assertEquals(1, Texts.clamp(-5, 1, 10));
+        assertEquals(10, Texts.clamp(99, 1, 10));
+        assertEquals(5, Texts.clamp(5, 1, 10));
+        assertEquals(100L, Texts.clamp(500L, 10L, 100L));
+        assertThrows(IllegalArgumentException.class, () -> Texts.clamp(1, 5, 2));
     }
 }

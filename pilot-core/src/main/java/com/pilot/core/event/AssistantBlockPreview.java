@@ -4,6 +4,7 @@ import java.util.Objects;
 
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.pilot.core.block.AssistantBlock;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
@@ -16,16 +17,7 @@ public record AssistantBlockPreview(String blockId, int ordinal, AssistantBlockK
     AssistantBlockToolCall toolCall, Boolean reset, AssistantBlockPhase phase) implements SessionEvent {
 
     public AssistantBlockPreview {
-        if (blockId == null || blockId.isBlank()) {
-            throw new IllegalArgumentException("blockId must not be blank");
-        }
-        if (ordinal < 0) {
-            throw new IllegalArgumentException("ordinal must not be negative");
-        }
-        Objects.requireNonNull(kind, "kind must not be null");
-        if (revision < 1) {
-            throw new IllegalArgumentException("revision must start at 1");
-        }
+        AssistantBlock.validateHeader(blockId, ordinal, kind, revision);
         boolean isReset = Boolean.TRUE.equals(reset);
         if (kind == AssistantBlockKind.TOOL && !isReset) {
             Objects.requireNonNull(toolCall, "toolCall must not be null for tool block preview");
