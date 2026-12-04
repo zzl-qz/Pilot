@@ -87,7 +87,7 @@ class WorkspaceCoordinationStreamControllerTest {
     }
 
     private void publishCleanupEvent(String projectId) {
-        events.publish(new WorkspaceEventDraft(WorkspaceEventType.SANDBOX_CHANGED, projectId, "s-cleanup",
+        events.publish(new WorkspaceEventDraft(WorkspaceEventType.FILE_CLAIMED, projectId, "s-cleanup",
             ROOT.resolve("primary").toString(), "cleanup", Map.of()));
     }
 
@@ -104,14 +104,14 @@ class WorkspaceCoordinationStreamControllerTest {
 
             long started = events.publish(new WorkspaceEventDraft(WorkspaceEventType.RUN_STARTED, null, "s-alpha",
                 workspace.toString(), "alpha-run", Map.of())).sequence();
-            long changed = events.publish(new WorkspaceEventDraft(WorkspaceEventType.SANDBOX_CHANGED, null, "s-alpha",
+            long changed = events.publish(new WorkspaceEventDraft(WorkspaceEventType.FILE_CLAIMED, null, "s-alpha",
                 workspace.toString(), "alpha-sandbox", Map.of())).sequence();
             String frames = readUntil(reader, "alpha-sandbox");
 
             assertTrue(frames.contains("event:run.started"), frames);
             assertTrue(frames.contains("id:" + started + "\n"), frames);
             assertTrue(frames.contains("id:" + changed + "\n"), frames);
-            assertTrue(frames.indexOf("event:run.started") < frames.indexOf("event:sandbox.changed"), frames);
+            assertTrue(frames.indexOf("event:run.started") < frames.indexOf("event:file.claimed"), frames);
             assertTrue(frames.contains("\"sessionId\":\"s-alpha\""), frames);
         }
     }
@@ -163,9 +163,9 @@ class WorkspaceCoordinationStreamControllerTest {
         assertNotNull(visibleProject, "入口目录绑定到项目时应解析出项目");
         String hiddenProject = "p-alpha".equals(visibleProject) ? "p-beta" : "p-alpha";
         long base = events.latestSequence();
-        events.publish(new WorkspaceEventDraft(WorkspaceEventType.SANDBOX_CHANGED, hiddenProject, "s-hidden",
+        events.publish(new WorkspaceEventDraft(WorkspaceEventType.FILE_CLAIMED, hiddenProject, "s-hidden",
             shared.toString(), "hidden-change", Map.of()));
-        long visible = events.publish(new WorkspaceEventDraft(WorkspaceEventType.SANDBOX_CHANGED, visibleProject,
+        long visible = events.publish(new WorkspaceEventDraft(WorkspaceEventType.FILE_CLAIMED, visibleProject,
             "s-visible", shared.toString(), "visible-change", Map.of())).sequence();
         try (Socket socket = open("/api/workspace/events?workspace=" + encode(shared) + "&after=" + base);
             BufferedReader reader = reader(socket)) {

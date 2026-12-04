@@ -151,7 +151,6 @@ class SpawnAgentToolTest {
         parent.register(named("promote_goal"));
         parent.register(named("wait_until"));
         parent.register(named("record_research"));
-        parent.register(named("dispatch_agents"));
         ArrayList<Set<String>> visible = new ArrayList<>();
         ModelClient client = (request, definitions) -> {
             visible.add(definitions.stream().map(ToolDefinition::name).collect(Collectors.toSet()));
@@ -174,7 +173,6 @@ class SpawnAgentToolTest {
         assertEquals(Set.of("read_file"), visible.get(0));
         assertFalse(visible.get(0).contains("spawn_agent"));
         assertFalse(visible.get(0).contains("promote_goal"));
-        assertFalse(visible.get(0).contains("dispatch_agents"));
         assertFalse(visible.get(0).contains("late_parent_tool"));
     }
 

@@ -6,14 +6,11 @@ import java.util.Optional;
 import com.pilot.core.coordination.WorkspaceEventDraft;
 import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.coordination.WorkspaceEventType;
-import com.pilot.core.event.ArbitrationRequired;
-import com.pilot.core.event.ArbitrationResolved;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunStarted;
-import com.pilot.core.event.SandboxDiffReady;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionActivityListener;
@@ -57,9 +54,6 @@ public class CoordinationEventRelay implements SessionActivityListener {
             case RunFailed failed -> WorkspaceEventType.RUN_FINISHED;
             case RunCancelled cancelled -> WorkspaceEventType.RUN_FINISHED;
             case RunEnded ended -> WorkspaceEventType.RUN_FINISHED;
-            case SandboxDiffReady diff -> WorkspaceEventType.SANDBOX_CHANGED;
-            case ArbitrationRequired required -> WorkspaceEventType.ARBITRATION_CREATED;
-            case ArbitrationResolved resolved -> WorkspaceEventType.ARBITRATION_RESOLVED;
             default -> null;
         };
         if (type == null) {
@@ -102,9 +96,6 @@ public class CoordinationEventRelay implements SessionActivityListener {
             case RunFailed failed -> "运行失败：" + failed.code();
             case RunCancelled ignored -> "运行已停止";
             case RunEnded ended -> "运行结束：" + ended.code();
-            case SandboxDiffReady diff -> "沙箱改动：" + diff.path();
-            case ArbitrationRequired required -> "仲裁待决定：" + required.kind();
-            case ArbitrationResolved resolved -> "仲裁已决定：" + resolved.choice();
             default -> event.type().wireName();
         };
     }
@@ -115,11 +106,6 @@ public class CoordinationEventRelay implements SessionActivityListener {
             case RunEnded ended -> Map.of("code", ended.code());
             case RunCancelled cancelled -> Map.of("reason", cancelled.reason());
             case RunCompleted completed -> Map.of("changedFiles", Integer.toString(completed.changedFiles().size()));
-            case SandboxDiffReady diff -> Map.of("sandboxId", diff.sandboxId(), "path", diff.path());
-            case ArbitrationRequired required ->
-                Map.of("arbitrationId", required.arbitrationId(), "kind", required.kind());
-            case ArbitrationResolved resolved ->
-                Map.of("arbitrationId", resolved.arbitrationId(), "choice", resolved.choice());
             default -> Map.of();
         };
     }

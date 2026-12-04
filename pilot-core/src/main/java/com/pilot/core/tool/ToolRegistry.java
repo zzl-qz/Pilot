@@ -32,7 +32,7 @@ public final class ToolRegistry {
      */
     private static final Set<String> DEFERRED =
         Set.of("office", "browser", "browser_agent", "prepare_runtime", "local_resources", "publish_artifact",
-            "dispatch_agents", "mcp_tools", "mcp_call", "remember", "read_memory", "lsp");
+            "mcp_tools", "mcp_call", "remember", "read_memory", "lsp");
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     /**

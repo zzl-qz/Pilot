@@ -416,9 +416,8 @@ public final class SessionService implements AutoCloseable {
     private static SessionStatus nextStatus(SessionStatus current, SessionEvent event) {
         return switch (event.type()) {
             case RUN_STARTED -> SessionStatus.RUNNING;
-            // 分歧 / 冲突 / 校验失败与工具审批一样，都是「等人做决定」
-            case APPROVAL_REQUIRED, ARBITRATION_REQUIRED -> SessionStatus.WAITING_APPROVAL;
-            case APPROVAL_RESOLVED, ARBITRATION_RESOLVED -> SessionStatus.RUNNING;
+            case APPROVAL_REQUIRED -> SessionStatus.WAITING_APPROVAL;
+            case APPROVAL_RESOLVED -> SessionStatus.RUNNING;
             case RUN_COMPLETED -> SessionStatus.COMPLETED;
             // 非失败终态：部分交付/阻塞/等用户不能伪装成红色失败。
             case RUN_ENDED -> endedStatus(event);

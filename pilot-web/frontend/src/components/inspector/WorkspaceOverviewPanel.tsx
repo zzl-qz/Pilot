@@ -122,7 +122,6 @@ export function WorkspaceOverviewPanel() {
   const outgoing = snapshot ? openFor(snapshot.requests, me, 'outgoing') : [];
   const incomingTasks = snapshot ? openFor(snapshot.handoffs, me, 'incoming') : [];
   const outgoingTasks = snapshot ? openFor(snapshot.handoffs, me, 'outgoing') : [];
-  const owners = board?.overview?.fileOwners || [];
   const activeLocks = board?.overview?.activeLocks || [];
   const worktrees = board?.overview?.worktrees || [];
   const orphanWorktrees = worktrees.filter((item) => item.orphan);
@@ -132,13 +131,6 @@ export function WorkspaceOverviewPanel() {
     if (id === me) return '本会话';
     return sessions.find((item) => item.sessionId === id)?.title || id;
   };
-  const arbitrationKindLabel = (kind: string) => ({
-    FILE_CONFLICT: '文件冲突',
-    WRITE_CONFLICT: '写入冲突',
-    SANDBOX_CONFLICT: '沙箱冲突',
-    HANDOFF: '任务交接',
-    APPROVAL: '权限确认'
-  }[String(kind || '').toUpperCase()] || kind);
   const feedStatus = feed?.status || 'idle';
 
   return (
@@ -229,16 +221,6 @@ export function WorkspaceOverviewPanel() {
           </ul>
         </section>
       )}
-      {!error && owners.length > 0 && (
-        <section className="overview-conflicts">
-          <h4>同一批文件被多个会话改着</h4>
-          <ul>
-            {owners.map((owner) => (
-              <li key={owner.path}><code>{owner.path}</code><span>{owner.sessions.length} 个会话</span></li>
-            ))}
-          </ul>
-        </section>
-      )}
       {!error && !loading && sessions.length === 0 && <p className="overview-empty">这个目录下还没有会话。</p>}
       <ul className="overview-sessions">
         {sessions.map((session) => {
@@ -266,23 +248,8 @@ export function WorkspaceOverviewPanel() {
                   {isCurrent && <span className="overview-tag is-current">当前</span>}
                 </span>
               </div>
-              {[
-                detail && detail.pendingFiles?.length > 0
-                  ? `待接受改动 ${detail.pendingFiles.length} 个：${detail.pendingFiles.join('、')}` : '',
-                detail && detail.runningCommands?.length > 0
-                  ? `后台命令：${detail.runningCommands.map((item) => item.command).join('、')}` : '',
-                detail && detail.arbitrations?.length > 0
-                  ? `等待人工决定 ${detail.arbitrations.length} 项（${detail.arbitrations.map((item) => arbitrationKindLabel(item.kind)).join('、')}）` : '',
-              ].filter(Boolean).map((text) => <p key={text} className="overview-line">{text}</p>)}
-              {detail && detail.tasks?.length > 0 && (
-                <ul className="overview-session-tasks">
-                  {detail.tasks.map((task) => (
-                    <li key={task.taskId}>
-                      <span>{task.title || task.taskId}</span>
-                      <span className="overview-tag">{sessionStatusLabel(task.status)}</span>
-                    </li>
-                  ))}
-                </ul>
+              {detail && detail.runningCommands?.length > 0 && (
+                <p className="overview-line">后台命令：{detail.runningCommands.map((item) => item.command).join('、')}</p>
               )}
               <div className="overview-actions">
                 <button type="button" className="overview-refresh"

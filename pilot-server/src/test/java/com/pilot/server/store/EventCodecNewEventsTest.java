@@ -9,13 +9,10 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.pilot.core.event.ArbitrationRequired;
-import com.pilot.core.event.ArbitrationResolved;
 import com.pilot.core.event.AssistantPreview;
 import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.ExecutionUpdated;
-import com.pilot.core.event.MultiAgentBudgetUpdated;
 import com.pilot.core.event.PlanUpdated;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
@@ -25,11 +22,9 @@ import com.pilot.core.event.RunOutcome;
 import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.event.RunUsageUpdated;
-import com.pilot.core.event.SandboxDiffReady;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
-import com.pilot.core.event.TaskUpdated;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -153,23 +148,6 @@ class EventCodecNewEventsTest {
         SessionEvent decoded = roundTrip("run.retrying", event);
 
         assertEquals(event, decoded);
-    }
-
-    @Test
-    void roundTripsMultiAgentEvents() {
-        TaskUpdated task = new TaskUpdated("T1", "agent_1", "改路径校验", "done", "已完成");
-        SandboxDiffReady diff = new SandboxDiffReady("sbx_1", "agent_1", "T1", "pilot-core/src/A.java", 3, 1);
-        ArbitrationRequired required =
-            new ArbitrationRequired("arb_1", "dissent", "T1", List.of("选用方案 A", "选用方案 B"), "报告正文");
-        ArbitrationResolved resolved = new ArbitrationResolved("arb_1", "选用方案 A");
-        MultiAgentBudgetUpdated budget =
-            new MultiAgentBudgetUpdated("dsp_1", "stopped", 1_800, 10_000, 10_400, 400, 2_000, 2, "token 预算耗尽", true);
-
-        assertEquals(task, roundTrip("task.updated", task));
-        assertEquals(diff, roundTrip("sandbox.diff", diff));
-        assertEquals(required, roundTrip("arbitration.required", required));
-        assertEquals(resolved, roundTrip("arbitration.resolved", resolved));
-        assertEquals(budget, roundTrip("multi.budget", budget));
     }
 
     @Test

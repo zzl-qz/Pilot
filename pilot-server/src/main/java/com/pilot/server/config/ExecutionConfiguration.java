@@ -29,7 +29,7 @@ public class ExecutionConfiguration {
         @Value("${pilot.execution.memory-mb:" + ExecutionLimits.DEFAULT_MEMORY_MB + "}") int memoryMb,
         @Value("${pilot.execution.cpus:" + ExecutionLimits.DEFAULT_CPUS + "}") double cpus,
         @Value("${pilot.execution.pids-limit:" + ExecutionLimits.DEFAULT_PIDS + "}") int pidsLimit,
-        @Value("${pilot.multi.verify-timeout-seconds:" + ExecutionLimits.DEFAULT_TIMEOUT_SECONDS
+        @Value("${pilot.execution.timeout-seconds:" + ExecutionLimits.DEFAULT_TIMEOUT_SECONDS
             + "}") int timeoutSeconds) {
         if (System.getProperty("pilot.execution.command-network") == null) {
             System.setProperty("pilot.execution.command-network", Boolean.toString(commandNetwork));

@@ -38,7 +38,6 @@
     "test:project-folders": "node --import ./scripts/register-typescript.mjs --test scripts/project-folders.test.mjs && node scripts/project-folders-smoke.mjs",
     "test:style": "node scripts/workbench-style-smoke.mjs",
     "test:products": "node scripts/work-products-smoke.mjs",
-    "test:recovery": "node scripts/sandbox-recovery-smoke.mjs",
     "generate:schema": "node ../../scripts/gen-schema.mjs",
     "check:schema": "node ../../scripts/gen-schema.mjs --check",
     "typecheck": "node scripts/typecheck.mjs",

@@ -89,8 +89,8 @@ export interface CoordinationRefusal {
 
 /** WorkspaceEventType.java 的线上类型：事件名与单会话 SSE 保持点分风格。 */
 export const WORKSPACE_EVENT_TYPES = [
-  'session.started', 'session.stopped', 'run.started', 'run.finished', 'sandbox.changed',
-  'file.claimed', 'file.released', 'arbitration.created', 'arbitration.resolved',
+  'session.started', 'session.stopped', 'run.started', 'run.finished',
+  'file.claimed', 'file.released',
   'coordination.requested', 'coordination.updated', 'handoff.created', 'handoff.resolved',
   'coordination.alert'
 ] as const;

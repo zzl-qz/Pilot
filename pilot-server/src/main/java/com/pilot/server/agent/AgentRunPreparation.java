@@ -62,7 +62,6 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.tool.EnableToolsTool;
 import com.pilot.core.tool.ReadGuard;
-import com.pilot.core.tool.SandboxSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.UseSkillTool;
@@ -82,7 +81,6 @@ import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
-import com.pilot.server.config.MultiAgentProperties;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.git.GitWorktrees.Created;
 import com.pilot.server.git.GitWorktrees.Handoff;
@@ -91,9 +89,7 @@ import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.BrowserSubagentTool;
 import com.pilot.server.multi.CloseAgentTool;
 import com.pilot.server.multi.CoordinateSessionTool;
-import com.pilot.server.multi.DispatchAgentsTool;
 import com.pilot.server.multi.MergeAgentWorktreeTool;
-import com.pilot.server.multi.MultiAgentService;
 import com.pilot.server.multi.SendAgentMessageTool;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.multi.SubagentCheckouts;
@@ -127,13 +123,12 @@ public final class AgentRunPreparation {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具。 */
     private static final Set<String> PLAN_EXCLUDED_TOOLS = Set.of("publish_artifact", "propose_skill", "install_skill",
-        "prepare_runtime", "stop_command", "command_input", ToolNames.MERGE_AGENT_WORKTREE, ToolNames.DISPATCH_AGENTS,
+        "prepare_runtime", "stop_command", "command_input", ToolNames.MERGE_AGENT_WORKTREE,
         ToolNames.BROWSER_AGENT, "office", "browser", "mcp_call");
 
     private final SessionService sessions;
     private final WorkspaceToolFactory toolFactory;
     private final AgentProperties properties;
-    private final MultiAgentProperties multiProperties;
     private final TaskControlService taskControls;
     private final CommandTaskManager commandTasks;
     private final RunSnapshotService snapshots;
@@ -161,12 +156,11 @@ public final class AgentRunPreparation {
         new CoordinateSessionTool.NegotiationGuard();
 
     public AgentRunPreparation(SessionService sessions, WorkspaceToolFactory toolFactory, AgentProperties properties,
-        MultiAgentProperties multiProperties, TaskControlService taskControls, CommandTaskManager commandTasks,
+        TaskControlService taskControls, CommandTaskManager commandTasks,
         RunSnapshotService snapshots, PlanRepository plans, ObjectMapper objectMapper, SkillService skills) {
         this.sessions = sessions;
         this.toolFactory = toolFactory;
         this.properties = properties;
-        this.multiProperties = multiProperties;
         this.taskControls = taskControls;
         this.commandTasks = commandTasks;
         this.snapshots = snapshots;
@@ -339,18 +333,18 @@ public final class AgentRunPreparation {
         Function<String, ModelClient> routedChild, PermissionGate sessionGate, AgentLoop.Config config,
         BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage, AgentProfileCatalog profiles,
         Consumer<SessionEvent> sink, ApprovalBroker approvals, ConversationRepository conversations,
-        ModelSettings modelSettings, MultiAgentService multiAgent, GitWorktrees worktrees,
+        ModelSettings modelSettings, GitWorktrees worktrees,
         CoordinateSessionTool.PeerNotifier peerNotifier) {
         ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
             String workspace, boolean unattended, TaskControlService.TaskContract executionTask,
             ModelClient measuredChild, Function<String, ModelClient> routedChild, PermissionGate sessionGate,
             AgentLoop.Config config, BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage,
             AgentProfileCatalog profiles, Consumer<SessionEvent> sink, ApprovalBroker approvals,
-            ConversationRepository conversations, ModelSettings modelSettings, MultiAgentService multiAgent,
+            ConversationRepository conversations, ModelSettings modelSettings,
             GitWorktrees worktrees) {
             this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
                 routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
-                modelSettings, multiAgent, worktrees, null);
+                modelSettings, worktrees, null);
         }
     }
 
@@ -438,16 +432,6 @@ public final class AgentRunPreparation {
                 browserTool.withChildRoute(() -> ctx.modelSettings().snapshot().childModel(), ctx.routedChild());
             }
             tools.register(browserTool);
-        }
-        if (multiProperties.legacyDispatchActive() && !planMode) {
-            DispatchAgentsTool dispatchTool = new DispatchAgentsTool(ctx.multiAgent(), sessionId, runId, workspace,
-                ctx.sink(), ctx.cancelled(), ctx.measuredChild(), ctx.profiles(), ctx.childUsage())
-                .withExtraRoots(extraRoots).withParentPermission(
-                    ctx.unattended() && ctx.executionTask().automation().fullAccess() ? PermissionMode.AUTO : null);
-            if (ctx.routedChild() != null) {
-                dispatchTool.withChildRoute(() -> ctx.modelSettings().snapshot().childModel(), ctx.routedChild());
-            }
-            tools.register(dispatchTool);
         }
     }
 
@@ -849,7 +833,7 @@ public final class AgentRunPreparation {
         AgentScope scope =
             AgentScope.readOnly(List.of(), List.of()).withTools(List.of("read_*", "list_*", "glob_*", "search_*",
                 CodeSymbolTool.NAME, ToolNames.RUN_COMMAND, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH), List.of());
-        return toolFactory.registryForScope(workspace, scope, SandboxSink.rejectAll(), extraRoots);
+        return toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots, true);
     }
 
     private Set<String> sessionTools(ToolRegistry base, boolean planMode, boolean browserMode) {
@@ -868,9 +852,6 @@ public final class AgentRunPreparation {
         }
         if (!planMode && ((browserRuntime != null && browserRuntime.availability().available()) || browserMode)) {
             names.add(ToolNames.BROWSER_AGENT);
-        }
-        if (multiProperties.legacyDispatchActive() && !planMode) {
-            names.add(ToolNames.DISPATCH_AGENTS);
         }
         return Set.copyOf(names);
     }

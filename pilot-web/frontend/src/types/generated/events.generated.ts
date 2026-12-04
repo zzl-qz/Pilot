@@ -4,8 +4,6 @@
 import type {
   ApprovalRequired,
   ApprovalResolved,
-  ArbitrationRequired,
-  ArbitrationResolved,
   AssistantBlockEvent,
   AssistantBlockPreview,
   AssistantDelta,
@@ -14,7 +12,6 @@ import type {
   ContextCompacted,
   ExecutionUpdated,
   ModelRequestCompleted,
-  MultiAgentBudgetUpdated,
   PlanUpdated,
   RunCancelled,
   RunCompleted,
@@ -25,10 +22,8 @@ import type {
   RunStarted,
   RunSteered,
   RunUsageUpdated,
-  SandboxDiffReady,
   SubagentFinished,
   SubagentStarted,
-  TaskUpdated,
   ToolCompleted,
   ToolStarted,
 } from './server.generated';
@@ -51,11 +46,6 @@ export type EventTypeWireName =
   | 'run.retrying'
   | 'subagent.started'
   | 'subagent.finished'
-  | 'task.updated'
-  | 'multi.budget'
-  | 'sandbox.diff'
-  | 'arbitration.required'
-  | 'arbitration.resolved'
   | 'tool.started'
   | 'approval.required'
   | 'approval.resolved'
@@ -86,11 +76,6 @@ export interface SessionEventPayloadMap {
   'run.retrying': RunRetrying;
   'subagent.started': SubagentStarted;
   'subagent.finished': SubagentFinished;
-  'task.updated': TaskUpdated;
-  'multi.budget': MultiAgentBudgetUpdated;
-  'sandbox.diff': SandboxDiffReady;
-  'arbitration.required': ArbitrationRequired;
-  'arbitration.resolved': ArbitrationResolved;
   'tool.started': ToolStarted;
   'approval.required': ApprovalRequired;
   'approval.resolved': ApprovalResolved;

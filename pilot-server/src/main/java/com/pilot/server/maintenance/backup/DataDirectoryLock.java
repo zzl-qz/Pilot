@@ -10,7 +10,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-import com.pilot.core.multi.DiffSandbox;
+import com.pilot.core.util.Sha256;
 import com.pilot.core.util.HostOs;
 
 /** 服务器和离线维护共用的进程间锁。锁文件放在要切换的目录之外。 */
@@ -75,7 +75,7 @@ public final class DataDirectoryLock implements AutoCloseable {
         if (HostOs.isWindows()) {
             identity = identity.toLowerCase(Locale.ROOT);
         }
-        return canonical.getParent().resolve(".pilot-maintenance").resolve(DiffSandbox.fingerprint(identity));
+        return canonical.getParent().resolve(".pilot-maintenance").resolve(Sha256.hex(identity));
     }
 
     @Override

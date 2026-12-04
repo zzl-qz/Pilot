@@ -12,7 +12,6 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-import com.pilot.core.multi.DiffSandbox;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -104,7 +103,7 @@ final class RestorePaths {
                 update.executeUpdate();
             }
         }
-        for (String table : List.of("sessions", "run_checkpoints", "dispatches")) {
+        for (String table : List.of("sessions", "run_checkpoints")) {
             rewriteColumn(connection, table, "workspace", this::relocate);
         }
         rewriteColumn(connection, "project_folders", "path", this::relocate);
@@ -148,8 +147,7 @@ final class RestorePaths {
     }
 
     void files(Path root) throws IOException {
-        for (String directory : List.of("snapshots", "multi", "commands", "tasks", "apply-journal", "work-products",
-            "file-versions")) {
+        for (String directory : List.of("snapshots", "commands", "tasks", "work-products", "file-versions")) {
             Path folder = root.resolve(directory);
             if (!Files.isDirectory(folder)) {
                 continue;
@@ -161,15 +159,6 @@ final class RestorePaths {
                     String replacement = json(text);
                     if (!text.equals(replacement)) {
                         Files.writeString(file, replacement);
-                    }
-                    if (directory.equals("apply-journal") && file.getFileName().toString().equals("pending.json")) {
-                        String workspace = mapper.readTree(replacement).path("workspace").asText("");
-                        if (!workspace.isBlank()) {
-                            Path target = folder.resolve(DiffSandbox.fingerprint(workspace));
-                            if (!file.getParent().equals(target)) {
-                                RestoreSwap.move(file.getParent(), target);
-                            }
-                        }
                     }
                 }
             }

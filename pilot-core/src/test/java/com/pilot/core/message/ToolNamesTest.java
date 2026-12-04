@@ -31,7 +31,6 @@ class ToolNamesTest {
         assertEquals("read_tool_output", ToolNames.READ_TOOL_OUTPUT);
         assertEquals("browser", ToolNames.BROWSER);
         assertEquals("spawn_agent", ToolNames.SPAWN_AGENT);
-        assertEquals("dispatch_agents", ToolNames.DISPATCH_AGENTS);
         assertEquals("promote_goal", ToolNames.PROMOTE_GOAL);
         assertEquals("record_research", ToolNames.RECORD_RESEARCH);
         assertEquals("wait_until", ToolNames.WAIT_UNTIL);

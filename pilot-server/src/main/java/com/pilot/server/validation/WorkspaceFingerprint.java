@@ -6,7 +6,7 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
 
-import com.pilot.core.multi.DiffSandbox;
+import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 
 /**
@@ -51,6 +51,11 @@ public final class WorkspaceFingerprint {
             }
         }
         entries.sort(String::compareTo);
-        return entries.isEmpty() ? "" : DiffSandbox.fingerprint(String.join("\n", entries));
+        return entries.isEmpty() ? "" : Sha256.hex(String.join("\n", entries));
+    }
+
+    /** 当前运行环境指纹（操作系统 / CPU 架构 / JDK 主版本），用于绑定校验证据。 */
+    public static String environmentFingerprint() {
+        return HostOs.name() + "|" + System.getProperty("os.arch", "") + "|java" + Runtime.version().feature();
     }
 }

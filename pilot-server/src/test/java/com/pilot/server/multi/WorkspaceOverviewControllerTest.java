@@ -15,7 +15,6 @@ import com.pilot.core.project.InMemoryProjectRepository;
 import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.run.RunRegistry;
-import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -23,9 +22,6 @@ class WorkspaceOverviewControllerTest {
 
     @TempDir
     Path workspace;
-
-    @TempDir
-    Path dataDir;
 
     @TempDir
     Path commandStorage;
@@ -36,7 +32,6 @@ class WorkspaceOverviewControllerTest {
 
         assertEquals(workspace.toRealPath().toString(), overview.workspace());
         assertTrue(overview.sessions().isEmpty());
-        assertTrue(overview.fileOwners().isEmpty());
     }
 
     @Test
@@ -51,7 +46,7 @@ class WorkspaceOverviewControllerTest {
 
     private WorkspaceOverviewController controller() {
         return new WorkspaceOverviewController(new WorkspaceOverviewService(new InMemorySessionRepository(),
-            new SandboxStore(JsonMapper.builder().build(), new PilotDataDir(dataDir.toString())), new RunRegistry(),
+            new RunRegistry(),
             new CommandTaskManager(commandStorage, JsonMapper.builder().build()), new InMemoryProjectRepository()));
     }
 }

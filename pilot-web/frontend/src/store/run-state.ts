@@ -22,7 +22,7 @@ function applyQueueSnapshot(draft: Draft<StoreState>, data: ApiResults['queue'] 
 }
 
 /** 运行面板的数据同步：计划、队列、任务契约和上下文各自保留现有响应归属检查。 */
-export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'resolveApproval' | 'resolveApprovalWithTrust' | 'resolveApprovalWithRule' | 'answerQuestion' | 'resolveArbitration' | 'loadPlan' | 'loadQueue' | 'mutateQueue' | 'setQueueHeld' | 'takeBackQueueItem' | 'steerQueueItem' | 'saveQueueItem' | 'removeQueueItem' | 'moveQueueItem' | 'loadTask' | 'saveTask' | 'refreshContext' | 'refreshActiveRun'> {
+export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'resolveApproval' | 'resolveApprovalWithTrust' | 'resolveApprovalWithRule' | 'answerQuestion' | 'loadPlan' | 'loadQueue' | 'mutateQueue' | 'setQueueHeld' | 'takeBackQueueItem' | 'steerQueueItem' | 'saveQueueItem' | 'removeQueueItem' | 'moveQueueItem' | 'loadTask' | 'saveTask' | 'refreshContext' | 'refreshActiveRun'> {
   let queueLoadSequence = 0;
   let queueHoldSequence = 0;
   let activeRunSequence = 0;
@@ -209,17 +209,6 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
           staleNotice: '该提问已超时或已被回答',
           failPrefix: '提交选择失败：'
         });
-      }
-    },
-
-    async resolveArbitration(arbitrationId, decision) {
-      const { sessionId, sessionEpoch } = get();
-      if (!sessionId) return;
-      try {
-        await api.resolveArbitration(sessionId, arbitrationId, { choice: decision });
-      } catch (error) {
-        if (get().sessionId !== sessionId || get().sessionEpoch !== sessionEpoch) return;
-        get().showNotice('提交裁决失败：' + errorInfo(error).message);
       }
     },
 

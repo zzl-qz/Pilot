@@ -42,8 +42,6 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
-import com.pilot.core.multi.DiffSandbox;
-import com.pilot.core.multi.RiskLevel;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
@@ -52,7 +50,6 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.server.agent.AgentProfileService;
 import com.pilot.server.agent.AgentRunPreparation;
-import com.pilot.server.config.MultiAgentProperties;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.session.SessionCleanupService;
@@ -92,13 +89,9 @@ class UnifiedSubagentIntegrationTest {
     @Autowired
     AgentRunPreparation preparation;
     @Autowired
-    MultiAgentProperties multiProperties;
-    @Autowired
     GitWorktrees worktrees;
     @Autowired
     RunRegistry runRegistry;
-    @Autowired
-    SandboxStore sandboxes;
     @Autowired
     SessionCleanupService cleanup;
     @Autowired
@@ -382,12 +375,9 @@ class UnifiedSubagentIntegrationTest {
     }
 
     @Test
-    void legacyDispatchIsDisabledByDefaultAndSandboxAcceptRespectsRunRegistryLock() throws Exception {
-        assertFalse(multiProperties.legacyDispatchActive(), "默认不应向模型暴露旧版 dispatch_agents");
-
-        Path repo = initRepo("legacy-lock-repo");
+    void preparationExposesUnifiedSubagentToolsWithoutLegacyDispatch() throws Exception {
+        Path repo = initRepo("unified-subagent-tools-repo");
         String sesA = sessions.createSession("写锁会话", repo.toString()).id();
-        String sesB = sessions.createSession("旧沙箱会话", repo.toString()).id();
 
         var prepared = preparation.prepare(new AgentRunPreparation.PreparationInput(sesA, "run_prep", "检查代码", null,
             false, List.of(), false, null, false, Set.of(), null), (items, explanation) -> {
@@ -397,22 +387,7 @@ class UnifiedSubagentIntegrationTest {
         assertTrue(prepared.availableTools().contains(ToolNames.SEND_AGENT_MESSAGE));
         assertTrue(prepared.availableTools().contains(ToolNames.WAIT_AGENTS));
         assertTrue(prepared.availableTools().contains(ToolNames.CLOSE_AGENT));
-        assertFalse(prepared.availableTools().contains(ToolNames.DISPATCH_AGENTS), "默认配置下不应暴露旧版 dispatch_agents");
-
-        // 历史沙箱接受必须尊重 RunRegistry 写锁
-        DiffSandbox box = new DiffSandbox("sbx_lock_test", "agent_old", "T1", "", repo);
-        box.add("App.java", "class App { String v = \"v1\"; }\n", "class App { String v = \"v9\"; }\n", true,
-            RiskLevel.LOW);
-        sandboxes.add(sesB, box);
-
-        assertTrue(runRegistry.claim("run_hold_lock", sesA, repo, false));
-        try {
-            mvc.perform(post("/api/sessions/{id}/multi/sandboxes/{sbx}/accept", sesB, "sbx_lock_test")
-                .contentType(MediaType.APPLICATION_JSON).content("{\"acknowledgeUnverified\":true}"))
-                .andExpect(status().isConflict());
-        } finally {
-            runRegistry.unregister("run_hold_lock");
-        }
+        assertFalse(prepared.availableTools().contains("dispatch_agents"), "已移除旧版 dispatch_agents 工具");
     }
 
     private SubagentService.RunContext runContext(String sessionId, String runId, Path workspace, ModelClient model,

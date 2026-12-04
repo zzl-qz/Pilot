@@ -35,7 +35,6 @@ import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserEvidenceService;
-import com.pilot.server.multi.SandboxStore;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.session.notes.SessionNotes;
@@ -120,7 +119,7 @@ class SessionCleanupServiceTest {
         AttachmentReferences references = mock(AttachmentReferences.class);
         when(references.retainedOwners()).thenReturn(Set.of());
         SessionCleanupService service = new SessionCleanupService(sessions, mock(ConversationRepository.class),
-            mock(PlanRepository.class), mock(RunRepository.class), mock(SandboxStore.class), runs,
+            mock(PlanRepository.class), mock(RunRepository.class), runs,
             mock(TaskControlService.class), mock(CommandTaskManager.class), provider, mock(ValidationLedger.class),
             mock(ToolCallJournalFactory.class), mock(RunCheckpointRepository.class), mock(WorkProductService.class),
             mock(SkillDraftService.class), mock(FileWorkbenchService.class), documents, mock(AttachmentService.class),
@@ -149,7 +148,7 @@ class SessionCleanupServiceTest {
         AttachmentReferences references = mock(AttachmentReferences.class);
         when(references.retainedOwners()).thenReturn(Set.of());
         return new SessionCleanupService(sessions, mock(ConversationRepository.class), mock(PlanRepository.class),
-            mock(RunRepository.class), mock(SandboxStore.class), runs, mock(TaskControlService.class),
+            mock(RunRepository.class), runs, mock(TaskControlService.class),
             mock(CommandTaskManager.class), browser, mock(ValidationLedger.class), mock(ToolCallJournalFactory.class),
             mock(RunCheckpointRepository.class), mock(WorkProductService.class), mock(SkillDraftService.class),
             fileWorkbench, documents, mock(AttachmentService.class), dataDir, references, mock(SessionNotes.class),

@@ -38,9 +38,7 @@ import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
-import com.pilot.server.config.MultiAgentProperties;
 import com.pilot.server.config.SkillProperties;
-import com.pilot.server.multi.SandboxStore;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.TaskControlService;
@@ -62,14 +60,13 @@ class AgentRunPreparationTest {
         String sessionId = sessions.createSession("test", workspace.toString()).id();
         AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
             false, null, null, null, null, null, null, null, null, null, null, null);
-        MultiAgentProperties multiProperties = new MultiAgentProperties(false, 1, 1, 8, 30, List.of());
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, multiProperties,
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
             taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
@@ -104,14 +101,13 @@ class AgentRunPreparationTest {
         String sessionId = sessions.createSession("test", workspace.toString(), "prj_1").id();
         AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
             false, null, null, null, null, null, null, null, null, null, null, null);
-        MultiAgentProperties multiProperties = new MultiAgentProperties(false, 1, 1, 8, 30, List.of());
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, multiProperties,
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
             taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
@@ -139,20 +135,18 @@ class AgentRunPreparationTest {
         String sessionId = sessions.createSession("test", workspace.toString()).id();
         AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
             false, null, null, null, null, null, null, null, null, null, null, null);
-        MultiAgentProperties multiProperties = new MultiAgentProperties(false, 1, 1, 8, 30, List.of());
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, multiProperties,
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
             taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
         preparation.setWorkspaceOverview(new WorkspaceOverviewService(new InMemorySessionRepository(),
-            new SandboxStore(mapper, new PilotDataDir(workspace.resolve("multi").toString())), new RunRegistry(),
-            commandTasks, new InMemoryProjectRepository()));
+            new RunRegistry(), commandTasks, new InMemoryProjectRepository()));
         AgentRunPreparation.PreparationInput input = new AgentRunPreparation.PreparationInput(sessionId, "run",
             "request", null, false, List.of(), false, null, false, Set.of(), List.of());
 
@@ -173,7 +167,6 @@ class AgentRunPreparationTest {
         String sessionId = sessions.createSession("plan-mode", workspace.toString()).id();
         AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
             false, null, null, null, null, null, null, null, null, null, null, null);
-        MultiAgentProperties multiProperties = new MultiAgentProperties(true, 1, 1, 8, 30, List.of());
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(invocation -> {
@@ -186,7 +179,7 @@ class AgentRunPreparationTest {
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, multiProperties,
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
             taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
@@ -194,7 +187,7 @@ class AgentRunPreparationTest {
         try {
             AgentRunPreparation.PreparationInput planInput =
                 new AgentRunPreparation.PreparationInput(sessionId, "run_plan", "请修复并重构认证模块", null, false, List.of(),
-                    false, null, false, Set.of(), List.of("browser", "dispatch_agents"));
+                    false, null, false, Set.of(), List.of("browser"));
             AgentRunPreparation.PreparedRun planPrepared = preparation.prepare(planInput, (items, explanation) -> {
             }, ignored -> {
             }, true);
@@ -202,9 +195,8 @@ class AgentRunPreparationTest {
             assertTrue(planPrepared.tools().tools().stream().noneMatch(t -> t instanceof WritesFiles),
                 "plan 模式不得保留任何写文件工具");
             assertFalse(planPrepared.tools().find("edit_file").isPresent());
-            assertFalse(planPrepared.availableTools().contains("dispatch_agents"));
             assertTrue(planPrepared.tools().find("read_file").isPresent());
-            assertTrue(planPrepared.tools().enable(List.of("edit_file", "dispatch_agents", "browser")).isEmpty(),
+            assertTrue(planPrepared.tools().enable(List.of("edit_file", "browser")).isEmpty(),
                 "被剥离的工具不得通过 enable_tools 重新开启");
             assertTrue(planPrepared.systemPrompt().contains("只读分析与规划模式（plan）"));
 

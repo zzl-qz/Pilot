@@ -85,10 +85,8 @@ public final class PromptLibrary {
         new SystemSection("system/deliverables", 150, Set.of("publish_artifact")),
         new SystemSection("system/tools", 200), new SystemSection("system/skills", 250, Set.of(ToolNames.USE_SKILL)),
         new SystemSection("system/tools-spawn", 300, Set.of(ToolNames.SPAWN_AGENT)),
-        new SystemSection("system/tools-dispatch", 310, Set.of(ToolNames.DISPATCH_AGENTS)),
         new SystemSection("system/browser", 350, Set.of(ToolNames.BROWSER)),
         new SystemSection("system/orchestration", 400),
-        new SystemSection("system/dispatch", 500, Set.of(ToolNames.DISPATCH_AGENTS)),
         new SystemSection("system/output", 9000));
 
     /** frontmatter 解析结果：声明的依赖工具 + 去掉声明头之后的正文。 */
@@ -161,8 +159,7 @@ public final class PromptLibrary {
             String text = interpolate(section.name(), parsed.body(), variables).strip();
             if (!text.isEmpty()) {
                 String category = section.name().equals("system/skills") ? "skills"
-                    : Set.of("system/tools-spawn", "system/tools-dispatch", "system/dispatch").contains(section.name())
-                        ? "agents" : "system";
+                    : "system/tools-spawn".equals(section.name()) ? "agents" : "system";
                 sections.add(new Source(category, text));
             }
         }

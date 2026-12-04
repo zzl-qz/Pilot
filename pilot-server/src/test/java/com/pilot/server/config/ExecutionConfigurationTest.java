@@ -50,13 +50,11 @@ class ExecutionConfigurationTest {
                 new SystemEnvironmentPropertySource(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME,
                     Map.of("PILOT_EXECUTION_IMAGE", "example.test/build:1", "PILOT_EXECUTION_MEMORY_MB", "32",
                         "PILOT_EXECUTION_CPUS", "1.5", "PILOT_EXECUTION_PIDS_LIMIT", "3"))))
-            .withPropertyValues("pilot.multi.verify-timeout-seconds=0").run(context -> {
+            .withPropertyValues("pilot.execution.timeout-seconds=0").run(context -> {
                 var settings = context.getBean(ExecutionSettings.class);
                 assertEquals("example.test/build:1", settings.image());
                 assertEquals(new ExecutionLimits(0, ExecutionLimits.defaults().maxOutputBytes(),
                     ExecutionLimits.MIN_MEMORY_MB, 1.5, ExecutionLimits.MIN_PIDS), settings.limits());
-                assertEquals(ExecutionLimits.DEFAULT_TIMEOUT_SECONDS,
-                    new MultiAgentProperties(null, null, null, null, 0, null).verifyTimeoutSeconds());
             });
     }
 
@@ -65,20 +63,5 @@ class ExecutionConfigurationTest {
         runner.withPropertyValues("pilot.execution.cpus=unknown")
             .run(context -> assertNotNull(context.getStartupFailure()));
         runner.withPropertyValues("pilot.execution.cpus=").run(context -> assertNotNull(context.getStartupFailure()));
-    }
-
-    @Test
-    void crossSessionConflictDefaultsToWarnAndFallsBackOnUnknownValues() {
-        assertEquals(MultiAgentProperties.CROSS_SESSION_WARN, multi(null).crossSessionConflict());
-        assertEquals(MultiAgentProperties.CROSS_SESSION_WARN, multi("  ").crossSessionConflict());
-        assertEquals(MultiAgentProperties.CROSS_SESSION_WARN, multi("bogus").crossSessionConflict());
-        assertEquals(MultiAgentProperties.CROSS_SESSION_BLOCK, multi(" BLOCK ").crossSessionConflict());
-        assertEquals(MultiAgentProperties.CROSS_SESSION_OFF, multi("off").crossSessionConflict());
-        assertEquals(MultiAgentProperties.DEFAULT_CROSS_SESSION_WINDOW_MINUTES,
-            multi(null).crossSessionWindowMinutes());
-    }
-
-    private static MultiAgentProperties multi(String crossSession) {
-        return new MultiAgentProperties(null, null, null, null, null, null, crossSession, null);
     }
 }

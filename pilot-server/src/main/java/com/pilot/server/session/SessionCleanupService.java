@@ -19,7 +19,6 @@ import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.git.GitWorktrees;
-import com.pilot.server.multi.SandboxStore;
 import com.pilot.server.multi.SubagentService;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
@@ -47,7 +46,6 @@ public class SessionCleanupService {
     private final ConversationRepository conversations;
     private final PlanRepository plans;
     private final RunRepository runs;
-    private final SandboxStore sandboxes;
     private final RunStarter runStarter;
     private final TaskControlService taskControls;
     private final CommandTaskManager commandTasks;
@@ -86,7 +84,7 @@ public class SessionCleanupService {
     }
 
     public SessionCleanupService(SessionService sessions, ConversationRepository conversations, PlanRepository plans,
-        RunRepository runs, SandboxStore sandboxes, RunStarter runStarter, TaskControlService taskControls,
+        RunRepository runs, RunStarter runStarter, TaskControlService taskControls,
         CommandTaskManager commandTasks, ObjectProvider<BrowserBackend> browser, ValidationLedger validations,
         ToolCallJournalFactory journals, RunCheckpointRepository checkpoints, WorkProductService products,
         SkillDraftService skillDrafts, FileWorkbenchService fileWorkbench, DocumentService documents,
@@ -103,7 +101,6 @@ public class SessionCleanupService {
         this.conversations = conversations;
         this.plans = plans;
         this.runs = runs;
-        this.sandboxes = sandboxes;
         this.runStarter = runStarter;
         this.taskControls = taskControls;
         this.commandTasks = commandTasks;
@@ -167,8 +164,6 @@ public class SessionCleanupService {
         conversations.delete(sessionId);
         plans.delete(sessionId);
         runs.deleteBySession(sessionId);
-        // 沙箱与任务看板跟着会话一起清掉，避免删除后仍能在接口里读到
-        sandboxes.reset(sessionId);
         // 队列、续跑计数、运行槽位这些都是内存状态，不清理会一直占着
         runStarter.forget(sessionId);
         taskControls.delete(sessionId);

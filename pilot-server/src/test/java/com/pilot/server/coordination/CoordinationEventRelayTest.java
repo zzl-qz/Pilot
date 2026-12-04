@@ -15,14 +15,11 @@ import org.junit.jupiter.api.io.TempDir;
 import com.pilot.core.coordination.ProjectCoordinationScope;
 import com.pilot.core.coordination.WorkspaceCoordinationEvent;
 import com.pilot.core.coordination.WorkspaceCoordinationEventBus;
-import com.pilot.core.event.ArbitrationRequired;
-import com.pilot.core.event.ArbitrationResolved;
 import com.pilot.core.event.AssistantDelta;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunStarted;
-import com.pilot.core.event.SandboxDiffReady;
 import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.session.Session;
 
@@ -80,25 +77,6 @@ class CoordinationEventRelayTest {
         assertEquals("MAX_STEPS", events.getFirst().details().get("code"));
         assertEquals("用户停止", events.getLast().details().get("reason"));
         assertEquals("run_2", events.getLast().details().get("runId"));
-    }
-
-    @Test
-    void sandboxAndArbitrationChangesArePublished(@TempDir Path root) {
-        Session session = session("p1", root);
-
-        relay.sessionEvent(session.id(), "run_1", new SandboxDiffReady("sb_1", "ag_1", "t_1", "src/App.java", 3, 1));
-        relay.sessionEvent(session.id(), "run_1",
-            new ArbitrationRequired("arb_1", "conflict", "t_1", List.of("保留本会话", "接受对方"), "仲裁报告正文"));
-        relay.sessionEvent(session.id(), "run_1", new ArbitrationResolved("arb_1", "接受对方"));
-
-        List<WorkspaceCoordinationEvent> events = bus.replay(0, scope("p1", root), 10);
-        assertEquals(List.of("sandbox.changed", "arbitration.created", "arbitration.resolved"),
-            events.stream().map(WorkspaceCoordinationEvent::wireType).toList());
-        assertEquals("sb_1", events.getFirst().details().get("sandboxId"));
-        assertEquals("src/App.java", events.getFirst().details().get("path"));
-        assertEquals("arb_1", events.get(1).details().get("arbitrationId"));
-        assertFalse(events.get(1).toString().contains("仲裁报告正文"));
-        assertEquals("接受对方", events.getLast().details().get("choice"));
     }
 
     @Test

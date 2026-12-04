@@ -14,7 +14,6 @@ import java.util.Map;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.ReadTracker;
-import com.pilot.core.tool.SandboxSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
@@ -30,24 +29,18 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
 
     private final PathValidator paths;
     private final ReadGuard reads;
-    private final SandboxSink sandbox;
 
     public ReadFileTool(PathValidator paths) {
         this(paths, ReadGuard.allowAll());
     }
 
     public ReadFileTool(PathValidator paths, ReadGuard reads) {
-        this(paths, reads, null);
+        this.paths = paths;
+        this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
     public ReadGuard guard() {
         return reads;
-    }
-
-    public ReadFileTool(PathValidator paths, ReadGuard reads, SandboxSink sandbox) {
-        this.paths = paths;
-        this.reads = reads == null ? ReadGuard.allowAll() : reads;
-        this.sandbox = sandbox;
     }
 
     @Override
@@ -114,25 +107,21 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
         Path file;
         try {
             file = paths.resolve(rawPath);
-            if (sandbox != null) {
-                file = paths.resolve(sandbox.canonicalPath(paths.display(file)));
-            }
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }
         String displayPath = paths.display(file);
-        String proposal = sandbox == null ? null : sandbox.proposedText(displayPath);
-        if (!Files.exists(file) && proposal == null) {
+        if (!Files.exists(file)) {
             return "ERROR: 文件不存在: " + rawPath;
         }
-        if (proposal == null && !Files.isRegularFile(file)) {
+        if (!Files.isRegularFile(file)) {
             return "ERROR: 不是普通文件: " + rawPath;
         }
         try {
-            if (proposal == null && looksBinary(file)) {
+            if (looksBinary(file)) {
                 return "ERROR: 二进制文件，无法读取: " + rawPath;
             }
-            String seen = proposal == null ? reads.observationStamp(file) : "";
+            String seen = reads.observationStamp(file);
             ReadGuard.ReadCoverage coverage =
                 seen.isEmpty() ? ReadGuard.ReadCoverage.NONE : reads.checkDelivered(file, seen, startLine, lineCount);
             if (!seen.isEmpty() && coverage.overlapRatio() >= ReadTracker.OVERLAP_DEDUP_RATIO) {
@@ -143,15 +132,14 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
                 return "文件未变化，沿用刚才读过的 " + displayPath + "（请求" + requested + "已有 " + pct + "% 覆盖；已交付区间："
                     + ReadGuard.LineRange.formatAll(coverage.delivered()) + "）。如需查看其他部分，请指定未覆盖的 start_line。";
             }
-            if (proposal == null && Files.size(file) > 16L * 1024 * 1024) {
+            if (Files.size(file) > 16L * 1024 * 1024) {
                 return "ERROR: 文件超过 16 MB 文本读取上限（" + Files.size(file) + " 字节），请改用 search_text 定位或用脚本分段查看: " + rawPath;
             }
-            ReadResult slice =
-                proposal == null ? readSlice(file, startLine, lineCount) : readText(proposal, startLine, lineCount);
+            ReadResult slice = readSlice(file, startLine, lineCount);
             // 实际返回文件行，或文件本身为 0 字节空文件（如 __init__.py）时，均记录观察态以允许编辑/删除；越界读取仍不解锁。
             if (slice.hasLines() || slice.totalLines() == 0) {
                 reads.observed(file);
-                if (proposal == null && slice.hasLines()) {
+                if (slice.hasLines()) {
                     String currentStamp = reads.observationStamp(file);
                     reads.recordDelivered(file, currentStamp, slice.startLine(), slice.endLine(), slice.totalLines());
                     int deliveredLines = slice.endLine() - slice.startLine() + 1;
@@ -166,22 +154,6 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
         } catch (IOException e) {
             return "ERROR: 读取失败: " + e.getMessage();
         }
-    }
-
-    private static ReadResult readText(String text, int startLine, int lineCount) {
-        List<String> all = text.lines()
-            .map(line -> line.length() > MAX_LINE_CHARS ? line.substring(0, MAX_LINE_CHARS) + "…（超长行已截断）" : line)
-            .toList();
-        int total = all.size();
-        if (total == 0) {
-            return new ReadResult("(空文件，共 0 行)", false, 0, 0, 0);
-        }
-        long requested = startLine < 0 ? (long)total + startLine + 1 : startLine;
-        int start = (int)Math.max(1, Math.min(total, requested));
-        int end = Math.min(total, start + lineCount - 1);
-        List<String> selected = all.subList(start - 1, end);
-        String note = startLine < 0 && requested < 1 ? "（负向起点超出文件开头，已从第 1 行读起）" : "";
-        return new ReadResult(render(start, selected, total, "", note), !selected.isEmpty(), start, end, total);
     }
 
     private static boolean looksBinary(Path file) throws IOException {

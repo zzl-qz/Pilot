@@ -31,8 +31,6 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
-import com.pilot.core.event.ArbitrationRequired;
-import com.pilot.core.event.ArbitrationResolved;
 import com.pilot.core.event.AssistantPreview;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.ModelRequestCompleted;
@@ -79,9 +77,7 @@ import com.pilot.core.trace.JsonlTraceRecorder;
 import com.pilot.core.util.WireEnum;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
-import com.pilot.server.config.MultiAgentProperties;
 import com.pilot.server.model.ModelSettings;
-import com.pilot.server.multi.MultiAgentService;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.ExecutionMode;
@@ -166,8 +162,6 @@ public class AgentRunService implements RunStarter {
     private final ConcurrentMap<String, SessionPrefixSnapshot> sessionPrefixes = new ConcurrentHashMap<>();
     private final ObjectMapper objectMapper;
     private final PilotDataDir dataDir;
-    private final MultiAgentService multiAgent;
-    private final MultiAgentProperties multiProperties;
     private final com.pilot.server.observability.RunMetrics metrics;
     private com.pilot.server.git.GitWorktrees worktrees;
 
@@ -252,8 +246,8 @@ public class AgentRunService implements RunStarter {
         ModelSettings modelSettings, RunSnapshotService snapshots, RunRegistry registry,
         com.pilot.core.session.RunRepository runRepository, ConversationRepository conversations,
         com.pilot.core.session.PlanRepository plans, ObjectMapper objectMapper, PilotDataDir dataDir,
-        com.pilot.server.store.QueuedMessageRepository queuedMessages, MultiAgentService multiAgent,
-        MultiAgentProperties multiProperties, com.pilot.server.observability.RunMetrics metrics,
+        com.pilot.server.store.QueuedMessageRepository queuedMessages,
+        com.pilot.server.observability.RunMetrics metrics,
         TaskControlService taskControls, CommandTaskManager commandTasks, AgentRunPreparation preparation,
         DeferredToolRegistry deferredTools, RunStateTracker runStates,
         com.pilot.server.store.ToolCallJournalFactory journals,
@@ -283,8 +277,6 @@ public class AgentRunService implements RunStarter {
         this.repositoryContext = new RepositoryContext(properties, toolFactory,
             new RepositoryBriefCache(dataDir == null ? null : dataDir.file("repository-briefs")));
         this.queuedMessages = queuedMessages;
-        this.multiAgent = multiAgent;
-        this.multiProperties = multiProperties;
         this.metrics = metrics;
         this.preparation = preparation;
         this.deferredTools = deferredTools;
@@ -1636,7 +1628,7 @@ public class AgentRunService implements RunStarter {
         preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy,
             sessionId, runId, workspace, unattended, executionTask, measuredChild, routedChild,
             runContext.sessionGate(), config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations,
-            modelSettings, multiAgent, worktrees, (targetId, notice) -> steer(targetId, notice)));
+            modelSettings, worktrees, (targetId, notice) -> steer(targetId, notice)));
         if (!reviewActive) {
             recordPrefixSnapshot(sessionId, prepared);
         }
@@ -1942,15 +1934,11 @@ public class AgentRunService implements RunStarter {
             return;
         }
         if (delivered instanceof ApprovalRequired || delivered instanceof ApprovalResolved
-            || delivered instanceof ArbitrationResolved
             || (delivered instanceof ToolStarted started && AskUserTool.NAME.equals(started.name()))
             || delivered instanceof ToolCompleted) {
             hub.broadcastSnapshot();
         }
-        if (delivered instanceof ArbitrationRequired arbitration) {
-            hub.broadcastSnapshot();
-            hub.publishRunAttention(sessionId, runId, "attention", "ARBITRATION_REQUIRED", null, arbitration.report());
-        } else if (delivered instanceof RunCompleted completed) {
+        if (delivered instanceof RunCompleted completed) {
             hub.broadcastSnapshot();
             hub.publishRunAttention(sessionId, runId, "done", "COMPLETED", null, completed.summary());
         } else if (delivered instanceof RunEnded ended) {
@@ -2061,7 +2049,8 @@ public class AgentRunService implements RunStarter {
             String status = ExecutionPhase.CHECKS_FAILED.is(phase) ? ValidationEvidence.FAILED
                 : qualifying ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
             validations.record(new ValidationEvidence("val_" + java.util.UUID.randomUUID(), sessionId, runId, candidate,
-                files, effectiveChecks, status, com.pilot.server.multi.SandboxStore.environmentFingerprint(), "run",
+                files, effectiveChecks, status,
+                com.pilot.server.validation.WorkspaceFingerprint.environmentFingerprint(), "run",
                 java.time.Instant.now()));
             revokeAcceptanceIfEvidenceStale(sessionId, workspace);
             if (enforcePolicy) {

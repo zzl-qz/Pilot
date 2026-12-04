@@ -8,7 +8,6 @@ const start = ['run.started', { input: '任务' }];
 const agent = ['subagent.started', { agentId: 'a', task: '子任务', name: '检查' }];
 const approval = ['approval.required', { callId: 'c', name: 'write_file', argsSummary: '文件' }];
 const tool = ['tool.started', { callId: 'c', name: 'read_file', summary: '文件' }];
-const arbitration = ['arbitration.required', { arbitrationId: 'arb', kind: 'conflict', taskId: 't', options: ['保留'], report: '冲突报告' }];
 const turn = state => state.thread.rows.findLast(row => row.type === 'turn');
 const cases = [
   ['run.started', start[1], [], state => { assert.equal(state.running, true); assert.equal(state.thread.rows[0].text, '任务'); }],
@@ -41,15 +40,6 @@ const cases = [
     assert.equal(state.agents.a.worktreeBranch, 'pilot/wt_1');
     assert.deepEqual(state.agents.a.changedFiles, ['src/a.ts']);
   }],
-  ['task.updated', { taskId: 't', title: '任务契约', status: 'running', detail: '进行中' }, [], state => {
-    assert.equal(state.task, undefined, '子任务更新不得污染主任务契约');
-    assert.equal(state.timeline[0].title, '子任务 · 任务契约');
-    assert.equal(state.timeline[0].status, 'running');
-  }],
-  ['multi.budget', { dispatchId: 'd', status: 'stopped', maxTotalTokens: 100, maxDispatchSeconds: 20, usedTokens: 100, estimatedTokens: 10, reservedTokens: 0, inFlightRequests: 0, cancellationRequested: true }, [], state => assert.equal(state.timeline[0].status, '软停止')],
-  ['sandbox.diff', { sandboxId: 'box', agentId: 'a', taskId: 't', path: 'a.ts', added: 1, removed: 0 }, [], state => assert.equal(state.thread.rows[0].sandboxId, 'box')],
-  ['arbitration.required', arbitration[1], [], state => { assert.equal(state.thread.rows[0].detail, '冲突报告'); assert.ok(state.pendingArbitrations.arb); }],
-  ['arbitration.resolved', { arbitrationId: 'arb', choice: '保留' }, [arbitration], state => { assert.equal(state.thread.rows[0].resolution, '保留'); assert.equal(state.pendingArbitrations.arb, undefined); }],
   ['tool.started', tool[1], [start], state => assert.equal(turn(state).tools[0].status, 'run')],
   ['approval.required', approval[1], [start], state => { assert.ok(state.pendingApprovals.c); assert.equal(turn(state).tools[0].status, 'wait'); }],
   ['approval.resolved', { callId: 'c', decision: 'APPROVED' }, [start, approval], state => { assert.equal(state.pendingApprovals.c, undefined); assert.equal(turn(state).tools[0].status, 'run'); }],

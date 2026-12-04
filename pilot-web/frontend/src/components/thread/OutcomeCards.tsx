@@ -1,12 +1,10 @@
-import type { ResultRow, SandboxRow, ArbitrationRow } from "../../types/thread.js";
-import type { ApiResults } from "../../types/api.js";
+import type { ResultRow } from "../../types/thread.js";
 import type React from "react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Button } from "@astryxdesign/core/Button";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
-import { errorInfo } from "../../lib/errors.js";
 import { parseDiff } from "../../lib/diff.js";
 import { sumChangeLines } from "../../lib/changes.js";
 import { extractFileMeta } from "../../lib/tool-meta.js";
@@ -405,113 +403,6 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
       {filesCard}
       {nextSteps}
     </>
-  );
-}
-
-export function SandboxCard({ row }: { row: SandboxRow }) {
-  const [decision, setDecision] = useState('');
-  const [busy, setBusy] = useState<string | false>(false);
-  /** 产物清单与校验结论：让「接受」不是盲批。 */
-  const [report, setReport] = useState<ApiResults['sandboxManifest'] | null>(null);
-  const [refresh, setRefresh] = useState(0);
-  const [loadError, setLoadError] = useState('');
-  const sessionId = useStore((state) => state.sessionId);
-
-  useEffect(() => {
-    setReport(null);
-    setLoadError('');
-    setDecision('');
-    if (!row.sandboxId || !sessionId) {
-      return undefined;
-    }
-    let alive = true;
-    api.sandboxManifest(sessionId, row.sandboxId)
-      .then((data) => { if (alive && data) { setReport(data); setDecision(({accepted:'已接受',rejected:'已拒绝',closed:'已处理',empty:'没有待处理变更'} as Record<string, string>)[data.disposition] || ''); } })
-      .catch((error) => { if (alive) setLoadError(errorInfo(error).message || '读取候选版本失败'); });
-    return () => { alive = false; };
-  }, [row.sandboxId, sessionId, refresh]);
-
-  const decide = async (action: string) => {
-    setBusy(action);
-    try {
-      const ok = await useStore.getState().decideSandbox(row.sandboxId, action, report?.reviewHash);
-      if (useStore.getState().sessionId !== sessionId) return;
-      if (ok && action !== 'recover') setDecision(action === 'accept' ? '已接受' : '已拒绝');
-      else setRefresh((value) => value + 1);
-    } finally { setBusy(false); }
-  };
-
-  const verification = report?.verification || null;
-  const verified = Boolean(verification?.current) && String(verification?.status).toLowerCase() === 'passed';
-  const files = report?.manifest?.files?.length ?? 0;
-
-  return (
-    <aside className="sandbox-card">
-      <header className="sandbox-head">{row.title}</header>
-      <pre className="sandbox-body">{row.detail}</pre>
-      {report && (
-        <p className={`sandbox-verify${verified ? ' is-ok' : ' is-warn'}`}>
-          {verified ? '校验通过' : (verification ? `校验：${({passed:'通过',failed:'失败',skipped:'未执行',missing:'尚未校验'} as Record<string, string>)[String(verification.status).toLowerCase()] || '状态未知'}${verification.reason ? ` · ${verification.reason}` : ''}` : '尚未校验')}
-          {` · 产物 ${files} 个文件`}
-          {(report.dependencies || []).length > 0 && ` · 依赖 ${report.dependencies.length} 个`}
-        </p>
-      )}
-      {loadError && <p role="alert">{loadError} <Button size="sm" variant="ghost" label="重新加载" onClick={() => setRefresh(value => value + 1)} /></p>}
-      {report?.recovery && <p role="status" className="sandbox-verify is-warn">
-        上次变更写入中断，需先恢复。恢复遇到外部修改时会停止并保留备份。
-        {report.recovery.sessionId === sessionId && report.recovery.sandboxId === row.sandboxId
-          ? <Button size="sm" label="恢复写入状态" isLoading={busy === 'recover'} isDisabled={Boolean(busy)} onClick={() => decide('recover')} />
-          : `请先处理 ${report.recovery.sandboxId} 的恢复。`}
-      </p>}
-      {row.sandboxId && (
-        <div className="sandbox-actions">
-          <span className="sandbox-label mono">{row.sandboxId}</span>
-          <Button size="sm" label={busy === 'accept' ? '校验并写入中…' : '接受变更'} isLoading={busy === 'accept'}
-            isDisabled={Boolean(busy) || Boolean(decision) || !report?.reviewHash || Boolean(report?.recovery)} onClick={() => decide('accept')} />
-          <Button size="sm" variant="ghost" label="拒绝"
-            isDisabled={Boolean(busy) || Boolean(decision) || !report?.reviewHash || Boolean(report?.recovery)} onClick={() => decide('reject')} />
-          {decision && <span className="sandbox-decision">{decision}</span>}
-        </div>
-      )}
-    </aside>
-  );
-}
-
-export function ArbitrationCard({ row }: { row: ArbitrationRow }) {
-  const resolve = useStore((state) => state.resolveArbitration);
-  const [busy, setBusy] = useState(false);
-  const handlePick = async (choice: string) => {
-    if (busy || row.resolved) return;
-    setBusy(true);
-    try {
-      await resolve(row.arbitrationId, choice);
-    } finally {
-      setBusy(false);
-    }
-  };
-  return (
-    <aside className={`arb-card${row.resolved ? ' is-resolved' : ''}`} data-arb-id={row.arbitrationId} aria-busy={busy}>
-      <header className="arb-head">{row.title}{row.resolved ? ' · 已裁决' : ''}</header>
-      <p className="arb-summary">{row.detail}</p>
-      {!row.resolved && (
-        <div className="arb-options">
-          {busy && <span role="status">正在提交裁决…</span>}
-          {(row.options || []).map((option) => {
-            const id = typeof option === 'string' ? option : option.id;
-            const label = typeof option === 'string' ? option : option.label;
-            return (
-              <Button
-                key={id}
-                label={label}
-                size="sm"
-                isDisabled={busy}
-                onClick={() => void handlePick(id)}
-              />
-            );
-          })}
-        </div>
-      )}
-    </aside>
   );
 }
 

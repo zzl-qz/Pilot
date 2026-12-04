@@ -150,7 +150,6 @@ export interface StoreActions {
   resolveApprovalWithTrust(id: string, approved: boolean, trust: { action: string; server: string; tool?: string; configHash?: string; toolHash?: string }): Promise<void>;
   resolveApprovalWithRule(callId: string, rule: string): Promise<void>;
   answerQuestion(callId: string, choice: string, sessionId?: string): Promise<boolean>;
-  resolveArbitration(id: string, choice: string): Promise<void>;
   updateAlertPrefs(patch: Partial<AlertPreferences>): void;
   setDesktopFocused(focused: boolean): void;
   syncPendingInteractions(snapshot?: PendingInteractionsSnapshot | null): void;
@@ -171,7 +170,6 @@ export interface StoreActions {
   switchWorkspace(workspace: string, options?: { throwOnError?: boolean }): Promise<void>;
   openWorktree(branch?: string, includeUncommitted?: boolean): Promise<void>;
   handoffWorktree(options?: { threeWay?: boolean; allowConflicts?: boolean; cleanup?: boolean; deleteBranch?: boolean; verifyAfterHandoff?: boolean }): Promise<void>;
-  decideSandbox(id: string, action: string, candidateHash?: string): Promise<boolean>;
   loadChanges(options?: StrictOptions): Promise<void>; restoreChanges(paths: string[] | null, all?: boolean): Promise<ApiResults['restoreChanges'] | null>;
   rollbackRun(id: string): Promise<void>; createBranch(name: string): Promise<{ ok: boolean; error?: string }>; openPreview(path: string, line?: number | null): Promise<void>;
   loadCommandTasks(): Promise<void>; loadCommandLog(task: CommandTask): Promise<void>; stopCommand(task: CommandTask): Promise<void>;

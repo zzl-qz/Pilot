@@ -823,40 +823,6 @@ test('setQueueHeld 同步更新 queue 与 queueEntries，不出现漂移', async
   } finally { Object.assign(api, original); useStore.setState(saved); }
 });
 
-test('decideSandbox 遇到 412 未校验时走 askConfirm 弹窗确认与取消', async () => {
-  reset();
-  const saved = useStore.getState();
-  const previousFetch = fetchHandler;
-  const notices = [];
-  const bodies = [];
-  useStore.setState({ showNotice: message => notices.push(message) });
-  fetchHandler = async (_url, init) => {
-    const body = JSON.parse(init.body);
-    bodies.push(body);
-    if (!body.acknowledgeUnverified) {
-      return new Response(JSON.stringify({ message: '未执行校验' }), { status: 412 });
-    }
-    return new Response(JSON.stringify({ ok: true, written: ['a.ts'] }), { status: 200 });
-  };
-  try {
-    const cancelTask = useStore.getState().decideSandbox('box', 'accept', 'h1');
-    await new Promise(resolve => setImmediate(resolve));
-    assert.ok(useStore.getState().ui.confirm);
-    useStore.getState().ui.confirm.onCancel();
-    assert.equal(await cancelTask, false);
-    assert.equal(bodies.length, 1);
-    assert.match(notices.at(-1), /未执行校验/);
-
-    const okTask = useStore.getState().decideSandbox('box', 'accept', 'h2');
-    await new Promise(resolve => setImmediate(resolve));
-    assert.ok(useStore.getState().ui.confirm);
-    await useStore.getState().ui.confirm.onConfirm();
-    assert.equal(await okTask, true);
-    assert.equal(bodies.at(-1).acknowledgeUnverified, true);
-    assert.equal(bodies.at(-1).candidateHash, 'h2');
-  } finally { fetchHandler = previousFetch; useStore.setState(saved); }
-});
-
 test('askConfirm 回调仅触发一次、外部清空不挂起且旧取消异常不阻断新弹窗', async () => {
   reset();
   const saved = useStore.getState();

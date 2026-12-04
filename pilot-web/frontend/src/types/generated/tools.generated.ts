@@ -22,7 +22,6 @@ export const GENERATED_TOOLS: readonly GeneratedToolMetadata[] = [
   {"name":"command_status","readOnly":true,"parallelSafe":false,"typed":true,"params":["taskId","waitSeconds","ownerSessionId"],"source":"pilot-core/src/main/java/com/pilot/core/tool/command/CommandStatusTool.java"},
   {"name":"command_tasks","readOnly":true,"parallelSafe":true,"typed":true,"params":["includeFinished","limit"],"source":"pilot-core/src/main/java/com/pilot/core/tool/command/CommandTasksTool.java"},
   {"name":"delete_file","readOnly":false,"parallelSafe":false,"typed":true,"params":["path"],"source":"pilot-core/src/main/java/com/pilot/core/tool/file/DeleteFileTool.java"},
-  {"name":"dispatch_agents","readOnly":false,"parallelSafe":false,"typed":false,"params":["id","title","goal","agent","depends_on","files","deny_files","writable","tools","commands","deny_commands","risk","reviewers","tasks","reason"],"source":"pilot-server/src/main/java/com/pilot/server/multi/DispatchAgentsTool.java"},
   {"name":"enable_tools","readOnly":true,"parallelSafe":false,"typed":true,"params":["names","query"],"source":"pilot-core/src/main/java/com/pilot/core/tool/EnableToolsTool.java"},
   {"name":"git_diff","readOnly":true,"parallelSafe":true,"typed":true,"params":["staged","path","stat_only","max_lines"],"source":"pilot-core/src/main/java/com/pilot/core/tool/git/GitDiffTool.java"},
   {"name":"git_log","readOnly":true,"parallelSafe":true,"typed":true,"params":["limit","path","stat"],"source":"pilot-core/src/main/java/com/pilot/core/tool/git/GitLogTool.java"},

@@ -59,7 +59,6 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
-import com.pilot.server.config.MultiAgentProperties;
 import com.pilot.server.model.ModelProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.observability.RunMetrics;
@@ -772,7 +771,8 @@ class AgentRunTaskControlTest {
                 }
                 return tools;
             });
-            when(factory.registryForScope(anyString(), any(), any(), anyList())).thenAnswer(invocation -> {
+            when(factory.scopedLocalRegistryFor(anyString(), any(), anyList(),
+                org.mockito.ArgumentMatchers.anyBoolean())).thenAnswer(invocation -> {
                 ToolRegistry tools = new ToolRegistry();
                 tools.register(new ReadFileTool(new PathValidator(workspace)));
                 return tools;
@@ -784,8 +784,7 @@ class AgentRunTaskControlTest {
                 }
             };
             RunSnapshotService snapshots = new RunSnapshotService(mapper, data);
-            MultiAgentProperties multiProperties = new MultiAgentProperties(false, 1, 1, 8, 30, List.of());
-            AgentRunPreparation preparation = new AgentRunPreparation(sessions, factory, properties, multiProperties,
+            AgentRunPreparation preparation = new AgentRunPreparation(sessions, factory, properties,
                 tasks, commandTasks, snapshots, plans, mapper,
                 new SkillService(new com.pilot.server.config.SkillProperties(true, null), properties, data));
             service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(PermissionMode.READ_ONLY),
@@ -793,7 +792,7 @@ class AgentRunTaskControlTest {
                 new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
                     new InMemorySettingsStore()),
                 snapshots, new RunRegistry(), RunRepository.noop(), conversations, plans, mapper, data,
-                new QueuedMessageRepository(), null, multiProperties, metrics, tasks, commandTasks, preparation,
+                new QueuedMessageRepository(), metrics, tasks, commandTasks, preparation,
                 new DeferredToolRegistry(), null, null, null);
         }
 

@@ -21,8 +21,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.pilot.core.tool.SandboxSink;
-import com.pilot.core.tool.command.SandboxCommandTool;
 import com.pilot.core.workspace.PathValidator;
 
 /** 显式启用真实 Docker/Podman 验证；只用已拉取镜像，不访问模型、不下载依赖。 */
@@ -125,28 +123,6 @@ class ContainerIsolationIntegrationTest {
         assertTrue(result.ok(), result.output() + result.error());
         assertEquals("<>< a ><$(touch injected)><it's literal>", result.output());
         assertFalse(Files.exists(root.resolve("injected")));
-    }
-
-    @Test
-    void scopedCommandRunsPosixWrapperAgainstTheProposalWithoutExecutableBit() throws Exception {
-        Files.writeString(root.resolve("a"), "disk");
-        Files.writeString(root.resolve("mvnw"), "#!/bin/sh\ncat a\n");
-        var sink = new SandboxSink() {
-            public void record(String path, String oldText, String newText) {
-            }
-
-            public Map<String, String> proposedFiles() {
-                return Map.of("a", "candidate");
-            }
-        };
-        var tool = new SandboxCommandTool(new PathValidator(root), sink, new ExecutionBackends.Selection(backend(),
-            ExecutionIsolation.CONTAINER, false, "", ExecutionSettings.local()));
-        for (String command : List.of("./mvnw test", ".\\mvnw.cmd test", "mvn test")) {
-            String result = tool.execute(Map.of("command", command));
-            assertTrue(result.contains("退出码: 0"), result);
-            assertTrue(result.contains("candidate"), result);
-        }
-        assertEquals("disk", Files.readString(root.resolve("a")));
     }
 
     @Test

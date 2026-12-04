@@ -39,7 +39,6 @@ import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.project.InMemoryProjectRepository;
 import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
-import com.pilot.server.multi.SandboxStore;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.store.PilotDataDir;
@@ -83,7 +82,6 @@ class SessionCoordinationControllerTest {
             new SessionCoordinationService(sessions, new CoordinationScopeResolver(projects, false), publisher, store,
                 new CoordinationSettings(presence, Clock.systemUTC(), Duration.ofMinutes(10), Duration.ofHours(2)));
         WorkspaceOverviewService overview = new WorkspaceOverviewService(sessions,
-            new SandboxStore(JsonMapper.builder().build(), new PilotDataDir(root.resolve("data").toString())),
             new RunRegistry(), new CommandTaskManager(commandStorage, JsonMapper.builder().build()), projects);
         controller = new SessionCoordinationController(coordination, sessions, overview, presence);
     }

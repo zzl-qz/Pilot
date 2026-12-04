@@ -33,7 +33,6 @@ import com.pilot.core.tool.QuestionBroker;
 import com.pilot.core.tool.ReadMemoryTool;
 import com.pilot.core.tool.ReadTracker;
 import com.pilot.core.tool.RememberTool;
-import com.pilot.core.tool.SandboxSink;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
@@ -48,7 +47,6 @@ import com.pilot.core.tool.code.LspTool;
 import com.pilot.core.tool.command.CommandChangeTracker;
 import com.pilot.core.tool.command.PrepareRuntimeTool;
 import com.pilot.core.tool.command.RunCommandTool;
-import com.pilot.core.tool.command.SandboxCommandTool;
 import com.pilot.core.tool.file.ApplyPatchTool;
 import com.pilot.core.tool.file.CreateFileTool;
 import com.pilot.core.tool.file.DeleteFileTool;
@@ -57,8 +55,6 @@ import com.pilot.core.tool.file.GlobFilesTool;
 import com.pilot.core.tool.file.ListDirTool;
 import com.pilot.core.tool.file.MoveFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
-import com.pilot.core.tool.file.SandboxCreateFileTool;
-import com.pilot.core.tool.file.SandboxEditFileTool;
 import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.tool.git.GitDiffTool;
 import com.pilot.core.tool.git.GitLogTool;
@@ -309,49 +305,6 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         } catch (RuntimeException e) {
             return java.util.Set.of();
         }
-    }
-
-    /**
-     * 子 Agent 的工具集：文件视图按 {@link AgentScope} 裁剪，写工具替换为沙箱版。
-     *
-     * <p>只有真正注册进来的工具模型才看得见：白名单外的工具不是「拒绝调用」，而是根本不存在，
-     * 这样模型不会反复尝试越权。写工具即使注册，也只会把改动提交到沙箱。
-     *
-     * @param sandbox 改动出口；只读任务传 {@link SandboxSink#rejectAll()} 也不会被触发
-     */
-    public ToolRegistry registryForScope(String workspace, AgentScope scope, SandboxSink sandbox) {
-        return registryForScope(workspace, scope, sandbox, List.of());
-    }
-
-    /**
-     * @param extraRoots 父会话所属项目绑定的其他文件夹；子 Agent 能访问的目录与父会话一致，
-     *                   但写权限仍由 {@link AgentScope} 限定，不因为多看几个目录而变大
-     */
-
-    /** @param extraRoots 项目关联的其他文件夹；子 Agent 白名单里没有它们，仍只看默认工作区 */
-    public ToolRegistry registryForScope(String workspace, AgentScope scope, SandboxSink sandbox,
-        List<Path> extraRoots) {
-        AgentScope view = scope == null ? AgentScope.readOnly(List.of(), List.of()) : scope;
-        PathValidator validator = new PathValidator(resolve(workspace), extraRoots, view);
-        ToolRegistry registry = new ToolRegistry();
-        // 每个子 Agent 一份「先读后改」记录，与父级互不共享
-        ReadTracker reads = new ReadTracker();
-        if (view.allowsTool(ToolNames.READ_FILE)) {
-            registry.register(new ReadFileTool(validator, reads, sandbox));
-        }
-        registerScopedReadTools(registry, validator, view, reads);
-        // 只读任务默认不注册通用命令：命令白名单为空时 run_command 会退回内置可执行白名单，
-        // 那已经超出「只读调研」的范围。需要跑命令的调研任务必须显式声明 commands。
-        if ((view.writable() || !view.allowCommands().isEmpty()) && view.allowsTool(ToolNames.RUN_COMMAND)) {
-            registry.register(new SandboxCommandTool(validator, sandbox, execution));
-        }
-        if (view.writable() && view.allowsTool(ToolNames.EDIT_FILE)) {
-            registry.register(new SandboxEditFileTool(validator, sandbox, reads));
-        }
-        if (view.writable() && view.allowsTool(ToolNames.CREATE_FILE)) {
-            registry.register(new SandboxCreateFileTool(validator, sandbox, reads));
-        }
-        return registry;
     }
 
     private void registerScopedReadTools(ToolRegistry registry, PathValidator validator, AgentScope view,

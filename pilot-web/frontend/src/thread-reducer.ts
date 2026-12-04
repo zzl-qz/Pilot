@@ -1,4 +1,4 @@
-import type { ReducerState, ThreadState, ThreadRow, TurnRow, PlanRow, UserRow, ToolRow, TimelineInput, TimelineItem, ArbitrationRow, ResultRow, RunUsage } from './types/thread.js';
+import type { ReducerState, ThreadState, ThreadRow, TurnRow, PlanRow, UserRow, ToolRow, TimelineInput, TimelineItem, ResultRow, RunUsage } from './types/thread.js';
 import type { EventEnvelope, EventMetadata, LiveOutput } from './types/events.js';
 import type { MessageAttachment } from './types/runtime.js';
 /**
@@ -40,12 +40,10 @@ const DEFAULT_QUESTION_TIMEOUT_MS = 10 * 60 * 1000;
 export function activeAttentionKind(draft: {
   pendingApprovals?: Record<string, unknown>;
   pendingQuestions?: Record<string, unknown>;
-  pendingArbitrations?: Record<string, unknown>;
   running?: boolean;
 }): string {
   if (Object.keys(draft.pendingApprovals || {}).length > 0
-    || Object.keys(draft.pendingQuestions || {}).length > 0
-    || Object.keys(draft.pendingArbitrations || {}).length > 0) {
+    || Object.keys(draft.pendingQuestions || {}).length > 0) {
     return 'attention';
   }
   return draft.running ? 'running' : 'idle';
@@ -199,7 +197,6 @@ export function settleStoppedWork(draft: ReducerState, finishedAt = Date.now()) 
   }
   draft.pendingApprovals = {};
   draft.pendingQuestions = {};
-  draft.pendingArbitrations = {};
   for (const [id, agent] of Object.entries(draft.agents || {})) {
     if (agent.status === 'running') draft.agents[id] = { ...agent, status: 'stopped', finishedAt: agent.finishedAt || finishedAt };
   }
@@ -272,11 +269,6 @@ function subagentOutcome(isOk: boolean, isPartial: boolean) {
   if (isPartial) return { agentStatus: 'partial', tone: 'warn', status: '阶段交付' };
   return { agentStatus: 'failed', tone: 'err', status: '失败' };
 }
-
-const BUDGET_STATUS: Record<string, { status: string; tone: string }> = {
-  stopped: { status: '软停止', tone: 'warn' },
-  completed: { status: '完成', tone: 'ok' }
-};
 
 function appendRunResult(draft: ReducerState, event: Extract<EventEnvelope, { type: typeof RUN_END_EVENTS[number] }>, live: boolean) {
   const turn = settleRun(draft, event);
@@ -361,11 +353,6 @@ function pushRow(draft: ReducerState, row: ThreadRow) {
   row.start = row.start ?? draft.thread.cursor;
   row.end = row.end ?? draft.thread.cursor;
   draft.thread.rows.push(row);
-}
-
-function formatBudgetCount(value: unknown) {
-  const count = Number(value);
-  return Number.isFinite(count) ? Math.max(0, count).toLocaleString() : '0';
 }
 
 function record(draft: ReducerState, event: EventEnvelope, entry: TimelineInput) {
@@ -996,84 +983,6 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       break;
     }
 
-    case 'multi.budget': {
-      const payload = event.payload || {};
-      const tokenLimit = Number(payload.maxTotalTokens || 0) > 0
-        ? `${formatBudgetCount(payload.maxTotalTokens)} token` : '不限';
-      const detail = [
-        `墙钟上限 ${formatBudgetCount(payload.maxDispatchSeconds)} 秒 · token 上限 ${tokenLimit}`,
-        `已结算 ${formatBudgetCount(payload.usedTokens)} token（估算 ${formatBudgetCount(payload.estimatedTokens)}）`,
-        `在途输入预留 ${formatBudgetCount(payload.reservedTokens)} token · ${formatBudgetCount(payload.inFlightRequests)} 个请求未结算`,
-        payload.stopReason ? `停止原因：${payload.stopReason}` : null,
-        payload.cancellationRequested ? '已请求中断在途子任务；这不保证供应商撤销请求或停止计费。' : null,
-        '本地软预算；在途输出用量可能造成超额。'
-      ].filter(Boolean).join('\n');
-      const existing = draft.timeline.find((item) => item.type === event.type
-        && item.dispatchId === payload.dispatchId);
-      const { status, tone } = BUDGET_STATUS[String(payload.status || '')] || { status: '运行中', tone: 'run' };
-      if (existing) {
-        Object.assign(existing, { tone, status, title: '多智能体派发预算', detail, sequence: event.sequence, timestamp: event.timestamp });
-      } else {
-        record(draft, event, { kind: 'run', tone, status, title: '多智能体派发预算', detail, dispatchId: payload.dispatchId });
-      }
-      break;
-    }
-
-    case 'task.updated': {
-      const payload = (event.payload || {}) as unknown as Record<string, unknown>;
-      if (typeof payload.taskId === 'string' && payload.taskId) {
-        const label = String(payload.title || payload.taskId);
-        const statusText = String(payload.status || '更新');
-        const detail = typeof payload.detail === 'string' && payload.detail ? payload.detail : null;
-        record(draft, event, { kind: 'run', tone: statusText === 'failed' || statusText === 'conflict' ? 'warn' : 'ok', status: statusText, title: `子任务 · ${label}`, detail });
-      } else {
-        draft.task = { ...(draft.task || {}), ...payload };
-        record(draft, event, { kind: 'run', tone: 'ok', status: '契约', title: '任务契约更新', detail: null });
-      }
-      break;
-    }
-
-    case 'sandbox.diff': {
-      const payload = event.payload || {};
-      pushRow(draft, {
-        key: `sandbox:${payload.sandboxId || event.sequence}`,
-        type: 'sandbox', sandboxId: payload.sandboxId, title: payload.title || '沙箱差异',
-        detail: payload.summary || payload.diff || '', start: event.sequence, end: event.sequence
-      });
-      record(draft, event, { kind: 'run', tone: 'warn', status: '沙箱', title: payload.title || '沙箱差异', detail: null });
-      break;
-    }
-
-    case 'arbitration.required': {
-      const payload = event.payload || {};
-      draft.pendingArbitrations[payload.arbitrationId || event.sequence] = payload;
-      if (live) {
-        draft.ui.attentionKind = 'attention';
-      }
-      pushRow(draft, {
-        key: `arb:${payload.arbitrationId || event.sequence}`,
-        type: 'arb', arbitrationId: payload.arbitrationId,
-        title: payload.title || '多智能体仲裁', detail: payload.summary || payload.report || '',
-        options: payload.options || [], resolved: false,
-        start: event.sequence, end: event.sequence
-      });
-      record(draft, event, { kind: 'approval', tone: 'warn', status: '仲裁', title: payload.title || '多智能体仲裁', detail: payload.summary || payload.report || null });
-      break;
-    }
-
-    case 'arbitration.resolved': {
-      const id = event.payload?.arbitrationId;
-      delete draft.pendingArbitrations[id];
-      draft.ui.attentionKind = activeAttentionKind(draft);
-      const row = draft.thread.rows.find((item): item is ArbitrationRow => item.type === 'arb' && item.arbitrationId === id);
-      if (row) {
-        row.resolved = true;
-        row.resolution = event.payload?.decision || event.payload?.choice || null;
-      }
-      record(draft, event, { kind: 'approval', tone: 'ok', status: '已裁决', title: id, detail: null });
-      break;
-    }
-
     case 'execution.updated':
     default: {
       // execution.updated 只触发任务刷新调度；未知事件不渲染。
@@ -1291,7 +1200,6 @@ function applyEventInto(root: ReducerState, event: EventEnvelope, bucket: Thread
     queue: [...(root.queue || [])],
     pendingApprovals: { ...(root.pendingApprovals || {}) },
     pendingQuestions: { ...(root.pendingQuestions || {}) },
-    pendingArbitrations: { ...(root.pendingArbitrations || {}) },
     agents: { ...(root.agents || {}) },
     task: root.task,
     planItems: root.planItems,
@@ -1311,19 +1219,6 @@ function applyEventInto(root: ReducerState, event: EventEnvelope, bucket: Thread
   scope.runUsage = isolated.runUsage;
   // activityCount 单调递增，回传避免 key 冲突
   thread.activityCount = isolated.thread.activityCount;
-  // 预算卡片只写根级 timeline 而不产生 row；真实历史回放需要把它合并回根状态，否则翻页后卡片消失
-  if (event.type === 'multi.budget') {
-    const timeline = root.timeline || (root.timeline = []);
-    for (const item of isolated.timeline) {
-      const index = timeline.findIndex(existing => existing.type === item.type
-        && (existing.dispatchId || null) === (item.dispatchId || null));
-      if (index >= 0) {
-        timeline[index] = item;
-      } else {
-        timeline.push(item);
-      }
-    }
-  }
 }
 
 /** 历史页（更新）追加：行加到尾部。 */

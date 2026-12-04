@@ -5,8 +5,6 @@ import type { MessageAttachment } from './runtime.js';
 export interface EventPayloads {
   'approval.required': S.ApprovalRequired & { agentId?: string };
   'approval.resolved': S.ApprovalResolved & { reason?: string | null };
-  'arbitration.required': S.ArbitrationRequired & { title?: string; summary?: string };
-  'arbitration.resolved': S.ArbitrationResolved & { decision?: string };
   'assistant.block': S.AssistantBlockEvent;
   'assistant.block.preview': S.AssistantBlockPreview;
   'assistant.delta': S.AssistantDelta;
@@ -15,7 +13,6 @@ export interface EventPayloads {
   'context.compacted': S.ContextCompacted;
   'execution.updated': S.ExecutionUpdated;
   'model.request': S.ModelRequestCompleted;
-  'multi.budget': S.MultiAgentBudgetUpdated;
   'plan.updated': S.PlanUpdated;
   'run.cancelled': S.RunCancelled;
   'run.completed': S.RunCompleted;
@@ -26,10 +23,8 @@ export interface EventPayloads {
   'run.started': S.RunStarted;
   'run.steered': S.RunSteered & { message?: string };
   'run.usage': S.RunUsageUpdated;
-  'sandbox.diff': S.SandboxDiffReady & { title?: string; summary?: string; diff?: string };
   'subagent.finished': S.SubagentFinished & { id?: string; result?: string };
   'subagent.started': S.SubagentStarted & { id?: string };
-  'task.updated': S.TaskUpdated;
   'tool.completed': S.ToolCompleted;
   'tool.started': S.ToolStarted;
   'user.message': { input?: string; text?: string; attachments?: MessageAttachment[]; imagePositions?: number[] };

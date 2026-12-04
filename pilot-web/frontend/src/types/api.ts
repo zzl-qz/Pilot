@@ -355,8 +355,6 @@ export interface ApiResults {
   plan: S.SessionControllerPlanResponse;
   context: ContextStatus;
   compactContext: { changed?: boolean; message?: string };
-  sandboxAction: S.SandboxStoreApplyReport;
-  sandboxManifest: S.MultiAgentControllerSandboxManifestReport;
   subagents: S.SubagentServiceSummary[];
   subagentDetail: S.SubagentServiceDetail;
   subagentCancel: S.SubagentControllerCancelResponse;
@@ -369,7 +367,6 @@ export interface ApiResults {
   coordinationRequest: C.CoordinationRequest;
   coordinationClaim: C.CoordinationClaim;
   coordinationHandoff: C.CoordinationHandoff;
-  resolveArbitration: ActionResponse;
   diff: S.ChangeServiceChangeReport;
   fileDiff: S.ChangeServiceFilePatch;
   restoreChanges: S.ChangeServiceRestoreReport;

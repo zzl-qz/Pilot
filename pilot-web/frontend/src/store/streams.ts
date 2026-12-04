@@ -549,7 +549,6 @@ export function createSessionStreams(
       const hasInteractiveChange = applied.some((item) =>
         item.type === 'approval.required'
         || item.type === 'approval.resolved'
-        || item.type === 'arbitration.required'
         || (item.type === 'tool.started' && item.payload?.name === 'ask_user')
         || (item.type === 'tool.completed' && Boolean(item.payload?.callId && beforeQuestions[item.payload.callId]))
         || item.type === 'run.completed'

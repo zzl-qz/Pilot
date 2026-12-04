@@ -93,7 +93,6 @@ export interface RunPhaseInput {
   queueHeld?: boolean;
   pendingApprovals?: Record<string, unknown>;
   pendingQuestions?: Record<string, unknown>;
-  pendingArbitrations?: Record<string, unknown>;
   thread?: { rows: PhaseRow[] };
   lastOutcome?: string;
 }

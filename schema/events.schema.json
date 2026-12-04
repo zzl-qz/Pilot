@@ -43,11 +43,6 @@
         "run.retrying",
         "subagent.started",
         "subagent.finished",
-        "task.updated",
-        "multi.budget",
-        "sandbox.diff",
-        "arbitration.required",
-        "arbitration.resolved",
         "tool.started",
         "approval.required",
         "approval.resolved",
@@ -226,56 +221,6 @@
     {
       "properties": {
         "type": {
-          "const": "task.updated"
-        },
-        "payload": {
-          "$ref": "#/$defs/TaskUpdated"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
-          "const": "multi.budget"
-        },
-        "payload": {
-          "$ref": "#/$defs/MultiAgentBudgetUpdated"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
-          "const": "sandbox.diff"
-        },
-        "payload": {
-          "$ref": "#/$defs/SandboxDiffReady"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
-          "const": "arbitration.required"
-        },
-        "payload": {
-          "$ref": "#/$defs/ArbitrationRequired"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
-          "const": "arbitration.resolved"
-        },
-        "payload": {
-          "$ref": "#/$defs/ArbitrationResolved"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
           "const": "tool.started"
         },
         "payload": {
@@ -396,53 +341,6 @@
         "callId",
         "decision",
         "reason"
-      ],
-      "additionalProperties": true
-    },
-    "ArbitrationRequired": {
-      "type": "object",
-      "properties": {
-        "arbitrationId": {
-          "type": "string"
-        },
-        "kind": {
-          "type": "string"
-        },
-        "taskId": {
-          "type": "string"
-        },
-        "options": {
-          "type": "array",
-          "items": {
-            "type": "string"
-          }
-        },
-        "report": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "arbitrationId",
-        "kind",
-        "taskId",
-        "options",
-        "report"
-      ],
-      "additionalProperties": true
-    },
-    "ArbitrationResolved": {
-      "type": "object",
-      "properties": {
-        "arbitrationId": {
-          "type": "string"
-        },
-        "choice": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "arbitrationId",
-        "choice"
       ],
       "additionalProperties": true
     },
@@ -823,54 +721,6 @@
         "exact",
         "cacheReadObserved",
         "cacheWriteObserved"
-      ],
-      "additionalProperties": true
-    },
-    "MultiAgentBudgetUpdated": {
-      "type": "object",
-      "properties": {
-        "dispatchId": {
-          "type": "string"
-        },
-        "status": {
-          "type": "string"
-        },
-        "maxDispatchSeconds": {
-          "type": "integer"
-        },
-        "maxTotalTokens": {
-          "type": "integer"
-        },
-        "usedTokens": {
-          "type": "integer"
-        },
-        "estimatedTokens": {
-          "type": "integer"
-        },
-        "reservedTokens": {
-          "type": "integer"
-        },
-        "inFlightRequests": {
-          "type": "integer"
-        },
-        "stopReason": {
-          "type": "string"
-        },
-        "cancellationRequested": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "dispatchId",
-        "status",
-        "maxDispatchSeconds",
-        "maxTotalTokens",
-        "usedTokens",
-        "estimatedTokens",
-        "reservedTokens",
-        "inFlightRequests",
-        "stopReason",
-        "cancellationRequested"
       ],
       "additionalProperties": true
     },
@@ -1262,38 +1112,6 @@
       ],
       "additionalProperties": true
     },
-    "SandboxDiffReady": {
-      "type": "object",
-      "properties": {
-        "sandboxId": {
-          "type": "string"
-        },
-        "agentId": {
-          "type": "string"
-        },
-        "taskId": {
-          "type": "string"
-        },
-        "path": {
-          "type": "string"
-        },
-        "added": {
-          "type": "integer"
-        },
-        "removed": {
-          "type": "integer"
-        }
-      },
-      "required": [
-        "sandboxId",
-        "agentId",
-        "taskId",
-        "path",
-        "added",
-        "removed"
-      ],
-      "additionalProperties": true
-    },
     "ServerRequestReport": {
       "type": "object",
       "properties": {
@@ -1431,34 +1249,6 @@
       "required": [
         "agentId",
         "task"
-      ],
-      "additionalProperties": true
-    },
-    "TaskUpdated": {
-      "type": "object",
-      "properties": {
-        "taskId": {
-          "type": "string"
-        },
-        "agentId": {
-          "type": "string"
-        },
-        "title": {
-          "type": "string"
-        },
-        "status": {
-          "type": "string"
-        },
-        "detail": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "taskId",
-        "agentId",
-        "title",
-        "status",
-        "detail"
       ],
       "additionalProperties": true
     },

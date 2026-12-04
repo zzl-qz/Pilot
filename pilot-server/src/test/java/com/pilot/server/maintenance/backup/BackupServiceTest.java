@@ -59,8 +59,6 @@ class BackupServiceTest {
         Path root = dataDir.resolve(".pilot");
         Files.createDirectories(root);
         SqliteStore store = new SqliteStore(root.resolve("pilot.db"));
-        Files.createDirectories(root.resolve("multi/ses_1"));
-        Files.writeString(root.resolve("multi/ses_1/tasks.json"), "[{\"id\":\"T1\"}]");
         Files.createDirectories(root.resolve("validation"));
         Files.writeString(root.resolve("validation/ses_1.json"), "{\"entries\":[]}");
         byte[] binary = new byte[] {(byte)0xff, 0, (byte)0x80, 0x41};
@@ -80,7 +78,7 @@ class BackupServiceTest {
         Path target = Path.of(report.directory());
         assertTrue(Files.isRegularFile(target.resolve("manifest.json")));
         assertTrue(Files.isRegularFile(target.resolve("pilot.db")));
-        assertTrue(Files.isRegularFile(target.resolve("multi/ses_1/tasks.json")));
+        assertTrue(Files.isRegularFile(target.resolve("validation/ses_1.json")));
         assertTrue(Files.isRegularFile(target.resolve("attachments/ses_1/input.bin")));
         assertTrue(Files.isRegularFile(target.resolve("snapshots/run_1/meta.json")));
         assertTrue(Files.isRegularFile(target.resolve("tasks/ses_1/current.json")));

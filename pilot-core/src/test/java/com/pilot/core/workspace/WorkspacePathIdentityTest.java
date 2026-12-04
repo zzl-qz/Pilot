@@ -15,9 +15,6 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 
-import com.pilot.core.multi.DiffSandbox;
-import com.pilot.core.multi.RiskLevel;
-
 class WorkspacePathIdentityTest {
     @TempDir
     Path root;
@@ -43,12 +40,6 @@ class WorkspacePathIdentityTest {
             Path workspace = fs.getPath("/");
             WorkspacePathIdentity identity = new WorkspacePathIdentity(workspace);
             assertNotEquals(identity.key("New/Note.txt"), identity.key("new/note.txt"));
-            DiffSandbox box = new DiffSandbox("box", "agent", "task", "", workspace);
-            box.add("Note.txt", null, "upper", false, RiskLevel.LOW);
-            box.add("note.txt", null, "lower", false, RiskLevel.LOW);
-            assertEquals(2, box.fileCount());
-            assertEquals("upper", box.proposedText("Note.txt"));
-            assertEquals("lower", box.proposedText("note.txt"));
             try (var files = Files.list(workspace)) {
                 assertEquals(0, files.count());
             }
@@ -71,12 +62,6 @@ class WorkspacePathIdentityTest {
         Files.delete(original);
         WorkspacePathIdentity identity = new WorkspacePathIdentity(workspace);
         assertEquals(aliases, identity.key(first).equals(identity.key(second)));
-        DiffSandbox box = new DiffSandbox("box", "agent", "task", "", workspace);
-        box.add(first, null, "first", false, RiskLevel.LOW);
-        box.add(second, null, "second", false, RiskLevel.LOW);
-        assertEquals(aliases ? 1 : 2, box.fileCount());
-        assertEquals(aliases ? "second" : "first", box.proposedText(first));
-        assertEquals("second", box.proposedText(second));
         try (var files = Files.list(workspace)) {
             assertEquals(0, files.count());
         }

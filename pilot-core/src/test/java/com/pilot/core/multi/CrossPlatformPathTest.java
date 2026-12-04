@@ -24,25 +24,6 @@ class CrossPlatformPathTest {
     Path workspace;
 
     @Test
-    void sandboxPathsNormalizeSeparatorsButPreserveCase() {
-        DiffSandbox sandbox = new DiffSandbox("sbx_1", "agent_1", "T1", "");
-        sandbox.add("src\\Feature\\A.java", "", "class A {}", false, RiskLevel.LOW);
-
-        assertTrue(sandbox.hasChange("src/Feature/A.java"));
-        assertEquals(1, sandbox.fileCount());
-        sandbox.add("src/feature/a.java", "original", "changed", true, RiskLevel.LOW);
-        assertEquals(2, sandbox.fileCount());
-        assertEquals("class A {}", sandbox.proposedText("src/Feature/A.java"));
-        assertEquals(DiffSandbox.fingerprint("original"), sandbox.changes().get(1).baseHash());
-    }
-
-    @Test
-    void artifactPathsAreNormalizedToForwardSlashes() {
-        ArtifactFile file = ArtifactFile.of("src\\main\\A.java", "", "class A {}");
-        assertEquals("src/main/A.java", file.path());
-    }
-
-    @Test
     void crlfSourcesStillProduceADiff() {
         String oldText = "line1\r\nline2\r\n";
         String newText = "line1\r\nCHANGED\r\n";
@@ -66,12 +47,5 @@ class CrossPlatformPathTest {
             return;
         }
         assertTrue(Files.isSymbolicLink(link));
-    }
-
-    @Test
-    void fileNamesWithSpacesAndUnicodeSurviveRoundTrip() {
-        ArtifactFile file = ArtifactFile.of("docs/带 空格 的文档.md", "", "# 标题");
-        assertTrue(file.path().contains("带 空格"));
-        assertTrue(file.contentHash().length() == 64);
     }
 }

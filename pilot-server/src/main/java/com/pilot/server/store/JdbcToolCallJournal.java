@@ -12,7 +12,6 @@ import java.util.Objects;
 import java.util.Optional;
 
 import com.pilot.core.message.ToolCall;
-import com.pilot.core.multi.DiffSandbox;
 import com.pilot.core.tool.ToolCallJournal;
 import com.pilot.core.util.Sha256;
 
@@ -145,7 +144,7 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
             lines.add(path + " " + currentHash(path));
         }
         lines.sort(String::compareTo);
-        return DiffSandbox.fingerprint(String.join("\n", lines));
+        return Sha256.hex(String.join("\n", lines));
     }
 
     private String currentHash(String relative) {

@@ -3,11 +3,6 @@
   "types": [
     {"ts":"ApprovalRequired","java":"ApprovalRequired.java / ApprovalRequired","optional":["args"],"nullable":["args"]},
     {"ts":"ApprovalResolved","java":"ApprovalResolved.java / ApprovalResolved"},
-    {"ts":"ArbitrationRequired","java":"ArbitrationRequired.java / ArbitrationRequired"},
-    {"ts":"ArbitrationResolved","java":"ArbitrationResolved.java / ArbitrationResolved"},
-    {"ts":"ArtifactDiff","java":"ArtifactDiff.java / ArtifactDiff"},
-    {"ts":"ArtifactFile","java":"ArtifactFile.java / ArtifactFile"},
-    {"ts":"ArtifactManifest","java":"ArtifactManifest.java / ArtifactManifest"},
     {"ts":"AssistantBlockKind","java":"AssistantBlockKind.java / AssistantBlockKind"},
     {"ts":"AssistantBlockPhase","java":"AssistantBlockPhase.java / AssistantBlockPhase"},
     {"ts":"AssistantBlockToolCall","java":"AssistantBlockToolCall.java / AssistantBlockToolCall","optional":["body","meta","agentId"],"nullable":["agentId"]},
@@ -75,8 +70,6 @@
     {"ts":"ModelRuntimeSettingsOptions","java":"ModelRuntimeSettings.java / Options","optional":["timeoutSeconds","idleTimeoutSeconds"],"nullable":["instructionMessages","streamUsage","timeoutSeconds","idleTimeoutSeconds"]},
     {"ts":"ModelRuntimeSettingsView","java":"ModelRuntimeSettings.java / View","optional":["timeoutDefaults","timeouts"],"types":{"timeoutDefaults":"{ totalSeconds: number; idleSeconds: number }","timeouts":"{ totalSeconds: number; idleSeconds: number }"}},
     {"ts":"ModelUsage","java":"ModelUsage.java / ModelUsage"},
-    {"ts":"MultiAgentBudgetUpdated","java":"MultiAgentBudgetUpdated.java / MultiAgentBudgetUpdated"},
-    {"ts":"MultiAgentControllerSandboxManifestReport","java":"MultiAgentController.java / SandboxManifestReport"},
     {"ts":"PlanItem","java":"PlanItem.java / PlanItem","optional":["note"]},
     {"ts":"PlanUpdatedPlanItemPayload","java":"PlanUpdated.java / PlanItemPayload"},
     {"ts":"PlanUpdated","java":"PlanUpdated.java / PlanUpdated"},
@@ -108,9 +101,6 @@
     {"ts":"RunStateTrackerRecoveryEntry","java":"RunStateTracker.java / RecoveryEntry"},
     {"ts":"RunSteered","java":"RunSteered.java / RunSteered"},
     {"ts":"RunUsageUpdated","java":"RunUsageUpdated.java / RunUsageUpdated"},
-    {"ts":"SandboxDiffReady","java":"SandboxDiffReady.java / SandboxDiffReady"},
-    {"ts":"SandboxStoreApplyReport","java":"SandboxStore.java / ApplyReport"},
-    {"ts":"SandboxStoreVerificationState","java":"SandboxStore.java / VerificationState"},
     {"ts":"ScheduleServiceCreate","java":"ScheduleService.java / Create"},
     {"ts":"ScheduledTaskInvocation","java":"ScheduledTask.java / Invocation"},
     {"ts":"ScheduledTask","java":"ScheduledTask.java / ScheduledTask"},
@@ -165,7 +155,6 @@
     {"ts":"TaskDiagnosticsServiceDiagnostics","java":"TaskDiagnosticsService.java / Diagnostics"},
     {"ts":"TaskDiagnosticsServiceRecoveryView","java":"TaskDiagnosticsService.java / RecoveryView"},
     {"ts":"TaskDiagnosticsServiceValidationView","java":"TaskDiagnosticsService.java / ValidationView"},
-    {"ts":"TaskUpdated","java":"TaskUpdated.java / TaskUpdated"},
     {"ts":"ToolCompleted","java":"ToolCompleted.java / ToolCompleted"},
     {"ts":"ToolStarted","java":"ToolStarted.java / ToolStarted"},
     {"ts":"UsageServiceDayTotal","java":"UsageService.java / DayTotal"},
@@ -183,7 +172,6 @@
     {"ts":"WorkProductServiceProduct","java":"WorkProductService.java / Product"},
     {"ts":"WorkProductServiceValidationSnapshot","java":"ValidationSnapshot.java / ValidationSnapshot"},
     {"ts":"WorkProductServiceSource","java":"WorkProductService.java / Source"},
-    {"ts":"WorkspaceApplyJournalState","java":"WorkspaceApplyJournal.java / State"},
     {"ts":"WorkspaceServiceBrowseResult","java":"WorkspaceService.java / BrowseResult"},
     {"ts":"WorkspaceServiceDirectoryEntry","java":"WorkspaceService.java / DirectoryEntry"},
     {"ts":"WorkspaceServiceRootEntry","java":"WorkspaceService.java / RootEntry"},
@@ -198,9 +186,6 @@
     {"ts":"WorkspaceOverviewServiceWorkspaceLockView","java":"WorkspaceOverviewService.java / WorkspaceLockView"},
     {"ts":"WorkspaceOverviewServiceWorktreeView","java":"WorkspaceOverviewService.java / WorktreeView"},
     {"ts":"WorkspaceOverviewServiceSessionView","java":"WorkspaceOverviewService.java / SessionView","optional":["runMode","workspace","worktree","worktreeBranch"]},
-    {"ts":"WorkspaceOverviewServiceTaskView","java":"WorkspaceOverviewService.java / TaskView"},
-    {"ts":"WorkspaceOverviewServiceArbitrationView","java":"WorkspaceOverviewService.java / ArbitrationView"},
-    {"ts":"WorkspaceOverviewServiceCommandView","java":"WorkspaceOverviewService.java / CommandView"},
-    {"ts":"WorkspaceOverviewServiceFileOwner","java":"WorkspaceOverviewService.java / FileOwner"}
+    {"ts":"WorkspaceOverviewServiceCommandView","java":"WorkspaceOverviewService.java / CommandView"}
   ]
 }

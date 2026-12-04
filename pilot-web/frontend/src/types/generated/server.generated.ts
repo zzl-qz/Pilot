@@ -18,55 +18,6 @@ export interface ApprovalResolved {
   reason: string;
 }
 
-/** ArbitrationRequired.java / ArbitrationRequired */
-export interface ArbitrationRequired {
-  arbitrationId: string;
-  kind: string;
-  taskId: string;
-  options: (string)[];
-  report: string;
-}
-
-/** ArbitrationResolved.java / ArbitrationResolved */
-export interface ArbitrationResolved {
-  arbitrationId: string;
-  choice: string;
-}
-
-/** ArtifactDiff.java / ArtifactDiff */
-export interface ArtifactDiff {
-  previousCandidate: string;
-  currentCandidate: string;
-  added: (string)[];
-  removed: (string)[];
-  modified: (string)[];
-  unchanged: (string)[];
-}
-
-/** ArtifactFile.java / ArtifactFile */
-export interface ArtifactFile {
-  path: string;
-  baselineHash: string;
-  contentHash: string;
-  size: number;
-}
-
-/** ArtifactManifest.java / ArtifactManifest */
-export interface ArtifactManifest {
-  manifestId: string;
-  sessionId: string;
-  sandboxId: string;
-  taskId: string;
-  baseCommit: string;
-  environmentFingerprint: string;
-  files: (ArtifactFile)[];
-  dependencyManifests: (string)[];
-  dependencyHashes: (string)[];
-  revision: number;
-  candidateHash: string;
-  createdAt: string;
-}
-
 /** AssistantBlockKind.java / AssistantBlockKind */
 export type AssistantBlockKind = 'text' | 'reasoning' | 'tool';
 
@@ -714,31 +665,6 @@ export interface ModelUsage {
   cacheWriteObserved: boolean;
 }
 
-/** MultiAgentBudgetUpdated.java / MultiAgentBudgetUpdated */
-export interface MultiAgentBudgetUpdated {
-  dispatchId: string;
-  status: string;
-  maxDispatchSeconds: number;
-  maxTotalTokens: number;
-  usedTokens: number;
-  estimatedTokens: number;
-  reservedTokens: number;
-  inFlightRequests: number;
-  stopReason: string;
-  cancellationRequested: boolean;
-}
-
-/** MultiAgentController.java / SandboxManifestReport */
-export interface MultiAgentControllerSandboxManifestReport {
-  manifest: ArtifactManifest;
-  diff: ArtifactDiff;
-  verification: SandboxStoreVerificationState;
-  dependencies: (string)[];
-  reviewHash: string;
-  disposition: string;
-  recovery: WorkspaceApplyJournalState;
-}
-
 /** PlanItem.java / PlanItem */
 export interface PlanItem {
   step: string;
@@ -1049,33 +975,6 @@ export interface RunUsageUpdated {
   contextLimit: number;
   exact: boolean;
   details: RequestTotalsSummary;
-}
-
-/** SandboxDiffReady.java / SandboxDiffReady */
-export interface SandboxDiffReady {
-  sandboxId: string;
-  agentId: string;
-  taskId: string;
-  path: string;
-  added: number;
-  removed: number;
-}
-
-/** SandboxStore.java / ApplyReport */
-export interface SandboxStoreApplyReport {
-  ok: boolean;
-  written: (string)[];
-  skipped: (string)[];
-  failed: (string)[];
-  message: string;
-}
-
-/** SandboxStore.java / VerificationState */
-export interface SandboxStoreVerificationState {
-  status: string;
-  current: boolean;
-  candidateHash: string;
-  reason: string;
 }
 
 /** ScheduleService.java / Create */
@@ -1639,15 +1538,6 @@ export interface TaskDiagnosticsServiceValidationView {
   runId: string;
 }
 
-/** TaskUpdated.java / TaskUpdated */
-export interface TaskUpdated {
-  taskId: string;
-  agentId: string;
-  title: string;
-  status: string;
-  detail: string;
-}
-
 /** ToolCompleted.java / ToolCompleted */
 export interface ToolCompleted {
   callId: string;
@@ -1813,15 +1703,6 @@ export interface WorkProductServiceSource {
   callId: string;
 }
 
-/** WorkspaceApplyJournal.java / State */
-export interface WorkspaceApplyJournalState {
-  operationId: string;
-  phase: string;
-  sessionId: string;
-  sandboxId: string;
-  paths: (string)[];
-}
-
 /** WorkspaceService.java / BrowseResult */
 export interface WorkspaceServiceBrowseResult {
   path: string;
@@ -1921,7 +1802,6 @@ export interface ProjectNotesControllerResult {
 export interface WorkspaceOverviewServiceOverview {
   workspace: string;
   sessions: (WorkspaceOverviewServiceSessionView)[];
-  fileOwners: (WorkspaceOverviewServiceFileOwner)[];
   generatedAt: string;
   coordinationDirectories?: (string)[];
   projectId?: string | null;
@@ -1958,9 +1838,6 @@ export interface WorkspaceOverviewServiceSessionView {
   sessionId: string;
   title: string;
   running: boolean;
-  tasks: (WorkspaceOverviewServiceTaskView)[];
-  arbitrations: (WorkspaceOverviewServiceArbitrationView)[];
-  pendingFiles: (string)[];
   runningCommands: (WorkspaceOverviewServiceCommandView)[];
   runMode?: string;
   workspace?: string;
@@ -1968,29 +1845,8 @@ export interface WorkspaceOverviewServiceSessionView {
   worktreeBranch?: string;
 }
 
-/** WorkspaceOverviewService.java / TaskView */
-export interface WorkspaceOverviewServiceTaskView {
-  taskId: string;
-  title: string;
-  status: string;
-  detail: string;
-}
-
-/** WorkspaceOverviewService.java / ArbitrationView */
-export interface WorkspaceOverviewServiceArbitrationView {
-  arbitrationId: string;
-  kind: string;
-  taskId: string;
-}
-
 /** WorkspaceOverviewService.java / CommandView */
 export interface WorkspaceOverviewServiceCommandView {
   taskId: string;
   command: string;
-}
-
-/** WorkspaceOverviewService.java / FileOwner */
-export interface WorkspaceOverviewServiceFileOwner {
-  path: string;
-  sessions: (string)[];
 }

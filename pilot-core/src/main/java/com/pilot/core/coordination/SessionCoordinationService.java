@@ -382,18 +382,6 @@ public final class SessionCoordinationService {
         return decideHandoff(callerSessionId, handoffId, CoordinationHandoffStatus.DECLINED);
     }
 
-    /**
-     * 拦截越权：接受或放弃改动只能由拥有该沙箱的会话执行，其他会话只能先发请求。
-     *
-     * @throws CoordinationRefusedException 调用方不是沙箱拥有者
-     */
-    public void requireSandboxOwner(String callerSessionId, String sandboxOwnerSessionId) {
-        if (callerSessionId == null || !callerSessionId.equals(sandboxOwnerSessionId)) {
-            throw new CoordinationRefusedException(CoordinationRefusedException.DENIED, sandboxOwnerSessionId, null,
-                "接受或放弃改动只能由拥有该沙箱的会话执行：" + sandboxOwnerSessionId);
-        }
-    }
-
     /** 立即清理过期条目；返回清理条数，供指标端点观测。 */
     public int sweepNow() {
         return patrol().sweptCount();

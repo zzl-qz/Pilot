@@ -17,7 +17,7 @@ import com.pilot.server.multi.WorkspaceOverviewService;
  * 它给出的只是建议，最终仍由用户决定。
  */
 @ToolMeta(name = "workspace_overview",
-    description = "汇总当前工作区里所有会话在跑什么、卡在哪：谁占着运行、哪些文件还没被接受、谁在等人工仲裁、哪些后台命令还在跑。" + "只读，不返回文件正文，不改任何文件；只给建议，由用户决定怎么处理。",
+    description = "汇总当前工作区里所有会话在跑什么：谁占着运行、哪些后台命令还在跑、活跃的独立 worktree。" + "只读，不返回文件正文，不改任何文件；只给建议，由用户决定怎么处理。",
     readOnly = true)
 public final class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.EmptyArgs> {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -53,37 +53,17 @@ public final class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.Em
         for (WorkspaceOverviewService.SessionView session : overview.sessions()) {
             text.append("\n### ").append(session.title()).append("（").append(session.sessionId()).append("）\n");
             text.append("- 运行中：").append(session.running() ? "是" : "否").append('\n');
-            text.append("- 未接受的文件：").append(joinOrNone(session.pendingFiles())).append('\n');
             text.append("- 后台命令：")
                 .append(session.runningCommands().isEmpty() ? "无" : session.runningCommands().stream()
                     .map(command -> command.taskId() + " → " + command.command()).collect(Collectors.joining("、")))
                 .append('\n');
-            text.append("- 未解决仲裁：")
-                .append(session.arbitrations().isEmpty() ? "无"
-                    : session
-                        .arbitrations().stream().map(arbitration -> arbitration.kind() + "（"
-                            + arbitration.arbitrationId() + "，任务 " + arbitration.taskId() + "）")
-                        .collect(Collectors.joining("、")))
-                .append('\n');
-            if (!session.tasks().isEmpty()) {
-                text.append("- 任务：")
-                    .append(session.tasks().stream()
-                        .map(task -> task.taskId() + " " + task.title() + " [" + task.status() + "]")
-                        .collect(Collectors.joining("、")))
-                    .append('\n');
+        }
+        if (!overview.worktrees().isEmpty()) {
+            text.append("\n## 独立 Worktree\n");
+            for (WorkspaceOverviewService.WorktreeView wt : overview.worktrees()) {
+                text.append("- ").append(wt.worktreeBranch()).append("（").append(wt.path()).append("）\n");
             }
         }
-        text.append("\n## 多个会话同时改的文件\n");
-        if (overview.fileOwners().isEmpty()) {
-            text.append("（无）\n");
-        }
-        for (WorkspaceOverviewService.FileOwner owner : overview.fileOwners()) {
-            text.append("- ").append(owner.path()).append("：").append(String.join("、", owner.sessions())).append('\n');
-        }
         return text.toString().stripTrailing();
-    }
-
-    private String joinOrNone(List<String> paths) {
-        return paths.isEmpty() ? "无" : String.join("、", paths);
     }
 }

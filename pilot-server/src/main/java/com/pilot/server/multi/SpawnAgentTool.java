@@ -62,7 +62,7 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
     static final int MAX_PARALLEL_SUBAGENTS = 4;
     private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
         ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
-        ToolNames.DISPATCH_AGENTS, ToolNames.PROMOTE_GOAL, "create_goal", "update_goal", ToolNames.UPDATE_PLAN,
+        ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN,
         ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH, "ask_user", ToolNames.BROWSER_AGENT);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 

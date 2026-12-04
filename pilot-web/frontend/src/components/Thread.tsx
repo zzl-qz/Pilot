@@ -17,7 +17,7 @@ import { ErrorBoundary } from "./ErrorBoundary.jsx";
 import { safeLocalStorage } from "../lib/safe-storage.js";
 import { UserMessage } from "./thread/UserMessageRow.js";
 import { AssistantTurnBlocks } from "./thread/AssistantBlocks.js";
-import { ResultCard, SandboxCard, ArbitrationCard } from "./thread/OutcomeCards.js";
+import { ResultCard } from "./thread/OutcomeCards.js";
 import { ProcessChevron, isSummaryClick, useSecondTick, elapsedSeconds } from "./thread/process-helpers.js";
 import "./conversation.css";
 
@@ -643,8 +643,6 @@ const RowView = memo(function RowView({ row, isLast, duplicate, hasPrecedingRepl
     case 'turn': return <Turn row={row} isLast={isLast} />;
     case 'compaction-group': return <CompactionGroupCard row={row} />;
     case 'result': return <ErrorBoundary name="运行结果"><ResultCard row={row} duplicate={duplicate} hasPrecedingReply={hasPrecedingReply} isLastResult={isLastResult} /></ErrorBoundary>;
-    case 'sandbox': return <ErrorBoundary name="沙箱结果"><SandboxCard row={row} /></ErrorBoundary>;
-    case 'arb': return <ErrorBoundary name="审批结果"><ArbitrationCard row={row} /></ErrorBoundary>;
     default: return null;
   }
 });

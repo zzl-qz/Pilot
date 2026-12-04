@@ -132,14 +132,6 @@ public class SessionCoordinationController {
         };
     }
 
-    /** 接入沙箱接受/放弃前的守卫：别人的沙箱只能请求，不能代为接受或放弃。 */
-    @PostMapping("/sandbox-owner-check")
-    public Map<String, Object> requireSandboxOwner(@PathVariable String sessionId,
-        @RequestBody Map<String, String> body) {
-        coordination.requireSandboxOwner(sessionId, body.get("ownerSessionId"));
-        return Map.of("ownerSessionId", body.get("ownerSessionId"), "allowed", true);
-    }
-
     @ExceptionHandler(CoordinationRefusedException.class)
     public ResponseEntity<Refusal> refused(CoordinationRefusedException refused) {
         return ResponseEntity.status(statusOf(refused)).body(Refusal.of(refused));

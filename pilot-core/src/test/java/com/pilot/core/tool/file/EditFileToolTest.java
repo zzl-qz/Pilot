@@ -22,7 +22,6 @@ import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.ReadTracker;
-import com.pilot.core.tool.SandboxSink;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.workspace.PathValidator;
 
@@ -112,7 +111,6 @@ class EditFileToolTest {
     void editingToolsShareTheSizeAndBinaryChecks() throws IOException {
         Path file = workspace.resolve("共享 样本.txt");
         var paths = new PathValidator(workspace);
-        var sandbox = new SandboxEditFileTool(paths, SandboxSink.rejectAll());
         var patch = new ApplyPatchTool(paths, SnapshotSink.none(), ReadGuard.allowAll());
         var replacement = Map.<String, Object>of("path", file.getFileName().toString(), "old_string", "before",
             "new_string", "after");
@@ -129,14 +127,12 @@ class EditFileToolTest {
             channel.write(ByteBuffer.wrap(new byte[] {1}), EditableText.MAX_BYTES);
         }
         assertEquals("ERROR: 文件过大（上限 32MB），无法整份替换。", tool.execute(replacement));
-        assertEquals(tool.execute(replacement), sandbox.execute(replacement));
         assertTrue(patch.execute(patchArgs).contains("文件过大（上限 32MB）"));
         assertEquals(EditableText.MAX_BYTES + 1L, Files.size(file));
 
         byte[] binary = {1, 0, 2};
         Files.write(file, binary);
         assertTrue(tool.execute(replacement).startsWith("ERROR: 二进制文件，无法编辑"));
-        assertEquals(tool.execute(replacement), sandbox.execute(replacement));
         assertTrue(patch.execute(patchArgs).startsWith("ERROR: 二进制文件，无法修改"));
         assertArrayEquals(binary, Files.readAllBytes(file));
     }

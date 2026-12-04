@@ -317,16 +317,6 @@ class SessionCoordinationServiceTest {
     }
 
     @Test
-    void sandboxOwnerGuardBlocksProxyOperations() {
-        Env env = new Env();
-        CoordinationRefusedException refused =
-            assertThrows(CoordinationRefusedException.class, () -> env.service.requireSandboxOwner("s2", "s1"));
-        assertEquals(CoordinationRefusedException.DENIED, refused.code());
-        assertEquals("s1", refused.ownerSessionId());
-        env.service.requireSandboxOwner("s1", "s1");
-    }
-
-    @Test
     void withoutProjectOnlyOwnWorkspaceIsCoordinateable(@TempDir Path root) throws IOException {
         Env env = new Env();
         Path mine = Files.createDirectories(root.resolve("mine"));

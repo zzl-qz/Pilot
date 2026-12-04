@@ -140,7 +140,6 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
           draft.lastRunId = null;
           draft.pendingApprovals = {};
           draft.pendingQuestions = {};
-          draft.pendingArbitrations = {};
           draft.agents = {};
           draft.timeline = [];
           replayEvents(draft, data.events || [], {

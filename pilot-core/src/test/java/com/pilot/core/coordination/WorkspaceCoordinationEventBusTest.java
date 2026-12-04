@@ -46,7 +46,7 @@ class WorkspaceCoordinationEventBusTest {
 
         var subscription = bus.subscribe(scope("p1", root), 0, received::add);
         awaitUntil(() -> received.size() == 2);
-        bus.publish(draft(WorkspaceEventType.SANDBOX_CHANGED, "s2", root));
+        bus.publish(draft(WorkspaceEventType.FILE_CLAIMED, "s2", root));
         awaitUntil(() -> received.size() == 3);
 
         assertEquals(List.of(1L, 2L, 3L), received.stream().map(WorkspaceCoordinationEvent::sequence).toList());
@@ -70,9 +70,9 @@ class WorkspaceCoordinationEventBusTest {
     void differentProjectsDoNotSeeEachOtherEvents(@TempDir Path root) {
         var bus = new WorkspaceCoordinationEventBus();
         bus.publish(
-            new WorkspaceEventDraft(WorkspaceEventType.SANDBOX_CHANGED, "p1", "s1", root.toString(), "改动", Map.of()));
+            new WorkspaceEventDraft(WorkspaceEventType.FILE_CLAIMED, "p1", "s1", root.toString(), "改动", Map.of()));
         bus.publish(
-            new WorkspaceEventDraft(WorkspaceEventType.SANDBOX_CHANGED, "p2", "s2", root.toString(), "改动", Map.of()));
+            new WorkspaceEventDraft(WorkspaceEventType.FILE_CLAIMED, "p2", "s2", root.toString(), "改动", Map.of()));
 
         var first = bus.replay(0, scope("p1", root), 10);
         var second = bus.replay(0, scope("p2", root), 10);
@@ -101,7 +101,7 @@ class WorkspaceCoordinationEventBusTest {
     @Test
     void projectLevelEventsOnlyReachTheSameProject(@TempDir Path root) {
         var bus = new WorkspaceCoordinationEventBus();
-        bus.publish(new WorkspaceEventDraft(WorkspaceEventType.ARBITRATION_CREATED, "p1", "s1", null, "仲裁", Map.of()));
+        bus.publish(new WorkspaceEventDraft(WorkspaceEventType.HANDOFF_CREATED, "p1", "s1", null, "仲裁", Map.of()));
 
         assertTrue(bus.replay(0, scope("p1", root), 10).size() == 1);
         assertTrue(bus.replay(0, scope("p2", root), 10).isEmpty());
@@ -124,7 +124,7 @@ class WorkspaceCoordinationEventBusTest {
 
         bus.publish(draft(WorkspaceEventType.RUN_STARTED, "s1", root));
         for (int index = 0; index < 20; index++) {
-            bus.publish(draft(WorkspaceEventType.SANDBOX_CHANGED, "s1", root));
+            bus.publish(draft(WorkspaceEventType.FILE_CLAIMED, "s1", root));
         }
         awaitUntil(subscription::isClosed);
         release.countDown();
@@ -213,7 +213,7 @@ class WorkspaceCoordinationEventBusTest {
                 pool.submit(() -> {
                     awaitLatch(start);
                     for (int index = 0; index < 50; index++) {
-                        bus.publish(draft(WorkspaceEventType.SANDBOX_CHANGED, sessionId, root));
+                        bus.publish(draft(WorkspaceEventType.FILE_CLAIMED, sessionId, root));
                     }
                     return null;
                 });

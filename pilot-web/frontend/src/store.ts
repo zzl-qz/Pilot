@@ -19,7 +19,7 @@ import { errorInfo } from './lib/errors.js';
 import { resolveTheme } from './lib/theme.js';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
-import { api, apiFetch, readApiError } from './api.js';
+import { api } from './api.js';
 import { initialThread } from './thread-reducer.js';
 import { classifyApprovalRisk, faviconHref, isWindowBackgrounded, tabTitleWithCount } from './lib/attention.js';
 import { readAlertPreferences, writeAlertPreferences } from './lib/sound.js';
@@ -238,7 +238,6 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   queueEntries: [],
   pendingApprovals: {},
   pendingQuestions: {},
-  pendingArbitrations: {},
   agents: {},
   task: null,
   taskDirty: false,
@@ -792,64 +791,6 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     }
   },
 
-  /* ---------- 多沙箱 ---------- */
-  /** 单独接受 / 拒绝某个沙箱的改动；服务端拦下未校验的改动时让用户显式确认后重试。 */
-  async decideSandbox(sandboxId, action, candidateHash) {
-    const { sessionId } = get();
-    if (!sessionId || !sandboxId || !['accept', 'reject', 'recover'].includes(action)) {
-      return false;
-    }
-    const post = (acknowledge: boolean) => apiFetch(
-      `/api/sessions/${encodeURIComponent(sessionId)}/multi/sandboxes/${encodeURIComponent(sandboxId)}/${action}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ candidateHash, ...(acknowledge ? { acknowledgeUnverified: true } : {}) })
-      },
-      action === 'accept' ? 60 * 60 * 1000 : 20000
-    );
-    try {
-      let response = await post(false);
-      if (get().sessionId !== sessionId) return false;
-      if (action !== 'accept') {
-        if (!response.ok) throw await readApiError(response);
-        get().showNotice(action === 'recover' ? '恢复已完成，请重新审阅变更' : `已拒绝 ${sandboxId} 的改动`);
-        return true;
-      }
-      if (response.status === 409 || response.status === 412) {
-        const reason = (await readApiError(response)).message;
-        if (response.status === 409) {
-          get().showNotice(reason);
-          return false;
-        }
-        const confirmed = await get().askConfirm({
-          title: '确认接受未通过校验的改动',
-          message: `${reason}\n\n仍要接受这批未通过校验的改动吗？`,
-          confirmText: '仍要接受',
-          danger: true
-        });
-        if (!confirmed || get().sessionId !== sessionId) {
-          if (!confirmed && get().sessionId === sessionId) get().showNotice(reason);
-          return false;
-        }
-        response = await post(true);
-        if (get().sessionId !== sessionId) return false;
-      }
-      const data = await response.json().catch(() => ({})) as Partial<S.SandboxStoreApplyReport> & { message?: string };
-      if (response.ok && data?.ok !== false) {
-        get().showNotice(`已接受 ${sandboxId}：写入 ${(data.written || []).length} 个文件`);
-        return true;
-      }
-      const reason = data?.failed?.length ? data.failed.join('；') : (data?.message || `HTTP ${response.status}`);
-      get().showNotice(`未能写入：${reason}`);
-      return false;
-    } catch (error) {
-      if (get().sessionId !== sessionId) return false;
-      get().showNotice('操作失败：' + errorInfo(error).message + (errorInfo(error).message?.includes('超时') ? '；服务端可能仍在处理，请刷新核对写入状态后再操作。' : ''));
-      return false;
-    }
-  },
-
   ...createPanelActions({ set, get }),
 
   /** 通用二次确认：危险操作统一走这里，避免各处 window.confirm 风格不一。 */
@@ -1093,7 +1034,6 @@ function computeUrgentCount(state: StoreState): number {
   const ids = new Set<string>();
   for (const id of Object.keys(state.pendingApprovals || {})) ids.add(`a:${id}`);
   for (const id of Object.keys(state.pendingQuestions || {})) ids.add(`q:${id}`);
-  for (const id of Object.keys(state.pendingArbitrations || {})) ids.add(`r:${id}`);
   for (const item of state.globalPendingApprovals || []) ids.add(`a:${item.callId}`);
   for (const item of state.globalPendingQuestions || []) ids.add(`q:${item.callId}`);
   return ids.size;
@@ -1250,16 +1190,6 @@ function applyAttention(
           floatingAlert: buildQuestionFloatingAlert(floating, theme)
         });
       }
-    } else if (item.type === 'arbitration.required') {
-      dispatchedFromEvents = true;
-      const arbId = String(item.payload?.arbitrationId || item.sequence || 'arb');
-      dispatchAlert({
-        eventKey: `arb:${arbId}`,
-        kind: 'attention',
-        sessionId: item.sessionId || state.sessionId || '',
-        title: `${title || state.sessionTitle || '对话'} · 等待裁决`,
-        body: String(item.payload?.title || item.payload?.summary || '多代理产出需要裁决')
-      });
     }
   }
 

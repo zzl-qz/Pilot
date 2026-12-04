@@ -87,7 +87,6 @@ function resetSessionState(draft: StoreState) {
   draft.queueEntries = [];
   draft.pendingApprovals = {};
   draft.pendingQuestions = {};
-  draft.pendingArbitrations = {};
   draft.agents = {};
   draft.running = false;
   draft.cancelling = false;
