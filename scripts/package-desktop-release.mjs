@@ -112,6 +112,15 @@ set -eu
 APP_MACOS_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 RESOURCES_DIR=$(CDPATH= cd -- "$APP_MACOS_DIR/../Resources" && pwd)
 export PILOT_DATA_DIR="\${PILOT_DATA_DIR:-\$HOME/.pilot}"
+CDS_ARCHIVE="$RESOURCES_DIR/app/pilot-server.jsa"
+if [ -f "$CDS_ARCHIVE" ]; then
+  exec "$RESOURCES_DIR/runtime/bin/java" \\
+    --enable-native-access=ALL-UNNAMED \\
+    -XX:SharedArchiveFile="$CDS_ARCHIVE" \\
+    -jar "$RESOURCES_DIR/app/pilot-server.jar" \\
+    --server.address=127.0.0.1 \\
+    "$@"
+fi
 exec "$RESOURCES_DIR/runtime/bin/java" \\
   --enable-native-access=ALL-UNNAMED \\
   -jar "$RESOURCES_DIR/app/pilot-server.jar" \\
@@ -126,7 +135,9 @@ export function windowsLauncherCmd() {
     'setlocal',
     'set "PILOT_BUNDLE_DIR=%~dp0"',
     'if "%PILOT_DATA_DIR%"=="" set "PILOT_DATA_DIR=%USERPROFILE%\\.pilot"',
-    '"%PILOT_BUNDLE_DIR%runtime\\bin\\java.exe" --enable-native-access=ALL-UNNAMED -jar "%PILOT_BUNDLE_DIR%app\\pilot-server.jar" --server.address=127.0.0.1 %*',
+    'set "PILOT_CDS_OPT="',
+    'if exist "%PILOT_BUNDLE_DIR%app\\pilot-server.jsa" set "PILOT_CDS_OPT=-XX:SharedArchiveFile=%PILOT_BUNDLE_DIR%app\\pilot-server.jsa"',
+    '"%PILOT_BUNDLE_DIR%runtime\\bin\\java.exe" --enable-native-access=ALL-UNNAMED %PILOT_CDS_OPT% -jar "%PILOT_BUNDLE_DIR%app\\pilot-server.jar" --server.address=127.0.0.1 %*',
     ''
   ].join('\r\n');
 }
@@ -163,6 +174,15 @@ export function linuxAppRunScript() {
 set -eu
 HERE=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 export PILOT_DATA_DIR="\${PILOT_DATA_DIR:-\$HOME/.pilot}"
+CDS_ARCHIVE="$HERE/usr/lib/pilot/app/pilot-server.jsa"
+if [ -f "$CDS_ARCHIVE" ]; then
+  exec "$HERE/usr/lib/pilot/runtime/bin/java" \\
+    --enable-native-access=ALL-UNNAMED \\
+    -XX:SharedArchiveFile="$CDS_ARCHIVE" \\
+    -jar "$HERE/usr/lib/pilot/app/pilot-server.jar" \\
+    --server.address=127.0.0.1 \\
+    "$@"
+fi
 exec "$HERE/usr/lib/pilot/runtime/bin/java" \\
   --enable-native-access=ALL-UNNAMED \\
   -jar "$HERE/usr/lib/pilot/app/pilot-server.jar" \\

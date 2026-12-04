@@ -1,0 +1,26 @@
+{
+  "collectedAt": "2026-12-04T03:38:49.023Z",
+  "platform": "darwin-arm64",
+  "javaBin": "/Users/smt/Library/Java/JavaVirtualMachines/openjdk-25.jdk/Contents/Home/bin/java",
+  "runsPerMode": 3,
+  "fatJar": {
+    "runsMs": [
+      2734,
+      2458,
+      2158
+    ],
+    "medianMs": 2458
+  },
+  "extractedAppCds": {
+    "trainMs": 3109,
+    "archiveBytes": 49610752,
+    "runsMs": [
+      1461,
+      1495,
+      1503
+    ],
+    "medianMs": 1495
+  },
+  "deltaMs": -963,
+  "deltaPct": -39.2
+}
