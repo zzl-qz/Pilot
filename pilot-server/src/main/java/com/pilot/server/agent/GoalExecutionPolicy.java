@@ -42,6 +42,7 @@ import com.pilot.core.tool.VerificationCheck;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.ExecutionMode;
@@ -213,12 +214,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         attachments = history.stream().filter(Message::hasAttachments).reduce((a, b) -> b).map(Message::attachments)
             .orElse(List.of());
         ensureInitialized();
-        if (researchRouteUnavailable && needsResearch()) {
-            throw new Stop(RunFailureCode.NEED_INPUT, "开源调研路径连续失败；请恢复网络或检索工具后继续，尚未跳过调研开始实现。");
-        }
-        if (task() != null && TaskControlStatus.WAITING.is(task().status())) {
-            throw new Stop(RunFailureCode.WAITING, "已预约后续唤醒");
-        }
+        Checks.rejectIf(researchRouteUnavailable && needsResearch(),
+            () -> new Stop(RunFailureCode.NEED_INPUT, "开源调研路径连续失败；请恢复网络或检索工具后继续，尚未跳过调研开始实现。"));
+        Checks.rejectIf(task() != null && TaskControlStatus.WAITING.is(task().status()),
+            () -> new Stop(RunFailureCode.WAITING, "已预约后续唤醒"));
         if (!finalizing) {
             checkBudget();
         }
@@ -263,11 +262,11 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (nudge == null) {
             return null;
         }
-        if (nudge.lowGain()
-            && investigation.consecutiveLowGainNudges() >= InvestigationTracker.NO_PROGRESS_STOP_AFTER_NUDGES) {
-            throw new Stop(RunFailureCode.NO_PROGRESS, "连续 " + investigation.consecutiveLowGainNudges()
-                + " 次调查收敛提醒后仍无实质性改动或验证，已停止以避免空转。" + "最近诊断：" + nudge.summary());
-        }
+        Checks.rejectIf(
+            nudge.lowGain()
+                && investigation.consecutiveLowGainNudges() >= InvestigationTracker.NO_PROGRESS_STOP_AFTER_NUDGES,
+            () -> new Stop(RunFailureCode.NO_PROGRESS, "连续 " + investigation.consecutiveLowGainNudges()
+                + " 次调查收敛提醒后仍无实质性改动或验证，已停止以避免空转。" + "最近诊断：" + nudge.summary()));
         log.info("Investigation nudge: session={} lowGain={} obs={} files={} diag={} summary={}", session,
             nudge.lowGain(), investigation.phaseObservations(), investigation.distinctReadFiles(), nudge.diagnostics(),
             nudge.summary());
@@ -297,9 +296,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private synchronized void checkBudget() {
-        if (cancelled.getAsBoolean()) {
-            throw new Stop(RunFailureCode.CANCELLED, "任务已暂停或取消");
-        }
+        Checks.rejectIf(cancelled.getAsBoolean(), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停或取消"));
         TaskControlService.Execution state = state();
         TaskControlService.Usage usage = state.usage();
         boolean goal = ExecutionMode.GOAL.is(state.mode());
@@ -345,13 +342,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             TaskControlService.Execution state = state();
             long used = state.requests() - state.requestAllowance();
             long normalLimit = ExecutionMode.GOAL.is(state.mode()) ? requestBudget : directMaxRequests;
-            if (used >= normalLimit + REVIEWER_RESERVED_REQUESTS) {
-                throw budgetStop("Goal 核验", "模型请求", used, normalLimit + REVIEWER_RESERVED_REQUESTS);
-            }
+            Checks.that(used < normalLimit + REVIEWER_RESERVED_REQUESTS,
+                () -> budgetStop("Goal 核验", "模型请求", used, normalLimit + REVIEWER_RESERVED_REQUESTS));
         }
-        if (finalizing && finalizationUsed) {
-            throw new Stop(RunFailureCode.BUDGET_LIMITED, "收尾请求已使用");
-        }
+        Checks.rejectIf(finalizing && finalizationUsed, () -> new Stop(RunFailureCode.BUDGET_LIMITED, "收尾请求已使用"));
         if (finalizing) {
             finalizationUsed = true;
         }
@@ -789,13 +783,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
      */
     @Override
     public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
-        if (cancelled.getAsBoolean()) {
-            throw new Stop(RunFailureCode.CANCELLED, "任务已暂停");
-        }
+        Checks.rejectIf(cancelled.getAsBoolean(), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停"));
         TaskControlService.TaskContract requirements = task();
-        if (requirements != null && TaskControlStatus.WAITING.is(requirements.status())) {
-            throw new Stop(RunFailureCode.WAITING, "已预约后续唤醒");
-        }
+        Checks.rejectIf(requirements != null && TaskControlStatus.WAITING.is(requirements.status()),
+            () -> new Stop(RunFailureCode.WAITING, "已预约后续唤醒"));
         if (needsResearch()) {
             return "尚未完成开源调研；请阅读开源仓库并调用 record_research。不能将任务标记完成。";
         }
@@ -938,21 +929,18 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (complete) {
             return null;
         }
-        if (ReviewDecision.WAIT.is(decision)) {
-            throw new Stop(RunFailureCode.WAITING, detail(gap, expected));
-        }
-        if (ReviewDecision.NEED_INPUT.is(decision)) {
-            throw new Stop(RunFailureCode.NEED_INPUT, detail(gap, expected));
-        }
-        if (WireEnum.in(decision, ReviewDecision.BLOCKED, ReviewDecision.IMPOSSIBLE)) {
-            throw new Stop(RunFailureCode.BLOCKED, detail(gap, expected));
-        }
-        if (!ReviewDecision.CONTINUE.is(decision) || nextAction.isBlank() || expected.isBlank()) {
-            throw new Stop(RunFailureCode.REVIEW_UNAVAILABLE, "核验器没有返回可执行的下一步，现有结果保持为未核验状态。");
-        }
-        if (idle >= 2) {
-            throw new Stop(RunFailureCode.NO_PROGRESS, "同一目标缺口连续多轮没有新增有效证据：" + gap + "\n\n" + stuckNudge(reviewed));
-        }
+        String finalGap = gap;
+        String finalExpected = expected;
+        Checks.rejectIf(ReviewDecision.WAIT.is(decision),
+            () -> new Stop(RunFailureCode.WAITING, detail(finalGap, finalExpected)));
+        Checks.rejectIf(ReviewDecision.NEED_INPUT.is(decision),
+            () -> new Stop(RunFailureCode.NEED_INPUT, detail(finalGap, finalExpected)));
+        Checks.rejectIf(WireEnum.in(decision, ReviewDecision.BLOCKED, ReviewDecision.IMPOSSIBLE),
+            () -> new Stop(RunFailureCode.BLOCKED, detail(finalGap, finalExpected)));
+        Checks.that(ReviewDecision.CONTINUE.is(decision) && !nextAction.isBlank() && !expected.isBlank(),
+            () -> new Stop(RunFailureCode.REVIEW_UNAVAILABLE, "核验器没有返回可执行的下一步，现有结果保持为未核验状态。"));
+        Checks.that(idle < 2, () -> new Stop(RunFailureCode.NO_PROGRESS,
+            "同一目标缺口连续多轮没有新增有效证据：" + finalGap + "\n\n" + stuckNudge(reviewed)));
         issuedGuidanceSignature = continuationSignature(reviewed);
         return continuationPrompt(reviewed);
     }

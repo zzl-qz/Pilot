@@ -12,6 +12,8 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.browser.BrowserCommand;
 import com.pilot.core.model.ModelCapacity;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.config.EndpointSecurity;
 import com.pilot.server.store.SettingsStore;
 
@@ -203,20 +205,15 @@ public class ModelSettings {
 
     /** 原子切换整套模型配置（供多模型预设一键切换使用），统一落盘并触发能力刷新。 */
     public synchronized Snapshot applySnapshot(Snapshot target) {
-        if (target == null) {
-            throw new IllegalArgumentException("模型配置不能为空");
-        }
-        String nextEndpoint = target.endpoint() == null ? "" : target.endpoint().strip();
-        String nextModel = target.model() == null ? "" : target.model().strip();
-        if (blank(nextModel)) {
-            throw new IllegalArgumentException("模型名称不能为空");
-        }
+        Checks.notNull(target, "模型配置不能为空");
+        String nextEndpoint = Copies.trimmed(target.endpoint());
+        String nextModel = Checks.notBlank(target.model(), "模型名称不能为空");
         requireHttpEndpoint(nextEndpoint);
-        String nextKey = target.apiKey() == null ? "" : target.apiKey().strip();
+        String nextKey = Copies.trimmed(target.apiKey());
         Long context = target.contextTokens() != null && target.contextTokens() > 0 ? target.contextTokens() : null;
         Integer output =
             target.maxOutputTokens() != null && target.maxOutputTokens() > 0 ? target.maxOutputTokens() : null;
-        String child = target.childModel() == null ? "" : target.childModel().strip();
+        String child = Copies.trimmed(target.childModel());
 
         Snapshot before = current;
         Snapshot next = new Snapshot(nextEndpoint, nextModel, nextKey, context, output, child);
@@ -262,9 +259,7 @@ public class ModelSettings {
     }
 
     private static void requireHttpEndpoint(String endpoint) {
-        if (blank(endpoint)) {
-            throw new IllegalArgumentException("模型端点不能为空");
-        }
+        Checks.notBlank(endpoint, "模型端点不能为空");
         URI uri;
         try {
             uri = URI.create(endpoint);
@@ -272,12 +267,8 @@ public class ModelSettings {
             throw new IllegalArgumentException("模型端点不是合法 URL：" + endpoint);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
-        if (EndpointSecurity.isCloudMetadataHost(uri.getHost())) {
-            throw new IllegalArgumentException("模型端点不能指向云元数据地址");
-        }
-        if (!"http".equals(scheme) && !"https".equals(scheme)) {
-            throw new IllegalArgumentException("模型端点必须是 http/https 地址：" + endpoint);
-        }
+        Checks.arg(!EndpointSecurity.isCloudMetadataHost(uri.getHost()), "模型端点不能指向云元数据地址");
+        Checks.arg("http".equals(scheme) || "https".equals(scheme), () -> "模型端点必须是 http/https 地址：" + endpoint);
     }
 
     private static boolean blank(String value) {

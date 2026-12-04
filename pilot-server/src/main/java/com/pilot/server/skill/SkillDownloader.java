@@ -15,6 +15,7 @@ import java.util.zip.ZipFile;
 
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.http.PublicHttpUrls;
+import com.pilot.kit.util.Checks;
 
 /** GitHub 公共技能优先使用有界归档下载；网络或鉴权失败时使用本机 Git。 */
 final class SkillDownloader implements SkillInstallService.Cloner {
@@ -61,9 +62,7 @@ final class SkillDownloader implements SkillInstallService.Cloner {
             } catch (BoundedHttp.ResponseLimitException failure) {
                 throw new SkillInstallService.InstallException("技能归档下载超过 64MB 上限，请使用更小的来源");
             } catch (IOException failure) {
-                if (Thread.currentThread().isInterrupted()) {
-                    throw new InterruptedException("技能下载已取消");
-                }
+                Checks.rejectIf(Thread.currentThread().isInterrupted(), () -> new InterruptedException("技能下载已取消"));
                 git.clone(url, target, ref, path);
                 return;
             }
@@ -85,15 +84,11 @@ final class SkillDownloader implements SkillInstallService.Cloner {
                     int status = response.statusCode();
                     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                         String location = response.headers().firstValue("Location").orElse("");
-                        if (location.isBlank()) {
-                            throw new IOException("技能归档重定向缺少 Location");
-                        }
+                        Checks.rejectIf(location.isBlank(), () -> new IOException("技能归档重定向缺少 Location"));
                         current = current.resolve(location);
                         continue;
                     }
-                    if (status != 200) {
-                        throw new IOException("技能归档 HTTP " + status);
-                    }
+                    Checks.that(status == 200, () -> new IOException("技能归档 HTTP " + status));
                     Files.copy(response.body(), target);
                     return;
                 }
@@ -103,9 +98,7 @@ final class SkillDownloader implements SkillInstallService.Cloner {
     }
 
     static void extract(Path archive, Path target, String selectedPath) throws IOException {
-        if (Files.size(archive) > MAX_BYTES) {
-            throw new IOException("技能归档超过 64MB 上限");
-        }
+        Checks.that(Files.size(archive) <= MAX_BYTES, () -> new IOException("技能归档超过 64MB 上限"));
         Files.createDirectories(target);
         long bytes = 0;
         int entries = 0;
@@ -115,29 +108,19 @@ final class SkillDownloader implements SkillInstallService.Cloner {
         try (var zip = new ZipFile(archive.toFile())) {
             var iterator = zip.entries();
             while (iterator.hasMoreElements()) {
-                if (Thread.currentThread().isInterrupted()) {
-                    throw new IOException("技能解包已取消");
-                }
+                Checks.rejectIf(Thread.currentThread().isInterrupted(), () -> new IOException("技能解包已取消"));
                 var item = iterator.nextElement();
-                if (++entries > 20000) {
-                    throw new IOException("归档目录项过多");
-                }
+                Checks.that(++entries <= 20000, () -> new IOException("归档目录项过多"));
                 String name = item.getName();
-                if (name.contains("\\") || name.startsWith("/") || name.contains(":")
-                    || java.util.Arrays.asList(name.split("/")).contains("..")) {
-                    throw new IOException("归档包含非法路径");
-                }
+                Checks.rejectIf(name.contains("\\") || name.startsWith("/") || name.contains(":")
+                    || java.util.Arrays.asList(name.split("/")).contains(".."), () -> new IOException("归档包含非法路径"));
                 int slash = name.indexOf('/');
-                if (slash < 1) {
-                    throw new IOException("归档缺少仓库根目录");
-                }
+                Checks.that(slash >= 1, () -> new IOException("归档缺少仓库根目录"));
                 String root = name.substring(0, slash);
                 if (prefix == null) {
                     prefix = root;
                 }
-                if (!prefix.equals(root)) {
-                    throw new IOException("归档包含多个根目录");
-                }
+                Checks.that(prefix.equals(root), () -> new IOException("归档包含多个根目录"));
                 String relative = name.substring(slash + 1);
                 if (relative.isEmpty() || item.isDirectory()) {
                     continue;
@@ -146,12 +129,8 @@ final class SkillDownloader implements SkillInstallService.Cloner {
                     continue;
                 }
                 Path file = target.resolve(relative).normalize();
-                if (!file.startsWith(target) || !written.add(file)) {
-                    throw new IOException("归档包含越界或重复路径");
-                }
-                if (++files > 2000) {
-                    throw new IOException("技能文件数超过 2000 上限");
-                }
+                Checks.that(file.startsWith(target) && written.add(file), () -> new IOException("归档包含越界或重复路径"));
+                Checks.that(++files <= 2000, () -> new IOException("技能文件数超过 2000 上限"));
                 Files.createDirectories(file.getParent());
                 try (var input = zip.getInputStream(item); var output = Files.newOutputStream(file)) {
                     byte[] buffer = new byte[8192];
@@ -166,8 +145,6 @@ final class SkillDownloader implements SkillInstallService.Cloner {
                 }
             }
         }
-        if (files == 0) {
-            throw new IOException("归档里没有找到指定技能目录");
-        }
+        Checks.that(files > 0, () -> new IOException("归档里没有找到指定技能目录"));
     }
 }

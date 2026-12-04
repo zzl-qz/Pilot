@@ -10,6 +10,7 @@ import java.util.UUID;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.ApiStatus;
 import com.pilot.server.config.EndpointSecurity;
 import com.pilot.server.store.SettingsStore;
@@ -59,16 +60,12 @@ public class ModelProfileStore {
     }
 
     public synchronized ProfilesView create(SaveRequest request) {
-        if (request == null) {
-            throw new IllegalArgumentException("请求体不能为空");
-        }
-        if (profiles.size() >= MAX_PROFILES) {
-            throw new IllegalArgumentException("模型预设数量已达上限（最多 " + MAX_PROFILES + " 个）");
-        }
+        Checks.notNull(request, "请求体不能为空");
+        Checks.arg(profiles.size() < MAX_PROFILES, () -> "模型预设数量已达上限（最多 " + MAX_PROFILES + " 个）");
         String name = requireValidName(request.name());
         ensureUniqueName(name, null);
         String endpoint = requireHttpEndpoint(request.endpoint());
-        String model = requireNonBlank(request.model(), "模型名称不能为空");
+        String model = Checks.notBlank(request.model(), "模型名称不能为空");
         String apiKey = resolveCreateKey(request);
         Long context = positiveLong(request.contextTokens());
         Integer output = positiveInt(request.maxOutputTokens());
@@ -86,13 +83,8 @@ public class ModelProfileStore {
     }
 
     public synchronized ProfilesView update(String id, SaveRequest request) {
-        if (request == null) {
-            throw new IllegalArgumentException("请求体不能为空");
-        }
-        int index = findIndex(id);
-        if (index < 0) {
-            throw new NotFoundException("未找到指定的模型预设: " + id);
-        }
+        Checks.notNull(request, "请求体不能为空");
+        int index = requireIndex(id);
         StoredProfile existing = profiles.get(index);
         String name = Texts.isBlank(request.name()) ? existing.name() : requireValidName(request.name());
         ensureUniqueName(name, existing.id());
@@ -124,10 +116,7 @@ public class ModelProfileStore {
     }
 
     public synchronized ProfilesView delete(String id) {
-        int index = findIndex(id);
-        if (index < 0) {
-            throw new NotFoundException("未找到指定的模型预设: " + id);
-        }
+        int index = requireIndex(id);
         profiles.remove(index);
         if (id.equals(activeProfileId)) {
             activeProfileId = "";
@@ -140,10 +129,7 @@ public class ModelProfileStore {
     }
 
     public synchronized ProfilesView activate(String id) {
-        int index = findIndex(id);
-        if (index < 0) {
-            throw new NotFoundException("未找到指定的模型预设: " + id);
-        }
+        int index = requireIndex(id);
         StoredProfile target = profiles.get(index);
         models.applySnapshot(toSnapshot(target));
         activeProfileId = target.id();
@@ -158,10 +144,7 @@ public class ModelProfileStore {
             persist();
             return list();
         }
-        int index = findIndex(id);
-        if (index < 0) {
-            throw new NotFoundException("未找到指定的模型预设: " + id);
-        }
+        int index = requireIndex(id);
         fallbackProfileId = profiles.get(index).id();
         persist();
         return list();
@@ -230,14 +213,18 @@ public class ModelProfileStore {
         return -1;
     }
 
+    private int requireIndex(String id) {
+        int index = findIndex(id);
+        Checks.that(index >= 0, () -> new NotFoundException("未找到指定的模型预设: " + id));
+        return index;
+    }
+
     private void ensureUniqueName(String name, String ignoreId) {
         for (StoredProfile profile : profiles) {
             if (profile.id().equals(ignoreId)) {
                 continue;
             }
-            if (profile.name().equalsIgnoreCase(name)) {
-                throw new IllegalArgumentException("预设名称已存在：" + name);
-            }
+            Checks.arg(!profile.name().equalsIgnoreCase(name), () -> "预设名称已存在：" + name);
         }
     }
 
@@ -289,22 +276,13 @@ public class ModelProfileStore {
     }
 
     private static String requireValidName(String name) {
-        String trimmed = requireNonBlank(name, "预设名称不能为空");
-        if (trimmed.length() > MAX_NAME_LENGTH) {
-            throw new IllegalArgumentException("预设名称不能超过 " + MAX_NAME_LENGTH + " 个字符");
-        }
+        String trimmed = Checks.notBlank(name, "预设名称不能为空");
+        Checks.arg(trimmed.length() <= MAX_NAME_LENGTH, () -> "预设名称不能超过 " + MAX_NAME_LENGTH + " 个字符");
         return trimmed;
     }
 
-    private static String requireNonBlank(String value, String message) {
-        if (Texts.isBlank(value)) {
-            throw new IllegalArgumentException(message);
-        }
-        return value.strip();
-    }
-
     private static String requireHttpEndpoint(String endpoint) {
-        String trimmed = requireNonBlank(endpoint, "模型端点不能为空");
+        String trimmed = Checks.notBlank(endpoint, "模型端点不能为空");
         URI uri;
         try {
             uri = URI.create(trimmed);
@@ -312,9 +290,7 @@ public class ModelProfileStore {
             throw new IllegalArgumentException("模型端点不是合法 URL：" + trimmed);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if (!"http".equals(scheme) && !"https".equals(scheme)) {
-            throw new IllegalArgumentException("模型端点必须是 http/https 地址：" + trimmed);
-        }
+        Checks.arg("http".equals(scheme) || "https".equals(scheme), () -> "模型端点必须是 http/https 地址：" + trimmed);
         return trimmed;
     }
 

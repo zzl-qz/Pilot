@@ -13,6 +13,7 @@ import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelPricing;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.SettingsStore;
 
 import tools.jackson.core.JsonParser;
@@ -138,9 +139,7 @@ public final class ModelRuntimeSettings {
     public ModelRuntimeSettings(SettingsStore store, ModelSettings models, ObjectMapper mapper,
         @Value("${pilot.model.timeout-seconds:" + DEFAULT_TIMEOUT_SECONDS + "}") long timeoutSeconds,
         @Value("${pilot.model.idle-timeout-seconds:" + DEFAULT_IDLE_TIMEOUT_SECONDS + "}") long idleTimeoutSeconds) {
-        if (timeoutSeconds <= 0 || idleTimeoutSeconds < 0) {
-            throw new IllegalArgumentException("模型总超时必须为正数，空闲超时不能为负数");
-        }
+        Checks.arg(timeoutSeconds > 0 && idleTimeoutSeconds >= 0, "模型总超时必须为正数，空闲超时不能为负数");
         this.store = store;
         this.models = models;
         this.mapper = mapper;
@@ -152,13 +151,13 @@ public final class ModelRuntimeSettings {
     }
 
     private RequestTimeouts timeouts(Options options) {
-        if (options.timeoutSeconds() != null && (options.timeoutSeconds() < 1 || options.timeoutSeconds() > 86400)) {
-            throw new IllegalArgumentException("单次模型请求总时限必须为 1 至 86400 秒，留空使用服务端默认值");
-        }
-        if (options.idleTimeoutSeconds() != null
-            && (options.idleTimeoutSeconds() < 0 || options.idleTimeoutSeconds() > 86400)) {
-            throw new IllegalArgumentException("模型无数据等待时限必须为 0 至 86400 秒，0 表示跟随总时限");
-        }
+        Checks.arg(
+            options.timeoutSeconds() == null || (options.timeoutSeconds() >= 1 && options.timeoutSeconds() <= 86400),
+            "单次模型请求总时限必须为 1 至 86400 秒，留空使用服务端默认值");
+        Checks.arg(
+            options.idleTimeoutSeconds() == null
+                || (options.idleTimeoutSeconds() >= 0 && options.idleTimeoutSeconds() <= 86400),
+            "模型无数据等待时限必须为 0 至 86400 秒，0 表示跟随总时限");
         long total = options.timeoutSeconds() == null ? timeoutDefaults.totalSeconds() : options.timeoutSeconds();
         long idle = options.idleTimeoutSeconds() == null ? timeoutDefaults.idleSeconds() : options.idleTimeoutSeconds();
         return new RequestTimeouts(total, idle == 0 ? total : Math.min(idle, total));
@@ -273,24 +272,24 @@ public final class ModelRuntimeSettings {
 
     private ModelProfile profile(ModelSettings.Snapshot model, Options options) {
         String searchMode = options.webSearchMode() == null ? ModelProtocols.AUTO : options.webSearchMode();
-        if (!Set.of(ModelProtocols.AUTO, ModelProtocols.LOCAL, ModelProtocols.OPENAI_RESPONSES,
-            ModelProtocols.ANTHROPIC_MESSAGES, ModelProtocols.GEMINI_GENERATE_CONTENT).contains(searchMode)) {
-            throw new IllegalArgumentException("不支持的原生网页搜索策略");
-        }
+        Checks.arg(
+            Set.of(ModelProtocols.AUTO, ModelProtocols.LOCAL, ModelProtocols.OPENAI_RESPONSES,
+                ModelProtocols.ANTHROPIC_MESSAGES, ModelProtocols.GEMINI_GENERATE_CONTENT).contains(searchMode),
+            "不支持的原生网页搜索策略");
         ModelProfile resolved = ModelProfile.resolve(URI.create(model.endpoint()), model.model(), options.provider(),
             options.cacheMode(), options.cacheTtl(), options.instructionMessages(), options.streamUsage(),
             options.compactionMode(), options.pricing());
         String host = URI.create(model.endpoint()).getHost();
         boolean anthropicHost = ModelProfile.HOST_ANTHROPIC.equalsIgnoreCase(host);
         boolean openaiHost = ModelProfile.HOST_OPENAI.equalsIgnoreCase(host);
-        if (ModelProtocols.OPENAI_RESPONSES.equals(searchMode)
-            && (ModelProfile.PROVIDER_ANTHROPIC.equals(resolved.provider()) || anthropicHost)) {
-            throw new IllegalArgumentException("Anthropic 端点不能使用 OpenAI Responses 协议");
-        }
-        if (ModelProtocols.ANTHROPIC_MESSAGES.equals(searchMode)
-            && (ModelProfile.PROVIDER_OPENAI.equals(resolved.provider()) || openaiHost)) {
-            throw new IllegalArgumentException("OpenAI 端点不能使用 Anthropic Messages 协议");
-        }
+        Checks.arg(
+            !(ModelProtocols.OPENAI_RESPONSES.equals(searchMode)
+                && (ModelProfile.PROVIDER_ANTHROPIC.equals(resolved.provider()) || anthropicHost)),
+            "Anthropic 端点不能使用 OpenAI Responses 协议");
+        Checks.arg(
+            !(ModelProtocols.ANTHROPIC_MESSAGES.equals(searchMode)
+                && (ModelProfile.PROVIDER_OPENAI.equals(resolved.provider()) || openaiHost)),
+            "OpenAI 端点不能使用 Anthropic Messages 协议");
         return resolved;
     }
 
@@ -320,13 +319,10 @@ public final class ModelRuntimeSettings {
     }
 
     public synchronized View update(String expectedModel, String expectedEndpoint, Options options) {
-        if (options == null) {
-            throw new IllegalArgumentException("缓存与计价配置不能为空");
-        }
+        Checks.notNull(options, "缓存与计价配置不能为空");
         ModelSettings.Snapshot model = models.snapshot();
-        if (!model.model().equals(expectedModel) || !model.endpoint().equals(expectedEndpoint)) {
-            throw new IllegalArgumentException("模型配置已变化，请刷新后再保存计价与缓存设置");
-        }
+        Checks.arg(model.model().equals(expectedModel) && model.endpoint().equals(expectedEndpoint),
+            "模型配置已变化，请刷新后再保存计价与缓存设置");
         profile(model, options);
         timeouts(options);
         store.save(key(model), mapper.writeValueAsString(options));

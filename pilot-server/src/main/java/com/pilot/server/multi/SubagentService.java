@@ -61,6 +61,8 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator.WriteGuard;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.JdbcSubagentStore.SubagentRecord;
 import com.pilot.server.tool.WorkspaceToolFactory;
@@ -147,8 +149,8 @@ public class SubagentService {
         SpawnAgentTool.UsageSink usageSink, AgentProfileCatalog profiles, SpawnAgentTool.Budget budget,
         WriteGuard writeGuard) {
         public RunContext {
-            extraRoots = extraRoots == null ? List.of() : List.copyOf(extraRoots);
-            alternateModels = alternateModels == null ? Map.of() : Map.copyOf(alternateModels);
+            extraRoots = Copies.list(extraRoots);
+            alternateModels = Copies.map(alternateModels);
             childRoute = childRoute == null ? () -> "" : childRoute;
             routedModels = routedModels == null ? name -> null : routedModels;
             parentHistory = parentHistory == null ? List::of : parentHistory;
@@ -643,16 +645,10 @@ public class SubagentService {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
             .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
         LiveAgent live = liveAgents.get(agentId);
-        if (live != null && !live.completion.isDone()) {
-            throw new IllegalStateException("子代理仍在运行，请先等待完成或中止后再合入");
-        }
-        if (worktrees == null || record.worktreePath().isEmpty()) {
-            throw new IllegalStateException("该子代理没有可合入的独立 Worktree 分支");
-        }
+        Checks.state(live == null || live.completion.isDone(), "子代理仍在运行，请先等待完成或中止后再合入");
+        Checks.state(worktrees != null && !record.worktreePath().isEmpty(), "该子代理没有可合入的独立 Worktree 分支");
         Path wt = Path.of(record.worktreePath());
-        if (!Files.isDirectory(wt)) {
-            throw new IllegalStateException("子代理 Worktree 目录已不存在：" + record.worktreePath());
-        }
+        Checks.state(Files.isDirectory(wt), () -> "子代理 Worktree 目录已不存在：" + record.worktreePath());
         List<String> previewFiles = List.of();
         try {
             previewFiles = worktrees.preview(wt).files();
@@ -676,12 +672,8 @@ public class SubagentService {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
             .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
         LiveAgent live = liveAgents.get(agentId);
-        if (live != null && !live.completion.isDone()) {
-            throw new IllegalStateException("子代理仍在运行，请先中止后再丢弃 Worktree");
-        }
-        if (worktrees == null || record.worktreePath().isEmpty()) {
-            throw new IllegalStateException("该子代理没有关联的独立 Worktree");
-        }
+        Checks.state(live == null || live.completion.isDone(), "子代理仍在运行，请先中止后再丢弃 Worktree");
+        Checks.state(worktrees != null && !record.worktreePath().isEmpty(), "该子代理没有关联的独立 Worktree");
         Path wt = Path.of(record.worktreePath());
         removeWorktreeAndUpdateRecord(record, wt, "[已丢弃独立 Worktree 分支 " + record.worktreeBranch() + "]");
         return toSummary(store.find(agentId).orElse(record));

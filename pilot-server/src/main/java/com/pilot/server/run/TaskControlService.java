@@ -17,6 +17,8 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.event.RunOutcome;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.workspace.HistoryFileChange;
 
@@ -34,12 +36,10 @@ public class TaskControlService {
 
     public record Acceptance(String text, Boolean checked, String evidence) {
         public Acceptance {
-            text = required(text, "验收条件不能为空");
+            text = Checks.notBlank(text, "验收条件不能为空");
             checked = Boolean.TRUE.equals(checked);
-            evidence = evidence == null ? "" : evidence.strip();
-            if (checked && evidence.isBlank()) {
-                throw new IllegalArgumentException("勾选已验收的条件必须填写验证证据");
-            }
+            evidence = Copies.trimmed(evidence);
+            Checks.arg(!checked || !evidence.isBlank(), "勾选已验收的条件必须填写验证证据");
         }
     }
 
@@ -53,7 +53,7 @@ public class TaskControlService {
 
         public Requirements {
             constraints = normalizeConstraints(constraints);
-            acceptance = acceptance == null ? List.of() : List.copyOf(acceptance);
+            acceptance = Copies.list(acceptance);
         }
     }
 
@@ -82,11 +82,11 @@ public class TaskControlService {
         }
 
         public Evidence {
-            status = status == null || status.isBlank() ? EvidenceStatus.SUCCESS.name() : status;
-            startVersion = startVersion == null ? "" : startVersion;
-            endVersion = endVersion == null ? "" : endVersion;
+            status = Copies.trimmedOr(status, EvidenceStatus.SUCCESS.name());
+            startVersion = Copies.text(startVersion);
+            endVersion = Copies.text(endVersion);
             observedAtEpochMillis = observedAtEpochMillis == null ? 0L : observedAtEpochMillis;
-            operationKey = operationKey == null ? "" : operationKey;
+            operationKey = Copies.text(operationKey);
         }
     }
 
@@ -138,17 +138,17 @@ public class TaskControlService {
         }
 
         public Execution {
-            criteria = criteria == null ? List.of() : List.copyOf(criteria);
-            unknowns = unknowns == null ? List.of() : List.copyOf(unknowns);
-            evidence = evidence == null ? List.of() : List.copyOf(evidence);
+            criteria = Copies.list(criteria);
+            unknowns = Copies.list(unknowns);
+            evidence = Copies.list(evidence);
             requestAllowance = requestAllowance == null ? 0 : requestAllowance;
             timeAllowanceMillis = timeAllowanceMillis == null ? 0L : timeAllowanceMillis;
             assessmentVersion = assessmentVersion == null ? 0 : assessmentVersion;
             usage = usage == null ? Usage.empty() : usage;
             changedPaths = changedPaths == null ? List.of() : changedPaths.stream().filter(Objects::nonNull)
                 .map(String::strip).filter(value -> !value.isBlank()).distinct().sorted().toList();
-            nextAction = nextAction == null ? "" : nextAction.strip();
-            expectedObservation = expectedObservation == null ? "" : expectedObservation.strip();
+            nextAction = Copies.trimmed(nextAction);
+            expectedObservation = Copies.trimmed(expectedObservation);
             budgetSegments = budgetSegments == null ? 0 : Math.max(0, budgetSegments);
         }
 
@@ -217,15 +217,13 @@ public class TaskControlService {
         }
 
         public TaskContract {
-            required(taskId, "taskId must not be blank");
-            required(originalGoal, "原始目标不能为空");
+            Checks.notBlank(taskId, "taskId must not be blank");
+            Checks.notBlank(originalGoal, "原始目标不能为空");
             constraints = normalizeConstraints(constraints);
-            acceptance = acceptance == null ? List.of() : List.copyOf(acceptance);
-            corrections = corrections == null ? List.of() : List.copyOf(corrections);
+            acceptance = Copies.list(acceptance);
+            corrections = Copies.list(corrections);
             // 合法状态以 TaskControlStatus 为准，不再另外维护一份字符串清单。
-            if (WireEnum.parse(TaskControlStatus.class, status).isEmpty()) {
-                throw new IllegalArgumentException("未知任务状态: " + status);
-            }
+            Checks.arg(WireEnum.parse(TaskControlStatus.class, status).isPresent(), "未知任务状态: " + status);
         }
     }
 
@@ -365,7 +363,7 @@ public class TaskControlService {
     public synchronized TaskContract correct(String sessionId, String text) {
         TaskContract task = requireTask(sessionId);
         List<String> corrections = new ArrayList<>(task.corrections());
-        corrections.add(required(text, "纠正内容不能为空"));
+        corrections.add(Checks.notBlank(text, "纠正内容不能为空"));
         // 改了任务方向后，之前的验收证据仍保留供查看，但需要重新确认。
         List<Acceptance> acceptance =
             task.acceptance().stream().map(item -> new Acceptance(item.text(), false, item.evidence())).toList();
@@ -548,11 +546,7 @@ public class TaskControlService {
     }
 
     private TaskContract requireTask(String sessionId) {
-        TaskContract task = load(sessionId);
-        if (task == null) {
-            throw new IllegalStateException("该会话还没有任务目标，请先发送任务");
-        }
-        return task;
+        return Checks.notNull(load(sessionId), () -> new IllegalStateException("该会话还没有任务目标，请先发送任务"));
     }
 
     /** 验收条件全部勾选才算完成，否则停在待复核。 */
@@ -566,20 +560,11 @@ public class TaskControlService {
 
     private static List<String> normalizeConstraints(List<String> constraints) {
         return constraints == null ? List.of()
-            : constraints.stream().map(value -> required(value, "约束内容不能为空")).toList();
-    }
-
-    private static String required(String value, String message) {
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(message);
-        }
-        return value.strip();
+            : constraints.stream().map(value -> Checks.notBlank(value, "约束内容不能为空")).toList();
     }
 
     private static String id(String value) {
-        if (value == null || !value.matches("[A-Za-z0-9_-]+")) {
-            throw new IllegalArgumentException("非法标识符");
-        }
+        Checks.arg(value != null && value.matches("[A-Za-z0-9_-]+"), "非法标识符");
         return value;
     }
 

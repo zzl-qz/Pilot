@@ -15,6 +15,8 @@ import com.pilot.core.session.ConversationRepository;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.TaskControlStatus;
 import com.pilot.server.workspace.ChangeService;
@@ -40,16 +42,16 @@ public class TaskCapsuleService {
         CompletionBundleService.CompletionBundle completion) {
         public Capsule {
             version = version <= 0 ? 1 : version;
-            exportedAt = exportedAt == null ? "" : exportedAt;
-            sourceSessionId = sourceSessionId == null ? "" : sourceSessionId;
+            exportedAt = Copies.text(exportedAt);
+            sourceSessionId = Copies.text(sourceSessionId);
         }
     }
 
     public record ImportResult(String sessionId, String title, String workspace, String taskId, String status,
         String note, List<String> warnings) {
         public ImportResult {
-            note = note == null ? "" : note;
-            warnings = warnings == null ? List.of() : List.copyOf(warnings);
+            note = Copies.text(note);
+            warnings = Copies.list(warnings);
         }
     }
 
@@ -58,16 +60,10 @@ public class TaskCapsuleService {
     }
 
     public ImportResult importCapsule(Capsule capsule, String projectId, String workspaceOverride) {
-        if (capsule == null || capsule.completion() == null) {
-            throw new IllegalArgumentException("胶囊缺少 completion 内容");
-        }
-        if (capsule.version() != 1) {
-            throw new IllegalArgumentException("不支持的胶囊版本：" + capsule.version());
-        }
+        Checks.arg(capsule != null && capsule.completion() != null, "胶囊缺少 completion 内容");
+        Checks.arg(capsule.version() == 1, () -> "不支持的胶囊版本：" + capsule.version());
         CompletionBundleService.CompletionBundle bundle = capsule.completion();
-        if (bundle.goal() == null || bundle.goal().isBlank()) {
-            throw new IllegalArgumentException("胶囊缺少原始目标");
-        }
+        Checks.notBlank(bundle.goal(), "胶囊缺少原始目标");
         Project project =
             projects.find(projectId).orElseThrow(() -> new IllegalArgumentException("项目不存在：" + projectId));
         String workspace = resolveWorkspace(project, workspaceOverride);
@@ -136,13 +132,9 @@ public class TaskCapsuleService {
         if (workspace == null || workspace.isBlank()) {
             workspace = project.primaryFolder();
         }
-        if (workspace == null || workspace.isBlank()) {
-            throw new IllegalArgumentException("目标项目没有绑定工作区，请显式传 workspace");
-        }
+        Checks.arg(workspace != null && !workspace.isBlank(), "目标项目没有绑定工作区，请显式传 workspace");
         Path path = Path.of(workspace).toAbsolutePath().normalize();
-        if (!Files.isDirectory(path)) {
-            throw new IllegalArgumentException("目标工作区不是目录：" + path);
-        }
+        Checks.arg(Files.isDirectory(path), () -> "目标工作区不是目录：" + path);
         return path.toString();
     }
 
