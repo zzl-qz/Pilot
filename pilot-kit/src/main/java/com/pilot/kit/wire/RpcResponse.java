@@ -1,5 +1,6 @@
 package com.pilot.kit.wire;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 /**
@@ -19,6 +20,7 @@ public record RpcResponse(String jsonrpc, Object id, Object result, RpcError err
         return new RpcResponse(RpcRequest.VERSION, id, null, error);
     }
 
+    @JsonIgnore
     public boolean isError() {
         return error != null;
     }

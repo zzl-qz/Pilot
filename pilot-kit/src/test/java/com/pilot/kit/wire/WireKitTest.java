@@ -35,10 +35,16 @@ class WireKitTest {
         RpcResponse ok = dispatcher.dispatch(RpcRequest.call(1, "demo.echo", Map.of("text", "hi", "repeat", 2)));
         assertFalse(ok.isError());
         assertEquals("hihi", ok.result());
+        String okJson = Jsons.toJson(ok);
+        assertFalse(okJson.contains("\"error\""), "JSON-RPC 2.0 成功响应不得序列化 error 字段: " + okJson);
+        assertTrue(okJson.contains("\"result\":\"hihi\""), okJson);
 
         RpcResponse invalid = dispatcher.dispatch(RpcRequest.call(2, "demo.echo", Map.of("repeat", 99)));
         assertTrue(invalid.isError());
         assertEquals(RpcError.INVALID_PARAMS, invalid.error().code());
+        String errJson = Jsons.toJson(invalid);
+        assertFalse(errJson.contains("\"result\""), "JSON-RPC 2.0 错误响应不得序列化 result 字段: " + errJson);
+        assertTrue(errJson.contains("\"error\":{"), errJson);
 
         RpcResponse notFound = dispatcher.dispatch(RpcRequest.call(3, "demo.missing", Map.of()));
         assertEquals(RpcError.NOT_FOUND, notFound.error().code());
