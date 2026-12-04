@@ -1,8 +1,8 @@
-# 助手消息块模型重构方案（草案，待评审）
+# 助手消息块模型重构方案（已落地）
 
-> 状态：只做方案，未改任何代码。
+> 状态：**已完成全链路生产落地**（覆盖 `pilot-core`、`pilot-server`、`pilot-web`、`pilot-mobile`，通过单元测试、属性测试、跨端契约测试、Chromium/Electron E2E、Android Lint 与全仓库质量门禁）。
 > 目标：把"助手回复 = 一条不断增长的扁平字符串，前端自己切块"改成"助手回复 = 有序的类型化块"，从结构上消掉渲染层切块这一类缺陷，同时为块级交互、搜索、导出、跨端一致打基础。
-> 结论先行：建议分两阶段——先做**前端块视图**（3–5 人日，低风险，不动协议），验证收益后再做**协议块**（13–20 人日，多模块）。如果目标只是修渲染 bug，现状已经够用，不必做。
+> 落地路线：一次性完成协议层 + 服务端物化 + Web 块视图与块级交互 + 移动端原生升级，同时保留 `pilot.events.blocks-enabled` 开关与双写兼容层，支持旧客户端平滑过渡。
 
 ---
 
@@ -275,15 +275,27 @@ CREATE INDEX assistant_blocks_run ON assistant_blocks(session_id, run_id, ordina
 
 ---
 
-## 8. 需要拍板的问题
+## 8. 已拍板的架构决策与落地结果
 
-1. **是否做 P1（协议块）**：只做前端块视图（附录 B）能拿到 60% 的收益，但搜索/导出/跨端仍走扁平文本。
-2. **块是否落库**：只放 events（省一张表）还是物化 `assistant_blocks`（搜索/导出/书签都方便）。本方案推荐后者。
-3. **reasoning/commentary 是否进块序列**：进则统一，不进则保留现有并排字段。
-4. **旧会话是否回填**：推荐不回填，只做适配。
-5. **移动端目标**：只兼容，还是也升级成块渲染。
-6. **块级交互范围**：本次只做复制，还是把重试/引用/删除一起做。
-7. **下线 v1 delta 的门槛**：旧移动端占比多少算达标。
+以下 7 项决策均按成熟产品标准完成设计与生产落地：
+
+1. **端到端协议块 + 双写开关（`pilot.events.blocks-enabled`，默认 `true`）**：完整落地 `assistant.block`、`assistant.block.preview` 与 `stream.preview.blocks`，支持全局配置与按会话灰度覆盖（`AssistantBlockControl`），同步保留 `assistant.delta` / `assistant.preview` 双写以保障旧客户端平滑过渡。
+2. **物化 `assistant_blocks` 表 + 同事务写入**：SQLite 升级至 `schema_version = 7`，在 `JdbcSessionRepository.appendOnce` 同一事务中原子物化定稿块；扩展 FTS5 触发器优先索引定稿文本块并去重双写 `assistant.delta`，`message_bookmarks` 增加 `block_id` 列支持块级书签与直达跳转。
+3. **统一有序块序列（`reasoning` / `text` / `tool`）**：`text` 块显式区分 `phase = "commentary" | "final"`，`reasoning` 与 `tool` 纳入同一 `ordinal` 序列，保留 `reply`/`commentaries`/`thinking`/`tools` 派生字段避免一次性破坏所有既有消费者。
+4. **旧会话不回填，运行时统一适配**：对无原生块事件的历史会话按既定切分规则在运行时重建有序块并标注 `provenance = "reconstructed"`，零风险升级存量 SQLite 数据库。
+5. **协议版本协商（v2/v3）+ 移动端原生升级**：旧客户端（`protocol < 3`）由服务端 `SessionHistoryController` 自动过滤 `assistant.block.preview` 并裁剪 `stream.preview.blocks`，防止旧版客户端 `historyEvents[sequence]` 被临时事件覆盖；Web 与 `pilot-mobile` 同步升级至 `protocol=3`，Android Compose 原生消费块模型渲染思考、过程说明、工具与正文。
+6. **块级交互范围**：Web 端落地单块复制（双通道跨平台剪贴板）、引用块到输入框、收藏块到书签（`PUT/DELETE /api/library/{session}/bookmarks/blocks/{blockId}`）及搜索命中按 `blockId` 精准直达高亮（`[data-block-id]`，兼容旧 `sequence` 锚点）。
+7. **下线 v1 delta 门槛与可观测性**：`/stream-metrics` 已输出 `blocks` 指标（`emittedBlocks`、`previewFrames`、`dualWriteMismatches` 等），待旧移动端占比降至目标阈值且双写零漂移后再在后续版本执行 P3 清理。
+
+### 8.1 核心落地模块索引
+
+| 模块 | 关键改动 |
+| --- | --- |
+| `pilot-core` | `com.pilot.core.block.*`（纯数据结构 `AssistantBlock`、`AssistantBlockKind`、`AssistantBlockPhase`、`AssistantBlockToolCall`）、`com.pilot.core.block.assembly.*`（`AssistantBlockAssembler`、`AssistantBlockReducer`）、`AssistantBlockEvent`/`AssistantBlockPreview`、`BlockPreviewAggregator`、`LiveOutput`/`LiveOutputCache`、`SessionEventTransport`、`AgentLoop` |
+| `pilot-server` | `config.AssistantBlockControl`、`store.AssistantBlockStore`、`SqliteStore`（v7 schema + FTS5 触发器与 `message_search_v2` 迁移）、`JdbcSessionRepository`、`EventCodec`、`AgentRunService`、`SessionHistoryController`（protocol=3 协商与 `compactTools` 块压缩）、`MessageLibrary`/`MessageLibraryController`、`SessionExport` |
+| `pilot-web` | `src/lib/assistant-blocks.ts`（幂等归约、O(1) 增量派生同步、旧会话适配器、跨页合并与渲染分组）、`src/thread-reducer.ts`、`src/store/streams.ts`（`protocol=3`）、`src/components/thread/AssistantBlocks.tsx`、`Thread.tsx`、`ThreadNavigator.tsx`、`MessageSearch.tsx`、`src/lib/transcript.ts` |
+| `pilot-mobile` | `transport/.../Conversation.kt`（原生块归约与双写去重）、`app/.../PilotViewModel.kt`（`protocol=3` + 临时块过滤）、`app/.../ui/TaskScreens.kt`（commentary / reasoning 块渲染） |
+| 自动化验证 | `AssistantBlockAssemblerPropertyTest`、`AssistantBlockAdversarialTest`、`LiveOutputBlockTest`、`AssistantBlockServerIntegrationTest`、`AssistantBlockServerAdversarialTest`、`SessionEventHttpTest`、`AssistantBlockContractTest` & `AssistantBlockAdversarialTest`（Kotlin）、`assistant-blocks.test.mjs` & `assistant-blocks-adversarial.test.mjs`（属性 + 跨端契约 + 对抗 + 1000 块/10 万字符性能 ~57–67ms）、`assistant-blocks-smoke.mjs` & `assistant-blocks-adversarial-smoke.mjs`（Chromium + Electron E2E） |
 
 ---
 
