@@ -10,8 +10,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
-import com.pilot.core.util.Sha256;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.Sha256;
 
 /** 服务器和离线维护共用的进程间锁。锁文件放在要切换的目录之外。 */
 public final class DataDirectoryLock implements AutoCloseable {

@@ -67,53 +67,49 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
 
     @Override
     public Optional<RunCheckpoint> activeForSession(String sessionId) {
-        String updatedAt = SqliteStore.normalizedInstantSql("updated_at");
         return store.queryOne("""
             SELECT * FROM run_checkpoints WHERE session_id = ?
               AND status IN (%s)
-            ORDER BY %s DESC LIMIT 1
-            """.formatted(SqliteStore.ACTIVE_CHECKPOINT_STATUSES, updatedAt),
-            statement -> statement.setString(1, sessionId), JdbcRunCheckpointRepository::map,
-            "读取会话检查点失败: " + sessionId);
+            ORDER BY updated_at DESC LIMIT 1
+            """.formatted(SqliteStore.ACTIVE_CHECKPOINT_STATUSES), statement -> statement.setString(1, sessionId),
+            JdbcRunCheckpointRepository::map, "读取会话检查点失败: " + sessionId);
     }
 
     @Override
     public Optional<RunCheckpoint> latestForSession(String sessionId) {
-        String updatedAt = SqliteStore.normalizedInstantSql("updated_at");
         return store.queryOne("""
             SELECT * FROM run_checkpoints WHERE session_id = ?
-            ORDER BY %s DESC LIMIT 1
-            """.formatted(updatedAt), statement -> statement.setString(1, sessionId), JdbcRunCheckpointRepository::map,
+            ORDER BY updated_at DESC LIMIT 1
+            """, statement -> statement.setString(1, sessionId), JdbcRunCheckpointRepository::map,
             "读取会话最新检查点失败: " + sessionId);
     }
 
     @Override
     public List<RunCheckpoint> resumable() {
-        String updatedAt = SqliteStore.normalizedInstantSql("updated_at");
         return store.query("""
             SELECT * FROM run_checkpoints WHERE status IN (%s)
-            ORDER BY %s ASC
-            """.formatted(SqliteStore.ACTIVE_CHECKPOINT_STATUSES, updatedAt), JdbcRunCheckpointRepository::map,
-            "读取可恢复检查点失败");
+            ORDER BY updated_at ASC
+            """.formatted(SqliteStore.ACTIVE_CHECKPOINT_STATUSES), JdbcRunCheckpointRepository::map, "读取可恢复检查点失败");
     }
 
     @Override
     public boolean claimLease(String runId, String owner, Instant now, Duration lease) {
         Instant at = now == null ? Instant.now() : now;
-        String leaseExpiry = SqliteStore.normalizedInstantSql("lease_expires_at");
+        String canonicalNow = SqliteStore.canonicalInstant(at);
+        String canonicalExpiry = SqliteStore.canonicalInstant(RunCheckpoint.leaseExpiry(at, lease));
         int updated = store.update("""
             UPDATE run_checkpoints
                SET owner = ?, lease_expires_at = ?, heartbeat_at = ?, updated_at = ?
              WHERE run_id = ?
-               AND (owner IS NULL OR owner = ? OR lease_expires_at IS NULL OR %s <= ?)
-            """.formatted(leaseExpiry), statement -> {
+               AND (owner IS NULL OR owner = ? OR lease_expires_at IS NULL OR lease_expires_at <= ?)
+            """, statement -> {
             statement.setString(1, owner);
-            statement.setString(2, RunCheckpoint.leaseExpiry(at, lease).toString());
-            statement.setString(3, at.toString());
-            statement.setString(4, at.toString());
+            statement.setString(2, canonicalExpiry);
+            statement.setString(3, canonicalNow);
+            statement.setString(4, canonicalNow);
             statement.setString(5, runId);
             statement.setString(6, owner);
-            statement.setString(7, SqliteStore.canonicalInstant(at));
+            statement.setString(7, canonicalNow);
         }, "抢占运行租约失败: " + runId);
         return updated > 0;
     }
@@ -121,13 +117,14 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
     @Override
     public boolean renewLease(String runId, String owner, Instant now, Duration lease) {
         Instant at = now == null ? Instant.now() : now;
+        String canonicalNow = SqliteStore.canonicalInstant(at);
         int updated = store.update("""
             UPDATE run_checkpoints SET lease_expires_at = ?, heartbeat_at = ?, updated_at = ?
              WHERE run_id = ? AND owner = ?
             """, statement -> {
-            statement.setString(1, RunCheckpoint.leaseExpiry(at, lease).toString());
-            statement.setString(2, at.toString());
-            statement.setString(3, at.toString());
+            statement.setString(1, SqliteStore.canonicalInstant(RunCheckpoint.leaseExpiry(at, lease)));
+            statement.setString(2, canonicalNow);
+            statement.setString(3, canonicalNow);
             statement.setString(4, runId);
             statement.setString(5, owner);
         }, "续租运行检查点失败: " + runId);
@@ -142,7 +139,7 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
                    updated_at = ? WHERE run_id = ? AND owner = ?
             """, statement -> {
             statement.setString(1, status == null ? RunCheckpoint.STATUS_COMPLETED : status);
-            statement.setString(2, at.toString());
+            statement.setString(2, SqliteStore.canonicalInstant(at));
             statement.setString(3, runId);
             statement.setString(4, owner);
         }, "释放运行租约失败: " + runId);
@@ -181,16 +178,8 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
             rows.getString("next_action"), rows.getString("workspace"), rows.getString("status"),
             rows.getString("owner"), instant(rows.getString("lease_expires_at")),
             instant(rows.getString("heartbeat_at")), instant(rows.getString("updated_at")),
-            optionalString(rows, "execution_mode"), optionalString(rows, "skill"),
-            optionalString(rows, "journal_group_id"), decodeTools(optionalString(rows, "deferred_tools")));
-    }
-
-    private static String optionalString(ResultSet rows, String column) {
-        try {
-            return rows.getString(column);
-        } catch (SQLException ignored) {
-            return null;
-        }
+            rows.getString("execution_mode"), rows.getString("skill"), rows.getString("journal_group_id"),
+            decodeTools(rows.getString("deferred_tools")));
     }
 
     private static String encodeTools(List<String> tools) {
@@ -252,6 +241,6 @@ public final class JdbcRunCheckpointRepository implements RunCheckpointRepositor
     }
 
     private static String text(Instant value) {
-        return value == null ? null : value.toString();
+        return SqliteStore.canonicalInstant(value);
     }
 }

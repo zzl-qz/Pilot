@@ -143,8 +143,7 @@ class SessionEventLoadTest {
 
     private Result read(String id, CountDownLatch connected, long began) throws Exception {
         var connection = (HttpURLConnection)URI
-            .create("http://127.0.0.1:" + port + "/api/sessions/" + id + "/events?after=0").toURL()
-            .openConnection();
+            .create("http://127.0.0.1:" + port + "/api/sessions/" + id + "/events?after=0").toURL().openConnection();
         connection.setReadTimeout(125000);
         connection.setConnectTimeout(10000);
         try (var reader =

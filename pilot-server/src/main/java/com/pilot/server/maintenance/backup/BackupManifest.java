@@ -116,12 +116,10 @@ final class BackupManifest {
                 failures.add("SHA-256 不匹配: " + name);
             }
         }
-        if (VERSION.equals(version(manifest))) {
-            String storage = manifest.path("storage").asText("");
-            boolean database = listed.contains(Path.of(DATABASE));
-            if (!(storage.equals("sqlite") && database || storage.equals("files") && !database)) {
-                failures.add("备份存储类型与数据库文件不匹配");
-            }
+        String storage = manifest.path("storage").asText("");
+        boolean database = listed.contains(Path.of(DATABASE));
+        if (!(storage.equals("sqlite") && database || storage.equals("files") && !database)) {
+            failures.add("备份存储类型与数据库文件不匹配");
         }
         try (Stream<Path> walk = Files.walk(directory)) {
             walk.filter(path -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).map(directory::relativize)
@@ -172,7 +170,7 @@ final class BackupManifest {
         return Sha256.hex(file);
     }
 
-    static boolean matches(Path file, JsonNode entry, String version) throws IOException {
+    static boolean matches(Path file, JsonNode entry) throws IOException {
         return Files.size(file) == entry.path("bytes").asLong(-1)
             && entry.path("sha256").asText("").equals(sha256(file));
     }

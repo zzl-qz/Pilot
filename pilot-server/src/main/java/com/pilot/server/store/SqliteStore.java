@@ -89,14 +89,20 @@ public final class SqliteStore {
                 project_id TEXT,
                 is_blank INTEGER NOT NULL DEFAULT 0,
                 archived INTEGER NOT NULL DEFAULT 0,
-                parent_session_id TEXT
+                parent_session_id TEXT,
+                history_revision INTEGER NOT NULL DEFAULT 0,
+                updated_at TEXT NOT NULL,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                unread INTEGER NOT NULL DEFAULT 0,
+                title_manual INTEGER NOT NULL DEFAULT 0
             )""", """
             CREATE TABLE IF NOT EXISTS projects (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                base_commit TEXT
+                base_commit TEXT,
+                constraints TEXT NOT NULL DEFAULT ''
             )""", """
             CREATE TABLE IF NOT EXISTS project_folders (
                 project_id TEXT NOT NULL,
@@ -150,6 +156,7 @@ public final class SqliteStore {
                 tool_call_id TEXT,
                 attachments TEXT,
                 image_positions TEXT,
+                reasoning_content TEXT,
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (session_id, seq)
             )""", """
@@ -158,13 +165,13 @@ public final class SqliteStore {
                 ord INTEGER NOT NULL,
                 step TEXT NOT NULL,
                 status TEXT NOT NULL,
+                note TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (session_id, ord)
-            )""",
-        // events 的主键 (session_id, sequence) 本身就是最左前缀索引，
-        // 再建一个 idx_events_session 只会让每次写入多维护一棵 B 树
-        "DROP INDEX IF EXISTS idx_events_session",
-        "CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status)",
-        // idx_sessions_project 依赖 migrate() 补的 project_id 列，不能在补列之前建
+            )""", "CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, created_at)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_activity ON sessions(pinned DESC, updated_at DESC, id)",
+        "CREATE INDEX IF NOT EXISTS idx_sessions_project_activity ON sessions(project_id, pinned DESC, updated_at DESC, id)",
         "CREATE TABLE IF NOT EXISTS queued_messages (session_id TEXT NOT NULL, position INTEGER NOT NULL, content TEXT NOT NULL, PRIMARY KEY (session_id, position))",
         // 会话想法：只属于用户和当前会话，不进入事件与执行队列，按 seq 记录写入先后
         """
@@ -174,7 +181,10 @@ public final class SqliteStore {
                 seq INTEGER NOT NULL,
                 content TEXT NOT NULL,
                 created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL
+                updated_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'inbox',
+                link_kind TEXT,
+                link_id TEXT
             )""", "CREATE INDEX IF NOT EXISTS idx_session_notes_session ON session_notes(session_id, seq)",
         // 可恢复调度状态：重启后靠它判断「做到哪一步、下一步做什么、谁持有租约」。
         // 事件与消息历史只记录发生过什么，不能替代这份最小接管状态。
@@ -226,7 +236,6 @@ public final class SqliteStore {
         "CREATE INDEX IF NOT EXISTS idx_events_result_time ON events(type, created_at DESC)",
         "CREATE INDEX IF NOT EXISTS idx_events_run_sequence ON events(run_id, sequence DESC)",
         "CREATE TABLE IF NOT EXISTS validation_pending (session_id TEXT PRIMARY KEY)",
-        "CREATE TABLE IF NOT EXISTS schema_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         "CREATE TABLE IF NOT EXISTS history_commits (operation_id TEXT PRIMARY KEY, result TEXT NOT NULL)"};
 
     private final String url;
@@ -501,27 +510,21 @@ public final class SqliteStore {
         update(sql, statement -> statement.setString(1, sessionId), "更新校验证据待写入状态失败");
     }
 
-    /**
-     * 删除早于 {@code cutoff} 的事件，返回删除条数。
-     *
-     * <p>旧数据的 {@link java.time.Instant#toString()} 小数精度不固定，比较前统一补齐到纳秒精度。
-     */
+    /** 删除早于 {@code cutoff} 的事件，返回删除条数。 */
     public int deleteEventsBefore(Instant cutoff) {
         return deleteEventsBefore(cutoff, Set.of());
     }
 
     public int deleteEventsBefore(Instant cutoff, Set<String> liveSessions) {
         String timestamp = canonicalInstant(cutoff);
-        String createdAt = normalizedInstantSql("created_at");
         String excludeLive = liveSessions.isEmpty() ? ""
             : " AND session_id NOT IN (" + String.join(",", Collections.nCopies(liveSessions.size(), "?")) + ")";
         return transaction(() -> {
             try (Connection connection = open();
-                PreparedStatement statement =
-                    connection.prepareStatement("DELETE FROM events WHERE " + createdAt + " < ? "
-                        + "AND NOT EXISTS (SELECT 1 FROM run_checkpoints c WHERE c.session_id = events.session_id "
-                        + "AND c.status IN (" + ACTIVE_CHECKPOINT_STATUSES + "))" + excludeLive
-                        + " RETURNING session_id")) {
+                PreparedStatement statement = connection.prepareStatement("DELETE FROM events WHERE created_at < ? "
+                    + "AND NOT EXISTS (SELECT 1 FROM run_checkpoints c WHERE c.session_id = events.session_id "
+                    + "AND c.status IN (" + ACTIVE_CHECKPOINT_STATUSES + "))" + excludeLive
+                    + " RETURNING session_id")) {
                 statement.setString(1, timestamp);
                 int parameter = 2;
                 for (String session : liveSessions) {
@@ -578,15 +581,9 @@ public final class SqliteStore {
         return new EventReferences(Set.copyOf(runs), Set.copyOf(sessions));
     }
 
-    /** Normalize legacy Instant text with variable fractional precision for lexical SQL comparison. */
-    public static String normalizedInstantSql(String column) {
-        String fraction = "CASE WHEN instr(" + column + ",'.') = 0 THEN '' ELSE substr(" + column + ",instr(" + column
-            + ",'.') + 1,instr(" + column + ",'Z') - instr(" + column + ",'.') - 1) END";
-        return "(substr(" + column + ",1,19) || '.' || substr((" + fraction + ") || '000000000',1,9) || 'Z')";
-    }
-
+    /** 将时间格式化为固定 9 位小数纳秒精度的 ISO-8601 UTC 字符串，保证 SQLite 字典序与时间序完全一致。 */
     public static String canonicalInstant(Instant instant) {
-        return INSTANT_FORMAT.format(instant);
+        return instant == null ? null : INSTANT_FORMAT.format(instant);
     }
 
     /** 收缩 WAL：删除大量行之后，把日志文件截回去，避免磁盘只涨不落。 */
@@ -596,61 +593,6 @@ public final class SqliteStore {
         } catch (SQLException e) {
             log.debug("WAL checkpoint 失败（不影响使用）", e);
         }
-    }
-
-    /**
-     * 老库补列。
-     *
-     * <p>{@code CREATE TABLE IF NOT EXISTS} 对已存在的表什么都不做，加列只能靠 {@code ALTER TABLE}；
-     * SQLite 没提供 {@code ADD COLUMN IF NOT EXISTS}，先查一次表结构再补。
-     * 老会话的 project_id 留空，由界面归到「未分组」，不强行猜项目；
-     * 老会话一律视为「非空白、未归档」，保持原样。
-     */
-    private static void migrate(Statement statement) throws SQLException {
-        addColumnIfMissing(statement, "sessions", "history_revision", "INTEGER NOT NULL DEFAULT 0");
-        addColumnIfMissing(statement, "sessions", "project_id", "TEXT");
-        addColumnIfMissing(statement, "sessions", "is_blank", "INTEGER NOT NULL DEFAULT 0");
-        addColumnIfMissing(statement, "sessions", "archived", "INTEGER NOT NULL DEFAULT 0");
-        // 侧边对话：从哪条主对话分叉出来。老库里的会话一律没有父会话，保持为普通对话
-        addColumnIfMissing(statement, "sessions", "parent_session_id", "TEXT");
-        addColumnIfMissing(statement, "sessions", "updated_at", "TEXT");
-        addColumnIfMissing(statement, "sessions", "pinned", "INTEGER NOT NULL DEFAULT 0");
-        addColumnIfMissing(statement, "sessions", "unread", "INTEGER NOT NULL DEFAULT 0");
-        addColumnIfMissing(statement, "sessions", "title_manual", "INTEGER NOT NULL DEFAULT 0");
-        // 老会话用最后一条事件回填活动时间；无事件时沿用创建时间。仅迁移一次。
-        statement.execute("UPDATE sessions SET updated_at = COALESCE((SELECT created_at FROM events "
-            + "WHERE session_id = sessions.id ORDER BY sequence DESC LIMIT 1), created_at) WHERE updated_at IS NULL");
-        addColumnIfMissing(statement, "projects", "base_commit", "TEXT");
-        addColumnIfMissing(statement, "projects", "constraints", "TEXT NOT NULL DEFAULT ''");
-        // 图片附件已经由 AttachmentService 复制到稳定的数据目录；这里持久化引用，
-        // 让 checkpoint / resume / 进程重启后仍能重建同一条多模态消息。
-        addColumnIfMissing(statement, "conversation_messages", "attachments", "TEXT");
-        addColumnIfMissing(statement, "conversation_messages", "image_positions", "TEXT");
-        addColumnIfMissing(statement, "conversation_messages", "reasoning_content", "TEXT");
-        // 想法从「只记下来」扩成「可转待办」：状态与关联目标单独成列，正文不动。
-        // 老记录没有这一列时按 inbox 处理，语义正好是「只记下来、还没安排」。
-        addColumnIfMissing(statement, "session_notes", "status", "TEXT NOT NULL DEFAULT 'inbox'");
-        addColumnIfMissing(statement, "session_notes", "link_kind", "TEXT");
-        addColumnIfMissing(statement, "session_notes", "link_id", "TEXT");
-        addColumnIfMissing(statement, "plan_items", "note", "TEXT NOT NULL DEFAULT ''");
-        addColumnIfMissing(statement, "run_checkpoints", "execution_mode", "TEXT NOT NULL DEFAULT 'act'");
-        addColumnIfMissing(statement, "run_checkpoints", "skill", "TEXT");
-        addColumnIfMissing(statement, "run_checkpoints", "journal_group_id", "TEXT");
-        addColumnIfMissing(statement, "run_checkpoints", "deferred_tools", "TEXT NOT NULL DEFAULT '[]'");
-        // 索引依赖上面补出来的列，必须放在补列之后
-        statement.execute("CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, created_at)");
-        // 按父会话找侧边对话（关闭父对话时一并清理）走这条索引
-        statement.execute("CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_session_id)");
-        statement.execute("DROP INDEX IF EXISTS idx_sessions_activity");
-        statement.execute("DROP INDEX IF EXISTS idx_sessions_project_activity");
-        String activityOrder = "pinned DESC, " + normalizedInstantSql("updated_at") + " DESC, id";
-        statement
-            .execute("CREATE INDEX IF NOT EXISTS idx_sessions_activity_instant ON sessions(" + activityOrder + ")");
-        statement.execute("CREATE INDEX IF NOT EXISTS idx_sessions_project_activity_instant ON sessions(project_id, "
-            + activityOrder + ")");
-        initializeSearch(statement);
-        // 记录结构版本，供数据迁移与备份恢复核对；写不进去不影响运行
-        statement.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '7')");
     }
 
     private static void initializeSearch(Statement s) throws SQLException {
@@ -696,26 +638,6 @@ public final class SqliteStore {
             + indexedCondition + "; END");
     }
 
-    public static void addColumnIfMissing(Statement statement, String table, String column, String definition)
-        throws SQLException {
-        if (hasColumn(statement, table, column)) {
-            return;
-        }
-        statement.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
-        log.info("已为 {} 表补充 {} 列", table, column);
-    }
-
-    private static boolean hasColumn(Statement statement, String table, String column) throws SQLException {
-        try (ResultSet rows = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
-            while (rows.next()) {
-                if (column.equals(rows.getString("name"))) {
-                    return true;
-                }
-            }
-            return false;
-        }
-    }
-
     /** 执行轻量 SQLite 完整性检查，供启动期与诊断接口核验底层页结构。 */
     public boolean quickCheck() {
         try (Connection connection = open(); Statement statement = connection.createStatement();
@@ -747,7 +669,7 @@ public final class SqliteStore {
                 for (String ddl : SCHEMA) {
                     statement.execute(ddl);
                 }
-                migrate(statement);
+                initializeSearch(statement);
             }
             restrictDatabasePermissions(path);
             log.info("SQLite 存储已就绪: {}", path);

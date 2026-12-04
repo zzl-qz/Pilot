@@ -26,8 +26,6 @@ final class ContextPins {
     private static final String DROPPED_PREFIX = "[更早的 ";
     private static final String REPOSITORY_SNAPSHOT_PREFIX = "## 仓库现状";
     private static final String TRUNCATED_GOAL_MARK = "\n…（超长目标已截断）\n";
-    /** 旧版脏记录实测最多嵌套十几层；剥到上限即停，病态输入也不会耗尽栈。 */
-    private static final int UNWRAP_DEPTH = 16;
     /** 字段内截断的头部占比：首尾都留，任务名和验收条件才都在。 */
     private static final int GOAL_HEAD_PERCENT = 65;
     private static final int MAX_ENVIRONMENT_CONSTRAINTS = 8;
@@ -45,7 +43,7 @@ final class ContextPins {
         for (Message message : messages.subList(1, end)) {
             String text = message.content();
             if (isHandoff(text)) {
-                unwrap(text, requests, references, constraints, skills, UNWRAP_DEPTH);
+                mergeHandoff(text, requests, references, constraints, skills);
             } else if ("user".equals(message.role())) {
                 addActivatedSkill(text, skills);
                 if (!isInternal(text)) {
@@ -226,13 +224,9 @@ final class ContextPins {
         return shell.length() <= max ? shell : "";
     }
 
-    /**
-     * 旧版会在闭合标签后拼尾巴，也会把整份旧摘要再嵌进 user_requests；
-     * 这里只认 start/end 之间的 JSON，并按层剥掉嵌套，还原单层干净元数据。
-     */
+    /** 仅解析最外层闭合元数据块中的 JSON。 */
     private static JsonNode parsedMetadata(String text) {
         int start = text.lastIndexOf(MARKER);
-        // 嵌套的旧块里，内层闭合标签会以字面量出现在字符串值中，只有最后一个才是本层结尾。
         int endTag = start < 0 ? -1 : text.lastIndexOf(END);
         if (start < 0 || endTag <= start) {
             return null;
@@ -242,16 +236,14 @@ final class ContextPins {
             return metadata.path("user_requests").isArray() && metadata.path("evidence_refs").isArray() ? metadata
                 : null;
         } catch (RuntimeException ignored) {
-            // 不是合法 JSON：交给调用方保留原文，绝不在这里重建半截元数据。
             return null;
         }
     }
 
-    private static void unwrap(String text, LinkedHashSet<String> requests, LinkedHashSet<String> references,
-        LinkedHashSet<String> constraints, LinkedHashSet<String> skills, int depth) {
+    private static void mergeHandoff(String text, LinkedHashSet<String> requests, LinkedHashSet<String> references,
+        LinkedHashSet<String> constraints, LinkedHashSet<String> skills) {
         JsonNode metadata = parsedMetadata(text);
         if (metadata == null) {
-            // 没有可解析的结构：这份唯一交接记录不能丢。
             if (!isInternal(text)) {
                 requests.add(text);
             }
@@ -266,9 +258,7 @@ final class ContextPins {
         }
         for (JsonNode item : metadata.path("user_requests")) {
             String request = item.asText();
-            if (depth > 1 && request.contains(MARKER)) {
-                unwrap(request, requests, references, constraints, skills, depth - 1);
-            } else if (!isInternal(request)) {
+            if (!isInternal(request)) {
                 requests.add(request);
             }
         }

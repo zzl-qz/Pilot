@@ -94,7 +94,7 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
             statement.setString(6, write(changedPaths));
             statement.setString(7, write(checks));
             statement.setString(8, postHash(changedPaths));
-            statement.setString(9, Instant.now().toString());
+            statement.setString(9, SqliteStore.canonicalInstant(Instant.now()));
         }, "写入工具调用账本失败");
     }
 
@@ -115,7 +115,7 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
             statement.setString(4, ToolCallJournal.fingerprint(call));
             statement.setString(5, call.name());
             statement.setString(6, result);
-            statement.setString(7, Instant.now().toString());
+            statement.setString(7, SqliteStore.canonicalInstant(Instant.now()));
         }, "保存工具观察记录失败");
     }
 

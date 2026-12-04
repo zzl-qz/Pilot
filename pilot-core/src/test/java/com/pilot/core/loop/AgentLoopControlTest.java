@@ -23,6 +23,7 @@ import java.util.function.Supplier;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.ApprovalDecision;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.AssistantBlockEvent;
@@ -77,9 +78,8 @@ class AgentLoopControlTest {
             assertEquals(List.of("a", "b"),
                 requests.get(1).stream().filter(m -> m.role().equals("tool")).map(Message::toolCallId).toList());
             assertEquals("只处理测试，不修改实现", requests.get(1).getLast().content());
-            assertFalse(events.stream()
-                .anyMatch(e -> e instanceof AssistantBlockEvent block
-                    && block.phase() == com.pilot.core.block.AssistantBlockPhase.FINAL && "旧方案".equals(block.text())));
+            assertFalse(events.stream().anyMatch(e -> e instanceof AssistantBlockEvent block
+                && block.phase() == AssistantBlockPhase.FINAL && "旧方案".equals(block.text())));
             assertEquals(1, events.stream().filter(RunCompleted.class::isInstance).count());
         }
     }

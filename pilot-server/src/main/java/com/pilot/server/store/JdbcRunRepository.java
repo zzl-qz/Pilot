@@ -24,7 +24,7 @@ public final class JdbcRunRepository implements RunRepository {
             + "VALUES (?, ?, 'RUNNING', ?, NULL)", statement -> {
                 statement.setString(1, runId);
                 statement.setString(2, sessionId);
-                statement.setString(3, at.toString());
+                statement.setString(3, SqliteStore.canonicalInstant(at));
             }, "记录运行开始失败: " + runId);
     }
 
@@ -32,7 +32,7 @@ public final class JdbcRunRepository implements RunRepository {
     public void finished(String runId, String status, Instant at) {
         store.update("UPDATE runs SET status = ?, finished_at = ? WHERE id = ?", statement -> {
             statement.setString(1, status);
-            statement.setString(2, at.toString());
+            statement.setString(2, SqliteStore.canonicalInstant(at));
             statement.setString(3, runId);
         }, "记录运行结束失败: " + runId);
     }
@@ -60,7 +60,7 @@ public final class JdbcRunRepository implements RunRepository {
                 return List.of();
             }
             try (PreparedStatement statement = connection.prepareStatement(update)) {
-                statement.setString(1, at.toString());
+                statement.setString(1, SqliteStore.canonicalInstant(at));
                 statement.executeUpdate();
             }
             return interrupted;

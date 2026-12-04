@@ -84,12 +84,12 @@ public class SessionCleanupService {
     }
 
     public SessionCleanupService(SessionService sessions, ConversationRepository conversations, PlanRepository plans,
-        RunRepository runs, RunStarter runStarter, TaskControlService taskControls,
-        CommandTaskManager commandTasks, ObjectProvider<BrowserBackend> browser, ValidationLedger validations,
-        ToolCallJournalFactory journals, RunCheckpointRepository checkpoints, WorkProductService products,
-        SkillDraftService skillDrafts, FileWorkbenchService fileWorkbench, DocumentService documents,
-        AttachmentService attachments, PilotDataDir dataDir, AttachmentReferences attachmentReferences,
-        SessionNotes notes, StorageHealthService storageHealth) {
+        RunRepository runs, RunStarter runStarter, TaskControlService taskControls, CommandTaskManager commandTasks,
+        ObjectProvider<BrowserBackend> browser, ValidationLedger validations, ToolCallJournalFactory journals,
+        RunCheckpointRepository checkpoints, WorkProductService products, SkillDraftService skillDrafts,
+        FileWorkbenchService fileWorkbench, DocumentService documents, AttachmentService attachments,
+        PilotDataDir dataDir, AttachmentReferences attachmentReferences, SessionNotes notes,
+        StorageHealthService storageHealth) {
         this.fileWorkbench = fileWorkbench;
         this.documents = documents;
         this.products = products;

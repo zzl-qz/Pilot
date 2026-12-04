@@ -81,8 +81,8 @@ class SessionCoordinationControllerTest {
         SessionCoordinationService coordination =
             new SessionCoordinationService(sessions, new CoordinationScopeResolver(projects, false), publisher, store,
                 new CoordinationSettings(presence, Clock.systemUTC(), Duration.ofMinutes(10), Duration.ofHours(2)));
-        WorkspaceOverviewService overview = new WorkspaceOverviewService(sessions,
-            new RunRegistry(), new CommandTaskManager(commandStorage, JsonMapper.builder().build()), projects);
+        WorkspaceOverviewService overview = new WorkspaceOverviewService(sessions, new RunRegistry(),
+            new CommandTaskManager(commandStorage, JsonMapper.builder().build()), projects);
         controller = new SessionCoordinationController(coordination, sessions, overview, presence);
     }
 

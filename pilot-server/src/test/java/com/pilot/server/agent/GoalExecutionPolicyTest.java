@@ -213,25 +213,6 @@ class GoalExecutionPolicyTest {
     }
 
     @Test
-    void oldNoProgressBrowserBlockerGetsOneFreshReviewAfterPolicyUpgrade() {
-        TaskControlService.TaskContract task = tasks.load("s");
-        TaskControlService.Execution old =
-            new TaskControlService.Execution("DIRECT", "旧策略", List.of(), List.of(), 8, 1_000, List.of(), "NO_PROGRESS",
-                "缺少浏览器验证", 0, "unchanged", 0, 0L, 4, TaskControlService.Usage.empty(), List.of(), "打开浏览器验证", "得到截图", 0);
-        assertTrue(tasks.execution("s", task, old));
-
-        GoalExecutionPolicy policy = policy((messages, tools) -> fail("model not expected"), 20);
-        policy.beforeRequest(history);
-
-        TaskControlService.Execution migrated = tasks.load("s").execution();
-        assertEquals("EXECUTING", migrated.phase());
-        assertEquals("", migrated.nextAction());
-        assertEquals("", migrated.progress());
-        assertEquals(0, migrated.idleReviews(), "旧策略的停滞计数不能继续压制升级后的首轮执行");
-        assertEquals(7, migrated.assessmentVersionValue());
-    }
-
-    @Test
     void noProgressGuardUsesRepeatedEvidenceStateNotTotalReviewCount() {
         AtomicInteger calls = new AtomicInteger();
         GoalExecutionPolicy policy = policy((messages, tools) -> {
@@ -1109,23 +1090,6 @@ class GoalExecutionPolicyTest {
         GoalExecutionPolicy resumed = policy((messages, tools) -> fail("model not expected"), 20);
         resumed.beforeRequest(history);
         assertTrue(resumed.requestGuidance().contains("\"gap\":\"缺少集成证据\""));
-    }
-
-    @Test
-    void legacyAssessmentMigratesWithoutCallingClassifier() {
-        TaskControlService.TaskContract task = tasks.load("s");
-        TaskControlService.Execution old = new TaskControlService.Execution("PROBE", "旧预判", List.of(), List.of(), 7,
-            100, List.of(), "EXPLORING", "", 0, "");
-        assertTrue(tasks.execution("s", task, old));
-        AtomicInteger calls = new AtomicInteger();
-        GoalExecutionPolicy policy = policy((messages, tools) -> {
-            calls.incrementAndGet();
-            return new ModelResponse("unused", List.of());
-        }, 20);
-        policy.beforeRequest(history);
-        assertEquals("DIRECT", tasks.load("s").execution().mode());
-        assertEquals(0, calls.get());
-        assertEquals(7, tasks.load("s").execution().requests());
     }
 
     @Test

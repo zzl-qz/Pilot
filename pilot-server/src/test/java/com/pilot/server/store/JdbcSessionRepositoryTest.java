@@ -266,15 +266,12 @@ class JdbcSessionRepositoryTest {
         assertEquals(List.of("r3", "r4"), filtered.stream().map(EventEnvelope::runId).toList());
 
         SqliteStore store = new SqliteStore(database);
-        String createdAt = SqliteStore.normalizedInstantSql("created_at");
         List<String> plan = new ArrayList<>();
         try (var conn = store.open();
             var stmt = conn.prepareStatement("EXPLAIN QUERY PLAN SELECT session_id, sequence, run_id, type, payload, "
-                + "created_at FROM events WHERE type = ? AND created_at >= ? AND " + createdAt + " >= ? ORDER BY "
-                + createdAt + ", session_id, sequence")) {
+                + "created_at FROM events WHERE type = ? AND created_at >= ? ORDER BY created_at, session_id, sequence")) {
             stmt.setString(1, "run.completed");
-            stmt.setString(2, "2026-01-01T00:00:00");
-            stmt.setString(3, SqliteStore.canonicalInstant(Instant.parse("2026-01-01T00:00:00.2Z")));
+            stmt.setString(2, SqliteStore.canonicalInstant(Instant.parse("2026-01-01T00:00:00.2Z")));
             try (var rows = stmt.executeQuery()) {
                 while (rows.next()) {
                     plan.add(rows.getString("detail"));

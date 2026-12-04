@@ -7,6 +7,8 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.block.AssistantBlockPhase;
+
 import tools.jackson.databind.json.JsonMapper;
 
 class SessionEventsTest {
@@ -20,9 +22,9 @@ class SessionEventsTest {
 
     @Test
     void assistantBlock() {
-        assertSerialized(
-            AssistantBlockEvent.settledText("r1:0:0", 0, 1, "正在读取文件", com.pilot.core.block.AssistantBlockPhase.FINAL),
-            "assistant.block", """
+        assertSerialized(AssistantBlockEvent.settledText("r1:0:0", 0, 1, "正在读取文件", AssistantBlockPhase.FINAL),
+            "assistant.block",
+            """
                 {"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":1,"text":"正在读取文件","settled":true,"phase":"final"}""");
     }
 

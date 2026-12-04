@@ -52,8 +52,7 @@ class SessionExportTest {
     void preservesMultilineContentAndClosesUnterminatedFences() {
         String body = "标题\n\n- 项目\n\n行内 ```code``` 不触发围栏\n\n```java\nString value = 1;";
         String text = SessionExport.markdown(session("归档"),
-            List.of(envelope(1, new RunStarted(body)),
-                envelope(2, new ToolStarted("c1", "run_command", "第一行\n第二行")),
+            List.of(envelope(1, new RunStarted(body)), envelope(2, new ToolStarted("c1", "run_command", "第一行\n第二行")),
                 envelope(3, new ToolCompleted("c1", "通过\n详情", 12))),
             Instant.parse("2026-11-19T04:00:00Z"));
 

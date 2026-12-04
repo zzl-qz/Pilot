@@ -30,8 +30,7 @@ public final class JdbcSessionRepository implements SessionRepository {
     private static final int WRITE_ATTEMPTS = 4;
     private static final String COLUMNS =
         "id, title, workspace, created_at, status, project_id, is_blank, archived, parent_session_id, updated_at, pinned, unread, title_manual, history_revision";
-    private static final String UPDATED_AT = SqliteStore.normalizedInstantSql("updated_at");
-    private static final String ACTIVITY_ORDER = " ORDER BY pinned DESC, " + UPDATED_AT + " DESC, id";
+    private static final String ACTIVITY_ORDER = " ORDER BY pinned DESC, updated_at DESC, id";
 
     private final SqliteStore store;
     private final EventCodec codec;
@@ -62,15 +61,16 @@ public final class JdbcSessionRepository implements SessionRepository {
             "INSERT INTO sessions (id, title, workspace, created_at, status, sequence, project_id, "
                 + "is_blank, archived, parent_session_id, updated_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?)",
             statement -> {
+                String canonical = SqliteStore.canonicalInstant(createdAt);
                 statement.setString(1, sessionId);
                 statement.setString(2, title);
                 statement.setString(3, workspace);
-                statement.setString(4, createdAt.toString());
+                statement.setString(4, canonical);
                 statement.setString(5, SessionStatus.CREATED.name());
                 statement.setString(6, projectId);
                 statement.setInt(7, isBlank ? 1 : 0);
                 statement.setString(8, parentSessionId);
-                statement.setString(9, createdAt.toString());
+                statement.setString(9, canonical);
             }, "创建会话失败: " + sessionId);
         return new Session(sessionId, title, createdAt, SessionStatus.CREATED, workspace, projectId, isBlank, false,
             parentSessionId);
@@ -161,12 +161,12 @@ public final class JdbcSessionRepository implements SessionRepository {
 
     @Override
     public boolean touch(String sessionId, Instant timestamp) {
-        return store.update("UPDATE sessions SET updated_at = ? WHERE id = ? AND " + UPDATED_AT + " <= ?",
-            statement -> {
-                statement.setString(1, timestamp.toString());
-                statement.setString(2, sessionId);
-                statement.setString(3, SqliteStore.canonicalInstant(timestamp));
-            }, "更新会话活动时间失败: " + sessionId) > 0;
+        String canonical = SqliteStore.canonicalInstant(timestamp);
+        return store.update("UPDATE sessions SET updated_at = ? WHERE id = ? AND updated_at <= ?", statement -> {
+            statement.setString(1, canonical);
+            statement.setString(2, sessionId);
+            statement.setString(3, canonical);
+        }, "更新会话活动时间失败: " + sessionId) > 0;
     }
 
     @Override
@@ -268,25 +268,15 @@ public final class JdbcSessionRepository implements SessionRepository {
         }
     }
 
-    /**
-     * 跨会话按类型与时间窗口查询：先用可走索引 {@code idx_events_result_time(type, created_at DESC)} 的秒级前缀过滤，
-     * 再用归一化纳秒表达式做精确过滤，兼容旧库变长小数秒格式的同时避免全表扫描。
-     */
+    /** 跨会话按类型与时间窗口查询，直接命中 {@code idx_events_result_time(type, created_at DESC)}。 */
     @Override
     public List<EventEnvelope> eventsOfType(String type, Instant since) {
-        String createdAt = SqliteStore.normalizedInstantSql("created_at");
         String canonicalSince = SqliteStore.canonicalInstant(since);
-        boolean canUsePrefixIndex = since.getEpochSecond() >= 0 && canonicalSince.length() >= 19;
-        String rangeGuard = canUsePrefixIndex ? " AND created_at >= ?" : "";
-        String sql = "SELECT session_id, sequence, run_id, type, payload, created_at FROM events " + "WHERE type = ?"
-            + rangeGuard + " AND " + createdAt + " >= ? ORDER BY " + createdAt + ", session_id, sequence";
+        String sql = "SELECT session_id, sequence, run_id, type, payload, created_at FROM events "
+            + "WHERE type = ? AND created_at >= ? ORDER BY created_at, session_id, sequence";
         return queryEvents(sql, statement -> {
-            int idx = 1;
-            statement.setString(idx++, type);
-            if (canUsePrefixIndex) {
-                statement.setString(idx++, canonicalSince.substring(0, 19));
-            }
-            statement.setString(idx, canonicalSince);
+            statement.setString(1, type);
+            statement.setString(2, canonicalSince);
         }, null, false, "跨会话事件查询失败: " + type);
     }
 
@@ -330,13 +320,14 @@ public final class JdbcSessionRepository implements SessionRepository {
             try {
                 // 一条 UPDATE ... RETURNING 同时完成「序号自增」和「读回新序号」，
                 // 比 UPDATE + SELECT 少一次往返，也少一次 BUSY 窗口。
+                String canonicalTime = SqliteStore.canonicalInstant(timestamp);
                 long sequence;
-                try (PreparedStatement bump = connection.prepareStatement(
-                    "UPDATE sessions SET sequence = sequence + 1, status = ?, updated_at = " + "CASE WHEN " + UPDATED_AT
-                        + " > ? THEN updated_at ELSE ? END WHERE id = ? RETURNING sequence")) {
+                try (PreparedStatement bump =
+                    connection.prepareStatement("UPDATE sessions SET sequence = sequence + 1, status = ?, updated_at = "
+                        + "CASE WHEN updated_at > ? THEN updated_at ELSE ? END WHERE id = ? RETURNING sequence")) {
                     bump.setString(1, status.name());
-                    bump.setString(2, SqliteStore.canonicalInstant(timestamp));
-                    bump.setString(3, timestamp.toString());
+                    bump.setString(2, canonicalTime);
+                    bump.setString(3, canonicalTime);
                     bump.setString(4, sessionId);
                     try (ResultSet rows = bump.executeQuery()) {
                         if (!rows.next()) {
@@ -355,7 +346,7 @@ public final class JdbcSessionRepository implements SessionRepository {
                     insert.setString(3, runId);
                     insert.setString(4, event.type().wireName());
                     insert.setString(5, encodedPayload);
-                    insert.setString(6, timestamp.toString());
+                    insert.setString(6, canonicalTime);
                     insert.executeUpdate();
                 }
 
@@ -363,7 +354,7 @@ public final class JdbcSessionRepository implements SessionRepository {
                     if (block.isAborted()) {
                         deleteMaterializedBlock(connection, sessionId, block.blockId());
                     } else if (block.settled()) {
-                        upsertMaterializedBlock(connection, sessionId, runId, sequence, timestamp, block);
+                        upsertMaterializedBlock(connection, sessionId, runId, sequence, canonicalTime, block);
                     }
                 }
 
@@ -386,7 +377,7 @@ public final class JdbcSessionRepository implements SessionRepository {
     }
 
     private void upsertMaterializedBlock(Connection connection, String sessionId, String runId, long sequence,
-        Instant timestamp, AssistantBlockEvent block) throws SQLException {
+        String canonicalTime, AssistantBlockEvent block) throws SQLException {
         // 如果该 blockId 已在事件日志中标记作废，不允许更高 revision 复活进物化表。
         try (PreparedStatement checkAborted = connection.prepareStatement(
             "SELECT 1 FROM events WHERE session_id = ? AND type = 'assistant.block' AND json_valid(payload) = 1 "
@@ -418,7 +409,7 @@ public final class JdbcSessionRepository implements SessionRepository {
             upsert.setInt(8, block.revision());
             upsert.setString(9, block.text() == null ? "" : block.text());
             upsert.setString(10, codec.encodeValue(block.toolCall()));
-            upsert.setString(11, timestamp.toString());
+            upsert.setString(11, canonicalTime);
             upsert.executeUpdate();
         }
     }

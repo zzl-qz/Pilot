@@ -24,6 +24,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
@@ -270,7 +271,7 @@ public final class HeadlessCli {
         line.put("type", event.type().wireName());
         line.put("timestamp", Instant.now().toString());
         if (event instanceof AssistantBlockEvent block && block.settled() && !block.isAborted()
-            && block.kind() == com.pilot.core.block.AssistantBlockKind.TEXT) {
+            && block.kind() == AssistantBlockKind.TEXT) {
             line.put("blockId", block.blockId());
             line.put("text", block.text() == null ? "" : block.text());
             if (block.phase() != null) {

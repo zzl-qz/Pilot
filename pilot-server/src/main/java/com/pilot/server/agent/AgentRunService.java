@@ -237,10 +237,9 @@ public class AgentRunService implements RunStarter {
         com.pilot.core.session.RunRepository runRepository, ConversationRepository conversations,
         com.pilot.core.session.PlanRepository plans, ObjectMapper objectMapper, PilotDataDir dataDir,
         com.pilot.server.store.QueuedMessageRepository queuedMessages,
-        com.pilot.server.observability.RunMetrics metrics,
-        TaskControlService taskControls, CommandTaskManager commandTasks, AgentRunPreparation preparation,
-        DeferredToolRegistry deferredTools, RunStateTracker runStates,
-        com.pilot.server.store.ToolCallJournalFactory journals,
+        com.pilot.server.observability.RunMetrics metrics, TaskControlService taskControls,
+        CommandTaskManager commandTasks, AgentRunPreparation preparation, DeferredToolRegistry deferredTools,
+        RunStateTracker runStates, com.pilot.server.store.ToolCallJournalFactory journals,
         com.pilot.server.validation.ValidationLedger validations) {
         this.sessions = sessions;
         this.runStates = runStates;
@@ -710,46 +709,16 @@ public class AgentRunService implements RunStarter {
     }
 
     @Override
-    public void rewindToRun(String sessionId, String targetRunId, int fallbackOccurrence, String fallbackInput) {
+    public void rewindToRun(String sessionId, String targetRunId) {
         RunSnapshotService.ConversationCheckpoint checkpoint =
             targetRunId == null || targetRunId.isBlank() ? null : snapshots.conversation(targetRunId);
         if (checkpoint != null) {
             conversations.save(sessionId, checkpoint.messages());
             plans.save(sessionId, checkpoint.plan());
-            discardSteering(sessionId);
-            return;
+        } else {
+            plans.delete(sessionId);
         }
-        rewindBeforeUserInput(sessionId, fallbackOccurrence, fallbackInput);
-    }
-
-    @Override
-    public void rewindBeforeUserInput(String sessionId, int occurrence, String originalInput) {
-        if (occurrence < 1 || originalInput == null) {
-            return;
-        }
-        List<Message> history = conversations.load(sessionId);
-        int seen = 0;
-        int cut = -1;
-        for (int i = 0; i < history.size(); i++) {
-            Message message = history.get(i);
-            if (!"user".equals(message.role())) {
-                continue;
-            }
-            String text = message.content() == null ? "" : message.content();
-            // 自动续跑塞进去的提示不是用户自己写的，不能拿来对位置
-            if (text.startsWith("[自动继续]") || !text.equals(originalInput)) {
-                continue;
-            }
-            seen++;
-            if (seen == occurrence) {
-                cut = i;
-                break;
-            }
-        }
-        if (cut >= 0) {
-            conversations.save(sessionId, history.subList(0, cut));
-        }
-        plans.delete(sessionId);
+        discardSteering(sessionId);
     }
 
     private Deque<String> inbox(String sessionId) {
@@ -1489,17 +1458,6 @@ public class AgentRunService implements RunStarter {
                 checkpoint.skill(), planMode, false);
             return;
         }
-        List<Message> history = conversations.load(sessionId);
-        int lastUser = -1;
-        for (int i = history.size() - 1; i >= 0; i--) {
-            if ("user".equals(history.get(i).role()) && originalInput.equals(history.get(i).content())) {
-                lastUser = i;
-                break;
-            }
-        }
-        if (lastUser >= 0) {
-            conversations.save(sessionId, history.subList(0, lastUser));
-        }
         launch(sessionId, runId, originalInput, safeAttachments, safePositions, false, null, task != null, null);
     }
 
@@ -2003,10 +1961,10 @@ public class AgentRunService implements RunStarter {
                 .anyMatch(check -> com.pilot.core.tool.VerificationCheck.passingKind(check).qualifies());
             String status = ExecutionPhase.CHECKS_FAILED.is(phase) ? ValidationEvidence.FAILED
                 : qualifying ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
-            validations.record(new ValidationEvidence("val_" + java.util.UUID.randomUUID(), sessionId, runId, candidate,
-                files, effectiveChecks, status,
-                com.pilot.server.validation.WorkspaceFingerprint.environmentFingerprint(), "run",
-                java.time.Instant.now()));
+            validations
+                .record(new ValidationEvidence("val_" + java.util.UUID.randomUUID(), sessionId, runId, candidate, files,
+                    effectiveChecks, status, com.pilot.server.validation.WorkspaceFingerprint.environmentFingerprint(),
+                    "run", java.time.Instant.now()));
             revokeAcceptanceIfEvidenceStale(sessionId, workspace);
             if (enforcePolicy) {
                 enforceVerificationPolicy(sessionId, workspace, files, effectiveChecks);

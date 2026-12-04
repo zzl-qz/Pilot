@@ -6,7 +6,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
@@ -116,27 +115,6 @@ class ContextPinsTest {
     }
 
     @Test
-    void healsLegacyNestedDirtyRecordInOnePass() {
-        String goal = "HEAL_用户原始目标：保留支付开关";
-        String reference = "[工具输出存档 run_id=legacy call_id=c1；使用 read_tool_output]";
-        String dirty = legacyNested(goal, reference);
-        // 真实脏记录是 64,553 字符、嵌套 11 层、五万多个转义反斜杠，这里复刻同量级样本。
-        assertTrue(dirty.length() > 60_000, String.valueOf(dirty.length()));
-
-        String healed = ContextPins.limit(
-            ContextPins.capture(List.of(Message.system("s"), Message.user("[上下文交接摘要]旧版摘要" + dirty)), 2, "hash"),
-            16_000);
-
-        assertTrue(healed.length() <= 16_000, String.valueOf(healed.length()));
-        assertTrue(healed.endsWith(END), String.valueOf(healed.length()));
-        assertEquals(1, occurrences(healed, MARKER));
-        assertEquals(List.of(goal), requests(healed));
-        assertTrue(healed.contains("call_id=c1"), healed);
-        assertEquals(healed,
-            ContextPins.capture(List.of(Message.system("s"), Message.user("[上下文交接摘要]\n" + healed)), 2, "hash"));
-    }
-
-    @Test
     void unparseablePinsCollapseToClosedShell() {
         String pins = "已读文件".repeat(400);
 
@@ -165,21 +143,6 @@ class ContextPinsTest {
         String pins2 = ContextPins.limit(ContextPins.capture(secondRound, secondRound.size(), "hash2"), 2_000);
         assertTrue(pins2.contains("environment_constraints"), pins2);
         assertTrue(pins2.contains("npm run test:usage"), pins2);
-    }
-
-    /** 复刻旧版缺陷：尾巴拼在闭合标签外，下一轮把整份旧摘要连同转义反斜杠一起再嵌一层。 */
-    private static String legacyNested(String goal, String reference) {
-        String metadata = metadata(List.of(goal), List.of(reference));
-        for (int layer = 0; layer < 11; layer++) {
-            String text = "[上下文交接摘要]旧版摘要第 " + layer + " 层" + metadata + "…（钉住的上下文过长，已保留末尾的目标）";
-            metadata = metadata(List.of(text), List.of());
-        }
-        return metadata;
-    }
-
-    private static String metadata(List<String> requests, List<String> references) {
-        return MARKER + JSON.writeValueAsString(Map.of("schema_version", 1, "source_sha256", "hash", "covered_messages",
-            1, "user_requests", requests, "evidence_refs", references)) + END;
     }
 
     private static List<String> requests(String pins) {

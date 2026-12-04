@@ -33,6 +33,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
@@ -414,10 +416,8 @@ class AgentRunTaskControlTest {
             await(secondExecution);
             assertTrue(f.service.followup(f.id, "下一件事"));
             assertFalse(f.sessions.events(f.id).stream().anyMatch(e -> e.payload() instanceof RunCompleted));
-            assertFalse(f.sessions.events(f.id).stream()
-                .anyMatch(e -> e.payload() instanceof AssistantBlockEvent b
-                    && b.kind() == com.pilot.core.block.AssistantBlockKind.TEXT
-                    && b.phase() == com.pilot.core.block.AssistantBlockPhase.FINAL));
+            assertFalse(f.sessions.events(f.id).stream().anyMatch(e -> e.payload() instanceof AssistantBlockEvent b
+                && b.kind() == AssistantBlockKind.TEXT && b.phase() == AssistantBlockPhase.FINAL));
             release.countDown();
             f.finished("AWAITING_REVIEW");
             assertEquals(1, f.sessions.events(f.id).stream().filter(e -> e.payload() instanceof RunCompleted).count());
@@ -776,10 +776,10 @@ class AgentRunTaskControlTest {
             });
             when(factory.scopedLocalRegistryFor(anyString(), any(), anyList(),
                 org.mockito.ArgumentMatchers.anyBoolean())).thenAnswer(invocation -> {
-                ToolRegistry tools = new ToolRegistry();
-                tools.register(new ReadFileTool(new PathValidator(workspace)));
-                return tools;
-            });
+                    ToolRegistry tools = new ToolRegistry();
+                    tools.register(new ReadFileTool(new PathValidator(workspace)));
+                    return tools;
+                });
             RunMetrics metrics = new RunMetrics() {
                 public void recordRun(String status, long durationMs) {
                     super.recordRun(status, durationMs);
@@ -787,16 +787,16 @@ class AgentRunTaskControlTest {
                 }
             };
             RunSnapshotService snapshots = new RunSnapshotService(mapper, data);
-            AgentRunPreparation preparation = new AgentRunPreparation(sessions, factory, properties,
-                tasks, commandTasks, snapshots, plans, mapper,
-                new SkillService(new com.pilot.server.config.SkillProperties(true, null), properties, data));
+            AgentRunPreparation preparation =
+                new AgentRunPreparation(sessions, factory, properties, tasks, commandTasks, snapshots, plans, mapper,
+                    new SkillService(new com.pilot.server.config.SkillProperties(true, null), properties, data));
             service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(PermissionMode.READ_ONLY),
                 ApprovalBroker.denyAll(), properties,
                 new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
                     new InMemorySettingsStore()),
                 snapshots, new RunRegistry(), RunRepository.noop(), conversations, plans, mapper, data,
-                new QueuedMessageRepository(), metrics, tasks, commandTasks, preparation,
-                new DeferredToolRegistry(), null, null, null);
+                new QueuedMessageRepository(), metrics, tasks, commandTasks, preparation, new DeferredToolRegistry(),
+                null, null, null);
         }
 
         void start(TaskControlService.Requirements requirements) {

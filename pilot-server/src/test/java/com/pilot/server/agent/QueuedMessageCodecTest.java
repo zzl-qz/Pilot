@@ -13,12 +13,12 @@ import com.pilot.core.message.Attachment;
 import com.pilot.server.run.RunStarter.QueueRequirements;
 import com.pilot.server.run.RunStarter.QueuedMessage;
 
-/** 队列条目的存储兼容：旧纯文本、带附件、带约束/验收，以及旧 JSON 缺少新字段。 */
+/** 队列条目的统一 JSON 编解码回归。 */
 class QueuedMessageCodecTest {
     @Test
-    void plainTextStaysPlainTextForOldReaders() {
+    void plainMessageRoundTripsAsJson() {
         String encoded = QueuedMessageCodec.encode(new QueuedMessage("普通消息", List.of(), List.of()));
-        assertEquals("普通消息", encoded);
+        assertTrue(encoded.startsWith("{"));
         assertEquals("普通消息", QueuedMessageCodec.decode(encoded).content());
     }
 
@@ -26,7 +26,6 @@ class QueuedMessageCodecTest {
     void requirementsRoundTripAndSurviveWithoutAttachments() {
         var requirements = new QueueRequirements(List.of("别动 pom", "保留 API"), List.of("覆盖失败路径"));
         String encoded = QueuedMessageCodec.encode(new QueuedMessage("补测试", List.of(), List.of(), requirements));
-        assertTrue(encoded.startsWith("\u0001pilot-queue-v1\u0001"));
         var decoded = QueuedMessageCodec.decode(encoded);
         assertEquals("补测试", decoded.content());
         assertEquals(List.of("别动 pom", "保留 API"), decoded.requirements().constraints());
@@ -47,14 +46,6 @@ class QueuedMessageCodecTest {
     }
 
     @Test
-    void legacyJsonWithoutRequirementsDecodesAsNoRequirements() {
-        String legacy = "\u0001pilot-queue-v1\u0001" + "{\"content\":\"旧消息\",\"attachments\":[],\"imagePositions\":[]}";
-        var decoded = QueuedMessageCodec.decode(legacy);
-        assertEquals("旧消息", decoded.content());
-        assertNull(decoded.requirements());
-    }
-
-    @Test
     void blankRequirementLinesAreDropped() {
         var requirements = new QueueRequirements(Arrays.asList("  ", "保留 API ", null), Arrays.asList(""));
         assertEquals(List.of("保留 API"), requirements.constraints());
@@ -63,10 +54,9 @@ class QueuedMessageCodecTest {
     }
 
     @Test
-    void skillRoundTripsInQueuedMessageAndLegacyJsonDecodesNullSkill() {
+    void skillRoundTripsInQueuedMessage() {
         String encoded =
             QueuedMessageCodec.encode(new QueuedMessage("审阅本次改动", List.of(), List.of(), null, "plan", "code-review"));
-        assertTrue(encoded.startsWith("\u0001pilot-queue-v1\u0001"));
         var decoded = QueuedMessageCodec.decode(encoded);
         assertEquals("审阅本次改动", decoded.content());
         assertEquals("plan", decoded.mode());
@@ -75,7 +65,8 @@ class QueuedMessageCodecTest {
         var edited = decoded.withContent("改一下审阅重点");
         assertEquals("code-review", edited.skill(), "编辑排队消息正文不应丢失已绑定的技能");
 
-        String legacy = "\u0001pilot-queue-v1\u0001{\"content\":\"旧消息\",\"attachments\":[],\"imagePositions\":[]}";
-        assertNull(QueuedMessageCodec.decode(legacy).skill());
+        var minimal = QueuedMessageCodec.decode("{\"content\":\"普通\",\"attachments\":[],\"imagePositions\":[]}");
+        assertNull(minimal.skill());
+        assertNull(minimal.requirements());
     }
 }

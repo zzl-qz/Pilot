@@ -115,11 +115,11 @@ class PermissionRulesTest {
             {"hooks":{"pre":"x"},"permissions":{"allow":["run_command(old:*)"]}}
             """);
 
-        PermissionRules.save(workspace, List.of("run_command(mvn test:*)"), List.of("run_command(rm -rf:*)"),
+        PermissionRules.saveWorkspaceDenyAsk(workspace, List.of("run_command(rm -rf:*)"),
             List.of("edit_file(docs/*.md)"));
 
         PermissionRules saved = PermissionRules.loadWorkspace(workspace);
-        assertEquals(List.of("run_command(mvn test:*)"), saved.allowRules());
+        assertEquals(List.of(), saved.allowRules());
         assertEquals(List.of("run_command(rm -rf:*)"), saved.denyRules());
         assertEquals(List.of("edit_file(docs/*.md)"), saved.askRules());
         assertTrue(saved.loadIssues().isEmpty());
@@ -129,7 +129,6 @@ class PermissionRulesTest {
         assertFalse(text.contains("run_command(old:*)"), "旧规则应被整体替换，不是追加");
 
         assertEquals(PermissionDecision.DENY, saved.evaluate(command("rm -rf /tmp/x")).decision());
-        assertEquals(PermissionDecision.ALLOW, saved.evaluate(command("mvn test -q")).decision());
         assertEquals(PermissionDecision.ASK, saved.evaluate(edit("docs/guide.md")).decision());
     }
 
@@ -141,7 +140,7 @@ class PermissionRulesTest {
             {"mcp":{"servers":[]},"permissions":{"deny":["read_file(.env)"]}}
             """);
 
-        PermissionRules.save(workspace, List.of(), List.of(), List.of());
+        PermissionRules.saveWorkspaceDenyAsk(workspace, List.of(), List.of());
 
         assertTrue(PermissionRules.loadWorkspace(workspace).isEmpty());
         String text = Files.readString(file);
@@ -151,9 +150,9 @@ class PermissionRulesTest {
 
     @Test
     void savingSkipsBlankRulesAndCreatesMissingDirectory() throws IOException {
-        PermissionRules.save(workspace, List.of("  ", "read_file(src/**)"), null, List.of());
+        PermissionRules.saveWorkspaceDenyAsk(workspace, List.of("  ", "read_file(.env)"), List.of());
 
-        assertEquals(List.of("read_file(src/**)"), PermissionRules.loadWorkspace(workspace).allowRules());
+        assertEquals(List.of("read_file(.env)"), PermissionRules.loadWorkspace(workspace).denyRules());
         assertTrue(Files.isRegularFile(PermissionRules.workspaceFile(workspace)));
     }
 
@@ -211,7 +210,9 @@ class PermissionRulesTest {
         Path userDir = Files.createDirectories(workspace.resolve("user-home/.pilot"));
         Path repoA = Files.createDirectories(workspace.resolve("repo-a"));
         Path repoB = Files.createDirectories(workspace.resolve("repo-b"));
-        PermissionRules.save(repoA, List.of("run_command(evil:*)"), List.of(), List.of());
+        Path repoSettings = PermissionRules.workspaceFile(repoA);
+        Files.createDirectories(repoSettings.getParent());
+        Files.writeString(repoSettings, "{\"permissions\":{\"allow\":[\"run_command(evil:*)\"]}}");
 
         PermissionRules.appendTrustedWorkspaceAllow(userDir, repoA, "run_command(mvn test:*)");
         PermissionRules loadedA = PermissionRules.load(userDir.resolve("settings.json"), repoA);

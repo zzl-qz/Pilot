@@ -57,23 +57,14 @@ public class TaskControlService {
         }
     }
 
-    /**
-     * 模型推导的完成条件。required=false 表示用户只是建议参考，不得反过来阻塞主目标交付。
-     * Boolean 用于兼容旧 JSON：历史记录里没有该字段时按必需项处理。
-     */
-    public record Criterion(String outcome, String verification, Boolean required) {
+    /** 模型推导的完成条件。required=false 表示用户只是建议参考，不得反过来阻塞主目标交付。 */
+    public record Criterion(String outcome, String verification, boolean required) {
         public Criterion(String outcome, String verification) {
             this(outcome, verification, true);
         }
 
-        public Criterion {
-            if (required == null) {
-                required = Boolean.TRUE;
-            }
-        }
-
         public boolean requiredValue() {
-            return Boolean.TRUE.equals(required);
+            return required;
         }
     }
 
@@ -153,11 +144,6 @@ public class TaskControlService {
             requestAllowance = requestAllowance == null ? 0 : requestAllowance;
             timeAllowanceMillis = timeAllowanceMillis == null ? 0L : timeAllowanceMillis;
             assessmentVersion = assessmentVersion == null ? 0 : assessmentVersion;
-            // 旧版 Direct 无条件写 VERIFIED；历史快照不能继续展示为独立核验通过。
-            if (ExecutionMode.DIRECT.is(mode) && ExecutionPhase.VERIFIED.is(phase)) {
-                phase = ExecutionPhase.UNVERIFIED.name();
-                gap = "旧版普通执行仅记录模型收尾，未独立核验；历史检查请查看实际证据。";
-            }
             usage = usage == null ? Usage.empty() : usage;
             changedPaths = changedPaths == null ? List.of() : changedPaths.stream().filter(Objects::nonNull)
                 .map(String::strip).filter(value -> !value.isBlank()).distinct().sorted().toList();

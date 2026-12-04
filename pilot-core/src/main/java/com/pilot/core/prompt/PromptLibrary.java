@@ -86,8 +86,7 @@ public final class PromptLibrary {
         new SystemSection("system/tools", 200), new SystemSection("system/skills", 250, Set.of(ToolNames.USE_SKILL)),
         new SystemSection("system/tools-spawn", 300, Set.of(ToolNames.SPAWN_AGENT)),
         new SystemSection("system/browser", 350, Set.of(ToolNames.BROWSER)),
-        new SystemSection("system/orchestration", 400),
-        new SystemSection("system/output", 9000));
+        new SystemSection("system/orchestration", 400), new SystemSection("system/output", 9000));
 
     /** frontmatter 解析结果：声明的依赖工具 + 去掉声明头之后的正文。 */
     private record Parsed(Set<String> requires, String body) {

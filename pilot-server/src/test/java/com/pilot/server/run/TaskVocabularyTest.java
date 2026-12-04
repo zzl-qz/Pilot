@@ -22,7 +22,7 @@ class TaskVocabularyTest {
 
     @Test
     void executionModeAndPhaseNamesStayEqualToPersistedStrings() {
-        assertEquals(List.of("DIRECT", "GOAL", "UNASSESSED", "PROBE"), names(ExecutionMode.values()));
+        assertEquals(List.of("DIRECT", "GOAL"), names(ExecutionMode.values()));
         assertEquals(
             List.of("EXECUTING", "VERIFYING", "VERIFIED", "UNVERIFIED", "CHECKS_PASSED", "CHECKS_FAILED",
                 "CHECKS_STALE", "VERIFICATION_FAILED", "WAIT", "NEED_INPUT", "BLOCKED", "IMPOSSIBLE", "NO_PROGRESS"),

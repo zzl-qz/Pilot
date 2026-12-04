@@ -23,14 +23,15 @@ public final class JdbcProjectRepository implements ProjectRepository {
     @Override
     public Project create(String id, String name, List<String> folders, String baseCommit, Instant now) {
         Project project = new Project(id, name, folders, baseCommit, now, now);
+        String canonical = SqliteStore.canonicalInstant(now);
         store.inTransaction(connection -> {
             store.exec(connection,
                 "INSERT INTO projects (id, name, created_at, updated_at, base_commit, constraints) VALUES (?, ?, ?, ?, ?, ?)",
                 statement -> {
                     statement.setString(1, id);
                     statement.setString(2, project.name());
-                    statement.setString(3, now.toString());
-                    statement.setString(4, now.toString());
+                    statement.setString(3, canonical);
+                    statement.setString(4, canonical);
                     statement.setString(5, project.baseCommit());
                     statement.setString(6, project.constraints());
                 });
@@ -53,10 +54,9 @@ public final class JdbcProjectRepository implements ProjectRepository {
 
     @Override
     public List<Project> list() {
-        String updatedAt = SqliteStore.normalizedInstantSql("updated_at");
-        List<Project> heads =
-            store.query("SELECT id, name, created_at, updated_at, base_commit, constraints FROM projects ORDER BY "
-                + updatedAt + " DESC", JdbcProjectRepository::mapHead, "读取项目列表失败");
+        List<Project> heads = store.query(
+            "SELECT id, name, created_at, updated_at, base_commit, constraints FROM projects ORDER BY updated_at DESC",
+            JdbcProjectRepository::mapHead, "读取项目列表失败");
         if (heads.isEmpty()) {
             return List.of();
         }
@@ -77,7 +77,7 @@ public final class JdbcProjectRepository implements ProjectRepository {
     public boolean rename(String id, String name, Instant now) {
         return store.update("UPDATE projects SET name = ?, updated_at = ? WHERE id = ?", statement -> {
             statement.setString(1, name);
-            statement.setString(2, now.toString());
+            statement.setString(2, SqliteStore.canonicalInstant(now));
             statement.setString(3, id);
         }, "重命名项目失败: " + id) > 0;
     }
@@ -90,7 +90,7 @@ public final class JdbcProjectRepository implements ProjectRepository {
                 statement -> statement.setString(1, id));
             store.batch(connection, INSERT_FOLDER, folderBinders(id, project.folders()));
             return store.exec(connection, "UPDATE projects SET updated_at = ? WHERE id = ?", statement -> {
-                statement.setString(1, now.toString());
+                statement.setString(1, SqliteStore.canonicalInstant(now));
                 statement.setString(2, id);
             }) > 0;
         }, "更新项目文件夹失败: " + id);
@@ -101,7 +101,7 @@ public final class JdbcProjectRepository implements ProjectRepository {
         Project normalized = new Project(id, "placeholder", List.of(), now, now).withConstraints(constraints, now);
         return store.update("UPDATE projects SET constraints = ?, updated_at = ? WHERE id = ?", statement -> {
             statement.setString(1, normalized.constraints());
-            statement.setString(2, now.toString());
+            statement.setString(2, SqliteStore.canonicalInstant(now));
             statement.setString(3, id);
         }, "更新项目约束失败: " + id) > 0;
     }

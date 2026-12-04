@@ -12,10 +12,10 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.coordination.ProjectCoordinationScope;
 import com.pilot.core.coordination.WorkspaceCoordinationEvent;
 import com.pilot.core.coordination.WorkspaceCoordinationEventBus;
-import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;

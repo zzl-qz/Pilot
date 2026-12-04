@@ -45,8 +45,8 @@ class WorkspaceOverviewControllerTest {
     }
 
     private WorkspaceOverviewController controller() {
-        return new WorkspaceOverviewController(new WorkspaceOverviewService(new InMemorySessionRepository(),
-            new RunRegistry(),
-            new CommandTaskManager(commandStorage, JsonMapper.builder().build()), new InMemoryProjectRepository()));
+        return new WorkspaceOverviewController(
+            new WorkspaceOverviewService(new InMemorySessionRepository(), new RunRegistry(),
+                new CommandTaskManager(commandStorage, JsonMapper.builder().build()), new InMemoryProjectRepository()));
     }
 }

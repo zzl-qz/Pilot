@@ -119,11 +119,11 @@ class SessionCleanupServiceTest {
         AttachmentReferences references = mock(AttachmentReferences.class);
         when(references.retainedOwners()).thenReturn(Set.of());
         SessionCleanupService service = new SessionCleanupService(sessions, mock(ConversationRepository.class),
-            mock(PlanRepository.class), mock(RunRepository.class), runs,
-            mock(TaskControlService.class), mock(CommandTaskManager.class), provider, mock(ValidationLedger.class),
-            mock(ToolCallJournalFactory.class), mock(RunCheckpointRepository.class), mock(WorkProductService.class),
-            mock(SkillDraftService.class), mock(FileWorkbenchService.class), documents, mock(AttachmentService.class),
-            dataDir, references, mock(SessionNotes.class), new StorageHealthService());
+            mock(PlanRepository.class), mock(RunRepository.class), runs, mock(TaskControlService.class),
+            mock(CommandTaskManager.class), provider, mock(ValidationLedger.class), mock(ToolCallJournalFactory.class),
+            mock(RunCheckpointRepository.class), mock(WorkProductService.class), mock(SkillDraftService.class),
+            mock(FileWorkbenchService.class), documents, mock(AttachmentService.class), dataDir, references,
+            mock(SessionNotes.class), new StorageHealthService());
         BrowserHandoffBroker handoffs = new BrowserHandoffBroker();
         BrowserEvidenceService evidence = new BrowserEvidenceService(dataDir, new ObjectMapper());
         service.setBrowserServices(handoffs, evidence);
@@ -148,10 +148,9 @@ class SessionCleanupServiceTest {
         AttachmentReferences references = mock(AttachmentReferences.class);
         when(references.retainedOwners()).thenReturn(Set.of());
         return new SessionCleanupService(sessions, mock(ConversationRepository.class), mock(PlanRepository.class),
-            mock(RunRepository.class), runs, mock(TaskControlService.class),
-            mock(CommandTaskManager.class), browser, mock(ValidationLedger.class), mock(ToolCallJournalFactory.class),
-            mock(RunCheckpointRepository.class), mock(WorkProductService.class), mock(SkillDraftService.class),
-            fileWorkbench, documents, mock(AttachmentService.class), dataDir, references, mock(SessionNotes.class),
-            new StorageHealthService());
+            mock(RunRepository.class), runs, mock(TaskControlService.class), mock(CommandTaskManager.class), browser,
+            mock(ValidationLedger.class), mock(ToolCallJournalFactory.class), mock(RunCheckpointRepository.class),
+            mock(WorkProductService.class), mock(SkillDraftService.class), fileWorkbench, documents,
+            mock(AttachmentService.class), dataDir, references, mock(SessionNotes.class), new StorageHealthService());
     }
 }

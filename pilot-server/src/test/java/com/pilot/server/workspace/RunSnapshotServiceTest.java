@@ -362,11 +362,12 @@ class RunSnapshotServiceTest {
     }
 
     @Test
-    void legacyMetadataIsUnavailableInsteadOfOverwritingUnverifiedFiles() throws IOException {
-        Path directory = storage.resolve("legacy");
+    void incompleteMetadataIsUnavailableInsteadOfOverwritingUnverifiedFiles() throws IOException {
+        Path directory = storage.resolve("incomplete");
         Files.createDirectories(directory);
-        Files.writeString(directory.resolve("meta.json"), "{\"runId\":\"legacy\",\"workspace\":\"/tmp\",\"files\":[]}");
-        assertFalse(snapshots.preview(List.of("legacy")).ready());
+        Files.writeString(directory.resolve("meta.json"),
+            "{\"runId\":\"incomplete\",\"workspace\":\"/tmp\",\"files\":[],\"completed\":false,\"recovered\":false}");
+        assertFalse(snapshots.preview(List.of("incomplete")).ready());
     }
 
     @Test

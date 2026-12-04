@@ -35,6 +35,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
@@ -499,8 +500,8 @@ class AgentRunServiceTest {
             assertEquals(List.of("完成"),
                 history.stream().map(EventEnvelope::payload).filter(AssistantBlockEvent.class::isInstance)
                     .map(AssistantBlockEvent.class::cast)
-                    .filter(b -> b.kind() == AssistantBlockKind.TEXT
-                        && b.phase() == com.pilot.core.block.AssistantBlockPhase.FINAL && b.settled() && !b.isAborted())
+                    .filter(b -> b.kind() == AssistantBlockKind.TEXT && b.phase() == AssistantBlockPhase.FINAL
+                        && b.settled() && !b.isAborted())
                     .map(AssistantBlockEvent::text).toList(),
                 "工具调用前的临时预览不应作为最终正文落库");
         }
@@ -1330,8 +1331,8 @@ class AgentRunServiceTest {
             commandTasks = new com.pilot.core.tool.command.CommandTaskManager(dataDir.file("commands"), mapper);
             WorkspaceToolFactory factory = mock(WorkspaceToolFactory.class, withSettings().mockMaker(SUBCLASS));
             when(factory.resolve(anyString())).thenReturn(workspace);
-            when(factory.scopedLocalRegistryFor(anyString(), any(com.pilot.core.workspace.AgentScope.class),
-                anyList(), org.mockito.ArgumentMatchers.anyBoolean())).thenAnswer(invocation -> {
+            when(factory.scopedLocalRegistryFor(anyString(), any(com.pilot.core.workspace.AgentScope.class), anyList(),
+                org.mockito.ArgumentMatchers.anyBoolean())).thenAnswer(invocation -> {
                     // /review 独立模式的只读工具表（真实实现里由 AgentScope 裁剪）：测试里至少提供读工具
                     ToolRegistry tools = new ToolRegistry();
                     tools.register(new ReadFileTool(new PathValidator(workspace)));
@@ -1388,8 +1389,8 @@ class AgentRunServiceTest {
             RunSnapshotService snapshots = new RunSnapshotService(mapper, dataDir);
             TaskControlService taskControls = new TaskControlService(mapper, dataDir);
             SkillService skills = new SkillService(new SkillProperties(true, null, builtinSkills), properties, dataDir);
-            preparation = new AgentRunPreparation(sessions, factory, properties, taskControls,
-                commandTasks, snapshots, plans, mapper, skills);
+            preparation = new AgentRunPreparation(sessions, factory, properties, taskControls, commandTasks, snapshots,
+                plans, mapper, skills);
             service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(mode),
                 ApprovalBroker.denyAll(), properties,
                 new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
@@ -1548,16 +1549,16 @@ class AgentRunServiceTest {
         };
         RunSnapshotService snapshots = new RunSnapshotService(mapper, dir);
         TaskControlService taskControls = new TaskControlService(mapper, dir);
-        AgentRunPreparation preparation = new AgentRunPreparation(fixture.sessions, realPlanFactory, props,
-            taskControls, fixture.commandTasks, snapshots, fixture.plans, mapper,
-            new SkillService(new SkillProperties(true, null), props, dir));
+        AgentRunPreparation preparation =
+            new AgentRunPreparation(fixture.sessions, realPlanFactory, props, taskControls, fixture.commandTasks,
+                snapshots, fixture.plans, mapper, new SkillService(new SkillProperties(true, null), props, dir));
         return new AgentRunService(fixture.sessions, model, realPlanFactory,
             new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(), props,
             new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
                 new InMemorySettingsStore()),
             snapshots, new RunRegistry(), RunRepository.noop(), fixture.conversations, fixture.plans, mapper, dir,
-            new QueuedMessageRepository(), metrics, taskControls, fixture.commandTasks,
-            preparation, new DeferredToolRegistry(), null, null, null);
+            new QueuedMessageRepository(), metrics, taskControls, fixture.commandTasks, preparation,
+            new DeferredToolRegistry(), null, null, null);
     }
 
     private static void runAndWait(AgentRunService runService, Fixture fixture, BlockingQueue<String> doneStatuses,
@@ -1606,16 +1607,16 @@ class AgentRunServiceTest {
 
             RunSnapshotService snapshots = new RunSnapshotService(mapper, dir);
             TaskControlService taskControls = new TaskControlService(mapper, dir);
-            AgentRunPreparation preparation = new AgentRunPreparation(fixture.sessions, realFactory, disabled,
-                taskControls, fixture.commandTasks, snapshots, fixture.plans, mapper,
-                new SkillService(new SkillProperties(true, null), disabled, dir));
+            AgentRunPreparation preparation =
+                new AgentRunPreparation(fixture.sessions, realFactory, disabled, taskControls, fixture.commandTasks,
+                    snapshots, fixture.plans, mapper, new SkillService(new SkillProperties(true, null), disabled, dir));
             AgentRunService runService = new AgentRunService(fixture.sessions, model, realFactory,
                 new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(), disabled,
                 new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
                     new InMemorySettingsStore()),
                 snapshots, new RunRegistry(), RunRepository.noop(), fixture.conversations, fixture.plans, mapper, dir,
-                new QueuedMessageRepository(), metrics, taskControls, fixture.commandTasks,
-                preparation, new DeferredToolRegistry(), null, null, null);
+                new QueuedMessageRepository(), metrics, taskControls, fixture.commandTasks, preparation,
+                new DeferredToolRegistry(), null, null, null);
             try {
                 String runId = runService.claimRun(fixture.sessionId).orElseThrow();
                 String prompt = "排查 PaymentGateway 的 charge 逻辑";

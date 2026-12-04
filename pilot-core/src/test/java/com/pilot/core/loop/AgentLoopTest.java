@@ -26,7 +26,6 @@ import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
-import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
@@ -1179,10 +1178,8 @@ class AgentLoopTest {
 
         assertNull(result.failureCode());
         assertEquals("已重新检查并给出结论。", result.finalText());
-        assertTrue(
-            events.stream().anyMatch(
-                event -> event instanceof AssistantBlockEvent b && b.kind() == AssistantBlockKind.REASONING && b.isAborted()),
-            "推理复读中止后必须作废已经显示的旧思考块");
+        assertTrue(events.stream().anyMatch(event -> event instanceof AssistantBlockEvent b
+            && b.kind() == AssistantBlockKind.REASONING && b.isAborted()), "推理复读中止后必须作废已经显示的旧思考块");
     }
 
     @Test

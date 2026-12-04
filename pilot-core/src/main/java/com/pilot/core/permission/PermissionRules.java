@@ -117,7 +117,7 @@ public final class PermissionRules {
      * <p>文件里其他顶层字段（hooks、mcp 等）原样保留：只替换 {@code permissions} 三个数组，
      * 空数组直接移除对应键。写不了就抛异常，由接口层报告给用户，不静默吞掉。
      */
-    public static void save(Path workspace, List<String> allow, List<String> deny, List<String> ask)
+    private static void save(Path workspace, List<String> allow, List<String> deny, List<String> ask)
         throws IOException {
         Path file = workspaceFile(workspace);
         if (file == null) {

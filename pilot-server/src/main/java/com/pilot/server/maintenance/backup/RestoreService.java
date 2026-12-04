@@ -26,9 +26,8 @@ final class RestoreService {
     record Options(Path data, Path database, Path attachments, Map<String, Path> workspaces) {
     }
 
-    record Plan(Path backup, Path data, Path database, Path attachments, Path attachmentEntry,
-        boolean keepExternalAttachments, JsonNode manifest, RestorePaths paths, WorkspaceRestore workspaces,
-        List<String> notices) {
+    record Plan(Path backup, Path data, Path database, Path attachments, Path attachmentEntry, JsonNode manifest,
+        RestorePaths paths, WorkspaceRestore workspaces, List<String> notices) {
     }
 
     record Result(Plan plan, Path previous) {
@@ -55,22 +54,16 @@ final class RestoreService {
         String oldDatabase = manifest.path("databaseSource").asText("");
         Path database =
             target(options.database(), data, originalRoot, oldDatabase, BackupManifest.DATABASE, "--database");
-        String oldExternal = manifest.path("externalAttachmentPath").asText("");
-        String oldAttachments = manifest.path("attachmentSource")
-            .asText(oldExternal.isEmpty() ? originalRoot + "/attachments" : oldExternal);
+        String oldAttachments = manifest.path("attachmentSource").asText(originalRoot + "/attachments");
         Path attachmentEntry = BackupManifest.relative(manifest.path("attachmentEntry").asText("attachments"));
-        boolean keepExternal = !oldExternal.isEmpty() && !manifest.has("attachmentEntry");
         Path attachments =
             target(options.attachments(), data, originalRoot, oldAttachments, "attachments", "--attachments");
         checkTargets(data, database, attachments, source);
         new RestoreSwap(data, mapper).requireReady();
-        BackupDatabase.check(source.resolve(BackupManifest.DATABASE),
-            keepExternal ? attachments : source.resolve(attachmentEntry), oldAttachments, mapper);
+        BackupDatabase.check(source.resolve(BackupManifest.DATABASE), source.resolve(attachmentEntry), oldAttachments,
+            mapper);
 
         List<String> notices = new ArrayList<>();
-        if (keepExternal) {
-            notices.add("沿用已核验的外置附件：" + attachments);
-        }
         manifest.path("excludedData").forEach(node -> notices.add("清单排除项：" + node.asText()));
         Map<String, Path> mappings = new LinkedHashMap<>();
         mappings.put(originalRoot, data);
@@ -84,8 +77,8 @@ final class RestoreService {
         workspaces.retainExistingLocations(mappings);
         RestorePaths paths = new RestorePaths(mappings, mapper);
         notices.addAll(workspaces.inspect(source, data, database, attachments, paths));
-        Plan plan = new Plan(source, data, database, attachments, attachmentEntry, keepExternal, manifest, paths,
-            workspaces, List.copyOf(notices));
+        Plan plan = new Plan(source, data, database, attachments, attachmentEntry, manifest, paths, workspaces,
+            List.copyOf(notices));
         checkSpace(plan, data, database, attachments);
         return plan;
     }
@@ -103,22 +96,20 @@ final class RestoreService {
             boolean attachmentsOutside = !plan.attachments().startsWith(plan.data());
             Path stagedDatabase = databaseOutside ? stageOutside(plan.database(), id)
                 : stagedData.resolve(plan.data().relativize(plan.database()));
-            Path stagedAttachments = plan.keepExternalAttachments() ? plan.attachments() : attachmentsOutside
-                ? stageOutside(plan.attachments(), id) : stagedData.resolve(plan.data().relativize(plan.attachments()));
+            Path stagedAttachments = attachmentsOutside ? stageOutside(plan.attachments(), id)
+                : stagedData.resolve(plan.data().relativize(plan.attachments()));
             List<Path> staging = new ArrayList<>(List.of(stage));
             if (databaseOutside) {
                 staging.add(stagedDatabase.getParent());
             }
-            if (attachmentsOutside && !plan.keepExternalAttachments()) {
+            if (attachmentsOutside) {
                 staging.add(stagedAttachments.getParent());
             }
             RestoreSwap swap = new RestoreSwap(plan.data(), mapper);
             try {
                 checkSpace(plan, stagedData, stagedDatabase, stagedAttachments);
                 BackupManifest.privateDirectories(stagedData);
-                if (!plan.keepExternalAttachments()) {
-                    BackupManifest.privateDirectories(stagedAttachments);
-                }
+                BackupManifest.privateDirectories(stagedAttachments);
                 Path stagedBundles = stage.resolve("bundles");
                 copyPayload(plan, stagedData, stagedDatabase, stagedAttachments, stagedBundles);
                 copyTree(plan.data().resolve("backups"), stagedData.resolve("backups"));
@@ -135,7 +126,7 @@ final class RestoreService {
                     }
                     steps.add(new RestoreSwap.Step(plan.database(), stagedDatabase, oldDatabase));
                 }
-                if (attachmentsOutside && !plan.keepExternalAttachments()) {
+                if (attachmentsOutside) {
                     Path oldAttachments = previousOutside(plan.attachments(), id);
                     Files.createDirectories(oldAttachments.getParent());
                     steps.add(new RestoreSwap.Step(plan.attachments(), stagedAttachments, oldAttachments));
@@ -219,7 +210,7 @@ final class RestoreService {
         if (relative.equals(Path.of(BackupManifest.DATABASE))) {
             return database;
         }
-        if (!plan.keepExternalAttachments() && relative.startsWith(plan.attachmentEntry())) {
+        if (relative.startsWith(plan.attachmentEntry())) {
             return attachments.resolve(plan.attachmentEntry().relativize(relative));
         }
         if (relative.startsWith("backups") || relative.startsWith(".pilot-maintenance")
@@ -240,8 +231,7 @@ final class RestoreService {
                 throw new IOException("备份文件已变化：" + relative);
             }
             Files.copy(plan.backup().resolve(relative), target, LinkOption.NOFOLLOW_LINKS);
-            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS)
-                || !BackupManifest.matches(target, item, BackupManifest.version(plan.manifest()))) {
+            if (!Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) || !BackupManifest.matches(target, item)) {
                 throw new IOException("恢复暂存文件校验失败：" + relative);
             }
         }

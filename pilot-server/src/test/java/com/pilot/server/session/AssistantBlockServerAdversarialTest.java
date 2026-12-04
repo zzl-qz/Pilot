@@ -18,8 +18,6 @@ import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.RunCompleted;
-import com.pilot.core.event.ToolCompleted;
-import com.pilot.core.event.ToolStarted;
 import com.pilot.core.session.EventStreamLimits;
 import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.session.PreviewLimits;

@@ -93,7 +93,8 @@ class AnthropicMessagesModelClientTest {
                 """);
         server.start();
         try {
-            String stored = "先看文件" + AnthropicMessagesModelClient.THINKING_SPLIT + "sig-1";
+            String stored = ReasoningEnvelope.encodeAnthropicBlocks(mapper,
+                List.of(Map.of("type", "thinking", "thinking", "先看文件", "signature", "sig-1")));
             Message previous =
                 Message.assistant("", List.of(new ToolCall("old", "read_file", Map.of("path", "B.java"))), stored);
             ModelResponse response =
@@ -262,8 +263,8 @@ class AnthropicMessagesModelClientTest {
             assertTrue(liveText.toString().startsWith("正在读取"));
             assertTrue(liveText.toString().contains("https://docs.example/a"));
             assertEquals(liveText.toString(), response.content());
-            assertEquals("先查定义" + AnthropicMessagesModelClient.THINKING_SPLIT + "sig-sse-1",
-                response.reasoningContent());
+            assertEquals(List.of(Map.of("type", "thinking", "thinking", "先查定义", "signature", "sig-sse-1")),
+                ReasoningEnvelope.decodeAnthropicBlocks(mapper, response.reasoningContent()));
             assertEquals(ModelResponse.FinishReason.TOOL_CALLS, response.finishReason());
             assertEquals(1, response.toolCalls().size());
             assertEquals("src/App.java", response.toolCalls().getFirst().args().get("path"));

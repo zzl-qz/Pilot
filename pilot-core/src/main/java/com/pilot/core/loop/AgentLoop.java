@@ -469,7 +469,8 @@ public final class AgentLoop {
 
     public AgentLoop(ModelClient client, ToolRegistry tools, PermissionGate permissionGate, ApprovalBroker approvals,
         Config config, Cancellation cancellation, Supplier<String> pendingInput, TraceRecorder traceRecorder) {
-        this(client, tools, permissionGate, approvals, config, cancellation, pendingInput, traceRecorder, Thread::sleep);
+        this(client, tools, permissionGate, approvals, config, cancellation, pendingInput, traceRecorder,
+            Thread::sleep);
     }
 
     /**

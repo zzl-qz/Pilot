@@ -23,9 +23,13 @@ import com.pilot.kit.schema.Param;
 public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Args> implements WritesFiles {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
-    public record Args(@Param(required = true, name = "agent_id", desc = "要合入的子代理 ID（如 agent_xxxx，须为已完成且保留有独立 Worktree 的子代理）") String agentId,
-        @Param(required = false, name = "allow_conflicts", desc = "遇到同行文本冲突时是否将标准 <<<<<<< / ======= / >>>>>>> 冲突标记写入主工作区（默认 false 先检测不改主仓；传 true 便于你读取冲突文件结合双方意图消解）") boolean allowConflicts,
-        @Param(required = false, name = "delete_branch", desc = "无冲突合入成功后是否同时删除临时 pilot/wt_* 分支（默认 true，保持本地分支干净；存在冲突时始终保留分支作备份）") Boolean deleteBranch) {
+    public record Args(
+        @Param(required = true, name = "agent_id",
+            desc = "要合入的子代理 ID（如 agent_xxxx，须为已完成且保留有独立 Worktree 的子代理）") String agentId,
+        @Param(required = false, name = "allow_conflicts",
+            desc = "遇到同行文本冲突时是否将标准 <<<<<<< / ======= / >>>>>>> 冲突标记写入主工作区（默认 false 先检测不改主仓；传 true 便于你读取冲突文件结合双方意图消解）") boolean allowConflicts,
+        @Param(required = false, name = "delete_branch",
+            desc = "无冲突合入成功后是否同时删除临时 pilot/wt_* 分支（默认 true，保持本地分支干净；存在冲突时始终保留分支作备份）") Boolean deleteBranch) {
     }
 
     private final SubagentService subagents;

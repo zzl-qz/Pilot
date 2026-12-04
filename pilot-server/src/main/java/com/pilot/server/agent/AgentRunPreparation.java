@@ -122,9 +122,9 @@ import lombok.extern.slf4j.Slf4j;
 public final class AgentRunPreparation {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具。 */
-    private static final Set<String> PLAN_EXCLUDED_TOOLS = Set.of("publish_artifact", "propose_skill", "install_skill",
-        "prepare_runtime", "stop_command", "command_input", ToolNames.MERGE_AGENT_WORKTREE,
-        ToolNames.BROWSER_AGENT, "office", "browser", "mcp_call");
+    private static final Set<String> PLAN_EXCLUDED_TOOLS =
+        Set.of("publish_artifact", "propose_skill", "install_skill", "prepare_runtime", "stop_command", "command_input",
+            ToolNames.MERGE_AGENT_WORKTREE, ToolNames.BROWSER_AGENT, "office", "browser", "mcp_call");
 
     private final SessionService sessions;
     private final WorkspaceToolFactory toolFactory;
@@ -156,8 +156,8 @@ public final class AgentRunPreparation {
         new CoordinateSessionTool.NegotiationGuard();
 
     public AgentRunPreparation(SessionService sessions, WorkspaceToolFactory toolFactory, AgentProperties properties,
-        TaskControlService taskControls, CommandTaskManager commandTasks,
-        RunSnapshotService snapshots, PlanRepository plans, ObjectMapper objectMapper, SkillService skills) {
+        TaskControlService taskControls, CommandTaskManager commandTasks, RunSnapshotService snapshots,
+        PlanRepository plans, ObjectMapper objectMapper, SkillService skills) {
         this.sessions = sessions;
         this.toolFactory = toolFactory;
         this.properties = properties;
@@ -333,15 +333,13 @@ public final class AgentRunPreparation {
         Function<String, ModelClient> routedChild, PermissionGate sessionGate, AgentLoop.Config config,
         BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage, AgentProfileCatalog profiles,
         Consumer<SessionEvent> sink, ApprovalBroker approvals, ConversationRepository conversations,
-        ModelSettings modelSettings, GitWorktrees worktrees,
-        CoordinateSessionTool.PeerNotifier peerNotifier) {
+        ModelSettings modelSettings, GitWorktrees worktrees, CoordinateSessionTool.PeerNotifier peerNotifier) {
         ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
             String workspace, boolean unattended, TaskControlService.TaskContract executionTask,
             ModelClient measuredChild, Function<String, ModelClient> routedChild, PermissionGate sessionGate,
             AgentLoop.Config config, BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage,
             AgentProfileCatalog profiles, Consumer<SessionEvent> sink, ApprovalBroker approvals,
-            ConversationRepository conversations, ModelSettings modelSettings,
-            GitWorktrees worktrees) {
+            ConversationRepository conversations, ModelSettings modelSettings, GitWorktrees worktrees) {
             this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
                 routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
                 modelSettings, worktrees, null);

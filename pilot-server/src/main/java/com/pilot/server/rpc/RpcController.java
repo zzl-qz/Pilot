@@ -63,16 +63,14 @@ public class RpcController {
     public RpcController(ObjectMapper mapper, SessionService sessions, ProjectRepository projects,
         StorageHealthService storageHealth) {
         this.mapper = mapper;
-        this.dispatcher = new RpcDispatcher()
-            .register("sessions.list", "分页列出会话摘要", SessionListParams.class, params -> {
-                List<SessionSummary> filtered = sessions.list().stream()
-                    .filter(s -> params.includeArchived() || !s.archived()).map(SessionSummary::from).toList();
-                return PageResult.slice(filtered, params.offset() == null ? 0 : params.offset(),
-                    params.limit() == null ? 50 : params.limit(), 200);
-            })
-            .register("sessions.get", "按会话 ID 读取会话摘要", SessionGetParams.class,
-                params -> SessionSummary.from(sessions.find(params.sessionId())
-                    .orElseThrow(() -> new NoSuchElementException("会话不存在：" + params.sessionId()))))
+        this.dispatcher = new RpcDispatcher().register("sessions.list", "分页列出会话摘要", SessionListParams.class, params -> {
+            List<SessionSummary> filtered = sessions.list().stream()
+                .filter(s -> params.includeArchived() || !s.archived()).map(SessionSummary::from).toList();
+            return PageResult.slice(filtered, params.offset() == null ? 0 : params.offset(),
+                params.limit() == null ? 50 : params.limit(), 200);
+        }).register("sessions.get", "按会话 ID 读取会话摘要", SessionGetParams.class,
+            params -> SessionSummary.from(sessions.find(params.sessionId())
+                .orElseThrow(() -> new NoSuchElementException("会话不存在：" + params.sessionId()))))
             .register("projects.list", "列出全部项目", EmptyParams.class,
                 ignored -> projects.list().stream().map(ProjectSummary::from).toList())
             .register("system.health", "查询服务端存储健康状态", EmptyParams.class, ignored -> storageHealth.snapshot());

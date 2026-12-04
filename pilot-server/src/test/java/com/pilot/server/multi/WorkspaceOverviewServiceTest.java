@@ -59,8 +59,7 @@ class WorkspaceOverviewServiceTest {
         sessions.create("ses_c", "会话 C", attached.toString(), Instant.now(), "p1");
         InMemoryProjectRepository projects = projects("p1", workspace, otherWorkspace, attached);
 
-        WorkspaceOverviewService.Overview overview =
-            service(sessions, null, projects).overview(workspace.toString());
+        WorkspaceOverviewService.Overview overview = service(sessions, null, projects).overview(workspace.toString());
 
         assertEquals(List.of("ses_a", "ses_b", "ses_c"),
             overview.sessions().stream().map(WorkspaceOverviewService.SessionView::sessionId).toList());
@@ -68,9 +67,8 @@ class WorkspaceOverviewServiceTest {
         assertEquals(3, overview.coordinationDirectories().size(), overview.coordinationDirectories().toString());
 
         // 从附加目录打开看板，同样能看到同项目里主目录不同的会话
-        assertEquals(List.of("ses_a", "ses_b", "ses_c"),
-            service(sessions, null, projects).overview(attached.toString()).sessions().stream()
-                .map(WorkspaceOverviewService.SessionView::sessionId).toList());
+        assertEquals(List.of("ses_a", "ses_b", "ses_c"), service(sessions, null, projects).overview(attached.toString())
+            .sessions().stream().map(WorkspaceOverviewService.SessionView::sessionId).toList());
     }
 
     @Test
@@ -81,8 +79,7 @@ class WorkspaceOverviewServiceTest {
         InMemoryProjectRepository projects = projects("p1", workspace);
         projects.create("p2", "另一个项目", List.of(otherProjectRoot.toString()), Instant.now());
 
-        WorkspaceOverviewService.Overview overview =
-            service(sessions, null, projects).overview(workspace.toString());
+        WorkspaceOverviewService.Overview overview = service(sessions, null, projects).overview(workspace.toString());
 
         assertEquals(List.of("ses_a"),
             overview.sessions().stream().map(WorkspaceOverviewService.SessionView::sessionId).toList());

@@ -74,8 +74,6 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static final Set<String> RESEARCH_PHASE_TOOLS = Set.of(ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH,
         ToolNames.READ_FILE, ToolNames.LIST_DIR, ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, ToolNames.RECORD_RESEARCH,
         ToolNames.USE_SKILL, ToolNames.UPDATE_PLAN, ToolNames.PROMOTE_GOAL);
-    /** 旧记录里的伪工具名，只用来识别执行前已有的改动，现在不再写入。 */
-    private static final String LEGACY_WORKSPACE_BASELINE = "workspace_baseline";
 
     private final ModelClient model;
     private final ObjectMapper mapper;
@@ -214,7 +212,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     public void beforeRequest(List<Message> history) {
         attachments = history.stream().filter(Message::hasAttachments).reduce((a, b) -> b).map(Message::attachments)
             .orElse(List.of());
-        initializeOrMigrate();
+        ensureInitialized();
         if (researchRouteUnavailable && needsResearch()) {
             throw new Stop(RunFailureCode.NEED_INPUT, "开源调研路径连续失败；请恢复网络或检索工具后继续，尚未跳过调研开始实现。");
         }
@@ -277,7 +275,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             .strip();
     }
 
-    private void initializeOrMigrate() {
+    private void ensureInitialized() {
         TaskControlService.TaskContract task = task();
         if (task == null) {
             return;
@@ -295,26 +293,6 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 old.withMode(ExecutionMode.GOAL.name(), fresh.reason(), fresh.criteria(), List.of())
                     .withPhase(ExecutionPhase.EXECUTING.name(), "").withReview(0, "", "", "")
                     .withTracking(POLICY_VERSION, old.changedPaths()));
-            return;
-        }
-        if (old.assessmentVersionValue() >= POLICY_VERSION
-            && !WireEnum.in(old.mode(), ExecutionMode.UNASSESSED, ExecutionMode.PROBE)) {
-            return;
-        }
-        String mode = (ExecutionMode.GOAL.is(old.mode()) ? ExecutionMode.GOAL : ExecutionMode.DIRECT).name();
-        boolean retryOldNoProgress =
-            old.assessmentVersionValue() < POLICY_VERSION && ExecutionPhase.NO_PROGRESS.is(old.phase());
-        List<TaskControlService.Evidence> retained =
-            old.evidence().stream().filter(GoalEvidence::keepEvidence).toList();
-        TaskControlService.Execution migrated = stamp(old
-            .withMode(mode, "执行策略已升级：取消每次请求的独立预判", old.criteria(), old.unknowns()).withEvidence(retained)
-            .withPhase(
-                (ExecutionPhase.VERIFIED.is(old.phase()) ? ExecutionPhase.VERIFIED : ExecutionPhase.EXECUTING).name(),
-                old.gap())
-            .withReview(retryOldNoProgress ? 0 : old.idleReviews(), retryOldNoProgress ? "" : old.progress(),
-                retryOldNoProgress ? "" : old.nextAction(), retryOldNoProgress ? "" : old.expectedObservation()));
-        if (tasks.execution(session, task, migrated)) {
-            updates.accept(migrated);
         }
     }
 
@@ -1233,8 +1211,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (!GoalEvidence.successfulEvidence(evidence)) {
             return false;
         }
-        if (Set.of(ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, LEGACY_WORKSPACE_BASELINE)
-            .contains(evidence.tool())) {
+        if (Set.of(ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN).contains(evidence.tool())) {
             return false;
         }
         // check 证据必须真的是测试/构建/静态检查，任意 exit 0 不能充当验收依据。

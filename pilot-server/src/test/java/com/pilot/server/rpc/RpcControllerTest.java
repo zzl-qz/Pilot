@@ -36,8 +36,8 @@ class RpcControllerTest {
         var repo = new InMemorySessionRepository();
         Session created = repo.create("s-1", "测试会话", dir.toString(), Instant.parse("2026-12-01T00:00:00Z"), "", false);
         SessionService sessions = new SessionService(FixedClock.utc(Instant.parse("2026-12-01T00:00:00Z")), repo);
-        RpcController controller = new RpcController(MAPPER, sessions, new JdbcProjectRepository(store),
-            new StorageHealthService());
+        RpcController controller =
+            new RpcController(MAPPER, sessions, new JdbcProjectRepository(store), new StorageHealthService());
 
         // 1. rpc.discover
         Map<String, Object> methods = controller.discover();
@@ -47,18 +47,19 @@ class RpcControllerTest {
         assertTrue(methods.containsKey("system.health"));
 
         // 2. sessions.list 分页调用
-        RpcResponse listRes = assertInstanceOf(RpcResponse.class,
-            controller.handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sessions.list\",\"params\":{\"limit\":10}}")
-                .getBody());
+        RpcResponse listRes = assertInstanceOf(RpcResponse.class, controller
+            .handle("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"sessions.list\",\"params\":{\"limit\":10}}").getBody());
         assertFalse(listRes.isError());
         PageResult<RpcController.SessionSummary> page = assertInstanceOf(PageResult.class, listRes.result());
         assertEquals(1, page.total());
         assertEquals(created.id(), page.items().getFirst().sessionId());
 
         // 3. sessions.get 不存在返回 NOT_FOUND
-        RpcResponse missing = assertInstanceOf(RpcResponse.class, controller
-            .handle("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"sessions.get\",\"params\":{\"sessionId\":\"none\"}}")
-            .getBody());
+        RpcResponse missing =
+            assertInstanceOf(RpcResponse.class,
+                controller.handle(
+                    "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"sessions.get\",\"params\":{\"sessionId\":\"none\"}}")
+                    .getBody());
         assertTrue(missing.isError());
         assertEquals(RpcError.NOT_FOUND, missing.error().code());
 

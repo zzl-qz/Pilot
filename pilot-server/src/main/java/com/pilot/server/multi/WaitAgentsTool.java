@@ -12,9 +12,13 @@ import com.pilot.kit.schema.Param;
  * {@code wait_agents}：等待一个或多个后台子代理完成并汇总回收结果。
  */
 public final class WaitAgentsTool extends BoundTool.ReadOnly<WaitAgentsTool.Args> {
-    public record Args(@Param(required = false, name = "agent_ids", desc = "要等待的子代理 ID 列表；留空表示等待当前会话全部运行中的后台子代理") List<String> agentIds,
-        @Param(required = false, name = "timeout_seconds", min = 1, max = 600, clamp = true, desc = "最长等待秒数（默认 120）") Integer timeoutSeconds,
-        @Param(required = false, enumValues = {"all", "any"}, desc = "all = 等全部完成（默认）；any = 任意一个完成即返回") String mode) {
+    public record Args(
+        @Param(required = false, name = "agent_ids", desc = "要等待的子代理 ID 列表；留空表示等待当前会话全部运行中的后台子代理") List<
+            String> agentIds,
+        @Param(required = false, name = "timeout_seconds", min = 1, max = 600, clamp = true,
+            desc = "最长等待秒数（默认 120）") Integer timeoutSeconds,
+        @Param(required = false, enumValues = {
+            "all", "any"}, desc = "all = 等全部完成（默认）；any = 任意一个完成即返回") String mode){
     }
 
     private final SubagentService service;
@@ -33,8 +37,7 @@ public final class WaitAgentsTool extends BoundTool.ReadOnly<WaitAgentsTool.Args
 
     @Override
     protected ToolResult executeResult(Args args) {
-        List<String> ids =
-            args.agentIds().stream().filter(s -> s != null && !s.isBlank()).map(String::strip).toList();
+        List<String> ids = args.agentIds().stream().filter(s -> s != null && !s.isBlank()).map(String::strip).toList();
         int timeout = args.timeoutSeconds() == null ? 120 : args.timeoutSeconds();
         boolean waitAny = "any".equalsIgnoreCase(args.mode());
         return service.waitAgents(context, ids, timeout, waitAny);

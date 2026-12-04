@@ -153,17 +153,15 @@ public class RunSnapshotService
         return normalizedBase.resolve("_extra").resolve(bucket).resolve(rel).normalize();
     }
 
-    public record SnapshotMeta(String runId, String workspace, List<SnapshotEntry> files, Boolean completed,
-        List<String> conflicts, String beforeTree, String afterTree, Boolean recovered) {
+    public record SnapshotMeta(String runId, String workspace, List<SnapshotEntry> files, boolean completed,
+        List<String> conflicts, String beforeTree, String afterTree, boolean recovered) {
         public SnapshotMeta {
-            completed = Boolean.TRUE.equals(completed);
             conflicts = conflicts == null ? List.of() : List.copyOf(conflicts);
             beforeTree = beforeTree == null || beforeTree.isBlank() ? null : beforeTree;
             afterTree = afterTree == null || afterTree.isBlank() ? null : afterTree;
-            recovered = Boolean.TRUE.equals(recovered);
         }
 
-        public SnapshotMeta(String runId, String workspace, List<SnapshotEntry> files, Boolean completed,
+        public SnapshotMeta(String runId, String workspace, List<SnapshotEntry> files, boolean completed,
             List<String> conflicts) {
             this(runId, workspace, files, completed, conflicts, null, null, false);
         }

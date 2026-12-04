@@ -33,7 +33,6 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.store.AutomationStore;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.tool.WorkspaceToolFactory;
-import com.pilot.server.validation.ValidationReason;
 import com.pilot.server.validation.ValidationSnapshot;
 import com.pilot.server.validation.ValidationStatusService;
 
@@ -57,15 +56,13 @@ public class WorkProductService {
     /**
      * 成果快照 + 登记当时的验证结论。
      *
-     * <p>结论是发布那一刻的即时判断，不是永久徽章：产物后来变化时，重新查询会得到
-     * {@link ValidationSnapshot#STALE}。老记录没有这个字段时按「未验证」处理，不伪装成已验证。
+     * <p>结论是发布那一刻的即时判断，不是永久徽章：产物后来变化时，重新查询会得到 {@link ValidationSnapshot#STALE}。
      */
     public record Product(String id, String sessionId, String runId, String title, String summary, String filename,
         String sourcePath, String mediaType, long bytes, String sha256, List<Source> sources, Instant createdAt,
         ValidationSnapshot verification) {
         public Product {
-            verification = verification == null
-                ? ValidationSnapshot.unverified("这条成果登记时还没有校验证据", ValidationReason.NO_EVIDENCE) : verification;
+            Objects.requireNonNull(verification, "成果验证结论不能为空");
         }
     }
 

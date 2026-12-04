@@ -12,15 +12,12 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * 跨模型思考/推理块的安全信封编解码：
  * <ul>
- *   <li>Anthropic 单块非空思考继续沿用 {@code text + \u001e + signature}（与历史 SQLite 记录兼容）；</li>
- *   <li>Anthropic 多块思考、空文本带签名思考或 {@code redacted_thinking} 编码为结构化块数组，杜绝签名拼接损坏或丢失；</li>
+ *   <li>Anthropic 思考与 {@code redacted_thinking} 统一编码为结构化块数组，杜绝签名拼接损坏或丢失；</li>
  *   <li>OpenAI Responses 推理项保留 {@code id}/{@code summary}/{@code encrypted_content} 供无状态多轮回放；</li>
- *   <li>{@link #displayText(String)} 始终剥离签名与加密密文，防止原始 {@code \u001e} 或密文泄露到界面或切换后的其他供应商。</li>
+ *   <li>{@link #displayText(String)} 始终剥离签名与加密密文，防止信封头或密文泄露到界面或切换后的其他供应商。</li>
  * </ul>
  */
 public final class ReasoningEnvelope {
-    /** 兼容既有单块 Anthropic 思考正文与签名的分隔符。 */
-    public static final String THINKING_SPLIT = "\u001e";
     static final String ANTHROPIC_BLOCKS_PREFIX = "\u001e[pilot:anthropic-blocks]";
     static final String OPENAI_REASONING_PREFIX = "\u001e[pilot:openai-reasoning]";
 
@@ -38,10 +35,6 @@ public final class ReasoningEnvelope {
         if (stored.startsWith(OPENAI_REASONING_PREFIX)) {
             return extractJsonText(stored.substring(OPENAI_REASONING_PREFIX.length()), true);
         }
-        int split = stored.indexOf(THINKING_SPLIT);
-        if (split >= 0) {
-            return stored.substring(0, split);
-        }
         return stored;
     }
 
@@ -50,71 +43,46 @@ public final class ReasoningEnvelope {
         if (blocks == null || blocks.isEmpty()) {
             return "";
         }
-        if (blocks.size() == 1) {
-            Map<String, Object> only = blocks.getFirst();
-            if ("thinking".equals(only.get("type"))) {
-                String text = only.get("thinking") == null ? "" : String.valueOf(only.get("thinking"));
-                String sig = only.get("signature") == null ? "" : String.valueOf(only.get("signature"));
-                if (!text.isEmpty() && !sig.isBlank() && !text.contains(THINKING_SPLIT)) {
-                    return text + THINKING_SPLIT + sig;
-                }
-            }
-        }
         return ANTHROPIC_BLOCKS_PREFIX + mapper.writeValueAsString(blocks);
     }
 
     /** 将保存的 Anthropic 思考数据解码为可直接回传的 content 块列表（跳过非 Anthropic 协议的数据）。 */
     public static List<Map<String, Object>> decodeAnthropicBlocks(ObjectMapper mapper, String stored) {
-        if (stored == null || stored.isEmpty() || stored.startsWith(OPENAI_REASONING_PREFIX)) {
+        if (stored == null || !stored.startsWith(ANTHROPIC_BLOCKS_PREFIX)) {
             return List.of();
         }
-        if (stored.startsWith(ANTHROPIC_BLOCKS_PREFIX)) {
-            String raw = stored.substring(ANTHROPIC_BLOCKS_PREFIX.length());
-            try {
-                JsonNode array = mapper.readTree(raw);
-                if (array == null || !array.isArray()) {
-                    return List.of();
-                }
-                List<Map<String, Object>> out = new ArrayList<>();
-                for (JsonNode item : array) {
-                    String type = ModelHttp.text(item.get("type"));
-                    if ("thinking".equals(type)) {
-                        String sig = ModelHttp.text(item.get("signature"));
-                        if (!sig.isBlank()) {
-                            Map<String, Object> block = new LinkedHashMap<>();
-                            block.put("type", "thinking");
-                            block.put("thinking", ModelHttp.text(item.get("thinking")));
-                            block.put("signature", sig);
-                            out.add(block);
-                        }
-                    } else if ("redacted_thinking".equals(type)) {
-                        String data = ModelHttp.text(item.get("data"));
-                        if (!data.isBlank()) {
-                            Map<String, Object> block = new LinkedHashMap<>();
-                            block.put("type", "redacted_thinking");
-                            block.put("data", data);
-                            out.add(block);
-                        }
-                    }
-                }
-                return List.copyOf(out);
-            } catch (RuntimeException ignored) {
+        String raw = stored.substring(ANTHROPIC_BLOCKS_PREFIX.length());
+        try {
+            JsonNode array = mapper.readTree(raw);
+            if (array == null || !array.isArray()) {
                 return List.of();
             }
-        }
-        int split = stored.indexOf(THINKING_SPLIT);
-        if (split < 0 || split == stored.length() - 1) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (JsonNode item : array) {
+                String type = ModelHttp.text(item.get("type"));
+                if ("thinking".equals(type)) {
+                    String sig = ModelHttp.text(item.get("signature"));
+                    if (!sig.isBlank()) {
+                        Map<String, Object> block = new LinkedHashMap<>();
+                        block.put("type", "thinking");
+                        block.put("thinking", ModelHttp.text(item.get("thinking")));
+                        block.put("signature", sig);
+                        out.add(block);
+                    }
+                } else if ("redacted_thinking".equals(type)) {
+                    String data = ModelHttp.text(item.get("data"));
+                    if (!data.isBlank()) {
+                        Map<String, Object> block = new LinkedHashMap<>();
+                        block.put("type", "redacted_thinking");
+                        block.put("data", data);
+                        out.add(block);
+                    }
+                }
+            }
+            return List.copyOf(out);
+        } catch (RuntimeException ignored) {
             return List.of();
         }
-        String sig = stored.substring(split + THINKING_SPLIT.length());
-        if (sig.isBlank()) {
-            return List.of();
-        }
-        Map<String, Object> block = new LinkedHashMap<>();
-        block.put("type", "thinking");
-        block.put("thinking", stored.substring(0, split));
-        block.put("signature", sig);
-        return List.of(block);
     }
 
     /** 将 OpenAI Responses 响应中的 reasoning 输出项列表编码保存，供后续轮次回放。 */

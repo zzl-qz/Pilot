@@ -53,7 +53,6 @@ public class LocalSearchRuntime implements SmartLifecycle {
     private static final Duration PYTHON_VERSION_CHECK_TIMEOUT = Duration.ofSeconds(15);
     private static final String SETTINGS_RESOURCE = "searxng/settings.yml";
     private static final String MANAGED_HEADER_PREFIX = "# pilot-managed-settings: v";
-    private static final String LEGACY_V1_HEADER = "# Pilot 写给本机 SearXNG 的配置。";
     private static final int MANAGED_SETTINGS_VERSION = 4;
     private static final String PID_FILE_NAME = "searxng.pid";
     private static final String WINDOWS_SHIM_RESOURCE = "searxng/pwd.py";
@@ -302,9 +301,6 @@ public class LocalSearchRuntime implements SmartLifecycle {
             return true;
         }
         String trimmed = firstLine.strip();
-        if (trimmed.startsWith(LEGACY_V1_HEADER)) {
-            return true;
-        }
         if (trimmed.startsWith(MANAGED_HEADER_PREFIX)) {
             String rawVersion = trimmed.substring(MANAGED_HEADER_PREFIX.length()).strip();
             try {

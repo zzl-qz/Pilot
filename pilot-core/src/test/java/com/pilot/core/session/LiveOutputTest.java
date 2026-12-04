@@ -34,7 +34,8 @@ class LiveOutputTest {
             service.preview(id, run, AssistantBlockPreview.reasoningDelta(run + ":0:0", 0, 1, "起点"));
             clock.set(start.plusSeconds(60));
             assertEquals(start, snapshot(service, id).reasoningStartedAt());
-            service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:1", 1, 1, "正文", AssistantBlockPhase.FINAL));
+            service.preview(id, run,
+                AssistantBlockPreview.textDelta(run + ":0:1", 1, 1, "正文", AssistantBlockPhase.FINAL));
             clock.set(start.plusSeconds(120));
             assertEquals(start.plusSeconds(60), snapshot(service, id).reasoningFinishedAt());
             service.publish(id, run,
@@ -152,8 +153,7 @@ class LiveOutputTest {
             service.preview(id, old, AssistantBlockPreview.resetBlock(old + ":0:0", 0, AssistantBlockKind.TEXT, 2));
             service.preview(id, old, AssistantBlockPreview.reasoningDelta(old + ":0:1", 1, 1, "旧推理"));
             service.preview(id, current, AssistantBlockPreview.textDelta(bCur, 0, 2, "文", null));
-            service.publish(id, current,
-                AssistantBlockEvent.settledText(bCur, 0, 3, "新文", AssistantBlockPhase.FINAL));
+            service.publish(id, current, AssistantBlockEvent.settledText(bCur, 0, 3, "新文", AssistantBlockPhase.FINAL));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
             while (events.stream().noneMatch(e -> e.type().equals("assistant.block")) && System.nanoTime() < deadline) {
                 Thread.sleep(5);

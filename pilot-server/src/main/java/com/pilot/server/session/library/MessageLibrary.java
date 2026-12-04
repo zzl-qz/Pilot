@@ -108,7 +108,7 @@ public class MessageLibrary {
                     q.setLong(2, sequence);
                     q.setString(3, b.title());
                     q.setString(4, b.preview());
-                    q.setString(5, Instant.now().toString());
+                    q.setString(5, SqliteStore.canonicalInstant(Instant.now()));
                     q.setString(6, blockId);
                 }, "保存书签失败");
         }
@@ -268,7 +268,6 @@ public class MessageLibrary {
         String projectFilter) {
         // MATCH 仅处理转义后的字面短语，避免用户的引号、星号或布尔词变成查询语法。
         boolean fts = term.codePointCount(0, term.length()) >= 3;
-        String createdAt = SqliteStore.normalizedInstantSql("e.created_at");
         String roleSql = roleFilter.equals("assistant") ? "AND e.type = 'assistant.block' "
             : roleFilter.equals("user") ? "AND e.type IN ('run.started','run.steered') " : "";
         String sql =
@@ -281,8 +280,8 @@ public class MessageLibrary {
                 + (fts ? "AND message_search MATCH ? " : "AND instr(lower(m.text),lower(?))>0 ")
                 + ((session != null && !session.isBlank()) ? "AND m.session_id=? " : "")
                 + (!projectFilter.isEmpty() ? "AND s.project_id=? " : "") + roleSql
-                + (saved ? "AND b.sequence IS NOT NULL " : "") + "ORDER BY " + createdAt
-                + " DESC,m.session_id,m.sequence DESC LIMIT 51 OFFSET ?";
+                + (saved ? "AND b.sequence IS NOT NULL " : "")
+                + "ORDER BY e.created_at DESC,m.session_id,m.sequence DESC LIMIT 51 OFFSET ?";
         return store.query(sql, q -> {
             int i = 1;
             q.setString(i++, fts ? '"' + term.replace("\"", "\"\"") + '"' : term);

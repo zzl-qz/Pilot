@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -18,89 +17,36 @@ class SqliteStoreMigrationTest {
     @TempDir
     Path dir;
 
-    /** 老库没有 project_id 等列时，必须先补列再建索引，否则启动直接失败。 */
     @Test
-    void addsProjectColumnsBeforeCreatingTheirIndex() throws Exception {
+    void initializesCompleteSchemaAndIndexesDirectly() throws Exception {
         Path db = dir.resolve("pilot.db");
-        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + db);
-            Statement statement = connection.createStatement()) {
-            statement.execute("""
-                CREATE TABLE sessions (
-                    id TEXT PRIMARY KEY,
-                    title TEXT NOT NULL,
-                    workspace TEXT,
-                    created_at TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    sequence INTEGER NOT NULL DEFAULT 0
-                )""");
-            statement.execute("INSERT INTO sessions VALUES " + "('s1','旧会话',NULL,'2026-01-01T00:00:00Z','DONE',0)");
-        }
-
         SqliteStore store = new SqliteStore(db);
 
         try (Connection connection = store.open(); Statement statement = connection.createStatement()) {
-            List<String> columns = new ArrayList<>();
-            try (ResultSet rows = statement.executeQuery("PRAGMA table_info(sessions)")) {
-                while (rows.next()) {
-                    columns.add(rows.getString("name"));
-                }
-            }
-            assertTrue(columns.containsAll(List.of("project_id", "is_blank", "archived", "parent_session_id")),
-                columns.toString());
+            List<String> sessionCols = columnNames(statement, "sessions");
+            assertTrue(sessionCols.containsAll(List.of("project_id", "is_blank", "archived", "parent_session_id",
+                "history_revision", "updated_at", "pinned", "unread", "title_manual")), sessionCols.toString());
 
-            boolean indexed = false;
+            List<String> messageCols = columnNames(statement, "conversation_messages");
+            assertTrue(messageCols.containsAll(List.of("attachments", "image_positions", "reasoning_content")),
+                messageCols.toString());
+
+            List<String> planCols = columnNames(statement, "plan_items");
+            assertTrue(planCols.contains("note"), planCols.toString());
+
+            List<String> indexes = new ArrayList<>();
             try (ResultSet rows = statement.executeQuery("PRAGMA index_list(sessions)")) {
                 while (rows.next()) {
-                    if ("idx_sessions_project".equals(rows.getString("name"))) {
-                        indexed = true;
-                    }
+                    indexes.add(rows.getString("name"));
                 }
             }
-            assertTrue(indexed, "idx_sessions_project 应该在补列之后创建成功");
+            assertTrue(indexes.containsAll(List.of("idx_sessions_project", "idx_sessions_parent",
+                "idx_sessions_activity", "idx_sessions_project_activity")), indexes.toString());
         }
     }
 
     @Test
-    void addsAttachmentColumnToLegacyConversationTable() throws Exception {
-        Path db = dir.resolve("legacy-conversation.db");
-        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + db);
-            Statement statement = connection.createStatement()) {
-            statement.execute("""
-                CREATE TABLE conversation_messages (
-                    session_id TEXT NOT NULL,
-                    seq INTEGER NOT NULL,
-                    role TEXT NOT NULL,
-                    content TEXT NOT NULL,
-                    tool_calls TEXT,
-                    tool_call_id TEXT,
-                    created_at TEXT NOT NULL,
-                    PRIMARY KEY (session_id, seq)
-                )""");
-            statement.execute(
-                "INSERT INTO conversation_messages VALUES " + "('s1',1,'user','看图',NULL,NULL,'2026-01-01T00:00:00Z')");
-        }
-
-        SqliteStore store = new SqliteStore(db);
-
-        try (Connection connection = store.open(); Statement statement = connection.createStatement()) {
-            List<String> columns = new ArrayList<>();
-            try (ResultSet rows = statement.executeQuery("PRAGMA table_info(conversation_messages)")) {
-                while (rows.next()) {
-                    columns.add(rows.getString("name"));
-                }
-            }
-            assertTrue(columns.contains("attachments"), columns.toString());
-            try (ResultSet rows = statement
-                .executeQuery("SELECT content, attachments FROM conversation_messages WHERE session_id='s1'")) {
-                assertTrue(rows.next());
-                assertTrue("看图".equals(rows.getString(1)));
-                assertTrue(rows.getString(2) == null, "旧消息附件列应保持 NULL");
-            }
-        }
-    }
-
-    @Test
-    void appliesConnectionPragmasAndRebuildSkipsMalformedJson() throws Exception {
+    void appliesConnectionPragmasAndIgnoresMalformedJsonInSearchTrigger() throws Exception {
         Path db = dir.resolve("connection-pragmas.db");
         SqliteStore store = new SqliteStore(db);
         try (Connection connection = store.open(); Statement statement = connection.createStatement()) {
@@ -117,18 +63,21 @@ class SqliteStoreMigrationTest {
                 assertEquals(2, rows.getInt(1));
             }
             statement.execute("INSERT INTO events(session_id,sequence,run_id,type,payload,created_at) "
-                + "VALUES('legacy',1,'run_legacy','user.message','not-json','2026-01-01T00:00:00Z')");
-            statement.execute("DELETE FROM schema_meta WHERE key='message_search_v1'");
-            statement.execute("DELETE FROM message_search");
+                + "VALUES('s1',1,'run_1','run.started','not-json','2026-01-01T00:00:00.000000000Z')");
+            try (ResultSet rows = statement.executeQuery("SELECT count(*) FROM message_search")) {
+                assertTrue(rows.next());
+                assertEquals(0, rows.getInt(1));
+            }
         }
+    }
 
-        new SqliteStore(db);
-
-        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + db);
-            Statement statement = connection.createStatement();
-            ResultSet rows = statement.executeQuery("SELECT count(*) FROM message_search")) {
-            assertTrue(rows.next());
-            assertEquals(0, rows.getInt(1));
+    private static List<String> columnNames(Statement statement, String table) throws Exception {
+        List<String> columns = new ArrayList<>();
+        try (ResultSet rows = statement.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (rows.next()) {
+                columns.add(rows.getString("name"));
+            }
         }
+        return columns;
     }
 }

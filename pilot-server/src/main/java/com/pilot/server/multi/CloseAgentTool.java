@@ -14,7 +14,8 @@ import com.pilot.kit.schema.Param;
  */
 public final class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
     public record Args(@Param(required = true, name = "agent_id", desc = "要中止或关闭的子代理 ID") String agentId,
-        @Param(required = false, name = "discard_worktree", desc = "是否同时丢弃该子代理尚未合入的 Worktree 分支（默认 false，保留有改动的分支供用户审阅）") boolean discardWorktree) {
+        @Param(required = false, name = "discard_worktree",
+            desc = "是否同时丢弃该子代理尚未合入的 Worktree 分支（默认 false，保留有改动的分支供用户审阅）") boolean discardWorktree) {
     }
 
     private final SubagentService service;

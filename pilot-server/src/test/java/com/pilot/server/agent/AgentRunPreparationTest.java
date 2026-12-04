@@ -66,8 +66,8 @@ class AgentRunPreparationTest {
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
-            taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
         List<Message> history = new ArrayList<>(List.of(Message.user("history")));
@@ -107,8 +107,8 @@ class AgentRunPreparationTest {
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
-            taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
         preparation.setProjects(projects);
@@ -141,8 +141,8 @@ class AgentRunPreparationTest {
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
-            taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
         preparation.setWorkspaceOverview(new WorkspaceOverviewService(new InMemorySessionRepository(),
@@ -179,15 +179,14 @@ class AgentRunPreparationTest {
         when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
         TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
         var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
-        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties,
-            taskControls, commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
             new InMemoryPlanRepository(), mapper,
             new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
 
         try {
-            AgentRunPreparation.PreparationInput planInput =
-                new AgentRunPreparation.PreparationInput(sessionId, "run_plan", "请修复并重构认证模块", null, false, List.of(),
-                    false, null, false, Set.of(), List.of("browser"));
+            AgentRunPreparation.PreparationInput planInput = new AgentRunPreparation.PreparationInput(sessionId,
+                "run_plan", "请修复并重构认证模块", null, false, List.of(), false, null, false, Set.of(), List.of("browser"));
             AgentRunPreparation.PreparedRun planPrepared = preparation.prepare(planInput, (items, explanation) -> {
             }, ignored -> {
             }, true);

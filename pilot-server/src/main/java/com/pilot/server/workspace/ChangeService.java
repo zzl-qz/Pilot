@@ -69,18 +69,13 @@ public class ChangeService {
      * @param countsKnown 行数是否可信；为 {@code false} 时 0 不是「没改」，界面应显示为未知
      */
     public record RunFileChange(String path, String status, int added, int removed, String diff, String note,
-        Boolean countsKnown) {
-        public RunFileChange {
-            // 旧快照没有这个字段，缺省按「可信」处理
-            countsKnown = !Boolean.FALSE.equals(countsKnown);
-        }
-
+        boolean countsKnown) {
         public RunFileChange(String path, String status, int added, int removed, String diff, String note) {
             this(path, status, added, removed, diff, note, true);
         }
 
         public RunFileChange(String path, String status, int added, int removed, String diff) {
-            this(path, status, added, removed, diff, null);
+            this(path, status, added, removed, diff, null, true);
         }
     }
 

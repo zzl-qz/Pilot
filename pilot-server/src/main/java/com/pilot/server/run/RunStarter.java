@@ -443,20 +443,7 @@ public interface RunStarter extends WorkspaceLockPort {
         return false;
     }
 
-    /**
-     * 编辑已发出的用户消息前，把对话记忆裁到这句之前。
-     *
-     * @param occurrence    这句原文在用户消息里是第几次出现，从 1 开始
-     * @param originalInput 改之前的原文，用来在记忆里定位
-     */
-    default void rewindBeforeUserInput(String sessionId, int occurrence, String originalInput) {
-    }
-
-    /**
-     * 优先按 {@code targetRunId} 的对话检查点精确恢复模型记忆（解决压缩后文本匹配失效），
-     * 检查点缺失时回退到 {@link #rewindBeforeUserInput}。
-     */
-    default void rewindToRun(String sessionId, String targetRunId, int fallbackOccurrence, String fallbackInput) {
-        rewindBeforeUserInput(sessionId, fallbackOccurrence, fallbackInput);
+    /** 按 {@code targetRunId} 的对话检查点精确恢复模型记忆与计划状态。 */
+    default void rewindToRun(String sessionId, String targetRunId) {
     }
 }

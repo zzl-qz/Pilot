@@ -1,7 +1,6 @@
 package com.pilot.server.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
@@ -45,8 +44,8 @@ class WorkspaceOverviewToolTest {
 
     @Test
     void missingWorkspaceReturnsAnErrorInsteadOfThrowing() throws IOException {
-        WorkspaceOverviewTool tool = new WorkspaceOverviewTool(
-            overviewService(new InMemorySessionRepository()), workspace.resolve("missing"));
+        WorkspaceOverviewTool tool =
+            new WorkspaceOverviewTool(overviewService(new InMemorySessionRepository()), workspace.resolve("missing"));
 
         assertTrue(tool.execute(Map.of()).startsWith("ERROR: "));
     }

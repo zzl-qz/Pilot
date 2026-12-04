@@ -10,8 +10,7 @@ import tools.jackson.databind.ObjectMapper;
 /** 提案本身不安装、不执行技能，审核入口只提供给用户。 */
 public final class ProposeSkillTool extends BoundTool<ProposeSkillTool.Args> {
     public record Args(@Param(required = true, desc = "技能名称") String name,
-        @Param(required = true, desc = "技能简介") String description,
-        @Param(required = true, desc = "技能正文") String body,
+        @Param(required = true, desc = "技能简介") String description, @Param(required = true, desc = "技能正文") String body,
         @Param(required = true, desc = "提炼依据") String evidence) {
     }
 

@@ -4,9 +4,8 @@ package com.pilot.core.coordination;
 public enum WorkspaceEventType {
     SESSION_STARTED("session.started"), SESSION_STOPPED("session.stopped"), RUN_STARTED("run.started"),
     RUN_FINISHED("run.finished"), FILE_CLAIMED("file.claimed"), FILE_RELEASED("file.released"),
-    COORDINATION_REQUESTED("coordination.requested"),
-    COORDINATION_UPDATED("coordination.updated"), COORDINATION_ALERT("coordination.alert"),
-    HANDOFF_CREATED("handoff.created"), HANDOFF_RESOLVED("handoff.resolved");
+    COORDINATION_REQUESTED("coordination.requested"), COORDINATION_UPDATED("coordination.updated"),
+    COORDINATION_ALERT("coordination.alert"), HANDOFF_CREATED("handoff.created"), HANDOFF_RESOLVED("handoff.resolved");
 
     private final String wireName;
 

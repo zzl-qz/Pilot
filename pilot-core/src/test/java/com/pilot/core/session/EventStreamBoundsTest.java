@@ -22,6 +22,7 @@ class EventStreamBoundsTest {
     private static AssistantBlockEvent textBlock(int seq, String text) {
         return AssistantBlockEvent.settledText("r:0:" + seq, seq, 1, text, AssistantBlockPhase.FINAL);
     }
+
     private SessionService service(long sendMillis) {
         return new SessionService(Clock.systemUTC(), new InMemorySessionRepository(),
             new EventStreamLimits(4096, 4096, 8192, 4, 2, 32, 1000, sendMillis, 5000, 1024));

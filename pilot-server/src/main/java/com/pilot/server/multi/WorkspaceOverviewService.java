@@ -46,8 +46,8 @@ public class WorkspaceOverviewService {
         this.worktrees = worktrees;
     }
 
-    public WorkspaceOverviewService(SessionRepository sessions, RunRegistry runs,
-        CommandTaskManager commands, ProjectRepository projects) {
+    public WorkspaceOverviewService(SessionRepository sessions, RunRegistry runs, CommandTaskManager commands,
+        ProjectRepository projects) {
         this.sessions = sessions;
         this.runs = runs;
         this.commands = commands;
@@ -99,8 +99,8 @@ public class WorkspaceOverviewService {
                 entry.commit(), entry.exists(), entry.changedFiles(), owner == null ? "" : owner.id(),
                 owner == null ? "" : owner.title(), owner == null);
         }).toList();
-        return new Overview(key, views, Instant.now(),
-            scope.directories().stream().map(Path::toString).toList(), scope.projectId(), activeLocks, worktreeViews);
+        return new Overview(key, views, Instant.now(), scope.directories().stream().map(Path::toString).toList(),
+            scope.projectId(), activeLocks, worktreeViews);
     }
 
     private List<WorkspaceLockView> activeLocks(List<Path> scopeDirs, Map<String, Session> sessionById) {
@@ -118,8 +118,7 @@ public class WorkspaceOverviewService {
         return List.copyOf(result);
     }
 
-    private SessionView view(Session session, List<CommandView> runningCommands,
-        GitWorktrees.Entry worktreeEntry) {
+    private SessionView view(Session session, List<CommandView> runningCommands, GitWorktrees.Entry worktreeEntry) {
         boolean running = runs.activeRun(session.id()).isPresent();
         String runMode = !running ? ""
             : runs.lockOfSession(session.id()).map(lock -> lock.readOnly() ? "plan" : "write").orElse("write");
@@ -158,12 +157,12 @@ public class WorkspaceOverviewService {
      * @param projectId               范围所属项目；没有项目时为 {@code null}
      */
     public record Overview(String workspace, List<SessionView> sessions, Instant generatedAt,
-        List<String> coordinationDirectories, String projectId,
-        List<WorkspaceLockView> activeLocks, List<WorktreeView> worktrees) {
+        List<String> coordinationDirectories, String projectId, List<WorkspaceLockView> activeLocks,
+        List<WorktreeView> worktrees) {
     }
 
-    public record SessionView(String sessionId, String title, boolean running,
-        List<CommandView> runningCommands, String runMode, String workspace, boolean worktree, String worktreeBranch) {
+    public record SessionView(String sessionId, String title, boolean running, List<CommandView> runningCommands,
+        String runMode, String workspace, boolean worktree, String worktreeBranch) {
     }
 
     /** 真实的运行期目录锁（写锁互斥 / plan 只读共享）。 */

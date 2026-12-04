@@ -21,9 +21,6 @@ import tools.jackson.databind.ObjectMapper;
 
 /** Anthropic Messages adapter with optional extended/adaptive thinking and provider-managed web tools. */
 public final class AnthropicMessagesModelClient implements ModelClient {
-    /** 思考正文和签名用这个分隔，只在当前用户轮次回传。 */
-    static final String THINKING_SPLIT = ReasoningEnvelope.THINKING_SPLIT;
-
     private static final Set<String> VALID_EFFORTS = Set.of("low", "medium", "high", "max");
     private static final int MIN_THINKING_BUDGET = 1024;
 

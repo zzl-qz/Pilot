@@ -235,21 +235,10 @@ class TaskControlServiceTest {
     }
 
     @Test
-    void unfinishedGoalStillCannotFinishAndOldDirectVerifiedIsNotTrusted() throws Exception {
+    void unfinishedGoalStillCannotFinish() {
         var task = tasks.start("session", "修改代码", List.of(), List.of());
         tasks.execution("session", task, new TaskControlService.Execution("GOAL", "", List.of(), List.of(), 1, 0,
             List.of(), "EXECUTING", "", 0, ""));
         assertEquals("INTERRUPTED", tasks.finish("session").status());
-        Path old = directory.resolve("tasks/legacy/current.json");
-        Files.createDirectories(old.getParent());
-        Files.writeString(old,
-            """
-                {"taskId":"old","originalGoal":"旧任务","constraints":[],"acceptance":[],"corrections":[],
-                 "status":"COMPLETED","execution":{"mode":"DIRECT","reason":"","criteria":[],"unknowns":[],
-                 "requests":1,"activeMillis":0,"evidence":[],"phase":"VERIFIED","gap":"","idleReviews":0,"progress":"","assessmentVersion":6}}
-                """);
-        assertEquals("UNVERIFIED", tasks.load("legacy").execution().phase());
-        assertEquals("COMPLETED", tasks.load("legacy").status(), "历史执行状态仍保留");
-        assertTrue(tasks.load("legacy").execution().gap().contains("旧版"));
     }
 }

@@ -287,14 +287,16 @@ class CacheWireTest {
         try {
             URI endpoint = URI.create("http://127.0.0.1:" + server.getAddress().getPort());
             var raw = anthropic(endpoint);
-            List<Message> history =
-                List.of(Message.system("main rules"), Message.user("第一问"),
-                    Message.assistant("", List.of(new ToolCall("c1", "read_file", Map.of("path", "A.java"))),
-                        "旧思考" + AnthropicMessagesModelClient.THINKING_SPLIT + "old-signature"),
-                    Message.tool("c1", "A"), Message.user("第二问"),
-                    Message.assistant("", List.of(new ToolCall("c2", "read_file", Map.of("path", "B.java"))),
-                        "新思考" + AnthropicMessagesModelClient.THINKING_SPLIT + "new-signature"),
-                    Message.tool("c2", "B"));
+            var encMapper = new JsonMapper();
+            List<Message> history = List.of(Message.system("main rules"), Message.user("第一问"),
+                Message.assistant("", List.of(new ToolCall("c1", "read_file", Map.of("path", "A.java"))),
+                    ReasoningEnvelope.encodeAnthropicBlocks(encMapper,
+                        List.of(Map.of("type", "thinking", "thinking", "旧思考", "signature", "old-signature")))),
+                Message.tool("c1", "A"), Message.user("第二问"),
+                Message.assistant("", List.of(new ToolCall("c2", "read_file", Map.of("path", "B.java"))),
+                    ReasoningEnvelope.encodeAnthropicBlocks(encMapper,
+                        List.of(Map.of("type", "thinking", "thinking", "新思考", "signature", "new-signature")))),
+                Message.tool("c2", "B"));
             raw.chat(history, List.of());
             raw.chat(append(history, Message.user("<system-reminder>\n状态变化\n</system-reminder>")), List.of());
 

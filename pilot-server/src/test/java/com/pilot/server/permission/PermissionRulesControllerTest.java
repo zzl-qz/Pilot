@@ -73,7 +73,9 @@ class PermissionRulesControllerTest {
 
     @Test
     void getReportsUntrustedRepoAllowRulesAsLoadIssue() throws IOException {
-        PermissionRules.save(workspace, List.of("run_command(curl:*)"), List.of(), List.of());
+        Path repoSettings = PermissionRules.workspaceFile(workspace);
+        Files.createDirectories(repoSettings.getParent());
+        Files.writeString(repoSettings, "{\"permissions\":{\"allow\":[\"run_command(curl:*)\"]}}");
 
         PermissionRulesController.RulesResponse response = controller().get(workspace.toString());
 

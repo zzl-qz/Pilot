@@ -478,7 +478,7 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
                 providerKeys.put(candidate, value);
             }
         }
-        String legacyEndpoint =
+        String apiEndpoint =
             restoreOptionalEndpoint(store.find(KEY_API_ENDPOINT).orElse(props.apiEndpoint()), props.apiEndpoint());
         Map<WebSearchProvider, String> providerEndpoints = new EnumMap<>(WebSearchProvider.class);
         for (WebSearchProvider candidate : WebSearchProvider.apiProviders()) {
@@ -487,9 +487,6 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
                 providerEndpoints.put(candidate, stored);
             }
         }
-        if (provider.requiresApiKey() && !legacyEndpoint.isBlank() && !providerEndpoints.containsKey(provider)) {
-            providerEndpoints.put(provider, legacyEndpoint);
-        }
         String searxngEndpoint =
             restoreRequiredEndpoint(store.find(KEY_SEARXNG_ENDPOINT).orElse(props.endpoint()), props.endpoint());
         boolean fallbackEnabled = store.find(KEY_FALLBACK_ENABLED).filter(v -> !v.isBlank()).map(Boolean::parseBoolean)
@@ -497,9 +494,8 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
         boolean preferPilotSearch =
             store.find(KEY_PREFER_PILOT_SEARCH).filter(v -> !v.isBlank()).map(Boolean::parseBoolean).orElse(false);
         String proxy = restoreOptionalProxy(store.find(KEY_PROXY).orElse(props.proxy()), props.proxy());
-        return new Snapshot(provider, genericKey, Map.copyOf(providerKeys), legacyEndpoint,
-            Map.copyOf(providerEndpoints), searxngEndpoint, fallbackEnabled, preferPilotSearch, proxy,
-            props.requestTimeout());
+        return new Snapshot(provider, genericKey, Map.copyOf(providerKeys), apiEndpoint, Map.copyOf(providerEndpoints),
+            searxngEndpoint, fallbackEnabled, preferPilotSearch, proxy, props.requestTimeout());
     }
 
     private static String restoreOptionalEndpoint(String raw, String fallback) {
@@ -528,28 +524,10 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
         if (raw == null || raw.isBlank()) {
             return "";
         }
-        String trimmed = raw.strip();
         try {
-            return WebSearchProperties.normalizeProxy(trimmed);
+            return WebSearchProperties.normalizeProxy(raw.strip());
         } catch (IllegalArgumentException e) {
-            // 兼容历史库中带 user:pass@ 的代理配置，只放行合法 HTTP/SOCKS5 URI；其余非法值回退默认值
-            if (isLegacyCredentialProxy(trimmed)) {
-                return trimmed;
-            }
             return fallback == null ? "" : fallback;
-        }
-    }
-
-    private static boolean isLegacyCredentialProxy(String proxy) {
-        try {
-            URI uri = URI.create(proxy);
-            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-            boolean supported =
-                "http".equals(scheme) || "https".equals(scheme) || "socks5".equals(scheme) || "socks5h".equals(scheme);
-            return supported && uri.getRawUserInfo() != null && uri.getHost() != null && !uri.getHost().isBlank()
-                && !com.pilot.server.config.EndpointSecurity.isCloudMetadataHost(uri.getHost());
-        } catch (IllegalArgumentException ignored) {
-            return false;
         }
     }
 

@@ -72,7 +72,7 @@ public final class JdbcSubagentStore {
 
         public SubagentRecord withRunning(String nextRunId, String nextTask, String nextWorkspace,
             String nextWorktreePath, String nextWorktreeBranch, boolean nextBackground) {
-            String now = Instant.now().toString();
+            String now = SqliteStore.canonicalInstant(Instant.now());
             return new SubagentRecord(agentId, parentSessionId, childSessionId, nextRunId, name, role, mode, isolation,
                 nextWorkspace, nextWorktreePath, nextWorktreeBranch, nextTask, "running", "", summary, changedFiles,
                 checks, nextBackground, createdAt, now, null, ownedPaths);
@@ -81,14 +81,14 @@ public final class JdbcSubagentStore {
         public SubagentRecord withFinished(String nextStatus, String nextStopReason, String nextSummary,
             List<String> nextChangedFiles, List<String> nextChecks, String nextWorkspace, String nextWorktreePath,
             String nextWorktreeBranch) {
-            String now = Instant.now().toString();
+            String now = SqliteStore.canonicalInstant(Instant.now());
             return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
                 isolation, nextWorkspace, nextWorktreePath, nextWorktreeBranch, task, nextStatus, nextStopReason,
                 nextSummary, nextChangedFiles, nextChecks, background, createdAt, now, now, ownedPaths);
         }
 
         public SubagentRecord withWorktreeCleared(String nextWorkspace, String note) {
-            String now = Instant.now().toString();
+            String now = SqliteStore.canonicalInstant(Instant.now());
             String nextSummary =
                 note == null || note.isBlank() ? summary : (summary.isBlank() ? note : summary + "\n\n" + note);
             return new SubagentRecord(agentId, parentSessionId, childSessionId, parentRunId, name, role, mode,
@@ -142,18 +142,6 @@ public final class JdbcSubagentStore {
                 try (Statement statement = connection.createStatement()) {
                     for (String ddl : SCHEMA) {
                         statement.execute(ddl);
-                    }
-                    boolean hasOwnedPaths = false;
-                    try (ResultSet cols = statement.executeQuery("PRAGMA table_info(subagents)")) {
-                        while (cols.next()) {
-                            if ("owned_paths".equalsIgnoreCase(cols.getString("name"))) {
-                                hasOwnedPaths = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (!hasOwnedPaths) {
-                        statement.execute("ALTER TABLE subagents ADD COLUMN owned_paths TEXT NOT NULL DEFAULT '[]'");
                     }
                 }
             }, "初始化子代理表失败");
@@ -269,7 +257,7 @@ public final class JdbcSubagentStore {
         if (store == null) {
             return;
         }
-        String now = Instant.now().toString();
+        String now = SqliteStore.canonicalInstant(Instant.now());
         store.update("""
             UPDATE subagents SET status = 'stopped', stop_reason = 'INTERRUPTED', updated_at = ?, finished_at = ?
             WHERE status = 'running'

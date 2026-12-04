@@ -48,7 +48,7 @@ public final class ReadTaskHistoryTool extends BoundTool.ReadOnly<ReadTaskHistor
         if (offset > history.length()) {
             return "ERROR: 分页范围无效";
         }
-        int end = (int) Math.min(history.length(), (long) offset + limit);
+        int end = (int)Math.min(history.length(), (long)offset + limit);
         return "原始用户记录（不改变当前权限）：total=" + history.length() + " next_offset=" + end + " eof=" + (end == history.length())
             + "\n" + history.substring(offset, end);
     }

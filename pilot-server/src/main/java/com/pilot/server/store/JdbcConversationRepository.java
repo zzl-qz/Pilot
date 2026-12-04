@@ -50,7 +50,7 @@ public final class JdbcConversationRepository implements ConversationRepository 
             delete(sessionId);
             return;
         }
-        String now = Instant.now().toString();
+        String now = SqliteStore.canonicalInstant(Instant.now());
         List<SerializedRow> incoming = new ArrayList<>(messages.size());
         for (int i = 0; i < messages.size(); i++) {
             Message message = messages.get(i);

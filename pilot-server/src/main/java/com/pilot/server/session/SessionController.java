@@ -443,19 +443,8 @@ public class SessionController {
         if (original == null) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "只能改你发出去的那一句");
         }
-        int occurrence = 0;
-        for (EventEnvelope event : events) {
-            if (event.sequence() > request.sequence()) {
-                break;
-            }
-            if (event.payload() instanceof RunStarted started && original.equals(started.input())) {
-                occurrence++;
-            }
-        }
         String content = request.content().strip();
-        String originalInput = original;
         String rewindRunId = targetRunId;
-        int originalOccurrence = occurrence;
         boolean rollbackCode = Boolean.TRUE.equals(request.rollbackCode());
         long historyRevision = sessions.historyRevision(id);
         String runId = claimRun(id);
@@ -464,7 +453,7 @@ public class SessionController {
                 rollbackRunsSince(id, request.sequence());
             }
             sessions.editHistory(id, request.sequence(), historyRevision,
-                () -> runStarter.rewindToRun(id, rewindRunId, originalOccurrence, originalInput));
+                () -> runStarter.rewindToRun(id, rewindRunId));
             sessions.publish(id, runId, new RunStarted(content));
             runStarter.start(id, runId, content);
         });

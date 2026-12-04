@@ -28,8 +28,8 @@ class PreviewBenchmarkTest {
                 String run = service.sendMessage(id, "开始").runId();
                 var parts = new CopyOnWriteArrayList<String>();
                 long began = System.nanoTime();
-                try (var sub = service.subscribe(id, 1,
-                    event -> parts.add(((AssistantBlockPreview)event.payload()).delta()))) {
+                try (var sub =
+                    service.subscribe(id, 1, event -> parts.add(((AssistantBlockPreview)event.payload()).delta()))) {
                     for (int i = 0; i < 1000; i++) {
                         service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:0", 0, i + 1, "中🙂", null));
                     }

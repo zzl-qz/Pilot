@@ -38,7 +38,7 @@ final class RunSnapshotDiff {
      * 之后磁盘再被改动或删除也不会把这一轮的改动变成 0。
      *
      * @param backups   写前备份目录
-     * @param completed 轮末另存的完成态副本目录；旧快照没有这个目录
+     * @param completed 轮末另存的完成态副本目录
      */
     static RunChangeReport capture(SnapshotMeta meta, Path backups, Path completed, Set<String> unavailable) {
         Path workspace = Path.of(meta.workspace());
@@ -114,8 +114,7 @@ final class RunSnapshotDiff {
     /**
      * 本轮完成时的文件文本。
      *
-     * <p>优先读轮末另存的副本：磁盘后来被外部改动、甚至文件被删掉，卡片仍然说明这一轮写了什么。
-     * 副本读不出来（旧快照根本没有副本、副本超过文本预览上限、副本已损坏）才退回当前磁盘。
+     * <p>优先读轮末另存的副本；超过备份上限未复制的大文件退回当前磁盘按哈希校验。
      */
     private static String completedText(Path entryRoot, Path completed, SnapshotEntry entry) throws IOException {
         Path kept = RunSnapshotService.storagePath(completed, entry);

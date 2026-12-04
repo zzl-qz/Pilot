@@ -12,10 +12,7 @@ public enum ExecutionPhase implements WireEnum {
     VERIFICATION_FAILED,
 
     // 目标任务核验后停下的原因，名字与 ReviewDecision 相同
-    WAIT, NEED_INPUT, BLOCKED, IMPOSSIBLE,
-
-    /** 旧版本写入的值，升级策略时会重新开始。 */
-    NO_PROGRESS;
+    WAIT, NEED_INPUT, BLOCKED, IMPOSSIBLE, NO_PROGRESS;
 
     /** 普通任务已经收尾：有检查结论，或明确记为未核验。 */
     public static boolean directFinished(String phase) {

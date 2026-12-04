@@ -80,8 +80,8 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
             }
         }
         for (ToolDefinition tool : tools == null ? List.<ToolDefinition>of() : tools) {
-            String category = tool.name().startsWith("mcp") ? "mcp"
-                : ToolNames.SPAWN_AGENT.equals(tool.name()) ? "agents" : "tools";
+            String category =
+                tool.name().startsWith("mcp") ? "mcp" : ToolNames.SPAWN_AGENT.equals(tool.name()) ? "agents" : "tools";
             add(totals, category,
                 tool.name() + tool.description() + JSON.writeValueAsString(CanonicalJson.ordered(tool.parameters())));
         }

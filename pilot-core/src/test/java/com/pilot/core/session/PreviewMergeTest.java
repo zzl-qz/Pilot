@@ -84,8 +84,8 @@ class PreviewMergeTest {
         String input = "🙂中🙂文🙂结尾";
         try (var subscription = service.subscribe(id, 1, events::add)) {
             service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:0", 0, 1, input, null));
-            await(() -> events.stream().map(e -> ((AssistantBlockPreview)e.payload()).delta()).reduce("", String::concat)
-                .equals(input));
+            await(() -> events.stream().map(e -> ((AssistantBlockPreview)e.payload()).delta())
+                .reduce("", String::concat).equals(input));
             for (var event : events) {
                 String text = ((AssistantBlockPreview)event.payload()).delta();
                 assertEquals(text, new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
