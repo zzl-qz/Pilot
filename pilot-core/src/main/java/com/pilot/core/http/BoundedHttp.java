@@ -19,6 +19,7 @@ import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
 import com.pilot.kit.provider.SseReader;
+import com.pilot.kit.util.Checks;
 
 /** 请求头和响应体共用一个截止时间；关闭、取消和超时都会释放底层连接。 */
 public final class BoundedHttp {
@@ -41,9 +42,7 @@ public final class BoundedHttp {
     public static Exchange open(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
         throws IOException, InterruptedException {
         Duration timeout = request.timeout().orElseThrow(() -> new IllegalArgumentException("请求必须设置总超时"));
-        if (idleTimeout.isNegative() || idleTimeout.isZero() || maxBytes <= 0) {
-            throw new IllegalArgumentException("空闲超时和响应大小上限必须为正数");
-        }
+        Checks.arg(!idleTimeout.isNegative() && !idleTimeout.isZero() && maxBytes > 0, "空闲超时和响应大小上限必须为正数");
         var exchange = new Exchange(idleTimeout.toNanos(), maxBytes);
         try {
             exchange.start(client, request, timeout);
@@ -182,12 +181,8 @@ public final class BoundedHttp {
         }
 
         private synchronized void checkFailure() throws IOException {
-            if (failure != null) {
-                throw failure;
-            }
-            if (closed) {
-                throw new IOException("HTTP 请求已关闭");
-            }
+            Checks.rejectIf(failure != null, () -> failure);
+            Checks.rejectIf(closed, () -> new IOException("HTTP 请求已关闭"));
         }
 
         private synchronized void progress() {

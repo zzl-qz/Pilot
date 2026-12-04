@@ -9,6 +9,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 工作区路径校验：把模型给出的路径规范化为工作区内的绝对路径。
  *
@@ -53,9 +55,7 @@ public final class PathValidator {
     private PathValidator(Path root, List<Path> extraRoots, AgentScope scope, WriteGuard writeGuard) {
         Objects.requireNonNull(root, "root must not be null");
         Path absolute = root.toAbsolutePath().normalize();
-        if (!Files.isDirectory(absolute)) {
-            throw new IllegalArgumentException("workspace root is not a directory: " + absolute);
-        }
+        Checks.arg(Files.isDirectory(absolute), () -> "workspace root is not a directory: " + absolute);
         try {
             this.root = absolute.toRealPath();
         } catch (IOException e) {
@@ -114,9 +114,8 @@ public final class PathValidator {
     public Path resolve(String rawPath) {
         ParsedCandidate candidate = parseCandidate(rawPath);
         Path resolved = canonical(candidate.path(), candidate.value());
-        if (!resolved.startsWith(boundFor(resolved))) {
-            throw new WorkspaceViolationException("路径超出工作区: " + candidate.value());
-        }
+        Checks.that(resolved.startsWith(boundFor(resolved)),
+            () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
         // 额外目录的展示形式是绝对路径，子 Agent 白名单里没有它，等于继续对子 Agent 关闭。
         enforceScope(resolved);
         return resolved;
@@ -141,9 +140,8 @@ public final class PathValidator {
         }
         Path realParent = canonical(parent, candidate.value());
         Path leafPath = realParent.resolve(leaf).normalize();
-        if (!realParent.startsWith(boundFor(realParent)) || !leafPath.startsWith(boundFor(leafPath))) {
-            throw new WorkspaceViolationException("路径超出工作区: " + candidate.value());
-        }
+        Checks.that(realParent.startsWith(boundFor(realParent)) && leafPath.startsWith(boundFor(leafPath)),
+            () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
         enforceScope(leafPath);
         return checkWritable(leafPath);
     }
@@ -152,10 +150,7 @@ public final class PathValidator {
     }
 
     private ParsedCandidate parseCandidate(String rawPath) {
-        if (rawPath == null || rawPath.isBlank()) {
-            throw new IllegalArgumentException("path must not be blank");
-        }
-        String value = rawPath.strip();
+        String value = Checks.notBlank(rawPath, "path must not be blank");
         Path given;
         try {
             given = root.getFileSystem().getPath(value);
@@ -167,9 +162,8 @@ public final class PathValidator {
 
     private void enforceScope(Path resolved) {
         String relative = display(resolved);
-        if (scope != null && !".".equals(relative) && !scope.allowsPath(relative)) {
-            throw new WorkspaceViolationException(scope.denialHint(relative));
-        }
+        Checks.rejectIf(scope != null && !".".equals(relative) && !scope.allowsPath(relative),
+            () -> new WorkspaceViolationException(scope.denialHint(relative)));
     }
 
     private Path checkWritable(Path resolved) {
@@ -178,15 +172,13 @@ public final class PathValidator {
             Path relative = owningBound.relativize(resolved);
             for (int i = 0; i < relative.getNameCount(); i++) {
                 String segment = relative.getName(i).toString();
-                if (segment.equalsIgnoreCase(".git") || segment.equalsIgnoreCase(".pilot")) {
-                    throw new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录");
-                }
+                Checks.rejectIf(segment.equalsIgnoreCase(".git") || segment.equalsIgnoreCase(".pilot"),
+                    () -> new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录"));
             }
         }
         String relative = display(resolved);
-        if (scope != null && !".".equals(relative) && !scope.allowsWritePath(relative)) {
-            throw new WorkspaceViolationException(scope.writeDenialHint(relative));
-        }
+        Checks.rejectIf(scope != null && !".".equals(relative) && !scope.allowsWritePath(relative),
+            () -> new WorkspaceViolationException(scope.writeDenialHint(relative)));
         if (writeGuard != null) {
             writeGuard.checkWrite(resolved);
         }
@@ -221,9 +213,7 @@ public final class PathValidator {
         while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
             existing = existing.getParent();
         }
-        if (existing == null) {
-            throw new WorkspaceViolationException("无法验证工作区路径: " + value);
-        }
+        Checks.notNull(existing, () -> new WorkspaceViolationException("无法验证工作区路径: " + value));
         try {
             return existing.toRealPath().resolve(existing.relativize(candidate)).normalize();
         } catch (IOException e) {

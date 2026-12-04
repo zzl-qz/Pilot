@@ -24,6 +24,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
@@ -119,10 +120,7 @@ public final class PermissionRules {
      */
     private static void save(Path workspace, List<String> allow, List<String> deny, List<String> ask)
         throws IOException {
-        Path file = workspaceFile(workspace);
-        if (file == null) {
-            throw new IOException("没有工作区，无法保存权限规则");
-        }
+        Path file = Checks.notNull(workspaceFile(workspace), () -> new IOException("没有工作区，无法保存权限规则"));
         Map<String, Object> root = readJsonObject(file);
         Map<String, Object> permissions = new LinkedHashMap<>();
         putRules(permissions, "deny", deny);
@@ -153,13 +151,8 @@ public final class PermissionRules {
     }
 
     public static void saveTrustedWorkspaceAllow(Path userDir, Path workspace, List<String> allow) throws IOException {
-        if (workspace == null) {
-            throw new IOException("没有工作区，无法保存放行规则");
-        }
-        Path file = workspaceAllowFile(userDir);
-        if (file == null) {
-            throw new IOException("缺少用户配置目录，无法保存放行规则");
-        }
+        Checks.notNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
+        Path file = Checks.notNull(workspaceAllowFile(userDir), () -> new IOException("缺少用户配置目录，无法保存放行规则"));
         String key = workspaceKey(workspace);
         List<String> cleaned = cleanRuleStrings(allow);
         synchronized (TRUSTED_ALLOW_LOCK) {
@@ -181,13 +174,8 @@ public final class PermissionRules {
 
     public static List<String> appendTrustedWorkspaceAllow(Path userDir, Path workspace, String rule)
         throws IOException {
-        if (workspace == null) {
-            throw new IOException("没有工作区，无法保存放行规则");
-        }
-        Path file = workspaceAllowFile(userDir);
-        if (file == null) {
-            throw new IOException("缺少用户配置目录，无法保存放行规则");
-        }
+        Checks.notNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
+        Path file = Checks.notNull(workspaceAllowFile(userDir), () -> new IOException("缺少用户配置目录，无法保存放行规则"));
         String cleanedRule = rule == null ? "" : rule.strip();
         String key = workspaceKey(workspace);
         synchronized (TRUSTED_ALLOW_LOCK) {

@@ -22,6 +22,7 @@ import java.util.stream.Collectors;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ContextComposition.Source;
+import com.pilot.kit.util.Checks;
 
 /**
  * 提示词仓库：喂给模型的指令性文本放在 {@code prompts/} 目录里维护，Java 代码只引用名字。
@@ -176,10 +177,9 @@ public final class PromptLibrary {
         StringBuilder out = new StringBuilder(template.length() + 64);
         while (matcher.find()) {
             String key = matcher.group(1);
-            String value = variables == null ? null : variables.get(key);
-            if (value == null) {
-                throw new IllegalArgumentException("提示词 " + name + " 引用了未提供的变量 {{" + key + "}}；已提供：" + keys(variables));
-            }
+            String value =
+                Checks.notNull(variables == null ? null : variables.get(key), () -> new IllegalArgumentException(
+                    "提示词 " + name + " 引用了未提供的变量 {{" + key + "}}；已提供：" + keys(variables)));
             matcher.appendReplacement(out, Matcher.quoteReplacement(value));
         }
         matcher.appendTail(out);
@@ -205,9 +205,7 @@ public final class PromptLibrary {
                 break;
             }
         }
-        if (end < 0) {
-            throw new IllegalArgumentException("提示词 " + name + " 的 frontmatter 缺少结束分隔符 ---");
-        }
+        Checks.arg(end >= 0, () -> "提示词 " + name + " 的 frontmatter 缺少结束分隔符 ---");
         Set<String> requires = new LinkedHashSet<>();
         for (int i = 1; i < end; i++) {
             String line = lines.get(i).strip();
@@ -215,14 +213,10 @@ public final class PromptLibrary {
                 continue;
             }
             int colon = line.indexOf(':');
-            if (colon < 0) {
-                throw new IllegalArgumentException("提示词 " + name + " 的 frontmatter 行无法解析：" + line);
-            }
+            Checks.arg(colon >= 0, () -> "提示词 " + name + " 的 frontmatter 行无法解析：" + line);
             String key = line.substring(0, colon).strip();
             String value = line.substring(colon + 1).strip();
-            if (!"requires".equals(key)) {
-                throw new IllegalArgumentException("提示词 " + name + " 的 frontmatter 不支持的键：" + key + "（只支持 requires）");
-            }
+            Checks.arg("requires".equals(key), () -> "提示词 " + name + " 的 frontmatter 不支持的键：" + key + "（只支持 requires）");
             requires.addAll(toolList(value));
         }
         String body = String.join("\n", lines.subList(end + 1, lines.size()));
@@ -232,10 +226,9 @@ public final class PromptLibrary {
     /** {@code [a, b]} / {@code a, b} / {@code a} 三种写法统一成工具名列表。 */
     private static List<String> toolList(String value) {
         String list = value.strip();
-        if (list.startsWith("[") && list.endsWith("]")) {
+        Checks.arg(list.startsWith("[") == list.endsWith("]"), () -> "frontmatter requires 列表括号不成对：" + value);
+        if (list.startsWith("[")) {
             list = list.substring(1, list.length() - 1);
-        } else if (list.startsWith("[") != list.endsWith("]")) {
-            throw new IllegalArgumentException("frontmatter requires 列表括号不成对：" + value);
         }
         return Arrays.stream(list.split("[,，]")).map(String::strip).filter(item -> !item.isEmpty()).toList();
     }
@@ -284,21 +277,15 @@ public final class PromptLibrary {
     }
 
     private static void requireValidName(String name) {
-        if (name == null || name.isBlank()) {
-            throw new IllegalArgumentException("提示词名字不能为空");
-        }
-        if (name.contains("..") || name.startsWith("/") || name.startsWith("\\")) {
-            throw new IllegalArgumentException("非法的提示词名字：" + name);
-        }
+        Checks.notBlank(name, "提示词名字不能为空");
+        Checks.arg(!name.contains("..") && !name.startsWith("/") && !name.startsWith("\\"), () -> "非法的提示词名字：" + name);
     }
 
     private String readClasspath(String name) {
         String resource = CLASSPATH_ROOT + name + SUFFIX;
         try (InputStream in = PromptLibrary.class.getClassLoader().getResourceAsStream(resource)) {
-            if (in == null) {
-                throw new IllegalStateException(
-                    "找不到提示词资源 " + resource + "；确认它位于 pilot-core/src/main/resources/prompts 并且已打包");
-            }
+            Checks.state(in != null,
+                () -> "找不到提示词资源 " + resource + "；确认它位于 pilot-core/src/main/resources/prompts 并且已打包");
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException("读取提示词资源失败：" + resource, e);
@@ -322,9 +309,8 @@ public final class PromptLibrary {
             return null;
         }
         Path dir = Path.of(configured.strip()).toAbsolutePath().normalize();
-        if (!Files.isDirectory(dir)) {
-            throw new IllegalStateException("提示词目录不存在：" + dir + "（来自系统属性 " + DIR_PROPERTY + " 或环境变量 " + DIR_ENV + "）");
-        }
+        Checks.state(Files.isDirectory(dir),
+            () -> "提示词目录不存在：" + dir + "（来自系统属性 " + DIR_PROPERTY + " 或环境变量 " + DIR_ENV + "）");
         return dir;
     }
 }

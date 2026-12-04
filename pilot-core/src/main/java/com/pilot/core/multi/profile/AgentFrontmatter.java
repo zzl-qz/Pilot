@@ -16,6 +16,8 @@ import org.yaml.snakeyaml.nodes.Tag;
 import org.yaml.snakeyaml.representer.Representer;
 import org.yaml.snakeyaml.resolver.Resolver;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 代理定义文件 {@code <name>.md} 头部 YAML frontmatter 解析器。
  *
@@ -55,9 +57,7 @@ final class AgentFrontmatter {
             normalized = normalized.substring(1);
         }
         List<String> lines = normalized.lines().toList();
-        if (lines.isEmpty() || !"---".equals(lines.getFirst().strip())) {
-            throw new IllegalArgumentException("代理定义必须以 --- 开头声明 frontmatter");
-        }
+        Checks.arg(!lines.isEmpty() && "---".equals(lines.getFirst().strip()), "代理定义必须以 --- 开头声明 frontmatter");
         int end = -1;
         for (int i = 1; i < lines.size(); i++) {
             if ("---".equals(lines.get(i).strip())) {
@@ -65,35 +65,21 @@ final class AgentFrontmatter {
                 break;
             }
         }
-        if (end < 0) {
-            throw new IllegalArgumentException("frontmatter 缺少结束分隔符 ---");
-        }
+        Checks.arg(end >= 0, "frontmatter 缺少结束分隔符 ---");
         String header = preprocessHeader(lines.subList(1, end));
-        if (header.length() > MAX_HEADER_CHARS) {
-            throw new IllegalArgumentException("frontmatter 超过 " + MAX_HEADER_CHARS + " 字符上限");
-        }
+        Checks.arg(header.length() <= MAX_HEADER_CHARS, "frontmatter 超过 " + MAX_HEADER_CHARS + " 字符上限");
         Map<?, ?> values = parseYamlMap(header);
         for (Object rawKey : values.keySet()) {
             String key = String.valueOf(rawKey);
-            if (!KEYS.contains(key)) {
-                throw new IllegalArgumentException("不支持的键：" + key + "（只支持 " + String.join(" / ", KEYS) + "）");
-            }
+            Checks.arg(KEYS.contains(key), () -> "不支持的键：" + key + "（只支持 " + String.join(" / ", KEYS) + "）");
         }
         String name = stringValue(values, "name");
-        if (values.containsKey("name") && (name == null || name.isEmpty())) {
-            throw new IllegalArgumentException("name 为空（以文件名为准，可不写）");
-        }
+        Checks.arg(!values.containsKey("name") || (name != null && !name.isEmpty()), "name 为空（以文件名为准，可不写）");
         String description = stringValue(values, "description");
-        if (!values.containsKey("description")) {
-            throw new IllegalArgumentException("缺少 description（必填）");
-        }
-        if (description == null || description.isEmpty()) {
-            throw new IllegalArgumentException("description 必填：模型靠它判断何时引用该代理");
-        }
-        if (description.length() > MAX_DESCRIPTION_CHARS) {
-            throw new IllegalArgumentException(
-                "description 超过 " + MAX_DESCRIPTION_CHARS + " 字符上限（当前 " + description.length() + "）");
-        }
+        Checks.arg(values.containsKey("description"), "缺少 description（必填）");
+        Checks.arg(description != null && !description.isEmpty(), "description 必填：模型靠它判断何时引用该代理");
+        Checks.arg(description.length() <= MAX_DESCRIPTION_CHARS,
+            () -> "description 超过 " + MAX_DESCRIPTION_CHARS + " 字符上限（当前 " + description.length() + "）");
         List<String> tools = listValue(values.get("tools"), "tools");
         List<String> files = listValue(values.get("files"), "files");
         List<String> denyFiles = listValue(values.get("deny-files"), "deny-files");
@@ -331,9 +317,7 @@ final class AgentFrontmatter {
         } else {
             throw new IllegalArgumentException(key + " 必须是列表或逗号分隔文本");
         }
-        if (items.stream().distinct().count() != items.size()) {
-            throw new IllegalArgumentException(key + " 存在重复项：" + raw);
-        }
+        Checks.arg(items.stream().distinct().count() == items.size(), () -> key + " 存在重复项：" + raw);
         return List.copyOf(items);
     }
 
@@ -383,9 +367,7 @@ final class AgentFrontmatter {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
         }
-        if (parsed < 2 || parsed > 60) {
-            throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
-        }
+        Checks.arg(parsed >= 2 && parsed <= 60, () -> "max-steps 必须是 2 到 60 之间的整数：" + raw);
         return parsed;
     }
 }
