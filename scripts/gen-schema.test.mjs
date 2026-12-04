@@ -93,3 +93,23 @@ test('type mappers handle nested generics consistently', () => {
     items: { type: 'string' },
   });
 });
+
+test('P5 multi-language outputs (OpenAPI, Mobile Kotlin, TS SDK, Python SDK) are coherent', () => {
+  const outputs = generateAll(REPO_ROOT);
+  const openapi = JSON.parse(outputs['schema/openapi.json']);
+  assert.equal(openapi.openapi, '3.1.0');
+  assert.ok(Object.keys(openapi.paths).length >= 200);
+  assert.ok(openapi.paths['/api/rpc']?.post);
+
+  const kotlin = outputs['pilot-mobile/transport/src/main/kotlin/com/pilot/mobile/transport/generated/WireTypes.generated.kt'];
+  assert.match(kotlin, /const val ASSISTANT_BLOCK: String = "assistant\.block"/);
+  assert.match(kotlin, /data class WireRpcRequest/);
+
+  const tsSdk = outputs['sdk/ts/pilot-client.generated.ts'];
+  assert.match(tsSdk, /export class PilotClient/);
+  assert.match(tsSdk, /'assistant\.block'/);
+
+  const pySdk = outputs['sdk/python/pilot_client_generated.py'];
+  assert.match(pySdk, /class PilotClient:/);
+  assert.match(pySdk, /"ASSISTANT_BLOCK": "assistant\.block"/);
+});

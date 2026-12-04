@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { generateMobileKotlin, generateOpenApiJson, generatePythonSdk, generateTsSdk } from './gen-schema-sdks.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -704,11 +705,17 @@ export function generateAll(repoRoot = REPO_ROOT) {
   const index = buildLookupIndex(repoRoot, manifest.types);
   const events = parseEventTypes(repoRoot);
 
+  const eventsJsonSchema = generateEventsJsonSchema(events, manifest, index);
   return {
     'pilot-web/frontend/src/types/generated/server.generated.ts': generateServerTs(manifest, index),
     'pilot-web/frontend/src/types/generated/events.generated.ts': generateEventsTs(events),
     'pilot-web/frontend/src/types/generated/tools.generated.ts': generateToolsTs(repoRoot, index.allJavaFiles),
-    'schema/events.schema.json': generateEventsJsonSchema(events, manifest, index),
+    'schema/events.schema.json': eventsJsonSchema,
+    'schema/openapi.json': generateOpenApiJson(repoRoot, index.allJavaFiles, eventsJsonSchema),
+    'pilot-mobile/transport/src/main/kotlin/com/pilot/mobile/transport/generated/WireTypes.generated.kt':
+      generateMobileKotlin(events),
+    'sdk/ts/pilot-client.generated.ts': generateTsSdk(events),
+    'sdk/python/pilot_client_generated.py': generatePythonSdk(events),
   };
 }
 

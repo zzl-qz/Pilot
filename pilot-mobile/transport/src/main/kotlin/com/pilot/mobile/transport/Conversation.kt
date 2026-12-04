@@ -1,5 +1,6 @@
 package com.pilot.mobile.transport
 
+import com.pilot.mobile.transport.generated.WireAssistantBlockValues
 import kotlinx.serialization.json.*
 import java.io.ByteArrayOutputStream
 
@@ -75,7 +76,7 @@ class Conversation(private val maxRows: Int = 300) {
     private val abortedBlockIds = linkedSetOf<String>()
     private val nativeBlockRuns = linkedSetOf<String>()
     private val legacyDeltaKeysByRun = mutableMapOf<String, MutableList<String>>()
-    private val supportedKinds = setOf("text", "reasoning", "tool")
+    private val supportedKinds = WireAssistantBlockValues.SUPPORTED_KINDS
     private var preview = ""
     private var thinking = ""
     private var previewId = ""
