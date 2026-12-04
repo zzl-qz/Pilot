@@ -85,10 +85,13 @@ fun TaskDetail(state: MobileState, model: PilotViewModel) {
                     Surface(Modifier.padding(start = 24.dp), shape = RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh) {
                         SelectionContainer { Text(row.text, Modifier.padding(horizontal = 16.dp, vertical = 12.dp), style = MaterialTheme.typography.bodyLarge) }
                     }
-                } else if (row.role == "thinking") ThinkingRow(row.text)
+                } else if (row.role == "thinking") ThinkingRow(row.text, !row.settled)
                 else if (row.role == "activity") Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     Icon(Icons.Outlined.Terminal, null, Modifier.padding(top = 2.dp).size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                     SelectionContainer { Text(row.text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                } else if (row.phase == "commentary") Column(Modifier.fillMaxWidth().padding(start = 10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("执行说明", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    MessageBody(row.text)
                 } else Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         PilotMark(Modifier.size(18.dp)); Text("Pilot", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -124,11 +127,11 @@ fun TaskDetail(state: MobileState, model: PilotViewModel) {
 }
 
 @Composable
-private fun ThinkingRow(text: String) {
+private fun ThinkingRow(text: String, live: Boolean = true) {
     var open by rememberSaveable { mutableStateOf(false) }
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         TextButton(onClick = { open = !open }, contentPadding = PaddingValues(0.dp)) {
-            Text(if (open) "收起思考" else "正在思考")
+            Text(if (open) "收起思考" else if (live) "正在思考" else "已思考")
         }
         SelectionContainer {
             Text(text, maxLines = if (open) 12 else 3, overflow = TextOverflow.Ellipsis,
