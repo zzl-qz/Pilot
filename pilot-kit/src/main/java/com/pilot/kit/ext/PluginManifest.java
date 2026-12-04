@@ -9,6 +9,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
 import tools.jackson.databind.ObjectMapper;
 
 /**
@@ -21,26 +24,20 @@ public record PluginManifest(String id, String version, List<String> command, Li
     public static final int MAX_TIMEOUT_SECONDS = 120;
 
     public PluginManifest {
-        id = id == null ? "" : id.strip();
-        version = version == null || version.isBlank() ? "0.1.0" : version.strip();
-        command = command == null ? List.of() : List.copyOf(command);
-        requires = requires == null ? List.of() : List.copyOf(requires);
-        permissions = permissions == null ? List.of() : List.copyOf(permissions);
-        env = env == null ? Map.of() : Map.copyOf(env);
+        id = Copies.trimmed(id);
+        version = Copies.trimmedOr(version, "0.1.0");
+        command = Copies.list(command);
+        requires = Copies.list(requires);
+        permissions = Copies.list(permissions);
+        env = Copies.map(env);
         timeoutSeconds = timeoutSeconds <= 0 ? DEFAULT_TIMEOUT_SECONDS : Math.min(MAX_TIMEOUT_SECONDS, timeoutSeconds);
-        if (!VALID_ID.matcher(id).matches()) {
-            throw new IllegalArgumentException("插件 id 非法（仅允许小写字母、数字、点、短横线、下划线）：" + id);
-        }
-        if (command.isEmpty() || command.getFirst() == null || command.getFirst().isBlank()) {
-            throw new IllegalArgumentException("插件 " + id + " 必须提供非空启动命令 command");
-        }
+        Checks.arg(VALID_ID.matcher(id).matches(), "插件 id 非法（仅允许小写字母、数字、点、短横线、下划线）：" + id);
+        Checks.arg(!command.isEmpty() && !command.getFirst().isBlank(), "插件 " + id + " 必须提供非空启动命令 command");
     }
 
     /** 从插件目录中的 {@code manifest.json} 加载清单，并把 {@code ${pluginDir}} 占位符替换为真实目录路径。 */
     public static PluginManifest load(ObjectMapper mapper, Path manifestPath) throws IOException {
-        if (!Files.isRegularFile(manifestPath)) {
-            throw new IOException("插件清单不存在：" + manifestPath);
-        }
+        Checks.that(Files.isRegularFile(manifestPath), () -> new IOException("插件清单不存在：" + manifestPath));
         Path pluginDir = manifestPath.toAbsolutePath().normalize().getParent();
         PluginManifest raw = mapper.readValue(Files.readString(manifestPath), PluginManifest.class);
         List<String> resolvedCmd = new ArrayList<>(raw.command().size());

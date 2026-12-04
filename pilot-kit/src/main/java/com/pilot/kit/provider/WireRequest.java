@@ -5,6 +5,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 协议无关的模型请求载体（P3），供 {@link WireAdapter} 编码为各厂商具体线格式。
  */
@@ -21,8 +23,7 @@ public record WireRequest(String model, List<WireMessage> messages, List<WireToo
         }
 
         public static WireMessage assistant(String content, List<WireToolCall> toolCalls) {
-            return new WireMessage("assistant", content, toolCalls == null ? List.of() : List.copyOf(toolCalls), null,
-                "");
+            return new WireMessage("assistant", content, Copies.list(toolCalls), null, "");
         }
     }
 
@@ -33,11 +34,11 @@ public record WireRequest(String model, List<WireMessage> messages, List<WireToo
     }
 
     public WireRequest {
-        messages = messages == null ? List.of() : List.copyOf(messages);
-        tools = tools == null ? List.of() : List.copyOf(tools);
+        messages = Copies.list(messages);
+        tools = Copies.list(tools);
         timeout = timeout == null ? Duration.ofSeconds(90) : timeout;
         idleTimeout = idleTimeout == null ? timeout : idleTimeout;
-        attributes = attributes == null ? Map.of() : Map.copyOf(attributes);
+        attributes = Copies.map(attributes);
     }
 
     public WireRequest withAttribute(String key, Object value) {

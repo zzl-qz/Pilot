@@ -15,6 +15,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.RpcResponse;
 
 import tools.jackson.databind.ObjectMapper;
@@ -44,7 +46,7 @@ public final class PluginHost implements AutoCloseable {
         Set<String> allowedPermissions) {
         this.mapper = Objects.requireNonNull(mapper, "mapper must not be null");
         this.contractValidator = contractValidator == null ? req -> null : contractValidator;
-        this.allowedPermissions = allowedPermissions == null ? Set.of() : Set.copyOf(allowedPermissions);
+        this.allowedPermissions = Copies.set(allowedPermissions);
     }
 
     /** 从 manifest.json 加载插件并完成 {@code plugin.describe} 握手。 */
@@ -57,21 +59,17 @@ public final class PluginHost implements AutoCloseable {
     public LoadedPlugin load(PluginManifest manifest, Path workdir) throws IOException {
         Objects.requireNonNull(manifest, "manifest must not be null");
         String contractError = contractValidator.apply(manifest.requires());
-        if (contractError != null && !contractError.isBlank()) {
-            throw new IllegalStateException("插件 " + manifest.id() + " 契约不兼容：" + contractError);
-        }
+        Checks.state(contractError == null || contractError.isBlank(),
+            () -> "插件 " + manifest.id() + " 契约不兼容：" + contractError);
         for (String perm : manifest.permissions()) {
-            if (!allowedPermissions.contains(perm)) {
-                throw new SecurityException("插件 " + manifest.id() + " 请求了未授权权限：" + perm);
-            }
+            Checks.that(allowedPermissions.contains(perm),
+                () -> new SecurityException("插件 " + manifest.id() + " 请求了未授权权限：" + perm));
         }
         PluginProcess proc = PluginProcess.start(manifest, workdir, mapper);
         try {
             RpcResponse described =
                 proc.call("plugin.describe", Map.of(), Duration.ofSeconds(manifest.timeoutSeconds()));
-            if (described.isError()) {
-                throw new IllegalStateException("插件 " + manifest.id() + " 握手失败：" + described.error().message());
-            }
+            Checks.state(!described.isError(), () -> "插件 " + manifest.id() + " 握手失败：" + described.error().message());
             List<PluginToolSpec> tools = parseTools(manifest.id(), described.result());
             LoadedPlugin instance = new LoadedPlugin(manifest, List.copyOf(tools), proc);
             LoadedPlugin previous = loaded.put(manifest.id(), instance);
@@ -87,10 +85,8 @@ public final class PluginHost implements AutoCloseable {
 
     /** 调用指定插件的某个工具；超时或崩溃均被隔离为当前调用异常，不影响宿主与其他插件。 */
     public String callTool(String pluginId, String toolName, Map<String, Object> args) {
-        LoadedPlugin plugin = loaded.get(pluginId);
-        if (plugin == null) {
-            throw new IllegalStateException("插件未加载：" + pluginId);
-        }
+        LoadedPlugin plugin =
+            Checks.notNull(loaded.get(pluginId), () -> new IllegalStateException("插件未加载：" + pluginId));
         RpcResponse response =
             plugin.process().call("tool.call", Map.of("name", toolName, "arguments", args == null ? Map.of() : args),
                 Duration.ofSeconds(plugin.manifest().timeoutSeconds()));
