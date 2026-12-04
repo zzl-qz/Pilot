@@ -173,6 +173,13 @@ public final class ModelCapabilityDiscovery implements AutoCloseable {
             || !Set.of("http", "https").contains(base.getScheme())) {
             return report(Report.UNKNOWN, "", Set.of(), "端点不适合自动验证，当前使用 Pilot 工具", 0, 0, 0);
         }
+        String path = base.getPath() == null ? "" : base.getPath();
+        if (ModelProtocols.GEMINI_GENERATE_CONTENT.equals(hint)
+            || com.pilot.core.model.ModelProfile.HOST_GEMINI.equalsIgnoreCase(base.getHost())
+            || path.contains(":generateContent") || path.contains(":streamGenerateContent")) {
+            return report(Report.VERIFIED, ModelProtocols.GEMINI_GENERATE_CONTENT, Set.of(),
+                "已识别 Google Gemini GenerateContent 原生协议", 0, 0, 0);
+        }
         JsonNode metadata = metadata(target);
         boolean messagesFirst = ModelProtocols.ANTHROPIC_MESSAGES.equals(hint) || base.getPath().endsWith("/messages")
             || metadata.path("capabilities").has("server_tools");

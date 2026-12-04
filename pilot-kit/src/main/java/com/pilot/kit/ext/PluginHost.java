@@ -5,10 +5,12 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
@@ -114,6 +116,14 @@ public final class PluginHost implements AutoCloseable {
 
     public Set<String> loadedPluginIds() {
         return Collections.unmodifiableSet(loaded.keySet());
+    }
+
+    public Optional<LoadedPlugin> find(String pluginId) {
+        return Optional.ofNullable(pluginId == null ? null : loaded.get(pluginId));
+    }
+
+    public List<LoadedPlugin> loadedPlugins() {
+        return loaded.values().stream().sorted(Comparator.comparing(p -> p.manifest().id())).toList();
     }
 
     public List<PluginToolSpec> listTools() {

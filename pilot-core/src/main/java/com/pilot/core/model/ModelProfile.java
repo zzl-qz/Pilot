@@ -14,12 +14,14 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     public static final String PROVIDER_DEEPSEEK = "deepseek";
     public static final String PROVIDER_ANTHROPIC = "anthropic";
     public static final String PROVIDER_ANTHROPIC_COMPATIBLE = "anthropic-compatible";
+    public static final String PROVIDER_GEMINI = "gemini";
     public static final String PROVIDER_GENERIC = "generic";
 
     /** 官方接口的主机名，用来认出供应商。 */
     public static final String HOST_OPENAI = "api.openai.com";
     public static final String HOST_DEEPSEEK = "api.deepseek.com";
     public static final String HOST_ANTHROPIC = "api.anthropic.com";
+    public static final String HOST_GEMINI = "generativelanguage.googleapis.com";
 
     /** 缓存策略：显式打缓存标记、不发缓存参数、靠服务端自动缓存。 */
     public static final String CACHE_EXPLICIT = "explicit";
@@ -30,8 +32,8 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     public static final String COMPACTION_SHORT = "short";
     public static final String COMPACTION_PREFIX = "prefix";
 
-    private static final Set<String> PROVIDERS =
-        Set.of(PROVIDER_OPENAI, PROVIDER_DEEPSEEK, PROVIDER_ANTHROPIC, PROVIDER_ANTHROPIC_COMPATIBLE, PROVIDER_GENERIC);
+    private static final Set<String> PROVIDERS = Set.of(PROVIDER_OPENAI, PROVIDER_DEEPSEEK, PROVIDER_ANTHROPIC,
+        PROVIDER_ANTHROPIC_COMPATIBLE, PROVIDER_GEMINI, PROVIDER_GENERIC);
 
     public ModelProfile {
         pricing = pricing == null ? ModelPricing.unknown() : pricing;
@@ -44,8 +46,9 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
     public static ModelProfile resolve(URI endpoint, String model, String provider, String cacheMode, String ttl,
         Boolean instructionMessages, Boolean streamUsage, String compactionMode, ModelPricing pricing) {
         String host = endpoint == null || endpoint.getHost() == null ? "" : endpoint.getHost().toLowerCase(Locale.ROOT);
-        String detected = HOST_OPENAI.equals(host) ? PROVIDER_OPENAI : HOST_DEEPSEEK.equals(host) ? PROVIDER_DEEPSEEK
-            : HOST_ANTHROPIC.equals(host) ? PROVIDER_ANTHROPIC : PROVIDER_GENERIC;
+        String detected = HOST_OPENAI.equals(host) ? PROVIDER_OPENAI
+            : HOST_DEEPSEEK.equals(host) ? PROVIDER_DEEPSEEK : HOST_ANTHROPIC.equals(host) ? PROVIDER_ANTHROPIC
+                : HOST_GEMINI.equals(host) ? PROVIDER_GEMINI : PROVIDER_GENERIC;
         String actual = provider == null || provider.equals(AUTO) ? detected : provider;
         if (!PROVIDERS.contains(actual)) {
             throw new IllegalArgumentException("不支持的模型端点类型");

@@ -8,6 +8,7 @@ final class ModelProtocols {
     static final String ANTHROPIC_MESSAGES = "anthropic-messages";
     static final String OPENAI_RESPONSES = "openai-responses";
     static final String CHAT_COMPLETIONS = "chat-completions";
+    static final String GEMINI_GENERATE_CONTENT = "gemini-generate-content";
     /** 设置取值：让 Pilot 自己识别。 */
     static final String AUTO = "auto";
     /** 设置取值：只用 Pilot 本地搜索，不碰服务端原生工具。 */

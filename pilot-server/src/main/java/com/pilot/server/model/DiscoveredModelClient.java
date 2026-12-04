@@ -18,6 +18,7 @@ import com.pilot.core.model.NativeToolRejectedException;
 import com.pilot.core.model.OpenAiCompatibleModelClient;
 import com.pilot.core.model.OpenAiResponsesModelClient;
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.core.model.WireModelClient;
 
 /** 冻结账号/模型配置，但在正常请求边界读取后台验证与熔断状态。 */
 final class DiscoveredModelClient implements ModelClient {
@@ -126,14 +127,18 @@ final class DiscoveredModelClient implements ModelClient {
         String protocol = rejected ? fallbackProtocol : report != null ? report.protocol() : "";
         if (protocol.isBlank()) {
             String mode = runtime.options(target).webSearchMode();
-            if (ModelProtocols.OPENAI_RESPONSES.equals(mode) || ModelProtocols.ANTHROPIC_MESSAGES.equals(mode)) {
+            if (ModelProtocols.OPENAI_RESPONSES.equals(mode) || ModelProtocols.ANTHROPIC_MESSAGES.equals(mode)
+                || ModelProtocols.GEMINI_GENERATE_CONTENT.equals(mode)) {
                 protocol = mode;
+            } else if (runtime.geminiGenerateContent(target)) {
+                protocol = ModelProtocols.GEMINI_GENERATE_CONTENT;
             } else if (URI.create(target.endpoint()).getPath().endsWith("/responses")) {
                 protocol = ModelProtocols.OPENAI_RESPONSES;
             }
         }
-        boolean messages = ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol)
-            || (protocol.isBlank() && runtime.anthropicMessages(target));
+        boolean gemini = ModelProtocols.GEMINI_GENERATE_CONTENT.equals(protocol);
+        boolean messages = !gemini && (ModelProtocols.ANTHROPIC_MESSAGES.equals(protocol)
+            || (protocol.isBlank() && runtime.anthropicMessages(target)));
         String plan = protocol + ":" + messages + ":" + capabilities;
         if (applied != null && plan.equals(appliedPlan)) {
             return applied;
@@ -141,7 +146,11 @@ final class DiscoveredModelClient implements ModelClient {
         URI endpoint = URI.create(target.endpoint());
         ModelCapacity boundCapacity = target.capacity();
         ModelRuntimeSettings.Options runtimeOptions = runtime.options(target);
-        if (messages) {
+        if (gemini) {
+            applied = WireModelClient
+                .gemini(http, mapper, endpoint, target.apiKey(), target.model(), timeout, idleTimeout, profile)
+                .withCapacity(boundCapacity);
+        } else if (messages) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.ANTHROPIC_MESSAGES);
             AnthropicMessagesModelClient.ThinkingConfig thinking =
                 new AnthropicMessagesModelClient.ThinkingConfig(runtimeOptions.thinkingMode(),

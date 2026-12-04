@@ -228,6 +228,22 @@ public final class ModelRuntimeSettings {
         return Set.of();
     }
 
+    public boolean geminiGenerateContent(ModelSettings.Snapshot model) {
+        String mode = options(model).webSearchMode();
+        if (ModelProtocols.GEMINI_GENERATE_CONTENT.equals(mode)) {
+            return true;
+        }
+        if (ModelProtocols.OPENAI_RESPONSES.equals(mode) || ModelProtocols.ANTHROPIC_MESSAGES.equals(mode)) {
+            return false;
+        }
+        URI uri = URI.create(model.endpoint());
+        String host = uri.getHost();
+        String path = uri.getPath() == null ? "" : uri.getPath();
+        return ModelProfile.PROVIDER_GEMINI.equals(profile(model).provider())
+            || ModelProfile.HOST_GEMINI.equalsIgnoreCase(host) || path.contains(":generateContent")
+            || path.contains(":streamGenerateContent");
+    }
+
     public boolean anthropicMessages(ModelSettings.Snapshot model) {
         ModelCapabilityDiscovery.Report report = capabilityReport(model);
         if (report != null && !report.protocol().isBlank()) {
@@ -258,7 +274,7 @@ public final class ModelRuntimeSettings {
     private ModelProfile profile(ModelSettings.Snapshot model, Options options) {
         String searchMode = options.webSearchMode() == null ? ModelProtocols.AUTO : options.webSearchMode();
         if (!Set.of(ModelProtocols.AUTO, ModelProtocols.LOCAL, ModelProtocols.OPENAI_RESPONSES,
-            ModelProtocols.ANTHROPIC_MESSAGES).contains(searchMode)) {
+            ModelProtocols.ANTHROPIC_MESSAGES, ModelProtocols.GEMINI_GENERATE_CONTENT).contains(searchMode)) {
             throw new IllegalArgumentException("不支持的原生网页搜索策略");
         }
         ModelProfile resolved = ModelProfile.resolve(URI.create(model.endpoint()), model.model(), options.provider(),
@@ -289,6 +305,7 @@ public final class ModelRuntimeSettings {
             case ModelProtocols.LOCAL -> "已手动指定 Pilot 本地搜索";
             case ModelProtocols.OPENAI_RESPONSES -> "已手动选择 OpenAI Responses 协议";
             case ModelProtocols.ANTHROPIC_MESSAGES -> "已手动选择 Anthropic Messages 协议";
+            case ModelProtocols.GEMINI_GENERATE_CONTENT -> "已手动选择 Gemini GenerateContent 协议";
             default ->
                 capabilities.contains(NativeCapability.WEB_SEARCH) ? "按官方端点与模型能力目录自动识别" : "原生能力未知或未确认，回退 Pilot 本地搜索";
         };

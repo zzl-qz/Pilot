@@ -1563,6 +1563,19 @@
         }
       }
     },
+    "/api/rpc/types.d.ts": {
+      "get": {
+        "operationId": "RpcController.typeDeclarations",
+        "tags": [
+          "Rpc"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/runs/{runId}/cancel": {
       "post": {
         "operationId": "RunController.cancel",

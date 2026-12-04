@@ -71,6 +71,7 @@ import com.pilot.server.capability.LocalResourcesTool;
 import com.pilot.server.compat.WorkspaceToolLookup;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
+import com.pilot.server.ext.ExternalPluginService;
 import com.pilot.server.search.WebSearchSettings;
 import com.pilot.server.store.PilotDataDir;
 
@@ -106,6 +107,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     /** 可选能力：测试里手工构造本工厂时不注入，对应工具就不存在。 */
     private BrowserBackend browser;
     private McpManager mcp;
+    private ExternalPluginService externalPlugins;
     private Selection execution;
     private ObjectProvider<AttachmentReferences> attachmentReferences;
     private QuestionBroker questions;
@@ -138,6 +140,11 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     @Autowired(required = false)
     public void setMcp(McpManager mcp) {
         this.mcp = mcp;
+    }
+
+    @Autowired(required = false)
+    public void setExternalPlugins(ExternalPluginService externalPlugins) {
+        this.externalPlugins = externalPlugins;
     }
 
     @Autowired(required = false)
@@ -196,6 +203,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             extras.add(new McpToolsTool(mcp, root));
             extras.add(new McpCallTool(mcp, root));
             extras.addAll(mcp.runningNativeTools(root));
+        }
+        if (externalPlugins != null) {
+            extras.addAll(externalPlugins.toolsForWorkspace(root));
         }
         // 运行中可能首次追加附件，分叉会话也可能仅引用父会话文件；授权在每次读取时检查。
         if (attachmentReferences != null) {

@@ -61,6 +61,7 @@ import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.tool.EnableToolsTool;
+import com.pilot.core.tool.ExternalPluginTool;
 import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
@@ -926,7 +927,7 @@ public final class AgentRunPreparation {
             if (extra instanceof BrowserTool browserTool) {
                 browserTool.withRunContext(sessionId, runId, "");
             }
-            if (extra instanceof McpNativeToolAdapter) {
+            if (extra instanceof McpNativeToolAdapter || extra instanceof ExternalPluginTool) {
                 if (tools.find(extra.name()).isEmpty()) {
                     tools.registerDeferred(extra);
                 }

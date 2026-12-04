@@ -45,6 +45,10 @@ class RpcControllerTest {
         assertTrue(methods.containsKey("sessions.get"));
         assertTrue(methods.containsKey("projects.list"));
         assertTrue(methods.containsKey("system.health"));
+        assertTrue(methods.containsKey("plugins.list"));
+        assertTrue(methods.containsKey("plugins.load"));
+        assertTrue(methods.containsKey("plugins.unload"));
+        assertTrue(controller.typeDeclarations().contains("export interface RpcSessionSummary"));
 
         // 2. sessions.list 分页调用
         RpcResponse listRes = assertInstanceOf(RpcResponse.class, controller

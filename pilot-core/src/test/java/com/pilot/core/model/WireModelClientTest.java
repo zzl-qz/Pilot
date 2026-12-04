@@ -1,0 +1,171 @@
+package com.pilot.core.model;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import org.junit.jupiter.api.Test;
+
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.sun.net.httpserver.HttpServer;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/** 验证 WireModelClient + GeminiGenerateContentAdapter 完整接入 ModelClient 契约。 */
+class WireModelClientTest {
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(3)).build();
+
+    @Test
+    void streamsThinkingToolCallsMultiTurnFunctionResponsesAndUsage() throws Exception {
+        List<JsonNode> receivedBodies = new CopyOnWriteArrayList<>();
+        List<String> receivedPaths = new CopyOnWriteArrayList<>();
+        AtomicInteger callCount = new AtomicInteger();
+
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta", exchange -> {
+            receivedPaths.add(exchange.getRequestURI().toString());
+            String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            receivedBodies.add(MAPPER.readTree(raw));
+            int step = callCount.incrementAndGet();
+            if (step == 1) {
+                exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+                exchange.sendResponseHeaders(200, 0);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    String sse =
+                        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"先读文件。\"}]}}]}\n\n"
+                            + "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"正在查看：\"},"
+                            + "{\"functionCall\":{\"id\":\"fc_1\",\"name\":\"read_file\",\"args\":{\"path\":\"README.md\"}}}]},"
+                            + "\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":20,"
+                            + "\"candidatesTokenCount\":10,\"cachedContentTokenCount\":5}}\n\n";
+                    out.write(sse.getBytes(StandardCharsets.UTF_8));
+                    out.flush();
+                }
+            } else {
+                byte[] json = ("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"已完成阅读\"}]},"
+                    + "\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":35,"
+                    + "\"candidatesTokenCount\":6}}").getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
+                exchange.sendResponseHeaders(200, json.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(json);
+                }
+            }
+        });
+        server.start();
+        try {
+            // 故意传入完整模型路径，验证 baseUri 规范化逻辑
+            URI pastedEndpoint =
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta/models/old:generateContent");
+            ModelProfile profile = ModelProfile.resolve(pastedEndpoint, "gemini-2.5-pro", ModelProfile.PROVIDER_GEMINI,
+                ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+            WireModelClient client = WireModelClient.gemini(HTTP, MAPPER, pastedEndpoint, "gm-secret", "gemini-2.5-pro",
+                Duration.ofSeconds(5), Duration.ofSeconds(5), profile);
+
+            StringBuilder streamedText = new StringBuilder();
+            StringBuilder streamedReasoning = new StringBuilder();
+            List<ToolDefinition> tools =
+                List.of(new ToolDefinition("read_file", "读取文件", Map.of("type", "object", "properties", Map.of())));
+
+            ModelResponse turn1 = client.chat(List.of(Message.system("系统指引"), Message.user("检查 README")), tools,
+                streamedText::append, streamedReasoning::append);
+            assertEquals("先读文件。", streamedReasoning.toString());
+            assertEquals("正在查看：", streamedText.toString());
+            assertEquals(ModelResponse.FinishReason.TOOL_CALLS, turn1.finishReason());
+            assertEquals(1, turn1.toolCalls().size());
+            assertEquals("fc_1", turn1.toolCalls().getFirst().callId());
+            assertEquals("read_file", turn1.toolCalls().getFirst().name());
+            assertEquals(20L, turn1.usage().inputTokens());
+            assertEquals(10L, turn1.usage().outputTokens());
+            assertEquals(5L, turn1.usage().cachedInputTokens());
+            assertTrue(receivedPaths.getFirst().equals("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"));
+
+            // 第二轮把 assistant toolCalls + tool 结果原样传回，验证多轮 functionCall/functionResponse 编码
+            ModelResponse turn2 = client.chat(List.of(Message.system("系统指引"), Message.user("检查 README"),
+                Message.assistant("正在查看：", List.of(new ToolCall("fc_1", "read_file", Map.of("path", "README.md")))),
+                Message.tool("fc_1", "# Pilot README")), tools);
+            assertEquals("已完成阅读", turn2.content());
+            assertEquals(ModelResponse.FinishReason.STOP, turn2.finishReason());
+            assertTrue(receivedPaths.get(1).equals("/v1beta/models/gemini-2.5-pro:generateContent"));
+
+            JsonNode secondReq = receivedBodies.get(1);
+            assertEquals("系统指引", secondReq.path("systemInstruction").path("parts").get(0).path("text").asString());
+            JsonNode contents = secondReq.path("contents");
+            assertEquals(3, contents.size());
+            assertEquals("model", contents.get(1).path("role").asString());
+            assertEquals("read_file",
+                contents.get(1).path("parts").get(1).path("functionCall").path("name").asString());
+            assertEquals("user", contents.get(2).path("role").asString());
+            assertEquals("read_file",
+                contents.get(2).path("parts").get(0).path("functionResponse").path("name").asString());
+            assertEquals("# Pilot README", contents.get(2).path("parts").get(0).path("functionResponse")
+                .path("response").path("output").asString());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void mapsHttpErrorsAndEnforcesIdleTimeout() throws Exception {
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/err429", exchange -> {
+            byte[] body = "{\"error\":{\"message\":\"quota burst\"}}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.getResponseHeaders().set("Retry-After", "2");
+            exchange.sendResponseHeaders(429, body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        server.createContext("/hang", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            exchange.sendResponseHeaders(200, 0);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(": ping\n\n".getBytes(StandardCharsets.UTF_8));
+                out.flush();
+                Thread.sleep(3000);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            } catch (Exception ignored) {
+                // 客户端空闲超时主动断流
+            }
+        });
+        server.start();
+        try {
+            URI errUri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/err429");
+            WireModelClient errClient = WireModelClient.gemini(HTTP, MAPPER, errUri, "k", "gemini-2.5-pro",
+                Duration.ofSeconds(5), Duration.ofSeconds(5), ModelProfile.generic());
+            ModelClientException rateLimited =
+                assertThrows(ModelClientException.class, () -> errClient.chat(List.of(Message.user("hi")), List.of()));
+            assertEquals(ModelFailureKind.TRANSIENT, rateLimited.kind());
+            assertEquals(429, rateLimited.statusCode());
+            assertEquals(2000L, rateLimited.retryAfterMs());
+            assertTrue(rateLimited.getMessage().contains("quota burst"), rateLimited.getMessage());
+
+            URI hangUri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/hang");
+            WireModelClient hangClient = WireModelClient.gemini(HTTP, MAPPER, hangUri, "k", "gemini-2.5-pro",
+                Duration.ofSeconds(5), Duration.ofMillis(250), ModelProfile.generic());
+            ModelClientException idleErr = assertThrows(ModelClientException.class,
+                () -> hangClient.chat(List.of(Message.user("hi")), List.of(), s -> {
+                }, s -> {
+                }));
+            assertEquals(ModelFailureKind.NETWORK, idleErr.kind());
+            assertTrue(idleErr.getMessage().contains("空闲超时"), idleErr.getMessage());
+        } finally {
+            server.stop(0);
+        }
+    }
+}

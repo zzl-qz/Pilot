@@ -1,19 +1,29 @@
 package com.pilot.kit.provider;
 
+import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
- * 统一 Provider 传输客户端（P3）：串联中间件链、受限 HTTP / SSE 读取与任意 {@link WireAdapter}。
+ * 统一 Provider 传输客户端（P3）：串联中间件链、受限 HTTP / SSE 读取、空闲超时守护与任意 {@link WireAdapter}。
  */
 public final class WireClient {
     private static final int ERROR_BYTES = 64 * 1024;
+    private static final ScheduledExecutorService IDLE_WATCHDOG = Executors
+        .newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("pilot-wire-idle-watchdog").factory());
 
     private final HttpClient httpClient;
     private final WireAdapter adapter;
@@ -36,29 +46,39 @@ public final class WireClient {
         return adapter;
     }
 
+    /** 走非流式通道发送请求，直接解析完整 JSON 响应。 */
+    public WireResponse call(WireRequest request) {
+        return runChain(request, WireResponse.DeltaSink.NOOP, (req, sink) -> execute(req, sink, false));
+    }
+
     /** 走流式通道发送请求，若端点返回 JSON 则自动降级回填增量回调。 */
     public WireResponse stream(WireRequest request, WireResponse.DeltaSink sink) {
         WireResponse.DeltaSink safeSink = sink == null ? WireResponse.DeltaSink.NOOP : sink;
-        WireMiddleware.Next terminal = this::executeStream;
-        for (int i = middlewares.size() - 1; i >= 0; i--) {
-            WireMiddleware mw = middlewares.get(i);
-            WireMiddleware.Next next = terminal;
-            terminal = (req, s) -> mw.intercept(req, s, next);
-        }
-        return terminal.proceed(request, safeSink);
+        return runChain(request, safeSink, (req, s) -> execute(req, s, true));
     }
 
-    private WireResponse executeStream(WireRequest request, WireResponse.DeltaSink sink) {
-        HttpRequest httpRequest = adapter.buildRequest(request, true);
+    private WireResponse runChain(WireRequest request, WireResponse.DeltaSink sink, WireMiddleware.Next terminal) {
+        WireMiddleware.Next chain = terminal;
+        for (int i = middlewares.size() - 1; i >= 0; i--) {
+            WireMiddleware mw = middlewares.get(i);
+            WireMiddleware.Next next = chain;
+            chain = (req, s) -> mw.intercept(req, s, next);
+        }
+        return chain.proceed(request, sink);
+    }
+
+    private WireResponse execute(WireRequest request, WireResponse.DeltaSink sink, boolean stream) {
+        HttpRequest httpRequest = adapter.buildRequest(request, stream);
         try {
             HttpResponse<InputStream> response =
                 httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream());
-            try (InputStream body = response.body()) {
+            Duration idleTimeout = request.idleTimeout();
+            try (IdleGuardedStream body = new IdleGuardedStream(response.body(), idleTimeout)) {
                 if (response.statusCode() < 200 || response.statusCode() >= 300) {
                     String raw = new String(body.readNBytes(ERROR_BYTES), StandardCharsets.UTF_8);
                     throw adapter.translateHttpError(response.statusCode(), response.headers(), raw);
                 }
-                if (SseReader.isJsonContentType(response.headers())) {
+                if (!stream || SseReader.isJsonContentType(response.headers())) {
                     return emitParsedJson(SseReader.readLimitedJson(body, limits.maxJsonBytes()), request, sink);
                 }
                 WireAdapter.StreamDecoder decoder = adapter.openStream(request, sink);
@@ -78,5 +98,67 @@ public final class WireClient {
         sink.emitReasoning(parsed.reasoning());
         sink.emitText(parsed.content());
         return parsed;
+    }
+
+    /** 监控响应流读取空闲时间；超时即关闭底层流，防止上游流式连接永久挂死。 */
+    private static final class IdleGuardedStream extends FilterInputStream {
+        private final long idleNanos;
+        private final AtomicLong lastActivity = new AtomicLong(System.nanoTime());
+        private final AtomicBoolean timedOut = new AtomicBoolean();
+        private final ScheduledFuture<?> task;
+
+        private IdleGuardedStream(InputStream delegate, Duration idleTimeout) {
+            super(delegate);
+            long ms = idleTimeout == null ? 0L : idleTimeout.toMillis();
+            if (ms > 0L) {
+                this.idleNanos = TimeUnit.MILLISECONDS.toNanos(ms);
+                long checkMs = Math.max(50L, Math.min(1000L, ms / 4L));
+                this.task =
+                    IDLE_WATCHDOG.scheduleWithFixedDelay(this::checkIdle, checkMs, checkMs, TimeUnit.MILLISECONDS);
+            } else {
+                this.idleNanos = 0L;
+                this.task = null;
+            }
+        }
+
+        private void checkIdle() {
+            if (System.nanoTime() - lastActivity.get() >= idleNanos && timedOut.compareAndSet(false, true)) {
+                try {
+                    in.close();
+                } catch (IOException ignored) {
+                    // 触发读取线程抛出 IOException
+                }
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            try {
+                int b = super.read();
+                lastActivity.set(System.nanoTime());
+                return b;
+            } catch (IOException e) {
+                throw timedOut.get() ? new IOException("上游流式响应空闲超时", e) : e;
+            }
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            try {
+                int n = super.read(b, off, len);
+                lastActivity.set(System.nanoTime());
+                return n;
+            } catch (IOException e) {
+                throw timedOut.get() ? new IOException("上游流式响应空闲超时", e) : e;
+            }
+        }
+
+        @Override
+        public void close() throws IOException {
+            if (task != null) {
+                task.cancel(false);
+            }
+            super.close();
+        }
     }
 }
