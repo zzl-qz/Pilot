@@ -3,6 +3,8 @@ package com.pilot.core.event;
 import java.time.Instant;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 事件信封：所有 SSE 推送和事件存储的单元。
  *
@@ -28,26 +30,14 @@ public record EventEnvelope(long sequence, Instant timestamp, String type, Strin
     }
 
     public EventEnvelope {
-        if (sequence < 1) {
-            throw new IllegalArgumentException("sequence must start at 1, but was " + sequence);
-        }
+        Checks.arg(sequence >= 1, "sequence must start at 1, but was " + sequence);
         Objects.requireNonNull(timestamp, "timestamp must not be null");
-        if (type == null || type.isBlank()) {
-            throw new IllegalArgumentException("type must not be blank");
-        }
-        if (sessionId == null || sessionId.isBlank()) {
-            throw new IllegalArgumentException("sessionId must not be blank");
-        }
-        if (runId == null || runId.isBlank()) {
-            throw new IllegalArgumentException("runId must not be blank");
-        }
+        Checks.notBlank(type, "type must not be blank");
+        Checks.notBlank(sessionId, "sessionId must not be blank");
+        Checks.notBlank(runId, "runId must not be blank");
         Objects.requireNonNull(payload, "payload must not be null");
-        if (version < 1) {
-            throw new IllegalArgumentException("version must be positive, but was " + version);
-        }
-        if (!type.equals(payload.type().wireName())) {
-            throw new IllegalArgumentException("type must match payload event type");
-        }
+        Checks.arg(version >= 1, "version must be positive, but was " + version);
+        Checks.arg(type.equals(payload.type().wireName()), "type must match payload event type");
     }
 
     public static EventEnvelope of(long sequence, Instant timestamp, String sessionId, String runId,

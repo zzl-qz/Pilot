@@ -71,6 +71,8 @@ import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.trace.TraceRecorder;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /**
  * 单 Agent 循环：请求模型 → 解析工具调用 → 执行工具 → 回填结果 → 继续，直到模型给出纯文本答复。
@@ -105,21 +107,12 @@ public final class AgentLoop {
         }
 
         public Config {
-            if (maxSteps < 1) {
-                throw new IllegalArgumentException("maxSteps must be >= 1");
-            }
-            if (repeatAbortAt < 1) {
-                throw new IllegalArgumentException("repeatAbortAt must be >= 1");
-            }
-            if (repeatRemindAt < 0 || (repeatRemindAt > 0 && repeatRemindAt >= repeatAbortAt)) {
-                throw new IllegalArgumentException("repeatRemindAt must be 0 (disabled) or less than repeatAbortAt");
-            }
-            if (systemPrompt == null || systemPrompt.isBlank()) {
-                throw new IllegalArgumentException("systemPrompt must not be blank");
-            }
-            if (contextLimit < 1_000) {
-                throw new IllegalArgumentException("contextLimit must be >= 1000");
-            }
+            Checks.arg(maxSteps >= 1, "maxSteps must be >= 1");
+            Checks.arg(repeatAbortAt >= 1, "repeatAbortAt must be >= 1");
+            Checks.arg(repeatRemindAt >= 0 && (repeatRemindAt == 0 || repeatRemindAt < repeatAbortAt),
+                "repeatRemindAt must be 0 (disabled) or less than repeatAbortAt");
+            Checks.notBlank(systemPrompt, "systemPrompt must not be blank");
+            Checks.arg(contextLimit >= 1_000, "contextLimit must be >= 1000");
             plan = plan == null ? List::of : plan;
         }
 
@@ -156,9 +149,9 @@ public final class AgentLoop {
     public record Result(String finalText, String failureCode, List<Message> conversation, List<String> changedFiles,
         List<String> checks, List<PlanItem> plan) {
         public Result {
-            changedFiles = List.copyOf(changedFiles == null ? List.of() : changedFiles);
-            checks = List.copyOf(checks == null ? List.of() : checks);
-            plan = List.copyOf(plan == null ? List.of() : plan);
+            changedFiles = Copies.list(changedFiles);
+            checks = Copies.list(checks);
+            plan = Copies.list(plan);
         }
 
         /** 兼容只关心文本/失败码/历史的调用方。 */
@@ -505,11 +498,8 @@ public final class AgentLoop {
         List<Message> history, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
         Objects.requireNonNull(events, "events must not be null");
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
-        if (userInput == null || userInput.isBlank()) {
-            throw new IllegalArgumentException("userInput must not be blank");
-        }
+        String goal = Checks.notBlank(userInput, "userInput must not be blank");
         List<Message> messages = seed(history);
-        String goal = userInput.strip();
         this.completionGate = new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession);
         lintGate.lock(qualityWorkspace);
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
@@ -545,9 +535,7 @@ public final class AgentLoop {
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         List<Message> messages = seed(history);
         RequestBudget.closeDanglingToolCalls(messages);
-        if (messages.size() <= 1) {
-            throw new IllegalArgumentException("history is empty, nothing to resume");
-        }
+        Checks.arg(messages.size() > 1, "history is empty, nothing to resume");
         this.completionGate = new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession);
         lintGate.lock(qualityWorkspace);
         this.completionGate.restoreFrom(history);
@@ -729,10 +717,10 @@ public final class AgentLoop {
 
     private static void requireValidFinishReason(ModelResponse response) {
         ModelResponse.FinishReason reason = response.finishReason();
-        if (reason == ModelResponse.FinishReason.CONTENT_FILTER || reason == ModelResponse.FinishReason.ERROR
-            || reason == ModelResponse.FinishReason.UNKNOWN) {
-            throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_INCOMPLETE, "模型未正常结束（" + reason + "），现有进度已保留。");
-        }
+        Checks.rejectIf(
+            reason == ModelResponse.FinishReason.CONTENT_FILTER || reason == ModelResponse.FinishReason.ERROR
+                || reason == ModelResponse.FinishReason.UNKNOWN,
+            () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_INCOMPLETE, "模型未正常结束（" + reason + "），现有进度已保留。"));
     }
 
     private void handlePostResponseSteering(String content, List<ToolCall> calls, String reasoning, Message correction,
@@ -752,9 +740,8 @@ public final class AgentLoop {
         List<Message> messages = context.messages();
         messages.add(Message.assistant(content, calls, reasoning));
         skipCalls(messages, calls, 0, "模型输出在工具参数完整返回前达到长度上限，本次调用未执行。");
-        if (outputLimitStreak >= 3) {
-            throw new ExecutionPolicy.Stop(RunFailureCode.OUTPUT_LIMIT, "模型连续 3 次达到输出长度上限，已停止自动续写以避免重复消耗。");
-        }
+        Checks.rejectIf(outputLimitStreak >= 3,
+            () -> new ExecutionPolicy.Stop(RunFailureCode.OUTPUT_LIMIT, "模型连续 3 次达到输出长度上限，已停止自动续写以避免重复消耗。"));
         // 被截断的中间稿作废：留着会和下一轮重新生成的内容拼成重复段落。
         blockAssembler.onOutputLengthContinuation(content, reasoning, context.events());
         context.runtimeGuidance().add("上一条响应因输出长度上限被截断。不要重复已经完成的内容；把剩余工作拆小，" + "优先完成当前最小可验证步骤。若工作已完成，直接给出简洁最终答复。");
@@ -777,11 +764,11 @@ public final class AgentLoop {
                     .allMatch(o -> ToolResults.isError(o.result()) || ToolResults.isSkipped(o.result()));
                 int abortAt = allFailed ? config.repeatAbortAt() : (int)Math.min(Integer.MAX_VALUE,
                     Math.max(MIN_NON_ERROR_REPEAT_ABORT, config.repeatAbortAt() * 2L));
-                if (repeated >= abortAt) {
+                Checks.rejectIf(repeated >= abortAt, () -> {
                     String toolNames = calls.stream().map(ToolCall::name).distinct().collect(Collectors.joining(", "));
-                    throw new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS, "工具调用 " + toolNames + " 连续 " + repeated
+                    return new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS, "工具调用 " + toolNames + " 连续 " + repeated
                         + " 次以相同参数返回相同" + (allFailed ? "错误" : "结果") + "，已熔断停止以避免空转消耗；请调整思路或补充缺失条件后继续。");
-                }
+                });
                 if (config.repeatRemindAt() > 0 && repeated >= config.repeatRemindAt()) {
                     context.runtimeGuidance().add(repeatReminder(calls, repeated));
                     context.events().accept(new RunContinued(1, 1, "重复调用提醒：连续第 " + repeated + " 次无新结果"));
@@ -870,10 +857,8 @@ public final class AgentLoop {
             context.runtimeGuidance().add(stuckReminder(calls, decision.unchangedCount(), "后台任务仍处于运行中，状态与日志没有产生新观察"));
             context.events().accept(new RunContinued(1, 1, "后台状态连续 " + decision.unchangedCount() + " 次未变化，提示换路或等待"));
         }
-        if (decision.abort()) {
-            throw new ExecutionPolicy.Stop(RunFailureCode.WAITING,
-                "后台任务连续 " + decision.unchangedCount() + " 次有界观察都没有新状态，已暂停高频轮询；稍后使用原 taskId 继续查询，" + "观察状态或日志是否发生变化。");
-        }
+        Checks.rejectIf(decision.abort(), () -> new ExecutionPolicy.Stop(RunFailureCode.WAITING,
+            "后台任务连续 " + decision.unchangedCount() + " 次有界观察都没有新状态，已暂停高频轮询；稍后使用原 taskId 继续查询，" + "观察状态或日志是否发生变化。"));
     }
 
     /** 返回 null 表示需要下一轮；只有完成门、模式审查和输入交接均通过才结束。 */
@@ -1172,9 +1157,8 @@ public final class AgentLoop {
                 request.add(
                     Message.user("[系统收尾要求] 本轮必须现在结束，禁止调用工具，也不要假装任务已经完成。" + "请基于已有对话和证据给用户一份可直接阅读的阶段交付：先说明实际完成了什么和证据，"
                         + "再说明未完成项；最后写明停止原因与恢复所需条件。停止代码：" + code + "；停止原因：" + reason));
-                if (!RequestBudget.assessRequest(request, List.of(), contextLimit(), client.capacity()).fits()) {
-                    throw new IllegalStateException("收尾请求超出安全上下文预算");
-                }
+                Checks.state(RequestBudget.assessRequest(request, List.of(), contextLimit(), client.capacity()).fits(),
+                    "收尾请求超出安全上下文预算");
                 usage.start(request, contextLimit());
                 ModelResponse response = client.chat(List.copyOf(request), List.of());
                 usage.finish(response);
@@ -1305,10 +1289,9 @@ public final class AgentLoop {
         }
         if (result.contains("可交互元素: 0")) {
             emptyBrowserSnapshots++;
-            if (emptyBrowserSnapshots >= MAX_EMPTY_BROWSER_SNAPSHOTS) {
-                throw new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
-                    "浏览器连续 " + emptyBrowserSnapshots + " 次打开的页面都没有可点击元素，验收停在这里。不要重复打开同一地址。");
-            }
+            Checks.rejectIf(emptyBrowserSnapshots >= MAX_EMPTY_BROWSER_SNAPSHOTS,
+                () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
+                    "浏览器连续 " + emptyBrowserSnapshots + " 次打开的页面都没有可点击元素，验收停在这里。不要重复打开同一地址。"));
             return;
         }
         emptyBrowserSnapshots = 0;
@@ -1328,10 +1311,8 @@ public final class AgentLoop {
             return;
         }
         idleDedupRounds++;
-        if (idleDedupRounds >= 4) {
-            throw new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
-                "连续 " + idleDedupRounds + " 轮没有新观察，验收停在这里。请直接根据已有信息收尾，或改一个还没试过的做法。");
-        }
+        Checks.rejectIf(idleDedupRounds >= 4, () -> new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS,
+            "连续 " + idleDedupRounds + " 轮没有新观察，验收停在这里。请直接根据已有信息收尾，或改一个还没试过的做法。"));
     }
 
     private boolean recordToolObservationBoundary(List<Message> messages) {
@@ -1882,10 +1863,9 @@ public final class AgentLoop {
         state.repeatAborts++;
         // 界面上已经出现的重复段落作废：重试会从头重新输出，不能和残留内容拼在一起。
         emitBlockRetry(events);
-        if (state.repeatAborts >= MAX_REPEAT_ABORTS) {
-            throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_REPEATED,
-                "模型连续 " + state.repeatAborts + " 次陷入逐行重复，已中止本轮生成；已有进度已保存。可以继续执行，或把问题拆小后重新发送。");
-        }
+        Checks.rejectIf(state.repeatAborts >= MAX_REPEAT_ABORTS,
+            () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_REPEATED,
+                "模型连续 " + state.repeatAborts + " 次陷入逐行重复，已中止本轮生成；已有进度已保存。可以继续执行，或把问题拆小后重新发送。"));
         runtimeGuidance.add(REPEAT_GUIDANCE);
         events.accept(new RunContinued(1, 1, "模型输出陷入逐行重复，已中止本次生成并重试"));
     }
@@ -1982,10 +1962,9 @@ public final class AgentLoop {
         CallState state) {
         state.malformedToolRetries++;
         emitBlockRetry(events);
-        if (state.malformedToolRetries > MAX_MALFORMED_TOOL_RETRIES) {
-            throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR,
-                "模型连续 " + state.malformedToolRetries + " 次返回非法工具调用参数 JSON，已停止重试；进度和对话已保存，可继续执行。");
-        }
+        Checks.rejectIf(state.malformedToolRetries > MAX_MALFORMED_TOOL_RETRIES,
+            () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR,
+                "模型连续 " + state.malformedToolRetries + " 次返回非法工具调用参数 JSON，已停止重试；进度和对话已保存，可继续执行。"));
         runtimeGuidance.add(MALFORMED_TOOL_GUIDANCE);
         events
             .accept(new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES, "工具调用参数 JSON 非法，已提示模型重发"));
@@ -2040,10 +2019,9 @@ public final class AgentLoop {
     private RetryBudget.Decision nextRetryDecision(RuntimeException error, String reason, boolean wokeFromSleep) {
         if (!wokeFromSleep) {
             connectionFailures = ModelRetryPolicy.connectionLost(reason) ? connectionFailures + 1 : 0;
-            if (connectionFailures >= ModelRetryPolicy.CONNECTION_BREAKER_FAILURES) {
-                throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "同一端点连续 " + connectionFailures
-                    + " 次连接级失败（handshake / EOF / connection reset），已停止重试；进度和对话已保存，可继续执行。");
-            }
+            Checks.rejectIf(connectionFailures >= ModelRetryPolicy.CONNECTION_BREAKER_FAILURES,
+                () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "同一端点连续 " + connectionFailures
+                    + " 次连接级失败（handshake / EOF / connection reset），已停止重试；进度和对话已保存，可继续执行。"));
         }
         RetryBudget.Tier tier = ModelRetryPolicy.tierOf(error);
         long hintMs = ModelRetryPolicy.retryAfterMs(error);
@@ -2051,11 +2029,10 @@ public final class AgentLoop {
             hintMs = Math.max(hintMs, WAKEUP_RECONNECT_DELAY_MS);
         }
         RetryBudget.Decision decision = retryBudget.afterFailure(reason, tier, hintMs);
-        if (!decision.retry()) {
-            // 预算耗尽或熔断：明确停下并说明可以继续，而不是无声地一直重试
-            throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用重试已停止：" + decision.reason() + "。已等待 "
-                + Math.max(0, decision.elapsedMs() / 1000) + " 秒，" + "进度与对话已保存；确认模型服务恢复后可继续执行。");
-        }
+        // 预算耗尽或熔断：明确停下并说明可以继续，而不是无声地一直重试
+        Checks.that(decision.retry(),
+            () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用重试已停止：" + decision.reason() + "。已等待 "
+                + Math.max(0, decision.elapsedMs() / 1000) + " 秒，" + "进度与对话已保存；确认模型服务恢复后可继续执行。"));
         return decision;
     }
 

@@ -17,6 +17,7 @@ import java.util.UUID;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionStatus;
+import com.pilot.kit.util.Checks;
 
 /**
  * 会话间显式协调协议：协作请求、文件/目录占用与任务交接。
@@ -117,10 +118,9 @@ public final class SessionCoordinationService {
             sweep(out);
             Session from = requireSession(fromSessionId);
             Session to = requireSession(toSessionId);
-            if (from.id().equals(to.id())) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.DENIED, to.id(), null,
-                    "不能向自己发起协作请求");
-            }
+            Checks.rejectIf(from.id().equals(to.id()),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, to.id(), null,
+                    "不能向自己发起协作请求"));
             requireSharedScope(from, to);
             String task = taskId == null ? "" : taskId.strip();
             Optional<CoordinationRequest> existing =
@@ -186,20 +186,18 @@ public final class SessionCoordinationService {
             Session caller = requireSession(callerSessionId);
             ProjectCoordinationScope scope = scopes.resolve(caller);
             String canonicalPath = canonicalPath(path);
-            if (!scope.includes(toPath(canonicalPath))) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, null, canonicalPath,
-                    "路径不在你的协调范围内：" + canonicalPath);
-            }
+            Checks.that(scope.includes(toPath(canonicalPath)),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, null, canonicalPath,
+                    "路径不在你的协调范围内：" + canonicalPath));
             CoordinationClaimKind claimKind = kind == null ? CoordinationClaimKind.FILE : kind;
             Instant now = clock.instant();
             Instant expiresAt = now.plus(ttl == null ? claimTtl : ttl);
             CoordinationClaim candidate = new CoordinationClaim(newId(), caller.projectId(), caller.id(), canonicalPath,
                 claimKind, now, expiresAt);
             for (CoordinationClaim existing : claims) {
-                if (!existing.ownedBy(caller.id()) && existing.overlaps(candidate, scope.caseInsensitive())) {
-                    throw new CoordinationRefusedException(CoordinationRefusedException.CLAIMED, existing.sessionId(),
-                        existing.path(), "已被会话 " + existing.sessionId() + " 占用：" + existing.path());
-                }
+                Checks.rejectIf(!existing.ownedBy(caller.id()) && existing.overlaps(candidate, scope.caseInsensitive()),
+                    () -> new CoordinationRefusedException(CoordinationRefusedException.CLAIMED, existing.sessionId(),
+                        existing.path(), "已被会话 " + existing.sessionId() + " 占用：" + existing.path()));
             }
             if (renewExisting) {
                 // 若自身已有更大或相等的占用覆盖该路径，直接原地续租，不缩窄原有目录占用范围
@@ -302,15 +300,12 @@ public final class SessionCoordinationService {
         CoordinationClaim result;
         synchronized (lock) {
             sweep(out);
-            CoordinationClaim claim = findClaim(claimId);
-            if (claim == null) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null,
-                    "没有这个占用：" + claimId);
-            }
-            if (!claim.ownedBy(callerSessionId)) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.DENIED, claim.sessionId(),
-                    claim.path(), "只有占用方可以释放：" + claim.sessionId());
-            }
+            CoordinationClaim claim = Checks.notNull(findClaim(claimId),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null,
+                    "没有这个占用：" + claimId));
+            Checks.that(claim.ownedBy(callerSessionId),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, claim.sessionId(),
+                    claim.path(), "只有占用方可以释放：" + claim.sessionId()));
             claims.remove(claim);
             out.add(releaseEvent(claim, RELEASED));
             persist();
@@ -356,10 +351,9 @@ public final class SessionCoordinationService {
             sweep(out);
             Session from = requireSession(fromSessionId);
             Session to = requireSession(toSessionId);
-            if (from.id().equals(to.id())) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.DENIED, to.id(), null,
-                    "不能把任务交接给自己");
-            }
+            Checks.rejectIf(from.id().equals(to.id()),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, to.id(), null,
+                    "不能把任务交接给自己"));
             requireSharedScope(from, to);
             Instant now = clock.instant();
             result = new CoordinationHandoff(newId(), from.projectId(), from.id(), to.id(), taskId, summary,
@@ -447,17 +441,15 @@ public final class SessionCoordinationService {
             CoordinationRequest request = requests.stream().filter(entry -> entry.id().equals(requestId)).findFirst()
                 .orElseThrow(() -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null,
                     "没有这个协作请求：" + requestId));
-            if (!request.status().open()) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.CLOSED, null, null,
-                    "协作请求已经结束：" + request.status());
-            }
+            Checks.that(request.status().open(),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.CLOSED, null, null,
+                    "协作请求已经结束：" + request.status()));
             boolean target = request.toSessionId().equals(callerSessionId);
             boolean requester = request.fromSessionId().equals(callerSessionId);
-            if (next == CoordinationRequestStatus.WITHDRAWN ? !requester : !target) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.DENIED,
+            Checks.that(next == CoordinationRequestStatus.WITHDRAWN ? requester : target,
+                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED,
                     next == CoordinationRequestStatus.WITHDRAWN ? request.fromSessionId() : request.toSessionId(), null,
-                    next == CoordinationRequestStatus.WITHDRAWN ? "只有发起会话可以撤销请求" : "只有目标会话可以处理请求");
-            }
+                    next == CoordinationRequestStatus.WITHDRAWN ? "只有发起会话可以撤销请求" : "只有目标会话可以处理请求"));
             result = request.withStatus(next, clock.instant());
             requests.set(requests.indexOf(request), result);
             out.add(WorkspaceEventDraft
@@ -481,14 +473,12 @@ public final class SessionCoordinationService {
             CoordinationHandoff handoff = handoffs.stream().filter(entry -> entry.id().equals(handoffId)).findFirst()
                 .orElseThrow(() -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null,
                     "没有这个交接：" + handoffId));
-            if (!handoff.status().open()) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.CLOSED, null, null,
-                    "交接已经结束：" + handoff.status());
-            }
-            if (!handoff.toSessionId().equals(callerSessionId)) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.DENIED, handoff.toSessionId(), null,
-                    "只有目标会话可以处理交接");
-            }
+            Checks.that(handoff.status().open(),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.CLOSED, null, null,
+                    "交接已经结束：" + handoff.status()));
+            Checks.that(handoff.toSessionId().equals(callerSessionId),
+                () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, handoff.toSessionId(), null,
+                    "只有目标会话可以处理交接"));
             result = handoff.withStatus(next, clock.instant());
             handoffs.set(handoffs.indexOf(handoff), result);
             out.add(handoffEvent(result, next.name().toLowerCase(Locale.ROOT), null));
@@ -606,10 +596,9 @@ public final class SessionCoordinationService {
     }
 
     private void requireSharedScope(Session from, Session to) {
-        if (!scopes.resolve(from).sharesCoordinationWith(scopes.resolve(to))) {
-            throw new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, to.id(), null,
-                "目标会话不在你的协调范围内：" + to.id());
-        }
+        Checks.that(scopes.resolve(from).sharesCoordinationWith(scopes.resolve(to)),
+            () -> new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, to.id(), null,
+                "目标会话不在你的协调范围内：" + to.id()));
     }
 
     private Session requireSession(String sessionId) {
@@ -649,10 +638,9 @@ public final class SessionCoordinationService {
     }
 
     private String canonicalPath(String path) {
-        if (path == null || path.isBlank()) {
-            throw new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null, "路径不能为空");
-        }
-        return ProjectCoordinationScope.canonical(toPath(path.strip())).toString();
+        String clean = Checks.notBlank(path,
+            () -> new CoordinationRefusedException(CoordinationRefusedException.NOT_FOUND, null, null, "路径不能为空"));
+        return ProjectCoordinationScope.canonical(toPath(clean)).toString();
     }
 
     private Path toPath(String path) {

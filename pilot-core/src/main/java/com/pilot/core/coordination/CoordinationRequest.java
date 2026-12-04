@@ -3,6 +3,9 @@ package com.pilot.core.coordination;
 import java.time.Instant;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
 /**
  * 协作请求：一个会话请另一个会话帮忙做事。
  *
@@ -20,11 +23,11 @@ public record CoordinationRequest(String id, String projectId, String fromSessio
     }
 
     public CoordinationRequest {
-        id = requireText(id, "id");
-        fromSessionId = requireText(fromSessionId, "fromSessionId");
-        toSessionId = requireText(toSessionId, "toSessionId");
-        reason = reason == null ? "" : reason.strip();
-        taskId = taskId == null ? "" : taskId.strip();
+        id = Checks.notBlank(id, "id must not be blank");
+        fromSessionId = Checks.notBlank(fromSessionId, "fromSessionId must not be blank");
+        toSessionId = Checks.notBlank(toSessionId, "toSessionId must not be blank");
+        reason = Copies.trimmed(reason);
+        taskId = Copies.trimmed(taskId);
         Objects.requireNonNull(status, "status must not be null");
         Objects.requireNonNull(createdAt, "createdAt must not be null");
         updatedAt = updatedAt == null ? createdAt : updatedAt;
@@ -38,12 +41,5 @@ public record CoordinationRequest(String id, String projectId, String fromSessio
 
     public boolean expiredAt(Instant now) {
         return status.open() && !expiresAt.isAfter(now);
-    }
-
-    private static String requireText(String value, String name) {
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(name + " must not be blank");
-        }
-        return value.strip();
     }
 }

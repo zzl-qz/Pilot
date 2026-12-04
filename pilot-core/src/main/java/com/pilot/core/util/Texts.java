@@ -1,5 +1,8 @@
 package com.pilot.core.util;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
 /**
  * 极简文本与边界护卫工具：统一去空白、必填校验、区间裁剪、压行与二进制探测。
  *
@@ -20,37 +23,28 @@ public final class Texts {
 
     /** 归一化为去首尾 Unicode 空白的非空字符串，{@code null} 转为 {@code ""}。 */
     public static String clean(String text) {
-        return text == null ? "" : text.strip();
+        return Copies.trimmed(text);
     }
 
     /** 归一化后仍为空白时返回 {@code fallback}（本身为 {@code null} 时返回 {@code ""}）。 */
     public static String cleanOr(String text, String fallback) {
-        String stripped = clean(text);
-        return stripped.isEmpty() ? (fallback == null ? "" : fallback) : stripped;
+        return Copies.trimmedOr(text, fallback);
     }
 
     /** 校验非空白并返回去首尾空白的结果；失败抛出 {@link IllegalArgumentException}。 */
     public static String requireNonBlank(String text, String message) {
-        String stripped = clean(text);
-        if (stripped.isEmpty()) {
-            throw new IllegalArgumentException(message == null || message.isBlank() ? "参数不能为空" : message);
-        }
-        return stripped;
+        return Checks.notBlank(text, message == null || message.isBlank() ? "参数不能为空" : message);
     }
 
     /** 将整数值裁剪到 {@code [min, max]} 闭区间。 */
     public static int clamp(int value, int min, int max) {
-        if (min > max) {
-            throw new IllegalArgumentException("min must not exceed max");
-        }
+        Checks.arg(min <= max, "min must not exceed max");
         return Math.max(min, Math.min(max, value));
     }
 
     /** 将长整数值裁剪到 {@code [min, max]} 闭区间。 */
     public static long clamp(long value, long min, long max) {
-        if (min > max) {
-            throw new IllegalArgumentException("min must not exceed max");
-        }
+        Checks.arg(min <= max, "min must not exceed max");
         return Math.max(min, Math.min(max, value));
     }
 

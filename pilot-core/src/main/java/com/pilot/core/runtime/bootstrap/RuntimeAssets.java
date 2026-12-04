@@ -24,6 +24,7 @@ import java.util.zip.ZipInputStream;
 
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 /** 所有下载写入项目私有目录，校验通过后原子发布；不覆盖系统工具链。 */
 public final class RuntimeAssets {
@@ -33,9 +34,7 @@ public final class RuntimeAssets {
         }
 
         public Asset {
-            if (!sha256.matches("[a-f0-9]{64}") || !home.matches("[A-Za-z0-9._-]+")) {
-                throw new IllegalArgumentException("运行环境清单无效");
-            }
+            Checks.arg(sha256.matches("[a-f0-9]{64}") && home.matches("[A-Za-z0-9._-]+"), "运行环境清单无效");
         }
     }
 
@@ -87,10 +86,8 @@ public final class RuntimeAssets {
     }
 
     public Asset asset(String name) {
-        String url = manifest.getProperty(name + ".url");
-        if (url == null) {
-            throw new IllegalStateException("此系统架构暂没有经过验证的 " + name + " 自动安装包");
-        }
+        String url = Checks.notNull(manifest.getProperty(name + ".url"),
+            () -> new IllegalStateException("此系统架构暂没有经过验证的 " + name + " 自动安装包"));
         URI uri = URI.create(url);
         URI relative = NODE_DISTRIBUTION.relativize(uri);
         String fallbackBase = manifest.getProperty("node.fallback.base");
@@ -127,9 +124,7 @@ public final class RuntimeAssets {
                 // 压缩包已由随源码固定的哈希验证，仍检查条目路径，防止越出私有目录。
                 var listing = BootstrapProcess.execute(List.of("tar", "-tzf", archive.toString()), root,
                     System.getenv(), ARCHIVE_LIST_TIMEOUT, false);
-                if (listing.code() != 0) {
-                    throw new IOException("运行环境压缩包无法读取，请检查系统 tar 工具");
-                }
+                Checks.that(listing.code() == 0, () -> new IOException("运行环境压缩包无法读取，请检查系统 tar 工具"));
                 for (String line : listing.output().lines().toList()) {
                     safeEntry(staging, line);
                 }
@@ -167,12 +162,9 @@ public final class RuntimeAssets {
         if (Files.isRegularFile(cached) && digest(cached).equals(asset.sha256())) {
             return cached;
         }
-        if (!network) {
-            throw new IOException("离线模式缺少 " + asset.name() + "，请联网补齐或预先放入已校验的离线缓存");
-        }
-        if (Files.getFileStore(root).getUsableSpace() < 1024L * 1024 * 1024) {
-            throw new IOException("运行环境缓存目录的剩余空间不足 1 GB");
-        }
+        Checks.that(network, () -> new IOException("离线模式缺少 " + asset.name() + "，请联网补齐或预先放入已校验的离线缓存"));
+        Checks.that(Files.getFileStore(root).getUsableSpace() >= 1024L * 1024 * 1024,
+            () -> new IOException("运行环境缓存目录的剩余空间不足 1 GB"));
         try {
             return downloadFrom(asset, asset.uri(), cached);
         } catch (IOException first) {
@@ -190,9 +182,7 @@ public final class RuntimeAssets {
     }
 
     private Path downloadFrom(Asset asset, URI uri, Path cached) throws Exception {
-        if (!allowed(uri)) {
-            throw new IOException("运行环境下载必须使用 HTTPS");
-        }
+        Checks.that(allowed(uri), () -> new IOException("运行环境下载必须使用 HTTPS"));
         Path partial = Files.createTempFile(root, ".download-", ".part");
         progress.accept("正在下载并校验 " + asset.name() + "，首次准备可能需要几分钟");
         try {
@@ -200,9 +190,8 @@ public final class RuntimeAssets {
             var response = client.send(HttpRequest.newBuilder(uri).timeout(downloadTimeout).GET().build(),
                 HttpResponse.BodyHandlers.ofInputStream());
             try (InputStream input = response.body(); var output = Files.newOutputStream(partial)) {
-                if (response.statusCode() != 200 || !allowed(response.uri())) {
-                    throw new IOException("官方下载失败，状态 " + response.statusCode());
-                }
+                Checks.that(response.statusCode() == 200 && allowed(response.uri()),
+                    () -> new IOException("官方下载失败，状态 " + response.statusCode()));
                 var copy = new FutureTask<Void>(() -> {
                     byte[] buffer = new byte[64 * 1024];
                     long count = 0;
@@ -228,9 +217,8 @@ public final class RuntimeAssets {
                     copy.cancel(true);
                 }
             }
-            if (!digest(partial).equals(asset.sha256())) {
-                throw new IOException("运行环境 SHA-256 校验失败，未安装，请检查网络或更新源码中的环境清单");
-            }
+            Checks.that(digest(partial).equals(asset.sha256()),
+                () -> new IOException("运行环境 SHA-256 校验失败，未安装，请检查网络或更新源码中的环境清单"));
             Files.move(partial, cached, StandardCopyOption.REPLACE_EXISTING);
             return cached;
         } finally {
@@ -248,13 +236,10 @@ public final class RuntimeAssets {
     }
 
     static Path safeEntry(Path destination, String name) throws IOException {
-        if (name.startsWith("/") || name.contains("\\") || name.matches("^[A-Za-z]:.*")) {
-            throw new IOException("压缩包包含非法路径");
-        }
+        Checks.rejectIf(name.startsWith("/") || name.contains("\\") || name.matches("^[A-Za-z]:.*"),
+            () -> new IOException("压缩包包含非法路径"));
         Path target = destination.resolve(name).normalize();
-        if (!target.startsWith(destination)) {
-            throw new IOException("压缩包条目越出安装目录");
-        }
+        Checks.that(target.startsWith(destination), () -> new IOException("压缩包条目越出安装目录"));
         return target;
     }
 
@@ -265,9 +250,7 @@ public final class RuntimeAssets {
             ZipEntry entry;
             byte[] buffer = new byte[64 * 1024];
             while ((entry = zip.getNextEntry()) != null) {
-                if (++entries > 100_000) {
-                    throw new IOException("压缩包条目过多");
-                }
+                Checks.that(++entries <= 100_000, () -> new IOException("压缩包条目过多"));
                 Path target = safeEntry(destination, entry.getName());
                 if (entry.isDirectory()) {
                     Files.createDirectories(target);
@@ -285,9 +268,7 @@ public final class RuntimeAssets {
                     }
                 }
             }
-            if (entries == 0) {
-                throw new IOException("运行环境压缩包为空或不完整");
-            }
+            Checks.that(entries > 0, () -> new IOException("运行环境压缩包为空或不完整"));
         }
     }
 

@@ -22,6 +22,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.kit.provider.SseReader;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -146,9 +147,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         String configured = System.getProperty("pilot.model.chat-output-parameter");
         if (configured != null && !configured.isBlank()) {
-            if (!java.util.Set.of("max_tokens", "max_completion_tokens").contains(configured)) {
-                throw new IllegalArgumentException("Invalid chat output parameter");
-            }
+            Checks.arg(java.util.Set.of("max_tokens", "max_completion_tokens").contains(configured),
+                "Invalid chat output parameter");
             return configured;
         }
         return ModelProfile.PROVIDER_OPENAI.equals(profile.provider()) || isOpenAiReasoningModel(model)
@@ -199,9 +199,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             : new ArrayList<>(definitions.stream().map(this::toolPayload).map(LinkedHashMap::new).toList());
         Map<String, Object> body = new LinkedHashMap<>();
         body.put("model", model);
-        if (!java.util.Set.of("max_tokens", "max_completion_tokens").contains(outputParameter)) {
-            throw new IllegalArgumentException("Invalid chat output parameter");
-        }
+        Checks.arg(java.util.Set.of("max_tokens", "max_completion_tokens").contains(outputParameter),
+            "Invalid chat output parameter");
         // 个别兼容网关把 max_tokens 当成「要写满」的目标，反而诱发长文复读；可关掉这个参数对照验证。
         if (sendOutputLimit()) {
             body.put(outputParameter, capacity.outputTokens());
@@ -356,9 +355,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
      * 这类前缀下，只认裸 {@code /v1} 会把请求 POST 到网关根，得到与密钥无关的 401。
      */
     static URI resolveEndpoint(URI endpoint) {
-        if (endpoint == null) {
-            throw new IllegalArgumentException("model endpoint must not be null");
-        }
+        Checks.notNull(endpoint, "model endpoint must not be null");
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return ModelCatalog.appendPath(endpoint, "/v1/chat/completions");
@@ -421,14 +418,13 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             && escalateReasoningReplay(attempt.messages(), attempt.replay())) {
             return RetryAction.ESCALATE_REASONING;
         }
-        if (requiresEarlierReasoningReplay(statusCode, rawError)) {
-            throw new ModelClientException(ModelFailureKind.PERMANENT,
+        Checks.rejectIf(requiresEarlierReasoningReplay(statusCode, rawError),
+            () -> new ModelClientException(ModelFailureKind.PERMANENT,
                 "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(attempt.startedAt()) + " ms, model="
-                    + model + "）：" + errorBody);
-        }
-        if ((statusCode == 404 || statusCode == 405) && NativeToolRejectedException.rejected(statusCode, rawError)) {
-            throw new NativeToolRejectedException("端点未提供当前聊天协议路由", true);
-        }
+                    + model + "）：" + errorBody));
+        Checks.rejectIf(
+            (statusCode == 404 || statusCode == 405) && NativeToolRejectedException.rejected(statusCode, rawError),
+            () -> new NativeToolRejectedException("端点未提供当前聊天协议路由", true));
         String suffix = includeMeta ? "（" + elapsedMs(attempt.startedAt()) + " ms, model=" + model + "）：" + errorBody
             : "：" + errorBody;
         throw ModelClientException.httpError(ModelFailureSignals.statusKind(statusCode, rawError), statusCode,
@@ -437,13 +433,11 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private ModelResponse parseChatCompletion(JsonNode root, List<Message> messages, String rawBody) {
         JsonNode choices = root.path("choices");
-        if (!choices.isArray() || choices.isEmpty()) {
-            throw new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 choices：" + ModelHttp.snippet(rawBody));
-        }
+        Checks.that(choices.isArray() && !choices.isEmpty(),
+            () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 choices：" + ModelHttp.snippet(rawBody)));
         JsonNode message = choices.get(0).path("message");
-        if (message.isMissingNode()) {
-            throw new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 message：" + ModelHttp.snippet(rawBody));
-        }
+        Checks.rejectIf(message.isMissingNode(),
+            () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 message：" + ModelHttp.snippet(rawBody)));
         String rawContent = ModelHttp.text(message.get("content"));
         String explicitReasoning = reasoningText(message);
         String content;
@@ -462,9 +456,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         ModelResponse.FinishReason finishReason =
             ModelResponse.FinishReason.fromWire(ModelHttp.text(choices.get(0).get("finish_reason")));
-        if (finishReason == ModelResponse.FinishReason.UNKNOWN) {
-            throw new ModelClientException(ModelFailureKind.INCOMPLETE, "模型响应缺少有效 finish_reason，未提交本次输出");
-        }
+        Checks.rejectIf(finishReason == ModelResponse.FinishReason.UNKNOWN,
+            () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型响应缺少有效 finish_reason，未提交本次输出"));
         List<ToolCall> calls = usable(finishReason) ? toolCalls(message.get("tool_calls")) : List.of();
         return new ModelResponse(content, calls, usage(root.get("usage"), messages, content, calls), finishReason,
             reasoning);
@@ -511,10 +504,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                     if (!sawEvent) {
                         String trimmed = line.stripLeading();
                         String lower = trimmed.toLowerCase(Locale.ROOT);
-                        if (lower.startsWith("<html") || lower.startsWith("<!doctype html")) {
-                            throw new ModelClientException(ModelFailureKind.PERMANENT,
-                                "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed));
-                        }
+                        Checks.rejectIf(lower.startsWith("<html") || lower.startsWith("<!doctype html"),
+                            () -> new ModelClientException(ModelFailureKind.PERMANENT,
+                                "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed)));
                         if (trimmed.startsWith("{")) {
                             String rest = SseReader.readLimitedRemaining(reader, BoundedHttp.SSE_LINE_CHARS,
                                 BoundedHttp.JSON_BYTES - trimmed.length() - 1);
@@ -552,9 +544,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                             sseData.append(data);
                         }
                     } else {
-                        if (sseData.length() + data.length() + 1 > BoundedHttp.SSE_LINE_CHARS) {
-                            throw new ModelClientException(ModelFailureKind.PERMANENT, "流式 SSE 多行事件超过大小限制");
-                        }
+                        Checks.that(sseData.length() + data.length() + 1 <= BoundedHttp.SSE_LINE_CHARS,
+                            () -> new ModelClientException(ModelFailureKind.PERMANENT, "流式 SSE 多行事件超过大小限制"));
                         sseData.append('\n').append(data);
                         JsonNode combined = tryParseJson(sseData.toString());
                         if (combined != null) {
@@ -606,9 +597,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         if (root != null) {
             JsonNode error = root.get("error");
-            if (error != null && !error.isNull()) {
-                throw streamError(error, raw);
-            }
+            Checks.rejectIf(error != null && !error.isNull(), () -> streamError(error, raw));
             JsonNode choices = root.path("choices");
             if (choices.isArray() && !choices.isEmpty()) {
                 ModelResponse parsed = parseChatCompletion(root, messages, raw);
@@ -686,10 +675,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             ordinal++;
             String callId = ModelHttp.text(item.get("id")).strip();
             JsonNode function = item.get("function");
-            String name = function == null ? "" : ModelHttp.text(function.get("name")).strip();
-            if (name.isBlank()) {
-                throw new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_call 缺少 function.name");
-            }
+            String name = Checks.notBlank(function == null ? "" : ModelHttp.text(function.get("name")),
+                () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_call 缺少 function.name"));
             String resolvedId = uniqueCallId(callId, name, ordinal, usedIds);
             calls.add(new ToolCall(resolvedId, name, ModelHttp.parseToolArgs(objectMapper, function.get("arguments"))));
         }
@@ -764,9 +751,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
         private void applyFrame(JsonNode root, String rawData) {
             JsonNode error = root.get("error");
-            if (error != null && !error.isNull()) {
-                throw streamError(error, rawData);
-            }
+            Checks.rejectIf(error != null && !error.isNull(), () -> streamError(error, rawData));
             ModelUsage chunkUsage = reportedUsage(root.get("usage"));
             if (chunkUsage != null) {
                 reportedUsage = chunkUsage;
@@ -849,9 +834,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
 
         private ModelResponse finish(List<Message> messages) {
-            if (finishReason == ModelResponse.FinishReason.UNKNOWN) {
-                throw new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流在有效 finish_reason 到达前结束，未提交本次输出或执行工具");
-            }
+            Checks.rejectIf(finishReason == ModelResponse.FinishReason.UNKNOWN,
+                () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流在有效 finish_reason 到达前结束，未提交本次输出或执行工具"));
             thoughts.finish(piece -> {
                 content.append(piece);
                 ModelHttp.emit(textDelta, piece);
@@ -868,10 +852,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                 int ordinal = 0;
                 for (StreamToolPart part : toolParts.values()) {
                     ordinal++;
-                    String name = part.name.strip();
-                    if (name.isBlank()) {
-                        throw new ModelClientException(ModelFailureKind.PERMANENT, "流式 tool_call 缺少 function.name");
-                    }
+                    String name = Checks.notBlank(part.name,
+                        () -> new ModelClientException(ModelFailureKind.PERMANENT, "流式 tool_call 缺少 function.name"));
                     String resolvedId = uniqueCallId(part.id.strip(), name, ordinal, usedIds);
                     built.add(new ToolCall(resolvedId, name,
                         ModelHttp.parseToolArgs(objectMapper, part.arguments.toString())));

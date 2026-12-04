@@ -5,6 +5,9 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
 /**
  * 一次运行的可恢复调度状态。
  *
@@ -51,17 +54,15 @@ public record RunCheckpoint(String runId, String sessionId, String phase, int st
     public static final Duration DEFAULT_LEASE = Duration.ofSeconds(DEFAULT_LEASE_SECONDS);
 
     public RunCheckpoint {
-        runId = requireText(runId, "runId");
-        sessionId = requireText(sessionId, "sessionId");
-        phase = phase == null || phase.isBlank() ? PHASE_STARTING : phase.strip();
-        if (step < 0) {
-            throw new IllegalArgumentException("step must be >= 0");
-        }
+        runId = Checks.notBlank(runId, "runId must not be blank");
+        sessionId = Checks.notBlank(sessionId, "sessionId must not be blank");
+        phase = Copies.trimmedOr(phase, PHASE_STARTING);
+        Checks.arg(step >= 0, "step must be >= 0");
         lastToolCallId = blankToNull(lastToolCallId);
         lastSuccessfulStep = blankToNull(lastSuccessfulStep);
         nextAction = blankToNull(nextAction);
         workspace = blankToNull(workspace);
-        status = status == null || status.isBlank() ? STATUS_RUNNING : status.strip();
+        status = Copies.trimmedOr(status, STATUS_RUNNING);
         owner = blankToNull(owner);
         heartbeatAt = heartbeatAt == null ? Instant.EPOCH : heartbeatAt;
         updatedAt = updatedAt == null ? heartbeatAt : updatedAt;
@@ -154,13 +155,6 @@ public record RunCheckpoint(String runId, String sessionId, String phase, int st
             toolCallId, successfulStep == null ? lastSuccessfulStep : successfulStep, next == null ? nextAction : next,
             workspace, status, owner, leaseExpiresAt, heartbeatAt, at, executionMode, skill, journalGroupId,
             deferredTools);
-    }
-
-    private static String requireText(String value, String field) {
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException(field + " must not be blank");
-        }
-        return value.strip();
     }
 
     private static String blankToNull(String value) {

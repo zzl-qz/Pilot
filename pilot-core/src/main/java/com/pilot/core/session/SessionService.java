@@ -17,6 +17,7 @@ import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.kit.util.Checks;
 
 /**
  * 会话服务：负责会话状态与历史写入，事件传输委托给 {@link SessionEventTransport}。
@@ -88,13 +89,11 @@ public final class SessionService implements AutoCloseable {
      */
     public Session createSession(String title, String workspace, String projectId, boolean isBlank,
         String parentSessionId) {
-        if (title == null || title.isBlank()) {
-            throw new IllegalArgumentException("title must not be blank");
-        }
+        String cleanTitle = Checks.notBlank(title, "title must not be blank");
         String normalizedWorkspace = workspace == null || workspace.isBlank() ? null : workspace.strip();
         String normalizedProject = projectId == null || projectId.isBlank() ? null : projectId.strip();
         String normalizedParent = parentSessionId == null || parentSessionId.isBlank() ? null : parentSessionId.strip();
-        Session created = repository.create("ses_" + UUID.randomUUID(), title.strip(), normalizedWorkspace,
+        Session created = repository.create("ses_" + UUID.randomUUID(), cleanTitle, normalizedWorkspace,
             clock.instant(), normalizedProject, isBlank, normalizedParent);
         activityListener.started(created);
         return created;
@@ -128,10 +127,7 @@ public final class SessionService implements AutoCloseable {
 
     /** 切换会话当前使用的文件夹。 */
     public boolean moveToWorkspace(String sessionId, String workspace) {
-        if (workspace == null || workspace.isBlank()) {
-            throw new IllegalArgumentException("workspace must not be blank");
-        }
-        return repository.updateWorkspace(sessionId, workspace.strip());
+        return repository.updateWorkspace(sessionId, Checks.notBlank(workspace, "workspace must not be blank"));
     }
 
     public Optional<Session> find(String sessionId) {
@@ -149,10 +145,7 @@ public final class SessionService implements AutoCloseable {
     }
 
     public boolean rename(String sessionId, String title) {
-        if (title == null || title.isBlank()) {
-            throw new IllegalArgumentException("title must not be blank");
-        }
-        return repository.rename(sessionId, title.strip());
+        return repository.rename(sessionId, Checks.notBlank(title, "title must not be blank"));
     }
 
     public boolean updatePreferences(String sessionId, Boolean pinned, Boolean unread) {
@@ -177,12 +170,10 @@ public final class SessionService implements AutoCloseable {
 
     /** 记录一次用户消息并开启新运行：立即写入 {@code run.started} 事件。 */
     public Run sendMessage(String sessionId, String content) {
-        if (content == null || content.isBlank()) {
-            throw new IllegalArgumentException("content must not be blank");
-        }
+        String cleanContent = Checks.notBlank(content, "content must not be blank");
         String runId = "run_" + UUID.randomUUID();
         Instant startedAt = clock.instant();
-        publish(sessionId, runId, new RunStarted(content.strip()));
+        publish(sessionId, runId, new RunStarted(cleanContent));
         return new Run(runId, sessionId, startedAt);
     }
 
@@ -308,14 +299,11 @@ public final class SessionService implements AutoCloseable {
     public int editHistory(String sessionId, long fromSequence, Long expectedRevision, Runnable otherWrites) {
         Object lock = lockFor(sessionId);
         synchronized (lock) {
-            if (repository.find(sessionId).isEmpty()) {
-                throw new NoSuchSessionException(sessionId);
-            }
+            Checks.that(repository.find(sessionId).isPresent(), () -> new NoSuchSessionException(sessionId));
             finishPreview(sessionId);
             int removed = repository.transaction(sessionId, () -> {
-                if (expectedRevision != null && historyRevision(sessionId) != expectedRevision) {
-                    throw new HistoryChangedException();
-                }
+                Checks.rejectIf(expectedRevision != null && historyRevision(sessionId) != expectedRevision,
+                    HistoryChangedException::new);
                 otherWrites.run();
                 int count = repository.dropEventsFrom(sessionId, fromSequence);
                 SessionStatus status = SessionStatus.CREATED;
@@ -372,9 +360,7 @@ public final class SessionService implements AutoCloseable {
             }
             finishPreview(sessionId);
             long revision = historyRevision(sessionId);
-            if (expectedRevision != null && revision != expectedRevision) {
-                throw new HistoryChangedException();
-            }
+            Checks.rejectIf(expectedRevision != null && revision != expectedRevision, HistoryChangedException::new);
             var latest = repository.latestEvent(sessionId);
             long highWater = latest.map(SessionRepository.EventPosition::sequence).orElse(0L);
             LiveOutput snapshot = snapshots == null ? null
