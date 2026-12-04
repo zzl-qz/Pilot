@@ -44,10 +44,10 @@ public final class WireModelClient implements ModelClient {
 
     /** 构造基于 {@link GeminiGenerateContentAdapter} 的 Google Gemini 原生协议客户端。 */
     public static WireModelClient gemini(HttpClient httpClient, ObjectMapper mapper, URI endpoint, String apiKey,
-        String model, Duration timeout, Duration idleTimeout, ModelProfile profile) {
+        String model, Duration timeout) {
         WireAdapter adapter = new GeminiGenerateContentAdapter(mapper, endpoint, apiKey);
         WireClient wire = new WireClient(httpClient, adapter, List.of());
-        return new WireModelClient(wire, model, timeout, profile).withIdleTimeout(idleTimeout);
+        return new WireModelClient(wire, model, timeout, ModelProfile.generic());
     }
 
     public static WireModelClient of(HttpClient httpClient, WireAdapter adapter, List<WireMiddleware> middlewares,

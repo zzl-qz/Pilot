@@ -5,16 +5,13 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Objects;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSupport;
-import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
@@ -24,28 +21,16 @@ import com.pilot.kit.tool.ToolMeta;
  * 拒绝目录、符号链接、越界路径以及本次运行未读过的文件。
  */
 @ToolMeta(name = ToolNames.DELETE_FILE)
-public final class DeleteFileTool extends BoundTool<DeleteFileTool.Args> implements WritesFiles {
+public final class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
     public record Args(@Param(required = true, desc = "工作区内待删除的相对文件路径（仅支持普通文件）") String path) {
     }
-
-    private final PathValidator paths;
-    private final SnapshotSink snapshots;
-    private final ReadGuard reads;
 
     public DeleteFileTool(PathValidator paths) {
         this(paths, SnapshotSink.none(), ReadGuard.allowAll());
     }
 
     public DeleteFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
-        super(Args.class);
-        this.paths = Objects.requireNonNull(paths, "paths must not be null");
-        this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
-        this.reads = reads == null ? ReadGuard.allowAll() : reads;
-    }
-
-    @Override
-    public String execute(Args args) {
-        return executeResult(args).text();
+        super(Args.class, paths, snapshots, reads);
     }
 
     @Override

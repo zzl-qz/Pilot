@@ -344,7 +344,7 @@ public class AgentRunService implements RunStarter {
             }
             taskControls.correct(sessionId, text.strip());
             ArrayList<String> pending = new ArrayList<>(queuedMessages.load("steer:" + sessionId));
-            pending.add(text.strip());
+            pending.add(QueuedMessageCodec.encode(new QueuedMessage(text.strip(), List.of(), List.of())));
             queuedMessages.save("steer:" + sessionId, pending);
             releaseWaiters(handle, null);
             return true;
@@ -1457,6 +1457,17 @@ public class AgentRunService implements RunStarter {
             launch(sessionId, runId, originalInput, safeAttachments, safePositions, false, null, task != null,
                 checkpoint.skill(), planMode, false);
             return;
+        }
+        List<Message> history = conversations.load(sessionId);
+        int lastUser = -1;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            if ("user".equals(history.get(i).role()) && originalInput.equals(history.get(i).content())) {
+                lastUser = i;
+                break;
+            }
+        }
+        if (lastUser >= 0) {
+            conversations.save(sessionId, history.subList(0, lastUser));
         }
         launch(sessionId, runId, originalInput, safeAttachments, safePositions, false, null, task != null, null);
     }

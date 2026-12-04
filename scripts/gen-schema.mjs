@@ -614,7 +614,7 @@ function generateToolsTs(repoRoot, allJavaFiles) {
   const tools = [];
   for (const filePath of allJavaFiles) {
     const raw = fs.readFileSync(filePath, 'utf8');
-    if (!/\b(implements\s+[^{]*\bTool(?:\.(?:ReadOnly|ParallelReadOnly))?\b|extends\s+(?:PromptedTool|CreateFileOperation|EditFileOperation|GitReadTool|BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?)\b)/.test(raw)) {
+    if (!/\b(implements\s+[^{]*\bTool(?:\.(?:ReadOnly|ParallelReadOnly))?\b|extends\s+(?:PromptedTool|CreateFileOperation|EditFileOperation|GitReadTool|FileWriteTool|BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?)\b)/.test(raw)) {
       continue;
     }
     if (/\b(abstract\s+class|interface)\b/.test(raw)) continue;
@@ -662,7 +662,7 @@ function generateToolsTs(repoRoot, allJavaFiles) {
     const readOnlyMarker = parallelReadOnly || metaReadOnly || /\b(?:Tool|BoundTool)\.ReadOnly\b/.test(src);
     const readOnly = readOnlyMarker || /public\s+boolean\s+readOnly\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
     const parallelSafe = parallelReadOnly || /public\s+boolean\s+parallelSafe\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
-    const boundMatch = src.match(/extends\s+(?:BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?|GitReadTool)\s*<\s*([\w.]+)\s*>/);
+    const boundMatch = src.match(/extends\s+(?:BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?|GitReadTool|FileWriteTool)\s*<\s*([\w.]+)\s*>/);
 
     let params = [];
     if (boundMatch) {

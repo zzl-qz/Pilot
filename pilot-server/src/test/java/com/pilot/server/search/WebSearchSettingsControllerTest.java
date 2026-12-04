@@ -98,16 +98,12 @@ class WebSearchSettingsControllerTest {
     }
 
     @Test
-    void masksLegacyProxyCredentialsAndPreservesThemWhenMaskedValueIsSubmitted() throws Exception {
+    void ignoresCredentialedProxyStoredDirectlyInSettings() {
         var isolatedStore = new InMemorySettingsStore();
         isolatedStore.save("web-search.proxy", "http://user:secret@proxy.example:7890");
         var defaults = new WebSearchProperties(false, null, null, null);
         var settings = new WebSearchSettings(defaults, isolatedStore);
-        Assertions.assertEquals("http://user:***@proxy.example:7890", settings.view(null).proxy());
-        settings.update(new WebSearchSettings.UpdateCommand(null, null, null, null, null, null, null,
-            "http://user:***@proxy.example:7890"));
-        Assertions.assertEquals("http://user:secret@proxy.example:7890",
-            isolatedStore.find("web-search.proxy").orElseThrow());
+        Assertions.assertEquals("", settings.view(null).proxy());
     }
 
     @Test

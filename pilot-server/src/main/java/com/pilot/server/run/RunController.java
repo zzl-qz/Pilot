@@ -25,6 +25,7 @@ import lombok.RequiredArgsConstructor;
 public class RunController {
     private final RunStarter runStarter;
     private final RunSnapshotService snapshots;
+    private final ChangeService changes;
 
     @PostMapping("/{runId}/cancel")
     public CancelResponse cancel(@PathVariable String runId) {
@@ -42,14 +43,19 @@ public class RunController {
         return new CancelResponse(runId, true);
     }
 
-    /** 读取运行结束时保存的逐行差异。 */
+    /** 优先读取运行结束时保存的逐行差异；运行尚未结束时回退读取当前快照元信息。 */
     @GetMapping("/{runId}/changes")
     public ChangeService.RunChangeReport changes(@PathVariable String runId,
         @RequestParam(name = "summary", defaultValue = "false") boolean summary) {
         try {
             ChangeService.RunChangeReport report = snapshots.changes(runId);
             if (report == null) {
-                return new ChangeService.RunChangeReport(runId, null, false, List.of(), 0, 0, false, null);
+                RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
+                if (meta == null || !runId.equals(meta.runId())) {
+                    return new ChangeService.RunChangeReport(runId, null, false, List.of(), 0, 0, false, null);
+                }
+                report = changes.inspectRun(runId, Path.of(meta.workspace()),
+                    meta.files().stream().map(RunSnapshotService.SnapshotEntry::path).toList());
             }
             if (!summary) {
                 return report;

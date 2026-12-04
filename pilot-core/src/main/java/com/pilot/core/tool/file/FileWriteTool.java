@@ -1,0 +1,28 @@
+package com.pilot.core.tool.file;
+
+import java.util.Objects;
+
+import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.ReadGuard;
+import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.WritesFiles;
+import com.pilot.core.workspace.PathValidator;
+
+/** 工作区文件写入类类型化工具公共基类：统一持有路径校验、快照与先读后改守卫。 */
+abstract class FileWriteTool<T> extends BoundTool<T> implements WritesFiles {
+    protected final PathValidator paths;
+    protected final SnapshotSink snapshots;
+    protected final ReadGuard reads;
+
+    FileWriteTool(Class<T> argsType, PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
+        super(argsType);
+        this.paths = Objects.requireNonNull(paths, "paths must not be null");
+        this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
+        this.reads = reads == null ? ReadGuard.allowAll() : reads;
+    }
+
+    @Override
+    public String execute(T args) {
+        return executeResult(args).text();
+    }
+}

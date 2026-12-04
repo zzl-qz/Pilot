@@ -585,9 +585,9 @@ public final class HeadlessCli {
         if ("gemini-generate-content".equals(proto) || "gemini".equals(proto)
             || ("auto".equals(proto) && (lowerEndpoint.contains("generativelanguage.googleapis.com")
                 || lowerEndpoint.contains(":generatecontent") || lowerEndpoint.contains(":streamgeneratecontent")))) {
-            return WireModelClient.gemini(http, mapper, endpoint, apiKey, options.model().strip(), timeout, timeout,
-                ModelProfile.resolve(endpoint, options.model().strip(), ModelProfile.PROVIDER_GEMINI, ModelProfile.AUTO,
-                    "", null, null, ModelProfile.COMPACTION_SHORT, null));
+            return WireModelClient.gemini(http, mapper, endpoint, apiKey, options.model().strip(), timeout)
+                .withProfile(ModelProfile.resolve(endpoint, options.model().strip(), ModelProfile.PROVIDER_GEMINI,
+                    ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null));
         }
         if ("anthropic-messages".equals(proto) || "anthropic".equals(proto)
             || ("auto".equals(proto) && (lowerEndpoint.contains("anthropic") || lowerEndpoint.endsWith("/messages")))) {

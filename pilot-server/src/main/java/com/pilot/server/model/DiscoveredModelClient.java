@@ -147,9 +147,8 @@ final class DiscoveredModelClient implements ModelClient {
         ModelCapacity boundCapacity = target.capacity();
         ModelRuntimeSettings.Options runtimeOptions = runtime.options(target);
         if (gemini) {
-            applied = WireModelClient
-                .gemini(http, mapper, endpoint, target.apiKey(), target.model(), timeout, idleTimeout, profile)
-                .withCapacity(boundCapacity);
+            applied = WireModelClient.gemini(http, mapper, endpoint, target.apiKey(), target.model(), timeout)
+                .withProfile(profile).withIdleTimeout(idleTimeout).withCapacity(boundCapacity);
         } else if (messages) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.ANTHROPIC_MESSAGES);
             AnthropicMessagesModelClient.ThinkingConfig thinking =

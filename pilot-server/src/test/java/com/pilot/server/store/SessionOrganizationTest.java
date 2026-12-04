@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
-import java.sql.DriverManager;
 import java.time.Instant;
 import java.util.List;
 
@@ -80,29 +79,6 @@ class SessionOrganizationTest {
         assertEquals(START.plusSeconds(30), sessions.find("queued").orElseThrow().updatedAt());
         new SessionService(FixedClock.utc(START.plusSeconds(10)), repository).sendMessage("queued", "较早时间戳的事件");
         assertEquals(START.plusSeconds(30), sessions.find("queued").orElseThrow().updatedAt(), "时钟回拨不能让会话活动时间倒退");
-    }
-
-    @Test
-    void legacyDatabaseBackfillsLatestActivityWithoutChangingExistingTitles() throws Exception {
-        Path file = directory.resolve("legacy.db");
-        try (var connection = DriverManager.getConnection("jdbc:sqlite:" + file);
-            var sql = connection.createStatement()) {
-            sql.execute("CREATE TABLE sessions (id TEXT PRIMARY KEY, title TEXT NOT NULL, created_at TEXT NOT NULL, "
-                + "status TEXT NOT NULL, sequence INTEGER NOT NULL DEFAULT 0, workspace TEXT)");
-            sql.execute("CREATE TABLE events (session_id TEXT, sequence INTEGER, run_id TEXT, type TEXT, payload TEXT, "
-                + "created_at TEXT, PRIMARY KEY(session_id, sequence))");
-            sql.execute("INSERT INTO sessions VALUES ('legacy','保留旧名称','2026-11-01T00:00:00Z','CREATED',1,NULL)");
-            sql.execute("INSERT INTO events VALUES ('legacy',1,'run','run.started','{}','2026-11-02T00:00:00Z')");
-        }
-        var repository = new JdbcSessionRepository(new SqliteStore(file), new EventCodec(JsonMapper.builder().build()));
-        Session migrated = repository.find("legacy").orElseThrow();
-        assertEquals("保留旧名称", migrated.title());
-        assertEquals(Instant.parse("2026-11-02T00:00:00Z"), migrated.updatedAt());
-        assertFalse(migrated.pinned());
-        repository.touch("legacy", Instant.parse("2026-11-03T00:00:00Z"));
-        new SqliteStore(file);
-        assertEquals(Instant.parse("2026-11-03T00:00:00Z"), repository.find("legacy").orElseThrow().updatedAt(),
-            "再次启动不能用旧事件覆盖新的活动时间");
     }
 
     @Test

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.io.IOException;
 import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -33,15 +34,69 @@ class WireModelClientTest {
     void streamsThinkingToolCallsMultiTurnFunctionResponsesAndUsage() throws Exception {
         List<JsonNode> receivedBodies = new CopyOnWriteArrayList<>();
         List<String> receivedPaths = new CopyOnWriteArrayList<>();
-        AtomicInteger callCount = new AtomicInteger();
+        HttpServer server = startGeminiMockServer(receivedBodies, receivedPaths);
+        try {
+            // 故意传入完整模型路径，验证 baseUri 规范化逻辑
+            URI pastedEndpoint =
+                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta/models/old:generateContent");
+            ModelProfile profile = ModelProfile.resolve(pastedEndpoint, "gemini-2.5-pro", ModelProfile.PROVIDER_GEMINI,
+                ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
+            WireModelClient client = WireModelClient
+                .gemini(HTTP, MAPPER, pastedEndpoint, "gm-secret", "gemini-2.5-pro", Duration.ofSeconds(5))
+                .withProfile(profile);
 
+            StringBuilder streamedText = new StringBuilder();
+            StringBuilder streamedReasoning = new StringBuilder();
+            List<ToolDefinition> tools =
+                List.of(new ToolDefinition("read_file", "读取文件", Map.of("type", "object", "properties", Map.of())));
+
+            ModelResponse turn1 = client.chat(List.of(Message.system("系统指引"), Message.user("检查 README")), tools,
+                streamedText::append, streamedReasoning::append);
+            assertEquals("先读文件。", streamedReasoning.toString());
+            assertEquals("正在查看：", streamedText.toString());
+            assertEquals(ModelResponse.FinishReason.TOOL_CALLS, turn1.finishReason());
+            assertEquals(1, turn1.toolCalls().size());
+            assertEquals("fc_1", turn1.toolCalls().getFirst().callId());
+            assertEquals("read_file", turn1.toolCalls().getFirst().name());
+            assertEquals(20L, turn1.usage().inputTokens());
+            assertEquals(10L, turn1.usage().outputTokens());
+            assertEquals(5L, turn1.usage().cachedInputTokens());
+            assertEquals("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse", receivedPaths.getFirst());
+
+            // 第二轮把 assistant toolCalls + tool 结果原样传回，验证多轮 functionCall/functionResponse 编码
+            ModelResponse turn2 = client.chat(List.of(Message.system("系统指引"), Message.user("检查 README"),
+                Message.assistant("正在查看：", List.of(new ToolCall("fc_1", "read_file", Map.of("path", "README.md")))),
+                Message.tool("fc_1", "# Pilot README")), tools);
+            assertEquals("已完成阅读", turn2.content());
+            assertEquals(ModelResponse.FinishReason.STOP, turn2.finishReason());
+            assertEquals("/v1beta/models/gemini-2.5-pro:generateContent", receivedPaths.get(1));
+
+            JsonNode secondReq = receivedBodies.get(1);
+            assertEquals("系统指引", secondReq.path("systemInstruction").path("parts").get(0).path("text").asString());
+            JsonNode contents = secondReq.path("contents");
+            assertEquals(3, contents.size());
+            assertEquals("model", contents.get(1).path("role").asString());
+            assertEquals("read_file",
+                contents.get(1).path("parts").get(1).path("functionCall").path("name").asString());
+            assertEquals("user", contents.get(2).path("role").asString());
+            assertEquals("read_file",
+                contents.get(2).path("parts").get(0).path("functionResponse").path("name").asString());
+            assertEquals("# Pilot README", contents.get(2).path("parts").get(0).path("functionResponse")
+                .path("response").path("output").asString());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    private static HttpServer startGeminiMockServer(List<JsonNode> receivedBodies, List<String> receivedPaths)
+        throws IOException {
+        AtomicInteger callCount = new AtomicInteger();
         HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
         server.createContext("/v1beta", exchange -> {
             receivedPaths.add(exchange.getRequestURI().toString());
             String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
             receivedBodies.add(MAPPER.readTree(raw));
-            int step = callCount.incrementAndGet();
-            if (step == 1) {
+            if (callCount.incrementAndGet() == 1) {
                 exchange.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
                 exchange.sendResponseHeaders(200, 0);
                 try (OutputStream out = exchange.getResponseBody()) {
@@ -66,56 +121,7 @@ class WireModelClientTest {
             }
         });
         server.start();
-        try {
-            // 故意传入完整模型路径，验证 baseUri 规范化逻辑
-            URI pastedEndpoint =
-                URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta/models/old:generateContent");
-            ModelProfile profile = ModelProfile.resolve(pastedEndpoint, "gemini-2.5-pro", ModelProfile.PROVIDER_GEMINI,
-                ModelProfile.AUTO, "", null, null, ModelProfile.COMPACTION_SHORT, null);
-            WireModelClient client = WireModelClient.gemini(HTTP, MAPPER, pastedEndpoint, "gm-secret", "gemini-2.5-pro",
-                Duration.ofSeconds(5), Duration.ofSeconds(5), profile);
-
-            StringBuilder streamedText = new StringBuilder();
-            StringBuilder streamedReasoning = new StringBuilder();
-            List<ToolDefinition> tools =
-                List.of(new ToolDefinition("read_file", "读取文件", Map.of("type", "object", "properties", Map.of())));
-
-            ModelResponse turn1 = client.chat(List.of(Message.system("系统指引"), Message.user("检查 README")), tools,
-                streamedText::append, streamedReasoning::append);
-            assertEquals("先读文件。", streamedReasoning.toString());
-            assertEquals("正在查看：", streamedText.toString());
-            assertEquals(ModelResponse.FinishReason.TOOL_CALLS, turn1.finishReason());
-            assertEquals(1, turn1.toolCalls().size());
-            assertEquals("fc_1", turn1.toolCalls().getFirst().callId());
-            assertEquals("read_file", turn1.toolCalls().getFirst().name());
-            assertEquals(20L, turn1.usage().inputTokens());
-            assertEquals(10L, turn1.usage().outputTokens());
-            assertEquals(5L, turn1.usage().cachedInputTokens());
-            assertTrue(receivedPaths.getFirst().equals("/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"));
-
-            // 第二轮把 assistant toolCalls + tool 结果原样传回，验证多轮 functionCall/functionResponse 编码
-            ModelResponse turn2 = client.chat(List.of(Message.system("系统指引"), Message.user("检查 README"),
-                Message.assistant("正在查看：", List.of(new ToolCall("fc_1", "read_file", Map.of("path", "README.md")))),
-                Message.tool("fc_1", "# Pilot README")), tools);
-            assertEquals("已完成阅读", turn2.content());
-            assertEquals(ModelResponse.FinishReason.STOP, turn2.finishReason());
-            assertTrue(receivedPaths.get(1).equals("/v1beta/models/gemini-2.5-pro:generateContent"));
-
-            JsonNode secondReq = receivedBodies.get(1);
-            assertEquals("系统指引", secondReq.path("systemInstruction").path("parts").get(0).path("text").asString());
-            JsonNode contents = secondReq.path("contents");
-            assertEquals(3, contents.size());
-            assertEquals("model", contents.get(1).path("role").asString());
-            assertEquals("read_file",
-                contents.get(1).path("parts").get(1).path("functionCall").path("name").asString());
-            assertEquals("user", contents.get(2).path("role").asString());
-            assertEquals("read_file",
-                contents.get(2).path("parts").get(0).path("functionResponse").path("name").asString());
-            assertEquals("# Pilot README", contents.get(2).path("parts").get(0).path("functionResponse")
-                .path("response").path("output").asString());
-        } finally {
-            server.stop(0);
-        }
+        return server;
     }
 
     @Test
@@ -146,8 +152,8 @@ class WireModelClientTest {
         server.start();
         try {
             URI errUri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/err429");
-            WireModelClient errClient = WireModelClient.gemini(HTTP, MAPPER, errUri, "k", "gemini-2.5-pro",
-                Duration.ofSeconds(5), Duration.ofSeconds(5), ModelProfile.generic());
+            WireModelClient errClient =
+                WireModelClient.gemini(HTTP, MAPPER, errUri, "k", "gemini-2.5-pro", Duration.ofSeconds(5));
             ModelClientException rateLimited =
                 assertThrows(ModelClientException.class, () -> errClient.chat(List.of(Message.user("hi")), List.of()));
             assertEquals(ModelFailureKind.TRANSIENT, rateLimited.kind());
@@ -156,8 +162,9 @@ class WireModelClientTest {
             assertTrue(rateLimited.getMessage().contains("quota burst"), rateLimited.getMessage());
 
             URI hangUri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/hang");
-            WireModelClient hangClient = WireModelClient.gemini(HTTP, MAPPER, hangUri, "k", "gemini-2.5-pro",
-                Duration.ofSeconds(5), Duration.ofMillis(250), ModelProfile.generic());
+            WireModelClient hangClient =
+                WireModelClient.gemini(HTTP, MAPPER, hangUri, "k", "gemini-2.5-pro", Duration.ofSeconds(5))
+                    .withIdleTimeout(Duration.ofMillis(250));
             ModelClientException idleErr = assertThrows(ModelClientException.class,
                 () -> hangClient.chat(List.of(Message.user("hi")), List.of(), s -> {
                 }, s -> {
