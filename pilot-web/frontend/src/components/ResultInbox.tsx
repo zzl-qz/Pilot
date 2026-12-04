@@ -107,7 +107,7 @@ function InboxDialog({ target }: { target?: string | null }) {
     finally { if (alive.current) setBusy(false); }
   }
   const item = detail?.item;
-  const visible = items.filter(i => filter === 'all' || (filter === 'pending' ? !i.handled : filter === 'unread' ? !i.read && !i.handled : i.handled));
+  const visible = items.filter(i => matchesResultFilter(filter, i));
   async function receipt(action: string) {
     if (!item) return;
     await act(async current => { const updated = required(await api.resultReceipt(item.id, { revision: item.revision, action })); if (current()) { setDetail(d => d && ({ ...d, item: updated })); await refresh(); } });
@@ -136,13 +136,13 @@ function InboxDialog({ target }: { target?: string | null }) {
         ]} /> : <><Button label="刷新结果" isDisabled={busy || loading} onClick={() => { void refresh(); }} /><Button label="通知与投递" onClick={openNotifications} /></>}
       </div>
     </div>
-    <p className="results-count" role="status">{loading ? (hasLoaded ? '正在刷新结果…' : '正在读取结果…') : hasLoaded ? `${listError ? '上次读取到 ' : ''}${visible.length} 条结果` : '结果尚未读取成功'}</p>
+    <p className="results-count" role="status">{formatResultsCount(loading, hasLoaded, listError, visible.length)}</p>
     {listError && <Banner className="results-error" status="error" role="alert" title={listError} description={hasLoaded ? '当前显示上次成功读取的结果。' : '连接恢复后重新加载。'} endContent={<Button label="重新加载结果" isDisabled={busy || loading} onClick={() => { void refresh(); }} />} />}
     {error && <Banner className="results-error" status="error" role="alert" title={error} endContent={<Button label="重新加载详情" isDisabled={busy} onClick={() => { setError(''); setReload(v => v + 1); }} />} />}
     {truncated && <p className="results-note">仅展示最近 500 条结果；更早记录可在原对话查看。</p>}
     <div className={`results-layout${selected ? ' has-detail' : ''}`}>
       <section ref={listRef} className="results-list" aria-label="结果列表" aria-busy={loading}>
-        {hasLoaded && !loading && !listError && !visible.length && <EmptyState title={`暂无${filter === 'handled' ? '已处理' : filter === 'unread' ? '未读' : filter === 'pending' ? '待处理' : ''}结果`} description={filter === 'all' ? '任务完成或需要处理时，结果会显示在这里。' : '可以切换到全部查看其他结果。'} isCompact />}
+        {hasLoaded && !loading && !listError && !visible.length && <EmptyState title={`暂无${RESULT_FILTER_EMPTY_LABELS[filter] ?? ''}结果`} description={filter === 'all' ? '任务完成或需要处理时，结果会显示在这里。' : '可以切换到全部查看其他结果。'} isCompact />}
         {visible.map(row => {
           const stateLabel = row.handled ? '已处理' : labels[row.state] || row.state || '待查看';
           const timeText = formatResultTime(row.at);
@@ -183,7 +183,31 @@ function InboxDialog({ target }: { target?: string | null }) {
     </div>
   </Dialog>;
 }
-function ResultList({ title, rows = [], empty }: { title?: string; rows?: string[]; empty?: string }) { return <>{title && <h4>{title}</h4>}{rows.length ? <ul>{rows.map((row, i) => <li key={i}>{row}</li>)}</ul> : empty ? <p>{empty}</p> : null}</>; }
+const RESULT_FILTER_EMPTY_LABELS: Record<string, string> = {
+  handled: '已处理',
+  unread: '未读',
+  pending: '待处理',
+};
+
+function matchesResultFilter(filter: string, item: { handled?: boolean; read?: boolean }): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'pending') return !item.handled;
+  if (filter === 'unread') return !item.read && !item.handled;
+  return Boolean(item.handled);
+}
+
+function formatResultsCount(loading: boolean, hasLoaded: boolean, listError: string, count: number): string {
+  if (loading) return hasLoaded ? '正在刷新结果…' : '正在读取结果…';
+  if (!hasLoaded) return '结果尚未读取成功';
+  return `${listError ? '上次读取到 ' : ''}${count} 条结果`;
+}
+
+function ResultList({ title, rows = [], empty }: { title?: string; rows?: string[]; empty?: string }) {
+  if (rows.length) {
+    return <>{title && <h4>{title}</h4>}<ul>{rows.map((row, i) => <li key={i}>{row}</li>)}</ul></>;
+  }
+  return <>{title && <h4>{title}</h4>}{empty ? <p>{empty}</p> : null}</>;
+}
 
 function resultSummary(value?: string | null) {
   return (value || '').replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\*\*([^*\n]+)\*\*/g, '$1')

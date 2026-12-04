@@ -149,6 +149,13 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
   let notesLoadSequence = 0;
   const snapshots = new Map<string, SessionSnapshot>();
 
+  function validateLocalNote(content: string): boolean {
+    const invalid = noteContentError(content);
+    if (!invalid) return true;
+    set((draft) => { draft.notesError = invalid; });
+    return false;
+  }
+
   function captureSnapshot(state: StoreState) {
     const id = state.sessionId;
     if (!id || state.sessionLoading || state.running || state.historyRevision == null) return;
@@ -291,11 +298,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
     async addNote(content, source) {
       const sessionId = get().sessionId;
       if (!sessionId) {
-        const invalid = noteContentError(content);
-        if (invalid) {
-          set((draft) => { draft.notesError = invalid; });
-          return false;
-        }
+        if (!validateLocalNote(content)) return false;
         if (get().notes.length >= NOTE_COUNT_LIMIT) {
           set((draft) => { draft.notesError = `每个对话最多 ${NOTE_COUNT_LIMIT} 条想法，请先删除一些`; });
           return false;
@@ -339,11 +342,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
     async editNote(id, content) {
       const sessionId = get().sessionId;
       if (!sessionId) {
-        const invalid = noteContentError(content);
-        if (invalid) {
-          set((draft) => { draft.notesError = invalid; });
-          return false;
-        }
+        if (!validateLocalNote(content)) return false;
         if (!get().notes.some((note) => note.id === id)) {
           set((draft) => { draft.notesError = '想法不存在或已删除'; });
           return false;

@@ -257,9 +257,7 @@ export function MobileConnectionContent({ onDone }: { onDone: () => void }) {
                 {invite && seconds > 0 && invite.image && invite.image !== failedImage
                   ? <img src={invite.image} onError={() => setFailedImage(invite.image)} alt="用 Pilot 手机 App 扫描此配对二维码" />
                   : <div className="pilot-mobile-qr-placeholder" role="status">
-                    {preparing ? '正在检查电脑端组件…' : operation === 'pair' ? '正在生成本机配对码…'
-                      : invite && seconds > 0 ? '二维码无法显示，可复制配对码'
-                        : connectionError ? '配对码暂不可用' : !status ? '正在读取配对信息…' : expired ? '配对码已过期' : '还未生成配对码'}
+                    {qrPlaceholderText({ preparing, pairing: operation === 'pair', hasActiveInvite: Boolean(invite && seconds > 0), connectionError, hasStatus: Boolean(status), expired })}
                   </div>}
                 {seconds > 0 && <p className="pilot-mobile-meta" role="timer">{Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, '0')} 后过期 · 仅限一次配对</p>}
               </div>
@@ -268,7 +266,7 @@ export function MobileConnectionContent({ onDone }: { onDone: () => void }) {
                 <p>打开手机上的 Pilot，选择“扫码连接电脑”。配对期间请保持电脑在线。</p>
                 <div className="pilot-mobile-actions">
                   {invite && seconds > 0 && <Button label="复制配对码" variant="primary" isDisabled={busy || preparing} onClick={() => { void copy(); }} />}
-                  {!connectionError && <Button label={preparing ? '正在准备环境…' : operation === 'pair' ? '正在生成…' : invite || expired ? '重新生成' : '生成配对码'}
+                  {!connectionError && <Button label={pairButtonLabel(preparing, operation === 'pair', Boolean(invite || expired))}
                     variant={invite && seconds > 0 ? 'secondary' : 'primary'}
                     isDisabled={busy || preparing} onClick={() => { void generate(false); }} />}
                   {invite && seconds > 0 && <Button label="手动复制配对码" variant="ghost" aria-expanded={manual} isDisabled={busy}
@@ -282,10 +280,7 @@ export function MobileConnectionContent({ onDone }: { onDone: () => void }) {
                     codeArea.current?.select();
                   }} /></div>
                 </div>}
-                {status?.connectionMode && <p className="pilot-mobile-meta">{status.connectionMode === 'automatic'
-                  ? '自动连接：已启用公共发现与中继，尽力直连，必要时经中继。'
-                  : relayConfigured ? '后端已配置中继。连接将尝试直连，必要时使用已配置的中继。'
-                    : '未配置中继，仅尝试 P2P 直连。二维码在本机生成，等待手机扫码；两端需有可互达的网络地址。'}</p>}
+                {status?.connectionMode && <p className="pilot-mobile-meta">{connectionModeHint(status.connectionMode, relayConfigured)}</p>}
                 {status?.networkMessage && <p className="pilot-mobile-meta" role="status" data-network-state={status.networkState}>{status.networkMessage}</p>}
                 {status?.networkEnvironment && <details className="pilot-mobile-network">
                   <summary>网络与代理说明</summary>
@@ -332,4 +327,27 @@ export function MobileConnectionContent({ onDone }: { onDone: () => void }) {
       )}
     </div>
   );
+}
+
+function qrPlaceholderText(state: {
+  preparing: boolean; pairing: boolean; hasActiveInvite: boolean; connectionError: string; hasStatus: boolean; expired: boolean | null;
+}): string {
+  if (state.preparing) return '正在检查电脑端组件…';
+  if (state.pairing) return '正在生成本机配对码…';
+  if (state.hasActiveInvite) return '二维码无法显示，可复制配对码';
+  if (state.connectionError) return '配对码暂不可用';
+  if (!state.hasStatus) return '正在读取配对信息…';
+  return state.expired ? '配对码已过期' : '还未生成配对码';
+}
+
+function pairButtonLabel(preparing: boolean, pairing: boolean, hasPrevious: boolean): string {
+  if (preparing) return '正在准备环境…';
+  if (pairing) return '正在生成…';
+  return hasPrevious ? '重新生成' : '生成配对码';
+}
+
+function connectionModeHint(mode: string, relayConfigured: boolean): string {
+  if (mode === 'automatic') return '自动连接：已启用公共发现与中继，尽力直连，必要时经中继。';
+  if (relayConfigured) return '后端已配置中继。连接将尝试直连，必要时使用已配置的中继。';
+  return '未配置中继，仅尝试 P2P 直连。二维码在本机生成，等待手机扫码；两端需有可互达的网络地址。';
 }

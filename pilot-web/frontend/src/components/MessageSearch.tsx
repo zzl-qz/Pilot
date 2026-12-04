@@ -105,8 +105,7 @@ function MessageSearchDialog() {
       const data = await migrateLocalBookmarks();
       if (!alive.current) return;
       setMigration({
-        text: data.failed.length ? `${data.failed.length} 个对话的旧书签同步失败，可重试。`
-          : data.count ? `已同步 ${data.count} 个对话的旧书签。` : '本机没有待同步的旧书签。',
+        text: formatMigrationNotice(data.count, data.failed.length),
         failed: data.failed.length > 0,
       });
     } catch (failure) {
@@ -235,10 +234,7 @@ function MessageSearchDialog() {
     });
   }
 
-  const status = loading ? '正在搜索…'
-    : action === 'open' ? '正在打开对话…'
-    : action === 'bookmark' ? '正在收藏轮次…'
-    : feedback || (page.items.length ? `已找到 ${page.items.length}${page.hasMore ? '+' : ''} 条消息` : '');
+  const status = formatSearchStatus(loading, action, feedback, page.items.length, page.hasMore);
 
   return (
     <Dialog isOpen onOpenChange={open => { if (!open) close(); }} width={660}
@@ -297,8 +293,7 @@ function MessageSearchDialog() {
             <label htmlFor="message-search-scope">范围</label>
             <select id="message-search-scope" value={scope} disabled={Boolean(action)}
               onChange={event => changeFilters(() => {
-                const value = event.target.value;
-                setScope(value === 'current' ? 'current' : value === 'project' ? 'project' : 'all');
+                setScope(parseSearchScope(event.target.value));
               })}>
               <option value="all">所有主对话</option>
               {projectId && <option value="project">当前项目</option>}
@@ -376,6 +371,26 @@ function MessageSearchDialog() {
       </footer>
     </Dialog>
   );
+}
+
+function formatMigrationNotice(count: number, failedCount: number): string {
+  if (failedCount > 0) return `${failedCount} 个对话的旧书签同步失败，可重试。`;
+  if (count > 0) return `已同步 ${count} 个对话的旧书签。`;
+  return '本机没有待同步的旧书签。';
+}
+
+function formatSearchStatus(loading: boolean, action: string | null, feedback: string, count: number, hasMore: boolean): string {
+  if (loading) return '正在搜索…';
+  if (action === 'open') return '正在打开对话…';
+  if (action === 'bookmark') return '正在收藏轮次…';
+  if (feedback) return feedback;
+  return count > 0 ? `已找到 ${count}${hasMore ? '+' : ''} 条消息` : '';
+}
+
+function parseSearchScope(value: string): 'all' | 'project' | 'current' {
+  if (value === 'current') return 'current';
+  if (value === 'project') return 'project';
+  return 'all';
 }
 
 function BookmarkIcon({ saved }: { saved: boolean }) {

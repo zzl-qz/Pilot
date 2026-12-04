@@ -90,17 +90,35 @@ function upsertBlock(turn: TurnRow, next: AssistantBlock): { existingIndex: numb
   return { existingIndex: -1, appendedAtTail: inOrder };
 }
 
-/** 持久化块事件归约：按 (blockId, revision) 幂等，定稿后不可回退，作废块终态不可复活。 */
-export function applyBlockEvent(turn: TurnRow, payload: AssistantBlockEvent, meta: BlockApplyMeta = {}) {
-  if (!payload || typeof payload.blockId !== 'string' || !payload.blockId.trim() || !isValidKind(payload.kind)) return;
-  if (isAborted(turn, payload.blockId)) return;
-  const ordinal = Number.isFinite(payload.ordinal) ? payload.ordinal : 0;
-  const revision = Number.isFinite(payload.revision) ? payload.revision : 1;
+interface PreparedBlockUpdate {
+  ordinal: number;
+  revision: number;
+  transitionedToNative: boolean;
+  existing: AssistantBlock | undefined;
+}
+
+/** 校验并归一化块事件/预览头字段，同时定位现有块快照，消除两类归约入口的前置样板。 */
+function prepareBlockUpdate(
+  turn: TurnRow,
+  payload: { blockId?: string; ordinal?: number; kind?: AssistantBlockKind; revision?: number } | null | undefined
+): PreparedBlockUpdate | null {
+  if (!payload || typeof payload.blockId !== 'string' || !payload.blockId.trim() || !isValidKind(payload.kind)) return null;
+  if (isAborted(turn, payload.blockId)) return null;
+  const ordinal = Number.isFinite(payload.ordinal) ? payload.ordinal! : 0;
+  const revision = Number.isFinite(payload.revision) ? payload.revision! : 1;
   const transitionedToNative = !turn.hasNativeBlocks;
   turn.hasNativeBlocks = true;
   turn.blocks ??= [];
   const existingIndex = findBlockIndex(turn.blocks, payload.blockId);
   const existing = existingIndex >= 0 ? turn.blocks[existingIndex] : undefined;
+  return { ordinal, revision, transitionedToNative, existing };
+}
+
+/** 持久化块事件归约：按 (blockId, revision) 幂等，定稿后不可回退，作废块终态不可复活。 */
+export function applyBlockEvent(turn: TurnRow, payload: AssistantBlockEvent, meta: BlockApplyMeta = {}) {
+  const prep = prepareBlockUpdate(turn, payload);
+  if (!prep) return;
+  const { ordinal, revision, transitionedToNative, existing } = prep;
   if (existing && existing.revision >= revision) return;
   if (existing && existing.settled && !payload.settled && !payload.aborted) return;
 
@@ -160,15 +178,9 @@ export function applyBlockEvent(turn: TurnRow, payload: AssistantBlockEvent, met
 
 /** 临时块预览事件归约：忽略已作废或已定稿块，按 revision 幂等追加。 */
 export function applyBlockPreview(turn: TurnRow, payload: AssistantBlockPreview, meta: BlockApplyMeta = {}) {
-  if (!payload || typeof payload.blockId !== 'string' || !payload.blockId.trim() || !isValidKind(payload.kind)) return;
-  if (isAborted(turn, payload.blockId)) return;
-  const ordinal = Number.isFinite(payload.ordinal) ? payload.ordinal : 0;
-  const revision = Number.isFinite(payload.revision) ? payload.revision : 1;
-  const transitionedToNative = !turn.hasNativeBlocks;
-  turn.hasNativeBlocks = true;
-  turn.blocks ??= [];
-  const existingIndex = findBlockIndex(turn.blocks, payload.blockId);
-  const existing = existingIndex >= 0 ? turn.blocks[existingIndex] : undefined;
+  const prep = prepareBlockUpdate(turn, payload);
+  if (!prep) return;
+  const { ordinal, revision, transitionedToNative, existing } = prep;
   if (existing && (existing.settled || existing.revision >= revision)) return;
 
   if (payload.reset) {

@@ -55,7 +55,14 @@ export function Icon({ name, className = '' }: { name: string; className?: strin
   return <svg className={`ui-icon ${className}`} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={paths[name] || paths.file} /></svg>;
 }
 
+function resolveFileIcon(name: string, directory?: boolean, open?: boolean): string {
+  if (directory) return open ? 'folderOpen' : 'folder';
+  if (/\.(png|jpe?g|gif|webp|svg|ico)$/i.test(name)) return 'image';
+  if (/\.(jsx?|tsx?|java|py|json|xml|html|css|sh|ya?ml)$/i.test(name)) return 'code';
+  return 'file';
+}
+
 export function FileIcon({ name = '', directory, open }: { name?: string; directory?: boolean; open?: boolean }) {
-  const icon = directory ? (open ? 'folderOpen' : 'folder') : /\.(png|jpe?g|gif|webp|svg|ico)$/i.test(name) ? 'image' : /\.(jsx?|tsx?|java|py|json|xml|html|css|sh|ya?ml)$/i.test(name) ? 'code' : 'file';
+  const icon = resolveFileIcon(name, directory, open);
   return <Icon name={icon} className={`file-kind ${directory ? 'is-folder' : ''}`} />;
 }
