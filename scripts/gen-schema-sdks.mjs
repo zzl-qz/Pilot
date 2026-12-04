@@ -35,10 +35,12 @@ export function generateOpenApiJson(repoRoot, allJavaFiles, eventsJsonSchema) {
     if (!/@RestController\b/.test(raw)) continue;
     const className = path.basename(filePath, '.java');
     const tag = className.replace(/Controller$/, '');
-    const classMap = raw.match(/@RequestMapping\s*\(([^)]*)\)\s*(?:@\w+(?:\([^)]*\))?\s*)*public\s+class\b/);
+    const classDeclIdx = raw.search(/\b(?:public\s+)?(?:final\s+)?class\s+\w+/);
+    const classHeader = classDeclIdx >= 0 ? raw.slice(0, classDeclIdx) : raw;
+    const classMap = classHeader.match(/@RequestMapping\s*\(([^)]*)\)/);
     const basePath = classMap ? extractMappingPath(classMap[1]) : '';
 
-    const methodRe = /@(Get|Post|Put|Patch|Delete)Mapping(?:\s*\(([^)]*)\))?[\s\S]{0,220}?\bpublic\s+[^\n(]+?\s+(\w+)\s*\(/g;
+    const methodRe = /@(Get|Post|Put|Patch|Delete)Mapping(?:\s*\(([^)]*)\))?[\s\S]{0,220}?(?:public\s+)?(?:[\w$<>,.?[\]\s]+?)\s+(\w+)\s*\(/g;
     let m;
     while ((m = methodRe.exec(raw))) {
       const verb = m[1].toLowerCase();

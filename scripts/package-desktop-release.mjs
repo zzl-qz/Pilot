@@ -38,9 +38,14 @@ async function copyDesktopRuntime(target) {
   );
   try { await cp(path.join(desktopDir, 'assets'), path.join(destination, 'assets'), { recursive: true }); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const bridge = path.join(ROOT, 'mobile-bridge/lib');
-  try { await cp(bridge, path.join(target, 'mobile-bridge/lib'), { recursive: true }); }
-  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const bridge = path.join(ROOT, 'pilot-mobile/bridge/build/install/bridge/lib');
+  try {
+    await access(bridge);
+    await cp(bridge, path.join(target, 'mobile-bridge/lib'), { recursive: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    console.warn(`警告：未找到移动端桥接构建产物（${bridge}），请先在 pilot-mobile 执行 ./gradlew :bridge:installDist。`);
+  }
 }
 
 /** Spring Boot + SQLite + PDFBox + POI + Jackson + HTTP/TLS 所需的最小 JDK 模块集合。 */

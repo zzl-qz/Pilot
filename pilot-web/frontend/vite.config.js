@@ -33,7 +33,7 @@ export function isEntryStatic(id, getModuleInfo, cache, visiting = new Set()) {
  * dev:ui 仅用于纯前端热更新调试（npm run dev:ui → http://localhost:5173 代理到 9999），
  * 它不是运行整个应用的正常方式，请勿用它来启动项目。
  *
- * 构建产物直接输出到 Spring Boot 静态目录（不清空，保留 vendor/ 等旧资源），
+ * 构建产物直接输出到 Spring Boot 静态目录（保留 fonts/ 与 third-party/ 等静态资源），
  * index.html 覆盖为 React 入口 —— 后端无需任何改动。
  */
 export default defineConfig({

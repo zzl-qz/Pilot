@@ -466,74 +466,21 @@ function paintWhenAttached(node: HTMLElement, paint: () => void) {
   });
 }
 
-function loadScript(src: string): Promise<void> {
-  return new Promise<void>((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>(`script[src="${src}"]`);
-    if (existing) {
-      if (existing.dataset.loaded === '1') {
-        resolve();
-      } else {
-        existing.addEventListener('load', () => resolve(), { once: true });
-        existing.addEventListener('error', () => reject(new Error(src)), { once: true });
-      }
-      return;
-    }
-    const script = document.createElement('script');
-    script.src = src;
-    script.onload = () => {
-      script.dataset.loaded = '1';
-      resolve();
-    };
-    script.onerror = () => reject(new Error(src));
-    document.head.append(script);
-  });
-}
-
-let mermaidLoading: Promise<Window['mermaid']> | undefined;
-function loadMermaid() {
-  if (window.mermaid) {
-    return Promise.resolve(window.mermaid);
-  }
-  if (!mermaidLoading) {
-    mermaidLoading = loadScript('/vendor/mermaid/mermaid.min.js').then(() => window.mermaid).catch((error) => {
-      mermaidLoading = undefined;
-      throw error;
-    });
-  }
-  return mermaidLoading;
-}
-
-let katexLoading: Promise<Window['katex']> | undefined;
-function loadKatex() {
-  if (window.katex) {
-    return Promise.resolve(window.katex);
-  }
-  if (!katexLoading) {
-    if (!document.querySelector('link[data-katex]')) {
-      const link = document.createElement('link');
-      link.rel = 'stylesheet';
-      link.href = '/vendor/katex/katex.min.css';
-      link.dataset.katex = '1';
-      document.head.append(link);
-    }
-    katexLoading = loadScript('/vendor/katex/katex.min.js').then(() => window.katex).catch((error) => {
-      katexLoading = undefined;
-      throw error;
-    });
-  }
-  return katexLoading;
-}
-
 async function renderMermaid(host: HTMLElement, source: string, code: HTMLElement) {
+  const mermaid = window.mermaid;
+  if (!mermaid) {
+    host.hidden = true;
+    code.hidden = false;
+    return;
+  }
   try {
-    const mermaid = await loadMermaid();
-    mermaid!.initialize({
+    mermaid.initialize({
       startOnLoad: false,
       securityLevel: 'strict',
       theme: document.documentElement.dataset.theme === 'light' ? 'default' : 'dark'
     });
     const id = 'pilot-mermaid-' + Math.random().toString(36).slice(2);
-    const drawn = await mermaid!.render(id, source);
+    const drawn = await mermaid.render(id, source);
     host.replaceChildren();
     const wrap = document.createElement('div');
     wrap.className = 'md-mermaid';
@@ -541,18 +488,22 @@ async function renderMermaid(host: HTMLElement, source: string, code: HTMLElemen
     safe.querySelectorAll('style').forEach((style) => style.remove());
     wrap.append(safe);
     host.append(wrap);
-  } catch (error) {
+  } catch {
     host.hidden = true;
     code.hidden = false;
   }
 }
 
 async function renderMath(host: HTMLElement, tex: string, display: boolean) {
+  const katex = window.katex;
+  if (!katex) {
+    host.textContent = tex;
+    return;
+  }
   try {
-    const katex = await loadKatex();
     host.replaceChildren();
-    katex!.render(tex, host, { throwOnError: false, displayMode: display });
-  } catch (error) {
+    katex.render(tex, host, { throwOnError: false, displayMode: display });
+  } catch {
     host.textContent = tex;
   }
 }

@@ -251,6 +251,7 @@ export function Composer() {
         input.insertAttachments(items);
       },
       insertMention: (path) => input.insertMention(path),
+      openContext: () => setToolbarPanel('context'),
       focus: () => input.focus()
     } });
     return () => {

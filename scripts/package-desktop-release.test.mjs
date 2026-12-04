@@ -89,6 +89,7 @@ test('verify uses the desktop launch property', async () => {
   assert.ok(DESKTOP_RUNTIME_FILES.includes('clipboard-files.mjs'));
   assert.ok(!DESKTOP_RUNTIME_FILES.includes('mobile-bridge.mjs'));
   assert.match(script, /browser-policy\.mjs/);
+  assert.match(script, /pilot-mobile\/bridge\/build\/install\/bridge\/lib/);
 });
 
 test('smoke-env helpers handle cross-platform Java, direct-run, waitFor, and pairing redaction', async () => {

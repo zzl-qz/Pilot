@@ -27,7 +27,7 @@ const ISOLATED_BOOT_FLAGS = [
   '--pilot.desktop.launch=false',
   '--pilot.runtime.provision=false',
   '--pilot.browser.enabled=false',
-  '--pilot.web-search.local-enabled=false',
+  '--pilot.web-search.local=false',
 ];
 
 async function measureBoot(javaBin, jvmArgs, jarPath, dataDir) {

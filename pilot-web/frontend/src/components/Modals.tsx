@@ -561,7 +561,7 @@ function runPaletteAction(action: string) {
       requestAnimationFrame(() => useStore.getState().composerApi?.focus());
       break;
     case 'open-context':
-      state.setUi({ inspectorOpen: true, inspectorTab: 'usage' });
+      requestAnimationFrame(() => useStore.getState().composerApi?.openContext?.());
       break;
     case 'toggle-activity':
       state.setUi((ui) => ({ inspectorOpen: !ui.inspectorOpen }));

@@ -61,13 +61,11 @@ Windows x64 使用上游包内的 `win32-x86-64/iroh_ffi.dll`，并非仅支持 
 
 旧代码曾使用 `Path.resolve("*")` 拼接 Java classpath，在 Windows 会触发非法路径；提交 `c2ee9a6` 已改为字符串拼接。Windows 源码启动遇到二维码不出现时，应先确认后台包含该修复。连接管理接口现在显式返回故障说明，不依赖 Spring 是否公开异常 message；子进程只提取已知故障类别，原始输出与管理凭证不会显示到页面。
 
-构建后端沿用仓库 Maven 流程。打包便携后台时 `JAVA_HOME` 指向 Java 25：
+构建后端沿用仓库 Maven 流程。跨平台发行包（含裁剪 Java 运行时与移动端连接桥）使用统一打包脚本：
 
 ```text
-node scripts/package-mobile-host.mjs <新的输出目录>
+node scripts/package-desktop-release.mjs --verify
 ```
-
-打包器原子生成新目录，拒绝覆盖已有包；包含 Java 运行时的许可文件。当前生成的是后台便携包，桌面壳的正式安装器与签名仍使用独立发布流程。
 
 发布签名：设置 `PILOT_ANDROID_KEYSTORE`、`PILOT_ANDROID_STORE_PASSWORD`、`PILOT_ANDROID_KEY_ALIAS`、`PILOT_ANDROID_KEY_PASSWORD` 后运行 `node scripts/mobile.mjs release`。缺少配置会直接失败，避免把未签名包误当正式发行包。普通 `build` 只生成开发签名的预览 APK；正式密钥不进入 Git。
 

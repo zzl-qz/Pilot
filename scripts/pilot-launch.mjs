@@ -98,7 +98,7 @@ export function buildCdsArchive(javaBin, jarPath, cdsPath, tempDataDir) {
     '--pilot.desktop.launch=false',
     '--pilot.runtime.provision=false',
     '--pilot.browser.enabled=false',
-    '--pilot.web-search.local-enabled=false',
+    '--pilot.web-search.local=false',
   ];
   execFileSync(javaBin, args, {
     env: { ...process.env, PILOT_DATA_DIR: tempDataDir },

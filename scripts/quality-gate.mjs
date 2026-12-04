@@ -332,13 +332,9 @@ function parseCheckstyleReport(xml, display, seen) {
 }
 
 function loadTypeScript() {
-  const candidates = [
-    join(ROOT, 'pilot-web', 'frontend', 'node_modules', 'typescript', 'lib', 'typescript.js'),
-    join(ROOT, 'pilot-web', 'node_modules', 'typescript', 'lib', 'typescript.js')
-  ];
-  const found = candidates.find((path) => existsSync(path));
-  if (!found) throw new Error('未找到前端 node_modules/typescript：先执行 npm --prefix pilot-web/frontend ci');
-  return createRequire(import.meta.url)(found);
+  const tsPath = join(ROOT, 'pilot-web', 'frontend', 'node_modules', 'typescript', 'lib', 'typescript.js');
+  if (!existsSync(tsPath)) throw new Error('未找到前端 node_modules/typescript：先执行 npm --prefix pilot-web/frontend ci');
+  return createRequire(import.meta.url)(tsPath);
 }
 
 // entries: [{ path, text }]。这三条规则都是编译器类型检查覆盖不到的「写法」问题。
