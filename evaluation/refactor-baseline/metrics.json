@@ -1,0 +1,864 @@
+{
+  "collectedAt": "2026-12-04T02:44:42.397Z",
+  "summary": {
+    "lHandFiles": 879,
+    "lHandLines": 178218,
+    "generatedFiles": 0,
+    "generatedLines": 0,
+    "testFiles": 550,
+    "testLines": 91758,
+    "testToSourceRatio": 0.515,
+    "over600Total": 62,
+    "over600Java": 44,
+    "under60Java": 250,
+    "coreCssLines": 9229,
+    "unusedServerTsInterfaces": 51,
+    "deadServerTsInterfaces": 0,
+    "javaOrphanCandidates": 79,
+    "javaOrphanNonEntry": 1,
+    "javaDuplicateBlocks6": 175,
+    "javaDuplicateLines6": 1231,
+    "tsDuplicateBlocks6": 16,
+    "tsDuplicateLines6": 104
+  },
+  "byModule": [
+    {
+      "module": "pilot-kit",
+      "files": 0,
+      "lines": 0,
+      "generatedFiles": 0,
+      "generatedLines": 0
+    },
+    {
+      "module": "pilot-core",
+      "files": 366,
+      "lines": 61786,
+      "generatedFiles": 0,
+      "generatedLines": 0
+    },
+    {
+      "module": "pilot-server",
+      "files": 281,
+      "lines": 59742,
+      "generatedFiles": 0,
+      "generatedLines": 0
+    },
+    {
+      "module": "pilot-web/frontend/src",
+      "files": 200,
+      "lines": 52668,
+      "generatedFiles": 0,
+      "generatedLines": 0
+    },
+    {
+      "module": "pilot-mobile",
+      "files": 32,
+      "lines": 4022,
+      "generatedFiles": 0,
+      "generatedLines": 0
+    }
+  ],
+  "byLanguage": {
+    "java": {
+      "files": 647,
+      "lines": 121528
+    },
+    "ts": {
+      "files": 174,
+      "lines": 40389
+    },
+    "css": {
+      "files": 26,
+      "lines": 12279
+    },
+    "kotlin": {
+      "files": 32,
+      "lines": 4022
+    }
+  },
+  "largestFiles": [
+    {
+      "path": "pilot-web/frontend/src/styles.css",
+      "lines": 5549,
+      "lang": "css"
+    },
+    {
+      "path": "pilot-web/frontend/src/components/conversation.css",
+      "lines": 3680,
+      "lang": "css"
+    },
+    {
+      "path": "pilot-core/src/main/java/com/pilot/core/loop/AgentLoop.java",
+      "lines": 2537,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-server/src/main/java/com/pilot/server/agent/AgentRunService.java",
+      "lines": 2285,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-web/frontend/src/types/server.ts",
+      "lines": 1985,
+      "lang": "ts"
+    },
+    {
+      "path": "pilot-server/src/main/java/com/pilot/server/workspace/RunSnapshotService.java",
+      "lines": 1691,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-core/src/main/java/com/pilot/core/tool/command/RunCommandTool.java",
+      "lines": 1488,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-web/frontend/src/components/inspector/BrowserPanel.tsx",
+      "lines": 1476,
+      "lang": "ts"
+    },
+    {
+      "path": "pilot-server/src/main/java/com/pilot/server/agent/GoalExecutionPolicy.java",
+      "lines": 1409,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-server/src/main/java/com/pilot/server/multi/SubagentService.java",
+      "lines": 1345,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-web/frontend/src/thread-reducer.ts",
+      "lines": 1334,
+      "lang": "ts"
+    },
+    {
+      "path": "pilot-web/frontend/src/store.ts",
+      "lines": 1304,
+      "lang": "ts"
+    },
+    {
+      "path": "pilot-server/src/main/java/com/pilot/server/multi/MultiAgentService.java",
+      "lines": 1203,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-core/src/main/java/com/pilot/core/tool/search/WebSearchClients.java",
+      "lines": 1168,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-server/src/main/java/com/pilot/server/workspace/ChangeService.java",
+      "lines": 1151,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-core/src/main/java/com/pilot/core/tool/command/CommandTaskManager.java",
+      "lines": 1148,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-core/src/main/java/com/pilot/core/permission/PermissionRules.java",
+      "lines": 1138,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-server/src/main/java/com/pilot/server/multi/SandboxStore.java",
+      "lines": 1122,
+      "lang": "java"
+    },
+    {
+      "path": "pilot-web/frontend/src/components/thread/ProcessDetails.tsx",
+      "lines": 1103,
+      "lang": "ts"
+    },
+    {
+      "path": "pilot-core/src/main/java/com/pilot/core/model/OpenAiCompatibleModelClient.java",
+      "lines": 1081,
+      "lang": "java"
+    }
+  ],
+  "unusedServerInterfaces": [
+    {
+      "name": "ArtifactDiff",
+      "line": 33
+    },
+    {
+      "name": "ArtifactFile",
+      "line": 43
+    },
+    {
+      "name": "ArtifactManifest",
+      "line": 51
+    },
+    {
+      "name": "AssistantBlockPhase",
+      "line": 68
+    },
+    {
+      "name": "AssistantBlockToolCall",
+      "line": 69
+    },
+    {
+      "name": "Attachment",
+      "line": 137
+    },
+    {
+      "name": "BackupServiceStatus",
+      "line": 164
+    },
+    {
+      "name": "BackupServiceWorkspaceStatus",
+      "line": 173
+    },
+    {
+      "name": "CapabilitiesControllerMcpServerPayload",
+      "line": 231
+    },
+    {
+      "name": "CapabilitiesControllerToolPayload",
+      "line": 325
+    },
+    {
+      "name": "ChangeServiceFileChange",
+      "line": 344
+    },
+    {
+      "name": "ChangeServiceRestoreFailure",
+      "line": 362
+    },
+    {
+      "name": "ChangeServiceRunFileChange",
+      "line": 389
+    },
+    {
+      "name": "CommandChangeTrackerHandle",
+      "line": 435
+    },
+    {
+      "name": "ContextCompositionPart",
+      "line": 484
+    },
+    {
+      "name": "LocalCapabilityServiceLocalCapability",
+      "line": 546
+    },
+    {
+      "name": "ModelCapabilityDiscoveryReport",
+      "line": 608
+    },
+    {
+      "name": "ModelPricingCost",
+      "line": 621
+    },
+    {
+      "name": "ModelProfile",
+      "line": 643
+    },
+    {
+      "name": "PlanUpdatedPlanItemPayload",
+      "line": 739
+    },
+    {
+      "name": "RequestReportPrefix",
+      "line": 813
+    },
+    {
+      "name": "ServerRequestReport",
+      "line": 821
+    },
+    {
+      "name": "RunMetricsSnapshot",
+      "line": 952
+    },
+    {
+      "name": "RunSnapshotServiceFileDiff",
+      "line": 970
+    },
+    {
+      "name": "RunStateTrackerRecoveryEntry",
+      "line": 1007
+    },
+    {
+      "name": "SandboxStoreVerificationState",
+      "line": 1057
+    },
+    {
+      "name": "ScheduledTaskInvocation",
+      "line": 1079
+    },
+    {
+      "name": "ScheduledTaskWorkspace",
+      "line": 1109
+    },
+    {
+      "name": "SessionNotesLink",
+      "line": 1200
+    },
+    {
+      "name": "StorageHealthIssue",
+      "line": 1377
+    },
+    {
+      "name": "StorageHealthSnapshot",
+      "line": 1384
+    },
+    {
+      "name": "SubagentServiceMessage",
+      "line": 1443
+    },
+    {
+      "name": "TaskControlServiceAutomation",
+      "line": 1494
+    },
+    {
+      "name": "TaskControlServiceCriterion",
+      "line": 1501
+    },
+    {
+      "name": "TaskControlServiceEvidence",
+      "line": 1508
+    },
+    {
+      "name": "TaskControlServiceExecution",
+      "line": 1523
+    },
+    {
+      "name": "TaskControlServiceUsage",
+      "line": 1565
+    },
+    {
+      "name": "TaskDiagnosticsServiceCommandView",
+      "line": 1575
+    },
+    {
+      "name": "TaskDiagnosticsServiceRecoveryView",
+      "line": 1612
+    },
+    {
+      "name": "TaskDiagnosticsServiceValidationView",
+      "line": 1620
+    },
+    {
+      "name": "UsageServiceSessionTotal",
+      "line": 1665
+    },
+    {
+      "name": "ValidationLedgerReport",
+      "line": 1729
+    },
+    {
+      "name": "WorkProductServiceSource",
+      "line": 1799
+    },
+    {
+      "name": "WorkspaceApplyJournalState",
+      "line": 1806
+    },
+    {
+      "name": "WorkspaceOverviewServiceWorkspaceLockView",
+      "line": 1922
+    },
+    {
+      "name": "WorkspaceOverviewServiceWorktreeView",
+      "line": 1931
+    },
+    {
+      "name": "WorkspaceOverviewServiceSessionView",
+      "line": 1946
+    },
+    {
+      "name": "WorkspaceOverviewServiceTaskView",
+      "line": 1961
+    },
+    {
+      "name": "WorkspaceOverviewServiceArbitrationView",
+      "line": 1969
+    },
+    {
+      "name": "WorkspaceOverviewServiceCommandView",
+      "line": 1976
+    },
+    {
+      "name": "WorkspaceOverviewServiceFileOwner",
+      "line": 1982
+    }
+  ],
+  "deadServerInterfaces": [],
+  "javaOrphanCandidates": [
+    {
+      "name": "AgentProfilesController",
+      "path": "pilot-server/src/main/java/com/pilot/server/agent/AgentProfilesController.java",
+      "line": 39,
+      "entryPoint": true
+    },
+    {
+      "name": "BrowserControlController",
+      "path": "pilot-server/src/main/java/com/pilot/server/browser/BrowserControlController.java",
+      "line": 42,
+      "entryPoint": true
+    },
+    {
+      "name": "BrowserHandoffConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/browser/BrowserHandoffConfiguration.java",
+      "line": 12,
+      "entryPoint": true
+    },
+    {
+      "name": "CompletionController",
+      "path": "pilot-server/src/main/java/com/pilot/server/completion/CompletionController.java",
+      "line": 24,
+      "entryPoint": true
+    },
+    {
+      "name": "TaskCapsuleController",
+      "path": "pilot-server/src/main/java/com/pilot/server/completion/TaskCapsuleController.java",
+      "line": 24,
+      "entryPoint": true
+    },
+    {
+      "name": "ArtifactsInitializer",
+      "path": "pilot-server/src/main/java/com/pilot/server/config/ArtifactsInitializer.java",
+      "line": 18,
+      "entryPoint": true
+    },
+    {
+      "name": "ExecutionConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/config/ExecutionConfiguration.java",
+      "line": 20,
+      "entryPoint": true
+    },
+    {
+      "name": "LiveStaticEnvironment",
+      "path": "pilot-server/src/main/java/com/pilot/server/config/LiveStaticEnvironment.java",
+      "line": 18,
+      "entryPoint": false
+    },
+    {
+      "name": "SessionConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/config/SessionConfiguration.java",
+      "line": 18,
+      "entryPoint": true
+    },
+    {
+      "name": "CoordinationEventsConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/coordination/CoordinationEventsConfiguration.java",
+      "line": 20,
+      "entryPoint": true
+    },
+    {
+      "name": "CoordinationProtocolConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/coordination/CoordinationProtocolConfiguration.java",
+      "line": 21,
+      "entryPoint": true
+    },
+    {
+      "name": "CoordinationStateStore",
+      "path": "pilot-server/src/main/java/com/pilot/server/coordination/CoordinationStateStore.java",
+      "line": 33,
+      "entryPoint": true
+    },
+    {
+      "name": "CoordinationWatchdog",
+      "path": "pilot-server/src/main/java/com/pilot/server/coordination/CoordinationWatchdog.java",
+      "line": 16,
+      "entryPoint": true
+    },
+    {
+      "name": "SessionCoordinationController",
+      "path": "pilot-server/src/main/java/com/pilot/server/coordination/SessionCoordinationController.java",
+      "line": 45,
+      "entryPoint": true
+    },
+    {
+      "name": "WorkspaceCoordinationStreamController",
+      "path": "pilot-server/src/main/java/com/pilot/server/coordination/WorkspaceCoordinationStreamController.java",
+      "line": 48,
+      "entryPoint": true
+    },
+    {
+      "name": "DesktopWindowController",
+      "path": "pilot-server/src/main/java/com/pilot/server/desktop/DesktopWindowController.java",
+      "line": 18,
+      "entryPoint": true
+    },
+    {
+      "name": "BranchController",
+      "path": "pilot-server/src/main/java/com/pilot/server/git/BranchController.java",
+      "line": 30,
+      "entryPoint": true
+    },
+    {
+      "name": "WorktreeController",
+      "path": "pilot-server/src/main/java/com/pilot/server/git/WorktreeController.java",
+      "line": 33,
+      "entryPoint": true
+    },
+    {
+      "name": "InteractionController",
+      "path": "pilot-server/src/main/java/com/pilot/server/interaction/InteractionController.java",
+      "line": 18,
+      "entryPoint": true
+    },
+    {
+      "name": "MaintenanceController",
+      "path": "pilot-server/src/main/java/com/pilot/server/maintenance/MaintenanceController.java",
+      "line": 32,
+      "entryPoint": true
+    },
+    {
+      "name": "MaintenanceFilter",
+      "path": "pilot-server/src/main/java/com/pilot/server/maintenance/MaintenanceFilter.java",
+      "line": 21,
+      "entryPoint": true
+    },
+    {
+      "name": "McpConfigController",
+      "path": "pilot-server/src/main/java/com/pilot/server/mcp/McpConfigController.java",
+      "line": 56,
+      "entryPoint": true
+    },
+    {
+      "name": "McpConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/mcp/McpConfiguration.java",
+      "line": 21,
+      "entryPoint": true
+    },
+    {
+      "name": "MemoryController",
+      "path": "pilot-server/src/main/java/com/pilot/server/memory/MemoryController.java",
+      "line": 24,
+      "entryPoint": true
+    },
+    {
+      "name": "MobileConnectionController",
+      "path": "pilot-server/src/main/java/com/pilot/server/mobile/connection/MobileConnectionController.java",
+      "line": 27,
+      "entryPoint": true
+    },
+    {
+      "name": "MobileValidationController",
+      "path": "pilot-server/src/main/java/com/pilot/server/mobile/MobileValidationController.java",
+      "line": 26,
+      "entryPoint": true
+    },
+    {
+      "name": "MobileWorkbenchController",
+      "path": "pilot-server/src/main/java/com/pilot/server/mobile/MobileWorkbenchController.java",
+      "line": 33,
+      "entryPoint": true
+    },
+    {
+      "name": "MobileReceiptController",
+      "path": "pilot-server/src/main/java/com/pilot/server/mobile/receipt/MobileReceiptController.java",
+      "line": 19,
+      "entryPoint": true
+    },
+    {
+      "name": "MobileRequestFilter",
+      "path": "pilot-server/src/main/java/com/pilot/server/mobile/receipt/MobileRequestFilter.java",
+      "line": 34,
+      "entryPoint": true
+    },
+    {
+      "name": "SubmissionController",
+      "path": "pilot-server/src/main/java/com/pilot/server/mobile/receipt/SubmissionController.java",
+      "line": 25,
+      "entryPoint": true
+    },
+    {
+      "name": "ModelClientConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/model/ModelClientConfiguration.java",
+      "line": 16,
+      "entryPoint": true
+    },
+    {
+      "name": "ModelProfilesController",
+      "path": "pilot-server/src/main/java/com/pilot/server/model/ModelProfilesController.java",
+      "line": 20,
+      "entryPoint": true
+    },
+    {
+      "name": "ModelRuntimeController",
+      "path": "pilot-server/src/main/java/com/pilot/server/model/ModelRuntimeController.java",
+      "line": 16,
+      "entryPoint": true
+    },
+    {
+      "name": "CommandVerificationGate",
+      "path": "pilot-server/src/main/java/com/pilot/server/multi/CommandVerificationGate.java",
+      "line": 30,
+      "entryPoint": true
+    },
+    {
+      "name": "MultiAgentController",
+      "path": "pilot-server/src/main/java/com/pilot/server/multi/MultiAgentController.java",
+      "line": 43,
+      "entryPoint": true
+    },
+    {
+      "name": "SubagentController",
+      "path": "pilot-server/src/main/java/com/pilot/server/multi/SubagentController.java",
+      "line": 28,
+      "entryPoint": true
+    },
+    {
+      "name": "WorkspaceOverviewController",
+      "path": "pilot-server/src/main/java/com/pilot/server/multi/WorkspaceOverviewController.java",
+      "line": 17,
+      "entryPoint": true
+    },
+    {
+      "name": "DeliveryController",
+      "path": "pilot-server/src/main/java/com/pilot/server/notifications/DeliveryController.java",
+      "line": 17,
+      "entryPoint": true
+    },
+    {
+      "name": "DiagnosticsController",
+      "path": "pilot-server/src/main/java/com/pilot/server/observability/DiagnosticsController.java",
+      "line": 37,
+      "entryPoint": true
+    },
+    {
+      "name": "MetricsController",
+      "path": "pilot-server/src/main/java/com/pilot/server/observability/MetricsController.java",
+      "line": 15,
+      "entryPoint": true
+    },
+    {
+      "name": "ModelRequestDumpConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/observability/ModelRequestDumpConfiguration.java",
+      "line": 13,
+      "entryPoint": true
+    },
+    {
+      "name": "ApprovalConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/permission/ApprovalConfiguration.java",
+      "line": 14,
+      "entryPoint": true
+    },
+    {
+      "name": "ApprovalController",
+      "path": "pilot-server/src/main/java/com/pilot/server/permission/ApprovalController.java",
+      "line": 23,
+      "entryPoint": true
+    },
+    {
+      "name": "PermissionConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/permission/PermissionConfiguration.java",
+      "line": 13,
+      "entryPoint": true
+    },
+    {
+      "name": "PermissionRulesController",
+      "path": "pilot-server/src/main/java/com/pilot/server/permission/PermissionRulesController.java",
+      "line": 32,
+      "entryPoint": true
+    },
+    {
+      "name": "PilotServerApplication",
+      "path": "pilot-server/src/main/java/com/pilot/server/PilotServerApplication.java",
+      "line": 17,
+      "entryPoint": true
+    },
+    {
+      "name": "ResultInboxController",
+      "path": "pilot-server/src/main/java/com/pilot/server/results/ResultInboxController.java",
+      "line": 15,
+      "entryPoint": true
+    },
+    {
+      "name": "RunController",
+      "path": "pilot-server/src/main/java/com/pilot/server/run/RunController.java",
+      "line": 25,
+      "entryPoint": true
+    },
+    {
+      "name": "TaskControlController",
+      "path": "pilot-server/src/main/java/com/pilot/server/run/TaskControlController.java",
+      "line": 23,
+      "entryPoint": true
+    },
+    {
+      "name": "TaskControlRecovery",
+      "path": "pilot-server/src/main/java/com/pilot/server/run/TaskControlRecovery.java",
+      "line": 15,
+      "entryPoint": true
+    },
+    {
+      "name": "BundledRuntime",
+      "path": "pilot-server/src/main/java/com/pilot/server/runtime/BundledRuntime.java",
+      "line": 35,
+      "entryPoint": true
+    },
+    {
+      "name": "AutomationController",
+      "path": "pilot-server/src/main/java/com/pilot/server/schedule/AutomationController.java",
+      "line": 17,
+      "entryPoint": true
+    },
+    {
+      "name": "ScheduleController",
+      "path": "pilot-server/src/main/java/com/pilot/server/schedule/ScheduleController.java",
+      "line": 18,
+      "entryPoint": true
+    },
+    {
+      "name": "WebSearchSettingsController",
+      "path": "pilot-server/src/main/java/com/pilot/server/search/WebSearchSettingsController.java",
+      "line": 37,
+      "entryPoint": true
+    },
+    {
+      "name": "RemoteAccessFilter",
+      "path": "pilot-server/src/main/java/com/pilot/server/security/RemoteAccessFilter.java",
+      "line": 35,
+      "entryPoint": true
+    },
+    {
+      "name": "CheckpointController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/history/CheckpointController.java",
+      "line": 45,
+      "entryPoint": true
+    },
+    {
+      "name": "HistoryAccessFilter",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/history/HistoryAccessFilter.java",
+      "line": 21,
+      "entryPoint": true
+    },
+    {
+      "name": "SessionHistoryController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/history/SessionHistoryController.java",
+      "line": 53,
+      "entryPoint": true
+    },
+    {
+      "name": "MessageLibraryController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/library/MessageLibraryController.java",
+      "line": 20,
+      "entryPoint": true
+    },
+    {
+      "name": "ProjectNotesController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/notes/ProjectNotesController.java",
+      "line": 22,
+      "entryPoint": true
+    },
+    {
+      "name": "SessionNotesController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/notes/SessionNotesController.java",
+      "line": 31,
+      "entryPoint": true
+    },
+    {
+      "name": "QuestionBrokerBean",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/question/QuestionBrokerBean.java",
+      "line": 9,
+      "entryPoint": true
+    },
+    {
+      "name": "QuestionController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/question/QuestionController.java",
+      "line": 18,
+      "entryPoint": true
+    },
+    {
+      "name": "SessionAttachmentController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/SessionAttachmentController.java",
+      "line": 34,
+      "entryPoint": true
+    },
+    {
+      "name": "SessionQueueController",
+      "path": "pilot-server/src/main/java/com/pilot/server/session/SessionQueueController.java",
+      "line": 30,
+      "entryPoint": true
+    },
+    {
+      "name": "HealthController",
+      "path": "pilot-server/src/main/java/com/pilot/server/settings/HealthController.java",
+      "line": 30,
+      "entryPoint": true
+    },
+    {
+      "name": "SettingsController",
+      "path": "pilot-server/src/main/java/com/pilot/server/settings/SettingsController.java",
+      "line": 36,
+      "entryPoint": true
+    },
+    {
+      "name": "SkillsController",
+      "path": "pilot-server/src/main/java/com/pilot/server/skill/SkillsController.java",
+      "line": 38,
+      "entryPoint": true
+    },
+    {
+      "name": "AssistantBlockStore",
+      "path": "pilot-server/src/main/java/com/pilot/server/store/AssistantBlockStore.java",
+      "line": 30,
+      "entryPoint": true
+    },
+    {
+      "name": "StoreConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/store/StoreConfiguration.java",
+      "line": 29,
+      "entryPoint": true
+    },
+    {
+      "name": "AgentConfiguration",
+      "path": "pilot-server/src/main/java/com/pilot/server/tool/AgentConfiguration.java",
+      "line": 17,
+      "entryPoint": true
+    },
+    {
+      "name": "CapabilitiesController",
+      "path": "pilot-server/src/main/java/com/pilot/server/tool/CapabilitiesController.java",
+      "line": 44,
+      "entryPoint": true
+    },
+    {
+      "name": "CommandTaskController",
+      "path": "pilot-server/src/main/java/com/pilot/server/tool/CommandTaskController.java",
+      "line": 24,
+      "entryPoint": true
+    },
+    {
+      "name": "UsageController",
+      "path": "pilot-server/src/main/java/com/pilot/server/usage/UsageController.java",
+      "line": 17,
+      "entryPoint": true
+    },
+    {
+      "name": "VoiceController",
+      "path": "pilot-server/src/main/java/com/pilot/server/voice/VoiceController.java",
+      "line": 26,
+      "entryPoint": true
+    },
+    {
+      "name": "DocumentController",
+      "path": "pilot-server/src/main/java/com/pilot/server/work/files/DocumentController.java",
+      "line": 28,
+      "entryPoint": true
+    },
+    {
+      "name": "FileWorkbenchController",
+      "path": "pilot-server/src/main/java/com/pilot/server/work/files/FileWorkbenchController.java",
+      "line": 31,
+      "entryPoint": true
+    },
+    {
+      "name": "WorkProductsController",
+      "path": "pilot-server/src/main/java/com/pilot/server/work/products/WorkProductsController.java",
+      "line": 23,
+      "entryPoint": true
+    },
+    {
+      "name": "WorkspaceController",
+      "path": "pilot-server/src/main/java/com/pilot/server/workspace/WorkspaceController.java",
+      "line": 26,
+      "entryPoint": true
+    }
+  ]
+}

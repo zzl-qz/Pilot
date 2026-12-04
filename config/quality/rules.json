@@ -205,6 +205,34 @@
       "engines": [{ "engine": "quality-gate", "impl": "ts-parse" }]
     },
     {
+      "id": "file-too-large",
+      "title": "单文件过大",
+      "kind": "structure",
+      "languages": ["java", "ts"],
+      "unit": "行",
+      "limit": 600,
+      "hint": "按业务职责拆出独立协作类或模块，避免新文件膨胀超过 600 行",
+      "engines": [{ "engine": "quality-gate", "impl": "file-size" }]
+    },
+    {
+      "id": "duplicate-block",
+      "title": "存在连续重复代码块",
+      "kind": "redundancy",
+      "languages": ["java", "ts"],
+      "unit": "行",
+      "limit": 8,
+      "hint": "同一逻辑出现多处重复，提取成按用途命名的公共函数或模板",
+      "engines": [{ "engine": "quality-gate", "impl": "duplicate-block" }]
+    },
+    {
+      "id": "orphan-type",
+      "title": "疑似零引用类型",
+      "kind": "redundancy",
+      "languages": ["java", "ts"],
+      "hint": "删除未使用的类型声明，或确认它属于框架/序列化入口",
+      "engines": [{ "engine": "quality-gate", "impl": "orphan-type" }]
+    },
+    {
       "id": "no-useeffect-in-features",
       "title": "产品代码使用 useEffect",
       "kind": "architecture",

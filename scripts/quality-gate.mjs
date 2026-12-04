@@ -10,16 +10,23 @@ import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { checkJdkMajor, isDirectRun, resolveJava } from './smoke-env.mjs';
+import { countLines, findDuplicateBlocks, findOrphanTypes, isGeneratedPath } from './loc-report.mjs';
 
 const ROOT = resolve(fileURLToPath(new URL('..', import.meta.url)));
-const JAVA_DIRS = ['pilot-core/src/main/java', 'pilot-core/src/test/java', 'pilot-server/src/main/java', 'pilot-server/src/test/java'];
+const JAVA_DIRS = [
+  'pilot-kit/src/main/java', 'pilot-kit/src/test/java',
+  'pilot-core/src/main/java', 'pilot-core/src/test/java',
+  'pilot-server/src/main/java', 'pilot-server/src/test/java'
+];
 const TS_DIRS = ['pilot-web/frontend/src'];
 const JAVA_EXT = /\.java$/;
 const TS_EXT = /\.(ts|tsx)$/;
+const TEST_PATH = /(?:^|\/)(?:src\/test\/|__tests__\/)|(?:\.test\.|\.spec\.|Test\.java$)/;
 
 // 规则的 id、阈值、提示文案统一来自 config/quality/rules.json：这里只放实现，不放口径。
 const CATALOG = JSON.parse(readFileSync(join(ROOT, 'config', 'quality', 'rules.json'), 'utf8'));
 const HINTS = Object.fromEntries(CATALOG.rules.map((rule) => [rule.id, rule.hint]));
+const LIMITS = Object.fromEntries(CATALOG.rules.filter((rule) => rule.limit !== undefined).map((rule) => [rule.id, rule.limit]));
 // Checkstyle 的模块名和规则 id 是两套命名，靠目录里的 engines 声明对齐，输出统一用规则 id。
 const CHECKSTYLE_RULE_IDS = new Map();
 for (const rule of CATALOG.rules) {
@@ -38,7 +45,10 @@ export const GATE_IMPLS = new Set([
   'suppression-scan',
   'encoding-probe',
   'report-coverage',
-  'ts-parse'
+  'ts-parse',
+  'file-size',
+  'duplicate-block',
+  'orphan-type'
 ]);
 
 // 只拦「把整片检查关掉」的写法，不拦正常的单规则抑制（例如 @SuppressWarnings("unchecked")）。
@@ -46,6 +56,8 @@ const BROAD_SUPPRESSION = /@SuppressWarnings\s*\(\s*(?:"all"|"ALL")\s*\)|NOSONAR
 
 // 模块依赖方向：以前只写在文档里，模型复制一个 import 就能破掉。这里按 package 声明做机器检查。
 const LAYER_RULES = [
+  { from: 'com.pilot.kit', to: 'com.pilot.core', message: 'pilot-kit 是公共底座，不能反向依赖 pilot-core' },
+  { from: 'com.pilot.kit', to: 'com.pilot.server', message: 'pilot-kit 是公共底座，不能反向依赖 pilot-server' },
   { from: 'com.pilot.core', to: 'com.pilot.server', message: 'pilot-core 是底层执行内核，不能反向依赖 pilot-server' }
 ];
 
@@ -403,8 +415,88 @@ function bomFindings(entries) {
     .map((entry) => ({ path: entry.path, line: 1, rule: 'bom-encoding', detail: HINTS['bom-encoding'] }));
 }
 
-// 用「规则 + 归一化后的整行文本」做指纹：行号会随无关改动漂移，文本不会。
+// P0 棘轮 1：单文件超过阈值（默认 600 行），仅对非测试、非生成产品源码生效。
+function fileSizeFindings(entries) {
+  const limit = LIMITS['file-too-large'] ?? 600;
+  const findings = [];
+  for (const entry of entries) {
+    if (TEST_PATH.test(entry.path) || isGeneratedPath(entry.path)) continue;
+    const total = countLines(entry.text);
+    if (total > limit) {
+      findings.push({
+        path: entry.path,
+        line: limit + 1,
+        rule: 'file-too-large',
+        key: 'file-too-large',
+        fileLevel: true,
+        detail: `${HINTS['file-too-large']}（当前 ${total} 行，上限 ${limit} 行）`
+      });
+    }
+  }
+  return findings;
+}
+
+// P0 棘轮 2：连续重复代码块（默认 ≥8 行规范化语句），仅对非测试、非生成产品源码生效。
+function duplicateBlockFindings(entries) {
+  const windowSize = LIMITS['duplicate-block'] ?? 8;
+  const prod = entries.filter((entry) => !TEST_PATH.test(entry.path) && !isGeneratedPath(entry.path));
+  if (!prod.length) return [];
+  const findings = [];
+  const report = findDuplicateBlocks(prod, windowSize);
+  for (const dup of report.blocks) {
+    for (const loc of dup.locations) {
+      findings.push({
+        path: loc.path,
+        line: loc.startLine,
+        rule: 'duplicate-block',
+        key: `duplicate-block|${dup.hash}`,
+        detail: `${HINTS['duplicate-block']}（${windowSize}+ 行重复块，共出现 ${dup.count} 处）`
+      });
+    }
+  }
+  return findings;
+}
+
+// P0 棘轮 3：零引用类型候选（排除测试、生成物与 Spring/main 入口），在全仓源码范围内判定引用。
+function loadRepoCorpus(entries, options) {
+  const overrides = new Map(entries.map((entry) => [entry.path, entry.text]));
+  const corpus = [];
+  const paths = [];
+  if (options.java) paths.push(...listFiles(JAVA_DIRS, JAVA_EXT));
+  if (options.ts) paths.push(...listFiles(TS_DIRS, TS_EXT));
+  const seen = new Set();
+  for (const path of paths) {
+    seen.add(path);
+    const text = overrides.has(path) ? overrides.get(path) : safeRead(join(ROOT, path));
+    if (text) corpus.push({ path, text });
+  }
+  for (const entry of entries) {
+    if (!seen.has(entry.path) && entry.text) corpus.push({ path: entry.path, text: entry.text });
+  }
+  return corpus;
+}
+
+function orphanTypeFindings(entries, options) {
+  const targets = entries.filter((entry) => !TEST_PATH.test(entry.path) && !isGeneratedPath(entry.path));
+  if (!targets.length) return [];
+  const corpus = loadRepoCorpus(entries, options);
+  const findings = [];
+  for (const sym of findOrphanTypes(corpus, targets)) {
+    if (sym.entryPoint) continue;
+    findings.push({
+      path: sym.path,
+      line: sym.line,
+      rule: 'orphan-type',
+      key: `orphan-type|${sym.name}`,
+      detail: `${HINTS['orphan-type']}（类型 ${sym.name} 在声明文件外无引用）`
+    });
+  }
+  return findings;
+}
+
+// 用「规则 + 归一化后的整行文本」做指纹：行号会随无关改动漂移，文本不会；文件/符号级规则显式提供稳定 key。
 function keyOf(finding, text) {
+  if (finding.key) return finding.key;
   const normalized = (text.split('\n')[finding.line - 1] ?? '').replace(/\s+/g, ' ').trim();
   return `${finding.rule}|${normalized}`;
 }
@@ -412,12 +504,16 @@ function keyOf(finding, text) {
 function lintAll(entries, options) {
   const javaEntries = options.java ? entries.filter((entry) => JAVA_EXT.test(entry.path)) : [];
   const tsEntries = options.ts ? entries.filter((entry) => TS_EXT.test(entry.path)) : [];
+  const combined = [...javaEntries, ...tsEntries];
   return [
     ...lintJava(javaEntries.map((entry) => ({ abs: entry.abs ?? join(ROOT, entry.path), path: entry.path }))),
     ...lintTs(tsEntries),
-    ...layerFindings([...javaEntries, ...tsEntries]),
-    ...suppressionFindings([...javaEntries, ...tsEntries]),
-    ...bomFindings([...javaEntries, ...tsEntries])
+    ...layerFindings(combined),
+    ...suppressionFindings(combined),
+    ...bomFindings(combined),
+    ...fileSizeFindings(combined),
+    ...duplicateBlockFindings(combined),
+    ...orphanTypeFindings(combined, options)
   ];
 }
 
@@ -469,7 +565,7 @@ function scanChanged(options) {
 
   const current = lintAll(entries, options);
   const currentText = new Map(entries.map((entry) => [entry.path, entry.text]));
-  const introduced = current.filter((finding) => lines.get(finding.path)?.has(finding.line)
+  const introduced = current.filter((finding) => (finding.fileLevel || lines.get(finding.path)?.has(finding.line))
     && !known.has(`${finding.path}|${keyOf(finding, currentText.get(finding.path) ?? '')}`));
   const preexisting = current.length - introduced.length;
   return { base, entries, introduced, preexisting };
