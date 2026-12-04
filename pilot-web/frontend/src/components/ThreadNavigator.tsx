@@ -11,7 +11,7 @@ import { useStore } from '../store.js';
 import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
 import './thread-navigator.css';
 import { api } from '../api.js';
-import { bookmarksChanged, localBookmarks, normalizeBookmarks, syncBookmarks } from '../lib/bookmark-sync.js';
+import { bookmarksChanged, type BookmarkView, normalizeBookmarks, syncBookmarks } from '../lib/bookmark-sync.js';
 import { watchBookmarks, afterNavigationPaint } from '../lib/bookmark-watch.js';
 
 const plain = (text: string) => String(text || '').replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/^[#>\s]+/gm, '').replace(/[*`_]/g, '').trim();
@@ -32,7 +32,7 @@ export default function ThreadNavigator({ rows, scrollRef, contentRef, stopFollo
 }
 function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, beforeJump }: NavigatorProps & { session: string | null }) {
   const history = useStore(s => s.thread.history);
-  const [bookmarks, setBookmarks] = useState(() => normalizeBookmarks(localBookmarks(session)));
+  const [bookmarks, setBookmarks] = useState<BookmarkView[]>([]);
   const [syncError, setSyncError] = useState('');
   const [saving, setSaving] = useState(false);
   const mutation = useRef(0), mounted = useRef(true);
@@ -50,7 +50,7 @@ function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, befor
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const operation = useRef(0);
   const entries = useMemo(() => {
-    const map = new Map<string, NavEntry>(bookmarks.map(e => [String(e.sequence), e]));
+    const map = new Map<string, NavEntry>(bookmarks.map(e => [String(e.sequence), { ...e, key: '' }]));
     for (const row of rows) if (row.type === 'user') { const e = entryFor(row); map.set(e.id, e); }
     return [...map.values()].sort((a, b) => (a.sequence ?? Infinity) - (b.sequence ?? Infinity));
   }, [rows, bookmarks]);
@@ -111,8 +111,8 @@ function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, befor
   async function refreshBookmarks() {
     if (!session) return;
     const token = mutation.current;
-    try { const data = await syncBookmarks(session); if (mounted.current && token === mutation.current) { setBookmarks(data.values); setSyncError(''); if (data.skipped.length) useStore.getState().showNotice(`${data.skipped.length} 个旧书签无法定位，已保留本地备份。`); } }
-    catch (e) { if (mounted.current && token === mutation.current) setSyncError(`书签同步失败：${errorInfo(e).message}。本地备份仍保留。`); }
+    try { const values = await syncBookmarks(session); if (mounted.current && token === mutation.current) { setBookmarks(values); setSyncError(''); } }
+    catch (e) { if (mounted.current && token === mutation.current) setSyncError(`书签同步失败：${errorInfo(e).message}`); }
   }
   useEffect(() => {
     mounted.current = true;

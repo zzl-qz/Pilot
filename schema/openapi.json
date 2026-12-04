@@ -596,39 +596,6 @@
         ]
       }
     },
-    "/api/library/{session}/bookmarks/import": {
-      "post": {
-        "operationId": "MessageLibraryController.migrate",
-        "tags": [
-          "MessageLibrary"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "session",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/library/{session}/bookmarks/{sequence}": {
       "put": {
         "operationId": "MessageLibraryController.put",
@@ -7593,48 +7560,6 @@
           "name",
           "args",
           "status"
-        ],
-        "additionalProperties": true
-      },
-      "AssistantDelta": {
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "additionalProperties": true
-      },
-      "AssistantPreview": {
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string"
-          },
-          "reset": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "text"
-        ],
-        "additionalProperties": true
-      },
-      "AssistantReasoning": {
-        "type": "object",
-        "properties": {
-          "text": {
-            "type": "string"
-          },
-          "reset": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "text"
         ],
         "additionalProperties": true
       },

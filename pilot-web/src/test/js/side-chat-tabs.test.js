@@ -132,8 +132,8 @@ test('side chat keeps only the user line and the reply, once each', () => {
     { type: 'user.message', sequence: 1, payload: { input: '帮我看一下' } },
     { type: 'run.started', sequence: 2, payload: { input: '帮我看一下' } },
     { type: 'tool.started', sequence: 3, payload: { name: 'read_file' } },
-    { type: 'assistant.delta', sequence: 4, payload: { text: '看过了' } },
-    { type: 'assistant.delta', sequence: 5, payload: { text: '，没有问题。' } },
+    { type: 'assistant.block', sequence: 4, payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 1, text: '看过了', settled: true, phase: 'final' } },
+    { type: 'assistant.block', sequence: 5, payload: { blockId: 'r:0:1', ordinal: 1, kind: 'text', revision: 1, text: '，没有问题。', settled: true, phase: 'final' } },
     { type: 'run.completed', sequence: 6, payload: {} }
   ]);
   assert.deepEqual(messages, [
@@ -146,11 +146,13 @@ test('side chat keeps only the user line and the reply, once each', () => {
 
 test('a live preview does not get glued onto the saved reply', () => {
   const started = reduceSideChat({ messages: [], live: '' }, {
-    type: 'assistant.preview', payload: { text: '还在想' }
+    type: 'assistant.block.preview', payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 1, delta: '还在想' }
   });
   assert.equal(started.live, '还在想');
   assert.deepEqual(started.messages, []);
-  const saved = reduceSideChat(started, { type: 'assistant.delta', payload: { text: '想好了' } });
+  const saved = reduceSideChat(started, {
+    type: 'assistant.block', payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 2, text: '想好了', settled: true, phase: 'final' }
+  });
   assert.equal(saved.live, '');
   assert.equal(saved.messages[0].text, '想好了');
 });

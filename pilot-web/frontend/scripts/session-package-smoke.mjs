@@ -57,7 +57,7 @@ browser = await chromium.launch(browserOptions({ headless: true })); page = awai
   assert.equal(sessions.length, 1); const id = sessions[0].sessionId || sessions[0].id;
   const history = () => page.evaluate(async id => (await fetch(`/api/sessions/${id}/history?limit=200`)).json(), id);
   const initial = await history(); const types = new Set(initial.events.map(event => event.type));
-  for (const type of ['run.started', 'assistant.delta', 'model.request', 'run.usage', 'run.completed']) assert.ok(types.has(type), type);
+  for (const type of ['run.started', 'assistant.block', 'model.request', 'run.usage', 'run.completed']) assert.ok(types.has(type), type);
   assert.ok(requests.every(request => request.stream === true)); assert.equal(requests[0].model, 'fixture-model');
   report.cases.push('真实入口初始化、惰性创建、消息提交、模型流、SSE、用量、完成');
   await page.reload(); await page.locator('.msg-assistant').filter({ hasText: text }).waitFor();

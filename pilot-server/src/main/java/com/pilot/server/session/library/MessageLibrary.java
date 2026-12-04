@@ -1,6 +1,5 @@
 package com.pilot.server.session.library;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -12,7 +11,6 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.UUID;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -20,9 +18,7 @@ import org.springframework.stereotype.Service;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlockKind;
-import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
-import com.pilot.core.event.AssistantDelta;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.RunSteered;
@@ -33,13 +29,12 @@ import com.pilot.server.store.SqliteStore;
 /** FTS5 trigram 覆盖中文子串；不足三个字符用字面量扫描，结果支持按块 ID 与事件序号双锚点定位。 */
 @Service
 public class MessageLibrary {
-    private static final Set<String> BOOKMARKABLE_TYPES =
-        Set.of("run.started", "run.steered", "assistant.delta", "assistant.block");
+    private static final Set<String> BOOKMARKABLE_TYPES = Set.of("run.started", "run.steered", "assistant.block");
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record Bookmark(long sequence, String title, String preview, String key, String blockId) {
-        public Bookmark(long sequence, String title, String preview, String key) {
-            this(sequence, title, preview, key, null);
+    public record Bookmark(long sequence, String title, String preview, String blockId) {
+        public Bookmark(long sequence, String title, String preview) {
+            this(sequence, title, preview, null);
         }
     }
 
@@ -58,7 +53,6 @@ public class MessageLibrary {
     private final SqliteStore store;
     private final SessionService sessions;
     private final Map<String, Map<Long, Bookmark>> memory = new HashMap<>();
-    private final Set<String> imports = new HashSet<>();
 
     @org.springframework.beans.factory.annotation.Autowired
     public MessageLibrary(ObjectProvider<SqliteStore> provider, SessionService sessions) {
@@ -83,7 +77,7 @@ public class MessageLibrary {
                 + "LEFT JOIN assistant_blocks ab ON ab.session_id=b.session_id AND ab.sequence=b.sequence "
                 + "WHERE b.session_id=? ORDER BY b.sequence",
             q -> q.setString(1, session), r -> new Bookmark(r.getLong("sequence"), r.getString("title"),
-                r.getString("preview"), "", blankToNull(r.getString("block_id"))),
+                r.getString("preview"), blankToNull(r.getString("block_id"))),
             "读取书签失败");
     }
 
@@ -103,7 +97,7 @@ public class MessageLibrary {
         String text = text(event);
         String title = text.lines().filter(line -> !line.isBlank()).findFirst().orElse("附件消息");
         String blockId = event.payload() instanceof AssistantBlockEvent block ? block.blockId() : null;
-        var b = new Bookmark(sequence, clip(title, 100), clip(text, 350), "", blockId);
+        var b = new Bookmark(sequence, clip(title, 100), clip(text, 350), blockId);
         if (store == null) {
             memory.computeIfAbsent(session, k -> new LinkedHashMap<>()).put(sequence, b);
         } else {
@@ -162,49 +156,6 @@ public class MessageLibrary {
         }
     }
 
-    public record ImportResult(List<Bookmark> bookmarks, List<Long> skipped) {
-    }
-
-    public synchronized ImportResult migrate(String session, List<Long> sequences) {
-        if (sequences == null || sequences.size() > 500) {
-            throw new IllegalArgumentException("最多迁移 500 个书签");
-        }
-        require(session);
-        String fingerprint = UUID.nameUUIDFromBytes(sequences.stream().filter(Objects::nonNull).distinct().sorted()
-            .toList().toString().getBytes(StandardCharsets.UTF_8)).toString();
-        boolean imported = store == null ? imports.contains(session + fingerprint)
-            : store.queryOne("SELECT fingerprint FROM bookmark_imports WHERE session_id=? AND fingerprint=?", q -> {
-                q.setString(1, session);
-                q.setString(2, fingerprint);
-            }, r -> r.getString(1), "读取书签迁移状态失败").isPresent();
-        if (imported) {
-            return new ImportResult(bookmarks(session), List.of());
-        }
-        List<Long> skipped = new ArrayList<>();
-        for (Long seq : sequences) {
-            if (seq == null || seq < 1) {
-                if (seq != null) {
-                    skipped.add(seq);
-                }
-                continue;
-            }
-            try {
-                save(session, seq);
-            } catch (IllegalArgumentException e) {
-                skipped.add(seq);
-            }
-        }
-        if (store == null) {
-            imports.add(session + fingerprint);
-        } else {
-            store.update("INSERT OR IGNORE INTO bookmark_imports(session_id,fingerprint) VALUES(?,?)", q -> {
-                q.setString(1, session);
-                q.setString(2, fingerprint);
-            }, "保存书签迁移状态失败");
-        }
-        return new ImportResult(bookmarks(session), List.copyOf(skipped));
-    }
-
     public Page search(String query, String session, boolean saved, int offset) {
         return search(query, session, saved, offset, null, null);
     }
@@ -246,8 +197,8 @@ public class MessageLibrary {
             }
             var bookmarks = bookmarks(s.id()).stream().map(Bookmark::sequence).collect(Collectors.toSet());
             var events = sessions.events(s.id());
-            BlockIndex blockIndex = indexBlocks(events);
-            collectSessionHits(s, events, bookmarks, blockIndex, query, all);
+            Set<Long> winningBlockSequences = indexWinningBlockSequences(events);
+            collectSessionHits(s, events, bookmarks, winningBlockSequences, query, all);
         }
         return all.stream()
             .sorted(
@@ -255,10 +206,7 @@ public class MessageLibrary {
             .skip(offset).limit(51).toList();
     }
 
-    private record BlockIndex(Set<Long> winningSequences, Set<String> runsWithFinalBlock) {
-    }
-
-    private static BlockIndex indexBlocks(List<EventEnvelope> events) {
+    private static Set<Long> indexWinningBlockSequences(List<EventEnvelope> events) {
         Map<String, EventEnvelope> latestByBlock = new LinkedHashMap<>();
         Set<String> aborted = new HashSet<>();
         for (var e : events) {
@@ -279,25 +227,20 @@ public class MessageLibrary {
             }
         }
         Set<Long> winningSequences = new HashSet<>();
-        Set<String> runsWithFinal = new HashSet<>();
         for (var e : latestByBlock.values()) {
             winningSequences.add(e.sequence());
-            AssistantBlockEvent block = (AssistantBlockEvent)e.payload();
-            if (block.phase() != AssistantBlockPhase.COMMENTARY) {
-                runsWithFinal.add(e.runId());
-            }
         }
-        return new BlockIndex(winningSequences, runsWithFinal);
+        return winningSequences;
     }
 
     private static void collectSessionHits(Session session, List<EventEnvelope> events, Set<Long> bookmarks,
-        BlockIndex blockIndex, MemoryQuery query, List<Hit> out) {
+        Set<Long> winningBlockSequences, MemoryQuery query, List<Hit> out) {
         long anchor = 0;
         for (var e : events) {
             if (Set.of("run.started", "run.steered").contains(e.type())) {
                 anchor = e.sequence();
             }
-            if (!isSearchableEvent(e, blockIndex)) {
+            if (!isSearchableEvent(e, winningBlockSequences)) {
                 continue;
             }
             String hitRole = isAssistantEvent(e.type()) ? "assistant" : "user";
@@ -314,14 +257,11 @@ public class MessageLibrary {
         }
     }
 
-    private static boolean isSearchableEvent(EventEnvelope e, BlockIndex blockIndex) {
+    private static boolean isSearchableEvent(EventEnvelope e, Set<Long> winningBlockSequences) {
         if (Set.of("run.started", "run.steered").contains(e.type())) {
             return true;
         }
-        if (e.payload() instanceof AssistantBlockEvent) {
-            return blockIndex.winningSequences().contains(e.sequence());
-        }
-        return "assistant.delta".equals(e.type()) && !blockIndex.runsWithFinalBlock().contains(e.runId());
+        return e.payload() instanceof AssistantBlockEvent && winningBlockSequences.contains(e.sequence());
     }
 
     private List<Hit> searchSqlite(String term, String session, boolean saved, int offset, String roleFilter,
@@ -329,7 +269,7 @@ public class MessageLibrary {
         // MATCH 仅处理转义后的字面短语，避免用户的引号、星号或布尔词变成查询语法。
         boolean fts = term.codePointCount(0, term.length()) >= 3;
         String createdAt = SqliteStore.normalizedInstantSql("e.created_at");
-        String roleSql = roleFilter.equals("assistant") ? "AND e.type IN ('assistant.delta','assistant.block') "
+        String roleSql = roleFilter.equals("assistant") ? "AND e.type = 'assistant.block' "
             : roleFilter.equals("user") ? "AND e.type IN ('run.started','run.steered') " : "";
         String sql =
             "SELECT m.session_id,m.sequence,m.text,s.title,e.type,b.sequence AS saved,ab.block_id AS block_id, "
@@ -397,7 +337,7 @@ public class MessageLibrary {
     }
 
     private static boolean isAssistantEvent(String type) {
-        return "assistant.delta".equals(type) || "assistant.block".equals(type);
+        return "assistant.block".equals(type);
     }
 
     private static String text(EventEnvelope e) {
@@ -406,9 +346,6 @@ public class MessageLibrary {
         }
         if (e.payload() instanceof RunSteered s) {
             return Objects.toString(s.input(), "");
-        }
-        if (e.payload() instanceof AssistantDelta d) {
-            return Objects.toString(d.text(), "");
         }
         if (e.payload() instanceof AssistantBlockEvent b) {
             return Objects.toString(b.text(), "");

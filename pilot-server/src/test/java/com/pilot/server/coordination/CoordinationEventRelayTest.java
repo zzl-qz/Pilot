@@ -15,7 +15,8 @@ import org.junit.jupiter.api.io.TempDir;
 import com.pilot.core.coordination.ProjectCoordinationScope;
 import com.pilot.core.coordination.WorkspaceCoordinationEvent;
 import com.pilot.core.coordination.WorkspaceCoordinationEventBus;
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
@@ -83,7 +84,8 @@ class CoordinationEventRelayTest {
     void unrelatedSessionEventsAreIgnored(@TempDir Path root) {
         Session session = session("p1", root);
 
-        relay.sessionEvent(session.id(), "run_1", new AssistantDelta("很长的正文"));
+        relay.sessionEvent(session.id(), "run_1",
+            AssistantBlockEvent.settledText("run_1:0:0", 0, 1, "很长的正文", AssistantBlockPhase.FINAL));
 
         assertEquals(0, bus.latestSequence());
         assertTrue(bus.replay(0, scope("p1", root), 10).isEmpty());

@@ -75,7 +75,7 @@ function mergeTurns(base: TurnRow, next: TurnRow): TurnRow {
     requests: mergedRequests.length ? mergedRequests : undefined,
     stats: mergeStats(base.stats, next.stats)
   };
-  if (merged.hasNativeBlocks) syncDerivedTurnFields(merged);
+  if (merged.blocks?.length) syncDerivedTurnFields(merged);
   return merged;
 }
 

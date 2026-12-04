@@ -16,37 +16,48 @@ function session() {
       state = produce(state, draft => applyEvent(draft, { type, payload, sequence: ++sequence, runId: 'r', timestamp: iso(seconds) }, { live: true }));
     },
     restore(snapshot) {
-      state = produce(state, draft => restoreLiveOutput(draft, { runId: 'r', previewId: 'p', previewOffset: 3, baseSequence: state.thread.cursor,
-        historyRevision: 0, complete: true, text: '', reasoning: '思考', ...snapshot }));
+      state = produce(state, draft => restoreLiveOutput(draft, {
+        runId: 'r', previewId: 'p', previewOffset: 3, baseSequence: state.thread.cursor,
+        historyRevision: 0, complete: true,
+        blocks: [{ blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: false, text: '思考' }],
+        ...snapshot
+      }));
     }
   };
 }
 
 test('重新进入和重复恢复使用服务端起点，正文开始后恢复已结束的计时', () => {
   const original = session(); original.event('run.started', { input: '任务' }, 0);
-  original.event('assistant.reasoning', { text: '思考' }, 10);
+  original.event('assistant.block.preview', { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 1, delta: '思考' }, 10);
   const reopened = session(); reopened.event('run.started', { input: '任务' }, 0);
   reopened.restore({ reasoningStartedAt: iso(10) });
   assert.equal(turn(reopened.state).thinking.startedAt, turn(original.state).thinking.startedAt);
   reopened.restore({ reasoningStartedAt: iso(10) });
   assert.equal(turn(reopened.state).thinking.startedAt, start + 10000);
   assert.equal(turn(reopened.state).thinking.text, '思考');
-  reopened.restore({ reasoningStartedAt: iso(10), reasoningFinishedAt: iso(80), text: '正文' });
+  reopened.restore({
+    reasoningStartedAt: iso(10),
+    reasoningFinishedAt: iso(80),
+    blocks: [
+      { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 2, settled: true, text: '思考' },
+      { blockId: 'r:0:1', ordinal: 1, kind: 'text', revision: 1, settled: false, text: '正文' }
+    ]
+  });
   assert.equal(turn(reopened.state).thinking.live, false);
   assert.equal(turn(reopened.state).thinking.finishedAt, start + 80000);
 });
 
 test('重试保留起点，后续推理重新变为活动状态，结束事件固定终点', () => {
   const s = session(); s.event('run.started', { input: '任务' }, 0);
-  s.event('assistant.reasoning', { text: '旧' }, 10);
-  s.event('assistant.reasoning', { reset: true }, 20);
-  s.event('assistant.reasoning', { text: '新' }, 30);
+  s.event('assistant.block.preview', { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 1, delta: '旧' }, 10);
+  s.event('assistant.block.preview', { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 2, reset: true }, 20);
+  s.event('assistant.block.preview', { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 3, delta: '新' }, 30);
   assert.equal(turn(s.state).thinking.startedAt, start + 10000);
   assert.equal(turn(s.state).thinking.text, '新');
-  s.event('assistant.preview', { text: '正文' }, 40);
+  s.event('assistant.block.preview', { blockId: 'r:0:1', ordinal: 1, kind: 'text', revision: 1, delta: '正文' }, 40);
   assert.equal(turn(s.state).thinking.live, false);
-  s.event('assistant.delta', { text: '正文' }, 50);
-  s.event('assistant.reasoning', { text: '下一步' }, 60);
+  s.event('assistant.block', { blockId: 'r:0:1', ordinal: 1, kind: 'text', revision: 2, text: '正文', settled: true, phase: 'final' }, 50);
+  s.event('assistant.block.preview', { blockId: 'r:0:2', ordinal: 2, kind: 'reasoning', revision: 1, delta: '下一步' }, 60);
   assert.equal(turn(s.state).thinking.live, true);
   assert.equal(turn(s.state).thinking.finishedAt, null);
   assert.equal(turn(s.state).thinking.startedAt, start + 10000);
@@ -57,22 +68,19 @@ test('重试保留起点，后续推理重新变为活动状态，结束事件�
 
 test('正文入库后仍恢复计时元数据，新运行不继承旧起点', () => {
   const s = session(); s.event('run.started', { input: '任务' }, 0);
-  s.event('assistant.delta', { text: '正文' }, 60);
-  s.restore({ reasoning: '', reasoningStartedAt: iso(10), reasoningFinishedAt: iso(50) });
+  s.event('assistant.block', { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 1, text: '正文', settled: true, phase: 'final' }, 60);
+  s.restore({ blocks: [], reasoningStartedAt: iso(10), reasoningFinishedAt: iso(50) });
   assert.equal(turn(s.state).thinking.startedAt, start + 10000);
   assert.equal(turn(s.state).thinking.live, false);
   s.event('run.completed', { summary: '完成', changedFiles: [], checks: [] }, 70);
   s.event('run.started', { input: '新任务' }, 90);
-  s.event('assistant.reasoning', { text: '新思考' }, 100);
+  s.event('assistant.block.preview', { blockId: 'r2:0:0', ordinal: 0, kind: 'reasoning', revision: 1, delta: '新思考' }, 100);
   assert.equal(turn(s.state).thinking.startedAt, start + 100000);
 });
 
-test('旧服务端缺失或无效时间不会伪造当前时间作为起点', () => {
-  const s = session(); s.event('run.started', { input: '任务' }, 0);
-  s.restore({ reasoningStartedAt: 'invalid', text: '正文' });
-  assert.equal(turn(s.state).thinking.startedAt, undefined);
-  assert.equal(turn(s.state).thinking.live, false);
+test('时间戳解析兼容数字与 ISO 字符串并忽略非法值', () => {
   assert.equal(parseTimestamp(undefined), undefined);
+  assert.equal(parseTimestamp('invalid'), undefined);
   assert.equal(eventTimestamp({ timestamp: 0 }), 0);
   assert.equal(eventTimestamp({ timestamp: start }), start);
   assert.equal(eventTimestamp({ timestamp: iso(0) }), start);

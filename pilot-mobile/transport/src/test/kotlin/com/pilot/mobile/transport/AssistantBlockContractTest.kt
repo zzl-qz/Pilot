@@ -32,13 +32,11 @@ class AssistantBlockContractTest {
             """{"sequence":7,"type":"assistant.block.preview","runId":"r1","previewId":"p1","previewOffset":6,"payload":{"blockId":"r1:1:3","ordinal":3,"kind":"text","revision":2,"delta":"结论"}}""",
             """{"sequence":7,"type":"assistant.block.preview","runId":"r1","previewId":"p1","previewOffset":7,"payload":{"blockId":"r1:1:3","ordinal":3,"kind":"text","revision":1,"delta":"过期碎片"}}""",
             """{"sequence":8,"type":"assistant.block","runId":"r1","payload":{"blockId":"r1:1:3","ordinal":3,"kind":"text","revision":3,"text":"最终结论","settled":true,"phase":"final"}}""",
-            // 双写旧 delta 不得产生重复正文
-            """{"sequence":9,"type":"assistant.delta","runId":"r1","payload":{"text":"最终结论"}}""",
-            """{"sequence":10,"type":"run.completed","runId":"r1","payload":{"summary":"最终结论"}}"""
+            """{"sequence":9,"type":"run.completed","runId":"r1","payload":{"summary":"最终结论"}}"""
         )
 
         for (raw in stream) conv.accept(event(raw))
-        assertEquals(10L, conv.cursor)
+        assertEquals(9L, conv.cursor)
 
         val blocks = conv.blocksForRun("r1")
         assertEquals(listOf("r1:0:0", "r1:0:1", "r1:0:2", "r1:1:3"), blocks.map { it.blockId })
@@ -61,7 +59,7 @@ class AssistantBlockContractTest {
         val conv = Conversation()
         conv.historyVersion(0)
         conv.accept(event("""{"sequence":1,"type":"run.started","runId":"r1","payload":{"input":"继续"}}"""))
-        conv.accept(event("""{"type":"stream.preview","payload":{"runId":"r1","previewId":"p1","previewOffset":3,"baseSequence":1,"historyRevision":0,"text":"旧文本","reasoning":"","complete":true,"blocks":[{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":2,"settled":false,"text":"已经吐出"}]}}"""))
+        conv.accept(event("""{"type":"stream.preview","payload":{"runId":"r1","previewId":"p1","previewOffset":3,"baseSequence":1,"historyRevision":0,"complete":true,"blocks":[{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":2,"settled":false,"text":"已经吐出"}]}}"""))
         assertEquals(listOf("已经吐出"), conv.snapshot().filter { it.role == "assistant" }.map { it.text })
 
         conv.accept(event("""{"sequence":1,"type":"assistant.block.preview","runId":"r1","previewId":"p1","previewOffset":4,"payload":{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":3,"delta":"的一半"}}"""))

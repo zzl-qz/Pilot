@@ -6,9 +6,6 @@ import type {
   ApprovalResolved,
   AssistantBlockEvent,
   AssistantBlockPreview,
-  AssistantDelta,
-  AssistantPreview,
-  AssistantReasoning,
   ContextCompacted,
   ExecutionUpdated,
   ModelRequestCompleted,
@@ -34,9 +31,6 @@ export type EventTypeWireName =
   | 'run.usage'
   | 'model.request'
   | 'execution.updated'
-  | 'assistant.delta'
-  | 'assistant.preview'
-  | 'assistant.reasoning'
   | 'assistant.block'
   | 'assistant.block.preview'
   | 'context.compacted'
@@ -56,7 +50,7 @@ export type EventTypeWireName =
   | 'run.ended';
 
 /** 不落库的临时实时预览事件集合（同步自 EventType.ephemeral()） */
-export const EPHEMERAL_EVENT_TYPES = ['assistant.preview', 'assistant.reasoning', 'assistant.block.preview'] as const;
+export const EPHEMERAL_EVENT_TYPES = ['assistant.block.preview'] as const;
 
 /** 事件名到强类型载荷的映射表 */
 export interface SessionEventPayloadMap {
@@ -64,9 +58,6 @@ export interface SessionEventPayloadMap {
   'run.usage': RunUsageUpdated;
   'model.request': ModelRequestCompleted;
   'execution.updated': ExecutionUpdated;
-  'assistant.delta': AssistantDelta;
-  'assistant.preview': AssistantPreview;
-  'assistant.reasoning': AssistantReasoning;
   'assistant.block': AssistantBlockEvent;
   'assistant.block.preview': AssistantBlockPreview;
   'context.compacted': ContextCompacted;

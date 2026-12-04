@@ -147,7 +147,9 @@ export function reduceSideChat(state: Partial<SideTranscript> | null | undefined
     live: state?.live || ''
   };
   const type = event?.type;
-  const payload = (event?.payload || {}) as { input?: string; text?: string; reset?: boolean };
+  const payload = (event?.payload || {}) as {
+    input?: string; text?: string; delta?: string; kind?: string; settled?: boolean; aborted?: boolean; reset?: boolean;
+  };
   if (type === 'user.message' || type === 'run.started') {
     const text = String(payload.input || payload.text || '');
     if (!text.trim()) {
@@ -160,7 +162,10 @@ export function reduceSideChat(state: Partial<SideTranscript> | null | undefined
     current.messages.push({ role: 'user', text });
     return { messages: current.messages, live: '' };
   }
-  if (type === 'assistant.delta') {
+  if (type === 'assistant.block') {
+    if (payload.kind !== 'text' || !payload.settled || payload.aborted) {
+      return payload.aborted ? { ...current, live: '' } : current;
+    }
     const text = payload.text || '';
     const last = current.messages[current.messages.length - 1];
     if (last?.role === 'assistant') {
@@ -170,9 +175,10 @@ export function reduceSideChat(state: Partial<SideTranscript> | null | undefined
     }
     return { messages: current.messages, live: '' };
   }
-  if (type === 'assistant.preview') {
+  if (type === 'assistant.block.preview') {
+    if (payload.kind !== 'text') return current;
     // reset 表示上一次尝试的输出作废：旧片段不能和重试后的内容拼在一起。
-    const live = payload.reset ? '' : current.live + (payload.text || '');
+    const live = payload.reset ? '' : current.live + (payload.delta || '');
     return { messages: current.messages, live };
   }
   if (isRunEnd(type)) {

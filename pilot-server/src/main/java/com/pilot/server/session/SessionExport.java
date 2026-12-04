@@ -12,7 +12,6 @@ import java.util.Map;
 import com.pilot.core.block.AssistantBlock;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.assembly.AssistantBlockReducer;
-import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunContinued;
@@ -22,7 +21,6 @@ import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
-import com.pilot.core.message.Message;
 import com.pilot.core.session.Session;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
@@ -49,16 +47,14 @@ public final class SessionExport {
         return "pilot-" + safe + "-" + day + ".md";
     }
 
-    public static String markdown(Session session, List<Message> messages, List<EventEnvelope> events,
-        Instant exportedAt) {
+    public static String markdown(Session session, List<EventEnvelope> events, Instant exportedAt) {
         List<EventEnvelope> safeEvents = events == null ? List.of() : events;
         StringBuilder out = new StringBuilder();
         appendHeader(out, session, exportedAt);
         SummaryParts summary = collectSummary(safeEvents);
         appendReviewSummary(out, summary);
         out.append("\n## 对话\n\n");
-        int shown = hasSettledBlocks(safeEvents) ? appendBlockConversation(out, safeEvents)
-            : appendLegacyConversation(out, messages);
+        int shown = appendBlockConversation(out, safeEvents);
         if (shown == 0) {
             out.append("这次会话还没有消息。\n\n");
         }
@@ -128,11 +124,6 @@ public final class SessionExport {
         }
     }
 
-    private static boolean hasSettledBlocks(List<EventEnvelope> events) {
-        return events.stream()
-            .anyMatch(e -> e.payload() instanceof AssistantBlockEvent block && block.settled() && !block.isAborted());
-    }
-
     private static int appendBlockConversation(StringBuilder out, List<EventEnvelope> events) {
         int shown = 0;
         Map<String, List<EventEnvelope>> pendingByRun = new LinkedHashMap<>();
@@ -196,23 +187,6 @@ public final class SessionExport {
         out.append("> 工具调用：").append(String.join("；", toolSummaries)).append("\n\n");
         toolSummaries.clear();
         return 1;
-    }
-
-    private static int appendLegacyConversation(StringBuilder out, List<Message> messages) {
-        int shown = 0;
-        for (Message message : messages == null ? List.<Message>of() : messages) {
-            if ("system".equals(message.role()) || message.content().contains("[Runtime task context]")) {
-                continue;
-            }
-            if ("user".equals(message.role())) {
-                shown++;
-                out.append("### 你\n\n").append(safeBody(message.content(), 4000)).append("\n\n");
-            } else if ("assistant".equals(message.role()) && !message.content().isBlank()) {
-                shown++;
-                out.append("### Pilot\n\n").append(safeBody(message.content(), 4000)).append("\n\n");
-            }
-        }
-        return shown;
     }
 
     private static void appendToolsAndOutcomes(StringBuilder out, SummaryParts summary) {

@@ -151,10 +151,9 @@ async function verify(page, name) {
     push({ sequence: 202, type: 'assistant.block.preview', payload: { blockId: 'run_adv:0:aborted', ordinal: 1, kind: 'text', revision: 1, delta: '作废草稿' } });
     push({ sequence: 203, type: 'assistant.block', payload: { blockId: 'run_adv:0:aborted', ordinal: 1, kind: 'text', revision: 2, settled: false, aborted: true } });
     push({ sequence: 204, type: 'assistant.block', payload: { blockId: 'run_adv:0:aborted', ordinal: 1, kind: 'text', revision: 99, settled: true, phase: 'final', text: '绝不能复活的幽灵正文' } });
-    // 3. 含 XSS 载荷的最终回复块 + 乱序先到的双写 delta
-    push({ sequence: 205, type: 'assistant.delta', payload: { text: '安全最终正文' } });
+    // 3. 含 XSS 载荷的最终回复块
     push({
-      sequence: 206,
+      sequence: 205,
       type: 'assistant.block',
       payload: {
         blockId: 'run_adv:0:final',
@@ -166,7 +165,7 @@ async function verify(page, name) {
         text: '安全最终正文 <svg onload="window.__xss=5"></svg>'
       }
     });
-    push({ sequence: 207, type: 'run.completed', payload: { summary: 'done', changedFiles: [], checks: [] } });
+    push({ sequence: 206, type: 'run.completed', payload: { summary: 'done', changedFiles: [], checks: [] } });
   }, HOSTILE_BLOCK_ID);
 
   await page.locator('[data-block-id="run_adv:0:final"] .conversation-reply-foot:not(.is-placeholder)').waitFor({ state: 'visible' });

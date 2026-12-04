@@ -20,8 +20,6 @@ import java.util.function.LongSupplier;
 
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.EventType;
 import com.pilot.core.event.SessionEvent;
@@ -40,7 +38,6 @@ final class SessionEventTransport implements AutoCloseable {
     private final EventStreamLimits limits;
     private final LiveOutputCache liveOutputs;
     private final ScheduledExecutorService monitor;
-    private final SessionPreviewAggregator previews;
     private final BlockPreviewAggregator blockPreviews;
     private final Semaphore replaySlots;
     private final AtomicInteger replayPages = new AtomicInteger();
@@ -63,7 +60,6 @@ final class SessionEventTransport implements AutoCloseable {
             thread.setDaemon(true);
             return thread;
         });
-        this.previews = new SessionPreviewAggregator(previewLimits, monitor);
         this.blockPreviews = new BlockPreviewAggregator(previewLimits, monitor);
         this.liveOutputs = new LiveOutputCache(previewLimits);
         this.replaySlots = new Semaphore(Math.clamp(limits.totalBytes() / (16L * 1024 * 1024), 1, 16), true);
@@ -71,45 +67,24 @@ final class SessionEventTransport implements AutoCloseable {
 
     void acceptPreview(String sessionId, String runId, SessionEvent event, java.time.Instant timestamp,
         LongSupplier sequenceWithoutPending, Consumer<Runnable> sessionLock) {
-        if (event instanceof AssistantBlockPreview blockPreview) {
-            var input = new BlockPreviewAggregator.Input(sessionId, runId, blockPreview, timestamp);
-            boolean accepted = blockPreviews.accept(input, sequenceWithoutPending, this::deliverBlockPreview,
-                task -> Thread.ofVirtual().name("pilot-preview-flush").start(() -> sessionLock.accept(task)));
-            if (accepted) {
-                previewInputs.incrementAndGet();
-            }
-            return;
+        if (!(event instanceof AssistantBlockPreview blockPreview)) {
+            throw new IllegalArgumentException("preview 只接收块预览增量");
         }
-        String text;
-        boolean reset;
-        if (event instanceof AssistantPreview part) {
-            text = part.text();
-            reset = part.reset();
-        } else if (event instanceof AssistantReasoning part) {
-            text = part.text();
-            reset = part.reset();
-        } else {
-            throw new IllegalArgumentException("preview 只接收正文、推理或块增量");
-        }
-        var update = previews.accept(
-            new SessionPreviewAggregator.PreviewInput(sessionId, runId, event.type(), text, reset, timestamp),
-            sequenceWithoutPending, this::deliverPreview,
+        var input = new BlockPreviewAggregator.Input(sessionId, runId, blockPreview, timestamp);
+        boolean accepted = blockPreviews.accept(input, sequenceWithoutPending, this::deliverBlockPreview,
             task -> Thread.ofVirtual().name("pilot-preview-flush").start(() -> sessionLock.accept(task)));
-        if (update.accepted()) {
+        if (accepted) {
             previewInputs.incrementAndGet();
         }
     }
 
     void finishPreview(String sessionId, boolean discard) {
-        previews.finish(sessionId, this::deliverPreview, discard);
         blockPreviews.finish(sessionId, this::deliverBlockPreview, discard);
     }
 
     void eventAppended(EventEnvelope envelope, boolean terminal) {
         if (envelope.payload().type() == EventType.RUN_STARTED) {
             liveOutputs.begin(envelope.sessionId(), envelope.runId());
-        } else if (envelope.payload().type() == EventType.ASSISTANT_DELTA) {
-            liveOutputs.commit(envelope.sessionId(), envelope.runId(), envelope.timestamp());
         } else if (envelope.payload() instanceof AssistantBlockEvent block && (block.settled() || block.isAborted())) {
             liveOutputs.settleBlock(envelope.sessionId(), envelope.runId(), block.blockId(), block.kind(),
                 envelope.timestamp());
@@ -162,20 +137,9 @@ final class SessionEventTransport implements AutoCloseable {
         Map<String, Long> reasons = new TreeMap<>();
         closedReasons.forEach((key, value) -> reasons.put(key, value.get()));
         return new Metrics(subscriberCount(), workers.get(), queuedBytes.get(), peakBytes.get(), delivered.get(),
-            replayNanos.get(), previewInputs.get(), previewOutputs.get(),
-            previews.pendingSessions() + blockPreviews.pendingSessions(),
-            liveOutputs.bytes() + liveOutputs.blockBytes(), liveOutputs.size(), replayPages.get(),
-            peakReplayPages.get(), Map.copyOf(reasons));
-    }
-
-    private void deliverPreview(SessionPreviewAggregator.PreviewOutput preview) {
-        SessionEvent event =
-            preview.type() == EventType.ASSISTANT_PREVIEW ? new AssistantPreview(preview.text(), preview.reset())
-                : new AssistantReasoning(preview.text(), preview.reset());
-        previewOutputs.incrementAndGet();
-        EventEnvelope envelope = liveOutputs.update(
-            EventEnvelope.of(preview.sequence(), preview.timestamp(), preview.sessionId(), preview.runId(), event));
-        deliver(preview.sessionId(), envelope, EventSize.estimate(event) + 1024);
+            replayNanos.get(), previewInputs.get(), previewOutputs.get(), blockPreviews.pendingSessions(),
+            liveOutputs.blockBytes(), liveOutputs.size(), replayPages.get(), peakReplayPages.get(),
+            Map.copyOf(reasons));
     }
 
     private void deliverBlockPreview(BlockPreviewAggregator.Output preview) {
@@ -271,9 +235,8 @@ final class SessionEventTransport implements AutoCloseable {
             this.snapshots = snapshots;
             this.snapshot = snapshot;
             if (snapshot != null) {
-                long legacyBytes = 6L * (snapshot.text().length() + snapshot.reasoning().length());
                 long blocksBytes = snapshot.blocks().stream().mapToLong(EventSize::estimate).sum();
-                snapshotBytes = 1024 + Math.max(legacyBytes, blocksBytes);
+                snapshotBytes = 1024 + blocksBytes;
                 if (snapshotBytes > limits.queueBytes() || !reserve(snapshotBytes)) {
                     throw new IllegalStateException("临时输出交付预算不足");
                 }

@@ -186,20 +186,12 @@ async function run(page,name) {
   await checkMultipleWindows(page, name);
   // Session switches discard previews/bookmarks from the old conversation.
   await page.evaluate(()=>store.setState({sessionId:'nav-other'}));assert.equal(await page.locator('.thread-nav-tick.is-saved').count(),0);
-  // 旧书签迁移失败保留本地数据，显式重试后跨两页定位。
+  // 跨两页定位服务端书签。
   await page.evaluate(()=>{
-    window.realImport=api.importBookmarks;api.importBookmarks=async()=>{throw Error('迁移网络中断');};window.historyPages=0;
-    localStorage.setItem('pilot.message-bookmarks:nav-old',JSON.stringify([{sequence:1,id:'1',key:'message:0',title:'旧消息书签',preview:'分页后定位'}]));
+    window.historyPages=0;
+    serverBookmarks.set('nav-old',[{sequence:1,title:'历史书签',preview:'分页后定位'}]);
     store.setState(s=>({sessionId:'nav-old',thread:{...s.thread,rows:makeRows().slice(10),windowEvents:[{sequence:6},{sequence:12}],history:{...s.thread.history,hasMore:true}},requestEarlierHistory:async()=>{const last=++window.historyPages===2;store.setState(s=>({thread:{...s.thread,rows:last?makeRows():makeRows().slice(4),windowEvents:[{sequence:last?1:3},{sequence:12}],history:{...s.thread.history,hasMore:!last}}}));return true;}}));
   });
-  await page.getByRole('button',{name:'打开对话导航和书签'}).click();
-  await page.getByText(/书签同步失败/).waitFor();
-  assert.equal(await page.evaluate(()=>!!localStorage.getItem('pilot.message-bookmarks:nav-old')),true);
-  await page.evaluate(()=>api.importBookmarks=window.realImport);
-  await page.getByRole('button',{name:'重试同步',exact:true}).click();
-  await page.waitForFunction(()=>!localStorage.getItem('pilot.message-bookmarks:nav-old'));
-  assert.equal(await page.evaluate(()=>!!localStorage.getItem('pilot.message-bookmarks:nav-old:migration-backup')),true);
-  await page.keyboard.press('Escape');
   await page.locator('.thread-nav-tick').first().click();await page.waitForFunction(()=>document.querySelector('[data-sequence="1"]')?.classList.contains('is-navigation-target'));
   assert.equal(await page.evaluate(()=>window.historyPages),2);
   // Long conversations keep the active tick visible inside the independently scrolling rail.

@@ -23,9 +23,10 @@ import java.util.function.Consumer;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.approval.ApprovalBroker;
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
+import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
@@ -72,7 +73,7 @@ class AgentLoopTest {
         assertNull(result.failureCode());
         assertEquals("工作区有 a.txt 和 src 目录。", result.finalText());
         assertEquals(1, tool.executions.get());
-        assertEquals(List.of("tool.started", "tool.completed", "assistant.delta", "run.completed"),
+        assertEquals(List.of("tool.started", "tool.completed", "assistant.block", "assistant.block", "run.completed"),
             eventTypesWithoutUsage());
         assertEquals(4, events.stream().filter(RunUsageUpdated.class::isInstance).count());
 
@@ -95,10 +96,12 @@ class AgentLoopTest {
         AgentLoop.Result result = loop.run("列出目录", List.of(), events::add);
 
         assertEquals("最终答复", result.finalText());
-        assertEquals(List.of("tool.started", "tool.completed", "assistant.delta", "run.completed"),
-            eventTypesWithoutUsage());
-        assertEquals("最终答复", events.stream().filter(AssistantDelta.class::isInstance).map(AssistantDelta.class::cast)
-            .map(AssistantDelta::text).findFirst().orElseThrow());
+        assertEquals(List.of("assistant.block", "tool.started", "tool.completed", "assistant.block", "assistant.block",
+            "run.completed"), eventTypesWithoutUsage());
+        assertEquals("最终答复",
+            events.stream().filter(AssistantBlockEvent.class::isInstance).map(AssistantBlockEvent.class::cast)
+                .filter(b -> b.kind() == AssistantBlockKind.TEXT && b.phase() == AssistantBlockPhase.FINAL)
+                .map(AssistantBlockEvent::text).findFirst().orElseThrow());
     }
 
     @Test
@@ -504,7 +507,7 @@ class AgentLoopTest {
         assertEquals("user", firstRequest.get(1).role());
         assertEquals("读 pom.xml", firstRequest.get(1).content());
         assertEquals(List.of("read_file"), client.toolDefinitions.get(0).stream().map(ToolDefinition::name).toList());
-        assertEquals(List.of("assistant.delta", "run.completed"), eventTypesWithoutUsage());
+        assertEquals(List.of("assistant.block", "run.completed"), eventTypesWithoutUsage());
         assertEquals(2, events.stream().filter(RunUsageUpdated.class::isInstance).count());
     }
 
@@ -1061,7 +1064,7 @@ class AgentLoopTest {
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
         assertEquals("MODEL_ERROR", result.failureCode());
-        assertEquals(List.of("assistant.delta", "run.failed"), eventTypesWithoutUsage());
+        assertEquals(List.of("assistant.block", "run.failed"), eventTypesWithoutUsage());
         assertEquals(2, events.stream().filter(RunUsageUpdated.class::isInstance).count(), "永久模型故障后不能为生成收尾说明再次请求同一端点");
         assertTrue(result.finalText().contains("已有进度已保存"));
         RunFailed failed =
@@ -1086,7 +1089,7 @@ class AgentLoopTest {
         ArrayList<Long> waited = new ArrayList<Long>();
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
-            }, waited::add, null);
+            }, waited::add);
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1113,8 +1116,25 @@ class AgentLoopTest {
     @Test
     void abortsRepeatedStreamAndRetriesOnce() {
         String repeated = "**减少简历中的方案细节。**\n".repeat(12);
-        ScriptedModelClient client =
-            new ScriptedModelClient(new ModelResponse(repeated, List.of()), new ModelResponse("简历建议已重新整理。", List.of()));
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
+                Consumer<String> reasoningDelta) {
+                if (calls.getAndIncrement() == 0) {
+                    for (String line : repeated.split("\\n")) {
+                        textDelta.accept(line + "\n");
+                    }
+                    return new ModelResponse(repeated, List.of());
+                }
+                return new ModelResponse("简历建议已重新整理。", List.of());
+            }
+        };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
             new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false));
 
@@ -1122,9 +1142,9 @@ class AgentLoopTest {
 
         assertNull(result.failureCode());
         assertEquals("简历建议已重新整理。", result.finalText());
-        assertEquals(2, client.requests.size(), "复读应中止当前请求并重试一次");
-        assertTrue(events.stream().anyMatch(event -> event instanceof AssistantPreview preview && preview.reset()),
-            "重试前必须作废旧预览，否则界面会把两段内容拼在一起");
+        assertEquals(2, calls.get(), "复读应中止当前请求并重试一次");
+        assertTrue(events.stream().anyMatch(event -> event instanceof AssistantBlockEvent b && b.isAborted()),
+            "重试前必须作废旧预览块，否则界面会把两段内容拼在一起");
         assertTrue(
             events.stream()
                 .anyMatch(event -> event instanceof RunContinued continued && continued.reason().contains("重复")),
@@ -1153,16 +1173,16 @@ class AgentLoopTest {
             }
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false)).withLiveReasoning(ignored -> {
-            });
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false));
 
         AgentLoop.Result result = loop.run("检查方案", List.of(), events::add);
 
         assertNull(result.failureCode());
         assertEquals("已重新检查并给出结论。", result.finalText());
         assertTrue(
-            events.stream().anyMatch(event -> event instanceof AssistantReasoning reasoning && reasoning.reset()),
-            "推理复读中止后必须清空已经显示的旧思考");
+            events.stream().anyMatch(
+                event -> event instanceof AssistantBlockEvent b && b.kind() == AssistantBlockKind.REASONING && b.isAborted()),
+            "推理复读中止后必须作废已经显示的旧思考块");
     }
 
     @Test
@@ -1203,24 +1223,41 @@ class AgentLoopTest {
     @Test
     void abortsScreenshotLikeGrowingNumberedItemsBeforeTheyBecomeTheReply() {
         String base = "3. 按产品方向建立 PO 真实任务评测。这比继续堆局部功能更能决定后续该优化什么：覆盖调研、Excel";
-        String repeated = String.join("\n\n", base.substring(0, 30), base.substring(0, 35), base.substring(0, 40),
-            base.substring(0, 45), base, base + " 工作流") + "\n";
-        ScriptedModelClient client = new ScriptedModelClient(new ModelResponse(repeated, List.of()),
-            new ModelResponse("我会按产品方向评估当前工作。", List.of()));
-        StringBuilder preview = new StringBuilder();
+        List<String> chunks = List.of(base.substring(0, 30), base.substring(0, 35), base.substring(0, 40),
+            base.substring(0, 45), base, base + " 工作流");
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient client = new ModelClient() {
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                throw new UnsupportedOperationException();
+            }
+
+            @Override
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
+                Consumer<String> reasoningDelta) {
+                if (calls.getAndIncrement() == 0) {
+                    for (String chunk : chunks) {
+                        textDelta.accept(chunk + "\n\n");
+                    }
+                    return new ModelResponse(String.join("\n\n", chunks) + "\n", List.of());
+                }
+                return new ModelResponse("我会按产品方向评估当前工作。", List.of());
+            }
+        };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(),
             new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false), Cancellation.none(), () -> null,
             (call, result, latencyMs) -> {
-            }, preview::append);
+            });
 
         AgentLoop.Result result = loop.run("你看一下接下来要怎么优化", List.of(), events::add);
 
         assertNull(result.failureCode());
         assertEquals("我会按产品方向评估当前工作。", result.finalText());
-        assertTrue(events.stream().anyMatch(event -> event instanceof AssistantPreview p && p.reset()),
+        assertTrue(events.stream().anyMatch(event -> event instanceof AssistantBlockEvent b && b.isAborted()),
             "作废事件必须清掉用户已看到的重复流式片段");
-        assertFalse(events.stream().filter(AssistantDelta.class::isInstance).map(AssistantDelta.class::cast)
-            .anyMatch(delta -> delta.text().contains("PO 真实任务评测")), "重复内容不能落入最终回复");
+        assertFalse(events.stream().filter(AssistantBlockEvent.class::isInstance).map(AssistantBlockEvent.class::cast)
+            .filter(b -> b.settled() && !b.isAborted() && b.text() != null)
+            .anyMatch(b -> b.text().contains("PO 真实任务评测")), "重复内容不能落入最终回复");
     }
 
     /** 重试后仍然复读就不是偶发抖动：停下并给出可继续的失败码，避免反复烧上下文。 */
@@ -1271,7 +1308,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null).withExecutionPolicy(policy);
+            }).withExecutionPolicy(policy);
 
         AgentLoop.Result result = loop.run("继续", List.of(), events::add);
 
@@ -1293,7 +1330,7 @@ class AgentLoopTest {
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             cancelled::get, () -> null, (call, result, latencyMs) -> {
-            }, millis -> cancelled.set(true), null);
+            }, millis -> cancelled.set(true));
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1316,7 +1353,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             cancelled::get, () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1340,7 +1377,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1364,7 +1401,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1388,7 +1425,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             cancelled::get, () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1412,7 +1449,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             cancelled::get, () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1438,7 +1475,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("你好", List.of(), events::add);
 
@@ -1474,7 +1511,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null).withClocks(wall::get, mono::get);
+            }).withClocks(wall::get, mono::get);
 
         AgentLoop.Result result = loop.run("继续分析", List.of(), events::add);
 
@@ -1497,7 +1534,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(12, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("把这几个文件都看一遍", List.of(), events::add);
 
@@ -1594,7 +1631,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(tool), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result result = loop.run("列出目录", List.of(), events::add);
 
@@ -1616,7 +1653,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null).withRetryBudget(new RetryBudget(new RetryBudget.Settings(2, 60_000, 1, 1, 0)));
+            }).withRetryBudget(new RetryBudget(new RetryBudget.Settings(2, 60_000, 1, 1, 0)));
         Message prior = Message.assistant("上一步已保存", List.of());
 
         AgentLoop.Result result = loop.run("继续", List.of(prior), events::add);
@@ -1642,7 +1679,7 @@ class AgentLoopTest {
         AgentLoop loop = new AgentLoop(recovering, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
 
         AgentLoop.Result recovered = loop.run("列出目录", List.of(), events::add);
         assertNull(recovered.failureCode());
@@ -1659,7 +1696,7 @@ class AgentLoopTest {
         AgentLoop failing = new AgentLoop(alwaysBad, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(8, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
-            }, null);
+            });
         AgentLoop.Result stopped = failing.run("继续", List.of(), ignored -> {
         });
         assertEquals("MODEL_ERROR", stopped.failureCode());
@@ -1736,7 +1773,8 @@ class AgentLoopTest {
     }
 
     private List<String> eventTypesWithoutUsage() {
-        return events.stream().map(event -> event.type().wireName()).filter(type -> !type.equals("run.usage")).toList();
+        return events.stream().filter(event -> !event.type().ephemeral()).map(event -> event.type().wireName())
+            .filter(type -> !type.equals("run.usage")).toList();
     }
 
     private static AgentLoop.Config config(int maxSteps, int repeatedLimit) {

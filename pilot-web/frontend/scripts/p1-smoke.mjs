@@ -29,8 +29,7 @@ const key=s=>'mock-p1-server-bookmarks:'+s;
 api.bookmarks=async(s)=>JSON.parse(localStorage.getItem(key(s))||'[]');
 api.saveBookmark=async(s,sequence)=>{calls.push({kind:'bookmark',s,sequence});const rows=await api.bookmarks(s);if(!rows.some(r=>r.sequence===sequence))rows.push({sequence,title:'检查跨平台文件同步',preview:'参考开源调度实现'});localStorage.setItem(key(s),JSON.stringify(rows));return rows.at(-1);};
 api.deleteBookmark=async(s,sequence)=>localStorage.setItem(key(s),JSON.stringify((await api.bookmarks(s)).filter(r=>r.sequence!==sequence)));
-api.importBookmarks=async(s,sequences)=>{calls.push({kind:'migration',s,sequences});for(const sequence of sequences)await api.saveBookmark(s,sequence);return {bookmarks:await api.bookmarks(s),skipped:[]};};
-if(!localStorage.getItem('mock-p1-seeded')){localStorage.setItem('pilot.message-bookmarks:source',JSON.stringify([{sequence:1,title:'旧书签',preview:'迁移测试'}]));localStorage.setItem('mock-p1-seeded','1');}
+if(!localStorage.getItem('mock-p1-seeded')){localStorage.setItem(key('source'),JSON.stringify([{sequence:1,title:'已收藏消息',preview:'服务端书签测试'}]));localStorage.setItem('mock-p1-seeded','1');}
 api.searchMessages=async(body)=>{
   calls.push({kind:'search',...body});
   if(window.searchFail)throw Error('搜索连接断开');
@@ -84,9 +83,7 @@ let browser, electron;
 async function run(page,name,url) {
   page.setDefaultTimeout(10000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.setViewportSize({width:1440,height:900});await page.goto(url);
-  await page.waitForFunction(()=>window.calls?.some(c=>c.kind==='migration'));await page.locator('.thread-nav-tick.is-saved').waitFor();
-  assert.equal(await page.evaluate(()=>localStorage.getItem('pilot.message-bookmarks:source')),null);
-  assert.ok(await page.evaluate(()=>localStorage.getItem('pilot.message-bookmarks:source:migration-backup')));
+  await page.locator('.thread-nav-tick.is-saved').waitFor();
   await openGlobalFunction(page, '定时任务');await page.getByRole('button',{name:'新建任务',exact:true}).click();
   await page.getByRole('textbox',{name:/^任务名称/}).fill('工作日维护');await page.getByRole('textbox',{name:/^任务目标/}).fill('参考开源实现检查依赖并修复测试');await page.getByLabel('验收条件',{exact:true}).fill('相关测试通过');
   await page.getByText(/^任务模板/).click();await page.getByLabel('模板名称',{exact:true}).fill('维护模板');await page.getByRole('button',{name:'另存为模板',exact:true}).click();

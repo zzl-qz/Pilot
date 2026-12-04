@@ -95,7 +95,7 @@ const server = createServer(async (req, res) => {
       if (!key || !/^[a-f0-9]{64}:r3\.[0-9]{1,16}\.[a-f0-9-]{36}\.[a-f0-9]{64}$/.test(key)) { res.statusCode = 400; json({error:'缺少持久请求标识'}); return; }
       if (receipts.has(key)) { json(receipts.get(key)); return; }
       posted++; receipts.set(key,{sessionId:'ses_test',runId:'run_test'});
-      emit('assistant.delta',{text:'断线指令只执行了一次'});
+      emit('assistant.block', { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 1, text: '断线指令只执行了一次', settled: true, phase: 'final' });
       res.destroy(); return;
     }
     if (payload.content !== '请补充边界情况') { res.statusCode = 400; json({ error: '内容不匹配' }); return; }
@@ -103,7 +103,7 @@ const server = createServer(async (req, res) => {
     // 保持请求在途，验证继续编辑的草稿不会被旧请求成功回调清空。
     await new Promise(resolve => setTimeout(resolve, 3000));
     queue = ['请补充边界情况']; revision = '2';
-    emit('assistant.delta', { text: '已收到手机指令' });
+    emit('assistant.block', { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 1, text: '已收到手机指令', settled: true, phase: 'final' });
     json({ runId: 'run_test', sessionId: 'ses_test' });
   } else { res.statusCode = 404; json({ error: 'unknown fixture endpoint' }); }
 });

@@ -717,7 +717,7 @@ public class SessionController {
     @GetMapping(value = "/{id}/export", produces = "text/markdown;charset=UTF-8")
     public ResponseEntity<String> export(@PathVariable String id) {
         Session session = requireSession(id);
-        String body = SessionExport.markdown(session, conversations.load(id), sessions.events(id), Instant.now());
+        String body = SessionExport.markdown(session, sessions.events(id), Instant.now());
         String name = SessionExport.fileName(session.title(), LocalDate.now());
         return ResponseEntity.ok().header(HttpHeaders.CONTENT_DISPOSITION,
             ContentDisposition.attachment().filename(name, StandardCharsets.UTF_8).build().toString()).body(body);

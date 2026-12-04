@@ -158,11 +158,11 @@ class PilotViewModel(application: Application) : AndroidViewModel(application) {
                                     mutable.update { it.copy(rows = emptyList(), runId = "", phase = "历史已修改，重新加载中") }
                                     error("历史版本已变化，正在重新连接")
                                 }
-                                if (event.text("type") !in setOf("assistant.preview", "assistant.reasoning", "assistant.block.preview") && !event.text("type").startsWith("stream.")) recordEvent(event, false)
+                                if (event.text("type") != "assistant.block.preview" && !event.text("type").startsWith("stream.")) recordEvent(event, false)
                                 mutable.update { it.copy(rows = conversation.snapshot(), runId = if (event.text("type") in setOf("run.started", "run.continued", "run.completed", "run.failed", "run.cancelled")) conversation.runId else it.runId, phase = conversation.phase.ifBlank { it.phase }, status = client?.pathLabel() ?: "已断开") }
                             }
                             val revision = conversation.historyRevision?.let { "&revision=$it" } ?: ""
-                            val response = client!!.transfer(Request(path = "/api/sessions/$id/events?after=${conversation.cursor}$revision&protocol=3")) { bytes ->
+                            val response = client!!.transfer(Request(path = "/api/sessions/$id/events?after=${conversation.cursor}$revision")) { bytes ->
                                 try { decoder.feed(bytes) }
                                 catch (e: EventReferenceRequired) { throw e }
                                 catch (e: StreamStopped) { throw e }

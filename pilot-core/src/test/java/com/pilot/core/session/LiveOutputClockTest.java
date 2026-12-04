@@ -1,15 +1,15 @@
 package com.pilot.core.session;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
+import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.SessionEvent;
 
@@ -26,46 +26,43 @@ class LiveOutputClockTest {
     }
 
     @Test
-    void reconnectRetryAndCommitPreserveClockAndNewReasoningResumesIt() {
+    void reconnectRetryAndSettlePreserveClockAndNewReasoningResumesIt() {
         cache.begin("session", "run");
-        emit(0, new AssistantReasoning("开始"));
-        emit(30, new AssistantReasoning("继续"));
+        emit(0, AssistantBlockPreview.reasoningDelta("run:0:0", 0, 1, "开始"));
+        emit(30, AssistantBlockPreview.reasoningDelta("run:0:0", 0, 2, "继续"));
         assertEquals(start, snapshot().reasoningStartedAt());
         assertNull(snapshot().reasoningFinishedAt());
-        emit(40, AssistantReasoning.discarded());
-        emit(50, new AssistantReasoning("重试"));
+        emit(40, AssistantBlockPreview.resetBlock("run:0:0", 0, AssistantBlockKind.REASONING, 3));
+        emit(50, AssistantBlockPreview.reasoningDelta("run:1:0", 0, 1, "重试"));
         assertEquals(start, snapshot().reasoningStartedAt());
-        emit(60, new AssistantPreview("正文"));
-        emit(70, new AssistantPreview("继续正文"));
+        emit(60, AssistantBlockPreview.textDelta("run:1:1", 1, 1, "正文", AssistantBlockPhase.FINAL));
+        emit(70, AssistantBlockPreview.textDelta("run:1:1", 1, 2, "继续正文", AssistantBlockPhase.FINAL));
         assertEquals(start.plusSeconds(60), snapshot().reasoningFinishedAt());
-        String previewId = snapshot().previewId();
-        cache.commit("session", "run", start.plusSeconds(80));
-        assertNotEquals(previewId, snapshot().previewId());
-        assertEquals("", snapshot().reasoning());
+        cache.settleBlock("session", "run", "run:1:1", AssistantBlockKind.TEXT, start.plusSeconds(80));
         assertEquals(start, snapshot().reasoningStartedAt());
         assertEquals(start.plusSeconds(60), snapshot().reasoningFinishedAt());
-        emit(90, new AssistantReasoning("下一步"));
+        emit(90, AssistantBlockPreview.reasoningDelta("run:1:2", 2, 1, "下一步"));
         assertEquals(start, snapshot().reasoningStartedAt());
         assertNull(snapshot().reasoningFinishedAt());
-        cache.commit("session", "run", start.plusSeconds(100));
+        cache.settleBlock("session", "run", "run:1:3", AssistantBlockKind.TEXT, start.plusSeconds(100));
         assertEquals(start.plusSeconds(100), snapshot().reasoningFinishedAt());
     }
 
     @Test
     void emptyChunksDoNotStartClockAndRunsSessionsAndDeletionAreIsolated() {
         cache.begin("session", "run");
-        emit(0, new AssistantReasoning(""));
+        emit(0, AssistantBlockPreview.reasoningDelta("run:0:0", 0, 1, ""));
         assertNull(snapshot().reasoningStartedAt());
-        emit(1, new AssistantReasoning("思考"));
-        emit(2, new AssistantPreview(""));
+        emit(1, AssistantBlockPreview.reasoningDelta("run:0:0", 0, 2, "思考"));
+        emit(2, AssistantBlockPreview.textDelta("run:0:1", 1, 1, "", AssistantBlockPhase.FINAL));
         assertNull(snapshot().reasoningFinishedAt());
         cache.begin("other", "run");
         assertNull(cache.snapshot("other", "run", 1, 0, true).reasoningStartedAt());
         cache.begin("session", "new-run");
-        emit(10, new AssistantReasoning("旧回调"));
+        emit(10, AssistantBlockPreview.reasoningDelta("run:0:0", 0, 3, "旧回调"));
         assertNull(snapshot().reasoningStartedAt());
         cache.clear("session");
         assertNull(snapshot().reasoningStartedAt());
-        assertEquals(0, cache.bytes());
+        assertEquals(0, cache.blockBytes());
     }
 }

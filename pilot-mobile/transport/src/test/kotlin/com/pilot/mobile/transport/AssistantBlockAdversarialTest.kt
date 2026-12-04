@@ -31,16 +31,17 @@ class AssistantBlockAdversarialTest {
     }
 
     @Test
-    fun deltaArrivingBeforeFirstBlockDoesNotDuplicateAssistantRow() {
+    fun legacyDeltaEventIsIgnoredAndDoesNotDuplicateAssistantRow() {
         val conv = Conversation()
         conv.accept(event("""{"type":"stream.ready","payload":{"historyRevision":1}}"""))
-        conv.accept(event("""{"sequence":1,"type":"run.started","runId":"r_ord","payload":{"input":"乱序双写"}}"""))
-        conv.accept(event("""{"sequence":2,"type":"assistant.delta","runId":"r_ord","payload":{"text":"唯一结论"}}"""))
+        conv.accept(event("""{"sequence":1,"type":"run.started","runId":"r_ord","payload":{"input":"旧事件忽略"}}"""))
+        conv.accept(event("""{"sequence":2,"type":"assistant.delta","runId":"r_ord","payload":{"text":"旧事件正文"}}"""))
         conv.accept(event("""{"sequence":3,"type":"assistant.block","runId":"r_ord","payload":{"blockId":"r_ord:0:0","ordinal":0,"kind":"text","revision":1,"text":"唯一结论","settled":true,"phase":"final"}}"""))
 
         val assistantRows = conv.snapshot().filter { it.role == "assistant" }
-        assertEquals(1, assistantRows.size, "delta 先于 block 到达不得产出两条重复回复")
+        assertEquals(1, assistantRows.size)
         assertEquals("r_ord:0:0", assistantRows.first().blockId)
+        assertEquals("唯一结论", assistantRows.first().text)
     }
 
     @Test

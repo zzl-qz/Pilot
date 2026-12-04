@@ -39,7 +39,11 @@ const server = await createServer({ root, cacheDir: join(output, 'cache'), serve
       res.write(frame(control(id, 'stream.ready', { historyRevision: 0 })));
       for (const item of histories.get(id) || []) if (item.sequence > after) res.write(frame(item));
       const high = histories.get(id).at(-1).sequence;
-      res.write(frame(control(id, 'stream.preview', { historyRevision: 0, baseSequence: high, runId: 'r', previewId: 'p', previewOffset: 2, text: high === 1 ? '你好' : '', reasoning: '恢复的思考', complete: true, ...timings.get(id) })));
+      const blocks = [
+        { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: '恢复的思考' },
+        ...(high === 1 ? [{ blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: 1, settled: false, text: '你好' }] : [])
+      ];
+      res.write(frame(control(id, 'stream.preview', { historyRevision: 0, baseSequence: high, runId: 'r', previewId: 'p', previewOffset: 2, blocks, complete: true, ...timings.get(id) })));
       if (!streams.has(id)) streams.set(id, new Set()); streams.get(id).add(res);
       req.on('close', () => streams.get(id).delete(res)); return;
     }
@@ -59,20 +63,20 @@ async function verify(page, id, background) {
   await thinking.waitFor(); assert.equal(await thinking.innerText(), '已思考 30s');
   await page.reload();
   await thinking.waitFor(); assert.equal(await thinking.innerText(), '已思考 30s', '刷新后保持原时长');
-  publish(id, event(id, 1, 'assistant.reasoning', { text: '继续思考' }), false);
+  publish(id, event(id, 1, 'assistant.block.preview', { blockId: 'r:0:2', ordinal: 2, kind: 'reasoning', revision: 1, delta: '继续思考' }), false);
   await page.waitForFunction(() => document.querySelector('.think-block > summary')?.textContent.startsWith('思考中'));
   assert.ok(Number((await thinking.innerText()).match(/(\d+)s/)[1]) >= 65, '再次思考沿用原起点');
   await background(true);
   // 后台帧停顿模拟：真实浏览器/桌面执行定时兜底。操作系统休眠另列为未验证。
   await page.evaluate(() => { window.requestAnimationFrame = () => 0; });
-  for (let i = 0; i < 100; i++) publish(id, { ...event(id, 1, 'assistant.preview', { text: '中' }), previewId: 'p', previewOffset: i + 3 }, false);
+  for (let i = 0; i < 100; i++) publish(id, { ...event(id, 1, 'assistant.block.preview', { blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: i + 2, delta: '中' }), previewId: 'p', previewOffset: i + 3 }, false);
   await page.waitForFunction(() => store.getState().thread.rows.at(-1).reply.preview.length === 102, null, { polling: 100, timeout: 10000 });
-  const done = event(id, 2, 'assistant.delta', { text: '正式结果🙂' });
+  const done = event(id, 2, 'assistant.block', { blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: 200, settled: true, text: '正式结果🙂' });
   publish(id, done); publish(id, done, false);
   await page.waitForFunction(() => store.getState().thread.cursor === 2, null, { polling: 100, timeout: 10000 });
   assert.equal(await page.evaluate(() => store.getState().thread.rows.at(-1).reply.text), '正式结果🙂');
   for (const response of streams.get(id)) response.end();
-  histories.get(id).push(event(id, 3, 'assistant.delta', { text: '补发' }));
+  histories.get(id).push(event(id, 3, 'assistant.block', { blockId: 'r:0:3', ordinal: 3, kind: 'text', phase: 'final', revision: 1, settled: true, text: '补发' }));
   await page.waitForFunction(() => store.getState().thread.cursor === 3, null, { polling: 100, timeout: 10000 });
   assert.equal(connects.get(id).at(-1).after, 2);
   assert.equal(await page.evaluate(() => store.getState().thread.rows.at(-1).reply.text), '正式结果🙂补发');

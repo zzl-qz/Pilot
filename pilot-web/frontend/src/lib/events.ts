@@ -14,7 +14,7 @@ import type { ResultRow, ThreadRow } from '../types/thread.js';
  * <p>它们没有落库序号，推进游标会让之后的正式事件因「序号更小」被当成重复丢掉；
  * 但它们又必须参与渲染（流式输出就靠它们），所以「应用」与「推进游标」要分开判断。
  */
-const EPHEMERAL_EVENTS = new Set(['assistant.preview', 'assistant.reasoning', 'assistant.block.preview']);
+const EPHEMERAL_EVENTS = new Set(['assistant.block.preview']);
 
 export function isEphemeral(type: string) {
   return EPHEMERAL_EVENTS.has(type);
@@ -40,7 +40,7 @@ export function latestRunResult(rows: readonly ThreadRow[] | null | undefined): 
  *
  * <p>三条规则：
  * <ul>
- *   <li>{@code assistant.preview} 和 {@code assistant.reasoning} 沿用上一条已落库事件的序号，
+ *   <li>{@code assistant.block.preview} 沿用上一条已落库事件的序号，
  *       不能推进游标，否则后面的正式事件会因为「序号更小」被当成重复丢掉；</li>
  *   <li>序号不大于当前游标的是旧连接重复推送的，跳过；</li>
  *   <li>没有序号的事件（本地回显）照常应用，但不动游标。</li>

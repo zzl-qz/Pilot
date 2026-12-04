@@ -33,10 +33,11 @@ class EventReplayBenchmarkTest {
         try (var connection = store.open()) {
             connection.setAutoCommit(false);
             try (var statement = connection.prepareStatement(
-                "INSERT INTO events(session_id,sequence,run_id,type,payload,created_at) VALUES('benchmark',?,'r','assistant.delta',?,?)")) {
+                "INSERT INTO events(session_id,sequence,run_id,type,payload,created_at) VALUES('benchmark',?,'r','assistant.block',?,?)")) {
                 for (int i = 1; i <= 100000; i++) {
                     statement.setInt(1, i);
-                    statement.setString(2, "{\"text\":\"" + "x".repeat(64) + "\"}");
+                    statement.setString(2, "{\"blockId\":\"r:0:" + i + "\",\"ordinal\":" + i
+                        + ",\"kind\":\"text\",\"revision\":1,\"text\":\"" + "x".repeat(64) + "\",\"settled\":true}");
                     statement.setString(3, Instant.EPOCH.toString());
                     statement.addBatch();
                 }

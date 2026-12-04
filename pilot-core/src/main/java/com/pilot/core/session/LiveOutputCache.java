@@ -15,15 +15,12 @@ import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockPreview;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.EventEnvelope;
 
 /** 调用方持有会话锁；内部短锁仅保护全局缓存预算，不执行 IO。 */
 final class LiveOutputCache {
     private final PreviewLimits limits;
     private final Map<String, State> states = new HashMap<>();
-    private long bytes;
     private long blockBytes;
 
     private static final class BlockBuffer {
@@ -58,24 +55,16 @@ final class LiveOutputCache {
         final String id = UUID.randomUUID().toString();
 
         long offset;
-        StringBuilder text = new StringBuilder();
-        StringBuilder reasoning = new StringBuilder();
         final Map<String, BlockBuffer> blocks = new LinkedHashMap<>();
         final Set<String> settledBlocks = new HashSet<>();
         long blockBytes;
 
-        boolean textComplete = true;
-        boolean reasoningComplete = true;
         boolean blocksComplete = true;
         Instant reasoningStartedAt;
         Instant reasoningFinishedAt;
 
         State(String runId) {
             this.runId = runId;
-        }
-
-        long bytes() {
-            return 6L * (text.length() + reasoning.length());
         }
     }
 
@@ -86,7 +75,6 @@ final class LiveOutputCache {
     synchronized void clear(String sessionId) {
         State old = states.remove(sessionId);
         if (old != null) {
-            bytes -= old.bytes();
             blockBytes -= old.blockBytes;
         }
     }
@@ -95,23 +83,6 @@ final class LiveOutputCache {
         clear(sessionId);
         if (states.size() < limits.sessions()) {
             states.put(sessionId, new State(runId));
-        }
-    }
-
-    /** 正文入库只清除临时文字；同一运行的思考起点与未定稿块不能随分段提交丢失。 */
-    synchronized void commit(String sessionId, String runId, Instant timestamp) {
-        State previous = states.get(sessionId);
-        begin(sessionId, runId);
-        State next = states.get(sessionId);
-        if (previous != null && next != null && previous.runId.equals(runId)) {
-            next.reasoningStartedAt = previous.reasoningStartedAt;
-            next.reasoningFinishedAt = previous.reasoningFinishedAt != null ? previous.reasoningFinishedAt
-                : previous.reasoningStartedAt == null ? null : timestamp;
-            next.blocks.putAll(previous.blocks);
-            next.settledBlocks.addAll(previous.settledBlocks);
-            next.blockBytes = previous.blockBytes;
-            next.blocksComplete = previous.blocksComplete;
-            blockBytes += next.blockBytes;
         }
     }
 
@@ -147,39 +118,7 @@ final class LiveOutputCache {
         if (event.payload() instanceof AssistantBlockPreview preview) {
             return updateBlockPreview(state, event, preview);
         }
-        return updateLegacyPreview(state, event);
-    }
-
-    private EventEnvelope updateLegacyPreview(State state, EventEnvelope event) {
-        boolean body = event.payload() instanceof AssistantPreview;
-        boolean reset =
-            body ? ((AssistantPreview)event.payload()).reset() : ((AssistantReasoning)event.payload()).reset();
-        String part = body ? ((AssistantPreview)event.payload()).text() : ((AssistantReasoning)event.payload()).text();
-        updateReasoningClock(state, !body, !reset && !part.isEmpty(), event.timestamp());
-        StringBuilder target = body ? state.text : state.reasoning;
-        if (reset) {
-            bytes -= 6L * target.length();
-            if (body) {
-                state.text = new StringBuilder();
-                state.textComplete = true;
-            } else {
-                state.reasoning = new StringBuilder();
-                state.reasoningComplete = true;
-            }
-        } else if (body ? state.textComplete : state.reasoningComplete) {
-            long available = Math.min(limits.snapshotBytes() - state.bytes(), limits.totalSnapshotBytes() - bytes);
-            int length = boundedCopyLength(part, available);
-            target.append(part, 0, length);
-            bytes += length * 6L;
-            if (length < part.length()) {
-                if (body) {
-                    state.textComplete = false;
-                } else {
-                    state.reasoningComplete = false;
-                }
-            }
-        }
-        return stamp(event, state);
+        return event;
     }
 
     private EventEnvelope updateBlockPreview(State state, EventEnvelope event, AssistantBlockPreview preview) {
@@ -191,9 +130,9 @@ final class LiveOutputCache {
             if (removed != null) {
                 state.blockBytes -= removed.bytes;
                 blockBytes -= removed.bytes;
-                if (state.blocks.isEmpty()) {
-                    state.blocksComplete = true;
-                }
+            }
+            if (state.blocks.isEmpty()) {
+                state.blocksComplete = true;
             }
             return stamp(event, state);
         }
@@ -293,19 +232,14 @@ final class LiveOutputCache {
     synchronized LiveOutput snapshot(String sessionId, String runId, long sequence, long revision, boolean active) {
         State state = states.get(sessionId);
         if (state == null) {
-            return new LiveOutput(runId, "", 0, sequence, revision, "", "", !active, null, null, List.of());
+            return new LiveOutput(runId, "", 0, sequence, revision, !active, null, null, List.of());
         }
         List<AssistantBlock> blocks = state.blocks.values().stream()
             .filter(buffer -> buffer.kind == AssistantBlockKind.TOOL ? buffer.toolCall != null : !buffer.text.isEmpty())
             .sorted(Comparator.comparingInt((BlockBuffer b) -> b.ordinal).thenComparing(b -> b.blockId))
             .map(BlockBuffer::toBlock).toList();
-        return new LiveOutput(state.runId, state.id, state.offset, sequence, revision, state.text.toString(),
-            state.reasoning.toString(), state.textComplete && state.reasoningComplete && state.blocksComplete,
+        return new LiveOutput(state.runId, state.id, state.offset, sequence, revision, state.blocksComplete,
             state.reasoningStartedAt, state.reasoningFinishedAt, blocks);
-    }
-
-    synchronized long bytes() {
-        return bytes;
     }
 
     synchronized long blockBytes() {

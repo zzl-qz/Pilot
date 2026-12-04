@@ -181,14 +181,6 @@ test('属性测试：任意分片、重复投递、过期 revision、重试作�
           timestamp: '2026-12-04T01:00:10Z',
           payload: { blockId: finalId, ordinal, kind: 'text', revision: ++rev, text: finalText, settled: true, phase: 'final' }
         });
-        // 双写旧 delta 不得重复拼接
-        events.push({
-          sequence: ++seq,
-          type: 'assistant.delta',
-          runId,
-          timestamp: '2026-12-04T01:00:10Z',
-          payload: { text: finalText }
-        });
         events.push({
           sequence: ++seq,
           type: 'run.completed',
@@ -224,8 +216,6 @@ test('属性测试：任意分片、重复投递、过期 revision、重试作�
         previewOffset: 1,
         baseSequence: draft.thread.cursor,
         historyRevision: 0,
-        text: '',
-        reasoning: '',
         complete: true,
         blocks: midBlocks
       });
@@ -275,8 +265,7 @@ test('跨端契约测试：与 Java / Android 消费同一事件流产出一致�
     { sequence: 7, type: 'assistant.block.preview', runId: 'r1', previewId: 'p1', previewOffset: 6, payload: { blockId: 'r1:1:3', ordinal: 3, kind: 'text', revision: 2, delta: '结论' } },
     { sequence: 7, type: 'assistant.block.preview', runId: 'r1', previewId: 'p1', previewOffset: 7, payload: { blockId: 'r1:1:3', ordinal: 3, kind: 'text', revision: 1, delta: '过期碎片' } },
     { sequence: 8, type: 'assistant.block', runId: 'r1', payload: { blockId: 'r1:1:3', ordinal: 3, kind: 'text', revision: 3, text: '最终结论', settled: true, phase: 'final' } },
-    { sequence: 9, type: 'assistant.delta', runId: 'r1', payload: { text: '最终结论' } },
-    { sequence: 10, type: 'run.completed', runId: 'r1', payload: { summary: '最终结论', changedFiles: [], checks: [] } }
+    { sequence: 9, type: 'run.completed', runId: 'r1', payload: { summary: '最终结论', changedFiles: [], checks: [] } }
   ];
 
   const state = reduceEvents(stream, { live: true });
@@ -300,27 +289,7 @@ test('跨端契约测试：与 Java / Android 消费同一事件流产出一致�
   assert.ok(uIdx > 0 && cIdx > uIdx && tIdx > cIdx && fIdx > tIdx, md);
 });
 
-test('旧会话适配器与跨页合并：无原生块事件重建 provenance=reconstructed，且翻页拆分合并无重复', () => {
-  const legacyEvents = [
-    { sequence: 1, type: 'run.started', runId: 'old_1', payload: { input: '旧问题' } },
-    { sequence: 2, type: 'assistant.reasoning', runId: 'old_1', payload: { text: '旧思考' } },
-    { sequence: 3, type: 'assistant.delta', runId: 'old_1', payload: { text: '旧过程' } },
-    { sequence: 4, type: 'tool.started', runId: 'old_1', payload: { callId: 'c1', name: 'read_file', summary: 'a.ts' } },
-    { sequence: 5, type: 'tool.completed', runId: 'old_1', payload: { callId: 'c1', resultSummary: 'OK', latencyMs: 9 } },
-    { sequence: 6, type: 'assistant.delta', runId: 'old_1', payload: { text: '旧回答' } },
-    { sequence: 7, type: 'run.completed', runId: 'old_1', payload: { summary: '旧回答', changedFiles: [], checks: [] } }
-  ];
-  const state = reduceEvents(legacyEvents, { live: false });
-  const turn = lastTurn(state);
-  assert.equal(turn.hasNativeBlocks, undefined);
-  const reconstructed = resolveTurnBlocks(turn);
-  assert.ok(reconstructed.every(b => b.provenance === 'reconstructed'));
-  assert.deepEqual(reconstructed.map(b => b.kind), ['text', 'reasoning', 'tool', 'text']);
-  assert.equal(reconstructed[0].phase, 'commentary');
-  assert.equal(reconstructed[3].phase, 'final');
-  assert.equal(reconstructed[3].text, '旧回答');
-
-  // 跨页拆分原生块回合
+test('跨页拆分原生块回合合并无重复', () => {
   const page2 = [
     { sequence: 12, type: 'assistant.block', runId: 'r_split', payload: { blockId: 'r_split:0:1', ordinal: 1, kind: 'text', revision: 2, text: '后半回答', settled: true, phase: 'final' } }
   ];

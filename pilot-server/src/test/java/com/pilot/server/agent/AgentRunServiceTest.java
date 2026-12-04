@@ -34,9 +34,9 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import com.pilot.core.approval.ApprovalBroker;
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
+import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunContinued;
@@ -122,7 +122,7 @@ class AgentRunServiceTest {
         try (Fixture fixture = new Fixture(model, 8)) {
             var resetDelivered = new CountDownLatch(1);
             try (var subscription = fixture.sessions.subscribe(fixture.sessionId, 0, event -> {
-                if (event.payload() instanceof AssistantReasoning reasoning && reasoning.reset()) {
+                if (event.payload() instanceof AssistantBlockEvent b && b.isAborted()) {
                     resetDelivered.countDown();
                 }
             })) {
@@ -132,8 +132,8 @@ class AgentRunServiceTest {
                 assertEquals(2, attempts.get());
                 List<EventEnvelope> history = fixture.sessions.events(fixture.sessionId);
                 assertTrue(history.stream().anyMatch(event -> event.type().equals("run.retrying")));
-                assertFalse(history.stream().anyMatch(event -> event.payload() instanceof AssistantReasoning
-                    || event.payload() instanceof AssistantPreview), "重试时的临时片段和重置都不能落库");
+                assertFalse(history.stream().anyMatch(event -> event.payload() instanceof AssistantBlockPreview),
+                    "重试时的临时预览片段不能落库");
                 assertFalse(subscription.isClosed(), subscription.closeReason());
             }
         }
@@ -490,16 +490,19 @@ class AgentRunServiceTest {
 
             RunMetrics.Snapshot metrics = fixture.metrics.snapshot();
             assertEquals(1L, metrics.runs());
-            for (String event : List.of("event.tool.started", "event.tool.completed", "event.assistant.delta",
-                "event.run.completed")) {
+            for (String event : List.of("event.tool.started", "event.tool.completed", "event.run.completed")) {
                 assertEquals(1L, metrics.counters().getOrDefault(event, 0L).longValue(), event);
             }
+            assertTrue(metrics.counters().getOrDefault("event.assistant.block", 0L) >= 2L);
             List<EventEnvelope> history = fixture.sessions.events(fixture.sessionId);
-            assertFalse(history.stream().anyMatch(event -> event.payload() instanceof AssistantPreview));
+            assertFalse(history.stream().anyMatch(event -> event.payload() instanceof AssistantBlockPreview));
             assertEquals(List.of("完成"),
-                history.stream().map(EventEnvelope::payload).filter(AssistantDelta.class::isInstance)
-                    .map(AssistantDelta.class::cast).map(AssistantDelta::text).toList(),
-                "工具调用前的临时预览不应作为正文落库");
+                history.stream().map(EventEnvelope::payload).filter(AssistantBlockEvent.class::isInstance)
+                    .map(AssistantBlockEvent.class::cast)
+                    .filter(b -> b.kind() == AssistantBlockKind.TEXT
+                        && b.phase() == com.pilot.core.block.AssistantBlockPhase.FINAL && b.settled() && !b.isAborted())
+                    .map(AssistantBlockEvent::text).toList(),
+                "工具调用前的临时预览不应作为最终正文落库");
         }
     }
 

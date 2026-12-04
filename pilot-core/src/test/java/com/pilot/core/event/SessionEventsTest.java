@@ -19,9 +19,11 @@ class SessionEventsTest {
     }
 
     @Test
-    void assistantDelta() {
-        assertSerialized(new AssistantDelta("正在读取文件"), "assistant.delta", """
-            {"text":"正在读取文件"}""");
+    void assistantBlock() {
+        assertSerialized(
+            AssistantBlockEvent.settledText("r1:0:0", 0, 1, "正在读取文件", com.pilot.core.block.AssistantBlockPhase.FINAL),
+            "assistant.block", """
+                {"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":1,"text":"正在读取文件","settled":true,"phase":"final"}""");
     }
 
     @Test

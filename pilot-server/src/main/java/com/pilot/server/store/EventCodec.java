@@ -6,9 +6,6 @@ import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.ExecutionUpdated;
 import com.pilot.core.event.ModelRequestCompleted;
@@ -58,12 +55,8 @@ public class EventCodec {
             case "run.usage" -> RunUsageUpdated.class;
             case "model.request" -> ModelRequestCompleted.class;
             case "execution.updated" -> ExecutionUpdated.class;
-            case "assistant.delta" -> AssistantDelta.class;
             case "assistant.block" -> AssistantBlockEvent.class;
             case "assistant.block.preview" -> AssistantBlockPreview.class;
-            // 预览正常不落库；旧版本曾把「作废预览」写进事件表，这里保证历史回放不至于整条会话读不出来
-            case "assistant.preview" -> AssistantPreview.class;
-            case "assistant.reasoning" -> AssistantReasoning.class;
             case "context.compacted" -> ContextCompacted.class;
             case "plan.updated" -> PlanUpdated.class;
             case "run.steered" -> RunSteered.class;

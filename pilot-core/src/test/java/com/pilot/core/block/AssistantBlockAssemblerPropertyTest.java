@@ -23,8 +23,6 @@ import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.SessionEvent;
@@ -194,35 +192,13 @@ class AssistantBlockAssemblerPropertyTest {
     }
 
     @Test
-    void legacyReconstructorPreservesReasoningCommentaryToolsAndFinalAnswer() {
-        Instant now = Instant.parse("2026-12-04T01:00:00Z");
-        List<EventEnvelope> events = List.of(EventEnvelope.of(1, now, "s1", "r1", new AssistantReasoning("分析需求")),
-            EventEnvelope.of(2, now, "s1", "r1", new AssistantDelta("先查代码")),
-            EventEnvelope.of(3, now, "s1", "r1", new ToolStarted("c1", "read_file", "path=App.java")),
-            EventEnvelope.of(4, now, "s1", "r1", new ToolCompleted("c1", "OK", 18)),
-            EventEnvelope.of(5, now, "s1", "r1", new AssistantDelta("已完成修改。")));
-        List<AssistantBlock> blocks = AssistantBlockReducer.reconstructFromEvents("r1", events);
-        assertEquals(4, blocks.size());
-        assertEquals(AssistantBlockKind.REASONING, blocks.get(0).kind());
-        assertEquals(AssistantBlockPhase.COMMENTARY, blocks.get(1).phase());
-        assertEquals("先查代码", blocks.get(1).text());
-        assertEquals(AssistantBlockKind.TOOL, blocks.get(2).kind());
-        assertEquals("ok", blocks.get(2).toolCall().status());
-        assertEquals("18 ms", blocks.get(2).toolCall().meta());
-        assertEquals(AssistantBlockPhase.FINAL, blocks.get(3).phase());
-        assertEquals("已完成修改。", blocks.get(3).text());
-        assertTrue(blocks.stream().allMatch(b -> AssistantBlock.PROVENANCE_RECONSTRUCTED.equals(b.provenance())));
-    }
-
-    @Test
     void agentLoopWithBlockAssemblerEmitsOrderedBlocksAcrossToolsAndLengthContinuation() {
         AssistantBlockAssembler assembler = new AssistantBlockAssembler("run_loop_1");
         List<SessionEvent> emitted = new ArrayList<>();
         ToolRegistry registry = new ToolRegistry();
         registry.register(echoTool());
         AgentLoop loop = new AgentLoop(scriptedLengthClient(), registry, new PolicyPermissionGate(PermissionMode.AUTO),
-            new AgentLoop.Config(10, 128000, "sys")).withLiveReasoning(delta -> {
-            }).withBlockAssembler(assembler);
+            new AgentLoop.Config(10, 128000, "sys")).withBlockAssembler(assembler);
 
         loop.run("测试块装配", List.of(), List.of(), List.of(), emitted::add, history -> {
         });
@@ -240,7 +216,7 @@ class AssistantBlockAssemblerPropertyTest {
         assertEquals(AssistantBlockPhase.FINAL, blocks.get(3).phase());
         assertEquals("前半部分答案，后半部分答案。", blocks.get(3).text());
         assertTrue(emitted.stream().anyMatch(AssistantBlockPreview.class::isInstance));
-        assertTrue(emitted.stream().anyMatch(AssistantDelta.class::isInstance));
+        assertTrue(emitted.stream().anyMatch(AssistantBlockEvent.class::isInstance));
     }
 
     private static Tool echoTool() {

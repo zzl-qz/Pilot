@@ -9,7 +9,7 @@ import { errorInfo } from '../lib/errors.js';
 import { restoreFocus } from '../lib/interaction.js';
 import { useStore } from '../store.js';
 import { api } from '../api.js';
-import { migrateLocalBookmarks, bookmarksChanged } from '../lib/bookmark-sync.js';
+import { bookmarksChanged } from '../lib/bookmark-sync.js';
 import { Icon } from './Icon.jsx';
 import './message-search.css';
 
@@ -68,14 +68,11 @@ function MessageSearchDialog() {
   const [action, setAction] = useState<'open' | 'bookmark' | null>(null);
   const [error, setError] = useState('');
   const [feedback, setFeedback] = useState('');
-  const [syncing, setSyncing] = useState(true);
-  const [migration, setMigration] = useState({ text: '', failed: false });
   const close = () => useStore.getState().setUi({ searchOpen: false });
   const term = query.trim();
   const tooLong = term.length > 200;
   const busy = loading || Boolean(action);
   const filterKey = `${scope}|${role}|${onlySaved ? '1' : '0'}|${term}`;
-  // 旧书签同步改为后台静默执行，不再阻塞搜索输入与提交
   const canSearch = !busy && !tooLong && (Boolean(term) || onlySaved);
 
   useLayoutEffect(() => {
@@ -90,30 +87,12 @@ function MessageSearchDialog() {
 
   useEffect(() => {
     alive.current = true;
-    void migrate();
     return () => {
       alive.current = false;
       revision.current++;
       clearTimeout(debounceTimer.current);
     };
   }, []);
-
-  async function migrate() {
-    setSyncing(true);
-    setMigration({ text: '', failed: false });
-    try {
-      const data = await migrateLocalBookmarks();
-      if (!alive.current) return;
-      setMigration({
-        text: formatMigrationNotice(data.count, data.failed.length),
-        failed: data.failed.length > 0,
-      });
-    } catch (failure) {
-      if (alive.current) setMigration({ text: errorInfo(failure).message || '旧书签同步失败，可重试。', failed: true });
-    } finally {
-      if (alive.current) setSyncing(false);
-    }
-  }
 
   const executeSearch = useCallback(async (params: {
     term: string; scope: 'all' | 'project' | 'current'; role: '' | 'user' | 'assistant'; onlySaved: boolean; more?: boolean; offset?: number;
@@ -364,19 +343,8 @@ function MessageSearchDialog() {
             className="message-search-more" ref={nextPageButton} onClick={() => { search(true); }} />}
         </section>
       </div>
-      <footer className="message-search-sync">
-        <p role={migration.failed ? 'alert' : 'status'}>{syncing ? '正在同步本机旧书签…' : migration.text}</p>
-        <Button label="同步旧书签" variant="ghost" size="sm" isDisabled={syncing || busy}
-          icon={<Icon name="refresh" />} onClick={() => { void migrate(); }} />
-      </footer>
     </Dialog>
   );
-}
-
-function formatMigrationNotice(count: number, failedCount: number): string {
-  if (failedCount > 0) return `${failedCount} 个对话的旧书签同步失败，可重试。`;
-  if (count > 0) return `已同步 ${count} 个对话的旧书签。`;
-  return '本机没有待同步的旧书签。';
 }
 
 function formatSearchStatus(loading: boolean, action: string | null, feedback: string, count: number, hasMore: boolean): string {

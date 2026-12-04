@@ -13,9 +13,10 @@ import java.util.concurrent.TimeUnit;
 
 import org.junit.jupiter.api.Test;
 
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
+import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.kit.test.FixedClock;
@@ -30,13 +31,14 @@ class LiveOutputTest {
         var id = service.createSession("计时").id();
         try {
             var run = service.sendMessage(id, "开始").runId();
-            service.preview(id, run, new AssistantReasoning("起点"));
+            service.preview(id, run, AssistantBlockPreview.reasoningDelta(run + ":0:0", 0, 1, "起点"));
             clock.set(start.plusSeconds(60));
             assertEquals(start, snapshot(service, id).reasoningStartedAt());
-            service.preview(id, run, new AssistantPreview("正文"));
+            service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:1", 1, 1, "正文", AssistantBlockPhase.FINAL));
             clock.set(start.plusSeconds(120));
             assertEquals(start.plusSeconds(60), snapshot(service, id).reasoningFinishedAt());
-            service.publish(id, run, new AssistantDelta("正文"));
+            service.publish(id, run,
+                AssistantBlockEvent.settledText(run + ":0:1", 1, 2, "正文", AssistantBlockPhase.FINAL));
             assertEquals(start, snapshot(service, id).reasoningStartedAt());
             assertEquals(start.plusSeconds(60), snapshot(service, id).reasoningFinishedAt());
         } finally {
@@ -59,12 +61,14 @@ class LiveOutputTest {
     }
 
     @Test
-    void reconnectCapturesPendingTextAndContinuesAfterSnapshotBoundary() throws Exception {
+    void reconnectCapturesPendingBlocksAndContinuesAfterSnapshotBoundary() throws Exception {
         var service = service(4096, 8);
         var id = service.createSession("恢复").id();
         var run = service.sendMessage(id, "开始").runId();
-        service.preview(id, run, new AssistantReasoning("思考"));
-        service.preview(id, run, new AssistantPreview("头"));
+        String reasoningId = run + ":0:0";
+        String textId = run + ":0:1";
+        service.preview(id, run, AssistantBlockPreview.reasoningDelta(reasoningId, 0, 1, "思考"));
+        service.preview(id, run, AssistantBlockPreview.textDelta(textId, 1, 1, "头", AssistantBlockPhase.FINAL));
         var reached = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var received = new CopyOnWriteArrayList<Object>();
@@ -81,8 +85,8 @@ class LiveOutputTest {
         }, null, received::add, () -> {
         })) {
             assertTrue(reached.await(2, TimeUnit.SECONDS));
-            service.preview(id, run, new AssistantPreview("尾"));
-            service.publish(id, run, new AssistantDelta("头尾"));
+            service.preview(id, run, AssistantBlockPreview.textDelta(textId, 1, 2, "尾", AssistantBlockPhase.FINAL));
+            service.publish(id, run, AssistantBlockEvent.settledText(textId, 1, 3, "头尾", AssistantBlockPhase.FINAL));
             release.countDown();
             long end = System.nanoTime() + 3_000_000_000L;
             while (received.size() < 4 && System.nanoTime() < end) {
@@ -91,14 +95,16 @@ class LiveOutputTest {
             assertEquals(4, received.size());
             var state = (LiveOutput)received.get(1);
             var live = (EventEnvelope)received.get(2);
-            assertEquals("头", state.text());
-            assertEquals("思考", state.reasoning());
+            assertEquals(2, state.blocks().size());
+            assertEquals("思考", state.blocks().get(0).text());
+            assertEquals("头", state.blocks().get(1).text());
             assertTrue(state.complete());
             assertEquals(state.previewId(), live.previewId());
             assertTrue(live.previewOffset() > state.previewOffset());
-            assertEquals("尾", ((AssistantPreview)live.payload()).text());
-            assertEquals("assistant.delta", ((EventEnvelope)received.get(3)).type());
-            assertEquals("", snapshot(service, id).text());
+            assertEquals("尾", ((AssistantBlockPreview)live.payload()).delta());
+            assertEquals("assistant.block", ((EventEnvelope)received.get(3)).type());
+            assertEquals(1, snapshot(service, id).blocks().size());
+            assertEquals(reasoningId, snapshot(service, id).blocks().getFirst().blockId());
         } finally {
             release.countDown();
             service.delete(id);
@@ -107,26 +113,26 @@ class LiveOutputTest {
 
     @Test
     void retryLimitsTerminalAndStaleRunCallbacksDoNotMix() throws Exception {
-        var service = service(24, 2);
+        var service = service(400, 2);
         var id = service.createSession("边界").id();
         var run = service.sendMessage(id, "开始").runId();
-        service.preview(id, run, new AssistantPreview("abcdefghijk"));
+        String b0 = run + ":0:0";
+        service.preview(id, run, AssistantBlockPreview.textDelta(b0, 0, 1, "abcdefghijklmnopqrstuvwxyz", null));
         var bounded = snapshot(service, id);
         assertFalse(bounded.complete());
-        assertEquals("abcd", bounded.text());
-        assertTrue(service.streamMetrics().livePreviewBytes() <= 24);
-        service.preview(id, run, AssistantPreview.discarded());
-        service.preview(id, run, new AssistantPreview("新"));
-        assertEquals("新", snapshot(service, id).text());
+        assertTrue(service.streamMetrics().livePreviewBytes() <= 400);
+        service.preview(id, run, AssistantBlockPreview.resetBlock(b0, 0, AssistantBlockKind.TEXT, 2));
+        service.preview(id, run, AssistantBlockPreview.textDelta(b0, 0, 3, "新", null));
+        assertEquals("新", snapshot(service, id).blocks().getFirst().text());
         assertTrue(snapshot(service, id).complete());
         service.publish(id, run, new RunCancelled("结束"));
-        service.preview(id, run, new AssistantPreview("迟到"));
-        assertEquals("", snapshot(service, id).text());
+        service.preview(id, run, AssistantBlockPreview.textDelta(b0, 0, 4, "迟到", null));
+        assertTrue(snapshot(service, id).blocks().isEmpty());
         assertEquals(0, service.streamMetrics().livePreviewBytes());
         var next = service.sendMessage(id, "继续").runId();
-        service.preview(id, run, new AssistantPreview("旧回调"));
-        service.preview(id, next, new AssistantPreview("新"));
-        assertEquals("新", snapshot(service, id).text());
+        service.preview(id, run, AssistantBlockPreview.textDelta(b0, 0, 5, "旧回调", null));
+        service.preview(id, next, AssistantBlockPreview.textDelta(next + ":0:0", 0, 1, "新", null));
+        assertEquals("新", snapshot(service, id).blocks().getFirst().text());
         service.dropEventsFrom(id, 1);
         assertEquals(0, service.streamMetrics().livePreviewSessions());
         service.delete(id);
@@ -139,20 +145,22 @@ class LiveOutputTest {
         var old = service.sendMessage(id, "旧任务").runId();
         var current = service.sendMessage(id, "新任务").runId();
         var events = new CopyOnWriteArrayList<EventEnvelope>();
+        String bCur = current + ":0:0";
         try (var sub = service.subscribe(id, service.latestSequence(id), events::add)) {
-            service.preview(id, current, new AssistantPreview("新"));
-            service.preview(id, old, new AssistantPreview("旧"));
-            service.preview(id, old, AssistantPreview.discarded());
-            service.preview(id, old, new AssistantReasoning("旧推理"));
-            service.preview(id, current, new AssistantPreview("文"));
-            service.publish(id, current, new AssistantDelta("新文"));
+            service.preview(id, current, AssistantBlockPreview.textDelta(bCur, 0, 1, "新", null));
+            service.preview(id, old, AssistantBlockPreview.textDelta(old + ":0:0", 0, 1, "旧", null));
+            service.preview(id, old, AssistantBlockPreview.resetBlock(old + ":0:0", 0, AssistantBlockKind.TEXT, 2));
+            service.preview(id, old, AssistantBlockPreview.reasoningDelta(old + ":0:1", 1, 1, "旧推理"));
+            service.preview(id, current, AssistantBlockPreview.textDelta(bCur, 0, 2, "文", null));
+            service.publish(id, current,
+                AssistantBlockEvent.settledText(bCur, 0, 3, "新文", AssistantBlockPhase.FINAL));
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(3);
-            while (events.stream().noneMatch(e -> e.type().equals("assistant.delta")) && System.nanoTime() < deadline) {
+            while (events.stream().noneMatch(e -> e.type().equals("assistant.block")) && System.nanoTime() < deadline) {
                 Thread.sleep(5);
             }
             assertEquals(2, events.size());
             assertTrue(events.stream().allMatch(e -> e.runId().equals(current)));
-            assertEquals("新文", ((AssistantPreview)events.getFirst().payload()).text());
+            assertEquals("新文", ((AssistantBlockPreview)events.getFirst().payload()).delta());
         } finally {
             service.delete(id);
         }
@@ -163,7 +171,8 @@ class LiveOutputTest {
         var service = service(4096, 8);
         var id = service.createSession("截断恢复").id();
         var run = service.sendMessage(id, "开始").runId();
-        service.publish(id, run, new AssistantDelta("删除的尾部"));
+        service.publish(id, run,
+            AssistantBlockEvent.settledText(run + ":0:0", 0, 1, "删除的尾部", AssistantBlockPhase.FINAL));
         service.editHistory(id, 2, 0L, () -> {
         });
         var first = new CompletableFuture<LiveOutput>();
@@ -189,16 +198,17 @@ class LiveOutputTest {
 
     @Test
     void globalCacheExhaustionIsExplicitAndDeletionReleasesIt() throws Exception {
-        var service = service(24, 1);
+        var service = service(160, 1);
         var a = service.createSession("A").id();
         var b = service.createSession("B").id();
         var ra = service.sendMessage(a, "开始").runId();
         var rb = service.sendMessage(b, "开始").runId();
-        service.preview(a, ra, new AssistantPreview("abcd"));
-        service.preview(b, rb, new AssistantPreview("efgh"));
+        service.preview(a, ra, AssistantBlockPreview.textDelta(ra + ":0:0", 0, 1, "abcd", null));
+        service.preview(b, rb, AssistantBlockPreview.textDelta(rb + ":0:0", 0, 1, "efgh", null));
         assertFalse(snapshot(service, b).complete());
         assertEquals(1, service.streamMetrics().livePreviewSessions());
         service.delete(a);
+        assertEquals(0, service.streamMetrics().livePreviewSessions());
         assertEquals(0, service.streamMetrics().livePreviewBytes());
         service.delete(b);
     }

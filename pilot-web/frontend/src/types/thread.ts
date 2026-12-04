@@ -37,7 +37,7 @@ export interface RunUsage {
   reported?: boolean;
   details?: S.RequestTotalsSummary | null;
 }
-export interface Reply { text: string; preview?: string; live: boolean; needsBreak?: boolean; breakReason?: string; committed?: string }
+export interface Reply { text: string; preview?: string; live: boolean }
 export interface Thinking { preview?: string; text: string; live: boolean; action: string; startedAt?: number; finishedAt?: number | null }
 export interface AssistantBlock extends S.AssistantBlockSnapshot {
   runId?: string | null;
@@ -58,7 +58,6 @@ export interface TurnRow extends RowBase {
   reply: Reply;
   replySequence?: number;
   blocks?: AssistantBlock[];
-  hasNativeBlocks?: boolean;
   abortedBlockIds?: string[];
   stats: RunUsage | null;
   agents: Record<string, AgentView>;

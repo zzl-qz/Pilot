@@ -25,7 +25,7 @@ import org.junit.jupiter.api.Test;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.event.ApprovalDecision;
 import com.pilot.core.event.ApprovalResolved;
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.event.SessionEvent;
@@ -77,7 +77,9 @@ class AgentLoopControlTest {
             assertEquals(List.of("a", "b"),
                 requests.get(1).stream().filter(m -> m.role().equals("tool")).map(Message::toolCallId).toList());
             assertEquals("只处理测试，不修改实现", requests.get(1).getLast().content());
-            assertFalse(events.stream().anyMatch(e -> e instanceof AssistantDelta delta && delta.text().equals("旧方案")));
+            assertFalse(events.stream()
+                .anyMatch(e -> e instanceof AssistantBlockEvent block
+                    && block.phase() == com.pilot.core.block.AssistantBlockPhase.FINAL && "旧方案".equals(block.text())));
             assertEquals(1, events.stream().filter(RunCompleted.class::isInstance).count());
         }
     }

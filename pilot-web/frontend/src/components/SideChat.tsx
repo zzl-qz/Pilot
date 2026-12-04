@@ -170,7 +170,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
           return;
         }
         if (cancelled || event.sessionId !== sessionId) return;
-        const ephemeral = event.type === 'assistant.preview';
+        const ephemeral = event.type === 'assistant.block.preview';
         if (!ephemeral && event.sequence && event.sequence <= sequence) return;
         if (!ephemeral) sequence = Math.max(sequence, Number(event.sequence) || 0);
         setThread((current) => reduceSideChat(current, event));
@@ -186,7 +186,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
           if (event.type === 'run.failed') setError(event.payload?.message || event.payload?.reason || '侧边任务失败，请重试。');
         }
       };
-      for (const type of ['user.message', 'run.started', 'assistant.delta', 'assistant.preview', ...RUN_END_EVENTS]) {
+      for (const type of ['user.message', 'run.started', 'assistant.block', 'assistant.block.preview', ...RUN_END_EVENTS]) {
         source.addEventListener(type, onEvent);
       }
       let disconnected = false;

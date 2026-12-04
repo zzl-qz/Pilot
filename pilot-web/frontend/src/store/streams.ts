@@ -88,7 +88,7 @@ export function createSessionStreams(
    * 旧实现（app.js）在 paintMarkdown 外面套了 requestAnimationFrame，一帧最多画一次，
    * 这里把同一层保护补回到 store 入口：一帧内到达的事件合并成一次 set。
    *
-   * assistant.preview / assistant.reasoning 是纯界面增量，不推进游标（否则正式事件会被当成重复丢掉）。
+   * assistant.block.preview 是纯界面增量，不推进游标（否则正式事件会被当成重复丢掉）。
    */
   let eventQueue: Array<{ event: EventEnvelope; sessionId: string; sessionEpoch: number }> = [];
   let flushHandle: number | undefined;
@@ -385,7 +385,7 @@ export function createSessionStreams(
       reconnectTimer = undefined;
       streamPaused = false;
       const revision = get().historyRevision;
-      const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events?after=${cursor}${revision == null ? '' : `&revision=${revision}`}&protocol=3`);
+      const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events?after=${cursor}${revision == null ? '' : `&revision=${revision}`}`);
       eventSource = source;
       const current = () => eventSource === source && get().sessionId === sessionId;
       const handle = (message: MessageEvent<string>) => {
@@ -421,8 +421,7 @@ export function createSessionStreams(
           if (control.sessionId !== sessionId || !snapshot || snapshot.historyRevision !== get().historyRevision
               || !Number.isSafeInteger(snapshot.baseSequence) || !Number.isSafeInteger(snapshot.previewOffset)
               || snapshot.previewOffset < 0 || typeof snapshot.previewId !== 'string' || typeof snapshot.runId !== 'string'
-              || typeof snapshot.text !== 'string' || typeof snapshot.reasoning !== 'string' || typeof snapshot.complete !== 'boolean'
-              || (snapshot.blocks != null && !Array.isArray(snapshot.blocks))) {
+              || typeof snapshot.complete !== 'boolean' || !Array.isArray(snapshot.blocks)) {
             throw new Error('临时输出状态无效');
           }
           get().flushEvents();

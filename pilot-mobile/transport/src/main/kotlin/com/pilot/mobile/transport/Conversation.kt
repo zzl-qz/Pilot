@@ -41,7 +41,7 @@ data class AssistantBlock(
     val runId: String = ""
 )
 
-/** 持久事件去重；支持协议 v2/v3 助手消息块与旧会话 v1 预览兼容，续接不会重复拼接。 */
+/** 持久事件去重；基于统一助手消息块协议归约实时预览与持久化块，续接不会重复拼接。 */
 class Conversation(private val maxRows: Int = 300) {
     private data class MutableBlock(
         val blockId: String,
@@ -74,11 +74,7 @@ class Conversation(private val maxRows: Int = 300) {
     private val rows = mutableListOf<TranscriptRow>()
     private val blocksById = linkedMapOf<String, MutableBlock>()
     private val abortedBlockIds = linkedSetOf<String>()
-    private val nativeBlockRuns = linkedSetOf<String>()
-    private val legacyDeltaKeysByRun = mutableMapOf<String, MutableList<String>>()
     private val supportedKinds = WireAssistantBlockValues.SUPPORTED_KINDS
-    private var preview = ""
-    private var thinking = ""
     private var previewId = ""
     private var previewOffset = 0L
     private var rowChars = 0
@@ -86,16 +82,7 @@ class Conversation(private val maxRows: Int = 300) {
     var phase = ""; private set
 
     fun snapshot(): List<TranscriptRow> {
-        val live = buildList {
-            if (runId.isNotBlank() && runId in nativeBlockRuns) {
-                for (block in liveBlocksFor(runId)) {
-                    toTranscriptRow(block)?.let(::add)
-                }
-            } else {
-                if (thinking.isNotBlank()) add(TranscriptRow("thinking", "thinking", thinking, settled = false))
-                if (preview.isNotEmpty()) add(TranscriptRow("preview", "assistant", preview, phase = "final", settled = false))
-            }
-        }
+        val live = if (runId.isBlank()) emptyList() else liveBlocksFor(runId).mapNotNull(::toTranscriptRow)
         return rows + live
     }
 
@@ -106,8 +93,6 @@ class Conversation(private val maxRows: Int = 300) {
             .map { it.immutable() }
 
     fun reconnect() {
-        preview = ""
-        thinking = ""
         needsReplay = false
         blocksById.entries.removeIf { !it.value.settled && !it.value.aborted }
     }
@@ -120,8 +105,8 @@ class Conversation(private val maxRows: Int = 300) {
         if (type == "stream.ready" || type == "stream.reset") {
             val revision = payload.long("historyRevision") ?: error("历史版本无效")
             if (type == "stream.reset" || historyRevision != null && historyRevision != revision) {
-                rows.clear(); blocksById.clear(); abortedBlockIds.clear(); nativeBlockRuns.clear(); legacyDeltaKeysByRun.clear()
-                rowChars = 0; preview = ""; thinking = ""; cursor = 0; runId = ""; phase = "重新加载历史"
+                rows.clear(); blocksById.clear(); abortedBlockIds.clear()
+                rowChars = 0; cursor = 0; runId = ""; phase = "重新加载历史"
                 needsReplay = true
             }
             historyRevision = revision
@@ -132,29 +117,14 @@ class Conversation(private val maxRows: Int = 300) {
             require(payload.long("historyRevision") == historyRevision && payload.long("baseSequence") == cursor) { "临时输出历史边界不匹配" }
             require(payload.text("runId").isBlank() || runId.isBlank() || payload.text("runId") == runId) { "临时输出运行不匹配" }
             val snapRunId = payload.text("runId").ifBlank { runId }
-            val snapBlocks = payload.objects("blocks")
-            if (snapBlocks.isNotEmpty()) {
-                if (snapRunId.isNotBlank()) nativeBlockRuns.add(snapRunId)
-                for (blockObj in snapBlocks) applyBlockSnapshot(snapRunId, blockObj)
-            } else if (snapRunId !in nativeBlockRuns) {
-                preview = payload.text("text").take(128_000)
-                val reasoning = payload.text("reasoning")
-                if (reasoning.isNotBlank()) thinking = reasoning.take(4_000)
-            }
+            for (blockObj in payload.objects("blocks")) applyBlockSnapshot(snapRunId, blockObj)
             previewId = payload.text("previewId"); previewOffset = payload.long("previewOffset") ?: error("临时输出偏移无效")
             if (!payload.bool("complete")) phase = "临时输出未完整保留，等待正式结果"
             return
         }
         if (type.startsWith("stream.")) return
         val id = event.text("runId")
-        if (type == "assistant.reasoning") {
-            if (id in nativeBlockRuns) return
-            val reset = payload.bool("reset")
-            thinking = ((if (reset) "" else thinking) + payload.text("text")).takeLast(4_000)
-            if (thinking.isNotBlank()) phase = "正在思考"
-            return
-        }
-        val ephemeral = type == "assistant.preview" || type == "assistant.block.preview"
+        val ephemeral = type == "assistant.block.preview"
         val sequence = event.long("sequence") ?: return
         if (!ephemeral && sequence <= cursor) return
         if (ephemeral && event.text("previewId").isNotBlank()) {
@@ -164,41 +134,22 @@ class Conversation(private val maxRows: Int = 300) {
         }
         when (type) {
             "run.started" -> {
-                runId = id; phase = "正在执行"; preview = ""; thinking = ""
+                runId = id; phase = "正在执行"
                 val input = payload.text("input")
                 if (rows.lastOrNull()?.let { it.role == "user" && it.text == input } != true) add(sequence, "user", input)
             }
             "user.message" -> add(sequence, "user", payload.text("input").ifBlank { payload.text("text") })
             "assistant.block.preview" -> applyBlockPreview(id.ifBlank { runId }, payload)
             "assistant.block" -> applyBlockEvent(id.ifBlank { runId }, sequence, payload)
-            "assistant.preview" -> {
-                if (id in nativeBlockRuns) return
-                // reset：请求重试或输出被判为复读，上一次尝试的片段作废。
-                if (payload.bool("reset")) preview = ""
-                else if (id == runId || runId.isBlank()) preview = (preview + payload.text("text")).takeLast(128_000)
-            }
-            "assistant.delta" -> {
-                preview = ""; thinking = ""
-                if (id !in nativeBlockRuns) {
-                    val key = add(sequence, "assistant", payload.text("text"))
-                    if (key != null && id.isNotBlank()) legacyDeltaKeysByRun.getOrPut(id) { mutableListOf() }.add(key)
-                }
-            }
-            "tool.started" -> {
-                phase = "正在调用 ${payload.text("name")}"
-                if (id !in nativeBlockRuns) add(sequence, "activity", phase + "\n" + payload.text("summary"))
-            }
-            "tool.completed" -> {
-                val summary = payload.text("resultSummary").take(160)
-                phase = "工具已返回"
-                if (id !in nativeBlockRuns) add(sequence, "activity", if (summary.isBlank()) "工具已返回" else "完成 · $summary")
-            }
+            "tool.started" -> phase = "正在调用 ${payload.text("name")}"
+            "tool.completed" -> phase = "工具已返回"
             "approval.required" -> phase = "等待你的确认"
-            "run.steered" -> add(sequence, "user", payload.text("content").ifBlank { payload.text("input") })
+            "run.steered" -> add(sequence, "user", payload.text("input"))
             "run.continued" -> { runId = id; phase = "正在继续" }
-            "run.failed" -> { settleRunBlocks(id, false); preview = ""; thinking = ""; runId = ""; phase = "执行失败"; add(sequence, "activity", payload.text("message")) }
-            "run.completed" -> { settleRunBlocks(id, false); preview = ""; thinking = ""; runId = ""; phase = "已完成" }
-            "run.cancelled" -> { settleRunBlocks(id, true); preview = ""; thinking = ""; runId = ""; phase = if (payload.text("reason") == "paused") "已暂停" else "已停止" }
+            "run.failed" -> { settleRunBlocks(id, false); runId = ""; phase = "执行失败"; add(sequence, "activity", payload.text("message")) }
+            "run.completed" -> { settleRunBlocks(id, false); runId = ""; phase = "已完成" }
+            "run.ended" -> { settleRunBlocks(id, false); runId = ""; phase = "已结束" }
+            "run.cancelled" -> { settleRunBlocks(id, true); runId = ""; phase = if (payload.text("reason") == "paused") "已暂停" else "已停止" }
         }
         if (!ephemeral) cursor = sequence
     }
@@ -210,7 +161,6 @@ class Conversation(private val maxRows: Int = 300) {
         val kind = payload.text("kind").ifBlank { "text" }
         if (kind !in supportedKinds) return
         val revision = payload.int("revision") ?: 1
-        markNativeRun(targetRunId)
         val existing = blocksById[blockId]
         if (existing != null && (existing.settled || existing.revision >= revision)) return
         if (payload.bool("reset")) {
@@ -251,7 +201,6 @@ class Conversation(private val maxRows: Int = 300) {
         val revision = payload.int("revision") ?: 1
         val settled = payload.bool("settled")
         val aborted = payload.bool("aborted")
-        markNativeRun(targetRunId)
         val existing = blocksById[blockId]
         if (existing != null && existing.revision >= revision) return
         if (existing != null && existing.settled && !settled && !aborted) return
@@ -283,8 +232,6 @@ class Conversation(private val maxRows: Int = 300) {
         }
         target.settled = settled
         if (settled) {
-            preview = ""
-            if (kind == "text") thinking = ""
             upsertBlockRow(target.immutable(), sequence)
         }
         evictBlocksIfNeeded()
@@ -298,7 +245,6 @@ class Conversation(private val maxRows: Int = 300) {
         if (kind !in supportedKinds) return
         val revision = obj.int("revision") ?: 1
         val settled = obj.bool("settled")
-        markNativeRun(targetRunId)
         val existing = blocksById[blockId]
         if (existing != null && (existing.settled || existing.revision >= revision)) return
         val target = existing ?: MutableBlock(blockId, ordinal, kind, revision, settled, runId = targetRunId).also { blocksById[blockId] = it }
@@ -341,19 +287,6 @@ class Conversation(private val maxRows: Int = 300) {
         evictBlocksIfNeeded()
     }
 
-    private fun markNativeRun(targetRunId: String) {
-        if (targetRunId.isBlank()) return
-        if (nativeBlockRuns.add(targetRunId)) {
-            val legacyKeys = legacyDeltaKeysByRun.remove(targetRunId) ?: return
-            for (key in legacyKeys) removeRowByKey(key)
-        }
-    }
-
-    private fun removeRowByKey(key: String) {
-        val idx = rows.indexOfFirst { it.key == key }
-        if (idx >= 0) rowChars -= rows.removeAt(idx).text.length
-    }
-
     private fun evictBlocksIfNeeded() {
         val maxBlocks = maxOf(maxRows * 3, 60)
         if (blocksById.size > maxBlocks) {
@@ -367,12 +300,6 @@ class Conversation(private val maxRows: Int = 300) {
         }
         val maxMeta = maxOf(maxRows * 2, 100)
         while (abortedBlockIds.size > maxMeta) abortedBlockIds.remove(abortedBlockIds.first())
-        while (nativeBlockRuns.size > maxMeta) {
-            val oldest = nativeBlockRuns.first()
-            if (oldest == runId) break
-            nativeBlockRuns.remove(oldest)
-            legacyDeltaKeysByRun.remove(oldest)
-        }
     }
 
     private fun liveBlocksFor(targetRunId: String): List<AssistantBlock> =

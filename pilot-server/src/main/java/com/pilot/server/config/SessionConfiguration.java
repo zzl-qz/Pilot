@@ -32,11 +32,6 @@ public class SessionConfiguration {
         return properties.toPreviewLimits();
     }
 
-    @Bean
-    AssistantBlockControl assistantBlockControl(EventStreamProperties properties) {
-        return new AssistantBlockControl(properties.blocksEnabled());
-    }
-
     @ConfigurationProperties(prefix = "pilot.events")
     public record EventStreamProperties(@DefaultValue("4096") int queueItems, @DefaultValue("8388608") long queueBytes,
         @DefaultValue("134217728") long totalBytes, @DefaultValue("256") int connections,
@@ -45,7 +40,7 @@ public class SessionConfiguration {
         @DefaultValue("300000") long replayTimeoutMs, @DefaultValue("262144") long referenceBytes,
         @DefaultValue("50") long mergeMs, @DefaultValue("8192") int mergeBytes,
         @DefaultValue("131072") int previewBytes, @DefaultValue("16777216") long totalPreviewBytes,
-        @DefaultValue("256") int previewSessions, @DefaultValue("true") boolean blocksEnabled) {
+        @DefaultValue("256") int previewSessions) {
         EventStreamLimits toEventStreamLimits() {
             return new EventStreamLimits(queueItems, queueBytes, totalBytes, connections, sessionConnections, pageSize,
                 queueWaitMs, sendTimeoutMs, replayTimeoutMs, referenceBytes);

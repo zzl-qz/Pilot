@@ -171,8 +171,8 @@ test('重新生成互斥且失败或切会话的响应不制造无 runId 运行�
 test('SSE 同帧批处理保留顺序，临时预览不占正式游标', () => {
   reset(); const state = useStore.getState();
   state.handleEvent({ type: 'run.started', sessionId: 's', sequence: 1, runId: 'r', payload: { input: '任务' } });
-  state.handleEvent({ type: 'assistant.preview', sessionId: 's', sequence: 2, runId: 'r', payload: { text: '预览' } });
-  state.handleEvent({ type: 'assistant.delta', sessionId: 's', sequence: 2, runId: 'r', payload: { text: '结果' } });
+  state.handleEvent({ type: 'assistant.block.preview', sessionId: 's', sequence: 2, runId: 'r', payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, delta: '预览' } });
+  state.handleEvent({ type: 'assistant.block', sessionId: 's', sequence: 2, runId: 'r', payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 2, settled: true, text: '结果' } });
   assert.equal(useStore.getState().thread.rows.length, 0);
   state.flushEvents();
   assert.equal(useStore.getState().thread.rows.at(-1).reply.text, '结果');
@@ -181,7 +181,7 @@ test('SSE 同帧批处理保留顺序，临时预览不占正式游标', () => {
 test('已提交游标前的重复事件和其它会话的事件不进入当前线程', () => {
   reset(); useStore.setState(draft => { draft.thread.cursor = 5; });
   const state = useStore.getState();
-  state.handleEvent({ type: 'assistant.delta', sessionId: 's', sequence: 4, payload: { text: '重复' } });
+  state.handleEvent({ type: 'assistant.block', sessionId: 's', sequence: 4, payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '重复' } });
   state.handleEvent({ type: 'run.started', sequence: 6, sessionId: 'other', payload: { input: '别的会话' } });
   state.handleEvent({ type: 'run.started', sequence: 6, payload: { input: '缺少会话 ID' } });
   state.flushEvents(); assert.equal(useStore.getState().thread.rows.length, 0);
@@ -196,7 +196,7 @@ test('切换至新任务会清空尚未提交的 SSE 事件', () => {
 test('同一帧内重复的正式 SSE 事件只能应用一次', () => {
   reset(); const state = useStore.getState();
   state.handleEvent({ type: 'run.started', sessionId: 's', sequence: 1, payload: { input: '任务' } });
-  const event = { type: 'assistant.delta', sessionId: 's', sequence: 2, payload: { text: '一次' } };
+  const event = { type: 'assistant.block', sessionId: 's', sequence: 2, payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '一次' } };
   state.handleEvent(event); state.handleEvent(event); state.flushEvents();
   assert.equal(useStore.getState().thread.rows.at(-1).reply.text, '一次');
 });
@@ -449,7 +449,7 @@ test('前端积压达到数量预算时主动消费，切换会话取消定时�
   t.mock.timers.enable({ apis: ['setTimeout'] });
   reset();
   for (let sequence = 1; sequence <= 2050; sequence++) {
-    useStore.getState().handleEvent({ type: 'assistant.delta', sessionId: 's', sequence, payload: { text: '字' } });
+    useStore.getState().handleEvent({ type: 'assistant.block', sessionId: 's', sequence, payload: { blockId: `b:${sequence}`, ordinal: sequence, kind: 'text', phase: 'final', revision: 1, settled: true, text: '字' } });
   }
   assert.equal(useStore.getState().thread.cursor, 2048);
   useStore.getState().startNewSession();
@@ -524,7 +524,7 @@ test('大事件引用获取并应用成功后才推进游标，期间关闭连�
     source.emit({ type: 'run.started', sessionId: 's', sequence: 1, payload: { input: '先应用' } });
     const operation = source.listeners.get('stream.event')({ data: JSON.stringify({ sessionId: 's', payload: { sequence: 2, historyRevision: 0 } }) });
     assert.equal(source.closed, true); assert.equal(useStore.getState().thread.cursor, 1);
-    pending.resolve(new Response(JSON.stringify({ historyRevision: 0, event: { type: 'assistant.delta', sequence: 2, sessionId: 's', payload: { text: '长正文' } } })));
+    pending.resolve(new Response(JSON.stringify({ historyRevision: 0, event: { type: 'assistant.block', sequence: 2, sessionId: 's', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '长正文' } } })));
     await operation;
     assert.equal(useStore.getState().thread.cursor, 2);
     assert.equal(useStore.getState().thread.rows.at(-1).reply.text, '长正文');
@@ -550,16 +550,31 @@ test('断线快照在正式历史后替换预览，边界后的增量去重且�
     reset(); useStore.getState().connectSse('s', 0); const source = fixture.streams.at(-1);
     source.emit({ type: 'stream.ready', sessionId: 's', payload: { historyRevision: 0 } });
     source.emit({ type: 'run.started', sessionId: 's', runId: 'r', sequence: 1, payload: { input: '任务' } });
-    source.emit({ type: 'assistant.preview', sessionId: 's', runId: 'r', sequence: 1, payload: { text: '过时' } });
-    const snapshot = { type: 'stream.preview', sessionId: 's', payload: { runId: 'r', previewId: 'p', previewOffset: 2, baseSequence: 1, historyRevision: 0, text: '头', reasoning: '想法', complete: true } };
+    source.emit({ type: 'assistant.block.preview', sessionId: 's', runId: 'r', sequence: 1, payload: { blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: 1, delta: '过时' } });
+    const snapshot = {
+      type: 'stream.preview',
+      sessionId: 's',
+      payload: {
+        runId: 'r',
+        previewId: 'p',
+        previewOffset: 2,
+        baseSequence: 1,
+        historyRevision: 0,
+        complete: true,
+        blocks: [
+          { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: false, text: '想法' },
+          { blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: 2, settled: false, text: '头' }
+        ]
+      }
+    };
     source.emit(snapshot);
-    const event = { type: 'assistant.preview', sessionId: 's', runId: 'r', sequence: 1, previewId: 'p', previewOffset: 3, payload: { text: '尾' } };
+    const event = { type: 'assistant.block.preview', sessionId: 's', runId: 'r', sequence: 1, previewId: 'p', previewOffset: 3, payload: { blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: 3, delta: '尾' } };
     source.emit(event); source.emit(event); useStore.getState().flushEvents();
     const state = useStore.getState();
     assert.equal(state.thread.rows.at(-1).reply.preview, '头尾');
     assert.equal(state.thread.rows.at(-1).thinking.text, '想法');
     assert.equal(state.thread.windowEvents.length, 1); assert.equal(state.thread.cursor, 1);
-    source.emit({ type: 'assistant.delta', sessionId: 's', runId: 'r', sequence: 2, payload: { text: '头尾' } });
+    source.emit({ type: 'assistant.block', sessionId: 's', runId: 'r', sequence: 2, payload: { blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: 4, settled: true, text: '头尾' } });
     useStore.getState().flushEvents();
     assert.equal(useStore.getState().thread.rows.at(-1).reply.text, '头尾');
     assert.equal(useStore.getState().thread.rows.at(-1).reply.preview, '');
@@ -582,7 +597,7 @@ test('更晚历史并发请求合并，返回事件按 sequence 去重', async (
     const second = useStore.getState().loadLater();
     assert.equal(requests, 1);
     pending.resolve(new Response(JSON.stringify({ events: [
-      { type: 'assistant.delta', sessionId: 's', sequence: 1, payload: { text: '重复' } },
+      { type: 'assistant.block', sessionId: 's', sequence: 1, payload: { blockId: 'r:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '重复' } },
       { type: 'run.started', sessionId: 's', sequence: 2, payload: { input: '新事件' } }
     ], hasMore: false })));
     assert.equal(await first, true);
@@ -596,19 +611,19 @@ test('重试和恢复只替换当前推理，不清除先前已完成的说明�
   reset(); const state = useStore.getState();
   for (const [sequence, type, payload] of [
     [1, 'run.started', { input: '任务' }],
-    [1, 'assistant.reasoning', { text: '首段思考。' }],
-    [2, 'assistant.delta', { text: '先检查' }],
-    [3, 'tool.started', { callId: 'c', name: 'read_file', summary: '读文件' }],
-    [3, 'assistant.reasoning', { text: '旧思考' }],
-    [3, 'assistant.reasoning', { reset: true }],
-    [3, 'assistant.reasoning', { text: '新思考' }]
+    [2, 'assistant.block', { blockId: 'r:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: '首段思考。' }],
+    [3, 'assistant.block', { blockId: 'r:0:1', ordinal: 1, kind: 'text', phase: 'commentary', revision: 1, settled: true, text: '先检查' }],
+    [4, 'tool.started', { callId: 'c', name: 'read_file', summary: '读文件' }],
+    [4, 'assistant.block.preview', { blockId: 'r:0:2', ordinal: 2, kind: 'reasoning', revision: 1, delta: '旧思考' }],
+    [4, 'assistant.block.preview', { blockId: 'r:0:2', ordinal: 2, kind: 'reasoning', revision: 2, reset: true }],
+    [4, 'assistant.block.preview', { blockId: 'r:0:2', ordinal: 2, kind: 'reasoning', revision: 3, delta: '新思考' }]
   ]) {
     state.handleEvent({ sequence, type, payload, sessionId: 's', runId: 'r' });
   }
   state.flushEvents();
   const turn = useStore.getState().thread.rows.at(-1);
   assert.deepEqual(turn.commentaries, ['先检查']);
-  assert.equal(turn.thinking.text, '首段思考。新思考');
+  assert.equal(turn.thinking.text, '首段思考。\n\n新思考');
   closeStreams();
 });
 
@@ -624,7 +639,7 @@ test('清空历史后从零游标恢复快照，随后接受不连续但递增�
     await new Promise(resolve => setImmediate(resolve));
     const current = fixture.streams.at(-1);
     assert.match(current.url, /after=0&revision=1/);
-    current.emit({ type: 'stream.preview', sessionId: 's', payload: { historyRevision: 1, baseSequence: 0, runId: '', previewId: '', previewOffset: 0, text: '', reasoning: '', complete: true } });
+    current.emit({ type: 'stream.preview', sessionId: 's', payload: { historyRevision: 1, baseSequence: 0, runId: '', previewId: '', previewOffset: 0, blocks: [], complete: true } });
     assert.equal(current.closed, false);
     assert.equal(useStore.getState().thread.rows.length, 0);
     current.emit({ type: 'run.started', sessionId: 's', runId: 'new', sequence: 11, payload: { input: '新消息' } });

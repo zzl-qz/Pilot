@@ -63,24 +63,22 @@ const BlockQuoteButton = memo(function BlockQuoteButton({ text, label = '引用�
   );
 });
 
-const BlockBookmarkButton = memo(function BlockBookmarkButton({ blockId, sequence, nativeBlock }: {
+const BlockBookmarkButton = memo(function BlockBookmarkButton({ blockId, sequence }: {
   blockId?: string;
   sequence?: number;
-  nativeBlock: boolean;
 }) {
   const sessionId = useStore(state => state.sessionId);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setSaved(false); }, [sessionId, blockId, sequence]);
-  if (!sessionId || (!nativeBlock && !Number.isFinite(sequence))) return null;
-  if (nativeBlock && !blockId && !Number.isFinite(sequence)) return null;
+  if (!sessionId || (!blockId && !Number.isFinite(sequence))) return null;
 
   async function toggleBookmark() {
     if (!sessionId || busy) return;
     setBusy(true);
     try {
       if (saved) {
-        if (nativeBlock && blockId) {
+        if (blockId) {
           await api.deleteBlockBookmark(sessionId, blockId);
         } else if (typeof sequence === 'number' && Number.isFinite(sequence)) {
           await api.deleteBookmark(sessionId, sequence);
@@ -91,7 +89,7 @@ const BlockBookmarkButton = memo(function BlockBookmarkButton({ blockId, sequenc
         setSaved(false);
         useStore.getState().showNotice('已取消收藏');
       } else {
-        if (nativeBlock && blockId) {
+        if (blockId) {
           await api.saveBlockBookmark(sessionId, blockId);
         } else if (typeof sequence === 'number' && Number.isFinite(sequence)) {
           await api.saveBookmark(sessionId, sequence);
@@ -124,7 +122,6 @@ const BlockBookmarkButton = memo(function BlockBookmarkButton({ blockId, sequenc
 
 const CommentaryBlockItem = memo(function CommentaryBlockItem({ block }: { block: AssistantBlock }) {
   const text = block.text || '';
-  const nativeBlock = block.provenance !== 'reconstructed';
   return (
     <div
       className="turn-commentary"
@@ -138,7 +135,7 @@ const CommentaryBlockItem = memo(function CommentaryBlockItem({ block }: { block
         <div className="block-micro-actions" role="group" aria-label="过程说明操作">
           <BlockCopyButton text={text} label="复制这段过程说明" />
           <BlockQuoteButton text={text} label="引用这段过程说明" />
-          <BlockBookmarkButton blockId={block.blockId} sequence={block.sequence} nativeBlock={nativeBlock} />
+          <BlockBookmarkButton blockId={block.blockId} sequence={block.sequence} />
         </div>
       )}
     </div>
@@ -158,8 +155,6 @@ const FinalReplySegment = memo(function FinalReplySegment({
 }) {
   const canRegenerate = isLast && !activeRunning && !segment.live && Boolean(segment.text);
   const single = segment.blocks.length === 1;
-  const primaryBlock = segment.blocks[segment.blocks.length - 1];
-  const nativeBlock = primaryBlock?.provenance !== 'reconstructed';
   return (
     <article
       className={`msg msg-assistant${segment.live ? ' is-streaming' : ''}`}
@@ -203,7 +198,7 @@ const FinalReplySegment = memo(function FinalReplySegment({
             <>
               <BlockCopyButton text={segment.text} label="复制这条回复" />
               <BlockQuoteButton text={segment.text} label="引用到输入框" />
-              <BlockBookmarkButton blockId={segment.primaryBlockId} sequence={segment.primarySequence} nativeBlock={nativeBlock} />
+              <BlockBookmarkButton blockId={segment.primaryBlockId} sequence={segment.primarySequence} />
               {canRegenerate && (
                 <IconButton
                   className="message-action"

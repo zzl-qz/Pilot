@@ -33,7 +33,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.approval.ApprovalBroker;
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunEnded;
@@ -414,7 +414,10 @@ class AgentRunTaskControlTest {
             await(secondExecution);
             assertTrue(f.service.followup(f.id, "下一件事"));
             assertFalse(f.sessions.events(f.id).stream().anyMatch(e -> e.payload() instanceof RunCompleted));
-            assertFalse(f.sessions.events(f.id).stream().anyMatch(e -> e.payload() instanceof AssistantDelta));
+            assertFalse(f.sessions.events(f.id).stream()
+                .anyMatch(e -> e.payload() instanceof AssistantBlockEvent b
+                    && b.kind() == com.pilot.core.block.AssistantBlockKind.TEXT
+                    && b.phase() == com.pilot.core.block.AssistantBlockPhase.FINAL));
             release.countDown();
             f.finished("AWAITING_REVIEW");
             assertEquals(1, f.sessions.events(f.id).stream().filter(e -> e.payload() instanceof RunCompleted).count());

@@ -28,7 +28,8 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunStarted;
@@ -289,7 +290,8 @@ class CheckpointApiTest {
         Files.writeString(file, result);
         snapshots.finish();
         snapshots.clear();
-        sessions.publish(id, runId, new AssistantDelta("回复"));
+        sessions.publish(id, runId,
+            AssistantBlockEvent.settledText(runId + ":0:0", 0, 1, "回复", AssistantBlockPhase.FINAL));
         sessions.publish(id, runId, new RunCompleted("完成", List.of("a.txt"), List.of()));
         return sequence;
     }

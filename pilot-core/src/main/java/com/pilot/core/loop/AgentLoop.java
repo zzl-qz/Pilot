@@ -30,9 +30,6 @@ import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.assembly.AssistantBlockAssembler;
 import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunContinued;
@@ -244,12 +241,8 @@ public final class AgentLoop {
     private final Pause retryPause;
     private LongSupplier wallClock = System::currentTimeMillis;
     private LongSupplier monoClock = System::nanoTime;
-    /** 正在生成的文字，只给界面看。为空表示不推预览。 */
-    private final Consumer<String> liveText;
-    /** 模型推理增量，只给界面看，不进会话历史。 */
-    private Consumer<String> liveReasoning;
-    /** 可选助手消息块装配器：开启后与 v1 事件并行产出类型化块与块预览。 */
-    private AssistantBlockAssembler blockAssembler;
+    /** 助手消息块装配器：统一产出 assistant.block / assistant.block.preview 事件。 */
+    private AssistantBlockAssembler blockAssembler = new AssistantBlockAssembler("run");
     /** 收尾门：有了目标之后在 run/resume 里创建，一次运行一个。 */
     private CompletionGate completionGate;
     private boolean readOnlySession;
@@ -318,15 +311,11 @@ public final class AgentLoop {
         }
     }
 
-    /** 把模型的推理增量推到界面。不影响最终回答。 */
-    public AgentLoop withLiveReasoning(Consumer<String> reasoning) {
-        liveReasoning = reasoning;
-        return this;
-    }
-
-    /** 启用助手消息块装配器，产出协议 v2 的 assistant.block / assistant.block.preview 事件。 */
+    /** 指定助手消息块装配器（绑定具体 runId），统一产出 assistant.block / assistant.block.preview 事件。 */
     public AgentLoop withBlockAssembler(AssistantBlockAssembler assembler) {
-        blockAssembler = assembler;
+        if (assembler != null) {
+            blockAssembler = assembler;
+        }
         return this;
     }
 
@@ -475,23 +464,12 @@ public final class AgentLoop {
         Config config, Cancellation cancellation, Supplier<String> pendingInput) {
         this(client, tools, permissionGate, approvals, config, cancellation, pendingInput,
             (call, result, latencyMs) -> {
-            }, (Pause)Thread::sleep, null);
+            }, (Pause)Thread::sleep);
     }
 
     public AgentLoop(ModelClient client, ToolRegistry tools, PermissionGate permissionGate, ApprovalBroker approvals,
         Config config, Cancellation cancellation, Supplier<String> pendingInput, TraceRecorder traceRecorder) {
-        this(client, tools, permissionGate, approvals, config, cancellation, pendingInput, traceRecorder, Thread::sleep,
-            null);
-    }
-
-    /**
-     * @param liveText 模型正在吐的字。只更新界面，不进会话历史。
-     */
-    public AgentLoop(ModelClient client, ToolRegistry tools, PermissionGate permissionGate, ApprovalBroker approvals,
-        Config config, Cancellation cancellation, Supplier<String> pendingInput, TraceRecorder traceRecorder,
-        Consumer<String> liveText) {
-        this(client, tools, permissionGate, approvals, config, cancellation, pendingInput, traceRecorder, Thread::sleep,
-            liveText);
+        this(client, tools, permissionGate, approvals, config, cancellation, pendingInput, traceRecorder, Thread::sleep);
     }
 
     /**
@@ -499,7 +477,7 @@ public final class AgentLoop {
      */
     AgentLoop(ModelClient client, ToolRegistry tools, PermissionGate permissionGate, ApprovalBroker approvals,
         Config config, Cancellation cancellation, Supplier<String> pendingInput, TraceRecorder traceRecorder,
-        Pause retryPause, Consumer<String> liveText) {
+        Pause retryPause) {
         Objects.requireNonNull(pendingInput, "pendingInput must not be null");
         this.pendingInput = () -> {
             String text = pendingInput.get();
@@ -507,7 +485,6 @@ public final class AgentLoop {
         };
         this.traceRecorder = Objects.requireNonNull(traceRecorder, "traceRecorder must not be null");
         this.retryPause = retryPause == null ? Thread::sleep : retryPause;
-        this.liveText = liveText;
         this.client = Objects.requireNonNull(client, "client must not be null");
         this.tools = Objects.requireNonNull(tools, "tools must not be null");
         this.permissionGate = Objects.requireNonNull(permissionGate, "permissionGate must not be null");
@@ -760,7 +737,6 @@ public final class AgentLoop {
             List<Message> messages = context.messages();
             messages.add(Message.assistant(stop.finalText(), List.of()));
             emitFinalTextBlock(stop.finalText(), "", context.events());
-            context.events().accept(new AssistantDelta(stop.finalText()));
             context.events().accept(new RunFailed(RunFailureCode.CONTEXT_TOO_LARGE, stop.finalText(), false));
             return new Result(stop.finalText(), stop.failureCode(), conversation(messages),
                 List.copyOf(context.changedFiles()), List.copyOf(context.checks()), planSnapshot());
@@ -781,9 +757,7 @@ public final class AgentLoop {
         // 模型返回时已经有纠正：旧方案的工具都不执行，补齐协议结果后重新规划。
         List<Message> messages = context.messages();
         messages.add(Message.assistant(content, calls, reasoning));
-        if (blockAssembler != null) {
-            blockAssembler.onPostResponseSteering(content, reasoning, context.events());
-        }
+        blockAssembler.onPostResponseSteering(content, reasoning, context.events());
         skipCalls(messages, calls, 0, "用户已纠正当前任务，请根据新指令重新规划。");
         applySteering(messages, context.events(), correction);
         safeCheckpoint(context.checkpoint(), messages);
@@ -799,10 +773,7 @@ public final class AgentLoop {
             throw new ExecutionPolicy.Stop(RunFailureCode.OUTPUT_LIMIT, "模型连续 3 次达到输出长度上限，已停止自动续写以避免重复消耗。");
         }
         // 被截断的中间稿作废：留着会和下一轮重新生成的内容拼成重复段落。
-        context.events().accept(AssistantPreview.discarded());
-        if (blockAssembler != null) {
-            blockAssembler.onOutputLengthContinuation(content, reasoning, context.events());
-        }
+        blockAssembler.onOutputLengthContinuation(content, reasoning, context.events());
         context.runtimeGuidance().add("上一条响应因输出长度上限被截断。不要重复已经完成的内容；把剩余工作拆小，" + "优先完成当前最小可验证步骤。若工作已完成，直接给出简洁最终答复。");
         context.events().accept(new RunContinued(outputLimitStreak, 3, "模型输出被截断，按剩余工作继续"));
         safeCheckpoint(context.checkpoint(), messages);
@@ -1063,7 +1034,6 @@ public final class AgentLoop {
             String partial = appendPartialSummary(content, planSummary.openSteps(), planSummary.blockedSteps());
             messages.set(messages.size() - 1, Message.assistant(partial, List.of(), reasoning));
             emitFinalTextBlock(partial, reasoning, events);
-            events.accept(new AssistantDelta(partial));
             events.accept(RunEnded.of(RunOutcome.PARTIAL, RunFailureCode.TASK_INCOMPLETE.name(), partial, changed,
                 checksOut, planSummary.plan(), List.of("查看本轮差异", "继续执行未完成步骤")));
             return new Result(partial, RunFailureCode.TASK_INCOMPLETE.name(), conversation(messages), changed,
@@ -1072,7 +1042,6 @@ public final class AgentLoop {
         // 仅在剩余计划与验收检查通过后发出完成事件。
         if (!content.isBlank()) {
             emitFinalTextBlock(content, reasoning, events);
-            events.accept(new AssistantDelta(content));
         } else {
             emitFinalTextBlock("", reasoning, events);
         }
@@ -1239,7 +1208,6 @@ public final class AgentLoop {
         }
         messages.add(Message.assistant(finalText, List.of()));
         emitFinalTextBlock(finalText, "", events);
-        events.accept(new AssistantDelta(finalText));
         List<PlanItem> plan = planSnapshot();
         List<String> changed = List.copyOf(context.changedFiles());
         List<String> checksOut = List.copyOf(context.checks());
@@ -1814,12 +1782,9 @@ public final class AgentLoop {
                 List<Message> request = prepareModelRequest(messages, events, runtimeGuidance, policyGuidance, state);
                 // 每次真正发请求前都作废上一段预览：工具调用、策略催办或重试都会开启新一轮生成，
                 // 上一轮的字如果留着，会和这次从头输出的内容拼成重复段落。
-                discardPreviews(events, state.reasoningPreviewVisible, liveText != null);
-                if (blockAssembler != null) {
-                    blockAssembler.onBeforeModelCall(events);
-                }
+                blockAssembler.onBeforeModelCall(events);
                 usage.start(request, admissionLimit(), tools.definitions());
-                ModelResponse response = streamModelResponse(request, state.reasoningPreviewVisible, events);
+                ModelResponse response = streamModelResponse(request, events);
                 usage.finish(response);
                 observedThroughIndex = messages.size();
                 // 一次成功请求说明端点恢复了，下一次故障重新计算退避与预算
@@ -1890,8 +1855,7 @@ public final class AgentLoop {
         return request;
     }
 
-    private ModelResponse streamModelResponse(List<Message> request, AtomicBoolean reasoningPreviewVisible,
-        Consumer<SessionEvent> events) {
+    private ModelResponse streamModelResponse(List<Message> request, Consumer<SessionEvent> events) {
         StreamRepeatGuard repeatGuard = new StreamRepeatGuard();
         StreamRepeatGuard reasoningRepeatGuard = new StreamRepeatGuard();
         return client.chat(request, tools.definitions(), delta -> {
@@ -1910,43 +1874,23 @@ public final class AgentLoop {
             if (reasoningRepeatGuard.accept(delta) > 0) {
                 throw new StreamRepeatException();
             }
-            forwardLiveReasoning(delta, reasoningPreviewVisible, events);
+            forwardLiveReasoning(delta, events);
         });
     }
 
     private void forwardLiveText(String delta, Consumer<SessionEvent> events) {
-        if (liveText != null) {
-            try {
-                liveText.accept(delta);
-            } catch (RuntimeException ignored) {
-                // 界面预览失败不影响这一次模型请求
-            }
-        }
-        if (blockAssembler != null) {
-            try {
-                blockAssembler.onTextDelta(delta, events);
-            } catch (RuntimeException ignored) {
-                // 块预览失败不影响这一次模型请求
-            }
+        try {
+            blockAssembler.onTextDelta(delta, events);
+        } catch (RuntimeException ignored) {
+            // 块预览失败不影响这一次模型请求
         }
     }
 
-    private void forwardLiveReasoning(String delta, AtomicBoolean reasoningPreviewVisible,
-        Consumer<SessionEvent> events) {
-        if (liveReasoning != null) {
-            try {
-                liveReasoning.accept(delta);
-                reasoningPreviewVisible.set(true);
-            } catch (RuntimeException ignored) {
-                // 推理预览失败不影响这一次模型请求
-            }
-        }
-        if (blockAssembler != null) {
-            try {
-                blockAssembler.onReasoningDelta(delta, events);
-            } catch (RuntimeException ignored) {
-                // 推理块预览失败不影响这一次模型请求
-            }
+    private void forwardLiveReasoning(String delta, Consumer<SessionEvent> events) {
+        try {
+            blockAssembler.onReasoningDelta(delta, events);
+        } catch (RuntimeException ignored) {
+            // 推理块预览失败不影响这一次模型请求
         }
     }
 
@@ -1954,7 +1898,6 @@ public final class AgentLoop {
         Thread.interrupted();
         state.repeatAborts++;
         // 界面上已经出现的重复段落作废：重试会从头重新输出，不能和残留内容拼在一起。
-        discardPreviews(events, state.reasoningPreviewVisible, true);
         emitBlockRetry(events);
         if (state.repeatAborts >= MAX_REPEAT_ABORTS) {
             throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_REPEATED,
@@ -1996,14 +1939,14 @@ public final class AgentLoop {
         String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
         // 永久错误（鉴权、余额、模型不支持、结构非法）重试不会变好；如配了备用预设且符合故障转移条件，先切备用继续
         if (!kind.retryable()) {
-            if (tryFailover(e, events, state.reasoningPreviewVisible)) {
+            if (tryFailover(e, events)) {
                 state.attempt = 0;
                 return null;
             }
             throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用失败：" + Texts.oneLine(reason, 300));
         }
         // 主模型重试一次仍失败时优先切备用预设，避免免费端点限流或本机停服让用户长时间干等
-        if (state.attempt >= 1 && tryFailover(e, events, state.reasoningPreviewVisible)) {
+        if (state.attempt >= 1 && tryFailover(e, events)) {
             state.attempt = 0;
             return null;
         }
@@ -2012,7 +1955,7 @@ public final class AgentLoop {
         try {
             decision = nextRetryDecision(e, reason, wokeFromSleep);
         } catch (ExecutionPolicy.Stop stop) {
-            if (tryFailover(e, events, state.reasoningPreviewVisible)) {
+            if (tryFailover(e, events)) {
                 state.attempt = 0;
                 return null;
             }
@@ -2022,7 +1965,6 @@ public final class AgentLoop {
         events.accept(new RunRetrying(state.attempt, decision.delayMs(), Texts.oneLine(reason, 300),
             decision.elapsedMs(), decision.remainingMs(), retryBudget.maxAttempts()));
         // 上一次尝试可能已经推过一段预览：重试会重新输出全文，旧片段必须先作废。
-        discardPreviews(events, state.reasoningPreviewVisible, true);
         emitBlockRetry(events);
         if (!pause(decision.delayMs(), state.clockMark, events)) {
             return new ModelTurn(null, stopForCancellation(messages, events));
@@ -2056,7 +1998,6 @@ public final class AgentLoop {
     private void handleMalformedToolCall(Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance,
         CallState state) {
         state.malformedToolRetries++;
-        discardPreviews(events, state.reasoningPreviewVisible, true);
         emitBlockRetry(events);
         if (state.malformedToolRetries > MAX_MALFORMED_TOOL_RETRIES) {
             throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR,
@@ -2067,34 +2008,19 @@ public final class AgentLoop {
             .accept(new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES, "工具调用参数 JSON 非法，已提示模型重发"));
     }
 
-    private static void discardPreviews(Consumer<SessionEvent> events, AtomicBoolean reasoningPreviewVisible,
-        boolean discardTextPreview) {
-        if (discardTextPreview) {
-            events.accept(AssistantPreview.discarded());
-        }
-        if (reasoningPreviewVisible.getAndSet(false)) {
-            events.accept(AssistantReasoning.discarded());
-        }
-    }
-
-    private boolean tryFailover(Throwable failure, Consumer<SessionEvent> events,
-        AtomicBoolean reasoningPreviewVisible) {
+    private boolean tryFailover(Throwable failure, Consumer<SessionEvent> events) {
         String switched = client.failover(failure);
         if (!hasText(switched)) {
             return false;
         }
         retryBudget.reset();
         connectionFailures = 0;
-        discardPreviews(events, reasoningPreviewVisible, true);
         emitBlockRetry(events);
         events.accept(new RunContinued(1, 1, "主模型不可用，已自动切换备用预设：" + switched));
         return true;
     }
 
     private Consumer<SessionEvent> wrapBlockEvents(Consumer<SessionEvent> raw) {
-        if (blockAssembler == null) {
-            return raw;
-        }
         return event -> {
             if (event instanceof ToolStarted || event instanceof ApprovalRequired || event instanceof ApprovalResolved
                 || event instanceof ToolCompleted) {
@@ -2113,27 +2039,19 @@ public final class AgentLoop {
     }
 
     private void emitIntermediateResponse(String content, String reasoning, Consumer<SessionEvent> events) {
-        if (blockAssembler != null) {
-            blockAssembler.onIntermediateResponse(content, reasoning, events);
-        }
+        blockAssembler.onIntermediateResponse(content, reasoning, events);
     }
 
     private void emitFinalTextBlock(String finalText, String reasoning, Consumer<SessionEvent> events) {
-        if (blockAssembler != null) {
-            blockAssembler.settleFinalText(finalText, reasoning, events);
-        }
+        blockAssembler.settleFinalText(finalText, reasoning, events);
     }
 
     private void emitBlockRetry(Consumer<SessionEvent> events) {
-        if (blockAssembler != null) {
-            blockAssembler.onRetryOrAbort(events);
-        }
+        blockAssembler.onRetryOrAbort(events);
     }
 
     private void rejectDraftForContinuation(Consumer<SessionEvent> events) {
-        if (blockAssembler != null) {
-            blockAssembler.onTurnRejectedForContinuation(events);
-        }
+        blockAssembler.onTurnRejectedForContinuation(events);
     }
 
     private RetryBudget.Decision nextRetryDecision(RuntimeException error, String reason, boolean wokeFromSleep) {
@@ -2427,7 +2345,6 @@ public final class AgentLoop {
         private int overflowRetries;
         private int malformedToolRetries;
         private String retainedGuidance;
-        private final AtomicBoolean reasoningPreviewVisible = new AtomicBoolean();
         private final long[] clockMark;
 
         private CallState(long wallMs, long monoNanos) {

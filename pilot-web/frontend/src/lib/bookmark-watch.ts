@@ -28,7 +28,6 @@ export function watchBookmarks({ session, refresh, invalidate, window: win = win
   const storage = (event: Event) => {
     const value = event as StorageEvent;
     if (value.key === null) { request(); return; }
-    if (value.key === `pilot.message-bookmarks:${session}`) { request(); return; }
     if (value.key !== BOOKMARK_SIGNAL) return;
     try { if (JSON.parse(value.newValue || 'null')?.session === session) request(); } catch { /* 不信任存储事件正文。 */ }
   };

@@ -24,7 +24,7 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import com.pilot.core.approval.ApprovalBroker;
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
@@ -269,8 +269,13 @@ public final class HeadlessCli {
         Map<String, Object> line = new LinkedHashMap<>();
         line.put("type", event.type().wireName());
         line.put("timestamp", Instant.now().toString());
-        if (event instanceof AssistantDelta delta) {
-            line.put("text", delta.text());
+        if (event instanceof AssistantBlockEvent block && block.settled() && !block.isAborted()
+            && block.kind() == com.pilot.core.block.AssistantBlockKind.TEXT) {
+            line.put("blockId", block.blockId());
+            line.put("text", block.text() == null ? "" : block.text());
+            if (block.phase() != null) {
+                line.put("phase", block.phase().wireName());
+            }
         } else if (event instanceof ToolStarted started) {
             line.put("callId", started.callId());
             line.put("name", started.name());

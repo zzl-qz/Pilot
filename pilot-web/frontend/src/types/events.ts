@@ -7,9 +7,6 @@ export interface EventPayloads {
   'approval.resolved': S.ApprovalResolved & { reason?: string | null };
   'assistant.block': S.AssistantBlockEvent;
   'assistant.block.preview': S.AssistantBlockPreview;
-  'assistant.delta': S.AssistantDelta;
-  'assistant.preview': S.AssistantPreview;
-  'assistant.reasoning': S.AssistantReasoning;
   'context.compacted': S.ContextCompacted;
   'execution.updated': S.ExecutionUpdated;
   'model.request': S.ModelRequestCompleted;
@@ -29,6 +26,6 @@ export interface EventPayloads {
   'tool.started': S.ToolStarted;
   'user.message': { input?: string; text?: string; attachments?: MessageAttachment[]; imagePositions?: number[] };
 }
-export interface LiveOutput { runId: string; previewId: string; previewOffset: number; baseSequence: number; historyRevision: number; text: string; reasoning: string; complete: boolean; reasoningStartedAt?: string | null; reasoningFinishedAt?: string | null; blocks?: S.AssistantBlockSnapshot[] }
+export interface LiveOutput { runId: string; previewId: string; previewOffset: number; baseSequence: number; historyRevision: number; complete: boolean; reasoningStartedAt?: string | null; reasoningFinishedAt?: string | null; blocks: S.AssistantBlockSnapshot[] }
 export interface EventMetadata { previewId?: string | null; previewOffset?: number | null; detailAvailable?: boolean; sequence: number; timestamp?: string | number; sessionId?: string; runId?: string | null }
 export type EventEnvelope = { [K in keyof EventPayloads]: EventMetadata & { type: K; payload: EventPayloads[K] } }[keyof EventPayloads];

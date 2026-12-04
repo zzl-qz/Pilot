@@ -14,16 +14,11 @@ const cases = [
   ['run.usage', { inputTokens: 100, outputTokens: 10, cachedInputTokens: 50, contextTokens: 20, contextLimit: 100, modelRequests: 1, exact: true }, [start], state => { assert.equal(state.runUsage.cachedInputTokens, 50); assert.equal(state.contextStatus.percent, 20); }],
   ['model.request', { report: { id: 'request', purpose: 'main', startedAt: 1 } }, [start], state => assert.equal(state.latestContextReport.id, 'request')],
   ['execution.updated', { mode: 'DIRECT', phase: 'EXECUTING' }, [], state => assert.equal(state.thread.rows.length, 0)],
-  ['assistant.delta', { text: '正式内容' }, [start], state => assert.equal(turn(state).reply.text, '正式内容')],
-  ['assistant.preview', { text: '预览' }, [start], state => { assert.equal(turn(state).reply.preview, '预览'); assert.equal(state.thread.cursor, 1); }],
-  ['assistant.reasoning', { text: '推理' }, [start], state => assert.equal(turn(state).thinking.text, '推理')],
   ['assistant.block', { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 2, text: '块正文', settled: true, phase: 'final' }, [start], state => {
-    assert.equal(turn(state).hasNativeBlocks, true);
     assert.equal(turn(state).blocks[0].blockId, 'r:0:0');
     assert.equal(turn(state).reply.text, '块正文');
   }],
   ['assistant.block.preview', { blockId: 'r:0:0', ordinal: 0, kind: 'text', revision: 1, delta: '块预览' }, [start], state => {
-    assert.equal(turn(state).hasNativeBlocks, true);
     assert.equal(turn(state).reply.preview, '块预览');
     assert.equal(state.thread.cursor, 1);
   }],
@@ -76,7 +71,7 @@ for (const [type, payload, before, verify] of cases) {
       state = produce(state, draft => applyEvent(draft, event, { live }));
     }
     verify(state);
-    if (['assistant.preview', 'assistant.reasoning', 'assistant.block.preview'].includes(type)) assert.ok(state.thread.windowEvents.every(event => event.type !== type));
+    if (type === 'assistant.block.preview') assert.ok(state.thread.windowEvents.every(event => event.type !== type));
     else assert.equal(state.thread.windowEvents.at(-1).type, type);
   });
 }

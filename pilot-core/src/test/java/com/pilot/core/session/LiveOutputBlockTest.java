@@ -51,7 +51,7 @@ class LiveOutputBlockTest {
             // 持久化定稿后移出未定稿快照，避免重连重复
             EventEnvelope settled = service.publish(sessionId, runId,
                 AssistantBlockEvent.settledText(blockId, 0, 3, "你好，世界", AssistantBlockPhase.FINAL));
-            assertEquals(2, settled.version());
+            assertEquals(1, settled.version());
             LiveOutput afterSettle = snapshot(service, sessionId);
             assertEquals(1, afterSettle.blocks().size());
             assertEquals(toolBlockId, afterSettle.blocks().getFirst().blockId());

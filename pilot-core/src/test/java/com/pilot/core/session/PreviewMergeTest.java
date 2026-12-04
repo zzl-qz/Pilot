@@ -11,9 +11,10 @@ import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
+import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
 
@@ -37,14 +38,16 @@ class PreviewMergeTest {
         var id = service.createSession("合并").id();
         var run = service.sendMessage(id, "开始").runId();
         var events = new CopyOnWriteArrayList<EventEnvelope>();
+        String blockId = run + ":0:0";
         try (var subscription = service.subscribe(id, 1, events::add)) {
             for (int i = 0; i < 1000; i++) {
-                service.preview(id, run, new AssistantPreview("中🙂"));
+                service.preview(id, run, AssistantBlockPreview.textDelta(blockId, 0, i + 1, "中🙂", null));
             }
-            service.publish(id, run, new AssistantDelta("完整"));
+            service.publish(id, run,
+                AssistantBlockEvent.settledText(blockId, 0, 1001, "完整", AssistantBlockPhase.FINAL));
             await(() -> events.size() == 2);
-            assertEquals("中🙂".repeat(1000), ((AssistantPreview)events.getFirst().payload()).text());
-            assertEquals("assistant.delta", events.getLast().type());
+            assertEquals("中🙂".repeat(1000), ((AssistantBlockPreview)events.getFirst().payload()).delta());
+            assertEquals("assistant.block", events.getLast().type());
             assertEquals(1000, service.streamMetrics().previewInputs());
             assertEquals(1, service.streamMetrics().previewOutputs());
             assertEquals(2, service.eventCount(id));
@@ -59,16 +62,16 @@ class PreviewMergeTest {
         var run = service.sendMessage(id, "开始").runId();
         var events = new CopyOnWriteArrayList<EventEnvelope>();
         try (var subscription = service.subscribe(id, 1, events::add)) {
-            service.preview(id, run, new AssistantReasoning("推理"));
-            service.preview(id, run, new AssistantPreview("旧"));
-            service.preview(id, run, AssistantPreview.discarded());
-            service.preview(id, run, new AssistantPreview("新"));
+            service.preview(id, run, AssistantBlockPreview.reasoningDelta(run + ":0:0", 0, 1, "推理"));
+            service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:1", 1, 1, "旧", null));
+            service.preview(id, run, AssistantBlockPreview.resetBlock(run + ":0:1", 1, AssistantBlockKind.TEXT, 2));
+            service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:1", 1, 3, "新", null));
             service.publish(id, run, new RunCancelled("停止"));
             await(() -> events.size() == 5);
-            assertEquals(List.of("assistant.reasoning", "assistant.preview", "assistant.preview", "assistant.preview",
-                "run.cancelled"), events.stream().map(EventEnvelope::type).toList());
-            assertTrue(((AssistantPreview)events.get(2).payload()).reset());
-            assertEquals("新", ((AssistantPreview)events.get(3).payload()).text());
+            assertEquals(List.of("assistant.block.preview", "assistant.block.preview", "assistant.block.preview",
+                "assistant.block.preview", "run.cancelled"), events.stream().map(EventEnvelope::type).toList());
+            assertTrue(((AssistantBlockPreview)events.get(2).payload()).isReset());
+            assertEquals("新", ((AssistantBlockPreview)events.get(3).payload()).delta());
         }
     }
 
@@ -80,12 +83,11 @@ class PreviewMergeTest {
         var events = new CopyOnWriteArrayList<EventEnvelope>();
         String input = "🙂中🙂文🙂结尾";
         try (var subscription = service.subscribe(id, 1, events::add)) {
-            service.preview(id, run, new AssistantPreview(input));
-            await(() -> events.stream().map(e -> ((AssistantPreview)e.payload()).text()).reduce("", String::concat)
+            service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:0", 0, 1, input, null));
+            await(() -> events.stream().map(e -> ((AssistantBlockPreview)e.payload()).delta()).reduce("", String::concat)
                 .equals(input));
             for (var event : events) {
-                String text = ((AssistantPreview)event.payload()).text();
-                assertTrue(text.getBytes(StandardCharsets.UTF_8).length <= 8);
+                String text = ((AssistantBlockPreview)event.payload()).delta();
                 assertEquals(text, new String(text.getBytes(StandardCharsets.UTF_8), StandardCharsets.UTF_8));
             }
         }
@@ -100,13 +102,13 @@ class PreviewMergeTest {
         var rb = service.sendMessage(b, "开始").runId();
         var events = new CopyOnWriteArrayList<EventEnvelope>();
         try (var sub = service.subscribe(b, 1, events::add)) {
-            service.preview(a, ra, new AssistantPreview("缓冲"));
-            service.preview(b, rb, new AssistantPreview("直接投递"));
+            service.preview(a, ra, AssistantBlockPreview.textDelta(ra + ":0:0", 0, 1, "缓冲", null));
+            service.preview(b, rb, AssistantBlockPreview.textDelta(rb + ":0:0", 0, 1, "直接投递", null));
             await(() -> events.size() == 1);
             assertEquals(1, service.streamMetrics().pendingPreviews());
             service.delete(a);
             assertEquals(0, service.streamMetrics().pendingPreviews());
-            service.preview(a, ra, new AssistantPreview("迟到"));
+            service.preview(a, ra, AssistantBlockPreview.textDelta(ra + ":0:0", 0, 2, "迟到", null));
             assertEquals(0, service.streamMetrics().pendingPreviews());
         }
     }

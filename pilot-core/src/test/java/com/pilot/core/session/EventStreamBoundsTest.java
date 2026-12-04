@@ -15,9 +15,13 @@ import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Test;
 
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
 
 class EventStreamBoundsTest {
+    private static AssistantBlockEvent textBlock(int seq, String text) {
+        return AssistantBlockEvent.settledText("r:0:" + seq, seq, 1, text, AssistantBlockPhase.FINAL);
+    }
     private SessionService service(long sendMillis) {
         return new SessionService(Clock.systemUTC(), new InMemorySessionRepository(),
             new EventStreamLimits(4096, 4096, 8192, 4, 2, 32, 1000, sendMillis, 5000, 1024));
@@ -40,9 +44,9 @@ class EventStreamBoundsTest {
             }
         }, closed::countDown);
         try {
-            service.publish(id, "r", new AssistantDelta("a"));
+            service.publish(id, "r", textBlock(0, "a"));
             assertTrue(entered.await(2, TimeUnit.SECONDS));
-            service.publish(id, "r", new AssistantDelta("x".repeat(600)));
+            service.publish(id, "r", textBlock(1, "x".repeat(600)));
             assertTrue(closed.await(2, TimeUnit.SECONDS));
             assertEquals("queue_budget", subscription.closeReason());
             assertTrue(service.streamMetrics().peakQueuedBytes() <= 4096);
@@ -73,7 +77,7 @@ class EventStreamBoundsTest {
         })) {
             assertThrows(IllegalStateException.class, () -> service.subscribe(id, 0, event -> {
             }));
-            service.publish(id, "r", new AssistantDelta("a"));
+            service.publish(id, "r", textBlock(0, "a"));
             assertTrue(entered.await(2, TimeUnit.SECONDS));
             assertTrue(closed.await(2, TimeUnit.SECONDS));
             assertEquals("send_timeout", subscription.closeReason());
@@ -88,12 +92,12 @@ class EventStreamBoundsTest {
     void largeDurableEventUsesReferenceInBothReplayAndLiveQueue() throws Exception {
         var service = service(1000);
         String id = service.createSession("大事件引用").id();
-        service.publish(id, "r", new AssistantDelta("x".repeat(20_000)));
+        service.publish(id, "r", textBlock(0, "x".repeat(20_000)));
         var references = new CopyOnWriteArrayList<Long>();
         try (var subscription = service.subscribe(id, 0, null, event -> fail("大事件不能直接交付"),
             reference -> references.add(reference.sequence()), () -> {
             })) {
-            service.publish(id, "r", new AssistantDelta("y".repeat(20_000)));
+            service.publish(id, "r", textBlock(1, "y".repeat(20_000)));
             await(() -> references.size() == 2);
             assertEquals(List.of(1L, 2L), references);
             assertEquals(2, service.events(id).size());
@@ -105,7 +109,7 @@ class EventStreamBoundsTest {
     void concurrentReplayPagesAreBoundedAndWaitingWorkersAreReleased() throws Exception {
         var service = service(5000);
         String id = service.createSession("分页预算").id();
-        service.publish(id, "r", new AssistantDelta("历史"));
+        service.publish(id, "r", textBlock(0, "历史"));
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
         var first = service.subscribe(id, 0, event -> {

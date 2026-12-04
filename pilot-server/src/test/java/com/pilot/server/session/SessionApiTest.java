@@ -39,7 +39,8 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
 
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
@@ -481,12 +482,16 @@ class SessionApiTest {
         mvc.perform(get("/api/sessions/{id}/attachments/{file}", other, image)).andExpect(status().isNotFound());
     }
 
+    private static AssistantBlockEvent textBlock(String runId, int ordinal, String text) {
+        return AssistantBlockEvent.settledText(runId + ":0:" + ordinal, ordinal, 1, text, AssistantBlockPhase.FINAL);
+    }
+
     /** 首屏只回放尾部一页，向上翻页用 before 游标。 */
     @Test
     void pagesHistoryFromTheTail() throws Exception {
         String sessionId = createSession();
         for (int i = 0; i < 5; i++) {
-            sessions.publish(sessionId, "run_hist", new AssistantDelta("片段" + i));
+            sessions.publish(sessionId, "run_hist", textBlock("run_hist", i, "片段" + i));
         }
 
         mvc.perform(get("/api/sessions/{id}/history", sessionId).param("limit", "2")).andExpect(status().isOk())
@@ -511,16 +516,16 @@ class SessionApiTest {
         String sessionId = createSession();
         // Turn 1: seq 1..3
         sessions.publish(sessionId, "run_1", new RunStarted("t1"));
-        sessions.publish(sessionId, "run_1", new AssistantDelta("a1"));
+        sessions.publish(sessionId, "run_1", textBlock("run_1", 0, "a1"));
         sessions.publish(sessionId, "run_1", new RunCompleted("done1", List.of(), List.of()));
         // Turn 2: seq 4..7
         sessions.publish(sessionId, "run_2", new RunStarted("t2"));
-        sessions.publish(sessionId, "run_2", new AssistantDelta("a2-1"));
-        sessions.publish(sessionId, "run_2", new AssistantDelta("a2-2"));
+        sessions.publish(sessionId, "run_2", textBlock("run_2", 0, "a2-1"));
+        sessions.publish(sessionId, "run_2", textBlock("run_2", 1, "a2-2"));
         sessions.publish(sessionId, "run_2", new RunCompleted("done2", List.of(), List.of()));
         // Turn 3: seq 8..10
         sessions.publish(sessionId, "run_3", new RunStarted("t3"));
-        sessions.publish(sessionId, "run_3", new AssistantDelta("a3"));
+        sessions.publish(sessionId, "run_3", textBlock("run_3", 0, "a3"));
         sessions.publish(sessionId, "run_3", new RunCompleted("done3", List.of(), List.of()));
 
         // 中部锚点：一次取回前后窗口，hasMore=true 且 hasNewer=true
@@ -577,7 +582,7 @@ class SessionApiTest {
         }
 
         sessions.publish(sessionId, runId, new RunStarted("修改 hello.txt"));
-        sessions.publish(sessionId, runId, new AssistantDelta("已更新文件。"));
+        sessions.publish(sessionId, runId, textBlock(runId, 0, "已更新文件。"));
         sessions.publish(sessionId, runId, new RunCompleted("已完成", List.of("hello.txt"), List.of()));
 
         mvc.perform(
@@ -601,7 +606,7 @@ class SessionApiTest {
             sessions.publish(sessionId, runId, new RunStarted("第 " + turn + " 轮问题"));
             int deltas = turn == 6 ? 26 : 5;
             for (int d = 0; d < deltas; d++) {
-                sessions.publish(sessionId, runId, new AssistantDelta("t" + turn + "-" + d + " "));
+                sessions.publish(sessionId, runId, textBlock(runId, d, "t" + turn + "-" + d + " "));
             }
             sessions.publish(sessionId, runId, new RunCompleted("第 " + turn + " 轮完成", List.of(), List.of()));
         }
@@ -636,7 +641,7 @@ class SessionApiTest {
         String s2 = sessions.createSession("项目乙", null, p2).id();
         String token = "dshAnchorFilter" + UUID.randomUUID().toString().substring(0, 6);
         sessions.publish(s1, "r1", new RunStarted("提问 " + token));
-        sessions.publish(s1, "r1", new AssistantDelta("回复 " + token));
+        sessions.publish(s1, "r1", textBlock("r1", 0, "回复 " + token));
         sessions.publish(s2, "r2", new RunStarted("跨项目提问 " + token));
 
         mvc.perform(get("/api/library/search").param("q", token).param("role", "assistant")).andExpect(status().isOk())

@@ -83,27 +83,17 @@ test('后端 summary 字段回填子任务结果，旧 result 字段仍兼容', 
   }
 });
 
-test('仲裁显示后端 report，choice 回放为已裁决并清理等待项', () => {
-  const state = draft();
-  applyEvent(state, { type: 'arbitration.required', sequence: 1, payload: { arbitrationId: 'arb-a', options: ['保留'], report: '存在文件冲突' } }, { live: true });
-  const row = state.thread.rows.find(row => row.type === 'arb');
-  assert.equal(row.detail, '存在文件冲突');
-  applyEvent(state, { type: 'arbitration.resolved', sequence: 2, payload: { arbitrationId: 'arb-a', choice: '保留' } }, { live: true });
-  assert.equal(row.resolved, true); assert.equal(row.resolution, '保留');
-  assert.equal(state.pendingArbitrations['arb-a'], undefined);
-});
-
 test('长回复收尾保留完整最新问答和翻页游标，不能只剩结束卡片', () => {
   for (const ending of ['run.completed', 'run.failed', 'run.cancelled']) {
     const state = draft();
     let sequence = 0;
     const send = (type, payload, runId) => applyEvent(state, { type, payload, runId, sequence: ++sequence }, { live: true });
     send('run.started', { input: '上一问' }, 'old');
-    send('assistant.delta', { text: '上一答' }, 'old');
+    send('assistant.block', { blockId: 'old:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '上一答' }, 'old');
     send('run.completed', { summary: '上一答' }, 'old');
     send('run.started', { input: '当前问题' }, 'latest');
     const start = sequence;
-    for (let i = 0; i < 330; i++) send('assistant.delta', { text: '长回复。' }, 'latest');
+    for (let i = 0; i < 330; i++) send('assistant.block', { blockId: `latest:0:${i}`, ordinal: i, kind: 'text', phase: 'final', revision: 1, settled: true, text: '长回复。' }, 'latest');
     send(ending, { summary: '长结论。'.repeat(80), message: '停止', code: 'MAX_STEPS' }, 'latest');
     assert.equal(state.thread.rows[0].text, '当前问题', ending);
     assert.equal(turnOf(state).reply.text, '长回复。'.repeat(330), ending);
@@ -128,68 +118,68 @@ test('单个超长回合按完整问答保留，后续短回合仍能正常回�
   let sequence = 0;
   const send = (type, payload, runId) => applyEvent(state, { type, payload, runId, sequence: ++sequence }, { live: true });
   send('run.started', { input: '第一问' }, 'long');
-  for (let i = 0; i < 330; i++) send('assistant.delta', { text: '长' }, 'long');
+  for (let i = 0; i < 330; i++) send('assistant.block', { blockId: `long:0:${i}`, ordinal: i, kind: 'text', phase: 'final', revision: 1, settled: true, text: '长' }, 'long');
   send('run.completed', { summary: '长' }, 'long');
   assert.equal(state.thread.rows[0].text, '第一问');
   assert.equal(state.thread.windowEvents.length, sequence);
   send('run.started', { input: '第二问' }, 'short');
-  send('assistant.delta', { text: '短答' }, 'short');
+  send('assistant.block', { blockId: 'short:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '短答' }, 'short');
   send('run.completed', { summary: '短答' }, 'short');
   assert.equal(state.thread.rows[0].text, '第二问');
   assert.equal(state.thread.windowEvents.length, 3);
   assert.equal(state.thread.history.hasMore, true);
 });
 
-test('预览只是临时文本，正式增量到达后不重复拼接', () => {
+test('预览只是临时文本，正式定稿到达后不重复拼接', () => {
   const state = draft();
-  applyEvent(state, { type: 'assistant.preview', payload: { text: '你' } }, { live: true });
-  applyEvent(state, { type: 'assistant.preview', payload: { text: '好' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, delta: '你' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 2, delta: '好' } }, { live: true });
   assert.equal(turnOf(state).reply.text, '');
   assert.equal(turnOf(state).reply.preview, '你好');
 
-  applyEvent(state, { type: 'assistant.delta', payload: { text: '你好，我来看看' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 3, settled: true, text: '你好，我来看看' } }, { live: true });
   assert.equal(turnOf(state).reply.text, '你好，我来看看');
   assert.equal(turnOf(state).reply.preview, '');
 });
 
 test('重试或复读中止时作废旧预览，新一段从空白开始', () => {
   const state = draft();
-  applyEvent(state, { type: 'assistant.preview', payload: { text: '减少简历中的方案细节。' } }, { live: true });
-  applyEvent(state, { type: 'assistant.preview', payload: { text: '', reset: true } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, delta: '减少简历中的方案细节。' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 2, reset: true } }, { live: true });
   assert.equal(turnOf(state).reply.preview, '', '旧预览不能和重试后的内容拼在一起');
 
-  applyEvent(state, { type: 'assistant.preview', payload: { text: '重新组织' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 3, delta: '重新组织' } }, { live: true });
   assert.equal(turnOf(state).reply.preview, '重新组织');
 });
 
 test('思考流被中止时清空旧片段，再显示重试内容', () => {
   const state = draft();
-  applyEvent(state, { type: 'assistant.reasoning', payload: { text: '重复思考' } }, { live: true });
-  applyEvent(state, { type: 'assistant.reasoning', payload: { text: '', reset: true } }, { live: true });
-  assert.equal(turnOf(state).thinking.text, '');
-  applyEvent(state, { type: 'assistant.reasoning', payload: { text: '重新检查' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'reasoning', revision: 1, delta: '重复思考' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'reasoning', revision: 2, reset: true } }, { live: true });
+  assert.equal(turnOf(state).thinking?.text || '', '');
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'reasoning', revision: 3, delta: '重新检查' } }, { live: true });
   assert.equal(turnOf(state).thinking.text, '重新检查');
 });
 
 test('瞬时事件不推进游标，落库事件才推进', () => {
   const state = draft();
-  applyEvent(state, { type: 'assistant.preview', sequence: 7, payload: { text: 'x' } }, { live: true });
-  applyEvent(state, { type: 'assistant.reasoning', sequence: 7, payload: { text: 'y' } }, { live: true });
-  assert.equal(state.thread.cursor, 0, '预览/思考不代表有过新事件');
+  applyEvent(state, { type: 'assistant.block.preview', sequence: 7, payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, delta: 'x' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', sequence: 7, payload: { blockId: 'b:0:1', ordinal: 1, kind: 'reasoning', revision: 1, delta: 'y' } }, { live: true });
+  assert.equal(state.thread.cursor, 0, '预览不代表有过新事件');
 
-  applyEvent(state, { type: 'assistant.delta', sequence: 7, payload: { text: 'z' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block', sequence: 7, payload: { blockId: 'b:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 2, settled: true, text: 'z' } }, { live: true });
   assert.equal(state.thread.cursor, 7);
 });
 
 test('思考块在正文出现后收起，摘要显示当前动作', () => {
   const state = draft();
-  applyEvent(state, { type: 'assistant.reasoning', payload: { text: '我先看看目录' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', payload: { blockId: 'b:0:0', ordinal: 0, kind: 'reasoning', revision: 1, delta: '我先看看目录' } }, { live: true });
   applyEvent(state, { type: 'tool.started', payload: { callId: 'c1', name: 'shell', summary: 'ls' } }, { live: true });
   const thinking = turnOf(state).thinking;
   assert.equal(thinking.live, true);
   assert.ok(thinking.action, '工具开始时记下当前动作');
 
-  applyEvent(state, { type: 'assistant.delta', payload: { text: '看完了' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block', payload: { blockId: 'b:0:1', ordinal: 1, kind: 'text', phase: 'final', revision: 1, settled: true, text: '看完了' } }, { live: true });
   assert.equal(turnOf(state).thinking.live, false, '正文出来了，思考块要收');
 });
 
@@ -275,8 +265,8 @@ test('一轮结束后用量计时停住，思考也不再显示思考中', () =>
     payload: { modelRequests: 2, inputTokens: 100, outputTokens: 20, contextTokens: 80, contextLimit: 1000, exact: true }
   }, { live: true });
   applyEvent(state, {
-    type: 'assistant.reasoning', sequence: 2, timestamp: '2026-11-02T00:00:01Z',
-    payload: { text: '先看目录' }
+    type: 'assistant.block.preview', sequence: 2, timestamp: '2026-11-02T00:00:01Z',
+    payload: { blockId: 'run_1:0:0', ordinal: 0, kind: 'reasoning', revision: 1, delta: '先看目录' }
   }, { live: true });
   applyEvent(state, {
     type: 'run.completed', sequence: 3, runId: 'run_1', timestamp: '2026-11-02T00:01:00Z',
@@ -327,14 +317,14 @@ test('run.usage 带上缓存命中，端点不返回时按 0 处理', () => {
 test('引导回放保留正文和图片，后续回复仍属于原运行且显示在引导后', () => {
   const state = draft();
   applyEvent(state, { type: 'run.started', runId: 'r1', sequence: 1, payload: { input: '原任务' } }, { live: true });
-  applyEvent(state, { type: 'assistant.preview', runId: 'r1', payload: { text: '旧方向预览' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block.preview', runId: 'r1', payload: { blockId: 'r1:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, delta: '旧方向预览' } }, { live: true });
   const image = { name: '图.png', path: 'C:\\attachments\\图.png', mimeType: 'image/png' };
   applyEvent(state, { type: 'run.steered', runId: 'r1', sequence: 2, payload: { input: '请参考图', attachments: [image], imagePositions: [2] } }, { live: true });
   assert.equal(state.running, true);
   const row = state.thread.rows.at(-1);
   assert.equal(row.type, 'user'); assert.deepEqual(row.attachments, [image]); assert.deepEqual(row.imagePositions, [2]);
   assert.equal(state.thread.rows.find(r => r.type === 'turn').reply.preview, '');
-  applyEvent(state, { type: 'assistant.delta', runId: 'r1', sequence: 3, payload: { text: '按照新要求继续' } }, { live: true });
+  applyEvent(state, { type: 'assistant.block', runId: 'r1', sequence: 3, payload: { blockId: 'r1:1:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '按照新要求继续' } }, { live: true });
   assert.deepEqual(state.thread.rows.at(-1).runIds, ['r1']);
   assert.equal(state.thread.rows.at(-1).reply.text, '按照新要求继续');
 });

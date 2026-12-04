@@ -46,7 +46,7 @@ export interface AssistantBlockSnapshot {
   phase?: AssistantBlockPhase | null;
   text?: string;
   toolCall?: AssistantBlockToolCall | null;
-  provenance?: 'streamed' | 'reconstructed';
+  provenance?: 'streamed';
 }
 
 /** AssistantBlockEvent.java / AssistantBlockEvent */
@@ -73,23 +73,6 @@ export interface AssistantBlockPreview {
   toolCall?: AssistantBlockToolCall | null;
   reset?: boolean;
   phase?: AssistantBlockPhase | null;
-}
-
-/** AssistantDelta.java / AssistantDelta */
-export interface AssistantDelta {
-  text: string;
-}
-
-/** AssistantPreview.java / AssistantPreview */
-export interface AssistantPreview {
-  text: string;
-  reset?: boolean;
-}
-
-/** AssistantReasoning.java / AssistantReasoning */
-export interface AssistantReasoning {
-  text: string;
-  reset?: boolean;
 }
 
 /** Attachment.java / Attachment */
@@ -528,7 +511,6 @@ export interface MessageLibraryBookmark {
   sequence: number;
   title: string;
   preview: string;
-  key: string;
   blockId?: string | null;
 }
 
@@ -542,12 +524,6 @@ export interface MessageLibraryHit {
   text: string;
   bookmarked: boolean;
   blockId?: string | null;
-}
-
-/** MessageLibrary.java / ImportResult */
-export interface MessageLibraryImportResult {
-  bookmarks: (MessageLibraryBookmark)[];
-  skipped: (number)[];
 }
 
 /** MessageLibrary.java / Page */

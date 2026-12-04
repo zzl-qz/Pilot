@@ -120,7 +120,7 @@ function ensureTurn(draft: ReducerState, eventRunId?: string | null): TurnRow {
       toolIndex: {},
       thinking: null,
       commentaries: [],
-      reply: { text: '', preview: '', live: false, needsBreak: false, breakReason: '', committed: '' },
+      reply: { text: '', preview: '', live: false },
       stats: null,
       agents: {}
     };
@@ -356,9 +356,7 @@ function pushRow(draft: ReducerState, row: ThreadRow) {
 }
 
 function record(draft: ReducerState, event: EventEnvelope, entry: TimelineInput) {
-  if (event.type !== 'assistant.delta' && event.type !== 'assistant.preview') {
-    draft.streamCard = null;
-  }
+  draft.streamCard = null;
   // 活动流是 append-only 的，长任务不裁剪就会一屏几百条 <li> 陪着每帧重渲染
   while (draft.timeline.length >= MAX_TIMELINE_EVENTS) {
     draft.timeline.shift();
@@ -379,18 +377,6 @@ function record(draft: ReducerState, event: EventEnvelope, entry: TimelineInput)
     actions: entry.actions || false,
     callId: entry.callId || null
   };
-  if ((event.type === 'assistant.delta' || event.type === 'assistant.preview') && draft.streamCard) {
-    const last = draft.timeline[draft.timeline.length - 1];
-    if (last) {
-      last.detail = preview((last._stream || '') + (entry.detail || ''), 160);
-      last._stream = (last._stream || '') + (entry.detail || '');
-      return;
-    }
-  }
-  if (event.type === 'assistant.delta' || event.type === 'assistant.preview') {
-    draft.streamCard = item.key;
-    item._stream = entry.detail || '';
-  }
   draft.timeline.push(item);
 }
 
@@ -428,29 +414,16 @@ function stampLastUserRow(draft: ReducerState, sequence: number, text: string, a
   }
 }
 
-function replaceReasoning(turn: TurnRow, text: string) {
-  if (!turn.thinking && text) turn.thinking = { text: '', live: true, action: '' };
-  if (!turn.thinking) return;
-  const previous = turn.thinking.preview || '';
-  if (previous && turn.thinking.text.endsWith(previous)) turn.thinking.text = turn.thinking.text.slice(0, -previous.length);
-  turn.thinking.text += text;
-  turn.thinking.preview = text;
-}
-
 export function restoreLiveOutput(draft: ReducerState, snapshot: LiveOutput) {
   if (snapshot.baseSequence !== draft.thread.cursor) throw new Error('临时输出与正式历史不匹配');
   if (snapshot.runId && draft.runId && snapshot.runId !== draft.runId) throw new Error('临时输出运行不匹配');
   const startedAt = parseTimestamp(snapshot.reasoningStartedAt);
   const finishedAt = parseTimestamp(snapshot.reasoningFinishedAt);
   const hasBlocks = Array.isArray(snapshot.blocks) && snapshot.blocks.length > 0;
-  const turn = openTurn(draft) || (snapshot.text || snapshot.reasoning || hasBlocks || startedAt != null ? ensureTurn(draft, snapshot.runId) : null);
+  const turn = openTurn(draft) || (hasBlocks || startedAt != null ? ensureTurn(draft, snapshot.runId) : null);
   if (turn) {
     if (hasBlocks) {
       applyLiveBlockSnapshot(turn, snapshot.blocks, { runId: snapshot.runId, timestamp: startedAt ?? Date.now() });
-    } else if (!turn.hasNativeBlocks) {
-      turn.reply.preview = snapshot.text;
-      if (snapshot.text) turn.reply.live = true;
-      replaceReasoning(turn, snapshot.reasoning);
     }
     if (startedAt != null) {
       turn.thinking ??= { text: '', live: true, action: '' };
@@ -458,9 +431,6 @@ export function restoreLiveOutput(draft: ReducerState, snapshot: LiveOutput) {
       turn.thinking.finishedAt = finishedAt ?? null;
       turn.thinking.live = finishedAt == null;
       turn.thinking.action = '';
-    } else if (turn.thinking && (snapshot.text || turn.reply.preview)) {
-      // 旧服务端没有计时元数据：仍能判断正文已经开始，但不伪造思考时长。
-      turn.thinking.live = false;
     }
     draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
   }
@@ -639,83 +609,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       break;
     }
 
-    case 'assistant.preview': {
-      // 请求重试或输出被判为逐行复读：上一次尝试的片段作废，既不进正文也不进活动流。
-      if (event.payload?.reset) {
-        const previous = openTurn(draft);
-        if (previous && !previous.hasNativeBlocks) {
-          previous.reply.preview = '';
-          draft.liveOutputTokens = estimateTokens(previous.reply.text || '');
-        }
-        break;
-      }
-      // 预览只是「模型还在吐字」，落库的 assistant.delta 才是正文：两段不能都往正文里接。
-      const turn = ensureTurn(draft, event.runId);
-      if (turn.hasNativeBlocks) break;
-      turn.reply.preview = (turn.reply.preview || '') + (event.payload?.text || '');
-      turn.reply.live = true;
-      draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
-      if (event.payload?.text) settleThinking(turn, event);
-      record(draft, event, { kind: 'run', tone: 'text', status: '增量', title: null, detail: preview(event.payload?.text || '', 160) });
-      break;
-    }
-
-    case 'assistant.delta': {
-      const turn = ensureTurn(draft, event.runId);
-      if (turn.hasNativeBlocks) {
-        if (turn.thinking) turn.thinking.preview = '';
-        thread.previewId = ''; thread.previewOffset = 0;
-        settleThinking(turn, event);
-        break;
-      }
-      turn.reply.text += event.payload?.text || '';
-      turn.replySequence = event.sequence;
-      if (turn.thinking) turn.thinking.preview = '';
-      thread.previewId = ''; thread.previewOffset = 0;
-      turn.reply.preview = '';
-      turn.reply.live = true;
-      draft.liveOutputTokens = estimateTokens(turn.reply.text);
-      settleThinking(turn, event);
-      record(draft, event, { kind: 'run', tone: 'text', status: '增量', title: null, detail: preview(event.payload?.text || '', 160) });
-      break;
-    }
-
-    case 'assistant.reasoning': {
-      const turn = openTurn(draft);
-      if (turn?.hasNativeBlocks) break;
-      if (event.payload?.reset) {
-        if (turn) replaceReasoning(turn, '');
-        break;
-      }
-      const activeTurn = turn || ensureTurn(draft, event.runId);
-      if (activeTurn.hasNativeBlocks) break;
-      const text = event.payload?.text || '';
-      if (!text) break;
-      if (!activeTurn.thinking) {
-        activeTurn.thinking = { text: '', live: true, action: '', startedAt: eventTimestamp(event), finishedAt: null };
-      }
-      activeTurn.thinking.live = true;
-      activeTurn.thinking.finishedAt = null;
-      activeTurn.thinking.action = '';
-      activeTurn.thinking.text += text;
-      activeTurn.thinking.preview = (activeTurn.thinking.preview || '') + text;
-      break;
-    }
-
     case 'tool.started': {
       const turn = ensureTurn(draft, event.runId);
-      // 调工具前那句还在往外吐的「我先去看…」保留为只增不删的过程说明（append-only），
-      // 不再清空后塞进折叠思考块，避免气泡凭空消失引发整页高度塌陷。
-      if (!turn.hasNativeBlocks) {
-        const commentary = `${turn.reply.text || ''}${turn.reply.preview || ''}`.trim();
-        if (turn.reply.live && commentary) {
-          turn.commentaries ??= [];
-          if (turn.commentaries[turn.commentaries.length - 1] !== commentary) {
-            turn.commentaries.push(commentary);
-          }
-          turn.reply = { text: '', preview: '', live: false, needsBreak: true, breakReason: '', committed: turn.reply.committed };
-        }
-      }
       // 思考块的摘要行显示「思考中 12 秒 · 执行命令」这种当前动作
       if (turn.thinking && turn.thinking.live) {
         turn.thinking.action = toolLabel(event.payload?.name);
@@ -1122,7 +1017,7 @@ function mergeSplitTurn(older: TurnRow, newer: TurnRow, keepKey: string): TurnRo
     agents: { ...(older.agents || {}), ...(newer.agents || {}) },
     requests: requests.length ? requests : undefined
   };
-  if (merged.hasNativeBlocks) syncDerivedTurnFields(merged);
+  if (merged.blocks?.length) syncDerivedTurnFields(merged);
   return merged;
 }
 

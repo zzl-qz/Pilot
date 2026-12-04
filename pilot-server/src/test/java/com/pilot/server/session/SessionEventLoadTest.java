@@ -28,7 +28,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.SessionStatus;
@@ -65,7 +66,9 @@ class SessionEventLoadTest {
         for (int clients : new int[] {1, 10, 50}) {
             String id = sessions.createSession("性能测量").id();
             for (int i = 0; i < 100000; i++) {
-                repository.append(id, "r", Instant.EPOCH, new AssistantDelta("x".repeat(64)), SessionStatus.COMPLETED);
+                repository.append(id, "r", Instant.EPOCH,
+                    AssistantBlockEvent.settledText("r:0:" + i, i, 1, "x".repeat(64), AssistantBlockPhase.FINAL),
+                    SessionStatus.COMPLETED);
             }
             var connected = new CountDownLatch(clients);
             var futures = new ArrayList<Future<Result>>();
@@ -83,7 +86,8 @@ class SessionEventLoadTest {
                 double[] publishes = new double[100];
                 for (int i = 0; i < 100; i++) {
                     long start = System.nanoTime();
-                    sessions.publish(id, "r", new AssistantDelta("live"));
+                    sessions.publish(id, "r",
+                        AssistantBlockEvent.settledText("r:1:" + i, i, 1, "live", AssistantBlockPhase.FINAL));
                     publishes[i] = (System.nanoTime() - start) / 1e6;
                 }
                 var results = new ArrayList<Result>();
@@ -139,7 +143,7 @@ class SessionEventLoadTest {
 
     private Result read(String id, CountDownLatch connected, long began) throws Exception {
         var connection = (HttpURLConnection)URI
-            .create("http://127.0.0.1:" + port + "/api/sessions/" + id + "/events?after=0&protocol=2").toURL()
+            .create("http://127.0.0.1:" + port + "/api/sessions/" + id + "/events?after=0").toURL()
             .openConnection();
         connection.setReadTimeout(125000);
         connection.setConnectTimeout(10000);

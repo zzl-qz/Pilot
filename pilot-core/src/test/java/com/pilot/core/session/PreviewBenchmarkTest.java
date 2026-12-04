@@ -13,7 +13,7 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
-import com.pilot.core.event.AssistantPreview;
+import com.pilot.core.event.AssistantBlockPreview;
 
 @EnabledIfSystemProperty(named = "pilot.events.benchmark", matches = "true")
 class PreviewBenchmarkTest {
@@ -28,10 +28,10 @@ class PreviewBenchmarkTest {
                 String run = service.sendMessage(id, "开始").runId();
                 var parts = new CopyOnWriteArrayList<String>();
                 long began = System.nanoTime();
-                try (var sub =
-                    service.subscribe(id, 1, event -> parts.add(((AssistantPreview)event.payload()).text()))) {
+                try (var sub = service.subscribe(id, 1,
+                    event -> parts.add(((AssistantBlockPreview)event.payload()).delta()))) {
                     for (int i = 0; i < 1000; i++) {
-                        service.preview(id, run, new AssistantPreview("中🙂"));
+                        service.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:0", 0, i + 1, "中🙂", null));
                     }
                     long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
                     while (parts.stream().mapToInt(String::length).sum() < 3000 && System.nanoTime() < deadline) {

@@ -17,7 +17,6 @@ import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockEvent;
-import com.pilot.core.event.AssistantDelta;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
@@ -43,7 +42,7 @@ class AssistantBlockServerAdversarialTest {
     Path tempDir;
 
     @Test
-    void sqliteFtsDeduplicatesWhenDeltaArrivesBeforeBlockAndPrunesSupersededOrAbortedBlocks() {
+    void sqliteFtsPrunesSupersededAndAbortedBlocksAndRejectsStaleRevision() {
         SqliteStore store = new SqliteStore(tempDir.resolve("fts-adv.db"));
         ObjectMapper mapper = new ObjectMapper();
         EventCodec codec = new EventCodec(mapper);
@@ -56,13 +55,11 @@ class AssistantBlockServerAdversarialTest {
             String sessionId = sessions.createSession("FTS对抗").id();
             String runId = sessions.sendMessage(sessionId, "触发对抗搜索").runId();
 
-            // 攻击 1：assistant.delta 先于 assistant.block 写入（乱序双写）
-            sessions.publish(sessionId, runId, new AssistantDelta("唯一锚点文本_ALPHA_999"));
             sessions.publish(sessionId, runId,
                 AssistantBlockEvent.settledText(runId + ":0:0", 0, 2, "唯一锚点文本_ALPHA_999", AssistantBlockPhase.FINAL));
 
             var hits = library.search("唯一锚点文本_ALPHA_999", sessionId, false, 0);
-            assertEquals(1, hits.items().size(), "delta 先于 block 入库时 FTS5 不得产生重复命中");
+            assertEquals(1, hits.items().size(), "settled 块入库后 FTS5 应精准命中一次");
             assertEquals(runId + ":0:0", hits.items().getFirst().blockId());
 
             // 攻击 2：同一 blockId 被更高 revision 更新，旧文本不得残留命中
@@ -97,7 +94,6 @@ class AssistantBlockServerAdversarialTest {
             String sessionId = sessions.createSession("内存搜索对抗").id();
             String runId = sessions.sendMessage(sessionId, "查询内存模式").runId();
 
-            sessions.publish(sessionId, runId, new AssistantDelta("内存去重词_MEM_111"));
             sessions.publish(sessionId, runId,
                 AssistantBlockEvent.settledText(runId + ":0:0", 0, 2, "内存去重词_MEM_111", AssistantBlockPhase.FINAL));
             assertEquals(1, library.search("内存去重词_MEM_111", sessionId, false, 0).items().size());
@@ -162,21 +158,21 @@ class AssistantBlockServerAdversarialTest {
     }
 
     @Test
-    void mixedEraSessionExportPreservesLegacyRunsInterleavedBlocksAndRedactsSecrets() {
+    void sessionExportPreservesInterleavedBlocksSkipsSubagentToolsAndRedactsSecrets() {
         SqliteStore store = new SqliteStore(tempDir.resolve("export-adv.db"));
         ObjectMapper mapper = new ObjectMapper();
         JdbcSessionRepository repo = new JdbcSessionRepository(store, new EventCodec(mapper));
         try (SessionService sessions =
             new SessionService(Clock.systemUTC(), repo, EventStreamLimits.defaults(), PreviewLimits.defaults())) {
-            var session = sessions.createSession("混合时代导出");
+            var session = sessions.createSession("块导出对抗");
             String sid = session.id();
 
-            // 第 1 轮：升级前旧轮次（只有 assistant.delta，没有任何 assistant.block）
-            String run1 = sessions.sendMessage(sid, "旧轮提问").runId();
-            sessions.publish(sid, run1, new AssistantDelta("旧轮历史答复_LEGACY_RUN1"));
+            String run1 = sessions.sendMessage(sid, "首轮提问").runId();
+            sessions.publish(sid, run1,
+                AssistantBlockEvent.settledText(run1 + ":0:0", 0, 1, "首轮答复_RUN1", AssistantBlockPhase.FINAL));
             sessions.publish(sid, run1, new RunCompleted("done1", List.of(), List.of()));
 
-            // 第 2 轮：升级后块轮次（含过程说明、主工具、子代理工具、作废草稿和敏感密钥）
+            // 第 2 轮：含过程说明、主工具、子代理工具、作废草稿和敏感密钥
             String run2 = sessions.sendMessage(sid, "新轮提问").runId();
             sessions.publish(sid, run2,
                 AssistantBlockEvent.settledText(run2 + ":0:0", 0, 1, "先检查配置。", AssistantBlockPhase.COMMENTARY));
@@ -189,20 +185,13 @@ class AssistantBlockServerAdversarialTest {
                 "新轮结论，密钥 sk-proj-abcdef1234567890 不应泄露。", AssistantBlockPhase.FINAL));
             sessions.publish(sid, run2, new RunCompleted("done2", List.of(), List.of()));
 
-            // 第 3 轮：灰度关闭开关后的旧模式轮次
-            String run3 = sessions.sendMessage(sid, "回退轮提问").runId();
-            sessions.publish(sid, run3, new ToolStarted("c3", "grep", "needle"));
-            sessions.publish(sid, run3, new ToolCompleted("c3", "matched", 3));
-            sessions.publish(sid, run3, new AssistantDelta("回退轮答复_LEGACY_RUN3"));
-
-            String md = SessionExport.markdown(session, List.of(), sessions.events(sid), Instant.now());
-            assertTrue(md.contains("旧轮历史答复_LEGACY_RUN1"), "混合会话导出不得丢失升级前的旧轮次正文");
+            String md = SessionExport.markdown(session, sessions.events(sid), Instant.now());
+            assertTrue(md.contains("首轮答复_RUN1"), "应保留首轮正文");
             assertTrue(md.contains("先检查配置。"), "应保留块轮次过程说明");
             assertTrue(md.contains("> 工具调用：read_file config.yml"), "应保留主工具调用摘要");
             assertFalse(md.contains("sub_tool"), "主对话导出应跳过子智能体内部工具以与前端一致");
             assertTrue(md.contains("新轮结论"), "应保留块轮次最终结论");
             assertFalse(md.contains("sk-proj-abcdef1234567890"), "导出必须脱敏密钥");
-            assertTrue(md.contains("回退轮答复_LEGACY_RUN3"), "灰度关闭后的旧模式轮次也不得丢失");
         }
     }
 

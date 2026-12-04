@@ -51,14 +51,14 @@ test('调工具前流式叙述保持 append-only 存入 turn.commentaries，绝�
   const draft = makeDraft();
   const events = [
     { sequence: 1, type: 'run.started', runId: 'r1', payload: { input: '检查代码' } },
-    { sequence: 2, type: 'assistant.reasoning', runId: 'r1', payload: { text: '先思考方案' } },
-    { sequence: 3, type: 'assistant.delta', runId: 'r1', payload: { text: '我先读取配置文件确认端口。' } },
+    { sequence: 2, type: 'assistant.block', runId: 'r1', payload: { blockId: 'r1:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: '先思考方案' } },
+    { sequence: 3, type: 'assistant.block', runId: 'r1', payload: { blockId: 'r1:0:1', ordinal: 1, kind: 'text', phase: 'commentary', revision: 1, settled: true, text: '我先读取配置文件确认端口。' } },
     { sequence: 4, type: 'tool.started', runId: 'r1', payload: { callId: 'c1', name: 'read_file', arguments: '{}' } },
     { sequence: 5, type: 'tool.completed', runId: 'r1', payload: { callId: 'c1', resultSummary: 'ok' } },
-    { sequence: 6, type: 'assistant.delta', runId: 'r1', payload: { text: '接下来检查服务端测试。' } },
+    { sequence: 6, type: 'assistant.block', runId: 'r1', payload: { blockId: 'r1:0:2', ordinal: 2, kind: 'text', phase: 'commentary', revision: 1, settled: true, text: '接下来检查服务端测试。' } },
     { sequence: 7, type: 'tool.started', runId: 'r1', payload: { callId: 'c2', name: 'run_command', arguments: '{}' } },
     { sequence: 8, type: 'tool.completed', runId: 'r1', payload: { callId: 'c2', resultSummary: 'pass' } },
-    { sequence: 9, type: 'assistant.delta', runId: 'r1', payload: { text: '全部检查完成。' } },
+    { sequence: 9, type: 'assistant.block', runId: 'r1', payload: { blockId: 'r1:0:3', ordinal: 3, kind: 'text', phase: 'final', revision: 1, settled: true, text: '全部检查完成。' } },
     { sequence: 10, type: 'run.completed', runId: 'r1', payload: { summary: 'ok' } },
   ];
   for (const event of events) applyEvent(draft, event, { live: true });
@@ -79,7 +79,7 @@ test('跨分页截断的同一 Turn 在向上/向下翻页时自动无缝合并�
   const newerEvents = [
     { sequence: 4, type: 'tool.started', runId: 'r1', payload: { callId: 'c2', name: 'edit_file', arguments: '{}' } },
     { sequence: 5, type: 'tool.completed', runId: 'r1', payload: { callId: 'c2', resultSummary: 'done2' } },
-    { sequence: 6, type: 'assistant.delta', runId: 'r1', payload: { text: '最终答复' } },
+    { sequence: 6, type: 'assistant.block', runId: 'r1', payload: { blockId: 'r1:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '最终答复' } },
     { sequence: 7, type: 'run.completed', runId: 'r1', payload: { summary: 'done' } },
   ];
 
@@ -117,7 +117,7 @@ test('loadHistory 附带 alignTurns + includeRunChanges 同步水合文件变动
       return {
         events: [
           { sequence: 10, type: 'run.started', runId: 'run_old', payload: { input: '历史锚点问题' } },
-          { sequence: 11, type: 'assistant.delta', runId: 'run_old', payload: { text: '历史锚点回答' } },
+          { sequence: 11, type: 'assistant.block', runId: 'run_old', payload: { blockId: 'run_old:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '历史锚点回答' } },
           { sequence: 12, type: 'run.completed', runId: 'run_old', payload: { summary: 'ok', changedFiles: ['a.ts'] } },
         ],
         hasMore: true,
@@ -139,7 +139,7 @@ test('loadHistory 附带 alignTurns + includeRunChanges 同步水合文件变动
     return {
       events: [
         { sequence: 98, type: 'run.started', runId: 'run_new', payload: { input: '最新问题' } },
-        { sequence: 99, type: 'assistant.delta', runId: 'run_new', payload: { text: '最新回答' } },
+        { sequence: 99, type: 'assistant.block', runId: 'run_new', payload: { blockId: 'run_new:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '最新回答' } },
         { sequence: 100, type: 'run.completed', runId: 'run_new', payload: { summary: 'ok', changedFiles: ['b.ts'] } },
       ],
       hasMore: true,
@@ -228,7 +228,7 @@ test('会话切换：冷切显示 sessionLoading 骨架且并发拉取，回切�
     return {
       events: [
         { sequence: 1, type: 'run.started', runId: `run_${id}`, payload: { input: `来自 ${id}` } },
-        { sequence: 2, type: 'assistant.delta', runId: `run_${id}`, payload: { text: `回复 ${id}` } },
+        { sequence: 2, type: 'assistant.block', runId: `run_${id}`, payload: { blockId: `run_${id}:0:0`, ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: `回复 ${id}` } },
         { sequence: 3, type: 'run.completed', runId: `run_${id}`, payload: { summary: 'ok' } },
       ],
       hasMore: false,
@@ -246,7 +246,7 @@ test('会话切换：冷切显示 sessionLoading 骨架且并发拉取，回切�
 
   const initialDraft = makeDraft([
     { sequence: 1, type: 'run.started', runId: 'run_a', payload: { input: '会话 A 问题' } },
-    { sequence: 2, type: 'assistant.delta', runId: 'run_a', payload: { text: '会话 A 回复' } },
+    { sequence: 2, type: 'assistant.block', runId: 'run_a', payload: { blockId: 'run_a:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '会话 A 回复' } },
     { sequence: 3, type: 'run.completed', runId: 'run_a', payload: { summary: 'ok' } },
   ]);
 

@@ -37,7 +37,7 @@ api.event=async(_id,sequence,revision)=>{
 };
 useStore.setState({init:async()=>{},sessionId:'scroll-test',sessionTitle:'检查长回复和更早的问题',workspace:'/workspace/pilot',thread:initialThread(),projects:[]});
 window.send=(type,payload={},runId='latest')=>{const event={type,payload,runId,sessionId:'scroll-test',sequence:events.length+1,timestamp:Date.now()};events.push(event);useStore.setState(draft=>applyEvent(draft,event,{live:true}));};
-send('run.started',{input:'之前的第一个问题'},'old');send('assistant.delta',{text:'之前的回答仍可查看。'},'old');send('run.completed',{summary:'之前的回答仍可查看。'},'old');
+send('run.started',{input:'之前的第一个问题'},'old');send('assistant.block',{blockId:'old:0:0',ordinal:0,kind:'text',phase:'final',revision:1,settled:true,text:'之前的回答仍可查看。'},'old');send('run.completed',{summary:'之前的回答仍可查看。'},'old');
 if(mode==='heavy'){
   send('run.started',{input:'很多操作的旧问题'},'run_old_tools');
   for(let i=0;i<30;i++){
@@ -52,13 +52,13 @@ if(mode==='heavy'){
       {path:'binary.png',countsKnown:false,note:'文件是二进制',diff:''}]};
   };
   for(let i=0;i<79;i++)send('execution.updated');
-  send('assistant.delta',{text:('最新回复\\n\\n').repeat(180)});
+  send('assistant.block',{blockId:'latest:0:0',ordinal:0,kind:'text',phase:'final',revision:1,settled:true,text:('最新回复\\n\\n').repeat(180)});
   await useStore.getState().loadHistory();
 }
 if(mode==='long'){
   send('run.started',{input:'当前的长回复问题'});
   send('plan.updated',{plan:[{step:'检查长回复的滚动位置',status:'completed'},{step:'核对回到底部按钮的停靠位置',status:'in_progress'},{step:'回归三种宽度与侧栏变化',status:'pending'}]});
-  for(let i=0;i<330;i++)send('assistant.delta',{text:i%10===0?'\\n\\n第'+(i/10+1)+'段：检查长回复、事件窗口和历史消息。':'保留完整问答。'});
+  for(let i=0;i<330;i++)send('assistant.block',{blockId:'latest:0:'+i,ordinal:i,kind:'text',phase:'final',revision:1,settled:true,text:i%10===0?'\\n\\n第'+(i/10+1)+'段：检查长回复、事件窗口和历史消息。':'保留完整问答。'});
   send('run.completed',{summary:'完整结论。'.repeat(70)});
 }else if(mode!=='heavy'){
   // 连续多页没有可见行；缓冲插入不改变 rows.length，也必须继续取下一页。
@@ -118,7 +118,7 @@ async function run(page, name, { screenshots = true } = {}) {
   await page.waitForFunction(before=>document.querySelector('.thread').scrollTop<before-200,before);
   await page.waitForTimeout(250);
   const reading=await page.locator('.thread').evaluate(el=>el.scrollTop);
-  await page.evaluate(()=>send('assistant.delta',{text:'\\n继续输出。'.repeat(80)}));
+  await page.evaluate(()=>send('assistant.block',{blockId:'latest:0:999',ordinal:999,kind:'text',phase:'final',revision:1,settled:true,text:'\\n继续输出。'.repeat(80)}));
   await page.waitForTimeout(200);
   const after=await page.locator('.thread').evaluate(el=>el.scrollTop);
   assert.ok(Math.abs(after-reading)<3,'向上阅读不被新增内容拉回底部: '+reading+' → '+after);

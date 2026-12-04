@@ -19,10 +19,11 @@ import java.util.stream.LongStream;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.ApprovalDecision;
 import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
@@ -30,6 +31,10 @@ import com.pilot.core.event.RunFailed;
 
 class SessionServiceTest {
     private static final Instant NOW = Instant.parse("2026-10-25T10:00:00Z");
+
+    private static AssistantBlockEvent textBlock(int seq, String text) {
+        return AssistantBlockEvent.settledText("r:0:" + seq, seq, 1, text, AssistantBlockPhase.FINAL);
+    }
 
     private final SessionService sessions = new SessionService(Clock.fixed(NOW, ZoneOffset.UTC));
 
@@ -57,7 +62,7 @@ class SessionServiceTest {
     void sequencesIncreaseWithinSession() {
         Session session = sessions.createSession("演示会话");
         Run first = sessions.sendMessage(session.id(), "第一条");
-        sessions.publish(session.id(), first.runId(), new AssistantDelta("a"));
+        sessions.publish(session.id(), first.runId(), textBlock(0, "a"));
         Run second = sessions.sendMessage(session.id(), "第二条");
 
         List<EventEnvelope> events = sessions.events(session.id());
@@ -124,14 +129,14 @@ class SessionServiceTest {
         List<EventEnvelope> received = new CopyOnWriteArrayList<>();
 
         EventSubscription subscription = sessions.subscribe(session.id(), 0, received::add);
-        sessions.publish(session.id(), run.runId(), new AssistantDelta("世界"));
+        sessions.publish(session.id(), run.runId(), textBlock(0, "世界"));
 
         // 投递是异步的（慢客户端不能拖住发布线程），这里等它追上
         awaitSize(received, 2);
         assertEquals(List.of(1L, 2L), received.stream().map(EventEnvelope::sequence).toList());
 
         subscription.close();
-        sessions.publish(session.id(), run.runId(), new AssistantDelta("离线"));
+        sessions.publish(session.id(), run.runId(), textBlock(1, "离线"));
 
         assertEquals(2, received.size());
     }
@@ -210,7 +215,7 @@ class SessionServiceTest {
             });
             assertTrue(closing.await(2, TimeUnit.SECONDS));
             Assertions.assertTimeoutPreemptively(Duration.ofSeconds(2),
-                () -> sessions.publish(session.id(), run.runId(), new AssistantDelta("继续")));
+                () -> sessions.publish(session.id(), run.runId(), textBlock(0, "继续")));
             assertEquals(0, sessions.subscriberCount());
         } finally {
             release.countDown();
@@ -278,7 +283,7 @@ class SessionServiceTest {
         })) {
             assertTrue(entered.await(2, TimeUnit.SECONDS));
             Assertions.assertTimeoutPreemptively(Duration.ofSeconds(2),
-                () -> sessions.publish(id, run.runId(), new AssistantDelta("第二条")));
+                () -> sessions.publish(id, run.runId(), textBlock(0, "第二条")));
             try (var second = sessions.subscribe(id, 0, fast::add)) {
                 awaitSize(fast, 2);
                 assertEquals(List.of(1L, 2L), fast.stream().map(EventEnvelope::sequence).toList());
@@ -320,13 +325,13 @@ class SessionServiceTest {
         var service = new SessionService(Clock.systemUTC(), repository);
         String id = service.createSession("分页").id();
         for (int i = 0; i < 800; i++) {
-            service.publish(id, "run", new AssistantDelta("字"));
+            service.publish(id, "run", textBlock(i, "字"));
         }
         List<EventEnvelope> received = new CopyOnWriteArrayList<>();
         try (var subscription = service.subscribe(id, 0, received::add)) {
             assertTrue(reading.await(2, TimeUnit.SECONDS));
             for (int i = 0; i < 100; i++) {
-                service.publish(id, "run", new AssistantDelta("新"));
+                service.publish(id, "run", textBlock(800 + i, "新"));
             }
             release.countDown();
             awaitSize(received, 900);

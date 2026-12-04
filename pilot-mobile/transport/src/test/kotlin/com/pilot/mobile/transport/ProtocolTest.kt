@@ -60,7 +60,7 @@ class ProtocolTest {
     @Test fun `SSE 支持中文跨字节分片多行和心跳`() {
         val events = mutableListOf<String>()
         val decoder = SseDecoder { events += it.text("text") }
-        val raw = ":ping\r\n\r\nevent: assistant.delta\r\ndata: {\"text\":\r\ndata: \"中文回复\"}\r\n\r\n".toByteArray()
+        val raw = ":ping\r\n\r\nevent: assistant.block\r\ndata: {\"text\":\r\ndata: \"中文回复\"}\r\n\r\n".toByteArray()
         raw.forEach { decoder.feed(byteArrayOf(it)) }
         assertEquals(listOf("中文回复"), events)
         assertFailsWith<IllegalArgumentException> { decoder.feed(ByteArray(Protocol.MAX_FRAME + 1) { 65 }) }
@@ -69,14 +69,14 @@ class ProtocolTest {
         val transcript = Conversation()
         fun event(seq: Int, type: String, payload: String) = Protocol.json.parseToJsonElement("""{"sequence":$seq,"type":"$type","runId":"r1","payload":$payload}""").jsonObject
         transcript.accept(event(1, "run.started", """{"input":"检查代码"}"""))
-        transcript.accept(event(2, "assistant.preview", """{"text":"我正在"}"""))
+        transcript.accept(event(2, "assistant.block.preview", """{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":1,"delta":"我正在"}"""))
         assertEquals(1, transcript.cursor)
         // 请求重试或输出被判为复读：旧预览作废，不能和重试后的内容拼成两段。
-        transcript.accept(event(2, "assistant.preview", """{"reset":true}"""))
+        transcript.accept(event(2, "assistant.block.preview", """{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":2,"reset":true}"""))
         assertEquals(1, transcript.snapshot().size)
-        transcript.accept(event(2, "assistant.preview", """{"text":"我正在"}"""))
-        transcript.accept(event(2, "assistant.delta", """{"text":"我正在检查。"}"""))
-        transcript.accept(event(2, "assistant.delta", """{"text":"我正在检查。"}"""))
+        transcript.accept(event(2, "assistant.block.preview", """{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":3,"delta":"我正在"}"""))
+        transcript.accept(event(2, "assistant.block", """{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":4,"text":"我正在检查。","settled":true,"phase":"final"}"""))
+        transcript.accept(event(2, "assistant.block", """{"blockId":"r1:0:0","ordinal":0,"kind":"text","revision":4,"text":"我正在检查。","settled":true,"phase":"final"}"""))
         assertEquals(2, transcript.snapshot().size)
         assertEquals("我正在检查。", transcript.snapshot().last().text)
         transcript.accept(event(3, "run.completed", "{}"))
@@ -84,12 +84,12 @@ class ProtocolTest {
     }
     @Test fun `长历史分页可扩展行数但字符内存保持有界`() {
         val transcript = Conversation(6000)
-        for (sequence in 1..500) transcript.accept(Protocol.json.parseToJsonElement("""{"sequence":$sequence,"type":"assistant.delta","payload":{"text":"历史 $sequence"}}""").jsonObject)
+        for (sequence in 1..500) transcript.accept(Protocol.json.parseToJsonElement("""{"sequence":$sequence,"type":"assistant.block","runId":"r1","payload":{"blockId":"r1:0:$sequence","ordinal":$sequence,"kind":"text","revision":1,"text":"历史 $sequence","settled":true,"phase":"final"}}""").jsonObject)
         assertEquals(500, transcript.snapshot().size)
         val body = "x".repeat(128_001)
-        for (sequence in 501..600) transcript.accept(Protocol.json.parseToJsonElement("""{"sequence":$sequence,"type":"assistant.delta","payload":{"text":"$body"}}""").jsonObject)
+        for (sequence in 501..600) transcript.accept(Protocol.json.parseToJsonElement("""{"sequence":$sequence,"type":"assistant.block","runId":"r1","payload":{"blockId":"r1:0:$sequence","ordinal":$sequence,"kind":"text","revision":1,"text":"$body","settled":true,"phase":"final"}}""").jsonObject)
         assertTrue(transcript.snapshot().sumOf { it.text.length } <= 4_000_000)
-        assertTrue(transcript.snapshot().last().text.contains("完整内容请在电脑端查看"))
+        assertTrue(transcript.snapshot().last().text.contains("x".repeat(1000)))
         assertEquals(600, transcript.cursor)
     }
 
@@ -112,30 +112,31 @@ class ProtocolTest {
         val transcript = Conversation(); transcript.historyVersion(0)
         fun accept(value: String) = transcript.accept(Protocol.json.parseToJsonElement(value).jsonObject)
         accept("""{"sequence":1,"type":"run.started","runId":"r","payload":{"input":"任务"}}""")
-        accept("""{"sequence":1,"type":"assistant.preview","runId":"r","payload":{"text":"旧"}}""")
-        accept("""{"type":"stream.preview","payload":{"historyRevision":0,"baseSequence":1,"runId":"r","previewId":"p","previewOffset":2,"text":"头","reasoning":"思考","complete":true}}""")
-        val live = """{"sequence":1,"type":"assistant.preview","runId":"r","previewId":"p","previewOffset":3,"payload":{"text":"尾"}}"""
+        accept("""{"sequence":1,"type":"assistant.block.preview","runId":"r","payload":{"blockId":"r:0:1","ordinal":1,"kind":"text","revision":1,"delta":"旧"}}""")
+        accept("""{"type":"stream.preview","payload":{"historyRevision":0,"baseSequence":1,"runId":"r","previewId":"p","previewOffset":2,"complete":true,"blocks":[{"blockId":"r:0:0","ordinal":0,"kind":"reasoning","revision":1,"settled":false,"text":"思考"},{"blockId":"r:0:1","ordinal":1,"kind":"text","revision":2,"settled":false,"text":"头"}]}}""")
+        val live = """{"sequence":1,"type":"assistant.block.preview","runId":"r","previewId":"p","previewOffset":3,"payload":{"blockId":"r:0:1","ordinal":1,"kind":"text","revision":3,"delta":"尾"}}"""
         accept(live); accept(live)
         assertEquals("头尾", transcript.snapshot().last().text)
         assertEquals("思考", transcript.snapshot().first { it.role == "thinking" }.text)
         assertEquals(1, transcript.cursor)
-        accept("""{"sequence":2,"type":"assistant.delta","runId":"r","payload":{"text":"头尾"}}""")
-        assertEquals(2, transcript.snapshot().size)
+        accept("""{"sequence":2,"type":"assistant.block","runId":"r","payload":{"blockId":"r:0:1","ordinal":1,"kind":"text","revision":4,"text":"头尾","settled":true,"phase":"final"}}""")
+        assertEquals(3, transcript.snapshot().size)
         assertFailsWith<IllegalArgumentException> { accept("""{"type":"stream.preview","payload":{"historyRevision":0,"baseSequence":1}}""") }
     }
 
-    @Test fun `思考和工具结果留在手机上，正文出来后思考收起`() {
+    @Test fun `思考和工具块按序呈现在手机上`() {
         val transcript = Conversation()
         fun accept(value: String) = transcript.accept(Protocol.json.parseToJsonElement(value).jsonObject)
         accept("""{"sequence":1,"type":"run.started","runId":"r","payload":{"input":"改文件"}}""")
-        accept("""{"type":"assistant.reasoning","payload":{"text":"先看入口"}}""")
+        accept("""{"sequence":1,"type":"assistant.block.preview","runId":"r","payload":{"blockId":"r:0:0","ordinal":0,"kind":"reasoning","revision":1,"delta":"先看入口"}}""")
         assertEquals("先看入口", transcript.snapshot().last { it.role == "thinking" }.text)
-        accept("""{"sequence":2,"type":"tool.started","payload":{"name":"read_file","summary":"src/App.java"}}""")
-        accept("""{"sequence":3,"type":"tool.completed","payload":{"resultSummary":"读到 main 方法"}}""")
+        accept("""{"sequence":2,"type":"assistant.block","runId":"r","payload":{"blockId":"r:0:0","ordinal":0,"kind":"reasoning","revision":2,"text":"先看入口","settled":true}}""")
+        accept("""{"sequence":3,"type":"assistant.block.preview","runId":"r","payload":{"blockId":"r:0:1","ordinal":1,"kind":"tool","revision":1,"toolCall":{"callId":"c1","name":"read_file","args":"src/App.java","status":"run"}}}""")
         assertTrue(transcript.snapshot().any { it.role == "activity" && it.text.contains("read_file") })
+        accept("""{"sequence":4,"type":"assistant.block","runId":"r","payload":{"blockId":"r:0:1","ordinal":1,"kind":"tool","revision":2,"settled":true,"toolCall":{"callId":"c1","name":"read_file","args":"src/App.java","status":"ok","body":"读到 main 方法"}}}""")
         assertTrue(transcript.snapshot().any { it.role == "activity" && it.text.contains("读到 main 方法") })
-        accept("""{"sequence":4,"type":"assistant.delta","payload":{"text":"已经看过入口。"}}""")
-        assertTrue(transcript.snapshot().none { it.role == "thinking" })
+        accept("""{"sequence":5,"type":"assistant.block","runId":"r","payload":{"blockId":"r:0:2","ordinal":2,"kind":"text","revision":1,"text":"已经看过入口。","settled":true,"phase":"final"}}""")
+        assertEquals("已经看过入口。", transcript.snapshot().last { it.role == "assistant" }.text)
     }
 
 }

@@ -9,8 +9,6 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
-import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.ExecutionUpdated;
 import com.pilot.core.event.PlanUpdated;
@@ -160,26 +158,10 @@ class EventCodecNewEventsTest {
         assertEquals(event, decoded);
     }
 
-    /** 旧版本曾把「作废预览」写进事件表；历史回放必须能读出来，否则整条会话读不出历史。 */
-    @Test
-    void decodesPersistedPreviewReset() {
-        SessionEvent decoded = codec.decode("assistant.preview", "{\"text\":\"\",\"reset\":true}");
-
-        AssistantPreview preview = assertInstanceOf(AssistantPreview.class, decoded);
-        assertTrue(preview.reset());
-        assertEquals("", preview.text());
-    }
-
-    @Test
-    void decodesPersistedReasoningResetAndLegacyText() {
-        assertEquals(AssistantReasoning.discarded(),
-            codec.decode("assistant.reasoning", "{\"text\":\"\",\"reset\":true}"));
-        assertEquals(new AssistantReasoning("旧推理片段"), codec.decode("assistant.reasoning", "{\"text\":\"旧推理片段\"}"));
-    }
-
     @Test
     void skipsUnknownHistoricalEventTypes() {
         assertEquals(null, codec.decode("user.message", "{\"text\":\"legacy\"}"));
+        assertEquals(null, codec.decode("assistant.delta", "{\"text\":\"legacy\"}"));
         assertEquals(null, codec.decode("future.event", "{}"));
     }
 

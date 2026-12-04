@@ -304,7 +304,6 @@ export interface ApiResults {
   bookmarks: S.MessageLibraryBookmark[];
   saveBookmark: S.MessageLibraryBookmark;
   deleteBookmark: null;
-  importBookmarks: S.MessageLibraryImportResult;
   notes: S.SessionNotesNote[];
   searchNotes: S.ProjectNotesControllerResult;
   createNote: S.SessionNotesNote;

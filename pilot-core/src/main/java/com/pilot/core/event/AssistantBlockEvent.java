@@ -2,7 +2,7 @@ package com.pilot.core.event;
 
 import java.util.Objects;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlock;
 import com.pilot.core.block.AssistantBlockKind;
@@ -10,10 +10,11 @@ import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 
 /**
- * 持久化助手块事件（协议 v2）：承载块增量、定稿全文或重试作废审计。
+ * 持久化助手块事件：承载块增量、定稿全文或重试作废审计。
  * 定稿事件（{@code settled=true}）携带完整内容，供搜索、导出、书签和历史回放直接消费。
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@JsonAutoDetect(isGetterVisibility = JsonAutoDetect.Visibility.NONE)
 public record AssistantBlockEvent(String blockId, int ordinal, AssistantBlockKind kind, int revision, String delta,
     String text, AssistantBlockToolCall toolCall, boolean settled, Boolean aborted,
     AssistantBlockPhase phase) implements SessionEvent {
@@ -56,7 +57,6 @@ public record AssistantBlockEvent(String blockId, int ordinal, AssistantBlockKin
             AssistantBlock.PROVENANCE_STREAMED);
     }
 
-    @JsonIgnore
     public boolean isAborted() {
         return Boolean.TRUE.equals(aborted);
     }
@@ -64,10 +64,5 @@ public record AssistantBlockEvent(String blockId, int ordinal, AssistantBlockKin
     @Override
     public EventType type() {
         return EventType.ASSISTANT_BLOCK;
-    }
-
-    @Override
-    public int protocolVersion() {
-        return 2;
     }
 }

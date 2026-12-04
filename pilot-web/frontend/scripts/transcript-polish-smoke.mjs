@@ -86,10 +86,10 @@ window.seedLiveScenario = () => {
   // 先灌入两轮历史以便在 1440x900 下形成充足可滚动高度
   const seedEvents = [
     { sequence: 1, type: 'run.started', runId: 'run_old0', timestamp: new Date(base - 60000).toISOString(), payload: { input: '介绍一下跨平台历史记录和桌面端的兼容策略。' } },
-    { sequence: 2, type: 'assistant.delta', runId: 'run_old0', timestamp: new Date(base - 59000).toISOString(), payload: { text: '跨平台策略覆盖 macOS、Windows 与 Linux 三端：\\n\\n- 快捷键修饰键统一检测平台（macOS 使用 Cmd，Windows/Linux 使用 Ctrl），并隔离输入法组合态与 AltGr。\\n- 剪贴板写入优先调用标准 Clipboard API，不可用时回退安全选中复制并明确提示，绝不静默失败。\\n- 文件路径与外部打开全部通过标准化抽象层处理，不硬编码 macOS 专属路径或命令。' } },
+    { sequence: 2, type: 'assistant.block', runId: 'run_old0', timestamp: new Date(base - 59000).toISOString(), payload: { blockId: 'run_old0:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '跨平台策略覆盖 macOS、Windows 与 Linux 三端：\\n\\n- 快捷键修饰键统一检测平台（macOS 使用 Cmd，Windows/Linux 使用 Ctrl），并隔离输入法组合态与 AltGr。\\n- 剪贴板写入优先调用标准 Clipboard API，不可用时回退安全选中复制并明确提示，绝不静默失败。\\n- 文件路径与外部打开全部通过标准化抽象层处理，不硬编码 macOS 专属路径或命令。' } },
     { sequence: 3, type: 'run.completed', runId: 'run_old0', timestamp: new Date(base - 58000).toISOString(), payload: { summary: '兼容策略说明完成', changedFiles: [] } },
     { sequence: 4, type: 'run.started', runId: 'run_prev', timestamp: new Date(base).toISOString(), payload: { input: '先帮我梳理之前历史查询和流式输出容易抖动的根因。' } },
-    { sequence: 5, type: 'assistant.delta', runId: 'run_prev', timestamp: new Date(base + 500).toISOString(), payload: { text: '已定位到四个主要抖动源：\\n\\n1. 调工具前把已流出的文本抽走塞进折叠思考，导致整段气泡高度瞬间塌陷。\\n2. 流式 Markdown 每次重建尾部代码块 DOM，横向滚动条与选中状态不断重置。\\n3. 底部「回到底部」按钮条件挂载导致 .thread 视口高度反复跳变 40px。\\n4. 历史分页缺少 Turn 边界对齐与批量改动摘要，回看时多次 N+1 二次撑高。' } },
+    { sequence: 5, type: 'assistant.block', runId: 'run_prev', timestamp: new Date(base + 500).toISOString(), payload: { blockId: 'run_prev:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '已定位到四个主要抖动源：\\n\\n1. 调工具前把已流出的文本抽走塞进折叠思考，导致整段气泡高度瞬间塌陷。\\n2. 流式 Markdown 每次重建尾部代码块 DOM，横向滚动条与选中状态不断重置。\\n3. 底部「回到底部」按钮条件挂载导致 .thread 视口高度反复跳变 40px。\\n4. 历史分页缺少 Turn 边界对齐与批量改动摘要，回看时多次 N+1 二次撑高。' } },
     { sequence: 6, type: 'run.completed', runId: 'run_prev', timestamp: new Date(base + 1200).toISOString(), payload: { summary: '根因梳理完成', changedFiles: [] } }
   ];
   useStore.setState(draft => {
@@ -130,8 +130,8 @@ async function verify(page, name) {
   const now = 1760000100000;
   await page.evaluate(ts => {
     dispatchEventIntoStore({ sequence: 101, type: 'run.started', runId: 'run_live', timestamp: new Date(ts).toISOString(), payload: { input: '把流式消息区、排版与历史锚点直达全部做到生产级。' } }, true);
-    dispatchEventIntoStore({ sequence: 102, type: 'assistant.reasoning', runId: 'run_live', timestamp: new Date(ts + 100).toISOString(), payload: { text: '先检查流式 Markdown 渲染器与历史控制器。' } }, true);
-    dispatchEventIntoStore({ sequence: 103, type: 'assistant.delta', runId: 'run_live', timestamp: new Date(ts + 200).toISOString(), payload: { text: '我先读取 `markdown-render.ts` 与 `SessionHistoryController.java`，确认尾块原地修补与 1 跳锚点窗口的契约。' } }, true);
+    dispatchEventIntoStore({ sequence: 102, type: 'assistant.block', runId: 'run_live', timestamp: new Date(ts + 100).toISOString(), payload: { blockId: 'run_live:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: '先检查流式 Markdown 渲染器与历史控制器。' } }, true);
+    dispatchEventIntoStore({ sequence: 103, type: 'assistant.block', runId: 'run_live', timestamp: new Date(ts + 200).toISOString(), payload: { blockId: 'run_live:0:1', ordinal: 1, kind: 'text', phase: 'commentary', revision: 1, settled: true, text: '我先读取 `markdown-render.ts` 与 `SessionHistoryController.java`，确认尾块原地修补与 1 跳锚点窗口的契约。' } }, true);
   }, now);
   await page.waitForFunction(() => document.querySelectorAll('.msg-assistant .bubble-md').length >= 3 && document.querySelectorAll('.msg-assistant .bubble-md')[2].textContent.includes('SessionHistoryController.java'));
   const beforeToolHeight = await page.locator('.thread-column').evaluate(el => el.getBoundingClientRect().height);
@@ -160,9 +160,10 @@ async function verify(page, name) {
   const longLinePrefix = 'export function patchMarkdownBlock(existingNode: HTMLElement, nextBlock: MarkdownBlockRecord, streamingOptions: { smoothDrain: boolean; preserveScrollPosition: boolean }) {';
   await page.evaluate(({ ts, line }) => {
     dispatchEventIntoStore({
-      sequence: 106, type: 'assistant.delta', runId: 'run_live', timestamp: new Date(ts + 600).toISOString(),
+      sequence: 106, type: 'assistant.block.preview', runId: 'run_live', timestamp: new Date(ts + 600).toISOString(),
       payload: {
-        text: '## 核心重构摘要\n\n> 本次升级聚焦运行区零抖动、编辑级排版与大历史直达，不改变外层工作台布局。\n\n| 维度 | 改造前 | 改造后 |\n| --- | --- | --- |\n| 流式代码块 | 整块替换、横向滚动归零 | 原地修补 `<figure>`、0 次重建 |\n| 远距历史跳转 | 逐页拉取 | `around=` 1 跳直达 + 回到最新 |\n\n```ts\n' + line + '\n  const preserved = existingNode.dataset.codeLang === nextBlock.language;'
+        blockId: 'run_live:0:3', ordinal: 3, kind: 'text', phase: 'final', revision: 1,
+        delta: '## 核心重构摘要\n\n> 本次升级聚焦运行区零抖动、编辑级排版与大历史直达，不改变外层工作台布局。\n\n| 维度 | 改造前 | 改造后 |\n| --- | --- | --- |\n| 流式代码块 | 整块替换、横向滚动归零 | 原地修补 `<figure>`、0 次重建 |\n| 远距历史跳转 | 逐页拉取 | `around=` 1 跳直达 + 回到最新 |\n\n```ts\n' + line + '\n  const preserved = existingNode.dataset.codeLang === nextBlock.language;'
       }
     }, true);
   }, { ts: now, line: longLinePrefix });
@@ -193,9 +194,9 @@ async function verify(page, name) {
     '\n}\n```\n\n```diff\n@@ -73,6 +73,7 @@\n-  height: auto;\n+  height: 40px;\n+  min-height: 40px;\n```\n\n全部优化已落地并通过自动化回归测试。'
   ];
   for (let i = 0; i < extraChunks.length; i++) {
-    await page.evaluate(({ seq, ts, chunk }) => {
-      dispatchEventIntoStore({ sequence: seq, type: 'assistant.delta', runId: 'run_live', timestamp: new Date(ts).toISOString(), payload: { text: chunk } }, true);
-    }, { seq: 107 + i, ts: now + 700 + i * 50, chunk: extraChunks[i] });
+    await page.evaluate(({ seq, ts, chunk, rev }) => {
+      dispatchEventIntoStore({ sequence: seq, type: 'assistant.block.preview', runId: 'run_live', timestamp: new Date(ts).toISOString(), payload: { blockId: 'run_live:0:3', ordinal: 3, kind: 'text', phase: 'final', revision: rev, delta: chunk } }, true);
+    }, { seq: 107 + i, ts: now + 700 + i * 50, chunk: extraChunks[i], rev: i + 2 });
     await page.waitForTimeout(35);
   }
   await page.waitForFunction(() => document.body.innerText.includes('全部优化已落地并通过自动化回归测试'));
@@ -299,7 +300,7 @@ async function verify(page, name) {
         return {
           events: [
             { sequence: 11, type: 'run.started', runId: 'run_anchor', payload: { input: '查询很早之前的历史锚点' } },
-            { sequence: 12, type: 'assistant.delta', runId: 'run_anchor', payload: { text: '远距历史锚点定位：已通过 around 参数 1 跳直达目标消息。' } },
+            { sequence: 12, type: 'assistant.block', runId: 'run_anchor', payload: { blockId: 'run_anchor:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '远距历史锚点定位：已通过 around 参数 1 跳直达目标消息。' } },
             { sequence: 13, type: 'run.completed', runId: 'run_anchor', payload: { summary: 'ok' } }
           ],
           hasMore: true,
@@ -312,7 +313,7 @@ async function verify(page, name) {
       return {
         events: [
           { sequence: 110, type: 'run.started', runId: 'run_latest', payload: { input: '回到最新尾页' } },
-          { sequence: 111, type: 'assistant.delta', runId: 'run_latest', payload: { text: '已回到最新对话流。' } },
+          { sequence: 111, type: 'assistant.block', runId: 'run_latest', payload: { blockId: 'run_latest:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '已回到最新对话流。' } },
           { sequence: 112, type: 'run.completed', runId: 'run_latest', payload: { summary: 'ok' } }
         ],
         hasMore: true,
@@ -353,7 +354,7 @@ async function verify(page, name) {
       return {
         events: [
           { sequence: 1, type: 'run.started', runId: 'run_' + id, payload: { input: '来自 ' + id } },
-          { sequence: 2, type: 'assistant.delta', runId: 'run_' + id, payload: { text: '内容 ' + id } },
+          { sequence: 2, type: 'assistant.block', runId: 'run_' + id, payload: { blockId: 'run_' + id + ':0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: '内容 ' + id } },
           { sequence: 3, type: 'run.completed', runId: 'run_' + id, payload: { summary: 'ok' } }
         ],
         hasMore: false,
@@ -388,19 +389,19 @@ async function verify(page, name) {
     for (let t = 5; t <= 10; t++) {
       const rid = 'run_dsh_' + t;
       recentEvents.push({ sequence: seq++, type: 'run.started', runId: rid, timestamp: new Date(baseTs + t * 4000).toISOString(), payload: { input: `第 ${t} 轮：检查自动历史预拉与运行期零抖动。` } });
-      recentEvents.push({ sequence: seq++, type: 'assistant.delta', runId: rid, timestamp: new Date(baseTs + t * 4000 + 200).toISOString(), payload: { text: `第 ${t} 轮回复正文：这是足够高的多行内容，用于在 1440x900 视口中撑开清晰的历史锚点位置。\n\n- 段落 A：校验元素级锚点补偿不受底部流式追加干扰。\n- 段落 B：校验哨兵预加载不出现手动「加载更早消息」按钮。` } });
+      recentEvents.push({ sequence: seq++, type: 'assistant.block', runId: rid, timestamp: new Date(baseTs + t * 4000 + 200).toISOString(), payload: { blockId: rid + ':0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: `第 ${t} 轮回复正文：这是足够高的多行内容，用于在 1440x900 视口中撑开清晰的历史锚点位置。\n\n- 段落 A：校验元素级锚点补偿不受底部流式追加干扰。\n- 段落 B：校验哨兵预加载不出现手动「加载更早消息」按钮。` } });
       recentEvents.push({ sequence: seq++, type: 'run.completed', runId: rid, timestamp: new Date(baseTs + t * 4000 + 600).toISOString(), payload: { summary: 'ok', changedFiles: [] } });
     }
     // 当前正在运行的新一轮（底部持续流式追加）
     recentEvents.push({ sequence: seq++, type: 'run.started', runId: 'run_dsh_live', timestamp: new Date(baseTs + 50000).toISOString(), payload: { input: '正在流式运行中的第 11 轮任务' } });
-    recentEvents.push({ sequence: seq++, type: 'assistant.delta', runId: 'run_dsh_live', timestamp: new Date(baseTs + 50100).toISOString(), payload: { text: '实时输出启动中…\n' } });
+    recentEvents.push({ sequence: seq++, type: 'assistant.block.preview', runId: 'run_dsh_live', timestamp: new Date(baseTs + 50100).toISOString(), payload: { blockId: 'run_dsh_live:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, delta: '实时输出启动中…\n' } });
 
     const olderEvents = [];
     let oseq = 1;
     for (let t = 1; t <= 4; t++) {
       const rid = 'run_dsh_' + t;
       olderEvents.push({ sequence: oseq++, type: 'run.started', runId: rid, timestamp: new Date(baseTs + t * 1000).toISOString(), payload: { input: `更早的第 ${t} 轮提问` } });
-      olderEvents.push({ sequence: oseq++, type: 'assistant.delta', runId: rid, timestamp: new Date(baseTs + t * 1000 + 200).toISOString(), payload: { text: `更早的第 ${t} 轮历史内容。\n\n多行历史段落用于制造大幅高度前置插入，验证视口完全锁定不跳动。` } });
+      olderEvents.push({ sequence: oseq++, type: 'assistant.block', runId: rid, timestamp: new Date(baseTs + t * 1000 + 200).toISOString(), payload: { blockId: rid + ':0:0', ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text: `更早的第 ${t} 轮历史内容。\n\n多行历史段落用于制造大幅高度前置插入，验证视口完全锁定不跳动。` } });
       olderEvents.push({ sequence: oseq++, type: 'run.completed', runId: rid, timestamp: new Date(baseTs + t * 1000 + 500).toISOString(), payload: { summary: 'ok', changedFiles: [] } });
     }
 
@@ -440,13 +441,14 @@ async function verify(page, name) {
   await page.waitForTimeout(80);
   await page.evaluate(() => {
     let liveSeq = 70;
+    let liveRev = 2;
     window.__liveTimer = setInterval(() => {
       dispatchEventIntoStore({
         sequence: liveSeq++,
-        type: 'assistant.delta',
+        type: 'assistant.block.preview',
         runId: 'run_dsh_live',
         timestamp: new Date().toISOString(),
-        payload: { text: '\n\n正在底部并发流式输出的增量段落 #' + liveSeq + '，用于验证前置历史插入免疫底部高度增长。' }
+        payload: { blockId: 'run_dsh_live:0:0', ordinal: 0, kind: 'text', phase: 'final', revision: liveRev++, delta: '\n\n正在底部并发流式输出的增量段落 #' + liveSeq + '，用于验证前置历史插入免疫底部高度增长。' }
       }, true);
     }, 35);
     const thread = document.querySelector('.conversation-thread > .thread');

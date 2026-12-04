@@ -8,7 +8,7 @@ import java.util.stream.Collectors;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
-import com.pilot.core.event.AssistantDelta;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
@@ -179,7 +179,7 @@ public class TaskDiagnosticsService {
             if (event instanceof RunRetrying retrying) {
                 return retrying;
             }
-            if (event instanceof ToolStarted || event instanceof ToolCompleted || event instanceof AssistantDelta
+            if (event instanceof ToolStarted || event instanceof ToolCompleted || event instanceof AssistantBlockEvent
                 || event instanceof RunCompleted || event instanceof RunEnded || event instanceof RunFailed
                 || event instanceof RunCancelled) {
                 return null;

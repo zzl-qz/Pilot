@@ -32,8 +32,6 @@ import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantPreview;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.session.events.SseStreamTransport;
@@ -95,22 +93,26 @@ class SessionEventHttpTest {
         return text.toString();
     }
 
+    private static AssistantBlockEvent textBlock(int seq, String text) {
+        return AssistantBlockEvent.settledText("r:0:" + seq, seq, 1, text, AssistantBlockPhase.FINAL);
+    }
+
     @Test
     void historyAndCursorReplayUseActualHttp() throws Exception {
         String id = sessions.createSession("真实回放").id();
         var run = sessions.sendMessage(id, "你好");
-        sessions.publish(id, run.runId(), new AssistantDelta("世界"));
-        try (Socket all = open("/api/sessions/" + id + "/events?after=0&revision=0&protocol=2")) {
+        sessions.publish(id, run.runId(), textBlock(0, "世界"));
+        try (Socket all = open("/api/sessions/" + id + "/events?after=0&revision=0")) {
             String text = readUntil(all, "\"sequence\":2");
             assertTrue(text.contains("200"), text);
             assertTrue(text.contains("event:stream.ready"));
             assertTrue(text.contains("event:run.started"));
-            assertTrue(text.contains("event:assistant.delta"));
+            assertTrue(text.contains("event:assistant.block"));
         }
         try (Socket after = open("/api/sessions/" + id + "/events?after=1&revision=0")) {
             String text = readUntil(after, "\"sequence\":2");
             assertFalse(text.contains("event:run.started"));
-            assertTrue(text.contains("event:assistant.delta"));
+            assertTrue(text.contains("event:assistant.block"));
         } finally {
             sessions.delete(id);
         }
@@ -119,8 +121,8 @@ class SessionEventHttpTest {
     @Test
     void staleVersionReceivesResetAndLargeEventUsesFetchWithoutAdvancingCursor() throws Exception {
         String id = sessions.createSession("版本与大事件").id();
-        sessions.publish(id, "run", new AssistantDelta("长".repeat(100_000)));
-        try (Socket socket = open("/api/sessions/" + id + "/events?after=0&revision=0&protocol=2")) {
+        sessions.publish(id, "run", textBlock(0, "长".repeat(100_000)));
+        try (Socket socket = open("/api/sessions/" + id + "/events?after=0&revision=0")) {
             String text = readUntil(socket, "\"sequence\":1");
             assertTrue(text.contains("event:stream.event"), text);
             assertFalse(text.contains("id:1\n"));
@@ -176,7 +178,7 @@ class SessionEventHttpTest {
             await(() -> sessions.subscriberCount() > 0);
             long started = System.nanoTime();
             for (int i = 0; i < 800 && sessions.subscriberCount() > 0; i++) {
-                sessions.publish(id, "r", new AssistantDelta("x".repeat(60_000)));
+                sessions.publish(id, "r", textBlock(i, "x".repeat(60_000)));
                 Thread.sleep(2);
             }
             assertTrue(System.nanoTime() - started < Duration.ofSeconds(10).toNanos());
@@ -198,7 +200,7 @@ class SessionEventHttpTest {
             await(() -> sessions.subscriberCount() > 0);
             boolean waiting = false;
             for (int i = 0; i < 300; i++) {
-                sessions.publish(id, "r", new AssistantDelta("x".repeat(60_000)));
+                sessions.publish(id, "r", textBlock(i, "x".repeat(60_000)));
                 Thread.sleep(10);
                 if (eventTransport.metrics().queuedBytes() > 0) {
                     Thread.sleep(100);
@@ -221,8 +223,8 @@ class SessionEventHttpTest {
     void reconnectRestoresCurrentOutputAfterHistoryOverHttp() throws Exception {
         String id = sessions.createSession("正在生成").id();
         var run = sessions.sendMessage(id, "开始").runId();
-        sessions.preview(id, run, new AssistantPreview("当前中文🙂"));
-        try (Socket socket = open("/api/sessions/" + id + "/events?after=0&revision=0&protocol=2")) {
+        sessions.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:0", 0, 1, "当前中文🙂", null));
+        try (Socket socket = open("/api/sessions/" + id + "/events?after=0&revision=0")) {
             String text = readUntil(socket, "当前中文🙂");
             assertTrue(text.indexOf("event:run.started") < text.indexOf("event:stream.preview"), text);
             assertTrue(text.contains("\"baseSequence\":1"));
@@ -234,19 +236,13 @@ class SessionEventHttpTest {
     }
 
     @Test
-    void protocolNegotiationSeparatesV2AndV3BlockPreviewsAndCompactsToolBlocks() throws Exception {
-        String id = sessions.createSession("块协议协商").id();
+    void streamsBlockPreviewsAndCompactsToolBlocks() throws Exception {
+        String id = sessions.createSession("块协议流式与压缩").id();
         String run = sessions.sendMessage(id, "开始").runId();
-        sessions.preview(id, run, new AssistantPreview("旧预览"));
         sessions.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:0", 0, 1, "块预览内容", null));
         try {
-            try (Socket v2 = open("/api/sessions/" + id + "/events?after=0&revision=0&protocol=2")) {
-                String text = readUntil(v2, "旧预览");
-                assertFalse(text.contains("\"blocks\":"), "protocol=2 不应下发 blocks 快照");
-                assertFalse(text.contains("assistant.block.preview"), "protocol=2 不应下发临时块预览");
-            }
-            try (Socket v3 = open("/api/sessions/" + id + "/events?after=0&revision=0&protocol=3")) {
-                String text = readUntil(v3, "块预览内容");
+            try (Socket stream = open("/api/sessions/" + id + "/events?after=0&revision=0")) {
+                String text = readUntil(stream, "块预览内容");
                 assertTrue(text.contains("\"blocks\":[{"), text);
                 assertTrue(text.contains(run + ":0:0"), text);
             }
@@ -266,7 +262,8 @@ class SessionEventHttpTest {
                 .send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/sessions/stream-metrics"))
                     .GET().build(), HttpResponse.BodyHandlers.ofString())
                 .body();
-            assertTrue(metrics.contains("\"blocks\":"), metrics);
+            assertTrue(metrics.contains("\"delivery\":"), metrics);
+            assertTrue(metrics.contains("\"transport\":"), metrics);
         } finally {
             sessions.delete(id);
         }

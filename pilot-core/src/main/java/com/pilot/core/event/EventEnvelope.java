@@ -24,7 +24,7 @@ public record EventEnvelope(long sequence, Instant timestamp, String type, Strin
 
     public EventEnvelope(long sequence, Instant timestamp, String type, String sessionId, String runId,
         SessionEvent payload) {
-        this(sequence, timestamp, type, sessionId, runId, payload, payload == null ? 1 : payload.protocolVersion());
+        this(sequence, timestamp, type, sessionId, runId, payload, 1);
     }
 
     public EventEnvelope {
@@ -53,7 +53,6 @@ public record EventEnvelope(long sequence, Instant timestamp, String type, Strin
     public static EventEnvelope of(long sequence, Instant timestamp, String sessionId, String runId,
         SessionEvent payload) {
         Objects.requireNonNull(payload, "payload must not be null");
-        return new EventEnvelope(sequence, timestamp, payload.type().wireName(), sessionId, runId, payload,
-            payload.protocolVersion());
+        return new EventEnvelope(sequence, timestamp, payload.type().wireName(), sessionId, runId, payload, 1);
     }
 }

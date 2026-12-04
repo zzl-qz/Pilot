@@ -1,6 +1,5 @@
 package com.pilot.core.block.assembly;
 
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
@@ -14,15 +13,11 @@ import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
-import com.pilot.core.event.AssistantDelta;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.SessionEvent;
-import com.pilot.core.event.ToolCompleted;
-import com.pilot.core.event.ToolStarted;
 
 /**
- * 幂等块归约器：消费持久化块事件、实时预览块与重连快照，并支持旧会话事件的兼容重建。
+ * 幂等块归约器：消费持久化块事件、实时预览块与重连快照。
  * 任意分片、重复投递或重连对齐下，按 {@code (blockId, revision)} 幂等收敛到同一块序列。
  */
 public final class AssistantBlockReducer {
@@ -187,86 +182,15 @@ public final class AssistantBlockReducer {
         return builder.toString();
     }
 
-    /**
-     * 旧会话兼容适配器：当事件流不含原生 {@code assistant.block} 时，
-     * 按现行前端规则把 v1 事件重建为 {@code provenance=reconstructed} 块序列。
-     */
+    /** 从事件流中按块归约得到活跃块列表。 */
     public static List<AssistantBlock> reconstructFromEvents(String runId, List<EventEnvelope> runEvents) {
         if (runEvents == null || runEvents.isEmpty()) {
             return List.of();
         }
-        boolean hasNative = runEvents.stream().anyMatch(e -> e.payload() instanceof AssistantBlockEvent);
-        if (hasNative) {
-            AssistantBlockReducer reducer = new AssistantBlockReducer();
-            for (EventEnvelope envelope : runEvents) {
-                reducer.apply(envelope.payload());
-            }
-            return reducer.activeBlocks();
-        }
-        return reconstructLegacy(runId == null || runId.isBlank() ? "legacy" : runId, runEvents);
-    }
-
-    private static List<AssistantBlock> reconstructLegacy(String runId, List<EventEnvelope> runEvents) {
-        List<AssistantBlock> result = new ArrayList<>();
-        Map<String, Integer> toolIndex = new LinkedHashMap<>();
-        StringBuilder reasoning = new StringBuilder();
-        StringBuilder text = new StringBuilder();
-        int ordinal = 0;
+        AssistantBlockReducer reducer = new AssistantBlockReducer();
         for (EventEnvelope envelope : runEvents) {
-            SessionEvent payload = envelope.payload();
-            if (payload instanceof AssistantReasoning part) {
-                if (part.reset()) {
-                    reasoning.setLength(0);
-                } else {
-                    reasoning.append(part.text());
-                }
-            } else if (payload instanceof AssistantDelta delta) {
-                if (!reasoning.toString().isBlank()) {
-                    result.add(new AssistantBlock(runId + ":legacy:" + ordinal, ordinal++, AssistantBlockKind.REASONING,
-                        1, true, null, null, reasoning.toString(), null, AssistantBlock.PROVENANCE_RECONSTRUCTED));
-                    reasoning.setLength(0);
-                }
-                text.append(delta.text());
-            } else if (payload instanceof ToolStarted started) {
-                if (!reasoning.toString().isBlank()) {
-                    result.add(new AssistantBlock(runId + ":legacy:" + ordinal, ordinal++, AssistantBlockKind.REASONING,
-                        1, true, null, null, reasoning.toString(), null, AssistantBlock.PROVENANCE_RECONSTRUCTED));
-                    reasoning.setLength(0);
-                }
-                if (!text.toString().isBlank()) {
-                    result.add(new AssistantBlock(runId + ":legacy:" + ordinal, ordinal++, AssistantBlockKind.TEXT, 1,
-                        true, null, AssistantBlockPhase.COMMENTARY, text.toString(), null,
-                        AssistantBlock.PROVENANCE_RECONSTRUCTED));
-                    text.setLength(0);
-                }
-                AssistantBlockToolCall call = new AssistantBlockToolCall(started.callId(), started.name(),
-                    started.summary(), "run", null, null, started.agentId());
-                toolIndex.put(started.callId(), result.size());
-                result.add(new AssistantBlock(runId + ":legacy:" + ordinal, ordinal++, AssistantBlockKind.TOOL, 1,
-                    false, null, null, null, call, AssistantBlock.PROVENANCE_RECONSTRUCTED));
-            } else if (payload instanceof ToolCompleted completed) {
-                Integer idx = toolIndex.get(completed.callId());
-                if (idx != null) {
-                    AssistantBlock existing = result.get(idx);
-                    String summary = completed.resultSummary() == null ? "" : completed.resultSummary();
-                    String status = summary.startsWith("ERROR") ? "error" : "ok";
-                    AssistantBlockToolCall done =
-                        existing.toolCall().completed(status, summary, completed.latencyMs() + " ms");
-                    result.set(idx,
-                        new AssistantBlock(existing.blockId(), existing.ordinal(), AssistantBlockKind.TOOL,
-                            existing.revision() + 1, true, null, null, null, done,
-                            AssistantBlock.PROVENANCE_RECONSTRUCTED));
-                }
-            }
+            reducer.apply(envelope.payload());
         }
-        if (!reasoning.toString().isBlank()) {
-            result.add(new AssistantBlock(runId + ":legacy:" + ordinal, ordinal++, AssistantBlockKind.REASONING, 1,
-                true, null, null, reasoning.toString(), null, AssistantBlock.PROVENANCE_RECONSTRUCTED));
-        }
-        if (!text.toString().isBlank()) {
-            result.add(new AssistantBlock(runId + ":legacy:" + ordinal, ordinal++, AssistantBlockKind.TEXT, 1, true,
-                null, AssistantBlockPhase.FINAL, text.toString(), null, AssistantBlock.PROVENANCE_RECONSTRUCTED));
-        }
-        return List.copyOf(result);
+        return reducer.activeBlocks();
     }
 }

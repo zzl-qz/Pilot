@@ -82,7 +82,7 @@ test('运行中翻页回放没有历史 runId 时不借用根会话的当前 run
     draft.runId = 'current-run';
   });
   const replayed = produce(root, draft => appendHistoryPage(draft, [{
-    type: 'assistant.delta', sequence: 9, timestamp: iso(9), payload: { text: '旧回复' }
+    type: 'assistant.block', sequence: 9, timestamp: iso(9), payload: { blockId: 'old:0:0', ordinal: 0, kind: 'text', revision: 1, text: '旧回复', settled: true, phase: 'final' }
   }]));
   const turn = replayed.thread.rows.find(row => row.type === 'turn');
   assert.ok(turn);

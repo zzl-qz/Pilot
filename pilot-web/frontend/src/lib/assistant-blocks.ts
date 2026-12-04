@@ -93,7 +93,6 @@ function upsertBlock(turn: TurnRow, next: AssistantBlock): { existingIndex: numb
 interface PreparedBlockUpdate {
   ordinal: number;
   revision: number;
-  transitionedToNative: boolean;
   existing: AssistantBlock | undefined;
 }
 
@@ -106,19 +105,17 @@ function prepareBlockUpdate(
   if (isAborted(turn, payload.blockId)) return null;
   const ordinal = Number.isFinite(payload.ordinal) ? payload.ordinal! : 0;
   const revision = Number.isFinite(payload.revision) ? payload.revision! : 1;
-  const transitionedToNative = !turn.hasNativeBlocks;
-  turn.hasNativeBlocks = true;
   turn.blocks ??= [];
   const existingIndex = findBlockIndex(turn.blocks, payload.blockId);
   const existing = existingIndex >= 0 ? turn.blocks[existingIndex] : undefined;
-  return { ordinal, revision, transitionedToNative, existing };
+  return { ordinal, revision, existing };
 }
 
 /** 持久化块事件归约：按 (blockId, revision) 幂等，定稿后不可回退，作废块终态不可复活。 */
 export function applyBlockEvent(turn: TurnRow, payload: AssistantBlockEvent, meta: BlockApplyMeta = {}) {
   const prep = prepareBlockUpdate(turn, payload);
   if (!prep) return;
-  const { ordinal, revision, transitionedToNative, existing } = prep;
+  const { ordinal, revision, existing } = prep;
   if (existing && existing.revision >= revision) return;
   if (existing && existing.settled && !payload.settled && !payload.aborted) return;
 
@@ -169,18 +166,14 @@ export function applyBlockEvent(turn: TurnRow, payload: AssistantBlockEvent, met
     finishedAt: payload.settled ? (meta.timestamp ?? existing?.finishedAt) : existing?.finishedAt
   };
   const { appendedAtTail } = upsertBlock(turn, nextBlock);
-  if (transitionedToNative) {
-    syncDerivedTurnFields(turn, meta.timestamp);
-  } else {
-    syncIncrementalBlock(turn, existing, nextBlock, appendedAtTail, meta.timestamp);
-  }
+  syncIncrementalBlock(turn, existing, nextBlock, appendedAtTail, meta.timestamp);
 }
 
 /** 临时块预览事件归约：忽略已作废或已定稿块，按 revision 幂等追加。 */
 export function applyBlockPreview(turn: TurnRow, payload: AssistantBlockPreview, meta: BlockApplyMeta = {}) {
   const prep = prepareBlockUpdate(turn, payload);
   if (!prep) return;
-  const { ordinal, revision, transitionedToNative, existing } = prep;
+  const { ordinal, revision, existing } = prep;
   if (existing && (existing.settled || existing.revision >= revision)) return;
 
   if (payload.reset) {
@@ -214,17 +207,12 @@ export function applyBlockPreview(turn: TurnRow, payload: AssistantBlockPreview,
     finishedAt: existing?.finishedAt
   };
   const { appendedAtTail } = upsertBlock(turn, nextBlock);
-  if (transitionedToNative) {
-    syncDerivedTurnFields(turn, meta.timestamp);
-  } else {
-    syncIncrementalBlock(turn, existing, nextBlock, appendedAtTail, meta.timestamp);
-  }
+  syncIncrementalBlock(turn, existing, nextBlock, appendedAtTail, meta.timestamp);
 }
 
 /** 断线重连 stream.preview 里的未定稿块快照恢复。 */
 export function applyLiveBlockSnapshot(turn: TurnRow, blocks: readonly AssistantBlockSnapshot[] | null | undefined, meta: BlockApplyMeta = {}) {
   if (!Array.isArray(blocks) || !blocks.length) return;
-  turn.hasNativeBlocks = true;
   turn.blocks ??= [];
   for (const snapshot of blocks) {
     if (!snapshot || typeof snapshot.blockId !== 'string' || !snapshot.blockId.trim() || !isValidKind(snapshot.kind)) continue;
@@ -251,7 +239,7 @@ export function applyLiveBlockSnapshot(turn: TurnRow, blocks: readonly Assistant
 
 /** 运行结束/取消时收尾残留未定稿块，避免转圈或游标停在半截态。 */
 export function settleTurnBlocks(turn: TurnRow, finishedAt: number, cancelled = false) {
-  if (!turn.hasNativeBlocks || !turn.blocks?.length) return;
+  if (!turn.blocks?.length) return;
   let changed = false;
   for (let i = 0; i < turn.blocks.length; i += 1) {
     const block = turn.blocks[i];
@@ -328,9 +316,9 @@ function syncIncrementalBlock(
   syncDerivedTurnFields(turn, timestamp);
 }
 
-/** 过渡期同步派生字段：保证仍读取 reply/commentaries/thinking/tools 的消费者与 blocks 完全一致。 */
+/** 同步派生字段：保证读取 reply/commentaries/thinking/tools 的消费者与 blocks 完全一致。 */
 export function syncDerivedTurnFields(turn: TurnRow, timestamp?: number) {
-  if (!turn.hasNativeBlocks) return;
+  if (!turn.blocks?.length) return;
   const active = activeNativeBlocks(turn);
 
   const commentaries: string[] = [];
@@ -390,8 +378,15 @@ export function syncDerivedTurnFields(turn: TurnRow, timestamp?: number) {
         startedAt: reasoningStart,
         finishedAt: settledFinish
       };
-    } else if (turn.thinking && !turn.thinking.text) {
-      turn.thinking = null;
+    } else if (turn.thinking) {
+      turn.thinking = {
+        text: '',
+        preview: '',
+        live: false,
+        action: '',
+        startedAt: reasoningStart,
+        finishedAt: settledFinish
+      };
     }
   }
 }
@@ -451,93 +446,9 @@ function syncToolBlockIntoTurn(turn: TurnRow, block: AssistantBlock) {
   }
 }
 
-/** 旧会话单入口适配器：把 v1 的 commentaries/thinking/tools/reply 归一成 provenance=reconstructed 的稳定块。 */
-export function reconstructLegacyBlocks(turn: TurnRow): AssistantBlock[] {
-  const blocks: AssistantBlock[] = [];
-  const key = turn.key || 'legacy';
-  const runId = turn.runIds?.[0] || null;
-  let ordinal = 0;
-
-  for (let i = 0; i < (turn.commentaries || []).length; i += 1) {
-    const note = turn.commentaries![i];
-    if (!note || !note.trim()) continue;
-    blocks.push({
-      blockId: `legacy:${key}:commentary:${i}`,
-      ordinal: ordinal++,
-      kind: 'text',
-      revision: 1,
-      settled: true,
-      phase: 'commentary',
-      text: note,
-      provenance: 'reconstructed',
-      runId
-    });
-  }
-
-  if (turn.thinking && (turn.thinking.text || turn.thinking.live)) {
-    blocks.push({
-      blockId: `legacy:${key}:reasoning`,
-      ordinal: ordinal++,
-      kind: 'reasoning',
-      revision: 1,
-      settled: !turn.thinking.live,
-      text: turn.thinking.text || '',
-      provenance: 'reconstructed',
-      runId,
-      startedAt: turn.thinking.startedAt,
-      finishedAt: turn.thinking.finishedAt ?? undefined
-    });
-  }
-
-  for (const tool of turn.tools || []) {
-    if (tool.agentId) continue;
-    blocks.push({
-      blockId: `legacy:${key}:tool:${tool.callId}`,
-      ordinal: ordinal++,
-      kind: 'tool',
-      revision: 1,
-      settled: tool.status !== 'run' && tool.status !== 'wait',
-      toolCall: {
-        callId: tool.callId,
-        name: tool.name,
-        args: tool.args,
-        status: tool.status,
-        body: tool.body,
-        meta: tool.meta,
-        agentId: tool.agentId
-      },
-      provenance: 'reconstructed',
-      runId: tool.runId ?? runId,
-      detailSequence: tool.detailSequence,
-      startedAt: tool.startedAt,
-      finishedAt: tool.finishedAt
-    });
-  }
-
-  const replyText = `${turn.reply?.text || ''}${turn.reply?.preview || ''}`;
-  if (replyText || turn.reply?.live) {
-    blocks.push({
-      blockId: `legacy:${key}:reply`,
-      ordinal: ordinal++,
-      kind: 'text',
-      revision: 1,
-      settled: !turn.reply?.live,
-      phase: 'final',
-      text: replyText,
-      provenance: 'reconstructed',
-      runId,
-      sequence: turn.replySequence
-    });
-  }
-  return blocks;
-}
-
-/** 统一块读取入口：优先原生块，旧会话自动走适配器重建。 */
+/** 统一块读取入口：直接返回未作废的活跃块序列。 */
 export function resolveTurnBlocks(turn: TurnRow): AssistantBlock[] {
-  if (turn.hasNativeBlocks) {
-    return activeNativeBlocks(turn);
-  }
-  return reconstructLegacyBlocks(turn);
+  return activeNativeBlocks(turn);
 }
 
 /** 按块判定回合是否已有可见最终回复（替代 thread-display 里靠拼字符串猜测）。 */
@@ -551,15 +462,14 @@ export function hasVisibleReplyBlock(turn: TurnRow): boolean {
 }
 
 /** 合并被翻页拆分或连续合并的两个回合块列表，按 blockId 幂等取更高 revision，跨 run 保持先后顺序。 */
-export function mergeTurnBlocks(older: TurnRow, newer: TurnRow): { blocks?: AssistantBlock[]; hasNativeBlocks?: boolean; abortedBlockIds?: string[] } {
-  const hasNative = Boolean(older.hasNativeBlocks || newer.hasNativeBlocks);
-  if (!hasNative) {
+export function mergeTurnBlocks(older: TurnRow, newer: TurnRow): { blocks?: AssistantBlock[]; abortedBlockIds?: string[] } {
+  const olderBlocks = older.blocks || [];
+  const newerBlocks = newer.blocks || [];
+  if (!olderBlocks.length && !newerBlocks.length && !older.abortedBlockIds?.length && !newer.abortedBlockIds?.length) {
     return {};
   }
   const abortedSet = new Set<string>([...(older.abortedBlockIds || []), ...(newer.abortedBlockIds || [])]);
   const map = new Map<string, AssistantBlock>();
-  const olderBlocks = older.hasNativeBlocks ? (older.blocks || []) : reconstructLegacyBlocks(older);
-  const newerBlocks = newer.hasNativeBlocks ? (newer.blocks || []) : reconstructLegacyBlocks(newer);
 
   for (const block of olderBlocks) {
     if (block.aborted) abortedSet.add(block.blockId);
@@ -586,7 +496,6 @@ export function mergeTurnBlocks(older: TurnRow, newer: TurnRow): { blocks?: Assi
 
   return {
     blocks: [...map.values()],
-    hasNativeBlocks: true,
     abortedBlockIds: abortedSet.size ? [...abortedSet] : undefined
   };
 }

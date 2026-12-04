@@ -19,7 +19,6 @@ import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
-import com.pilot.core.event.AssistantDelta;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunStarted;
@@ -66,7 +65,7 @@ class AssistantBlockServerIntegrationTest {
 
         String sessionId = sessions.createSession("块模型验收").id();
         sessions.publish(sessionId, "r1", new RunStarted("分析块模型架构"));
-        // 过程说明块 + 工具块 + 最终正文块 + 双写 assistant.delta
+        // 过程说明块 + 工具块 + 最终正文块
         EventEnvelope comment = sessions.publish(sessionId, "r1",
             AssistantBlockEvent.settledText("r1:0:0", 0, 2, "先检查持久化触发器", AssistantBlockPhase.COMMENTARY));
         sessions.publish(sessionId, "r1", new ToolStarted("c1", "read_file", "path=SqliteStore.java"));
@@ -75,11 +74,6 @@ class AssistantBlockServerIntegrationTest {
             new AssistantBlockToolCall("c1", "read_file", "path=SqliteStore.java", "ok", "OK", "15 ms", null)));
         EventEnvelope finalBlock = sessions.publish(sessionId, "r1",
             AssistantBlockEvent.settledText("r1:0:2", 2, 3, "块模型唯一锚点已落地完成", AssistantBlockPhase.FINAL));
-        // 双写旧 delta（同 runId）：搜索不应重复命中！
-        sessions.publish(sessionId, "r1", new AssistantDelta("块模型唯一锚点已落地完成"));
-        // 另加一条旧会话风格（无 assistant.block）的运行，验证兼容搜索！
-        sessions.publish(sessionId, "r_legacy", new RunStarted("旧会话问题"));
-        sessions.publish(sessionId, "r_legacy", new AssistantDelta("旧会话专属关键字命中"));
 
         List<AssistantBlockStore.StoredBlock> stored = blockStore.findBySession(sessionId);
         assertEquals(3, stored.size());
@@ -88,7 +82,7 @@ class AssistantBlockServerIntegrationTest {
         assertEquals("r1:0:2", stored.get(2).block().blockId());
         assertTrue(blockStore.findByBlockId(sessionId, "r1:0:2").isPresent());
 
-        // 双写期搜索不重复，且命中携带 blockId
+        // 搜索精准命中且携带 blockId
         var hits = library.search("块模型唯一锚点", sessionId, false, 0, "assistant", null).items();
         assertEquals(1, hits.size());
         assertEquals("r1:0:2", hits.getFirst().blockId());
@@ -100,11 +94,6 @@ class AssistantBlockServerIntegrationTest {
         assertEquals(1, commentHits.size());
         assertEquals("r1:0:0", commentHits.getFirst().blockId());
         assertEquals(comment.sequence(), commentHits.getFirst().sequence());
-
-        // 旧会话 delta-only 仍正常命中且 blockId 为 null
-        var legacyHits = library.search("旧会话专属关键字", sessionId, false, 0, "assistant", null).items();
-        assertEquals(1, legacyHits.size());
-        assertNull(legacyHits.getFirst().blockId());
 
         // 按 blockId 收藏与删除书签
         var bookmark = library.saveByBlockId(sessionId, "r1:0:2");
@@ -140,7 +129,7 @@ class AssistantBlockServerIntegrationTest {
             AssistantBlockEvent.settledText("r1:0:2", 2, 1, "配置正常，无需修改。", AssistantBlockPhase.FINAL));
         sessions.publish(sid, "r1", new RunCompleted("配置正常", List.of(), List.of()));
 
-        String md = SessionExport.markdown(sessions.find(sid).orElseThrow(), List.of(), sessions.events(sid),
+        String md = SessionExport.markdown(sessions.find(sid).orElseThrow(), sessions.events(sid),
             Instant.parse("2026-12-04T01:00:00Z"));
         assertNotNull(md);
         int userPos = md.indexOf("### 你\n\n请检查配置");

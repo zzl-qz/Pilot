@@ -31,9 +31,6 @@
         "run.usage",
         "model.request",
         "execution.updated",
-        "assistant.delta",
-        "assistant.preview",
-        "assistant.reasoning",
         "assistant.block",
         "assistant.block.preview",
         "context.compacted",
@@ -95,36 +92,6 @@
         },
         "payload": {
           "$ref": "#/$defs/ExecutionUpdated"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
-          "const": "assistant.delta"
-        },
-        "payload": {
-          "$ref": "#/$defs/AssistantDelta"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
-          "const": "assistant.preview"
-        },
-        "payload": {
-          "$ref": "#/$defs/AssistantPreview"
-        }
-      }
-    },
-    {
-      "properties": {
-        "type": {
-          "const": "assistant.reasoning"
-        },
-        "payload": {
-          "$ref": "#/$defs/AssistantReasoning"
         }
       }
     },
@@ -468,48 +435,6 @@
         "name",
         "args",
         "status"
-      ],
-      "additionalProperties": true
-    },
-    "AssistantDelta": {
-      "type": "object",
-      "properties": {
-        "text": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "text"
-      ],
-      "additionalProperties": true
-    },
-    "AssistantPreview": {
-      "type": "object",
-      "properties": {
-        "text": {
-          "type": "string"
-        },
-        "reset": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "text"
-      ],
-      "additionalProperties": true
-    },
-    "AssistantReasoning": {
-      "type": "object",
-      "properties": {
-        "text": {
-          "type": "string"
-        },
-        "reset": {
-          "type": "boolean"
-        }
-      },
-      "required": [
-        "text"
       ],
       "additionalProperties": true
     },

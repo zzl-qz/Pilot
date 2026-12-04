@@ -41,8 +41,6 @@ test('对抗：作废块不可通过更高 revision 的持久事件、预览或�
       previewOffset: 10,
       baseSequence: 3,
       historyRevision: 1,
-      text: '',
-      reasoning: '',
       complete: true,
       blocks: [{ blockId: 'r_res:0:0', ordinal: 0, kind: 'text', revision: 101, settled: false, text: '恶意复活快照', phase: 'final' }]
     });
@@ -56,16 +54,16 @@ test('对抗：作废块不可通过更高 revision 的持久事件、预览或�
   assert.deepEqual(turn.commentaries, [], '派生 commentaries 不得被复活块污染');
 });
 
-test('对抗：assistant.delta 先于首个 assistant.block 到达同一回合时不得造成正文双倍拼接', () => {
+test('对抗：未知/已下线事件与原生块混排时静默忽略且不影响最终正文', () => {
   let state = baseState();
   state = produce(state, draft => {
-    applyEvent(draft, { sequence: 1, type: 'run.started', runId: 'r_ord', payload: { input: '乱序双写' } }, { live: true });
-    applyEvent(draft, { sequence: 2, type: 'assistant.delta', runId: 'r_ord', payload: { text: '唯一答复正文' } }, { live: true });
+    applyEvent(draft, { sequence: 1, type: 'run.started', runId: 'r_ord', payload: { input: '未知事件混排' } }, { live: true });
+    applyEvent(draft, { sequence: 2, type: 'assistant.unknown_v1', runId: 'r_ord', payload: { text: '旧事件正文' } }, { live: true });
     applyEvent(draft, { sequence: 3, type: 'assistant.block', runId: 'r_ord', payload: { blockId: 'r_ord:0:0', ordinal: 0, kind: 'text', revision: 1, text: '唯一答复正文', settled: true, phase: 'final' } }, { live: true });
   });
 
   const turn = lastTurn(state);
-  assert.equal(turn.reply.text, '唯一答复正文', '切换为原生块时必须重算派生字段，不得把旧 delta 拼两遍');
+  assert.equal(turn.reply.text, '唯一答复正文', '未知事件不得污染或双倍拼接正文');
   assert.equal(resolveTurnBlocks(turn).length, 1);
 });
 
@@ -121,8 +119,6 @@ test('对抗：畸形载荷（NaN 序号、未知块类型、空 toolCall、坏�
       previewOffset: 1,
       baseSequence: 4,
       historyRevision: 1,
-      text: '',
-      reasoning: '',
       complete: true,
       blocks: [null, { blockId: '', kind: 'text', ordinal: 0, revision: 1, settled: false }, { blockId: 'r_bad:0:unknown', kind: 'unknown', ordinal: 3, revision: 1, settled: false, text: 'bad' }]
     });
@@ -140,7 +136,6 @@ test('对抗：跨页合并时一侧标记作废的块不得被另一侧草稿�
     key: 't1',
     runId: 'r_merge',
     runIds: ['r_merge'],
-    hasNativeBlocks: true,
     blocks: [{ blockId: 'r_merge:0:0', ordinal: 0, kind: 'text', revision: 2, settled: false, aborted: true, text: '作废草稿', runId: 'r_merge' }],
     abortedBlockIds: ['r_merge:0:0'],
     reply: { text: '', preview: '', live: false },
@@ -154,7 +149,6 @@ test('对抗：跨页合并时一侧标记作废的块不得被另一侧草稿�
     key: 't2',
     runId: 'r_merge',
     runIds: ['r_merge'],
-    hasNativeBlocks: true,
     blocks: [
       { blockId: 'r_merge:0:0', ordinal: 0, kind: 'text', revision: 5, settled: true, text: '幽灵复活', runId: 'r_merge' },
       { blockId: 'r_merge:1:0', ordinal: 0, kind: 'text', revision: 1, settled: true, phase: 'final', text: '合法重试正文', runId: 'r_merge' }
@@ -173,15 +167,17 @@ test('对抗：跨页合并时一侧标记作废的块不得被另一侧草稿�
   assert.equal(active[0].text, '合法重试正文');
 });
 
-test('对抗：线程导出闭合未闭合围栏、脱敏密钥、过滤子代理工具并兼容新旧混合回合', () => {
+test('对抗：线程导出闭合未闭合围栏、脱敏密钥并过滤子代理工具', () => {
   const rows = [
     { type: 'user', key: 'u1', sequence: 1, text: '导出对抗' },
     {
       type: 'turn',
       key: 't1',
       runId: 'r1',
-      hasNativeBlocks: false,
-      reply: { text: '旧回合代码：\n```ts\nconst token = "sk-proj-secret1234567890";', preview: '', live: false },
+      blocks: [
+        { blockId: 'r1:0:0', ordinal: 0, kind: 'text', revision: 1, settled: true, phase: 'final', text: '代码示例：\n```ts\nconst token = "sk-proj-secret1234567890";' }
+      ],
+      reply: { text: '', preview: '', live: false },
       commentaries: [],
       tools: [],
       toolIndex: {},
@@ -191,7 +187,6 @@ test('对抗：线程导出闭合未闭合围栏、脱敏密钥、过滤子代�
       type: 'turn',
       key: 't2',
       runId: 'r2',
-      hasNativeBlocks: true,
       blocks: [
         { blockId: 'r2:0:0', ordinal: 0, kind: 'tool', revision: 1, settled: true, toolCall: { callId: 'c1', name: 'read_file', args: 'a.ts', status: 'ok' } },
         { blockId: 'r2:0:1', ordinal: 1, kind: 'tool', revision: 1, settled: true, toolCall: { callId: 'c2', name: 'sub_secret_tool', args: 'b.ts', status: 'ok', agentId: 'agent-1' } },

@@ -2,7 +2,7 @@ package com.pilot.core.event;
 
 import java.util.Objects;
 
-import com.fasterxml.jackson.annotation.JsonIgnore;
+import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlock;
 import com.pilot.core.block.AssistantBlockKind;
@@ -10,9 +10,10 @@ import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.block.AssistantBlockToolCall;
 
 /**
- * 临时助手块预览事件（协议 v2）：不落库，只推给实时订阅者并进入 {@code LiveOutputCache} 快照。
+ * 临时助手块预览事件：不落库，只推给实时订阅者并进入 {@code LiveOutputCache} 快照。
  */
 @JsonInclude(JsonInclude.Include.NON_NULL)
+@JsonAutoDetect(isGetterVisibility = JsonAutoDetect.Visibility.NONE)
 public record AssistantBlockPreview(String blockId, int ordinal, AssistantBlockKind kind, int revision, String delta,
     AssistantBlockToolCall toolCall, Boolean reset, AssistantBlockPhase phase) implements SessionEvent {
 
@@ -49,7 +50,6 @@ public record AssistantBlockPreview(String blockId, int ordinal, AssistantBlockK
             null, Boolean.TRUE, null);
     }
 
-    @JsonIgnore
     public boolean isReset() {
         return Boolean.TRUE.equals(reset);
     }
@@ -57,10 +57,5 @@ public record AssistantBlockPreview(String blockId, int ordinal, AssistantBlockK
     @Override
     public EventType type() {
         return EventType.ASSISTANT_BLOCK_PREVIEW;
-    }
-
-    @Override
-    public int protocolVersion() {
-        return 2;
     }
 }

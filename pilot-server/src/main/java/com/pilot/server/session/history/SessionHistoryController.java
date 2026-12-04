@@ -15,7 +15,6 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -30,13 +29,10 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
-import com.pilot.core.event.EventType;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.session.EventStreamLimits;
 import com.pilot.core.session.EventSubscription;
-import com.pilot.core.session.LiveOutput;
 import com.pilot.core.session.SessionService;
-import com.pilot.server.config.AssistantBlockControl;
 import com.pilot.server.session.events.AsyncEventStream;
 import com.pilot.server.session.events.SseStreamTransport;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -63,12 +59,6 @@ public class SessionHistoryController {
     private final SseStreamTransport eventTransport;
     private final EventStreamLimits eventLimits;
     private final ObjectProvider<RunSnapshotService> snapshotsProvider;
-    private volatile AssistantBlockControl blockControl;
-
-    @Autowired(required = false)
-    public void setBlockControl(AssistantBlockControl blockControl) {
-        this.blockControl = blockControl;
-    }
 
     /**
      * 历史事件分页：界面首屏只取尾部一页，避免长会话一次性回放上千条事件。
@@ -258,9 +248,6 @@ public class SessionHistoryController {
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("delivery", sessions.streamMetrics());
         metrics.put("transport", eventTransport.metrics());
-        if (blockControl != null) {
-            metrics.put("blocks", blockControl.metrics());
-        }
         return metrics;
     }
 
@@ -292,8 +279,7 @@ public class SessionHistoryController {
     @GetMapping(value = "/{id}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public void events(@PathVariable String id, @RequestParam(name = "after", required = false) Long after,
         @RequestHeader(name = "Last-Event-ID", required = false) Long lastEventId,
-        @RequestParam(name = "revision", required = false) Long expectedRevision,
-        @RequestParam(name = "protocol", defaultValue = "1") int protocol, HttpServletRequest request,
+        @RequestParam(name = "revision", required = false) Long expectedRevision, HttpServletRequest request,
         HttpServletResponse response) throws IOException {
         SessionLookup.require(sessions, id);
         long cursor = Math.max(0, after != null ? after : lastEventId != null ? lastEventId : 0L);
@@ -322,24 +308,20 @@ public class SessionHistoryController {
         sendControl(stream, "stream.ready", id, Map.of("historyRevision", revision));
         try {
             var handle = sessions.subscribe(id, cursor, revision, envelope -> {
-                // protocol < 3 的旧客户端（含老移动端）不识别临时块预览且可能覆盖同序号历史事件，过滤掉。
-                if (protocol < 3 && envelope.payload().type() == EventType.ASSISTANT_BLOCK_PREVIEW) {
-                    return;
-                }
                 if (!stream.send(envelope.type(), Long.toString(envelope.sequence()),
                     objectMapper.writeValueAsString(envelope))) {
                     throw new IllegalStateException("事件流已关闭");
                 }
-            }, protocol >= 2 ? reference -> {
+            }, reference -> {
                 if (!sendControl(stream, "stream.event", id,
                     Map.of("sequence", reference.sequence(), "historyRevision", revision))) {
                     throw new IllegalStateException("事件流已关闭");
                 }
-            } : null, protocol >= 2 ? snapshot -> {
-                if (!sendControl(stream, "stream.preview", id, previewSnapshotMap(snapshot, protocol))) {
+            }, snapshot -> {
+                if (!sendControl(stream, "stream.preview", id, snapshot)) {
                     throw new IllegalStateException("事件流已关闭");
                 }
-            } : null, () -> registered.thenRun(finish));
+            }, () -> registered.thenRun(finish));
             subscription.set(handle);
             registered.complete(null);
             if (stream.isClosed()) {
@@ -375,7 +357,7 @@ public class SessionHistoryController {
         }
     }
 
-    private boolean sendControl(AsyncEventStream stream, String type, String id, Map<String, ?> payload) {
+    private boolean sendControl(AsyncEventStream stream, String type, String id, Object payload) {
         return stream.send(type, null,
             objectMapper.writeValueAsString(Map.of("type", type, "sessionId", id, "payload", payload)));
     }
@@ -413,14 +395,5 @@ public class SessionHistoryController {
         }
         int end = summary.offsetByCodePoints(0, Math.min(80, summary.codePointCount(0, summary.length())));
         return summary.substring(0, end).lines().findFirst().orElse("");
-    }
-
-    @SuppressWarnings("unchecked")
-    private Map<String, Object> previewSnapshotMap(LiveOutput snapshot, int protocol) {
-        Map<String, Object> raw = objectMapper.convertValue(snapshot, LinkedHashMap.class);
-        if (protocol < 3) {
-            raw.remove("blocks");
-        }
-        return raw;
     }
 }

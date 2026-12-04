@@ -162,9 +162,7 @@ async function verify(page, name) {
       sequence: 112, type: 'assistant.block', runId: 'run_v2', timestamp: new Date(1760000205000).toISOString(),
       payload: { blockId: 'run_v2:1:5', ordinal: 5, kind: 'text', revision: 2, text: '全部验证通过：\n\n```ts\nconst blocks = true;\n```', settled: true, phase: 'final' }
     }, true);
-    // 双写 delta 到达不得重复渲染
-    dispatchBlockEvent({ sequence: 113, type: 'assistant.delta', runId: 'run_v2', timestamp: new Date(1760000205100).toISOString(), payload: { text: '全部验证通过：\n\n```ts\nconst blocks = true;\n```' } }, true);
-    dispatchBlockEvent({ sequence: 114, type: 'run.completed', runId: 'run_v2', timestamp: new Date(1760000205200).toISOString(), payload: { summary: '全部验证通过', changedFiles: [], checks: [] } }, true);
+    dispatchBlockEvent({ sequence: 113, type: 'run.completed', runId: 'run_v2', timestamp: new Date(1760000205200).toISOString(), payload: { summary: '全部验证通过', changedFiles: [], checks: [] } }, true);
   });
 
   await page.locator('[data-block-id="run_v2:1:5"] .conversation-reply-foot:not(.is-placeholder)').waitFor({ state: 'visible' });
@@ -189,7 +187,7 @@ async function verify(page, name) {
   assert.equal(domAudit.strictlyOrdered, true, '交错块 DOM 顺序必须严格符合 ordinal');
   assert.equal(domAudit.sameFigureNode, true, '快照恢复块定稿时必须复用同一代码块节点（0 重建）');
   assert.equal(domAudit.abortedHidden, true, '作废草稿块不得出现在界面');
-  assert.equal(domAudit.noDuplicateFinal, true, '双写 assistant.delta 不得造成重复正文');
+  assert.equal(domAudit.noDuplicateFinal, true, '最终正文不得重复渲染');
 
   // 2. 块级收藏按钮直接调用 saveBlockBookmark，引用按钮把块文本带入输入框
   await page.locator('[data-block-id="run_v2:1:5"] .block-bookmark-action').click();
