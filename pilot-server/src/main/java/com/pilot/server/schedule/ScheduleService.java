@@ -23,6 +23,8 @@ import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.git.GitWorktrees.Created;
 import com.pilot.server.git.GitWorktrees.Preview;
@@ -223,39 +225,28 @@ public class ScheduleService {
     }
 
     private PreparedOccurrence validateOccurrence(Create request, String occurrenceId, boolean dispatchIfPast) {
-        if (request == null || request.content() == null || request.content().isBlank()) {
-            throw new IllegalArgumentException("请填写任务目标");
-        }
-        if (request.content().length() > ScheduleLimits.MAX_CONTENT_CHARS) {
-            throw new IllegalArgumentException("任务目标过长");
-        }
+        Checks.arg(request != null && request.content() != null && !request.content().isBlank(), "请填写任务目标");
+        Checks.arg(request.content().length() <= ScheduleLimits.MAX_CONTENT_CHARS, "任务目标过长");
         Instant now = clock.instant();
         Instant runAt = request.runAt();
         if (runAt == null || !runAt.isAfter(now)) {
-            if (!dispatchIfPast) {
-                throw new IllegalArgumentException("执行时间必须在未来");
-            }
+            Checks.arg(dispatchIfPast, "执行时间必须在未来");
             // 排队瞬间已经到期：立即派发，不能因为差几秒就永久停掉整个周期
             runAt = now;
         }
         String zone = request.timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : request.timezone();
         ZoneId.of(zone);
-        Session source = sessions.find(request.sourceSessionId() == null ? "" : request.sourceSessionId())
+        Session source = sessions.find(Copies.text(request.sourceSessionId()))
             .orElseThrow(() -> new IllegalArgumentException("请先选择任务所属的对话和工作区"));
-        if (source.isSide()) {
-            throw new IllegalArgumentException("请从主对话创建定时任务");
-        }
+        Checks.arg(!source.isSide(), "请从主对话创建定时任务");
         String content = request.content().strip();
         String name = request.name() == null || request.name().isBlank()
             ? content.substring(0, Math.min(ScheduleLimits.DEFAULT_NAME_CHARS, content.length()))
             : request.name().strip();
-        if (name.length() > ScheduleLimits.MAX_NAME_CHARS) {
-            throw new IllegalArgumentException("任务名称最多 " + ScheduleLimits.MAX_NAME_CHARS + " 个字符");
-        }
+        Checks.arg(name.length() <= ScheduleLimits.MAX_NAME_CHARS,
+            () -> "任务名称最多 " + ScheduleLimits.MAX_NAME_CHARS + " 个字符");
         String skill = request.skill() == null || request.skill().isBlank() ? null : request.skill().strip();
-        if (skill != null && skills.catalogFor(source.workspace()).find(skill).isEmpty()) {
-            throw new IllegalArgumentException("指定技能不存在");
-        }
+        Checks.arg(skill == null || skills.catalogFor(source.workspace()).find(skill).isPresent(), "指定技能不存在");
         return new PreparedOccurrence(occurrenceId, name, source, content, buildRequirements(request, occurrenceId),
             skill, runAt, zone, !Boolean.FALSE.equals(request.isolated()));
     }
@@ -272,9 +263,7 @@ public class ScheduleService {
     }
 
     private Created createIsolatedWorktree(String sourceWorkspace, String skill) {
-        if (worktrees == null || toolFactory == null) {
-            throw new IllegalStateException("独立工作区服务不可用");
-        }
+        Checks.state(worktrees != null && toolFactory != null, "独立工作区服务不可用");
         Created isolated = worktrees.create(toolFactory.resolve(sourceWorkspace), "HEAD");
         if (skill != null && skills.catalogFor(isolated.path()).find(skill).isEmpty()) {
             try {
@@ -310,26 +299,18 @@ public class ScheduleService {
         var job = get(id);
         switch (ScheduleAction.parse(action)) {
             case CANCEL -> {
-                if (ScheduleState.COMPLETED.is(job.state())) {
-                    throw new IllegalArgumentException("已完成的任务不能取消");
-                }
+                Checks.arg(!ScheduleState.COMPLETED.is(job.state()), "已完成的任务不能取消");
                 change(job, ScheduleState.CANCELLED, "已取消；正在执行的步骤将在安全边界停止", job.runAt());
                 ownedActive(job).ifPresent(runs::cancel);
             }
             case PAUSE -> {
-                if (ScheduleState.terminal(job.state())) {
-                    throw new IllegalArgumentException("任务已结束");
-                }
+                Checks.arg(!ScheduleState.terminal(job.state()), "任务已结束");
                 change(job, ScheduleState.PAUSED, "已暂停", job.runAt());
                 ownedActive(job).ifPresent(runs::pause);
             }
             case RESUME -> {
-                if (!ScheduleState.PAUSED.is(job.state())) {
-                    throw new IllegalArgumentException("只有暂停的计划可以恢复");
-                }
-                if (runs.activeRun(job.sessionId()).isPresent()) {
-                    throw new IllegalArgumentException("当前步骤正在暂停，请稍后恢复");
-                }
+                Checks.arg(ScheduleState.PAUSED.is(job.state()), "只有暂停的计划可以恢复");
+                Checks.arg(runs.activeRun(job.sessionId()).isEmpty(), "当前步骤正在暂停，请稍后恢复");
                 var task = tasks.load(job.sessionId());
                 if (task != null && Objects.equals(task.taskId(), job.taskId())
                     && TaskControlStatus.PAUSED.is(task.status())) {
@@ -340,12 +321,8 @@ public class ScheduleService {
             }
             case RESCHEDULE -> {
                 var state = WireEnum.parse(ScheduleState.class, job.state()).filter(RESCHEDULABLE::contains);
-                if (state.isEmpty() || runs.activeRun(job.sessionId()).isPresent()) {
-                    throw new IllegalArgumentException("执行中的任务不能修改时间");
-                }
-                if (runAt == null || !runAt.isAfter(clock.instant())) {
-                    throw new IllegalArgumentException("执行时间必须在未来");
-                }
+                Checks.arg(state.isPresent() && runs.activeRun(job.sessionId()).isEmpty(), "执行中的任务不能修改时间");
+                Checks.arg(runAt != null && runAt.isAfter(clock.instant()), "执行时间必须在未来");
                 change(job, state.get(), "执行时间已更新", runAt);
             }
             default -> throw new IllegalArgumentException("不支持的计划操作：" + action);
@@ -512,11 +489,11 @@ public class ScheduleService {
             }
             // 占位后再核对身份，阻断用户新任务恰好插入的竞态。
             var current = tasks.load(job.sessionId());
-            if ((job.taskId() != null && (current == null || !job.taskId().equals(current.taskId())))
-                || (job.taskId() == null && current != null
-                    && (current.automation() == null || !job.id().equals(current.automation().scheduleId())))) {
-                throw new IllegalStateException("目标已变更");
-            }
+            Checks.rejectIf(
+                (job.taskId() != null && (current == null || !job.taskId().equals(current.taskId())))
+                    || (job.taskId() == null && current != null
+                        && (current.automation() == null || !job.id().equals(current.automation().scheduleId()))),
+                () -> new IllegalStateException("目标已变更"));
             if (job.taskId() == null) {
                 RunSubmissionService.start(sessions, runs, job.sessionId(), runId, job.content(), List.of(), List.of(),
                     job.requirements(), job.skill());
@@ -541,9 +518,7 @@ public class ScheduleService {
     }
 
     public ScheduledTask handoff(String id, String revision) {
-        if (revision == null || revision.isBlank()) {
-            throw new IllegalArgumentException("请先预览改动");
-        }
+        Checks.notBlank(revision, "请先预览改动");
         var job = handoffJob(id);
         worktrees.handoff(Path.of(job.workspace().path()), revision);
         return handedOff(id, job.version());
@@ -551,34 +526,23 @@ public class ScheduleService {
 
     private ScheduledTask handoffJob(String id) {
         var job = get(id);
-        if (!WireEnum.in(job.state(), ScheduleState.COMPLETED, ScheduleState.NEEDS_ATTENTION)
-            || runs.activeRun(job.sessionId()).isPresent()) {
-            throw new IllegalStateException("任务还在运行或等待，请结束执行后交回");
-        }
-        if (worktrees == null || job.workspace() == null || !WorkspaceMode.ISOLATED.is(job.workspace().mode())) {
-            throw new IllegalArgumentException("该任务未使用独立工作区");
-        }
-        if (job.workspace().handedOffAt() != null) {
-            throw new IllegalStateException("改动已经交回，请在原目录查看");
-        }
+        Checks.state(WireEnum.in(job.state(), ScheduleState.COMPLETED, ScheduleState.NEEDS_ATTENTION)
+            && runs.activeRun(job.sessionId()).isEmpty(), "任务还在运行或等待，请结束执行后交回");
+        Checks.arg(worktrees != null && job.workspace() != null && WorkspaceMode.ISOLATED.is(job.workspace().mode()),
+            "该任务未使用独立工作区");
+        Checks.state(job.workspace().handedOffAt() == null, "改动已经交回，请在原目录查看");
         var current = sessions.find(job.sessionId()).orElseThrow(() -> new IllegalArgumentException("执行对话不存在"));
-        if (!Objects.equals(current.workspace(), job.workspace().path())) {
-            throw new IllegalStateException("执行位置已变化，请打开对话检查");
-        }
+        Checks.state(Objects.equals(current.workspace(), job.workspace().path()), "执行位置已变化，请打开对话检查");
         return job;
     }
 
     private synchronized ScheduledTask handedOff(String id, long expectedVersion) {
         var job = get(id);
-        if (job.version() != expectedVersion) {
-            throw new IllegalStateException("计划已变化，请重新检查交回结果");
-        }
+        Checks.state(job.version() == expectedVersion, "计划已变化，请重新检查交回结果");
         var w = job.workspace();
         var next = job.withWorkspace(
             new ScheduledTask.Workspace(w.mode(), w.path(), w.base(), w.branch(), w.commit(), clock.instant()));
-        if (!repository.replace(job, next)) {
-            throw new IllegalStateException("交回已执行，但计划状态写入冲突，请核对原目录");
-        }
+        Checks.state(repository.replace(job, next), "交回已执行，但计划状态写入冲突，请核对原目录");
         return next;
     }
 
@@ -595,9 +559,7 @@ public class ScheduleService {
         if (state.terminal()) {
             next = next.ended(clock.instant());
         }
-        if (!repository.replace(job, next)) {
-            throw new IllegalStateException("任务状态已变化，请刷新后重试");
-        }
+        Checks.state(repository.replace(job, next), "任务状态已变化，请刷新后重试");
     }
 
     public Tool wakeTool(String sessionId) {
@@ -630,25 +592,18 @@ public class ScheduleService {
 
     synchronized String waitUntil(String sessionId, Instant at, String reason) {
         var task = tasks.load(sessionId);
-        if (task == null || task.automation() == null || reason.isBlank()) {
-            throw new IllegalArgumentException("缺少任务或等待原因");
-        }
+        Checks.arg(task != null && task.automation() != null && reason != null && !reason.isBlank(), "缺少任务或等待原因");
         var job = get(task.automation().scheduleId());
-        if (!job.sessionId().equals(sessionId) || (job.taskId() != null && !job.taskId().equals(task.taskId()))) {
-            throw new IllegalStateException("计划与当前任务不匹配");
-        }
-        if (!ScheduleState.dispatched(job.state())) {
-            throw new IllegalStateException("计划已暂停或结束");
-        }
-        if (at.isBefore(clock.instant().plusSeconds(ScheduleLimits.MIN_WAIT_SECONDS))
-            || (job.deadline() != null && !at.isBefore(job.deadline()))) {
-            throw new IllegalArgumentException("唤醒时间须在 " + ScheduleLimits.MIN_WAIT_SECONDS + " 秒以后且不超过总执行期限");
-        }
+        Checks.state(job.sessionId().equals(sessionId) && (job.taskId() == null || job.taskId().equals(task.taskId())),
+            "计划与当前任务不匹配");
+        Checks.state(ScheduleState.dispatched(job.state()), "计划已暂停或结束");
+        Checks.arg(
+            !at.isBefore(clock.instant().plusSeconds(ScheduleLimits.MIN_WAIT_SECONDS))
+                && (job.deadline() == null || at.isBefore(job.deadline())),
+            () -> "唤醒时间须在 " + ScheduleLimits.MIN_WAIT_SECONDS + " 秒以后且不超过总执行期限");
         var next = job.change(ScheduleState.WAITING, task.taskId(), job.runId(), at, job.deadline(), job.attempts(),
             job.recoveries(), reason, finishHistory(job, ScheduleState.WAITING));
-        if (!repository.replace(job, next)) {
-            throw new IllegalStateException("计划已变化");
-        }
+        Checks.state(repository.replace(job, next), "计划已变化");
         tasks.status(sessionId, TaskControlStatus.WAITING);
         return "已保存，将在 " + at + " 唤醒。停止本轮执行。";
     }
