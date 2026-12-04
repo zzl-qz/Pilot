@@ -9,8 +9,8 @@ import kotlinx.serialization.json.*
 fun main() = runBlocking {
     val invite = PairingInvite.decode(System.getenv("PILOT_TEST_INVITE"))
     val key = System.getenv("PILOT_TEST_PHONE_KEY")?.let { java.util.Base64.getDecoder().decode(it) } ?: SecretKey.generate().toBytes()
-    val endpoint = createEndpoint(key, invite.relays, invite.developmentRelays)
-    val client = RemoteClient(endpoint, invite.ticket, relays = invite.relays, allowPublicRelays = invite.developmentRelays)
+    val endpoint = createEndpoint(key, invite.relays, invite.publicRelays)
+    val client = RemoteClient(endpoint, invite.ticket, relays = invite.relays, allowPublicRelays = invite.publicRelays)
     suspend fun prepare(request: Request): Request = if (request.method != "GET" && request.path !in listOf("/pair", ReceiptProtocol.ACK_PATH) && request.requestId == null)
         request.copy(requestId = ReceiptProtocol.issuedId(client.request(Request(path = ReceiptProtocol.TOKEN_PATH)))) else request
     suspend fun json(request: Request): JsonElement {

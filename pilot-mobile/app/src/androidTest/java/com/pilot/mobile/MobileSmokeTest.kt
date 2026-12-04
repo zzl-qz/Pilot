@@ -28,7 +28,7 @@ class MobileSmokeTest {
         compose.waitUntil(30000) { compose.onAllNodesWithText("移动连接验收").fetchSemanticsNodes().isNotEmpty() }
         val saved = requireNotNull(SecureDeviceStore(InstrumentationRegistry.getInstrumentation().targetContext).computer())
         val scanned = com.pilot.mobile.transport.PairingInvite.decode(code)
-        org.junit.Assert.assertEquals(scanned.developmentRelays, saved.development)
+        org.junit.Assert.assertEquals(scanned.publicRelays, saved.publicRelays)
         org.junit.Assert.assertEquals(scanned.relays, saved.relays)
         screenshot("tasks")
         compose.onNodeWithContentDescription("搜索任务").performTextInput("移动")
@@ -183,7 +183,7 @@ class MobileSmokeTest {
             val store = SecureDeviceStore(context)
             val first = requireNotNull(store.computer())
             kotlinx.coroutines.runBlocking {
-                val endpoint = com.pilot.mobile.transport.createEndpoint(computer.iroh.SecretKey.generate().toBytes(), development = false)
+                val endpoint = com.pilot.mobile.transport.createEndpoint(computer.iroh.SecretKey.generate().toBytes(), publicRelays = false)
                 try {
                     val second = PairedComputer(computer.iroh.EndpointTicket.fromAddr(endpoint.addr()).toString(), "第二台测试电脑", emptyList(), false)
                     store.save(second)

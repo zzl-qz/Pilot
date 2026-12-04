@@ -36,9 +36,9 @@ class PairingStore(private val directory: Path, private val now: () -> Long = Sy
     }
 
     @Synchronized
-    fun issue(ticket: String, name: String, relays: List<String>, development: Boolean): PairingInvite =
+    fun issue(ticket: String, name: String, relays: List<String>, publicRelays: Boolean): PairingInvite =
         PairingInvite(ticket = ticket, secret = randomSecret(), expiresAt = now() + 300_000,
-            name = name.take(80), relays = relays, developmentRelays = development).also { invite = it; inviteState = "ready"; lastPaired = null }
+            name = name.take(80), relays = relays, publicRelays = publicRelays).also { invite = it; inviteState = "ready"; lastPaired = null }
 
     @Synchronized
     fun pair(peer: String, secret: String?, name: String?): Boolean {

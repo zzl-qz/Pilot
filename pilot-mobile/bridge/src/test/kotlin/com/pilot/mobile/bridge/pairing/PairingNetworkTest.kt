@@ -28,7 +28,7 @@ class PairingNetworkTest {
     @Test fun `公网准备和失败均不阻塞出码路由恢复不延长授权且单次消费不复活`() = runBlocking {
         val directory = Files.createTempDirectory("pilot-network")
         val store = PairingStore(directory)
-        val endpoint = createEndpoint(store.key, development = false)
+        val endpoint = createEndpoint(store.key, publicRelays = false)
         val failed = CompletableDeferred<Unit>()
         val recovered = CompletableDeferred<Unit>()
         val attempts = AtomicInteger()
@@ -55,7 +55,7 @@ class PairingNetworkTest {
             val initial = request("/api/pair", "POST")
             assertEquals("preparing", initial.text("networkState"), "出码不能等待尚未完成的公网探测")
             val invite = PairingInvite.decode(initial.text("code"))
-            assertTrue(invite.developmentRelays)
+            assertTrue(invite.publicRelays)
             assertEquals("https://relay-first.example.com", invite.relays.single())
             currentRelay = "https://relay-mobile.example.com"
             failed.complete(Unit)

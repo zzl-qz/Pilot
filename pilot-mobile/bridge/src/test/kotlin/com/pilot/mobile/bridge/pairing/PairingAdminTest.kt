@@ -23,7 +23,7 @@ class PairingAdminTest {
     @Test fun `管理接口鉴权来源校验与二维码可解码`() = runBlocking {
         val directory = Files.createTempDirectory("pilot-admin")
         val store = PairingStore(directory)
-        val endpoint = createEndpoint(store.key, development = false)
+        val endpoint = createEndpoint(store.key, publicRelays = false)
         var simulateRelayTimeout = false
         val admin = PairingAdmin(store, Bridge(endpoint, store, 9999), relayConfigured = true) {
             if (simulateRelayTimeout) withTimeout(1) { delay(100) }
@@ -40,7 +40,9 @@ class PairingAdminTest {
                 if (origin != null) builder.header("Origin", origin)
                 return http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
             }
-            assertEquals(403, request("/api/devices", auth = false).statusCode())
+            assertEquals(403, request("/api/status", auth = false).statusCode())
+            assertEquals(404, request("/").statusCode())
+            assertEquals(404, request("/api/devices").statusCode())
             assertEquals(403, request("/api/pair", "POST", origin = "https://evil.test").statusCode())
             assertEquals(404, request("/api/pair").statusCode())
             val response = request("/api/pair", "POST", origin = root)
@@ -57,7 +59,7 @@ class PairingAdminTest {
             val decoded = MultiFormatReader().decode(bitmap, hints).text
             assertEquals(payload.text("code"), decoded)
             assertEquals("测试电脑", PairingInvite.decode(decoded).name)
-            assertEquals("[]", request("/api/devices").body())
+            assertEquals(0, Protocol.json.parseToJsonElement(request("/api/status").body()).jsonObject["devices"]!!.jsonArray.size)
             val invite = PairingInvite.decode(decoded)
             assertTrue(store.pair("phone-1", invite.secret, "我的手机"))
             val status = Protocol.json.parseToJsonElement(request("/api/status").body()).jsonObject
@@ -67,7 +69,7 @@ class PairingAdminTest {
             assertEquals(JsonNull, status["invite"])
             assertFalse(status.toString().contains(invite.secret))
             assertEquals(200, request("/api/revoke", "POST", origin = root, body = """{"id":"phone-1"}""").statusCode())
-            assertEquals("[]", request("/api/devices").body())
+            assertEquals(0, Protocol.json.parseToJsonElement(request("/api/status").body()).jsonObject["devices"]!!.jsonArray.size)
             repeat(24) {
                 val rotated = Protocol.json.parseToJsonElement(request("/api/pair", "POST", origin = root).body()).jsonObject
                 val image = Base64.getDecoder().decode(rotated.text("image").substringAfter(','))
@@ -77,7 +79,7 @@ class PairingAdminTest {
             simulateRelayTimeout = true
             val failed = request("/api/pair", "POST", origin = root)
             assertEquals(503, failed.statusCode())
-            assertTrue(Protocol.json.parseToJsonElement(failed.body()).jsonObject.text("error").contains("后端已配置的中继"))
+            assertTrue(Protocol.json.parseToJsonElement(failed.body()).jsonObject.text("message").contains("后端已配置的中继"))
             assertFalse(failed.body().contains(invite.secret))
             assertEquals(200, request("/api/status").statusCode(), "配对超时不能误报为连接进程已退出")
         } finally { admin.close(); endpoint.shutdown(); directory.toFile().deleteRecursively() }

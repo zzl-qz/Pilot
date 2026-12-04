@@ -11,7 +11,7 @@ class ReceiptProtocolTest {
             assertFailsWith<IllegalArgumentException> { ReceiptProtocol.issuedId(response) }
         }
         assertTrue(ReceiptProtocol.validId(id))
-        assertTrue(ReceiptProtocol.validId("12345678-1234-1234-1234-123456789abc"))
+        assertFalse(ReceiptProtocol.validId("12345678-1234-1234-1234-123456789abc"))
         assertFalse(ReceiptProtocol.validId("../receipt"))
     }
     @Test fun `过期拒绝授权升级限流和未知结果保留待核对记录`() {

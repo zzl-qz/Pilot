@@ -80,7 +80,7 @@ class RemoteClient(
         val send = stream.send()
         val recv = stream.recv()
         try {
-            Protocol.write(send, Protocol.json.encodeToString(Request.serializer(), request.copy(acceptGzipFrames = true)).toByteArray())
+            Protocol.write(send, Protocol.json.encodeToString(Request.serializer(), request).toByteArray())
             send.finish()
             val head = Protocol.json.decodeFromString(ResponseHead.serializer(), String(withTimeout(30_000) { Protocol.read(recv) }))
             trace("response.head status=${head.status} ${pathLabel()}")
@@ -155,14 +155,14 @@ internal fun requestTimeoutMessage(method: String): String = if (method == "GET"
     "读取数据超时，正在尝试重新连接电脑" else "请求超时，请先核对电脑端是否已收到指令"
 
 /** 自动模式使用公共发现 / 中继；显式直连模式完全禁用公共服务。 */
-suspend fun createEndpoint(key: ByteArray, relays: List<String> = emptyList(), development: Boolean = true): Endpoint {
+suspend fun createEndpoint(key: ByteArray, relays: List<String> = emptyList(), publicRelays: Boolean = true): Endpoint {
     val mode = when {
         relays.isNotEmpty() -> RelayMode.customFromUrls(relays)
-        development -> RelayMode.defaultMode()
+        publicRelays -> RelayMode.defaultMode()
         else -> RelayMode.disabled()
     }
     return Endpoint.bind(EndpointOptions(
-        preset = if (development && relays.isEmpty()) presetN0() else presetMinimal(),
+        preset = if (publicRelays && relays.isEmpty()) presetN0() else presetMinimal(),
         secretKey = key, alpns = listOf(Protocol.alpn), relayMode = mode,
     ))
 }

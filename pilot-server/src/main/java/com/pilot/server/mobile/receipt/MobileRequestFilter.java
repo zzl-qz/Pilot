@@ -54,13 +54,13 @@ public class MobileRequestFilter extends OncePerRequestFilter {
         if (id == null || "GET".equals(request.getMethod())) {
             if (id == null && request.getHeader("X-Pilot-Device-Id") != null && !"GET".equals(request.getMethod())
                 && !"/api/mobile/receipts/ack".equals(request.getRequestURI())) {
-                failure(response, 426, "请更新手机和电脑连接组件", true);
+                failure(response, 400, "写操作必须提供持久请求标识", true);
                 return;
             }
             chain.doFilter(request, response);
             return;
         }
-        if (!id.matches("[a-f0-9]{64}:(?:[a-f0-9-]{36}|" + MobileReceiptStore.TOKEN_PATTERN + ")")) {
+        if (!id.matches("[a-f0-9]{64}:" + MobileReceiptStore.TOKEN_PATTERN)) {
             failure(response, 400, "无效的请求标识", true);
             return;
         }

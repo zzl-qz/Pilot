@@ -109,7 +109,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const java = resolveJava();
-const bridge = spawn(java, ['--enable-native-access=ALL-UNNAMED', '-cp', path.join(root, 'bridge/build/install/bridge/lib/*'), 'com.pilot.mobile.bridge.MainKt', '--pilot-port', String(server.address().port), '--data-dir', directory, ...(automatic ? [] : ['--no-relay']), '--no-open'], { stdio: ['ignore', 'pipe', 'pipe'] });
+const bridge = spawn(java, ['--enable-native-access=ALL-UNNAMED', '-cp', path.join(root, 'bridge/build/install/bridge/lib/*'), 'com.pilot.mobile.bridge.MainKt', '--pilot-port', String(server.address().port), '--data-dir', directory, ...(automatic ? [] : ['--no-relay'])], { stdio: ['ignore', 'pipe', 'pipe'] });
 for (const signal of ['SIGTERM','SIGINT']) process.once(signal, () => {
   bridge.kill(); server.closeAllConnections(); server.close();
   rm(directory,{recursive:true,force:true}).finally(()=>process.exit(1));
@@ -140,7 +140,7 @@ try {
       s => s.networkState === 'ready',
       { timeoutMs: 35000, intervalMs: 500 },
     );
-    if (state.networkState !== 'ready' || !state.invite?.development) throw new Error('自动模式公共服务未就绪，不计跨网模式验收通过');
+    if (state.networkState !== 'ready' || !state.invite?.publicRelays) throw new Error('自动模式公共服务未就绪，不计跨网模式验收通过');
     invite = state.invite;
   }
   await runAdb('install', '-r', path.join(root, 'app/build/outputs/apk/qa/app-qa.apk'));

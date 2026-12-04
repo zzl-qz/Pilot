@@ -249,7 +249,7 @@ fun DevicesScreen(state: MobileState, model: PilotViewModel, scan: () -> Unit, p
         item {
             val current = state.computers.firstOrNull { it.id == state.computerId }
             Text(if (current?.relays?.isNotEmpty() == true) "电脑端已配置中继；连接优先尝试直连，必要时使用已配置的中继。"
-                else if (current?.development == true) "自动模式已启用公共连接服务，尽力直连，必要时经中继。"
+                else if (current?.publicRelays == true) "自动模式已启用公共连接服务，尽力直连，必要时经中继。"
                 else "仅尝试 P2P 直连。两端需有可互达的网络地址。",
                 fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

@@ -70,7 +70,7 @@ class PilotViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun remote(endpoint: Endpoint, computer: PairedComputer) =
         RemoteClient(endpoint, computer.ticket, diagnostic = { Log.d("PilotConnection", it) },
-            relays = computer.relays, allowPublicRelays = computer.development)
+            relays = computer.relays, allowPublicRelays = computer.publicRelays)
 
     private fun detachTransport(keepClient: RemoteClient? = null, keepEndpoint: Endpoint? = null) {
         val previousClient = client
@@ -82,7 +82,7 @@ class PilotViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun replaceEndpoint(computer: PairedComputer) {
         detachTransport()
-        val fresh = createEndpoint(store.identity(), computer.relays, computer.development)
+        val fresh = createEndpoint(store.identity(), computer.relays, computer.publicRelays)
         endpoint = fresh
         client = remote(fresh, computer)
     }
@@ -95,7 +95,7 @@ class PilotViewModel(application: Application) : AndroidViewModel(application) {
         mutable.value = MobileState(computer = computer.name, computerId = computer.id, computers = store.computers(), status = "正在连接", busy = state.value.busy,
             pins = store.value(computer.id, "pins")?.split('\n')?.filter { it.isNotBlank() }?.toSet().orEmpty(),
             pending = store.value(computer.id, "pending")?.let { Protocol.json.decodeFromString(Request.serializer(), it) })
-        endpoint = readyEndpoint ?: createEndpoint(store.identity(), computer.relays, computer.development)
+        endpoint = readyEndpoint ?: createEndpoint(store.identity(), computer.relays, computer.publicRelays)
         client = readyClient ?: remote(endpoint!!, computer)
         restartMonitor()
     }
@@ -104,10 +104,10 @@ class PilotViewModel(application: Application) : AndroidViewModel(application) {
 
     fun pair(code: String) = action {
         val invite = PairingInvite.decode(code)
-        val computer = PairedComputer(invite.ticket, invite.name, invite.relays, invite.developmentRelays)
+        val computer = PairedComputer(invite.ticket, invite.name, invite.relays, invite.publicRelays)
         val computers = store.computers()
         require(computers.size < SecureDeviceStore.MAX_COMPUTERS || computers.any { it.id == computer.id }) { "最多保存 ${SecureDeviceStore.MAX_COMPUTERS} 台电脑" }
-        val candidateEndpoint = createEndpoint(store.identity(), computer.relays, computer.development)
+        val candidateEndpoint = createEndpoint(store.identity(), computer.relays, computer.publicRelays)
         val candidate = remote(candidateEndpoint, computer)
         var adopted = false
         try {
@@ -510,7 +510,7 @@ class PilotViewModel(application: Application) : AndroidViewModel(application) {
             original.copy(requestId = ReceiptProtocol.issuedId(owner.request(Request(path = ReceiptProtocol.TOKEN_PATH))))
         else original
         if (mutation) {
-            require(!request.requestId.isNullOrBlank()) { "旧请求缺少标识，请在电脑端核对任务记录" }
+            require(!request.requestId.isNullOrBlank()) { "请求缺少有效标识，请重试" }
             withContext(Dispatchers.IO) {
                 require(replay || store.acknowledgments(host).size < 1000) { "回执确认积压，请恢复连接后再提交新指令" }
                 store.value(host, "pending", Protocol.json.encodeToString(Request.serializer(), request))

@@ -18,7 +18,6 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 import jakarta.annotation.PreDestroy;
 
@@ -163,7 +162,7 @@ public class MobileConnectionService {
                 if ("pair".equals(operation)) {
                     log.warn("手机连接诊断：配对码申请失败，桥接服务 HTTP 状态码={}", response.statusCode());
                 }
-                throw new IllegalStateException(result.path("error").asText("手机连接暂不可用，请重试"));
+                throw new IllegalStateException(result.path("message").asText("手机连接暂不可用，请重试"));
             }
             if ("status".equals(operation) && result.path("version").asInt() != 2) {
                 throw new IllegalStateException("手机连接组件版本不兼容，请更新完整安装包");
@@ -266,13 +265,13 @@ public class MobileConnectionService {
         Path javaHome =
             environment != null && environment.prepared() != null && environment.prepared().javaHome() != null
                 ? environment.prepared().javaHome() : Path.of(System.getProperty("java.home"));
-        log.info("手机连接诊断：启动连接桥，系统={} {}，Java {}，连接模式={}，已配置自定义中继={}，参数 no-open=true",
-            System.getProperty("os.name", "unknown"), System.getProperty("os.arch", "unknown"),
-            System.getProperty("java.version", "unknown"), connectionMode, !relay.isBlank());
+        log.info("手机连接诊断：启动连接桥，系统={} {}，Java {}，连接模式={}，已配置自定义中继={}", System.getProperty("os.name", "unknown"),
+            System.getProperty("os.arch", "unknown"), System.getProperty("java.version", "unknown"), connectionMode,
+            !relay.isBlank());
         List<String> args = new ArrayList<>(List.of(javaHome.resolve("bin").resolve(executable).toString(),
             "--enable-native-access=ALL-UNNAMED", "-cp", MobileBridgeLayout.classpath(libraries),
             MobileBridgeLayout.MAIN_CLASS, "--pilot-port", Integer.toString(port), "--data-dir", data.toString(),
-            "--no-open", "--parent-pid", Long.toString(ProcessHandle.current().pid()), "--name", computerName()));
+            "--parent-pid", Long.toString(ProcessHandle.current().pid()), "--name", computerName()));
         if (!relay.isBlank()) {
             args.addAll(List.of("--relay", relay));
         }
@@ -294,7 +293,6 @@ public class MobileConnectionService {
         log.info("手机连接诊断：连接桥子进程已启动，PID={}", child.pid());
         BridgeStartupDiagnostics diagnostics = new BridgeStartupDiagnostics(HostOs.name());
         CompletableFuture<Void> errorsRead = new CompletableFuture<>();
-        AtomicBoolean buildMarkerSeen = new AtomicBoolean();
         Thread.startVirtualThread(() -> {
             try (BufferedReader reader =
                 new BufferedReader(new InputStreamReader(child.getErrorStream(), StandardCharsets.UTF_8))) {
@@ -314,10 +312,6 @@ public class MobileConnectionService {
                 new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = reader.readLine()) != null) {
-                    if (line.startsWith("PILOT_MOBILE_BRIDGE_BUILD ")) {
-                        buildMarkerSeen.set(true);
-                        log.info("手机连接诊断：{}", line);
-                    }
                     if (line.startsWith("PILOT_MOBILE_ADMIN ")) {
                         ready.complete(validateAdmin(line.substring("PILOT_MOBILE_ADMIN ".length())));
                     }
@@ -329,9 +323,6 @@ public class MobileConnectionService {
         });
         try {
             URI address = ready.get(30, TimeUnit.SECONDS);
-            if (!buildMarkerSeen.get()) {
-                log.warn("手机连接诊断：连接桥未报告当前构建标记，可能使用了旧版 bridge.jar；请使用当前完整安装包或重新构建连接桥");
-            }
             token = address.getFragment();
             admin = new URI("http", null, "127.0.0.1", address.getPort(), "/", null, null);
             Files.writeString(data.resolve("enabled"), "true");

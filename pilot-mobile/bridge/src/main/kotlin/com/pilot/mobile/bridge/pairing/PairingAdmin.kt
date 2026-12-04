@@ -6,7 +6,6 @@ import com.sun.net.httpserver.HttpExchange
 import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.*
 import java.net.InetSocketAddress
 import java.security.MessageDigest
@@ -35,7 +34,7 @@ class PairingAdmin(
                 val message = if (error is TimeoutCancellationException)
                     "无法连接后端已配置的中继，请检查中继地址、端口和网络后重新生成配对码"
                     else "无法生成这台电脑的配对码，请重试"
-                runCatching { respond(exchange, 503, "application/json", buildJsonObject { put("error", message) }.toString().toByteArray()) }
+                runCatching { respond(exchange, 503, "application/json", buildJsonObject { put("message", message) }.toString().toByteArray()) }
             }
             finally { exchange.close() }
         }
@@ -67,8 +66,6 @@ class PairingAdmin(
                     put("invite", currentPayload() ?: JsonNull)
                     put("devices", buildJsonArray { store.devices().forEach { device -> add(devicePayload(device)) } })
                 }.toString()
-                path == "/api/devices" && e.requestMethod == "GET" ->
-                    Protocol.json.encodeToString(ListSerializer(Device.serializer()), store.devices())
                 path == "/api/pair" && e.requestMethod == "POST" -> {
                     val reuse = readJsonBody(e)?.bool("reuse") == true
                     val current = if (reuse) currentPayload() else null
@@ -86,11 +83,6 @@ class PairingAdmin(
                 else -> { respond(e, 404, "text/plain", byteArrayOf()); return }
             }
             respond(e, 200, "application/json; charset=utf-8", body.toByteArray())
-        } else if (e.requestMethod == "GET" && path in listOf("/", "/pairing.js", "/pairing.css")) {
-            val resource = if (path == "/") "/pairing.html" else path
-            val bytes = javaClass.getResourceAsStream(resource)?.use { it.readBytes() } ?: error("缺少配对界面")
-            val type = when { resource.endsWith(".js") -> "text/javascript"; resource.endsWith(".css") -> "text/css"; else -> "text/html" }
-            respond(e, 200, "$type; charset=utf-8", bytes)
         } else respond(e, 404, "text/plain", byteArrayOf())
     }
 
@@ -118,7 +110,7 @@ class PairingAdmin(
             buildJsonObject {
                 put("code", code); put("image", "data:image/png;base64," + Base64.getEncoder().encodeToString(png))
                 put("expiresIn", 300); put("expiresAt", invite.expiresAt); put("name", invite.name)
-                put("development", invite.developmentRelays)
+                put("publicRelays", invite.publicRelays)
             }.also { cachedInvite = it }
         }
         return JsonObject(base.toMutableMap().apply { putAll(details) })

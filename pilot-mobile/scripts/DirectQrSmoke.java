@@ -34,7 +34,7 @@ class DirectQrSmoke {
         boolean direct = Boolean.getBoolean("pilot.qr.direct");
         var command = new ArrayList<>(List.of(Path.of(System.getProperty("java.home"), "bin", executable).toString(),
             "--enable-native-access=ALL-UNNAMED", "-cp", System.getProperty("java.class.path"),
-            "com.pilot.mobile.bridge.MainKt", "--pilot-port", "9999", "--data-dir", data.toString(), "--no-open"));
+            "com.pilot.mobile.bridge.MainKt", "--pilot-port", "9999", "--data-dir", data.toString()));
         if (direct) command.add("--no-relay");
         Process child = new ProcessBuilder(command).redirectErrorStream(true).start();
         var reader = Executors.newSingleThreadExecutor(Thread.ofVirtual().factory());

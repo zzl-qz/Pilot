@@ -7,7 +7,7 @@ object ReceiptProtocol {
     const val TOKEN_PATH = "/api/mobile/receipts/token"
     const val ACK_PATH = "/api/mobile/receipts/ack"
     private val current = Regex("r3\\.[0-9]{1,16}\\.[a-f0-9-]{36}\\.[a-f0-9]{64}")
-    fun validId(id: String): Boolean = current.matches(id) || Regex("[a-f0-9-]{36}").matches(id)
+    fun validId(id: String): Boolean = current.matches(id)
     fun issuedId(response: Pair<ResponseHead, String>): String {
         val body = runCatching { Protocol.json.parseToJsonElement(response.second).jsonObject }.getOrNull()
         require(response.first.status in 200..299) {

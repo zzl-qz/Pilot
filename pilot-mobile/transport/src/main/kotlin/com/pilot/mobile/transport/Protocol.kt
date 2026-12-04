@@ -46,7 +46,6 @@ data class Request(
     val pairingSecret: String? = null,
     val deviceName: String? = null,
     val requestId: String? = null,
-    val acceptGzipFrames: Boolean = false,
     val snapshotRevision: String? = null,
 )
 
@@ -61,7 +60,7 @@ data class PairingInvite(
     val expiresAt: Long,
     val name: String,
     val relays: List<String> = emptyList(),
-    val developmentRelays: Boolean = false,
+    val publicRelays: Boolean = false,
 ) {
     fun encode(): String = PREFIX + Base64.getUrlEncoder().withoutPadding()
         .encodeToString(Protocol.json.encodeToString(serializer(), this).toByteArray())

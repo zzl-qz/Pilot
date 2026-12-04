@@ -26,7 +26,6 @@ import com.pilot.core.util.Sha256;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
 
-import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
@@ -94,11 +93,9 @@ public class MobileReceiptStore {
                 throw new IOException("回执安全状态损坏，停止接收新写操作");
             }
         } else {
-            // 旧版回执可保守迁移；新版回执存在时不得偷偷重新生成签名密钥。
-            for (Path receipt : files()) {
-                if (read(receipt).expiresAt() > 0) {
-                    throw new IOException("回执安全状态缺失，请恢复完整数据目录");
-                }
+            // 已有回执文件时不得重新生成签名密钥。
+            if (!files().isEmpty()) {
+                throw new IOException("回执安全状态缺失，请恢复完整数据目录");
             }
             byte[] key = new byte[32];
             new SecureRandom().nextBytes(key);
@@ -145,7 +142,7 @@ public class MobileReceiptStore {
         initialize();
         String[] parts = id == null ? new String[0] : id.split(":", 2);
         if (parts.length != 2 || !parts[0].matches("[a-f0-9]{64}") || !parts[1].matches(TOKEN_PATTERN)) {
-            throw new Rejected(Rejection.RECEIPT_UPGRADE_REQUIRED);
+            throw new Rejected(Rejection.INVALID_REQUEST_ID);
         }
         String token = parts[1];
         int separator = token.lastIndexOf('.');
@@ -217,7 +214,7 @@ public class MobileReceiptStore {
 
     public synchronized void acknowledge(String peer, String token) throws IOException {
         validatePeer(peer);
-        if (token == null || !(token.matches(TOKEN_PATTERN) || token.matches("[a-f0-9-]{36}"))) {
+        if (token == null || !token.matches(TOKEN_PATTERN)) {
             throw new Rejected(Rejection.INVALID_REQUEST_ID);
         }
         String id = peer + ":" + token;
@@ -239,7 +236,6 @@ public class MobileReceiptStore {
         initialize();
         long unknown = 0;
         long unconfirmed = 0;
-        long legacy = 0;
         long corrupt = 0;
         for (Path file : files()) {
             try {
@@ -249,14 +245,11 @@ public class MobileReceiptStore {
                 } else if (receipt.acknowledgedAt() == 0) {
                     unconfirmed++;
                 }
-                if (receipt.expiresAt() == 0) {
-                    legacy++;
-                }
             } catch (RuntimeException | IOException e) {
                 corrupt++;
             }
         }
-        return new Status(count, bytes, unknown, unconfirmed, legacy, corrupt, maxCount, maxBytes,
+        return new Status(count, bytes, unknown, unconfirmed, corrupt, maxCount, maxBytes,
             count >= maxCount || bytes > maxBytes - RESPONSE_RESERVE, lifetime, retention, lastCleanup, lastRemoved,
             maintenanceError);
     }
@@ -310,8 +303,7 @@ public class MobileReceiptStore {
     }
 
     private Receipt read(Path file) throws IOException {
-        Receipt receipt = mapper.readerFor(Receipt.class).without(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
-            .readValue(Files.readString(file));
+        Receipt receipt = mapper.readValue(Files.readString(file), Receipt.class);
         if (receipt.fingerprint() == null || receipt.contentType() == null || receipt.body() == null
             || receipt.status() < 0 || receipt.status() > 599) {
             throw new IOException("回执损坏，不能重做原操作");
@@ -339,17 +331,16 @@ public class MobileReceiptStore {
         long expiresAt, long acknowledgedAt) {
     }
 
-    public record Status(long count, long bytes, long unknown, long unconfirmed, long legacy, long corrupt,
-        int maxCount, long maxBytes, boolean capacityReached, long requestLifetimeMillis, long retentionMillis,
-        long lastCleanupAt, int lastRemoved, String maintenanceError) {
+    public record Status(long count, long bytes, long unknown, long unconfirmed, long corrupt, int maxCount,
+        long maxBytes, boolean capacityReached, long requestLifetimeMillis, long retentionMillis, long lastCleanupAt,
+        int lastRemoved, String maintenanceError) {
     }
 
     /** 回执请求被拒绝的原因：HTTP 状态和给用户的提示放在一处，枚举名就是返回的错误码。 */
     public enum Rejection {
         INVALID_DEVICE(400, "设备标识无效，请更新电脑连接组件"), REQUEST_EXPIRED(410, "请求已过期，请查看任务记录核对结果；不会重新执行"),
-        RECEIPT_UPGRADE_REQUIRED(426, "请更新手机和电脑连接组件；旧请求只能核对已有回执"), INVALID_REQUEST_TOKEN(400, "请求标识签名无效，请核对原请求"),
-        RECEIPT_CAPACITY(507, "移动回执空间不足，请在电脑端核对待确认记录并清理；读取和结果核对仍可使用"), INVALID_REQUEST_ID(400, "无效的回执标识"),
-        RESULT_UNCERTAIN(409, "结果仍待核实，不能确认或清理");
+        INVALID_REQUEST_TOKEN(400, "请求标识签名无效，请核对原请求"), RECEIPT_CAPACITY(507, "移动回执空间不足，请在电脑端核对待确认记录并清理；读取和结果核对仍可使用"),
+        INVALID_REQUEST_ID(400, "无效的回执标识"), RESULT_UNCERTAIN(409, "结果仍待核实，不能确认或清理");
 
         private final int status;
         private final String message;

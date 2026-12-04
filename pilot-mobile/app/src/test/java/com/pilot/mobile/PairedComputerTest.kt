@@ -11,7 +11,7 @@ class PairedComputerTest {
             ticket = "not-decoded-until-accessed",
             name = "测试电脑",
             relays = listOf("https://relay.example.com"),
-            development = false,
+            publicRelays = false,
         )
         val encoded = Protocol.json.encodeToString(PairedComputer.serializer(), original)
         assertFalse("序列化结果不应包含派生 id 字段：$encoded", encoded.contains("\"id\""))

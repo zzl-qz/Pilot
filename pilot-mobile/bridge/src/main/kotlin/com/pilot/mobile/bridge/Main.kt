@@ -13,9 +13,9 @@ internal const val DEFAULT_RELAY_URL = "https://aps1-1.relay.n0.iroh.link"
 
 /**
  * 配对只在工作台的「连接手机」弹窗里完成，连接桥一律不打开独立的浏览器窗口。
- * 只有显式诊断调用才额外打印一份可手动复制的管理地址；参数开关不再控制任何弹窗。
+ * 只有显式诊断调用才额外打印一份可手动复制的管理地址。
  */
-fun diagnosticAdminUrlRequested(args: Array<String>): Boolean = "--open-admin" in args && "--no-open" !in args
+fun diagnosticAdminUrlRequested(args: Array<String>): Boolean = "--open-admin" in args
 
 fun main(args: Array<String>) = runBlocking {
     // 仅作用于这个连接桥 JVM，用于读取系统代理线索；不改变系统代理，也不代表原生库支持 HTTP 代理。
@@ -27,7 +27,7 @@ fun main(args: Array<String>) = runBlocking {
     if ("--check-runtime" in args) {
         // 无设备身份、管理口或外网连接的启动探针，退出码用于判断是否需要修复。
         val status = try {
-            val check = createEndpoint(computer.iroh.SecretKey.generate().toBytes(), development = false)
+            val check = createEndpoint(computer.iroh.SecretKey.generate().toBytes(), publicRelays = false)
             try {
                 val matrix = com.google.zxing.MultiFormatWriter().encode("pilot-runtime-check", com.google.zxing.BarcodeFormat.QR_CODE, 64, 64)
                 com.google.zxing.client.j2se.MatrixToImageWriter.writeToStream(matrix, "PNG", java.io.ByteArrayOutputStream())
@@ -82,7 +82,6 @@ fun main(args: Array<String>) = runBlocking {
         network.issue(option("--name") ?: "我的电脑", relays, publicServices)
     }
     val adminUrl = admin.start()
-    println("PILOT_MOBILE_BRIDGE_BUILD 2026-11-no-open")
     println("PILOT_MOBILE_ADMIN $adminUrl")
     println("连接模式：$mode；二维码本机生成，网络探测在后台进行。")
     if (diagnosticAdminUrlRequested(args)) {

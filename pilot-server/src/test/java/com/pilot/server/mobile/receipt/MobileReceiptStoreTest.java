@@ -145,25 +145,12 @@ class MobileReceiptStoreTest {
     }
 
     @Test
-    void oldReceiptsRemainReplayableButNewLegacyRequestsAreRejected() throws Exception {
+    void bareUuidLegacyRequestsAndAcknowledgmentsAreRejected() throws Exception {
         var store = store(10);
-        store.issue(PEER);
-        String old = UUID.randomUUID().toString();
-        String fingerprint = MobileReceiptStore
-            .digest(("POST /api/sessions?null\n" + MobileReceiptStore.digest("{}".getBytes(StandardCharsets.UTF_8)))
-                .getBytes(StandardCharsets.UTF_8));
-        Path file = directory.resolve("mobile/receipts/"
-            + MobileReceiptStore.digest((PEER + ":" + old).getBytes(StandardCharsets.UTF_8)) + ".json");
-        Files.writeString(file, "{\"fingerprint\":\"" + fingerprint
-            + "\",\"status\":200,\"contentType\":\"application/json\",\"body\":\"e30=\"}");
-        store = store(10);
+        String bareUuid = UUID.randomUUID().toString();
         var calls = new AtomicInteger();
-        assertEquals(200, execute(store, old, calls).getStatus());
-        store.acknowledge(PEER, old);
-        time.addAndGet(Duration.ofDays(100).toMillis());
-        assertEquals(0, store.cleanup().lastRemoved());
-        assertEquals(1, store.status().legacy());
-        assertEquals(426, execute(store, UUID.randomUUID().toString(), calls).getStatus());
+        assertEquals(400, execute(store, bareUuid, calls).getStatus());
+        assertThrows(MobileReceiptStore.Rejected.class, () -> store.acknowledge(PEER, bareUuid));
         assertEquals(0, calls.get());
     }
 
@@ -298,8 +285,8 @@ class MobileReceiptStoreTest {
         assertTrue(invalid.uncertain());
         // 枚举名就是返回给客户端的错误码
         assertEquals(
-            List.of("INVALID_DEVICE", "REQUEST_EXPIRED", "RECEIPT_UPGRADE_REQUIRED", "INVALID_REQUEST_TOKEN",
-                "RECEIPT_CAPACITY", "INVALID_REQUEST_ID", "RESULT_UNCERTAIN"),
+            List.of("INVALID_DEVICE", "REQUEST_EXPIRED", "INVALID_REQUEST_TOKEN", "RECEIPT_CAPACITY",
+                "INVALID_REQUEST_ID", "RESULT_UNCERTAIN"),
             Arrays.stream(MobileReceiptStore.Rejection.values()).map(Enum::name).toList());
     }
 

@@ -51,9 +51,9 @@ class BridgeIntegrationTest {
         }
         upstream.start()
         val store = PairingStore(directory)
-        val desktop = createEndpoint(store.key, development = false)
-        val phone = createEndpoint(SecretKey.generate().toBytes(), development = false)
-        val secondPhone = createEndpoint(SecretKey.generate().toBytes(), development = false)
+        val desktop = createEndpoint(store.key, publicRelays = false)
+        val phone = createEndpoint(SecretKey.generate().toBytes(), publicRelays = false)
+        val secondPhone = createEndpoint(SecretKey.generate().toBytes(), publicRelays = false)
         val secondClient = RemoteClient(secondPhone, EndpointTicket.fromAddr(desktop.addr()).toString())
         val bridge = Bridge(desktop, store, upstream.address.port)
         val serving = launch { bridge.serve() }
@@ -81,24 +81,10 @@ class BridgeIntegrationTest {
                     assertEquals("", binaryHead.frameEncoding)
                     assertContentEquals(binary, downloaded.toByteArray())
                 } finally { measured.disconnect() }
-                // 旧版请求没有能力字段，响应必须保持原有明文，不能强制 gzip。
-                val legacyConnection = phone.connect(desktop.addr(), Protocol.alpn)
-                val legacyStream = legacyConnection.openBi()
-                val legacySend = legacyStream.send(); val legacyRecv = legacyStream.recv()
-                try {
-                    Protocol.write(legacySend, """{"method":"GET","path":"/api/sessions/ses_large"}""".toByteArray())
-                    legacySend.finish()
-                    assertEquals("", Protocol.json.decodeFromString(ResponseHead.serializer(), String(Protocol.read(legacyRecv))).frameEncoding)
-                    val body = java.io.ByteArrayOutputStream()
-                    while (true) { val chunk = Protocol.read(legacyRecv); if (chunk.isEmpty()) break; body.write(chunk) }
-                    assertEquals(largeJson, body.toString(Charsets.UTF_8.name()))
-                } finally {
-                    legacyRecv.close(); legacySend.close(); legacyStream.close()
-                    legacyConnection.close(0, byteArrayOf()); legacyConnection.close()
-                }
                 assertEquals(403, client.request(Request(path = "/api/settings")).first.status)
-                assertEquals(200, client.request(Request("POST", "/api/sessions/ses_1/messages", "{\"content\":\"测试\"}", requestId = java.util.UUID.randomUUID().toString())).first.status)
-                assertEquals(426, client.request(Request("POST", "/api/sessions/ses_1/messages", "{}")).first.status)
+                val v3Id = "r3.1800000000000.${java.util.UUID.randomUUID()}.${"a".repeat(64)}"
+                assertEquals(200, client.request(Request("POST", "/api/sessions/ses_1/messages", "{\"content\":\"测试\"}", requestId = v3Id)).first.status)
+                assertEquals(400, client.request(Request("POST", "/api/sessions/ses_1/messages", "{}")).first.status)
                 assertEquals(403, client.request(Request(path = "/api/maintenance/mobile-receipts")).first.status)
                 assertEquals(1, mutations.get())
                 // 模拟已授权手机在弱网中上传暂停超过 10 秒，不能按陌生设备的短超时截断。

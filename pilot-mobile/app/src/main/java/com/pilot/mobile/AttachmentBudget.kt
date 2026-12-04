@@ -24,11 +24,11 @@ internal data class AttachmentBudget(val maxFiles: Int, val maxFileBytes: Int, v
 
         fun from(capabilities: JsonObject?): AttachmentBudget {
             require(capabilities != null) { "尚未取得电脑端附件限制，请刷新后重试" }
-            fun limit(name: String, fallback: Int): Int {
-                val raw = capabilities[name] ?: return fallback
+            fun limit(name: String, ceiling: Int): Int {
+                val raw = requireNotNull(capabilities[name]) { "电脑端缺少附件限制：$name" }
                 val parsed = capabilities.long(name)
                 require(parsed != null && parsed > 0) { "电脑端附件限制无效：$name=$raw" }
-                return minOf(parsed, fallback.toLong()).toInt()
+                return minOf(parsed, ceiling.toLong()).toInt()
             }
             return AttachmentBudget(limit("attachmentsMaxFiles", 16), limit("attachmentsMaxFileBytes", 2 * 1024 * 1024),
                 limit("attachmentsMaxBytes", 6 * 1024 * 1024), limit("attachmentsMaxRequestBytes", 12 * 1024 * 1024))

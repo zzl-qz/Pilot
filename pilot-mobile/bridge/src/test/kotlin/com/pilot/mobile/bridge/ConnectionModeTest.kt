@@ -8,7 +8,7 @@ import kotlin.test.*
 
 class ConnectionModeTest {
     @Test fun `显式直连模式不启用中继且拒绝无效中继配置`(): Unit = runBlocking {
-        val first = createEndpoint(SecretKey.generate().toBytes(), development = false)
+        val first = createEndpoint(SecretKey.generate().toBytes(), publicRelays = false)
         try {
             first.addr().use { assertNull(it.relayUrl()) }
             val key = SecretKey.generate().toBytes()

@@ -24,8 +24,7 @@ internal class WorkbenchSnapshot {
         }
         require((value["capabilities"] as? JsonObject)?.bool("idempotency") == true) { "电脑端协议版本不兼容，请更新 Pilot" }
         saved = value
-        revision = if ((value["capabilities"] as? JsonObject)?.bool("conditionalSnapshot") == true)
-            value.text("revision").takeIf { it.matches(Regex("[a-f0-9]{64}")) } else null
+        revision = value.text("revision").takeIf { it.matches(Regex("[a-f0-9]{64}")) }
         return value
     }
 }

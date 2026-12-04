@@ -71,13 +71,13 @@ class Bridge(
             }
             if (request.path == "/pair" && request.method == "POST") {
                 val accepted = pairing.pair(peer, request.pairingSecret, request.deviceName)
-                reply(send, if (accepted) 200 else 401, if (accepted) "{\"paired\":true}" else "{\"error\":\"配对码失效或已使用，请重新生成\"}")
+                reply(send, if (accepted) 200 else 401, if (accepted) "{\"paired\":true}" else "{\"message\":\"配对码失效或已使用，请重新生成\"}")
             } else if (!pairing.isTrusted(peer)) {
-                reply(send, 401, "{\"error\":\"设备未配对或已被移除\"}")
+                reply(send, 401, "{\"message\":\"设备未配对或已被移除\"}")
             } else if (!RoutePolicy.allowed(request)) {
-                reply(send, 403, "{\"error\":\"移动端不支持此操作\"}")
+                reply(send, 403, "{\"message\":\"移动端不支持此操作\"}")
             } else if (request.method != "GET" && request.path != ReceiptProtocol.ACK_PATH && request.requestId == null) {
-                reply(send, 426, "{\"error\":\"请更新手机，写操作必须提供持久请求标识\",\"uncertain\":true}")
+                reply(send, 400, "{\"message\":\"写操作必须提供持久请求标识\",\"uncertain\":true}")
             } else {
                 proxy(peer, request, send)
             }
@@ -103,9 +103,9 @@ class Bridge(
         builder.method(request.method, if (request.method == "GET") HttpRequest.BodyPublishers.noBody()
             else HttpRequest.BodyPublishers.ofString(request.body.ifBlank { "{}" }))
         val response = try { runInterruptible(Dispatchers.IO) { http.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream()) } }
-        catch (_: java.net.ConnectException) { reply(send, 503, "{\"error\":\"电脑上的 Pilot 未启动，请先启动 Pilot\"}"); return }
+        catch (_: java.net.ConnectException) { reply(send, 503, "{\"message\":\"电脑上的 Pilot 未启动，请先启动 Pilot\"}"); return }
         val type = response.headers().firstValue("Content-Type").orElse("application/json")
-        val encoding = if (request.acceptGzipFrames && (type.startsWith("application/json") || type.substringBefore(';').endsWith("+json"))) "gzip" else ""
+        val encoding = if (type.startsWith("application/json") || type.substringBefore(';').endsWith("+json")) "gzip" else ""
         response.body().use { input ->
             Protocol.write(send, Protocol.json.encodeToString(ResponseHead.serializer(), ResponseHead(response.statusCode(), type, encoding)).toByteArray())
             var count = 0L

@@ -15,7 +15,7 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 @Serializable
-data class PairedComputer(val ticket: String, val name: String, val relays: List<String>, val development: Boolean) {
+data class PairedComputer(val ticket: String, val name: String, val relays: List<String>, val publicRelays: Boolean) {
     val id: String by lazy {
         EndpointTicket.fromString(ticket).use { it.endpointAddr().use { address -> address.id().use { key -> key.toString() } } }
     }
@@ -64,18 +64,18 @@ class SecureDeviceStore(context: Context) {
     fun identity(): ByteArray = read("identity") ?: ByteArray(32).also { java.security.SecureRandom().nextBytes(it); write("identity", it) }
     fun computers(): List<PairedComputer> = read("computers")?.let {
         Protocol.json.decodeFromString(ListSerializer(PairedComputer.serializer()), String(it))
-    } ?: read("computer")?.let { listOf(Protocol.json.decodeFromString(PairedComputer.serializer(), String(it))) }.orEmpty()
+    }.orEmpty()
     fun computer(): PairedComputer? = computers().let { list -> list.firstOrNull { it.id == preferences.getString("selected", "") } ?: list.firstOrNull() }
     fun select(id: String) { check(preferences.edit().putString("selected", id).commit()) }
     fun save(computer: PairedComputer) {
         val list = computers().filterNot { it.id == computer.id } + computer
         require(list.size <= MAX_COMPUTERS) { "最多保存 $MAX_COMPUTERS 台电脑，请先移除不用的连接" }
         write("computers", Protocol.json.encodeToString(ListSerializer(PairedComputer.serializer()), list).toByteArray())
-        check(preferences.edit().remove("computer").putString("selected", computer.id).commit())
+        check(preferences.edit().putString("selected", computer.id).commit())
     }
     fun forget(id: String) {
         write("computers", Protocol.json.encodeToString(ListSerializer(PairedComputer.serializer()), computers().filterNot { it.id == id }).toByteArray())
-        val editor = preferences.edit().remove("computer")
+        val editor = preferences.edit()
         preferences.all.keys.filter { it.startsWith("host:$id:") }.forEach { editor.remove(it) }
         check(editor.commit())
     }

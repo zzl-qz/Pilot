@@ -21,7 +21,7 @@ class AttachmentBudgetTest {
     }
 
     @Test fun messagesUseReadableSizeAndRawLimit() {
-        val budget = budget("""{"attachmentsMaxFileBytes":2097152,"attachmentsMaxBytes":6291456}""")
+        val budget = budget("""{"attachmentsMaxFiles":16,"attachmentsMaxFileBytes":2097152,"attachmentsMaxBytes":6291456,"attachmentsMaxRequestBytes":12582912}""")
         val oversize = assertThrows(IllegalArgumentException::class.java) { budget.validate(listOf(file(2 * 1024 * 1024 + 1))) }
         org.junit.Assert.assertTrue(oversize.message, oversize.message!!.contains("2.0 MB"))
         org.junit.Assert.assertTrue(oversize.message, oversize.message!!.contains("2097152"))
@@ -34,12 +34,16 @@ class AttachmentBudgetTest {
         assertEquals("1.0 MB（1048576 字节）", AttachmentBudget.describe(1024 * 1024))
     }
 
-    @Test fun boundsLegacyCapabilitiesAndRejectsInvalidValues() {
-        assertEquals(16, budget("{}").maxFiles)
-        assertEquals(6 * 1024 * 1024, budget("""{"attachmentsMaxBytes":8388608}""").maxTotalBytes)
+    @Test fun boundsCapabilitiesAndRejectsMissingOrInvalidValues() {
+        val capped = budget("""{"attachmentsMaxFiles":99,"attachmentsMaxFileBytes":9999999,"attachmentsMaxBytes":8388608,"attachmentsMaxRequestBytes":99999999}""")
+        assertEquals(16, capped.maxFiles)
+        assertEquals(6 * 1024 * 1024, capped.maxTotalBytes)
         assertThrows(IllegalArgumentException::class.java) { AttachmentBudget.from(null) }
+        assertThrows(IllegalArgumentException::class.java) { budget("{}") }
         for (value in listOf("0", "-1", "1.5", "\"invalid\"")) {
-            assertThrows(IllegalArgumentException::class.java) { budget("""{"attachmentsMaxBytes":$value}""") }
+            assertThrows(IllegalArgumentException::class.java) {
+                budget("""{"attachmentsMaxFiles":16,"attachmentsMaxFileBytes":2097152,"attachmentsMaxBytes":$value,"attachmentsMaxRequestBytes":12582912}""")
+            }
         }
     }
 }

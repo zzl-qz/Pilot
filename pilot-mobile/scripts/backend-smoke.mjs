@@ -77,7 +77,7 @@ try {
   // 出码已改为本地即时操作；跨网/重启验收须使用后台就绪后自动刷新的路由，模拟界面提示的扫码时点。
   if (direct) {
     assert.equal(invite.networkState, 'local');
-    assert.equal(invite.development, false);
+    assert.equal(invite.publicRelays, false);
   } else {
     const expiresAt = invite.expiresAt;
     const network = await waitFor(
@@ -146,7 +146,7 @@ try {
     const direct = await (await fetch(base+'/api/mobile/connection/pair',{method:'POST',headers:{'X-Pilot-Token':token,'Content-Type':'application/json'},body:'{}'})).json();
     assert.equal(direct.connectionMode,'direct-only');
     assert.equal(direct.networkState,'local');
-    assert.equal(direct.development,false);
+    assert.equal(direct.publicRelays,false);
     console.log('PASS: 后端显式 direct 配置仍完全关闭公共发现与中继');
   }
 } finally { await stop(); await rm(directory,{recursive:true,force:true,maxRetries:5,retryDelay:200}); }

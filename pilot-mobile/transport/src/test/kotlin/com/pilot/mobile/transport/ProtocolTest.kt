@@ -4,10 +4,9 @@ import kotlin.test.*
 import kotlinx.serialization.json.jsonObject
 
 class ProtocolTest {
-    @Test fun `旧请求默认明文且新增元数据不改变协议版本`() {
-        val legacy = Protocol.json.decodeFromString(Request.serializer(), """{"method":"GET","path":"/api/mobile/workbench"}""")
-        assertFalse(legacy.acceptGzipFrames)
-        assertNull(legacy.snapshotRevision)
+    @Test fun `请求默认字段与协议版本保持一致`() {
+        val decoded = Protocol.json.decodeFromString(Request.serializer(), """{"method":"GET","path":"/api/mobile/workbench"}""")
+        assertNull(decoded.snapshotRevision)
         assertEquals("", Protocol.json.decodeFromString(ResponseHead.serializer(), """{"status":200,"contentType":"application/json"}""").frameEncoding)
         assertEquals(2, Protocol.VERSION)
     }

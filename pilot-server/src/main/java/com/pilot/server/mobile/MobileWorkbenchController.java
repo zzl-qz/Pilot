@@ -1,7 +1,6 @@
 package com.pilot.server.mobile;
 
 import java.time.Instant;
-import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,8 +12,6 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
-import com.pilot.core.event.ApprovalRequired;
-import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.session.SessionRepository;
 import com.pilot.core.util.Sha256;
 import com.pilot.server.attachment.AttachmentLimits;
@@ -84,29 +81,17 @@ public class MobileWorkbenchController {
     public record MobileResultPage(List<MobileResult> items, boolean truncated) {
     }
 
-    /** 未找到归属时禁止客户端猜测当前任务；事件发布与审批注册的短暂间隔会在下一轮刷新补全。 */
     private List<MobileApproval> pending() {
         List<PendingApproval> pending = approvals.pending();
-        Instant since = pending.stream().map(PendingApproval::requestedAt).min(Instant::compareTo).orElse(null);
-        if (since == null) {
+        if (pending.isEmpty()) {
             return List.of();
         }
-        Map<String, EventEnvelope> owners = new HashMap<>();
-        if (pending.stream().anyMatch(item -> item.sessionId().isBlank())) {
-            repository.eventsOfType("approval.required", since.minusSeconds(60)).forEach(event -> {
-                if (event.payload() instanceof ApprovalRequired approval) {
-                    owners.put(approval.callId(), event);
-                }
-            });
-        }
         return pending.stream().map(approval -> {
-            EventEnvelope owner = owners.get(approval.callId());
-            String sessionId =
-                !approval.sessionId().isBlank() ? approval.sessionId() : owner == null ? "" : owner.sessionId();
+            String sessionId = approval.sessionId();
             String title = sessionId.isBlank() ? "正在确认任务归属"
                 : repository.find(sessionId).map(session -> session.title()).orElse("正在确认任务归属");
             return new MobileApproval(approval.callId(), approval.toolName(), approval.argsSummary(),
-                approval.requestedAt(), sessionId, owner == null ? "" : owner.runId(), title);
+                approval.requestedAt(), sessionId, "", title);
         }).toList();
     }
 
