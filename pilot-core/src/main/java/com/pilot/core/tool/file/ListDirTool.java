@@ -5,38 +5,30 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Stream;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
-
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.schema.Param;
 
 /** 列出工作区内的一个目录，标记子目录与文件大小。 */
-@RequiredArgsConstructor
-public final class ListDirTool implements Tool.ParallelReadOnly {
+public final class ListDirTool extends BoundTool.ParallelReadOnly<ListDirTool.Args> {
     private static final int MAX_ENTRIES = 300;
+
+    public record Args(@Param(required = false, desc = "工作区内的相对目录路径，省略表示根目录") String path) {
+    }
 
     private final PathValidator paths;
 
-    @Override
-    public String name() {
-        return ToolNames.LIST_DIR;
+    public ListDirTool(PathValidator paths) {
+        super(ToolNames.LIST_DIR, Args.class);
+        this.paths = paths;
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("path", ToolSchemas.string("工作区内的相对目录路径，省略表示根目录")), List.of());
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String rawPath = ToolSupport.stringArg(args, "path");
-        String target = rawPath == null ? "." : rawPath;
+    public String execute(Args args) {
+        String target = args.path() == null ? "." : args.path();
         Path dir;
         try {
             dir = paths.resolve(target);

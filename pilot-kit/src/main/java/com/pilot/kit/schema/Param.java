@@ -32,4 +32,10 @@ public @interface Param {
 
     /** 是否允许显式传 null（影响生成 TS 类型中的 {@code | null}）。 */
     boolean nullable() default false;
+
+    /** 数值超出 min/max 时是否自动裁剪而非报错（兼容旧工具 clampedIntArg 语义）。 */
+    boolean clamp() default false;
+
+    /** 字符串参数是否自动去除首尾空白；标准输入等保留换行的字段设为 false。 */
+    boolean strip() default true;
 }

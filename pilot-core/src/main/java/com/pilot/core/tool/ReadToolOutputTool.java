@@ -1,20 +1,21 @@
 package com.pilot.core.tool;
 
-import java.util.List;
-import java.util.Map;
-
 import com.pilot.core.message.ToolNames;
-
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.schema.Param;
 
 /** 会话作用域内分页恢复原始观察；永不重新执行工具。 */
-@RequiredArgsConstructor
-public final class ReadToolOutputTool implements Tool.ParallelReadOnly {
+public final class ReadToolOutputTool extends BoundTool.ParallelReadOnly<ReadToolOutputTool.Args> {
+    public record Args(@Param(required = true, name = "run_id", desc = "存档引用的运行 ID") String runId,
+        @Param(required = true, name = "call_id", desc = "存档引用的工具调用 ID") String callId,
+        @Param(required = false, min = 0, desc = "字符偏移，默认 0") Integer offset,
+        @Param(required = false, min = 1, max = 16000, desc = "最多返回字符数（1–16000，默认 8000）") Integer limit) {
+    }
+
     private final ToolCallJournal journal;
 
-    @Override
-    public String name() {
-        return ToolNames.READ_TOOL_OUTPUT;
+    public ReadToolOutputTool(ToolCallJournal journal) {
+        super(ToolNames.READ_TOOL_OUTPUT, Args.class);
+        this.journal = journal;
     }
 
     @Override
@@ -23,25 +24,10 @@ public final class ReadToolOutputTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("run_id", Map.of("type", "string"), "call_id", Map.of("type", "string"),
-            "offset", Map.of("type", "integer", "minimum", 0), "limit",
-            Map.of("type", "integer", "minimum", 1, "maximum", 16000)), List.of("run_id", "call_id"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String run = ToolSupport.stringArg(args, "run_id");
-        String call = ToolSupport.stringArg(args, "call_id");
-        if (run == null || call == null) {
-            return "ERROR: 需要 run_id 和 call_id";
-        }
-        int offset = args.get("offset") instanceof Number n ? n.intValue() : 0;
-        int limit = args.get("limit") instanceof Number n ? n.intValue() : 8000;
-        if (offset < 0 || limit < 1 || limit > 16000) {
-            return "ERROR: offset 必须非负，limit 必须在 1–16000";
-        }
-        var saved = journal.observation(run, call);
+    public String execute(Args args) {
+        int offset = args.offset() == null ? 0 : args.offset();
+        int limit = args.limit() == null ? 8000 : args.limit();
+        var saved = journal.observation(args.runId(), args.callId());
         if (saved.isEmpty()) {
             return "ERROR: 本会话没有该输出存档（可能未成功归档或已清理）；不要重放有副作用的工具。";
         }

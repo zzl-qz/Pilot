@@ -1,7 +1,6 @@
 package com.pilot.core.tool.command;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
@@ -10,15 +9,21 @@ import java.util.concurrent.TimeoutException;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ProducesCheck;
-import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolResults;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.kit.schema.Param;
 
 /** 查询当前会话的命令，允许有界等待，不重启命令。 */
-public final class CommandStatusTool implements Tool, ProducesCheck {
+public final class CommandStatusTool extends BoundTool.ReadOnly<CommandStatusTool.Args> implements ProducesCheck {
+    public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
+        @Param(required = false, min = 0, max = 60,
+            desc = "最多等待多少秒再返回，默认 0，最大 60。长测试请一次等 20 到 30 秒，命令提前结束会立刻返回") Integer waitSeconds,
+        @Param(required = false,
+            desc = "可选：该任务所属会话 ID（command_tasks 输出里的会话列）。只在操作不属于当前会话的任务时传；不传就只找当前会话。") String ownerSessionId) {
+    }
+
     private final CommandTaskManager tasks;
     private final String sessionId;
     private final CommandChangeTracker changes;
@@ -28,45 +33,28 @@ public final class CommandStatusTool implements Tool, ProducesCheck {
     }
 
     public CommandStatusTool(CommandTaskManager tasks, String sessionId, CommandChangeTracker changes) {
+        super(ToolNames.COMMAND_STATUS, Args.class);
         this.tasks = Objects.requireNonNull(tasks);
         this.sessionId = Objects.requireNonNull(sessionId);
         this.changes = changes == null ? CommandChangeTracker.none() : changes;
     }
 
-    public String name() {
-        return ToolNames.COMMAND_STATUS;
-    }
-
-    public boolean readOnly() {
-        return true;
-    }
-
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("taskId", ToolSchemas.string("run_command 返回的任务 ID"), "waitSeconds",
-            Map.of("type", "integer", "minimum", 0, "maximum", 60, "description",
-                "最多等待多少秒再返回，默认 0，最大 60。长测试请一次等 20 到 30 秒，命令提前结束会立刻返回"),
-            "ownerSessionId", CommandToolSupport.OWNER_SESSION_PARAMETER), List.of("taskId"));
-    }
-
-    public String execute(Map<String, Object> args) {
+    @Override
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
-        String id = ToolSupport.stringArg(args, "taskId");
-        if (id == null) {
-            return ToolResult.text("ERROR: 缺少参数 taskId");
-        }
+    protected ToolResult executeResult(Args args) {
         try {
             // 等待和变更核对分开计时。以前共用 5 秒，长测试每 5 秒就要把模型叫醒一次，核对时间也被等光。
-            long wait = CommandToolSupport.integerArg(args, "waitSeconds", 0, 0, 60);
-            String owner = CommandToolSupport.ownerSession(args);
-            CommandTaskManager.Task task = tasks.get(sessionId, id, owner);
+            long wait = args.waitSeconds() == null ? 0L : args.waitSeconds();
+            String owner = args.ownerSessionId();
+            CommandTaskManager.Task task = tasks.get(sessionId, args.taskId(), owner);
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(wait);
             while (CommandToolSupport.running(task) && System.nanoTime() < deadline) {
                 Thread.sleep(100);
-                task = tasks.get(sessionId, id, owner);
+                task = tasks.get(sessionId, args.taskId(), owner);
             }
             String rendered = CommandToolSupport.render(task);
             String sandboxHint =
@@ -106,6 +94,7 @@ public final class CommandStatusTool implements Tool, ProducesCheck {
         }
     }
 
+    @Override
     public String checkSummary(ToolCall call, String result) {
         return CommandToolSupport.checkSummary(tasks, sessionId, result);
     }

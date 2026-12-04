@@ -1,41 +1,37 @@
 package com.pilot.server.work.products;
 
-import java.util.List;
 import java.util.Map;
 
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.schema.Param;
 
 import tools.jackson.databind.ObjectMapper;
 
 /** 提案本身不安装、不执行技能，审核入口只提供给用户。 */
-public record ProposeSkillTool(SkillDraftService drafts, ObjectMapper mapper, String sessionId,
-    String runId) implements Tool {
-    @Override
-    public String name() {
-        return "propose_skill";
+public final class ProposeSkillTool extends BoundTool<ProposeSkillTool.Args> {
+    public record Args(@Param(required = true, desc = "技能名称") String name,
+        @Param(required = true, desc = "技能简介") String description,
+        @Param(required = true, desc = "技能正文") String body,
+        @Param(required = true, desc = "提炼依据") String evidence) {
+    }
+
+    private final SkillDraftService drafts;
+    private final ObjectMapper mapper;
+    private final String sessionId;
+    private final String runId;
+
+    public ProposeSkillTool(SkillDraftService drafts, ObjectMapper mapper, String sessionId, String runId) {
+        super("propose_skill", Args.class);
+        this.drafts = drafts;
+        this.mapper = mapper;
+        this.sessionId = sessionId;
+        this.runId = runId;
     }
 
     @Override
-    public boolean readOnly() {
-        return false;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(
-            Map.of("name", Map.of("type", "string"), "description", Map.of("type", "string"), "body",
-                Map.of("type", "string"), "evidence", Map.of("type", "string")),
-            List.of("name", "description", "body", "evidence"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         try {
-            var draft = drafts.propose(sessionId, runId, ToolSupport.stringArg(args, "name"),
-                ToolSupport.stringArg(args, "description"), ToolSupport.stringArg(args, "body"),
-                ToolSupport.stringArg(args, "evidence"));
+            var draft = drafts.propose(sessionId, runId, args.name(), args.description(), args.body(), args.evidence());
             return mapper.writeValueAsString(
                 Map.of("id", draft.id(), "status", draft.status(), "message", "草稿已保存；只有用户在成果面板接受后才生效，不要自行安装或审批。"));
         } catch (RuntimeException e) {

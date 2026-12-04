@@ -2,19 +2,21 @@ package com.pilot.core.tool.code;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
 import com.pilot.core.tool.Availability;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.schema.Param;
 
 /** 改完代码后的行级诊断。没有检查器时不向模型声明。 */
-public final class CodeDiagnosticsTool implements Tool {
+public final class CodeDiagnosticsTool extends BoundTool.ReadOnly<CodeDiagnosticsTool.Args> {
     public static final String NAME = "code_diagnostics";
     static final String NO_DIAGNOSTICS = "无诊断错误。";
     private static final int MAX_LINES = 50;
+
+    public record Args(@Param(required = false, desc = "可选，只检查这个相对路径所在模块或文件") String path) {
+    }
 
     private final Supplier<String> checker;
     private final Function<String, String> diagnose;
@@ -25,28 +27,14 @@ public final class CodeDiagnosticsTool implements Tool {
 
     /** ready 用非空文本表示检查器存在；diagnose 非空时按路径真正执行检查。 */
     public CodeDiagnosticsTool(Supplier<String> ready, Function<String, String> diagnose) {
+        super(NAME, Args.class);
         this.checker = ready == null ? () -> "" : ready;
         this.diagnose = diagnose;
     }
 
     @Override
-    public String name() {
-        return NAME;
-    }
-
-    @Override
     public String description() {
         return "查看已改文件或项目的行级编译/类型诊断。每行格式为 文件:行号: 说明。没有检查器时不要调用。";
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("path", ToolSchemas.string("可选，只检查这个相对路径所在模块或文件")), List.of());
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
     }
 
     @Override
@@ -56,12 +44,12 @@ public final class CodeDiagnosticsTool implements Tool {
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         String ready = checker.get();
         if (ready == null || ready.isBlank()) {
             return "ERROR: 没有可用的代码检查器";
         }
-        String path = args == null || args.get("path") == null ? "" : String.valueOf(args.get("path")).strip();
+        String path = args.path() == null ? "" : args.path();
         String text = diagnose == null ? ready : diagnose.apply(path);
         if (text == null || text.isBlank()) {
             return NO_DIAGNOSTICS;

@@ -5,14 +5,13 @@ import java.time.Clock;
 import java.time.LocalDate;
 import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.memory.MemoryType;
+import com.pilot.kit.schema.Param;
 
 /**
  * {@code read_memory}：按 {@code slug} 读取 {@code topics/<slug>.md} 正文，或按关键词/分类检索外置记忆。
@@ -20,9 +19,17 @@ import com.pilot.core.memory.MemoryType;
  * <p>配合启动时注入的 {@code MEMORY.md} 静态薄索引使用：只在真正需要详情或检索时按需调用，
  * 且更新日期陈旧度的提示仅在 {@code read_memory} 读取结果里动态计算，绝不改写系统提示字节，零前缀缓存损耗。
  */
-public final class ReadMemoryTool implements Tool.ParallelReadOnly {
+public final class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryTool.Args> {
     public static final String NAME = "read_memory";
     static final int STALE_DAYS = 7;
+
+    public record Args(@Param(required = false, desc = "MEMORY.md 索引条目前方方括号中的记忆标识 slug（按条读取必填其一）") String slug,
+        @Param(required = false, desc = "按关键词检索已采纳记忆的标题与正文（不传 slug 时使用）") String query,
+        @Param(required = false, enumValues = {
+            "user", "feedback", "project", "reference"}, desc = "可选：检索时按闭合分类过滤") String type,
+        @Param(required = false, enumValues = {MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER},
+            desc = "可选：project 或 user；留空先查当前项目记忆再查个人全局记忆") String scope){
+    }
 
     private final MemoryStore store;
     private final Path workspace;
@@ -33,48 +40,27 @@ public final class ReadMemoryTool implements Tool.ParallelReadOnly {
     }
 
     public ReadMemoryTool(MemoryStore store, Path workspace, Clock clock) {
+        super(NAME, Args.class);
         this.store = Objects.requireNonNull(store, "store must not be null");
         this.workspace = Objects.requireNonNull(workspace, "workspace must not be null");
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
 
     @Override
-    public String name() {
-        return NAME;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("slug", ToolSchemas.string("MEMORY.md 索引条目前方方括号中的记忆标识 slug（按条读取必填其一）"));
-        properties.put("query", ToolSchemas.string("按关键词检索已采纳记忆的标题与正文（不传 slug 时使用）"));
-        properties.put("type", Map.of("type", "string", "enum", List.of("user", "feedback", "project", "reference"),
-            "description", "可选：检索时按闭合分类过滤"));
-        properties.put("scope",
-            Map.of("type", "string", "enum", List.of(MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER), "description",
-                "可选：project 或 user；留空先查当前项目记忆再查个人全局记忆"));
-        return ToolSchemas.object(properties, List.of());
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String slug = ToolSupport.stringArg(args, "slug");
-        String scope = ToolSupport.stringArg(args, "scope");
-        if (slug != null && !slug.isBlank()) {
-            return readSingleEntry(slug.strip(), scope);
+    public String execute(Args args) {
+        if (args.slug() != null && !args.slug().isBlank()) {
+            return readSingleEntry(args.slug(), args.scope());
         }
-        String query = ToolSupport.stringArg(args, "query");
-        String rawType = ToolSupport.stringArg(args, "type");
-        if ((query == null || query.isBlank()) && (rawType == null || rawType.isBlank())) {
+        if ((args.query() == null || args.query().isBlank()) && (args.type() == null || args.type().isBlank())) {
             return "ERROR: 请提供 slug（读取单条详情）或 query / type（检索记忆列表）";
         }
         MemoryType type;
         try {
-            type = rawType == null || rawType.isBlank() ? null : MemoryType.parse(rawType);
+            type = args.type() == null || args.type().isBlank() ? null : MemoryType.parse(args.type());
         } catch (IllegalArgumentException e) {
             return "ERROR: " + e.getMessage();
         }
-        return searchEntries(scope, query, type);
+        return searchEntries(args.scope(), args.query(), type);
     }
 
     private String readSingleEntry(String slug, String scope) {

@@ -1,51 +1,34 @@
 package com.pilot.core.tool.command;
 
-import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.schema.Param;
 
 /** 日志游标由管理器产生，每次只读取有界文本。 */
-public final class CommandLogsTool implements Tool {
+public final class CommandLogsTool extends BoundTool.ReadOnly<CommandLogsTool.Args> {
+    public record Args(@Param(required = true, desc = "run_command 返回的任务 ID") String taskId,
+        @Param(required = false, min = 0, desc = "首次传 0，之后原样传上次 nextOffset") Long offset,
+        @Param(required = false, min = 1, max = 32000, desc = "最多读取字符数，默认 12000，最大 32000") Integer limit,
+        @Param(required = false,
+            desc = "可选：该任务所属会话 ID（command_tasks 输出里的会话列）。只在操作不属于当前会话的任务时传；不传就只找当前会话。") String ownerSessionId) {
+    }
+
     private final CommandTaskManager tasks;
     private final String sessionId;
 
     public CommandLogsTool(CommandTaskManager tasks, String sessionId) {
+        super(ToolNames.COMMAND_LOGS, Args.class);
         this.tasks = Objects.requireNonNull(tasks);
         this.sessionId = Objects.requireNonNull(sessionId);
     }
 
-    public String name() {
-        return ToolNames.COMMAND_LOGS;
-    }
-
-    public boolean readOnly() {
-        return true;
-    }
-
-    public Map<String, Object> parameters() {
-        return Map
-            .of("type", "object", "properties",
-                Map.of("taskId", ToolSchemas.string("run_command 返回的任务 ID"), "offset",
-                    Map.of("type", "integer", "minimum", 0, "description", "首次传 0，之后原样传上次 nextOffset"), "limit",
-                    Map.of("type", "integer", "minimum", 1, "maximum", 32000, "description",
-                        "最多读取字符数，默认 12000，最大 32000"),
-                    "ownerSessionId", CommandToolSupport.OWNER_SESSION_PARAMETER),
-                "required", List.of("taskId"), "additionalProperties", false);
-    }
-
-    public String execute(Map<String, Object> args) {
-        return CommandToolSupport.withTaskId(args, id -> write(id, args));
-    }
-
-    private String write(String id, Map<String, Object> args) {
-        long offset = CommandToolSupport.integerArg(args, "offset", 0, 0, Long.MAX_VALUE);
-        int limit = (int)CommandToolSupport.integerArg(args, "limit", 12000, 1, 32000);
-        CommandTaskManager.LogChunk chunk =
-            tasks.logs(sessionId, id, offset, limit, CommandToolSupport.ownerSession(args));
+    @Override
+    public String execute(Args args) {
+        long offset = args.offset() == null ? 0L : args.offset();
+        int limit = args.limit() == null ? 12000 : args.limit();
+        CommandTaskManager.LogChunk chunk = tasks.logs(sessionId, args.taskId(), offset, limit, args.ownerSessionId());
         if (chunk == null) {
             return "ERROR: 当前会话没有该命令任务";
         }

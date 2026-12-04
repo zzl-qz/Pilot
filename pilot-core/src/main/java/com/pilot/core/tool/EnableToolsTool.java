@@ -1,27 +1,28 @@
 package com.pilot.core.tool;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
+
+import com.pilot.kit.schema.Param;
 
 /**
  * 把低频工具的参数说明留到真正要用的那一轮再放进请求，同时支持按关键词发现可用的扩展工具。
  * 每次请求少带一整份用不到的 schema，长任务才不容易被固定底噪顶满。
  */
-public final class EnableToolsTool implements Tool {
+public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
     public static final String NAME = "enable_tools";
+
+    public record Args(@Param(required = false, desc = "要打开的工具名列表") List<String> names,
+        @Param(required = false, desc = "可选：按关键词检索延迟加载的扩展工具名与简介（传 * 可列出全部）") String query) {
+    }
 
     private final ToolRegistry registry;
 
     public EnableToolsTool(ToolRegistry registry) {
+        super(NAME, Args.class);
         this.registry = registry;
-    }
-
-    @Override
-    public String name() {
-        return NAME;
     }
 
     @Override
@@ -30,24 +31,10 @@ public final class EnableToolsTool implements Tool {
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("names", Map.of("type", "array", "description", "要打开的工具名列表", "items", Map.of("type", "string")));
-        properties.put("query", ToolSchemas.string("可选：按关键词检索延迟加载的扩展工具名与简介（传 * 可列出全部）"));
-        return ToolSchemas.object(properties, List.of());
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        List<String> names = parseNames(args == null ? null : args.get("names"));
-        String query = ToolSupport.stringArg(args, "query");
+    public String execute(Args args) {
+        List<String> names = args.names().stream().filter(s -> s != null && !s.isBlank()).map(String::strip).toList();
         if (names.isEmpty()) {
-            return searchResponse(query);
+            return searchResponse(args.query());
         }
         ToolRegistry.EnableResult result = registry.enableDetailed(names);
         List<String> lines = new ArrayList<>();
@@ -104,20 +91,6 @@ public final class EnableToolsTool implements Tool {
             out.append("当前不可用的扩展工具：\n").append(String.join("\n", unavailableLines));
         }
         return out.toString();
-    }
-
-    private static List<String> parseNames(Object raw) {
-        List<String> names = new ArrayList<>();
-        if (raw instanceof List<?> values) {
-            for (Object value : values) {
-                if (value != null && !value.toString().isBlank()) {
-                    names.add(value.toString().strip());
-                }
-            }
-        } else if (raw != null && !raw.toString().isBlank()) {
-            names.add(raw.toString().strip());
-        }
-        return names;
     }
 
     private static String parameterSummary(Tool tool) {

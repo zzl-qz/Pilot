@@ -1,8 +1,6 @@
 package com.pilot.core.tool;
 
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -10,6 +8,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.skill.Skill;
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillManifest;
+import com.pilot.kit.schema.Param;
 
 /**
  * 加载技能指引（SKILL.md 正文）或技能目录内的参考文件——渐进式披露的第二、三层入口。
@@ -21,7 +20,10 @@ import com.pilot.core.skill.SkillManifest;
  * <p>本工具只读（READ_ONLY 全放行）：技能是知识，读知识不需要审批；指引建议的所有动作
  * 仍走既有工具与权限模型——技能是提示词不是代码，不新增任何执行面或权限面。
  */
-public final class UseSkillTool implements Tool {
+public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
+    public record Args(@Param(required = true, desc = "技能目录或 install_skill 返回的技能名，必须完全一致") String name,
+        @Param(required = false, desc = "可选；技能目录内相对路径（如 references/api.md）。缺省返回 SKILL.md 正文") String file) {
+    }
 
     private final Supplier<SkillCatalog> catalogs;
 
@@ -30,45 +32,23 @@ public final class UseSkillTool implements Tool {
     }
 
     public UseSkillTool(Supplier<SkillCatalog> catalogs) {
+        super(ToolNames.USE_SKILL, Args.class);
         this.catalogs = catalogs;
     }
 
     @Override
-    public String name() {
-        return ToolNames.USE_SKILL;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("name", ToolSchemas.string("技能目录或 install_skill 返回的技能名，必须完全一致"));
-        properties.put("file", ToolSchemas.string("可选；技能目录内相对路径（如 references/api.md）。缺省返回 SKILL.md 正文"));
-        return ToolSchemas.object(properties, List.of("name"));
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String name = ToolSupport.stringArg(args, "name");
-        if (name == null) {
-            return "ERROR: 缺少参数 name（技能名见系统提示词「技能」一节）";
-        }
+    public String execute(Args args) {
         SkillCatalog catalog = catalogs.get();
-        Skill skill = catalog.find(name).orElse(null);
+        Skill skill = catalog.find(args.name()).orElse(null);
         if (skill == null) {
-            return "ERROR: 未知技能 " + name + "；可用技能：" + availableNames(catalog);
+            return "ERROR: 未知技能 " + args.name() + "；可用技能：" + availableNames(catalog);
         }
-        String file = ToolSupport.stringArg(args, "file");
-        if (file == null) {
+        if (args.file() == null) {
             // 正文上限已由目录校验；目录路径用于解析指引中的脚本、模板等相对引用。
             return "技能目录：" + skill.manifest().directory() + "\n\n" + skill.body() + filesFooter(skill);
         }
         try {
-            return catalog.readFile(skill, file);
+            return catalog.readFile(skill, args.file());
         } catch (IllegalArgumentException e) {
             return "ERROR: " + e.getMessage()
                 + (skill.files().isEmpty() ? "" : "；本技能目录内文件：" + String.join(", ", skill.files()));

@@ -621,7 +621,7 @@ function generateToolsTs(repoRoot, allJavaFiles) {
   const tools = [];
   for (const filePath of allJavaFiles) {
     const raw = fs.readFileSync(filePath, 'utf8');
-    if (!/\b(implements\s+[^{]*\bTool(?:\.(?:ReadOnly|ParallelReadOnly))?\b|extends\s+(?:PromptedTool|CreateFileOperation|EditFileOperation|BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?)\b)/.test(raw)) {
+    if (!/\b(implements\s+[^{]*\bTool(?:\.(?:ReadOnly|ParallelReadOnly))?\b|extends\s+(?:PromptedTool|CreateFileOperation|EditFileOperation|GitReadTool|BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?)\b)/.test(raw)) {
       continue;
     }
     if (/\b(abstract\s+class|interface)\b/.test(raw)) continue;
@@ -651,16 +651,17 @@ function generateToolsTs(repoRoot, allJavaFiles) {
     if (!toolName && localConsts.has('NAME')) toolName = localConsts.get('NAME');
     if (!toolName) continue;
 
-    const parallelReadOnly = /\b(?:Tool|BoundTool)\.ParallelReadOnly\b/.test(src);
+    const parallelReadOnly = /\b(?:Tool|BoundTool)\.ParallelReadOnly\b|\bextends\s+GitReadTool\b/.test(src);
     const readOnlyMarker = parallelReadOnly || /\b(?:Tool|BoundTool)\.ReadOnly\b/.test(src);
     const readOnly = readOnlyMarker || /public\s+boolean\s+readOnly\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
     const parallelSafe = parallelReadOnly || /public\s+boolean\s+parallelSafe\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
-    const boundMatch = src.match(/extends\s+BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?\s*<\s*(\w+)\s*>/);
+    const boundMatch = src.match(/extends\s+(?:BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?|GitReadTool)\s*<\s*([\w.]+)\s*>/);
 
     let params = [];
     if (boundMatch) {
+      const argsRecName = boundMatch[1].split('.').pop();
       const defs = parseJavaFile(raw, filePath);
-      const argsRec = defs.find(d => d.kind === 'record' && d.name === boundMatch[1]);
+      const argsRec = defs.find(d => d.kind === 'record' && d.name === argsRecName);
       if (argsRec) params = argsRec.fields.map(f => f.name);
     } else {
       const propMatches = [...src.matchAll(/"([a-zA-Z0-9_]+)"\s*,\s*(?:ToolSchemas\.\w+|Map\.of)\s*\(/g)];

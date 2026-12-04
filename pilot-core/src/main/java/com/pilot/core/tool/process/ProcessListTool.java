@@ -5,12 +5,10 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.util.SecretScrubber;
+import com.pilot.kit.schema.Param;
 
 /**
  * 结构化进程视图：把本机正在运行的进程列成稳定字段，供模型观察端口占用、确认残留进程。
@@ -18,29 +16,24 @@ import com.pilot.core.util.SecretScrubber;
  * <p>只读。看不到的字段留空，不猜；结束或接管别人的进程不在这个工具范围内，
  * 那需要操作系统权限，也应当由用户明确授权。
  */
-public final class ProcessListTool implements Tool.ParallelReadOnly {
+public final class ProcessListTool extends BoundTool.ParallelReadOnly<ProcessListTool.Args> {
     public static final String NAME = "process_list";
     private static final int DEFAULT_LIMIT = 50;
     private static final int MAX_LIMIT = 200;
     private static final int COMMAND_MAX_CHARS = 160;
 
-    @Override
-    public String name() {
-        return NAME;
+    public record Args(@Param(required = false, desc = "可选：按命令行或 PID 的子串过滤，不区分大小写") String filter,
+        @Param(required = false, min = 1, max = MAX_LIMIT, clamp = true, desc = "最多列出多少条，默认 50，最大 200") Integer limit) {
+    }
+
+    public ProcessListTool() {
+        super(NAME, Args.class);
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(
-            Map.of("filter", ToolSchemas.string("可选：按命令行或 PID 的子串过滤，不区分大小写"), "limit", Map.of("type", "integer",
-                "minimum", 1, "maximum", MAX_LIMIT, "description", "最多列出多少条，默认 " + DEFAULT_LIMIT + "，最大 " + MAX_LIMIT)),
-            List.of());
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        int limit = ToolSupport.clampedIntArg(args, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
-        String filter = filter(args);
+    public String execute(Args args) {
+        int limit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
+        String filter = args.filter() == null ? "" : args.filter().toLowerCase(Locale.ROOT);
         List<String[]> rows = new ArrayList<>();
         ProcessHandle.allProcesses().forEach(handle -> {
             String command = redact(commandLine(handle));
@@ -65,11 +58,6 @@ public final class ProcessListTool implements Tool.ParallelReadOnly {
             result.append("没有匹配的进程。\n");
         }
         return result.toString();
-    }
-
-    private static String filter(Map<String, Object> args) {
-        String value = ToolSupport.stringArg(args, "filter");
-        return value == null ? "" : value.strip().toLowerCase(Locale.ROOT);
     }
 
     /** 命令行拿不到（权限不足或系统进程）时留空标记，不冒充空字符串。 */

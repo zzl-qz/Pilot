@@ -1,12 +1,10 @@
 package com.pilot.core.tool.command;
 
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.schema.Param;
 
 /**
  * 列出本机所有会话的命令任务，运行中的排在前面。
@@ -15,35 +13,27 @@ import com.pilot.core.tool.ToolSupport;
  * 「那是谁的、还活着没有」，然后带着 {@code ownerSessionId} 去查 command_status、command_logs
  * 或 stop_command。只读，不会停止任何进程。
  */
-public final class CommandTasksTool implements Tool.ParallelReadOnly {
+public final class CommandTasksTool extends BoundTool.ParallelReadOnly<CommandTasksTool.Args> {
     public static final String NAME = "command_tasks";
     private static final int DEFAULT_LIMIT = 20;
     private static final int MAX_LIMIT = 128;
     private static final int COMMAND_MAX_CHARS = 120;
 
+    public record Args(@Param(required = false, desc = "是否连已结束的任务一起列出，默认 true") Boolean includeFinished,
+        @Param(required = false, min = 1, max = MAX_LIMIT, clamp = true, desc = "最多列出多少条，默认 20，最大 128") Integer limit) {
+    }
+
     private final CommandTaskManager tasks;
 
     public CommandTasksTool(CommandTaskManager tasks) {
+        super(NAME, Args.class);
         this.tasks = Objects.requireNonNull(tasks);
     }
 
     @Override
-    public String name() {
-        return NAME;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(
-            Map.of("includeFinished", ToolSchemas.bool("是否连已结束的任务一起列出，默认 true"), "limit", Map.of("type", "integer",
-                "minimum", 1, "maximum", MAX_LIMIT, "description", "最多列出多少条，默认 " + DEFAULT_LIMIT + "，最大 " + MAX_LIMIT)),
-            List.of());
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        boolean includeFinished = ToolSupport.boolArg(args, "includeFinished", true);
-        int limit = ToolSupport.clampedIntArg(args, "limit", DEFAULT_LIMIT, 1, MAX_LIMIT);
+    public String execute(Args args) {
+        boolean includeFinished = args.includeFinished() == null || args.includeFinished();
+        int limit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
         List<CommandTaskManager.Task> shown = tasks.listAll().stream()
             .filter(task -> includeFinished || CommandTaskStatus.active(task.status())).limit(limit).toList();
         if (shown.isEmpty()) {

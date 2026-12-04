@@ -14,7 +14,6 @@ import java.util.function.Function;
 import com.pilot.core.exec.EnvironmentSanitizer;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.tool.Availability;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 
@@ -82,7 +81,7 @@ final class GitReadSupport {
     }
 
     /** 统一处理仓库校验、受限路径解析、附加 pathspec、执行 git 与标准失败格式化。 */
-    static String runScoped(PathValidator paths, AgentScope scope, Map<String, Object> args, String commandLabel,
+    static String runScoped(PathValidator paths, AgentScope scope, String rawPath, String commandLabel,
         List<String> baseCommand, Function<RunResult, String> formatter) {
         String repositoryError = repositoryError(paths);
         if (repositoryError != null) {
@@ -90,7 +89,7 @@ final class GitReadSupport {
         }
         String pathspec;
         try {
-            pathspec = resolveScopedPathspec(paths, scope, ToolSupport.stringArg(args, "path"));
+            pathspec = resolveScopedPathspec(paths, scope, rawPath);
         } catch (RuntimeException e) {
             return "ERROR: " + e.getMessage();
         }

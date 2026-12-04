@@ -1,4 +1,5 @@
 /** 工具图标 / 文案 / 状态说明：给用户看的短中文，不把协议字段原样甩出去。 */
+import { GENERATED_TOOL_MAP, type GeneratedToolMetadata } from '../types/generated/tools.generated';
 
 export function parseTimestamp(value: string | number | null | undefined): number | undefined {
   const parsed = typeof value === 'number' ? value : value ? Date.parse(value) : NaN;
@@ -48,8 +49,27 @@ const TOOL_LABELS: Record<string, string> = {
   code_symbol: '符号',
   git_status: 'Git 状态',
   git_diff: 'Git 差异',
-  git_log: 'Git 历史'
+  git_log: 'Git 历史',
+  command_tasks: '命令列表',
+  enable_tools: '启用工具',
+  install_skill: '安装技能',
+  local_resources: '本机资源',
+  lsp: '语言服务',
+  office: '办公文档',
+  prepare_runtime: '运行环境',
+  process_list: '进程列表',
+  propose_skill: '提炼技能',
+  publish_artifact: '发布成果',
+  read_attachment: '读附件',
+  read_memory: '读记忆',
+  read_task_history: '读历史',
+  remember: '记记忆',
+  workspace_overview: '工作区概览'
 };
+
+export function toolMetadata(name: string): GeneratedToolMetadata | undefined {
+  return GENERATED_TOOL_MAP[name];
+}
 
 export function parseAsk(args: string) {
   const text = String(args || '');

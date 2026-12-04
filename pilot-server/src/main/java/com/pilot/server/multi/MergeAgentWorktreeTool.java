@@ -1,6 +1,5 @@
 package com.pilot.server.multi;
 
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -9,10 +8,10 @@ import java.util.Objects;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.prompt.PromptLibrary;
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.WritesFiles;
+import com.pilot.kit.schema.Param;
 
 /**
  * {@code merge_agent_worktree}：由父代理将已完成 {@code worker} 子代理的独立 Git Worktree 改动
@@ -21,20 +20,21 @@ import com.pilot.core.tool.WritesFiles;
  * <p>合入时传入 {@code parentRunId} 重入父运行持有的主工作区写锁（仍拒绝其他会话写冲突），
  * 串行执行避免多子代理并发回贴竞态；成功合入后把合并文件上报给父循环，驱动父代理做联调验证。
  */
-public final class MergeAgentWorktreeTool implements Tool, WritesFiles {
+public final class MergeAgentWorktreeTool extends BoundTool<MergeAgentWorktreeTool.Args> implements WritesFiles {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
+
+    public record Args(@Param(required = true, name = "agent_id", desc = "要合入的子代理 ID（如 agent_xxxx，须为已完成且保留有独立 Worktree 的子代理）") String agentId,
+        @Param(required = false, name = "allow_conflicts", desc = "遇到同行文本冲突时是否将标准 <<<<<<< / ======= / >>>>>>> 冲突标记写入主工作区（默认 false 先检测不改主仓；传 true 便于你读取冲突文件结合双方意图消解）") boolean allowConflicts,
+        @Param(required = false, name = "delete_branch", desc = "无冲突合入成功后是否同时删除临时 pilot/wt_* 分支（默认 true，保持本地分支干净；存在冲突时始终保留分支作备份）") Boolean deleteBranch) {
+    }
 
     private final SubagentService subagents;
     private final SubagentService.RunContext context;
 
     public MergeAgentWorktreeTool(SubagentService subagents, SubagentService.RunContext context) {
+        super(ToolNames.MERGE_AGENT_WORKTREE, Args.class);
         this.subagents = Objects.requireNonNull(subagents, "subagents must not be null");
         this.context = Objects.requireNonNull(context, "context must not be null");
-    }
-
-    @Override
-    public String name() {
-        return ToolNames.MERGE_AGENT_WORKTREE;
     }
 
     @Override
@@ -49,41 +49,18 @@ public final class MergeAgentWorktreeTool implements Tool, WritesFiles {
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("agent_id", ToolSchemas.string("要合入的子代理 ID（如 agent_xxxx，须为已完成且保留有独立 Worktree 的子代理）"));
-        props.put("allow_conflicts", ToolSchemas
-            .bool("遇到同行文本冲突时是否将标准 <<<<<<< / ======= / >>>>>>> 冲突标记写入主工作区（默认 false 先检测不改主仓；传 true 便于你读取冲突文件结合双方意图消解）"));
-        props.put("delete_branch", ToolSchemas.bool("无冲突合入成功后是否同时删除临时 pilot/wt_* 分支（默认 true，保持本地分支干净；存在冲突时始终保留分支作备份）"));
-        return ToolSchemas.object(props, List.of("agent_id"));
-    }
-
-    @Override
-    public boolean readOnly() {
-        return false;
-    }
-
-    @Override
-    public boolean parallelSafe() {
-        return false;
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
+    protected ToolResult executeResult(Args args) {
         if (context.planMode()) {
             return ToolResult.text("ERROR: 当前处于只读 Plan 模式，禁止把子代理 Worktree 合入主工作区。");
         }
-        String agentId = args == null ? "" : SubagentSupport.text(args.get("agent_id"));
-        if (agentId.isEmpty()) {
-            return ToolResult.text("ERROR: agent_id 不能为空");
-        }
-        boolean allowConflicts = bool(args == null ? null : args.get("allow_conflicts"), false);
-        boolean deleteBranch = bool(args == null ? null : args.get("delete_branch"), true);
+        String agentId = args.agentId();
+        boolean allowConflicts = args.allowConflicts();
+        boolean deleteBranch = args.deleteBranch() == null || args.deleteBranch();
         try {
             SubagentService.MergeResult merged = subagents.mergeWorktree(context.parentSessionId(), agentId,
                 allowConflicts, deleteBranch, context.parentRunId());
@@ -122,19 +99,5 @@ public final class MergeAgentWorktreeTool implements Tool, WritesFiles {
         } catch (IllegalStateException e) {
             return ToolResult.text("ERROR: " + e.getMessage());
         }
-    }
-
-    private static boolean bool(Object raw, boolean fallback) {
-        if (raw == null) {
-            return fallback;
-        }
-        if (raw instanceof Boolean b) {
-            return b;
-        }
-        String text = raw.toString().strip();
-        if (text.isEmpty()) {
-            return fallback;
-        }
-        return "true".equalsIgnoreCase(text) || "1".equals(text);
     }
 }

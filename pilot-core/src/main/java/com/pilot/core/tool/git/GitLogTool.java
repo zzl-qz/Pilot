@@ -1,70 +1,45 @@
 package com.pilot.core.tool.git;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
-import java.util.Objects;
 
-import com.pilot.core.tool.Availability;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
 
 /** 并行只读工具：查看当前仓库或指定路径的最近提交历史。 */
-public final class GitLogTool implements Tool.ParallelReadOnly {
+public final class GitLogTool extends GitReadTool<GitLogTool.Args> {
     public static final String NAME = "git_log";
     private static final int DEFAULT_LIMIT = 10;
     private static final int MAX_LINES = 250;
 
-    private final PathValidator paths;
-    private final AgentScope scope;
+    public record Args(
+        @Param(required = false, desc = "可选：返回最近提交条数（1-50，默认 10）", min = 1, max = 50, clamp = true) Integer limit,
+        @Param(required = false, desc = "可选：限定查看某个相对文件或目录的提交历史") String path,
+        @Param(required = false, desc = "可选：为 true 时附带每次提交的文件变更统计，默认 false") boolean stat) {
+    }
 
     public GitLogTool(PathValidator paths) {
         this(paths, null);
     }
 
     public GitLogTool(PathValidator paths, AgentScope scope) {
-        this.paths = Objects.requireNonNull(paths, "paths must not be null");
-        this.scope = scope;
+        super(NAME, Args.class, paths, scope);
     }
 
     @Override
-    public String name() {
-        return NAME;
-    }
-
-    @Override
-    public Availability availability() {
-        return GitReadSupport.availability(paths);
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("limit", Map.of("type", "integer", "description", "可选：返回最近提交条数（1-50，默认 10）"));
-        props.put("path", ToolSchemas.string("可选：限定查看某个相对文件或目录的提交历史"));
-        props.put("stat", Map.of("type", "boolean", "description", "可选：为 true 时附带每次提交的文件变更统计，默认 false"));
-        return ToolSchemas.object(props, List.of());
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        int limit = ToolSupport.clampedIntArg(args, "limit", DEFAULT_LIMIT, 1, 50);
-        boolean stat = ToolSupport.boolArg(args, "stat", false);
-
+    public String execute(Args args) {
+        int limit = args.limit() == null ? DEFAULT_LIMIT : args.limit();
         List<String> command = new ArrayList<>();
         command.add("log");
         command.add("-n");
         command.add(String.valueOf(limit));
         command.add("--date=short");
         command.add("--pretty=format:%h %ad %an | %s");
-        if (stat) {
+        if (args.stat()) {
             command.add("--stat");
         }
-        return GitReadSupport.runScoped(paths, scope, args, "log", command, result -> {
+        return runScoped(args.path(), "log", command, result -> {
             if (!result.ok()) {
                 String detail = result.error() != null ? result.error() : result.output().strip();
                 return detail.contains("does not have any commits yet") ? "当前仓库尚无提交记录。" : null;

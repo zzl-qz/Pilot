@@ -5,27 +5,29 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.PromptedTool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
 
 /**
  * 跨平台移动或重命名工作区内的普通文件，自动创建目标父目录并写入运行快照以支持回滚。
  */
-public final class MoveFileTool extends PromptedTool implements WritesFiles {
+public final class MoveFileTool extends BoundTool<MoveFileTool.Args> implements WritesFiles {
+    public record Args(@Param(required = true, desc = "工作区内源文件的相对路径（仅支持普通文件）") String source,
+        @Param(required = true, desc = "工作区内目标文件的相对路径，不存在的父目录会自动创建") String destination,
+        @Param(required = false, desc = "可选：目标文件已存在时是否允许覆盖，默认 false") boolean overwrite) {
+    }
+
     private final PathValidator paths;
     private final SnapshotSink snapshots;
     private final ReadGuard reads;
@@ -35,37 +37,22 @@ public final class MoveFileTool extends PromptedTool implements WritesFiles {
     }
 
     public MoveFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
-        super(ToolNames.MOVE_FILE);
+        super(ToolNames.MOVE_FILE, Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("source", ToolSchemas.string("工作区内源文件的相对路径（仅支持普通文件）"));
-        props.put("destination", ToolSchemas.string("工作区内目标文件的相对路径，不存在的父目录会自动创建"));
-        props.put("overwrite", Map.of("type", "boolean", "description", "可选：目标文件已存在时是否允许覆盖，默认 false"));
-        return ToolSchemas.object(props, List.of("source", "destination"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
-        String rawSource = ToolSupport.stringArg(args, "source");
-        String rawDest = ToolSupport.stringArg(args, "destination");
-        if (rawSource == null || rawSource.isBlank()) {
-            return ToolResult.text("ERROR: 缺少参数 source");
-        }
-        if (rawDest == null || rawDest.isBlank()) {
-            return ToolResult.text("ERROR: 缺少参数 destination");
-        }
-        boolean overwrite = args != null && Boolean.TRUE.equals(args.get("overwrite"));
+    protected ToolResult executeResult(Args args) {
+        String rawSource = args.source();
+        String rawDest = args.destination();
+        boolean overwrite = args.overwrite();
         Path source;
         Path dest;
         try {

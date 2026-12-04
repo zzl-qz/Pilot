@@ -9,48 +9,38 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Map;
 import java.util.regex.Pattern;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
-
-import lombok.RequiredArgsConstructor;
+import com.pilot.kit.schema.Param;
 
 /**
  * 按 glob 在整个子树里找文件，一次调用替代逐层 list_dir。
  * 跳过依赖与构建产物目录；结果按修改时间从新到旧排列，最近改过的文件最先出现。
  */
-@RequiredArgsConstructor
-public final class GlobFilesTool implements Tool.ParallelReadOnly {
+public final class GlobFilesTool extends BoundTool.ParallelReadOnly<GlobFilesTool.Args> {
     private static final int DEFAULT_LIMIT = 200;
     private static final int MAX_LIMIT = 1000;
     private static final int MAX_VISITED = 8_000;
 
+    public record Args(
+        @Param(required = true, desc = "glob，相对 path；例如 **/*.java、src/**/*Test.java、docs/*.md") String pattern,
+        @Param(required = false, desc = "起始目录，工作区内的相对路径，默认根目录") String path,
+        @Param(required = false, desc = "最多返回条数，默认 200，最大 1000", min = 1) Integer limit) {
+    }
+
     private final PathValidator paths;
 
-    @Override
-    public String name() {
-        return ToolNames.GLOB_FILES;
+    public GlobFilesTool(PathValidator paths) {
+        super(ToolNames.GLOB_FILES, Args.class);
+        this.paths = paths;
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas
-            .object(Map.of("pattern", ToolSchemas.string("glob，相对 path；例如 **/*.java、src/**/*Test.java、docs/*.md"),
-                "path", ToolSchemas.string("起始目录，工作区内的相对路径，默认根目录"), "limit",
-                ToolSchemas.integer("最多返回条数，默认 " + DEFAULT_LIMIT + "，最大 " + MAX_LIMIT)), List.of("pattern"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String pattern = ToolSupport.stringArg(args, "pattern");
-        if (pattern == null) {
-            return "ERROR: 缺少参数 pattern";
-        }
+    public String execute(Args args) {
+        String pattern = args.pattern();
         String normalized = pattern.replace('\\', '/');
         while (normalized.startsWith("./")) {
             normalized = normalized.substring(2);
@@ -58,23 +48,9 @@ public final class GlobFilesTool implements Tool.ParallelReadOnly {
         if (normalized.startsWith("/") || normalized.contains("../")) {
             return "ERROR: pattern 必须是相对 path 的 glob，不能是绝对路径或包含 ..；用 path 指定起始目录";
         }
-        int limit = DEFAULT_LIMIT;
-        Object limitValue = args.get("limit");
-        if (limitValue instanceof Number number) {
-            limit = number.intValue();
-        } else if (limitValue != null) {
-            try {
-                limit = Integer.parseInt(limitValue.toString().strip());
-            } catch (NumberFormatException e) {
-                return "ERROR: limit 必须是整数";
-            }
-        }
-        if (limit < 1) {
-            return "ERROR: limit 必须大于等于 1";
-        }
-        limit = Math.min(limit, MAX_LIMIT);
+        int limit = Math.min(args.limit() == null ? DEFAULT_LIMIT : args.limit(), MAX_LIMIT);
 
-        String rawPath = ToolSupport.stringArg(args, "path");
+        String rawPath = args.path();
         Path base;
         try {
             base = paths.resolve(rawPath == null ? "." : rawPath);

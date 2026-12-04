@@ -1,39 +1,29 @@
 package com.pilot.server.multi;
 
-import java.util.LinkedHashMap;
-import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
+import com.pilot.kit.schema.Param;
 
 /**
  * {@code close_agent}：停止运行中的子代理或关闭不再需要的子代理（可选丢弃其未合入 Worktree）。
  */
-public final class CloseAgentTool implements Tool {
+public final class CloseAgentTool extends BoundTool<CloseAgentTool.Args> {
+    public record Args(@Param(required = true, name = "agent_id", desc = "要中止或关闭的子代理 ID") String agentId,
+        @Param(required = false, name = "discard_worktree", desc = "是否同时丢弃该子代理尚未合入的 Worktree 分支（默认 false，保留有改动的分支供用户审阅）") boolean discardWorktree) {
+    }
+
     private final SubagentService service;
     private final String parentSessionId;
 
     public CloseAgentTool(SubagentService service, String parentSessionId) {
+        super(ToolNames.CLOSE_AGENT, Args.class);
         this.service = Objects.requireNonNull(service, "service must not be null");
         this.parentSessionId = Objects.requireNonNull(parentSessionId, "parentSessionId must not be null");
-    }
-
-    @Override
-    public String name() {
-        return ToolNames.CLOSE_AGENT;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("agent_id", ToolSchemas.string("要中止或关闭的子代理 ID"));
-        props.put("discard_worktree", ToolSchemas.bool("是否同时丢弃该子代理尚未合入的 Worktree 分支（默认 false，保留有改动的分支供用户审阅）"));
-        return ToolSchemas.object(props, List.of("agent_id"));
     }
 
     @Override
@@ -47,15 +37,13 @@ public final class CloseAgentTool implements Tool {
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
-        String agentId = args == null ? "" : SubagentSupport.text(args.get("agent_id"));
-        boolean discard = parseBool(args == null ? null : args.get("discard_worktree"));
-        return service.closeAgent(parentSessionId, agentId, discard);
+    protected ToolResult executeResult(Args args) {
+        return service.closeAgent(parentSessionId, args.agentId(), args.discardWorktree());
     }
 
     private static boolean parseBool(Object value) {

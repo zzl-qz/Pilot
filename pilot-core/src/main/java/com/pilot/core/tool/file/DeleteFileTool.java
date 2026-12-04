@@ -5,25 +5,27 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.PromptedTool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
 
 /**
  * 删除工作区内的单个普通文件，并在删除前写入运行快照以便一键回滚。
  * 拒绝目录、符号链接、越界路径以及本次运行未读过的文件。
  */
-public final class DeleteFileTool extends PromptedTool implements WritesFiles {
+public final class DeleteFileTool extends BoundTool<DeleteFileTool.Args> implements WritesFiles {
+    public record Args(@Param(required = true, desc = "工作区内待删除的相对文件路径（仅支持普通文件）") String path) {
+    }
+
     private final PathValidator paths;
     private final SnapshotSink snapshots;
     private final ReadGuard reads;
@@ -33,28 +35,20 @@ public final class DeleteFileTool extends PromptedTool implements WritesFiles {
     }
 
     public DeleteFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
-        super(ToolNames.DELETE_FILE);
+        super(ToolNames.DELETE_FILE, Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("path", ToolSchemas.string("工作区内待删除的相对文件路径（仅支持普通文件）")), List.of("path"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
-        String rawPath = ToolSupport.stringArg(args, "path");
-        if (rawPath == null || rawPath.isBlank()) {
-            return ToolResult.text("ERROR: 缺少参数 path");
-        }
+    protected ToolResult executeResult(Args args) {
+        String rawPath = args.path();
         Path file;
         try {
             file = paths.resolveWritableLeaf(rawPath);
