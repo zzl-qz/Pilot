@@ -17,6 +17,7 @@ import java.util.function.Function;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Copies;
 
 /**
  * 跨平台 LSP 语言服务器管理器：按文件扩展名发现本机语言服务器（macOS/Linux/Windows）、懒启动并复用会话。
@@ -80,8 +81,7 @@ public final class LspManager implements AutoCloseable {
         }
         if (customCommandResolver != null) {
             List<String> custom = customCommandResolver.apply(langKey);
-            return new ServerSpec(langKey, langId, custom == null ? List.of() : List.copyOf(custom),
-                installHint(langKey));
+            return new ServerSpec(langKey, langId, Copies.list(custom), installHint(langKey));
         }
         List<String> command = resolveServerCommand(langKey, file.getParent());
         return new ServerSpec(langKey, langId, command, installHint(langKey));

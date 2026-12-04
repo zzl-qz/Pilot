@@ -4,6 +4,7 @@ import java.util.List;
 import java.util.Locale;
 
 import com.pilot.core.workspace.AgentScope;
+import com.pilot.kit.util.Copies;
 
 /**
  * 一个自定义子代理的角色定义（{@code .pilot/agents/<name>.md}）。
@@ -25,15 +26,15 @@ public record AgentProfile(String name, String description, List<String> tools, 
     }
 
     public AgentProfile {
-        name = name == null ? "" : name.strip();
-        description = description == null ? "" : description.strip();
-        tools = tools == null ? List.of() : List.copyOf(tools);
-        files = files == null ? List.of() : List.copyOf(files);
-        denyFiles = denyFiles == null ? List.of() : List.copyOf(denyFiles);
-        commands = commands == null ? List.of() : List.copyOf(commands);
-        denyCommands = denyCommands == null ? List.of() : List.copyOf(denyCommands);
-        prompt = prompt == null ? "" : prompt.strip();
-        model = model == null ? "" : model.strip();
+        name = Copies.trimmed(name);
+        description = Copies.trimmed(description);
+        tools = Copies.list(tools);
+        files = Copies.list(files);
+        denyFiles = Copies.list(denyFiles);
+        commands = Copies.list(commands);
+        denyCommands = Copies.list(denyCommands);
+        prompt = Copies.trimmed(prompt);
+        model = Copies.trimmed(model);
         String normIsolation = isolation == null ? "" : isolation.strip().toLowerCase(Locale.ROOT);
         isolation = "worktree".equals(normIsolation) || "none".equals(normIsolation) ? normIsolation : "";
         maxSteps = maxSteps <= 0 ? 0 : Math.clamp(maxSteps, 2, 60);

@@ -12,6 +12,7 @@ import java.util.function.Consumer;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
@@ -36,7 +37,7 @@ public final class MeteredModelClient extends DelegatingModelClient {
         super(delegate);
         this.group = group;
         this.purpose = purpose;
-        this.sources = sources == null ? List.of() : List.copyOf(sources);
+        this.sources = Copies.list(sources);
         this.sink = sink;
     }
 

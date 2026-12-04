@@ -4,22 +4,22 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.pilot.core.message.Message;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /** 为单次模型请求追加临时运行提示，不修改会话历史或保存运行状态。 */
 public final class RuntimePromptAssembler {
     public record Input(List<Message> baseMessages, String runtimeGuidance, String phaseHint, String pathRules) {
         public Input {
-            baseMessages = List.copyOf(baseMessages == null ? List.of() : baseMessages);
-            runtimeGuidance = runtimeGuidance == null ? "" : runtimeGuidance;
-            phaseHint = phaseHint == null ? "" : phaseHint;
-            pathRules = pathRules == null ? "" : pathRules;
+            baseMessages = Copies.list(baseMessages);
+            runtimeGuidance = Copies.text(runtimeGuidance);
+            phaseHint = Copies.text(phaseHint);
+            pathRules = Copies.text(pathRules);
         }
     }
 
     public List<Message> assemble(Input input) {
-        if (input == null) {
-            throw new IllegalArgumentException("input must not be null");
-        }
+        Checks.notNull(input, "input must not be null");
         if (input.runtimeGuidance().isBlank() && input.phaseHint().isBlank() && input.pathRules().isBlank()) {
             return input.baseMessages();
         }

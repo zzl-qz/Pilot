@@ -2,6 +2,8 @@ package com.pilot.core.coordination;
 
 import java.util.List;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 协调状态的不可变快照：查询接口返回它，持久化也只落这一份。
  *
@@ -17,11 +19,11 @@ public record CoordinationSnapshot(String projectId, List<CoordinationSessionVie
     }
 
     public CoordinationSnapshot {
-        sessions = sessions == null ? List.of() : List.copyOf(sessions);
-        claims = claims == null ? List.of() : List.copyOf(claims);
-        requests = requests == null ? List.of() : List.copyOf(requests);
-        handoffs = handoffs == null ? List.of() : List.copyOf(handoffs);
-        alerts = alerts == null ? List.of() : List.copyOf(alerts);
+        sessions = Copies.list(sessions);
+        claims = Copies.list(claims);
+        requests = Copies.list(requests);
+        handoffs = Copies.list(handoffs);
+        alerts = Copies.list(alerts);
     }
 
     public static CoordinationSnapshot empty() {

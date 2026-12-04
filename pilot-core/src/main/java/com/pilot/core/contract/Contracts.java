@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.TreeMap;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 插件与核心之间的契约表。
  *
@@ -35,8 +37,8 @@ public final class Contracts {
     /** 一次声明检查的结果。{@code satisfied} 为真时 {@code missing} 必然为空。 */
     public record Check(boolean satisfied, List<String> missing, List<String> unknown) {
         public Check {
-            missing = missing == null ? List.of() : List.copyOf(missing);
-            unknown = unknown == null ? List.of() : List.copyOf(unknown);
+            missing = Copies.list(missing);
+            unknown = Copies.list(unknown);
         }
 
         public static Check ok() {

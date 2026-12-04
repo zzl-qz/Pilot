@@ -7,6 +7,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 子进程环境变量过滤。
  *
@@ -38,7 +40,7 @@ public final class EnvironmentSanitizer {
     private final Set<String> extraAllowed;
 
     public EnvironmentSanitizer(Set<String> extraAllowed) {
-        this.extraAllowed = extraAllowed == null ? Set.of() : Set.copyOf(extraAllowed);
+        this.extraAllowed = Copies.set(extraAllowed);
     }
 
     public static EnvironmentSanitizer defaults() {

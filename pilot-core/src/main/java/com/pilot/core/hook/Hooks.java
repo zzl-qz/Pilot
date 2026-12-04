@@ -12,6 +12,7 @@ import java.util.Map;
 
 import com.pilot.core.contract.Contracts;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
@@ -73,8 +74,8 @@ public final class Hooks {
     /** @param blockOnFailure PreToolUse / UserPromptSubmit / Stop 退出码非 0 时阻止 */
     public record Spec(String matcher, String command, long timeoutSeconds, boolean blockOnFailure) {
         public Spec {
-            matcher = matcher == null || matcher.isBlank() ? "*" : matcher.strip();
-            command = command == null ? "" : command.strip();
+            matcher = Copies.trimmedOr(matcher, "*");
+            command = Copies.trimmed(command);
             timeoutSeconds = timeoutSeconds <= 0 ? 60 : Math.min(timeoutSeconds, 300);
         }
 
@@ -108,9 +109,9 @@ public final class Hooks {
         public static final Result NONE = new Result("", false, "", Map.of());
 
         public Result {
-            output = output == null ? "" : output;
-            additionalContext = additionalContext == null ? "" : additionalContext;
-            updatedInput = updatedInput == null ? Map.of() : Map.copyOf(updatedInput);
+            output = Copies.text(output);
+            additionalContext = Copies.text(additionalContext);
+            updatedInput = Copies.map(updatedInput);
         }
 
         public Result(String output, boolean blocked) {

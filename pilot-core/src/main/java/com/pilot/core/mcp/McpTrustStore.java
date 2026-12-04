@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Copies;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -56,7 +57,7 @@ public final class McpTrustStore {
      */
     public record ServerTrust(String configHash, Instant trustedAt, Map<String, ToolPin> tools) {
         public ServerTrust {
-            tools = tools == null ? Map.of() : Map.copyOf(tools);
+            tools = Copies.map(tools);
         }
     }
 

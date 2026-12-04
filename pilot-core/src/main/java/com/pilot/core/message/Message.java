@@ -2,6 +2,9 @@ package com.pilot.core.message;
 
 import java.util.List;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
 /**
  * 模型对话消息，对应 OpenAI 兼容协议的 messages 元素。
  *
@@ -14,21 +17,17 @@ import java.util.List;
 public record Message(String role, String content, List<ToolCall> toolCalls, String toolCallId,
     List<Attachment> attachments, List<Integer> imagePositions, String reasoningContent) {
     public Message {
-        if (role == null || role.isBlank()) {
-            throw new IllegalArgumentException("role must not be blank");
-        }
-        content = content == null ? "" : content;
-        toolCalls = toolCalls == null ? List.of() : List.copyOf(toolCalls);
-        attachments = attachments == null ? List.of() : List.copyOf(attachments);
-        imagePositions = imagePositions == null ? List.of() : List.copyOf(imagePositions);
-        reasoningContent = reasoningContent == null ? "" : reasoningContent;
+        Checks.notBlank(role, "role must not be blank");
+        content = Copies.text(content);
+        toolCalls = Copies.list(toolCalls);
+        attachments = Copies.list(attachments);
+        imagePositions = Copies.list(imagePositions);
+        reasoningContent = Copies.text(reasoningContent);
         long imageCount = attachments.stream().filter(Attachment::image).count();
-        if (!imagePositions.isEmpty() && imagePositions.size() != imageCount) {
-            throw new IllegalArgumentException("image positions must match image attachments");
-        }
-        if ("tool".equals(role) && (toolCallId == null || toolCallId.isBlank())) {
-            throw new IllegalArgumentException("tool message requires toolCallId");
-        }
+        Checks.arg(imagePositions.isEmpty() || imagePositions.size() == imageCount,
+            "image positions must match image attachments");
+        Checks.arg(!"tool".equals(role) || (toolCallId != null && !toolCallId.isBlank()),
+            "tool message requires toolCallId");
     }
 
     public Message(String role, String content, List<ToolCall> toolCalls, String toolCallId,

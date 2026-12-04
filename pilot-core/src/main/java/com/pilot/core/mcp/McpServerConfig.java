@@ -5,6 +5,8 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 一个 MCP 服务器的配置（支持本地 stdio 与远程 Streamable HTTP 传输）。
  *
@@ -21,10 +23,10 @@ public record McpServerConfig(String name, String transport, String command, Lis
     /** 远程 MCP 的 OAuth 2.1 客户端凭据配置（toString 脱敏，不输出密钥）。 */
     public record OAuthConfig(String tokenUrl, String clientId, String clientSecret, String scope) {
         public OAuthConfig {
-            tokenUrl = tokenUrl == null ? "" : tokenUrl.strip();
-            clientId = clientId == null ? "" : clientId.strip();
-            clientSecret = clientSecret == null ? "" : clientSecret;
-            scope = scope == null ? "" : scope.strip();
+            tokenUrl = Copies.trimmed(tokenUrl);
+            clientId = Copies.trimmed(clientId);
+            clientSecret = Copies.text(clientSecret);
+            scope = Copies.trimmed(scope);
         }
 
         public boolean configured() {
@@ -39,10 +41,10 @@ public record McpServerConfig(String name, String transport, String command, Lis
 
     public McpServerConfig {
         transport = normalizeTransport(transport);
-        args = args == null ? List.of() : List.copyOf(args);
-        env = env == null ? Map.of() : Map.copyOf(env);
-        url = url == null ? "" : url.strip();
-        headers = headers == null ? Map.of() : Map.copyOf(headers);
+        args = Copies.list(args);
+        env = Copies.map(env);
+        url = Copies.trimmed(url);
+        headers = Copies.map(headers);
     }
 
     public McpServerConfig(String name, String transport, String command, List<String> args, Map<String, String> env,

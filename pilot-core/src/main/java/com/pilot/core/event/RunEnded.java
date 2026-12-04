@@ -3,6 +3,7 @@ package com.pilot.core.event;
 import java.util.List;
 
 import com.pilot.core.plan.PlanItem;
+import com.pilot.kit.util.Copies;
 
 /**
  * 非「完全成功」的终态：部分交付、阻塞、等待用户、预算用尽等。
@@ -20,13 +21,13 @@ public record RunEnded(RunOutcome outcome, String code, String summary, List<Str
 
     public RunEnded {
         outcome = outcome == null ? RunOutcome.PARTIAL : outcome;
-        code = code == null ? "" : code.strip();
-        summary = summary == null ? "" : summary;
-        changedFiles = List.copyOf(changedFiles == null ? List.of() : changedFiles);
-        checks = List.copyOf(checks == null ? List.of() : checks);
-        openSteps = List.copyOf(openSteps == null ? List.of() : openSteps);
-        blockedSteps = List.copyOf(blockedSteps == null ? List.of() : blockedSteps);
-        nextActions = List.copyOf(nextActions == null ? List.of() : nextActions);
+        code = Copies.trimmed(code);
+        summary = Copies.text(summary);
+        changedFiles = Copies.list(changedFiles);
+        checks = Copies.list(checks);
+        openSteps = Copies.list(openSteps);
+        blockedSteps = Copies.list(blockedSteps);
+        nextActions = Copies.list(nextActions);
         planDone = planDone == null ? 0 : Math.max(0, planDone);
         planTotal = Math.max(planDone, planTotal == null ? 0 : planTotal);
         resumable = resumable == null ? outcome.resumable() : resumable;

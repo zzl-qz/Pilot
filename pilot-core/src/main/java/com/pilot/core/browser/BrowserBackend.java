@@ -4,6 +4,7 @@ import java.time.Duration;
 import java.util.Map;
 
 import com.pilot.core.tool.Availability;
+import com.pilot.kit.util.Copies;
 
 /**
  * 浏览器运行时的抽象：{@code browser} 工具只依赖它，真实实现是 Playwright sidecar，
@@ -99,7 +100,7 @@ public interface BrowserBackend {
      */
     record Reply(String text, String screenshot, Map<String, Object> metadata) {
         public Reply {
-            metadata = metadata == null ? Map.of() : Map.copyOf(metadata);
+            metadata = Copies.map(metadata);
         }
 
         public Reply(String text, String screenshot) {

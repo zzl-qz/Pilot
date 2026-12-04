@@ -5,6 +5,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
 /**
  * 一次受控命令执行。
  *
@@ -19,19 +22,15 @@ public record ExecutionRequest(List<String> argv, String script, Path workdir, P
     Map<String, String> env, boolean network, ExecutionLimits limits, Path dependencyCache, String stdin) {
     public ExecutionRequest {
         // argv 是已分词参数，空参数和首尾空格都有语义，不能像命令文本一样裁剪。
-        argv = argv == null ? List.of() : List.copyOf(argv);
-        script = script == null || script.isBlank() ? "" : script.strip();
-        if (argv.isEmpty() && script.isEmpty()) {
-            throw new IllegalArgumentException("argv or script must not be empty");
-        }
-        if (!argv.isEmpty() && argv.getFirst().isBlank()) {
-            throw new IllegalArgumentException("executable must not be blank");
-        }
+        argv = Copies.list(argv);
+        script = Copies.trimmed(script);
+        Checks.arg(!argv.isEmpty() || !script.isEmpty(), "argv or script must not be empty");
+        Checks.arg(argv.isEmpty() || !argv.getFirst().isBlank(), "executable must not be blank");
         Objects.requireNonNull(workdir, "workdir must not be null");
         workspaceRoot = workspaceRoot == null ? workdir : workspaceRoot;
-        env = env == null ? Map.of() : Map.copyOf(env);
+        env = Copies.map(env);
         limits = limits == null ? ExecutionLimits.defaults() : limits;
-        stdin = stdin == null ? "" : stdin;
+        stdin = Copies.text(stdin);
     }
 
     public ExecutionRequest(List<String> argv, String script, Path workdir, Path workspaceRoot, Map<String, String> env,

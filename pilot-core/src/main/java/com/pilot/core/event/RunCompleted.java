@@ -2,6 +2,8 @@ package com.pilot.core.event;
 
 import java.util.List;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 运行完成：结果摘要、变更文件与已执行的验证项。
  *
@@ -21,9 +23,9 @@ import java.util.List;
 public record RunCompleted(String summary, List<String> changedFiles, List<String> checks, Integer planDone,
     Integer planTotal, List<String> openSteps) implements SessionEvent {
     public RunCompleted {
-        changedFiles = List.copyOf(changedFiles == null ? List.of() : changedFiles);
-        checks = List.copyOf(checks == null ? List.of() : checks);
-        openSteps = List.copyOf(openSteps == null ? List.of() : openSteps);
+        changedFiles = Copies.list(changedFiles);
+        checks = Copies.list(checks);
+        openSteps = Copies.list(openSteps);
         planDone = planDone == null ? 0 : Math.max(0, planDone);
         planTotal = Math.max(planDone, planTotal == null ? 0 : planTotal);
     }

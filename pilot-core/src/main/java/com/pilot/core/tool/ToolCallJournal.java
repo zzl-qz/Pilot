@@ -5,6 +5,7 @@ import java.util.Optional;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Copies;
 
 /**
  * 工具调用幂等账本。
@@ -26,10 +27,10 @@ public interface ToolCallJournal {
     record Recorded(String result, List<String> changedPaths, List<String> checks, String fingerprint, String postHash,
         boolean replayable) {
         public Recorded {
-            changedPaths = changedPaths == null ? List.of() : List.copyOf(changedPaths);
-            checks = checks == null ? List.of() : List.copyOf(checks);
-            result = result == null ? "" : result;
-            postHash = postHash == null ? "" : postHash;
+            changedPaths = Copies.list(changedPaths);
+            checks = Copies.list(checks);
+            result = Copies.text(result);
+            postHash = Copies.text(postHash);
         }
     }
 

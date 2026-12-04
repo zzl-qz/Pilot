@@ -3,6 +3,8 @@ package com.pilot.core.skill;
 import java.nio.file.Path;
 import java.util.List;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * SKILL.md frontmatter 的解析结果。
  *
@@ -28,8 +30,8 @@ public record SkillManifest(String name, String description, String command, Str
     List<String> allowedTools, List<String> requires, List<String> requiresOptional, Path directory,
     SkillSource source) {
     public SkillManifest {
-        allowedTools = allowedTools == null ? List.of() : List.copyOf(allowedTools);
-        requires = requires == null ? List.of() : List.copyOf(requires);
-        requiresOptional = requiresOptional == null ? List.of() : List.copyOf(requiresOptional);
+        allowedTools = Copies.list(allowedTools);
+        requires = Copies.list(requires);
+        requiresOptional = Copies.list(requiresOptional);
     }
 }

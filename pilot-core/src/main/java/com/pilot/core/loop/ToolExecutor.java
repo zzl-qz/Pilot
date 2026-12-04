@@ -52,6 +52,7 @@ import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.trace.TraceRecorder;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Copies;
 
 /**
  * 执行单次工具调用：权限检查 → （必要时）挂起等待审批 → 执行 → 钩子回注 → 上报事件。
@@ -84,7 +85,7 @@ public final class ToolExecutor {
         public Outcome {
             changedPaths = normalized(changedPaths);
             checks = normalized(checks);
-            images = images == null ? List.of() : List.copyOf(images);
+            images = Copies.list(images);
         }
 
         /** 兼容只产生单个路径的既有调用方。 */

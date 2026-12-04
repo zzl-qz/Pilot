@@ -3,6 +3,8 @@ package com.pilot.core.event;
 import java.util.List;
 
 import com.pilot.core.message.Attachment;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /** 当前运行在安全边界消费的引导消息，包含原始图片与位置。 */
 public record RunSteered(String input, List<Attachment> attachments,
@@ -12,12 +14,10 @@ public record RunSteered(String input, List<Attachment> attachments,
     }
 
     public RunSteered {
-        attachments = attachments == null ? List.of() : List.copyOf(attachments);
-        imagePositions = imagePositions == null ? List.of() : List.copyOf(imagePositions);
-        input = input == null ? "" : input.strip();
-        if (input.isBlank() && attachments.isEmpty()) {
-            throw new IllegalArgumentException("input must not be blank");
-        }
+        attachments = Copies.list(attachments);
+        imagePositions = Copies.list(imagePositions);
+        input = Copies.trimmed(input);
+        Checks.arg(!input.isBlank() || !attachments.isEmpty(), "input must not be blank");
     }
 
     @Override

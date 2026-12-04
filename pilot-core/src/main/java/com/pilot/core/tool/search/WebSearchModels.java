@@ -12,6 +12,8 @@ import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import com.pilot.kit.util.Copies;
+
 /** 联网搜索请求、命中条目、站点过滤、相关性重排与来源结果模型。 */
 public final class WebSearchModels {
     public static final int DEFAULT_COUNT = 8;
@@ -171,11 +173,11 @@ public final class WebSearchModels {
         }
 
         public ProviderOutcome {
-            hits = hits == null ? List.of() : List.copyOf(hits);
-            answers = answers == null ? List.of() : List.copyOf(answers);
-            infoboxes = infoboxes == null ? List.of() : List.copyOf(infoboxes);
-            suggestions = suggestions == null ? List.of() : List.copyOf(suggestions);
-            warnings = warnings == null ? List.of() : List.copyOf(warnings);
+            hits = Copies.list(hits);
+            answers = Copies.list(answers);
+            infoboxes = Copies.list(infoboxes);
+            suggestions = Copies.list(suggestions);
+            warnings = Copies.list(warnings);
         }
 
         public boolean hasContent() {

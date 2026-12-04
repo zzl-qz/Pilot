@@ -3,6 +3,8 @@ package com.pilot.core.browser;
 import java.time.Instant;
 import java.util.List;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 浏览器操作的结构化宿主机证据，用于任务结果追踪、证据回看与截图反馈定位。
  */
@@ -21,30 +23,26 @@ public record BrowserEvidenceRecord(String id, String sessionId, String browserS
     }
 
     public BrowserEvidenceRecord {
-        id = clean(id);
-        sessionId = clean(sessionId);
-        browserSessionId = clean(browserSessionId);
-        runId = clean(runId);
-        agentId = clean(agentId);
+        id = Copies.trimmed(id);
+        sessionId = Copies.trimmed(sessionId);
+        browserSessionId = Copies.trimmed(browserSessionId);
+        runId = Copies.trimmed(runId);
+        agentId = Copies.trimmed(agentId);
         timestamp = timestamp == null ? Instant.now() : timestamp;
-        action = clean(action);
-        status = clean(status);
-        url = clean(url);
-        title = clean(title);
-        summary = clean(summary);
-        screenshotPath = clean(screenshotPath);
-        downloadPath = clean(downloadPath);
-        downloadName = clean(downloadName);
-        downloadMime = clean(downloadMime);
+        action = Copies.trimmed(action);
+        status = Copies.trimmed(status);
+        url = Copies.trimmed(url);
+        title = Copies.trimmed(title);
+        summary = Copies.trimmed(summary);
+        screenshotPath = Copies.trimmed(screenshotPath);
+        downloadPath = Copies.trimmed(downloadPath);
+        downloadName = Copies.trimmed(downloadName);
+        downloadMime = Copies.trimmed(downloadMime);
         downloadBytes = Math.max(0L, downloadBytes);
-        blockedOrigins = blockedOrigins == null ? List.of() : List.copyOf(blockedOrigins);
+        blockedOrigins = Copies.list(blockedOrigins);
         consoleErrors = Math.max(0, consoleErrors);
         failedRequests = Math.max(0, failedRequests);
-        gateKind = clean(gateKind);
-        recordingPath = clean(recordingPath);
-    }
-
-    private static String clean(String value) {
-        return value == null ? "" : value.strip();
+        gateKind = Copies.trimmed(gateKind);
+        recordingPath = Copies.trimmed(recordingPath);
     }
 }

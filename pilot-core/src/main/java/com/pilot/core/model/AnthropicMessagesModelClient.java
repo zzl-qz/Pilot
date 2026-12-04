@@ -15,6 +15,7 @@ import java.util.function.Consumer;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.kit.util.Copies;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -77,7 +78,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         this.timeout = timeout;
         this.idleTimeout = timeout;
         this.profile = profile == null ? ModelProfile.generic() : profile;
-        this.nativeCapabilities = nativeCapabilities == null ? Set.of() : Set.copyOf(nativeCapabilities);
+        this.nativeCapabilities = Copies.set(nativeCapabilities);
     }
 
     static URI resolveEndpoint(URI endpoint) {

@@ -5,6 +5,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.stream.Collectors;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
 /**
  * 「先读后改」与行区间视图的运行级记录：read_file 成功后登记路径与已交付行区间，
  * edit_file 执行前校验——本运行没读过或被外部改过的文件直接拒绝并返回补救指引。
@@ -20,9 +23,7 @@ public interface ReadGuard {
     /** 1-based 闭区间 [start, end]。 */
     record LineRange(int start, int end) {
         public LineRange {
-            if (start < 1 || end < start) {
-                throw new IllegalArgumentException("invalid line range: " + start + ".." + end);
-            }
+            Checks.arg(start >= 1 && end >= start, "invalid line range: " + start + ".." + end);
         }
 
         public int length() {
@@ -43,7 +44,7 @@ public interface ReadGuard {
         /** 将新区间合并进已按起点升序排列、互不重叠的区间列表，自动合并重叠或相邻闭区间。 */
         public static List<LineRange> merge(List<LineRange> existing, LineRange added) {
             if (added == null) {
-                return existing == null ? List.of() : List.copyOf(existing);
+                return Copies.list(existing);
             }
             if (existing == null || existing.isEmpty()) {
                 return List.of(added);
@@ -117,7 +118,7 @@ public interface ReadGuard {
         public static final ReadCoverage NONE = new ReadCoverage(0.0, 0, 0, List.of(), 0);
 
         public ReadCoverage {
-            delivered = delivered == null ? List.of() : List.copyOf(delivered);
+            delivered = Copies.list(delivered);
         }
     }
 
