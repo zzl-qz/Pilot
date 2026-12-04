@@ -7,6 +7,7 @@ import java.util.UUID;
 
 import com.pilot.core.message.Attachment;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.workspace.WorkspaceLockPort;
 
 /**
@@ -55,8 +56,8 @@ public interface RunStarter extends WorkspaceLockPort {
     record StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
         TaskControlService.Requirements task, String skill, String mode, boolean collaborative) {
         public StartOptions {
-            attachments = attachments == null ? List.of() : List.copyOf(attachments);
-            imagePositions = imagePositions == null ? List.of() : List.copyOf(imagePositions);
+            attachments = Copies.list(attachments);
+            imagePositions = Copies.list(imagePositions);
         }
 
         public StartOptions(List<Attachment> attachments, List<Integer> imagePositions,
@@ -97,9 +98,9 @@ public interface RunStarter extends WorkspaceLockPort {
     record QueuedMessage(String content, List<Attachment> attachments, List<Integer> imagePositions,
         QueueRequirements requirements, String mode, String skill) {
         public QueuedMessage {
-            content = content == null ? "" : content;
-            attachments = attachments == null ? List.of() : List.copyOf(attachments);
-            imagePositions = imagePositions == null ? List.of() : List.copyOf(imagePositions);
+            content = Copies.text(content);
+            attachments = Copies.list(attachments);
+            imagePositions = Copies.list(imagePositions);
             skill = skill == null || skill.isBlank() ? null : skill.strip();
         }
 
@@ -324,7 +325,7 @@ public interface RunStarter extends WorkspaceLockPort {
         /** 模型记忆按角色的构成（条数与字符数），前端叠加成占比条：看得出记忆里什么在占地方。 */
         public record Segment(String role, int messages, int chars) {
             public Segment {
-                role = role == null ? "" : role.strip();
+                role = Copies.trimmed(role);
                 messages = Math.max(0, messages);
                 chars = Math.max(0, chars);
             }
@@ -335,7 +336,7 @@ public interface RunStarter extends WorkspaceLockPort {
             usedTokens = Math.max(0, usedTokens);
             limitTokens = Math.max(1, limitTokens);
             percent = Math.max(0, Math.min(100, percent));
-            segments = segments == null ? List.of() : List.copyOf(segments);
+            segments = Copies.list(segments);
         }
     }
 
@@ -344,7 +345,7 @@ public interface RunStarter extends WorkspaceLockPort {
             coveredMessages = Math.max(0, coveredMessages);
             tokensBefore = Math.max(0, tokensBefore);
             tokensAfter = Math.max(0, tokensAfter);
-            message = message == null ? "" : message;
+            message = Copies.text(message);
         }
     }
 

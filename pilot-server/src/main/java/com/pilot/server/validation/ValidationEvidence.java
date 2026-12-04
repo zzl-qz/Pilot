@@ -3,6 +3,8 @@ package com.pilot.server.validation;
 import java.time.Instant;
 import java.util.List;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 一次校验证据：把「任务成功」绑定到具体产物、命令、环境和结果。
  *
@@ -20,11 +22,11 @@ public record ValidationEvidence(String id, String sessionId, String runId, Stri
     public static final String SKIPPED = "skipped";
 
     public ValidationEvidence {
-        files = files == null ? List.of() : List.copyOf(files);
-        checks = checks == null ? List.of() : List.copyOf(checks);
-        status = status == null || status.isBlank() ? SKIPPED : status.strip();
-        environmentFingerprint = environmentFingerprint == null ? "" : environmentFingerprint;
-        source = source == null ? "" : source;
+        files = Copies.list(files);
+        checks = Copies.list(checks);
+        status = Copies.trimmedOr(status, SKIPPED);
+        environmentFingerprint = Copies.text(environmentFingerprint);
+        source = Copies.text(source);
         recordedAt = recordedAt == null ? Instant.EPOCH : recordedAt;
     }
 

@@ -19,6 +19,7 @@ import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
 
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Copies;
 
 /**
  * 验证策略即代码：从工作区 {@code pilot.policy.yaml} 读取“哪些路径必须跑哪些检查”。
@@ -59,18 +60,14 @@ public class VerificationPolicyService {
 
         public PolicyReport {
             requirement = "any".equals(requirement) ? "any" : "all";
-            required = copy(required);
-            matchedFiles = copy(matchedFiles);
-            satisfied = copy(satisfied);
-            missing = copy(missing);
-            source = source == null ? "" : source;
-            error = error == null ? "" : error;
+            required = Copies.list(required);
+            matchedFiles = Copies.list(matchedFiles);
+            satisfied = Copies.list(satisfied);
+            missing = Copies.list(missing);
+            source = Copies.text(source);
+            error = Copies.text(error);
             passed = !configured || (error.isBlank() && (allowOverride || required.isEmpty()
                 || ("any".equals(requirement) ? !satisfied.isEmpty() : missing.isEmpty())));
-        }
-
-        private static List<String> copy(List<String> value) {
-            return value == null ? List.of() : List.copyOf(value);
         }
 
         public static PolicyReport notConfigured() {

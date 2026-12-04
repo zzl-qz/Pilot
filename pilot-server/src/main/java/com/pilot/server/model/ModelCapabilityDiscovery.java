@@ -25,6 +25,7 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.store.SettingsStore;
 
 import tools.jackson.databind.JsonNode;
@@ -70,7 +71,7 @@ public final class ModelCapabilityDiscovery implements AutoCloseable {
         public static final String UNKNOWN = "unknown";
 
         public Report {
-            capabilities = capabilities == null ? Set.of() : Set.copyOf(capabilities);
+            capabilities = Copies.set(capabilities);
         }
     }
 

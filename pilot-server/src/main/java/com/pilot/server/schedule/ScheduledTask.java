@@ -3,6 +3,7 @@ package com.pilot.server.schedule;
 import java.time.Instant;
 import java.util.List;
 
+import com.pilot.kit.util.Copies;
 import com.pilot.server.run.TaskControlService;
 
 /** 一次性计划；同一个目标可以因等待外部事件被多次唤醒，历史不覆盖。 */
@@ -43,7 +44,7 @@ public record ScheduledTask(String id, String name, String sessionId, String tas
     }
 
     public ScheduledTask {
-        history = history == null ? List.of() : List.copyOf(history);
+        history = Copies.list(history);
     }
 
     public ScheduledTask change(ScheduleState state, String taskId, String runId, Instant at, Instant deadline,

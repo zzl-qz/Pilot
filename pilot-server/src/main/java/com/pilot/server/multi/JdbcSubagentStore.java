@@ -15,6 +15,7 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.Jsons;
 import com.pilot.server.store.SqliteStore;
 
@@ -48,16 +49,16 @@ public final class JdbcSubagentStore {
             workspace = text(workspace);
             worktreePath = text(worktreePath);
             worktreeBranch = text(worktreeBranch);
-            task = task == null ? "" : task;
+            task = Copies.text(task);
             status = text(status);
             stopReason = text(stopReason);
-            summary = summary == null ? "" : summary;
-            changedFiles = changedFiles == null ? List.of() : List.copyOf(changedFiles);
-            checks = checks == null ? List.of() : List.copyOf(checks);
+            summary = Copies.text(summary);
+            changedFiles = Copies.list(changedFiles);
+            checks = Copies.list(checks);
             createdAt = text(createdAt);
             updatedAt = text(updatedAt);
             finishedAt = finishedAt == null || finishedAt.isBlank() ? null : finishedAt.strip();
-            ownedPaths = ownedPaths == null ? List.of() : List.copyOf(ownedPaths);
+            ownedPaths = Copies.list(ownedPaths);
         }
 
         public SubagentRecord(String agentId, String parentSessionId, String childSessionId, String parentRunId,
@@ -290,8 +291,7 @@ public final class JdbcSubagentStore {
             return List.of();
         }
         try {
-            List<String> parsed = mapper.readValue(json, STRING_LIST);
-            return parsed == null ? List.of() : List.copyOf(parsed);
+            return Copies.list(mapper.readValue(json, STRING_LIST));
         } catch (RuntimeException e) {
             return List.of();
         }

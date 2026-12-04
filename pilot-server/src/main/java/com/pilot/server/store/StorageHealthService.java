@@ -7,6 +7,8 @@ import java.util.concurrent.ConcurrentHashMap;
 
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 存储降级状态。
  *
@@ -23,7 +25,7 @@ public final class StorageHealthService {
 
     public record Snapshot(boolean healthy, List<Issue> issues, Instant checkedAt) {
         public Snapshot {
-            issues = issues == null ? List.of() : List.copyOf(issues);
+            issues = Copies.list(issues);
         }
     }
 

@@ -14,6 +14,8 @@ import java.util.concurrent.ConcurrentMap;
 
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 进程内活跃运行索引：用于断线重连后校准界面状态，并强制同一物理工作区的写互斥。
  *
@@ -269,7 +271,7 @@ public class RunRegistry {
     public record RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly,
         boolean collaborative) {
         public RunLock {
-            workspaces = workspaces == null ? List.of() : List.copyOf(workspaces);
+            workspaces = Copies.list(workspaces);
         }
 
         public RunLock(String runId, String sessionId, List<String> workspaces, boolean readOnly) {

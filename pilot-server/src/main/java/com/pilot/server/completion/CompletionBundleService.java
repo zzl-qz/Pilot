@@ -15,6 +15,7 @@ import org.springframework.stereotype.Service;
 import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.TaskControlStatus;
@@ -61,23 +62,23 @@ public class CompletionBundleService {
         String changesError, List<String> nextSteps, List<BrowserEvidenceRecord> browserEvidence) {
         public CompletionBundle {
             version = version <= 0 ? 1 : version;
-            generatedAt = generatedAt == null ? "" : generatedAt;
-            sessionId = sessionId == null ? "" : sessionId;
-            taskId = taskId == null ? "" : taskId;
-            goal = goal == null ? "" : goal;
-            constraints = copy(constraints);
-            acceptance = acceptance == null ? List.of() : List.copyOf(acceptance);
-            corrections = copy(corrections);
-            status = status == null ? "" : status;
-            mode = mode == null ? "" : mode;
-            phase = phase == null ? "" : phase;
-            gap = gap == null ? "" : gap;
-            workspace = workspace == null ? "" : workspace;
-            evidence = evidence == null ? List.of() : List.copyOf(evidence);
-            changes = changes == null ? List.of() : List.copyOf(changes);
-            changesError = changesError == null ? "" : changesError;
-            nextSteps = copy(nextSteps);
-            browserEvidence = browserEvidence == null ? List.of() : List.copyOf(browserEvidence);
+            generatedAt = Copies.text(generatedAt);
+            sessionId = Copies.text(sessionId);
+            taskId = Copies.text(taskId);
+            goal = Copies.text(goal);
+            constraints = Copies.list(constraints);
+            acceptance = Copies.list(acceptance);
+            corrections = Copies.list(corrections);
+            status = Copies.text(status);
+            mode = Copies.text(mode);
+            phase = Copies.text(phase);
+            gap = Copies.text(gap);
+            workspace = Copies.text(workspace);
+            evidence = Copies.list(evidence);
+            changes = Copies.list(changes);
+            changesError = Copies.text(changesError);
+            nextSteps = Copies.list(nextSteps);
+            browserEvidence = Copies.list(browserEvidence);
         }
 
         public CompletionBundle(int version, String generatedAt, String sessionId, String taskId, String goal,
@@ -90,10 +91,6 @@ public class CompletionBundleService {
                 phase, gap, workspace, verification, policy, evidence, changes, added, removed, changesTruncated,
                 changesError, nextSteps, List.of());
         }
-
-        private static List<String> copy(List<String> value) {
-            return value == null ? List.of() : List.copyOf(value);
-        }
     }
 
     public record VerifyReport(String status, String code, String reason, String currentCandidateHash,
@@ -101,12 +98,12 @@ public class CompletionBundleService {
         String note) {
         public VerifyReport {
             status = status == null ? ValidationSnapshot.UNVERIFIED : status;
-            code = code == null ? "" : code;
-            reason = reason == null ? "" : reason;
-            currentCandidateHash = currentCandidateHash == null ? "" : currentCandidateHash;
-            evidenceCandidateHash = evidenceCandidateHash == null ? "" : evidenceCandidateHash;
-            evidenceRunId = evidenceRunId == null ? "" : evidenceRunId;
-            note = note == null ? "" : note;
+            code = Copies.text(code);
+            reason = Copies.text(reason);
+            currentCandidateHash = Copies.text(currentCandidateHash);
+            evidenceCandidateHash = Copies.text(evidenceCandidateHash);
+            evidenceRunId = Copies.text(evidenceRunId);
+            note = Copies.text(note);
         }
     }
 

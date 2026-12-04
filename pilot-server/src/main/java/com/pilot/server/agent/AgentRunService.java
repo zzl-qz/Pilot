@@ -75,6 +75,7 @@ import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.trace.JsonlTraceRecorder;
 import com.pilot.core.util.WireEnum;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
@@ -1444,8 +1445,8 @@ public class AgentRunService implements RunStarter {
     @Override
     public void regenerate(String sessionId, String runId, String input, String targetRunId,
         List<Attachment> attachments, List<Integer> imagePositions) {
-        List<Attachment> safeAttachments = attachments == null ? List.of() : List.copyOf(attachments);
-        List<Integer> safePositions = imagePositions == null ? List.of() : List.copyOf(imagePositions);
+        List<Attachment> safeAttachments = Copies.list(attachments);
+        List<Integer> safePositions = Copies.list(imagePositions);
         TaskControlService.TaskContract task = taskControls.load(sessionId);
         String originalInput = task == null ? input : task.originalGoal();
         RunSnapshotService.ConversationCheckpoint checkpoint =

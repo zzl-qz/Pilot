@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.util.FileTrees;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.SqliteStore;
 import com.pilot.server.store.StorageHealthService;
@@ -51,15 +52,15 @@ public class ValidationLedger {
     public record Report(boolean current, String reason, String code, String currentCandidateHash,
         ValidationEvidence latest, List<ValidationEvidence> recent) {
         public Report {
-            reason = reason == null ? "" : reason;
+            reason = Copies.text(reason);
             code = code == null || code.isBlank() ? ValidationReason.OK : code;
-            recent = recent == null ? List.of() : List.copyOf(recent);
+            recent = Copies.list(recent);
         }
     }
 
     private record Stored(String sessionId, List<ValidationEvidence> entries) {
         private Stored {
-            entries = entries == null ? List.of() : List.copyOf(entries);
+            entries = Copies.list(entries);
         }
     }
 

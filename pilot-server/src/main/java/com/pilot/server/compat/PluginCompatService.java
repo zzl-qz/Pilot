@@ -26,6 +26,7 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillManifest;
 import com.pilot.core.skill.SkillSource;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.skill.SkillService;
 
@@ -55,8 +56,8 @@ public class PluginCompatService {
     public record Item(String kind, String name, String source, String status, String reason, List<String> details,
         List<String> contracts) {
         public Item {
-            details = details == null ? List.of() : List.copyOf(details);
-            contracts = contracts == null ? List.of() : List.copyOf(contracts);
+            details = Copies.list(details);
+            contracts = Copies.list(contracts);
         }
 
         /** 只有类型与名字的最小项，供不涉及契约的来源使用。 */
