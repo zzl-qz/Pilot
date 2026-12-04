@@ -166,38 +166,7 @@ public final class SessionCoordinationService {
      * @throws CoordinationRefusedException 路径不在自己的协调范围内，或已被别的会话占用
      */
     public CoordinationClaim claim(String callerSessionId, String path, CoordinationClaimKind kind, Duration ttl) {
-        List<WorkspaceEventDraft> out = new ArrayList<>();
-        CoordinationClaim result;
-        synchronized (lock) {
-            sweep(out);
-            Session caller = requireSession(callerSessionId);
-            ProjectCoordinationScope scope = scopes.resolve(caller);
-            String canonicalPath = canonicalPath(path);
-            if (!scope.includes(toPath(canonicalPath))) {
-                throw new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, null, canonicalPath,
-                    "路径不在你的协调范围内：" + canonicalPath);
-            }
-            CoordinationClaimKind claimKind = kind == null ? CoordinationClaimKind.FILE : kind;
-            Instant now = clock.instant();
-            result = new CoordinationClaim(newId(), caller.projectId(), caller.id(), canonicalPath, claimKind, now,
-                now.plus(ttl == null ? claimTtl : ttl));
-            for (CoordinationClaim existing : claims) {
-                if (!existing.ownedBy(caller.id()) && existing.overlaps(result, scope.caseInsensitive())) {
-                    throw new CoordinationRefusedException(CoordinationRefusedException.CLAIMED, existing.sessionId(),
-                        existing.path(), "已被会话 " + existing.sessionId() + " 占用：" + existing.path());
-                }
-            }
-            claims.removeIf(
-                existing -> existing.ownedBy(caller.id()) && existing.overlaps(result, scope.caseInsensitive()));
-            claims.add(result);
-            out.add(WorkspaceEventDraft
-                .of(WorkspaceEventType.FILE_CLAIMED, caller.id(), result.path(), "占用 " + result.path())
-                .withProject(caller.projectId()).withDetail("claimId", result.id())
-                .withDetail("kind", result.kind().name()).withDetail("expiresAt", result.expiresAt().toString()));
-            persist();
-        }
-        flush(out);
-        return result;
+        return acquireClaim(callerSessionId, path, kind, ttl, false);
     }
 
     /**
@@ -205,8 +174,13 @@ public final class SessionCoordinationService {
      */
     public CoordinationClaim claimOrRenew(String callerSessionId, String path, CoordinationClaimKind kind,
         Duration ttl) {
+        return acquireClaim(callerSessionId, path, kind, ttl, true);
+    }
+
+    private CoordinationClaim acquireClaim(String callerSessionId, String path, CoordinationClaimKind kind,
+        Duration ttl, boolean renewExisting) {
         List<WorkspaceEventDraft> out = new ArrayList<>();
-        CoordinationClaim result;
+        CoordinationClaim result = null;
         synchronized (lock) {
             sweep(out);
             Session caller = requireSession(callerSessionId);
@@ -219,39 +193,38 @@ public final class SessionCoordinationService {
             CoordinationClaimKind claimKind = kind == null ? CoordinationClaimKind.FILE : kind;
             Instant now = clock.instant();
             Instant expiresAt = now.plus(ttl == null ? claimTtl : ttl);
-            // 优先检查是否被其他活跃会话占用
-            CoordinationClaim probe = new CoordinationClaim("probe", caller.projectId(), caller.id(), canonicalPath,
+            CoordinationClaim candidate = new CoordinationClaim(newId(), caller.projectId(), caller.id(), canonicalPath,
                 claimKind, now, expiresAt);
             for (CoordinationClaim existing : claims) {
-                if (!existing.ownedBy(caller.id()) && existing.overlaps(probe, scope.caseInsensitive())) {
+                if (!existing.ownedBy(caller.id()) && existing.overlaps(candidate, scope.caseInsensitive())) {
                     throw new CoordinationRefusedException(CoordinationRefusedException.CLAIMED, existing.sessionId(),
                         existing.path(), "已被会话 " + existing.sessionId() + " 占用：" + existing.path());
                 }
             }
-            // 若自身已有更大或相等的占用覆盖该路径，直接原地续租，不缩窄原有目录占用范围
-            result = null;
-            for (int i = 0; i < claims.size(); i++) {
-                CoordinationClaim existing = claims.get(i);
-                if (existing.ownedBy(caller.id()) && existing.covers(canonicalPath, scope.caseInsensitive())) {
-                    result = new CoordinationClaim(existing.id(), existing.projectId(), existing.sessionId(),
-                        existing.path(), existing.kind(), existing.claimedAt(), expiresAt);
-                    claims.set(i, result);
-                    persist();
-                    break;
+            if (renewExisting) {
+                // 若自身已有更大或相等的占用覆盖该路径，直接原地续租，不缩窄原有目录占用范围
+                for (int i = 0; i < claims.size(); i++) {
+                    CoordinationClaim existing = claims.get(i);
+                    if (existing.ownedBy(caller.id()) && existing.covers(canonicalPath, scope.caseInsensitive())) {
+                        result = new CoordinationClaim(existing.id(), existing.projectId(), existing.sessionId(),
+                            existing.path(), existing.kind(), existing.claimedAt(), expiresAt);
+                        claims.set(i, result);
+                        persist();
+                        break;
+                    }
                 }
             }
             if (result == null) {
-                CoordinationClaim created = new CoordinationClaim(newId(), caller.projectId(), caller.id(),
-                    canonicalPath, claimKind, now, expiresAt);
                 claims.removeIf(
-                    existing -> existing.ownedBy(caller.id()) && existing.overlaps(created, scope.caseInsensitive()));
-                claims.add(created);
+                    existing -> existing.ownedBy(caller.id()) && existing.overlaps(candidate, scope.caseInsensitive()));
+                claims.add(candidate);
                 out.add(WorkspaceEventDraft
-                    .of(WorkspaceEventType.FILE_CLAIMED, caller.id(), created.path(), "占用 " + created.path())
-                    .withProject(caller.projectId()).withDetail("claimId", created.id())
-                    .withDetail("kind", created.kind().name()).withDetail("expiresAt", created.expiresAt().toString()));
+                    .of(WorkspaceEventType.FILE_CLAIMED, caller.id(), candidate.path(), "占用 " + candidate.path())
+                    .withProject(caller.projectId()).withDetail("claimId", candidate.id())
+                    .withDetail("kind", candidate.kind().name())
+                    .withDetail("expiresAt", candidate.expiresAt().toString()));
                 persist();
-                result = created;
+                result = candidate;
             }
         }
         flush(out);

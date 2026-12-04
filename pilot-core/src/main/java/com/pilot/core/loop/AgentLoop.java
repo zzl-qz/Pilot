@@ -253,7 +253,6 @@ public final class AgentLoop {
     /** 收尾门：有了目标之后在 run/resume 里创建，一次运行一个。 */
     private CompletionGate completionGate;
     private boolean readOnlySession;
-    private String projectConstraints = "";
     private final List<String> touchedPaths = new ArrayList<>();
     private int emptyBrowserSnapshots;
     private int idleDedupRounds;
@@ -379,12 +378,6 @@ public final class AgentLoop {
         this.lintGate = lintGate == null ? LintGate.disabled() : lintGate;
         this.lintGate.setOriginalText(originalFileText);
         toolExecutor.withLint(this.lintGate, qualityWorkspace);
-        return this;
-    }
-
-    /** 当前项目在界面里写下的约束。空字符串表示这个项目没有额外约束。 */
-    public AgentLoop withProjectConstraints(String text) {
-        projectConstraints = text == null ? "" : text.strip();
         return this;
     }
 
@@ -558,7 +551,6 @@ public final class AgentLoop {
         List<Message> messages = seed(history);
         String goal = userInput.strip();
         this.completionGate = new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession);
-        this.completionGate.useProjectConstraints(projectConstraints);
         lintGate.lock(qualityWorkspace);
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
             imagePositions == null ? List.of() : imagePositions));
@@ -597,7 +589,6 @@ public final class AgentLoop {
             throw new IllegalArgumentException("history is empty, nothing to resume");
         }
         this.completionGate = new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession);
-        this.completionGate.useProjectConstraints(projectConstraints);
         lintGate.lock(qualityWorkspace);
         this.completionGate.restoreFrom(history);
         return loop(messages, events, checkpoint);

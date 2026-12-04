@@ -46,11 +46,7 @@ let streamCircuitOpen: () => boolean = () => false;
 let resetStreamCircuit: () => void = () => {};
 let noticeTimer: ReturnType<typeof setTimeout> | undefined;
 let noticeCallback: (() => unknown) | null = null;
-let skillLoadSequence = 0;
-let memoryDraftCountSequence = 0;
-let capabilitiesLoadSequence = 0;
-let validationLoadSequence = 0;
-let browserStatusLoadSequence = 0;
+const loadSequences: Record<string, number> = {};
 let interactionsInitialized = false;
 let cachedUrgentCount = 0;
 /** 桌面通知开关（与旧版同名键）。 */
@@ -145,6 +141,16 @@ export const useStore = create<StoreState>()(immer((set, get) => {
       if (Array.isArray(result.handoffs)) draft.ui.mirror.handoffs = result.handoffs;
       if (!draft.ui.mirror.handoffs.length) draft.ui.mirror.paused = false;
     });
+  }
+
+  function beginSessionLoad(key: string) {
+    const { sessionId, sessionEpoch } = get();
+    const seq = (loadSequences[key] = (loadSequences[key] || 0) + 1);
+    return {
+      sessionId,
+      sessionEpoch,
+      isCurrent: () => seq === loadSequences[key] && get().sessionId === sessionId && get().sessionEpoch === sessionEpoch
+    };
   }
 
   return {
@@ -882,12 +888,10 @@ export const useStore = create<StoreState>()(immer((set, get) => {
    * {@code data.skills}，于是技能列表永远是空的、斜杠菜单里也一个技能都没有。
    */
   async loadSkills() {
-    const { sessionId, sessionEpoch } = get();
-    const sequence = ++skillLoadSequence;
-    const current = () => sequence === skillLoadSequence && get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
+    const guard = beginSessionLoad('skills');
     try {
-      const data = await api.skills(sessionId || undefined);
-      if (!current()) return;
+      const data = await api.skills(guard.sessionId || undefined);
+      if (!guard.isCurrent()) return;
       const list = Array.isArray(data?.available) ? data.available : [];
       set((draft) => {
         draft.skills = list;
@@ -899,7 +903,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         draft.quickCommands = mergeCommands(QUICK_COMMANDS, toSkillCommands(list));
       });
     } catch {
-      if (!current()) return;
+      if (!guard.isCurrent()) return;
       // 技能读取失败不能让斜杠菜单跟着空掉：内置指令始终可用
       set((draft) => {
         draft.quickCommands = mergeCommands(QUICK_COMMANDS, toSkillCommands(draft.skills || []));
@@ -910,9 +914,9 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   async refreshMemoryDraftCount(targetWorkspace) {
     const workspace = (targetWorkspace ?? get().workspace ?? '').trim();
     const { sessionId, sessionEpoch } = get();
-    const sequence = ++memoryDraftCountSequence;
+    const sequence = (loadSequences.memoryDraftCount = (loadSequences.memoryDraftCount || 0) + 1);
     const current = () =>
-      sequence === memoryDraftCountSequence
+      sequence === loadSequences.memoryDraftCount
       && (targetWorkspace !== undefined || (get().sessionId === sessionId && get().sessionEpoch === sessionEpoch))
       && ((get().workspace || '').trim() === workspace);
     try {
@@ -926,23 +930,19 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   },
   /** 能力清单：工具、MCP 服务器、模型与权限档位，全部来自后端注册表而不是写死的文案。 */
   async loadCapabilities() {
-    const { sessionId, sessionEpoch } = get();
-    const request = ++capabilitiesLoadSequence;
-    const current = () => request === capabilitiesLoadSequence && get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
-    if (!sessionId) {
-      return null;
-    }
+    const guard = beginSessionLoad('capabilities');
+    if (!guard.sessionId) return null;
     set((draft) => { draft.capabilitiesState = 'loading'; });
     try {
-      const data = await api.capabilities(sessionId);
-      if (!current()) return null;
+      const data = await api.capabilities(guard.sessionId);
+      if (!guard.isCurrent()) return null;
       set((draft) => {
         draft.capabilities = data;
         draft.capabilitiesState = '';
       });
       return data;
     } catch (failure) {
-      if (get().sessionId === sessionId && get().sessionEpoch === sessionEpoch) {
+      if (get().sessionId === guard.sessionId && get().sessionEpoch === guard.sessionEpoch) {
         set((draft) => { draft.capabilitiesState = 'error'; });
         get().showNotice('读取能力清单失败：' + errorInfo(failure).message);
       }
@@ -950,10 +950,10 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     }
   },
   async loadAgentProfiles() {
-    const sessionId = get().sessionId;
+    const guard = beginSessionLoad('agentProfiles');
     try {
-      const data = await api.agentProfiles(sessionId || undefined);
-      if (get().sessionId !== sessionId) return;
+      const data = await api.agentProfiles(guard.sessionId || undefined);
+      if (!guard.isCurrent()) return;
       set((draft) => {
         draft.agentProfiles = Array.isArray(data?.available) ? data.available : [];
         draft.agentProfilesMeta = {
@@ -963,7 +963,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         };
       });
     } catch (error) {
-      if (get().sessionId === sessionId) {
+      if (guard.isCurrent()) {
         get().showNotice('读取子代理角色失败：' + errorInfo(error).message);
         set((draft) => {
           draft.agentProfiles = [];
@@ -978,17 +978,15 @@ export const useStore = create<StoreState>()(immer((set, get) => {
    * <p>不抛错、不弹通知：这条带子只是常驻提示，网络抖动时保持上一次结论比刷一条错误更有用。
    */
   async loadValidation() {
-    const { sessionId, sessionEpoch } = get();
-    const request = ++validationLoadSequence;
-    if (!sessionId) {
+    const guard = beginSessionLoad('validation');
+    if (!guard.sessionId) {
       set((draft) => { draft.validation = null; draft.hasRun = false; });
       return;
     }
     try {
-      const current = () => request === validationLoadSequence && get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
-      const data = await api.validation(sessionId);
+      const data = await api.validation(guard.sessionId);
       // 请求期间可能已经切了会话：晚到的结果不能写到别的会话上。
-      if (!current()) return;
+      if (!guard.isCurrent()) return;
       set((draft) => {
         draft.validation = data ?? null;
         draft.hasRun = draft.hasRun || Boolean(draft.runId || draft.lastRunId || draft.lastOutcome);
@@ -999,17 +997,11 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   },
   /** 浏览器运行时状态：只有 capable 时镜像和置前按钮才有意义。 */
   async loadBrowserStatus() {
-    const { sessionId, sessionEpoch } = get();
-    const request = ++browserStatusLoadSequence;
-    if (!sessionId) {
-      return null;
-    }
+    const guard = beginSessionLoad('browserStatus');
+    if (!guard.sessionId) return null;
     try {
-      const status = await api.browserStatus(sessionId);
-      if (request !== browserStatusLoadSequence || get().sessionId !== sessionId || get().sessionEpoch !== sessionEpoch) return null;
-      if (!status) {
-        return null;
-      }
+      const status = await api.browserStatus(guard.sessionId);
+      if (!guard.isCurrent() || !status) return null;
       set((draft) => {
         draft.ui.browserStatus = status;
         draft.ui.mirror.paused = Boolean(status.paused);

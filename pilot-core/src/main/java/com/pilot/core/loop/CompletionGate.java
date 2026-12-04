@@ -74,7 +74,6 @@ final class CompletionGate {
     /** 本轮开始前就已经失败、且之后没有变化的检查。 */
     private Set<String> baselineChecks = Set.of();
     private final LintGate lintGate;
-    private String projectConstraints = "";
     private int planPrompts;
     private int verifyPrompts;
     private int reviewPrompts;
@@ -105,11 +104,6 @@ final class CompletionGate {
         this.readOnlySession = readOnlySession;
         this.evidenceGate = new RefactorEvidenceGate(goal);
         this.lintGate = lintGate == null ? LintGate.disabled() : lintGate;
-    }
-
-    /** 用户在项目里写下的约束。收尾自审会再对一遍。 */
-    void useProjectConstraints(String text) {
-        projectConstraints = text == null ? "" : text.strip();
     }
 
     void countToolCall() {
@@ -409,22 +403,12 @@ final class CompletionGate {
                     bullets(ctx.changedFiles()), "planProgress",
                     ctx.plan().isEmpty() ? "（本轮没有维护计划）" : done + "/" + ctx.plan().size() + " 已完成", "openSteps",
                     ctx.openSteps().isEmpty() ? "（无）" : bullets(ctx.openSteps()), "checks",
-                    ctx.checks().isEmpty() ? "（未执行验证）" : bullets(ctx.checks()), "constraints", constraintBlock()));
+                    ctx.checks().isEmpty() ? "（未执行验证）" : bullets(ctx.checks()), "constraints", ""));
         } else {
             prompt = LoopPromptCatalog.render("completion/review-readonly", Map.of("goal", goalText, "toolCalls",
                 String.valueOf(toolCalls), "inspected", inspected.isEmpty() ? "（未记录具体路径）" : bullets(inspected)));
-            if (!projectConstraints.isBlank()) {
-                prompt = prompt + constraintBlock();
-            }
         }
         return new Nudge(prompt.strip(), "收尾前自审：核对目标与结论是否真的覆盖完整", reviewPrompts, MAX_REVIEW_PROMPTS);
-    }
-
-    private String constraintBlock() {
-        if (projectConstraints.isBlank()) {
-            return "";
-        }
-        return "\n本项目约束（必须遵守，做不到就继续改，不要宣称完成）：\n" + projectConstraints;
     }
 
     private static String bullets(Collection<String> values) {
