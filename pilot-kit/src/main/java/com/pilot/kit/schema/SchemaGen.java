@@ -13,6 +13,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.fasterxml.jackson.annotation.JsonProperty;
+import com.pilot.kit.util.Checks;
 
 /**
  * 基于 Java record 与 {@link Param} 的 JSON Schema 生成器（P2/P4）。
@@ -24,9 +25,7 @@ public final class SchemaGen {
 
     /** 为指定 Java record 生成完整 JSON Schema 对象描述。 */
     public static Map<String, Object> of(Class<?> recordType) {
-        if (recordType == null || !recordType.isRecord()) {
-            throw new IllegalArgumentException("SchemaGen 仅支持 Java record 类型：" + recordType);
-        }
+        Checks.arg(recordType != null && recordType.isRecord(), () -> "SchemaGen 仅支持 Java record 类型：" + recordType);
         return objectSchema(recordType, new HashSet<>());
     }
 

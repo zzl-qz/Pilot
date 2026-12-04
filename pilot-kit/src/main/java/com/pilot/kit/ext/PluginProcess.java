@@ -19,6 +19,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.RpcError;
 import com.pilot.kit.wire.RpcRequest;
 import com.pilot.kit.wire.RpcResponse;
@@ -72,9 +73,7 @@ public final class PluginProcess implements AutoCloseable {
 
     /** 发送 JSON-RPC 2.0 请求并在指定超时内等待响应。 */
     public RpcResponse call(String method, Map<String, Object> params, Duration timeout) {
-        if (closed || !process.isAlive()) {
-            throw new IllegalStateException("插件 " + pluginId + " 进程未运行" + stderrSummary());
-        }
+        Checks.state(!closed && process.isAlive(), () -> "插件 " + pluginId + " 进程未运行" + stderrSummary());
         String id = String.valueOf(seq.getAndIncrement());
         CompletableFuture<RpcResponse> future = new CompletableFuture<>();
         pending.put(id, future);

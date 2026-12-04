@@ -17,6 +17,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 统一 Provider 传输客户端（P3）：串联中间件链、受限 HTTP / SSE 读取、空闲超时守护与任意 {@link WireAdapter}。
  */
@@ -38,7 +40,7 @@ public final class WireClient {
         SseReader.Limits limits) {
         this.httpClient = Objects.requireNonNull(httpClient, "httpClient");
         this.adapter = Objects.requireNonNull(adapter, "adapter");
-        this.middlewares = middlewares == null ? List.of() : List.copyOf(middlewares);
+        this.middlewares = Copies.list(middlewares);
         this.limits = limits == null ? SseReader.DEFAULT_LIMITS : limits;
     }
 

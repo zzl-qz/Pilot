@@ -3,6 +3,8 @@ package com.pilot.kit.provider;
 import java.util.List;
 import java.util.function.Consumer;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 协议无关的模型响应与增量回调（P3）。
  */
@@ -29,9 +31,9 @@ public record WireResponse(String content, List<WireRequest.WireToolCall> toolCa
     }
 
     public WireResponse {
-        content = content == null ? "" : content;
-        toolCalls = toolCalls == null ? List.of() : List.copyOf(toolCalls);
-        reasoning = reasoning == null ? "" : reasoning;
+        content = Copies.text(content);
+        toolCalls = Copies.list(toolCalls);
+        reasoning = Copies.text(reasoning);
         finishReason = finishReason == null ? "stop" : finishReason;
         usage = usage == null ? WireUsage.EMPTY : usage;
     }

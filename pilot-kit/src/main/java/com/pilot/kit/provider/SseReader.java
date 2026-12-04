@@ -11,6 +11,8 @@ import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.function.Supplier;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 统一的受限 SSE 流读取与非 SSE JSON 兜底器（P3）。
  * 被 OpenAI Chat、Anthropic Messages、OpenAI Responses 及任意自定义 {@link WireAdapter} 共同复用，
@@ -58,9 +60,7 @@ public final class SseReader {
     /** 按字节上限读取完整 JSON 响应体。 */
     public static String readLimitedJson(InputStream body, int maxBytes) throws IOException {
         byte[] bytes = body.readNBytes(maxBytes + 1);
-        if (bytes.length > maxBytes) {
-            throw new LimitExceededException("响应正文超过 " + maxBytes + " 字节上限");
-        }
+        Checks.rejectIf(bytes.length > maxBytes, () -> new LimitExceededException("响应正文超过 " + maxBytes + " 字节上限"));
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
@@ -71,9 +71,7 @@ public final class SseReader {
         int cap = Math.max(0, remainingChars);
         String line;
         while ((line = readLine(reader, maxLineChars)) != null) {
-            if (out.length() + line.length() + 1 > cap) {
-                throw new LimitExceededException("JSON 响应超过上限");
-            }
+            Checks.rejectIf(out.length() + line.length() + 1 > cap, () -> new LimitExceededException("JSON 响应超过上限"));
             if (!out.isEmpty()) {
                 out.append('\n');
             }

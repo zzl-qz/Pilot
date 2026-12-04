@@ -15,6 +15,7 @@ import java.util.Set;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.schema.SchemaGen;
 import com.pilot.kit.schema.TypeMapper;
+import com.pilot.kit.util.Checks;
 
 /**
  * 将模型传入的 {@code Map<String, Object>} 按 {@link Param} 注解安全绑定到强类型 Java record（P4）。
@@ -26,9 +27,7 @@ public final class ArgsBinder {
 
     /** 将原始参数 Map 绑定为指定 record 类型实例；失败时抛出 {@link ArgsBindingException}。 */
     public static <T> T bind(Class<T> recordType, Map<String, Object> rawArgs) {
-        if (recordType == null || !recordType.isRecord()) {
-            throw new IllegalArgumentException("ArgsBinder 仅支持 Java record 类型：" + recordType);
-        }
+        Checks.arg(recordType != null && recordType.isRecord(), () -> "ArgsBinder 仅支持 Java record 类型：" + recordType);
         Map<String, Object> safeArgs = rawArgs == null ? Map.of() : rawArgs;
         RecordComponent[] components = recordType.getRecordComponents();
         Object[] values = new Object[components.length];
@@ -60,9 +59,7 @@ public final class ArgsBinder {
         Object raw = args.get(key);
 
         if (isMissing(raw, TypeMapper.rawClass(TypeMapper.unwrapOptional(genericType)), param)) {
-            if (required) {
-                throw new ArgsBindingException("缺少参数 " + key);
-            }
+            Checks.rejectIf(required, () -> new ArgsBindingException("缺少参数 " + key));
             if (isOptional) {
                 return Optional.empty();
             }
@@ -182,9 +179,8 @@ public final class ArgsBinder {
         if (raw instanceof Number n) {
             if (raw instanceof Double || raw instanceof Float) {
                 double d = n.doubleValue();
-                if (!Double.isFinite(d) || d != n.longValue()) {
-                    throw new ArgsBindingException("参数 " + key + " 必须为整数");
-                }
+                Checks.that(Double.isFinite(d) && d == n.longValue(),
+                    () -> new ArgsBindingException("参数 " + key + " 必须为整数"));
             }
             parsed = n.longValue();
         } else {

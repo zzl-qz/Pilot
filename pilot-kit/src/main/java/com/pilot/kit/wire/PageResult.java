@@ -2,12 +2,14 @@ package com.pilot.kit.wire;
 
 import java.util.List;
 
+import com.pilot.kit.util.Copies;
+
 /**
  * 统一分页响应载体（P5）：供 JSON-RPC 方法与列表接口复用。
  */
 public record PageResult<T>(List<T> items, int total, int offset, int limit, boolean hasMore) {
     public PageResult {
-        items = items == null ? List.of() : List.copyOf(items);
+        items = Copies.list(items);
     }
 
     /** 从完整列表切片构造分页结果，自动规范化 offset / limit 边界。 */
