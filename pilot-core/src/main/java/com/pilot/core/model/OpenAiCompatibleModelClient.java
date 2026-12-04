@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.net.http.HttpClient;
+import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
@@ -20,6 +21,7 @@ import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.kit.provider.SseReader;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -403,31 +405,47 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
 
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            String rawError = response.body() == null ? "" : response.body();
-            String errorBody = ModelHttp.snippet(rawError);
-            if (!switchedOutputParam && switchOutputParameterIfRejected(response.statusCode(), rawError, outputParam)) {
-                return chatInternal(messages, tools, true);
-            }
-            if (requiresEarlierReasoningReplay(response.statusCode(), rawError)
-                && escalateReasoningReplay(messages, replay)) {
-                return chatInternal(messages, tools, switchedOutputParam);
-            }
-            if (requiresEarlierReasoningReplay(response.statusCode(), rawError)) {
-                throw new ModelClientException(ModelFailureKind.PERMANENT,
-                    "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(startedAt) + " ms, model=" + model
-                        + "）：" + errorBody);
-            }
-            if ((response.statusCode() == 404 || response.statusCode() == 405)
-                && NativeToolRejectedException.rejected(response.statusCode(), rawError)) {
-                throw new NativeToolRejectedException("端点未提供当前聊天协议路由", true);
-            }
-            throw ModelClientException.httpError(ModelFailureSignals.statusKind(response.statusCode(), rawError),
-                response.statusCode(), ModelHttp.retryAfterMs(response.headers()), "模型接口返回 HTTP "
-                    + response.statusCode() + "（" + elapsedMs(startedAt) + " ms, model=" + model + "）：" + errorBody);
+            RetryAction retry = classifyHttpFailure(response.statusCode(), response.headers(), response.body(),
+                new AttemptState(messages, replay, outputParam, switchedOutputParam, startedAt), true);
+            return chatInternal(messages, tools, retry == RetryAction.SWITCH_OUTPUT_PARAM || switchedOutputParam);
         }
 
         JsonNode root = ModelHttp.parseJson(objectMapper, response.body());
         return parseChatCompletion(root, messages, response.body());
+    }
+
+    private enum RetryAction {
+        SWITCH_OUTPUT_PARAM, ESCALATE_REASONING
+    }
+
+    private record AttemptState(List<Message> messages, ReasoningReplay replay, String outputParam,
+        boolean switchedOutputParam, long startedAt) {
+    }
+
+    private RetryAction classifyHttpFailure(int statusCode, HttpHeaders headers, String raw, AttemptState attempt,
+        boolean includeMeta) {
+        String rawError = raw == null ? "" : raw;
+        String errorBody = ModelHttp.snippet(rawError);
+        if (!attempt.switchedOutputParam()
+            && switchOutputParameterIfRejected(statusCode, rawError, attempt.outputParam())) {
+            return RetryAction.SWITCH_OUTPUT_PARAM;
+        }
+        if (requiresEarlierReasoningReplay(statusCode, rawError)
+            && escalateReasoningReplay(attempt.messages(), attempt.replay())) {
+            return RetryAction.ESCALATE_REASONING;
+        }
+        if (requiresEarlierReasoningReplay(statusCode, rawError)) {
+            throw new ModelClientException(ModelFailureKind.PERMANENT,
+                "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(attempt.startedAt()) + " ms, model="
+                    + model + "）：" + errorBody);
+        }
+        if ((statusCode == 404 || statusCode == 405) && NativeToolRejectedException.rejected(statusCode, rawError)) {
+            throw new NativeToolRejectedException("端点未提供当前聊天协议路由", true);
+        }
+        String suffix = includeMeta ? "（" + elapsedMs(attempt.startedAt()) + " ms, model=" + model + "）：" + errorBody
+            : "：" + errorBody;
+        throw ModelClientException.httpError(ModelFailureSignals.statusKind(statusCode, rawError), statusCode,
+            ModelHttp.retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + suffix);
     }
 
     private ModelResponse parseChatCompletion(JsonNode root, List<Message> messages, String rawBody) {
@@ -485,32 +503,13 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             if (response.statusCode() < 200 || response.statusCode() >= 300) {
                 try (InputStream stream = response.body()) {
                     String rawError = new String(stream.readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
-                    String errorBody = ModelHttp.snippet(rawError);
-                    if (!switchedOutputParam
-                        && switchOutputParameterIfRejected(response.statusCode(), rawError, outputParam)) {
-                        return chatStreamInternal(messages, tools, textDelta, reasoningDelta, true);
-                    }
-                    if (requiresEarlierReasoningReplay(response.statusCode(), rawError)
-                        && escalateReasoningReplay(messages, replay)) {
-                        return chatStreamInternal(messages, tools, textDelta, reasoningDelta, switchedOutputParam);
-                    }
-                    if (requiresEarlierReasoningReplay(response.statusCode(), rawError)) {
-                        throw new ModelClientException(ModelFailureKind.PERMANENT,
-                            "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(startedAt) + " ms, model="
-                                + model + "）：" + errorBody);
-                    }
-                    if ((response.statusCode() == 404 || response.statusCode() == 405)
-                        && NativeToolRejectedException.rejected(response.statusCode(), rawError)) {
-                        throw new NativeToolRejectedException("端点未提供当前聊天协议路由", true);
-                    }
-                    throw ModelClientException.httpError(
-                        ModelFailureSignals.statusKind(response.statusCode(), rawError), response.statusCode(),
-                        ModelHttp.retryAfterMs(response.headers()),
-                        "模型接口返回 HTTP " + response.statusCode() + "：" + errorBody);
+                    RetryAction retry = classifyHttpFailure(response.statusCode(), response.headers(), rawError,
+                        new AttemptState(messages, replay, outputParam, switchedOutputParam, startedAt), false);
+                    return chatStreamInternal(messages, tools, textDelta, reasoningDelta,
+                        retry == RetryAction.SWITCH_OUTPUT_PARAM || switchedOutputParam);
                 }
             }
-            String contentType = response.headers().firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
-            if (contentType.contains("text/html")) {
+            if (SseReader.isHtmlContentType(response.headers())) {
                 String snippet = ModelHttp
                     .snippet(new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8));
                 throw new ModelClientException(ModelFailureKind.PERMANENT, "流式模型端点返回了 HTML 页面而非 SSE 数据：" + snippet);
@@ -521,7 +520,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             try (BufferedReader reader =
                 new java.io.BufferedReader(new java.io.InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
                 String line;
-                while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
+                while ((line = SseReader.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
                     if (!sawEvent) {
                         String trimmed = line.stripLeading();
                         String lower = trimmed.toLowerCase(Locale.ROOT);
@@ -530,13 +529,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                                 "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed));
                         }
                         if (trimmed.startsWith("{")) {
-                            StringBuilder rawJson = new StringBuilder(trimmed);
-                            String extra;
-                            while (rawJson.length() < BoundedHttp.JSON_BYTES
-                                && (extra = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-                                rawJson.append('\n').append(extra);
-                            }
-                            return handleNonSseJsonResponse(rawJson.toString(), messages, textDelta, reasoningDelta);
+                            String rest = SseReader.readLimitedRemaining(reader, BoundedHttp.SSE_LINE_CHARS,
+                                BoundedHttp.JSON_BYTES - trimmed.length() - 1);
+                            String rawJson = rest.isEmpty() ? trimmed : trimmed + "\n" + rest;
+                            return handleNonSseJsonResponse(rawJson, messages, textDelta, reasoningDelta);
                         }
                     }
                     if (line.isBlank()) {

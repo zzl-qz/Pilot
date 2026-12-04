@@ -1,14 +1,8 @@
 package com.pilot.core.model;
 
-import java.io.BufferedReader;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.InputStreamReader;
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -18,7 +12,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.Consumer;
 
-import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
@@ -159,19 +152,10 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
         Consumer<String> reasoningDelta) {
         HttpRequest request = messagesRequest(messages, tools, true).header("Accept", "text/event-stream").build();
-        try (var response = BoundedHttp.open(httpClient, request, idleTimeout, BoundedHttp.STREAM_BYTES)) {
-            if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                throwHttpError(response);
-            }
-            if (isJsonContentType(response.headers())) {
-                return emitBufferedJson(readLimitedJson(response.body()), textDelta, reasoningDelta);
-            }
-            return readStream(response.body(), textDelta, reasoningDelta);
-        } catch (InterruptedException e) {
-            throw ModelHttp.wrapInterrupted(e);
-        } catch (IOException e) {
-            throw ModelHttp.wrapIo(e);
-        }
+        StreamAccumulator accumulator = new StreamAccumulator(textDelta, reasoningDelta);
+        return ProviderStreamSupport.streamEventSse(httpClient, request, idleTimeout,
+            frame -> accumulator.dispatch(frame.event(), frame.data()),
+            raw -> emitBufferedJson(raw, textDelta, reasoningDelta), accumulator::finish);
     }
 
     private HttpRequest.Builder messagesRequest(List<Message> messages, List<ToolDefinition> tools, boolean stream) {
@@ -179,41 +163,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             .withHeaderIfPresent(ModelHttp.jsonPost(endpoint, timeout, mapper, requestBody(messages, tools, stream)),
                 "x-api-key", apiKey)
             .header("anthropic-version", "2023-06-01");
-    }
-
-    private ModelResponse readStream(InputStream body, Consumer<String> textDelta, Consumer<String> reasoningDelta)
-        throws IOException {
-        StreamAccumulator accumulator = new StreamAccumulator(textDelta, reasoningDelta);
-        try (BufferedReader reader = new BufferedReader(new InputStreamReader(body, StandardCharsets.UTF_8))) {
-            String eventName = "";
-            StringBuilder data = new StringBuilder();
-            String line;
-            while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-                if (data.isEmpty() && !accumulator.started() && line.stripLeading().startsWith("{")) {
-                    String buffered = line + "\n" + readLimitedText(reader, BoundedHttp.JSON_BYTES - line.length() - 1);
-                    return emitBufferedJson(buffered, textDelta, reasoningDelta);
-                }
-                if (line.isBlank()) {
-                    accumulator.dispatch(eventName, data.toString());
-                    eventName = "";
-                    data.setLength(0);
-                    continue;
-                }
-                if (line.startsWith(":")) {
-                    continue;
-                }
-                if (line.startsWith("event:")) {
-                    eventName = line.substring(6).strip();
-                } else if (line.startsWith("data:")) {
-                    if (!data.isEmpty()) {
-                        data.append('\n');
-                    }
-                    data.append(line.substring(5).stripLeading());
-                }
-            }
-            accumulator.dispatch(eventName, data.toString());
-        }
-        return accumulator.finish();
     }
 
     private ModelResponse emitBufferedJson(String raw, Consumer<String> textDelta, Consumer<String> reasoningDelta) {
@@ -235,43 +184,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         }
         ModelHttp.emit(textDelta, parsed.content());
         return parsed;
-    }
-
-    private void throwHttpError(BoundedHttp.Exchange response) throws IOException {
-        String raw = new String(response.body().readNBytes(BoundedHttp.ERROR_BYTES), StandardCharsets.UTF_8);
-        ModelHttp.throwNativeHttpError(response.statusCode(), response.headers(), raw);
-    }
-
-    private static boolean isJsonContentType(HttpHeaders headers) {
-        if (headers == null) {
-            return false;
-        }
-        String type = headers.firstValue("content-type").orElse("").toLowerCase(Locale.ROOT);
-        return type.contains("application/json") && !type.contains("text/event-stream");
-    }
-
-    private static String readLimitedJson(InputStream body) throws IOException {
-        byte[] bytes = body.readNBytes(BoundedHttp.JSON_BYTES + 1);
-        if (bytes.length > BoundedHttp.JSON_BYTES) {
-            throw new BoundedHttp.ResponseLimitException("响应正文超过 " + BoundedHttp.JSON_BYTES + " 字节上限");
-        }
-        return new String(bytes, StandardCharsets.UTF_8);
-    }
-
-    private static String readLimitedText(BufferedReader reader, int remainingChars) throws IOException {
-        StringBuilder out = new StringBuilder();
-        int cap = Math.max(0, remainingChars);
-        String line;
-        while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-            if (out.length() + line.length() + 1 > cap) {
-                throw new BoundedHttp.ResponseLimitException("JSON 响应超过上限");
-            }
-            if (!out.isEmpty()) {
-                out.append('\n');
-            }
-            out.append(line);
-        }
-        return out.toString();
     }
 
     private ModelResponse parseJsonResponse(JsonNode root) {

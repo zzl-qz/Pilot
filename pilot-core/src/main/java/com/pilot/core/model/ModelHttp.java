@@ -45,6 +45,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.model.diagnostics.ModelRequestDumper;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.provider.SseReader;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -139,8 +140,10 @@ final class ModelHttp {
     }
 
     static ModelClientException wrapIo(IOException e, String message) {
+        boolean limitHit =
+            e instanceof BoundedHttp.ResponseLimitException || e instanceof SseReader.LimitExceededException;
         ModelFailureKind kind = Thread.currentThread().isInterrupted() ? ModelFailureKind.INTERRUPTED
-            : e instanceof BoundedHttp.ResponseLimitException ? ModelFailureKind.PERMANENT : ModelFailureKind.NETWORK;
+            : limitHit ? ModelFailureKind.PERMANENT : ModelFailureKind.NETWORK;
         return new ModelClientException(kind, message, e);
     }
 
