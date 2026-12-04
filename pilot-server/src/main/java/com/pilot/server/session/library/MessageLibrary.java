@@ -24,6 +24,7 @@ import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.SqliteStore;
 
 /** FTS5 trigram 覆盖中文子串；不足三个字符用字面量扫描，结果支持按块 ID 与事件序号双锚点定位。 */
@@ -83,17 +84,11 @@ public class MessageLibrary {
 
     public synchronized Bookmark save(String session, long sequence) {
         require(session);
-        if (sequence < 1) {
-            throw new IllegalArgumentException("消息序号无效");
-        }
+        Checks.arg(sequence >= 1, "消息序号无效");
         var event = event(session, sequence);
-        if (!isBookmarkable(event)) {
-            throw new IllegalArgumentException("消息不存在或不能收藏");
-        }
+        Checks.arg(isBookmarkable(event), "消息不存在或不能收藏");
         var old = bookmarks(session);
-        if (old.size() >= 500 && old.stream().noneMatch(b -> b.sequence() == sequence)) {
-            throw new IllegalArgumentException("每个对话最多 500 个书签");
-        }
+        Checks.arg(old.size() < 500 || old.stream().anyMatch(b -> b.sequence() == sequence), "每个对话最多 500 个书签");
         String text = text(event);
         String title = text.lines().filter(line -> !line.isBlank()).findFirst().orElse("附件消息");
         String blockId = event.payload() instanceof AssistantBlockEvent block ? block.blockId() : null;
@@ -117,10 +112,7 @@ public class MessageLibrary {
 
     public synchronized Bookmark saveByBlockId(String session, String blockId) {
         require(session);
-        Long sequence = sequenceForBlockId(session, blockId);
-        if (sequence == null) {
-            throw new IllegalArgumentException("消息块不存在或不能收藏");
-        }
+        Long sequence = Checks.notNull(sequenceForBlockId(session, blockId), "消息块不存在或不能收藏");
         return save(session, sequence);
     }
 
@@ -163,13 +155,9 @@ public class MessageLibrary {
     public Page search(String query, String session, boolean saved, int offset, String role, String projectId) {
         String term = query == null ? "" : query.strip();
         String roleFilter = role == null ? "" : role.strip().toLowerCase(Locale.ROOT);
-        if (!roleFilter.isEmpty() && !Set.of("user", "assistant").contains(roleFilter)) {
-            throw new IllegalArgumentException("无效的角色筛选：" + role);
-        }
+        Checks.arg(roleFilter.isEmpty() || Set.of("user", "assistant").contains(roleFilter), () -> "无效的角色筛选：" + role);
         String projectFilter = projectId == null ? "" : projectId.strip();
-        if (term.length() > 200 || offset < 0 || offset > 100000) {
-            throw new IllegalArgumentException("搜索条件过长或页码无效");
-        }
+        Checks.arg(term.length() <= 200 && offset >= 0 && offset <= 100000, "搜索条件过长或页码无效");
         if (term.isEmpty() && !saved) {
             return new Page(List.of(), false, 0);
         }
@@ -315,9 +303,7 @@ public class MessageLibrary {
     }
 
     private void require(String id) {
-        if (sessions.find(id).isEmpty()) {
-            throw new IllegalArgumentException("对话不存在");
-        }
+        Checks.arg(sessions.find(id).isPresent(), "对话不存在");
     }
 
     private EventEnvelope event(String id, long sequence) {

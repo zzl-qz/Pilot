@@ -31,6 +31,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.store.DataMaintenance;
@@ -74,14 +76,14 @@ public class BackupService {
     public record VerificationReport(boolean valid, String directory, int checkedFiles, List<String> failures,
         String message) {
         public VerificationReport {
-            failures = failures == null ? List.of() : List.copyOf(failures);
+            failures = Copies.list(failures);
         }
     }
 
     public record Status(String dataDir, long databaseBytes, int backups, String lastBackupAt,
         StorageHealthService.Snapshot storage, List<String> includedDirectories, List<WorkspaceStatus> workspaces) {
         public Status {
-            includedDirectories = includedDirectories == null ? List.of() : List.copyOf(includedDirectories);
+            includedDirectories = Copies.list(includedDirectories);
         }
     }
 
@@ -123,9 +125,8 @@ public class BackupService {
             List<WorkspaceArchive.Workspace> workspaces;
             try (var maintenance = dataDir.maintenance().exclusive(QUIESCE_TIMEOUT)) {
                 CommandTaskManager tasks = commandTasks == null ? null : commandTasks.getIfAvailable();
-                if (tasks != null && tasks.hasRunningTasks()) {
-                    throw new DataMaintenance.Busy("后台命令仍在运行，请等命令结束后备份");
-                }
+                Checks.rejectIf(tasks != null && tasks.hasRunningTasks(),
+                    () -> new DataMaintenance.Busy("后台命令仍在运行，请等命令结束后备份"));
                 try (Connection reserved = reserveDatabase(sqlite); FileChannel mobile = reservePairing()) {
                     capture(staging, manifest, sqlite, attachmentRoot, attachmentEntry);
                     Set<String> known = sqlite == null ? Set.of()
@@ -166,9 +167,7 @@ public class BackupService {
             Files.writeString(staging.resolve(BackupManifest.FILE), mapper.writeValueAsString(root),
                 StandardCharsets.UTF_8);
             BackupManifest.Check check = BackupManifest.verify(staging, BackupManifest.read(staging, mapper));
-            if (!check.valid()) {
-                throw new IOException(String.join("；", check.failures()));
-            }
+            Checks.that(check.valid(), () -> new IOException(String.join("；", check.failures())));
             try {
                 Files.move(staging, target, StandardCopyOption.ATOMIC_MOVE);
             } catch (AtomicMoveNotSupportedException e) {
@@ -302,10 +301,10 @@ public class BackupService {
     private String attachmentEntry(Path attachmentsPath) throws IOException {
         Path root = DataDirectoryLock.canonical(dataDir.root());
         Path physical = DataDirectoryLock.canonical(attachmentsPath);
-        if (root.startsWith(physical) || physical.startsWith(root.resolve("backups"))
-            || physical.startsWith(root.resolve("_external")) || physical.startsWith(root.resolve("worktrees"))) {
-            throw new IOException("附件目录与数据目录或备份仓库重叠: " + attachmentsPath);
-        }
+        Checks.rejectIf(
+            root.startsWith(physical) || physical.startsWith(root.resolve("backups"))
+                || physical.startsWith(root.resolve("_external")) || physical.startsWith(root.resolve("worktrees")),
+            () -> new IOException("附件目录与数据目录或备份仓库重叠: " + attachmentsPath));
         return physical.startsWith(root) ? BackupManifest.portable(root.relativize(physical)) : EXTERNAL_ATTACHMENTS;
     }
 
@@ -338,9 +337,8 @@ public class BackupService {
         if (!Files.exists(directory, LinkOption.NOFOLLOW_LINKS)) {
             return;
         }
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("备份源目录不可读取: " + directory);
-        }
+        Checks.that(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS),
+            () -> new IOException("备份源目录不可读取: " + directory));
         try (Stream<Path> walk = Files.walk(directory)) {
             for (Path file : walk.filter(path -> !Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS)).toList()) {
                 if (prefix.equals("mobile") && file.equals(directory.resolve(".pairing.lock"))) {
@@ -357,13 +355,10 @@ public class BackupService {
             || file.equals(Path.of(sqlite.path() + "-shm")) || file.equals(Path.of(sqlite.path() + "-journal")))) {
             return;
         }
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("备份源包含链接或非常规文件: " + file);
-        }
+        Checks.that(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS),
+            () -> new IOException("备份源包含链接或非常规文件: " + file));
         BackupManifest.relative(name);
-        if (files.putIfAbsent(name, file) != null) {
-            throw new IOException("备份路径重复: " + name);
-        }
+        Checks.that(files.putIfAbsent(name, file) == null, () -> new IOException("备份路径重复: " + name));
     }
 
     /** 删除早于 cutoff 的备份目录，避免备份把磁盘吃满。 */
@@ -394,20 +389,18 @@ public class BackupService {
             Path destination = staging.resolve(BackupManifest.relative(source.getKey()));
             Files.createDirectories(destination.getParent());
             Files.copy(source.getValue(), destination, LinkOption.NOFOLLOW_LINKS);
-            if (!Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS)) {
-                throw new IOException("备份源在复制时变为链接或非常规文件：" + source.getValue());
-            }
+            Checks.that(Files.isRegularFile(destination, LinkOption.NOFOLLOW_LINKS),
+                () -> new IOException("备份源在复制时变为链接或非常规文件：" + source.getValue()));
             manifest.add(entry(source.getKey(), destination));
         }
-        if (!sources.equals(sources(sqlite, attachmentRoot, attachmentEntry))) {
-            throw new IOException("备份期间目录内容发生变化");
-        }
+        Checks.that(sources.equals(sources(sqlite, attachmentRoot, attachmentEntry)),
+            () -> new IOException("备份期间目录内容发生变化"));
         for (var item : manifest) {
             Path source = sources.get(item.get("path"));
-            if (source != null && (!Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
-                || !item.get("sha256").equals(BackupManifest.sha256(source)))) {
-                throw new IOException("备份期间文件发生变化: " + source);
-            }
+            Checks.that(
+                source == null || (Files.isRegularFile(source, LinkOption.NOFOLLOW_LINKS)
+                    && item.get("sha256").equals(BackupManifest.sha256(source))),
+                () -> new IOException("备份期间文件发生变化: " + source));
         }
     }
 
@@ -437,9 +430,7 @@ public class BackupService {
         FileChannel channel = FileChannel.open(directory.resolve(".pairing.lock"), StandardOpenOption.CREATE,
             StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
         try {
-            if (channel.tryLock() == null) {
-                throw new DataMaintenance.Busy("手机设备授权正在写入，请稍后备份");
-            }
+            Checks.notNull(channel.tryLock(), () -> new DataMaintenance.Busy("手机设备授权正在写入，请稍后备份"));
             return channel;
         } catch (IOException | RuntimeException e) {
             channel.close();

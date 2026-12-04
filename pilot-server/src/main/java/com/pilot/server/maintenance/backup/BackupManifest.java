@@ -17,6 +17,7 @@ import java.util.stream.StreamSupport;
 
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -49,18 +50,13 @@ final class BackupManifest {
     }
 
     static JsonNode readPublished(Path directory, ObjectMapper mapper) throws IOException {
-        if (!Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
-            || directory.getFileName().toString().startsWith(".")) {
-            throw new IOException("备份目录尚未发布");
-        }
+        Checks.that(Files.isDirectory(directory, LinkOption.NOFOLLOW_LINKS)
+            && !directory.getFileName().toString().startsWith("."), () -> new IOException("备份目录尚未发布"));
         JsonNode manifest = read(directory, mapper);
-        if (!directory.getFileName().toString().equals(manifest.path("id").asText())) {
-            throw new IOException("备份目录与清单标识不匹配");
-        }
+        Checks.that(directory.getFileName().toString().equals(manifest.path("id").asText()),
+            () -> new IOException("备份目录与清单标识不匹配"));
         Path marker = directory.resolve(COMPLETE);
-        if (!Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("备份缺少完成标记");
-        }
+        Checks.that(Files.isRegularFile(marker, LinkOption.NOFOLLOW_LINKS), () -> new IOException("备份缺少完成标记"));
         try {
             Instant.parse(Files.readString(marker));
         } catch (RuntimeException e) {
@@ -71,14 +67,10 @@ final class BackupManifest {
 
     static JsonNode read(Path directory, ObjectMapper mapper) throws IOException {
         Path file = directory.resolve(FILE);
-        if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("缺少备份清单");
-        }
+        Checks.that(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), () -> new IOException("缺少备份清单"));
         JsonNode manifest = mapper.readTree(Files.readString(file));
-        if (manifest == null || !VERSION.equals(version(manifest)) || !manifest.path("files").isArray()
-            || manifest.path("files").isEmpty()) {
-            throw new IOException("备份清单版本或文件列表无效");
-        }
+        Checks.that(manifest != null && VERSION.equals(version(manifest)) && manifest.path("files").isArray()
+            && !manifest.path("files").isEmpty(), () -> new IOException("备份清单版本或文件列表无效"));
         return manifest;
     }
 
@@ -131,14 +123,13 @@ final class BackupManifest {
 
     static Path relative(String name) throws IOException {
         List<String> parts = List.of(name.split("/", -1));
-        if (parts.stream().anyMatch(part -> part.isEmpty() || part.endsWith(".") || part.endsWith(" ")
-            || NONPORTABLE.matcher(part).find() || WINDOWS_DEVICE.matcher(part).matches())) {
-            throw new IOException("无效的备份相对路径: " + name);
-        }
+        Checks.rejectIf(
+            parts.stream()
+                .anyMatch(part -> part.isEmpty() || part.endsWith(".") || part.endsWith(" ")
+                    || NONPORTABLE.matcher(part).find() || WINDOWS_DEVICE.matcher(part).matches()),
+            () -> new IOException("无效的备份相对路径: " + name));
         Path path = Path.of(name);
-        if (path.isAbsolute() || !portable(path).equals(name)) {
-            throw new IOException("无效的备份相对路径: " + name);
-        }
+        Checks.that(!path.isAbsolute() && portable(path).equals(name), () -> new IOException("无效的备份相对路径: " + name));
         return path;
     }
 

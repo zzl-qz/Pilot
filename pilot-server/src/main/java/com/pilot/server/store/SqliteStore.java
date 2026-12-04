@@ -23,6 +23,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 
+import com.pilot.kit.util.Checks;
+
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -251,9 +253,7 @@ public final class SqliteStore {
                 transaction.set(scope);
                 try {
                     T result = work.get();
-                    if (scope.rollbackOnly) {
-                        throw new IllegalStateException("事务已标记回滚，不能提交部分历史修改");
-                    }
+                    Checks.state(!scope.rollbackOnly, "事务已标记回滚，不能提交部分历史修改");
                     statement.execute("COMMIT");
                     return result;
                 } catch (RuntimeException | Error | SQLException failure) {
@@ -299,9 +299,7 @@ public final class SqliteStore {
     }
 
     public static SqliteStore existing(Path path) {
-        if (!Files.isRegularFile(path)) {
-            throw new IllegalArgumentException("数据库文件不存在：" + path);
-        }
+        Checks.arg(Files.isRegularFile(path), () -> "数据库文件不存在：" + path);
         return new SqliteStore(path, false);
     }
 
@@ -449,9 +447,7 @@ public final class SqliteStore {
                         case "close", "commit":
                             return null;
                         case "setAutoCommit":
-                            if (Boolean.TRUE.equals(args[0])) {
-                                throw new SQLException("不能在共享事务中开启自动提交");
-                            }
+                            Checks.rejectIf(Boolean.TRUE.equals(args[0]), () -> new SQLException("不能在共享事务中开启自动提交"));
                             return null;
                         case "rollback":
                             current.rollbackOnly = true;
@@ -639,9 +635,8 @@ public final class SqliteStore {
                 if (existing) {
                     try (ResultSet rows = statement.executeQuery("PRAGMA quick_check(1)")) {
                         String status = rows.next() ? rows.getString(1) : "no result";
-                        if (!"ok".equalsIgnoreCase(status)) {
-                            throw new IllegalStateException("SQLite 数据库未通过完整性检查（PRAGMA quick_check）：" + status);
-                        }
+                        Checks.state("ok".equalsIgnoreCase(status),
+                            () -> "SQLite 数据库未通过完整性检查（PRAGMA quick_check）：" + status);
                     }
                 }
                 statement.execute("PRAGMA journal_mode = WAL");

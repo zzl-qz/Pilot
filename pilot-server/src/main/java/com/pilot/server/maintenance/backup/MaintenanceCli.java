@@ -14,6 +14,7 @@ import java.util.Set;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 import org.springframework.context.ConfigurableApplicationContext;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentLimits;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.store.PilotDataDir;
@@ -41,9 +42,7 @@ public final class MaintenanceCli {
             }
             List<Path> workspaces = new ArrayList<>();
             Map<String, String> flags = parse(Arrays.copyOfRange(args, 1, args.length), workspaces);
-            if (!workspaces.isEmpty() && !args[0].equals("backup")) {
-                throw new IllegalArgumentException("--workspace 只用于备份");
-            }
+            Checks.arg(workspaces.isEmpty() || args[0].equals("backup"), "--workspace 只用于备份");
             Path data = new PilotDataDir(flags.getOrDefault("data-dir", System.getenv("PILOT_DATA_DIR"))).root();
             Path database = path(flags.get("database"));
             Path attachments = path(flags.getOrDefault("attachments", System.getenv("PILOT_ATTACHMENTS_DIR")));
@@ -97,9 +96,7 @@ public final class MaintenanceCli {
                 service.useDefaultWorkspace(defaultWorkspace);
             }
             var result = service.backup(workspaces);
-            if (!result.ok()) {
-                throw new IOException(result.message());
-            }
+            Checks.that(result.ok(), () -> new IOException(result.message()));
             out.println(result.message());
             out.println(result.directory());
             result.workspaces()
@@ -115,9 +112,7 @@ public final class MaintenanceCli {
     }
 
     private static Path backupPath(Path data, String value) {
-        if (value == null || value.isBlank()) {
-            throw new IllegalArgumentException("请选择 --backup=备份目录或ID");
-        }
+        Checks.arg(value != null && !value.isBlank(), "请选择 --backup=备份目录或ID");
         Path path = Path.of(value);
         return value.matches("[0-9]{8}-[0-9]{6}(?:-[0-9A-Za-z-]+)?") ? data.resolve("backups").resolve(path) : path;
     }
@@ -127,15 +122,12 @@ public final class MaintenanceCli {
             return Map.of();
         }
         var json = mapper.readTree(Path.of(file).toFile());
-        if (json == null || !json.isObject()) {
-            throw new IOException("工作区映射必须是原路径到新路径的 JSON 对象");
-        }
+        Checks.that(json != null && json.isObject(), () -> new IOException("工作区映射必须是原路径到新路径的 JSON 对象"));
         Map<String, Path> result = new LinkedHashMap<>();
         for (String key : json.propertyNames()) {
             String target = json.get(key).asText("");
-            if (key.isBlank() || target.isBlank() || !Path.of(target).isAbsolute()) {
-                throw new IOException("工作区映射需要原路径和绝对目标路径");
-            }
+            Checks.that(!key.isBlank() && !target.isBlank() && Path.of(target).isAbsolute(),
+                () -> new IOException("工作区映射需要原路径和绝对目标路径"));
             result.put(key, Path.of(target));
         }
         return result;
@@ -149,11 +141,7 @@ public final class MaintenanceCli {
         Map<String, String> values = new LinkedHashMap<>();
         for (String argument : args) {
             if (argument.startsWith("--workspace=")) {
-                Path workspace = path(argument.substring("--workspace=".length()));
-                if (workspace == null) {
-                    throw new IllegalArgumentException("--workspace 需要一个目录");
-                }
-                workspaces.add(workspace);
+                workspaces.add(Checks.notNull(path(argument.substring("--workspace=".length())), "--workspace 需要一个目录"));
                 continue;
             }
             if (argument.equals("--apply")) {
@@ -161,14 +149,11 @@ public final class MaintenanceCli {
                 continue;
             }
             int equals = argument.indexOf('=');
-            if (!argument.startsWith("--") || equals <= 2 || !OPTIONS.contains(argument.substring(2, equals))) {
-                throw new IllegalArgumentException("无效维护选项：" + argument);
-            }
+            Checks.arg(argument.startsWith("--") && equals > 2 && OPTIONS.contains(argument.substring(2, equals)),
+                () -> "无效维护选项：" + argument);
             String key = argument.substring(2, equals);
-            if (key.equals("apply") || argument.substring(equals + 1).isBlank()
-                || values.putIfAbsent(key, argument.substring(equals + 1)) != null) {
-                throw new IllegalArgumentException("无效或重复的维护选项：" + key);
-            }
+            Checks.arg(!key.equals("apply") && !argument.substring(equals + 1).isBlank()
+                && values.putIfAbsent(key, argument.substring(equals + 1)) == null, () -> "无效或重复的维护选项：" + key);
         }
         return values;
     }
