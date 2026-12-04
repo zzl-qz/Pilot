@@ -29,6 +29,7 @@ import com.pilot.core.tool.file.PatchParser.Operation;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
 /**
  * 跨文件补丁：一次提交多个文件的新增、修改、删除与重命名。
@@ -150,14 +151,11 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
         for (Operation op : operations) {
             Path file = paths.resolveWritable(op.path());
             String shown = paths.display(file);
-            if (!seen.add(file)) {
-                throw new PatchException("同一文件在补丁中出现多次：" + shown);
-            }
+            Checks.that(seen.add(file), () -> new PatchException("同一文件在补丁中出现多次：" + shown));
             switch (op.kind()) {
                 case ADD -> {
-                    if (Files.exists(file)) {
-                        throw new PatchException("文件已存在: " + shown + "，修改请用 Update File");
-                    }
+                    Checks.rejectIf(Files.exists(file),
+                        () -> new PatchException("文件已存在: " + shown + "，修改请用 Update File"));
                     String content = String.join("\n", op.addLines()) + (op.addLines().isEmpty() ? "" : "\n");
                     plan.add(new Planned(Kind.ADD, file, null, null, content.getBytes(StandardCharsets.UTF_8),
                         "新增 " + shown + "（" + op.addLines().size() + " 行）", List.of(shown)));
@@ -170,9 +168,8 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
                 }
                 case UPDATE -> {
                     Planned update = planUpdate(op, file, shown);
-                    if (update.target() != null && !seen.add(update.target())) {
-                        throw new PatchException("同一文件在补丁中出现多次：" + paths.display(update.target()));
-                    }
+                    Checks.rejectIf(update.target() != null && !seen.add(update.target()),
+                        () -> new PatchException("同一文件在补丁中出现多次：" + paths.display(update.target())));
                     plan.add(update);
                 }
                 default -> throw new IllegalStateException("不支持的补丁操作类型：" + op.kind());
@@ -197,11 +194,12 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
         Path target = file;
         String targetShown = shown;
         if (op.moveTo() != null && !op.moveTo().isBlank()) {
-            target = paths.resolveWritable(op.moveTo());
-            targetShown = paths.display(target);
-            if (!target.equals(file) && Files.exists(target)) {
-                throw new PatchException("重命名目标已存在: " + targetShown);
-            }
+            Path resolvedTarget = paths.resolveWritable(op.moveTo());
+            String resolvedShown = paths.display(resolvedTarget);
+            Checks.rejectIf(!resolvedTarget.equals(file) && Files.exists(resolvedTarget),
+                () -> new PatchException("重命名目标已存在: " + resolvedShown));
+            target = resolvedTarget;
+            targetShown = resolvedShown;
         }
         boolean moved = !target.equals(file);
         List<String> changed = moved ? List.of(shown, targetShown) : List.of(shown);
@@ -299,10 +297,8 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
                     break;
                 }
             }
-            if (hits.size() > 1) {
-                throw new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 "
-                    + ExactEditBatch.formatZeroBasedLines(hits) + " 行），无法唯一定位。请增加上下文行，或用 @@ 指定所在的函数/类");
-            }
+            Checks.rejectIf(hits.size() > 1, () -> new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 "
+                + ExactEditBatch.formatZeroBasedLines(hits) + " 行），无法唯一定位。请增加上下文行，或用 @@ 指定所在的函数/类"));
             if (hits.size() == 1) {
                 return hits.getFirst();
             }
@@ -363,21 +359,14 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
     }
 
     private void requireExistingFile(Path file, String shown) {
-        if (!Files.exists(file)) {
-            throw new PatchException("文件不存在: " + shown);
-        }
-        if (!Files.isRegularFile(file)) {
-            throw new PatchException("不是普通文件: " + shown);
-        }
+        Checks.that(Files.exists(file), () -> new PatchException("文件不存在: " + shown));
+        Checks.that(Files.isRegularFile(file), () -> new PatchException("不是普通文件: " + shown));
     }
 
     private void requireObserved(Path file, String shown) {
-        if (!reads.isObserved(file)) {
-            throw new PatchException("本次运行尚未读取过 " + shown + "，无法确认原文。先 read_file 查看当前内容");
-        }
-        if (!reads.isFresh(file)) {
-            throw new PatchException("文件 " + shown + " 自上次读取后已被外部修改，请先 read_file 查看最新内容");
-        }
+        Checks.that(reads.isObserved(file),
+            () -> new PatchException("本次运行尚未读取过 " + shown + "，无法确认原文。先 read_file 查看当前内容"));
+        Checks.that(reads.isFresh(file), () -> new PatchException("文件 " + shown + " 自上次读取后已被外部修改，请先 read_file 查看最新内容"));
     }
 
     // ---- 落盘 ----

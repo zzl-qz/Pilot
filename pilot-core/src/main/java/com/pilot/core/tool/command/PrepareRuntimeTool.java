@@ -17,6 +17,7 @@ import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
@@ -100,10 +101,7 @@ public final class PrepareRuntimeTool implements Tool {
     }
 
     private String plan(String recipe) {
-        String dependency = PACKAGES.get(recipe);
-        if (dependency == null) {
-            throw new IllegalArgumentException("未知配方");
-        }
+        String dependency = Checks.notNull(PACKAGES.get(recipe), "未知配方");
         return "配方=" + recipe + "，依赖=" + dependency + "\n来源=https://pypi.org/simple（仅 wheel，拒绝源码构建）；传递依赖由安装报告记录版本和下载哈希。"
             + "\n执行=" + python + " -m venv --copies；仅写 " + paths.root().resolve(".pilot-task-envs")
             + " 下的新环境，不修改全局 PATH 或系统 Python。需要联网，安装后运行包导入检查。失败删除 venv，保留日志和状态；cleanup 可移除。"
@@ -121,21 +119,15 @@ public final class PrepareRuntimeTool implements Tool {
             }
             if ("cleanup".equals(action)) {
                 String id = ToolSupport.stringArg(args, "env_id");
-                if (id == null || !id.matches("env_[a-f0-9-]{36}")) {
-                    throw new IllegalArgumentException("无效 env_id");
-                }
+                Checks.arg(id != null && id.matches("env_[a-f0-9-]{36}"), "无效 env_id");
                 bucket = managedBucket(id);
                 Path manifest = bucket.resolve("manifest.json");
-                if (!Files.isRegularFile(manifest)) {
-                    throw new IllegalArgumentException("找不到该环境的准备记录");
-                }
+                Checks.arg(Files.isRegularFile(manifest), "找不到该环境的准备记录");
                 FileTrees.deleteIfExists(bucket.resolve("venv"));
                 mark(bucket, STATUS_CLEANED);
                 return "已清理 " + id + "，保留准备记录与日志";
             }
-            if (!"prepare".equals(action)) {
-                throw new IllegalArgumentException("未知 action");
-            }
+            Checks.arg("prepare".equals(action), "未知 action");
             String details = plan(recipe);
             if (python.isEmpty()) {
                 return "ERROR: 未发现 Python，可使用内置 office 工具或请用户安装 Python 后重试";
@@ -149,22 +141,20 @@ public final class PrepareRuntimeTool implements Tool {
             Path environment = bucket.resolve("venv");
             List<String> create = new ArrayList<>(python);
             create.addAll(List.of("-I", "-m", "venv", "--copies", environment.toString()));
-            if (runner.run(create, paths.root(), bucket.resolve("prepare.log")) != 0) {
-                throw new IOException("venv 创建失败");
-            }
+            Checks.that(runner.run(create, paths.root(), bucket.resolve("prepare.log")) == 0,
+                () -> new IOException("venv 创建失败"));
             Path executable = environment.resolve(windows ? "Scripts/python.exe" : "bin/python");
             List<String> install = List.of(executable.toString(), "-I", "-m", "pip", "--isolated",
                 "--disable-pip-version-check", "install", "--no-input", "--no-cache-dir", "--only-binary=:all:",
                 "--index-url", "https://pypi.org/simple", "--report", bucket.resolve("install-report.json").toString(),
                 PACKAGES.get(recipe));
-            if (runner.run(install, paths.root(), bucket.resolve("install.log")) != 0) {
-                throw new IOException("依赖安装失败");
-            }
+            Checks.that(runner.run(install, paths.root(), bucket.resolve("install.log")) == 0,
+                () -> new IOException("依赖安装失败"));
             String module = Map.of("excel", "openpyxl", "slides", "pptx", "documents", "docx").get(recipe);
-            if (runner.run(List.of(executable.toString(), "-I", "-c", "import " + module + "; print('IMPORT_OK')"),
-                paths.root(), bucket.resolve("verify.log")) != 0) {
-                throw new IOException("依赖导入验证失败");
-            }
+            Checks.that(
+                runner.run(List.of(executable.toString(), "-I", "-c", "import " + module + "; print('IMPORT_OK')"),
+                    paths.root(), bucket.resolve("verify.log")) == 0,
+                () -> new IOException("依赖导入验证失败"));
             mark(bucket, STATUS_READY);
             return "环境准备并导入验证通过：env_id=" + id + "\nPython=" + executable + "\n记录=" + paths.display(bucket)
                 + "；仅验证环境可用，尚未验证任务产物。";
@@ -187,9 +177,7 @@ public final class PrepareRuntimeTool implements Tool {
     private Path managedBucket(String id) {
         Path lexical = paths.root().resolve(".pilot-task-envs").resolve(id).normalize();
         Path resolved = paths.resolve(".pilot-task-envs/" + id);
-        if (!lexical.equals(resolved)) {
-            throw new IllegalArgumentException("环境目录不能经符号链接重定向");
-        }
+        Checks.arg(lexical.equals(resolved), "环境目录不能经符号链接重定向");
         return resolved;
     }
 
@@ -215,9 +203,7 @@ public final class PrepareRuntimeTool implements Tool {
         builder.environment().remove("PYTHONHOME");
         Process process = builder.start();
         try {
-            if (!process.waitFor(180, TimeUnit.SECONDS)) {
-                throw new IOException("环境准备命令超时（180 秒）");
-            }
+            Checks.that(process.waitFor(180, TimeUnit.SECONDS), () -> new IOException("环境准备命令超时（180 秒）"));
             return process.exitValue();
         } finally {
             if (process.isAlive()) {

@@ -41,6 +41,7 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.tool.ToolArtifacts;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 
@@ -175,13 +176,11 @@ public final class OfficeSupport {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("pages 必须是页码或范围，例如 \"3\" 或 \"2-5\"");
         }
-        if (start < 1 || end < start || start > total) {
-            throw new IllegalArgumentException("pages 超出范围: " + text);
-        }
+        Checks.arg(start >= 1 && end >= start && start <= total, () -> "pages 超出范围: " + text);
         if (clampUpper) {
             end = Math.min(end, Math.min(total, start + maxPages - 1));
-        } else if (end > total || end - start + 1 > maxPages) {
-            throw new IllegalArgumentException("pages 超出范围: " + text);
+        } else {
+            Checks.arg(end <= total && end - start + 1 <= maxPages, () -> "pages 超出范围: " + text);
         }
         return new int[] {start, end};
     }
@@ -216,33 +215,24 @@ public final class OfficeSupport {
     }
 
     static void bounded(Path file, long limit) throws IOException {
-        if (!Files.isRegularFile(file) || Files.size(file) > limit) {
-            throw new IllegalArgumentException("文件不存在或超过大小限制 " + limit);
-        }
+        Checks.arg(Files.isRegularFile(file) && Files.size(file) <= limit, () -> "文件不存在或超过大小限制 " + limit);
     }
 
     static void requireArray(JsonNode node, int min, int max, String field) {
-        if (!node.isArray() || node.size() < min || node.size() > max) {
-            throw new IllegalArgumentException(field + " 数量须为 " + min + "–" + max);
-        }
+        Checks.arg(node.isArray() && node.size() >= min && node.size() <= max,
+            () -> field + " 数量须为 " + min + "–" + max);
     }
 
     /** 规格里的字符串一律显式取，避免把对象/数组/超长文本塞进产物。 */
     static String text(JsonNode node, String field, int maxLength, boolean required) {
         JsonNode value = node == null ? null : node.path(field);
         if (value == null || value.isNull() || value.isMissingNode()) {
-            if (required) {
-                throw new IllegalArgumentException("缺少字段 " + field);
-            }
+            Checks.arg(!required, () -> "缺少字段 " + field);
             return "";
         }
-        if (!value.isTextual()) {
-            throw new IllegalArgumentException(field + " 必须是字符串");
-        }
+        Checks.arg(value.isTextual(), () -> field + " 必须是字符串");
         String text = value.asText();
-        if (text.length() > maxLength) {
-            throw new IllegalArgumentException(field + " 超过 " + maxLength + " 字符上限");
-        }
+        Checks.arg(text.length() <= maxLength, () -> field + " 超过 " + maxLength + " 字符上限");
         return text;
     }
 

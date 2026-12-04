@@ -11,6 +11,7 @@ import java.nio.file.StandardOpenOption;
 import java.util.Set;
 
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 /** 项目、镜像和依赖清单共同分区。锁文件不进入容器，构建只能修改自己的缓存。 */
 public final class DependencyCache implements AutoCloseable {
@@ -39,23 +40,19 @@ public final class DependencyCache implements AutoCloseable {
         // 按稳定相对路径排序，只读快照内的依赖定义；提案修改锁文件时使用独立缓存。
         try (var files = Files.walk(snapshot)) {
             for (Path file : files.filter(Files::isRegularFile).filter(DependencyCache::manifest).sorted().toList()) {
-                if (Files.isSymbolicLink(file) || Files.size(file) > 32L * 1024 * 1024) {
-                    throw new IOException("依赖清单无效");
-                }
+                Checks.rejectIf(Files.isSymbolicLink(file) || Files.size(file) > 32L * 1024 * 1024,
+                    () -> new IOException("依赖清单无效"));
                 key.append('\n').append(snapshot.relativize(file).toString().replace('\\', '/')).append(':')
                     .append(Sha256.hex(Files.readString(file)));
             }
         }
         Path folder = root.resolve(Sha256.hex(key.toString()));
-        if (Files.isSymbolicLink(folder)) {
-            throw new IOException("依赖缓存目录不能是链接");
-        }
+        Checks.rejectIf(Files.isSymbolicLink(folder), () -> new IOException("依赖缓存目录不能是链接"));
         Files.createDirectories(folder);
         Path lockFile = folder.resolve("cache.lock");
         Path content = folder.resolve("content");
-        if (Files.isSymbolicLink(lockFile) || Files.isSymbolicLink(content)) {
-            throw new IOException("依赖缓存包含链接入口");
-        }
+        Checks.rejectIf(Files.isSymbolicLink(lockFile) || Files.isSymbolicLink(content),
+            () -> new IOException("依赖缓存包含链接入口"));
         FileChannel channel =
             FileChannel.open(lockFile, StandardOpenOption.CREATE, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS);
         FileLock lock = null;
@@ -64,9 +61,7 @@ public final class DependencyCache implements AutoCloseable {
                 lock = channel.tryLock();
             } catch (OverlappingFileLockException ignored) {
             }
-            if (lock == null) {
-                throw new IOException("本项目依赖缓存正在被其他校验使用，请稍后重试");
-            }
+            Checks.notNull(lock, () -> new IOException("本项目依赖缓存正在被其他校验使用，请稍后重试"));
             Files.createDirectories(content);
             validateMount(content, snapshot.toRealPath());
             return new DependencyCache(content.toRealPath(), channel, lock);
@@ -88,14 +83,11 @@ public final class DependencyCache implements AutoCloseable {
     static void validateMount(Path path, Path workspace) throws IOException {
         Path normalized = path.toAbsolutePath().normalize();
         // 系统临时目录的 /var -> /private/var 是合法的祖先别名；入口自身不能被换成链接。
-        if (Files.isSymbolicLink(normalized) || !Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IOException("依赖缓存不是独立目录");
-        }
+        Checks.rejectIf(Files.isSymbolicLink(normalized) || !Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS),
+            () -> new IOException("依赖缓存不是独立目录"));
         Path real = normalized.toRealPath();
         Path work = workspace.toRealPath();
-        if (real.startsWith(work) || work.startsWith(real)) {
-            throw new IOException("依赖缓存不能与工作副本重叠");
-        }
+        Checks.rejectIf(real.startsWith(work) || work.startsWith(real), () -> new IOException("依赖缓存不能与工作副本重叠"));
     }
 
     @Override

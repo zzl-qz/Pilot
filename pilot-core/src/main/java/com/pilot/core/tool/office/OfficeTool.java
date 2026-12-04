@@ -24,6 +24,7 @@ import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
@@ -76,9 +77,7 @@ public final class OfficeTool implements Tool {
         try {
             OfficeSupport.hardenZip();
             String action = ToolSupport.stringArg(args, "action");
-            if (action == null || !ACTIONS.contains(action)) {
-                throw new IllegalArgumentException("未知 office action：" + action);
-            }
+            Checks.arg(action != null && ACTIONS.contains(action), () -> "未知 office action：" + action);
             Path file = paths.resolve(ToolSupport.stringArg(args, "path"));
             if ("inspect".equals(action)) {
                 return ToolResult.text(inspect(file));
@@ -94,9 +93,7 @@ public final class OfficeTool implements Tool {
             if (action.startsWith("edit_")) {
                 Path source = paths.resolve(ToolSupport.stringArg(args, "source_path"));
                 OfficeSupport.bounded(source, OfficeSupport.MAX_OFFICE_BYTES);
-                if (source.equals(file)) {
-                    throw new IllegalArgumentException("编辑结果必须另存为新文件，不能覆盖 source_path");
-                }
+                Checks.arg(!source.equals(file), "编辑结果必须另存为新文件，不能覆盖 source_path");
                 switch (action) {
                     case "edit_xlsx" ->
                         pending.add(new Pending(file, ".xlsx", t -> OfficeWorkbookRenderer.edit(source, t, spec)));
@@ -146,12 +143,9 @@ public final class OfficeTool implements Tool {
     /** 先把所有产物生成并读回校验，全部通过后才依次落盘；任一环节失败不留半成品。 */
     private ToolResult deliver(List<Pending> pending, List<Path> temps) throws Exception {
         for (Pending item : pending) {
-            if (!item.target.toString().toLowerCase(Locale.ROOT).endsWith(item.extension)) {
-                throw new IllegalArgumentException("目标扩展名必须为 " + item.extension);
-            }
-            if (Files.exists(item.target)) {
-                throw new IllegalArgumentException("目标已存在，请选择新文件名；不会覆盖原件：" + paths.display(item.target));
-            }
+            Checks.arg(item.target.toString().toLowerCase(Locale.ROOT).endsWith(item.extension),
+                () -> "目标扩展名必须为 " + item.extension);
+            Checks.arg(!Files.exists(item.target), () -> "目标已存在，请选择新文件名；不会覆盖原件：" + paths.display(item.target));
         }
         for (Pending item : pending) {
             Files.createDirectories(item.target.getParent());
@@ -199,9 +193,7 @@ public final class OfficeTool implements Tool {
         List<Object> items = new ArrayList<>();
         OfficeSupport.hardenZip();
         try (InputStream in = Files.newInputStream(file); var book = new XSSFWorkbook(in)) {
-            if (!book.getExternalLinksTable().isEmpty()) {
-                throw new IllegalArgumentException("工作簿含外部引用，不自动计算");
-            }
+            Checks.arg(book.getExternalLinksTable().isEmpty(), "工作簿含外部引用，不自动计算");
             var formatter = new DataFormatter(Locale.ROOT);
             var evaluator = book.getCreationHelper().createFormulaEvaluator();
             int count = 0;
@@ -209,9 +201,7 @@ public final class OfficeTool implements Tool {
                 List<Object> values = new ArrayList<>();
                 for (var row : sheet) {
                     for (var cell : row) {
-                        if (++count > 50000) {
-                            throw new IllegalArgumentException("超过 50000 单元格检查上限");
-                        }
+                        Checks.arg(++count <= 50000, "超过 50000 单元格检查上限");
                         org.apache.poi.ss.usermodel.CellValue computed = null;
                         boolean evaluationFailed = false;
                         try {
@@ -219,9 +209,8 @@ public final class OfficeTool implements Tool {
                         } catch (RuntimeException | StackOverflowError failure) {
                             evaluationFailed = true;
                         }
-                        if (computed != null && computed.getCellType() == CellType.ERROR) {
-                            throw new IllegalArgumentException("单元格计算错误：" + cell.getAddress());
-                        }
+                        Checks.arg(computed == null || computed.getCellType() != CellType.ERROR,
+                            () -> "单元格计算错误：" + cell.getAddress());
                         if (values.size() < 200) {
                             String rendered = evaluationFailed && cell.getCellType() == CellType.FORMULA
                                 ? "=" + cell.getCellFormula() : OfficeSupport.safeCellText(cell, formatter, evaluator);
@@ -241,9 +230,7 @@ public final class OfficeTool implements Tool {
         List<Object> items = new ArrayList<>();
         OfficeSupport.hardenZip();
         try (InputStream in = Files.newInputStream(file); var deck = new XMLSlideShow(in)) {
-            if (deck.getSlides().size() > 40) {
-                throw new IllegalArgumentException("超过 40 页检查上限");
-            }
+            Checks.arg(deck.getSlides().size() <= 40, "超过 40 页检查上限");
             for (var slide : deck.getSlides()) {
                 String text =
                     slide.getShapes().stream().filter(XSLFTextShape.class::isInstance).map(XSLFTextShape.class::cast)
@@ -257,21 +244,15 @@ public final class OfficeTool implements Tool {
     private ToolResult renderPptx(Path file) throws Exception {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         OfficeSupport.ensureCjkFontRegistered();
-        if (!".pptx".equals(OfficeSupport.extension(file))) {
-            throw new IllegalArgumentException("需要 pptx 文件");
-        }
+        Checks.arg(".pptx".equals(OfficeSupport.extension(file)), "需要 pptx 文件");
         Path directory = paths.resolve(paths.display(file) + ".preview-" + java.util.UUID.randomUUID());
         List<Attachment> images = new ArrayList<>();
         List<String> changed = new ArrayList<>();
         OfficeSupport.hardenZip();
         try (InputStream in = Files.newInputStream(file); var deck = new XMLSlideShow(in)) {
-            if (deck.getSlides().isEmpty() || deck.getSlides().size() > 40) {
-                throw new IllegalArgumentException("页数必须为 1–40");
-            }
+            Checks.arg(!deck.getSlides().isEmpty() && deck.getSlides().size() <= 40, "页数必须为 1–40");
             Dimension size = deck.getPageSize();
-            if (size.width < 1 || size.height < 1 || size.width > 2000 || size.height > 2000) {
-                throw new IllegalArgumentException("页面尺寸超过渲染上限");
-            }
+            Checks.arg(size.width >= 1 && size.height >= 1 && size.width <= 2000 && size.height <= 2000, "页面尺寸超过渲染上限");
             Files.createDirectory(directory);
             for (var slide : deck.getSlides()) {
                 var image = FilePreviews.renderSlide(slide, size);

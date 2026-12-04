@@ -36,6 +36,7 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -89,9 +90,8 @@ public final class CommandTaskManager implements AutoCloseable {
         boolean rollingLogs) {
         this.storage = Objects.requireNonNull(storage).toAbsolutePath().normalize();
         this.mapper = Objects.requireNonNull(mapper);
-        if (outputLimit < 1 || concurrencyLimit < 1 || retainedLimit < concurrencyLimit) {
-            throw new IllegalArgumentException("Invalid command task limits");
-        }
+        Checks.arg(outputLimit >= 1 && concurrencyLimit >= 1 && retainedLimit >= concurrencyLimit,
+            "Invalid command task limits");
         this.outputLimit = outputLimit;
         this.concurrencyLimit = concurrencyLimit;
         this.retainedLimit = retainedLimit;
@@ -122,18 +122,12 @@ public final class CommandTaskManager implements AutoCloseable {
         long timeoutMillis, CommandChangeTracker.Handle changeTracking, boolean interactive, String stdinText) {
         sessionDirectory(sessionId);
         Objects.requireNonNull(builder, "builder must not be null");
-        if (closed || Files.exists(sessionDirectory(sessionId).resolve(".closed"))) {
-            throw new IllegalStateException("命令任务所属会话已关闭");
-        }
-        if (timeoutMillis < 0 || (timeoutMillis == 0 && !background)) {
-            throw new IllegalArgumentException("前台命令超时必须大于零；后台命令可设为零以持续运行");
-        }
-        if (displayCommand == null || displayCommand.isBlank() || displayCommand.length() > 8192) {
-            throw new IllegalArgumentException("命令不能为空且不能超过 8192 字符");
-        }
-        if (entries.values().stream().filter(entry -> running(entry.task)).count() >= concurrencyLimit) {
-            throw new IllegalStateException("后台命令并发数已达上限 " + concurrencyLimit);
-        }
+        Checks.state(!closed && !Files.exists(sessionDirectory(sessionId).resolve(".closed")), "命令任务所属会话已关闭");
+        Checks.arg(timeoutMillis > 0 || (timeoutMillis == 0 && background), "前台命令超时必须大于零；后台命令可设为零以持续运行");
+        Checks.arg(displayCommand != null && !displayCommand.isBlank() && displayCommand.length() <= 8192,
+            "命令不能为空且不能超过 8192 字符");
+        Checks.state(entries.values().stream().filter(entry -> running(entry.task)).count() < concurrencyLimit,
+            () -> "后台命令并发数已达上限 " + concurrencyLimit);
         prune(retainedLimit - 1);
         List<String> secrets = CommandToolSupport.secretEnvValues(builder.environment(), 1);
         Path workdir = canonical(builder.directory() == null ? Path.of("") : builder.directory().toPath());
@@ -212,16 +206,10 @@ public final class CommandTaskManager implements AutoCloseable {
         if (entry == null) {
             return null;
         }
-        if (text != null && text.length() > MAX_INPUT_CHARS) {
-            throw new IllegalArgumentException("单次输入不能超过 " + MAX_INPUT_CHARS + " 字符");
-        }
+        Checks.arg(text == null || text.length() <= MAX_INPUT_CHARS, "单次输入不能超过 " + MAX_INPUT_CHARS + " 字符");
         synchronized (entry.inputLock) {
-            if (!running(entry.task)) {
-                throw new IllegalStateException("命令已结束（" + entry.task.status() + "），不能再写输入");
-            }
-            if (!entry.stdinOpen) {
-                throw new IllegalStateException("该命令没有打开的输入通道：启动时未带 interactive=true，或输入已关闭");
-            }
+            Checks.state(running(entry.task), () -> "命令已结束（" + entry.task.status() + "），不能再写输入");
+            Checks.state(entry.stdinOpen, "该命令没有打开的输入通道：启动时未带 interactive=true，或输入已关闭");
             try {
                 OutputStream stdin = entry.process.getOutputStream();
                 if (text != null && !text.isEmpty()) {
@@ -253,9 +241,7 @@ public final class CommandTaskManager implements AutoCloseable {
         if (entry == null) {
             return null;
         }
-        if (!running(entry.task)) {
-            throw new IllegalStateException("命令已结束（" + entry.task.status() + "），无法发送 SIGINT");
-        }
+        Checks.state(running(entry.task), () -> "命令已结束（" + entry.task.status() + "），无法发送 SIGINT");
         if (ProcessSupport.sendInterrupt(entry.process)) {
             return new InterruptResult(entry.task, "已向进程发送 SIGINT（Ctrl+C）；用 command_status / command_logs 观察响应。");
         }
@@ -363,9 +349,7 @@ public final class CommandTaskManager implements AutoCloseable {
         if (entry == null) {
             return null;
         }
-        if (offset < 0 || limit < 1) {
-            throw new IllegalArgumentException("日志 offset 必须非负，limit 必须大于零");
-        }
+        Checks.arg(offset >= 0 && limit >= 1, "日志 offset 必须非负，limit 必须大于零");
         limit = Math.min(limit, 65_536);
         synchronized (entry.logLock) {
             long actual = 0;
@@ -784,14 +768,13 @@ public final class CommandTaskManager implements AutoCloseable {
     }
 
     private void recoverTask(Path file) throws IOException {
-        if (Files.size(file) > 128 * 1024 || Files.isSymbolicLink(file)) {
-            throw new IOException("Invalid task metadata file");
-        }
+        Checks.rejectIf(Files.size(file) > 128 * 1024 || Files.isSymbolicLink(file),
+            () -> new IOException("Invalid task metadata file"));
         Task task = mapper.readValue(Files.readString(file), Task.class);
-        if (task == null || task.startedAt() == null || task.command() == null || task.workdir() == null
-            || WireEnum.parse(CommandTaskStatus.class, task.status()).isEmpty() || !file.equals(metadata(task))) {
-            throw new IOException("Invalid task metadata");
-        }
+        Checks.rejectIf(
+            task == null || task.startedAt() == null || task.command() == null || task.workdir() == null
+                || WireEnum.parse(CommandTaskStatus.class, task.status()).isEmpty() || !file.equals(metadata(task)),
+            () -> new IOException("Invalid task metadata"));
         Path.of(task.workdir());
         if (running(task)) {
             task = state(task, CommandTaskStatus.INTERRUPTED, task.pid(), null, Instant.now(),
@@ -802,9 +785,8 @@ public final class CommandTaskManager implements AutoCloseable {
         Path logPath = logFile(task);
         if (Files.exists(logPath)) {
             entry.logBytes = Files.size(logPath);
-            if (entry.logBytes > outputLimit || Files.isSymbolicLink(logPath)) {
-                throw new IOException("Invalid task log");
-            }
+            Checks.rejectIf(entry.logBytes > outputLimit || Files.isSymbolicLink(logPath),
+                () -> new IOException("Invalid task log"));
             try (Reader reader = Files.newBufferedReader(logPath, StandardCharsets.UTF_8)) {
                 while (readCodePoint(reader) >= 0) {
                     entry.logPoints++;
@@ -882,16 +864,12 @@ public final class CommandTaskManager implements AutoCloseable {
     }
 
     private Path sessionDirectory(String session) {
-        if (session == null || !session.matches("[A-Za-z0-9_-]{1,160}")) {
-            throw new IllegalArgumentException("非法会话标识符");
-        }
+        Checks.arg(session != null && session.matches("[A-Za-z0-9_-]{1,160}"), "非法会话标识符");
         return storage.resolve(session);
     }
 
     private Path metadata(Task task) {
-        if (task.taskId() == null || !task.taskId().matches("cmd_[A-Za-z0-9_-]{1,160}")) {
-            throw new IllegalArgumentException("非法命令标识符");
-        }
+        Checks.arg(task.taskId() != null && task.taskId().matches("cmd_[A-Za-z0-9_-]{1,160}"), "非法命令标识符");
         return sessionDirectory(task.sessionId()).resolve(task.taskId() + ".json");
     }
 

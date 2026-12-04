@@ -6,6 +6,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 一次验证并应用同一文件里的多个替换；任何一处失败都不产生部分修改。
  *
@@ -41,14 +43,10 @@ final class ExactEditBatch {
     }
 
     static List<Edit> parse(Map<String, Object> args) {
-        if (args == null) {
-            throw new IllegalArgumentException("缺少编辑参数");
-        }
+        Checks.notNull(args, "缺少编辑参数");
         boolean legacy = args.containsKey("old_string") || args.containsKey("new_string");
         Object batch = args.get("edits");
-        if (batch != null && legacy) {
-            throw new IllegalArgumentException("edits 与 old_string/new_string 不能同时提供");
-        }
+        Checks.arg(batch == null || !legacy, "edits 与 old_string/new_string 不能同时提供");
         if (batch == null) {
             Object old = args.get("old_string");
             Object replacement = args.get("new_string");
@@ -87,9 +85,7 @@ final class ExactEditBatch {
         for (int i = 0; i < edits.size(); i++) {
             Edit edit = edits.get(i);
             String search = normalize(edit.oldText());
-            if (search.isEmpty()) {
-                throw new IllegalArgumentException("edits[" + i + "] 的 old_string 不能为空");
-            }
+            Checks.arg(!search.isEmpty(), "edits[" + i + "] 的 old_string 不能为空");
             String replacement = normalize(edit.newText());
             Match located = locateExact(normalized, search, replacement, i);
             if (located == null) {
@@ -111,9 +107,7 @@ final class ExactEditBatch {
         }
         matches.sort(Comparator.comparingInt(Match::start));
         for (int i = 1; i < matches.size(); i++) {
-            if (matches.get(i).start() < matches.get(i - 1).end()) {
-                throw new IllegalArgumentException("edits 包含重叠或嵌套的 old_string；请合并相邻修改");
-            }
+            Checks.arg(matches.get(i).start() >= matches.get(i - 1).end(), "edits 包含重叠或嵌套的 old_string；请合并相邻修改");
         }
         StringBuilder updated = new StringBuilder(normalized.length());
         List<String> lineRanges = new ArrayList<>(matches.size());
@@ -218,10 +212,8 @@ final class ExactEditBatch {
                 }
             }
         }
-        if (trailingMatches.size() > 1) {
-            throw new IllegalArgumentException("edits[" + editIndex + "] 的 old_string（忽略行尾空白后）匹配到多处（第 "
-                + formatZeroBasedLines(trailingMatches) + " 行），无法唯一定位。请扩大上下文。");
-        }
+        Checks.arg(trailingMatches.size() <= 1, () -> "edits[" + editIndex + "] 的 old_string（忽略行尾空白后）匹配到多处（第 "
+            + formatZeroBasedLines(trailingMatches) + " 行），无法唯一定位。请扩大上下文。");
         if (trailingMatches.size() == 1) {
             int trailingMatchStart = trailingMatches.getFirst();
             int startOffset = spans.get(trailingMatchStart).start();
@@ -256,10 +248,8 @@ final class ExactEditBatch {
                 }
             }
         }
-        if (indentMatches.size() > 1) {
-            throw new IllegalArgumentException("edits[" + editIndex + "] 的 old_string（忽略整体缩进差异后）匹配到多处（第 "
-                + formatZeroBasedLines(indentMatches) + " 行），无法唯一定位。请扩大上下文。");
-        }
+        Checks.arg(indentMatches.size() <= 1, () -> "edits[" + editIndex + "] 的 old_string（忽略整体缩进差异后）匹配到多处（第 "
+            + formatZeroBasedLines(indentMatches) + " 行），无法唯一定位。请扩大上下文。");
         if (indentMatches.size() == 1) {
             int indentMatchStart = indentMatches.getFirst();
             int startOffset = spans.get(indentMatchStart).start();
