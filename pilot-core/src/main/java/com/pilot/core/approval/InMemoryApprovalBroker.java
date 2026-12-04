@@ -10,8 +10,9 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.TimeUnit;
+
+import com.pilot.core.util.ListenerList;
 
 /**
  * 内存版审批注册表：callId → Future。
@@ -24,7 +25,7 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
     private final Clock clock;
     private final ConcurrentMap<String, Entry> pending = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> rejectionReasons = new ConcurrentHashMap<>();
-    private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private final ListenerList<Runnable> listeners = new ListenerList<>();
 
     public InMemoryApprovalBroker(Duration timeout) {
         this(timeout, Clock.systemUTC());
@@ -124,25 +125,15 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
     }
 
     public void addListener(Runnable listener) {
-        if (listener != null) {
-            listeners.addIfAbsent(listener);
-        }
+        listeners.add(listener);
     }
 
     public void removeListener(Runnable listener) {
-        if (listener != null) {
-            listeners.remove(listener);
-        }
+        listeners.remove(listener);
     }
 
     private void notifyListeners() {
-        for (Runnable listener : listeners) {
-            try {
-                listener.run();
-            } catch (RuntimeException ignored) {
-                // 广播监听异常不能影响审批决策
-            }
-        }
+        listeners.broadcast(Runnable::run);
     }
 
     private record Entry(PendingApproval approval, CompletableFuture<Boolean> future) {

@@ -11,7 +11,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
@@ -21,6 +20,7 @@ import org.springframework.stereotype.Service;
 import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.browser.BrowserEvidenceRecorder;
 import com.pilot.core.tool.ToolArtifacts;
+import com.pilot.core.util.ListenerList;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.core.type.TypeReference;
@@ -42,7 +42,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
     private final Path directory;
     private final ObjectMapper mapper;
     private final Object[] locks = new Object[LOCK_STRIPES];
-    private final CopyOnWriteArrayList<Consumer<BrowserEvidenceRecord>> listeners = new CopyOnWriteArrayList<>();
+    private final ListenerList<Consumer<BrowserEvidenceRecord>> listeners = new ListenerList<>();
 
     @Autowired
     public BrowserEvidenceService(PilotDataDir dataDir, ObjectMapper mapper) {
@@ -56,15 +56,11 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
     }
 
     public void addListener(Consumer<BrowserEvidenceRecord> listener) {
-        if (listener != null) {
-            listeners.addIfAbsent(listener);
-        }
+        listeners.add(listener);
     }
 
     public void removeListener(Consumer<BrowserEvidenceRecord> listener) {
-        if (listener != null) {
-            listeners.remove(listener);
-        }
+        listeners.remove(listener);
     }
 
     @Override
@@ -81,13 +77,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
             }
             writeAll(sessionId, entries);
         }
-        for (Consumer<BrowserEvidenceRecord> listener : listeners) {
-            try {
-                listener.accept(record);
-            } catch (RuntimeException ignored) {
-                // 广播监听异常不影响落盘
-            }
-        }
+        listeners.broadcast(listener -> listener.accept(record));
     }
 
     public List<BrowserEvidenceRecord> list(String sessionId, String runId, int limit) {

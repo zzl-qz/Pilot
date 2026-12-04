@@ -339,6 +339,23 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         if (view.allowsTool(ToolNames.READ_FILE)) {
             registry.register(new ReadFileTool(validator, reads, sandbox));
         }
+        registerScopedReadTools(registry, validator, view, reads);
+        // 只读任务默认不注册通用命令：命令白名单为空时 run_command 会退回内置可执行白名单，
+        // 那已经超出「只读调研」的范围。需要跑命令的调研任务必须显式声明 commands。
+        if ((view.writable() || !view.allowCommands().isEmpty()) && view.allowsTool(ToolNames.RUN_COMMAND)) {
+            registry.register(new SandboxCommandTool(validator, sandbox, execution));
+        }
+        if (view.writable() && view.allowsTool(ToolNames.EDIT_FILE)) {
+            registry.register(new SandboxEditFileTool(validator, sandbox, reads));
+        }
+        if (view.writable() && view.allowsTool(ToolNames.CREATE_FILE)) {
+            registry.register(new SandboxCreateFileTool(validator, sandbox, reads));
+        }
+        return registry;
+    }
+
+    private void registerScopedReadTools(ToolRegistry registry, PathValidator validator, AgentScope view,
+        ReadTracker reads) {
         if (view.allowsTool(ToolNames.LIST_DIR)) {
             registry.register(new ListDirTool(validator));
         }
@@ -366,18 +383,6 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         if (view.allowsTool(ToolNames.WEB_FETCH)) {
             registry.register(fetchTool());
         }
-        // 只读任务默认不注册通用命令：命令白名单为空时 run_command 会退回内置可执行白名单，
-        // 那已经超出「只读调研」的范围。需要跑命令的调研任务必须显式声明 commands。
-        if ((view.writable() || !view.allowCommands().isEmpty()) && view.allowsTool(ToolNames.RUN_COMMAND)) {
-            registry.register(new SandboxCommandTool(validator, sandbox, execution));
-        }
-        if (view.writable() && view.allowsTool(ToolNames.EDIT_FILE)) {
-            registry.register(new SandboxEditFileTool(validator, sandbox, reads));
-        }
-        if (view.writable() && view.allowsTool(ToolNames.CREATE_FILE)) {
-            registry.register(new SandboxCreateFileTool(validator, sandbox, reads));
-        }
-        return registry;
     }
 
     /**
@@ -414,33 +419,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             readFile = new ReadFileTool(validator, reads);
             registry.register(readFile);
         }
-        if (view.allowsTool(ToolNames.LIST_DIR)) {
-            registry.register(new ListDirTool(validator));
-        }
-        if (view.allowsTool(ToolNames.GLOB_FILES)) {
-            registry.register(new GlobFilesTool(validator));
-        }
-        if (view.allowsTool(ToolNames.SEARCH_TEXT)) {
-            registry.register(new SearchTool(validator, reads));
-        }
-        if (view.allowsTool(CodeSymbolTool.NAME)) {
-            registry.register(new CodeSymbolTool(validator));
-        }
-        if (view.allowsTool(GitStatusTool.NAME)) {
-            registry.register(new GitStatusTool(validator, view));
-        }
-        if (view.allowsTool(GitDiffTool.NAME)) {
-            registry.register(new GitDiffTool(validator, view));
-        }
-        if (view.allowsTool(GitLogTool.NAME)) {
-            registry.register(new GitLogTool(validator, view));
-        }
-        if (view.allowsTool(ToolNames.WEB_SEARCH)) {
-            registry.register(searchTool());
-        }
-        if (view.allowsTool(ToolNames.WEB_FETCH)) {
-            registry.register(fetchTool());
-        }
+        registerScopedReadTools(registry, validator, view, reads);
         if (view.allowsTool(CodeDiagnosticsTool.NAME)) {
             LocalCodeChecker code = LocalCodeChecker.installed(root);
             registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));

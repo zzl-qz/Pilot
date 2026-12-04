@@ -1,14 +1,9 @@
 package com.pilot.server.mobile.receipt;
 
 import java.io.IOException;
-import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
-import java.nio.file.StandardOpenOption;
 import java.security.GeneralSecurityException;
 import java.security.MessageDigest;
 import java.security.SecureRandom;
@@ -26,6 +21,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
@@ -332,27 +328,8 @@ public class MobileReceiptStore {
     }
 
     private void write(Path file, Object value) throws IOException {
-        Path temp = Files.createTempFile(directory, "receipt-", ".tmp");
-        try {
-            byte[] encoded = mapper.writeValueAsString(value).getBytes(StandardCharsets.UTF_8);
-            try (FileChannel channel = FileChannel.open(temp, StandardOpenOption.WRITE)) {
-                ByteBuffer buffer = ByteBuffer.wrap(encoded);
-                while (buffer.hasRemaining()) {
-                    channel.write(buffer);
-                }
-                channel.force(true);
-            }
-            try {
-                Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                if (Files.exists(file)) {
-                    throw new IOException("数据目录不支持原子替换，已保留旧回执；请改用支持原子移动的本地磁盘", e);
-                }
-                Files.move(temp, file);
-            }
-        } finally {
-            Files.deleteIfExists(temp);
-        }
+        byte[] encoded = mapper.writeValueAsString(value).getBytes(StandardCharsets.UTF_8);
+        FileTrees.writeAtomicSyncNewOrFail(file, encoded, "数据目录不支持原子替换，已保留旧回执；请改用支持原子移动的本地磁盘");
     }
 
     record State(String key, long floor) {

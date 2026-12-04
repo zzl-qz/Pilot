@@ -2,13 +2,11 @@ package com.pilot.server.multi;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.PosixFileAttributeView;
 import java.nio.file.attribute.PosixFilePermission;
@@ -28,6 +26,7 @@ import java.util.stream.Collectors;
 
 import com.pilot.core.multi.DiffSandbox;
 import com.pilot.core.multi.SandboxChange;
+import com.pilot.core.util.FileTrees;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspacePathIdentity;
 
@@ -319,24 +318,9 @@ public final class WorkspaceApplyJournal {
     }
 
     private static void replace(Path file, String content, List<String> permissions) throws IOException {
-        Files.createDirectories(file.getParent());
-        Path staged = file.resolveSibling(".pilot-apply-" + UUID.randomUUID() + ".tmp");
-        try {
-            try (var channel = FileChannel.open(staged, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)) {
-                ByteBuffer buffer = ByteBuffer.wrap(content.getBytes(StandardCharsets.UTF_8));
-                while (buffer.hasRemaining()) {
-                    channel.write(buffer);
-                }
-                channel.force(true);
-            }
-            if (!permissions.isEmpty()) {
-                Files.setPosixFilePermissions(staged,
-                    permissions.stream().map(PosixFilePermission::valueOf).collect(Collectors.toSet()));
-            }
-            // 不支持原子替换的平台明确失败；不能降级成截断目标文件再复制。
-            Files.move(staged, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-        } finally {
-            Files.deleteIfExists(staged);
-        }
+        Set<PosixFilePermission> posix = permissions.isEmpty() ? Set.of()
+            : permissions.stream().map(PosixFilePermission::valueOf).collect(Collectors.toSet());
+        // 不支持原子替换的平台明确失败；不能降级成截断目标文件再复制。
+        FileTrees.writeAtomicStrict(file, content.getBytes(StandardCharsets.UTF_8), posix);
     }
 }

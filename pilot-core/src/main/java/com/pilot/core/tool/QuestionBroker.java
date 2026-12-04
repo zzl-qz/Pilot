@@ -9,13 +9,14 @@ import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CopyOnWriteArrayList;
+
+import com.pilot.core.util.ListenerList;
 
 /** 点选问题的等待表。工具线程阻塞，界面提交选项或自行填写的文字后唤醒。 */
 public final class QuestionBroker {
     private final Clock clock;
     private final ConcurrentMap<String, Entry> waiting = new ConcurrentHashMap<>();
-    private final CopyOnWriteArrayList<Runnable> listeners = new CopyOnWriteArrayList<>();
+    private final ListenerList<Runnable> listeners = new ListenerList<>();
 
     public QuestionBroker() {
         this(Clock.systemUTC());
@@ -109,25 +110,15 @@ public final class QuestionBroker {
     }
 
     public void addListener(Runnable listener) {
-        if (listener != null) {
-            listeners.addIfAbsent(listener);
-        }
+        listeners.add(listener);
     }
 
     public void removeListener(Runnable listener) {
-        if (listener != null) {
-            listeners.remove(listener);
-        }
+        listeners.remove(listener);
     }
 
     private void notifyListeners() {
-        for (Runnable listener : listeners) {
-            try {
-                listener.run();
-            } catch (RuntimeException ignored) {
-                // 广播监听异常不能影响提问状态流转
-            }
-        }
+        listeners.broadcast(Runnable::run);
     }
 
     public record PendingQuestion(String callId, String sessionId, String question, List<String> options,

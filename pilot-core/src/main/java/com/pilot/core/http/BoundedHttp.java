@@ -18,6 +18,8 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 
+import com.pilot.kit.provider.SseReader;
+
 /** 请求头和响应体共用一个截止时间；关闭、取消和超时都会释放底层连接。 */
 public final class BoundedHttp {
     public static final int ERROR_BYTES = 64 * 1024;
@@ -65,25 +67,11 @@ public final class BoundedHttp {
 
     /** 与 readLine 相同的换行规则，但在分配完整超长行之前拒绝。 */
     public static String readLine(BufferedReader reader, int maxChars) throws IOException {
-        var result = new StringBuilder();
-        int value;
-        while ((value = reader.read()) != -1) {
-            if (value == '\n') {
-                return result.toString();
-            }
-            if (value == '\r') {
-                reader.mark(1);
-                if (reader.read() != '\n') {
-                    reader.reset();
-                }
-                return result.toString();
-            }
-            if (result.length() >= maxChars) {
-                throw new ResponseLimitException("SSE 行超过 " + maxChars + " 字符上限");
-            }
-            result.append((char)value);
+        try {
+            return SseReader.readLine(reader, maxChars);
+        } catch (SseReader.LimitExceededException e) {
+            throw new ResponseLimitException(e.getMessage());
         }
-        return result.isEmpty() ? null : result.toString();
     }
 
     public record TextResponse(int statusCode, HttpHeaders headers, String body) {

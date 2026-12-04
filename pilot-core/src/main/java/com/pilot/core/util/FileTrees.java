@@ -5,6 +5,7 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
@@ -15,9 +16,11 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.nio.file.attribute.BasicFileAttributes;
 import java.nio.file.attribute.DosFileAttributeView;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Objects;
+import java.util.Set;
 import java.util.function.BiConsumer;
 
 /** 先删除子项，再删除根路径；符号链接仅删除链接本身。 */
@@ -36,15 +39,39 @@ public final class FileTrees {
 
     /** 原子写文件：父目录不存在时自动创建，移动失败时清理临时文件。 */
     public static void writeAtomic(Path target, byte[] bytes) throws IOException {
-        writeAtomicInternal(target, bytes, false);
+        writeAtomicInternal(target, bytes, false, false, null, MoveMode.FALLBACK_REPLACE, null);
     }
 
     /** 原子写文件并在替换前 {@code fsync} 临时文件，供需要崩溃一致性的状态落盘使用。 */
     public static void writeAtomicSync(Path target, byte[] bytes) throws IOException {
-        writeAtomicInternal(target, bytes, true);
+        writeAtomicInternal(target, bytes, true, false, null, MoveMode.FALLBACK_REPLACE, null);
     }
 
-    private static void writeAtomicInternal(Path target, byte[] bytes, boolean sync) throws IOException {
+    /** 原子写文件、{@code fsync} 并可选保留目标文件原有 POSIX 权限（Windows 上自动忽略不支持的 POSIX 视图）。 */
+    public static void writeAtomicSync(Path target, byte[] bytes, boolean preservePermissions) throws IOException {
+        writeAtomicInternal(target, bytes, true, preservePermissions, null, MoveMode.FALLBACK_REPLACE, null);
+    }
+
+    /** 严格原子替换：必须支持 {@code ATOMIC_MOVE}，不允许静默降级覆盖；可附带目标 POSIX 权限。 */
+    public static void writeAtomicStrict(Path target, byte[] bytes, Set<PosixFilePermission> permissions)
+        throws IOException {
+        writeAtomicInternal(target, bytes, true, false, permissions, MoveMode.STRICT, null);
+    }
+
+    /**
+     * 原子写入并 {@code fsync}；遇到不支持原子替换的磁盘时，仅在目标尚不存在时退回普通移动，
+     * 已存在目标则抛出指定中文错误以保留旧文件。
+     */
+    public static void writeAtomicSyncNewOrFail(Path target, byte[] bytes, String nonAtomicError) throws IOException {
+        writeAtomicInternal(target, bytes, true, false, null, MoveMode.FAIL_IF_EXISTS, nonAtomicError);
+    }
+
+    private enum MoveMode {
+        FALLBACK_REPLACE, STRICT, FAIL_IF_EXISTS
+    }
+
+    private static void writeAtomicInternal(Path target, byte[] bytes, boolean sync, boolean preservePermissions,
+        Set<PosixFilePermission> explicitPermissions, MoveMode mode, String nonAtomicError) throws IOException {
         Objects.requireNonNull(target, "target");
         Objects.requireNonNull(bytes, "bytes");
         Path absolute = target.toAbsolutePath();
@@ -68,13 +95,55 @@ public final class FileTrees {
             } else {
                 Files.write(tmp, bytes);
             }
-            try {
-                Files.move(tmp, absolute, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-            } catch (AtomicMoveNotSupportedException e) {
-                Files.move(tmp, absolute, StandardCopyOption.REPLACE_EXISTING);
-            }
+            applyPermissions(tmp, absolute, preservePermissions, explicitPermissions);
+            moveTempIntoPlace(tmp, absolute, mode, nonAtomicError);
         } finally {
             Files.deleteIfExists(tmp);
+        }
+    }
+
+    private static void applyPermissions(Path tmp, Path target, boolean preserveExisting,
+        Set<PosixFilePermission> explicit) throws IOException {
+        if (explicit != null && !explicit.isEmpty()) {
+            try {
+                Files.setPosixFilePermissions(tmp, explicit);
+            } catch (UnsupportedOperationException ignored) {
+                // Windows 等非 POSIX 文件系统自动跳过
+            }
+            return;
+        }
+        if (preserveExisting && Files.exists(target)) {
+            try {
+                Files.setPosixFilePermissions(tmp, Files.getPosixFilePermissions(target));
+            } catch (UnsupportedOperationException ignored) {
+                // Windows 等非 POSIX 文件系统自动跳过
+            }
+        }
+    }
+
+    private static void moveTempIntoPlace(Path tmp, Path target, MoveMode mode, String nonAtomicError)
+        throws IOException {
+        if (mode == MoveMode.STRICT) {
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            return;
+        }
+        try {
+            Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+        } catch (AtomicMoveNotSupportedException e) {
+            if (mode == MoveMode.FAIL_IF_EXISTS) {
+                if (Files.exists(target)) {
+                    throw new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e);
+                }
+                Files.move(tmp, target);
+                return;
+            }
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+        } catch (FileAlreadyExistsException e) {
+            // Windows 某些驱动上 ATOMIC_MOVE + REPLACE_EXISTING 可能仍抛 FileAlreadyExistsException
+            if (mode == MoveMode.FAIL_IF_EXISTS) {
+                throw new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e);
+            }
+            Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 

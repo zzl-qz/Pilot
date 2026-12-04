@@ -10,8 +10,9 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.Consumer;
+
+import com.pilot.core.util.ListenerList;
 
 /**
  * 浏览器接管等待协议：当智能体遇到登录、MFA、验证码或支付门控时挂起并等待用户完成，
@@ -47,7 +48,7 @@ public final class BrowserHandoffBroker {
 
     private final Clock clock;
     private final ConcurrentMap<String, Entry> waiting = new ConcurrentHashMap<>();
-    private final CopyOnWriteArrayList<Consumer<PendingHandoffEvent>> listeners = new CopyOnWriteArrayList<>();
+    private final ListenerList<Consumer<PendingHandoffEvent>> listeners = new ListenerList<>();
 
     public BrowserHandoffBroker() {
         this(Clock.systemUTC());
@@ -130,15 +131,11 @@ public final class BrowserHandoffBroker {
     }
 
     public void addListener(Consumer<PendingHandoffEvent> listener) {
-        if (listener != null) {
-            listeners.addIfAbsent(listener);
-        }
+        listeners.add(listener);
     }
 
     public void removeListener(Consumer<PendingHandoffEvent> listener) {
-        if (listener != null) {
-            listeners.remove(listener);
-        }
+        listeners.remove(listener);
     }
 
     private boolean resolve(String sessionOrBrowserSessionId, boolean completed, String note) {
@@ -162,13 +159,7 @@ public final class BrowserHandoffBroker {
     }
 
     private void notifyListeners(PendingHandoffEvent event) {
-        for (Consumer<PendingHandoffEvent> listener : listeners) {
-            try {
-                listener.accept(event);
-            } catch (RuntimeException ignored) {
-                // 接管事件分发异常不能阻塞唤醒主路径
-            }
-        }
+        listeners.broadcast(listener -> listener.accept(event));
     }
 
     private static String clean(String value) {
