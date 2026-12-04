@@ -19,6 +19,7 @@ import org.springframework.stereotype.Service;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.AutomationStore;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
@@ -89,66 +90,45 @@ public class RecurringScheduleService {
     }
 
     public synchronized Series create(Create input) {
-        if (input == null) {
-            throw new IllegalArgumentException("缺少周期配置");
-        }
+        Checks.notNull(input, "缺少周期配置");
         validateTask(input.task());
-        if (input.task().runAt() == null || !input.task().runAt().isAfter(clock.instant())) {
-            throw new IllegalArgumentException("首次时间必须在未来");
-        }
+        Checks.arg(input.task().runAt() != null && input.task().runAt().isAfter(clock.instant()), "首次时间必须在未来");
         ZoneId zone =
             ZoneId.of(input.task().timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : input.task().timezone());
-        if (repeatedTime(input.task().runAt().atZone(zone))) {
-            throw new IllegalArgumentException("夏令时重复时刻只执行第一次，请重新预览首次时间");
-        }
+        Checks.arg(!repeatedTime(input.task().runAt().atZone(zone)), "夏令时重复时刻只执行第一次，请重新预览首次时间");
         String cron = validateCron(input.cron(), input.task().runAt(), zone);
-        if (!WireEnum.in(input.misfire(), MisfirePolicy.values())) {
-            throw new IllegalArgumentException("请选择错过执行策略");
-        }
+        Checks.arg(WireEnum.in(input.misfire(), MisfirePolicy.values()), "请选择错过执行策略");
         Series row = new Series(SERIES_ID_PREFIX + UUID.randomUUID(), input.task().name(), input.task(), cron,
             zone.getId(), input.misfire(), SeriesState.ACTIVE.name(), input.task().runAt(), null, 0, "等待首次执行", 1,
             sessions.find(input.task().sourceSessionId()).orElseThrow().workspace());
-        if (!store.put(SERIES_KIND, row.id(), 0, mapper.writeValueAsString(row))) {
-            throw new IllegalStateException("周期计划已存在");
-        }
+        Checks.state(store.put(SERIES_KIND, row.id(), 0, mapper.writeValueAsString(row)), "周期计划已存在");
         return row;
     }
 
     private void validateTask(ScheduleService.Create task) {
-        if (task == null || task.content() == null || task.content().isBlank()
-            || task.content().length() > ScheduleLimits.MAX_CONTENT_CHARS) {
-            throw new IllegalArgumentException("请填写有效任务目标");
-        }
-        if (task.name() == null || task.name().isBlank() || task.name().length() > ScheduleLimits.MAX_NAME_CHARS) {
-            throw new IllegalArgumentException("任务名称为 1–" + ScheduleLimits.MAX_NAME_CHARS + " 字");
-        }
+        Checks.arg(task != null && task.content() != null && !task.content().isBlank()
+            && task.content().length() <= ScheduleLimits.MAX_CONTENT_CHARS, "请填写有效任务目标");
+        Checks.arg(
+            task.name() != null && !task.name().isBlank() && task.name().length() <= ScheduleLimits.MAX_NAME_CHARS,
+            () -> "任务名称为 1–" + ScheduleLimits.MAX_NAME_CHARS + " 字");
         var source = sessions.find(Objects.toString(task.sourceSessionId(), ""))
             .orElseThrow(() -> new IllegalArgumentException("来源对话不存在"));
-        if (source.isSide()) {
-            throw new IllegalArgumentException("请从主对话创建计划");
-        }
+        Checks.arg(!source.isSide(), "请从主对话创建计划");
         ZoneId.of(task.timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : task.timezone());
     }
 
     /** 兼容标准 5 段 Unix cron（自动前置秒字段 0）与 Spring 6 段 cron，并禁止短于一分钟或每秒触发。 */
     static String validateCron(String cron, Instant start, ZoneId zone) {
-        if (cron == null || cron.isBlank() || cron.length() > ScheduleLimits.MAX_CRON_CHARS) {
-            throw new IllegalArgumentException("请填写 5 段或 6 段 cron 表达式");
-        }
+        Checks.arg(cron != null && !cron.isBlank() && cron.length() <= ScheduleLimits.MAX_CRON_CHARS,
+            "请填写 5 段或 6 段 cron 表达式");
         String normalized = normalizeCron(cron);
         var expression = CronExpression.parse(normalized);
         var first = nextTime(expression, start.atZone(zone));
         var second = first == null ? null : nextTime(expression, first);
-        if (first == null || second == null) {
-            throw new IllegalArgumentException("表达式没有后续执行时间");
-        }
-        if (Duration.between(first, second).getSeconds() < ScheduleLimits.MIN_PERIOD_SECONDS) {
-            throw new IllegalArgumentException("周期不能短于一分钟");
-        }
+        Checks.arg(first != null && second != null, "表达式没有后续执行时间");
+        Checks.arg(Duration.between(first, second).getSeconds() >= ScheduleLimits.MIN_PERIOD_SECONDS, "周期不能短于一分钟");
         // 限制秒字段，避免复杂表达式局部出现每秒触发。
-        if (!normalized.split("\\s+")[0].matches("[0-5]?[0-9]")) {
-            throw new IllegalArgumentException("秒字段须为一个固定值（0–59）");
-        }
+        Checks.arg(normalized.split("\\s+")[0].matches("[0-5]?[0-9]"), "秒字段须为一个固定值（0–59）");
         return normalized;
     }
 
@@ -175,15 +155,11 @@ public class RecurringScheduleService {
     }
 
     public Times times(String localTime, String timezone, String cron) {
-        if (localTime == null || localTime.isBlank() || timezone == null || timezone.isBlank()) {
-            throw new IllegalArgumentException("请填写执行时间和时区");
-        }
+        Checks.arg(localTime != null && !localTime.isBlank() && timezone != null && !timezone.isBlank(), "请填写执行时间和时区");
         ZoneId zone = ZoneId.of(timezone);
         LocalDateTime local = LocalDateTime.parse(localTime);
         var offsets = zone.getRules().getValidOffsets(local);
-        if (offsets.isEmpty()) {
-            throw new IllegalArgumentException("该时区在夏令时切换中不存在此时间，请选择其他时间");
-        }
+        Checks.arg(!offsets.isEmpty(), "该时区在夏令时切换中不存在此时间，请选择其他时间");
         Instant first = local.atOffset(offsets.getFirst()).toInstant();
         List<Instant> next = new ArrayList<>();
         next.add(first);
@@ -203,15 +179,9 @@ public class RecurringScheduleService {
 
     public synchronized Series control(String id, long version, String action) {
         var old = get(id);
-        if (old.version() != version) {
-            throw new IllegalStateException("周期计划已变化，请刷新");
-        }
-        if (SeriesState.CANCELLED.is(old.state())) {
-            throw new IllegalStateException("计划已取消");
-        }
-        if (action == null) {
-            throw new IllegalArgumentException("缺少操作");
-        }
+        Checks.state(old.version() == version, "周期计划已变化，请刷新");
+        Checks.state(!SeriesState.CANCELLED.is(old.state()), "计划已取消");
+        Checks.notNull(action, "缺少操作");
         SeriesState state = switch (ScheduleAction.parse(action)) {
             case PAUSE -> SeriesState.PAUSED;
             case RESUME -> SeriesState.ACTIVE;
@@ -227,9 +197,7 @@ public class RecurringScheduleService {
     private Series replace(Series old, SeriesState state, Instant next, String active, int count, String message) {
         var row = new Series(old.id(), old.name(), old.task(), old.cron(), old.timezone(), old.misfire(), state.name(),
             next, active, count, message, old.version() + 1, old.sourceWorkspace());
-        if (!store.put(SERIES_KIND, row.id(), old.version(), mapper.writeValueAsString(row))) {
-            throw new IllegalStateException("周期计划已变化，请刷新");
-        }
+        Checks.state(store.put(SERIES_KIND, row.id(), old.version(), mapper.writeValueAsString(row)), "周期计划已变化，请刷新");
         return row;
     }
 
@@ -303,9 +271,7 @@ public class RecurringScheduleService {
         }
         var task = row.task();
         var source = sessions.find(task.sourceSessionId()).orElseThrow(() -> new IllegalArgumentException("来源对话已删除"));
-        if (!Objects.equals(source.workspace(), row.sourceWorkspace())) {
-            throw new IllegalArgumentException("来源工作区已改变，请核对后重建周期计划");
-        }
+        Checks.arg(Objects.equals(source.workspace(), row.sourceWorkspace()), "来源工作区已改变，请核对后重建周期计划");
         var job = schedules.createOccurrence(new ScheduleService.Create(task.name(), task.sourceSessionId(),
             task.content(), now.plusSeconds(1), row.timezone(), task.requirements(), task.skill(), task.fullAccess(),
             task.isolated(), task.requireResearch()), key, true);
@@ -318,30 +284,22 @@ public class RecurringScheduleService {
     }
 
     public synchronized Template saveTemplate(String id, long version, String name, ScheduleService.Create task) {
-        if (task == null || task.content() == null || task.content().isBlank()
-            || task.content().length() > ScheduleLimits.MAX_CONTENT_CHARS || name == null || name.isBlank()
-            || name.length() > ScheduleLimits.MAX_NAME_CHARS) {
-            throw new IllegalArgumentException("请填写模板名称和目标");
-        }
+        Checks.arg(task != null && task.content() != null && !task.content().isBlank()
+            && task.content().length() <= ScheduleLimits.MAX_CONTENT_CHARS && name != null && !name.isBlank()
+            && name.length() <= ScheduleLimits.MAX_NAME_CHARS, "请填写模板名称和目标");
         if (id == null) {
-            if (version != 0) {
-                throw new IllegalArgumentException("新模板版本应为 0");
-            }
+            Checks.arg(version == 0, "新模板版本应为 0");
             id = TEMPLATE_ID_PREFIX + UUID.randomUUID();
         }
         // 模板只保存内容和策略，不绑定来源会话或旧执行时间。
         var payload = new ScheduleService.Create(task.name(), null, task.content(), null, task.timezone(),
             task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch());
         var row = new Template(id, name, version + 1, payload, clock.instant());
-        if (!store.put(TEMPLATE_KIND, id, version, mapper.writeValueAsString(row))) {
-            throw new IllegalStateException("模板已更新，请刷新后重试");
-        }
+        Checks.state(store.put(TEMPLATE_KIND, id, version, mapper.writeValueAsString(row)), "模板已更新，请刷新后重试");
         return row;
     }
 
     public void deleteTemplate(String id, long version) {
-        if (!store.delete(TEMPLATE_KIND, id, version)) {
-            throw new IllegalStateException("模板已变化，请刷新");
-        }
+        Checks.state(store.delete(TEMPLATE_KIND, id, version), "模板已变化，请刷新");
     }
 }

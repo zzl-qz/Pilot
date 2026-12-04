@@ -26,6 +26,8 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.tool.file.DocumentIntake;
 import com.pilot.core.util.FileTrees;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.StorageHealthService;
 
@@ -110,19 +112,15 @@ public class AttachmentService {
     }
 
     public Prepared prepare(String sessionId, String content, List<Inbound> inbound, List<Integer> positions) {
-        String body = content == null ? "" : content;
+        String body = Copies.text(content);
         if (inbound == null || inbound.isEmpty()) {
             return new Prepared(body, List.of(), List.of());
         }
-        if (inbound.size() > limits.maxFiles()) {
-            throw new IllegalArgumentException("一次最多附加 " + limits.maxFiles() + " 个文件");
-        }
-        List<Integer> imagePositions = positions == null ? List.of() : List.copyOf(positions);
+        Checks.arg(inbound.size() <= limits.maxFiles(), () -> "一次最多附加 " + limits.maxFiles() + " 个文件");
+        List<Integer> imagePositions = Copies.list(positions);
         long imageCount = inbound.stream()
             .filter(item -> item != null && IMAGE_TYPES.contains(resolveMime(item.mimeType(), item.name()))).count();
-        if (!imagePositions.isEmpty() && imagePositions.size() != imageCount) {
-            throw new IllegalArgumentException("图片位置数量必须与图片附件数量一致");
-        }
+        Checks.arg(imagePositions.isEmpty() || imagePositions.size() == imageCount, "图片位置数量必须与图片附件数量一致");
 
         StringBuilder text = new StringBuilder(body);
         ArrayList<Attachment> attachments = new ArrayList<Attachment>();
@@ -134,9 +132,7 @@ public class AttachmentService {
             String mime = resolveMime(item.mimeType(), item.name());
             pending.add(new PendingAttachment(item.name(), mime, bytes, isInlineText(bytes, mime, item.name())));
         }
-        if (text.toString().isBlank() && pending.isEmpty()) {
-            throw new IllegalArgumentException("消息正文和附件不能同时为空");
-        }
+        Checks.arg(!text.toString().isBlank() || !pending.isEmpty(), "消息正文和附件不能同时为空");
         ArrayList<Path> savedPaths = new ArrayList<Path>();
         try {
             for (PendingAttachment item : pending) {
@@ -178,30 +174,22 @@ public class AttachmentService {
         List<EncodedAttachment> encoded = new ArrayList<>();
         long total = 0;
         for (Inbound item : inbound) {
-            if (item == null || item.dataBase64() == null) {
-                throw new IllegalArgumentException("附件缺少文件内容");
-            }
+            Checks.arg(item != null && item.dataBase64() != null, "附件缺少文件内容");
             String raw = item.dataBase64();
-            if (raw.length() > limits.maxEncodedFileChars()) {
-                throw new IllegalArgumentException("附件「" + item.name() + "」超过单文件编码长度预算");
-            }
+            Checks.arg(raw.length() <= limits.maxEncodedFileChars(), () -> "附件「" + item.name() + "」超过单文件编码长度预算");
             raw = raw.strip();
-            if (raw.isEmpty()) {
-                throw new IllegalArgumentException("附件「" + item.name() + "」内容为空");
-            }
+            Checks.arg(!raw.isEmpty(), () -> "附件「" + item.name() + "」内容为空");
             if (raw.startsWith("data:")) {
                 int comma = raw.indexOf(',');
-                if (comma < 0 || !raw.substring(0, comma).endsWith(";base64")) {
-                    throw new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64 data URL");
-                }
+                Checks.arg(comma >= 0 && raw.substring(0, comma).endsWith(";base64"),
+                    () -> "附件「" + item.name() + "」不是合法的 base64 data URL");
                 raw = raw.substring(comma + 1);
             }
             raw = raw.replaceAll("[ \t\r\n]", "");
             int padding = raw.endsWith("==") ? 2 : raw.endsWith("=") ? 1 : 0;
             int symbols = raw.length() - padding;
-            if (symbols % 4 == 1 || (padding > 0 && raw.length() % 4 != 0)) {
-                throw new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64");
-            }
+            Checks.arg(symbols % 4 != 1 && (padding == 0 || raw.length() % 4 == 0),
+                () -> "附件「" + item.name() + "」不是合法的 base64");
             for (int index = 0; index < symbols; index++) {
                 char ch = raw.charAt(index);
                 if (!(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '+'
@@ -210,17 +198,12 @@ public class AttachmentService {
                 }
             }
             long bytes = symbols * 6L / 8L;
-            if (bytes == 0) {
-                throw new IllegalArgumentException("附件「" + item.name() + "」是空文件，无法添加");
-            }
-            if (bytes > limits.maxFileBytes()) {
-                throw new IllegalArgumentException(
-                    "附件「" + item.name() + "」超过单文件上限（" + humanBytes(limits.maxFileBytes()) + "）");
-            }
+            Checks.arg(bytes > 0, () -> "附件「" + item.name() + "」是空文件，无法添加");
+            Checks.arg(bytes <= limits.maxFileBytes(),
+                () -> "附件「" + item.name() + "」超过单文件上限（" + humanBytes(limits.maxFileBytes()) + "）");
             total += bytes;
-            if (total > limits.maxTotalBytes()) {
-                throw new IllegalArgumentException("附件总大小超过单条消息上限（" + humanBytes(limits.maxTotalBytes()) + "）");
-            }
+            Checks.arg(total <= limits.maxTotalBytes(),
+                () -> "附件总大小超过单条消息上限（" + humanBytes(limits.maxTotalBytes()) + "）");
             encoded.add(new EncodedAttachment(item, raw));
         }
         return encoded;
@@ -242,23 +225,18 @@ public class AttachmentService {
     public Path resolveImage(String sessionId, String fileName) {
         Path file = resolveAttachment(sessionId, fileName);
         String lower = fileName.toLowerCase(Locale.ROOT);
-        if (!(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif")
-            || lower.endsWith(".webp"))) {
-            throw new IllegalArgumentException("attachment is not an image");
-        }
+        Checks.arg(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".gif")
+            || lower.endsWith(".webp"), "attachment is not an image");
         return file;
     }
 
     public Path resolveAttachment(String sessionId, String fileName) {
-        if (sessionId == null || fileName == null || !fileName.matches("[a-fA-F0-9-]{36}-.+")) {
-            throw new IllegalArgumentException("invalid attachment reference");
-        }
+        Checks.arg(sessionId != null && fileName != null && fileName.matches("[a-fA-F0-9-]{36}-.+"),
+            "invalid attachment reference");
         Path sessionDir = root.resolve(safeName(sessionId, 80)).normalize();
         Path file = sessionDir.resolve(fileName).normalize();
-        if (!file.getParent().equals(sessionDir) || !Files.isDirectory(sessionDir, LinkOption.NOFOLLOW_LINKS)
-            || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-            throw new IllegalArgumentException("attachment not found");
-        }
+        Checks.arg(file.getParent().equals(sessionDir) && Files.isDirectory(sessionDir, LinkOption.NOFOLLOW_LINKS)
+            && Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), "attachment not found");
         return file;
     }
 

@@ -27,6 +27,8 @@ import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.store.PilotDataDir;
 
@@ -85,26 +87,20 @@ public class GitWorktrees {
     public Created create(Path workspace, String branch, CreateOptions options) {
         CreateOptions opts = options == null ? CreateOptions.DEFAULT : options;
         Path root = toplevel(workspace);
-        String selected = branch == null ? "" : branch.strip();
+        String selected = Copies.trimmed(branch);
         boolean fromCurrentHead = selected.isEmpty() || "HEAD".equals(selected);
-        if (selected.startsWith("-") || (!selected.isEmpty() && !selected.equals("HEAD")
-            && git(root, "check-ref-format", "--branch", selected).exit != 0)) {
-            throw new IllegalArgumentException("分支名无效：" + selected);
-        }
+        Checks.arg(!selected.startsWith("-") && (selected.isEmpty() || selected.equals("HEAD")
+            || git(root, "check-ref-format", "--branch", selected).exit == 0), "分支名无效：" + selected);
         if (selected.isEmpty()) {
             Exec current = git(root, "rev-parse", "--abbrev-ref", "HEAD");
-            if (current.exit != 0) {
-                throw new IllegalArgumentException("读不到当前分支（仓库可能尚无提交）：" + current.output.strip());
-            }
+            Checks.arg(current.exit == 0, () -> "读不到当前分支（仓库可能尚无提交）：" + current.output.strip());
             selected = current.output.strip();
             if ("HEAD".equals(selected)) {
                 selected = "HEAD";
             }
         }
         Exec commit = git(root, "rev-parse", "--verify", selected + "^{commit}");
-        if (commit.exit != 0) {
-            throw new IllegalArgumentException("分支或提交不存在：" + selected);
-        }
+        Checks.arg(commit.exit == 0, "分支或提交不存在：" + selected);
         String baseCommit = commit.output.strip();
         String id = "wt_" + UUID.randomUUID().toString().substring(0, 8);
         String worktreeBranch = "pilot/" + id;
@@ -152,9 +148,7 @@ public class GitWorktrees {
             return null;
         }
         Exec applied = command(destination, Map.of(), dirtyDiff, "apply", "--binary", "--whitespace=nowarn");
-        if (applied.exit != 0) {
-            throw new IllegalArgumentException("带入当前未提交改动失败：" + applied.output.strip());
-        }
+        Checks.arg(applied.exit == 0, () -> "带入当前未提交改动失败：" + applied.output.strip());
         checked(git(destination, "add", "--all", "--", "."));
         checked(git(destination, "-c", "user.name=Pilot", "-c", "user.email=pilot@local", "commit", "--no-verify", "-m",
             "pilot: worktree baseline from uncommitted changes"));
@@ -242,13 +236,11 @@ public class GitWorktrees {
             List<Meta> result = new ArrayList<>();
             for (Path file : files.filter(item -> item.getFileName().toString().matches("wt_[a-f0-9]{8}\\.properties"))
                 .sorted().toList()) {
-                if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
-                    throw new IOException("worktree 登记不可读取：" + file);
-                }
+                Checks.that(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS),
+                    () -> new IOException("worktree 登记不可读取：" + file));
                 Meta meta = load(file);
-                if (meta == null || !file.getFileName().toString().equals(meta.id() + ".properties")) {
-                    throw new IOException("worktree 登记无效：" + file);
-                }
+                Checks.that(meta != null && file.getFileName().toString().equals(meta.id() + ".properties"),
+                    () -> new IOException("worktree 登记无效：" + file));
                 result.add(meta);
             }
             return List.copyOf(result);
@@ -256,9 +248,7 @@ public class GitWorktrees {
     }
 
     public void restoreRegistration(Meta meta) {
-        if (!meta.id().matches("wt_[a-f0-9]{8}")) {
-            throw new IllegalArgumentException("worktree 登记标识无效");
-        }
+        Checks.arg(meta.id().matches("wt_[a-f0-9]{8}"), "worktree 登记标识无效");
         store(meta);
     }
 
@@ -298,33 +288,26 @@ public class GitWorktrees {
         List<String> conflictedFiles = List.of();
         Patch patch;
         try {
-            if (registry != null && (!registry.lockWorkspace(operation, Path.of(meta.path))
-                || !registry.lockWorkspace(operation, Path.of(meta.base), opts.parentRunId()))) {
-                throw new IllegalStateException("执行目录或原目录仍有任务运行，请等待结束后交回");
-            }
-            if (commands != null && (commands.hasRunningInWorkspace(Path.of(meta.path))
-                || commands.hasRunningInWorkspace(Path.of(meta.base)))) {
-                throw new IllegalStateException("执行目录或原目录仍有后台命令运行，请结束后交回");
-            }
+            Checks.state(
+                registry == null || (registry.lockWorkspace(operation, Path.of(meta.path))
+                    && registry.lockWorkspace(operation, Path.of(meta.base), opts.parentRunId())),
+                "执行目录或原目录仍有任务运行，请等待结束后交回");
+            Checks.state(commands == null || (!commands.hasRunningInWorkspace(Path.of(meta.path))
+                && !commands.hasRunningInWorkspace(Path.of(meta.base))), "执行目录或原目录仍有后台命令运行，请结束后交回");
             patch = patch(worktree);
-            if (opts.expectedRevision() != null && !opts.expectedRevision().equals(patch.revision)) {
-                throw new IllegalStateException("预览后文件已变化，请重新预览再交回");
-            }
+            Checks.state(opts.expectedRevision() == null || opts.expectedRevision().equals(patch.revision),
+                "预览后文件已变化，请重新预览再交回");
             if (!patch.diff.isBlank()) {
                 Path basePath = Path.of(meta.base);
                 if (patch.conflict.isBlank()) {
                     Exec applied = command(basePath, Map.of(), patch.diff, "apply", "--binary", "--whitespace=nowarn");
-                    if (applied.exit != 0) {
-                        throw new IllegalArgumentException("交回失败，请检查原目录：" + applied.output.strip());
-                    }
+                    Checks.arg(applied.exit == 0, () -> "交回失败，请检查原目录：" + applied.output.strip());
                 } else if (!opts.threeWay()) {
                     throw new IllegalArgumentException(patch.conflict);
                 } else {
                     List<String> existingUnmerged = unmergedFiles(basePath, Map.of());
-                    if (!existingUnmerged.isEmpty()) {
-                        throw new IllegalArgumentException(
-                            "原目录存在未解决的合并冲突（" + String.join("、", existingUnmerged) + "），请先处理后再交回");
-                    }
+                    Checks.arg(existingUnmerged.isEmpty(),
+                        () -> "原目录存在未解决的合并冲突（" + String.join("、", existingUnmerged) + "），请先处理后再交回");
                     Map<Path, byte[]> backup = snapshotTargets(basePath, patch.files);
                     ThreeWayOutcome outcome = applyThreeWayWithTempIndex(basePath, patch.diff, patch.files);
                     mergedThreeWay = true;
@@ -453,9 +436,8 @@ public class GitWorktrees {
             checked(command(copy, env, null, "read-tree", meta.commit));
             checked(command(copy, env, null, "add", "--all", "--", "."));
             String modes = checked(command(copy, env, null, "diff", "--cached", "--raw", meta.commit, "--"));
-            if (Pattern.compile("(?m)^:(?:160000 [0-9]{6}|[0-9]{6} 160000) ").matcher(modes).find()) {
-                throw new IllegalArgumentException("交回涉及子模块，请在 Git 中手动处理");
-            }
+            Checks.arg(!Pattern.compile("(?m)^:(?:160000 [0-9]{6}|[0-9]{6} 160000) ").matcher(modes).find(),
+                "交回涉及子模块，请在 Git 中手动处理");
             String diff =
                 checked(command(copy, env, null, "diff", "--cached", "--binary", "--full-index", meta.commit, "--"));
             String names =
@@ -466,19 +448,13 @@ public class GitWorktrees {
             digest.update(checked(git(base, "rev-parse", "HEAD")).getBytes(StandardCharsets.UTF_8));
             for (String name : files) {
                 Path destination = base.resolve(name).normalize();
-                if (!destination.startsWith(base.normalize())) {
-                    throw new IllegalArgumentException("拒绝越界路径：" + name);
-                }
+                Checks.arg(destination.startsWith(base.normalize()), () -> "拒绝越界路径：" + name);
                 Path parent = destination;
                 while (parent != null && parent.startsWith(base)) {
-                    if (Files.isSymbolicLink(parent)) {
-                        throw new IllegalArgumentException("交回涉及符号链接，请手动处理：" + name);
-                    }
+                    Checks.arg(!Files.isSymbolicLink(parent), () -> "交回涉及符号链接，请手动处理：" + name);
                     parent = parent.getParent();
                 }
-                if (Files.isSymbolicLink(copy.resolve(name))) {
-                    throw new IllegalArgumentException("交回涉及符号链接，请手动处理：" + name);
-                }
+                Checks.arg(!Files.isSymbolicLink(copy.resolve(name)), () -> "交回涉及符号链接，请手动处理：" + name);
                 digest.update(name.getBytes(StandardCharsets.UTF_8));
                 digest.update((byte)0);
                 if (Files.isRegularFile(destination)) {
@@ -506,9 +482,7 @@ public class GitWorktrees {
     }
 
     private static String checked(Exec result) {
-        if (result.exit != 0) {
-            throw new IllegalArgumentException("Git 操作失败：" + result.output.strip());
-        }
+        Checks.arg(result.exit == 0, () -> "Git 操作失败：" + result.output.strip());
         return result.output;
     }
 
@@ -522,12 +496,8 @@ public class GitWorktrees {
         Path target = Path.of(meta.path);
         String operation = "remove_wt_" + UUID.randomUUID();
         try {
-            if (registry != null && !registry.lockWorkspace(operation, target)) {
-                throw new IllegalStateException("worktree 目录仍有任务运行，请先停止后再删除");
-            }
-            if (commands != null && commands.hasRunningInWorkspace(target)) {
-                throw new IllegalStateException("worktree 目录仍有后台命令运行，请先停止后再删除");
-            }
+            Checks.state(registry == null || registry.lockWorkspace(operation, target), "worktree 目录仍有任务运行，请先停止后再删除");
+            Checks.state(commands == null || !commands.hasRunningInWorkspace(target), "worktree 目录仍有后台命令运行，请先停止后再删除");
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
                 Exec removed = git(base, "worktree", "remove", "--force", meta.path);
                 if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
@@ -743,9 +713,7 @@ public class GitWorktrees {
 
     private static Path toplevel(Path workspace) {
         Exec exec = git(workspace.toAbsolutePath().normalize(), "rev-parse", "--show-toplevel");
-        if (exec.exit != 0) {
-            throw new IllegalArgumentException("当前目录不是 git 仓库");
-        }
+        Checks.arg(exec.exit == 0, "当前目录不是 git 仓库");
         return Path.of(exec.output.strip());
     }
 
@@ -832,8 +800,8 @@ public class GitWorktrees {
     public record Handoff(String base, int files, String note, boolean threeWay, List<String> conflictedFiles,
         String worktreeBranch, boolean cleaned) {
         public Handoff {
-            conflictedFiles = conflictedFiles == null ? List.of() : List.copyOf(conflictedFiles);
-            worktreeBranch = worktreeBranch == null ? "" : worktreeBranch;
+            conflictedFiles = Copies.list(conflictedFiles);
+            worktreeBranch = Copies.text(worktreeBranch);
         }
 
         public Handoff(String base, int files, String note) {

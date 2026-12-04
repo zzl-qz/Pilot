@@ -22,6 +22,7 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.skill.SkillService;
 import com.pilot.server.store.AutomationStore;
 import com.pilot.server.tool.WorkspaceToolFactory;
@@ -80,14 +81,11 @@ public class SkillDraftService {
         String evidence) {
         requireEnabled();
         Path workspace = workspace(sessionId);
-        if (name == null || !name.matches("[a-z][a-z0-9-]{0,63}")
-            || name.matches("con|prn|aux|nul|com[1-9]|lpt[1-9]")) {
-            throw new IllegalArgumentException("技能名称须为 1–64 位小写字母、数字或连字符，并以字母开头");
-        }
+        Checks.arg(
+            name != null && name.matches("[a-z][a-z0-9-]{0,63}") && !name.matches("con|prn|aux|nul|com[1-9]|lpt[1-9]"),
+            "技能名称须为 1–64 位小写字母、数字或连字符，并以字母开头");
         String detail = WorkProductService.required(description, "适用场景", MAX_DESCRIPTION_CHARS);
-        if (detail.contains("\n") || detail.contains("\r")) {
-            throw new IllegalArgumentException("适用场景必须写在一行中");
-        }
+        Checks.arg(!detail.contains("\n") && !detail.contains("\r"), "适用场景必须写在一行中");
         String steps = WorkProductService.required(body, "技能步骤", MAX_BODY_CHARS);
         String proof = WorkProductService.required(evidence, "经验依据", MAX_EVIDENCE_CHARS);
         String content = content(name, detail, steps);
@@ -119,11 +117,9 @@ public class SkillDraftService {
 
     public synchronized Draft get(String sessionId, String id) {
         requireSession(sessionId);
-        Draft draft = store.get(KIND, id).map(row -> mapper.readValue(row.payload(), Draft.class))
-            .orElseThrow(() -> new NoSuchElementException("技能草稿不存在"));
-        if (!draft.sessionId().equals(sessionId)) {
-            throw new NoSuchElementException("技能草稿不属于当前对话");
-        }
+        Draft draft =
+            Checks.found(store.get(KIND, id).map(row -> mapper.readValue(row.payload(), Draft.class)), "技能草稿不存在");
+        Checks.that(draft.sessionId().equals(sessionId), () -> new NoSuchElementException("技能草稿不属于当前对话"));
         return recover(draft);
     }
 
@@ -140,25 +136,18 @@ public class SkillDraftService {
     public synchronized Draft decide(String sessionId, String id, long version, String action) {
         requireEnabled();
         Draft draft = get(sessionId, id);
-        if (draft.version() != version) {
-            throw new IllegalStateException("草稿状态已变化，请刷新后核对");
-        }
+        Checks.state(draft.version() == version, "草稿状态已变化，请刷新后核对");
         Action decision = Action.parse(action);
         if (decision == Action.REJECT) {
-            if (!WireEnum.in(draft.status(), SkillDraftStatus.PENDING, SkillDraftStatus.CONFLICT)) {
-                throw new IllegalStateException("当前草稿不能拒绝");
-            }
+            Checks.state(WireEnum.in(draft.status(), SkillDraftStatus.PENDING, SkillDraftStatus.CONFLICT), "当前草稿不能拒绝");
             return save(draft, SkillDraftStatus.REJECTED);
         }
         boolean approve = decision == Action.APPROVE;
-        if (!(approve ? SkillDraftStatus.PENDING : SkillDraftStatus.APPROVED).is(draft.status())) {
-            throw new IllegalStateException(approve ? "只能接受待审核草稿" : "只能撤回已接受的版本");
-        }
+        Checks.state((approve ? SkillDraftStatus.PENDING : SkillDraftStatus.APPROVED).is(draft.status()),
+            approve ? "只能接受待审核草稿" : "只能撤回已接受的版本");
         Path target = checkedTarget(draft);
         String expected = approve ? draft.baseHash() : draft.installedHash();
-        if (!hash(read(target)).equals(expected)) {
-            throw new IllegalStateException("技能文件已被其他操作修改，未覆盖；请重新生成草稿或核对当前文件");
-        }
+        Checks.state(hash(read(target)).equals(expected), "技能文件已被其他操作修改，未覆盖；请重新生成草稿或核对当前文件");
         Draft intent = save(draft, approve ? SkillDraftStatus.APPROVING : SkillDraftStatus.REVERTING);
         replace(Path.of(draft.workspace()), target,
             approve ? content(draft.name(), draft.description(), draft.body()) : draft.previousContent(), expected);
@@ -188,17 +177,13 @@ public class SkillDraftService {
 
     private Draft save(Draft draft, SkillDraftStatus status) {
         Draft next = draft.transition(status);
-        if (!store.put(KIND, draft.id(), draft.version(), mapper.writeValueAsString(next))) {
-            throw new IllegalStateException("草稿状态已变化，请刷新");
-        }
+        Checks.state(store.put(KIND, draft.id(), draft.version(), mapper.writeValueAsString(next)), "草稿状态已变化，请刷新");
         return next;
     }
 
     private Path checkedTarget(Draft draft) {
         Path current = workspace(draft.sessionId());
-        if (!current.toString().equals(draft.workspace())) {
-            throw new IllegalStateException("对话工作区已变化，不能把旧草稿应用到其他目录");
-        }
+        Checks.state(current.toString().equals(draft.workspace()), "对话工作区已变化，不能把旧草稿应用到其他目录");
         return target(current, draft.name());
     }
 
@@ -206,9 +191,7 @@ public class SkillDraftService {
         Path cursor = workspace;
         for (String part : List.of(".pilot", "skills", name, "SKILL.md")) {
             cursor = cursor.resolve(part);
-            if (Files.isSymbolicLink(cursor)) {
-                throw new IllegalStateException("技能目录或文件是符号链接，请先核对真实位置");
-            }
+            Checks.state(!Files.isSymbolicLink(cursor), "技能目录或文件是符号链接，请先核对真实位置");
         }
         return cursor;
     }
@@ -218,14 +201,11 @@ public class SkillDraftService {
             return null;
         }
         try {
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) || Files.size(file) > MAX_SKILL_BYTES) {
-                throw new IllegalStateException("现有技能不是普通文件或超过 128 KiB，不能覆盖");
-            }
+            Checks.state(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_SKILL_BYTES,
+                "现有技能不是普通文件或超过 128 KiB，不能覆盖");
             try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
                 byte[] bytes = input.readNBytes(MAX_SKILL_BYTES + 1);
-                if (bytes.length > MAX_SKILL_BYTES) {
-                    throw new IllegalStateException("技能文件过大，不能覆盖");
-                }
+                Checks.state(bytes.length <= MAX_SKILL_BYTES, "技能文件过大，不能覆盖");
                 return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
             }
         } catch (IOException e) {
@@ -238,9 +218,7 @@ public class SkillDraftService {
             Files.createDirectories(file.getParent());
             // 目录创建后再检查一次，避免普通并发编辑被当作当前批准的版本。
             target(workspace, file.getParent().getFileName().toString());
-            if (!hash(read(file)).equals(expected)) {
-                throw new IllegalStateException("技能文件已变化，操作未执行");
-            }
+            Checks.state(hash(read(file)).equals(expected), "技能文件已变化，操作未执行");
             if (content == null) {
                 Files.deleteIfExists(file);
                 try {
@@ -266,13 +244,11 @@ public class SkillDraftService {
     }
 
     private Session requireSession(String sessionId) {
-        return sessions.find(sessionId).orElseThrow(() -> new NoSuchElementException("对话不存在"));
+        return Checks.found(sessions.find(sessionId), "对话不存在");
     }
 
     private void requireEnabled() {
-        if (!skills.enabled()) {
-            throw new IllegalStateException("技能功能已关闭");
-        }
+        Checks.state(skills.enabled(), "技能功能已关闭");
     }
 
     static String content(String name, String description, String body) {
