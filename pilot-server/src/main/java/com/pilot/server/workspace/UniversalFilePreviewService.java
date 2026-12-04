@@ -51,6 +51,7 @@ import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.tool.office.OfficeSupport;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.browser.BrowserRuntime;
 
 /**
@@ -132,14 +133,11 @@ public final class UniversalFilePreviewService {
     }
 
     public static ResponseEntity<Resource> rawResponse(Path file, boolean download) {
-        if (!Files.isRegularFile(file)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + file.getFileName());
-        }
+        ApiCheck.arg(Files.isRegularFile(file), () -> "不是文件: " + file.getFileName());
         try {
             long size = Files.size(file);
-            if (!download && size > MAX_RAW_BYTES) {
-                throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "文件超过 200 MB，请改用下载或系统默认应用打开");
-            }
+            ApiCheck.rejectIf(!download && size > MAX_RAW_BYTES, HttpStatus.PAYLOAD_TOO_LARGE,
+                "文件超过 200 MB，请改用下载或系统默认应用打开");
             PreviewMeta meta = classify(file);
             String contentType = download ? MediaType.APPLICATION_OCTET_STREAM_VALUE : meta.mimeType();
             boolean inline = !download && isSafeInline(meta.mimeType());

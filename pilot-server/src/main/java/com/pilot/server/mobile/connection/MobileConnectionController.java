@@ -13,6 +13,8 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.kit.util.Checks;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.security.AccessControl;
 
 import tools.jackson.databind.JsonNode;
@@ -44,28 +46,19 @@ public class MobileConnectionController {
 
     @PostMapping("/revoke")
     public ResponseEntity<JsonNode> revoke(HttpServletRequest request, @RequestBody JsonNode body) {
-        if (!body.path("id").asText("").matches("[A-Za-z0-9_-]{20,128}")) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "设备标识无效");
-        }
+        ApiCheck.arg(body.path("id").asText("").matches("[A-Za-z0-9_-]{20,128}"), "设备标识无效");
         return call(request, "revoke", body);
     }
 
     private ResponseEntity<JsonNode> call(HttpServletRequest request, String operation, JsonNode body) {
-        if (!AccessControl.isLoopback(request.getRemoteAddr())) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请在运行 Pilot 的电脑上管理配对设备");
-        }
+        ApiCheck.require(AccessControl.isLoopback(request.getRemoteAddr()), HttpStatus.FORBIDDEN,
+            "请在运行 Pilot 的电脑上管理配对设备");
         String origin = request.getHeader("Origin");
         try {
             URI host = URI.create(request.getRequestURL().toString());
-            if (!"localhost".equals(host.getHost()) && !AccessControl.isLoopback(host.getHost())) {
-                throw new IllegalArgumentException("host");
-            }
-            if (origin != null && !origin.equals(host.getScheme() + "://" + host.getRawAuthority())) {
-                throw new IllegalArgumentException("origin");
-            }
-            if ("cross-site".equals(request.getHeader("Sec-Fetch-Site"))) {
-                throw new IllegalArgumentException("site");
-            }
+            Checks.arg("localhost".equals(host.getHost()) || AccessControl.isLoopback(host.getHost()), "host");
+            Checks.arg(origin == null || origin.equals(host.getScheme() + "://" + host.getRawAuthority()), "origin");
+            Checks.arg(!"cross-site".equals(request.getHeader("Sec-Fetch-Site")), "site");
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请从 Pilot 工作台管理设备");
         }

@@ -17,6 +17,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.permission.PermissionRules;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.workspace.WorkspaceService;
 
 /**
@@ -54,9 +55,7 @@ public class PermissionRulesController {
 
     @PutMapping
     public RulesResponse update(@RequestBody(required = false) RulesRequest request) {
-        if (request == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空");
-        }
+        ApiCheck.body(request);
         Path workspace;
         try {
             workspace = workspaces.requireDirectory(request.workspace());
@@ -76,9 +75,7 @@ public class PermissionRulesController {
     /** 原子追加单条受信任放行规则，供审批卡片「批准并记住允许规则」调用，避免并发覆盖。 */
     @PostMapping("/allow")
     public RulesResponse appendAllow(@RequestBody(required = false) AppendAllowRequest request) {
-        if (request == null || request.rule() == null || request.rule().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "规则不能为空");
-        }
+        ApiCheck.arg(request != null && request.rule() != null && !request.rule().isBlank(), "规则不能为空");
         Path workspace;
         try {
             workspace = workspaces.requireDirectory(request.workspace());

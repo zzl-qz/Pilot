@@ -2,17 +2,16 @@ package com.pilot.server.permission;
 
 import java.util.List;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
+import com.pilot.server.api.ApiCheck;
 
 import lombok.RequiredArgsConstructor;
 
@@ -26,14 +25,9 @@ public class ApprovalController {
     @PostMapping("/{callId}")
     public ApprovalResponse resolve(@PathVariable String callId,
         @RequestBody(required = false) ApprovalRequest request) {
-        if (request == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "body with approved=true/false is required");
-        }
-        boolean accepted = approvals.resolve(callId, request.approved(), request.reason());
-        if (!accepted) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND,
-                "no pending approval for callId " + callId + "（可能已超时或已处理）");
-        }
+        ApiCheck.arg(request != null, "body with approved=true/false is required");
+        ApiCheck.notFoundIf(!approvals.resolve(callId, request.approved(), request.reason()),
+            () -> "no pending approval for callId " + callId + "（可能已超时或已处理）");
         return new ApprovalResponse(callId, request.approved(), true);
     }
 

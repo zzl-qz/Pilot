@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.memory.MemoryStore;
+import com.pilot.kit.util.Checks;
 
 import lombok.RequiredArgsConstructor;
 
@@ -56,18 +57,14 @@ public class MemoryController {
 
     @PostMapping("/entries")
     public MemoryStore.Entry create(@RequestBody(required = false) EntryRequest request) {
-        if (request == null) {
-            throw new IllegalArgumentException("请求体不能为空");
-        }
+        Checks.notNull(request, "请求体不能为空");
         return memories.createEntry(request.workspace(), request.scope(), request.type(), request.title(),
             request.note(), request.why());
     }
 
     @PutMapping("/entries/{slug}")
     public MemoryStore.Entry update(@PathVariable String slug, @RequestBody(required = false) EntryRequest request) {
-        if (request == null) {
-            throw new IllegalArgumentException("请求体不能为空");
-        }
+        Checks.notNull(request, "请求体不能为空");
         return memories.updateEntry(request.workspace(), request.scope(), slug, request.type(), request.title(),
             request.note(), request.why());
     }

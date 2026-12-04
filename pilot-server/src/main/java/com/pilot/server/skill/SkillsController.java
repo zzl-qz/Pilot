@@ -3,7 +3,6 @@ package com.pilot.server.skill;
 import java.util.List;
 import java.util.Locale;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -11,12 +10,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.skill.SkillManifest;
 import com.pilot.core.skill.SkillProblem;
 import com.pilot.core.skill.SkillSource;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -88,17 +87,10 @@ public class SkillsController {
      */
     @PostMapping("/install")
     public ResponseEntity<InstallResponse> install(@RequestBody(required = false) InstallRequest request) {
-        if (request == null || request.skills() == null || request.skills().isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择要安装的技能");
-        }
-        boolean project;
-        if ("project".equals(request.target())) {
-            project = true;
-        } else if ("user".equals(request.target())) {
-            project = false;
-        } else {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "target 只能是 project 或 user");
-        }
+        ApiCheck.arg(request != null && request.skills() != null && !request.skills().isEmpty(), "请选择要安装的技能");
+        ApiCheck.arg("project".equals(request.target()) || "user".equals(request.target()),
+            "target 只能是 project 或 user");
+        boolean project = "project".equals(request.target());
         var result = installer.install(request.token(), request.skills(), project,
             SessionLookup.workspaceOrNull(sessions, request.sessionId()), Boolean.TRUE.equals(request.overwrite()));
         return ResponseEntity.ok(new InstallResponse(result.results().stream()

@@ -17,6 +17,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -39,10 +40,8 @@ public class BranchController {
     public BranchResponse create(@PathVariable String id, @RequestBody BranchRequest request) {
         Session session = SessionLookup.require(sessions, id);
         String name = request == null ? null : request.name();
-        if (name == null || name.isBlank() || name.length() > 200 || name.startsWith("-")
-            || name.chars().anyMatch(Character::isISOControl)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "invalid branch name");
-        }
+        ApiCheck.arg(name != null && !name.isBlank() && name.length() <= 200 && !name.startsWith("-")
+            && name.chars().noneMatch(Character::isISOControl), "invalid branch name");
         String workspace =
             session.workspace() == null || session.workspace().isBlank() ? properties.workspace() : session.workspace();
         Path root = Path.of(workspace).toAbsolutePath().normalize();
@@ -51,20 +50,15 @@ public class BranchController {
             runs.claimRun(id).orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "请先等待当前运行结束再创建分支"));
         try {
             for (Session other : sessions.list()) {
-                if (!other.id().equals(id) && root.toString().equals(other.workspace())
-                    && runs.activeRun(other.id()).isPresent()) {
-                    throw new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有其他对话正在运行");
-                }
+                ApiCheck.conflictIf(!other.id().equals(id) && root.toString().equals(other.workspace())
+                    && runs.activeRun(other.id()).isPresent(), "同一工作区有其他对话正在运行");
             }
-            if (!runs.lockWorkspace(slot, root)) {
-                throw new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试");
-            }
+            ApiCheck.state(runs.lockWorkspace(slot, root), "同一工作区有任务正在运行或回退，请稍后重试");
             var result = ProcessSupport.captureUtf8(new ProcessBuilder(command), GIT_TIMEOUT, MAX_GIT_OUTPUT_BYTES);
-            if (result.exitCode() != 0) {
+            ApiCheck.state(result.exitCode() == 0, () -> {
                 String message = result.output().strip();
-                throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    message.isBlank() ? "unable to create branch" : message);
-            }
+                return message.isBlank() ? "unable to create branch" : message;
+            });
             return new BranchResponse(name, root.toString());
         } catch (TimeoutException e) {
             throw new ResponseStatusException(HttpStatus.GATEWAY_TIMEOUT, "git branch creation timed out", e);
