@@ -23,7 +23,6 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlockKind;
@@ -33,6 +32,8 @@ import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.session.EventStreamLimits;
 import com.pilot.core.session.EventSubscription;
 import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.session.events.AsyncEventStream;
 import com.pilot.server.session.events.SseStreamTransport;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -81,15 +82,9 @@ public class SessionHistoryController {
         @RequestParam(name = "includeRunChanges", defaultValue = "false") boolean includeRunChanges) {
         SessionLookup.require(sessions, id);
         int cursorParams = (before != null ? 1 : 0) + (after != null ? 1 : 0) + (around != null ? 1 : 0);
-        if (cursorParams > 1) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "before、after 和 around 不能同时使用");
-        }
-        if (around != null && around < 1) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "around 必须大于等于 1");
-        }
-        if (around != null && around == Long.MAX_VALUE) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "around 超出有效范围");
-        }
+        ApiCheck.arg(cursorParams <= 1, "before、after 和 around 不能同时使用");
+        ApiCheck.badRequestIf(around != null && around < 1, "around 必须大于等于 1");
+        ApiCheck.badRequestIf(around != null && around == Long.MAX_VALUE, "around 超出有效范围");
         int capped = Math.max(1, Math.min(limit, 500));
         long revision = sessions.historyRevision(id);
         List<EventEnvelope> page;
@@ -139,9 +134,7 @@ public class SessionHistoryController {
         List<?> responseEvents = compactTools ? page.stream().map(this::compactToolEvent).toList() : page;
         Map<String, ChangeService.RunChangeReport> runChanges =
             includeRunChanges ? collectRunChangeSummaries(page) : null;
-        if (revision != sessions.historyRevision(id)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "会话历史已变化，请重新加载");
-        }
+        ApiCheck.state(revision == sessions.historyRevision(id), "会话历史已变化，请重新加载");
         return new HistoryResponse(responseEvents, hasMore, hasNewer, total, revision, runChanges);
     }
 
@@ -255,20 +248,13 @@ public class SessionHistoryController {
     public Map<String, Object> referencedEvent(@PathVariable String id, @PathVariable long sequence,
         @RequestParam long revision) {
         SessionLookup.require(sessions, id);
-        if (sessions.historyRevision(id) != revision) {
-            throw new SessionService.HistoryChangedException();
-        }
+        Checks.that(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
         var page = sessions.replayPage(id, sequence - 1, sequence, 1);
-        if (page.isEmpty() || page.getFirst().sequence() != sequence) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "事件已不存在");
-        }
+        ApiCheck.notFoundIf(page.isEmpty() || page.getFirst().sequence() != sequence, "事件已不存在");
         var event = page.getFirst();
-        if (objectMapper.writeValueAsBytes(event).length > 8 * 1024 * 1024) {
-            throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "单条事件超过 8 MiB，请检查事件数据");
-        }
-        if (sessions.historyRevision(id) != revision) {
-            throw new SessionService.HistoryChangedException();
-        }
+        ApiCheck.rejectIf(objectMapper.writeValueAsBytes(event).length > 8 * 1024 * 1024, HttpStatus.PAYLOAD_TOO_LARGE,
+            "单条事件超过 8 MiB，请检查事件数据");
+        Checks.that(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
         return Map.of("event", event, "historyRevision", revision);
     }
 
@@ -307,21 +293,13 @@ public class SessionHistoryController {
         }
         sendControl(stream, "stream.ready", id, Map.of("historyRevision", revision));
         try {
-            var handle = sessions.subscribe(id, cursor, revision, envelope -> {
-                if (!stream.send(envelope.type(), Long.toString(envelope.sequence()),
-                    objectMapper.writeValueAsString(envelope))) {
-                    throw new IllegalStateException("事件流已关闭");
-                }
-            }, reference -> {
-                if (!sendControl(stream, "stream.event", id,
-                    Map.of("sequence", reference.sequence(), "historyRevision", revision))) {
-                    throw new IllegalStateException("事件流已关闭");
-                }
-            }, snapshot -> {
-                if (!sendControl(stream, "stream.preview", id, snapshot)) {
-                    throw new IllegalStateException("事件流已关闭");
-                }
-            }, () -> registered.thenRun(finish));
+            var handle = sessions.subscribe(id, cursor, revision,
+                envelope -> Checks.state(stream.send(envelope.type(), Long.toString(envelope.sequence()),
+                    objectMapper.writeValueAsString(envelope)), "事件流已关闭"),
+                reference -> Checks.state(sendControl(stream, "stream.event", id,
+                    Map.of("sequence", reference.sequence(), "historyRevision", revision)), "事件流已关闭"),
+                snapshot -> Checks.state(sendControl(stream, "stream.preview", id, snapshot), "事件流已关闭"),
+                () -> registered.thenRun(finish));
             subscription.set(handle);
             registered.complete(null);
             if (stream.isClosed()) {

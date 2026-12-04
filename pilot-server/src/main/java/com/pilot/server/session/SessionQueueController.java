@@ -2,7 +2,6 @@ package com.pilot.server.session;
 
 import java.util.List;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -12,9 +11,9 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
-import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -53,15 +52,13 @@ public class SessionQueueController {
     public QueueResponse editQueued(@PathVariable String id, @PathVariable int index,
         @RequestBody(required = false) QueueEditRequest request) {
         SessionLookup.require(sessions, id);
-        if (request == null || request.content() == null || request.content().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "content must not be blank");
-        }
+        ApiCheck.arg(request != null && request.content() != null && !request.content().isBlank(),
+            "content must not be blank");
         SessionController.requireContentWithinLimit(request.content());
         RunStarter.QueueRequirements requirements = request.constraints() == null && request.acceptance() == null ? null
             : new RunStarter.QueueRequirements(request.constraints(), request.acceptance());
-        if (!runStarter.editQueued(id, index, request.content(), requirements, request.revision())) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试");
-        }
+        ApiCheck.notFoundIf(!runStarter.editQueued(id, index, request.content(), requirements, request.revision()),
+            "队列已变化或消息不存在，请刷新后重试");
         return queueResponse(id);
     }
 
@@ -69,9 +66,7 @@ public class SessionQueueController {
     @PostMapping("/{id}/queue/{index}/up")
     public QueueResponse moveQueuedUp(@PathVariable String id, @PathVariable int index) {
         SessionLookup.require(sessions, id);
-        if (!runStarter.moveQueuedUp(id, index)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "这一句已经在最前面，或已经不在队列里");
-        }
+        ApiCheck.notFoundIf(!runStarter.moveQueuedUp(id, index), "这一句已经在最前面，或已经不在队列里");
         return queueResponse(id);
     }
 
@@ -80,9 +75,7 @@ public class SessionQueueController {
     public QueueResponse moveQueued(@PathVariable String id, @PathVariable int index, @RequestParam int to,
         @RequestParam(required = false) String revision) {
         SessionLookup.require(sessions, id);
-        if (!runStarter.moveQueued(id, index, to, revision)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "位置无效，或这一句已经不在队列里");
-        }
+        ApiCheck.notFoundIf(!runStarter.moveQueued(id, index, to, revision), "位置无效，或这一句已经不在队列里");
         return queueResponse(id);
     }
 
@@ -90,9 +83,7 @@ public class SessionQueueController {
     public QueueResponse removeQueued(@PathVariable String id, @PathVariable int index,
         @RequestParam(required = false) String revision) {
         SessionLookup.require(sessions, id);
-        if (!runStarter.removeQueued(id, index, revision)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试");
-        }
+        ApiCheck.notFoundIf(!runStarter.removeQueued(id, index, revision), "队列已变化或消息不存在，请刷新后重试");
         return queueResponse(id);
     }
 
@@ -100,12 +91,9 @@ public class SessionQueueController {
     public QueueResponse steerQueued(@PathVariable String id, @PathVariable int index,
         @RequestBody QueueSteerRequest request) {
         SessionLookup.require(sessions, id);
-        if (request == null || request.runId() == null || request.revision() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少运行或队列版本，请刷新后重试");
-        }
-        if (!runStarter.steerQueued(id, request.runId(), index, request.revision())) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "任务或队列已变化，引导未发送，请查看最新队列");
-        }
+        ApiCheck.arg(request != null && request.runId() != null && request.revision() != null, "缺少运行或队列版本，请刷新后重试");
+        ApiCheck.state(runStarter.steerQueued(id, request.runId(), index, request.revision()),
+            "任务或队列已变化，引导未发送，请查看最新队列");
         return queueResponse(id);
     }
 

@@ -15,6 +15,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.server.api.ApiCheck;
+
 import lombok.RequiredArgsConstructor;
 
 /** 本地目录浏览：让用户在新建会话时选择工作区，而不是依赖服务端固定的 workspace。 */
@@ -57,10 +59,8 @@ public class WorkspaceController {
 
     @PostMapping("/file/open")
     public UniversalFilePreviewService.OpenResult open(@RequestBody WorkspaceOpenRequest request) {
-        if (request == null || request.root() == null || request.root().isBlank() || request.path() == null
-            || request.path().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少工作区或文件路径");
-        }
+        ApiCheck.arg(request != null && request.root() != null && !request.root().isBlank() && request.path() != null
+            && !request.path().isBlank(), "缺少工作区或文件路径");
         return SessionFilesController.openWorkspace(safeWorkspace(request.root(), request.path()), request.path(),
             request.mode());
     }

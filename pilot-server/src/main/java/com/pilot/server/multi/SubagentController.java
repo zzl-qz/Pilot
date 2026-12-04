@@ -14,6 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -38,8 +39,7 @@ public class SubagentController {
     @GetMapping("/{agentId}")
     public SubagentService.SubagentDetail detail(@PathVariable String id, @PathVariable String agentId) {
         SessionLookup.require(sessions, id);
-        return subagents.detail(id, agentId)
-            .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有找到子代理：" + agentId));
+        return ApiCheck.found(subagents.detail(id, agentId), () -> "没有找到子代理：" + agentId);
     }
 
     @PostMapping("/{agentId}/cancel")
@@ -47,9 +47,7 @@ public class SubagentController {
         @RequestParam(value = "discardWorktree", defaultValue = "false") boolean discardWorktree) {
         SessionLookup.require(sessions, id);
         String message = subagents.closeAgent(id, agentId, discardWorktree).text();
-        if (message.startsWith("ERROR:")) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, message.substring("ERROR:".length()).strip());
-        }
+        ApiCheck.notFoundIf(message.startsWith("ERROR:"), () -> message.substring("ERROR:".length()).strip());
         SubagentService.SubagentSummary summary =
             subagents.detail(id, agentId).map(SubagentService.SubagentDetail::agent).orElse(null);
         return new CancelResponse(agentId, message, summary);

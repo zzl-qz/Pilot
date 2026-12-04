@@ -37,6 +37,7 @@ import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.api.ApiErrors;
 import com.pilot.server.session.lookup.SessionLookup;
 
@@ -76,9 +77,7 @@ public class SessionFilesController {
         PathValidator paths = new PathValidator(workspace);
         Path root = paths.root();
         Path directory = path == null || path.isBlank() ? root : paths.resolve(path);
-        if (!Files.isDirectory(directory)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是目录: " + path);
-        }
+        ApiCheck.arg(Files.isDirectory(directory), () -> "不是目录: " + path);
 
         List<Entry> entries = new ArrayList<>();
         boolean truncated = false;
@@ -181,9 +180,7 @@ public class SessionFilesController {
     /** 使用本机默认应用打开工作区文件或在系统文件夹中定位（跨 Windows/macOS/Linux）。 */
     @PostMapping("/{id}/file/open")
     public UniversalFilePreviewService.OpenResult open(@PathVariable String id, @RequestBody OpenFileRequest request) {
-        if (request == null || request.path() == null || request.path().isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少文件路径");
-        }
+        ApiCheck.arg(request != null && request.path() != null && !request.path().isBlank(), "缺少文件路径");
         Path root = paths(id).root();
         workspaceService.requireSafeWorkspaceFile(root, request.path());
         return openWorkspace(root, request.path(), request.mode());
@@ -205,12 +202,8 @@ public class SessionFilesController {
         Path root = paths(id).root();
         workspaceService.requireSafeWorkspaceFile(root, path);
         Path file = paths(id).resolve(path);
-        if (!Files.isRegularFile(file)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + path);
-        }
-        if (Files.size(file) > 5L * 1024 * 1024) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "图片超过 5 MB，无法预览");
-        }
+        ApiCheck.arg(Files.isRegularFile(file), () -> "不是文件: " + path);
+        ApiCheck.arg(Files.size(file) <= 5L * 1024 * 1024, "图片超过 5 MB，无法预览");
         MediaType type = switch (FileNames.extension(file)) {
             case "png" -> MediaType.IMAGE_PNG;
             case "jpg", "jpeg" -> MediaType.IMAGE_JPEG;
@@ -225,9 +218,7 @@ public class SessionFilesController {
     static FileResponse fileWorkspace(Path workspace, String path) {
         PathValidator paths = new PathValidator(workspace);
         Path file = paths.resolve(path);
-        if (!Files.isRegularFile(file)) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + path);
-        }
+        ApiCheck.arg(Files.isRegularFile(file), () -> "不是文件: " + path);
         try {
             long size = Files.size(file);
             UniversalFilePreviewService.PreviewMeta meta = UniversalFilePreviewService.classify(file);
@@ -264,10 +255,8 @@ public class SessionFilesController {
 
     private PathValidator paths(String sessionId) {
         Session session = SessionLookup.require(sessions, sessionId);
-        if (session.workspace() == null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话没有绑定工作区");
-        }
-        return new PathValidator(Path.of(session.workspace()));
+        String workspace = ApiCheck.notNull(session.workspace(), HttpStatus.BAD_REQUEST, "该会话没有绑定工作区");
+        return new PathValidator(Path.of(workspace));
     }
 
     private static String relative(Path root, Path path) {

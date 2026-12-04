@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.server.api.ApiCheck;
 import com.pilot.server.workspace.ChangeService;
 import com.pilot.server.workspace.RunSnapshotService;
 
@@ -29,17 +30,13 @@ public class RunController {
 
     @PostMapping("/{runId}/cancel")
     public CancelResponse cancel(@PathVariable String runId) {
-        if (!runStarter.cancel(runId)) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "run not found or already finished: " + runId);
-        }
+        ApiCheck.notFoundIf(!runStarter.cancel(runId), () -> "run not found or already finished: " + runId);
         return new CancelResponse(runId, true);
     }
 
     @PostMapping("/{runId}/pause")
     public CancelResponse pause(@PathVariable String runId) {
-        if (!runStarter.pause(runId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "任务已结束或正在暂停");
-        }
+        ApiCheck.state(runStarter.pause(runId), "任务已结束或正在暂停");
         return new CancelResponse(runId, true);
     }
 
@@ -74,16 +71,11 @@ public class RunController {
     /** 把该次运行改过的文件还原成运行前的内容，并删除本次新建的文件。 */
     @PostMapping("/{runId}/rollback")
     public RunSnapshotService.RollbackReport rollback(@PathVariable String runId) {
-        RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
-        if (meta == null) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "没有该运行的回滚快照: " + runId);
-        }
+        RunSnapshotService.SnapshotMeta meta = ApiCheck.found(snapshots.meta(runId), () -> "没有该运行的回滚快照: " + runId);
         String operationId = "restore_" + UUID.randomUUID();
         Path workspace = Path.of(meta.workspace());
-        if (!runStarter.lockWorkspace(operationId, workspace)) {
-            String occupant = runStarter.workspaceOccupant(workspace).map(name -> "；占用方：" + name).orElse("");
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "工作区仍有任务在运行，请结束后再回滚" + occupant);
-        }
+        ApiCheck.state(runStarter.lockWorkspace(operationId, workspace), () -> "工作区仍有任务在运行，请结束后再回滚"
+            + runStarter.workspaceOccupant(workspace).map(name -> "；占用方：" + name).orElse(""));
         try {
             return snapshots.rollback(runId);
         } catch (IllegalArgumentException e) {
