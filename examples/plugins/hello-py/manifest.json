@@ -1,0 +1,8 @@
+{
+  "id": "hello-py",
+  "version": "1.0.0",
+  "command": ["python3", "${pluginDir}/plugin.py"],
+  "requires": ["ext.plugin_host@1"],
+  "permissions": ["read_only"],
+  "timeoutSeconds": 10
+}

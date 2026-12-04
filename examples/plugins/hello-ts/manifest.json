@@ -1,0 +1,8 @@
+{
+  "id": "hello-ts",
+  "version": "1.0.0",
+  "command": ["node", "${pluginDir}/plugin.mjs"],
+  "requires": ["ext.plugin_host@1"],
+  "permissions": ["read_only"],
+  "timeoutSeconds": 10
+}

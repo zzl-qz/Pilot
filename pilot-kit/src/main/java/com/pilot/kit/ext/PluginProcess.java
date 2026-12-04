@@ -1,0 +1,238 @@
+package com.pilot.kit.ext;
+
+import java.io.BufferedReader;
+import java.io.BufferedWriter;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.io.OutputStreamWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+
+import com.pilot.kit.wire.RpcError;
+import com.pilot.kit.wire.RpcRequest;
+import com.pilot.kit.wire.RpcResponse;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.ObjectMapper;
+
+/**
+ * 跨平台 stdio JSON-RPC 2.0 子进程传输层（P6）：
+ * 以单行 UTF-8 JSON 帧收发请求/响应，具备单帧上限、超时中断、stderr 诊断收集与崩溃隔离能力。
+ */
+public final class PluginProcess implements AutoCloseable {
+    private static final int MAX_LINE_CHARS = 4 * 1024 * 1024;
+    private static final int MAX_STDERR_LINES = 20;
+
+    private final String pluginId;
+    private final ObjectMapper mapper;
+    private final Process process;
+    private final BufferedWriter stdin;
+    private final AtomicLong seq = new AtomicLong(1);
+    private final Map<String, CompletableFuture<RpcResponse>> pending = new ConcurrentHashMap<>();
+    private final Deque<String> stderrTail = new ArrayDeque<>();
+    private final Object writeLock = new Object();
+    private volatile boolean closed;
+
+    private PluginProcess(String pluginId, ObjectMapper mapper, Process process) {
+        this.pluginId = pluginId;
+        this.mapper = mapper;
+        this.process = process;
+        this.stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
+        Thread.ofVirtual().name("plugin-stdout-" + pluginId).start(this::readStdoutLoop);
+        Thread.ofVirtual().name("plugin-stderr-" + pluginId).start(this::readStderrLoop);
+    }
+
+    /** 以跨平台直接参数列表（不经 shell）启动插件子进程。 */
+    public static PluginProcess start(PluginManifest manifest, Path workdir, ObjectMapper mapper) throws IOException {
+        ProcessBuilder pb = new ProcessBuilder(manifest.command());
+        if (workdir != null) {
+            pb.directory(workdir.toFile());
+        }
+        Map<String, String> env = pb.environment();
+        env.putAll(manifest.env());
+        env.put("PILOT_PLUGIN_ID", manifest.id());
+        Process proc = pb.start();
+        return new PluginProcess(manifest.id(), mapper, proc);
+    }
+
+    public boolean isAlive() {
+        return !closed && process.isAlive();
+    }
+
+    /** 发送 JSON-RPC 2.0 请求并在指定超时内等待响应。 */
+    public RpcResponse call(String method, Map<String, Object> params, Duration timeout) {
+        if (closed || !process.isAlive()) {
+            throw new IllegalStateException("插件 " + pluginId + " 进程未运行" + stderrSummary());
+        }
+        String id = String.valueOf(seq.getAndIncrement());
+        CompletableFuture<RpcResponse> future = new CompletableFuture<>();
+        pending.put(id, future);
+        try {
+            RpcRequest req = RpcRequest.call(id, method, params == null ? Map.of() : params);
+            String line = mapper.writeValueAsString(req);
+            synchronized (writeLock) {
+                stdin.write(line);
+                stdin.newLine();
+                stdin.flush();
+            }
+            return future.get(Math.max(1L, timeout.toMillis()), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            pending.remove(id);
+            throw new IllegalStateException("插件 " + pluginId + " 调用 " + method + " 超时（" + timeout.toMillis() + "ms）",
+                e);
+        } catch (InterruptedException e) {
+            pending.remove(id);
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException("插件 " + pluginId + " 调用被中断", e);
+        } catch (ExecutionException e) {
+            pending.remove(id);
+            Throwable cause = e.getCause() != null ? e.getCause() : e;
+            throw new IllegalStateException("插件 " + pluginId + " 调用失败：" + cause.getMessage(), cause);
+        } catch (IOException e) {
+            pending.remove(id);
+            throw new IllegalStateException("向插件 " + pluginId + " 写入请求失败：" + e.getMessage() + stderrSummary(), e);
+        }
+    }
+
+    private void readStdoutLoop() {
+        try (BufferedReader reader =
+            new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = readBoundedLine(reader)) != null) {
+                String trimmed = line.strip();
+                if (trimmed.isEmpty()) {
+                    continue;
+                }
+                dispatchLine(trimmed);
+            }
+        } catch (IOException e) {
+            failAllPending("插件 " + pluginId + " 输出读取异常：" + e.getMessage());
+            return;
+        }
+        failAllPending("插件 " + pluginId + " 进程已退出" + stderrSummary());
+    }
+
+    private String readBoundedLine(BufferedReader reader) throws IOException {
+        StringBuilder sb = new StringBuilder();
+        int ch;
+        while ((ch = reader.read()) != -1) {
+            if (ch == '\n') {
+                return sb.toString();
+            }
+            if (ch != '\r') {
+                if (sb.length() >= MAX_LINE_CHARS) {
+                    throw new IOException("单帧超过 " + MAX_LINE_CHARS + " 字符上限");
+                }
+                sb.append((char)ch);
+            }
+        }
+        return sb.isEmpty() ? null : sb.toString();
+    }
+
+    private void dispatchLine(String line) {
+        JsonNode root;
+        try {
+            root = mapper.readTree(line);
+        } catch (RuntimeException ignored) {
+            return;
+        }
+        if (root == null || !root.isObject() || !root.has("id") || root.get("id").isNull()) {
+            return;
+        }
+        String id = root.get("id").isString() ? root.get("id").asString() : root.get("id").toString();
+        CompletableFuture<RpcResponse> future = pending.remove(id);
+        if (future == null) {
+            return;
+        }
+        JsonNode errNode = root.get("error");
+        if (errNode != null && errNode.isObject()) {
+            RpcError err = new RpcError(errNode.path("code").asInt(RpcError.INTERNAL_ERROR),
+                errNode.path("message").asString("插件返回错误"), errNode.get("data"));
+            future.complete(RpcResponse.fail(id, err));
+            return;
+        }
+        Object result = root.has("result") ? mapper.convertValue(root.get("result"), Object.class) : Map.of();
+        future.complete(RpcResponse.ok(id, result));
+    }
+
+    private void readStderrLoop() {
+        try (BufferedReader reader =
+            new BufferedReader(new InputStreamReader(process.getErrorStream(), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) {
+                synchronized (stderrTail) {
+                    if (stderrTail.size() >= MAX_STDERR_LINES) {
+                        stderrTail.pollFirst();
+                    }
+                    stderrTail.addLast(line);
+                }
+            }
+        } catch (IOException ignored) {
+            // 进程关闭后 stderr 自动结束
+        }
+    }
+
+    private void failAllPending(String reason) {
+        IllegalStateException failure = new IllegalStateException(reason);
+        for (Map.Entry<String, CompletableFuture<RpcResponse>> entry : pending.entrySet()) {
+            if (pending.remove(entry.getKey(), entry.getValue())) {
+                entry.getValue().completeExceptionally(failure);
+            }
+        }
+    }
+
+    private String stderrSummary() {
+        synchronized (stderrTail) {
+            if (stderrTail.isEmpty()) {
+                return "";
+            }
+            return "（stderr: " + String.join(" | ", stderrTail) + "）";
+        }
+    }
+
+    @Override
+    public void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        try {
+            Map<String, Object> notify = new LinkedHashMap<>();
+            notify.put("jsonrpc", RpcRequest.VERSION);
+            notify.put("method", "plugin.shutdown");
+            synchronized (writeLock) {
+                stdin.write(mapper.writeValueAsString(notify));
+                stdin.newLine();
+                stdin.flush();
+                stdin.close();
+            }
+        } catch (IOException ignored) {
+            // 子进程可能已提前退出
+        }
+        try {
+            if (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                process.descendants().forEach(ProcessHandle::destroy);
+                process.destroy();
+                if (!process.waitFor(500, TimeUnit.MILLISECONDS)) {
+                    process.descendants().forEach(ProcessHandle::destroyForcibly);
+                    process.destroyForcibly();
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            process.destroyForcibly();
+        }
+        failAllPending("插件 " + pluginId + " 已卸载");
+    }
+}

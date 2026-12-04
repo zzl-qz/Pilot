@@ -69,7 +69,8 @@ public final class Contracts {
             new Contract("hook.pre_tool_use", 1, "1.0", "工具执行前的确定性钩子"),
             new Contract("hook.post_tool_use", 1, "1.0", "工具执行后的确定性钩子"),
             new Contract("event.run_end", 1, "1.0", "一次运行结束事件"), new Contract("event.tool_result", 1, "1.0", "工具结果事件"),
-            new Contract("skill.frontmatter", 1, "1.0", "SKILL.md 的 frontmatter 字段与语义"))) {
+            new Contract("skill.frontmatter", 1, "1.0", "SKILL.md 的 frontmatter 字段与语义"),
+            new Contract("ext.plugin_host", 1, "1.0", "跨进程 stdio JSON-RPC 2.0 扩展插件协议"))) {
             map.put(contract.id(), contract);
         }
         return Map.copyOf(map);
