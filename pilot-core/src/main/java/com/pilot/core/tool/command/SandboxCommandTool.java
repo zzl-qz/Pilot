@@ -3,7 +3,6 @@ package com.pilot.core.tool.command;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -16,21 +15,28 @@ import com.pilot.core.exec.ExecutionRequest;
 import com.pilot.core.exec.IsolatedWorkspace;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.SandboxSink;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 子任务命令只用于校验提案，必须在容器中的临时副本执行；命令产物不自动合入提案。 */
-public final class SandboxCommandTool implements Tool, ProducesCheck {
+@ToolMeta(name = ToolNames.RUN_COMMAND)
+public final class SandboxCommandTool extends BoundTool<SandboxCommandTool.Args> implements ProducesCheck {
+    public record Args(@Param(desc = "项目校验命令，例如 npm test") String command,
+        @Param(desc = "工作区内相对目录", required = false) String workdir,
+        @Param(desc = "超时秒数（1–600，默认 120）", min = 1, max = 600, required = false) Long timeoutSeconds) {
+    }
+
     private final PathValidator paths;
     private final SandboxSink proposals;
     private final ExecutionBackends.Selection execution;
     private final RunCommandTool metadata;
 
     public SandboxCommandTool(PathValidator paths, SandboxSink proposals, ExecutionBackends.Selection execution) {
+        super(Args.class);
         this.paths = paths;
         this.proposals = proposals;
         this.execution = execution;
@@ -38,28 +44,9 @@ public final class SandboxCommandTool implements Tool, ProducesCheck {
     }
 
     @Override
-    public String name() {
-        return ToolNames.RUN_COMMAND;
-    }
-
-    @Override
     public String description() {
         return metadata.description()
             + "\n子任务仅支持隔离校验：命令在临时副本中执行，看到当前提案与上游内容。源文件改动请用 edit_file/create_file；命令生成的临时产物不会合入提案。没有容器隔离时拒绝执行。";
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        var properties = new LinkedHashMap<String, Object>();
-        properties.put("command", ToolSchemas.string("项目校验命令，例如 npm test"));
-        properties.put("workdir", ToolSchemas.string("工作区内相对目录"));
-        properties.put("timeoutSeconds", Map.of("type", "integer", "minimum", 1, "maximum", 600, "default", 120));
-        return ToolSchemas.object(properties, List.of("command"));
-    }
-
-    @Override
-    public boolean readOnly() {
-        return false;
     }
 
     @Override
@@ -73,14 +60,11 @@ public final class SandboxCommandTool implements Tool, ProducesCheck {
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         if (execution == null || !execution.isolated() || execution.degraded() || !execution.backend().available()) {
             return "ERROR: 子任务命令需要可用的容器隔离后端，命令未执行。请配置 pilot.execution.isolation=container 与包含项目工具链的镜像。";
         }
-        String raw = ToolSupport.stringArg(args, "command");
-        if (raw == null || raw.isBlank()) {
-            return "ERROR: command 不能为空";
-        }
+        String raw = args.command();
         var chain = CommandChain.parse(raw);
         if (chain.error() != null) {
             return "ERROR: " + chain.error();
@@ -110,20 +94,12 @@ public final class SandboxCommandTool implements Tool, ProducesCheck {
             commands.add(tokens);
         }
         try {
-            String requested = ToolSupport.stringArg(args, "workdir");
+            String requested = args.workdir();
             Path relative = requested == null || requested.isBlank() ? Path.of("") : Path.of(requested);
             if (relative.isAbsolute() || relative.normalize().startsWith("..")) {
                 return "ERROR: workdir 必须是工作区内相对目录";
             }
-            long timeout = 120;
-            if (args.containsKey("timeoutSeconds")) {
-                Object value = args.get("timeoutSeconds");
-                if (!(value instanceof Number n) || !Double.isFinite(n.doubleValue())
-                    || n.doubleValue() != n.longValue() || n.longValue() < 1 || n.longValue() > 600) {
-                    return "ERROR: timeoutSeconds 必须为 1 到 600 的整数";
-                }
-                timeout = n.longValue();
-            }
+            long timeout = args.timeoutSeconds() == null ? 120 : args.timeoutSeconds();
             var base = execution.settings().limits();
             try (var copy = IsolatedWorkspace.createForBuild(paths, proposals.proposedFiles());
                 var cache = DependencyCache.acquire(execution.settings().cacheRoot(), paths.root(),

@@ -4,10 +4,10 @@ import java.nio.file.Path;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Collectors;
 
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.tool.ToolMeta;
 import com.pilot.server.multi.WorkspaceOverviewService;
 
 /**
@@ -16,39 +16,23 @@ import com.pilot.server.multi.WorkspaceOverviewService;
  * <p>只读，不返回文件正文，也不提供任何改代码或接受变更的通道；
  * 它给出的只是建议，最终仍由用户决定。
  */
-public final class WorkspaceOverviewTool implements Tool {
+@ToolMeta(name = "workspace_overview",
+    description = "汇总当前工作区里所有会话在跑什么、卡在哪：谁占着运行、哪些文件还没被接受、谁在等人工仲裁、哪些后台命令还在跑。" + "只读，不返回文件正文，不改任何文件；只给建议，由用户决定怎么处理。",
+    readOnly = true)
+public final class WorkspaceOverviewTool extends BoundTool.ReadOnly<BoundTool.EmptyArgs> {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
     private final WorkspaceOverviewService overviews;
     private final Path workspace;
 
     public WorkspaceOverviewTool(WorkspaceOverviewService overviews, Path workspace) {
+        super(EmptyArgs.class);
         this.overviews = overviews;
         this.workspace = workspace;
     }
 
     @Override
-    public String name() {
-        return "workspace_overview";
-    }
-
-    @Override
-    public String description() {
-        return "汇总当前工作区里所有会话在跑什么、卡在哪：谁占着运行、哪些文件还没被接受、谁在等人工仲裁、哪些后台命令还在跑。" + "只读，不返回文件正文，不改任何文件；只给建议，由用户决定怎么处理。";
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        return Map.of("type", "object", "properties", Map.of(), "additionalProperties", false);
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(EmptyArgs args) {
         WorkspaceOverviewService.Overview overview;
         try {
             overview = overviews.overview(workspace.toString());

@@ -6,10 +6,19 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ArgsBinder;
+import com.pilot.kit.tool.ArgsBindingException;
+import com.pilot.kit.tool.ToolMeta;
+
 /** 有限选项时停下等用户点选或自行填写，答案回到当前任务。 */
-public final class AskUserTool implements Tool {
+@ToolMeta(name = AskUserTool.NAME, description = "需要用户从至少两个明确选项里选择时使用。用户也可以自行填写。不要在正文里把选项再问一遍。", readOnly = true)
+public final class AskUserTool extends BoundTool.ReadOnly<AskUserTool.Args> {
     public static final String NAME = "ask_user";
     private static final long WAIT_MINUTES = 10;
+
+    public record Args(@Param(desc = "要问的问题") String question, @Param(desc = "至少两个选项") List<String> options) {
+    }
 
     private final QuestionBroker broker;
     private final String sessionId;
@@ -19,42 +28,28 @@ public final class AskUserTool implements Tool {
     }
 
     public AskUserTool(QuestionBroker broker, String sessionId) {
+        super(Args.class);
         this.broker = broker;
         this.sessionId = sessionId == null ? "" : sessionId.strip();
     }
 
     @Override
-    public String name() {
-        return NAME;
+    public String execute(Args args) {
+        return ask(args, Duration.ofMinutes(WAIT_MINUTES));
     }
 
-    @Override
-    public String description() {
-        return "需要用户从至少两个明确选项里选择时使用。用户也可以自行填写。不要在正文里把选项再问一遍。";
+    String execute(Map<String, Object> rawArgs, Duration waitTimeout) {
+        try {
+            return ask(ArgsBinder.bind(Args.class, rawArgs), waitTimeout);
+        } catch (ArgsBindingException e) {
+            return "ERROR: " + e.getMessage();
+        }
     }
 
-    @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(
-            Map.of("question", ToolSchemas.string("要问的问题"), "options",
-                Map.of("type", "array", "items", Map.of("type", "string"), "description", "至少两个选项")),
-            List.of("question", "options"));
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        return execute(args, Duration.ofMinutes(WAIT_MINUTES));
-    }
-
-    String execute(Map<String, Object> args, Duration waitTimeout) {
-        String question =
-            args == null || args.get("question") == null ? "" : String.valueOf(args.get("question")).strip();
-        List<String> options = options(args == null ? null : args.get("options"));
+    private String ask(Args args, Duration waitTimeout) {
+        String question = args.question();
+        List<String> options =
+            args.options().stream().map(value -> value == null ? "" : value.strip()).filter(s -> !s.isBlank()).toList();
         if (question.isBlank() || options.size() < 2) {
             return "ERROR: ask_user 需要问题和至少两个选项";
         }
@@ -90,13 +85,5 @@ public final class AskUserTool implements Tool {
             return true;
         }
         return options.stream().allMatch(option -> option.length() == 1);
-    }
-
-    private static List<String> options(Object raw) {
-        if (!(raw instanceof List<?> values)) {
-            return List.of();
-        }
-        return values.stream().map(value -> value == null ? "" : String.valueOf(value).strip())
-            .filter(value -> !value.isBlank()).toList();
     }
 }

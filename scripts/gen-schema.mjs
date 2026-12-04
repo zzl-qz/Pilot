@@ -632,13 +632,25 @@ function generateToolsTs(repoRoot, allJavaFiles) {
       localConsts.set(cm[1], cm[2]);
     }
     let toolName = null;
-    const litMatch = src.match(/public\s+String\s+name\s*\(\s*\)\s*\{\s*return\s+"([^"]+)"\s*;/);
-    if (litMatch) {
-      toolName = litMatch[1];
-    } else {
-      const refMatch = src.match(/public\s+String\s+name\s*\(\s*\)\s*\{\s*return\s+(?:ToolNames\.)?(\w+)\s*;/);
-      if (refMatch) {
-        toolName = localConsts.get(refMatch[1]) || toolNames.get(refMatch[1]) || null;
+    const toolMetaMatch = src.match(/@ToolMeta\s*\(([\s\S]*?)\)/);
+    const toolMetaBody = toolMetaMatch ? toolMetaMatch[1] : '';
+    if (toolMetaBody) {
+      const metaLit = toolMetaBody.match(/\bname\s*=\s*"([^"]+)"/);
+      if (metaLit) toolName = metaLit[1];
+      else {
+        const metaRef = toolMetaBody.match(/\bname\s*=\s*(?:[\w.]+\.)?(\w+)/);
+        if (metaRef) toolName = localConsts.get(metaRef[1]) || toolNames.get(metaRef[1]) || null;
+      }
+    }
+    if (!toolName) {
+      const litMatch = src.match(/public\s+String\s+name\s*\(\s*\)\s*\{\s*return\s+"([^"]+)"\s*;/);
+      if (litMatch) {
+        toolName = litMatch[1];
+      } else {
+        const refMatch = src.match(/public\s+String\s+name\s*\(\s*\)\s*\{\s*return\s+(?:ToolNames\.)?(\w+)\s*;/);
+        if (refMatch) {
+          toolName = localConsts.get(refMatch[1]) || toolNames.get(refMatch[1]) || null;
+        }
       }
     }
     if (!toolName) {
@@ -652,8 +664,10 @@ function generateToolsTs(repoRoot, allJavaFiles) {
     if (!toolName && localConsts.has('NAME')) toolName = localConsts.get('NAME');
     if (!toolName) continue;
 
-    const parallelReadOnly = /\b(?:Tool|BoundTool)\.ParallelReadOnly\b|\bextends\s+GitReadTool\b/.test(src);
-    const readOnlyMarker = parallelReadOnly || /\b(?:Tool|BoundTool)\.ReadOnly\b/.test(src);
+    const metaParallel = /\bparallelSafe\s*=\s*true\b/.test(toolMetaBody);
+    const metaReadOnly = metaParallel || /\breadOnly\s*=\s*true\b/.test(toolMetaBody);
+    const parallelReadOnly = metaParallel || /\b(?:Tool|BoundTool)\.ParallelReadOnly\b|\bextends\s+GitReadTool\b/.test(src);
+    const readOnlyMarker = parallelReadOnly || metaReadOnly || /\b(?:Tool|BoundTool)\.ReadOnly\b/.test(src);
     const readOnly = readOnlyMarker || /public\s+boolean\s+readOnly\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
     const parallelSafe = parallelReadOnly || /public\s+boolean\s+parallelSafe\s*\(\s*\)\s*\{\s*return\s+true\s*;/.test(src);
     const boundMatch = src.match(/extends\s+(?:BoundTool(?:\.(?:ReadOnly|ParallelReadOnly))?|GitReadTool)\s*<\s*([\w.]+)\s*>/);
@@ -661,9 +675,11 @@ function generateToolsTs(repoRoot, allJavaFiles) {
     let params = [];
     if (boundMatch) {
       const argsRecName = boundMatch[1].split('.').pop();
-      const defs = parseJavaFile(raw, filePath);
-      const argsRec = defs.find(d => d.kind === 'record' && d.name === argsRecName);
-      if (argsRec) params = argsRec.fields.map(f => f.name);
+      if (argsRecName !== 'EmptyArgs') {
+        const defs = parseJavaFile(raw, filePath);
+        const argsRec = defs.find(d => d.kind === 'record' && d.name === argsRecName);
+        if (argsRec) params = argsRec.fields.map(f => f.name);
+      }
     } else {
       const propMatches = [...src.matchAll(/"([a-zA-Z0-9_]+)"\s*,\s*(?:ToolSchemas\.\w+|Map\.of)\s*\(/g)];
       params = [...new Set(propMatches.map(m => m[1]))].filter(k => !['type', 'properties', 'required', 'additionalProperties', 'items', 'enum'].includes(k));

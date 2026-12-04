@@ -5,15 +5,15 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 import java.util.Objects;
 
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.memory.MemoryType;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code remember}：把值得跨会话记住的条目写入外置候选区（不会修改目标代码仓库）。
@@ -26,7 +26,23 @@ import com.pilot.core.workspace.PathValidator;
  * {@code ASK} 需用户批准），但外置模式下 {@link #changedPath(ToolCall)} 返回 {@code null}，
  * 避免标脏工作区代码检查。
  */
-public final class RememberTool implements Tool, WritesFiles {
+@ToolMeta(name = "remember")
+public final class RememberTool extends BoundTool<RememberTool.Args> implements WritesFiles {
+    public record Args(
+        @Param(desc = "操作类型：save（默认，记入候选区）/ update（按 slug 更新已采纳记忆）/ delete（按 slug 删除过期或冲突记忆）/ list（列出现有记忆与草稿）",
+            enumValues = {
+                "save", "update", "delete", "list"},
+            required = false) String action,
+        @Param(desc = "要沉淀或更新的一条经验/决策/偏好/外部指针，一行以内；含时间必须用绝对日期 YYYY-MM-DD（save/update 必填）",
+            required = false) String note,
+        @Param(desc = "闭合分类：user(用户背景) / feedback(偏好与踩坑，默认) / project(项目决策) / reference(外部系统链接)",
+            enumValues = {"user", "feedback", "project", "reference"}, required = false) String type,
+        @Param(desc = "作用域：project（当前项目）或 user（跨项目个人偏好）；不填时 type=user 默认 user，其余默认 project",
+            enumValues = {MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER}, required = false) String scope,
+        @Param(desc = "已采纳记忆的唯一标识 slug（action=update 或 delete 必填）", required = false) String slug,
+        @Param(desc = "简短标题（可选，80 字以内）", required = false) String title,
+        @Param(desc = "为什么这样做或触发条件（可选，建议填写）", required = false) String why){
+    }
 
     /** 兼容回退路径：仅无外置 MemoryStore 时使用。 */
     static final String DRAFT_PATH = ".pilot/memory-draft.md";
@@ -49,6 +65,7 @@ public final class RememberTool implements Tool, WritesFiles {
     }
 
     public RememberTool(PathValidator paths, SnapshotSink snapshots) {
+        super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = snapshots == null ? SnapshotSink.none() : snapshots;
         this.store = null;
@@ -56,6 +73,7 @@ public final class RememberTool implements Tool, WritesFiles {
     }
 
     public RememberTool(MemoryStore store, Path workspace) {
+        super(Args.class);
         this.store = Objects.requireNonNull(store, "store must not be null");
         this.workspace = Objects.requireNonNull(workspace, "workspace must not be null");
         this.paths = null;
@@ -63,43 +81,14 @@ public final class RememberTool implements Tool, WritesFiles {
     }
 
     @Override
-    public String name() {
-        return "remember";
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("action", Map.of("type", "string", "enum", List.of("save", "update", "delete", "list"),
-            "description", "操作类型：save（默认，记入候选区）/ update（按 slug 更新已采纳记忆）/ delete（按 slug 删除过期或冲突记忆）/ list（列出现有记忆与草稿）"));
-        properties.put("note", ToolSchemas.string("要沉淀或更新的一条经验/决策/偏好/外部指针，一行以内；含时间必须用绝对日期 YYYY-MM-DD（save/update 必填）"));
-        properties.put("type", Map.of("type", "string", "enum", List.of("user", "feedback", "project", "reference"),
-            "description", "闭合分类：user(用户背景) / feedback(偏好与踩坑，默认) / project(项目决策) / reference(外部系统链接)"));
-        properties.put("scope",
-            Map.of("type", "string", "enum", List.of(MemoryStore.SCOPE_PROJECT, MemoryStore.SCOPE_USER), "description",
-                "作用域：project（当前项目）或 user（跨项目个人偏好）；不填时 type=user 默认 user，其余默认 project"));
-        properties.put("slug", ToolSchemas.string("已采纳记忆的唯一标识 slug（action=update 或 delete 必填）"));
-        properties.put("title", ToolSchemas.string("简短标题（可选，80 字以内）"));
-        properties.put("why", ToolSchemas.string("为什么这样做或触发条件（可选，建议填写）"));
-        return ToolSchemas.object(properties, List.of());
-    }
-
-    /** 仍走写权限档位（READ_ONLY/plan 模式不可写，ASK 需审批）。 */
-    @Override
-    public boolean readOnly() {
-        return false;
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String rawAction = ToolSupport.stringArg(args, "action");
-        String action = rawAction == null || rawAction.isBlank() ? "save" : rawAction.strip().toLowerCase();
-        String scope = ToolSupport.stringArg(args, "scope");
+    public String execute(Args args) {
+        String action = args.action() == null || args.action().isBlank() ? "save" : args.action().toLowerCase();
+        String scope = args.scope();
         if ("list".equals(action)) {
             return listMemories(scope);
         }
         if ("delete".equals(action)) {
-            return deleteMemory(ToolSupport.stringArg(args, "slug"), scope);
+            return deleteMemory(args.slug(), scope);
         }
         if ("update".equals(action)) {
             return updateMemory(args, scope);
@@ -107,19 +96,18 @@ public final class RememberTool implements Tool, WritesFiles {
         if (!"save".equals(action)) {
             return "ERROR: 不支持的 action：" + action + "（仅支持 save / update / delete / list）";
         }
-        String note = ToolSupport.stringArg(args, "note");
+        String note = args.note();
         if (note == null || note.isBlank()) {
             return "ERROR: 缺少参数 note";
         }
-        String rawType = ToolSupport.stringArg(args, "type");
         MemoryType type;
         try {
-            type = MemoryType.parseOrDefault(rawType, MemoryType.FEEDBACK);
+            type = MemoryType.parseOrDefault(args.type(), MemoryType.FEEDBACK);
         } catch (IllegalArgumentException e) {
             return "ERROR: " + e.getMessage();
         }
-        String title = ToolSupport.stringArg(args, "title");
-        String why = ToolSupport.stringArg(args, "why");
+        String title = args.title();
+        String why = args.why();
 
         if (store != null) {
             try {
@@ -163,15 +151,15 @@ public final class RememberTool implements Tool, WritesFiles {
         }
     }
 
-    private String updateMemory(Map<String, Object> args, String scope) {
+    private String updateMemory(Args args, String scope) {
         if (store == null) {
             return "ERROR: 当前为本地草稿模式，不支持按 slug 更新已采纳记忆";
         }
-        String slug = ToolSupport.stringArg(args, "slug");
+        String slug = args.slug();
         if (slug == null || slug.isBlank()) {
             return "ERROR: action=update 缺少参数 slug";
         }
-        String note = ToolSupport.stringArg(args, "note");
+        String note = args.note();
         if (note == null || note.isBlank()) {
             return "ERROR: action=update 缺少参数 note";
         }
@@ -181,11 +169,11 @@ public final class RememberTool implements Tool, WritesFiles {
                 return "ERROR: 未找到可更新的记忆条目：" + slug.strip();
             }
             MemoryStore.Entry current = existing.get();
-            String rawType = ToolSupport.stringArg(args, "type");
+            String rawType = args.type();
             MemoryType type = rawType == null || rawType.isBlank()
                 ? MemoryType.parseOrDefault(current.type(), MemoryType.FEEDBACK) : MemoryType.parse(rawType);
-            String title = ToolSupport.stringArg(args, "title");
-            String why = ToolSupport.stringArg(args, "why");
+            String title = args.title();
+            String why = args.why();
             MemoryStore.Entry updated = store.saveEntry(workspace, current.scope(), current.slug(), type,
                 title == null || title.isBlank() ? current.title() : title, note, why);
             return "已更新记忆条目 [" + updated.slug() + "]（作用域 " + updated.scope() + "，分类 " + updated.type() + "）。";

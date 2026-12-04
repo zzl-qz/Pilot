@@ -1,33 +1,20 @@
 package com.pilot.server.capability;
 
-import java.util.Map;
-
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.wire.Jsons;
 
 /** 将资源发现接到模型工具表，避免仅在 UI 中展示。 */
-public final class LocalResourcesTool implements Tool {
-    @Override
-    public String name() {
-        return "local_resources";
+@ToolMeta(name = "local_resources",
+    description = "列出本机 PATH 资源及未发现时的替代方案；发现程序不等于已验证运行。内置 office 不依赖本机 Office，额外 Python 包可通过 prepare_runtime 计划和授权准备。",
+    readOnly = true)
+public final class LocalResourcesTool extends BoundTool.ReadOnly<BoundTool.EmptyArgs> {
+    public LocalResourcesTool() {
+        super(EmptyArgs.class);
     }
 
     @Override
-    public String description() {
-        return "列出本机 PATH 资源及未发现时的替代方案；发现程序不等于已验证运行。内置 office 不依赖本机 Office，额外 Python 包可通过 prepare_runtime 计划和授权准备。";
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        return Map.of("type", "object", "properties", Map.of(), "additionalProperties", false);
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        return new tools.jackson.databind.ObjectMapper().writeValueAsString(new LocalCapabilityService().discover());
+    public String execute(EmptyArgs args) {
+        return Jsons.toJson(new LocalCapabilityService().discover());
     }
 }

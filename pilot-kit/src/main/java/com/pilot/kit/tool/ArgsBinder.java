@@ -180,6 +180,12 @@ public final class ArgsBinder {
     private static long parseInteger(String key, Object raw, Param param) {
         long parsed;
         if (raw instanceof Number n) {
+            if (raw instanceof Double || raw instanceof Float) {
+                double d = n.doubleValue();
+                if (!Double.isFinite(d) || d != n.longValue()) {
+                    throw new ArgsBindingException("参数 " + key + " 必须为整数");
+                }
+            }
             parsed = n.longValue();
         } else {
             try {

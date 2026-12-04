@@ -12,7 +12,7 @@ export interface GeneratedToolMetadata {
 
 export const GENERATED_TOOLS: readonly GeneratedToolMetadata[] = [
   {"name":"apply_patch","readOnly":false,"parallelSafe":false,"typed":false,"params":["patch"],"source":"pilot-core/src/main/java/com/pilot/core/tool/file/ApplyPatchTool.java"},
-  {"name":"ask_user","readOnly":true,"parallelSafe":false,"typed":false,"params":["question","options"],"source":"pilot-core/src/main/java/com/pilot/core/tool/AskUserTool.java"},
+  {"name":"ask_user","readOnly":true,"parallelSafe":false,"typed":true,"params":["question","options"],"source":"pilot-core/src/main/java/com/pilot/core/tool/AskUserTool.java"},
   {"name":"browser","readOnly":false,"parallelSafe":false,"typed":false,"params":["action","url","external","expected_url","purpose","ref","selector","frame","x","y","targetRef","targetSelector","targetX","targetY","dragSteps","accept","promptText","steps","stopOnError","delayMs","mode","name","urlPattern","method","status","contentType","body","includeBody","aria","tabId","kind","reason","text","submit","key","values","direction","amount","state","files","fullPage","width","height","expression","filter","failedOnly","level","clear","ms"],"source":"pilot-core/src/main/java/com/pilot/core/browser/BrowserTool.java"},
   {"name":"browser_agent","readOnly":true,"parallelSafe":false,"typed":false,"params":["task","url","external","purpose","resume_agent_id","label"],"source":"pilot-server/src/main/java/com/pilot/server/multi/BrowserSubagentTool.java"},
   {"name":"close_agent","readOnly":true,"parallelSafe":false,"typed":true,"params":["agent_id","discard_worktree"],"source":"pilot-server/src/main/java/com/pilot/server/multi/CloseAgentTool.java"},
@@ -30,7 +30,7 @@ export const GENERATED_TOOLS: readonly GeneratedToolMetadata[] = [
   {"name":"glob_files","readOnly":true,"parallelSafe":true,"typed":true,"params":["pattern","path","limit"],"source":"pilot-core/src/main/java/com/pilot/core/tool/file/GlobFilesTool.java"},
   {"name":"install_skill","readOnly":false,"parallelSafe":false,"typed":false,"params":["action","source","token","names","scope","ref","path","overwrite"],"source":"pilot-server/src/main/java/com/pilot/server/skill/InstallSkillTool.java"},
   {"name":"list_dir","readOnly":true,"parallelSafe":true,"typed":true,"params":["path"],"source":"pilot-core/src/main/java/com/pilot/core/tool/file/ListDirTool.java"},
-  {"name":"local_resources","readOnly":true,"parallelSafe":false,"typed":false,"params":[],"source":"pilot-server/src/main/java/com/pilot/server/capability/LocalResourcesTool.java"},
+  {"name":"local_resources","readOnly":true,"parallelSafe":false,"typed":true,"params":[],"source":"pilot-server/src/main/java/com/pilot/server/capability/LocalResourcesTool.java"},
   {"name":"mcp_call","readOnly":false,"parallelSafe":false,"typed":false,"params":["server","tool","arguments"],"source":"pilot-core/src/main/java/com/pilot/core/mcp/McpCallTool.java"},
   {"name":"mcp_tools","readOnly":false,"parallelSafe":false,"typed":false,"params":["server","kind","query","tool","uri","prompt","arguments"],"source":"pilot-core/src/main/java/com/pilot/core/mcp/McpToolsTool.java"},
   {"name":"merge_agent_worktree","readOnly":false,"parallelSafe":false,"typed":true,"params":["agent_id","allow_conflicts","delete_branch"],"source":"pilot-server/src/main/java/com/pilot/server/multi/MergeAgentWorktreeTool.java"},
@@ -43,16 +43,16 @@ export const GENERATED_TOOLS: readonly GeneratedToolMetadata[] = [
   {"name":"read_memory","readOnly":true,"parallelSafe":true,"typed":true,"params":["slug","query","type","scope"],"source":"pilot-core/src/main/java/com/pilot/core/tool/ReadMemoryTool.java"},
   {"name":"read_task_history","readOnly":true,"parallelSafe":false,"typed":true,"params":["offset","limit"],"source":"pilot-server/src/main/java/com/pilot/server/agent/ReadTaskHistoryTool.java"},
   {"name":"read_tool_output","readOnly":true,"parallelSafe":true,"typed":true,"params":["run_id","call_id","offset","limit"],"source":"pilot-core/src/main/java/com/pilot/core/tool/ReadToolOutputTool.java"},
-  {"name":"remember","readOnly":false,"parallelSafe":false,"typed":false,"params":["action","note","scope","slug","title","why"],"source":"pilot-core/src/main/java/com/pilot/core/tool/RememberTool.java"},
+  {"name":"remember","readOnly":false,"parallelSafe":false,"typed":true,"params":["action","note","type","scope","slug","title","why"],"source":"pilot-core/src/main/java/com/pilot/core/tool/RememberTool.java"},
   {"name":"run_command","readOnly":false,"parallelSafe":false,"typed":false,"params":[],"source":"pilot-core/src/main/java/com/pilot/core/hook/HookCommandTool.java"},
   {"name":"search_text","readOnly":true,"parallelSafe":true,"typed":false,"params":["pattern","path","glob","files_only","context_lines"],"source":"pilot-core/src/main/java/com/pilot/core/tool/file/SearchTool.java"},
   {"name":"send_agent_message","readOnly":false,"parallelSafe":false,"typed":true,"params":["agent_id","message","wait"],"source":"pilot-server/src/main/java/com/pilot/server/multi/SendAgentMessageTool.java"},
   {"name":"stop_command","readOnly":false,"parallelSafe":false,"typed":true,"params":["taskId","ownerSessionId"],"source":"pilot-core/src/main/java/com/pilot/core/tool/command/StopCommandTool.java"},
-  {"name":"update_plan","readOnly":true,"parallelSafe":false,"typed":false,"params":["explanation","plan","step","status","note"],"source":"pilot-core/src/main/java/com/pilot/core/tool/UpdatePlanTool.java"},
+  {"name":"update_plan","readOnly":true,"parallelSafe":false,"typed":true,"params":["explanation","plan"],"source":"pilot-core/src/main/java/com/pilot/core/tool/UpdatePlanTool.java"},
   {"name":"use_skill","readOnly":true,"parallelSafe":false,"typed":true,"params":["name","file"],"source":"pilot-core/src/main/java/com/pilot/core/tool/UseSkillTool.java"},
   {"name":"wait_agents","readOnly":true,"parallelSafe":false,"typed":true,"params":["agent_ids","timeout_seconds","mode"],"source":"pilot-server/src/main/java/com/pilot/server/multi/WaitAgentsTool.java"},
   {"name":"web_search","readOnly":true,"parallelSafe":true,"typed":false,"params":["query","count","category","time_range","language","site","page"],"source":"pilot-core/src/main/java/com/pilot/core/tool/WebSearchTool.java"},
-  {"name":"workspace_overview","readOnly":true,"parallelSafe":false,"typed":false,"params":[],"source":"pilot-server/src/main/java/com/pilot/server/agent/WorkspaceOverviewTool.java"},
+  {"name":"workspace_overview","readOnly":true,"parallelSafe":false,"typed":true,"params":[],"source":"pilot-server/src/main/java/com/pilot/server/agent/WorkspaceOverviewTool.java"},
 ] as const;
 
 export const GENERATED_TOOL_MAP: Record<string, GeneratedToolMetadata> = Object.fromEntries(
