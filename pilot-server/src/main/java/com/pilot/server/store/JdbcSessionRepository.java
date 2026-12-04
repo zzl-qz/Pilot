@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
 
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.session.EventTooLargeException;
@@ -171,6 +172,8 @@ public final class JdbcSessionRepository implements SessionRepository {
     @Override
     public boolean delete(String sessionId) {
         return store.inTransaction(connection -> {
+            store.exec(connection, "DELETE FROM assistant_blocks WHERE session_id = ?",
+                statement -> statement.setString(1, sessionId));
             store.exec(connection, "DELETE FROM events WHERE session_id = ?",
                 statement -> statement.setString(1, sessionId));
             return store.exec(connection, "DELETE FROM sessions WHERE id = ?",
@@ -356,12 +359,67 @@ public final class JdbcSessionRepository implements SessionRepository {
                     insert.executeUpdate();
                 }
 
+                if (event instanceof AssistantBlockEvent block) {
+                    if (block.isAborted()) {
+                        deleteMaterializedBlock(connection, sessionId, block.blockId());
+                    } else if (block.settled()) {
+                        upsertMaterializedBlock(connection, sessionId, runId, sequence, timestamp, block);
+                    }
+                }
+
                 connection.commit();
                 return new EventEnvelope(sequence, timestamp, event.type().wireName(), sessionId, runId, event);
             } catch (SQLException | RuntimeException e) {
                 connection.rollback();
                 throw e;
             }
+        }
+    }
+
+    private void deleteMaterializedBlock(Connection connection, String sessionId, String blockId) throws SQLException {
+        try (PreparedStatement delete =
+            connection.prepareStatement("DELETE FROM assistant_blocks WHERE session_id = ? AND block_id = ?")) {
+            delete.setString(1, sessionId);
+            delete.setString(2, blockId);
+            delete.executeUpdate();
+        }
+    }
+
+    private void upsertMaterializedBlock(Connection connection, String sessionId, String runId, long sequence,
+        Instant timestamp, AssistantBlockEvent block) throws SQLException {
+        // 如果该 blockId 已在事件日志中标记作废，不允许更高 revision 复活进物化表。
+        try (PreparedStatement checkAborted = connection.prepareStatement(
+            "SELECT 1 FROM events WHERE session_id = ? AND type = 'assistant.block' AND json_valid(payload) = 1 "
+                + "AND json_extract(payload,'$.blockId') = ? AND COALESCE(json_extract(payload,'$.aborted'), 0) = 1 "
+                + "LIMIT 1")) {
+            checkAborted.setString(1, sessionId);
+            checkAborted.setString(2, block.blockId());
+            try (ResultSet rows = checkAborted.executeQuery()) {
+                if (rows.next()) {
+                    return;
+                }
+            }
+        }
+        try (PreparedStatement upsert = connection.prepareStatement(
+            "INSERT INTO assistant_blocks (session_id, run_id, block_id, sequence, ordinal, kind, phase, "
+                + "revision, text, tool_json, settled, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?) "
+                + "ON CONFLICT(session_id, block_id) DO UPDATE SET run_id = excluded.run_id, "
+                + "sequence = excluded.sequence, ordinal = excluded.ordinal, kind = excluded.kind, "
+                + "phase = excluded.phase, revision = excluded.revision, text = excluded.text, "
+                + "tool_json = excluded.tool_json, settled = 1, updated_at = excluded.updated_at "
+                + "WHERE excluded.revision > assistant_blocks.revision")) {
+            upsert.setString(1, sessionId);
+            upsert.setString(2, runId);
+            upsert.setString(3, block.blockId());
+            upsert.setLong(4, sequence);
+            upsert.setInt(5, block.ordinal());
+            upsert.setString(6, block.kind().wireName());
+            upsert.setString(7, block.phase() == null ? null : block.phase().wireName());
+            upsert.setInt(8, block.revision());
+            upsert.setString(9, block.text() == null ? "" : block.text());
+            upsert.setString(10, codec.encodeValue(block.toolCall()));
+            upsert.setString(11, timestamp.toString());
+            upsert.executeUpdate();
         }
     }
 

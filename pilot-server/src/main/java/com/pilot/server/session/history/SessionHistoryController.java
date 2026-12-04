@@ -15,6 +15,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -26,11 +27,16 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.pilot.core.block.AssistantBlockKind;
+import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.session.EventStreamLimits;
 import com.pilot.core.session.EventSubscription;
+import com.pilot.core.session.LiveOutput;
 import com.pilot.core.session.SessionService;
+import com.pilot.server.config.AssistantBlockControl;
 import com.pilot.server.session.events.AsyncEventStream;
 import com.pilot.server.session.events.SseStreamTransport;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -57,6 +63,12 @@ public class SessionHistoryController {
     private final SseStreamTransport eventTransport;
     private final EventStreamLimits eventLimits;
     private final ObjectProvider<RunSnapshotService> snapshotsProvider;
+    private volatile AssistantBlockControl blockControl;
+
+    @Autowired(required = false)
+    public void setBlockControl(AssistantBlockControl blockControl) {
+        this.blockControl = blockControl;
+    }
 
     /**
      * 历史事件分页：界面首屏只取尾部一页，避免长会话一次性回放上千条事件。
@@ -134,21 +146,7 @@ public class SessionHistoryController {
         boolean hasNewer = !page.isEmpty() && page.getLast().sequence() < latestSequence;
         boolean hasMore = after != null ? hasNewer : !page.isEmpty() && page.getFirst().sequence() > 1;
         int total = (int)Math.min(sessions.eventCount(id), Integer.MAX_VALUE);
-        List<?> responseEvents = compactTools ? page.stream().map(event -> {
-            if (!(event.payload() instanceof ToolCompleted completed)) {
-                return event;
-            }
-            String summary = completed.resultSummary();
-            if (summary == null || summary.isEmpty()) {
-                return event;
-            }
-            int end = summary.offsetByCodePoints(0, Math.min(80, summary.codePointCount(0, summary.length())));
-            String preview = summary.substring(0, end).lines().findFirst().orElse("");
-            var compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
-                event.runId(), new ToolCompleted(completed.callId(), preview, completed.latencyMs()), event.version(),
-                event.previewId(), event.previewOffset());
-            return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
-        }).toList() : page;
+        List<?> responseEvents = compactTools ? page.stream().map(this::compactToolEvent).toList() : page;
         Map<String, ChangeService.RunChangeReport> runChanges =
             includeRunChanges ? collectRunChangeSummaries(page) : null;
         if (revision != sessions.historyRevision(id)) {
@@ -257,7 +255,13 @@ public class SessionHistoryController {
 
     @GetMapping("/stream-metrics")
     public Map<String, Object> streamMetrics() {
-        return Map.of("delivery", sessions.streamMetrics(), "transport", eventTransport.metrics());
+        Map<String, Object> metrics = new LinkedHashMap<>();
+        metrics.put("delivery", sessions.streamMetrics());
+        metrics.put("transport", eventTransport.metrics());
+        if (blockControl != null) {
+            metrics.put("blocks", blockControl.metrics());
+        }
+        return metrics;
     }
 
     @GetMapping("/{id}/events/{sequence}")
@@ -318,6 +322,10 @@ public class SessionHistoryController {
         sendControl(stream, "stream.ready", id, Map.of("historyRevision", revision));
         try {
             var handle = sessions.subscribe(id, cursor, revision, envelope -> {
+                // protocol < 3 的旧客户端（含老移动端）不识别临时块预览且可能覆盖同序号历史事件，过滤掉。
+                if (protocol < 3 && envelope.payload().type() == EventType.ASSISTANT_BLOCK_PREVIEW) {
+                    return;
+                }
                 if (!stream.send(envelope.type(), Long.toString(envelope.sequence()),
                     objectMapper.writeValueAsString(envelope))) {
                     throw new IllegalStateException("事件流已关闭");
@@ -328,7 +336,7 @@ public class SessionHistoryController {
                     throw new IllegalStateException("事件流已关闭");
                 }
             } : null, protocol >= 2 ? snapshot -> {
-                if (!sendControl(stream, "stream.preview", id, objectMapper.convertValue(snapshot, Map.class))) {
+                if (!sendControl(stream, "stream.preview", id, previewSnapshotMap(snapshot, protocol))) {
                     throw new IllegalStateException("事件流已关闭");
                 }
             } : null, () -> registered.thenRun(finish));
@@ -370,5 +378,49 @@ public class SessionHistoryController {
     private boolean sendControl(AsyncEventStream stream, String type, String id, Map<String, ?> payload) {
         return stream.send(type, null,
             objectMapper.writeValueAsString(Map.of("type", type, "sessionId", id, "payload", payload)));
+    }
+
+    private Object compactToolEvent(EventEnvelope event) {
+        if (event.payload() instanceof ToolCompleted completed) {
+            String preview = compactPreviewLine(completed.resultSummary());
+            if (preview == null) {
+                return event;
+            }
+            var compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
+                event.runId(), new ToolCompleted(completed.callId(), preview, completed.latencyMs()), event.version(),
+                event.previewId(), event.previewOffset());
+            return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
+        }
+        if (event.payload() instanceof AssistantBlockEvent block && block.kind() == AssistantBlockKind.TOOL
+            && block.toolCall() != null) {
+            String preview = compactPreviewLine(block.toolCall().body());
+            if (preview == null) {
+                return event;
+            }
+            var compactBlock = new AssistantBlockEvent(block.blockId(), block.ordinal(), block.kind(), block.revision(),
+                block.delta(), block.text(), block.toolCall().compactBody(preview), block.settled(), block.aborted(),
+                block.phase());
+            var compact = new EventEnvelope(event.sequence(), event.timestamp(), event.type(), event.sessionId(),
+                event.runId(), compactBlock, event.version(), event.previewId(), event.previewOffset());
+            return objectMapper.valueToTree(compact).asObject().put("detailAvailable", true);
+        }
+        return event;
+    }
+
+    private static String compactPreviewLine(String summary) {
+        if (summary == null || summary.isEmpty()) {
+            return null;
+        }
+        int end = summary.offsetByCodePoints(0, Math.min(80, summary.codePointCount(0, summary.length())));
+        return summary.substring(0, end).lines().findFirst().orElse("");
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> previewSnapshotMap(LiveOutput snapshot, int protocol) {
+        Map<String, Object> raw = objectMapper.convertValue(snapshot, LinkedHashMap.class);
+        if (protocol < 3) {
+            raw.remove("blocks");
+        }
+        return raw;
     }
 }

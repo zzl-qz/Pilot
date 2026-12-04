@@ -28,6 +28,10 @@ import org.springframework.boot.web.server.servlet.context.ServletWebServerAppli
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import com.pilot.core.block.AssistantBlockPhase;
+import com.pilot.core.block.AssistantBlockToolCall;
+import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.AssistantDelta;
 import com.pilot.core.event.AssistantPreview;
 import com.pilot.core.event.ToolCompleted;
@@ -224,6 +228,45 @@ class SessionEventHttpTest {
             assertTrue(text.contains("\"baseSequence\":1"));
             assertTrue(text.contains("\"complete\":true"));
             assertFalse(text.substring(text.indexOf("event:stream.preview")).contains("id:1"));
+        } finally {
+            sessions.delete(id);
+        }
+    }
+
+    @Test
+    void protocolNegotiationSeparatesV2AndV3BlockPreviewsAndCompactsToolBlocks() throws Exception {
+        String id = sessions.createSession("块协议协商").id();
+        String run = sessions.sendMessage(id, "开始").runId();
+        sessions.preview(id, run, new AssistantPreview("旧预览"));
+        sessions.preview(id, run, AssistantBlockPreview.textDelta(run + ":0:0", 0, 1, "块预览内容", null));
+        try {
+            try (Socket v2 = open("/api/sessions/" + id + "/events?after=0&revision=0&protocol=2")) {
+                String text = readUntil(v2, "旧预览");
+                assertFalse(text.contains("\"blocks\":"), "protocol=2 不应下发 blocks 快照");
+                assertFalse(text.contains("assistant.block.preview"), "protocol=2 不应下发临时块预览");
+            }
+            try (Socket v3 = open("/api/sessions/" + id + "/events?after=0&revision=0&protocol=3")) {
+                String text = readUntil(v3, "块预览内容");
+                assertTrue(text.contains("\"blocks\":[{"), text);
+                assertTrue(text.contains(run + ":0:0"), text);
+            }
+            sessions.publish(id, run,
+                AssistantBlockEvent.settledTool(run + ":0:1", 1, 2, new AssistantBlockToolCall("c1", "run_command",
+                    "echo hi", "ok", "第一行输出\n第二行很长内容" + "x".repeat(120), "25 ms", null)));
+            sessions.publish(id, run,
+                AssistantBlockEvent.settledText(run + ":0:0", 0, 2, "块预览内容完成", AssistantBlockPhase.FINAL));
+            HttpClient client = HttpClient.newHttpClient();
+            var compact = client.send(HttpRequest
+                .newBuilder(
+                    URI.create("http://127.0.0.1:" + port + "/api/sessions/" + id + "/history?compactTools=true"))
+                .GET().build(), HttpResponse.BodyHandlers.ofString()).body();
+            assertTrue(compact.contains("\"detailAvailable\":true"), compact);
+            assertFalse(compact.contains("第二行很长内容"), compact);
+            var metrics = client
+                .send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/sessions/stream-metrics"))
+                    .GET().build(), HttpResponse.BodyHandlers.ofString())
+                .body();
+            assertTrue(metrics.contains("\"blocks\":"), metrics);
         } finally {
             sessions.delete(id);
         }

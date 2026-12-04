@@ -6,6 +6,8 @@ import com.pilot.core.event.ApprovalRequired;
 import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.ArbitrationRequired;
 import com.pilot.core.event.ArbitrationResolved;
+import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.AssistantDelta;
 import com.pilot.core.event.AssistantPreview;
 import com.pilot.core.event.AssistantReasoning;
@@ -51,6 +53,10 @@ public class EventCodec {
         return mapper.writeValueAsString(event);
     }
 
+    public String encodeValue(Object value) {
+        return value == null ? null : mapper.writeValueAsString(value);
+    }
+
     public SessionEvent decode(String type, String payload) {
         Class<? extends SessionEvent> target = switch (type) {
             case "run.started" -> RunStarted.class;
@@ -58,6 +64,8 @@ public class EventCodec {
             case "model.request" -> ModelRequestCompleted.class;
             case "execution.updated" -> ExecutionUpdated.class;
             case "assistant.delta" -> AssistantDelta.class;
+            case "assistant.block" -> AssistantBlockEvent.class;
+            case "assistant.block.preview" -> AssistantBlockPreview.class;
             // 预览正常不落库；旧版本曾把「作废预览」写进事件表，这里保证历史回放不至于整条会话读不出来
             case "assistant.preview" -> AssistantPreview.class;
             case "assistant.reasoning" -> AssistantReasoning.class;

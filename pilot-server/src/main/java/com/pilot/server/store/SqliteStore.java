@@ -113,6 +113,23 @@ public final class SqliteStore {
                 created_at TEXT NOT NULL,
                 PRIMARY KEY (session_id, sequence)
             )""", """
+            CREATE TABLE IF NOT EXISTS assistant_blocks (
+                session_id TEXT NOT NULL,
+                run_id TEXT NOT NULL,
+                block_id TEXT NOT NULL,
+                sequence INTEGER NOT NULL,
+                ordinal INTEGER NOT NULL,
+                kind TEXT NOT NULL,
+                phase TEXT,
+                revision INTEGER NOT NULL,
+                text TEXT NOT NULL,
+                tool_json TEXT,
+                settled INTEGER NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (session_id, block_id)
+            )""",
+        "CREATE INDEX IF NOT EXISTS idx_assistant_blocks_run ON assistant_blocks(session_id, run_id, ordinal)",
+        "CREATE INDEX IF NOT EXISTS idx_assistant_blocks_sequence ON assistant_blocks(session_id, sequence)", """
             CREATE TABLE IF NOT EXISTS runs (
                 id TEXT PRIMARY KEY,
                 session_id TEXT NOT NULL,
@@ -633,35 +650,88 @@ public final class SqliteStore {
             + activityOrder + ")");
         initializeSearch(statement);
         // 记录结构版本，供数据迁移与备份恢复核对；写不进去不影响运行
-        statement.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '6')");
+        statement.execute("INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '7')");
     }
 
     private static void initializeSearch(Statement s) throws SQLException {
         s.execute(
             "CREATE TABLE IF NOT EXISTS bookmark_imports (session_id TEXT NOT NULL, fingerprint TEXT NOT NULL, PRIMARY KEY(session_id,fingerprint))");
         s.execute(
-            "CREATE TABLE IF NOT EXISTS message_bookmarks (session_id TEXT NOT NULL, sequence INTEGER NOT NULL, title TEXT NOT NULL, preview TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(session_id,sequence))");
+            "CREATE TABLE IF NOT EXISTS message_bookmarks (session_id TEXT NOT NULL, sequence INTEGER NOT NULL, title TEXT NOT NULL, preview TEXT NOT NULL, created_at TEXT NOT NULL, block_id TEXT, PRIMARY KEY(session_id,sequence))");
+        addColumnIfMissing(s, "message_bookmarks", "block_id", "TEXT");
         s.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(session_id UNINDEXED, sequence UNINDEXED, text, tokenize='trigram')");
-        String types = "'run.started','run.steered','assistant.delta'";
-        s.execute("CREATE TRIGGER IF NOT EXISTS message_search_insert AFTER INSERT ON events WHEN new.type IN (" + types
-            + ") BEGIN "
-            + "INSERT INTO message_search(rowid,session_id,sequence,text) VALUES(new.rowid,new.session_id,new.sequence,COALESCE(json_extract(new.payload,'$.input'),json_extract(new.payload,'$.text'),'')); END");
-        s.execute(
-            "CREATE TRIGGER IF NOT EXISTS message_search_delete AFTER DELETE ON events BEGIN DELETE FROM message_search WHERE rowid=old.rowid; DELETE FROM message_bookmarks WHERE session_id=old.session_id AND sequence=old.sequence; END");
-        s.execute(
-            "CREATE TRIGGER IF NOT EXISTS message_search_update AFTER UPDATE ON events BEGIN DELETE FROM message_search WHERE rowid=old.rowid; "
-                + "INSERT INTO message_search(rowid,session_id,sequence,text) SELECT new.rowid,new.session_id,new.sequence,COALESCE(json_extract(new.payload,'$.input'),json_extract(new.payload,'$.text'),'') WHERE new.type IN ("
-                + types + "); END");
-        try (var marker = s.executeQuery("SELECT value FROM schema_meta WHERE key='message_search_v1'")) {
+        String blockIsLatest = "NOT EXISTS ("
+            + "SELECT 1 FROM events prev WHERE prev.session_id = new.session_id AND prev.type = 'assistant.block' "
+            + "AND json_valid(prev.payload) = 1 "
+            + "AND json_extract(prev.payload,'$.blockId') = json_extract(new.payload,'$.blockId') "
+            + "AND prev.rowid != new.rowid AND (" + "COALESCE(json_extract(prev.payload,'$.aborted'), 0) = 1 "
+            + "OR COALESCE(json_extract(prev.payload,'$.revision'), 0) >= COALESCE(json_extract(new.payload,'$.revision'), 0)))";
+        String indexedCondition = "json_valid(new.payload) = 1 AND (" + "new.type IN ('run.started','run.steered') "
+            + "OR (new.type = 'assistant.block' AND json_extract(new.payload,'$.kind') = 'text' "
+            + "AND json_extract(new.payload,'$.settled') = 1 AND COALESCE(json_extract(new.payload,'$.aborted'), 0) = 0 "
+            + "AND " + blockIsLatest + ") " + "OR (new.type = 'assistant.delta' AND NOT EXISTS ("
+            + "SELECT 1 FROM assistant_blocks ab WHERE ab.session_id = new.session_id AND ab.run_id = new.run_id "
+            + "AND ab.kind = 'text' AND ab.settled = 1 AND (ab.phase IS NULL OR ab.phase = 'final'))))";
+        String pruneSupersededBlock = "DELETE FROM message_search WHERE new.type = 'assistant.block' "
+            + "AND json_valid(new.payload) = 1 AND rowid IN ("
+            + "SELECT prev.rowid FROM events prev WHERE prev.session_id = new.session_id "
+            + "AND prev.type = 'assistant.block' AND json_valid(prev.payload) = 1 "
+            + "AND json_extract(prev.payload,'$.blockId') = json_extract(new.payload,'$.blockId') "
+            + "AND prev.rowid != new.rowid AND (" + "COALESCE(json_extract(new.payload,'$.aborted'), 0) = 1 "
+            + "OR COALESCE(json_extract(prev.payload,'$.revision'), 0) < COALESCE(json_extract(new.payload,'$.revision'), 0))); ";
+        String pruneDualWriteDelta = "DELETE FROM message_search WHERE new.type = 'assistant.block' "
+            + "AND json_valid(new.payload) = 1 AND json_extract(new.payload,'$.kind') = 'text' "
+            + "AND json_extract(new.payload,'$.settled') = 1 AND COALESCE(json_extract(new.payload,'$.aborted'), 0) = 0 "
+            + "AND (json_extract(new.payload,'$.phase') IS NULL OR json_extract(new.payload,'$.phase') = 'final') "
+            + "AND rowid IN (SELECT d.rowid FROM events d WHERE d.session_id = new.session_id "
+            + "AND d.run_id = new.run_id AND d.type = 'assistant.delta'); ";
+        s.execute("DROP TRIGGER IF EXISTS message_search_insert");
+        s.execute("DROP TRIGGER IF EXISTS message_search_delete");
+        s.execute("DROP TRIGGER IF EXISTS message_search_update");
+        s.execute("CREATE TRIGGER message_search_insert AFTER INSERT ON events "
+            + "WHEN new.type IN ('run.started','run.steered','assistant.delta','assistant.block') BEGIN "
+            + pruneSupersededBlock + pruneDualWriteDelta + "INSERT INTO message_search(rowid,session_id,sequence,text) "
+            + "SELECT new.rowid,new.session_id,new.sequence,"
+            + "COALESCE(json_extract(new.payload,'$.input'),json_extract(new.payload,'$.text'),'') " + "WHERE "
+            + indexedCondition + "; END");
+        s.execute("CREATE TRIGGER message_search_delete AFTER DELETE ON events BEGIN "
+            + "DELETE FROM message_search WHERE rowid=old.rowid; "
+            + "DELETE FROM message_bookmarks WHERE session_id=old.session_id AND sequence=old.sequence; "
+            + "DELETE FROM assistant_blocks WHERE session_id=old.session_id AND sequence=old.sequence; END");
+        s.execute("CREATE TRIGGER message_search_update AFTER UPDATE ON events BEGIN "
+            + "DELETE FROM message_search WHERE rowid=old.rowid; " + pruneSupersededBlock + pruneDualWriteDelta
+            + "INSERT INTO message_search(rowid,session_id,sequence,text) "
+            + "SELECT new.rowid,new.session_id,new.sequence,"
+            + "COALESCE(json_extract(new.payload,'$.input'),json_extract(new.payload,'$.text'),'') " + "WHERE "
+            + indexedCondition + "; END");
+        int markers = 0;
+        try (var marker =
+            s.executeQuery("SELECT COUNT(*) FROM schema_meta WHERE key IN ('message_search_v1','message_search_v2')")) {
             if (marker.next()) {
-                return;
+                markers = marker.getInt(1);
             }
         }
-        s.execute(
-            "INSERT OR REPLACE INTO message_search(rowid,session_id,sequence,text) SELECT rowid,session_id,sequence,COALESCE(json_extract(payload,'$.input'),json_extract(payload,'$.text'),'') FROM events WHERE json_valid(payload) = 1 AND type IN ("
-                + types + ")");
-        s.execute("INSERT INTO schema_meta(key,value) VALUES('message_search_v1','1')");
+        if (markers >= 2) {
+            return;
+        }
+        s.execute("DELETE FROM message_search");
+        s.execute("INSERT OR REPLACE INTO message_search(rowid,session_id,sequence,text) "
+            + "SELECT e.rowid,e.session_id,e.sequence,"
+            + "COALESCE(json_extract(e.payload,'$.input'),json_extract(e.payload,'$.text'),'') "
+            + "FROM events e WHERE json_valid(e.payload) = 1 AND (" + "e.type IN ('run.started','run.steered') "
+            + "OR (e.type = 'assistant.block' AND json_extract(e.payload,'$.kind') = 'text' "
+            + "AND json_extract(e.payload,'$.settled') = 1 AND COALESCE(json_extract(e.payload,'$.aborted'), 0) = 0 "
+            + "AND NOT EXISTS (SELECT 1 FROM events prev WHERE prev.session_id = e.session_id "
+            + "AND prev.type = 'assistant.block' AND json_valid(prev.payload) = 1 "
+            + "AND json_extract(prev.payload,'$.blockId') = json_extract(e.payload,'$.blockId') "
+            + "AND prev.rowid != e.rowid AND (COALESCE(json_extract(prev.payload,'$.aborted'), 0) = 1 "
+            + "OR COALESCE(json_extract(prev.payload,'$.revision'), 0) > COALESCE(json_extract(e.payload,'$.revision'), 0)))) "
+            + "OR (e.type = 'assistant.delta' AND NOT EXISTS ("
+            + "SELECT 1 FROM assistant_blocks ab WHERE ab.session_id = e.session_id AND ab.run_id = e.run_id "
+            + "AND ab.kind = 'text' AND ab.settled = 1 AND (ab.phase IS NULL OR ab.phase = 'final'))))");
+        s.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('message_search_v1','1')");
+        s.execute("INSERT OR REPLACE INTO schema_meta(key,value) VALUES('message_search_v2','1')");
     }
 
     public static void addColumnIfMissing(Statement statement, String table, String column, String definition)

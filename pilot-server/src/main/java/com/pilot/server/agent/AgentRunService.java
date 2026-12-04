@@ -34,7 +34,6 @@ import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.ArbitrationRequired;
 import com.pilot.core.event.ArbitrationResolved;
 import com.pilot.core.event.AssistantPreview;
-import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.ContextCompacted;
 import com.pilot.core.event.ModelRequestCompleted;
 import com.pilot.core.event.PlanUpdated;
@@ -188,6 +187,15 @@ public class AgentRunService implements RunStarter {
     private volatile QuestionBroker questions;
     private volatile com.pilot.server.interaction.InteractionHub interactionHub;
     private volatile com.pilot.core.browser.BrowserHandoffBroker browserHandoffs;
+    private volatile com.pilot.server.config.AssistantBlockControl blockControl =
+        new com.pilot.server.config.AssistantBlockControl(true);
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setBlockControl(com.pilot.server.config.AssistantBlockControl blockControl) {
+        if (blockControl != null) {
+            this.blockControl = blockControl;
+        }
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setQuestions(QuestionBroker questions) {
@@ -1672,6 +1680,7 @@ public class AgentRunService implements RunStarter {
             .withPendingMessages(() -> pollSteering(sessionId))
             .withLiveReasoning(
                 delta -> sessions.preview(sessionId, runId, new com.pilot.core.event.AssistantReasoning(delta)))
+            .withBlockAssembler(initBlockAssembler(sessionId, runId, handle))
             .withTaskContext(runContext.taskContextSource())
             .withCompletionClaim(() -> claimCompletion(sessionId, handle)).withRestoredPaths(snapshots::restoredPaths)
             .withQualityWorkspace(resolvedWorkspace)
@@ -1810,11 +1819,12 @@ public class AgentRunService implements RunStarter {
     private Consumer<SessionEvent> runEventSink(String sessionId, String runId, RunHandle handle, PlanSink planSink,
         RunUsageAccumulator runUsage, AtomicReference<RunCompleted> lastCompleted) {
         return event -> {
-            // 预览只给当前界面，不写会话历史：正文以 assistant.delta 为准，重连后也不该回放临时片段。
-            if (event instanceof AssistantPreview || event instanceof AssistantReasoning) {
+            // 预览只给当前界面，不写会话历史：正文以落库事件为准，重连后不回放临时片段。
+            if (event.type().ephemeral()) {
                 sessions.preview(sessionId, runId, event);
                 return;
             }
+            observeBlockMetrics(handle, event);
             if (event instanceof com.pilot.core.event.RunRetrying) {
                 handle.sawRetryOrWakeup = true;
             } else if (event instanceof RunContinued continued && continued.reason().contains("休眠唤醒")) {
@@ -1878,6 +1888,37 @@ public class AgentRunService implements RunStarter {
             publish(sessionId, runId, delivered);
             notifyInteractionHub(sessionId, runId, delivered);
         };
+    }
+
+    private com.pilot.core.block.assembly.AssistantBlockAssembler initBlockAssembler(String sessionId, String runId,
+        RunHandle handle) {
+        var control = blockControl;
+        if (control == null || !control.enabled(sessionId)) {
+            handle.blockAssembler = null;
+            return null;
+        }
+        var assembler = new com.pilot.core.block.assembly.AssistantBlockAssembler(runId);
+        handle.blockAssembler = assembler;
+        return assembler;
+    }
+
+    private void observeBlockMetrics(RunHandle handle, SessionEvent event) {
+        var control = blockControl;
+        if (control == null) {
+            return;
+        }
+        if (event instanceof com.pilot.core.event.AssistantBlockEvent blockEvent) {
+            control.recordBlockEvent(blockEvent);
+        } else if (event instanceof com.pilot.core.event.AssistantDelta delta && handle.blockAssembler != null) {
+            String settled = handle.blockAssembler.lastSettledFinalText();
+            String deltaText = delta.text() == null ? "" : delta.text();
+            if (!deltaText.isBlank() && !settled.equals(deltaText) && !settled.endsWith(deltaText)) {
+                control.recordDualWriteMismatch();
+            }
+        } else if ((event instanceof RunCompleted || event instanceof RunEnded || event instanceof RunFailed
+            || event instanceof RunCancelled) && handle.blockAssembler != null) {
+            control.recordTurnCompleted(handle.blockAssembler.settledBlocks().size());
+        }
     }
 
     private void releaseWaiters(RunHandle handle, String browserCancelReason) {
@@ -2189,6 +2230,7 @@ public class AgentRunService implements RunStarter {
         private volatile boolean transientModelError;
         /** 非用户取消的中断原因（如服务重启）；为空表示普通取消/暂停。 */
         private volatile String interruptedReason;
+        private volatile com.pilot.core.block.assembly.AssistantBlockAssembler blockAssembler;
         private volatile Future<?> future;
         volatile Thread workerThread;
 
