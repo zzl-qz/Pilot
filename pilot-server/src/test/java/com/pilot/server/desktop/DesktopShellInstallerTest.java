@@ -191,10 +191,8 @@ class DesktopShellInstallerTest {
     }
 
     @Test
-    void npmFallsBackToTheBundledRuntime(@TempDir Path root) throws Exception {
+    void npmResolvesFromBundledRuntimePath(@TempDir Path root) throws Exception {
         Path bundled = bundledNpm(root);
-        assertEquals(bundled, DesktopShellInstaller.npm(root, "", ""));
-        // 内置运行时的位置也可以由 BundledRuntime 的系统属性指定
         assertEquals(bundled, DesktopShellInstaller.npm(root, bundled.getParent().toString(), ""));
     }
 

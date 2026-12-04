@@ -527,7 +527,7 @@ class PilotViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (result.first.status == 401) throw RemoteClient.AuthenticationExpiredException()
         if (result.first.status !in 200..299) {
-            val message = (parsed as? JsonObject)?.let { it.text("error").ifBlank { it.text("message") } }.orEmpty()
+            val message = (parsed as? JsonObject)?.let { it.text("message").ifBlank { it.text("detail") } }.orEmpty()
             error(message.ifBlank { "请求失败（${result.first.status}）" })
         }
         return parsed ?: JsonNull

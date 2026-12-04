@@ -78,22 +78,14 @@ export function locateQueueTarget(entries: readonly QueueEntry[] | null | undefi
   const matches = keys.map((key, index) => (key === target.key ? index : -1)).filter(index => index >= 0);
   return matches.length === 1 ? matches[0] : -1;
 }
-/**
- * 排队接口的两种字段都认：items 是纯文本，entries 带附件。
- * 旧前端只读 messages，和现在的返回对不上，列表就会一直是空的。
- */
+/** 排队接口统一读取结构化 entries 列表。 */
 export function normalizeQueue(data: QueueResponse | null | undefined) {
   const entries = Array.isArray(data?.entries) ? data.entries : [];
-  const items = Array.isArray(data?.items) ? data.items : [];
-  const texts = items.length
-    ? items.map((item) => (typeof item === 'string' ? item : (item?.content ?? item?.text ?? '')))
-    : entries.map((entry) => entry?.content ?? entry?.text ?? '');
-  const rows = entries.length
-    ? entries.map((entry, index) => ({
-      ...entry,
-      text: entry?.content ?? entry?.text ?? texts[index] ?? ''
-    }))
-    : texts.map((text) => ({ text, content: text, attachments: [], imagePositions: [] }));
+  const texts = entries.map((entry) => entry?.content ?? '');
+  const rows = entries.map((entry) => ({
+    ...entry,
+    text: entry?.content ?? ''
+  }));
   return { texts, rows };
 }
 

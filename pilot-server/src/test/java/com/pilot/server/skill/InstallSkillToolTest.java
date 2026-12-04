@@ -34,8 +34,7 @@ class InstallSkillToolTest {
         Path workspace = temp.resolve("workspace");
         Path data = temp.resolve("data");
         var dataDir = new PilotDataDir(data.toString());
-        var properties =
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 0, 60000, false);
+        var properties = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 60000, false);
         var skills = new SkillService(new SkillProperties(true, null), properties, dataDir);
         var installer = new SkillInstallService(skills, dataDir, (url, target) -> {
             Path directory = Files.createDirectories(target.resolve("skills/pdf/references"));

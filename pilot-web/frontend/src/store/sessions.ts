@@ -9,7 +9,6 @@ import { loadInputHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, readDraft, writeDraft, dropDraft, dropDraftSnapshot } from '../lib/drafts.js';
 import { normalizePermission } from '../lib/permission.js';
 import { sortSessions } from '../lib/project/sessions.js';
-import { NOTE_COUNT_LIMIT, createDraftNote, noteContentError, readDraftNotes, uploadDraftNotes, writeDraftNotes } from '../lib/notes.js';
 import { sideChatsFor, writeSideChats } from '../lib/side-chat.js';
 
 const MAX_SESSION_SNAPSHOTS = 12;
@@ -29,7 +28,6 @@ interface SessionSnapshot {
   validation: S.DiagnosticsControllerValidationView | null;
 }
 
-function saveDraftNotes(notes: Parameters<typeof writeDraftNotes>[1]) { writeDraftNotes(localStore, notes); }
 interface SessionConnections {
   closeStreams: () => void;
   connectMirror: () => void;
@@ -127,33 +125,18 @@ function resetSessionState(draft: StoreState) {
   draft.commandDetail = null;
   draft.commandLog = null;
   draft.commandLogTaskId = null;
-  // 想法属于具体会话：切走时先清空，等目标会话加载回来，避免串台
-  draft.notes = [];
-  draft.notesState = 'idle';
-  draft.noteSeed = null;
-  draft.noteFocus = null;
-  draft.notesError = '';
-  draft.notesSaving = '';
   // 能力清单按会话/工作区解析：切走后不能拿上一会话的 MCP 运行状态展示审批按钮
   draft.capabilities = null;
   draft.capabilitiesState = '';
 }
 
 /** 会话生命周期拥有列表请求和创建请求；连接由调用方提供，避免反向依赖全局 store。 */
-export function createSessionActions({ set, get }: StoreContext, { closeStreams, connectMirror, connectCommandTasks }: SessionConnections): StoreSlice<'loadProjects' | 'loadSessions' | 'loadNotes' | 'addNote' | 'openNoteFromSelection' | 'focusNote' | 'editNote' | 'removeNote' | 'setNoteStatus' | 'promoteNote' | 'startNewSession' | 'ensureSession' | 'activate' | 'renameSession' | 'updateSessionPreferences' | 'archiveSession' | 'deleteSession'> {
+export function createSessionActions({ set, get }: StoreContext, { closeStreams, connectMirror, connectCommandTasks }: SessionConnections): StoreSlice<'loadProjects' | 'loadSessions' | 'startNewSession' | 'ensureSession' | 'activate' | 'renameSession' | 'updateSessionPreferences' | 'archiveSession' | 'deleteSession'> {
   let activationSequence = 0;
   let sessionCreation: { epoch: number; promise: Promise<string> } | null = null;
   let projectLoadSequence = 0;
   let sessionLoadSequence = 0;
-  let notesLoadSequence = 0;
   const snapshots = new Map<string, SessionSnapshot>();
-
-  function validateLocalNote(content: string): boolean {
-    const invalid = noteContentError(content);
-    if (!invalid) return true;
-    set((draft) => { draft.notesError = invalid; });
-    return false;
-  }
 
   function captureSnapshot(state: StoreState) {
     const id = state.sessionId;
@@ -212,17 +195,9 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
     async loadSessions({ strict = false } = {}) {
       const request = ++sessionLoadSequence;
       try {
-        // 后端 SessionResponse 的字段是 sessionId，而界面（侧栏、启动恢复等）统一按 id 读取，
-        // 这里归一化补上 id 别名，避免到处取到 undefined 后把 "undefined" 当会话 ID 发给后端。
-        //
-        // 侧边对话由后端过滤，不进主列表；旧版本建的侧边会话没有父会话标记，
-        // 这里按本地标签再兜一道，免得升级后侧栏里多出一条「未分组」的重复项。
-        const sideIds = new Set((get().sideChats?.items || []).map((item) => item.id));
         const raw = await api.sessions();
         if (!Array.isArray(raw)) throw new Error('任务数据格式无效');
-        const sessions = sortSessions(raw
-          .map((session) => ({ ...session, id: session.sessionId || session.id }))
-          .filter((session) => !sideIds.has(session.id)));
+        const sessions = sortSessions(raw);
         if (request === sessionLoadSequence) set((draft) => {
           draft.sessions = sessions;
           draft.ui.syncError = '';
@@ -244,222 +219,6 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         if (strict) throw error;
         console.warn('[sessions]', error);
         return [];
-      }
-    },
-
-    /**
-     * 读取当前会话的想法。还没有会话记录时读本机草稿，失败只停在面板里，不影响对话。
-     */
-    async loadNotes() {
-      const sessionId = get().sessionId;
-      const sessionEpoch = get().sessionEpoch;
-      const request = ++notesLoadSequence;
-      if (!sessionId) {
-        set((draft) => {
-        draft.notes = readDraftNotes(localStore);
-          draft.notesState = 'ready';
-          draft.notesError = '';
-        });
-        return;
-      }
-      set((draft) => { draft.notesState = 'loading'; });
-      try {
-        const notes = await api.notes(sessionId);
-        if (request !== notesLoadSequence || get().sessionId !== sessionId || get().sessionEpoch !== sessionEpoch) return;
-        set((draft) => {
-          draft.notes = Array.isArray(notes) ? notes : [];
-          draft.notesState = 'ready';
-          draft.notesError = '';
-        });
-      } catch (error) {
-        if (request !== notesLoadSequence || get().sessionId !== sessionId || get().sessionEpoch !== sessionEpoch) return;
-        set((draft) => {
-          draft.notesState = 'error';
-          draft.notesError = errorInfo(error).message || '读取想法失败，请重试。';
-        });
-      }
-    },
-
-    /** 保存想法：只写想法列表，不发消息、不进队列；还没建会话时先存在本机。 */
-    /** 选中文字「保存为想法」：预填内容与来源，打开当前会话的想法面板，不直接落库。 */
-    openNoteFromSelection(selection) {
-      set((draft) => {
-        draft.noteSeed = selection && selection.text ? selection : null;
-        draft.notesError = '';
-      });
-    },
-
-    /** 搜索结果点击后定位到某条想法：切换会话由调用方负责，这里只记目标。 */
-    focusNote(noteId) {
-      set((draft) => { draft.noteFocus = noteId; });
-    },
-
-    async addNote(content, source) {
-      const sessionId = get().sessionId;
-      if (!sessionId) {
-        if (!validateLocalNote(content)) return false;
-        if (get().notes.length >= NOTE_COUNT_LIMIT) {
-          set((draft) => { draft.notesError = `每个对话最多 ${NOTE_COUNT_LIMIT} 条想法，请先删除一些`; });
-          return false;
-        }
-        const note = createDraftNote(content);
-        if (!note) {
-          set((draft) => { draft.notesError = '想法内容无法保存，请重试。'; });
-          return false;
-        }
-        const next = [note, ...get().notes];
-        saveDraftNotes(next);
-        set((draft) => {
-          draft.notes = next;
-          draft.notesState = 'ready';
-          draft.notesError = '';
-        });
-        return true;
-      }
-      set((draft) => { draft.notesSaving = 'create'; draft.notesError = ''; });
-      try {
-        const note = await api.createNote(sessionId, content, source);
-        if (!note || typeof note.id !== 'string') throw new Error('服务端没有返回想法内容，请重试。');
-        if (get().sessionId === sessionId) {
-          set((draft) => {
-            draft.notes = [note, ...draft.notes];
-            draft.notesState = 'ready';
-          });
-        }
-        return true;
-      } catch (error) {
-        if (get().sessionId === sessionId) {
-          set((draft) => { draft.notesError = errorInfo(error).message || '保存想法失败，请重试。'; });
-        }
-        return false;
-      } finally {
-        if (get().sessionId === sessionId) set((draft) => { draft.notesSaving = ''; });
-      }
-    },
-
-    /** 修改想法：原想法保留在服务端，只是内容更新；不会把它带进输入框。没建会话时改本机草稿。 */
-    async editNote(id, content) {
-      const sessionId = get().sessionId;
-      if (!sessionId) {
-        if (!validateLocalNote(content)) return false;
-        if (!get().notes.some((note) => note.id === id)) {
-          set((draft) => { draft.notesError = '想法不存在或已删除'; });
-          return false;
-        }
-        const next = get().notes.map((note) => note.id === id
-          ? { ...note, content, updatedAt: new Date().toISOString() }
-          : note);
-        saveDraftNotes(next);
-        set((draft) => { draft.notes = next; draft.notesError = ''; });
-        return true;
-      }
-      set((draft) => { draft.notesSaving = id; draft.notesError = ''; });
-      try {
-        const note = await api.updateNote(sessionId, id, content);
-        if (!note || typeof note.id !== 'string') throw new Error('服务端没有返回想法内容，请重试。');
-        if (get().sessionId === sessionId) {
-          set((draft) => {
-            draft.notes = draft.notes.map((item) => item.id === id ? note : item);
-          });
-        }
-        return true;
-      } catch (error) {
-        if (get().sessionId === sessionId) {
-          set((draft) => { draft.notesError = errorInfo(error).message || '修改想法失败，请重试。'; });
-        }
-        return false;
-      } finally {
-        if (get().sessionId === sessionId) set((draft) => { draft.notesSaving = ''; });
-      }
-    },
-
-    /** 删除想法：服务端删除成功后才从列表移除，刷新不会让它回来；草稿直接删本机记录。 */
-    async removeNote(id) {
-      const sessionId = get().sessionId;
-      if (!sessionId) {
-        const next = get().notes.filter((note) => note.id !== id);
-        saveDraftNotes(next);
-        set((draft) => { draft.notes = next; draft.notesError = ''; });
-        return true;
-      }
-      set((draft) => { draft.notesSaving = id; draft.notesError = ''; });
-      try {
-        await api.deleteNote(sessionId, id);
-        if (get().sessionId === sessionId) {
-          set((draft) => { draft.notes = draft.notes.filter((item) => item.id !== id); });
-        }
-        return true;
-      } catch (error) {
-        if (get().sessionId === sessionId) {
-          set((draft) => { draft.notesError = errorInfo(error).message || '删除想法失败，请重试。'; });
-        }
-        return false;
-      } finally {
-        if (get().sessionId === sessionId) set((draft) => { draft.notesSaving = ''; });
-      }
-    },
-
-    /**
-     * 改想法状态：收件箱 / 已安排 / 已完成 / 已放弃。
-     *
-     * <p>状态是用户自己的安排，不会因此发送任何消息；还没建会话时只改本机草稿。
-     */
-    async setNoteStatus(id, status) {
-      const sessionId = get().sessionId;
-      if (!sessionId) {
-        const next = get().notes.map((note) => note.id === id ? { ...note, status } : note);
-        saveDraftNotes(next);
-        set((draft) => { draft.notes = next; draft.notesError = ''; });
-        return true;
-      }
-      set((draft) => { draft.notesSaving = id; draft.notesError = ''; });
-      try {
-        const note = await api.noteStatus(sessionId, id, { status });
-        if (!note || typeof note.id !== 'string') throw new Error('服务端没有返回想法内容，请重试。');
-        if (get().sessionId === sessionId) {
-          set((draft) => { draft.notes = draft.notes.map((item) => item.id === id ? note : item); });
-        }
-        return true;
-      } catch (error) {
-        if (get().sessionId === sessionId) {
-          set((draft) => { draft.notesError = errorInfo(error).message || '修改想法状态失败，请重试。'; });
-        }
-        return false;
-      } finally {
-        if (get().sessionId === sessionId) set((draft) => { draft.notesSaving = ''; });
-      }
-    },
-
-    /**
-     * 把想法转成一段可直接提交的任务正文。
-     *
-     * <p>只取回文本、把状态标为已安排，**不代发消息**：提交仍然走正常输入路径，
-     * 运行中就排队、空闲就开新任务，和用户自己打字完全一致。
-     */
-    async promoteNote(id) {
-      const sessionId = get().sessionId;
-      if (!sessionId) {
-        set((draft) => { draft.notesError = '这个想法还没有归属的对话，发出第一条消息后可以转为任务。'; });
-        return null;
-      }
-      set((draft) => { draft.notesSaving = id; draft.notesError = ''; });
-      try {
-        const promotion = await api.promoteNote(sessionId, id, get().running ? 'queue' : 'session');
-        if (!promotion || !promotion.text) throw new Error('服务端没有返回任务正文，请重试。');
-        if (get().sessionId === sessionId && promotion.note) {
-          const updated = promotion.note;
-          set((draft) => {
-            draft.notes = draft.notes.map((item) => item.id === id ? updated : item);
-          });
-        }
-        return promotion.text;
-      } catch (error) {
-        if (get().sessionId === sessionId) {
-          set((draft) => { draft.notesError = errorInfo(error).message || '转为任务失败，请重试。'; });
-        }
-        return null;
-      } finally {
-        if (get().sessionId === sessionId) set((draft) => { draft.notesSaving = ''; });
       }
     },
 
@@ -486,8 +245,6 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         // 新任务还没有会话，也就没有可归属的侧边对话；面板留着空态等第一条消息
         draft.sideChats.activeId = null;
       });
-      // 还没开始任务时也可以先记想法：这里读回本机草稿，建成会话时再自动并入
-      void get().loadNotes();
       // 若从某个独立 worktree 会话点「新任务」，草稿自动回落到基础仓库，不占用别的会话的私有 worktree
       if (options.workspace === undefined && workspace) {
         const draftEpoch = get().sessionEpoch;
@@ -528,7 +285,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         }
         // 首条消息由服务端统一命名，Web、桌面及 API 调用保持一致。
         const created = await api.createSession(body);
-        const id = created?.sessionId || created?.id;
+        const id = created?.id;
         if (get().sessionEpoch !== sessionEpoch) throw new Error('会话已切换，原草稿已保留，请回到原会话重试');
         if (!id) {
           throw new Error('后端没有返回会话 ID');
@@ -541,15 +298,6 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         });
         writeDraft(localStore, id, readDraft(localStore, null));
         dropDraft(localStore, null);
-        // 先把草稿里的想法并入这条新会话，再让列表读取服务端结果；失败时保留本地副本并提示
-        const draftNotes = readDraftNotes(localStore);
-        if (draftNotes.length) {
-          const { remaining } = await uploadDraftNotes(draftNotes, (content) => api.createNote(id, content));
-        writeDraftNotes(localStore, remaining);
-          if (remaining.length) {
-            get().showNotice(`有 ${remaining.length} 条想法没能并入会话，仍保存在本地草稿`);
-          }
-        }
         get().loadSessions();
         get().connectSse(id, 0);
         connectMirror();
@@ -557,7 +305,6 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         get().loadPlan();
         get().loadQueue();
         get().loadTask();
-        get().loadNotes();
         get().refreshContext();
         get().refreshActiveRun();
         return id;
@@ -643,7 +390,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       // 若命中缓存但远端历史版本已变，SSE stream.reset 会无缝触发重建。
       get().connectSse(sessionId, get().thread.cursor);
       await Promise.all([
-        get().loadPlan(), get().loadQueue(), get().loadTask(), get().loadNotes(), get().refreshContext(),
+        get().loadPlan(), get().loadQueue(), get().loadTask(), get().refreshContext(),
         // 技能按工作区解析（项目级技能随仓库走），换会话后 / 菜单必须跟着换
         get().loadSkills(),
         get().refreshMemoryDraftCount(),

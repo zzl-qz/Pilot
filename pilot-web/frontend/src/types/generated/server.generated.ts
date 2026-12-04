@@ -673,7 +673,6 @@ export interface ProjectControllerProjectResponse {
   createdAt: string;
   updatedAt: string;
   lastActiveAt: string;
-  constraints?: string;
 }
 
 /** ProjectController.java / AgentsFile */
@@ -1029,7 +1028,6 @@ export interface SessionControllerPlanResponse {
 /** SessionController.java / SessionResponse */
 export interface SessionControllerSessionResponse {
   id: string;
-  sessionId: string;
   title: string;
   createdAt: string;
   status: string;
@@ -1078,37 +1076,6 @@ export interface SessionFilesControllerTreeResponse {
   parent: string;
   entries: (SessionFilesControllerEntry)[];
   truncated: boolean;
-}
-
-/** SessionNotes.java / Note */
-export interface SessionNotesNote {
-  id: string;
-  content: string;
-  createdAt: string;
-  updatedAt: string;
-  source?: NoteSource | null;
-  status: string;
-  link?: SessionNotesLink | null;
-}
-
-/** SessionNotes.java / Link */
-export interface SessionNotesLink {
-  kind: string;
-  id: string;
-}
-
-/** SessionNotes.java / Promotion */
-export interface SessionNotesPromotion {
-  text: string;
-  note: SessionNotesNote;
-}
-
-/** SessionNotes.java / Source */
-export interface NoteSource {
-  sequence?: number | null;
-  excerpt?: string;
-  role?: string | null;
-  available?: boolean;
 }
 
 /** SettingsController.java / ModelRequest */
@@ -1755,23 +1722,6 @@ export interface WorktreeControllerListed {
 export interface GitWorktreesPruneResult {
   removed: (string)[];
   skipped: (string)[];
-}
-
-/** SessionNotes.java / NoteHit */
-export interface ProjectNotesControllerNoteHit {
-  sessionId: string;
-  sessionTitle: string;
-  noteId: string;
-  content: string;
-  snippet: string;
-  createdAt: string;
-  source?: NoteSource | null;
-}
-
-/** ProjectNotesController.java / Result */
-export interface ProjectNotesControllerResult {
-  items: (ProjectNotesControllerNoteHit)[];
-  hasMore: boolean;
 }
 
 /** WorkspaceOverviewService.java / Overview */

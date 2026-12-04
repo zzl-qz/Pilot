@@ -58,8 +58,8 @@ class AgentRunPreparationTest {
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("test", workspace.toString()).id();
-        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
-            false, null, null, null, null, null, null, null, null, null, null, null);
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
@@ -99,8 +99,8 @@ class AgentRunPreparationTest {
         InMemoryProjectRepository projects = new InMemoryProjectRepository();
         projects.create("prj_1", "多目录项目", List.of(workspace.toString(), shared.toString()), Instant.now());
         String sessionId = sessions.createSession("test", workspace.toString(), "prj_1").id();
-        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
-            false, null, null, null, null, null, null, null, null, null, null, null);
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
@@ -133,8 +133,8 @@ class AgentRunPreparationTest {
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("test", workspace.toString()).id();
-        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
-            false, null, null, null, null, null, null, null, null, null, null, null);
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenReturn(new ToolRegistry());
@@ -165,8 +165,8 @@ class AgentRunPreparationTest {
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("plan-mode", workspace.toString()).id();
-        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 0, 60_000, false,
-            false, null, null, null, null, null, null, null, null, null, null, null);
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
         WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
         when(toolFactory.resolve(anyString())).thenReturn(workspace);
         when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(invocation -> {

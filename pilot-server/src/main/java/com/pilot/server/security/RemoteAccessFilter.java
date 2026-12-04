@@ -36,7 +36,7 @@ import lombok.extern.slf4j.Slf4j;
 public class RemoteAccessFilter extends OncePerRequestFilter {
     private static final ObjectMapper JSON = Jsons.mapper();
 
-    private record DenyBody(String error, int status) {
+    private record DenyBody(String message, int status) {
     }
 
     /** 首次用 {@code ?token=} 通过后写入的 HttpOnly Cookie。 */

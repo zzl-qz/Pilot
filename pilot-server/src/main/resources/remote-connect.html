@@ -40,7 +40,7 @@ form.addEventListener('submit', async event => {
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch('/api/access/login', { method: 'POST', headers: { 'X-Pilot-Token': credential }, signal: controller.signal });
-    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.error || '连接失败，请稍后重试'); }
+    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || '连接失败，请稍后重试'); }
     token.value = ''; location.replace('/');
   } catch (error) {
     status.textContent = error.name === 'AbortError' ? '连接超时，请检查网络后重试。' : error.message || '无法连接，请检查网络。';

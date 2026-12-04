@@ -259,11 +259,11 @@ public class SessionFilesController {
     /** 越界路径属于调用方错误，返回 400 而不是 500。 */
     @ExceptionHandler({WorkspaceViolationException.class, IllegalArgumentException.class})
     public ResponseEntity<Map<String, String>> onInvalidPath(RuntimeException e) {
-        return ApiErrors.error(HttpStatus.BAD_REQUEST, e.getMessage() == null ? "非法路径" : e.getMessage());
+        return ApiErrors.message(HttpStatus.BAD_REQUEST, e.getMessage() == null ? "非法路径" : e.getMessage());
     }
 
     private PathValidator paths(String sessionId) {
-        Session session = sessions.find(sessionId).orElseThrow(() -> SessionLookup.missing(sessionId));
+        Session session = SessionLookup.require(sessions, sessionId);
         if (session.workspace() == null) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话没有绑定工作区");
         }

@@ -30,9 +30,6 @@ public class MemoryController {
     public record EntryRequest(String workspace, String scope, String type, String title, String note, String why) {
     }
 
-    public record ImportRequest(String workspace) {
-    }
-
     @GetMapping
     public MemoryService.Overview overview(@RequestParam(name = "workspace", required = false) String workspace) {
         return memories.overview(workspace);
@@ -41,11 +38,6 @@ public class MemoryController {
     @GetMapping("/drafts/count")
     public Map<String, Integer> draftCount(@RequestParam(name = "workspace", required = false) String workspace) {
         return Map.of("count", memories.draftCount(workspace));
-    }
-
-    @PostMapping("/import-legacy")
-    public MemoryStore.ImportResult importLegacy(@RequestBody(required = false) ImportRequest request) {
-        return memories.importLegacyDrafts(request == null ? null : request.workspace());
     }
 
     @PostMapping("/drafts/{id}/approve")

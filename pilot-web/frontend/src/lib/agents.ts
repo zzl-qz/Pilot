@@ -9,21 +9,6 @@ export function shortAgentId(id: unknown) {
   return String(id || '').replace(/^agent_/, '').slice(0, 6);
 }
 
-/**
- * 判断一条工具 / 审批事件属于哪个子智能体。
- * - 事件自己带了 agentId 且我们见过它：用它（并行的多个子智能体靠这个分清）。
- * - 老数据没有归属：只有「恰好一个子智能体在运行」时才能确定是它在干活（主智能体在等它），
- *   有多个在跑就宁可留在主智能体名下，也不乱归属。
- */
-export function pickOwner<T extends AgentSummary>(agentId: string | null | undefined, agents: Iterable<T> | null | undefined): T | null {
-  const list = [...(agents || [])];
-  if (agentId) {
-    return list.find((agent) => agent.id === agentId) || null;
-  }
-  const running = list.filter((agent) => agent.status === 'running');
-  return running.length === 1 ? running[0] : null;
-}
-
 /** 一组子智能体的概括：「3 个子智能体 · 2 运行中 · 1 阶段交付 · 1 失败」。 */
 export function summarizeAgents(agents: Iterable<AgentSummary> | null | undefined) {
   const list = [...(agents || [])];

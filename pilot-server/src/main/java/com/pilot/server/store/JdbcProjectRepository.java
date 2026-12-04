@@ -26,14 +26,13 @@ public final class JdbcProjectRepository implements ProjectRepository {
         String canonical = SqliteStore.canonicalInstant(now);
         store.inTransaction(connection -> {
             store.exec(connection,
-                "INSERT INTO projects (id, name, created_at, updated_at, base_commit, constraints) VALUES (?, ?, ?, ?, ?, ?)",
+                "INSERT INTO projects (id, name, created_at, updated_at, base_commit) VALUES (?, ?, ?, ?, ?)",
                 statement -> {
                     statement.setString(1, id);
                     statement.setString(2, project.name());
                     statement.setString(3, canonical);
                     statement.setString(4, canonical);
                     statement.setString(5, project.baseCommit());
-                    statement.setString(6, project.constraints());
                 });
             store.batch(connection, INSERT_FOLDER, folderBinders(id, project.folders()));
         }, "创建项目失败: " + id);
@@ -46,17 +45,17 @@ public final class JdbcProjectRepository implements ProjectRepository {
             return Optional.empty();
         }
         return store
-            .queryOne("SELECT id, name, created_at, updated_at, base_commit, constraints FROM projects WHERE id = ?",
+            .queryOne("SELECT id, name, created_at, updated_at, base_commit FROM projects WHERE id = ?",
                 statement -> statement.setString(1, id), JdbcProjectRepository::mapHead, "读取项目失败: " + id)
             .map(project -> new Project(project.id(), project.name(), foldersOf(id), project.baseCommit(),
-                project.createdAt(), project.updatedAt(), project.constraints()));
+                project.createdAt(), project.updatedAt()));
     }
 
     @Override
     public List<Project> list() {
-        List<Project> heads = store.query(
-            "SELECT id, name, created_at, updated_at, base_commit, constraints FROM projects ORDER BY updated_at DESC",
-            JdbcProjectRepository::mapHead, "读取项目列表失败");
+        List<Project> heads =
+            store.query("SELECT id, name, created_at, updated_at, base_commit FROM projects ORDER BY updated_at DESC",
+                JdbcProjectRepository::mapHead, "读取项目列表失败");
         if (heads.isEmpty()) {
             return List.of();
         }
@@ -69,7 +68,7 @@ public final class JdbcProjectRepository implements ProjectRepository {
         }
         return heads.stream()
             .map(project -> new Project(project.id(), project.name(), folders.getOrDefault(project.id(), List.of()),
-                project.baseCommit(), project.createdAt(), project.updatedAt(), project.constraints()))
+                project.baseCommit(), project.createdAt(), project.updatedAt()))
             .toList();
     }
 
@@ -97,16 +96,6 @@ public final class JdbcProjectRepository implements ProjectRepository {
     }
 
     @Override
-    public boolean updateConstraints(String id, String constraints, Instant now) {
-        Project normalized = new Project(id, "placeholder", List.of(), now, now).withConstraints(constraints, now);
-        return store.update("UPDATE projects SET constraints = ?, updated_at = ? WHERE id = ?", statement -> {
-            statement.setString(1, normalized.constraints());
-            statement.setString(2, SqliteStore.canonicalInstant(now));
-            statement.setString(3, id);
-        }, "更新项目约束失败: " + id) > 0;
-    }
-
-    @Override
     public boolean delete(String id) {
         return store.inTransaction(connection -> {
             store.exec(connection, "DELETE FROM project_folders WHERE project_id = ?",
@@ -119,8 +108,7 @@ public final class JdbcProjectRepository implements ProjectRepository {
     /** 先建一个不带文件夹的项目头，再把文件夹一次填进去，避免每行查一次。 */
     private static Project mapHead(java.sql.ResultSet rows) throws java.sql.SQLException {
         return new Project(rows.getString("id"), rows.getString("name"), List.of(), rows.getString("base_commit"),
-            Instant.parse(rows.getString("created_at")), Instant.parse(rows.getString("updated_at")),
-            rows.getString("constraints"));
+            Instant.parse(rows.getString("created_at")), Instant.parse(rows.getString("updated_at")));
     }
 
     private List<String> foldersOf(String projectId) {

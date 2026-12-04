@@ -1,6 +1,6 @@
 import type { AttachmentLimitsBudget } from '../../types/server.js';
 import type { MessageAttachment } from '../../types/runtime.js';
-import type { AttachmentMarker, MessagePart } from '../../types/input.js';
+import type { AttachmentMarker } from '../../types/input.js';
 /**
  * 输入框附件相关的纯函数：限制校验、文件类型徽标、大小格式化，
  * 以及把服务端内联进正文的文件块还原成「正文 + 文件卡片」。
@@ -182,51 +182,6 @@ export function splitAttachmentMarkers(text: unknown): { body: string; files: At
   }
   body += source.slice(cursor);
   return { body: body.replace(/\n{3,}/g, '\n\n').trim(), files };
-}
-
-/**
- * 按输入时光标记下的字符位置，把图片插回正文。
- * 位置和图片一一对应；没有位置的旧消息仍把图片放在正文后面。
- * 非图片附件没有插入位置，跟在最后。
- *
- * @returns {Array<{type:'text', text:string}|{type:'image', image: object}|{type:'files', files: object[]}>}
- */
-export function layoutMessageParts(body: unknown, images: MessageAttachment[] | null | undefined, files: MessageAttachment[] | null | undefined, positions: readonly number[] = []): MessagePart[] {
-  const text = String(body || '');
-  const pics = Array.isArray(images) ? images : [];
-  const spots = Array.isArray(positions) && positions.length === pics.length
-    ? positions.map((value) => {
-      const index = Number(value);
-      if (!Number.isFinite(index)) {
-        return 0;
-      }
-      return Math.max(0, Math.min(text.length, index));
-    })
-    : null;
-  const parts: MessagePart[] = [];
-  if (!spots) {
-    if (text) {
-      parts.push({ type: 'text', text });
-    }
-    pics.forEach((image) => parts.push({ type: 'image', image }));
-  } else {
-    let cursor = 0;
-    pics.forEach((image, index) => {
-      const at = Math.max(cursor, spots[index]);
-      if (at > cursor) {
-        parts.push({ type: 'text', text: text.slice(cursor, at) });
-      }
-      parts.push({ type: 'image', image });
-      cursor = at;
-    });
-    if (cursor < text.length) {
-      parts.push({ type: 'text', text: text.slice(cursor) });
-    }
-  }
-  if (files && files.length) {
-    parts.push({ type: 'files', files });
-  }
-  return parts;
 }
 
 /** {@link splitAttachmentMarkers} 的逆操作：编辑排队消息后，把原来的文件块接回正文末尾。 */

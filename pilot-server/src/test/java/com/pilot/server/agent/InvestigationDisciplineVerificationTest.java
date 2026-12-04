@@ -58,7 +58,7 @@ class InvestigationDisciplineVerificationTest {
 
         JsonMapper mapper = JsonMapper.builder().build();
         AgentProperties props =
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 20, 3, 5, 300, 1, 0, 200_000, false, false);
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 20, 3, 5, 300, 1, 200_000, false, false);
         WorkspaceToolFactory factory =
             new WorkspaceToolFactory(props, new WebSearchProperties(false, "", "", ""), SnapshotSink.none(), mapper);
         ToolRegistry tools = factory.registryFor(workspace.toString());
@@ -106,7 +106,7 @@ class InvestigationDisciplineVerificationTest {
 
         AgentLoop loop =
             new AgentLoop(client, tools, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
-                new AgentLoop.Config(20, 3, 5, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 0, 200_000, false))
+                new AgentLoop.Config(20, 3, 5, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 200_000, false))
                 .withExecutionPolicy(policy).withContextShrinkListener(guard::invalidateDeliveredViews)
                 .withInitialPhaseHint(preflight.renderBlock());
 
@@ -148,7 +148,7 @@ class InvestigationDisciplineVerificationTest {
         }
         JsonMapper mapper = JsonMapper.builder().build();
         AgentProperties props =
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 20, 3, 5, 300, 1, 0, 200_000, false, false);
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 20, 3, 5, 300, 1, 200_000, false, false);
         WorkspaceToolFactory factory =
             new WorkspaceToolFactory(props, new WebSearchProperties(false, "", "", ""), SnapshotSink.none(), mapper);
         ToolRegistry tools = factory.registryFor(workspace.toString());
@@ -181,7 +181,7 @@ class InvestigationDisciplineVerificationTest {
             new GoalExecutionPolicy(client, mapper, tasks, "s-wander", workspace, () -> false, 20);
         AgentLoop loop =
             new AgentLoop(client, tools, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
-                new AgentLoop.Config(20, 3, 5, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 0, 200_000, false))
+                new AgentLoop.Config(20, 3, 5, AgentLoop.DEFAULT_SYSTEM_PROMPT, List::of, 200_000, false))
                 .withExecutionPolicy(policy);
 
         AgentLoop.Result result = loop.run("修复 Mod1 的超时处理", List.of(), ignored -> {

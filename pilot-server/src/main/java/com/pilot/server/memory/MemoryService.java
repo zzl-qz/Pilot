@@ -15,8 +15,7 @@ import com.pilot.server.workspace.WorkspaceService;
 @Service
 public class MemoryService {
     public record Overview(String workspace, String projectKey, String projectRoot, String storagePath,
-        List<MemoryStore.Draft> drafts, List<MemoryStore.Entry> projectEntries, List<MemoryStore.Entry> userEntries,
-        boolean hasLegacyDrafts) {
+        List<MemoryStore.Draft> drafts, List<MemoryStore.Entry> projectEntries, List<MemoryStore.Entry> userEntries) {
     }
 
     private final MemoryStore store;
@@ -35,15 +34,11 @@ public class MemoryService {
         String key = MemoryStore.projectKey(workspace);
         return new Overview(workspace.toString(), key, projectRoot.toString(), store.root().toString(),
             store.listDrafts(workspace), store.listEntries(workspace, MemoryStore.SCOPE_PROJECT),
-            store.listEntries(workspace, MemoryStore.SCOPE_USER), store.hasLegacyDraftFile(workspace));
+            store.listEntries(workspace, MemoryStore.SCOPE_USER));
     }
 
     public int draftCount(String rawWorkspace) {
         return store.draftCount(resolveWorkspace(rawWorkspace));
-    }
-
-    public MemoryStore.ImportResult importLegacyDrafts(String rawWorkspace) {
-        return store.importLegacyDraftFile(resolveWorkspace(rawWorkspace));
     }
 
     public MemoryStore.Entry approveDraft(String rawWorkspace, String draftId, String scope, String rawType,

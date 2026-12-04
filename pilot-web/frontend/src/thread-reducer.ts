@@ -511,9 +511,6 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       }
       ensureTurn(draft, event.runId);
       record(draft, event, { kind: 'run', tone: 'run', status: '开始', title: '运行开始', detail: input || null });
-      if (live) {
-        draft.promoteBlank = { input };
-      }
       break;
     }
 
@@ -1101,7 +1098,6 @@ function applyEventInto(root: ReducerState, event: EventEnvelope, bucket: Thread
     contextStatus: root.contextStatus,
     streamCard: root.streamCard,
     timeline: [],
-    promoteBlank: null,
     runChangesFetch: null,
     ui: { attentionKind: root.ui?.attentionKind, notice: null, browserDot: root.ui?.browserDot }
   };

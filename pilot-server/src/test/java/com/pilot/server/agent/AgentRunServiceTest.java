@@ -920,7 +920,7 @@ class AgentRunServiceTest {
         try (var fixture = new Fixture(model, 8, false, 1, PermissionMode.AUTO)) {
             var dataDir = new PilotDataDir(dataRoot.toString());
             var properties =
-                new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 0, 60000, false);
+                new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 60000, false);
             var skillService = new SkillService(new SkillProperties(true, null), properties, dataDir);
             fixture.preparation.setSkillInstaller(new SkillInstallService(skillService, dataDir, (url, target) -> {
                 Path directory = Files.createDirectories(target.resolve("skills/demo"));
@@ -1324,8 +1324,8 @@ class AgentRunServiceTest {
         Fixture(ModelClient model, int maxSteps, boolean goals, int runThreads, PermissionMode mode,
             Integer directMaxRequests, String repositoryBrief, boolean builtinSkills) {
             AgentProperties properties =
-                new AgentProperties(workspace.toString(), mode, maxSteps, 3, 5, 300, runThreads, 0, 60_000, false,
-                    goals, directMaxRequests, null, null, null, null, null, null, null, null, null, repositoryBrief);
+                new AgentProperties(workspace.toString(), mode, maxSteps, 3, 5, 300, runThreads, 60_000, false, goals,
+                    directMaxRequests, null, null, null, null, null, null, null, null, repositoryBrief);
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir dataDir = new PilotDataDir(dataRoot.toString());
             commandTasks = new com.pilot.core.tool.command.CommandTaskManager(dataDir.file("commands"), mapper);
@@ -1536,8 +1536,8 @@ class AgentRunServiceTest {
             reg.register(new UpdatePlanTool(sink, () -> fixture.plans.load(fixture.sessionId)));
             return reg;
         });
-        AgentProperties props = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 10, 3, 5, 300, 1, 0,
-            60_000, false, false, null, null, null, null, null, null, null, null, null, null, true, null);
+        AgentProperties props = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 10, 3, 5, 300, 1, 60_000,
+            false, false, null, null, null, null, null, null, null, null, null, true, null);
         JsonMapper mapper = JsonMapper.builder().build();
         PilotDataDir dir = new PilotDataDir(dataRoot.resolve("preflight").toString());
         RunMetrics metrics = new RunMetrics() {
@@ -1587,7 +1587,7 @@ class AgentRunServiceTest {
 
         try (Fixture fixture = new Fixture(model, 5, false, 1, PermissionMode.AUTO)) {
             AgentProperties disabled = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 5, 3, 5, 300, 1,
-                0, 60_000, false, false, null, null, null, null, null, null, null, null, null, null, false, null);
+                60_000, false, false, null, null, null, null, null, null, null, null, null, false, null);
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir dir = new PilotDataDir(dataRoot.resolve("preflight-off").toString());
             BlockingQueue<String> doneStatuses = new LinkedBlockingQueue<>();

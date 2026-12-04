@@ -25,7 +25,6 @@ class MobileConnectionControllerTest {
         assertEquals(503, result.getStatusCode().value());
         assertEquals("no-store", result.getHeaders().getFirst("Cache-Control"));
         assertEquals(reason, result.getBody().path("message").asText());
-        assertEquals(reason, result.getBody().path("error").asText());
         assertEquals("MOBILE_CONNECTION_UNAVAILABLE", result.getBody().path("code").asText());
     }
 

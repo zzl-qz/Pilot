@@ -43,7 +43,7 @@ export async function apiFetch(input: RequestInfo | URL, init: RequestInit = {},
 }
 
 /**
- * 后端错误体 → 语义化 ApiError（message → detail → error，忽略 Spring 占位文案）。
+ * 后端错误体 → 语义化 ApiError（message → detail，忽略 Spring 占位文案）。
  */
 export async function readApiError(response: Response, fallback = `HTTP ${response.status}`): Promise<ApiError> {
   let message = fallback;
@@ -54,9 +54,7 @@ export async function readApiError(response: Response, fallback = `HTTP ${respon
     if (body && typeof body === 'object' && !Array.isArray(body)) {
       payload = body;
       uncertain = body.uncertain === true;
-      // Spring 的错误响应体固定带 error（HTTP 状态短语，如「Bad Gateway」），
-      // 真正的原因在 message / detail 里。优先 message → detail → error。
-      for (const key of ['message', 'detail', 'error'] as const) {
+      for (const key of ['message', 'detail'] as const) {
         const value = body[key];
         const text = typeof value === 'string' ? value.trim() : '';
         if (text && text !== 'No message available') {
@@ -164,14 +162,6 @@ export const api = {
   deleteBookmark: (session: string, sequence: number) => apiJson<ApiResults['deleteBookmark']>(`/api/library/${encodeURIComponent(session)}/bookmarks/${sequence}`, { method: 'DELETE' }),
   saveBlockBookmark: (session: string, blockId: string) => apiJson<ApiResults['saveBookmark']>(`/api/library/${encodeURIComponent(session)}/bookmarks/blocks/${encodeURIComponent(blockId)}`, { method: 'PUT' }),
   deleteBlockBookmark: (session: string, blockId: string) => apiJson<ApiResults['deleteBookmark']>(`/api/library/${encodeURIComponent(session)}/bookmarks/blocks/${encodeURIComponent(blockId)}`, { method: 'DELETE' }),
-  /** 会话想法：只是用户自己的记事，保存与修改都不会发送消息或进入执行队列。 */
-  notes: (session: string) => apiJson<ApiResults['notes']>(`${sessionBase(session)}/notes`),
-  searchNotes: (projectId: string, q: string) => apiJson<ApiResults['searchNotes']>('/api/library/notes/search?' + new URLSearchParams({ projectId, q })),
-  createNote: (session: string, content: string, source?: { sequence?: number | null; excerpt?: string; role?: string | null }) => apiJson<ApiResults['createNote']>(`${sessionBase(session)}/notes`, jsonBody('POST', source ? { content, source } : { content })),
-  noteStatus: (session: string, id: string, body: { status: string; link?: { kind: string; id: string } | null }) => apiJson<ApiResults['noteStatus']>(`${sessionBase(session)}/notes/${encodeURIComponent(id)}/status`, jsonBody('POST', body)),
-  promoteNote: (session: string, id: string, kind: string) => apiJson<ApiResults['promoteNote']>(`${sessionBase(session)}/notes/${encodeURIComponent(id)}/promote`, jsonBody('POST', { kind })),
-  updateNote: (session: string, noteId: string, content: string) => apiJson<ApiResults['updateNote']>(`${sessionBase(session)}/notes/${encodeURIComponent(noteId)}`, jsonBody('PUT', { content })),
-  deleteNote: (session: string, noteId: string) => apiJson<ApiResults['deleteNote']>(`${sessionBase(session)}/notes/${encodeURIComponent(noteId)}`, { method: 'DELETE' }),
   deliverySettings: () => apiJson<ApiResults['deliverySettings']>('/api/deliveries/settings'),
   saveDeliverySettings: (body: Pick<S.DeliveryServiceSettings, "version" | "desktop" | "webhookUrl">) => apiJson<ApiResults['saveDeliverySettings']>('/api/deliveries/settings', jsonBody('PUT', body)),
   deliveries: () => apiJson<ApiResults['deliveries']>('/api/deliveries'),
@@ -339,10 +329,10 @@ export const api = {
       : apiJson<{ ok: boolean; message: string; alternative?: string }>('/api/workspaces/file/open', jsonBody('POST', { root: workspace, path, mode }))
   ),
   projects: () => apiJson<ApiResults['projects']>('/api/projects'),
-  createProject: (body: { name: string; folders?: string[]; constraints?: string }) => apiJson<ApiResults['createProject']>('/api/projects', jsonBody('POST', body)),
+  createProject: (body: { name: string; folders?: string[]; agents?: string }) => apiJson<ApiResults['createProject']>('/api/projects', jsonBody('POST', body)),
   renameProject: (id: string, body: { name: string }) => apiJson<ApiResults['renameProject']>(`/api/projects/${encodeURIComponent(id)}`, jsonBody('PATCH', body)),
   saveProjectFolders: (id: string, folders: string[]) => apiJson<ApiResults['saveProjectFolders']>(`/api/projects/${encodeURIComponent(id)}/folders`, jsonBody('PUT', { folders })),
-  saveProjectConstraints: (id: string, text: string) => apiJson<ApiResults['saveProjectConstraints']>(`/api/projects/${encodeURIComponent(id)}/constraints`, jsonBody('PUT', { text })),
+  saveProjectAgents: (id: string, text: string) => apiJson<ApiResults['saveProjectAgents']>(`/api/projects/${encodeURIComponent(id)}/agents`, jsonBody('PUT', { text })),
   readProjectAgents: (id: string) => apiJson<ApiResults['readProjectAgents']>(`/api/projects/${encodeURIComponent(id)}/agents`),
   deleteProject: (id: string) => apiJson<ApiResults['deleteProject']>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   worktrees: (body: { workspace: string; branch?: string; title?: string; projectId?: string | null; includeUncommitted?: boolean }) => apiJson<ApiResults['worktrees']>('/api/worktrees', jsonBody('POST', body)),
@@ -416,7 +406,6 @@ export const api = {
   skillsInstall: (body: Update<S.SkillsControllerInstallRequest>) => apiJson<ApiResults['skillsInstall']>('/api/skills/install', jsonBody('POST', body)),
   memoryOverview: (workspace?: string) => apiJson<ApiResults['memoryOverview']>(`/api/memory${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`),
   memoryDraftCount: (workspace?: string) => apiJson<ApiResults['memoryDraftCount']>(`/api/memory/drafts/count${workspace ? `?workspace=${encodeURIComponent(workspace)}` : ''}`),
-  memoryImportLegacy: (workspace?: string) => apiJson<ApiResults['memoryImportLegacy']>('/api/memory/import-legacy', jsonBody('POST', workspace ? { workspace } : {})),
   memoryApproveDraft: (id: string, body: { workspace?: string; scope: 'project' | 'user'; type?: string; title?: string; note?: string; why?: string }) =>
     apiJson<ApiResults['memoryApproveDraft']>(`/api/memory/drafts/${encodeURIComponent(id)}/approve`, jsonBody('POST', body)),
   memoryDiscardDraft: (id: string, workspace?: string) =>
@@ -433,9 +422,6 @@ export const api = {
     const url = `/api/diagnostics/export${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`;
     const response = await apiFetch(url, { signal }, 60000);
     if (!response.ok) {
-      if (response.status === 404 || response.status === 405 || response.status === 501) {
-        throw new ApiError('当前服务端暂不支持导出脱敏诊断包，请升级服务端后重试。', response.status);
-      }
       throw await readApiError(response, `导出诊断包失败（HTTP ${response.status}）`);
     }
     const disposition = response.headers?.get?.('content-disposition') || '';

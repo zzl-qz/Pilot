@@ -9,12 +9,10 @@ import { useStore } from '../store.js';
  * 只在消息列表里触发；输入框里选字不弹，避免和编辑自己的文本打架。
  */
 export function SelectionQuote() {
-  const embedded = useStore((state) => state.embeddedSessionId);
   const [menu, setMenu] = useState<{ text: string; left: number; top: number; sequence: number | null; role: string } | null>(null);
   const toolbar = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (embedded) return undefined;
     const update = () => {
       if (toolbar.current?.contains(document.activeElement)) return;
       const selection = window.getSelection();
@@ -58,7 +56,7 @@ export function SelectionQuote() {
       document.removeEventListener('keyup', update);
       document.removeEventListener('selectionchange', schedule);
     };
-  }, [embedded]);
+  }, []);
 
   if (!menu) return null;
 

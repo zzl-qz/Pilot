@@ -37,7 +37,7 @@ class SkillInstallServiceTest {
 
     private SkillService skillService(boolean enabled) {
         var properties =
-            new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 0, 60_000, false);
+            new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 60_000, false);
         return new SkillService(new SkillProperties(enabled, null), properties, dataDir);
     }
 

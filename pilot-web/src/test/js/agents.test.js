@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  agentMeta, pickOwner, shortAgentId, spanText, summarizeAgents
+  agentMeta, shortAgentId, spanText, summarizeAgents
 } from '../../../frontend/src/lib/agents.js';
 
 const a = (id, status) => ({ id, status });
@@ -10,22 +10,6 @@ test('short id drops the prefix and keeps six characters', () => {
   assert.equal(shortAgentId('agent_ab12cd34'), 'ab12cd');
   assert.equal(shortAgentId(''), '');
   assert.equal(shortAgentId(null), '');
-});
-
-test('an explicit agentId wins, even when several agents run in parallel', () => {
-  const agents = [a('agent_1', 'running'), a('agent_2', 'running')];
-  assert.equal(pickOwner('agent_2', agents).id, 'agent_2');
-});
-
-test('an unknown agentId is never guessed', () => {
-  assert.equal(pickOwner('agent_x', [a('agent_1', 'running')]), null);
-});
-
-test('old events without ownership only attach to a single running agent', () => {
-  assert.equal(pickOwner(undefined, [a('agent_1', 'running')]).id, 'agent_1');
-  assert.equal(pickOwner(undefined, [a('agent_1', 'running'), a('agent_2', 'running')]), null);
-  assert.equal(pickOwner(undefined, [a('agent_1', 'done')]), null);
-  assert.equal(pickOwner(undefined, []), null);
 });
 
 test('summary counts running and failed agents', () => {

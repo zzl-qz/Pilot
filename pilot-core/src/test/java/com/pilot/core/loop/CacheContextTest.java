@@ -92,7 +92,7 @@ class CacheContextTest {
             }
         };
         var loop = new AgentLoop(model, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.READ_ONLY),
-            new AgentLoop.Config(5, 0, 5, "stable", List::of, 0, 100_000, false));
+            new AgentLoop.Config(5, 0, 5, "stable", List::of, 100_000, false));
         var result = loop.run("task", List.of(), ignored -> {
         });
         assertNull(result.failureCode());
@@ -136,7 +136,7 @@ class CacheContextTest {
             }
         };
         var loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.READ_ONLY),
-            new AgentLoop.Config(5, 0, 5, "stable", List::of, 0, 100_000, false)).withExecutionPolicy(policy);
+            new AgentLoop.Config(5, 0, 5, "stable", List::of, 100_000, false)).withExecutionPolicy(policy);
         var result = loop.run("task", List.of(), ignored -> {
         });
         assertNull(result.failureCode());
@@ -188,7 +188,7 @@ class CacheContextTest {
                 return "result " + state.incrementAndGet();
             }
         });
-        var config = new AgentLoop.Config(5, 0, 5, "stable-system", List::of, 0, 100_000, false);
+        var config = new AgentLoop.Config(5, 0, 5, "stable-system", List::of, 100_000, false);
         var loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.READ_ONLY), config)
             .withTaskContext(() -> "trusted state " + state.get());
         var result = loop.run("hello", List.of(), ignored -> {
@@ -368,7 +368,7 @@ class CacheContextTest {
         ToolRegistry tools = new ToolRegistry();
         tools.register(stubTool("plan_step", true, "planned", List.of()));
         tools.register(stubTool("write_step", false, "edited", List.of("App.java")));
-        var config = new AgentLoop.Config(6, 0, 5, "stable-system", List::of, 0, 100_000, false);
+        var config = new AgentLoop.Config(6, 0, 5, "stable-system", List::of, 100_000, false);
         var loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), config)
             .withInitialPhaseHint("<candidate-targets>\n- App.java\n</candidate-targets>");
 
@@ -440,7 +440,7 @@ class CacheContextTest {
         };
         var tools = new ToolRegistry();
         tools.register(new ReadFileTool(new PathValidator(dir), new ReadTracker()));
-        var config = new AgentLoop.Config(6, 0, 5, "stable-system", List::of, 0, 100_000, false);
+        var config = new AgentLoop.Config(6, 0, 5, "stable-system", List::of, 100_000, false);
         var loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), config)
             .withInitialPhaseHint("<candidate-targets>\n- Target.java\n</candidate-targets>", Set.of("Target.java"));
 
@@ -477,7 +477,7 @@ class CacheContextTest {
         var tools = new ToolRegistry();
         tools.register(stubTool(ToolNames.SEARCH_TEXT, true, "RealTarget.java:1: needle", List.of()));
         tools.register(stubTool(ToolNames.READ_FILE, true, "class RealTarget {}", List.of()));
-        var config = new AgentLoop.Config(6, 0, 5, "stable-system", List::of, 0, 100_000, false);
+        var config = new AgentLoop.Config(6, 0, 5, "stable-system", List::of, 100_000, false);
         var loop =
             new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), config).withInitialPhaseHint(
                 "<candidate-targets>\n- WrongGuess.java\n</candidate-targets>", Set.of("WrongGuess.java"));
@@ -547,7 +547,7 @@ class CacheContextTest {
             }
         };
         // 小上下文预算促使 ContextBudget 在 step 3/4 裁剪旧工具输出并触发视图失效
-        var config = new AgentLoop.Config(10, 0, 5, "stable", List::of, 0, 6_000, false);
+        var config = new AgentLoop.Config(10, 0, 5, "stable", List::of, 6_000, false);
         var loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), config)
             .withContextShrinkListener(tracker::invalidateDeliveredViews);
 
@@ -614,7 +614,7 @@ class CacheContextTest {
                 return new ModelResponse("done", List.of(), usage, ModelResponse.FinishReason.STOP);
             }
         };
-        var config = new AgentLoop.Config(16, 0, 14, "stable", List::of, 0, 60_000, false);
+        var config = new AgentLoop.Config(16, 0, 14, "stable", List::of, 60_000, false);
         var loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), config);
         var result = loop.run("collect data", List.of(), ignored -> {
         });

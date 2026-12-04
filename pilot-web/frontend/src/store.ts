@@ -27,7 +27,7 @@ import { buildApprovalFloatingAlert, buildQuestionFloatingAlert, buildRunFloatin
 import { parseAsk } from './lib/tool-meta.js';
 import { mergeCommands, toSkillCommands } from './lib/skills.js';
 import { QUICK_COMMANDS } from './lib/commands.js';
-import { readSideChats, readEmbeddedSession } from './lib/side-chat.js';
+import { readSideChats } from './lib/side-chat.js';
 import { createWorkbenchRefresher, saveWorkbenchView, takeWorkbenchView } from './lib/workbench-sync.js';
 import { safeLocalStorage, safeSessionStorage } from './lib/safe-storage.js';
 
@@ -188,8 +188,6 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   },
   /** 草稿态的新对话：{ projectId, workspace }，还没有对应会话记录。 */
   draftSession: null,
-  /** 非空表示自己是 Side chat 内嵌页：只显示这一个会话，也不许再开嵌套面板。 */
-  embeddedSessionId: readEmbeddedSession(),
   sessionTitle: '',
   /** 本会话发过的输入（↑/↓ 翻），index = -1 表示停在草稿上。 */
   inputHistory: [],
@@ -199,12 +197,6 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   sessions: [],
   projects: [],
   currentProjectId: null,
-  notes: [],
-  noteSeed: null,
-  noteFocus: null,
-  notesState: 'idle',
-  notesError: '',
-  notesSaving: '',
   /** 侧边对话标签页：{ items: [{ id, title, workspace, projectId }], activeId }。 */
   sideChats: readSideChats(),
   /** 选中文本要贴进侧边对话时暂存一句，面板取走后清空。 */
@@ -283,7 +275,6 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   runChanges: null,
   timeline: [],
   streamCard: null,
-  promoteBlank: null,
   thread: initialThread(),
   ui: initialUi(),
 
@@ -452,9 +443,9 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   },
 
   /* ---------- 启动 ---------- */
-  async init(embeddedSessionId = null) {
+  async init() {
     let restore = null;
-    try { if (!embeddedSessionId) restore = takeWorkbenchView(sessionStore); } catch (error) { console.warn('无法读取工作区恢复状态', error); }
+    try { restore = takeWorkbenchView(sessionStore); } catch (error) { console.warn('无法读取工作区恢复状态', error); }
     applyTheme(get().ui.themeMode, get().ui.accent);
     get().loadSkills();
     void get().refreshMemoryDraftCount();
@@ -478,26 +469,18 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     if (get().ui.syncError) {
       get().showNotice(`无法读取工作区数据：${get().ui.syncError}。请检查访问来源或点击右上角刷新重试。`);
     }
-    if (!embeddedSessionId) {
-      get().connectGlobalInteractions();
-      const shortcut = get().alertPrefs.globalShortcut;
-      if (shortcut && globalThis.window?.pilotDesktop?.setGlobalShortcut) {
-        void globalThis.window.pilotDesktop.setGlobalShortcut(shortcut).then((res) => {
-          if (res && !res.ok && res.error) get().showNotice(res.error);
-        }).catch(() => {});
-      }
-      try {
-        api.pendingInteractions?.().then((snap) => {
-          if (snap) get().syncPendingInteractions(snap);
-        }).catch(() => {});
-      } catch { /* 测试替身未提供全局交互接口时跳过 */ }
+    get().connectGlobalInteractions();
+    const shortcut = get().alertPrefs.globalShortcut;
+    if (shortcut && globalThis.window?.pilotDesktop?.setGlobalShortcut) {
+      void globalThis.window.pilotDesktop.setGlobalShortcut(shortcut).then((res) => {
+        if (res && !res.ok && res.error) get().showNotice(res.error);
+      }).catch(() => {});
     }
-    // Side chat 内嵌页：只认 URL 里指定的那个会话，不按「第一个历史对话」恢复
-    if (embeddedSessionId) {
-      await get().activate(embeddedSessionId);
-      set(state => { state.ready = true; });
-      return;
-    }
+    try {
+      api.pendingInteractions?.().then((snap) => {
+        if (snap) get().syncPendingInteractions(snap);
+      }).catch(() => {});
+    } catch { /* 测试替身未提供全局交互接口时跳过 */ }
     if (restore?.sessionId) {
       await get().activate(restore.sessionId);
       set(state => { state.ready = true; });
@@ -708,9 +691,6 @@ export const useStore = create<StoreState>()(immer((set, get) => {
    */
   async openWorktree(branch = '', includeUncommitted = true) {
     const state = get();
-    if (state.embeddedSessionId) {
-      return;
-    }
     if (!state.workspace) {
       state.showNotice('先选定一个 git 仓库目录');
       return;
@@ -734,7 +714,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   async handoffWorktree(options) {
     const { sessionId, sessionEpoch } = get();
     const current = () => get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
-    if (!sessionId || get().embeddedSessionId) {
+    if (!sessionId) {
       return;
     }
     const opts = { threeWay: true, allowConflicts: false, cleanup: true, deleteBranch: true, verifyAfterHandoff: false, ...options };

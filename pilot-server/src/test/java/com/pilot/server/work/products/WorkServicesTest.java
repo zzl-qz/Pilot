@@ -69,8 +69,7 @@ class WorkServicesTest {
         when(conversations.load(session)).thenReturn(List.of());
         store = new AutomationStore(new SqliteStore(root.resolve("state.db")));
         skills = new SkillService(new SkillProperties(true, null),
-            new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 0, 60000, false),
-            data);
+            new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 60000, false), data);
         restart();
     }
 

@@ -1,7 +1,6 @@
 package com.pilot.core.memory;
 
 import java.io.IOException;
-import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -22,7 +21,6 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -65,11 +63,7 @@ public final class MemoryStore {
 
     private static final int KEY_LENGTH = 16;
     private static final int MAX_FRONTMATTER_CHARS = 8_192;
-    private static final int MAX_LEGACY_DRAFT_BYTES = 262_144;
     private static final Pattern SLUG_PATTERN = Pattern.compile("^[a-z0-9][a-z0-9-]{0,63}$");
-    private static final Pattern LEGACY_DATE_TAG = Pattern.compile("^\\[(\\d{4}-\\d{2}-\\d{2})]\\s*");
-    private static final Pattern LEGACY_TYPE_TAG =
-        Pattern.compile("^\\[(user|feedback|project|reference)]\\s*", Pattern.CASE_INSENSITIVE);
     private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final TypeReference<List<Draft>> DRAFT_LIST = new TypeReference<>() {};
     private static final String INDEX_HEADER = "# 记忆索引（由 Pilot 维护，需要详情时调用 read_memory）\n";
@@ -91,9 +85,6 @@ public final class MemoryStore {
     }
 
     public record IndexView(String text, boolean truncated, int entryCount) {
-    }
-
-    public record ImportResult(int imported, int skipped, boolean sourceFound) {
     }
 
     private final Path root;
@@ -366,46 +357,6 @@ public final class MemoryStore {
         }
     }
 
-    public boolean hasLegacyDraftFile(Path workspace) {
-        Path legacy = legacyDraftFile(workspace);
-        if (legacy == null) {
-            return false;
-        }
-        try {
-            return !readBoundedUtf8(legacy, 4_096).isBlank();
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
-    /** 只读导入工作区遗留 {@code .pilot/memory-draft.md} 到外置候选区，绝不修改或删除目标仓库文件。 */
-    public ImportResult importLegacyDraftFile(Path workspace) {
-        synchronized (lock()) {
-            Path legacy = legacyDraftFile(workspace);
-            if (legacy == null) {
-                return new ImportResult(0, 0, false);
-            }
-            String raw = readBoundedUtf8(legacy, MAX_LEGACY_DRAFT_BYTES);
-            raw = raw.replace("\r\n", "\n").replace('\r', '\n');
-            int imported = 0;
-            int skipped = 0;
-            for (String line : raw.split("\n")) {
-                LegacyBullet parsed = parseLegacyBullet(line);
-                if (parsed == null) {
-                    continue;
-                }
-                int before = listDrafts(workspace).size();
-                addDraft(workspace, parsed.type(), "", parsed.note(), parsed.why());
-                if (listDrafts(workspace).size() > before) {
-                    imported++;
-                } else {
-                    skipped++;
-                }
-            }
-            return new ImportResult(imported, skipped, true);
-        }
-    }
-
     public Optional<Entry> readEntry(Path workspace, String scopeOrNull, String slug) {
         synchronized (lock()) {
             validateSlug(slug);
@@ -603,56 +554,6 @@ public final class MemoryStore {
 
     private static String lower(String value) {
         return value == null ? "" : value.toLowerCase(Locale.ROOT);
-    }
-
-    private static Path legacyDraftFile(Path workspace) {
-        Path base = (workspace == null ? Path.of(".") : workspace).toAbsolutePath().normalize();
-        Path pilotDir = base.resolve(".pilot");
-        if (Files.isSymbolicLink(pilotDir) || !Files.isDirectory(pilotDir, LinkOption.NOFOLLOW_LINKS)) {
-            return null;
-        }
-        Path draftFile = pilotDir.resolve("memory-draft.md");
-        if (Files.isSymbolicLink(draftFile) || !Files.isRegularFile(draftFile, LinkOption.NOFOLLOW_LINKS)) {
-            return null;
-        }
-        return draftFile;
-    }
-
-    private static String readBoundedUtf8(Path file, int maxBytes) {
-        try (InputStream stream = Files.newInputStream(file)) {
-            return new String(stream.readNBytes(maxBytes), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            throw new UncheckedIOException("读取旧工作区记忆草稿失败: " + e.getMessage(), e);
-        }
-    }
-
-    private record LegacyBullet(MemoryType type, String note, String why) {
-    }
-
-    private static LegacyBullet parseLegacyBullet(String rawLine) {
-        String trimmed = rawLine == null ? "" : rawLine.strip();
-        if (!trimmed.startsWith("- ")) {
-            return null;
-        }
-        String text = trimmed.substring(2).strip();
-        Matcher date = LEGACY_DATE_TAG.matcher(text);
-        if (date.find()) {
-            text = text.substring(date.end()).strip();
-        }
-        MemoryType type = MemoryType.FEEDBACK;
-        Matcher typeMatcher = LEGACY_TYPE_TAG.matcher(text);
-        if (typeMatcher.find()) {
-            type = MemoryType.parseOrDefault(typeMatcher.group(1), MemoryType.FEEDBACK);
-            text = text.substring(typeMatcher.end()).strip();
-        }
-        String why = "";
-        int whyIndex = text.lastIndexOf(" (Why: ");
-        if (whyIndex > 0 && text.endsWith(")")) {
-            why = oneLine(text.substring(whyIndex + " (Why: ".length(), text.length() - 1), MAX_WHY_CHARS);
-            text = text.substring(0, whyIndex).strip();
-        }
-        String note = oneLine(text, MAX_NOTE_CHARS);
-        return note.isEmpty() ? null : new LegacyBullet(type, note, why);
     }
 
     private static Path resolveWorktreeRoot(Path worktreeDir, Path dotGit) {

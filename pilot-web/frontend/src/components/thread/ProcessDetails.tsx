@@ -1091,13 +1091,3 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
     </details>
   );
 });
-
-export function TurnProcess({ thinking, tools, agents }: { thinking: Thinking | null; tools: ToolView[]; agents: Record<string, AgentView> }) {
-  return (
-    <div className="turn-process">
-      {thinking && <ThinkingBlock thinking={thinking} />}
-      {tools.length > 0 && <ToolGroup tools={tools} />}
-      <AgentGroup agents={agents} />
-    </div>
-  );
-}

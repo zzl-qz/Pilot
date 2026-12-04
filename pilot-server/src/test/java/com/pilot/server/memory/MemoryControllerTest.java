@@ -43,7 +43,7 @@ class MemoryControllerTest {
         Path data = Files.createDirectories(temp.resolve("data"));
         PilotDataDir dataDir = new PilotDataDir(data.toString());
         AgentProperties properties =
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 20, null, null, 30, 1, null, null, null);
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 20, null, null, 30, 1, null, null);
         MemoryService service = new MemoryService(dataDir, new WorkspaceService(), properties);
         MockMvc mvc = MockMvcBuilders.standaloneSetup(new MemoryController(service))
             .setControllerAdvice(new GlobalApiExceptionHandler()).build();
@@ -122,24 +122,12 @@ class MemoryControllerTest {
     }
 
     @Test
-    void countsDraftsAndImportsLegacyWorkspaceFileViaHttp() throws Exception {
+    void countsDraftsViaHttp() throws Exception {
         Fixture f = fixture();
         f.mvc().perform(get("/api/memory/drafts/count").param("workspace", f.workspace().toString()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(0));
-        f.mvc().perform(get("/api/memory").param("workspace", f.workspace().toString())).andExpect(status().isOk())
-            .andExpect(jsonPath("$.hasLegacyDrafts").value(false));
 
-        Path legacy = Files.createDirectories(f.workspace().resolve(".pilot")).resolve("memory-draft.md");
-        Files.writeString(legacy, "- [2026-11-01] [project] 运行 test 前先编译前端\n");
-
-        f.mvc().perform(get("/api/memory").param("workspace", f.workspace().toString())).andExpect(status().isOk())
-            .andExpect(jsonPath("$.hasLegacyDrafts").value(true));
-
-        f.mvc()
-            .perform(post("/api/memory/import-legacy").contentType(MediaType.APPLICATION_JSON)
-                .content(JSON.writeValueAsString(Map.of("workspace", f.workspace().toString()))))
-            .andExpect(status().isOk()).andExpect(jsonPath("$.sourceFound").value(true))
-            .andExpect(jsonPath("$.imported").value(1)).andExpect(jsonPath("$.skipped").value(0));
+        f.store().addDraft(f.workspace(), MemoryType.PROJECT, "前端构建", "运行 test 前先编译前端", "");
 
         f.mvc().perform(get("/api/memory/drafts/count").param("workspace", f.workspace().toString()))
             .andExpect(status().isOk()).andExpect(jsonPath("$.count").value(1));

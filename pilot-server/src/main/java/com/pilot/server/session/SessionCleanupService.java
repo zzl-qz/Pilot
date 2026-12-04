@@ -22,7 +22,6 @@ import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.SubagentService;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
-import com.pilot.server.session.notes.SessionNotes;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.StorageHealthService;
@@ -59,7 +58,6 @@ public class SessionCleanupService {
     private final DocumentService documents;
     private final AttachmentService attachments;
     private final AttachmentReferences attachmentReferences;
-    private final SessionNotes notes;
     private final DataMaintenance maintenance;
     private final StorageHealthService storageHealth;
     private BrowserHandoffBroker browserHandoffs;
@@ -88,8 +86,7 @@ public class SessionCleanupService {
         ObjectProvider<BrowserBackend> browser, ValidationLedger validations, ToolCallJournalFactory journals,
         RunCheckpointRepository checkpoints, WorkProductService products, SkillDraftService skillDrafts,
         FileWorkbenchService fileWorkbench, DocumentService documents, AttachmentService attachments,
-        PilotDataDir dataDir, AttachmentReferences attachmentReferences, SessionNotes notes,
-        StorageHealthService storageHealth) {
+        PilotDataDir dataDir, AttachmentReferences attachmentReferences, StorageHealthService storageHealth) {
         this.fileWorkbench = fileWorkbench;
         this.documents = documents;
         this.products = products;
@@ -107,7 +104,6 @@ public class SessionCleanupService {
         this.browser = browser;
         this.attachments = attachments;
         this.attachmentReferences = attachmentReferences;
-        this.notes = notes;
         this.maintenance = dataDir.maintenance();
         this.storageHealth = storageHealth;
     }
@@ -156,7 +152,6 @@ public class SessionCleanupService {
         runStarter.activeRun(sessionId).ifPresent(runStarter::cancel);
         products.deleteBySession(sessionId);
         skillDrafts.deleteBySession(sessionId);
-        notes.deleteBySession(sessionId);
         // 文件工作台的批注、快照索引与预览缓存都属于会话；工作区里的真实文件保留给用户。
         fileWorkbench.deleteBySession(sessionId);
         // 文档工作台的文档、版本、导出索引和 studio/<docId> 导出目录同样属于会话。

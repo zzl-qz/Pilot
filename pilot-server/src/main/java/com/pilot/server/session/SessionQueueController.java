@@ -111,7 +111,7 @@ public class SessionQueueController {
 
     private QueueResponse queueResponse(String id) {
         List<RunStarter.QueuedMessage> messages = runStarter.queuedMessages(id);
-        return new QueueResponse(messages.stream().map(RunStarter.QueuedMessage::content).toList(),
+        return new QueueResponse(
             messages.stream()
                 .map(message -> new QueueEntry(message.content(),
                     attachments.displayAttachments(id, message.attachments()), message.imagePositions(),
@@ -133,16 +133,11 @@ public class SessionQueueController {
     }
 
     /**
-     * @param items         排队消息正文，顺序即执行顺序（保持旧契约）
-     * @param entries       同一批消息的结构化版本，额外带上图片附件和它们在正文里的位置
+     * @param entries       排队消息的结构化列表，顺序即执行顺序
      * @param held          队列是否被手动暂停
      * @param waitingReason 界面展示的等待原因（手动暂停 / 等待本轮结束 / 等待验收）
      */
-    public record QueueResponse(List<String> items, List<QueueEntry> entries, String revision, boolean held,
-        String waitingReason) {
-        public QueueResponse(List<String> items, List<QueueEntry> entries, String revision) {
-            this(items, entries, revision, false, "");
-        }
+    public record QueueResponse(List<QueueEntry> entries, String revision, boolean held, String waitingReason) {
     }
 
     public record QueueEntry(String content, List<AttachmentService.DisplayAttachment> attachments,

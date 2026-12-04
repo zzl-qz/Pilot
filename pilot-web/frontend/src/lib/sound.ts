@@ -135,8 +135,8 @@ const SOUND_PATTERNS: Record<AlertSoundKind, ToneStep[]> = {
 
 function resolveAudioContextConstructor(custom?: typeof AudioContext): typeof AudioContext | null {
   if (custom) return custom;
-  const g = globalThis as { AudioContext?: typeof AudioContext; webkitAudioContext?: typeof AudioContext };
-  return g.AudioContext || g.webkitAudioContext || null;
+  const g = globalThis as { AudioContext?: typeof AudioContext };
+  return g.AudioContext || null;
 }
 
 function getAudioContext(customCtor?: typeof AudioContext): AudioContext | null {

@@ -243,8 +243,8 @@ public final class AgentRunPreparation {
 
     public AgentLoop.Config loopConfig(PreparedRun prepared, String sessionId) {
         return new AgentLoop.Config(properties.maxSteps(), properties.repeatRemindAt(), properties.repeatAbortAt(),
-            prepared.systemPrompt(), () -> plans.load(sessionId), properties.maxPlanContinues(),
-            properties.contextMaxChars(), properties.completionChecksEnabled());
+            prepared.systemPrompt(), () -> plans.load(sessionId), properties.contextMaxChars(),
+            properties.completionChecksEnabled());
     }
 
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,

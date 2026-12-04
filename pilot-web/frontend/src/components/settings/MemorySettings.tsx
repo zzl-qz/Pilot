@@ -163,11 +163,6 @@ export function MemorySettings() {
           <p>候选区与正式记忆保存在 Pilot 数据目录，不会改动目标代码仓库；同仓库的多个 worktree 共享同一份项目记忆。</p>
         </div>
         <div className="settings-inline-actions">
-          {overview?.hasLegacyDrafts && <Button size="sm" variant="ghost" label="导入旧工作区草稿"
-            isDisabled={busy || loading} onClick={() => void runAction(async () => {
-              const res = await api.memoryImportLegacy(activeWorkspace);
-              return `已导入 ${res?.imported ?? 0} 条候选草稿（跳过 ${res?.skipped ?? 0} 条重复），原工作区文件未修改。`;
-            }, '已导入旧工作区草稿。')} />}
           <Button size="sm" label={editor ? '收起表单' : '新增记忆'} isDisabled={busy || loading}
             onClick={() => setEditor(current => (current ? null : emptyEditor('project')))} />
         </div>

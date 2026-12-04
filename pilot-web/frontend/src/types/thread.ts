@@ -121,6 +121,5 @@ export interface ReducerState {
   contextStatus?: ContextStatus | null;
   streamCard?: string | null;
   timeline: TimelineItem[];
-  promoteBlank?: { input: string } | null;
   runChangesFetch?: string | null;
 }

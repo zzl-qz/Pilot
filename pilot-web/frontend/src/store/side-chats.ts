@@ -27,7 +27,6 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
     async createSideChat({ force = false } = {}) {
       const state = get();
       const { sessionId, sessionEpoch, workspace } = state;
-      if (state.embeddedSessionId) return null;
       if (!sessionId) {
         state.showNotice('先发一条消息开始任务，再开侧边对话');
         return null;
@@ -50,7 +49,7 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
       const request = (async () => {
         try {
           const session = await api.createSideChat(sessionId);
-          const id = session?.sessionId || session?.id;
+          const id = session?.id;
           if (!id) throw new Error('后端没有返回会话 ID');
           const item: SideChatTab = {
             id,
@@ -132,9 +131,6 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
     /** Ctrl+Alt+S：已经停在对话页就收起，否则开/切到当前任务的侧边对话。 */
     toggleSideChatPane() {
       const state = get();
-      if (state.embeddedSessionId) {
-        return;
-      }
       if (state.ui.inspectorOpen && state.ui.inspectorTab === 'chat') {
         state.setUi({ inspectorOpen: false });
         return;
@@ -144,7 +140,7 @@ export function createSideChatActions({ set, get }: StoreContext): StoreSlice<'c
 
     /** 把一段文字带进当前任务的侧边对话。选中消息时按引用排版；想法本身就是要问的话，原样放进去。 */
     async askSideChat(text, quote = true) {
-      if (!String(text || '').trim() || get().embeddedSessionId) {
+      if (!String(text || '').trim()) {
         return;
       }
       const item = await get().createSideChat();

@@ -167,8 +167,8 @@ public final class HeadlessCli {
         long startedAt = System.nanoTime();
         ToolRegistry tools = buildWorkspaceTools(options.workspace());
         String systemPrompt = buildSystemPrompt(options.workspace(), options.jsonSchema());
-        AgentLoop.Config config = new AgentLoop.Config(options.maxSteps(), 0, 3, systemPrompt, List::of,
-            options.completionChecks() ? 2 : 0, 120_000, options.completionChecks());
+        AgentLoop.Config config =
+            new AgentLoop.Config(options.maxSteps(), 0, 3, systemPrompt, List::of, 120_000, options.completionChecks());
         AtomicBoolean cancelled = new AtomicBoolean(false);
         Cancellation cancellation = cancelled::get;
         Thread shutdownHook = new Thread(() -> cancelled.set(true), "pilot-headless-shutdown");

@@ -230,7 +230,7 @@ class AgentLoopControlTest {
         ModelClient model = (messages, definitions) -> new ModelResponse("", List.of(call("a")));
         AgentLoop loop = new AgentLoop(model, registry(() -> cancelled.set(true)),
             new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
-            new AgentLoop.Config(1, 3, "system", List::of, 0, 120_000, false), cancelled::get);
+            new AgentLoop.Config(1, 3, "system", List::of, 120_000, false), cancelled::get);
         assertEquals("CANCELLED", loop.run("目标", List.of(), event -> {
         }).failureCode());
     }
@@ -315,7 +315,7 @@ class AgentLoopControlTest {
     }
 
     private static AgentLoop.Config config() {
-        return new AgentLoop.Config(8, 3, "system", List::of, 0, 120_000, false);
+        return new AgentLoop.Config(8, 3, "system", List::of, 120_000, false);
     }
 
     private static ApprovalBroker approved() {

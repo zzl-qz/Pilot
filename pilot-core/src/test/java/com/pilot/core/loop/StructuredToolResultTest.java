@@ -48,7 +48,7 @@ class StructuredToolResultTest {
             ? new ModelResponse("", List.of(new ToolCall("call-1", "structured_work", Map.of())))
             : new ModelResponse("完成", List.of());
         ArrayList<SessionEvent> events = new ArrayList<>();
-        AgentLoop.Config config = new AgentLoop.Config(4, 0, 3, "sys", List::of, 0, 20_000, false);
+        AgentLoop.Config config = new AgentLoop.Config(4, 0, 3, "sys", List::of, 20_000, false);
 
         new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), config).run("完成结构化子任务", List.of(),
             events::add);

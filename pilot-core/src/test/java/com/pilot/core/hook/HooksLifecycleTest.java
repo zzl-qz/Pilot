@@ -269,7 +269,7 @@ class HooksLifecycleTest {
 
         AgentLoop loop = new AgentLoop(model, new ToolRegistry(), new PolicyPermissionGate(PermissionMode.AUTO),
             (id, name, s, a) -> CompletableFuture.completedFuture(true),
-            new AgentLoop.Config(6, 3, 5, "sys", List::of, 1, 60_000, false)).withHooks(hooks)
+            new AgentLoop.Config(6, 3, 5, "sys", List::of, 60_000, false)).withHooks(hooks)
             .withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
                 ExecutionSettings.local()));
 

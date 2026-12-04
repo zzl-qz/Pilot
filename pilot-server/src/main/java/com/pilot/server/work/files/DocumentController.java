@@ -90,9 +90,10 @@ public class DocumentController {
                 .header(HttpHeaders.CONTENT_DISPOSITION, "attachment; filename=\"" + download.filename() + "\"")
                 .contentType(MediaType.parseMediaType(download.mediaType())).body(bytes);
         } catch (IllegalArgumentException e) {
-            return ApiErrors.error(HttpStatus.BAD_REQUEST, e.getMessage());
+            return ApiErrors.message(HttpStatus.BAD_REQUEST, e.getMessage());
         } catch (Exception e) {
-            return ApiErrors.error(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage() == null ? "下载失败" : e.getMessage());
+            return ApiErrors.message(HttpStatus.INTERNAL_SERVER_ERROR,
+                e.getMessage() == null ? "下载失败" : e.getMessage());
         }
     }
 
@@ -110,9 +111,10 @@ public class DocumentController {
         try {
             return ResponseEntity.ok(action.get());
         } catch (IllegalArgumentException e) {
-            return ApiErrors.error(HttpStatus.BAD_REQUEST, e.getMessage());
+            return ApiErrors.message(HttpStatus.BAD_REQUEST, e.getMessage());
         } catch (Exception e) {
-            return ApiErrors.error(HttpStatus.INTERNAL_SERVER_ERROR, e.getMessage() == null ? "操作失败" : e.getMessage());
+            return ApiErrors.message(HttpStatus.INTERNAL_SERVER_ERROR,
+                e.getMessage() == null ? "操作失败" : e.getMessage());
         }
     }
 }

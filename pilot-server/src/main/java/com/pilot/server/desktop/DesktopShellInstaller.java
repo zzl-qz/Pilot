@@ -22,7 +22,6 @@ import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.util.HostOs;
 import com.pilot.server.runtime.NpmInstall;
 import com.pilot.server.runtime.RuntimeMirrors;
-import com.pilot.server.runtime.SourceLayout;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -195,10 +194,8 @@ public class DesktopShellInstaller {
     static Path npm(Path root, String runtimeBin, String path) {
         boolean windows = HostOs.isWindows();
         var bundled = ExecutablePath.directories(runtimeBin);
-        var legacy = Stream.of(SourceLayout.bundledRuntime(root).resolve("node"));
         var inherited = ExecutablePath.directories(path);
-        return ExecutablePath
-            .candidates(Stream.concat(Stream.concat(bundled, legacy), inherited), windows ? "npm.cmd" : "npm")
+        return ExecutablePath.candidates(Stream.concat(bundled, inherited), windows ? "npm.cmd" : "npm")
             .filter(Files::isRegularFile).filter(candidate -> windows || Files.isExecutable(candidate)).findFirst()
             .orElse(null);
     }

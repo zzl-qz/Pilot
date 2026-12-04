@@ -25,7 +25,7 @@ export interface AlertPreferences {
   sendKey: ComposerSendKey;
 }
 import type { CommandLog, QueueEntry, RequestReport, ContextStatus } from './runtime.js';
-import type { DraftAttachment, BuiltinCommand, SkillCommand, NoteSeed } from './input.js';
+import type { DraftAttachment, BuiltinCommand, SkillCommand } from './input.js';
 import type { SideChatTab, SideChatsState } from './content.js';
 import type { DraftSession, RefreshOptions } from './sync.js';
 import type { EventEnvelope } from './events.js';
@@ -91,10 +91,8 @@ export type CommandTask = Partial<S.CommandTaskManagerTask> & { id?: string };
 export interface StoreData extends Omit<ReducerState, 'ui'> {
   sessionId: string | null; sessionEpoch: number; ready: boolean; sessionLoading: boolean; draftSession: DraftSession | null;
   historyRevision: number | null;
-  embeddedSessionId: string | null; sessionTitle: string; workspace: string; sessions: SessionSummary[];
+  sessionTitle: string; workspace: string; sessions: SessionSummary[];
   projects: ProjectSummary[]; currentProjectId: string | null; inputHistory: string[]; inputHistoryIndex: number; inputHistoryDraft: string;
-  /** 当前会话的想法：只属于这个会话，保存与回填都不发送消息。 */
-  notes: S.SessionNotesNote[]; noteSeed: NoteSeed | null; noteFocus: string | null; notesState: 'idle' | 'loading' | 'ready' | 'error'; notesError: string; notesSaving: string;
   sideChats: SideChatsState; sideQuote: { id: string; text: string; nonce: number; quote?: boolean } | null; sideDrafts?: Record<string, string>;
   runId: string | null; lastRunId: string | null; running: boolean; cancelling: boolean; pausing: boolean; steering: boolean;
   queueBusy: boolean; queueRevision: string | null; runStartedAt: number; lastEventAt: number; modelRetryUntil: number;
@@ -132,11 +130,8 @@ export interface StoreActions {
   showNotice(text: string, action?: { label: string; onAction: () => unknown; durationMs?: number }): void;
   hideNotice(): void; runNoticeAction(): void; setTheme(mode: string): void; setAccent(accent: string): void;
   toggleNotify(): Promise<void>; setUi(patch: Partial<UiState> | ((ui: UiState) => Partial<UiState>)): void; setFilters(value: string): void;
-  init(embeddedSessionId?: string | null): Promise<void>;
+  init(): Promise<void>;
   loadProjects(options?: StrictOptions): Promise<void>; loadSessions(options?: StrictOptions): Promise<SessionSummary[]>;
-  loadNotes(): Promise<void>; addNote(content: string, source?: NoteSeed['source']): Promise<boolean>; openNoteFromSelection(selection: NoteSeed | null): void; focusNote(noteId: string | null): void;
-  editNote(id: string, content: string): Promise<boolean>; removeNote(id: string): Promise<boolean>;
-  setNoteStatus(id: string, status: string): Promise<boolean>; promoteNote(id: string): Promise<string | null>;
   startNewSession(options?: Partial<DraftSession>): null; ensureSession(): Promise<string | null>; activate(id: string): Promise<boolean>;
   loadHistory(): Promise<boolean>; loadHistoryAround(sequence: number): Promise<boolean>; returnToLatest(): Promise<boolean>; prefetchEarlier(): Promise<boolean>; applyEarlierPage(): boolean; loadEarlier(): Promise<boolean>;
   requestEarlierHistory(options?: ForceOptions): Promise<boolean>; loadLater(): Promise<boolean>; requestLaterHistory(options?: ForceOptions): Promise<boolean>;

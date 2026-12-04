@@ -65,11 +65,8 @@ const CODE_TO_STATUS: Record<string, string> = {
   storage_degraded: 'unverified'
 };
 
-export function statusFromCode(code: string | null | undefined, covered?: boolean | null) {
-  const mapped = CODE_TO_STATUS[code ?? ''];
-  if (mapped) return mapped;
-  if (covered === true) return 'verified';
-  return 'unverified';
+export function statusFromCode(code: string | null | undefined) {
+  return CODE_TO_STATUS[code ?? ''] ?? 'unverified';
 }
 
 /**

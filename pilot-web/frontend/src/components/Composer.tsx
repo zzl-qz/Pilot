@@ -65,7 +65,7 @@ function DeferredAgentDock() {
 }
 
 function DeferredChangesStrip() {
-  const active = useStore((state) => Boolean(!state.embeddedSessionId && !state.ui.inspectorOpen && state.changeReport?.files?.length));
+  const active = useStore((state) => Boolean(!state.ui.inspectorOpen && state.changeReport?.files?.length));
   if (!active) return null;
   return <ErrorBoundary name="变更摘要"><Suspense fallback={null}><ComposerChangesStrip /></Suspense></ErrorBoundary>;
 }

@@ -6,7 +6,6 @@ import { Dialog } from '@astryxdesign/core/Dialog';
 import { closeStreams, useStore } from '../store.js';
 import { isCommandActive } from '../lib/command-tasks.js';
 import { formatClock } from '../thread-utils.js';
-import { RuntimeFooter } from './RuntimeFooter.jsx';
 import { NavigationRail } from './NavigationRail.jsx';
 import { Icon } from './Icon.jsx';
 import { Sidebar } from './Sidebar.jsx';
@@ -95,7 +94,6 @@ function Workbench() {
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
   const inspectorTab = useStore((state) => state.ui.inspectorTab);
   const changeCount = useStore((state) => state.changeReport?.files?.length || 0);
-  const embedded = useStore((state) => state.embeddedSessionId);
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
   const [narrowViewport, setNarrowViewport] = useState(() => window.matchMedia('(max-width: 960px)').matches);
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth);
@@ -104,8 +102,8 @@ function Workbench() {
   const [resizing, setResizing] = useState<{ kind: ResizeKind; startX: number; startWidth: number } | null>(null);
   const appRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    useStore.getState().init(embedded);
-  }, [embedded]);
+    useStore.getState().init();
+  }, []);
 
   useEffect(() => installSoundUnlock(), []);
 
@@ -198,7 +196,7 @@ function Workbench() {
   const minimizeToTray = useStore((state) => state.alertPrefs.minimizeToTray);
   useEffect(() => {
     const bridge = window.pilotDesktop;
-    if (!bridge?.syncDesktopRuntime || embedded) return;
+    if (!bridge?.syncDesktopRuntime) return;
     const pendingCount = Math.max(globalApprovalsCount + globalQuestionsCount, localApprovalsCount + localQuestionsCount);
     const dndActive = dndUntil === -1 || (typeof dndUntil === 'number' && dndUntil > Date.now());
     void bridge.syncDesktopRuntime({
@@ -208,7 +206,7 @@ function Workbench() {
       keepAwake,
       minimizeToTray
     })?.catch?.(() => {});
-  }, [running, localApprovalsCount, localQuestionsCount, globalApprovalsCount, globalQuestionsCount, dndUntil, keepAwake, minimizeToTray, embedded]);
+  }, [running, localApprovalsCount, localQuestionsCount, globalApprovalsCount, globalQuestionsCount, dndUntil, keepAwake, minimizeToTray]);
 
   useEffect(() => {
     const narrow = window.matchMedia('(max-width: 960px)');
@@ -238,7 +236,6 @@ function Workbench() {
 
   // 抽屉打开时键盘留在导航内；折叠后不把焦点遗留在隐藏的项目按钮上。
   useEffect(() => {
-    if (embedded) return;
     const sidebar = document.getElementById('sidebar');
     const toggle = document.getElementById('sidebar-toggle');
     const rail = document.querySelector('.navigation-rail');
@@ -252,7 +249,7 @@ function Workbench() {
     main?.setAttribute('inert', '');
     const frame = requestAnimationFrame(() => document.getElementById('new-session')?.focus());
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || event.defaultPrevented || document.querySelector('.modal, dialog[open], [data-workbench-menu-open]')) return;
+      if (event.key !== 'Tab' || event.defaultPrevented || document.querySelector('dialog[open], [data-workbench-menu-open]')) return;
       const items = [toggle, ...document.querySelectorAll<HTMLElement>('.navigation-rail :is(button, summary, [role="menuitem"]), #sidebar :is(button, input, summary, [tabindex="0"])')]
         .filter((el): el is HTMLElement => Boolean(el && el.tabIndex >= 0 && !el.matches(':disabled,[aria-disabled="true"]')
           && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'));
@@ -263,25 +260,11 @@ function Workbench() {
     };
     document.addEventListener('keydown', onKey);
     return () => { cancelAnimationFrame(frame); main?.removeAttribute('inert'); document.removeEventListener('keydown', onKey); };
-  }, [sidebarOpen, embedded, narrowViewport]);
-
-  /* Side chat 内嵌页：整页只留对话区，侧栏与审阅面板收起（旧版 body.side-chat-embedded）。 */
-  useEffect(() => {
-    if (!embedded) {
-      return undefined;
-    }
-    document.body.classList.add('side-chat-embedded');
-    document.documentElement.classList.add('side-chat-document');
-    return () => {
-      document.body.classList.remove('side-chat-embedded');
-      document.documentElement.classList.remove('side-chat-document');
-    };
-  }, [embedded]);
+  }, [sidebarOpen, narrowViewport]);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      // 内嵌页不接管快捷键：Ctrl K / Ctrl N 之类在侧边对话里应当留给浏览器与输入框
-      if (embedded || event.defaultPrevented) {
+      if (event.defaultPrevented) {
         return;
       }
       if (isModalBlockingShortcuts()) return;
@@ -375,7 +358,7 @@ function Workbench() {
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [embedded]);
+  }, []);
 
   /*
    * 两侧分栏拖拽：按下时记下起点与当前宽度，之后的 pointermove 在 window 上跟手，
@@ -435,7 +418,7 @@ function Workbench() {
   if (layout.sidebarW) {
     appStyle['--sidebar-w'] = `${layout.sidebarW}px`;
   }
-  if ((inspectorTab === 'preview' || inspectorTab === 'files') && inspectorOpen && !embedded) {
+  if ((inspectorTab === 'preview' || inspectorTab === 'files') && inspectorOpen) {
     const available = narrowViewport
       ? Math.max(280, viewportWidth - 52)
       : Math.min(760, Math.max(280, viewportWidth - 52 - (sidebarOpen ? 240 : 0) - 420));
@@ -448,11 +431,11 @@ function Workbench() {
   return (
     <div
       ref={appRef}
-      className={`app${sidebarOpen ? ' sidebar-open' : ' sidebar-collapsed'}${inspectorOpen ? '' : ' inspector-collapsed'}${inspectorTab === 'preview' ? ' inspector-preview' : ''}${embedded ? ' side-chat-embedded-app' : ''}${resizing ? ' is-resizing' : ''}${reviewExpanded ? ' review-expanded' : ''}`}
+      className={`app${sidebarOpen ? ' sidebar-open' : ' sidebar-collapsed'}${inspectorOpen ? '' : ' inspector-collapsed'}${inspectorTab === 'preview' ? ' inspector-preview' : ''}${resizing ? ' is-resizing' : ''}${reviewExpanded ? ' review-expanded' : ''}`}
       style={appStyle}
     >
       {/* 各区块单独兜底：任何一块渲染异常都不该把整页卸载成白屏 */}
-      {!embedded && <NavigationRail key={narrowViewport && !sidebarOpen ? 'closed-drawer' : 'navigation'} />}
+      <NavigationRail key={narrowViewport && !sidebarOpen ? 'closed-drawer' : 'navigation'} />
       <ErrorBoundary name="侧栏"><Sidebar /></ErrorBoundary>
       {sidebarOpen && <button type="button" className="sidebar-scrim" tabIndex={-1} aria-label="关闭导航" onClick={() => useStore.getState().setUi({ sidebarOpen: false })} />}
       <div
@@ -464,103 +447,95 @@ function Workbench() {
         onPointerDown={(event) => startResize('sidebar', event)}
       />
       <header className="topbar">
-        {!embedded && (
-          <div className="topbar-leading">
-            <div className="shell-brand">
-              <span className="logo" aria-hidden="true">P</span>
-              <strong>Pilot</strong>
-            </div>
-            {/* 内嵌的 side chat 里侧栏恒为隐藏，切换按钮点了没反应，直接不渲染 */}
+        <div className="topbar-leading">
+          <div className="shell-brand">
+            <span className="logo" aria-hidden="true">P</span>
+            <strong>Pilot</strong>
+          </div>
+          <Button
+            className="workbench-control sidebar-toggle-btn"
+            id="sidebar-toggle"
+            label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
+            icon={<Icon name="sidebar" />}
+            isIconOnly
+            variant="ghost"
+            tooltip={`${sidebarOpen ? '收起侧栏' : '展开侧栏'} (${shortcut('B')})`}
+            aria-expanded={sidebarOpen}
+            aria-controls="sidebar"
+            onClick={() => useStore.getState().setUi((ui) => ({ sidebarOpen: !ui.sidebarOpen }))}
+          />
+        </div>
+        <div className="crumbs">
+          <Button
+            id="workspace-name"
+            className="crumb-root workbench-control"
+            label={workspace ? `切换工作区：${workspace.split(/[\\/]/).filter(Boolean).pop()}` : '选择工作区'}
+            icon={<Icon name="folder" />}
+            isIconOnly={viewportWidth <= 600}
+            variant="ghost"
+            tooltip={workspace || '选择工作区'}
+            aria-haspopup="dialog"
+            aria-expanded={workspaceOpen}
+            onClick={() => setWorkspaceOpen(true)}
+          >
+            {workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() : '选择工作区'}
+          </Button>
+          <span className="crumb-sep" aria-hidden="true">/</span>
+          <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{sessionTitle || '新任务'}</h1>
+        </div>
+        <div className="topbar-right">
+          {agentCount > 0 && (
             <Button
-              className="workbench-control sidebar-toggle-btn"
-              id="sidebar-toggle"
-              label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
-              icon={<Icon name="sidebar" />}
-              isIconOnly
+              id="agents-chip"
+              className="workbench-agents"
+              label={`子智能体 · ${agentCount}`}
               variant="ghost"
-              tooltip={`${sidebarOpen ? '收起侧栏' : '展开侧栏'} (${shortcut('B')})`}
-              aria-expanded={sidebarOpen}
-              aria-controls="sidebar"
-              onClick={() => useStore.getState().setUi((ui) => ({ sidebarOpen: !ui.sidebarOpen }))}
+              tooltip="查看本对话的子智能体"
+              aria-expanded={agentsDockOpen}
+              aria-controls="agents-dock"
+              onClick={() => useStore.getState().setUi({ agentsDockOpen: !useStore.getState().ui.agentsDockOpen })}
             />
-          </div>
-        )}
-          <div className="crumbs">
-            {!embedded && <Button
-              id="workspace-name"
-              className="crumb-root workbench-control"
-              label={workspace ? `切换工作区：${workspace.split(/[\\/]/).filter(Boolean).pop()}` : '选择工作区'}
-              icon={<Icon name="folder" />}
-              isIconOnly={viewportWidth <= 600}
-              variant="ghost"
-              tooltip={workspace || '选择工作区'}
-              aria-haspopup="dialog"
-              aria-expanded={workspaceOpen}
-              onClick={() => setWorkspaceOpen(true)}
-            >
-              {workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() : '选择工作区'}
-            </Button>}
-            {!embedded && <span className="crumb-sep" aria-hidden="true">/</span>}
-            <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{sessionTitle || '新任务'}</h1>
-          </div>
-          <div className="topbar-right">
-            {agentCount > 0 && (
-              <Button
-                id="agents-chip"
-                className="workbench-agents"
-                label={`子智能体 · ${agentCount}`}
-                variant="ghost"
-                tooltip="查看本对话的子智能体"
-                aria-expanded={agentsDockOpen}
-                aria-controls="agents-dock"
-                onClick={() => useStore.getState().setUi({ agentsDockOpen: !useStore.getState().ui.agentsDockOpen })}
-              />
+          )}
+          <button
+            id="topbar-spotlight"
+            type="button"
+            className="topbar-spotlight"
+            aria-label="打开命令面板"
+            title={`搜索会话与快捷命令 (${shortcut('K')})`}
+            onClick={() => useStore.getState().setUi({ paletteOpen: true })}
+          >
+            <Icon name="search" />
+            <span>命令</span>
+            <kbd>{shortcut('K')}</kbd>
+          </button>
+          <Button id="refresh-workbench" className="workbench-control"
+            label="刷新工作台数据" icon={<Icon name="refresh" />} isIconOnly variant="ghost"
+            aria-busy={Boolean(refreshing)} isDisabled={Boolean(refreshing)}
+            tooltip={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
+            onClick={() => useStore.getState().refreshWorkbench()} />
+          <RunStatus />
+          <Button
+            id="toggle-activity"
+            className={`workbench-control workbench-review${changeCount > 0 ? ' has-changes' : ''}`}
+            label="切换审阅面板"
+            icon={<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM9.5 3.5v9" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinejoin="round" /></svg>}
+            isIconOnly={narrowViewport}
+            variant={inspectorOpen ? 'secondary' : 'ghost'}
+            aria-pressed={inspectorOpen}
+            tooltip={changeCount > 0 ? `审阅面板 · ${changeCount} 个文件改动 (${shortcut('J')})` : `审阅面板 (${shortcut('J')})`}
+            onClick={() => useStore.getState().setUi((ui) => {
+              if (!ui.inspectorOpen && changeCount > 0) return { inspectorOpen: true, inspectorTab: 'changes' };
+              return { inspectorOpen: !ui.inspectorOpen };
+            })}
+          >
+            审阅
+            {changeCount > 0 && (
+              <span className="review-count-badge" aria-label={`${changeCount} 个文件改动`}>
+                {changeCount > 99 ? '99+' : changeCount}
+              </span>
             )}
-            {!embedded && (
-              <button
-                id="topbar-spotlight"
-                type="button"
-                className="topbar-spotlight"
-                aria-label="打开命令面板"
-                title={`搜索会话与快捷命令 (${shortcut('K')})`}
-                onClick={() => useStore.getState().setUi({ paletteOpen: true })}
-              >
-                <Icon name="search" />
-                <span>命令</span>
-                <kbd>{shortcut('K')}</kbd>
-              </button>
-            )}
-            {!embedded && <Button id="refresh-workbench" className="workbench-control"
-              label="刷新工作台数据" icon={<Icon name="refresh" />} isIconOnly variant="ghost"
-              aria-busy={Boolean(refreshing)} isDisabled={Boolean(refreshing)}
-              tooltip={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
-              onClick={() => useStore.getState().refreshWorkbench()} />}
-            <RunStatus />
-            {/* 内嵌页再展开审阅面板会把窄 iframe 挤成两栏，这里不给入口 */}
-            {!embedded && (
-              <Button
-                id="toggle-activity"
-                className={`workbench-control workbench-review${changeCount > 0 ? ' has-changes' : ''}`}
-                label="切换审阅面板"
-                icon={<svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 3.5h11v9h-11zM9.5 3.5v9" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinejoin="round" /></svg>}
-                isIconOnly={narrowViewport}
-                variant={inspectorOpen ? 'secondary' : 'ghost'}
-                aria-pressed={inspectorOpen}
-                tooltip={changeCount > 0 ? `审阅面板 · ${changeCount} 个文件改动 (${shortcut('J')})` : `审阅面板 (${shortcut('J')})`}
-                onClick={() => useStore.getState().setUi((ui) => {
-                  if (!ui.inspectorOpen && changeCount > 0) return { inspectorOpen: true, inspectorTab: 'changes' };
-                  return { inspectorOpen: !ui.inspectorOpen };
-                })}
-              >
-                审阅
-                {changeCount > 0 && (
-                  <span className="review-count-badge" aria-label={`${changeCount} 个文件改动`}>
-                    {changeCount > 99 ? '99+' : changeCount}
-                  </span>
-                )}
-              </Button>
-            )}
-          </div>
+          </Button>
+        </div>
       </header>
       <main className="main">
         {notice && (
@@ -573,7 +548,7 @@ function Workbench() {
             <button type="button" id="notice-close" aria-label="关闭通知" onClick={() => useStore.getState().hideNotice()}>×</button>
           </div>
         )}
-        {!embedded && <BackgroundAttentionBar />}
+        <BackgroundAttentionBar />
         <div className="stage">
           <section id="thread-pane" className="thread-pane">
             <ErrorBoundary name="任务契约"><DeferredTaskContract /></ErrorBoundary>
@@ -592,11 +567,10 @@ function Workbench() {
             <Suspense fallback={<InspectorPlaceholder />}><Inspector /></Suspense>
           </ErrorBoundary>}
         </div>
-        <ErrorBoundary name="运行指标"><RuntimeFooter /></ErrorBoundary>
       </main>
       <SelectionQuote />
       {workspaceOpen && <DeferredDialog name="工作区" close={() => setWorkspaceOpen(false)}><WorkspaceDialog onClose={() => setWorkspaceOpen(false)} /></DeferredDialog>}
-      <WorkbenchDialogs embedded={Boolean(embedded)} />
+      <WorkbenchDialogs />
       <ErrorBoundary name="结果通知"><DeferredNotifications /></ErrorBoundary>
       <ErrorBoundary name="弹层"><DeferredModals /></ErrorBoundary>
     </div>
@@ -681,14 +655,14 @@ function RunStatus() {
   </span>;
 }
 
-function WorkbenchDialogs({ embedded }: { embedded: boolean }) {
+function WorkbenchDialogs() {
   const schedules = useStore(state => state.ui.schedulesOpen);
   const results = useStore(state => state.ui.resultsOpen);
   const recurring = useStore(state => state.ui.recurringOpen);
   const search = useStore(state => state.ui.searchOpen);
   const ideas = useStore(state => state.ui.ideasOpen);
   const closeIdeas = () => useStore.getState().setUi({ ideasOpen: false, ideaSeed: null });
-  useResultUnread(!embedded && !results);
+  useResultUnread(!results);
   const setUi = useStore.getState().setUi;
   return <>
     {schedules && <DeferredDialog name="定时任务" close={() => setUi({ schedulesOpen: false, scheduleDraft: null, scheduleTarget: null, scheduleRepeat: false })} reset={() => setUi({ schedulesOpen: false, scheduleDraft: null, scheduleTarget: null, scheduleRepeat: false })}><Schedules /></DeferredDialog>}

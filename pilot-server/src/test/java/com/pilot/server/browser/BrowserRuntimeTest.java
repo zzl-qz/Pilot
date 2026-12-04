@@ -146,7 +146,7 @@ class BrowserRuntimeTest {
         BrowserRuntime runtime = new BrowserRuntime(browserHome(""), new ObjectMapper(), RuntimeMirrors.defaults(),
             false, false, false, true, true, "", -1, "", "", "");
         WorkspaceToolFactory factory = new WorkspaceToolFactory(
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 2, 1, 60_000, true),
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 2, 60_000, true),
             new WebSearchProperties(false, "http://127.0.0.1:9", "", ""), SnapshotSink.none(), new ObjectMapper());
         factory.setBrowser(runtime);
         factory.setMcp(new McpManager(new ObjectMapper(), null, null, () -> ""));

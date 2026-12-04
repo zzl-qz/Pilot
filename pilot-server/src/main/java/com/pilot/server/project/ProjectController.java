@@ -91,8 +91,8 @@ public class ProjectController {
         }
         Project project = projects.create("prj_" + UUID.randomUUID(), name(request.name()), folders,
             gitHead(folders.get(0)), clock.instant());
-        if (request.constraints() != null && !request.constraints().isBlank()) {
-            writeAgents(folders.get(0), request.constraints());
+        if (request.agents() != null && !request.agents().isBlank()) {
+            writeAgents(folders.get(0), request.agents());
         }
         return response(project);
     }
@@ -131,11 +131,10 @@ public class ProjectController {
 
     /**
      * 把界面上的约定写进第一个绑定文件夹根目录的 AGENTS.md。
-     * 空文本会删掉这个文件。不再另存一份到项目记录里。
+     * 空文本会删掉这个文件。
      */
-    @PutMapping("/{id}/constraints")
-    public ProjectResponse updateConstraints(@PathVariable String id,
-        @RequestBody(required = false) ConstraintsRequest request) {
+    @PutMapping("/{id}/agents")
+    public ProjectResponse updateAgents(@PathVariable String id, @RequestBody(required = false) AgentsRequest request) {
         Project project = require(id);
         writeAgents(requirePrimaryFolder(project), request == null ? null : request.text());
         return response(project);
@@ -288,10 +287,10 @@ public class ProjectController {
             owned.stream().filter(session -> session.isBlank() && !session.archived()).findFirst().orElse(null);
         return new ProjectResponse(project.id(), project.name(), project.folders(), project.baseCommit(), owned.size(),
             blank == null ? null : blank.id(), blank == null ? 0 : 1, project.createdAt(), project.updatedAt(),
-            lastActive, project.constraints());
+            lastActive);
     }
 
-    public record CreateProjectRequest(String name, List<String> folders, String constraints) {
+    public record CreateProjectRequest(String name, List<String> folders, String agents) {
     }
 
     public record RenameProjectRequest(String name) {
@@ -300,7 +299,7 @@ public class ProjectController {
     public record FoldersRequest(List<String> folders) {
     }
 
-    public record ConstraintsRequest(String text) {
+    public record AgentsRequest(String text) {
     }
 
     /** @param truncated 文件超过模型读取上限。界面只展示前缀，并且不保存，避免丢失剩余内容。 */
@@ -314,7 +313,6 @@ public class ProjectController {
      * @param blankSessionId 项目当前那条空白对话；没有则为空
      */
     public record ProjectResponse(String id, String name, List<String> folders, String baseCommit, int sessionCount,
-        String blankSessionId, int blankCount, Instant createdAt, Instant updatedAt, Instant lastActiveAt,
-        String constraints) {
+        String blankSessionId, int blankCount, Instant createdAt, Instant updatedAt, Instant lastActiveAt) {
     }
 }

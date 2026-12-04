@@ -174,42 +174,6 @@ class MemoryStoreTest {
     }
 
     @Test
-    void detectsAndImportsLegacyDraftsNonDestructivelyWithDeduplication() throws IOException {
-        Path workspace = Files.createDirectories(temp.resolve("ws"));
-        MemoryStore store = new MemoryStore(temp.resolve("data/memory"));
-        assertFalse(store.hasLegacyDraftFile(workspace));
-
-        Path legacyFile = Files.createDirectories(workspace.resolve(".pilot")).resolve("memory-draft.md");
-        String original = """
-            # 记忆候选区
-
-            - [2026-11-01] [project] 数据库迁移只能增量追加 (Why: 线上库已有数据)
-            - [user] 团队默认全中文回复
-            - 普通历史记录没有日期与分类
-            """;
-        Files.writeString(legacyFile, original);
-        assertTrue(store.hasLegacyDraftFile(workspace));
-
-        MemoryStore.ImportResult first = store.importLegacyDraftFile(workspace);
-        assertTrue(first.sourceFound());
-        assertEquals(3, first.imported());
-        assertEquals(0, first.skipped());
-        assertEquals(3, store.draftCount(workspace));
-        assertEquals(original, Files.readString(legacyFile), "只读导入绝不能修改旧工作区文件");
-
-        List<MemoryStore.Draft> drafts = store.listDrafts(workspace);
-        assertEquals("project", drafts.get(0).type());
-        assertEquals("线上库已有数据", drafts.get(0).why());
-        assertEquals("user", drafts.get(1).type());
-        assertEquals("feedback", drafts.get(2).type());
-
-        MemoryStore.ImportResult second = store.importLegacyDraftFile(workspace);
-        assertEquals(0, second.imported());
-        assertEquals(3, second.skipped());
-        assertEquals(3, store.draftCount(workspace));
-    }
-
-    @Test
     void multiTermWeightedSearchRanksTitleAndMultiHitAboveSingleBodyHit() throws IOException {
         Path workspace = Files.createDirectories(temp.resolve("ws-search"));
         MemoryStore store = new MemoryStore(temp.resolve("data-search/memory"));

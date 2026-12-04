@@ -40,9 +40,7 @@ export function stripView(view: S.DiagnosticsControllerValidationView | null | u
   }
   const report = view.report;
   const latest = report.latest ?? null;
-  // 旧账本偶尔把 skipped 记成 failed 文案；以证据状态为准，别让用户看见英文码。
-  const rawCode = report.code ?? '';
-  const code = latest?.status === 'skipped' && rawCode === 'failed' ? 'skipped' : rawCode;
+  const code = report.code ?? '';
   const reason = cleanReason(report.reason ?? '');
 
   if (report.current) {

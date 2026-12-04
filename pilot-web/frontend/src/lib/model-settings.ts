@@ -73,27 +73,6 @@ export function describeModelsFetched(data: { models?: unknown } | null | undefi
 }
 
 /**
- * 从错误响应里取最有用的说明文字。
- *
- * <p>兼容 Spring 的 {@code message}、RFC 7807 的 {@code detail}，以及框架默认的 {@code error}。
- */
-export function errorText(response: { status: number } | null | undefined, body: unknown) {
-  if (body && typeof body === 'object') {
-    for (const key of ['message', 'detail', 'error']) {
-      const value = (body as Record<string, unknown>)[key];
-      if (typeof value === 'string' && value.trim()) {
-        return value.trim();
-      }
-    }
-  }
-  const status = response && response.status;
-  if (status === 404) {
-    return '没有找到对应的资源';
-  }
-  return 'HTTP ' + (status ?? '?');
-}
-
-/**
  * 把「模型调用失败」的原始报错翻译成可行动的提示。
  *
  * @returns {{kind: string, hint: string, action: string|null}}

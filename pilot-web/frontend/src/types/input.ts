@@ -63,9 +63,7 @@ export interface SpeechRecognitionLike {
 export type SpeechRecognitionCtor = new () => SpeechRecognitionLike;
 export interface VoiceEnvironment {
   AudioContext?: typeof AudioContext;
-  webkitAudioContext?: typeof AudioContext;
   OfflineAudioContext?: typeof OfflineAudioContext;
-  webkitOfflineAudioContext?: typeof OfflineAudioContext;
   MediaRecorder?: typeof MediaRecorder;
   SpeechRecognition?: SpeechRecognitionCtor;
   webkitSpeechRecognition?: SpeechRecognitionCtor;

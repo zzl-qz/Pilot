@@ -407,8 +407,6 @@ public class BrowserControlController {
     }
 
     private void requireSession(String id) {
-        if (sessions.find(id).isEmpty()) {
-            throw SessionLookup.missing(id);
-        }
+        SessionLookup.require(sessions, id);
     }
 }

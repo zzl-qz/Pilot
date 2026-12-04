@@ -53,8 +53,7 @@ class PluginContractCompatTest {
     @BeforeEach
     void setup() throws Exception {
         workspace = Files.createDirectory(root.resolve("workspace"));
-        properties =
-            new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 0, 60000, false);
+        properties = new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 60000, false);
         sessions = new SessionService();
         session = sessions.createSession("契约", workspace.toString()).id();
         skills = new SkillService(new SkillProperties(true, null), properties,

@@ -58,7 +58,7 @@ class McpConfigControllerTest {
         ObjectProvider<McpManager> provider = Mockito.mock(ObjectProvider.class);
         lenient().when(provider.getIfAvailable()).thenReturn(manager);
         controller = new McpConfigController(sessions,
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 0, 60000, false), mapper,
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 60000, false), mapper,
             provider);
     }
 
@@ -376,7 +376,7 @@ class McpConfigControllerTest {
     void viewReflectsTrustStateAfterRevocation() throws IOException {
         controller.add(sessionId, new McpConfigController.AddRequest("mine", "node", null, null));
         new McpTrustController(sessions,
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 0, 60000, false),
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 60000, false),
             providerOf(manager))
             .resolve(sessionId, new McpTrustController.TrustRequest("trust", "mine", null,
                 McpTrustStore.hash(manager.servers(workspace).get("mine")), null));

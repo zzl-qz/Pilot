@@ -95,16 +95,13 @@ public final class AgentLoop {
      * @param repeatRemindAt       相同调用连续得到相同结果达到该次数时注入提醒；0 表示不提醒
      * @param repeatAbortAt         相同失败调用连续重复达到该次数时硬熔断（非失败重复调用的安全上限为 {@code max(repeatAbortAt * 2, 12)}）
      * @param plan                  当前计划快照；启用完成检查时未完成项阻止成功收尾
-     * @param maxPlanContinues      保留兼容字段；完成门固定最多提醒两次
      * @param contextLimit          上下文预算（按字符估算）；太小会频繁压缩、丢细节
      */
     public record Config(int maxSteps, int repeatRemindAt, int repeatAbortAt, String systemPrompt,
-        Supplier<List<PlanItem>> plan, int maxPlanContinues, int contextLimit, boolean completionChecks) {
-        /** 兼容旧调用：连续无新结果达到 {@code repeatedToolCallLimit} 即中断，不提醒。 */
+        Supplier<List<PlanItem>> plan, int contextLimit, boolean completionChecks) {
         public Config(int maxSteps, int repeatedToolCallLimit, String systemPrompt, Supplier<List<PlanItem>> plan,
-            int maxPlanContinues, int contextLimit, boolean completionChecks) {
-            this(maxSteps, 0, repeatedToolCallLimit, systemPrompt, plan, maxPlanContinues, contextLimit,
-                completionChecks);
+            int contextLimit, boolean completionChecks) {
+            this(maxSteps, 0, repeatedToolCallLimit, systemPrompt, plan, contextLimit, completionChecks);
         }
 
         public Config {
@@ -120,35 +117,23 @@ public final class AgentLoop {
             if (systemPrompt == null || systemPrompt.isBlank()) {
                 throw new IllegalArgumentException("systemPrompt must not be blank");
             }
-            if (maxPlanContinues < 0) {
-                throw new IllegalArgumentException("maxPlanContinues must be >= 0");
-            }
             if (contextLimit < 1_000) {
                 throw new IllegalArgumentException("contextLimit must be >= 1000");
             }
             plan = plan == null ? List::of : plan;
         }
 
-        /** 兼容旧调用：上下文预算用默认值，收尾门开启。 */
-        public Config(int maxSteps, int repeatedToolCallLimit, String systemPrompt, Supplier<List<PlanItem>> plan,
-            int maxPlanContinues) {
-            this(maxSteps, 0, repeatedToolCallLimit, systemPrompt, plan, maxPlanContinues, DEFAULT_CONTEXT_LIMIT, true);
-        }
-
         public Config(int maxSteps, int repeatedToolCallLimit, String systemPrompt, Supplier<List<PlanItem>> plan) {
-            this(maxSteps, 0, repeatedToolCallLimit, systemPrompt, plan, DEFAULT_MAX_PLAN_CONTINUES,
-                DEFAULT_CONTEXT_LIMIT, true);
+            this(maxSteps, 0, repeatedToolCallLimit, systemPrompt, plan, DEFAULT_CONTEXT_LIMIT, true);
         }
 
         public Config(int maxSteps, int repeatedToolCallLimit, String systemPrompt) {
-            this(maxSteps, 0, repeatedToolCallLimit, systemPrompt, List::of, DEFAULT_MAX_PLAN_CONTINUES,
-                DEFAULT_CONTEXT_LIMIT, true);
+            this(maxSteps, 0, repeatedToolCallLimit, systemPrompt, List::of, DEFAULT_CONTEXT_LIMIT, true);
         }
 
         /** 渐进提醒：达到 {@code repeatRemindAt} 提醒，达到 {@code repeatAbortAt} 中断。 */
         public Config(int maxSteps, int repeatRemindAt, int repeatAbortAt, String systemPrompt) {
-            this(maxSteps, repeatRemindAt, repeatAbortAt, systemPrompt, List::of, DEFAULT_MAX_PLAN_CONTINUES,
-                DEFAULT_CONTEXT_LIMIT, true);
+            this(maxSteps, repeatRemindAt, repeatAbortAt, systemPrompt, List::of, DEFAULT_CONTEXT_LIMIT, true);
         }
 
         /**
@@ -156,8 +141,7 @@ public final class AgentLoop {
          * 重复工具调用检测，触顶后对话历史仍会保留，可以继续下一轮。
          */
         public static Config defaults() {
-            return new Config(120, 0, 3, DEFAULT_SYSTEM_PROMPT, List::of, DEFAULT_MAX_PLAN_CONTINUES,
-                DEFAULT_CONTEXT_LIMIT, true);
+            return new Config(120, 0, 3, DEFAULT_SYSTEM_PROMPT, List::of, DEFAULT_CONTEXT_LIMIT, true);
         }
     }
 
@@ -201,8 +185,6 @@ public final class AgentLoop {
     private static final int MAX_TOOL_IMAGE_MESSAGES = 3;
     /** 低水位不逐轮改写旧工具图以保护 KV 前缀缓存，仅保留纯内存硬上限保险丝。 */
     private static final int MAX_TOOL_IMAGE_MESSAGES_HARD = 12;
-    /** 计划未完成时默认自动催模型继续的次数上限。 */
-    private static final int DEFAULT_MAX_PLAN_CONTINUES = 3;
     /** 等待重试时拆成小段，取消能在这段时间内停下来。 */
     private static final long RETRY_SLICE_MS = 250L;
     /** 同一轮里允许因复读中止并重试的次数；第二次仍然复读说明不是偶发抖动。 */

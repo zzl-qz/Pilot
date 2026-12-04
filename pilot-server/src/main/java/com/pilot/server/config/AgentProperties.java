@@ -17,17 +17,15 @@ import com.pilot.core.permission.PermissionMode;
  * @param permissionMode        READ_ONLY / ASK / AUTO_EDIT / AUTO；默认 AUTO
  * @param maxSteps              单次运行最大模型调用轮数
  * @param repeatRemindAt        相同工具调用连续无新结果达到该次数时注入提醒；不填默认 3，配 0 关闭提醒
- * @param repeatAbortAt         兼容旧配置的阈值；不填默认 5，重复调用不再据此中断运行
+ * @param repeatAbortAt         相同失败工具调用连续重复达到该次数时硬熔断；不填默认 5
  * @param approvalTimeoutSeconds 审批等待超时（秒），超时按拒绝处理
  * @param runThreads            同时执行的 run 数，单个 run 卡住时不影响其他会话
- * @param maxPlanContinues      兼容旧配置，默认 0；保留兼容字段；启用完成检查时最多提醒两次
  * @param contextMaxChars       上下文预算（字符估算）。太小会频繁压缩、丢细节，任务做得浅
  * @param completionChecks      通用收尾检查门，默认开启；不决定 Direct 的验证状态，也不关闭 Goal 独立核验
  * @param directMaxRequests     单个普通任务的模型请求收敛上限（默认 500，对齐 OpenHands）；继续执行开新一段额度，不用它判断任务是否完成
  * @param directMaxInputTokens  普通执行累计输入的高位事故熔断
  * @param directMaxOutputTokens 普通执行累计输出的高位事故熔断
  * @param directMaxActiveMillis 普通执行模型活跃时间的高位事故熔断
- * @param directMaxInvestigationTools 兼容旧配置的高位调查诊断值；运行时不据此拒绝读取/搜索
  * @param lintGateEnabled      收尾时是否运行当前仓库的 lint。默认开启，设为 false 可做对照
  * @param lintOnFailure        规范没过时的处理：retry 先改，次数用尽且测试通过才放行（默认）；pass 直接记录并放行；stop 直接终止
  * @param preflightLocalizationEnabled 是否在每次新用户消息进入循环前执行确定性候选目标预定位；默认开启，设为 false 可做对照
@@ -35,11 +33,11 @@ import com.pilot.core.permission.PermissionMode;
  */
 @ConfigurationProperties(prefix = "pilot.agent")
 public record AgentProperties(String workspace, PermissionMode permissionMode, int maxSteps, Integer repeatRemindAt,
-    Integer repeatAbortAt, int approvalTimeoutSeconds, int runThreads, Integer maxPlanContinues,
-    Integer contextMaxChars, Boolean completionChecks, Boolean goalModeEnabled, Integer directMaxRequests,
-    Long directMaxInputTokens, Long directMaxOutputTokens, Long directMaxActiveMillis,
-    Integer directMaxInvestigationTools, Long goalMaxInputTokens, Long goalMaxOutputTokens, Long goalMaxActiveMillis,
-    Boolean lintGateEnabled, String lintOnFailure, Boolean preflightLocalizationEnabled, String repositoryBrief) {
+    Integer repeatAbortAt, int approvalTimeoutSeconds, int runThreads, Integer contextMaxChars,
+    Boolean completionChecks, Boolean goalModeEnabled, Integer directMaxRequests, Long directMaxInputTokens,
+    Long directMaxOutputTokens, Long directMaxActiveMillis, Long goalMaxInputTokens, Long goalMaxOutputTokens,
+    Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, Boolean preflightLocalizationEnabled,
+    String repositoryBrief) {
     private static final Set<String> REPOSITORY_BRIEF_MODES = Set.of("full", "brief", "off");
     private static final int DEFAULT_MAX_STEPS = 1_000;
     /** 单个普通任务的模型请求收敛上限；对齐 OpenHands 的 max_iterations 默认值 500，继续执行会开新一段额度。 */
@@ -49,38 +47,34 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     private static final long DEFAULT_MAX_ACTIVE_MILLIS = 8 * 60 * 60_000L;
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
-        int threads, Integer continues, Integer chars, Boolean checks) {
-        this(workspace, mode, steps, remind, abort, timeout, threads, continues, chars, checks, false, null, null, null,
-            null, null, null, null, null, null, null, null, null);
+        int threads, Integer chars, Boolean checks) {
+        this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, false, null, null, null, null,
+            null, null, null, null, null, null, null);
     }
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
-        int threads, Integer continues, Integer chars, Boolean checks, Boolean goals) {
-        this(workspace, mode, steps, remind, abort, timeout, threads, continues, chars, checks, goals, null, null, null,
-            null, null, null, null, null, null, null, null, null);
+        int threads, Integer chars, Boolean checks, Boolean goals) {
+        this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, null, null, null, null,
+            null, null, null, null, null, null, null);
     }
 
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
-        int threads, Integer continues, Integer chars, Boolean checks, Boolean goals, Integer directMaxRequests,
-        Long directMaxInputTokens, Long directMaxOutputTokens, Long directMaxActiveMillis,
-        Integer directMaxInvestigationTools, Long goalMaxInputTokens, Long goalMaxOutputTokens,
+        int threads, Integer chars, Boolean checks, Boolean goals, Integer directMaxRequests, Long directMaxInputTokens,
+        Long directMaxOutputTokens, Long directMaxActiveMillis, Long goalMaxInputTokens, Long goalMaxOutputTokens,
         Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure) {
-        this(workspace, mode, steps, remind, abort, timeout, threads, continues, chars, checks, goals,
-            directMaxRequests, directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis,
-            directMaxInvestigationTools, goalMaxInputTokens, goalMaxOutputTokens, goalMaxActiveMillis, lintGateEnabled,
-            lintOnFailure, null, null);
+        this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
+            directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, null);
     }
 
     /** 显式指定仓库快照档位的装配入口；其余字段照旧走默认值。 */
     public AgentProperties(String workspace, PermissionMode mode, int steps, Integer remind, Integer abort, int timeout,
-        int threads, Integer continues, Integer chars, Boolean checks, Boolean goals, Integer directMaxRequests,
-        Long directMaxInputTokens, Long directMaxOutputTokens, Long directMaxActiveMillis,
-        Integer directMaxInvestigationTools, Long goalMaxInputTokens, Long goalMaxOutputTokens,
+        int threads, Integer chars, Boolean checks, Boolean goals, Integer directMaxRequests, Long directMaxInputTokens,
+        Long directMaxOutputTokens, Long directMaxActiveMillis, Long goalMaxInputTokens, Long goalMaxOutputTokens,
         Long goalMaxActiveMillis, Boolean lintGateEnabled, String lintOnFailure, String repositoryBrief) {
-        this(workspace, mode, steps, remind, abort, timeout, threads, continues, chars, checks, goals,
-            directMaxRequests, directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis,
-            directMaxInvestigationTools, goalMaxInputTokens, goalMaxOutputTokens, goalMaxActiveMillis, lintGateEnabled,
-            lintOnFailure, null, repositoryBrief);
+        this(workspace, mode, steps, remind, abort, timeout, threads, chars, checks, goals, directMaxRequests,
+            directMaxInputTokens, directMaxOutputTokens, directMaxActiveMillis, goalMaxInputTokens, goalMaxOutputTokens,
+            goalMaxActiveMillis, lintGateEnabled, lintOnFailure, null, repositoryBrief);
     }
 
     public boolean goalModeEnabledValue() {
@@ -105,17 +99,12 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         repeatAbortAt = abort;
         approvalTimeoutSeconds = approvalTimeoutSeconds < 1 ? 300 : approvalTimeoutSeconds;
         runThreads = runThreads < 1 ? 4 : Math.min(runThreads, 16);
-        // 旧字段仅为兼容配置保留；启用完成检查后固定最多提醒两次。
-        int continues = maxPlanContinues == null ? 0 : maxPlanContinues;
-        maxPlanContinues = continues < 0 ? 0 : Math.min(continues, 10);
         contextMaxChars =
             contextMaxChars == null || contextMaxChars < 20_000 ? 400_000 : Math.min(contextMaxChars, 2_000_000);
         // 通用收尾检查门默认开启；Direct 收尾仍按实际证据区分检查通过、失败、陈旧或未验证。
         // Goal 的独立核验不受此开关影响；执行结束本身不代表已核验。
-        // 可配置 pilot.agent.completion-checks；仅未显式配置时才回退读取 -Dpilot.completion.checks。
         if (completionChecks == null) {
-            String flag = System.getProperty("pilot.completion.checks");
-            completionChecks = flag == null || flag.isBlank() || "true".equalsIgnoreCase(flag.strip());
+            completionChecks = true;
         }
         int directRequests = directMaxRequests == null ? DEFAULT_DIRECT_MAX_REQUESTS : directMaxRequests;
         directMaxRequests = directRequests < 4 ? maxSteps : Math.min(directRequests, maxSteps);
@@ -125,8 +114,6 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
             ? DEFAULT_MAX_OUTPUT_TOKENS : directMaxOutputTokens;
         directMaxActiveMillis = directMaxActiveMillis == null || directMaxActiveMillis < 60_000
             ? DEFAULT_MAX_ACTIVE_MILLIS : directMaxActiveMillis;
-        directMaxInvestigationTools =
-            directMaxInvestigationTools == null || directMaxInvestigationTools < 8 ? 512 : directMaxInvestigationTools;
         goalMaxInputTokens =
             goalMaxInputTokens == null || goalMaxInputTokens < 10_000 ? DEFAULT_MAX_INPUT_TOKENS : goalMaxInputTokens;
         goalMaxOutputTokens = goalMaxOutputTokens == null || goalMaxOutputTokens < 1_000 ? DEFAULT_MAX_OUTPUT_TOKENS

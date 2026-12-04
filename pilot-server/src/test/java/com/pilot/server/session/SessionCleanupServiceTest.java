@@ -37,7 +37,6 @@ import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
-import com.pilot.server.session.notes.SessionNotes;
 import com.pilot.server.store.AutomationStore;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.SqliteStore;
@@ -123,7 +122,7 @@ class SessionCleanupServiceTest {
             mock(CommandTaskManager.class), provider, mock(ValidationLedger.class), mock(ToolCallJournalFactory.class),
             mock(RunCheckpointRepository.class), mock(WorkProductService.class), mock(SkillDraftService.class),
             mock(FileWorkbenchService.class), documents, mock(AttachmentService.class), dataDir, references,
-            mock(SessionNotes.class), new StorageHealthService());
+            new StorageHealthService());
         BrowserHandoffBroker handoffs = new BrowserHandoffBroker();
         BrowserEvidenceService evidence = new BrowserEvidenceService(dataDir, new ObjectMapper());
         service.setBrowserServices(handoffs, evidence);
@@ -151,6 +150,6 @@ class SessionCleanupServiceTest {
             mock(RunRepository.class), runs, mock(TaskControlService.class), mock(CommandTaskManager.class), browser,
             mock(ValidationLedger.class), mock(ToolCallJournalFactory.class), mock(RunCheckpointRepository.class),
             mock(WorkProductService.class), mock(SkillDraftService.class), fileWorkbench, documents,
-            mock(AttachmentService.class), dataDir, references, mock(SessionNotes.class), new StorageHealthService());
+            mock(AttachmentService.class), dataDir, references, new StorageHealthService());
     }
 }

@@ -69,7 +69,7 @@ test('同一草稿并发创建只发送一次，失败后可以明确重试', as
   const second = useStore.getState().ensureSession();
   try { assert.equal(calls, 1); }
   finally { gate.reject(Error('创建失败')); await Promise.allSettled([first, second]); }
-  api.createSession = async () => { calls++; return { sessionId: 'created' }; };
+  api.createSession = async () => { calls++; return { id: 'created' }; };
   assert.equal(await useStore.getState().ensureSession(), 'created');
   assert.equal(calls, 2);
 });
@@ -82,11 +82,11 @@ test('旧草稿创建完成不能抢占新草稿，也不能清掉新草稿创�
   const first = useStore.getState().ensureSession();
   useStore.getState().startNewSession();
   const second = useStore.getState().ensureSession();
-  old.resolve({ sessionId: 'old' });
+  old.resolve({ id: 'old' });
   await assert.rejects(first, /会话已切换/);
   const third = useStore.getState().ensureSession();
   try { assert.equal(calls, 2); }
-  finally { next.resolve({ sessionId: 'new' }); await Promise.allSettled([second, third]); }
+  finally { next.resolve({ id: 'new' }); await Promise.allSettled([second, third]); }
   assert.equal(useStore.getState().sessionId, 'new');
 });
 

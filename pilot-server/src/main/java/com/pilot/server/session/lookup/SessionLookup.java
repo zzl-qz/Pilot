@@ -47,18 +47,8 @@ public final class SessionLookup {
         return require(sessions, sessionId).workspace();
     }
 
-    /** 多数会话接口的 404，文案是 session not found。 */
+    /** 统一会话 404 异常。 */
     public static ResponseStatusException notFound(String id) {
         return new ResponseStatusException(HttpStatus.NOT_FOUND, "session not found: " + id);
-    }
-
-    /** 浏览器控制、会话文件的 404，文案带会话 id。 */
-    public static ResponseStatusException missing(String id) {
-        return new ResponseStatusException(HttpStatus.NOT_FOUND, MISSING + ": " + id);
-    }
-
-    /** 工作区交回的 404，文案不带 id。 */
-    public static ResponseStatusException missing() {
-        return new ResponseStatusException(HttpStatus.NOT_FOUND, MISSING);
     }
 }

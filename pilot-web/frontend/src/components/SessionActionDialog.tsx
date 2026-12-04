@@ -99,19 +99,10 @@ export function SessionActionDialog({ action, onClose }: { action: SessionAction
 
   const description = `「${action.title}」及其历史、检查点会被永久删除，无法恢复。`;
   const remove = () => void submit(() => useStore.getState().deleteSession(action.session.id));
-  const nativeDialog = typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
-  return createPortal(nativeDialog
-    ? <AlertDialog id="session-delete" isOpen aria-busy={busy} title="删除对话" description={error ? `${description} ${error}` : description}
-        cancelLabel="取消" actionLabel={error ? '重试删除' : '删除'} isActionLoading={busy}
-        onOpenChange={open => { if (!open) close(); }} onAction={remove} />
-    : <Modal id="session-delete" title="删除对话" onClose={close} dismissible={!busy} initialFocus="#session-delete-cancel">
-        <div className="session-rename-form">
-          <p>{description}</p>
-          {error && <p className="session-action-error" role="alert">{error}</p>}
-          <footer className="modal-foot">
-            <Button id="session-delete-cancel" label="取消" isDisabled={busy} onClick={close} />
-            <Button label={error ? '重试删除' : '删除'} variant="destructive" isLoading={busy} onClick={remove} />
-          </footer>
-        </div>
-      </Modal>, document.body);
+  return createPortal(
+    <AlertDialog id="session-delete" isOpen aria-busy={busy} title="删除对话" description={error ? `${description} ${error}` : description}
+      cancelLabel="取消" actionLabel={error ? '重试删除' : '删除'} isActionLoading={busy}
+      onOpenChange={open => { if (!open) close(); }} onAction={remove} />,
+    document.body
+  );
 }

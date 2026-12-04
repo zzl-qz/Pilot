@@ -85,7 +85,7 @@ public class WorktreeController {
         @RequestParam(value = "allowConflicts", defaultValue = "false") boolean allowConflicts,
         @RequestParam(value = "cleanup", defaultValue = "false") boolean cleanup,
         @RequestParam(value = "deleteBranch", defaultValue = "false") boolean deleteBranch) {
-        Session session = sessions.find(sessionId).orElseThrow(SessionLookup::missing);
+        Session session = SessionLookup.require(sessions, sessionId);
         GitWorktrees.Handoff handed = worktrees.handoff(Path.of(session.workspace()),
             new GitWorktrees.HandoffOptions(null, null, threeWay, allowConflicts, cleanup, deleteBranch));
         sessions.moveToWorkspace(sessionId, handed.base());

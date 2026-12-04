@@ -43,18 +43,7 @@ test('读协调看板：快照与概览同时保留', () => {
   assert.equal(board.overview.workspace, '/repo');
 });
 
-test('旧服务端只返回概览时仍能显示会话，协调区块退化为空', () => {
-  const legacy = {
-    workspace: '/repo',
-    sessions: [{ sessionId: 's1', title: '旧会话', running: true, pendingFiles: ['a.ts'], runningCommands: [], arbitrations: [], tasks: [] }],
-    fileOwners: [{ path: 'a.ts', sessions: ['s1', 's2'] }],
-    generatedAt: '2026-11-23T00:00:00Z'
-  };
-  const board = readBoard(legacy);
-  assert.deepEqual(board.snapshot.sessions, []);
-  assert.deepEqual(board.snapshot.claims, []);
-  assert.equal(board.overview.fileOwners.length, 1);
-  assert.equal(board.overview.sessions[0].title, '旧会话');
+test('缺少 snapshot 的无效载荷返回 null', () => {
   assert.equal(readBoard(null), null);
   assert.equal(readBoard({ nope: true }), null);
 });

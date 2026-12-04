@@ -49,32 +49,32 @@ export interface DesktopAlertAction {
   reason?: string;
 }
 export interface DesktopBridge {
-  saveSessionMarkdown?(name: string, text: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
+  saveSessionMarkdown(name: string, text: string): Promise<{ ok: boolean; canceled?: boolean; path?: string; error?: string }>;
   onBrowserOpen(callback: (url: string) => void): () => void;
   onNavigationNotice(callback: (message: string) => void): () => void;
   reloadWorkbench(): Promise<DesktopAction>;
   onWorkbenchCommand(callback: (command: string) => void): () => void;
   copyPairingCode(code: string): Promise<DesktopAction>;
-  /** 旧版桌面桥没有此方法，调用前需可选判断；远程服务下返回 code=REMOTE_WORKBENCH。 */
-  selectDirectories?(): Promise<SelectDirectoriesResult>;
+  /** 远程服务下返回 code=REMOTE_WORKBENCH。 */
+  selectDirectories(): Promise<SelectDirectoriesResult>;
   /** 系统文件管理器 Ctrl+V 只给文件路径时，由主进程读取剪贴板中的文件。 */
-  readClipboardFiles?(limits: DesktopFileLimits): Promise<DesktopClipboardFilesResult>;
-  showFloatingAlert?(payload: DesktopFloatingAlert): Promise<{ ok: boolean; id?: string; count?: number; error?: string }>;
-  dismissFloatingAlert?(id: string): Promise<{ ok: boolean; count?: number }>;
-  showNativeNotification?(payload: { title: string; body?: string; sessionId?: string; id?: string }): Promise<{ ok: boolean; unsupported?: boolean; error?: string }>;
-  setWindowAttention?(payload: { urgentCount: number; kind?: string; bounce?: boolean }): Promise<{ ok: boolean; count?: number }>;
-  focusMainWindow?(): Promise<{ ok: boolean }>;
-  onAlertAction?(callback: (action: DesktopAlertAction) => void): () => void;
-  onWindowFocusChange?(callback: (state: { focused: boolean }) => void): () => void;
-  syncDesktopRuntime?(payload: {
+  readClipboardFiles(limits: DesktopFileLimits): Promise<DesktopClipboardFilesResult>;
+  showFloatingAlert(payload: DesktopFloatingAlert): Promise<{ ok: boolean; id?: string; count?: number; error?: string }>;
+  dismissFloatingAlert(id: string): Promise<{ ok: boolean; count?: number }>;
+  showNativeNotification(payload: { title: string; body?: string; sessionId?: string; id?: string }): Promise<{ ok: boolean; unsupported?: boolean; error?: string }>;
+  setWindowAttention(payload: { urgentCount: number; kind?: string; bounce?: boolean }): Promise<{ ok: boolean; count?: number }>;
+  focusMainWindow(): Promise<{ ok: boolean }>;
+  onAlertAction(callback: (action: DesktopAlertAction) => void): () => void;
+  onWindowFocusChange(callback: (state: { focused: boolean }) => void): () => void;
+  syncDesktopRuntime(payload: {
     runningCount: number;
     pendingCount: number;
     dndActive: boolean;
     keepAwake: boolean;
     minimizeToTray: boolean;
   }): Promise<{ ok: boolean }>;
-  setGlobalShortcut?(accelerator: string): Promise<{ ok: boolean; accelerator?: string; error?: string }>;
-  onDesktopPreferenceAction?(callback: (action: string) => void): () => void;
+  setGlobalShortcut(accelerator: string): Promise<{ ok: boolean; accelerator?: string; error?: string }>;
+  onDesktopPreferenceAction(callback: (action: string) => void): () => void;
   onMobileConnection(callback: () => void): () => void;
   openMobileConnection(): Promise<DesktopAction>;
   ensureTab(sessionId: string | null): Promise<DesktopBrowserState>;

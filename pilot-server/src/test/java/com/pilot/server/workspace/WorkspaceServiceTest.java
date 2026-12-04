@@ -41,7 +41,7 @@ class WorkspaceServiceTest {
         Path dotPilot = Files.createDirectories(allowed.resolve(".pilot"));
         Files.writeString(dotPilot.resolve("pilot.db"), "secret");
 
-        AgentProperties props = new AgentProperties(allowed.toString(), null, 0, null, null, 0, 0, null, null, null);
+        AgentProperties props = new AgentProperties(allowed.toString(), null, 0, null, null, 0, 0, null, null);
         WorkspaceService service = new WorkspaceService(props, new InMemoryProjectRepository(),
             new InMemorySessionRepository(), new PilotDataDir(dotPilot.toString()));
 

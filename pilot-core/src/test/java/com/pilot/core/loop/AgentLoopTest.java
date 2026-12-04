@@ -106,7 +106,7 @@ class AgentLoopTest {
     @Test
     void oversizedCompleteRequestDoesNotReachModelClient() {
         ScriptedModelClient client = new ScriptedModelClient(new ModelResponse("不应到达", List.of()));
-        AgentLoop.Config constrained = new AgentLoop.Config(2, 0, 3, "系统提示".repeat(200), List::of, 0, 1_000, false);
+        AgentLoop.Config constrained = new AgentLoop.Config(2, 0, 3, "系统提示".repeat(200), List::of, 1_000, false);
 
         AgentLoop.Result result =
             new AgentLoop(client, registry(), readOnlyGate(), constrained).run("目标", List.of(), events::add);
@@ -118,7 +118,7 @@ class AgentLoopTest {
     @Test
     void rejectsOversizedCompleteRequestBeforeCallingModel() {
         ScriptedModelClient client = new ScriptedModelClient(new ModelResponse("不应到达", List.of()));
-        AgentLoop.Config small = new AgentLoop.Config(2, 0, 3, "系统提示".repeat(200), List::of, 0, 1_000, false);
+        AgentLoop.Config small = new AgentLoop.Config(2, 0, 3, "系统提示".repeat(200), List::of, 1_000, false);
         AgentLoop.Result result =
             new AgentLoop(client, registry(), readOnlyGate(), small).run("目标", List.of(), events::add);
 
@@ -189,7 +189,7 @@ class AgentLoopTest {
         for (int i = 0; i < 20; i++) {
             history.add(Message.assistant("第" + i + "段 " + page, List.of()));
         }
-        AgentLoop.Config wide = new AgentLoop.Config(2, 0, 3, "系统", List::of, 0, 2_000_000, false);
+        AgentLoop.Config wide = new AgentLoop.Config(2, 0, 3, "系统", List::of, 2_000_000, false);
 
         AgentLoop.Result result =
             new AgentLoop(client, registry(), readOnlyGate(), wide).run("接着做", history, events::add);
@@ -208,7 +208,7 @@ class AgentLoopTest {
         List<Message> history = new ArrayList<>();
         history.add(Message.user("较早的说明 " + "字".repeat(2_500)));
         history.add(Message.assistant("最近的记录 " + "字".repeat(2_500), List.of()));
-        AgentLoop.Config tight = new AgentLoop.Config(2, 0, 3, "系统", List::of, 0, 4_000, false);
+        AgentLoop.Config tight = new AgentLoop.Config(2, 0, 3, "系统", List::of, 4_000, false);
 
         AgentLoop.Result result =
             new AgentLoop(client, registry(), readOnlyGate(), tight).run("接着做", history, events::add);
@@ -1135,7 +1135,7 @@ class AgentLoopTest {
             }
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false));
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false));
 
         AgentLoop.Result result = loop.run("优化简历", List.of(), events::add);
 
@@ -1172,7 +1172,7 @@ class AgentLoopTest {
             }
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false));
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false));
 
         AgentLoop.Result result = loop.run("检查方案", List.of(), events::add);
 
@@ -1207,7 +1207,7 @@ class AgentLoopTest {
             }
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false));
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false));
 
         AgentLoop.Result result = loop.run("解释 CSV 解析规则", List.of(), events::add);
 
@@ -1242,7 +1242,7 @@ class AgentLoopTest {
             }
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(),
-            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false), Cancellation.none(), () -> null,
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false), Cancellation.none(), () -> null,
             (call, result, latencyMs) -> {
             });
 
@@ -1264,7 +1264,7 @@ class AgentLoopTest {
         ScriptedModelClient client = new ScriptedModelClient(new ModelResponse(repeated, List.of()),
             new ModelResponse(repeated, List.of()), new ModelResponse("阶段交付。", List.of()));
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 0, 120_000, false));
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false));
 
         AgentLoop.Result result = loop.run("优化简历", List.of(), events::add);
 
@@ -1549,7 +1549,7 @@ class AgentLoopTest {
         ScriptedModelClient client = new ScriptedModelClient(multiStepReplies(7, "按计划看完了。"));
         List<PlanItem> plan = List.of(new PlanItem("逐个读文件", PlanItem.IN_PROGRESS));
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(12, 0, 3, "你是测试代理", () -> plan, 0, 120_000, false));
+            new AgentLoop.Config(12, 0, 3, "你是测试代理", () -> plan, 120_000, false));
 
         AgentLoop.Result result = loop.run("把这几个文件都看一遍", List.of(), events::add);
 
@@ -1785,7 +1785,7 @@ class AgentLoopTest {
         List<PlanItem> plan =
             List.of(new PlanItem("检查分支状态", PlanItem.COMPLETED), new PlanItem("跑回归测试", PlanItem.PENDING));
         AgentLoop loop = new AgentLoop(client, registry(new CountingTool("list_dir", "a.txt")), readOnlyGate(),
-            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 0, 120_000, false));
+            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 120_000, false));
 
         loop.run("继续", List.of(), events::add);
 
@@ -1821,7 +1821,7 @@ class AgentLoopTest {
         List<PlanItem> plan =
             List.of(new PlanItem("检查分支状态", PlanItem.COMPLETED), new PlanItem("跑回归测试", PlanItem.PENDING));
         AgentLoop loop = new AgentLoop(client, registry(new CountingTool("list_dir", "a.txt")), readOnlyGate(),
-            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 3, 120_000, false));
+            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 120_000, false));
         List<List<Message>> checkpoints = new ArrayList<>();
 
         AgentLoop.Result result =
@@ -1856,7 +1856,7 @@ class AgentLoopTest {
             }
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 3, 120_000, false)).withExecutionPolicy(policy);
+            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 120_000, false)).withExecutionPolicy(policy);
 
         AgentLoop.Result result = loop.run("继续完成计划", List.of(), events::add);
 
@@ -1983,7 +1983,7 @@ class AgentLoopTest {
             }
         };
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
-            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 0, 120_000, false)).withExecutionPolicy(policy);
+            new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 120_000, false)).withExecutionPolicy(policy);
 
         loop.run("继续", List.of(), events::add);
 
@@ -2038,7 +2038,7 @@ class AgentLoopTest {
             new ModelResponse("还是做到这里。", List.of()), new ModelResponse("确有阻塞。", List.of()));
         List<PlanItem> plan = List.of(new PlanItem("跑回归测试", PlanItem.PENDING));
         AgentLoop loop =
-            new AgentLoop(client, registry(), readOnlyGate(), new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 1));
+            new AgentLoop(client, registry(), readOnlyGate(), new AgentLoop.Config(8, 3, "你是测试代理", () -> plan));
         AgentLoop.Result result = loop.run("继续", List.of(), events::add);
         assertEquals(2, events.stream().filter(RunContinued.class::isInstance).count());
         assertEquals("TASK_INCOMPLETE", result.failureCode());
@@ -2056,7 +2056,7 @@ class AgentLoopTest {
             new ModelResponse(status, List.of()), new ModelResponse(status, List.of()));
         List<PlanItem> plan = List.of(new PlanItem("浏览器实机验证", PlanItem.PENDING));
         AgentLoop loop =
-            new AgentLoop(client, registry(), readOnlyGate(), new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 1));
+            new AgentLoop(client, registry(), readOnlyGate(), new AgentLoop.Config(8, 3, "你是测试代理", () -> plan));
 
         AgentLoop.Result result = loop.run("继续", List.of(), events::add);
 
@@ -2071,7 +2071,7 @@ class AgentLoopTest {
         List<PlanItem> plan =
             List.of(new PlanItem("实现接口", PlanItem.COMPLETED), new PlanItem("浏览器回归", PlanItem.BLOCKED, "当前环境没有浏览器"));
         AgentLoop loop =
-            new AgentLoop(client, registry(), readOnlyGate(), new AgentLoop.Config(8, 3, "你是测试代理", () -> plan, 1));
+            new AgentLoop(client, registry(), readOnlyGate(), new AgentLoop.Config(8, 3, "你是测试代理", () -> plan));
 
         AgentLoop.Result result = loop.run("继续", List.of(), events::add);
 
@@ -2447,7 +2447,7 @@ class AgentLoopTest {
                             Map.of("id", "2", "mode", "write", "isolation", "worktree")))),
                 new ModelResponse("两个 worktree 子代理并发完成。", List.of()));
         AgentLoop loop = new AgentLoop(client, registry(argParallelTool), wrappedGate,
-            new AgentLoop.Config(4, 3, "sys", List::of, 0, 120_000, false));
+            new AgentLoop.Config(4, 3, "sys", List::of, 120_000, false));
 
         AgentLoop.Result result = loop.run("并行改两个模块", List.of(), events::add);
         assertNull(result.failureCode());

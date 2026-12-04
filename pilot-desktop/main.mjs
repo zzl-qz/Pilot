@@ -142,13 +142,7 @@ function availableCdpPort(requested) {
 
 function historyOf(contents) {
   const history = contents.navigationHistory;
-  if (history && typeof history.canGoBack === 'function') {
-    return { canGoBack: history.canGoBack(), canGoForward: history.canGoForward() };
-  }
-  return {
-    canGoBack: typeof contents.canGoBack === 'function' ? contents.canGoBack() : false,
-    canGoForward: typeof contents.canGoForward === 'function' ? contents.canGoForward() : false
-  };
+  return { canGoBack: history.canGoBack(), canGoForward: history.canGoForward() };
 }
 
 function tabTitle(tab) {
@@ -369,14 +363,14 @@ function wire(tab) {
     ];
     Menu.buildFromTemplate(template).popup();
   });
-  contents.on('console-message', (details, level, message, line, sourceId) => {
-    const text = details?.message || message || '';
+  contents.on('console-message', (details) => {
+    const text = details?.message || '';
     if (!text) return;
     const entry = {
-      level: details?.level || ['debug', 'info', 'warning', 'error'][level] || 'info',
+      level: details?.level || 'info',
       message: text,
-      lineNumber: details?.lineNumber || line || 0,
-      sourceId: details?.sourceId || sourceId || ''
+      lineNumber: details?.lineNumber || 0,
+      sourceId: details?.sourceId || ''
     };
     pushLog(tab.console, entry);
     if (shell && !shell.isDestroyed() && tab.id === activeId) {
@@ -682,13 +676,8 @@ workbench.handle('pilot-browser-go', (_event, action) => {
   const contents = activeTab()?.view.webContents;
   if (!contents) return { ok: false };
   const history = contents.navigationHistory;
-  if (action === 'back') {
-    if (typeof history?.goBack === 'function') history.goBack();
-    else contents.goBack?.();
-  } else if (action === 'forward') {
-    if (typeof history?.goForward === 'function') history.goForward();
-    else contents.goForward?.();
-  }
+  if (action === 'back') history.goBack();
+  else if (action === 'forward') history.goForward();
   else if (action === 'reload') contents.reload();
   else if (action === 'stop') contents.stop();
   return { ok: true };
@@ -825,8 +814,7 @@ workbench.handle('pilot-mobile-copy', async (event, code) => {
   }
   try {
     // 只写入用户选择的配对码，不向页面开放系统剪贴板读取能力。
-    if (typeof clipboard.writeText === 'function') clipboard.writeText(code);
-    else await clipboard.write([{ 'text/plain': new Blob([code], { type: 'text/plain' }) }]);
+    clipboard.writeText(code);
     return { ok: true };
   } catch { return { ok: false }; }
 });

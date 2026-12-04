@@ -50,6 +50,6 @@ class PermissionSettingsTest {
     }
 
     private static AgentProperties properties(PermissionMode mode) {
-        return new AgentProperties("E:\\work", mode, 120, 3, 5, 300, 4, 3, 120_000, true);
+        return new AgentProperties("E:\\work", mode, 120, 3, 5, 300, 4, 120_000, true);
     }
 }

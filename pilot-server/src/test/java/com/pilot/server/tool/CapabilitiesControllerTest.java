@@ -43,7 +43,7 @@ class CapabilitiesControllerTest {
         SessionService sessions = new SessionService();
         String session = sessions.createSession("能力", workspace.toString()).id();
         AgentProperties properties =
-            new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 0, 60000, false);
+            new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 8, 3, 5, 300, 1, 60000, false);
         SkillService skills = new SkillService(new SkillProperties(true, null), properties,
             new PilotDataDir(root.resolve("data").toString()));
         WorkspaceToolFactory factory = mock(WorkspaceToolFactory.class);

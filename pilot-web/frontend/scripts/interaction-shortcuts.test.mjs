@@ -20,7 +20,7 @@ test('side chat shortcut uses physical KeyS regardless of Option-produced key va
 });
 
 test('modal blocking recognizes supported modal selectors', () => {
-  for (const match of ['dialog[open]', '[role="dialog"][aria-modal="true"]', '.modal']) {
+  for (const match of ['dialog[open]', '[role="dialog"][aria-modal="true"]']) {
     assert.equal(isModalBlockingShortcuts({ querySelector: selector => selector.includes(match) ? {} : null }), true);
   }
   assert.equal(isModalBlockingShortcuts({ querySelector: () => null }), false);

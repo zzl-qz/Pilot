@@ -25,7 +25,6 @@ export function SideChatPanel({ active = true }: { active?: boolean } = {}) {
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
   const parentTitle = useStore((state) => state.sessionTitle);
-  const embedded = useStore((state) => state.embeddedSessionId);
   const [creating, setCreating] = useState(false);
   const openedFor = useRef('');
 
@@ -52,14 +51,14 @@ export function SideChatPanel({ active = true }: { active?: boolean } = {}) {
     if (openedFor.current === owner) {
       return;
     }
-    if (!sessionId || embedded) {
+    if (!sessionId) {
       return;
     }
     openedFor.current = owner;
     if (!items.length) {
       void create();
     }
-  }, [active, sessionId, workspace, embedded, items.length, create]);
+  }, [active, sessionId, workspace, items.length, create]);
 
   return (
     <div id="panel-side-chat" className="panel side-chat-panel">

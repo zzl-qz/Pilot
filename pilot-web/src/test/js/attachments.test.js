@@ -10,7 +10,6 @@ import {
   formatBytes,
   isImageAttachment,
   joinAttachmentMarkers,
-  layoutMessageParts,
   splitAttachmentMarkers
 } from '../../../frontend/src/lib/attachments/attachments.js';
 
@@ -152,23 +151,4 @@ test('附件地址优先用本地数据，其次服务端落盘文件名', () =>
   assert.equal(attachmentUrl('s1', { path: 'C:\\data\\a\\shot.png' }), '/api/sessions/s1/attachments/shot.png');
   assert.equal(attachmentUrl('', { path: '/x/y.png' }), '');
   assert.equal(attachmentUrl('s1', null), '');
-});
-
-test('图片留在输入时的位置，多张图按顺序插入', () => {
-  const shot = { name: 'a.png' };
-  const code = { name: 'b.png' };
-  const parts = layoutMessageParts('看这一块，帮我改一下', [shot, code], [], [4, 5]);
-  assert.deepEqual(parts.map((part) => part.type === 'text' ? part.text : part.image.name), [
-    '看这一块',
-    'a.png',
-    '，',
-    'b.png',
-    '帮我改一下'
-  ]);
-});
-
-test('没有位置记录时图片仍跟在正文后面', () => {
-  const parts = layoutMessageParts('说明', [{ name: 'a.png' }], [{ name: 'note.txt' }], []);
-  assert.deepEqual(parts.map((part) => part.type), ['text', 'image', 'files']);
-  assert.equal(parts[2].files[0].name, 'note.txt');
 });

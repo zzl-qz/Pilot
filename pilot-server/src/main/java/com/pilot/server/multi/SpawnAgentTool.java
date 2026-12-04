@@ -573,8 +573,8 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
     /** 角色提示词注入子代理系统提示词（隔离段保留，只加身份设定）。 */
     static AgentLoop.Config roleConfig(AgentLoop.Config config, AgentProfile profile) {
         return new AgentLoop.Config(config.maxSteps(), config.repeatRemindAt(), config.repeatAbortAt(),
-            config.systemPrompt() + "\n\n[角色设定]\n" + profile.prompt(), config.plan(), config.maxPlanContinues(),
-            config.contextLimit(), config.completionChecks());
+            config.systemPrompt() + "\n\n[角色设定]\n" + profile.prompt(), config.plan(), config.contextLimit(),
+            config.completionChecks());
     }
 
     private static boolean bool(Object value) {

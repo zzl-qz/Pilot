@@ -21,10 +21,6 @@ const ALERT_LABELS: Record<string, string> = {
   STALLED_DEPENDENCY: '目标停滞'
 };
 
-const EMPTY_SNAPSHOT: CoordinationSnapshot = {
-  projectId: null, sessions: [], claims: [], requests: [], handoffs: [], alerts: []
-};
-
 export function sessionStatusLabel(status: string | undefined | null, createdLabel = '待启动'): string {
   const key = String(status || '').trim().toUpperCase();
   if (key === 'CREATED') return createdLabel;
@@ -43,22 +39,16 @@ export function alertKindLabel(kind: string): string {
   return ALERT_LABELS[kind] || kind || '协作告警';
 }
 
-/**
- * 看板响应归一：新版返回 { snapshot, overview }，只认旧接口的服务端只返回概览字段，
- * 这时补齐空快照，界面照旧显示会话与冲突，不因升级落后而整块空白。
- */
+/** 看板响应归一：读取 { snapshot, overview }。 */
 export function readBoard(payload: unknown): CoordinationBoard | null {
   if (!payload || typeof payload !== 'object') return null;
   const record = payload as {
     snapshot?: Partial<CoordinationSnapshot> | null;
     overview?: S.WorkspaceOverviewServiceOverview | null;
-  } & Partial<S.WorkspaceOverviewServiceOverview>;
+  };
   const snapshot = record.snapshot;
   if (snapshot && typeof snapshot === 'object') {
     return { snapshot: normalizeSnapshot(snapshot), overview: (record.overview as S.WorkspaceOverviewServiceOverview) ?? null };
-  }
-  if (Array.isArray(record.sessions)) {
-    return { snapshot: EMPTY_SNAPSHOT, overview: record as S.WorkspaceOverviewServiceOverview };
   }
   return null;
 }

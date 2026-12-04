@@ -330,7 +330,7 @@ class SessionApiTest {
     void listsSessionsForHistoryRestore() throws Exception {
         String sessionId = createSession();
 
-        mvc.perform(get("/api/sessions")).andExpect(status().isOk()).andExpect(jsonPath("$[0].sessionId").isNotEmpty())
+        mvc.perform(get("/api/sessions")).andExpect(status().isOk()).andExpect(jsonPath("$[0].id").isNotEmpty())
             .andExpect(jsonPath("$[0].status").isNotEmpty());
 
         String body = mvc.perform(get("/api/sessions")).andReturn().getResponse().getContentAsString();
@@ -347,7 +347,7 @@ class SessionApiTest {
 
         String body = mvc.perform(post("/api/sessions/{id}/side", parentId)).andExpect(status().isOk())
             .andExpect(jsonPath("$.parentSessionId").value(parentId)).andReturn().getResponse().getContentAsString();
-        String sideId = json.readTree(body).get("sessionId").asText();
+        String sideId = json.readTree(body).get("id").asText();
         assertFalse(sideId.equals(parentId), "侧边对话应该是独立的会话");
 
         // 继承模型记忆：侧边问「这里为什么」时能读到主线做过什么
@@ -372,7 +372,7 @@ class SessionApiTest {
         String parent = createSession();
         String body = mvc.perform(post("/api/sessions/{id}/side", parent)).andExpect(status().isOk()).andReturn()
             .getResponse().getContentAsString();
-        String side = json.readTree(body).get("sessionId").asText();
+        String side = json.readTree(body).get("id").asText();
         conversations.save(side, List.of(Message.user("独立侧边记忆")));
         mvc.perform(delete("/api/sessions/{id}", parent)).andExpect(status().isNoContent());
         mvc.perform(get("/api/sessions/{id}", side)).andExpect(status().isNotFound());
@@ -668,7 +668,7 @@ class SessionApiTest {
                 .content(json.writeValueAsString(Map.of("title", "新对话", "projectId", projectId))))
             .andExpect(status().isOk()).andExpect(jsonPath("$.projectId").value(projectId))
             .andExpect(jsonPath("$.isBlank").value(true)).andReturn().getResponse().getContentAsString();
-        String firstId = json.readTree(first).get("sessionId").asString();
+        String firstId = json.readTree(first).get("id").asString();
 
         // 第二条：没有确认归档 → 409，界面上据此弹窗
         mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
@@ -680,7 +680,7 @@ class SessionApiTest {
             .perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("title", "新对话", "projectId", projectId, "replaceBlank", true))))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        String secondId = json.readTree(second).get("sessionId").asString();
+        String secondId = json.readTree(second).get("id").asString();
 
         assertFalse(secondId.equals(firstId), "应该创建一条新的空白对话");
         assertTrue(sessions.find(firstId).orElseThrow().archived(), "旧的空白对话应被归档");
@@ -699,7 +699,7 @@ class SessionApiTest {
             .perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("projectId", projectId))))
             .andReturn().getResponse().getContentAsString();
-        String sessionId = json.readTree(body).get("sessionId").asString();
+        String sessionId = json.readTree(body).get("id").asString();
         assertTrue(sessions.find(sessionId).orElseThrow().isBlank());
 
         mvc.perform(post("/api/sessions/{id}/messages", sessionId).contentType(MediaType.APPLICATION_JSON)
@@ -737,7 +737,7 @@ class SessionApiTest {
             .perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("projectId", projectId))))
             .andReturn().getResponse().getContentAsString();
-        String sessionId = json.readTree(body).get("sessionId").asString();
+        String sessionId = json.readTree(body).get("id").asString();
 
         mvc.perform(MockMvcRequestBuilders.patch("/api/sessions/{id}/workspace", sessionId)
             .contentType(MediaType.APPLICATION_JSON)
@@ -793,7 +793,7 @@ class SessionApiTest {
             .andExpect(status().isOk()).andExpect(jsonPath("$.workspace").isNotEmpty()).andReturn().getResponse()
             .getContentAsString();
 
-        String sessionId = json.readTree(body).get("sessionId").asText();
+        String sessionId = json.readTree(body).get("id").asText();
         assertEquals(workspace.toRealPath().toString(), json.readTree(body).get("workspace").asText());
         assertEquals(workspace.toRealPath().toString(), sessions.find(sessionId).orElseThrow().workspace());
     }
@@ -879,22 +879,22 @@ class SessionApiTest {
             mvc.perform(post("/api/sessions/{id}/queue/hold", id).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"held\":true}")).andExpect(status().isOk()).andExpect(jsonPath("$.held").value(true))
                 .andExpect(jsonPath("$.waitingReason").value(Matchers.containsString("暂停")))
-                .andExpect(jsonPath("$.items.length()").value(2));
+                .andExpect(jsonPath("$.entries.length()").value(2));
             mvc.perform(get("/api/sessions/{id}/queue", id)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.held").value(true)).andExpect(jsonPath("$.items[0]").value("任务一"))
-                .andExpect(jsonPath("$.items[1]").value("任务二"));
+                .andExpect(jsonPath("$.held").value(true)).andExpect(jsonPath("$.entries[0].content").value("任务一"))
+                .andExpect(jsonPath("$.entries[1].content").value("任务二"));
             // 重复暂停幂等
             mvc.perform(post("/api/sessions/{id}/queue/hold", id).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"held\":true}")).andExpect(status().isOk()).andExpect(jsonPath("$.held").value(true));
             // 恢复后队列顺序不变，仍可编辑
             mvc.perform(post("/api/sessions/{id}/queue/hold", id).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"held\":false}")).andExpect(status().isOk()).andExpect(jsonPath("$.held").value(false))
-                .andExpect(jsonPath("$.items.length()").value(2));
+                .andExpect(jsonPath("$.entries.length()").value(2));
             assertEquals(List.of("任务一", "任务二"), runStarter.queued(id));
             mvc.perform(put("/api/sessions/{id}/queue/0", id).contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(
                     Map.of("content", "改过的任务一", "revision", RunStarter.queueRevision(runStarter.queuedMessages(id))))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0]").value("改过的任务一"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entries[0].content").value("改过的任务一"));
             // 缺少 held 字段按恢复处理，不报 500
             mvc.perform(post("/api/sessions/{id}/queue/hold", id).contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.held").value(false));
@@ -953,7 +953,7 @@ class SessionApiTest {
                 .andExpect(status().isConflict());
             mvc.perform(post("/api/sessions/{id}/queue/0/steer", id).contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("runId", "run_active", "revision", revision))))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0]").value("稍后再做"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entries[0].content").value("稍后再做"));
             mvc.perform(post("/api/sessions/{id}/queue/0/steer", id).contentType(MediaType.APPLICATION_JSON)
                 .content(json.writeValueAsString(Map.of("runId", "run_active", "revision", revision))))
                 .andExpect(status().isConflict());
@@ -974,25 +974,25 @@ class SessionApiTest {
                 .andExpect(jsonPath("$.runId").value("run_active"));
 
             mvc.perform(get("/api/sessions/{id}/queue", sessionId)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.items[0]").value("等会儿再做这个"));
+                .andExpect(jsonPath("$.entries[0].content").value("等会儿再做这个"));
 
             mvc.perform(put("/api/sessions/{id}/queue/{index}", sessionId, 0).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"content\":\"改成先列计划\"}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.items[0]").value("改成先列计划"));
+                .andExpect(jsonPath("$.entries[0].content").value("改成先列计划"));
 
             mvc.perform(post("/api/sessions/{id}/messages", sessionId).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"content\":\"第二件事\"}")).andExpect(status().isAccepted());
 
             mvc.perform(post("/api/sessions/{id}/queue/{index}/move", sessionId, 0).param("to", "1"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.items[0]").value("第二件事"))
-                .andExpect(jsonPath("$.items[1]").value("改成先列计划"));
+                .andExpect(status().isOk()).andExpect(jsonPath("$.entries[0].content").value("第二件事"))
+                .andExpect(jsonPath("$.entries[1].content").value("改成先列计划"));
             mvc.perform(post("/api/sessions/{id}/queue/{index}/move", sessionId, 0).param("to", "5"))
                 .andExpect(status().isNotFound());
 
             mvc.perform(delete("/api/sessions/{id}/queue/{index}", sessionId, 0)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(1));
+                .andExpect(jsonPath("$.entries.length()").value(1));
             mvc.perform(delete("/api/sessions/{id}/queue/{index}", sessionId, 0)).andExpect(status().isOk())
-                .andExpect(jsonPath("$.items.length()").value(0));
+                .andExpect(jsonPath("$.entries.length()").value(0));
         } finally {
             runStarter.setRunning(false);
         }
@@ -1011,7 +1011,7 @@ class SessionApiTest {
         runStarter.setRunning(false);
         String body = mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON).content("{}"))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        String id = json.readTree(body).get("sessionId").asText();
+        String id = json.readTree(body).get("id").asText();
         mvc.perform(post("/api/sessions/{id}/messages", id).contentType(MediaType.APPLICATION_JSON)
             .content("{\"content\":\"## 完善会话列表\\n检查边界\"}")).andExpect(status().isOk());
         mvc.perform(get("/api/sessions/{id}", id)).andExpect(jsonPath("$.title").value("完善会话列表"))
@@ -1066,8 +1066,8 @@ class SessionApiTest {
     private String createSession() throws Exception {
         String body =
             mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON).content("{\"title\":\"测试会话\"}"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.sessionId").isNotEmpty())
+                .andExpect(status().isOk()).andExpect(jsonPath("$.id").isNotEmpty())
                 .andExpect(jsonPath("$.status").value("CREATED")).andReturn().getResponse().getContentAsString();
-        return json.readTree(body).get("sessionId").asText();
+        return json.readTree(body).get("id").asText();
     }
 }

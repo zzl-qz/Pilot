@@ -87,19 +87,18 @@ export function workbenchIpc(ipcMain, getWindow, appUrl) {
 
 /** 只限制工作台；普通浏览器页依旧可以访问 HTTP(S) 网站。 */
 export function installWorkbenchNavigation(contents, appUrl, { openPage, notify } = {}) {
-  const guard = (event, legacyUrl, _inPlace, legacyMainFrame, redirect = false) => {
-    const url = event.url ?? legacyUrl;
-    const mainFrame = event.isMainFrame ?? legacyMainFrame ?? true;
+  const guard = (event, redirect = false) => {
+    const url = event.url;
+    const mainFrame = event.isMainFrame ?? true;
     if (isWorkbenchUrl(url, appUrl) || (!mainFrame && ['about:blank', 'about:srcdoc'].includes(url))) return;
     event.preventDefault();
     // 子框架和重定向不自动创建标签，避免恶意页面通过循环请求制造窗口。
     if (mainFrame && !redirect && ['http:', 'https:'].includes(safeProtocol(url))) openPage?.(url);
     else if (mainFrame) notify?.('已阻止工作台离开可信地址；请直接打开目标网页链接');
   };
-  // Electron 会附带旧版位置参数；不能把 frameProcessId 等额外参数误作策略标志。
   contents.on('will-frame-navigate', event => guard(event));
-  contents.on('will-navigate', (event, url) => guard(event, url));
-  contents.on('will-redirect', (event, url, inPlace, mainFrame) => guard(event, url, inPlace, mainFrame, true));
+  contents.on('will-navigate', event => guard(event));
+  contents.on('will-redirect', event => guard(event, true));
   contents.setWindowOpenHandler(({ url }) => {
     if (['http:', 'https:'].includes(safeProtocol(url))) {
       openPage?.(url);

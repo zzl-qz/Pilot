@@ -46,11 +46,7 @@ test('原因码决定状态，界面不靠匹配中文句子', () => {
   assert.equal(statusFromCode('failed'), 'unverified');
   assert.equal(statusFromCode('not_covered'), 'unverified');
   assert.equal(statusFromCode('storage_degraded'), 'unverified');
-  // 旧接口只有 covered 布尔值时的降级路径
-  assert.equal(statusFromCode(undefined, true), 'verified');
-  assert.equal(statusFromCode(undefined, false), 'unverified');
-  assert.equal(statusFromCode('未知代号', true), 'verified');
-  assert.equal(statusFromCode(undefined, null), 'unverified', '拿不准时按未验证，不能冒充通过');
+  assert.equal(statusFromCode(undefined), 'unverified', '拿不准时按未验证，不能冒充通过');
 });
 
 test('任务阶段的视觉档位把过期、失败、未验证分开', () => {

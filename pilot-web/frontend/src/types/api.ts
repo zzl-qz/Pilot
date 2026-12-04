@@ -304,13 +304,6 @@ export interface ApiResults {
   bookmarks: S.MessageLibraryBookmark[];
   saveBookmark: S.MessageLibraryBookmark;
   deleteBookmark: null;
-  notes: S.SessionNotesNote[];
-  searchNotes: S.ProjectNotesControllerResult;
-  createNote: S.SessionNotesNote;
-  noteStatus: S.SessionNotesNote;
-  promoteNote: S.SessionNotesPromotion;
-  updateNote: S.SessionNotesNote;
-  deleteNote: null;
   deliverySettings: S.DeliveryServiceSettings;
   saveDeliverySettings: S.DeliveryServiceSettings;
   deliveries: S.DeliveryServiceDelivery[];
@@ -403,7 +396,7 @@ export interface ApiResults {
   createProject: S.ProjectControllerProjectResponse;
   renameProject: S.ProjectControllerProjectResponse;
   saveProjectFolders: S.ProjectControllerProjectResponse;
-  saveProjectConstraints: S.ProjectControllerProjectResponse;
+  saveProjectAgents: S.ProjectControllerProjectResponse;
   readProjectAgents: S.ProjectControllerAgentsFile;
   deleteProject: null;
   worktrees: S.WorktreeControllerOpened;
@@ -440,7 +433,6 @@ export interface ApiResults {
   skillsInstall: S.SkillsControllerInstallResponse;
   memoryOverview: MemoryOverview;
   memoryDraftCount: MemoryDraftCount;
-  memoryImportLegacy: MemoryImportResult;
   memoryApproveDraft: MemoryEntry;
   memoryDiscardDraft: null;
   memoryCreateEntry: MemoryEntry;
@@ -507,17 +499,10 @@ export interface MemoryOverview {
   drafts: MemoryDraft[];
   projectEntries: MemoryEntry[];
   userEntries: MemoryEntry[];
-  hasLegacyDrafts?: boolean;
 }
 
 export interface MemoryDraftCount {
   count: number;
-}
-
-export interface MemoryImportResult {
-  imported: number;
-  skipped: number;
-  sourceFound: boolean;
 }
 
 export interface WebSearchProviderView {

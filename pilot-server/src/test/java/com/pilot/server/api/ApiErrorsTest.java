@@ -26,14 +26,7 @@ class ApiErrorsTest {
     }
 
     @Test
-    void fileEndpointsKeepLegacyErrorField() {
-        var failure = ApiErrors.error(HttpStatus.BAD_REQUEST, "非法路径");
-        assertEquals(HttpStatus.BAD_REQUEST, failure.getStatusCode());
-        assertEquals(Map.of("error", "非法路径"), failure.getBody());
-    }
-
-    @Test
-    void missingSessionKeepsHistoricalNotFoundText() {
+    void missingSessionUsesUnifiedNotFoundText() {
         var missing = SessionLookup.notFound("s1");
         assertEquals(HttpStatus.NOT_FOUND, missing.getStatusCode());
         assertEquals("session not found: s1", missing.getReason());
@@ -45,14 +38,5 @@ class ApiErrorsTest {
         var invalid = ApiErrors.badRequest(new IllegalArgumentException());
         assertEquals(HttpStatus.BAD_REQUEST, invalid.getStatusCode());
         assertEquals(Map.of("message", ApiErrors.FALLBACK), invalid.getBody());
-
-        var file = ApiErrors.error(HttpStatus.BAD_REQUEST, null);
-        assertEquals(Map.of("error", ApiErrors.FALLBACK), file.getBody());
-    }
-
-    @Test
-    void chineseSessionTextsStayAsPublished() {
-        assertEquals("会话不存在: s1", SessionLookup.missing("s1").getReason());
-        assertEquals("会话不存在", SessionLookup.missing().getReason());
     }
 }

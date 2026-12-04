@@ -102,26 +102,25 @@ test('各运行入口通过真实 API 封装发送独立凭据并正确处理成
   } finally {fetchHandler=originalFetch;globalThis.localStorage=originalStorage;useStore.setState(saved);}
 });
 
-test('切会话后能力、浏览器、验证与想法的迟到响应不覆盖当前状态', async () => {
+test('切会话后能力、浏览器与验证的迟到响应不覆盖当前状态', async () => {
   reset();
   const saved = useStore.getState();
   const { api } = await import('../src/api.js');
   const original = { ...api };
-  const gates = Object.fromEntries(['capabilities', 'browserStatus', 'validation', 'notes'].map(name => [name, deferred()]));
+  const gates = Object.fromEntries(['capabilities', 'browserStatus', 'validation'].map(name => [name, deferred()]));
   for (const name of Object.keys(gates)) api[name] = () => gates[name].promise;
   try {
-    const actions = ['loadCapabilities', 'loadBrowserStatus', 'loadValidation', 'loadNotes'];
+    const actions = ['loadCapabilities', 'loadBrowserStatus', 'loadValidation'];
     const pending = actions.map(name => useStore.getState()[name]());
     useStore.setState({ sessionId: 'other', sessionEpoch: 2 });
-    for (const [name, gate] of Object.entries(gates)) {
-      gate.resolve(name === 'notes' ? [{ id: 'old' }] : { marker: 'old' });
+    for (const gate of Object.values(gates)) {
+      gate.resolve({ marker: 'old' });
     }
     await Promise.all(pending);
     const state = useStore.getState();
     assert.equal(state.capabilities, null);
     assert.equal(state.ui.browserStatus, null);
     assert.equal(state.validation, null);
-    assert.deepEqual(state.notes, []);
   } finally { Object.assign(api, original); useStore.setState(saved); }
 });
 test('重新生成互斥且失败或切会话的响应不制造无 runId 运行态', async () => {
@@ -826,7 +825,7 @@ test('setQueueHeld 同步更新 queue 与 queueEntries，不出现漂移', async
     held: true,
     revision: 'rev-2',
     waitingReason: '手动暂停',
-    items: [{ content: '排队一', index: 0 }, { content: '排队二', index: 1 }]
+    entries: [{ content: '排队一', attachments: [], imagePositions: [] }, { content: '排队二', attachments: [], imagePositions: [] }]
   });
   try {
     assert.equal(await useStore.getState().setQueueHeld(true), true);

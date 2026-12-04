@@ -266,7 +266,7 @@ export function DiagnosticsSettings() {
           )}
           {validation?.report && (
             <p className={`chip-hint${validation.report.current ? '' : ' is-error'}`}>
-              校验证据：{verificationStatusLabel(statusFromCode(validation.report.code, validation.report.current))}
+              校验证据：{verificationStatusLabel(statusFromCode(validation.report.code))}
               {validation.report.reason ? `（${validation.report.reason}）` : ''}
             </p>
           )}

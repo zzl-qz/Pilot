@@ -44,8 +44,8 @@ function wavBytes(samples: Float32Array, rate: number) {
  * 解码失败（老浏览器、罕见编码）时原样返回，让服务端给出明确报错，而不是静默丢录音。
  */
 export async function toWav(blob: Blob, environment: VoiceEnvironment, maxBytes: number) {
-  const Ctx = environment.AudioContext || environment.webkitAudioContext;
-  const Offline = environment.OfflineAudioContext || environment.webkitOfflineAudioContext;
+  const Ctx = environment.AudioContext;
+  const Offline = environment.OfflineAudioContext;
   if (!Ctx || !Offline || typeof blob.arrayBuffer !== 'function') return blob;
   const context = new Ctx();
   try {

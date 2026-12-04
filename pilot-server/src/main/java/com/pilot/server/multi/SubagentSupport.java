@@ -74,7 +74,7 @@ final class SubagentSupport {
         int steps = Math.min(Math.max(2, parent.maxSteps()), maxSteps);
         String systemPrompt = parent.systemPrompt() == null || parent.systemPrompt().isBlank() ? promptAddition
             : parent.systemPrompt() + "\n\n" + promptAddition;
-        return new AgentLoop.Config(steps, parent.repeatRemindAt(), parent.repeatAbortAt(), systemPrompt, List::of, 0,
+        return new AgentLoop.Config(steps, parent.repeatRemindAt(), parent.repeatAbortAt(), systemPrompt, List::of,
             parent.contextLimit(), false);
     }
 

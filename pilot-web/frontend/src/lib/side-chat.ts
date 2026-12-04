@@ -9,10 +9,8 @@ import type { SimpleEvent, SideChatTab, SideChatsState, SideTranscript } from '.
 
 import { sameUserInput } from '../thread-utils.js';
 import { isRunEnd } from './events.js';
-import { samePath } from './project/sessions.js';
 
 import { safeLocalStorage } from './safe-storage.js';
-const QUERY_KEY = 'sideChat';
 const STORAGE_KEY = 'pilot.side-chats';
 export const SIDE_CHAT_TITLE = '侧边对话';
 
@@ -32,11 +30,10 @@ export function readSideChats(storage: Pick<Storage, 'getItem'> | null = default
   try {
     const saved: Partial<SideChatsState> = JSON.parse(storage.getItem(STORAGE_KEY) || '{}');
     const items = (Array.isArray(saved.items) ? saved.items : [])
-      .filter((item) => item && item.id && (item.workspace || item.parentId))
+      .filter((item) => item && item.id && item.parentId)
       .map((item) => ({
         id: item.id,
-        // 旧版标签没有 parentId：保留下来，按工作区兜底展示，不至于升级后凭空消失
-        parentId: item.parentId || null,
+        parentId: item.parentId!,
         title: item.title || SIDE_CHAT_TITLE,
         workspace: item.workspace || null,
         projectId: item.projectId || null
@@ -64,19 +61,9 @@ export function writeSideChats(state: SideChatsState, storage: Pick<Storage, 'se
   }
 }
 
-/**
- * 当前主任务能看到的侧边对话。
- *
- * <p>新数据按 parentId 归属；旧标签没有 parentId，只在同一工作区里露出，
- * 这样切换项目时不会把另一个仓库的侧边对话带过来。
- */
-export function sideChatsFor(sideChats: SideChatsState | null | undefined, { sessionId = null, workspace = '' }: { sessionId?: string | null; workspace?: string } = {}): SideChatsState {
-  const items = (sideChats?.items || []).filter((item) => {
-    if (!sessionId) {
-      return false;
-    }
-    return item.parentId ? item.parentId === sessionId : samePath(item.workspace, workspace);
-  });
+/** 当前主任务能看到的侧边对话（严格按 parentId 归属）。 */
+export function sideChatsFor(sideChats: SideChatsState | null | undefined, { sessionId = null }: { sessionId?: string | null; workspace?: string } = {}): SideChatsState {
+  const items = (sideChats?.items || []).filter((item) => Boolean(sessionId && item.parentId === sessionId));
   const activeId = items.some((item) => item.id === sideChats?.activeId)
     ? sideChats!.activeId
     : (items[0]?.id || null);
@@ -96,33 +83,6 @@ export function sideChatTitle(items: readonly SideChatTab[] | null | undefined, 
     index += 1;
   }
   return `${SIDE_CHAT_TITLE} ${index}`;
-}
-
-/**
- * 内嵌页判定：带 sideChat=1 且**确实在 iframe 里**时返回要展示的会话 ID。
- *
- * <p>必须带上 iframe 判断：这个链接会出现在历史记录、复制粘贴里，
- * 用户在顶层窗口直接打开它时应当还是完整界面，而不是一个没有侧栏和审阅面板的残缺页。
- */
-export function readEmbeddedSession(search?: string) {
-  // 测试环境没有 window.self/window.top，两边都是 undefined 时判定为「不在 iframe 里」
-  if (typeof window === 'undefined' || window.self === window.top) {
-    return null;
-  }
-  const raw = search ?? (window.location?.search || '');
-  const params = new URLSearchParams(raw || '');
-  if (params.get(QUERY_KEY) !== '1') {
-    return null;
-  }
-  return params.get('session') || null;
-}
-
-/**
- * 侧边栏已经列出对话时，侧片自己的顶栏导航就不再显示。
- * 侧边栏收起后，顶栏才出现，否则没法切换。
- */
-export function showSidePieceNav(sidebarOpen: boolean) {
-  return !sidebarOpen;
 }
 
 /** 长消息收成可展开的侧片。短消息保持原样。 */

@@ -1,7 +1,6 @@
 package com.pilot.server.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
@@ -22,10 +21,10 @@ class AgentPropertiesBindingTest {
         .withInitializer(new ConfigDataApplicationContextInitializer()).withUserConfiguration(Binding.class);
 
     @Test
-    void applicationConfigurationLeavesLegacyFallbackAvailable() {
-        runner.withSystemProperties("pilot.completion.checks=false").run(context -> {
+    void applicationConfigurationUsesAgentPropertiesDefaults() {
+        runner.run(context -> {
             var properties = context.getBean(AgentProperties.class);
-            assertFalse(properties.completionChecksEnabled());
+            assertTrue(properties.completionChecksEnabled());
             // application.yaml 里 direct-max-requests 留空，取 AgentProperties 自己的默认值，不再跟随 max-steps
             assertEquals(500, properties.directMaxRequests());
             assertEquals(300, properties.approvalTimeoutSeconds());

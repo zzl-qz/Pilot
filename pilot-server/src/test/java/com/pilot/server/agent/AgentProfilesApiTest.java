@@ -36,7 +36,7 @@ class AgentProfilesApiTest {
     @Test
     void defaultUserRootDoesNotCollideWithWorkspaceProjectRoot() {
         PilotDataDir defaultDataDir = new PilotDataDir("");
-        AgentProperties properties = new AgentProperties(null, null, 1_000, null, null, 30, 1, null, null, null);
+        AgentProperties properties = new AgentProperties(null, null, 1_000, null, null, 30, 1, null, null);
         AgentProfileService service = new AgentProfileService(properties, defaultDataDir);
         Path workspace = Path.of(System.getProperty("user.dir")).toAbsolutePath().normalize();
 

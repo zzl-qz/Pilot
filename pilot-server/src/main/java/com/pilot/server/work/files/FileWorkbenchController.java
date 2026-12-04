@@ -127,7 +127,7 @@ public class FileWorkbenchController {
 
     @ExceptionHandler({IllegalArgumentException.class, IOException.class, SecurityException.class})
     public ResponseEntity<Map<String, String>> failure(Exception error) {
-        return ApiErrors.error(HttpStatus.BAD_REQUEST,
+        return ApiErrors.message(HttpStatus.BAD_REQUEST,
             error.getMessage() == null ? error.getClass().getSimpleName() : error.getMessage());
     }
 }

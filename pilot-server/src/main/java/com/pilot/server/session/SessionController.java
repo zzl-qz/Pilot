@@ -762,15 +762,13 @@ public class SessionController {
     public record ActiveRunResponse(String sessionId, String runId) {
     }
 
-    public record SessionResponse(String id, String sessionId, String title, Instant createdAt, SessionStatus status,
-        String workspace, String projectId, boolean isBlank, boolean archived, int eventCount, String parentSessionId,
-        Instant updatedAt, boolean pinned, boolean unread, boolean titleManual, long historyRevision) {
+    public record SessionResponse(String id, String title, Instant createdAt, SessionStatus status, String workspace,
+        String projectId, boolean isBlank, boolean archived, int eventCount, String parentSessionId, Instant updatedAt,
+        boolean pinned, boolean unread, boolean titleManual, long historyRevision) {
         static SessionResponse of(Session session, int eventCount) {
-            // 同时保留 id 与 sessionId：前端界面（含 React 版）统一按 id 读取会话标识，
-            // 旧版 app.js 仍按 sessionId 读取，二者并存避免任一侧取到 undefined。
-            return new SessionResponse(session.id(), session.id(), session.title(), session.createdAt(),
-                session.status(), session.workspace(), session.projectId(), session.isBlank(), session.archived(),
-                eventCount, session.parentSessionId(), session.updatedAt(), session.pinned(), session.unread(),
+            return new SessionResponse(session.id(), session.title(), session.createdAt(), session.status(),
+                session.workspace(), session.projectId(), session.isBlank(), session.archived(), eventCount,
+                session.parentSessionId(), session.updatedAt(), session.pinned(), session.unread(),
                 session.titleManual(), session.historyRevision());
         }
     }

@@ -55,7 +55,7 @@ class McpTrustControllerTest {
         ObjectProvider<McpManager> provider = Mockito.mock(ObjectProvider.class);
         lenient().when(provider.getIfAvailable()).thenReturn(manager);
         controller = new McpTrustController(sessions,
-            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 0, 60000, false), provider);
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 60000, false), provider);
     }
 
     private McpTrustController.TrustRequest trustRequest(String action, String server, String tool) {

@@ -477,19 +477,6 @@
         }
       }
     },
-    "/api/library/notes/search": {
-      "get": {
-        "operationId": "ProjectNotesController.search",
-        "tags": [
-          "ProjectNotes"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        }
-      }
-    },
     "/api/library/search": {
       "get": {
         "operationId": "MessageLibraryController.search",
@@ -969,29 +956,6 @@
         ]
       }
     },
-    "/api/memory/import-legacy": {
-      "post": {
-        "operationId": "MemoryController.importLegacy",
-        "tags": [
-          "Memory"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      }
-    },
     "/api/metrics": {
       "get": {
         "operationId": "MetricsController.metrics",
@@ -1346,11 +1310,9 @@
             }
           }
         ]
-      }
-    },
-    "/api/projects/{id}/constraints": {
+      },
       "put": {
-        "operationId": "ProjectController.updateConstraints",
+        "operationId": "ProjectController.updateAgents",
         "tags": [
           "Project"
         ],
@@ -6353,212 +6315,6 @@
           },
           {
             "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/sessions/{session}/notes": {
-      "get": {
-        "operationId": "SessionNotesController.list",
-        "tags": [
-          "SessionNotes"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "session",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "post": {
-        "operationId": "SessionNotesController.create",
-        "tags": [
-          "SessionNotes"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "session",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/sessions/{session}/notes/{noteId}": {
-      "put": {
-        "operationId": "SessionNotesController.update",
-        "tags": [
-          "SessionNotes"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "session",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "noteId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "operationId": "SessionNotesController.delete",
-        "tags": [
-          "SessionNotes"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "session",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "noteId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ]
-      }
-    },
-    "/api/sessions/{session}/notes/{noteId}/promote": {
-      "post": {
-        "operationId": "SessionNotesController.promote",
-        "tags": [
-          "SessionNotes"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "session",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "noteId",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "required": false,
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "object"
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/sessions/{session}/notes/{noteId}/status": {
-      "post": {
-        "operationId": "SessionNotesController.status",
-        "tags": [
-          "SessionNotes"
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          }
-        },
-        "parameters": [
-          {
-            "name": "session",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "noteId",
             "in": "path",
             "required": true,
             "schema": {

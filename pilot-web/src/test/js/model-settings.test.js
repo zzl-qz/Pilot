@@ -8,8 +8,7 @@ import {
   describeModelSaved,
   describeModelsFetched,
   normalizeModelNames,
-  requestTimeoutOptions,
-  errorText
+  requestTimeoutOptions
 } from '../../../frontend/src/lib/model-settings.js';
 
 test('默认不清除密钥，字段两端空格被去掉', () => {
@@ -45,16 +44,6 @@ test('保存成功的文案区分「清除」「换密钥」「只换模型」',
   assert.match(describeModelSaved(data, { keyChanged: true }), /API Key 已更新/);
   assert.match(describeModelSaved(data, {}), /已保存：模型「gpt-4o」/);
   assert.match(describeModelSaved({}, {}), /未设置/);
-});
-
-test('错误文案优先 message，其次 detail / error，最后退回状态码', () => {
-  assert.equal(errorText({ status: 400 }, { message: '模型端点必须是 http/https 地址' }),
-    '模型端点必须是 http/https 地址');
-  assert.equal(errorText({ status: 400 }, { detail: '端点不合法' }), '端点不合法');
-  assert.equal(errorText({ status: 502 }, { error: 'Bad Gateway' }), 'Bad Gateway');
-  assert.equal(errorText({ status: 404 }, null), '没有找到对应的资源');
-  assert.equal(errorText({ status: 500 }, 'plain text'), 'HTTP 500');
-  assert.equal(errorText({}, { message: '   ' }), 'HTTP ?');
 });
 
 test('401/403 提示去填密钥，并给出可点击的动作', () => {

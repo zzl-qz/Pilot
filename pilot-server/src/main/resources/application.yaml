@@ -104,14 +104,10 @@ pilot:
     direct-max-input-tokens: ${PILOT_AGENT_DIRECT_MAX_INPUT_TOKENS:}
     direct-max-output-tokens: ${PILOT_AGENT_DIRECT_MAX_OUTPUT_TOKENS:}
     direct-max-active-millis: ${PILOT_AGENT_DIRECT_MAX_ACTIVE_MILLIS:}
-    # 兼容旧配置的高位调查诊断值；运行时不据此拒绝合法的读取和搜索。
-    direct-max-investigation-tools: ${PILOT_AGENT_DIRECT_MAX_INVESTIGATION_TOOLS:}
     # Goal 长任务的高位事故熔断。
     goal-max-input-tokens: ${PILOT_AGENT_GOAL_MAX_INPUT_TOKENS:}
     goal-max-output-tokens: ${PILOT_AGENT_GOAL_MAX_OUTPUT_TOKENS:}
     goal-max-active-millis: ${PILOT_AGENT_GOAL_MAX_ACTIVE_MILLIS:}
-    # 计划只作为给模型和用户的进度提示，不因为没写完就拦住收尾
-    max-plan-continues: ${PILOT_AGENT_MAX_PLAN_CONTINUES:}
     # 上下文预算（字符估算）。太小会频繁压缩、丢细节；128k 窗口的模型可以开到 300000 左右
     context-max-chars: ${PILOT_AGENT_CONTEXT_MAX_CHARS:}
     # 连续相同工具调用只注入提醒，不再中断运行
@@ -122,7 +118,6 @@ pilot:
     # PILOT_AGENT_APPROVAL_TIMEOUT_SECONDS 可覆盖审批等待时限，默认 300 秒。
     # 通用收尾检查门默认开启；Direct 按实际证据报告检查通过、失败、陈旧或未验证。
     # 执行结束不代表已核验；Goal 独立核验不受此开关影响。
-    # 留空时兼容 JVM 参数 -Dpilot.completion.checks。
     completion-checks: ${PILOT_AGENT_COMPLETION_CHECKS:}
     # 同时能跑的任务数。一个任务卡住时，不要把后面的任务全堵死
     # PILOT_AGENT_RUN_THREADS 可覆盖默认的 4 个运行线程。

@@ -577,7 +577,6 @@ export function createSessionStreams(
         void get().refreshMemoryDraftCount();
       }
       if (sessionChanged) {
-        set(draft => { draft.promoteBlank = null; });
         get().loadSessions();
       }
       // 结论条跟着运行走：开跑时清掉上一轮结论，跑完立刻拉新结论。

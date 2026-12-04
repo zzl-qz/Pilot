@@ -35,18 +35,16 @@ export function shouldReorderQueueOnArrow(event: { key: string; targetTagName: s
   return event.targetTagName === 'BUTTON' || event.altKey;
 }
 
-const MODAL_FALLBACK_SELECTOR = 'dialog[open], [role="dialog"][aria-modal="true"], .modal';
-
 function isNodeVisible(node: Element | null): boolean {
   if (!node) return false;
   return typeof (node as HTMLElement).getClientRects !== 'function'
     || (node as HTMLElement).getClientRects().length > 0;
 }
 
-/** 是否有真正阻止交互的模态弹窗；支持 :modal 时只认模态 dialog，同时兼容 aria-modal 与 .modal。 */
+/** 是否有真正阻止交互的模态弹窗。 */
 export function isModalBlockingShortcuts(root: ParentNode = document): boolean {
   if (typeof root.querySelectorAll !== 'function') {
-    return isNodeVisible(root.querySelector(MODAL_FALLBACK_SELECTOR));
+    return isNodeVisible(root.querySelector('dialog[open], [role="dialog"][aria-modal="true"]'));
   }
   let hasModalDialog = false;
   try {
@@ -55,7 +53,7 @@ export function isModalBlockingShortcuts(root: ParentNode = document): boolean {
     hasModalDialog = isNodeVisible(root.querySelector('dialog[open]'));
   }
   if (hasModalDialog) return true;
-  return Array.from(root.querySelectorAll('[aria-modal="true"], .modal')).some(isNodeVisible);
+  return Array.from(root.querySelectorAll('[aria-modal="true"]')).some(isNodeVisible);
 }
 
 export function runPhase({running, cancelling, pausing, queueHeld, pendingApprovals = {}, pendingQuestions = {}, thread, lastOutcome}: RunPhaseInput) {

@@ -759,7 +759,7 @@ class AgentRunTaskControlTest {
 
         Fixture(ModelClient model, Tool additional, boolean goals) {
             AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 40, 3, 5,
-                300, 1, 0, 60_000, false, goals);
+                300, 1, 60_000, false, goals);
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir data = new PilotDataDir(dataRoot.toString());
             commandTasks = new com.pilot.core.tool.command.CommandTaskManager(data.file("commands"), mapper);

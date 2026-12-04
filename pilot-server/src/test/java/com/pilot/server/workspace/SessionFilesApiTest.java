@@ -220,6 +220,6 @@ class SessionFilesApiTest {
         String body = json.writeValueAsString(Map.of("workspace", workspace.toString()));
         String response = mvc.perform(post("/api/sessions").contentType(MediaType.APPLICATION_JSON).content(body))
             .andExpect(status().isOk()).andReturn().getResponse().getContentAsString();
-        return json.readTree(response).get("sessionId").asString();
+        return json.readTree(response).get("id").asString();
     }
 }

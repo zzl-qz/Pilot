@@ -280,9 +280,9 @@ class GoalModelEvaluationTest {
         List<String> continuations = new ArrayList<>();
         List<String> inlineQualityHints = new ArrayList<>();
         List<String> toolTrace = new ArrayList<>();
-        AgentLoop loop = new AgentLoop(counter, tools, new PolicyPermissionGate(PermissionMode.AUTO),
-            ApprovalBroker.denyAll(),
-            new AgentLoop.Config(25, 3, 5, systemPrompt, List::of, 2, 180_000, qualityEnabled), Cancellation.none());
+        AgentLoop loop =
+            new AgentLoop(counter, tools, new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+                new AgentLoop.Config(25, 3, 5, systemPrompt, List::of, 180_000, qualityEnabled), Cancellation.none());
         if (qualityEnabled) {
             loop.withRestoredPaths(snapshots::restoredPaths).withQualityWorkspace(work)
                 .withQualityTexts(snapshots::originalText, p -> WorkspaceTexts.read(work, p))

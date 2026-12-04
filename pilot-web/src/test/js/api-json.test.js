@@ -78,7 +78,8 @@ test('请求超时仍给出可读说明', async () => {
 
 test('HTTP 错误保留状态码，空默认原因与非 JSON 正文有稳定回退', async () => {
   for (const [body, expected] of [
-    [JSON.stringify({ message: 'No message available', error: 'Bad Gateway' }), 'Bad Gateway'],
+    [JSON.stringify({ message: 'No message available', detail: '上游网关超时' }), '上游网关超时'],
+    [JSON.stringify({ message: 'No message available', error: 'Bad Gateway' }), 'HTTP 502'],
     ['<html>错误页</html>', 'HTTP 502']
   ]) {
     handler = async () => new Response(body, { status: 502 });

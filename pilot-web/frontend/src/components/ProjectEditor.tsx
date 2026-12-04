@@ -104,11 +104,11 @@ export function ProjectEditor() {
         await api.renameProject(editor.id, { name });
         // 先写回打开时读到的那份文件，再改文件夹列表，避免顺序一变就写进另一个目录。
         if (agentsReady && !agentsLocked) {
-          await api.saveProjectConstraints(editor.id, constraints);
+          await api.saveProjectAgents(editor.id, constraints);
         }
         await api.saveProjectFolders(editor.id, list);
       } else {
-        await api.createProject({ name, folders: list, constraints });
+        await api.createProject({ name, folders: list, agents: constraints });
       }
       await useStore.getState().loadProjects();
       if (useStore.getState().ui.projectEditor === editor) close();

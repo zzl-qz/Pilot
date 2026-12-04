@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   readSideChats, writeSideChats, quoteMarkdown, appendQuote,
-  showSidePieceNav, messagePeek, simplifyTranscript, reduceSideChat, lastEventSequence,
+  messagePeek, simplifyTranscript, reduceSideChat, lastEventSequence,
   sideChatsFor, sideChatTitle
 } from '../../../frontend/src/lib/side-chat.js';
 
@@ -22,8 +22,8 @@ test('side chat tabs survive a reload and keep the active tab', () => {
   writeSideChats({
     activeId: 'side-2',
     items: [
-      { id: 'side-1', title: 'Side chat', workspace: 'repo-a', projectId: null },
-      { id: 'side-2', title: 'Side chat 2', workspace: 'repo-b', projectId: 'p1' }
+      { id: 'side-1', parentId: 'task-1', title: 'Side chat', workspace: 'repo-a', projectId: null },
+      { id: 'side-2', parentId: 'task-2', title: 'Side chat 2', workspace: 'repo-b', projectId: 'p1' }
     ]
   }, storage);
 
@@ -60,13 +60,6 @@ test('side chats follow their own task instead of leaking across tasks', () => {
   assert.deepEqual(sideChatsFor(state, { sessionId: null, workspace: 'repo' }).items, []);
 });
 
-test('legacy tabs without a parent only show inside their own workspace', () => {
-  const state = { activeId: 'old', items: [{ id: 'old', title: '侧边对话', workspace: 'repo-a' }] };
-
-  assert.equal(sideChatsFor(state, { sessionId: 'task-1', workspace: 'repo-a' }).items.length, 1);
-  assert.equal(sideChatsFor(state, { sessionId: 'task-1', workspace: 'repo-b' }).items.length, 0);
-});
-
 test('extra side chats under the same task are numbered', () => {
   const items = [{ id: 'a', parentId: 'task-1', title: '侧边对话' }];
 
@@ -78,7 +71,7 @@ test('a missing active tab falls back to the first one instead of leaving the pa
   const storage = stubStorage();
   writeSideChats({
     activeId: 'gone',
-    items: [{ id: 'side-1', title: 'Side chat', workspace: 'repo-a' }]
+    items: [{ id: 'side-1', parentId: 'task-1', title: 'Side chat', workspace: 'repo-a' }]
   }, storage);
 
   assert.equal(readSideChats(storage).activeId, 'side-1');
@@ -109,11 +102,6 @@ test('blank selections are ignored', () => {
   let text = 'keep';
   assert.equal(appendQuote(() => text, (next) => { text = next; }, '   '), false);
   assert.equal(text, 'keep');
-});
-
-test('side piece nav hides while the sidebar is open', () => {
-  assert.equal(showSidePieceNav(true), false);
-  assert.equal(showSidePieceNav(false), true);
 });
 
 test('long user text becomes a four-line peek and short text stays open', () => {

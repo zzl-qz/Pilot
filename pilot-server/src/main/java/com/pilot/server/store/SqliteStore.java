@@ -69,12 +69,6 @@ public final class SqliteStore {
         "CREATE TABLE IF NOT EXISTS result_receipts (id TEXT PRIMARY KEY, revision TEXT NOT NULL, seen INTEGER NOT NULL DEFAULT 0, handled INTEGER NOT NULL DEFAULT 0)",
         "CREATE TABLE IF NOT EXISTS scheduled_tasks (id TEXT PRIMARY KEY, version INTEGER NOT NULL, payload TEXT NOT NULL)",
         """
-            CREATE TABLE IF NOT EXISTS session_note_sources (
-                note_id TEXT PRIMARY KEY,
-                sequence INTEGER,
-                excerpt TEXT NOT NULL,
-                role TEXT
-            )""", """
             CREATE TABLE IF NOT EXISTS queue_holds (
                 session_id TEXT PRIMARY KEY,
                 held INTEGER NOT NULL
@@ -101,8 +95,7 @@ public final class SqliteStore {
                 name TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                base_commit TEXT,
-                constraints TEXT NOT NULL DEFAULT ''
+                base_commit TEXT
             )""", """
             CREATE TABLE IF NOT EXISTS project_folders (
                 project_id TEXT NOT NULL,
@@ -173,19 +166,6 @@ public final class SqliteStore {
         "CREATE INDEX IF NOT EXISTS idx_sessions_activity ON sessions(pinned DESC, updated_at DESC, id)",
         "CREATE INDEX IF NOT EXISTS idx_sessions_project_activity ON sessions(project_id, pinned DESC, updated_at DESC, id)",
         "CREATE TABLE IF NOT EXISTS queued_messages (session_id TEXT NOT NULL, position INTEGER NOT NULL, content TEXT NOT NULL, PRIMARY KEY (session_id, position))",
-        // 会话想法：只属于用户和当前会话，不进入事件与执行队列，按 seq 记录写入先后
-        """
-            CREATE TABLE IF NOT EXISTS session_notes (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                seq INTEGER NOT NULL,
-                content TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                status TEXT NOT NULL DEFAULT 'inbox',
-                link_kind TEXT,
-                link_id TEXT
-            )""", "CREATE INDEX IF NOT EXISTS idx_session_notes_session ON session_notes(session_id, seq)",
         // 可恢复调度状态：重启后靠它判断「做到哪一步、下一步做什么、谁持有租约」。
         // 事件与消息历史只记录发生过什么，不能替代这份最小接管状态。
         """

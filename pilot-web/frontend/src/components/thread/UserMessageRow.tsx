@@ -1,6 +1,6 @@
 import type { UserRow } from "../../types/thread.js";
 import type { MessageAttachment } from "../../types/runtime.js";
-import React, { useEffect, useLayoutEffect, useRef, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Dialog } from "@astryxdesign/core/Dialog";
 import { IconButton } from "@astryxdesign/core/IconButton";
 import { Spinner } from "@astryxdesign/core/Spinner";
@@ -180,26 +180,16 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
     return () => { alive = false; controller.abort(); if (currentUrl) URL.revokeObjectURL(currentUrl); };
   }, [file, sessionId, url, ext, office, textual, image]);
 
-  const supportsModal = typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
-  const closeRef = useRef<HTMLButtonElement>(null);
-  useLayoutEffect(() => {
-    if (supportsModal) return;
-    const trigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
-    closeRef.current?.focus();
-    return () => { if (trigger?.isConnected) trigger.focus({ preventScroll: true }); };
-  }, [supportsModal]);
-
-  const preview = <section className={'attachment-preview conversation-attachment-preview' + (supportsModal ? '' : ' is-inline')}
-    aria-label={supportsModal ? undefined : '附件预览：' + name} onKeyDown={event => {
+  const preview = <section className="attachment-preview conversation-attachment-preview"
+    onKeyDown={event => {
       if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
       event.stopPropagation();
-      if (!supportsModal) { event.preventDefault(); onClose(); }
     }}>
     <header>
       <strong title={name}>{name}</strong>
       <div>
         {url && <a className="btn" href={url} download={name}>下载</a>}
-        <IconButton ref={closeRef} variant="ghost" label="关闭预览" icon={<Icon name="close" />} onClick={onClose} />
+        <IconButton variant="ghost" label="关闭预览" icon={<Icon name="close" />} onClick={onClose} />
       </div>
     </header>
     <div className={'attachment-preview-content' + (pdfData ? ' is-pdf' : '')} aria-busy={loading}>
@@ -214,7 +204,6 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
     </div>
     {office && officeFallback && <footer role="status">这里只展示可提取文本，不还原 Office 版式；完整文件可用右上角下载。</footer>}
   </section>;
-  if (!supportsModal) return preview;
   return <Dialog isOpen padding={0} width="min(1000px, calc(100vw - 24px))" maxHeight="calc(100dvh - 24px)"
     aria-label={'附件预览：' + name} className="conversation-attachment-dialog"
     onOpenChange={open => { if (!open) onClose(); }}>
