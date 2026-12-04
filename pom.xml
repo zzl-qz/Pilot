@@ -19,6 +19,7 @@
         <mockito.version>5.24.0</mockito.version>
     </properties>
     <modules>
+        <module>pilot-kit</module>
         <module>pilot-core</module>
         <module>pilot-server</module>
         <module>pilot-web</module>

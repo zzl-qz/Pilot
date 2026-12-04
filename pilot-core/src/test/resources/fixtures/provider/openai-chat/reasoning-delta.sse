@@ -1,0 +1,9 @@
+STATUS 200
+CONTENT-TYPE text/event-stream; charset=utf-8
+
+data: {"id":"chatcmpl-3","choices":[{"index":0,"delta":{"role":"assistant","reasoning_content":"先分析问题。"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-3","choices":[{"index":0,"delta":{"content":"最终结论。"},"finish_reason":"stop"}]}
+
+data: [DONE]
+

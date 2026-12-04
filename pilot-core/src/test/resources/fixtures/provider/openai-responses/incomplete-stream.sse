@@ -1,0 +1,6 @@
+STATUS 200
+CONTENT-TYPE text/event-stream; charset=utf-8
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"断流未完成"}
+

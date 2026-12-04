@@ -13,84 +13,28 @@ import java.util.Optional;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.SessionEvent;
-import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.hook.Hooks;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.testing.EventAssert;
+import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolCallJournal;
 import com.pilot.core.tool.ToolRegistry;
-import com.pilot.core.tool.WritesFiles;
+import com.pilot.core.tool.ToolResult;
 
 class ToolExecutorJournalTest {
 
-    /** 只实现最小能力：写文件 + 报告改动路径。 */
-    static final class WriteTool implements Tool, WritesFiles {
-        int executions;
-
-        @Override
-        public String name() {
-            return "write_file";
-        }
-
-        @Override
-        public String description() {
-            return "写文件";
-        }
-
-        @Override
-        public Map<String, Object> parameters() {
-            return Map.of("type", "object");
-        }
-
-        @Override
-        public boolean readOnly() {
-            return false;
-        }
-
-        @Override
-        public String execute(Map<String, Object> args) {
-            executions++;
-            return "已写入 " + args.get("path");
-        }
-
-        @Override
-        public String changedPath(ToolCall call) {
-            return String.valueOf(call.args().get("path"));
-        }
+    private static FakeTool.Writing writeTool() {
+        return FakeTool.writing("write_file", "path", null);
     }
 
-    /** 指挥工具：同样带参数，但不该被幂等账本重放。 */
-    static final class CommandTool implements Tool {
-        int executions;
-
-        @Override
-        public String name() {
-            return "run_command";
-        }
-
-        @Override
-        public String description() {
-            return "执行命令";
-        }
-
-        @Override
-        public Map<String, Object> parameters() {
-            return Map.of("type", "object");
-        }
-
-        @Override
-        public boolean readOnly() {
-            return false;
-        }
-
-        @Override
-        public String execute(Map<String, Object> args) {
-            executions++;
-            return String.valueOf(args.getOrDefault("result", "退出码: 0"));
-        }
+    private static FakeTool commandTool() {
+        return new FakeTool("run_command", "执行命令", Map.of("type", "object"), false, false,
+            args -> ToolResult.text(String.valueOf(args.getOrDefault("result", "退出码: 0"))));
     }
 
     /** 按 fingerprint 记录，模拟持久化账本。 */
@@ -143,7 +87,7 @@ class ToolExecutorJournalTest {
     void archiveMetadataCannotTurnBlankResultIntoSuccessfulEvidence() {
         for (ToolCallJournal journal : List.of(new RecordingJournal(), ToolCallJournal.none())) {
             for (String raw : List.of("", " \n\t")) {
-                ToolExecutor.Outcome outcome = executor(new CommandTool(), journal)
+                ToolExecutor.Outcome outcome = executor(commandTool(), journal)
                     .execute(new ToolCall("empty", "run_command", Map.of("result", raw)), event -> {
                     });
                 assertEquals(ToolExecutor.OutcomeStatus.EMPTY, outcome.status());
@@ -157,7 +101,7 @@ class ToolExecutorJournalTest {
     void longObservationKeepsTheArchivePointer() {
         RecordingJournal journal = new RecordingJournal();
         String body = "退出码: 0\n" + "x".repeat(4_000);
-        ToolExecutor.Outcome outcome = executor(new CommandTool(), journal)
+        ToolExecutor.Outcome outcome = executor(commandTool(), journal)
             .execute(new ToolCall("long", "run_command", Map.of("result", body)), event -> {
             });
 
@@ -167,7 +111,7 @@ class ToolExecutorJournalTest {
 
     @Test
     void identicalWriteIsReplayedInsteadOfExecutedTwice() {
-        WriteTool tool = new WriteTool();
+        FakeTool.Writing tool = writeTool();
         RecordingJournal journal = new RecordingJournal();
         ToolExecutor executor = executor(tool, journal);
         List<SessionEvent> events = new ArrayList<>();
@@ -177,17 +121,17 @@ class ToolExecutorJournalTest {
         ToolExecutor.Outcome second = executor.execute(
             new ToolCall("call_2", "write_file", Map.of("path", "notes/a.md", "content", "hello")), events::add);
 
-        assertEquals(1, tool.executions, "第二次相同参数的写文件调用应复用结果");
+        assertEquals(1, tool.executions(), "第二次相同参数的写文件调用应复用结果");
         assertTrue(first.usableEvidence());
         assertTrue(second.usableEvidence());
         assertTrue(second.result().contains("幂等重放"), second.result());
         assertEquals(List.of("notes/a.md"), second.changedPaths());
-        assertTrue(events.stream().anyMatch(event -> event instanceof ToolCompleted));
+        EventAssert.assertContainsType(events, EventType.TOOL_COMPLETED);
     }
 
     @Test
     void differentArgumentsRunAgain() {
-        WriteTool tool = new WriteTool();
+        FakeTool.Writing tool = writeTool();
         ToolExecutor executor = executor(tool, new RecordingJournal());
 
         executor.execute(new ToolCall("call_1", "write_file", Map.of("path", "a.md", "content", "one")), event -> {
@@ -195,12 +139,12 @@ class ToolExecutorJournalTest {
         executor.execute(new ToolCall("call_2", "write_file", Map.of("path", "a.md", "content", "two")), event -> {
         });
 
-        assertEquals(2, tool.executions);
+        assertEquals(2, tool.executions());
     }
 
     @Test
     void commandsAreNeverReplayed() {
-        CommandTool tool = new CommandTool();
+        FakeTool tool = commandTool();
         ToolExecutor executor = executor(tool, new RecordingJournal());
 
         executor.execute(new ToolCall("call_1", "run_command", Map.of("command", "mvn test")), event -> {
@@ -209,12 +153,12 @@ class ToolExecutorJournalTest {
         });
 
         // 命令重跑是预期行为：测试要重新执行，不能被「幂等」吞掉
-        assertEquals(2, tool.executions);
+        assertEquals(2, tool.executions());
     }
 
     @Test
     void journalFailureDoesNotBreakExecution() {
-        WriteTool tool = new WriteTool();
+        FakeTool.Writing tool = writeTool();
         ToolRegistry registry = new ToolRegistry();
         registry.register(tool);
         ToolCallJournal broken = new ToolCallJournal() {
@@ -242,7 +186,7 @@ class ToolExecutorJournalTest {
             executor.execute(new ToolCall("call_1", "write_file", Map.of("path", "a.md", "content", "x")), event -> {
             });
 
-        assertEquals(1, tool.executions);
+        assertEquals(1, tool.executions());
         assertFalse(outcome.result().startsWith("ERROR:"));
     }
 }

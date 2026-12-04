@@ -1,0 +1,5 @@
+STATUS 200
+CONTENT-TYPE text/event-stream; charset=utf-8
+
+data: {"id":"chatcmpl-5","choices":[{"index":0,"delta":{"role":"assistant","content":"半截中断内容"},"finish_reason":null}]}
+

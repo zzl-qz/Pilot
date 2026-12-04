@@ -1,0 +1,5 @@
+STATUS 429
+CONTENT-TYPE application/json; charset=utf-8
+HEADER Retry-After: 2
+
+{"error":{"message":"Rate limit reached","type":"rate_limit_error"}}

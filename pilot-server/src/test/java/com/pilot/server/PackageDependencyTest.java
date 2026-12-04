@@ -36,6 +36,7 @@ class PackageDependencyTest {
     /** 包 -> 它引用的其它包 -> 是哪些类引用的（报错时用）。包名去掉了 com.pilot.server 或 com.pilot.core 前缀。 */
     private static Map<String, Map<String, Set<String>>> server;
     private static Map<String, Map<String, Set<String>>> core;
+    private static Map<String, Map<String, Set<String>>> kit;
 
     @BeforeAll
     static void scanSources() throws IOException {
@@ -43,6 +44,9 @@ class PackageDependencyTest {
         server = scan(module.resolve("src").resolve("main").resolve("java"), "com.pilot.server");
         core = scan(module.resolve("..").resolve("pilot-core").resolve("src").resolve("main").resolve("java"),
             "com.pilot.core");
+        Path kitRoot = module.resolve("..").resolve("pilot-kit").resolve("src").resolve("main").resolve("java");
+        kit = Files.isDirectory(kitRoot.resolve("com").resolve("pilot").resolve("kit")) ? scan(kitRoot, "com.pilot.kit")
+            : Map.of();
     }
 
     @Test
@@ -88,6 +92,27 @@ class PackageDependencyTest {
     void corePackagesHaveNoCycles() {
         List<String> problems = cycleEdges(core, Set.of());
         assertTrue(problems.isEmpty(), "pilot-core 的包之间出现循环依赖：\n" + String.join("\n", problems));
+    }
+
+    @Test
+    void kitPackagesHaveNoCyclesAndNeverDependOnCoreOrServer() throws IOException {
+        List<String> problems = cycleEdges(kit, Set.of());
+        assertTrue(problems.isEmpty(), "pilot-kit 的包之间出现循环依赖：\n" + String.join("\n", problems));
+        Path kitRoot = Path.of(System.getProperty("basedir", ".")).resolve("..").resolve("pilot-kit").resolve("src")
+            .resolve("main").resolve("java");
+        if (!Files.isDirectory(kitRoot)) {
+            return;
+        }
+        List<String> forbidden = new ArrayList<>();
+        try (Stream<Path> walk = Files.walk(kitRoot)) {
+            for (Path file : walk.filter(path -> path.toString().endsWith(".java")).toList()) {
+                String source = NOISE.matcher(Files.readString(file, StandardCharsets.UTF_8)).replaceAll(" ");
+                if (source.contains("com.pilot.core.") || source.contains("com.pilot.server.")) {
+                    forbidden.add(file.getFileName().toString());
+                }
+            }
+        }
+        assertTrue(forbidden.isEmpty(), "pilot-kit 不能反向依赖 pilot-core 或 pilot-server：" + forbidden);
     }
 
     @Test

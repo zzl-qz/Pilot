@@ -6,13 +6,10 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneId;
-import java.time.ZoneOffset;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
@@ -21,35 +18,23 @@ import com.pilot.core.event.AssistantPreview;
 import com.pilot.core.event.AssistantReasoning;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
+import com.pilot.kit.test.FixedClock;
 
 class LiveOutputTest {
     @Test
     void mergedPreviewUsesArrivalTimeRatherThanReconnectFlushTime() throws Exception {
         var start = Instant.parse("2026-11-12T00:00:00Z");
-        var now = new AtomicReference<>(start);
-        var clock = new Clock() {
-            public ZoneId getZone() {
-                return ZoneOffset.UTC;
-            }
-
-            public Clock withZone(ZoneId zone) {
-                return Clock.fixed(now.get(), zone);
-            }
-
-            public Instant instant() {
-                return now.get();
-            }
-        };
+        var clock = FixedClock.utc(start);
         var service = new SessionService(clock, new InMemorySessionRepository(), EventStreamLimits.defaults(),
             new PreviewLimits(10000, 8192, 131072, 16777216, 8));
         var id = service.createSession("计时").id();
         try {
             var run = service.sendMessage(id, "开始").runId();
             service.preview(id, run, new AssistantReasoning("起点"));
-            now.set(start.plusSeconds(60));
+            clock.set(start.plusSeconds(60));
             assertEquals(start, snapshot(service, id).reasoningStartedAt());
             service.preview(id, run, new AssistantPreview("正文"));
-            now.set(start.plusSeconds(120));
+            clock.set(start.plusSeconds(120));
             assertEquals(start.plusSeconds(60), snapshot(service, id).reasoningFinishedAt());
             service.publish(id, run, new AssistantDelta("正文"));
             assertEquals(start, snapshot(service, id).reasoningStartedAt());

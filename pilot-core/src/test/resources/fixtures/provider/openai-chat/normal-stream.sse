@@ -1,0 +1,9 @@
+STATUS 200
+CONTENT-TYPE text/event-stream; charset=utf-8
+
+data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"role":"assistant","content":"你好，"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-1","choices":[{"index":0,"delta":{"content":"世界！"},"finish_reason":"stop"}],"usage":{"prompt_tokens":12,"completion_tokens":4,"total_tokens":16}}
+
+data: [DONE]
+

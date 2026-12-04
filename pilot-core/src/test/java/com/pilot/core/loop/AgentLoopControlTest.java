@@ -38,10 +38,8 @@ import com.pilot.core.model.ModelResponse;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PolicyPermissionGate;
-import com.pilot.core.tool.ProducesCheck;
-import com.pilot.core.tool.Tool;
+import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.ToolRegistry;
-import com.pilot.core.tool.WritesFiles;
 
 class AgentLoopControlTest {
     @Test
@@ -324,37 +322,7 @@ class AgentLoopControlTest {
 
     private static ToolRegistry registry(Runnable action) {
         ToolRegistry registry = new ToolRegistry();
-        class ControlledTool implements Tool, WritesFiles, ProducesCheck {
-            public String name() {
-                return "write";
-            }
-
-            public String description() {
-                return "test";
-            }
-
-            public Map<String, Object> parameters() {
-                return Map.of("type", "object");
-            }
-
-            public boolean readOnly() {
-                return false;
-            }
-
-            public String execute(Map<String, Object> args) {
-                action.run();
-                return "executed";
-            }
-
-            public String changedPath(ToolCall call) {
-                return String.valueOf(call.args().get("path"));
-            }
-
-            public String checkSummary(ToolCall call, String result) {
-                return "mvn test → exit 0";
-            }
-        }
-        registry.register(new ControlledTool());
+        registry.register(FakeTool.writing("write", "path", "mvn test → exit 0", action, "executed"));
         return registry;
     }
 }

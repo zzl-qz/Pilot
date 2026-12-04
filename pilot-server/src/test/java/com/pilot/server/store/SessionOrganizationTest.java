@@ -6,9 +6,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.sql.DriverManager;
-import java.time.Clock;
 import java.time.Instant;
-import java.time.ZoneOffset;
 import java.util.List;
 
 import org.junit.jupiter.api.Test;
@@ -21,6 +19,7 @@ import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.SessionTitles;
+import com.pilot.kit.test.FixedClock;
 
 import tools.jackson.databind.json.JsonMapper;
 
@@ -40,7 +39,7 @@ class SessionOrganizationTest {
         SessionRepository repository = repository(persistent);
         repository.create("old", "未命名会话", null, START, "project", true);
         repository.create("new", "较新的对话", null, START.plusSeconds(10), "project", false);
-        SessionService sessions = new SessionService(Clock.fixed(START.plusSeconds(20), ZoneOffset.UTC), repository);
+        SessionService sessions = new SessionService(FixedClock.utc(START.plusSeconds(20)), repository);
         assertEquals(List.of("new", "old"), sessions.list().stream().map(Session::id).toList());
         sessions.sendMessage("old", "# 修复模型选择同步\n先检查请求链路，再补回归测试。");
         assertEquals("修复模型选择同步", sessions.find("old").orElseThrow().title());
@@ -72,15 +71,14 @@ class SessionOrganizationTest {
     void manualNameBeforeTheFirstMessageIsPreservedAndQueuedInputCanTouchActivity(boolean persistent) {
         SessionRepository repository = repository(persistent);
         repository.create("blank", "新对话", null, START, null, true);
-        SessionService sessions = new SessionService(Clock.fixed(START.plusSeconds(30), ZoneOffset.UTC), repository);
+        SessionService sessions = new SessionService(FixedClock.utc(START.plusSeconds(30)), repository);
         sessions.rename("blank", "手工安排的任务");
         sessions.sendMessage("blank", "执行这个操作");
         assertEquals("手工安排的任务", sessions.find("blank").orElseThrow().title());
         repository.create("queued", "队列中的会话", null, START, null, false);
         sessions.touch("queued");
         assertEquals(START.plusSeconds(30), sessions.find("queued").orElseThrow().updatedAt());
-        new SessionService(Clock.fixed(START.plusSeconds(10), ZoneOffset.UTC), repository).sendMessage("queued",
-            "较早时间戳的事件");
+        new SessionService(FixedClock.utc(START.plusSeconds(10)), repository).sendMessage("queued", "较早时间戳的事件");
         assertEquals(START.plusSeconds(30), sessions.find("queued").orElseThrow().updatedAt(), "时钟回拨不能让会话活动时间倒退");
     }
 

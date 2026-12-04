@@ -40,6 +40,20 @@
             <version>${project.version}</version>
         </dependency>
         <dependency>
+            <groupId>com.pilot</groupId>
+            <artifactId>pilot-kit</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.pilot</groupId>
+            <artifactId>pilot-core</artifactId>
+            <version>${project.version}</version>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-webmvc</artifactId>
         </dependency>

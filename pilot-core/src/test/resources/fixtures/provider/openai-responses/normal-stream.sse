@@ -1,0 +1,9 @@
+STATUS 200
+CONTENT-TYPE text/event-stream; charset=utf-8
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","delta":"你好，Responses！"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_1","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"你好，Responses！"}]}],"usage":{"input_tokens":18,"output_tokens":5,"total_tokens":23}}}
+
