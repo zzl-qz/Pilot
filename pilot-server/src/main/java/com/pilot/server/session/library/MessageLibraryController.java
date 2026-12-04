@@ -42,6 +42,16 @@ public class MessageLibraryController {
         library.delete(session, sequence);
     }
 
+    @PutMapping("/{session}/bookmarks/blocks/{blockId}")
+    public Object putBlock(@PathVariable String session, @PathVariable String blockId) {
+        return library.saveByBlockId(session, blockId);
+    }
+
+    @DeleteMapping("/{session}/bookmarks/blocks/{blockId}")
+    public void deleteBlock(@PathVariable String session, @PathVariable String blockId) {
+        library.deleteByBlockId(session, blockId);
+    }
+
     public record Migration(List<Long> sequences) {
     }
 
