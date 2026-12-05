@@ -86,12 +86,14 @@ sequenceDiagram
 
 ## 3 物理模块和功能模块
 
-### 三个 Maven 模块
+### 四个 Maven 模块
 
 ```mermaid
 flowchart TD
     UI[pilot-web 静态网页] -->|HTTP 请求与 SSE 事件| SERVER[pilot-server Spring Boot 服务]
     SERVER --> CORE[pilot-core 代理执行机制]
+    SERVER --> KIT[pilot-kit 共享契约]
+    CORE --> KIT
     SERVER --> STORE[SQLite 与本地数据目录]
     CORE --> MODEL[配置的模型服务]
     CORE --> TOOLS[文件、命令和网页工具]
@@ -100,11 +102,24 @@ flowchart TD
 
 | 模块 | 负责什么 | 为什么分开 | 当前实现方式 |
 | --- | --- | --- | --- |
+| `pilot-kit` | 插件宿主、模型传输适配、Schema 生成、类型化工具绑定、JSON-RPC 信封 | 被 core 与 server 同时使用的契约放在最底层，避免两边各写一份 | 纯 Java；只依赖 Jackson、SLF4J |
 | `pilot-core` | 执行循环、消息和模型协议、工具、权限、压缩、多智能体领域结构 | 核心行为可以脱离 Web 服务独立测试和复用 | 纯 Java；使用 Jackson、SLF4J；不依赖 Spring |
 | `pilot-server` | HTTP 接口、对象装配、会话调度、持久化、审批入口、工作区和运行时管理 | 把核心机制接入实际应用和操作环境 | Spring Boot、Spring Web MVC、JDBC、本地文件 |
 | `pilot-web` | 项目导航、聊天、进度、审批、变更、任务和命令面板 | 用户需要看见执行过程并随时介入 | React、TypeScript、Vite、Zustand（状态）、浏览器 Fetch 和 EventSource |
 
 模块边界与最终发布方式需要分别理解。`pilot-web` 保存网页资源，但这些资源会被 `pilot-server/pom.xml` 收入服务端包，所以普通启动只需要一个服务端进程，浏览器从该服务获取页面，无需另开前端开发服务器。
+
+### 包的职责与依赖方向
+
+包按「一个变化原因」划分，不按技术层机械切分；每个含源码的包都必须有 `package-info.java` 一句话说明职责。
+
+| 范围 | 分层（箭头指向被依赖方） |
+| --- | --- |
+| 会话 | `session.model`（领域数据，叶子）← `session.repository`（存储端口）← `session.repository.memory`（内存适配）← `session`（服务与事件流） |
+| 工具 | `tool`（契约）← `tool.runtime`（调用账本、读守卫、提问代理）← `tool.agent` / `tool.search` / `tool.plugin` / 文件、命令、代码、Office 等具体工具 |
+| 模块 | `pilot-kit` ← `pilot-core` ← `pilot-server`，反向依赖禁止 |
+
+这三类约束由 `PackageDependencyTest` 机器校验：包级无环、包章程齐全、子包只允许向下依赖。新增包时三件事必须一起做——写 `package-info`、确认依赖方向、跑该测试。
 
 ### 按业务问题看功能模块
 
