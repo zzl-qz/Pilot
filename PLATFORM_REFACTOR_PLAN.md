@@ -482,6 +482,10 @@ export type ClientEvent =
 | 10 | `9cc881e5` | 循环用量累计抽成 `LoopUsageTracker` |
 | 11 | `6c485bc0` | 用 `PackageDependencyTest` 锁定 session/tool 子包分层 |
 | 12 | `b3335f50`、`e1886fcb` | 技术导览同步四模块与包分层，修复全部文档源码链接 |
+| 13 | `1d0d4e8d` | 全量 `mvn verify`（含前端构建、打包与全部测试），补记本方案第 13 节 |
+| 14 | `4bb4b8e3` | 工具批执行抽成 `ToolTurn`，`ToolStartGuard`/`LoopContext`/`RuntimeGuidance` 独立 |
+| 15 | `42e78b12` | 权限规则文件层抽成 `PermissionRuleStore`，规则匹配与 IO 分离 |
+| 16 | `fb393e04` | 用 `LaunchOptions` 收敛运行启动参数，删除 5 层重载 |
 
 验证口径：
 
