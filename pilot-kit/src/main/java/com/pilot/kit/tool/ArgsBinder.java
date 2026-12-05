@@ -119,7 +119,7 @@ public final class ArgsBinder {
             return parseDouble(key, raw, param);
         }
         if (rawClass == boolean.class || rawClass == Boolean.class) {
-            return parseBoolean(key, raw);
+            return parseBoolean(key, raw, param);
         }
         if (rawClass.isEnum()) {
             return parseEnum(key, rawClass, raw);
@@ -242,11 +242,11 @@ public final class ArgsBinder {
         return value;
     }
 
-    private static boolean parseBoolean(String key, Object raw) {
+    private static boolean parseBoolean(String key, Object raw, Param param) {
         if (raw instanceof Boolean b) {
             return b;
         }
-        if (raw instanceof String s) {
+        if (raw instanceof String s && (param == null || !param.strict())) {
             String stripped = s.strip();
             if ("true".equalsIgnoreCase(stripped) || "1".equals(stripped)) {
                 return true;

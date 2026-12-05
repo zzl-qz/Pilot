@@ -21,10 +21,22 @@ class ArgsBinderTest {
         @Param(required = false, name = "max_lines", min = 20, max = 800, clamp = true) Integer maxLines) {
     }
 
+    record StrictBooleanArgs(@Param(strict = true) boolean flag) {
+    }
+
     record StrictArgs(@Param(required = true, desc = "关键字") String query,
         @Param(required = false, min = 1, max = 10) Integer limit, @Param(required = false, enumValues = {
             "fast", "deep"}) String mode,
         @Param(required = false) List<String> tags, @Param(required = false) Optional<String> scope){
+    }
+
+    @Test
+    void strictBooleanRejectsLooseStrings() {
+        assertTrue(ArgsBinder.bind(StrictBooleanArgs.class, Map.of("flag", true)).flag());
+        assertFalse(ArgsBinder.bind(StrictBooleanArgs.class, Map.of("flag", false)).flag());
+        assertThrows(ArgsBindingException.class,
+            () -> ArgsBinder.bind(StrictBooleanArgs.class, Map.of("flag", "true")));
+        assertThrows(ArgsBindingException.class, () -> ArgsBinder.bind(StrictBooleanArgs.class, Map.of("flag", "1")));
     }
 
     @Test

@@ -38,4 +38,7 @@ public @interface Param {
 
     /** 字符串参数是否自动去除首尾空白；标准输入等保留换行的字段设为 false。 */
     boolean strip() default true;
+
+    /** 布尔参数是否只接受真正的 JSON 布尔值；默认 false 兼容 "true"/"1" 等宽松写法。 */
+    boolean strict() default false;
 }
