@@ -258,32 +258,33 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public void start(String sessionId, String runId, String input) {
-        launch(sessionId, runId, input, List.of(), false);
+        launch(sessionId, runId, input, List.of(), List.of(), null, LaunchOptions.begin());
     }
 
     @Override
     public void start(String sessionId, String runId, String input, List<Attachment> attachments) {
-        launch(sessionId, runId, input, attachments == null ? List.of() : attachments, false);
+        launch(sessionId, runId, input, attachments == null ? List.of() : attachments, List.of(), null,
+            LaunchOptions.begin());
     }
 
     @Override
     public void start(String sessionId, String runId, String input, List<Attachment> attachments,
         TaskControlService.Requirements task) {
-        launch(sessionId, runId, input, attachments, List.of(), false, task);
+        launch(sessionId, runId, input, attachments, List.of(), task, LaunchOptions.begin());
     }
 
     @Override
     public void start(String sessionId, String runId, String input, List<Attachment> attachments,
         List<Integer> imagePositions, TaskControlService.Requirements task) {
-        launch(sessionId, runId, input, attachments, imagePositions, false, task);
+        launch(sessionId, runId, input, attachments, imagePositions, task, LaunchOptions.begin());
     }
 
     /** 指定技能启动：技能存在性由控制器校验，指引注入由 run 执行链完成。 */
     @Override
     public void start(String sessionId, String runId, String input, List<Attachment> attachments,
         TaskControlService.Requirements task, String skill) {
-        launch(sessionId, runId, input, attachments == null ? List.of() : attachments, List.of(), false, task, false,
-            skill == null || skill.isBlank() ? null : skill.strip());
+        launch(sessionId, runId, input, attachments == null ? List.of() : attachments, List.of(), task,
+            LaunchOptions.begin().skill(skill == null || skill.isBlank() ? null : skill.strip()));
     }
 
     /** 图片位置与技能同时支持的完整启动：控制器的合并链路走这里。 */
@@ -298,9 +299,9 @@ public class AgentRunService implements RunStarter {
     public void start(String sessionId, String runId, String input, StartOptions options) {
         StartOptions opts = options == null ? new StartOptions(List.of(), List.of(), null, null, null, false) : options;
         preparation.resetNegotiationForSession(sessionId);
-        launch(sessionId, runId, input, opts.attachments(), opts.imagePositions(), false, opts.task(), false,
-            opts.skill() == null || opts.skill().isBlank() ? null : opts.skill().strip(),
-            "plan".equalsIgnoreCase(opts.mode()), opts.collaborative());
+        launch(sessionId, runId, input, opts.attachments(), opts.imagePositions(), opts.task(),
+            LaunchOptions.begin().skill(opts.skill() == null || opts.skill().isBlank() ? null : opts.skill().strip())
+                .planMode("plan".equalsIgnoreCase(opts.mode())).collaborative(opts.collaborative()));
     }
 
     @Override
@@ -416,8 +417,8 @@ public class AgentRunService implements RunStarter {
         if (previous != null && !previous.deferredTools().isEmpty() && deferredTools.snapshot(sessionId) == null) {
             deferredTools.remember(sessionId, previous.deferredTools());
         }
-        launch(sessionId, runId, null, List.of(), List.of(), true, null, false, skill, planMode, false, journalGroupId,
-            previous == null ? null : previous.updatedAt());
+        launch(sessionId, runId, null, List.of(), List.of(), null,
+            LaunchOptions.resume(skill, planMode, journalGroupId, previous == null ? null : previous.updatedAt()));
     }
 
     @Override
@@ -665,46 +666,56 @@ public class AgentRunService implements RunStarter {
         discardSteering(sessionId);
     }
 
-    private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
-        boolean continuation) {
-        launch(sessionId, runId, input, attachments, List.of(), continuation, null);
+    /** 一次启动的模式位；用静态工厂表达常见组合，避免多层重载。 */
+    private record LaunchOptions(boolean continuation, boolean regenerate, String skill, boolean planMode,
+        boolean collaborative, String journalGroupId, java.time.Instant previousCheckpointAt) {
+        static LaunchOptions begin() {
+            return new LaunchOptions(false, false, null, false, false, null, null);
+        }
+
+        static LaunchOptions resume(String skill, boolean planMode, String journalGroupId,
+            java.time.Instant previousCheckpointAt) {
+            return new LaunchOptions(true, false, skill, planMode, false, journalGroupId, previousCheckpointAt);
+        }
+
+        static LaunchOptions continuation(RunHandle handle) {
+            return new LaunchOptions(true, false, handle.skill, handle.planMode, handle.collaborative,
+                handle.journalGroupId, java.time.Instant.now());
+        }
+
+        LaunchOptions skill(String value) {
+            return new LaunchOptions(continuation, regenerate, value, planMode, collaborative, journalGroupId,
+                previousCheckpointAt);
+        }
+
+        LaunchOptions planMode(boolean value) {
+            return new LaunchOptions(continuation, regenerate, skill, value, collaborative, journalGroupId,
+                previousCheckpointAt);
+        }
+
+        LaunchOptions collaborative(boolean value) {
+            return new LaunchOptions(continuation, regenerate, skill, planMode, value, journalGroupId,
+                previousCheckpointAt);
+        }
+
+        LaunchOptions regeneration() {
+            return new LaunchOptions(false, true, skill, planMode, collaborative, journalGroupId, previousCheckpointAt);
+        }
     }
 
     private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
-        List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements) {
-        launch(sessionId, runId, input, attachments, imagePositions, continuation, requirements, false, null);
-    }
-
-    private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
-        List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
-        boolean regenerate, String skill) {
-        launch(sessionId, runId, input, attachments, imagePositions, continuation, requirements, regenerate, skill,
-            false);
-    }
-
-    private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
-        List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
-        boolean regenerate, String skill, boolean planMode) {
-        launch(sessionId, runId, input, attachments, imagePositions, continuation, requirements, regenerate, skill,
-            planMode, false);
-    }
-
-    private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
-        List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
-        boolean regenerate, String skill, boolean planMode, boolean collaborative) {
-        launch(sessionId, runId, input, attachments, imagePositions, continuation, requirements, regenerate, skill,
-            planMode, collaborative, runId, null);
-    }
-
-    private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
-        List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
-        boolean regenerate, String skill, boolean planMode, boolean collaborative, String journalGroupId,
-        java.time.Instant previousCheckpointAt) {
+        List<Integer> imagePositions, TaskControlService.Requirements requirements, LaunchOptions options) {
+        boolean continuation = options.continuation();
+        boolean regenerate = options.regenerate();
+        String skill = options.skill();
+        boolean planMode = options.planMode();
+        boolean collaborative = options.collaborative();
+        String journalGroupId = options.journalGroupId();
         synchronized (sessionQueue.inbox(sessionId)) {
             String effectiveJournalGroup =
                 journalGroupId == null || journalGroupId.isBlank() ? runId : journalGroupId.strip();
-            RunHandle handle =
-                new RunHandle(sessionId, skill, planMode, collaborative, effectiveJournalGroup, previousCheckpointAt);
+            RunHandle handle = new RunHandle(sessionId, skill, planMode, collaborative, effectiveJournalGroup,
+                options.previousCheckpointAt());
             runs.put(runId, handle);
             boolean leaseClaimed = false;
             try {
@@ -1183,8 +1194,8 @@ public class AgentRunService implements RunStarter {
                 new RunStarted(next.content(), next.attachments(), next.imagePositions()));
             TaskControlService.Requirements requirements =
                 next.requirements() == null ? null : next.requirements().toRequirements();
-            launch(sessionId, runId, next.content(), next.attachments(), next.imagePositions(), false, requirements,
-                false, next.skill(), "plan".equalsIgnoreCase(next.mode()));
+            launch(sessionId, runId, next.content(), next.attachments(), next.imagePositions(), requirements,
+                LaunchOptions.begin().skill(next.skill()).planMode("plan".equalsIgnoreCase(next.mode())));
         } catch (RuntimeException e) {
             registry.unregister(runId);
             publish(sessionId, runId, new RunFailed(RunFailureCode.QUEUE_START_FAILED, "排队消息启动失败，消息已保留", false));
@@ -1228,8 +1239,7 @@ public class AgentRunService implements RunStarter {
         try {
             publish(sessionId, runId, new RunStarted("（继续上一次未完成的任务）"));
             publish(sessionId, runId, new RunContinued(attempt, cap, reason));
-            launch(sessionId, runId, null, List.of(), List.of(), true, null, false, handle.skill, handle.planMode,
-                handle.collaborative, handle.journalGroupId, java.time.Instant.now());
+            launch(sessionId, runId, null, List.of(), List.of(), null, LaunchOptions.continuation(handle));
             return true;
         } catch (RuntimeException e) {
             if (onFailure != null) {
@@ -1293,8 +1303,9 @@ public class AgentRunService implements RunStarter {
             conversations.save(sessionId, checkpoint.messages());
             plans.save(sessionId, checkpoint.plan());
             boolean planMode = "plan".equalsIgnoreCase(checkpoint.mode());
-            launch(sessionId, runId, originalInput, safeAttachments, safePositions, false, null, task != null,
-                checkpoint.skill(), planMode, false);
+            LaunchOptions options = LaunchOptions.begin().skill(checkpoint.skill()).planMode(planMode);
+            launch(sessionId, runId, originalInput, safeAttachments, safePositions, null,
+                task != null ? options.regeneration() : options);
             return;
         }
         List<Message> history = conversations.load(sessionId);
@@ -1308,7 +1319,8 @@ public class AgentRunService implements RunStarter {
         if (lastUser >= 0) {
             conversations.save(sessionId, history.subList(0, lastUser));
         }
-        launch(sessionId, runId, originalInput, safeAttachments, safePositions, false, null, task != null, null);
+        launch(sessionId, runId, originalInput, safeAttachments, safePositions, null,
+            task != null ? LaunchOptions.begin().regeneration() : LaunchOptions.begin());
     }
 
     @Override
