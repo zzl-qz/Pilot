@@ -14,7 +14,6 @@ import java.util.Map;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.util.Texts;
@@ -53,14 +52,6 @@ public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.
     }
 
     /** 附件读取沿用文本分页和 PDF 参数，调用方指定路径说明。 */
-    public static Map<String, Object> schema(String pathDescription, String startLineDescription) {
-        return ToolSchemas.object(Map.of("path", ToolSchemas.string(pathDescription), "start_line",
-            ToolSchemas.integer(startLineDescription + "。正数从 1 开始，负数从末尾数，-1 是最后一行。默认 1"), "line_count",
-            ToolSchemas.integer("最多读取行数，默认 " + DEFAULT_LINES + "，最大 " + MAX_LINES), "pages",
-            ToolSchemas.string("仅 PDF：页码或范围，例如 \"3\" 或 \"2-5\"，默认前 10 页，单次最多 30 页")), List.of("path"));
-    }
-
-    /** 图片、PDF 与 Office 文件走媒体/抽取分支，其余沿用文本读取。 */
     @Override
     protected ToolResult executeResult(Args args) {
         String rawPath = args == null ? null : args.path();

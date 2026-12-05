@@ -5,10 +5,12 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.function.Function;
 
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 会话附件的只读读取入口：模型用消息里「已保存到」提示的路径读取本会话上传的附件原文。
@@ -17,7 +19,14 @@ import com.pilot.core.workspace.PathValidator;
  * 无关会话与工作区内外的其它路径均拒绝。文本分页、PDF 页码、
  * Office 抽取与图片分支全部委托 {@link ReadFileTool}，不重复实现解析逻辑。
  */
-public final class ReadAttachmentTool implements Tool.ParallelReadOnly {
+@ToolMeta(name = "read_attachment", parallelSafe = true)
+public final class ReadAttachmentTool extends BoundTool.ParallelReadOnly<ReadAttachmentTool.Args> {
+    public record Args(@Param(desc = "附件绝对路径，来自消息里的「已保存到」提示") String path,
+        @Param(desc = "起始行号。正数从 1 开始，负数从末尾数，-1 是最后一行。默认 1", required = false) Integer start_line,
+        @Param(desc = "最多读取行数，默认 400，最大 2000", required = false) Integer line_count,
+        @Param(desc = "仅 PDF：页码或范围，例如 \"3\" 或 \"2-5\"，默认前 10 页，单次最多 30 页", required = false) String pages) {
+    }
+
     private final Function<String, Path> resolve;
 
     public ReadAttachmentTool(Path attachmentDir) {
@@ -25,12 +34,8 @@ public final class ReadAttachmentTool implements Tool.ParallelReadOnly {
     }
 
     public ReadAttachmentTool(Function<String, Path> resolve) {
+        super(Args.class);
         this.resolve = resolve;
-    }
-
-    @Override
-    public String name() {
-        return "read_attachment";
     }
 
     @Override
@@ -40,16 +45,20 @@ public final class ReadAttachmentTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ReadFileTool.schema("附件绝对路径，来自消息里的「已保存到」提示", "文本起始行号");
-    }
-
-    @Override
-    public ToolResult executeResult(Map<String, Object> args) {
+    protected ToolResult executeResult(Args args) {
         try {
-            Path file = resolve.apply(args.get("path") instanceof String value ? value : null);
-            Map<String, Object> resolved = new HashMap<>(args);
+            Path file = resolve.apply(args == null ? null : args.path());
+            Map<String, Object> resolved = new HashMap<>();
             resolved.put("path", file.toString());
+            if (args.start_line() != null) {
+                resolved.put("start_line", args.start_line());
+            }
+            if (args.line_count() != null) {
+                resolved.put("line_count", args.line_count());
+            }
+            if (args.pages() != null) {
+                resolved.put("pages", args.pages());
+            }
             return new ReadFileTool(new PathValidator(file.getParent())).executeResult(resolved);
         } catch (RuntimeException e) {
             return ToolResult.text("ERROR: " + e.getMessage());
@@ -57,7 +66,7 @@ public final class ReadAttachmentTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 }
