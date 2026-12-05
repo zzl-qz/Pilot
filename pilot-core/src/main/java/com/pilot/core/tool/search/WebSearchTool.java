@@ -4,7 +4,6 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -12,12 +11,14 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.search.WebSearchModels.ProviderOutcome;
 import com.pilot.core.tool.search.WebSearchModels.SearchHit;
 import com.pilot.core.tool.search.WebSearchModels.SearchRequest;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ArgsBinder;
+import com.pilot.kit.tool.ArgsBindingException;
+import com.pilot.kit.tool.ToolMeta;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -27,7 +28,19 @@ import tools.jackson.databind.ObjectMapper;
  * <p>支持多提供商（博查 / Tavily / Brave / Serper / Exa / 本机或自建 SearXNG）
  * 以及免密钥官方公开只读 API 兜底（Wikipedia / GitHub / StackOverflow / arXiv）。
  */
-public final class WebSearchTool implements Tool.ParallelReadOnly {
+@ToolMeta(name = ToolNames.WEB_SEARCH, parallelSafe = true)
+public final class WebSearchTool extends BoundTool.ParallelReadOnly<WebSearchTool.Args> {
+    public record Args(@Param(desc = "搜索关键词，尽量具体明确") String query,
+        @Param(desc = "返回结果数量，1 到 15，默认 8", required = false) Integer count,
+        @Param(desc = "搜索分类：general（综合）、news（新闻）、it（技术/代码）、science（学术）", required = false, enumValues = {
+            "general", "news", "it", "science"}) String category,
+        @Param(desc = "时间范围过滤：day、week、month 或 year", required = false,
+            enumValues = {"day", "week", "month", "year"}) String time_range,
+        @Param(desc = "语言偏好：zh（中文）、en（英文）或 all", required = false, enumValues = {"zh", "en", "all"}) String language,
+        @Param(desc = "限定站点域名，例如 docs.spring.io 或 github.com", required = false) String site,
+        @Param(desc = "结果页码，1 到 5，默认 1", required = false) Integer page){
+    }
+
     public static final URI DEFAULT_ENDPOINT = WebSearchConfig.DEFAULT_ENDPOINT;
     public static final Duration DEFAULT_TIMEOUT = WebSearchConfig.DEFAULT_TIMEOUT;
     private static final Duration COOLDOWN_DURATION = Duration.ofSeconds(45);
@@ -63,6 +76,7 @@ public final class WebSearchTool implements Tool.ParallelReadOnly {
 
     public WebSearchTool(Supplier<HttpClient> clientSupplier, ObjectMapper mapper,
         Supplier<WebSearchConfig> configSupplier) {
+        super(Args.class);
         this.clientSupplier = Objects.requireNonNull(clientSupplier);
         this.mapper = mapper;
         this.configSupplier = Objects.requireNonNull(configSupplier);
@@ -75,53 +89,38 @@ public final class WebSearchTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public String name() {
-        return ToolNames.WEB_SEARCH;
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("query", ToolSchemas.string("搜索关键词，尽量具体明确"));
-        properties.put("count", ToolSchemas.integer("返回结果数量，1 到 15，默认 8"));
-        properties.put("category", Map.of("type", "string", "enum", List.of("general", "news", "it", "science"),
-            "description", "搜索分类：general（综合）、news（新闻）、it（技术/代码）、science（学术）"));
-        properties.put("time_range", Map.of("type", "string", "enum", List.of("day", "week", "month", "year"),
-            "description", "时间范围过滤：day、week、month 或 year"));
-        properties.put("language",
-            Map.of("type", "string", "enum", List.of("zh", "en", "all"), "description", "语言偏好：zh（中文）、en（英文）或 all"));
-        properties.put("site", ToolSchemas.string("限定站点域名，例如 docs.spring.io 或 github.com"));
-        properties.put("page", ToolSchemas.integer("结果页码，1 到 5，默认 1"));
-        return ToolSchemas.object(properties, List.of("query"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeDetailed(args, false).formattedText();
+    }
+
+    private static SearchReport failure(String message) {
+        return new SearchReport(false, "", "", List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
+            message, "ERROR: " + message, 0L);
     }
 
     public SearchReport executeDetailed(Map<String, Object> args) {
         return executeDetailed(args, false);
     }
 
-    /** @param bypassCooldown 为 true 时忽略短时熔断冷却，用于设置页实时探测。 */
     public SearchReport executeDetailed(Map<String, Object> args, boolean bypassCooldown) {
+        try {
+            return executeDetailed(ArgsBinder.bind(Args.class, args), bypassCooldown);
+        } catch (ArgsBindingException e) {
+            return failure(e.getMessage());
+        }
+    }
+
+    private SearchReport executeDetailed(Args args, boolean bypassCooldown) {
         long startNanos = System.nanoTime();
-        String query = ToolSupport.stringArg(args, "query");
+        String query = args == null ? null : args.query();
         if (query == null || query.isBlank()) {
             return new SearchReport(false, "", "", List.of(), List.of(), List.of(), List.of(), List.of(), List.of(),
                 "缺少参数 query", "ERROR: 缺少参数 query", elapsedMs(startNanos));
         }
-        int count = ToolSupport.clampedIntArg(args, "count", 8, Integer.MIN_VALUE, Integer.MAX_VALUE);
-        int page = ToolSupport.clampedIntArg(args, "page", 1, Integer.MIN_VALUE, Integer.MAX_VALUE);
-        SearchRequest request = new SearchRequest(query, count, ToolSupport.stringArg(args, "category"),
-            ToolSupport.stringArg(args, "time_range"), ToolSupport.stringArg(args, "language"),
-            ToolSupport.stringArg(args, "site"), page);
+        int count = args.count() == null ? 8 : args.count();
+        int page = args.page() == null ? 1 : args.page();
+        SearchRequest request =
+            new SearchRequest(query, count, args.category(), args.time_range(), args.language(), args.site(), page);
         WebSearchConfig config = Objects.requireNonNull(configSupplier.get(), "搜索配置不能为空");
         HttpClient client = Objects.requireNonNull(clientSupplier.get(), "HTTP 客户端不能为空");
         List<WebSearchProvider> plan = buildExecutionPlan(config);
