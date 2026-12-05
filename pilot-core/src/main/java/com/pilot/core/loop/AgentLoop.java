@@ -540,9 +540,6 @@ public final class AgentLoop {
         return messages;
     }
 
-    private record PlanSummary(List<PlanItem> plan, int done, List<String> openSteps, List<String> blockedSteps) {
-    }
-
     private Result loop(List<Message> messages, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
         events = wrapBlockEvents(events);
         RepeatState repeatState = new RepeatState();
@@ -809,7 +806,7 @@ public final class AgentLoop {
             nudge = null;
         }
         if (nudge != null) {
-            return handleCompletionNudge(nudge, content, reasoning, planSummary.plan(), context);
+            return finisher(context).nudge(nudge, content, reasoning, planSummary.plan(), context);
         }
         // 模式级核验只在共同完成门之后运行；Goal 可继续跨轮，Direct 可增加
         // 针对性缺口，但都不得篡改上面的计划快照。
@@ -849,7 +846,13 @@ public final class AgentLoop {
                 return null;
             }
         }
-        return finishAcceptedTurn(content, reasoning, summary, planSummary, context);
+        return finisher(context).finish(content, reasoning, summary, planSummary, context);
+    }
+
+    private RunFinisher finisher(LoopContext context) {
+        return new RunFinisher(lintGate::releaseNote, lintGate::stopsOnFailure, config::completionChecks,
+            this::emitFinalTextBlock, AgentLoop::conversation, this::rejectDraftForContinuation,
+            messages -> safeCheckpoint(context.checkpoint(), messages));
     }
 
     private PlanSummary currentPlanSummary() {
@@ -881,73 +884,6 @@ public final class AgentLoop {
         }
         fitHistoryToInputBudget(messages, context.events(), null);
         return CompletionPressure.tooFull(messages, tools.definitions(), contextLimit(), client.capacity());
-    }
-
-    private Result handleCompletionNudge(CompletionGate.Nudge nudge, String content, String reasoning,
-        List<PlanItem> plan, LoopContext context) {
-        List<Message> messages = context.messages();
-        Consumer<SessionEvent> events = context.events();
-        if (nudge.halt()) {
-            List<String> changed = List.copyOf(context.changedFiles());
-            List<String> checksOut = List.copyOf(context.checks());
-            String partial = content + "\n\n收尾门禁未通过，已停止：" + nudge.reason();
-            messages.set(messages.size() - 1, Message.assistant(partial, List.of(), reasoning));
-            emitFinalTextBlock(partial, reasoning, events);
-            events.accept(RunEnded.of(RunOutcome.BLOCKED, RunFailureCode.TASK_INCOMPLETE.name(), partial, changed,
-                checksOut, plan, List.of("修复规范检查问题后继续")));
-            return new Result(partial, RunFailureCode.TASK_INCOMPLETE.name(), conversation(messages), changed,
-                checksOut, plan);
-        }
-        rejectDraftForContinuation(events);
-        context.runtimeGuidance().add(nudge.prompt());
-        events.accept(new RunContinued(nudge.attempt(), nudge.max(), nudge.reason()));
-        safeCheckpoint(context.checkpoint(), messages);
-        return null;
-    }
-
-    private Result finishAcceptedTurn(String content, String reasoning, String summary, PlanSummary planSummary,
-        LoopContext context) {
-        List<Message> messages = context.messages();
-        Consumer<SessionEvent> events = context.events();
-        List<String> changed = List.copyOf(context.changedFiles());
-        List<String> checksOut = List.copyOf(context.checks());
-        String lintNote = lintGate.releaseNote();
-        if (hasText(lintNote) && !lintGate.stopsOnFailure()) {
-            content = content + "\n\n规范检查未通过，已记录并放行：\n" + lintNote;
-            messages.set(messages.size() - 1, Message.assistant(content, List.of(), reasoning));
-            summary = content;
-        }
-        if (config.completionChecks()
-            && (!planSummary.openSteps().isEmpty() || !planSummary.blockedSteps().isEmpty())) {
-            String partial = appendPartialSummary(content, planSummary.openSteps(), planSummary.blockedSteps());
-            messages.set(messages.size() - 1, Message.assistant(partial, List.of(), reasoning));
-            emitFinalTextBlock(partial, reasoning, events);
-            events.accept(RunEnded.of(RunOutcome.PARTIAL, RunFailureCode.TASK_INCOMPLETE.name(), partial, changed,
-                checksOut, planSummary.plan(), List.of("查看本轮差异", "继续执行未完成步骤")));
-            return new Result(partial, RunFailureCode.TASK_INCOMPLETE.name(), conversation(messages), changed,
-                checksOut, planSummary.plan());
-        }
-        // 仅在剩余计划与验收检查通过后发出完成事件。
-        if (!content.isBlank()) {
-            emitFinalTextBlock(content, reasoning, events);
-        } else {
-            emitFinalTextBlock("", reasoning, events);
-        }
-        events.accept(new RunCompleted(summary, changed, checksOut, planSummary.done(), planSummary.plan().size(),
-            planSummary.openSteps()));
-        return new Result(content, null, conversation(messages), changed, checksOut, planSummary.plan());
-    }
-
-    private static String appendPartialSummary(String content, List<String> openSteps, List<String> blockedSteps) {
-        if (content.contains("本轮为部分交付，尚未完成：")) {
-            return content;
-        }
-        String partial =
-            content + "\n\n本轮为部分交付，尚未完成：" + String.join("；", openSteps.isEmpty() ? blockedSteps : openSteps);
-        if (!blockedSteps.isEmpty() && !openSteps.isEmpty()) {
-            partial += "\n\n已阻塞：" + String.join("；", blockedSteps);
-        }
-        return partial;
     }
 
     private Result reverifyCandidate(ToolCall reverification, LoopContext context) {
