@@ -25,16 +25,25 @@ import java.util.regex.PatternSyntaxException;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 在工作区内按正则搜索文本，支持正文命中、仅文件分布（{@code files_only}）和前后上下文行（{@code context_lines}）。
  * 跳过构建产物、依赖目录与二进制文件，结果数量有上限。
  */
-public final class SearchTool implements Tool.ParallelReadOnly {
+@ToolMeta(name = ToolNames.SEARCH_TEXT, parallelSafe = true)
+public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args> {
+    public record Args(@Param(desc = "正则表达式；先精确定位符号再用宽松模式，避免一次命中过多") String pattern,
+        @Param(desc = "工作区内的相对路径，省略表示根目录", required = false) String path,
+        @Param(desc = "文件 glob，例如 *.java", required = false) String glob,
+        @Param(desc = "为 true 时仅返回命中文件路径与匹配次数，适合宽搜摸清分布；会忽略 context_lines", required = false) Boolean files_only,
+        @Param(desc = "每处命中前后附带的上文行数（0–5），常用于直接看清调用片段、省去二次 read_file", required = false,
+            min = 0) Integer context_lines) {
+    }
+
     private static final int MAX_MATCHES = 200;
     private static final int MAX_CONTEXT_LINES = 5;
     private static final int MAX_CONTEXT_OUTPUT_LINES = 300;
@@ -59,31 +68,14 @@ public final class SearchTool implements Tool.ParallelReadOnly {
 
     /** 包级构造：测试可关闭 rg，强制验证无 rg 环境下的 Java 兜底路径。 */
     SearchTool(PathValidator paths, boolean allowRipgrep) {
+        super(Args.class);
         this.paths = paths;
         this.allowRipgrep = allowRipgrep;
     }
 
     @Override
-    public String name() {
-        return ToolNames.SEARCH_TEXT;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("pattern", ToolSchemas.string("正则表达式；先精确定位符号再用宽松模式，避免一次命中过多"));
-        props.put("path", ToolSchemas.string("工作区内的相对路径，省略表示根目录"));
-        props.put("glob", ToolSchemas.string("文件 glob，例如 *.java"));
-        props.put("files_only", Map.of("type", "boolean", "default", false, "description",
-            "为 true 时仅返回命中文件路径与匹配次数，适合宽搜摸清分布；会忽略 context_lines"));
-        props.put("context_lines", Map.of("type", "integer", "minimum", 0, "maximum", MAX_CONTEXT_LINES, "default", 0,
-            "description", "每处命中前后附带的上下文行数（0–" + MAX_CONTEXT_LINES + "），常用于直接看清调用片段、省去二次 read_file"));
-        return ToolSchemas.object(props, List.of("pattern"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String patternText = ToolSupport.stringArg(args, "pattern");
+    public String execute(Args args) {
+        String patternText = args == null ? null : args.pattern();
         if (patternText == null) {
             return "ERROR: 缺少参数 pattern";
         }
@@ -93,18 +85,11 @@ public final class SearchTool implements Tool.ParallelReadOnly {
         } catch (PatternSyntaxException e) {
             return "ERROR: 正则表达式非法: " + e.getDescription();
         }
-        BooleanArg filesOnlyArg = parseBooleanArg(args, "files_only");
-        if (filesOnlyArg.invalid()) {
-            return "ERROR: 参数 files_only 必须是布尔值";
-        }
-        IntArg contextArg = parseIntArg(args, "context_lines");
-        if (contextArg.invalid() || (contextArg.present() && contextArg.value() < 0)) {
-            return "ERROR: 参数 context_lines 必须是 0 到 " + MAX_CONTEXT_LINES + " 的整数";
-        }
-        boolean filesOnly = filesOnlyArg.value();
-        int contextLines = filesOnly ? 0 : Math.min(contextArg.value(), MAX_CONTEXT_LINES);
+        boolean filesOnly = args != null && Boolean.TRUE.equals(args.files_only());
+        int contextLines = filesOnly ? 0
+            : Math.min(args == null || args.context_lines() == null ? 0 : args.context_lines(), MAX_CONTEXT_LINES);
 
-        String rawPath = ToolSupport.stringArg(args, "path");
+        String rawPath = args == null ? null : args.path();
         Path base;
         try {
             base = paths.resolve(rawPath == null ? "." : rawPath);
@@ -115,7 +100,7 @@ public final class SearchTool implements Tool.ParallelReadOnly {
             return "ERROR: 路径不存在: " + (rawPath == null ? "." : rawPath);
         }
 
-        String glob = ToolSupport.stringArg(args, "glob");
+        String glob = args == null ? null : args.glob();
         if (filesOnly) {
             return executeFilesOnly(base, patternText, pattern, glob);
         }
@@ -755,54 +740,6 @@ public final class SearchTool implements Tool.ParallelReadOnly {
             return compact.substring(0, MAX_LINE_CHARS) + "…";
         }
         return compact;
-    }
-
-    private static BooleanArg parseBooleanArg(Map<String, Object> args, String name) {
-        if (args == null || !args.containsKey(name) || args.get(name) == null) {
-            return new BooleanArg(false, false);
-        }
-        Object raw = args.get(name);
-        if (raw instanceof Boolean bool) {
-            return new BooleanArg(bool, false);
-        }
-        if (raw instanceof String text) {
-            String stripped = text.strip();
-            if ("true".equalsIgnoreCase(stripped)) {
-                return new BooleanArg(true, false);
-            }
-            if ("false".equalsIgnoreCase(stripped)) {
-                return new BooleanArg(false, false);
-            }
-        }
-        return new BooleanArg(false, true);
-    }
-
-    private static IntArg parseIntArg(Map<String, Object> args, String name) {
-        if (args == null || !args.containsKey(name) || args.get(name) == null) {
-            return new IntArg(false, 0, false);
-        }
-        Object raw = args.get(name);
-        if (raw instanceof Number number) {
-            double numeric = number.doubleValue();
-            if (numeric == Math.rint(numeric) && numeric >= Integer.MIN_VALUE && numeric <= Integer.MAX_VALUE) {
-                return new IntArg(true, (int)numeric, false);
-            }
-            return new IntArg(true, 0, true);
-        }
-        if (raw instanceof String text) {
-            try {
-                return new IntArg(true, Integer.parseInt(text.strip()), false);
-            } catch (NumberFormatException ignored) {
-                return new IntArg(true, 0, true);
-            }
-        }
-        return new IntArg(true, 0, true);
-    }
-
-    private record BooleanArg(boolean value, boolean invalid) {
-    }
-
-    private record IntArg(boolean present, int value, boolean invalid) {
     }
 
     private record ParsedRgLine(String file, String lineNumber, String content, boolean context) {
