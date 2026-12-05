@@ -39,7 +39,9 @@ if (!singleInstanceLocked) {
 }
 if (!smoke && process.env.PILOT_DISABLE_SINGLE_INSTANCE !== '1') app.on('second-instance', () => focusMainShell());
 if (process.env.PILOT_DISABLE_SINGLE_INSTANCE === '1') process.stderr.write('PILOT_DISABLE_SINGLE_INSTANCE is enabled; single-instance protection is disabled.\n');
-if (process.platform === 'win32') app.setAppUserModelId('com.pilot.desktop');
+// 旧版本用过 com.pilot.desktop；Windows 会把任务栏图钉/图标缓存绑在这个 AUMID 上，
+// 于是升级到 Pilot.exe 后仍复用 Electron 图标。改成品牌专用 ID，让任务栏重新按 Pilot 取图标。
+if (process.platform === 'win32') app.setAppUserModelId('com.pilot.desktop.pilot');
 let lastFatalReportAt = 0;
 function reportMainProcessError(kind, error) {
   const detail = error && error.stack ? String(error.stack) : String(error);
