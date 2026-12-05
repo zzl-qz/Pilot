@@ -48,6 +48,7 @@ import com.pilot.kit.util.Copies;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.workspace.ChangeService.RunChangeReport;
 
+import tools.jackson.databind.DeserializationFeature;
 import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
@@ -1125,10 +1126,16 @@ public class RunSnapshotService
             return null;
         }
         try {
-            return mapper.readValue(Files.readString(metaFile), SnapshotMeta.class);
+            return readMeta(metaFile);
         } catch (IOException e) {
             throw new UncheckedIOException("读取快照元数据失败", e);
         }
+    }
+
+    /** 旧快照没有 recovered 字段；按事件回放同样的兼容口径，把缺失的原始布尔读成 false。 */
+    private SnapshotMeta readMeta(Path metaFile) throws IOException {
+        return mapper.readerFor(SnapshotMeta.class).without(DeserializationFeature.FAIL_ON_NULL_FOR_PRIMITIVES)
+            .readValue(Files.readString(metaFile));
     }
 
     /** 按完成时的内容读取审阅补丁，旧快照没有这份记录。 */
@@ -1560,9 +1567,8 @@ public class RunSnapshotService
                 }
                 try {
                     Path metaFile = directory.resolve(META_FILE);
-                    String runId = Files.isRegularFile(metaFile)
-                        ? mapper.readValue(Files.readString(metaFile), SnapshotMeta.class).runId()
-                        : directory.getFileName().toString();
+                    String runId =
+                        Files.isRegularFile(metaFile) ? readMeta(metaFile).runId() : directory.getFileName().toString();
                     if (!protectedRunIds.contains(runId)
                         && Files.getLastModifiedTime(directory).toInstant().isBefore(cutoff)) {
                         FileTrees.delete(directory);

@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
 import java.sql.Connection;
+import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.Statement;
 import java.util.ArrayList;
@@ -42,6 +43,22 @@ class SqliteStoreMigrationTest {
             }
             assertTrue(indexes.containsAll(List.of("idx_sessions_project", "idx_sessions_parent",
                 "idx_sessions_activity", "idx_sessions_project_activity")), indexes.toString());
+        }
+    }
+
+    @Test
+    void addsBlockIdToLegacyBookmarkTable() throws Exception {
+        Path db = dir.resolve("legacy-bookmarks.db");
+        try (Connection connection = DriverManager.getConnection("jdbc:sqlite:" + db);
+            Statement statement = connection.createStatement()) {
+            statement.execute("CREATE TABLE message_bookmarks (session_id TEXT NOT NULL, sequence INTEGER NOT NULL, "
+                + "title TEXT NOT NULL, preview TEXT NOT NULL, created_at TEXT NOT NULL, PRIMARY KEY(session_id,sequence))");
+        }
+
+        SqliteStore store = new SqliteStore(db);
+
+        try (Connection connection = store.open(); Statement statement = connection.createStatement()) {
+            assertTrue(columnNames(statement, "message_bookmarks").contains("block_id"));
         }
     }
 

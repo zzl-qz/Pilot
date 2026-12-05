@@ -571,9 +571,22 @@ public final class SqliteStore {
         }
     }
 
+    /** 旧库的 CREATE TABLE IF NOT EXISTS 不会补列；启动时按需补一次，避免查询引用不存在的列。 */
+    private static void ensureColumn(Statement s, String table, String column, String type) throws SQLException {
+        try (ResultSet columns = s.executeQuery("PRAGMA table_info(" + table + ")")) {
+            while (columns.next()) {
+                if (column.equalsIgnoreCase(columns.getString("name"))) {
+                    return;
+                }
+            }
+        }
+        s.execute("ALTER TABLE " + table + " ADD COLUMN " + column + " " + type);
+    }
+
     private static void initializeSearch(Statement s) throws SQLException {
         s.execute(
             "CREATE TABLE IF NOT EXISTS message_bookmarks (session_id TEXT NOT NULL, sequence INTEGER NOT NULL, title TEXT NOT NULL, preview TEXT NOT NULL, created_at TEXT NOT NULL, block_id TEXT, PRIMARY KEY(session_id,sequence))");
+        ensureColumn(s, "message_bookmarks", "block_id", "TEXT");
         s.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(session_id UNINDEXED, sequence UNINDEXED, text, tokenize='trigram')");
         String blockIsLatest = "NOT EXISTS ("

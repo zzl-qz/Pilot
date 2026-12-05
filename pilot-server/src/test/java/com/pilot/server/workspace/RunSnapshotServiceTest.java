@@ -44,6 +44,22 @@ class RunSnapshotServiceTest {
     }
 
     @Test
+    void readsLegacyMetaWhenRecoveredIsMissingOrNull() throws IOException {
+        Path runDir = storage.resolve("run_legacy");
+        Files.createDirectories(runDir);
+        Files.writeString(runDir.resolve("meta.json"), """
+            {"runId":"run_legacy","workspace":"E:/workspace","files":[],"completed":true,
+             "conflicts":[],"beforeTree":null,"afterTree":null,"recovered":null}
+            """);
+
+        RunSnapshotService.SnapshotMeta meta = snapshots.meta("run_legacy");
+
+        assertNotNull(meta);
+        assertTrue(meta.completed());
+        assertFalse(meta.recovered());
+    }
+
+    @Test
     void recognizesOnlyChangesRestoredToTheActualRunBaseline() throws IOException {
         Path file = workspace.resolve("A.java");
         // 工作区本来就有未提交内容；基线必须用原始字节，不是 Git HEAD。
