@@ -16,6 +16,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PermissionRules;
 import com.pilot.server.api.ApiCheck;
 import com.pilot.server.workspace.WorkspaceService;
@@ -36,7 +37,7 @@ public class PermissionRulesController {
 
     @Autowired
     public PermissionRulesController(WorkspaceService workspaces) {
-        this(workspaces, PermissionRules::userConfigDir);
+        this(workspaces, PermissionRuleStore::userConfigDir);
     }
 
     PermissionRulesController(WorkspaceService workspaces, Supplier<Path> userConfigDir) {
@@ -64,8 +65,8 @@ public class PermissionRulesController {
         }
         Path userDir = userConfigDir.get();
         try {
-            PermissionRules.saveWorkspaceDenyAsk(workspace, request.deny(), request.ask());
-            PermissionRules.saveTrustedWorkspaceAllow(userDir, workspace, request.allow());
+            PermissionRuleStore.saveWorkspaceDenyAsk(workspace, request.deny(), request.ask());
+            PermissionRuleStore.saveTrustedWorkspaceAllow(userDir, workspace, request.allow());
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "写入权限规则失败：" + e.getMessage());
         }
@@ -84,7 +85,7 @@ public class PermissionRulesController {
         }
         Path userDir = userConfigDir.get();
         try {
-            PermissionRules.appendTrustedWorkspaceAllow(userDir, workspace, request.rule());
+            PermissionRuleStore.appendTrustedWorkspaceAllow(userDir, workspace, request.rule());
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "写入放行规则失败：" + e.getMessage());
         }
@@ -93,10 +94,10 @@ public class PermissionRulesController {
 
     private RulesResponse current(Path workspace) {
         Path userDir = userConfigDir.get();
-        PermissionRules rules = PermissionRules.loadEffectiveWorkspaceView(userDir, workspace);
-        PermissionRules inherited = PermissionRules.loadUser(userDir);
-        Path allowFile = PermissionRules.workspaceAllowFile(userDir);
-        return new RulesResponse(workspace.toString(), PermissionRules.workspaceFile(workspace).toString(),
+        PermissionRules rules = PermissionRuleStore.loadEffectiveWorkspaceView(userDir, workspace);
+        PermissionRules inherited = PermissionRuleStore.loadUser(userDir);
+        Path allowFile = PermissionRuleStore.workspaceAllowFile(userDir);
+        return new RulesResponse(workspace.toString(), PermissionRuleStore.workspaceFile(workspace).toString(),
             allowFile == null ? "" : allowFile.toString(), rules.allowRules(), rules.denyRules(), rules.askRules(),
             rules.loadIssues(),
             new InheritedRules(inherited.allowRules(), inherited.denyRules(), inherited.askRules()));

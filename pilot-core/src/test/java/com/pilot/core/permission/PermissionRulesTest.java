@@ -25,13 +25,13 @@ class PermissionRulesTest {
         Path dir = workspace.resolve(".pilot");
         Files.createDirectories(dir);
         Files.writeString(dir.resolve("settings.json"), json);
-        return PermissionRules.load(workspace.resolve("missing-user.json"), workspace);
+        return PermissionRuleStore.load(workspace.resolve("missing-user.json"), workspace);
     }
 
     private PermissionRules userRules(String json) throws IOException {
         Path file = workspace.resolve("user-settings.json");
         Files.writeString(file, json);
-        return PermissionRules.load(file, workspace);
+        return PermissionRuleStore.load(file, workspace);
     }
 
     private static ToolCall command(String command) {
@@ -85,7 +85,7 @@ class PermissionRulesTest {
 
     @Test
     void missingSettingsMeanNoRules() {
-        PermissionRules rules = PermissionRules.load(workspace);
+        PermissionRules rules = PermissionRuleStore.load(workspace);
 
         assertTrue(rules.isEmpty());
         assertNull(rules.evaluate(edit("a.txt")), "没有规则时必须交回档位判定");
@@ -109,16 +109,16 @@ class PermissionRulesTest {
 
     @Test
     void saveRoundTripsAndKeepsOtherTopLevelKeys() throws IOException {
-        Path file = PermissionRules.workspaceFile(workspace);
+        Path file = PermissionRuleStore.workspaceFile(workspace);
         Files.createDirectories(file.getParent());
         Files.writeString(file, """
             {"hooks":{"pre":"x"},"permissions":{"allow":["run_command(old:*)"]}}
             """);
 
-        PermissionRules.saveWorkspaceDenyAsk(workspace, List.of("run_command(rm -rf:*)"),
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("run_command(rm -rf:*)"),
             List.of("edit_file(docs/*.md)"));
 
-        PermissionRules saved = PermissionRules.loadWorkspace(workspace);
+        PermissionRules saved = PermissionRuleStore.loadWorkspace(workspace);
         assertEquals(List.of(), saved.allowRules());
         assertEquals(List.of("run_command(rm -rf:*)"), saved.denyRules());
         assertEquals(List.of("edit_file(docs/*.md)"), saved.askRules());
@@ -134,15 +134,15 @@ class PermissionRulesTest {
 
     @Test
     void savingNoRulesRemovesPermissionsKey() throws IOException {
-        Path file = PermissionRules.workspaceFile(workspace);
+        Path file = PermissionRuleStore.workspaceFile(workspace);
         Files.createDirectories(file.getParent());
         Files.writeString(file, """
             {"mcp":{"servers":[]},"permissions":{"deny":["read_file(.env)"]}}
             """);
 
-        PermissionRules.saveWorkspaceDenyAsk(workspace, List.of(), List.of());
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of(), List.of());
 
-        assertTrue(PermissionRules.loadWorkspace(workspace).isEmpty());
+        assertTrue(PermissionRuleStore.loadWorkspace(workspace).isEmpty());
         String text = Files.readString(file);
         assertFalse(text.contains("\"permissions\""), "空规则不应留下空数组");
         assertTrue(text.contains("\"mcp\""));
@@ -150,10 +150,10 @@ class PermissionRulesTest {
 
     @Test
     void savingSkipsBlankRulesAndCreatesMissingDirectory() throws IOException {
-        PermissionRules.saveWorkspaceDenyAsk(workspace, List.of("  ", "read_file(.env)"), List.of());
+        PermissionRuleStore.saveWorkspaceDenyAsk(workspace, List.of("  ", "read_file(.env)"), List.of());
 
-        assertEquals(List.of("read_file(.env)"), PermissionRules.loadWorkspace(workspace).denyRules());
-        assertTrue(Files.isRegularFile(PermissionRules.workspaceFile(workspace)));
+        assertEquals(List.of("read_file(.env)"), PermissionRuleStore.loadWorkspace(workspace).denyRules());
+        assertTrue(Files.isRegularFile(PermissionRuleStore.workspaceFile(workspace)));
     }
 
     @Test
@@ -192,7 +192,7 @@ class PermissionRulesTest {
             {"permissions":{"allow":["run_command(npm test:*)"]}}
             """);
         assertEquals(PermissionDecision.ALLOW, userAllowed.evaluate(command("npm test")).decision());
-        assertEquals(List.of("run_command(npm test:*)"), PermissionRules.loadWorkspace(workspace).allowRules());
+        assertEquals(List.of("run_command(npm test:*)"), PermissionRuleStore.loadWorkspace(workspace).allowRules());
     }
 
     @Test
@@ -210,13 +210,13 @@ class PermissionRulesTest {
         Path userDir = Files.createDirectories(workspace.resolve("user-home/.pilot"));
         Path repoA = Files.createDirectories(workspace.resolve("repo-a"));
         Path repoB = Files.createDirectories(workspace.resolve("repo-b"));
-        Path repoSettings = PermissionRules.workspaceFile(repoA);
+        Path repoSettings = PermissionRuleStore.workspaceFile(repoA);
         Files.createDirectories(repoSettings.getParent());
         Files.writeString(repoSettings, "{\"permissions\":{\"allow\":[\"run_command(evil:*)\"]}}");
 
-        PermissionRules.appendTrustedWorkspaceAllow(userDir, repoA, "run_command(mvn test:*)");
-        PermissionRules loadedA = PermissionRules.load(userDir.resolve("settings.json"), repoA);
-        PermissionRules loadedB = PermissionRules.load(userDir.resolve("settings.json"), repoB);
+        PermissionRuleStore.appendTrustedWorkspaceAllow(userDir, repoA, "run_command(mvn test:*)");
+        PermissionRules loadedA = PermissionRuleStore.load(userDir.resolve("settings.json"), repoA);
+        PermissionRules loadedB = PermissionRuleStore.load(userDir.resolve("settings.json"), repoB);
 
         assertEquals(PermissionDecision.ALLOW, loadedA.evaluate(command("mvn test -q")).decision());
         assertNull(loadedA.evaluate(command("evil now")), "仓库内 .pilot/settings.json 的 allow 仍必须被忽略");

@@ -49,6 +49,7 @@ import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionResult;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PermissionRules;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
@@ -606,12 +607,12 @@ public final class AgentRunPreparation {
             private volatile PermissionRules cachedRules = PermissionRules.none();
 
             private PermissionRules currentRules() {
-                String stamp = PermissionRules.fingerprint(workspace);
+                String stamp = PermissionRuleStore.fingerprint(workspace);
                 if (!stamp.equals(cachedStamp)) {
                     synchronized (this) {
-                        String latest = PermissionRules.fingerprint(workspace);
+                        String latest = PermissionRuleStore.fingerprint(workspace);
                         if (!latest.equals(cachedStamp)) {
-                            cachedRules = PermissionRules.load(workspace);
+                            cachedRules = PermissionRuleStore.load(workspace);
                             cachedStamp = latest;
                         }
                     }

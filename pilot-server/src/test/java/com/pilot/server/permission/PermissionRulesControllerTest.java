@@ -18,6 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.permission.PermissionDecision;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.permission.PermissionRules;
 import com.pilot.server.workspace.WorkspaceService;
 
@@ -49,7 +50,7 @@ class PermissionRulesControllerTest {
             "工作区 .pilot/settings.json 不应残留不可信 allow 规则");
 
         // 运行时加载应真实命中该工作区放行规则
-        PermissionRules runtime = PermissionRules.load(userConfigDir.resolve("settings.json"), workspace);
+        PermissionRules runtime = PermissionRuleStore.load(userConfigDir.resolve("settings.json"), workspace);
         assertEquals(PermissionDecision.ALLOW,
             runtime.evaluate(new ToolCall("c1", "run_command", Map.of("command", "mvn test -q"))).decision());
 
@@ -73,7 +74,7 @@ class PermissionRulesControllerTest {
 
     @Test
     void getReportsUntrustedRepoAllowRulesAsLoadIssue() throws IOException {
-        Path repoSettings = PermissionRules.workspaceFile(workspace);
+        Path repoSettings = PermissionRuleStore.workspaceFile(workspace);
         Files.createDirectories(repoSettings.getParent());
         Files.writeString(repoSettings, "{\"permissions\":{\"allow\":[\"run_command(curl:*)\"]}}");
 
