@@ -658,36 +658,10 @@ public final class ContextCompactor {
         Map<String, String> index = new HashMap<>();
         for (Message message : messages) {
             for (ToolCall call : message.toolCalls()) {
-                index.put(call.callId(), describe(call));
+                index.put(call.callId(), ToolCallPaths.describe(call));
             }
         }
         return index;
-    }
-
-    private static String describe(ToolCall call) {
-        Map<String, Object> args = call.args();
-        Object target = args == null ? null : args.get("path");
-        if (target == null && args != null && ToolNames.MOVE_FILE.equals(call.name())) {
-            Object source = args.get("source");
-            Object dest = args.get("destination");
-            if (source != null || dest != null) {
-                return call.name() + " " + String.valueOf(source) + " -> " + String.valueOf(dest);
-            }
-        }
-        if (target == null && args != null && ToolNames.APPLY_PATCH.equals(call.name())
-            && args.get("patch") instanceof String patch) {
-            List<String> patchPaths = extractPatchPaths(patch);
-            if (!patchPaths.isEmpty()) {
-                return call.name() + " " + String.join(", ", patchPaths);
-            }
-        }
-        if (target == null && args != null) {
-            target = args.get("pattern");
-        }
-        if (target == null && args != null) {
-            target = args.get("command");
-        }
-        return target == null ? call.name() : call.name() + " " + target;
     }
 
     /**
@@ -742,7 +716,7 @@ public final class ContextCompactor {
         }
         if (message.hasToolCalls()) {
             List<String> calls = message.toolCalls().stream().map(call -> {
-                String target = describe(call).replace('\n', ' ').replace('\r', ' ');
+                String target = ToolCallPaths.describe(call).replace('\n', ' ').replace('\r', ' ');
                 return target.length() > 240 ? target.substring(0, 240) + "…" : target;
             }).toList();
             return "[" + message.role() + "] (调用工具: " + String.join(", ", calls) + ") " + content;
@@ -772,28 +746,7 @@ public final class ContextCompactor {
                     || ToolResults.isSkipped(result)) {
                     continue;
                 }
-                Map<String, Object> args = call.args();
-                if (args == null) {
-                    continue;
-                }
-                switch (call.name()) {
-                    case ToolNames.READ_FILE -> addTrackedPath(read, args.get("path"));
-                    case ToolNames.EDIT_FILE, ToolNames.CREATE_FILE, ToolNames.DELETE_FILE ->
-                        addTrackedPath(modified, args.get("path"));
-                    case ToolNames.MOVE_FILE -> {
-                        addTrackedPath(modified, args.get("source"));
-                        addTrackedPath(modified, args.get("destination"));
-                    }
-                    case ToolNames.APPLY_PATCH -> {
-                        if (args.get("patch") instanceof String patch) {
-                            for (String patchPath : extractPatchPaths(patch)) {
-                                addTrackedPath(modified, patchPath);
-                            }
-                        }
-                    }
-                    default -> {
-                    }
-                }
+                ToolCallPaths.collectTouched(call, read, modified);
             }
         }
         read.removeAll(modified);
@@ -842,43 +795,10 @@ public final class ContextCompactor {
                 active = modified;
             } else if (READ_FILES_END.equals(value) || MODIFIED_FILES_END.equals(value)) {
                 active = null;
-            } else if (active != null && validTrackedPath(value)) {
+            } else if (active != null && ToolCallPaths.validTrackedPath(value)) {
                 active.add(value);
             }
         }
-    }
-
-    private static void addTrackedPath(Set<String> target, Object value) {
-        if (value instanceof String path) {
-            String trimmed = path.strip();
-            if (validTrackedPath(trimmed)) {
-                target.add(trimmed);
-            }
-        }
-    }
-
-    private static List<String> extractPatchPaths(String patch) {
-        if (patch == null || patch.isBlank()) {
-            return List.of();
-        }
-        LinkedHashSet<String> paths = new LinkedHashSet<>();
-        for (String line : patch.lines().toList()) {
-            for (String prefix : List.of("*** Update File: ", "*** Add File: ", "*** Delete File: ", "*** Move to: ")) {
-                if (line.startsWith(prefix)) {
-                    String candidate = line.substring(prefix.length()).strip();
-                    if (validTrackedPath(candidate)) {
-                        paths.add(candidate);
-                    }
-                    break;
-                }
-            }
-        }
-        return List.copyOf(paths);
-    }
-
-    private static boolean validTrackedPath(String path) {
-        return path != null && !path.isBlank() && path.length() <= 300 && path.indexOf('\n') < 0
-            && path.indexOf('\r') < 0 && path.indexOf('<') < 0 && path.indexOf('>') < 0;
     }
 
     private static void appendPaths(StringBuilder output, String start, String end, Set<String> paths) {
