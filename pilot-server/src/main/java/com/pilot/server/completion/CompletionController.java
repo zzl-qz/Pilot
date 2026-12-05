@@ -6,8 +6,8 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;

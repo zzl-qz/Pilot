@@ -21,8 +21,8 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;

@@ -23,7 +23,7 @@ import com.pilot.core.coordination.ProjectCoordinationScope;
 import com.pilot.core.coordination.WorkspaceCoordinationEvent;
 import com.pilot.core.coordination.WorkspaceCoordinationEventBus;
 import com.pilot.core.coordination.WorkspaceEventSubscription;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.session.events.AsyncEventStream;
 import com.pilot.server.session.events.SseStreamTransport;

@@ -17,6 +17,7 @@ import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 class PreviewMergeTest {
     private SessionService service(long millis, int bytes, int sessions) {

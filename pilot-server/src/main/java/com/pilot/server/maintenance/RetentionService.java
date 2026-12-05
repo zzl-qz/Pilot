@@ -16,8 +16,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.maintenance.backup.BackupService;

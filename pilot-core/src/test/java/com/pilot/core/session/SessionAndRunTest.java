@@ -7,6 +7,10 @@ import java.time.Instant;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.session.model.Run;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+
 class SessionAndRunTest {
     private static final Instant NOW = Instant.parse("2026-10-25T10:00:00Z");
 

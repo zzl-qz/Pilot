@@ -12,7 +12,7 @@ import com.pilot.core.coordination.CoordinationSettings;
 import com.pilot.core.coordination.CoordinationSnapshotStore;
 import com.pilot.core.coordination.SessionCoordinationService;
 import com.pilot.core.coordination.WorkspaceEventPublisher;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.repository.SessionRepository;
 
 /**
  * 协调协议的装配：协议服务只依赖显式注入的端口，租约与在线状态通过 {@link CoordinationSettings} 收口。

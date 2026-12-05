@@ -9,15 +9,15 @@ import org.springframework.context.annotation.Configuration;
 
 import com.pilot.core.project.InMemoryProjectRepository;
 import com.pilot.core.project.ProjectRepository;
-import com.pilot.core.session.ConversationRepository;
-import com.pilot.core.session.InMemoryConversationRepository;
-import com.pilot.core.session.InMemoryPlanRepository;
-import com.pilot.core.session.InMemoryRunCheckpointRepository;
-import com.pilot.core.session.InMemorySessionRepository;
-import com.pilot.core.session.PlanRepository;
-import com.pilot.core.session.RunCheckpointRepository;
-import com.pilot.core.session.RunRepository;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.repository.ConversationRepository;
+import com.pilot.core.session.repository.PlanRepository;
+import com.pilot.core.session.repository.RunCheckpointRepository;
+import com.pilot.core.session.repository.RunRepository;
+import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.core.session.repository.memory.InMemoryConversationRepository;
+import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
+import com.pilot.core.session.repository.memory.InMemoryRunCheckpointRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 import tools.jackson.databind.ObjectMapper;
 

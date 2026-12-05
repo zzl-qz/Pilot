@@ -1,7 +1,9 @@
-package com.pilot.core.session;
+package com.pilot.core.session.repository;
 
 import java.time.Instant;
 import java.util.List;
+
+import com.pilot.core.session.model.InterruptedRun;
 
 /**
  * 运行记录端口：记录每次运行的开始/结束，用于断线后的状态校准，

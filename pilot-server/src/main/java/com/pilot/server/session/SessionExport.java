@@ -21,7 +21,7 @@ import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
-import com.pilot.core.session.Session;
+import com.pilot.core.session.model.Session;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 

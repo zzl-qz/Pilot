@@ -23,6 +23,7 @@ import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.EventType;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.session.repository.SessionRepository;
 
 import lombok.extern.slf4j.Slf4j;
 

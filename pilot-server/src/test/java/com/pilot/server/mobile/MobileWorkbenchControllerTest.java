@@ -20,8 +20,8 @@ import org.junit.jupiter.api.Test;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.server.attachment.AttachmentLimits;
 import com.pilot.server.project.ProjectController;
 import com.pilot.server.results.ResultInboxService;

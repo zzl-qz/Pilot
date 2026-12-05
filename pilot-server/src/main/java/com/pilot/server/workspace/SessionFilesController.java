@@ -31,8 +31,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;

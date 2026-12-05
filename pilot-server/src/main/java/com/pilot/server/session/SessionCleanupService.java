@@ -8,12 +8,12 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
-import com.pilot.core.session.ConversationRepository;
-import com.pilot.core.session.PlanRepository;
-import com.pilot.core.session.RunCheckpointRepository;
-import com.pilot.core.session.RunRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.ConversationRepository;
+import com.pilot.core.session.repository.PlanRepository;
+import com.pilot.core.session.repository.RunCheckpointRepository;
+import com.pilot.core.session.repository.RunRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;

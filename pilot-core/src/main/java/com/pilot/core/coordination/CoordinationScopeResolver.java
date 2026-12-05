@@ -7,7 +7,7 @@ import java.util.List;
 
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
-import com.pilot.core.session.Session;
+import com.pilot.core.session.model.Session;
 
 import lombok.extern.slf4j.Slf4j;
 

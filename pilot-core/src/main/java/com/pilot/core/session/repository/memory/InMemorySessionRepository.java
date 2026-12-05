@@ -1,4 +1,4 @@
-package com.pilot.core.session;
+package com.pilot.core.session.repository.memory;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -10,6 +10,10 @@ import java.util.concurrent.ConcurrentMap;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.session.model.NoSuchSessionException;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.SessionRepository;
 
 /** 进程内存储：默认实现，也是测试用的轻量实现。重启后数据丢失。 */
 public class InMemorySessionRepository implements SessionRepository {

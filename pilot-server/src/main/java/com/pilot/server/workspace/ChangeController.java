@@ -16,8 +16,8 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.server.api.ApiCheck;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;

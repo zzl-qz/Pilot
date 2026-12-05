@@ -28,6 +28,12 @@ import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
+import com.pilot.core.session.model.NoSuchSessionException;
+import com.pilot.core.session.model.Run;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 class SessionServiceTest {
     private static final Instant NOW = Instant.parse("2026-10-25T10:00:00Z");

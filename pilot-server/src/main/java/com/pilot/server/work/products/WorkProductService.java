@@ -23,9 +23,9 @@ import org.springframework.stereotype.Service;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.session.ConversationRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.search.WebFetchTool;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Sha256;

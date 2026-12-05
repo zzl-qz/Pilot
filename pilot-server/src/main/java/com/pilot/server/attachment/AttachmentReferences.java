@@ -18,9 +18,9 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
-import com.pilot.core.session.ConversationRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.server.store.SqliteStore;
 
 import tools.jackson.databind.JsonNode;

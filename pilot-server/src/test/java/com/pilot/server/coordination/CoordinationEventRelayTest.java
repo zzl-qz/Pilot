@@ -21,8 +21,8 @@ import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunStarted;
-import com.pilot.core.session.InMemorySessionRepository;
-import com.pilot.core.session.Session;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 /**
  * 会话与运行事件到工作区事件的映射：只验证映射与隔离，不涉及会话事件流本身。

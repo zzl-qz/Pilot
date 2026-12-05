@@ -13,9 +13,9 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.pilot.core.session.InMemorySessionRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.kit.test.FixedClock;
 import com.pilot.kit.wire.PageResult;
 import com.pilot.kit.wire.RpcError;

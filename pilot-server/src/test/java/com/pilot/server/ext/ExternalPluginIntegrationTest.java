@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.permission.PermissionMode;
-import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.kit.test.FixedClock;

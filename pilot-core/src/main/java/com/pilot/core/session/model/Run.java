@@ -1,4 +1,4 @@
-package com.pilot.core.session;
+package com.pilot.core.session.model;
 
 import java.time.Instant;
 import java.util.Objects;

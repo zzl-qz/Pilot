@@ -17,6 +17,7 @@ import org.junit.jupiter.api.Test;
 
 import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 class EventStreamBoundsTest {
     private static AssistantBlockEvent textBlock(int seq, String text) {

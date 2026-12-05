@@ -17,8 +17,8 @@ import java.util.Objects;
 
 import org.springframework.stereotype.Service;
 
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.WireEnum;

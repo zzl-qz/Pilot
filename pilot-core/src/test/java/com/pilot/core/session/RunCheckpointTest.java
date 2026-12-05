@@ -11,6 +11,8 @@ import java.util.List;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.session.model.RunCheckpoint;
+
 class RunCheckpointTest {
     private static final Instant NOW = Instant.parse("2026-10-31T08:00:00Z");
 

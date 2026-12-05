@@ -38,7 +38,7 @@ import org.springframework.web.servlet.mvc.method.annotation.ExceptionHandlerExc
 
 import com.pilot.core.model.ModelClientException;
 import com.pilot.core.session.EventTooLargeException;
-import com.pilot.core.session.NoSuchSessionException;
+import com.pilot.core.session.model.NoSuchSessionException;
 import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.server.model.ModelProfileStore;
 import com.pilot.server.skill.SkillInstallService;

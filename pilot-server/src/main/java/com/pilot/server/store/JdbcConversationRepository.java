@@ -10,7 +10,7 @@ import java.util.Objects;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
-import com.pilot.core.session.ConversationRepository;
+import com.pilot.core.session.repository.ConversationRepository;
 
 import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.ObjectMapper;

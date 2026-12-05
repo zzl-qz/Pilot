@@ -1,9 +1,11 @@
-package com.pilot.core.session;
+package com.pilot.core.session.repository;
 
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+
+import com.pilot.core.session.model.RunCheckpoint;
 
 /**
  * 运行检查点端口。

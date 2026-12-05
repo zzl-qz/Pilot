@@ -8,8 +8,8 @@ import com.pilot.core.coordination.CoordinationScopeResolver;
 import com.pilot.core.coordination.WorkspaceCoordinationEventBus;
 import com.pilot.core.coordination.WorkspaceEventLimits;
 import com.pilot.core.project.ProjectRepository;
-import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.repository.SessionRepository;
 
 /**
  * 工作区协调事件的装配：事件总线是显式注入的实例服务，进程内只有一个，随容器关闭释放订阅。

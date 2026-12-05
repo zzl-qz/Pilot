@@ -16,10 +16,10 @@ import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.session.EventTooLargeException;
-import com.pilot.core.session.NoSuchSessionException;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionRepository;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.NoSuchSessionException;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.SessionRepository;
 
 import lombok.RequiredArgsConstructor;
 

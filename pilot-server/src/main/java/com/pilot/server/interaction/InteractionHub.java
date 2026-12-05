@@ -31,8 +31,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.core.tool.runtime.QuestionBroker.PendingQuestion;
 

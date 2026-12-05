@@ -14,9 +14,9 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionRepository;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.kit.util.Checks;
 
 /**

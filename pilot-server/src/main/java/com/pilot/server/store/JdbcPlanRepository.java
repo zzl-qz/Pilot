@@ -4,7 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import com.pilot.core.plan.PlanItem;
-import com.pilot.core.session.PlanRepository;
+import com.pilot.core.session.repository.PlanRepository;
 
 import lombok.RequiredArgsConstructor;
 

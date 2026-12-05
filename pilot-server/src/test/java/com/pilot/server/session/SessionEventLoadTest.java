@@ -30,9 +30,9 @@ import org.springframework.test.context.DynamicPropertySource;
 
 import com.pilot.core.block.AssistantBlockPhase;
 import com.pilot.core.event.AssistantBlockEvent;
-import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.server.session.events.SseStreamTransport;
 
 import tools.jackson.databind.ObjectMapper;

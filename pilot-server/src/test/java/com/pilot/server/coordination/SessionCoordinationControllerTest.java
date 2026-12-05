@@ -37,7 +37,7 @@ import com.pilot.core.coordination.WorkspaceCoordinationEvent;
 import com.pilot.core.coordination.WorkspaceEventDraft;
 import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.project.InMemoryProjectRepository;
-import com.pilot.core.session.InMemorySessionRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.RunRegistry;

@@ -18,6 +18,7 @@ import com.pilot.core.block.AssistantBlockToolCall;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 class LiveOutputBlockTest {
 

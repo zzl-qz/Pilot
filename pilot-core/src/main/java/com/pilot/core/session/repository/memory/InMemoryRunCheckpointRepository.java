@@ -1,4 +1,4 @@
-package com.pilot.core.session;
+package com.pilot.core.session.repository.memory;
 
 import java.time.Duration;
 import java.time.Instant;
@@ -6,6 +6,9 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+
+import com.pilot.core.session.model.RunCheckpoint;
+import com.pilot.core.session.repository.RunCheckpointRepository;
 
 /**
  * 内存实现：用于单元测试与不落盘的运行方式。

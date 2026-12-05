@@ -65,9 +65,9 @@ import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.WorkspaceTexts;
-import com.pilot.core.session.ConversationRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.agent.AskUserTool;
 import com.pilot.core.tool.command.CommandTaskManager;
@@ -141,10 +141,10 @@ public class AgentRunService implements RunStarter {
     private final RunRegistry registry;
     private final TaskControlService taskControls;
     private final CommandTaskManager commandTasks;
-    private final com.pilot.core.session.RunRepository runRepository;
+    private final com.pilot.core.session.repository.RunRepository runRepository;
     private final ExecutorService executor;
     private final ConversationRepository conversations;
-    private final com.pilot.core.session.PlanRepository plans;
+    private final com.pilot.core.session.repository.PlanRepository plans;
     private final ConcurrentMap<String, RunHandle> runs = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, Deque<String>> inboxes = new ConcurrentHashMap<>();
     /** 等待其他会话释放工作区写锁的会话集合；任意写锁/独占锁释放后主动唤醒。 */
@@ -235,8 +235,8 @@ public class AgentRunService implements RunStarter {
     public AgentRunService(SessionService sessions, ModelClient modelClient, WorkspaceToolFactory toolFactory,
         PermissionGate permissionGate, ApprovalBroker approvals, AgentProperties properties,
         ModelSettings modelSettings, RunSnapshotService snapshots, RunRegistry registry,
-        com.pilot.core.session.RunRepository runRepository, ConversationRepository conversations,
-        com.pilot.core.session.PlanRepository plans, ObjectMapper objectMapper, PilotDataDir dataDir,
+        com.pilot.core.session.repository.RunRepository runRepository, ConversationRepository conversations,
+        com.pilot.core.session.repository.PlanRepository plans, ObjectMapper objectMapper, PilotDataDir dataDir,
         com.pilot.server.store.QueuedMessageRepository queuedMessages,
         com.pilot.server.observability.RunMetrics metrics, TaskControlService taskControls,
         CommandTaskManager commandTasks, AgentRunPreparation preparation, DeferredToolRegistry deferredTools,
@@ -429,7 +429,7 @@ public class AgentRunService implements RunStarter {
     /** 续跑：不追加用户消息，用落盘的记忆与上次检查点的模式/技能/账本组/延迟工具接着跑。 */
     @Override
     public void resume(String sessionId, String runId) {
-        com.pilot.core.session.RunCheckpoint previous =
+        com.pilot.core.session.model.RunCheckpoint previous =
             runStates == null ? null : runStates.latest(sessionId).orElse(null);
         boolean planMode = previous != null && previous.isPlanMode();
         String skill = previous == null ? null : previous.skill();
@@ -451,7 +451,7 @@ public class AgentRunService implements RunStarter {
         if (runStates == null) {
             return "act";
         }
-        return runStates.latest(sessionId).filter(com.pilot.core.session.RunCheckpoint::isPlanMode)
+        return runStates.latest(sessionId).filter(com.pilot.core.session.model.RunCheckpoint::isPlanMode)
             .map(ignored -> "plan").orElse("act");
     }
 
@@ -777,8 +777,8 @@ public class AgentRunService implements RunStarter {
                 if (runStates != null) {
                     List<String> knownDeferred = deferredTools.snapshot(sessionId);
                     runStates.begin(sessionId, runId, sessionWorkspace(sessionId).toString(),
-                        planMode ? com.pilot.core.session.RunCheckpoint.MODE_PLAN
-                            : com.pilot.core.session.RunCheckpoint.MODE_ACT,
+                        planMode ? com.pilot.core.session.model.RunCheckpoint.MODE_PLAN
+                            : com.pilot.core.session.model.RunCheckpoint.MODE_ACT,
                         skill, effectiveJournalGroup, knownDeferred == null ? List.of() : knownDeferred);
                     leaseClaimed = true;
                 }

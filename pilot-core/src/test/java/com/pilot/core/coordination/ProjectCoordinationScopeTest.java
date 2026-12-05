@@ -16,8 +16,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.project.InMemoryProjectRepository;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
 
 class ProjectCoordinationScopeTest {
 

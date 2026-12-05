@@ -13,9 +13,9 @@ import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.pilot.core.session.InMemoryRunCheckpointRepository;
-import com.pilot.core.session.RunCheckpoint;
-import com.pilot.core.session.RunCheckpointRepository;
+import com.pilot.core.session.model.RunCheckpoint;
+import com.pilot.core.session.repository.RunCheckpointRepository;
+import com.pilot.core.session.repository.memory.InMemoryRunCheckpointRepository;
 
 /**
  * 租约语义必须由真实 SQL 验证：条件更新写错一个字，就会出现两个实例同时推进。

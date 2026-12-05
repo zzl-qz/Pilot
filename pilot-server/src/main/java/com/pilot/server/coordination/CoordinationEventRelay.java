@@ -12,9 +12,9 @@ import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.SessionEvent;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionActivityListener;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.SessionRepository;
 
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;

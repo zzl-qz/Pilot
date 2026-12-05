@@ -25,8 +25,8 @@ import com.pilot.core.coordination.CoordinationRefusedException;
 import com.pilot.core.coordination.CoordinationRequest;
 import com.pilot.core.coordination.CoordinationSnapshot;
 import com.pilot.core.coordination.SessionCoordinationService;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.server.multi.WorkspaceOverviewService;
 
 import lombok.RequiredArgsConstructor;

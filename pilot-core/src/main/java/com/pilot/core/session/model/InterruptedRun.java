@@ -1,4 +1,4 @@
-package com.pilot.core.session;
+package com.pilot.core.session.model;
 
 /**
  * 进程重启时被判定为中断的运行记录。

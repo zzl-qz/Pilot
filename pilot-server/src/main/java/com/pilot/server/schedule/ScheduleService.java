@@ -19,8 +19,8 @@ import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.util.WireEnum;
 import com.pilot.kit.util.Checks;

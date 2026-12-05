@@ -10,8 +10,8 @@ import org.springframework.context.annotation.Configuration;
 
 import com.pilot.core.session.EventStreamLimits;
 import com.pilot.core.session.PreviewLimits;
-import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.repository.SessionRepository;
 
 @Configuration(proxyBeanMethods = false)
 @EnableConfigurationProperties(SessionConfiguration.EventStreamProperties.class)

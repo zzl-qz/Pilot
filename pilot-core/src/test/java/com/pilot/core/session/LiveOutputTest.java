@@ -19,6 +19,7 @@ import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.AssistantBlockPreview;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCancelled;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.kit.test.FixedClock;
 
 class LiveOutputTest {

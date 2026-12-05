@@ -13,8 +13,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.browser.BrowserEvidenceRecord;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.run.TaskControlService;

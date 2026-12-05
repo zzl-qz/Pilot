@@ -1,4 +1,4 @@
-package com.pilot.core.session;
+package com.pilot.core.session.repository;
 
 import java.time.Instant;
 import java.util.List;
@@ -8,6 +8,9 @@ import java.util.function.Supplier;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.session.model.NoSuchSessionException;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
 
 /**
  * 会话存储端口。只负责数据读写，不处理订阅推送（那属于 {@link SessionService}）。

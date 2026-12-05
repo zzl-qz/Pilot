@@ -18,7 +18,7 @@ import com.pilot.core.event.RunCompleted;
 import com.pilot.core.message.Message;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.SessionStatus;
 
 import tools.jackson.databind.json.JsonMapper;
 

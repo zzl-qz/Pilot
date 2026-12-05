@@ -14,9 +14,9 @@ import org.springframework.stereotype.Service;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.model.RequestTotals.Summary;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.SessionRepository;
 
 import lombok.RequiredArgsConstructor;
 

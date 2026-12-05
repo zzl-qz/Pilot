@@ -24,9 +24,9 @@ import com.pilot.core.coordination.WorkspaceEventDraft;
 import com.pilot.core.coordination.WorkspaceEventPublisher;
 import com.pilot.core.coordination.WorkspaceEventType;
 import com.pilot.core.project.InMemoryProjectRepository;
-import com.pilot.core.session.InMemorySessionRepository;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.ObjectMapper;

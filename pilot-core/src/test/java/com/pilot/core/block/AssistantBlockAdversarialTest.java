@@ -28,10 +28,10 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.session.EventStreamLimits;
-import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.session.LiveOutput;
 import com.pilot.core.session.PreviewLimits;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 /**
  * {@code pilot-core} 助手消息块对抗性测试：

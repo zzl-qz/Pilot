@@ -12,7 +12,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.core.util.Sha256;
 import com.pilot.server.attachment.AttachmentLimits;
 import com.pilot.server.project.ProjectController;

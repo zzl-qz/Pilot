@@ -8,8 +8,8 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
 
-import com.pilot.core.session.InterruptedRun;
-import com.pilot.core.session.RunRepository;
+import com.pilot.core.session.model.InterruptedRun;
+import com.pilot.core.session.repository.RunRepository;
 
 import lombok.RequiredArgsConstructor;
 

@@ -28,7 +28,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.project.InMemoryProjectRepository;
-import com.pilot.core.session.InMemorySessionRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 /**
  * 协调协议的并发与权限边界：同一位置只有一个占用方，接受/拒绝/撤掉只由该做的会话执行，

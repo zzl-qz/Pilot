@@ -20,9 +20,9 @@ import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
-import com.pilot.core.session.InMemoryRunCheckpointRepository;
-import com.pilot.core.session.RunCheckpoint;
-import com.pilot.core.session.RunCheckpointRepository;
+import com.pilot.core.session.model.RunCheckpoint;
+import com.pilot.core.session.repository.RunCheckpointRepository;
+import com.pilot.core.session.repository.memory.InMemoryRunCheckpointRepository;
 import com.pilot.server.store.StorageHealthService;
 
 class RunStateTrackerTest {

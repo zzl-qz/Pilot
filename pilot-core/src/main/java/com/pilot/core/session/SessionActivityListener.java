@@ -1,5 +1,7 @@
 package com.pilot.core.session;
 
+import com.pilot.core.session.model.Session;
+
 /**
  * 会话开停通知端口：会话服务只负责在生命周期节点上通知，怎么记录或推送由上层决定。
  *

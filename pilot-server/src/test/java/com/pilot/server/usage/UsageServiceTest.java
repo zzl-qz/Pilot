@@ -12,8 +12,8 @@ import org.junit.jupiter.api.Test;
 
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunUsageUpdated;
-import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 /** 用量聚合的关键语义：run.usage 是累计快照，每 run 只取末值，跨 run / 跨会话求和。 */
 class UsageServiceTest {

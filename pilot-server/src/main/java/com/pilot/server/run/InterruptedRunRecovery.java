@@ -14,12 +14,12 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunFailureCode;
-import com.pilot.core.session.InterruptedRun;
-import com.pilot.core.session.RunCheckpoint;
-import com.pilot.core.session.RunRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.InterruptedRun;
+import com.pilot.core.session.model.RunCheckpoint;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.RunRepository;
 
 import lombok.extern.slf4j.Slf4j;
 

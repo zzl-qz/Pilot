@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 
 import com.pilot.core.event.AssistantBlockPreview;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 @EnabledIfSystemProperty(named = "pilot.events.benchmark", matches = "true")
 class PreviewBenchmarkTest {

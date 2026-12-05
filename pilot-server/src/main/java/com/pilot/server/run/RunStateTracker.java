@@ -1,6 +1,6 @@
 package com.pilot.server.run;
 
-import static com.pilot.core.session.RunCheckpoint.DEFAULT_LEASE;
+import static com.pilot.core.session.model.RunCheckpoint.DEFAULT_LEASE;
 
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,8 +27,8 @@ import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
-import com.pilot.core.session.RunCheckpoint;
-import com.pilot.core.session.RunCheckpointRepository;
+import com.pilot.core.session.model.RunCheckpoint;
+import com.pilot.core.session.repository.RunCheckpointRepository;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
 import com.pilot.server.store.DataMaintenance;

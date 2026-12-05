@@ -9,8 +9,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 
-import com.pilot.core.session.RunCheckpoint;
-import com.pilot.core.session.RunCheckpointRepository;
+import com.pilot.core.session.model.RunCheckpoint;
+import com.pilot.core.session.repository.RunCheckpointRepository;
 
 import lombok.RequiredArgsConstructor;
 

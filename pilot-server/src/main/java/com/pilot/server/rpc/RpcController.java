@@ -19,8 +19,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.schema.TsEmitter;
 import com.pilot.kit.util.Checks;

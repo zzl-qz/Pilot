@@ -11,9 +11,9 @@ import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 import com.pilot.core.session.EventStreamLimits;
-import com.pilot.core.session.InMemorySessionRepository;
 import com.pilot.core.session.PreviewLimits;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 
 class SessionConfigurationTest {
     private final ApplicationContextRunner runner =

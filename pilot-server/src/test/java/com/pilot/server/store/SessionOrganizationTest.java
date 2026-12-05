@@ -13,11 +13,11 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
-import com.pilot.core.session.InMemorySessionRepository;
-import com.pilot.core.session.Session;
-import com.pilot.core.session.SessionRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.SessionTitles;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.kit.test.FixedClock;
 
 import tools.jackson.databind.json.JsonMapper;

@@ -12,7 +12,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.project.InMemoryProjectRepository;
-import com.pilot.core.session.InMemorySessionRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.run.RunRegistry;
 

@@ -14,12 +14,12 @@ import org.springframework.boot.DefaultApplicationArguments;
 import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailed;
-import com.pilot.core.session.InterruptedRun;
-import com.pilot.core.session.Run;
-import com.pilot.core.session.RunRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.InterruptedRun;
+import com.pilot.core.session.model.Run;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
+import com.pilot.core.session.repository.RunRepository;
 
 class InterruptedRunRecoveryTest {
 

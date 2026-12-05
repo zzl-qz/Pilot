@@ -28,8 +28,8 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.api.ApiCheck;
 import com.pilot.server.config.AgentProperties;

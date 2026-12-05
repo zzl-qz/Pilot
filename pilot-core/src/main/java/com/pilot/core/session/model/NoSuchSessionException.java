@@ -1,4 +1,4 @@
-package com.pilot.core.session;
+package com.pilot.core.session.model;
 
 import com.pilot.kit.wire.ApiStatus;
 

@@ -13,8 +13,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.project.InMemoryProjectRepository;
-import com.pilot.core.session.InMemorySessionRepository;
-import com.pilot.core.session.SessionRepository;
+import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.core.session.repository.memory.InMemorySessionRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.run.RunRegistry;
 

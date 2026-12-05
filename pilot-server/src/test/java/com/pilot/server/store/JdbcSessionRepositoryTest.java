@@ -28,11 +28,11 @@ import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.session.EventTooLargeException;
-import com.pilot.core.session.NoSuchSessionException;
-import com.pilot.core.session.RunCheckpoint;
-import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.session.SessionStatus;
+import com.pilot.core.session.model.NoSuchSessionException;
+import com.pilot.core.session.model.RunCheckpoint;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.session.model.SessionStatus;
 
 import tools.jackson.databind.json.JsonMapper;
 
