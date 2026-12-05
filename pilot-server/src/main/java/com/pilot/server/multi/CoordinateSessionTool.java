@@ -5,7 +5,6 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.Deque;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -24,9 +23,10 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code coordinate_session}：跨会话轻量协同、路径认领与有限轮协商工具（全程非阻塞，防死锁与防无限对话）。
@@ -39,7 +39,22 @@ import com.pilot.core.tool.ToolSchemas;
  *       避免两个 LLM 互相 ping-pong 烧 Token。</li>
  * </ul>
  */
-public final class CoordinateSessionTool implements Tool {
+@ToolMeta(name = ToolNames.COORDINATE_SESSION, readOnly = true)
+public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool.Args> {
+    public record Args(
+        @Param(desc = "操作类型：overview 查看并发态势 | claim 认领文件/目录 | release 释放占用 | notify 提醒/协商其他会话 | respond 回应协作请求",
+            enumValues = {
+                "overview", "claim", "release", "notify", "respond"}) String action,
+        @Param(desc = "claim/release 时指定的工作区相对或绝对路径（例如 src/auth 或 src/auth/Login.java）", required = false) String path,
+        @Param(desc = "claim 时的占用粒度（默认自动按路径是否目录判定）", required = false, enumValues = {"file", "directory"}) String kind,
+        @Param(desc = "release 时可按占用 ID 精准释放", required = false) String claim_id,
+        @Param(desc = "notify 时目标并发会话的 sessionId", required = false) String target_session_id,
+        @Param(desc = "respond 时要回应的协作请求 ID", required = false) String request_id,
+        @Param(desc = "respond 时的决策：accept 同意配合 / decline 暂不让出", required = false,
+            enumValues = {"accept", "decline"}) String decision,
+        @Param(desc = "notify 或 respond 时附带的简短协作说明", required = false) String message){
+    }
+
     /** 任意一对会话在窗口内允许的最大自动提醒/协商次数。 */
     public static final int MAX_PAIR_NEGOTIATIONS = 3;
     private static final Duration NEGOTIATION_WINDOW = Duration.ofMinutes(5);
@@ -95,6 +110,7 @@ public final class CoordinateSessionTool implements Tool {
     public CoordinateSessionTool(SessionCoordinationService coordination, WorkspaceOverviewService overview,
         SessionService sessions, Path workspaceRoot, String sessionId, PeerNotifier notifier,
         NegotiationGuard negotiationGuard) {
+        super(Args.class);
         this.coordination = Objects.requireNonNull(coordination, "coordination must not be null");
         this.overview = overview;
         this.sessions = sessions;
@@ -106,52 +122,18 @@ public final class CoordinateSessionTool implements Tool {
     }
 
     @Override
-    public String name() {
-        return ToolNames.COORDINATE_SESSION;
-    }
-
-    @Override
     public String description() {
         return PROMPTS.render("tools/coordinate_session", Map.of()).strip();
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("action",
-            Map.of("type", "string", "enum", List.of("overview", "claim", "release", "notify", "respond"),
-                "description",
-                "操作类型：overview 查看并发态势 | claim 认领文件/目录 | release 释放占用 | notify 提醒/协商其他会话 | respond 回应协作请求"));
-        props.put("path", ToolSchemas.string("claim/release 时指定的工作区相对或绝对路径（例如 src/auth 或 src/auth/Login.java）"));
-        props.put("kind", Map.of("type", "string", "enum", List.of("file", "directory"), "description",
-            "claim 时的占用粒度（默认自动按路径是否目录判定）"));
-        props.put("claim_id", ToolSchemas.string("release 时可按占用 ID 精准释放"));
-        props.put("target_session_id", ToolSchemas.string("notify 时目标并发会话的 sessionId"));
-        props.put("request_id", ToolSchemas.string("respond 时要回应的协作请求 ID"));
-        props.put("decision", Map.of("type", "string", "enum", List.of("accept", "decline"), "description",
-            "respond 时的决策：accept 同意配合 / decline 暂不让出"));
-        props.put("message", ToolSchemas.string("notify 或 respond 时附带的简短协作说明（写清接口/文件路径与建议方案）"));
-        return ToolSchemas.object(props, List.of("action"));
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public boolean parallelSafe() {
-        return false;
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
-        String action = args == null ? "" : SubagentSupport.text(args.get("action")).toLowerCase(Locale.ROOT);
+    public ToolResult executeResult(Args args) {
+        String action = args == null || args.action() == null ? "" : args.action().toLowerCase(Locale.ROOT);
         if (action.isEmpty()) {
             return ToolResult.text("ERROR: action 不能为空（可选：overview / claim / release / notify / respond）");
         }
@@ -227,13 +209,13 @@ public final class CoordinateSessionTool implements Tool {
         return out.toString().strip();
     }
 
-    private String handleClaim(Map<String, Object> args) {
-        String rawPath = SubagentSupport.text(args.get("path"));
+    private String handleClaim(Args args) {
+        String rawPath = args == null || args.path() == null ? "" : args.path();
         if (rawPath.isEmpty()) {
             return "ERROR: claim 必须指定 path";
         }
         Path resolved = resolveTargetPath(rawPath);
-        String rawKind = SubagentSupport.text(args.get("kind")).toLowerCase(Locale.ROOT);
+        String rawKind = args == null || args.kind() == null ? "" : args.kind().toLowerCase(Locale.ROOT);
         CoordinationClaimKind kind =
             "directory".equals(rawKind) || rawPath.endsWith("/") || java.nio.file.Files.isDirectory(resolved)
                 ? CoordinationClaimKind.DIRECTORY : CoordinationClaimKind.FILE;
@@ -242,9 +224,9 @@ public final class CoordinateSessionTool implements Tool {
             + "，运行结束后自动释放）。";
     }
 
-    private String handleRelease(Map<String, Object> args) {
-        String claimId = SubagentSupport.text(args.get("claim_id"));
-        String rawPath = SubagentSupport.text(args.get("path"));
+    private String handleRelease(Args args) {
+        String claimId = args == null || args.claim_id() == null ? "" : args.claim_id();
+        String rawPath = args == null || args.path() == null ? "" : args.path();
         List<String> released;
         if (!claimId.isEmpty()) {
             CoordinationClaim done = coordination.release(sessionId, claimId);
@@ -272,9 +254,9 @@ public final class CoordinateSessionTool implements Tool {
         return "已释放路径占用：" + display + "（并已提醒等待中的并发会话）。";
     }
 
-    private String handleNotify(Map<String, Object> args) {
-        String targetId = SubagentSupport.text(args.get("target_session_id"));
-        String message = SubagentSupport.text(args.get("message"));
+    private String handleNotify(Args args) {
+        String targetId = args == null || args.target_session_id() == null ? "" : args.target_session_id();
+        String message = args == null || args.message() == null ? "" : args.message();
         if (targetId.isEmpty() || message.isEmpty()) {
             return "ERROR: notify 必须同时提供 target_session_id 与 message";
         }
@@ -301,10 +283,10 @@ public final class CoordinateSessionTool implements Tool {
             + (deliveredLive ? "对方正在运行，已实时注入其下一步上下文" : "对方当前空闲，已写入共享协作看板") + "）。请继续推进无冲突的工作，不要阻塞死等。";
     }
 
-    private String handleRespond(Map<String, Object> args) {
-        String requestId = SubagentSupport.text(args.get("request_id"));
-        String decision = SubagentSupport.text(args.get("decision")).toLowerCase(Locale.ROOT);
-        String reply = SubagentSupport.text(args.get("message"));
+    private String handleRespond(Args args) {
+        String requestId = args == null || args.request_id() == null ? "" : args.request_id();
+        String decision = args == null || args.decision() == null ? "" : args.decision().toLowerCase(Locale.ROOT);
+        String reply = args == null || args.message() == null ? "" : args.message();
         if (requestId.isEmpty() || (!"accept".equals(decision) && !"decline".equals(decision))) {
             return "ERROR: respond 必须提供 request_id 与 decision（accept 或 decline）";
         }
