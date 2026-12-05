@@ -16,6 +16,7 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunCancelled;
 import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
@@ -31,6 +32,9 @@ import com.pilot.server.store.SqliteStore;
 /** 结束事件是事实来源；这里只持久化用户的阅读/处理标记。 */
 @Component
 public class ResultInboxRepository {
+    private static final Set<String> RUN_END_TYPES = Set.of(EventType.RUN_COMPLETED.wireName(),
+        EventType.RUN_FAILED.wireName(), EventType.RUN_ENDED.wireName(), EventType.RUN_CANCELLED.wireName());
+
     private final SqliteStore store;
     private final EventCodec codec;
     private final SessionService sessions;
@@ -68,9 +72,7 @@ public class ResultInboxRepository {
             sessions.list().stream().filter(s -> !s.isSide())
                 .sorted(Comparator.comparing(Session::createdAt).thenComparing(Session::id)).forEach(s -> {
                     Map<String, EventEnvelope> byRun = new HashMap<>();
-                    sessions.events(s.id()).stream()
-                        .filter(
-                            e -> Set.of("run.completed", "run.failed", "run.ended", "run.cancelled").contains(e.type()))
+                    sessions.events(s.id()).stream().filter(e -> RUN_END_TYPES.contains(e.type()))
                         .forEach(e -> byRun.put(e.runId(), e));
                     byRun.forEach(latest::putIfAbsent);
                 });
@@ -118,8 +120,7 @@ public class ResultInboxRepository {
                     continue;
                 }
                 for (EventEnvelope event : sessions.events(session.id())) {
-                    if (ids.contains(event.runId())
-                        && Set.of("run.completed", "run.failed", "run.ended", "run.cancelled").contains(event.type())) {
+                    if (ids.contains(event.runId()) && RUN_END_TYPES.contains(event.type())) {
                         latest.put(event.runId(), event);
                     }
                 }

@@ -25,6 +25,7 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.model.ReasoningEnvelope;
+import com.pilot.core.tool.ToolResults;
 
 /**
  * 助手消息块装配器（唯一真源）：在生成侧把推理、正文、工具调用与重试/截断续写边界
@@ -296,7 +297,7 @@ public final class AssistantBlockAssembler {
             return;
         }
         String summary = completed.resultSummary() == null ? "" : completed.resultSummary();
-        String status = summary.startsWith("ERROR") ? "error" : "ok";
+        String status = ToolResults.isError(summary) ? "error" : "ok";
         String meta = completed.latencyMs() + " ms";
         open.toolCall = open.toolCall.completed(status, summary, meta);
         open.revision++;

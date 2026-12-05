@@ -10,6 +10,7 @@ import java.util.List;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunRetrying;
 import com.pilot.core.session.SessionService;
@@ -100,11 +101,12 @@ public class DiagnosticsExportService {
         for (EventEnvelope event : events) {
             if (event.payload() instanceof RunFailed failed) {
                 matches.add(new FailedRequest(event.sequence(), event.timestamp(), Redaction.text(event.runId()),
-                    "run.failed", Redaction.text(failed.code()), Redaction.text(failed.message()), null, null));
+                    EventType.RUN_FAILED.wireName(), Redaction.text(failed.code()), Redaction.text(failed.message()),
+                    null, null));
             } else if (event.payload() instanceof RunRetrying retrying) {
                 matches.add(new FailedRequest(event.sequence(), event.timestamp(), Redaction.text(event.runId()),
-                    "run.retrying", "RETRYING", Redaction.text(retrying.reason()), retrying.attempt(),
-                    retrying.delayMs()));
+                    EventType.RUN_RETRYING.wireName(), "RETRYING", Redaction.text(retrying.reason()),
+                    retrying.attempt(), retrying.delayMs()));
             }
         }
         if (matches.size() <= MAX_FAILED_REQUESTS) {

@@ -20,6 +20,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.session.SessionService;
@@ -30,7 +31,10 @@ import com.pilot.server.store.SqliteStore;
 /** FTS5 trigram 覆盖中文子串；不足三个字符用字面量扫描，结果支持按块 ID 与事件序号双锚点定位。 */
 @Service
 public class MessageLibrary {
-    private static final Set<String> BOOKMARKABLE_TYPES = Set.of("run.started", "run.steered", "assistant.block");
+    private static final Set<String> RUN_START_TYPES =
+        Set.of(EventType.RUN_STARTED.wireName(), EventType.RUN_STEERED.wireName());
+    private static final Set<String> BOOKMARKABLE_TYPES = Set.of(EventType.RUN_STARTED.wireName(),
+        EventType.RUN_STEERED.wireName(), EventType.ASSISTANT_BLOCK.wireName());
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record Bookmark(long sequence, String title, String preview, String blockId) {
@@ -225,7 +229,7 @@ public class MessageLibrary {
         Set<Long> winningBlockSequences, MemoryQuery query, List<Hit> out) {
         long anchor = 0;
         for (var e : events) {
-            if (Set.of("run.started", "run.steered").contains(e.type())) {
+            if (RUN_START_TYPES.contains(e.type())) {
                 anchor = e.sequence();
             }
             if (!isSearchableEvent(e, winningBlockSequences)) {
@@ -246,7 +250,7 @@ public class MessageLibrary {
     }
 
     private static boolean isSearchableEvent(EventEnvelope e, Set<Long> winningBlockSequences) {
-        if (Set.of("run.started", "run.steered").contains(e.type())) {
+        if (RUN_START_TYPES.contains(e.type())) {
             return true;
         }
         return e.payload() instanceof AssistantBlockEvent && winningBlockSequences.contains(e.sequence());
@@ -322,7 +326,7 @@ public class MessageLibrary {
     }
 
     private static boolean isAssistantEvent(String type) {
-        return "assistant.block".equals(type);
+        return EventType.ASSISTANT_BLOCK.wireName().equals(type);
     }
 
     private static String text(EventEnvelope e) {

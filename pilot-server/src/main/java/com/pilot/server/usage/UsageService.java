@@ -12,6 +12,7 @@ import java.util.Map;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.model.RequestTotals.Summary;
 import com.pilot.core.session.SessionService;
@@ -61,7 +62,7 @@ public class UsageService {
     public UsageReport report(int days) {
         int window = Math.max(1, Math.min(90, days));
         Instant since = Instant.now().minusSeconds((long)window * 24 * 3600);
-        List<EventEnvelope> events = repository.eventsOfType("run.usage", since);
+        List<EventEnvelope> events = repository.eventsOfType(EventType.RUN_USAGE_UPDATED.wireName(), since);
 
         // 每 run 取最后一条快照（事件升序读入，覆盖即末值）
         Map<String, EventEnvelope> lastByRun = new LinkedHashMap<>();

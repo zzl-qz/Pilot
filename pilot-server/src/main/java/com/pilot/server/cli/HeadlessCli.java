@@ -26,6 +26,7 @@ import java.util.regex.Pattern;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.event.AssistantBlockEvent;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
@@ -84,6 +85,7 @@ public final class HeadlessCli {
     public static final int EXIT_BLOCKED = 3;
     public static final int EXIT_INTERRUPTED = 130;
 
+    private static final String RUN_RESULT_EVENT = "run.result";
     private static final int MAX_STDIN_BYTES = 1024 * 1024;
     private static final int MAX_RULES_CHARS = 32_000;
     private static final int DEFAULT_MAX_STEPS = 40;
@@ -188,7 +190,7 @@ public final class HeadlessCli {
 
         if (options.outputFormat() == OutputFormat.STREAM_JSON) {
             writeJsonLine(out, mapper,
-                Map.of("type", "run.started", "timestamp", Instant.now().toString(), "workspace",
+                Map.of("type", EventType.RUN_STARTED.wireName(), "timestamp", Instant.now().toString(), "workspace",
                     options.workspace().toString(), "model", options.model() == null ? "" : options.model(),
                     "permissionMode", options.permissionMode().name()));
         }
@@ -254,7 +256,7 @@ public final class HeadlessCli {
             case STREAM_JSON -> {
                 Map<String, Object> payload = buildResultPayload(options, result, ok, exitCode, effectiveFailure,
                     effectiveError, structuredOutput, latestUsage.get(), durationMs);
-                payload.put("type", "run.result");
+                payload.put("type", RUN_RESULT_EVENT);
                 writeJsonLine(out, mapper, payload);
             }
         }
@@ -335,7 +337,7 @@ public final class HeadlessCli {
         }
         Map<String, Object> payload = new LinkedHashMap<>();
         if (options.outputFormat() == OutputFormat.STREAM_JSON) {
-            payload.put("type", "run.result");
+            payload.put("type", RUN_RESULT_EVENT);
         }
         payload.put("ok", false);
         payload.put("exitCode", EXIT_ERROR);

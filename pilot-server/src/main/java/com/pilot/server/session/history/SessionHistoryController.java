@@ -28,6 +28,7 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.event.AssistantBlockEvent;
 import com.pilot.core.event.EventEnvelope;
+import com.pilot.core.event.EventType;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.session.EventStreamLimits;
 import com.pilot.core.session.EventSubscription;
@@ -51,9 +52,9 @@ public class SessionHistoryController {
     private static final int MAX_TURN_ALIGN_EXTRA = 120;
     private static final int MAX_MIN_TURNS_EVENTS = 320;
     private static final int MAX_EMBEDDED_RUN_CHANGES = 20;
-    private static final Set<String> TURN_BOUNDARY_TYPES = Set.of("run.started", "user.message");
-    private static final Set<String> RUN_END_TYPES =
-        Set.of("run.completed", "run.ended", "run.failed", "run.cancelled");
+    private static final Set<String> TURN_BOUNDARY_TYPES = Set.of(EventType.RUN_STARTED.wireName(), "user.message");
+    private static final Set<String> RUN_END_TYPES = Set.of(EventType.RUN_COMPLETED.wireName(),
+        EventType.RUN_ENDED.wireName(), EventType.RUN_FAILED.wireName(), EventType.RUN_CANCELLED.wireName());
 
     private final SessionService sessions;
     private final ObjectMapper objectMapper;
