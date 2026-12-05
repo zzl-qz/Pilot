@@ -121,6 +121,8 @@ flowchart TD
 
 这三类约束由 `PackageDependencyTest` 机器校验：包级无环、包章程齐全、子包只允许向下依赖。新增包时三件事必须一起做——写 `package-info`、确认依赖方向、跑该测试。
 
+这些拆分背后的取舍见 [结构重构决策记录](ARCHITECTURE_DECISIONS.md)。
+
 ### 按业务问题看功能模块
 
 | 功能模块 | 它在解决什么问题 | 当前主要机制 | 重要边界 |
