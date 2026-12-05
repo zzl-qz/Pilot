@@ -5,16 +5,15 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 import tools.jackson.databind.JsonNode;
 
@@ -24,7 +23,16 @@ import tools.jackson.databind.JsonNode;
  * <p>本机缺少对应语言服务器时给出明确缺失提示并建议回退到 {@code code_symbol} / {@code search_text} / {@code code_diagnostics}，
  * 不会静默失败。
  */
-public final class LspTool implements Tool.ParallelReadOnly {
+@ToolMeta(name = LspTool.NAME, parallelSafe = true)
+public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
+    public record Args(@Param(desc = "要执行的 LSP 语义动作", enumValues = {
+        "definition", "references", "hover", "document_symbols", "diagnostics", "status"}) String action,
+        @Param(desc = "工作区内目标源文件的相对路径（除 status 外必填）", required = false) String path,
+        @Param(desc = "目标位置行号（1-based；definition/references/hover 必填）", required = false, min = 1) Integer line,
+        @Param(desc = "目标位置列号（1-based；definition/references/hover 必填）", required = false, min = 1) Integer character,
+        @Param(desc = "references 是否包含符号声明本身，默认 true", required = false) Boolean includeDeclaration){
+    }
+
     public static final String NAME = "lsp";
     private static final int MAX_RESULTS = 60;
 
@@ -32,13 +40,9 @@ public final class LspTool implements Tool.ParallelReadOnly {
     private final LspManager manager;
 
     public LspTool(PathValidator paths, LspManager manager) {
+        super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.manager = Objects.requireNonNull(manager, "manager must not be null");
-    }
-
-    @Override
-    public String name() {
-        return NAME;
     }
 
     @Override
@@ -49,25 +53,8 @@ public final class LspTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("action",
-            Map.of("type", "string", "enum",
-                List.of("definition", "references", "hover", "document_symbols", "diagnostics", "status"),
-                "description", "要执行的 LSP 语义动作"));
-        props.put("path", ToolSchemas.string("工作区内目标源文件的相对路径（除 status 外必填）"));
-        props.put("line",
-            Map.of("type", "integer", "minimum", 1, "description", "目标位置行号（1-based；definition/references/hover 必填）"));
-        props.put("character",
-            Map.of("type", "integer", "minimum", 1, "description", "目标位置列号（1-based；definition/references/hover 必填）"));
-        props.put("includeDeclaration",
-            Map.of("type", "boolean", "default", true, "description", "references 是否包含符号声明本身，默认 true"));
-        return ToolSchemas.object(props, List.of("action"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String action = ToolSupport.stringArg(args, "action");
+    public String execute(Args args) {
+        String action = args == null ? null : args.action();
         if (action == null || action.isBlank()) {
             return "ERROR: 缺少参数 action（支持 definition / references / hover / document_symbols / diagnostics / status）";
         }
@@ -75,7 +62,7 @@ public final class LspTool implements Tool.ParallelReadOnly {
         if ("status".equals(normalized)) {
             return formatStatus();
         }
-        String rawPath = ToolSupport.stringArg(args, "path");
+        String rawPath = args == null ? null : args.path();
         if (rawPath == null || rawPath.isBlank()) {
             return "ERROR: " + normalized + " 需要提供工作区内的文件 path";
         }
@@ -103,7 +90,8 @@ public final class LspTool implements Tool.ParallelReadOnly {
                 }
                 case "references" -> {
                     int[] pos = requirePosition(args);
-                    boolean includeDecl = !Boolean.FALSE.equals(args == null ? null : args.get("includeDeclaration"));
+                    boolean includeDecl =
+                        args == null || args.includeDeclaration() == null || args.includeDeclaration();
                     yield formatLocations("引用位置",
                         client.references(file, spec.languageId(), pos[0], pos[1], includeDecl));
                 }
@@ -133,28 +121,13 @@ public final class LspTool implements Tool.ParallelReadOnly {
         return out.toString();
     }
 
-    private static int[] requirePosition(Map<String, Object> args) {
-        int line = intArg(args, "line");
-        int character = intArg(args, "character");
+    private static int[] requirePosition(Args args) {
+        int line = args == null || args.line() == null ? -1 : args.line();
+        int character = args == null || args.character() == null ? -1 : args.character();
         if (line < 1 || character < 1) {
-            throw new IllegalArgumentException("line 与 character 必须为 >= 1 的整数（1-based）");
+            throw new IllegalArgumentException("line 与 character 必须是 >= 1 的整数（1-based）");
         }
         return new int[] {line - 1, character - 1};
-    }
-
-    private static int intArg(Map<String, Object> args, String key) {
-        if (args == null || args.get(key) == null) {
-            return -1;
-        }
-        Object raw = args.get(key);
-        if (raw instanceof Number number) {
-            return number.intValue();
-        }
-        try {
-            return Integer.parseInt(raw.toString().strip());
-        } catch (NumberFormatException e) {
-            return -1;
-        }
     }
 
     private String formatLocations(String title, JsonNode result) {
