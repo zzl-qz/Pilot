@@ -25,25 +25,6 @@ public final class ToolSupport {
         return text.isEmpty() ? null : text;
     }
 
-    /** 取整数参数并裁剪到 {@code [min, max]}；缺失或无法解析时返回 {@code fallback}。 */
-    public static int clampedIntArg(Map<String, Object> args, String name, int fallback, int min, int max) {
-        Object raw = args == null ? null : args.get(name);
-        if (raw == null) {
-            return fallback;
-        }
-        long parsed;
-        if (raw instanceof Number number) {
-            parsed = number.longValue();
-        } else {
-            try {
-                parsed = Long.parseLong(raw.toString().strip());
-            } catch (NumberFormatException e) {
-                return fallback;
-            }
-        }
-        return (int)Math.max(min, Math.min(max, parsed));
-    }
-
     /** 解析单文件工具用于记录改动的工作区路径。 */
     public static String changedWorkspacePath(PathValidator paths, ToolCall call) {
         String rawPath = ToolSupport.stringArg(call == null ? null : call.args(), "path");

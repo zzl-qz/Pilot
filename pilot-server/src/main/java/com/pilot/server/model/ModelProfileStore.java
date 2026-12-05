@@ -11,6 +11,7 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 import com.pilot.kit.wire.ApiStatus;
 import com.pilot.server.config.EndpointSecurity;
 import com.pilot.server.store.SettingsStore;
@@ -70,7 +71,7 @@ public class ModelProfileStore {
         String apiKey = resolveCreateKey(request);
         Long context = positiveLong(request.contextTokens());
         Integer output = positiveInt(request.maxOutputTokens());
-        String child = Texts.clean(request.childModel());
+        String child = Copies.trimmed(request.childModel());
 
         String id = "prof_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12);
         StoredProfile created = new StoredProfile(id, name, endpoint, model, apiKey, context, output, child);
@@ -161,8 +162,8 @@ public class ModelProfileStore {
             return Optional.empty();
         }
         StoredProfile target = profiles.get(index);
-        if (current != null && target.endpoint().equals(Texts.clean(current.endpoint()))
-            && target.model().equals(Texts.clean(current.model()))) {
+        if (current != null && target.endpoint().equals(Copies.trimmed(current.endpoint()))
+            && target.model().equals(Copies.trimmed(current.model()))) {
             return Optional.empty();
         }
         return Optional.of(new FallbackTarget(target.id(), target.name(), toSnapshot(target)));
@@ -189,8 +190,8 @@ public class ModelProfileStore {
         }
         for (StoredProfile profile : profiles) {
             if (profile.id().equals(activeProfileId)) {
-                boolean matches = profile.endpoint().equals(Texts.clean(current.endpoint()))
-                    && profile.model().equals(Texts.clean(current.model()));
+                boolean matches = profile.endpoint().equals(Copies.trimmed(current.endpoint()))
+                    && profile.model().equals(Copies.trimmed(current.model()));
                 return matches ? profile.id() : "";
             }
         }
@@ -246,7 +247,7 @@ public class ModelProfileStore {
                         profiles.add(new StoredProfile(item.id().strip(), item.name().strip(), item.endpoint().strip(),
                             item.model().strip(), item.apiKey() == null ? "" : item.apiKey(),
                             positiveLong(item.contextTokens()), positiveInt(item.maxOutputTokens()),
-                            Texts.clean(item.childModel())));
+                            Copies.trimmed(item.childModel())));
                     }
                 }
             }

@@ -5,7 +5,6 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
-import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.json.JsonMapper;
@@ -29,22 +28,6 @@ public final class Jsons {
 
     public static String toJson(Object value) {
         return SHARED.writeValueAsString(value);
-    }
-
-    public static String toPrettyJson(Object value) {
-        return SHARED.writerWithDefaultPrettyPrinter().writeValueAsString(value);
-    }
-
-    public static <T> T fromJson(String json, Class<T> type) {
-        return SHARED.readValue(json, type);
-    }
-
-    public static <T> T fromJson(String json, TypeReference<T> type) {
-        return SHARED.readValue(json, type);
-    }
-
-    public static <T> T fromJson(byte[] bytes, Class<T> type) {
-        return SHARED.readValue(bytes, type);
     }
 
     public static JsonNode readTree(String json) {

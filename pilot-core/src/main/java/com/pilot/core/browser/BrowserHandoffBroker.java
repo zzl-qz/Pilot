@@ -13,8 +13,8 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.function.Consumer;
 
 import com.pilot.core.util.ListenerList;
-import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 /**
  * 浏览器接管等待协议：当智能体遇到登录、MFA、验证码或支付门控时挂起并等待用户完成，
@@ -28,20 +28,20 @@ public final class BrowserHandoffBroker {
     public record PendingHandoff(String handoffId, String sessionId, String browserSessionId, String agentId,
         String kind, String reason, String url, Instant requestedAt, Instant expiresAt) {
         public PendingHandoff {
-            handoffId = Texts.clean(handoffId);
-            sessionId = Texts.clean(sessionId);
-            browserSessionId = Texts.clean(browserSessionId);
-            agentId = Texts.clean(agentId);
-            kind = Texts.cleanOr(kind, "manual");
-            reason = Texts.clean(reason);
-            url = Texts.clean(url);
+            handoffId = Copies.trimmed(handoffId);
+            sessionId = Copies.trimmed(sessionId);
+            browserSessionId = Copies.trimmed(browserSessionId);
+            agentId = Copies.trimmed(agentId);
+            kind = Copies.trimmedOr(kind, "manual");
+            reason = Copies.trimmed(reason);
+            url = Copies.trimmed(url);
             requestedAt = requestedAt == null ? Instant.now() : requestedAt;
         }
     }
 
     public record Resolution(boolean completed, String note) {
         public Resolution {
-            note = Texts.clean(note);
+            note = Copies.trimmed(note);
         }
     }
 
@@ -95,7 +95,7 @@ public final class BrowserHandoffBroker {
     }
 
     public int cancelBySession(String sessionId, String reason) {
-        String key = Texts.clean(sessionId);
+        String key = Copies.trimmed(sessionId);
         if (key.isEmpty()) {
             return 0;
         }
@@ -104,7 +104,7 @@ public final class BrowserHandoffBroker {
             PendingHandoff handoff = entry.handoff();
             if (key.equals(handoff.sessionId()) || key.equals(handoff.browserSessionId())) {
                 if (waiting.remove(handoff.browserSessionId(), entry)) {
-                    String text = Texts.clean(reason);
+                    String text = Copies.trimmed(reason);
                     entry.future().complete(new Resolution(false, text));
                     notifyListeners(new PendingHandoffEvent(EventKind.CANCELLED, handoff, text));
                     cancelled++;
@@ -115,7 +115,7 @@ public final class BrowserHandoffBroker {
     }
 
     public List<PendingHandoff> pending(String sessionId) {
-        String filter = Texts.clean(sessionId);
+        String filter = Copies.trimmed(sessionId);
         return waiting.values().stream().map(Entry::handoff)
             .filter(
                 item -> filter.isEmpty() || filter.equals(item.sessionId()) || filter.equals(item.browserSessionId()))
@@ -123,7 +123,7 @@ public final class BrowserHandoffBroker {
     }
 
     public Optional<PendingHandoff> pendingForBrowser(String browserSessionId) {
-        String key = Texts.clean(browserSessionId);
+        String key = Copies.trimmed(browserSessionId);
         if (key.isEmpty()) {
             return Optional.empty();
         }
@@ -140,7 +140,7 @@ public final class BrowserHandoffBroker {
     }
 
     private boolean resolve(String sessionOrBrowserSessionId, boolean completed, String note) {
-        String target = Texts.clean(sessionOrBrowserSessionId);
+        String target = Copies.trimmed(sessionOrBrowserSessionId);
         if (target.isEmpty()) {
             return false;
         }
@@ -152,7 +152,7 @@ public final class BrowserHandoffBroker {
         if (entry == null || !waiting.remove(entry.handoff().browserSessionId(), entry)) {
             return false;
         }
-        String text = Texts.clean(note);
+        String text = Copies.trimmed(note);
         boolean done = entry.future().complete(new Resolution(completed, text));
         notifyListeners(
             new PendingHandoffEvent(completed ? EventKind.RESUMED : EventKind.CANCELLED, entry.handoff(), text));

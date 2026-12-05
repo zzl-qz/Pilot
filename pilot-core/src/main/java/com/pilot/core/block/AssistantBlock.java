@@ -4,7 +4,6 @@ import java.util.Objects;
 
 import com.fasterxml.jackson.annotation.JsonAutoDetect;
 import com.fasterxml.jackson.annotation.JsonInclude;
-import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
 /** 助手消息的有序类型化块快照，用于实时恢复、物化存储与跨端一致渲染。 */
@@ -29,7 +28,7 @@ public record AssistantBlock(String blockId, int ordinal, AssistantBlockKind kin
 
     /** 统一校验块标识、序号、类型与版本号，供块快照、持久化事件与预览事件共享。 */
     public static void validateHeader(String blockId, int ordinal, AssistantBlockKind kind, int revision) {
-        Texts.requireNonBlank(blockId, "blockId must not be blank");
+        Checks.isNotBlank(blockId, () -> new IllegalArgumentException("blockId must not be blank"));
         Checks.isTrue(!(ordinal < 0), () -> new IllegalArgumentException("ordinal must not be negative"));
         Objects.requireNonNull(kind, "kind must not be null");
         Checks.isTrue(!(revision < 1), () -> new IllegalArgumentException("revision must start at 1"));

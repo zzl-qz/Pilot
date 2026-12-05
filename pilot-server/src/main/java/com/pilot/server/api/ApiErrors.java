@@ -2,7 +2,6 @@ package com.pilot.server.api;
 
 import java.util.Map;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 
@@ -18,16 +17,6 @@ public final class ApiErrors {
     public static final String FALLBACK = "请求失败";
 
     private ApiErrors() {
-    }
-
-    /** 400：请求参数不合法。 */
-    public static ResponseEntity<Map<String, String>> badRequest(Throwable failure) {
-        return message(HttpStatus.BAD_REQUEST, failure.getMessage());
-    }
-
-    /** 409：数据已变化或当前状态不允许。 */
-    public static ResponseEntity<Map<String, String>> conflict(Throwable failure) {
-        return message(HttpStatus.CONFLICT, failure.getMessage());
     }
 
     /** 任意状态码加提示语。提示语为空时用 {@link #FALLBACK}，状态码仍是调用方声明的那个。 */

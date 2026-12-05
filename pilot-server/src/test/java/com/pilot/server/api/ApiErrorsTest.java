@@ -12,11 +12,11 @@ import com.pilot.server.session.lookup.SessionLookup;
 class ApiErrorsTest {
     @Test
     void buildsMessageBodyWithMatchingStatus() {
-        var invalid = ApiErrors.badRequest(new IllegalArgumentException("参数不对"));
+        var invalid = ApiErrors.message(HttpStatus.BAD_REQUEST, "参数不对");
         assertEquals(HttpStatus.BAD_REQUEST, invalid.getStatusCode());
         assertEquals(Map.of("message", "参数不对"), invalid.getBody());
 
-        var conflict = ApiErrors.conflict(new IllegalStateException("已变化"));
+        var conflict = ApiErrors.message(HttpStatus.CONFLICT, "已变化");
         assertEquals(HttpStatus.CONFLICT, conflict.getStatusCode());
         assertEquals(Map.of("message", "已变化"), conflict.getBody());
 
@@ -35,7 +35,7 @@ class ApiErrorsTest {
     /** 没有提示语时仍返回调用方声明的状态码，用兜底文案把响应体补上。 */
     @Test
     void missingMessageKeepsDeclaredStatus() {
-        var invalid = ApiErrors.badRequest(new IllegalArgumentException());
+        var invalid = ApiErrors.message(HttpStatus.BAD_REQUEST, null);
         assertEquals(HttpStatus.BAD_REQUEST, invalid.getStatusCode());
         assertEquals(Map.of("message", ApiErrors.FALLBACK), invalid.getBody());
     }

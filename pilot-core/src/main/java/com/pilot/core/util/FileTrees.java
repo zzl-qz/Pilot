@@ -54,12 +54,6 @@ public final class FileTrees {
         writeAtomicInternal(target, bytes, true, preservePermissions, null, MoveMode.FALLBACK_REPLACE, null);
     }
 
-    /** 严格原子替换：必须支持 {@code ATOMIC_MOVE}，不允许静默降级覆盖；可附带目标 POSIX 权限。 */
-    public static void writeAtomicStrict(Path target, byte[] bytes, Set<PosixFilePermission> permissions)
-        throws IOException {
-        writeAtomicInternal(target, bytes, true, false, permissions, MoveMode.STRICT, null);
-    }
-
     /**
      * 原子写入并 {@code fsync}；遇到不支持原子替换的磁盘时，仅在目标尚不存在时退回普通移动，
      * 已存在目标则抛出指定中文错误以保留旧文件。

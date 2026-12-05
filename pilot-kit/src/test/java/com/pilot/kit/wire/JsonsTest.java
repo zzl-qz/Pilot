@@ -17,7 +17,7 @@ class JsonsTest {
         assertSame(Jsons.mapper(), Jsons.mapper());
         String json = Jsons.toJson(Map.of("name", "pilot", "count", 3));
         assertEquals("pilot", Jsons.readTree(json).path("name").asString());
-        assertEquals(3, Jsons.fromJson(json, Map.class).get("count"));
+        assertEquals(3, Jsons.mapper().readValue(json, Map.class).get("count"));
 
         Path file = temp.resolve("settings.json");
         assertNull(Jsons.readMapFile(file));
