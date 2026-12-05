@@ -18,7 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
@@ -51,7 +51,7 @@ public class ChangeController {
      */
     @GetMapping("/diff/file")
     public ChangeService.FilePatch fileDiff(@PathVariable String id, @RequestParam String path) {
-        ApiCheck.notBlank(path, "path 不能为空");
+        Checks.isNotBlank(path, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "path 不能为空"));
         try {
             return changes.fileDiff(workspace(id), path);
         } catch (IllegalArgumentException e) {
@@ -90,7 +90,7 @@ public class ChangeController {
     @PostMapping("/git/commit")
     public ChangeService.CommitResult commit(@PathVariable String id,
         @RequestBody(required = false) CommitRequest request) {
-        ApiCheck.body(request);
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         Path root = workspace(id);
         return withWorkspaceLock(root,
             () -> changes.commit(root, request.paths(), Boolean.TRUE.equals(request.all()), request.message()));
@@ -147,8 +147,9 @@ public class ChangeController {
             return action.get();
         }
         String op = "git_" + UUID.randomUUID();
-        ApiCheck.state(runs.lockWorkspace(op, root), () -> "工作区有任务正在运行，请等待结束后再执行 Git 操作"
-            + runs.workspaceOccupant(root).map(owner -> "（当前占用：" + owner + "）").orElse(""));
+        Checks.isTrue(runs.lockWorkspace(op, root),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "工作区有任务正在运行，请等待结束后再执行 Git 操作"
+                + runs.workspaceOccupant(root).map(owner -> "（当前占用：" + owner + "）").orElse("")));
         try {
             return action.get();
         } finally {

@@ -15,7 +15,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 
 import lombok.RequiredArgsConstructor;
 
@@ -59,8 +59,8 @@ public class WorkspaceController {
 
     @PostMapping("/file/open")
     public UniversalFilePreviewService.OpenResult open(@RequestBody WorkspaceOpenRequest request) {
-        ApiCheck.arg(request != null && request.root() != null && !request.root().isBlank() && request.path() != null
-            && !request.path().isBlank(), "缺少工作区或文件路径");
+        Checks.isTrue(request != null && request.root() != null && !request.root().isBlank() && request.path() != null
+            && !request.path().isBlank(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少工作区或文件路径"));
         return SessionFilesController.openWorkspace(safeWorkspace(request.root(), request.path()), request.path(),
             request.mode());
     }

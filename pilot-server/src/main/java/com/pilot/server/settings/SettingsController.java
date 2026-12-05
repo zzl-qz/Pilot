@@ -14,7 +14,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.permission.PermissionMode;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentLimits;
 import com.pilot.server.model.ModelCatalogService;
 import com.pilot.server.model.ModelCatalogService.LocalModelService;
@@ -47,7 +47,8 @@ public class SettingsController {
 
     @PutMapping("/permission-mode")
     public SettingsResponse updatePermissionMode(@RequestBody(required = false) PermissionRequest request) {
-        String raw = ApiCheck.notBlank(request == null ? null : request.mode(), "mode must not be blank");
+        String raw = Checks.isNotBlank(request == null ? null : request.mode(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "mode must not be blank"));
         try {
             permissions.update(PermissionMode.valueOf(raw.toUpperCase()));
         } catch (IllegalArgumentException e) {
@@ -63,7 +64,7 @@ public class SettingsController {
      */
     @PutMapping("/model")
     public SettingsResponse updateModel(@RequestBody(required = false) ModelRequest request) {
-        ApiCheck.body(request);
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         models.update(request.endpoint(), request.model(), request.apiKey(),
             Boolean.TRUE.equals(request.clearApiKey()));
         models.updateWindow(request.contextTokens(), request.maxOutputTokens());

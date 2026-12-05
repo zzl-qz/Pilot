@@ -22,7 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.multi.profile.AgentProfile;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.session.SessionService;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -62,13 +62,15 @@ public class AgentProfilesController {
     @PutMapping("/{name}")
     public ProfilePayload save(@PathVariable String name, @RequestBody(required = false) ProfileRequest request) {
         validateName(name);
-        ApiCheck.arg(request != null && request.content() != null, "代理定义不能为空");
+        Checks.isTrue(request != null && request.content() != null,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "代理定义不能为空"));
         AgentProfile profile = AgentProfileCatalog.parseProfile(name, request.content());
         Path root = profiles.userRoot().toAbsolutePath().normalize();
         Path target = resolveProfileFile(root, name);
         try {
             Files.createDirectories(root);
-            ApiCheck.badRequestIf(Files.isSymbolicLink(target), "不允许覆盖符号链接代理");
+            Checks.isTrue(!(Files.isSymbolicLink(target)),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不允许覆盖符号链接代理"));
             Files.writeString(target, request.content(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "保存用户级代理失败", e);
@@ -82,8 +84,10 @@ public class AgentProfilesController {
         Path root = profiles.userRoot().toAbsolutePath().normalize();
         Path target = resolveProfileFile(root, name);
         try {
-            ApiCheck.badRequestIf(Files.isSymbolicLink(target), "不允许删除符号链接代理");
-            ApiCheck.notFoundIf(!Files.deleteIfExists(target), () -> "用户级代理不存在：" + name);
+            Checks.isTrue(!(Files.isSymbolicLink(target)),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不允许删除符号链接代理"));
+            Checks.isTrue(!(!Files.deleteIfExists(target)),
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "用户级代理不存在：" + name));
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "删除用户级代理失败", e);
         }
@@ -129,13 +133,14 @@ public class AgentProfilesController {
 
     private static Path resolveProfileFile(Path normalizedRoot, String name) {
         Path target = normalizedRoot.resolve(name + ".md").normalize();
-        ApiCheck.arg(normalizedRoot.equals(target.getParent()), "代理名称无效");
+        Checks.isTrue(normalizedRoot.equals(target.getParent()),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "代理名称无效"));
         return target;
     }
 
     private static void validateName(String name) {
-        ApiCheck.arg(name != null && AgentProfileCatalog.VALID_NAME.matcher(name).matches(),
-            "代理名称必须匹配 ^[a-z][a-z0-9-]{0,63}$");
+        Checks.isTrue(name != null && AgentProfileCatalog.VALID_NAME.matcher(name).matches(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "代理名称必须匹配 ^[a-z][a-z0-9-]{0,63}$"));
     }
 
     public record ProfileRequest(String content) {

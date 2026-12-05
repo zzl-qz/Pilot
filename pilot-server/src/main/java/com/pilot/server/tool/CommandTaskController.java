@@ -13,7 +13,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.command.CommandTaskManager;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
@@ -42,8 +42,10 @@ public class CommandTaskController {
     public CommandTaskManager.LogChunk logs(@PathVariable String id, @PathVariable String taskId,
         @RequestParam(defaultValue = "0") long offset, @RequestParam(defaultValue = "16000") int limit) {
         requireSession(id);
-        ApiCheck.arg(offset >= 0 && limit >= 1 && limit <= 65536, "日志位置不能小于 0，单次读取长度必须在 1–65536 之间");
-        return ApiCheck.found(commands.logs(id, taskId, offset, limit), "没有该命令任务，或它不属于当前会话");
+        Checks.isTrue(offset >= 0 && limit >= 1 && limit <= 65536,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "日志位置不能小于 0，单次读取长度必须在 1–65536 之间"));
+        return Checks.isNotNull(commands.logs(id, taskId, offset, limit),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有该命令任务，或它不属于当前会话"));
     }
 
     @PostMapping("/{taskId}/stop")
@@ -57,7 +59,8 @@ public class CommandTaskController {
     public CommandTaskManager.Task input(@PathVariable String id, @PathVariable String taskId,
         @RequestParam(defaultValue = "") String text, @RequestParam(defaultValue = "false") boolean endInput) {
         requireSession(id);
-        ApiCheck.arg(!text.isEmpty() || endInput, "text 和 endInput 至少给一个");
+        Checks.isTrue(!text.isEmpty() || endInput,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "text 和 endInput 至少给一个"));
         try {
             return requireTask(commands.input(id, taskId, text, endInput, null));
         } catch (IllegalArgumentException e) {
@@ -73,7 +76,7 @@ public class CommandTaskController {
     }
 
     private static CommandTaskManager.Task requireTask(CommandTaskManager.Task task) {
-        return ApiCheck.found(task, "没有该命令任务，或它不属于当前会话");
+        return Checks.isNotNull(task, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有该命令任务，或它不属于当前会话"));
     }
 
     public record Tasks(List<CommandTaskManager.Task> tasks) {

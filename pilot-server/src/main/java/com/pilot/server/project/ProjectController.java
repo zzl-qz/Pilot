@@ -30,8 +30,8 @@ import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
-import com.pilot.server.api.ApiCheck;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.SessionCleanupService;
 import com.pilot.server.workspace.ProjectRulesFile;
@@ -83,7 +83,7 @@ public class ProjectController {
 
     @PostMapping
     public ProjectResponse create(@RequestBody(required = false) CreateProjectRequest request) {
-        ApiCheck.body(request);
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         List<String> folders = folders(request.folders());
         if (folders.isEmpty()) {
             // 没显式绑定文件夹时退化成默认工作区，避免建出「无目录可用」的项目
@@ -101,7 +101,8 @@ public class ProjectController {
     public ProjectResponse rename(@PathVariable String id,
         @RequestBody(required = false) RenameProjectRequest request) {
         require(id);
-        ApiCheck.arg(request != null && request.name() != null && !request.name().isBlank(), "name must not be blank");
+        Checks.isTrue(request != null && request.name() != null && !request.name().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
         projects.rename(id, request.name().strip(), clock.instant());
         return response(require(id));
     }
@@ -112,8 +113,9 @@ public class ProjectController {
         @RequestBody(required = false) FoldersRequest request) {
         require(id);
         List<String> folders = folders(request == null ? null : request.folders());
-        ApiCheck.arg(!folders.isEmpty(), "至少保留一个文件夹");
-        ApiCheck.notFoundIf(!projects.updateFolders(id, folders, clock.instant()), () -> "project not found: " + id);
+        Checks.isTrue(!folders.isEmpty(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "至少保留一个文件夹"));
+        Checks.isTrue(!(!projects.updateFolders(id, folders, clock.instant())),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
         return response(require(id));
     }
 
@@ -156,7 +158,8 @@ public class ProjectController {
         if (raw == null || raw.isEmpty()) {
             return List.of();
         }
-        ApiCheck.arg(raw.size() <= MAX_FOLDERS, () -> "一个项目最多绑定 " + MAX_FOLDERS + " 个文件夹");
+        Checks.isTrue(raw.size() <= MAX_FOLDERS,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "一个项目最多绑定 " + MAX_FOLDERS + " 个文件夹"));
         List<String> resolved = new ArrayList<>();
         for (String folder : raw) {
             if (folder == null || folder.isBlank()) {
@@ -225,7 +228,8 @@ public class ProjectController {
 
     private void writeAgents(String folder, String text) {
         Path file = agentsFile(folder);
-        ApiCheck.badRequestIf(Files.isSymbolicLink(file), "AGENTS.md 是符号链接，请在仓库里直接改");
+        Checks.isTrue(!(Files.isSymbolicLink(file)),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 是符号链接，请在仓库里直接改"));
         String body = text == null ? "" : text.replace("\r\n", "\n");
         if (body.strip().isEmpty()) {
             try {
@@ -235,8 +239,9 @@ public class ProjectController {
             }
             return;
         }
-        ApiCheck.arg(body.length() <= ProjectRulesFile.MAX_CHARS,
-            () -> "AGENTS.md 最多 " + ProjectRulesFile.MAX_CHARS + " 字，这和模型读到的上限一致");
+        Checks.isTrue(body.length() <= ProjectRulesFile.MAX_CHARS,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "AGENTS.md 最多 " + ProjectRulesFile.MAX_CHARS + " 字，这和模型读到的上限一致"));
         try {
             Files.writeString(file, body, StandardCharsets.UTF_8, StandardOpenOption.CREATE,
                 StandardOpenOption.TRUNCATE_EXISTING, LinkOption.NOFOLLOW_LINKS);
@@ -254,12 +259,14 @@ public class ProjectController {
     }
 
     private static String requirePrimaryFolder(Project project) {
-        ApiCheck.arg(!project.folders().isEmpty(), "项目还没有文件夹");
+        Checks.isTrue(!project.folders().isEmpty(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目还没有文件夹"));
         return project.folders().get(0);
     }
 
     private Project require(String id) {
-        return ApiCheck.found(projects.find(id), () -> "project not found: " + id);
+        return Checks.isNotNull(projects.find(id).orElse(null),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
     }
 
     private ProjectResponse response(Project project) {

@@ -15,11 +15,12 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.tool.search.WebSearchConfig;
 import com.pilot.core.tool.search.WebSearchModels.SearchHit;
 import com.pilot.core.tool.search.WebSearchTool;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.model.ModelRuntimeSettings;
 
 import tools.jackson.databind.ObjectMapper;
@@ -47,7 +48,7 @@ public class WebSearchSettingsController {
 
     @PutMapping
     public WebSearchSettings.View update(@RequestBody(required = false) UpdateRequest request) {
-        ApiCheck.body(request);
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         settings.update(request.toCommand());
         return currentView();
     }
@@ -89,8 +90,8 @@ public class WebSearchSettingsController {
     /** 同步托管 SearXNG 配置并尝试重启本机 SearXNG 进程。 */
     @PostMapping("/restart-local")
     public WebSearchSettings.View restartLocal() {
-        LocalSearchRuntime runtime =
-            ApiCheck.notNull(runtimeProvider.getIfAvailable(), HttpStatus.BAD_REQUEST, "当前未加载本机搜索运行时");
+        LocalSearchRuntime runtime = Checks.isNotNull(runtimeProvider.getIfAvailable(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前未加载本机搜索运行时"));
         LocalSearchRuntime.RuntimeStatus status = runtime.restart();
         return settings.view(status, nativeSearchState());
     }

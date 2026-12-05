@@ -39,7 +39,6 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.session.repository.PlanRepository;
 import com.pilot.core.skill.SkillProblem;
 import com.pilot.kit.util.Checks;
-import com.pilot.server.api.ApiCheck;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.git.GitWorktrees;
@@ -101,8 +100,9 @@ public class SessionController {
         if (project != null) {
             Optional<Session> existingBlank = sessions.findBlank(projectId);
             if (existingBlank.isPresent()) {
-                ApiCheck.conflictIf(request.replaceBlank() == null || !request.replaceBlank(),
-                    () -> "该项目已有未使用的空白对话（" + existingBlank.get().id() + "），请先归档它再新建，或者直接回到那条对话。");
+                Checks.isTrue(!(request.replaceBlank() == null || !request.replaceBlank()),
+                    () -> new ResponseStatusException(HttpStatus.CONFLICT,
+                        "该项目已有未使用的空白对话（" + existingBlank.get().id() + "），请先归档它再新建，或者直接回到那条对话。"));
                 sessions.setArchived(existingBlank.get().id(), true);
             }
         }
@@ -127,7 +127,8 @@ public class SessionController {
     @PostMapping("/{id}/side")
     public SessionResponse openSide(@PathVariable String id) {
         Session parent = requireSession(id);
-        ApiCheck.conflictIf(parent.isSide(), "侧边对话里不能再开侧边对话，请回到主对话");
+        Checks.isTrue(!(parent.isSide()),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "侧边对话里不能再开侧边对话，请回到主对话"));
         Session side = sessions.createSession("侧边对话", parent.workspace(), parent.projectId(), false, parent.id());
         try {
             // 继承父对话的模型记忆：侧边问「这里为什么这么写」才有上下文可看
@@ -161,7 +162,8 @@ public class SessionController {
         String raw = request == null ? null : blankToNull(request.workspace());
         if (project != null) {
             String folder = raw == null ? project.primaryFolder() : insideProject(project, raw);
-            return ApiCheck.notNull(folder, HttpStatus.BAD_REQUEST, "项目还没有绑定文件夹，请先在项目设置里添加目录");
+            return Checks.isNotNull(folder,
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "项目还没有绑定文件夹，请先在项目设置里添加目录"));
         }
         if (raw == null) {
             return agentProperties.workspace();
@@ -198,7 +200,8 @@ public class SessionController {
     }
 
     private Project requireProject(String projectId) {
-        return ApiCheck.found(projects.find(projectId), () -> "project not found: " + projectId);
+        return Checks.isNotNull(projects.find(projectId).orElse(null),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + projectId));
     }
 
     private static String blankToNull(String value) {
@@ -235,8 +238,8 @@ public class SessionController {
     public SessionResponse switchWorkspace(@PathVariable String id,
         @RequestBody(required = false) WorkspaceRequest request) {
         Session session = requireSession(id);
-        ApiCheck.arg(request != null && request.workspace() != null && !request.workspace().isBlank(),
-            "workspace must not be blank");
+        Checks.isTrue(request != null && request.workspace() != null && !request.workspace().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "workspace must not be blank"));
         String target;
         if (session.projectId() == null) {
             try {
@@ -263,10 +266,11 @@ public class SessionController {
     @PatchMapping("/{id}")
     public SessionResponse rename(@PathVariable String id, @RequestBody(required = false) RenameRequest request) {
         requireSession(id);
-        ApiCheck.arg(request != null && request.title() != null && !request.title().isBlank(),
-            "title must not be blank");
+        Checks.isTrue(request != null && request.title() != null && !request.title().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "title must not be blank"));
         String stripped = request.title().strip();
-        ApiCheck.arg(stripped.codePointCount(0, stripped.length()) <= 120, "标题不能超过 120 个字符");
+        Checks.isTrue(stripped.codePointCount(0, stripped.length()) <= 120,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "标题不能超过 120 个字符"));
         sessions.rename(id, request.title());
         return SessionResponse.of(requireSession(id), countOf(id));
     }
@@ -274,7 +278,8 @@ public class SessionController {
     @PatchMapping("/{id}/preferences")
     public SessionResponse preferences(@PathVariable String id, @RequestBody PreferencesRequest request) {
         requireSession(id);
-        ApiCheck.arg(request != null && (request.pinned() != null || request.unread() != null), "请提供置顶或未读状态");
+        Checks.isTrue(request != null && (request.pinned() != null || request.unread() != null),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请提供置顶或未读状态"));
         sessions.updatePreferences(id, request.pinned(), request.unread());
         return SessionResponse.of(requireSession(id), countOf(id));
     }
@@ -325,7 +330,8 @@ public class SessionController {
     public MessageResponse regenerate(@PathVariable String id,
         @RequestBody(required = false) RegenerateRequest request) {
         requireSession(id);
-        EventEnvelope lastUser = ApiCheck.notNull(lastUserEvent(id), HttpStatus.CONFLICT, "没有可重新生成的输入");
+        EventEnvelope lastUser =
+            Checks.isNotNull(lastUserEvent(id), () -> new ResponseStatusException(HttpStatus.CONFLICT, "没有可重新生成的输入"));
         RunStarted lastStarted = (RunStarted)lastUser.payload();
         String input = lastStarted.input();
         List<Attachment> attachments = lastStarted.attachments();
@@ -358,7 +364,7 @@ public class SessionController {
     @PostMapping("/{id}/continue")
     public MessageResponse continueRun(@PathVariable String id) {
         requireSession(id);
-        ApiCheck.state(runStarter.resumable(id), "没有可继续的对话记忆");
+        Checks.isTrue(runStarter.resumable(id), () -> new ResponseStatusException(HttpStatus.CONFLICT, "没有可继续的对话记忆"));
         String resumeMode = runStarter.resumableExecutionMode(id);
         String runId = claimRun(id, resumeMode);
         launch(runId, () -> {
@@ -403,8 +409,10 @@ public class SessionController {
     @PostMapping("/{id}/resend")
     public MessageResponse resend(@PathVariable String id, @RequestBody(required = false) ResendRequest request) {
         requireSession(id);
-        ApiCheck.arg(request != null && request.sequence() != null, "sequence must not be null");
-        ApiCheck.arg(request.content() != null && !request.content().isBlank(), "content must not be blank");
+        Checks.isTrue(request != null && request.sequence() != null,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "sequence must not be null"));
+        Checks.isTrue(request.content() != null && !request.content().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "content must not be blank"));
         requireContentWithinLimit(request.content());
         List<EventEnvelope> events = sessions.events(id);
         String original = null;
@@ -416,7 +424,7 @@ public class SessionController {
                 break;
             }
         }
-        ApiCheck.state(original != null, "只能改你发出去的那一句");
+        Checks.isTrue(original != null, () -> new ResponseStatusException(HttpStatus.CONFLICT, "只能改你发出去的那一句"));
         String content = request.content().strip();
         String rewindRunId = targetRunId;
         boolean rollbackCode = Boolean.TRUE.equals(request.rollbackCode());
@@ -466,33 +474,34 @@ public class SessionController {
             return;
         }
         RunSnapshotService.RestorePreview preview = snapshots.preview(runIds);
-        ApiCheck.state(preview.ready(), () -> {
-            String reason = !preview.conflicts().isEmpty() ? "检测到外部修改，已拒绝自动覆盖：" + String.join("、", preview.conflicts())
-                : String.join("；", preview.unavailable());
-            return "代码无法安全回退：" + (reason.isBlank() ? "请先在检查点窗口确认" : reason);
-        });
+        String previewReason = !preview.conflicts().isEmpty()
+            ? "检测到外部修改，已拒绝自动覆盖：" + String.join("、", preview.conflicts()) : String.join("，", preview.unavailable());
+        Checks.isTrue(preview.ready(), () -> new ResponseStatusException(HttpStatus.CONFLICT,
+            "代码无法安全回退：" + (previewReason.isBlank() ? "请先在检查点窗口确认" : previewReason)));
         if (!preview.files().isEmpty()) {
             RunSnapshotService.RollbackReport report = snapshots.rollback(runIds);
-            ApiCheck.state(report.conflicts().isEmpty() && report.failed().isEmpty(), "代码回退未完成，请打开检查点窗口查看详情");
+            Checks.isTrue(report.conflicts().isEmpty() && report.failed().isEmpty(),
+                () -> new ResponseStatusException(HttpStatus.CONFLICT, "代码回退未完成，请打开检查点窗口查看详情"));
         }
     }
 
     @PostMapping("/{id}/steer")
     public ResponseEntity<MessageResponse> steer(@PathVariable String id, @RequestBody SteerRequest request) {
         requireSession(id);
-        ApiCheck.arg(request != null && request.content() != null && !request.content().isBlank(), "引导内容不能为空");
+        Checks.isTrue(request != null && request.content() != null && !request.content().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "引导内容不能为空"));
         requireContentWithinLimit(request.content());
         String runId = request.runId() == null ? runStarter.activeRun(id).orElse(null) : request.runId();
-        ApiCheck.state(runId != null && runStarter.steer(id, runId, request.content()), "当前任务已结束或正在停止，引导未发送");
+        Checks.isTrue(runId != null && runStarter.steer(id, runId, request.content()),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "当前任务已结束或正在停止，引导未发送"));
         return ResponseEntity.accepted().body(new MessageResponse(id, runId));
     }
 
     private static final int MAX_MESSAGE_CONTENT_BYTES = 4 * 1024 * 1024;
 
     static void requireContentWithinLimit(String content) {
-        ApiCheck.rejectIf(
-            content != null && content.getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_CONTENT_BYTES,
-            HttpStatus.PAYLOAD_TOO_LARGE, "消息正文超过 4 MB 上限，请拆分发送或改用附件上传");
+        Checks.isTrue(!(content != null && content.getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_CONTENT_BYTES),
+            () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "消息正文超过 4 MB 上限，请拆分发送或改用附件上传"));
     }
 
     public record SteerRequest(String content, String runId) {
@@ -503,16 +512,19 @@ public class SessionController {
         HttpServletRequest httpRequest) {
         Session session = requireSession(id);
         boolean hasAttachments = request != null && request.attachments() != null && !request.attachments().isEmpty();
-        ApiCheck.arg(request != null && (hasAttachments || (request.content() != null && !request.content().isBlank())),
-            "content must not be blank");
+        Checks.isTrue(
+            request != null && (hasAttachments || (request.content() != null && !request.content().isBlank())),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "content must not be blank"));
         requireContentWithinLimit(request.content());
         String skill = request.skill() == null || request.skill().isBlank() ? null : request.skill().strip();
         String mode = normalizeMode(request.mode());
         if (skill != null) {
             // 激活是启动期行为，排队消息无法携带；错误信息直接给出可行动的原因
             var catalog = skills.catalogFor(session.workspace());
-            ApiCheck.arg(catalog.find(skill).isPresent(), () -> "技能 " + skill + " 不可用：" + catalog.invalid().stream()
-                .filter(problem -> problem.name().equals(skill)).map(SkillProblem::reason).findFirst().orElse("未找到"));
+            Checks.isTrue(catalog.find(skill).isPresent(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "技能 " + skill + " 不可用：" + catalog.invalid().stream().filter(problem -> problem.name().equals(skill))
+                        .map(SkillProblem::reason).findFirst().orElse("未找到")));
         }
         // 运行中的消息进队列，附件、约束/验收、模式与技能均随排队消息保存，等本轮结束后自动按序激活启动。
         String activeRun = runStarter.activeRun(id).orElse(null);
@@ -577,7 +589,8 @@ public class SessionController {
             throw new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict));
         }
         if ("worktree".equals(policy)) {
-            ApiCheck.arg(worktrees != null, "当前服务未启用 worktree 隔离");
+            Checks.isTrue(worktrees != null,
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "当前服务未启用 worktree 隔离"));
             String originalWorkspace = session.workspace() == null || session.workspace().isBlank()
                 ? agentProperties.workspace() : session.workspace();
             GitWorktrees.Created created;

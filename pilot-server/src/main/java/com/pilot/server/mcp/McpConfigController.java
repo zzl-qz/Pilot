@@ -32,8 +32,8 @@ import com.pilot.core.mcp.McpToolInfo;
 import com.pilot.core.mcp.McpTrustStore;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
-import com.pilot.server.api.ApiCheck;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.EndpointSecurity;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -99,19 +99,22 @@ public class McpConfigController {
     /** 添加或覆盖用户级条目。支持本地 stdio（command + args + env）及远程 HTTP / SSE（url + headers）。 */
     @PostMapping
     public ServerPayload add(@PathVariable String id, @RequestBody(required = false) AddRequest request) {
-        ApiCheck.body(request);
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         McpManager manager = required();
         String name = Copies.trimmed(request.name());
-        ApiCheck.arg(NAME.matcher(name).matches(), "名称只能包含字母、数字、点、下划线和连字符，长度 1–64");
+        Checks.isTrue(NAME.matcher(name).matches(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "名称只能包含字母、数字、点、下划线和连字符，长度 1–64"));
         String rawTransport = Copies.trimmed(request.transport()).toLowerCase(Locale.ROOT);
-        ApiCheck.arg(rawTransport.isEmpty() || "stdio".equals(rawTransport) || REMOTE_TYPES.contains(rawTransport),
-            () -> "传输类型 " + request.transport().strip() + " 不支持（仅支持 stdio / http）");
+        Checks.isTrue(rawTransport.isEmpty() || "stdio".equals(rawTransport) || REMOTE_TYPES.contains(rawTransport),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "传输类型 " + request.transport().strip() + " 不支持（仅支持 stdio / http）"));
         String url = Copies.trimmed(request.url());
         String command = Copies.trimmed(request.command());
         boolean remote = REMOTE_TYPES.contains(rawTransport) || (!url.isEmpty() && command.isEmpty());
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
-        ApiCheck.conflictIf(manager.definedInWorkspaceConfig(workspace, name),
-            () -> "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除");
+        Checks.isTrue(!(manager.definedInWorkspaceConfig(workspace, name)),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT,
+                "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除"));
         boolean preserve = Boolean.TRUE.equals(request.preserveExistingSecrets());
         if (remote) {
             validateRemoteUrl(url, "");
@@ -138,7 +141,8 @@ public class McpConfigController {
                 servers.set(name, entry);
             });
         } else {
-            ApiCheck.badRequestIf(command.isEmpty(), "command 不能为空，例如 npx / node / uvx");
+            Checks.isTrue(!(command.isEmpty()),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "command 不能为空，例如 npx / node / uvx"));
             Map<String, String> env = sanitizeStringMap(request.env(), "env");
             List<String> args;
             try {
@@ -177,8 +181,8 @@ public class McpConfigController {
                 servers.set(name, entry);
             });
         }
-        McpServerConfig config = ApiCheck.notNull(manager.servers(workspace).get(name),
-            HttpStatus.INTERNAL_SERVER_ERROR, "写入后读取不到配置，请检查数据目录");
+        McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(name),
+            () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "写入后读取不到配置，请检查数据目录"));
         return toPayload(config, "user", manager.running(workspace, config.name()), null, List.of(),
             manager.trustState(workspace, config.name()), null);
     }
@@ -188,12 +192,14 @@ public class McpConfigController {
     public void delete(@PathVariable String id, @PathVariable String name) {
         McpManager manager = required();
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
-        ApiCheck.conflictIf(manager.definedInWorkspaceConfig(workspace, name),
-            () -> "服务器 " + name + " 定义在工作区 .mcp.json 里，请直接编辑该文件");
-        ApiCheck.state(manager.userConfigReadable(), "用户级 MCP 配置无法解析，请先修复或备份后重试；本次未删除");
+        Checks.isTrue(!(manager.definedInWorkspaceConfig(workspace, name)),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "服务器 " + name + " 定义在工作区 .mcp.json 里，请直接编辑该文件"));
+        Checks.isTrue(manager.userConfigReadable(),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "用户级 MCP 配置无法解析，请先修复或备份后重试；本次未删除"));
         updateConfig(manager, root -> {
             JsonNode servers = root.path("mcpServers");
-            ApiCheck.notFoundIf(!servers.isObject() || !servers.has(name), () -> "没有名为 " + name + " 的 MCP 服务器");
+            Checks.isTrue(!(!servers.isObject() || !servers.has(name)),
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + name + " 的 MCP 服务器"));
             ((ObjectNode)servers).remove(name);
         });
         if (manager.trustStore() != null) {
@@ -209,7 +215,7 @@ public class McpConfigController {
      */
     @PostMapping("/import")
     public ImportResponse importServers(@PathVariable String id, @RequestBody(required = false) ImportRequest request) {
-        ApiCheck.body(request);
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         McpManager manager = required();
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         Map<String, JsonNode> entries;
@@ -222,16 +228,19 @@ public class McpConfigController {
         List<String> overwritten = new ArrayList<>();
         for (Map.Entry<String, JsonNode> item : entries.entrySet()) {
             String name = item.getKey();
-            ApiCheck.arg(NAME.matcher(name).matches(), () -> "服务器名 " + name + " 不合法：只能包含字母、数字、点、下划线和连字符，长度 1–64");
-            ApiCheck.conflictIf(manager.definedInWorkspaceConfig(workspace, name),
-                () -> "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除；本次导入未写入任何内容");
+            Checks.isTrue(NAME.matcher(name).matches(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "服务器名 " + name + " 不合法：只能包含字母、数字、点、下划线和连字符，长度 1–64"));
+            Checks.isTrue(!(manager.definedInWorkspaceConfig(workspace, name)),
+                () -> new ResponseStatusException(HttpStatus.CONFLICT,
+                    "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除；本次导入未写入任何内容"));
             sanitized.put(name, sanitizeImport(name, item.getValue()));
             if (manager.definedInUserConfig(name)) {
                 overwritten.add(name);
             }
         }
-        ApiCheck.conflictIf(!overwritten.isEmpty() && !Boolean.TRUE.equals(request.confirmOverwrite()),
-            () -> "导入会覆盖同名用户级配置：" + String.join("、", overwritten) + "；确认后再次导入；本次未写入");
+        Checks.isTrue(!(!overwritten.isEmpty() && !Boolean.TRUE.equals(request.confirmOverwrite())),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT,
+                "导入会覆盖同名用户级配置：" + String.join("、", overwritten) + "；确认后再次导入；本次未写入"));
         updateConfig(manager, root -> {
             ObjectNode servers = serversNode(root);
             sanitized.forEach(servers::set);
@@ -250,8 +259,8 @@ public class McpConfigController {
     public ProbeResponse probe(@PathVariable String id, @PathVariable String name) {
         McpManager manager = required();
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
-        McpServerConfig config =
-            ApiCheck.found(manager.servers(workspace).get(name), () -> "没有名为 " + name + " 的 MCP 服务器");
+        McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(name),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + name + " 的 MCP 服务器"));
         if (!config.usable()) {
             return new ProbeResponse(false, config.unsupported() == null ? "缺少 command" : config.unsupported(), false,
                 List.of());
@@ -281,8 +290,8 @@ public class McpConfigController {
     }
 
     private static Map<String, String> sanitizeStringMap(Map<String, String> raw, String fieldName) {
-        ApiCheck.badRequestIf(raw != null && raw.values().stream().anyMatch(Objects::isNull),
-            () -> fieldName + " 的值不能为 null");
+        Checks.isTrue(!(raw != null && raw.values().stream().anyMatch(Objects::isNull)),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, fieldName + " 的值不能为 null"));
         Map<String, String> clean = new LinkedHashMap<>();
         if (raw != null) {
             raw.forEach((key, value) -> {
@@ -309,44 +318,54 @@ public class McpConfigController {
 
     private static void validateRemoteUrl(String url, String prefix) {
         String urlError = McpServerConfig.validateRemoteUrl(url);
-        ApiCheck.badRequestIf(urlError != null, () -> prefix + urlError);
-        ApiCheck.badRequestIf(EndpointSecurity.isCloudMetadataUrl(url), () -> prefix + "远程 MCP 地址不能指向云元数据地址");
+        Checks.isTrue(!(urlError != null),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, prefix + urlError));
+        Checks.isTrue(!(EndpointSecurity.isCloudMetadataUrl(url)),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, prefix + "远程 MCP 地址不能指向云元数据地址"));
     }
 
     private static void validateJsonStringMap(String serverName, String fieldName, JsonNode node) {
-        ApiCheck.arg(node.isObject(), () -> "服务器 " + serverName + " 的 " + fieldName + " 必须是字符串映射");
+        Checks.isTrue(node.isObject(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            "服务器 " + serverName + " 的 " + fieldName + " 必须是字符串映射"));
         for (String key : node.propertyNames()) {
-            ApiCheck.arg(node.path(key).isTextual(), () -> "服务器 " + serverName + " 的 " + fieldName + " 值必须是字符串");
+            Checks.isTrue(node.path(key).isTextual(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "服务器 " + serverName + " 的 " + fieldName + " 值必须是字符串"));
         }
     }
 
     /** 导入白名单：接受 stdio（command/args/env）与远程 HTTP/SSE（url/headers/type）及 disabled，拒绝本地授权字段与未知字段。 */
     private ObjectNode sanitizeImport(String name, JsonNode entry) {
         for (String field : entry.propertyNames()) {
-            ApiCheck.arg(IMPORT_FIELDS.contains(field), () -> "服务器 " + name + " 含不允许导入的字段 " + field
-                + "；只支持 command/args/env/url/headers/type/disabled，pilotPermissions 等本地授权请手动配置");
+            Checks.isTrue(IMPORT_FIELDS.contains(field),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 含不允许导入的字段 " + field
+                    + "；只支持 command/args/env/url/headers/type/disabled，pilotPermissions 等本地授权请手动配置"));
         }
         JsonNode disabledNode = entry.path("disabled");
         Boolean disabled = null;
         if (!disabledNode.isMissingNode()) {
-            ApiCheck.arg(disabledNode.isBoolean(), () -> "服务器 " + name + " 的 disabled 必须是布尔值");
+            Checks.isTrue(disabledNode.isBoolean(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 disabled 必须是布尔值"));
             disabled = disabledNode.asBoolean();
         }
         JsonNode typeNode = entry.path("type");
         String type = "";
         if (!typeNode.isMissingNode()) {
-            ApiCheck.arg(typeNode.isTextual(), () -> "服务器 " + name + " 的 type 必须是字符串");
+            Checks.isTrue(typeNode.isTextual(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 type 必须是字符串"));
             type = typeNode.asString("").strip().toLowerCase(Locale.ROOT);
-            ApiCheck.arg("stdio".equals(type) || REMOTE_TYPES.contains(type),
-                () -> "服务器 " + name + " 的传输类型 " + typeNode.asString() + " 不支持（仅支持 stdio / http）");
+            Checks.isTrue("stdio".equals(type) || REMOTE_TYPES.contains(type),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "服务器 " + name + " 的传输类型 " + typeNode.asString() + " 不支持（仅支持 stdio / http）"));
         }
         JsonNode urlNode = entry.path("url");
         JsonNode commandNode = entry.path("command");
         boolean remote = REMOTE_TYPES.contains(type)
             || (!urlNode.isMissingNode() && (commandNode.isMissingNode() || commandNode.asString("").isBlank()));
         if (remote) {
-            ApiCheck.arg(commandNode.isMissingNode(), () -> "服务器 " + name + " 不能同时配置 command 与远程 url");
-            ApiCheck.arg(urlNode.isTextual() && !urlNode.asString("").isBlank(), () -> "服务器 " + name + " 缺少远程 url");
+            Checks.isTrue(commandNode.isMissingNode(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 不能同时配置 command 与远程 url"));
+            Checks.isTrue(urlNode.isTextual() && !urlNode.asString("").isBlank(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 缺少远程 url"));
             String url = urlNode.asString().strip();
             validateRemoteUrl(url, "服务器 " + name + "：");
             ObjectNode clean = mapper.createObjectNode();
@@ -362,15 +381,18 @@ public class McpConfigController {
             }
             return clean;
         }
-        ApiCheck.arg(commandNode.isTextual() && !commandNode.asString("").strip().isEmpty(),
-            () -> "服务器 " + name + " 缺少 command 或 url；示例：{\"" + name + "\": {\"command\": \"npx\", \"args\": []}}");
+        Checks.isTrue(commandNode.isTextual() && !commandNode.asString("").strip().isEmpty(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "服务器 " + name + " 缺少 command 或 url；示例：{\"" + name + "\": {\"command\": \"npx\", \"args\": []}}"));
         ObjectNode clean = mapper.createObjectNode();
         clean.put("command", commandNode.asString().strip());
         JsonNode args = entry.path("args");
         if (!args.isMissingNode()) {
-            ApiCheck.arg(args.isArray(), () -> "服务器 " + name + " 的 args 必须是字符串数组");
+            Checks.isTrue(args.isArray(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 args 必须是字符串数组"));
             for (JsonNode arg : args) {
-                ApiCheck.arg(arg.isTextual(), () -> "服务器 " + name + " 的 args 必须是字符串数组");
+                Checks.isTrue(arg.isTextual(),
+                    () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "服务器 " + name + " 的 args 必须是字符串数组"));
             }
             clean.set("args", args.deepCopy());
         }
@@ -414,7 +436,8 @@ public class McpConfigController {
     }
 
     private McpManager required() {
-        return ApiCheck.notNull(mcpManager.getIfAvailable(), HttpStatus.SERVICE_UNAVAILABLE, "MCP 未启用");
+        return Checks.isNotNull(mcpManager.getIfAvailable(),
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MCP 未启用"));
     }
 
     private static ServerPayload toPayload(McpServerConfig config, String source, boolean running, String failure,

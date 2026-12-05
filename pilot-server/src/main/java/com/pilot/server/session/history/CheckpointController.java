@@ -27,7 +27,7 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.session.repository.PlanRepository;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.git.GitWorktrees;
@@ -70,8 +70,10 @@ public class CheckpointController {
 
     @PostMapping("/restore")
     public RestoreResponse restore(@PathVariable String id, @RequestBody Request request) {
-        ApiCheck.arg(request != null && request.sequence() != null && request.mode() != null
-            && List.of("code", "conversation", "both").contains(request.mode()), "请选择只撤代码、只撤对话或一起撤");
+        Checks.isTrue(
+            request != null && request.sequence() != null && request.mode() != null
+                && List.of("code", "conversation", "both").contains(request.mode()),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请选择只撤代码、只撤对话或一起撤"));
         String slot = claim(id);
         try {
             boolean force = Boolean.TRUE.equals(request.force());
@@ -88,15 +90,17 @@ public class CheckpointController {
             boolean withConversation = !"code".equals(request.mode());
             RunSnapshotService.ConversationCheckpoint checkpoint =
                 withConversation ? snapshots.conversation(selection.event().runId()) : null;
-            ApiCheck.state(!withConversation || checkpoint != null, "对话检查点不存在或已过期，无法恢复模型记忆");
-            ApiCheck.state(!withConversation || runs.queued(id).isEmpty(), "请先处理等待发送的消息，再回退对话");
+            Checks.isTrue(!withConversation || checkpoint != null,
+                () -> new ResponseStatusException(HttpStatus.CONFLICT, "对话检查点不存在或已过期，无法恢复模型记忆"));
+            Checks.isTrue(!withConversation || runs.queued(id).isEmpty(),
+                () -> new ResponseStatusException(HttpStatus.CONFLICT, "请先处理等待发送的消息，再回退对话"));
             RunSnapshotService.RollbackReport report = null;
             List<HistoryFileChange> changes = new ArrayList<>();
             List<HistoryFileChange> codeChanges = List.of();
             if (!"conversation".equals(request.mode())) {
                 requireIdleWorkspace(selection.session(), slot);
-                ApiCheck.state(runs.lockWorkspace(slot, Path.of(workspace(selection.session()))),
-                    "同一工作区有任务正在运行或回退，请稍后重试");
+                Checks.isTrue(runs.lockWorkspace(slot, Path.of(workspace(selection.session()))),
+                    () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试"));
                 RunSnapshotService.RestorePreview preview = codePreview(selection);
                 if (!preview.ready() && !(force && preview.canForce())) {
                     return new RestoreResponse(false, selection.input(),
@@ -155,7 +159,8 @@ public class CheckpointController {
         try {
             Session session = requireSession(id);
             requireIdleWorkspace(session, slot);
-            ApiCheck.state(runs.lockWorkspace(slot, Path.of(workspace(session))), "同一工作区有任务正在运行或回退，请稍后重试");
+            Checks.isTrue(runs.lockWorkspace(slot, Path.of(workspace(session))),
+                () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有任务正在运行或回退，请稍后重试"));
             String token = request == null ? null : request.token();
             boolean force = request != null && Boolean.TRUE.equals(request.force());
             String operationId = HistoryEditCoordinator.operationId(request == null ? null : request.operationId());
@@ -186,7 +191,8 @@ public class CheckpointController {
 
     @PostMapping("/fork")
     public ForkResponse fork(@PathVariable String id, @RequestBody Request request) {
-        ApiCheck.arg(request != null && request.sequence() != null, "sequence must not be null");
+        Checks.isTrue(request != null && request.sequence() != null,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "sequence must not be null"));
         String slot = claim(id);
         try {
             synchronized (attachmentReferences) {
@@ -200,8 +206,9 @@ public class CheckpointController {
     private ForkResponse createFork(String id, Request request) {
         Selection selection = select(id, request.sequence());
         checkRevision(selection, request.revision());
-        RunSnapshotService.ConversationCheckpoint checkpoint = ApiCheck
-            .notNull(snapshots.conversation(selection.event().runId()), HttpStatus.CONFLICT, "对话检查点不存在或已过期，无法创建分支");
+        RunSnapshotService.ConversationCheckpoint checkpoint =
+            Checks.isNotNull(snapshots.conversation(selection.event().runId()),
+                () -> new ResponseStatusException(HttpStatus.CONFLICT, "对话检查点不存在或已过期，无法创建分支"));
         Session source = selection.session();
         String forkWorkspace = source.workspace();
         GitWorktrees.Created isolated = null;
@@ -286,8 +293,8 @@ public class CheckpointController {
     }
 
     private void checkRevision(Selection selection, Long revision) {
-        ApiCheck.conflictIf(revision != null && selection.events().getLast().sequence() != revision,
-            "对话在预览后已变化，请关闭并重新选择检查点");
+        Checks.isTrue(!(revision != null && selection.events().getLast().sequence() != revision),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "对话在预览后已变化，请关闭并重新选择检查点"));
     }
 
     private String claim(String id) {
@@ -298,10 +305,10 @@ public class CheckpointController {
 
     private void requireIdleWorkspace(Session source, String slot) {
         for (Session session : sessions.list()) {
-            ApiCheck.conflictIf(
-                sameWorkspace(workspace(source), workspace(session))
-                    && runs.activeRun(session.id()).filter(runId -> !runId.equals(slot)).isPresent(),
-                "同一工作区有其他对话正在运行，请等它结束再回退代码");
+            Checks.isTrue(
+                !(sameWorkspace(workspace(source), workspace(session))
+                    && runs.activeRun(session.id()).filter(runId -> !runId.equals(slot)).isPresent()),
+                () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有其他对话正在运行，请等它结束再回退代码"));
         }
     }
 

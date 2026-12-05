@@ -10,7 +10,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import tools.jackson.databind.node.NullNode;
@@ -37,7 +37,7 @@ public class TaskControlController {
     public TaskControlService.TaskContract update(@PathVariable String id,
         @RequestBody TaskControlService.Requirements request) {
         requireSession(id);
-        ApiCheck.notNull(request, HttpStatus.BAD_REQUEST, "请填写任务约束和验收条件");
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请填写任务约束和验收条件"));
         String slot = runs.claimRun(id)
             .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "任务正在运行，请用立即纠正调整方向，或暂停后编辑约束和验收条件"));
         boolean completedTransition;

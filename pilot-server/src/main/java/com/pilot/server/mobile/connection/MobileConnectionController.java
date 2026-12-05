@@ -14,7 +14,6 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.kit.util.Checks;
-import com.pilot.server.api.ApiCheck;
 import com.pilot.server.security.AccessControl;
 
 import tools.jackson.databind.JsonNode;
@@ -46,13 +45,14 @@ public class MobileConnectionController {
 
     @PostMapping("/revoke")
     public ResponseEntity<JsonNode> revoke(HttpServletRequest request, @RequestBody JsonNode body) {
-        ApiCheck.arg(body.path("id").asText("").matches("[A-Za-z0-9_-]{20,128}"), "设备标识无效");
+        Checks.isTrue(body.path("id").asText("").matches("[A-Za-z0-9_-]{20,128}"),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "设备标识无效"));
         return call(request, "revoke", body);
     }
 
     private ResponseEntity<JsonNode> call(HttpServletRequest request, String operation, JsonNode body) {
-        ApiCheck.require(AccessControl.isLoopback(request.getRemoteAddr()), HttpStatus.FORBIDDEN,
-            "请在运行 Pilot 的电脑上管理配对设备");
+        Checks.isTrue(AccessControl.isLoopback(request.getRemoteAddr()),
+            () -> new ResponseStatusException(HttpStatus.FORBIDDEN, "请在运行 Pilot 的电脑上管理配对设备"));
         String origin = request.getHeader("Origin");
         try {
             URI host = URI.create(request.getRequestURL().toString());

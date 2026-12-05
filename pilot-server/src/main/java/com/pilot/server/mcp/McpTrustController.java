@@ -19,7 +19,7 @@ import com.pilot.core.mcp.McpServerConfig;
 import com.pilot.core.mcp.McpToolInfo;
 import com.pilot.core.mcp.McpTrustStore;
 import com.pilot.core.session.SessionService;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.session.lookup.SessionLookup;
 
@@ -56,9 +56,12 @@ public class McpTrustController {
     @PostMapping
     public TrustResponse resolve(@PathVariable String id, @RequestBody TrustRequest request) {
         McpManager manager = required();
-        ApiCheck.notNull(manager.trustStore(), HttpStatus.SERVICE_UNAVAILABLE, "MCP 信任记录未启用");
-        ApiCheck.arg(request.action() != null && !request.action().isBlank() && request.server() != null
-            && !request.server().isBlank(), "action 与 server 必填");
+        Checks.isNotNull(manager.trustStore(),
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MCP 信任记录未启用"));
+        Checks.isTrue(
+            request.action() != null && !request.action().isBlank() && request.server() != null
+                && !request.server().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "action 与 server 必填"));
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         String server = request.server().strip();
         switch (request.action()) {
@@ -70,18 +73,22 @@ public class McpTrustController {
                 return new TrustResponse("trust", server, pinned ? "TRUSTED" : "TRUSTED_UNPINNED");
             }
             case "allow-tool" -> {
-                String tool = ApiCheck.notBlank(request.tool(), "allow-tool 需要 tool");
+                String tool = Checks.isNotBlank(request.tool(),
+                    () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "allow-tool 需要 tool"));
                 McpServerConfig config = requireConfig(manager, workspace, server);
                 String configHash = McpTrustStore.hash(config);
                 requireHash(request.configHash(), configHash, "服务器启动命令");
                 var record = manager.trustStore().record(workspace, server)
                     .orElseThrow(() -> new ResponseStatusException(HttpStatus.CONFLICT, "该服务器还没有信任记录；先「批准并信任服务器」"));
-                ApiCheck.state(record.configHash().equals(configHash), "服务器命令与已信任的版本不一致；先重新「批准并信任服务器」");
+                Checks.isTrue(record.configHash().equals(configHash),
+                    () -> new ResponseStatusException(HttpStatus.CONFLICT, "服务器命令与已信任的版本不一致；先重新「批准并信任服务器」"));
                 // 未运行没有观测哈希可钉；引导先经 mcp_tools 启动（那一步有审批护栏）
-                ApiCheck.state(manager.running(workspace, server), "服务器未在运行，无法钉住工具定义；先通过 mcp_tools 启动并批准后再「始终允许」");
-                McpToolInfo observed = ApiCheck.found(
-                    manager.knownTools(workspace, server).stream().filter(info -> info.name().equals(tool)).findFirst(),
-                    () -> "服务器 " + server + " 没有工具 " + tool);
+                Checks.isTrue(manager.running(workspace, server), () -> new ResponseStatusException(HttpStatus.CONFLICT,
+                    "服务器未在运行，无法钉住工具定义；先通过 mcp_tools 启动并批准后再「始终允许」"));
+                McpToolInfo observed = Checks.isNotNull(
+                    manager.knownTools(workspace, server).stream().filter(info -> info.name().equals(tool)).findFirst()
+                        .orElse(null),
+                    () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "服务器 " + server + " 没有工具 " + tool));
                 requireHash(request.toolHash(), McpTrustStore.hash(observed), "工具定义");
                 manager.trustStore().allowTool(workspace, server, tool, McpTrustStore.hash(observed));
                 return new TrustResponse("allow-tool", server, "TRUSTED");
@@ -97,18 +104,22 @@ public class McpTrustController {
 
     /** 审批卡带回的哈希必须与当前配置/观测一致，否则说明展示后发生了变化。 */
     private static void requireHash(String provided, String current, String what) {
-        ApiCheck.arg(provided != null && !provided.isBlank(), () -> "缺少" + what + "哈希；请从审批卡重新发起信任");
-        ApiCheck.state(provided.equals(current), () -> what + "在你批准后已变化，请重新查看审批内容后再信任");
+        Checks.isTrue(provided != null && !provided.isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少" + what + "哈希；请从审批卡重新发起信任"));
+        Checks.isTrue(provided.equals(current),
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, what + "在你批准后已变化，请重新查看审批内容后再信任"));
     }
 
     private McpManager required() {
-        return ApiCheck.notNull(mcpManager.getIfAvailable(), HttpStatus.SERVICE_UNAVAILABLE, "MCP 未启用");
+        return Checks.isNotNull(mcpManager.getIfAvailable(),
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MCP 未启用"));
     }
 
     private static McpServerConfig requireConfig(McpManager manager, Path workspace, String server) {
-        McpServerConfig config =
-            ApiCheck.found(manager.servers(workspace).get(server), () -> "没有名为 " + server + " 的 MCP 服务器");
-        ApiCheck.state(config.usable(), () -> "MCP 服务器 " + server + " 不可用：" + config.unsupported());
+        McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(server),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + server + " 的 MCP 服务器"));
+        Checks.isTrue(config.usable(), () -> new ResponseStatusException(HttpStatus.CONFLICT,
+            "MCP 服务器 " + server + " 不可用：" + config.unsupported()));
         return config;
     }
 

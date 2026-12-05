@@ -7,6 +7,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
+import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,10 +15,11 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
-import com.pilot.server.api.ApiCheck;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.workspace.WorkspaceService;
 
@@ -36,8 +38,8 @@ public class WorktreeController {
 
     @PostMapping
     public Opened create(@RequestBody CreateRequest request) {
-        ApiCheck.arg(request != null && request.workspace() != null && !request.workspace().isBlank(),
-            "workspace 不能为空");
+        Checks.isTrue(request != null && request.workspace() != null && !request.workspace().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "workspace 不能为空"));
         Path workspace = workspaces.requireDirectory(request.workspace());
         boolean includeUncommitted = Boolean.TRUE.equals(request.includeUncommitted());
         GitWorktrees.Created created =
