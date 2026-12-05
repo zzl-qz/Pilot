@@ -1057,7 +1057,7 @@ app.whenReady().then(async () => {
   if (icon && process.platform === 'darwin' && app.dock) app.dock.setIcon(icon);
   app.setAboutPanelOptions({
     applicationName: 'Pilot',
-    applicationVersion: '0.0.1',
+    applicationVersion: app.getVersion(),
     ...(process.platform === 'darwin' && existsSync(iconPath) ? { iconPath } : {})
   });
   loadRecents();

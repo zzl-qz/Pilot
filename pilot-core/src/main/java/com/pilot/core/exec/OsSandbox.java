@@ -19,6 +19,7 @@ import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.RealPaths;
+import com.pilot.kit.PilotBrand;
 
 /**
  * 把一条命令放进当前操作系统能提供的文件系统与回环控制面沙箱。
@@ -564,7 +565,8 @@ public final class OsSandbox {
         if (HostOs.isWindows()) {
             String localAppData = System.getenv("LOCALAPPDATA");
             if (localAppData != null && !localAppData.isBlank()) {
-                files.add(real(Path.of(localAppData).resolve("Pilot").resolve("run").resolve("desktop-browser.json")));
+                files.add(real(Path.of(localAppData).resolve(PilotBrand.DATA_DIR_NAME).resolve("run")
+                    .resolve("desktop-browser.json")));
             }
         }
         return List.copyOf(files);

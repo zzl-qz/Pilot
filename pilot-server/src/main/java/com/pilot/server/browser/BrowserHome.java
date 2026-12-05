@@ -9,6 +9,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.OsSandbox;
+import com.pilot.kit.PilotBrand;
 import com.pilot.server.runtime.SourceLayout;
 import com.pilot.server.store.PilotDataDir;
 
@@ -49,8 +50,9 @@ public final class BrowserHome {
 
     static Path privateRunDir(String osName, String localAppData, String userHome) {
         boolean windows = osName != null && osName.toLowerCase(Locale.ROOT).contains("win");
-        Path base = windows && localAppData != null && !localAppData.isBlank() ? Path.of(localAppData, "Pilot")
-            : Path.of(userHome == null || userHome.isBlank() ? "." : userHome, ".pilot");
+        Path base =
+            windows && localAppData != null && !localAppData.isBlank() ? Path.of(localAppData, PilotBrand.DATA_DIR_NAME)
+                : Path.of(userHome == null || userHome.isBlank() ? "." : userHome, ".pilot");
         return base.toAbsolutePath().normalize().resolve("run");
     }
 

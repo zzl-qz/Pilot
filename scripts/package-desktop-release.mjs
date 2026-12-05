@@ -8,7 +8,7 @@
  *                                            [--skip-dmg] [--verify]
  */
 import { execFile, spawn } from 'node:child_process';
-import { access, chmod, cp, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { access, chmod, cp, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -24,7 +24,7 @@ export const DESKTOP_RUNTIME_FILES = [
   'offline-page.mjs', 'directory-picker.mjs', 'media-permission.mjs', 'session-export.mjs'
 ];
 
-async function copyDesktopRuntime(target) {
+async function copyDesktopRuntime(target, version) {
   const desktopDir = path.join(ROOT, 'pilot-desktop');
   const destination = path.join(target, 'pilot-desktop');
   await mkdir(destination, { recursive: true });
@@ -38,6 +38,11 @@ async function copyDesktopRuntime(target) {
   );
   try { await cp(path.join(desktopDir, 'assets'), path.join(destination, 'assets'), { recursive: true }); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
+  // 发布包的 package.json 版本要跟安装器一致；开发目录仍保留仓库里的默认版本。
+  const manifestPath = path.join(destination, 'package.json');
+  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'));
+  manifest.version = version;
+  await writeFile(manifestPath, JSON.stringify(manifest, null, 2) + '\n');
   const bridge = path.join(ROOT, 'pilot-mobile/bridge/build/install/bridge/lib');
   try {
     await access(bridge);
@@ -429,7 +434,7 @@ export async function packageRelease(rawOptions) {
     await runCommand(jlinkBin, buildJlinkArgs(runtimeDir, options.extraModules));
     const bundledJar = path.join(appDir, 'pilot-server.jar');
     await cp(options.jar, bundledJar);
-    await copyDesktopRuntime(appDir);
+    await copyDesktopRuntime(appDir, options.version);
 
     const bundledJava = path.join(runtimeDir, 'bin', executableName('java', options.platform));
     let verifyResult = null;
