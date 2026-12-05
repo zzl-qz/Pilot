@@ -465,6 +465,34 @@ export type ClientEvent =
 
 ---
 
+## 13. 2026-12 结构重构批次（独立于 P0–P7）
+
+这一轮不改生成链和协议，只做「包与类的职责」结构收敛；每批单独提交，提交前跑全量测试与质量门禁。
+
+| 批次 | 提交 | 内容 |
+| --- | --- | --- |
+| 1 | `4a005e7b` | `core/tool` 拆为契约 / `agent` / `search` / `plugin` / `runtime`，`VerificationCheck` 归位 `quality` |
+| 2 | `9ed31d52` | `core/session` 拆为 `model` / `repository` / `repository.memory`，依赖方向固定 |
+| 3–4 | `d2aa5c25`、`59ca6882` | core 45 个包、server 53 个包补 `package-info`，加包章程门禁 |
+| 5 | `a2216b04` | 自动续跑判断抽成 `AutoContinuePolicy`，`BudgetProgress` 独立 |
+| 6 | `ecdc87cf` | `RunHandle`、`SessionPrefixSnapshot`、`PreparedRunContext`、`ExecutionRunContext`、`RunUsageAccumulator` 独立成文件 |
+| 7 | `af1d6479` | `DynamicPollTracker`、`RepeatState` 两个循环守卫状态机独立并补单测 |
+| 8 | `b550b6f8` | kit 6 个包补章程，门禁覆盖三个 Java 模块 |
+| 9 | `f0d1e978` | 会话消息队列抽成 `SessionQueue`，含入队门控、版本校验、暂停态 |
+| 10 | `9cc881e5` | 循环用量累计抽成 `LoopUsageTracker` |
+| 11 | `6c485bc0` | 用 `PackageDependencyTest` 锁定 session/tool 子包分层 |
+| 12 | `b3335f50`、`e1886fcb` | 技术导览同步四模块与包分层，修复全部文档源码链接 |
+
+验证口径：
+
+- 每批提交前跑 `mvn verify`。本机 Windows 有 10 个基线环境失败（POSIX 权限、符号链接特权、未装 tsc/LSP、Git 换行、Windows 沙箱二进制），与结构改动无关；每批对比失败集合确认无新增。
+- 包结构由 `PackageDependencyTest` 的 12 条断言守护；文档由 `node scripts/check-doc-links.mjs` 守护（325 个链接全绿）。
+- 两个最大类：`AgentRunService` 2,199 → 1,775 行，`AgentLoop` 2,405 → 1,959 行；均为职责外移，不是删逻辑。
+
+尚未完成：`AgentLoop` 工具批与完成流程拆分、工具入参类型化、前端事件单投影。
+
+---
+
 ## 附录 A：目标目录结构
 
 ```
