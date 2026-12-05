@@ -70,10 +70,10 @@
 
 **背景**：`BoundTool<T>` 要求参数是静态 record，Schema 由字段一次生成。部分工具的参数本身是动态的，或旧实现依赖严格类型校验。
 
-**决定**：以下工具保留 raw `Tool`，不做类型化迁移：
-- `run_command`：参数 Schema 随是否启用命令任务变化，且对布尔/超时有严格解析语义；
+**决定**：以下工具保留 raw `Tool`，不做 `BoundTool<T>` 迁移：
+- `run_command`：参数 Schema 随是否启用命令任务变化；但仍引入独立的 `CommandArgs` 严格参数模型，集中解析布尔、工作目录、超时与脱沙箱语义，不套通用 `ArgsBinder`；
 - 外部插件工具：Schema 由插件清单提供，不能在编译期声明。
 
-已迁移的 `install_skill` 通过 `@Param(strict = true)` 保留了“布尔只接受真值”的旧语义；`coordinate_session`、`browser_agent` 的参数是静态集合，`spawn_agent` 通过 `parameterDescriptions()` 注入运行时“可用代理”说明，也已迁移。
+其余工具均已迁移：`install_skill` 用 `@Param(strict = true)` 保留严格布尔；`coordinate_session`、`browser_agent` 使用静态 record；`spawn_agent` 通过 `parameterDescriptions()` 注入运行时“可用代理”说明。
 
 **后果**：这些工具的键名只在自己的类内出现，不跨层复制；若要消除它们的字符串键，需要先扩展 `@Param`/`SchemaGen` 支持动态 Schema，或为严格校验提供显式绑定器，而不是简单套 record。
