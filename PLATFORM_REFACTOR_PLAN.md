@@ -487,6 +487,7 @@ export type ClientEvent =
 | 15 | `42e78b12` | 权限规则文件层抽成 `PermissionRuleStore`，规则匹配与 IO 分离 |
 | 16 | `fb393e04` | 用 `LaunchOptions` 收敛运行启动参数，删除 5 层重载 |
 | 17 | `38955ff6` | 为 `ToolStartGuard`、`ToolTurn.skipCalls`、`Message.hasInput`、`LaunchOptions` 补定向测试 |
+| 18 | `dac50e88` | 完成收尾抽成 `RunFinisher`，`PlanSummary` 独立成文件 |
 
 验证口径：
 
