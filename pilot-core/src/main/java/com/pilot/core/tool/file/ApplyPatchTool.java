@@ -16,11 +16,10 @@ import java.util.function.UnaryOperator;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.PromptedTool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolPaths;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.file.PatchParser.Hunk;
 import com.pilot.core.tool.file.PatchParser.Kind;
@@ -30,6 +29,8 @@ import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -52,33 +53,31 @@ import com.pilot.kit.util.Checks;
  * <p>与 {@link EditFileTool} 同样的硬约束：修改和删除前必须读过该文件；每个 hunk 必须在文件里唯一命中，
  * 不自动选择第一处；整份补丁先在内存中全部校验通过，再统一落盘，校验失败不产生任何改动。
  */
-public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
+@ToolMeta(name = ToolNames.APPLY_PATCH)
+public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> implements WritesFiles {
+    public record Args(@Param(desc = "完整补丁文本，以 *** Begin Patch 开头、*** End Patch 结尾") String patch) {
+    }
+
     private final PathValidator paths;
     private final SnapshotSink snapshots;
     private final ReadGuard reads;
 
     public ApplyPatchTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
-        super(ToolNames.APPLY_PATCH);
+        super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas.object(Map.of("patch", ToolSchemas.string("完整补丁文本，以 *** Begin Patch 开头、*** End Patch 结尾")),
-            List.of("patch"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
-        Object raw = args == null ? null : args.get("patch");
-        if (!(raw instanceof String patch) || patch.isBlank()) {
+    protected ToolResult executeResult(Args args) {
+        String patch = args == null ? null : args.patch();
+        if (patch == null || patch.isBlank()) {
             return ToolResult.text("ERROR: 缺少参数 patch");
         }
         List<Operation> operations;
