@@ -2,7 +2,6 @@ package com.pilot.server.agent;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.Iterator;
@@ -18,7 +17,6 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
-import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 import jakarta.annotation.PostConstruct;
@@ -127,10 +125,10 @@ public class AgentRunService implements RunStarter {
     private final ConversationRepository conversations;
     private final com.pilot.core.session.repository.PlanRepository plans;
     private final ConcurrentMap<String, RunHandle> runs = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Deque<String>> inboxes = new ConcurrentHashMap<>();
     /** 等待其他会话释放工作区写锁的会话集合；任意写锁/独占锁释放后主动唤醒。 */
     private final Set<String> workspaceWaiters = ConcurrentHashMap.newKeySet();
-    private final com.pilot.server.store.QueuedMessageRepository queuedMessages;
+    /** 会话级消息队列：排队、引导与暂停状态。 */
+    private final SessionQueue sessionQueue;
     /** 自动续跑策略：普通续跑、预算分段、目标轮次与网络重连的判断都在这里。 */
     private final AutoContinuePolicy autoContinuePolicy;
     long networkReconnectDelayMs =
@@ -246,7 +244,7 @@ public class AgentRunService implements RunStarter {
         this.dataDir = dataDir;
         this.repositoryContext = new RepositoryContext(properties, toolFactory,
             new RepositoryBriefCache(dataDir == null ? null : dataDir.file("repository-briefs")));
-        this.queuedMessages = queuedMessages;
+        this.sessionQueue = new SessionQueue(queuedMessages, id -> registry.activeRun(id).isPresent());
         this.metrics = metrics;
         this.preparation = preparation;
         this.deferredTools = deferredTools;
@@ -315,7 +313,7 @@ public class AgentRunService implements RunStarter {
         if (text == null || text.isBlank()) {
             return false;
         }
-        synchronized (inbox(sessionId)) {
+        synchronized (sessionQueue.inbox(sessionId)) {
             String runId = registry.activeRun(sessionId).orElse(null);
             if (runId == null || !runId.equals(expectedRunId)) {
                 return false;
@@ -325,9 +323,9 @@ public class AgentRunService implements RunStarter {
                 return false;
             }
             taskControls.correct(sessionId, text.strip());
-            ArrayList<String> pending = new ArrayList<>(queuedMessages.load("steer:" + sessionId));
+            ArrayList<String> pending = new ArrayList<>(sessionQueue.steering(sessionId));
             pending.add(QueuedMessageCodec.encode(new QueuedMessage(text.strip(), List.of(), List.of())));
-            queuedMessages.save("steer:" + sessionId, pending);
+            sessionQueue.saveSteering(sessionId, pending);
             releaseWaiters(handle, null);
             return true;
         }
@@ -335,14 +333,14 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public void discardSteering(String sessionId) {
-        synchronized (inbox(sessionId)) {
-            queuedMessages.save("steer:" + sessionId, List.of());
+        synchronized (sessionQueue.inbox(sessionId)) {
+            sessionQueue.saveSteering(sessionId, List.of());
         }
     }
 
     @Override
     public boolean steerQueued(String sessionId, String expectedRunId, int index, String revision) {
-        Deque<String> queue = inbox(sessionId);
+        Deque<String> queue = sessionQueue.inbox(sessionId);
         synchronized (queue) {
             String runId = registry.activeRun(sessionId).orElse(null);
             RunHandle handle = runId == null ? null : runs.get(runId);
@@ -354,9 +352,9 @@ public class AgentRunService implements RunStarter {
             ArrayList<String> remaining = new ArrayList<>(queue);
             String raw = remaining.remove(index);
             var item = QueuedMessageCodec.decode(raw);
-            ArrayList<String> pending = new ArrayList<>(queuedMessages.load("steer:" + sessionId));
+            ArrayList<String> pending = new ArrayList<>(sessionQueue.steering(sessionId));
             pending.add(raw);
-            queuedMessages.saveAll(Map.of(sessionId, remaining, "steer:" + sessionId, pending));
+            sessionQueue.saveAll(Map.of(sessionId, remaining, "steer:" + sessionId, pending));
             queue.clear();
             queue.addAll(remaining);
             taskControls.correct(sessionId, item.content().isBlank() ? "请参考补充的图片" : item.content());
@@ -366,20 +364,20 @@ public class AgentRunService implements RunStarter {
     }
 
     private Message pollSteering(String sessionId) {
-        synchronized (inbox(sessionId)) {
-            List<String> pending = queuedMessages.load("steer:" + sessionId);
+        synchronized (sessionQueue.inbox(sessionId)) {
+            List<String> pending = sessionQueue.steering(sessionId);
             if (pending.isEmpty()) {
                 return null;
             }
             var item = QueuedMessageCodec.decode(pending.getFirst());
-            queuedMessages.save("steer:" + sessionId, pending.subList(1, pending.size()));
+            sessionQueue.saveSteering(sessionId, pending.subList(1, pending.size()));
             return Message.user(item.content(), item.attachments(), item.imagePositions());
         }
     }
 
     private boolean claimCompletion(String sessionId, RunHandle handle) {
-        synchronized (inbox(sessionId)) {
-            if (handle.cancelled.get() || !queuedMessages.load("steer:" + sessionId).isEmpty()) {
+        synchronized (sessionQueue.inbox(sessionId)) {
+            if (handle.cancelled.get() || !sessionQueue.steering(sessionId).isEmpty()) {
                 return false;
             }
             handle.accepting = false;
@@ -393,7 +391,7 @@ public class AgentRunService implements RunStarter {
         if (handle == null) {
             return false;
         }
-        synchronized (inbox(handle.sessionId)) {
+        synchronized (sessionQueue.inbox(handle.sessionId)) {
             if (!handle.accepting) {
                 return false;
             }
@@ -497,7 +495,7 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public CompactionResult compactContext(String sessionId, String focus) {
-        synchronized (inbox(sessionId)) {
+        synchronized (sessionQueue.inbox(sessionId)) {
             if (registry.activeRun(sessionId).isPresent()) {
                 throw new IllegalStateException("任务运行中不能压缩，请先暂停或等待本轮结束");
             }
@@ -574,37 +572,19 @@ public class AgentRunService implements RunStarter {
         String content = text == null ? "" : text.strip();
         String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
         String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
-        Deque<String> queue = inbox(sessionId);
-        synchronized (queue) {
-            // 与运行结束后的队列交接共用锁，避免检查完活动运行后才入队，消息无人接走。
-            if (registry.activeRun(sessionId).isEmpty()) {
-                return false;
-            }
-            queue.offer(QueuedMessageCodec.encode(new QueuedMessage(content, attachments, imagePositions, requirements,
-                normalizedMode, normalizedSkill)));
-            persistQueue(sessionId, queue);
-        }
-        return true;
+        // 与运行结束后的队列交接共用同一把队列锁，避免检查完活动运行后才入队，消息无人接走。
+        return sessionQueue.enqueue(sessionId, QueuedMessageCodec.encode(
+            new QueuedMessage(content, attachments, imagePositions, requirements, normalizedMode, normalizedSkill)));
     }
 
     @Override
     public List<String> queued(String sessionId) {
-        Deque<String> queue = inbox(sessionId);
-        synchronized (queue) {
-            return queue.stream().map(raw -> QueuedMessageCodec.decode(raw).content()).toList();
-        }
+        return sessionQueue.contents(sessionId);
     }
 
     @Override
     public List<QueuedMessage> queuedMessages(String sessionId) {
-        Deque<String> queue = inbox(sessionId);
-        synchronized (queue) {
-            return queueEntries(queue);
-        }
-    }
-
-    private static List<QueuedMessage> queueEntries(Deque<String> queue) {
-        return queue.stream().map(QueuedMessageCodec::decode).toList();
+        return sessionQueue.messages(sessionId);
     }
 
     @Override
@@ -615,7 +595,7 @@ public class AgentRunService implements RunStarter {
     @Override
     public boolean editQueued(String sessionId, int index, String text, RunStarter.QueueRequirements requirements,
         String revision) {
-        return updateQueue(sessionId, revision, items -> {
+        return sessionQueue.update(sessionId, revision, items -> {
             if (text == null || text.isBlank() || index < 0 || index >= items.size()) {
                 return false;
             }
@@ -632,7 +612,7 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public boolean moveQueued(String sessionId, int from, int to, String revision) {
-        return updateQueue(sessionId, revision, items -> {
+        return sessionQueue.update(sessionId, revision, items -> {
             if (from < 0 || from >= items.size() || to < 0 || to >= items.size() || from == to) {
                 return false;
             }
@@ -643,7 +623,7 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public boolean removeQueued(String sessionId, int index, String revision) {
-        return updateQueue(sessionId, revision, items -> {
+        return sessionQueue.update(sessionId, revision, items -> {
             if (index < 0 || index >= items.size()) {
                 return false;
             }
@@ -672,24 +652,6 @@ public class AgentRunService implements RunStarter {
         return removeQueued(sessionId, index, null);
     }
 
-    /** 版本核对和持久化在同一把队列锁内完成。 */
-    private boolean updateQueue(String sessionId, String revision, Predicate<ArrayList<String>> edit) {
-        Deque<String> queue = inbox(sessionId);
-        synchronized (queue) {
-            if (revision != null && !RunStarter.queueRevision(queueEntries(queue)).equals(revision)) {
-                return false;
-            }
-            ArrayList<String> items = new ArrayList<>(queue);
-            if (!edit.test(items)) {
-                return false;
-            }
-            queue.clear();
-            queue.addAll(items);
-            persistQueue(sessionId, queue);
-            return true;
-        }
-    }
-
     @Override
     public void rewindToRun(String sessionId, String targetRunId) {
         RunSnapshotService.ConversationCheckpoint checkpoint =
@@ -701,14 +663,6 @@ public class AgentRunService implements RunStarter {
             plans.delete(sessionId);
         }
         discardSteering(sessionId);
-    }
-
-    private Deque<String> inbox(String sessionId) {
-        return inboxes.computeIfAbsent(sessionId, key -> new ArrayDeque<>(queuedMessages.load(key)));
-    }
-
-    private void persistQueue(String sessionId, Deque<String> queue) {
-        queuedMessages.save(sessionId, List.copyOf(queue));
     }
 
     private void launch(String sessionId, String runId, String input, List<Attachment> attachments,
@@ -746,7 +700,7 @@ public class AgentRunService implements RunStarter {
         List<Integer> imagePositions, boolean continuation, TaskControlService.Requirements requirements,
         boolean regenerate, String skill, boolean planMode, boolean collaborative, String journalGroupId,
         java.time.Instant previousCheckpointAt) {
-        synchronized (inbox(sessionId)) {
+        synchronized (sessionQueue.inbox(sessionId)) {
             String effectiveJournalGroup =
                 journalGroupId == null || journalGroupId.isBlank() ? runId : journalGroupId.strip();
             RunHandle handle =
@@ -781,7 +735,7 @@ public class AgentRunService implements RunStarter {
                     if (requirements != null && requirements.automation() != null) {
                         taskControls.configureAutomation(sessionId, requirements.automation());
                     }
-                    queuedMessages.save("steer:" + sessionId, List.of());
+                    sessionQueue.saveSteering(sessionId, List.of());
                 } else if (previous != null) {
                     if (continuation && TaskControlStatus.BUDGET_LIMITED.is(previous.status())) {
                         taskControls.extendBudget(sessionId);
@@ -793,7 +747,7 @@ public class AgentRunService implements RunStarter {
                             previous.acceptance().stream()
                                 .map(item -> new TaskControlService.Acceptance(item.text(), false, item.evidence()))
                                 .toList());
-                        queuedMessages.save("steer:" + sessionId, List.of());
+                        sessionQueue.saveSteering(sessionId, List.of());
                     }
                     taskControls.status(sessionId, TaskControlStatus.ACTIVE);
                 } else {
@@ -880,7 +834,7 @@ public class AgentRunService implements RunStarter {
             if (subagents != null) {
                 subagents.cancelRunAgents(runId);
             }
-            Deque<String> queue = inbox(sessionId);
+            Deque<String> queue = sessionQueue.inbox(sessionId);
             List<Path> releasedWorkspaces = List.of();
             try {
                 synchronized (queue) {
@@ -951,7 +905,7 @@ public class AgentRunService implements RunStarter {
     @Override
     public java.util.Optional<String> claimRun(String sessionId, String mode, boolean collaborative) {
         boolean readOnly = "plan".equalsIgnoreCase(mode);
-        synchronized (inbox(sessionId)) {
+        synchronized (sessionQueue.inbox(sessionId)) {
             String runId = "run_" + java.util.UUID.randomUUID();
             return registry.claim(runId, sessionId, sessionWorkspaces(sessionId), readOnly, collaborative)
                 ? java.util.Optional.of(runId) : java.util.Optional.empty();
@@ -992,7 +946,7 @@ public class AgentRunService implements RunStarter {
         String content = text == null ? "" : text.strip();
         String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
         String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
-        Deque<String> queue = inbox(sessionId);
+        Deque<String> queue = sessionQueue.inbox(sessionId);
         synchronized (queue) {
             if (registry.activeRun(sessionId).isPresent()) {
                 return false;
@@ -1002,7 +956,7 @@ public class AgentRunService implements RunStarter {
             }
             queue.offer(QueuedMessageCodec.encode(new QueuedMessage(content, attachments, imagePositions, requirements,
                 normalizedMode, normalizedSkill)));
-            persistQueue(sessionId, queue);
+            sessionQueue.persist(sessionId, queue);
             workspaceWaiters.add(sessionId);
             // 双重检查：若入队瞬间对方刚好释放了锁，立刻拉起避免漏唤醒
             if (registry.writeOccupier(sessionWorkspaces(sessionId), sessionId).isEmpty()) {
@@ -1053,13 +1007,13 @@ public class AgentRunService implements RunStarter {
                 && !RunRegistry.pathsOverlap(releasedWorkspaces, waiterWorkspaces)) {
                 continue;
             }
-            Deque<String> waiterQueue = inbox(waiterId);
+            Deque<String> waiterQueue = sessionQueue.inbox(waiterId);
             synchronized (waiterQueue) {
                 if (waiterQueue.isEmpty()) {
                     workspaceWaiters.remove(waiterId);
                     continue;
                 }
-                if (registry.activeRun(waiterId).isPresent() || queuedMessages.held(waiterId)) {
+                if (registry.activeRun(waiterId).isPresent() || sessionQueue.held(waiterId)) {
                     continue;
                 }
                 try {
@@ -1105,18 +1059,18 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public boolean queueHeld(String sessionId) {
-        return queuedMessages.held(sessionId);
+        return sessionQueue.held(sessionId);
     }
 
     @Override
     public boolean setQueueHeld(String sessionId, boolean held) {
-        Deque<String> queue = inbox(sessionId);
+        Deque<String> queue = sessionQueue.inbox(sessionId);
         synchronized (queue) {
-            boolean current = queuedMessages.held(sessionId);
+            boolean current = sessionQueue.held(sessionId);
             if (current == held) {
                 return true;
             }
-            queuedMessages.setHeld(sessionId, held);
+            sessionQueue.setHeld(sessionId, held);
             if (!held) {
                 // 空闲且验收已满足时只启动队首一次；运行中则等它结束时由 drainQueue 接手
                 drainQueueIfIdle(sessionId, queue, "恢复队列后启动队首失败，队列已保留：{}");
@@ -1144,7 +1098,7 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public String queueWaitingReason(String sessionId) {
-        if (queuedMessages.held(sessionId)) {
+        if (sessionQueue.held(sessionId)) {
             return "队列已暂停，恢复后才会开始下一条";
         }
         if (registry.activeRun(sessionId).isPresent()) {
@@ -1166,7 +1120,7 @@ public class AgentRunService implements RunStarter {
     @Override
     public void forget(String sessionId) {
         registry.forget(sessionId);
-        inboxes.remove(sessionId);
+        sessionQueue.forget(sessionId);
         workspaceWaiters.remove(sessionId);
         autoContinuePolicy.forget(sessionId);
         deferredTools.forget(sessionId);
@@ -1180,13 +1134,13 @@ public class AgentRunService implements RunStarter {
         snapshots.clearUndoPoint(sessionId);
         sessionPrefixes.remove(sessionId);
         try {
-            queuedMessages.clearHold(sessionId);
+            sessionQueue.clearHold(sessionId);
         } catch (RuntimeException e) {
             log.warn("清理会话 {} 的队列暂停状态失败", sessionId, e);
         }
         try {
-            queuedMessages.save(sessionId, List.of());
-            queuedMessages.save("steer:" + sessionId, List.of());
+            sessionQueue.clear(sessionId);
+            sessionQueue.saveSteering(sessionId, List.of());
         } catch (RuntimeException e) {
             log.warn("清理会话 {} 的排队消息失败（会话可能已被删除）", sessionId, e);
         }
@@ -1202,7 +1156,7 @@ public class AgentRunService implements RunStarter {
     /** 当前任务完整结束后，在队列锁内占位并启动下一条；失败、暂停、计划未完成时不消费。 */
     private void drainQueue(String sessionId, Deque<String> queue) {
         // 手动暂停时保留队列；当前运行照常继续，恢复后再走同一条启动路径
-        if (queuedMessages.held(sessionId)) {
+        if (sessionQueue.held(sessionId)) {
             return;
         }
         QueuedMessage next = null;
@@ -1237,12 +1191,12 @@ public class AgentRunService implements RunStarter {
             throw e;
         }
         iterator.remove();
-        persistQueue(sessionId, queue);
+        sessionQueue.persist(sessionId, queue);
     }
 
     @Override
     public void requirementsUpdated(String sessionId) {
-        Deque<String> queue = inbox(sessionId);
+        Deque<String> queue = sessionQueue.inbox(sessionId);
         synchronized (queue) {
             drainQueueIfIdle(sessionId, queue, "验收后的排队消息启动失败，队列已保留：{}");
         }
@@ -1668,14 +1622,14 @@ public class AgentRunService implements RunStarter {
             }
             if (event instanceof ApprovalRequired approval) {
                 handle.pendingApprovals.add(approval.callId());
-                if (handle.cancelled.get() || !queuedMessages.load("steer:" + sessionId).isEmpty()) {
+                if (handle.cancelled.get() || !sessionQueue.steering(sessionId).isEmpty()) {
                     approvals.resolve(approval.callId(), false);
                 }
             } else if (event instanceof ApprovalResolved approval) {
                 handle.pendingApprovals.remove(approval.callId());
             } else if (event instanceof ToolStarted started && AskUserTool.NAME.equals(started.name())) {
                 handle.pendingQuestions.add(started.callId());
-                if (handle.cancelled.get() || !queuedMessages.load("steer:" + sessionId).isEmpty()) {
+                if (handle.cancelled.get() || !sessionQueue.steering(sessionId).isEmpty()) {
                     cancelQuestion(started.callId());
                 }
             } else if (event instanceof ToolCompleted completed) {
