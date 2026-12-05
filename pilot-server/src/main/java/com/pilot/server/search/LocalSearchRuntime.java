@@ -375,7 +375,8 @@ public class LocalSearchRuntime implements SmartLifecycle {
                 // 忽略损坏的 pid 文件
             }
         }
-        if (targets.isEmpty() && address.getPort() == com.pilot.core.tool.WebSearchTool.DEFAULT_ENDPOINT.getPort()) {
+        if (targets.isEmpty()
+            && address.getPort() == com.pilot.core.tool.search.WebSearchTool.DEFAULT_ENDPOINT.getPort()) {
             ProcessHandle.allProcesses().filter(ProcessHandle::isAlive).filter(h -> h.pid() != currentPid)
                 .filter(h -> matchesManagedProcess(h, normalizedSource)).forEach(targets::add);
         }

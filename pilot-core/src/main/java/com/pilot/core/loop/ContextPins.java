@@ -10,8 +10,8 @@ import java.util.Map;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.ToolOutputArchiveReference;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;

@@ -19,8 +19,8 @@ import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.RefactorEvidenceGate;
 import com.pilot.core.quality.TextChange;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
-import com.pilot.core.tool.VerificationCheck;
 import com.pilot.core.util.Texts;
 
 /**

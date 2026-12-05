@@ -21,9 +21,9 @@ import java.util.stream.Collectors;
 import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.ReadGuard;
-import com.pilot.core.tool.VerificationCheck;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.code.CodeSymbolTool;
+import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.util.Sha256;
 
 /**

@@ -22,9 +22,9 @@ import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.testing.EventAssert;
 import com.pilot.core.testing.FakeTool;
 import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolCallJournal;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.runtime.ToolCallJournal;
 
 class ToolExecutorJournalTest {
 

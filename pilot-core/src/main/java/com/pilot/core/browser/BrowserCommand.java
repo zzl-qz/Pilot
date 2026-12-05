@@ -13,8 +13,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Pattern;
 
-import com.pilot.core.tool.ToolArtifacts;
 import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.workspace.PathValidator;
 
 /** 将工具参数转换为浏览器后端的命令。 */

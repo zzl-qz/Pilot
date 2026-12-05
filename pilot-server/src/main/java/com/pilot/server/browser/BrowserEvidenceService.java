@@ -19,7 +19,7 @@ import org.springframework.stereotype.Service;
 
 import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.browser.BrowserEvidenceRecorder;
-import com.pilot.core.tool.ToolArtifacts;
+import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.util.ListenerList;
 import com.pilot.server.store.PilotDataDir;
 

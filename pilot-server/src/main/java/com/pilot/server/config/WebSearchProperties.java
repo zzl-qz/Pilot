@@ -9,9 +9,9 @@ import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.boot.context.properties.bind.ConstructorBinding;
 
-import com.pilot.core.tool.WebSearchTool;
 import com.pilot.core.tool.search.WebSearchConfig;
 import com.pilot.core.tool.search.WebSearchProvider;
+import com.pilot.core.tool.search.WebSearchTool;
 import com.pilot.core.util.SecretScrubber;
 
 /** 联网搜索配置：支持多搜索 API 提供商、本机或自建 SearXNG、代理以及免密钥公开源兜底。 */

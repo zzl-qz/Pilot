@@ -27,9 +27,9 @@ import com.pilot.core.model.TokenEstimate;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.prompt.PromptLibrary;
-import com.pilot.core.tool.ToolCallJournal;
-import com.pilot.core.tool.ToolOutputArchiveReference;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.core.tool.runtime.ToolCallJournal;
+import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
 import com.pilot.core.util.Sha256;
 
 /**

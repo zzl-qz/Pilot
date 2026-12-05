@@ -13,10 +13,10 @@ import java.util.concurrent.atomic.AtomicLong;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.PromptedTool;
-import com.pilot.core.tool.ToolArtifacts;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.util.Texts;
 
 import tools.jackson.databind.JsonNode;

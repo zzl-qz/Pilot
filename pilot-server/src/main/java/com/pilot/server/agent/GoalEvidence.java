@@ -13,7 +13,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.VerificationCheck;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.WireEnum;
 import com.pilot.server.run.EvidenceStatus;

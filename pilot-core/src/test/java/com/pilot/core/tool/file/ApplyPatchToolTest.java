@@ -19,9 +19,9 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import com.pilot.core.message.ToolCall;
-import com.pilot.core.tool.ReadGuard;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.workspace.PathValidator;
 
 class ApplyPatchToolTest {

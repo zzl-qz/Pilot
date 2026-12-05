@@ -16,7 +16,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
-import com.pilot.core.tool.UseSkillTool;
+import com.pilot.core.tool.agent.UseSkillTool;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
 import com.pilot.server.store.PilotDataDir;

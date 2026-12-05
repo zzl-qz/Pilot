@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.search;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -24,7 +24,9 @@ import java.util.regex.Pattern;
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.http.PublicHttpUrls;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.search.WebSearchClients;
+import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolSchemas;
+import com.pilot.core.tool.ToolSupport;
 
 /**
  * 读取公开 HTTP(S) 网页正文（HTML/纯文本/JSON/Markdown/XML）。

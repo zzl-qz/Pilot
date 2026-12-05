@@ -20,8 +20,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
-import com.pilot.core.tool.ExternalPluginTool;
 import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.plugin.ExternalPluginTool;
 import com.pilot.kit.ext.PluginHost;
 import com.pilot.kit.ext.PluginManifest;
 import com.pilot.kit.ext.PluginToolSpec;

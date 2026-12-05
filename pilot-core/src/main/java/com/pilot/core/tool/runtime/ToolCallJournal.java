@@ -1,9 +1,10 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.runtime;
 
 import java.util.List;
 import java.util.Optional;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Copies;
 

@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.search;
 
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -12,13 +12,12 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.search.WebSearchClients;
-import com.pilot.core.tool.search.WebSearchConfig;
-import com.pilot.core.tool.search.WebSearchModels;
+import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolSchemas;
+import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.search.WebSearchModels.ProviderOutcome;
 import com.pilot.core.tool.search.WebSearchModels.SearchHit;
 import com.pilot.core.tool.search.WebSearchModels.SearchRequest;
-import com.pilot.core.tool.search.WebSearchProvider;
 
 import tools.jackson.databind.ObjectMapper;
 

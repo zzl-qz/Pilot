@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.plugin;
 
 import java.util.List;
 import java.util.Map;
@@ -6,6 +6,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import com.pilot.core.contract.Contracts;
+import com.pilot.core.tool.Tool;
 import com.pilot.kit.ext.PluginHost;
 import com.pilot.kit.ext.PluginToolSpec;
 

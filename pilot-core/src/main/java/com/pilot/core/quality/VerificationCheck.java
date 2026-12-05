@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.quality;
 
 import java.util.ArrayList;
 import java.util.Arrays;

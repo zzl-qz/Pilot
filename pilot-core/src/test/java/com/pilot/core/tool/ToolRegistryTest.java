@@ -13,6 +13,7 @@ import java.util.concurrent.atomic.AtomicReference;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.core.tool.agent.EnableToolsTool;
 
 class ToolRegistryTest {
     private final ToolRegistry registry = new ToolRegistry();

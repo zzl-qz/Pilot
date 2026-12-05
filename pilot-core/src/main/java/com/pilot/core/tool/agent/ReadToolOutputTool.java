@@ -1,6 +1,8 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.agent;
 
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 

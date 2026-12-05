@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.search;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -23,8 +23,6 @@ import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.WindowsJdkLoopbackSensitive;
-import com.pilot.core.tool.search.WebSearchConfig;
-import com.pilot.core.tool.search.WebSearchProvider;
 import com.sun.net.httpserver.HttpServer;
 
 import tools.jackson.databind.ObjectMapper;

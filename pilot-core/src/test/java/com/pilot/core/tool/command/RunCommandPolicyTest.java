@@ -20,10 +20,10 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
-import com.pilot.core.tool.ReadTracker;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.VerificationCheck;
 import com.pilot.core.tool.file.ReadFileTool;
+import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
 
 /** run_command 的按命令判定：只读放行、审批、拒绝，以及串联命令的执行语义。 */

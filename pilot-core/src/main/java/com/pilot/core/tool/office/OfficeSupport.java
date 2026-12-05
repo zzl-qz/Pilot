@@ -38,7 +38,7 @@ import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 
 import com.pilot.core.message.Attachment;
-import com.pilot.core.tool.ToolArtifacts;
+import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Checks;

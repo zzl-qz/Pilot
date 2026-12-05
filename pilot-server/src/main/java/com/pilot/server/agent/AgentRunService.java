@@ -68,10 +68,10 @@ import com.pilot.core.quality.WorkspaceTexts;
 import com.pilot.core.session.ConversationRepository;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.tool.AskUserTool;
-import com.pilot.core.tool.QuestionBroker;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.agent.AskUserTool;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.core.trace.JsonlTraceRecorder;
 import com.pilot.core.util.WireEnum;
 import com.pilot.core.workspace.PathValidator;
@@ -1645,10 +1645,11 @@ public class AgentRunService implements RunStarter {
             .withHookTrustStore(
                 dataDir == null ? null : new com.pilot.core.hook.HookTrustStore(dataDir.file("hook-trust.json")))
             // 重启接管与分段续跑共用同一 journalGroupId，重复的写文件调用不重复落盘
-            .withToolJournal(handle.journalGroupId, journals == null ? com.pilot.core.tool.ToolCallJournal.none()
-                : journals.forWorkspace(sessionId, toolFactory.resolve(workspace)));
+            .withToolJournal(handle.journalGroupId,
+                journals == null ? com.pilot.core.tool.runtime.ToolCallJournal.none()
+                    : journals.forWorkspace(sessionId, toolFactory.resolve(workspace)));
 
-        com.pilot.core.tool.ReadGuard readGuard = runContext.readGuard();
+        com.pilot.core.tool.runtime.ReadGuard readGuard = runContext.readGuard();
         if (readGuard != null) {
             loop.withContextShrinkListener(readGuard::invalidateDeliveredViews);
             if (continuation) {
@@ -1970,7 +1971,7 @@ public class AgentRunService implements RunStarter {
                 task == null || task.execution() == null ? ExecutionPhase.UNVERIFIED.name() : task.execution().phase();
             // 使用已绑定当前源码版本的账本判断，不能把旧检查或普通 exit 0 重新包装成通过。
             boolean qualifying = effectiveChecks.stream()
-                .anyMatch(check -> com.pilot.core.tool.VerificationCheck.passingKind(check).qualifies());
+                .anyMatch(check -> com.pilot.core.quality.VerificationCheck.passingKind(check).qualifies());
             String status = ExecutionPhase.CHECKS_FAILED.is(phase) ? ValidationEvidence.FAILED
                 : qualifying ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
             validations
@@ -2011,7 +2012,7 @@ public class AgentRunService implements RunStarter {
 
     private record PreparedRunContext(List<Message> history, TaskControlService.TaskContract executionTask,
         boolean unattended, PlanSink planSink, AgentRunPreparation.PreparedRun prepared, PermissionGate sessionGate,
-        com.pilot.core.tool.ReadGuard readGuard, AtomicReference<AgentLoop> activeLoopRef,
+        com.pilot.core.tool.runtime.ReadGuard readGuard, AtomicReference<AgentLoop> activeLoopRef,
         Consumer<AgentLoop> configurePreflight, List<Message> activatedHistory,
         Consumer<AgentLoop.Result> logPreflightTelemetry, java.util.function.Supplier<String> taskContextSource,
         RunUsageAccumulator runUsage, AtomicReference<RunCompleted> lastCompleted, Consumer<SessionEvent> sink) {

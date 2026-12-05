@@ -26,7 +26,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.session.ConversationRepository;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.tool.WebFetchTool;
+import com.pilot.core.tool.search.WebFetchTool;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.workspace.PathValidator;

@@ -1,10 +1,14 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.agent;
 
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
+import com.pilot.core.tool.Availability;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolRegistry;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 

@@ -34,11 +34,11 @@ import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
-import com.pilot.core.tool.VerificationCheck;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
@@ -583,7 +583,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (normalizedSource.equals(stripTrailingSlash(evidence.target()))) {
             return true;
         }
-        String redirected = com.pilot.core.tool.WebFetchTool.parseFetchedSourceUrl(evidence.result());
+        String redirected = com.pilot.core.tool.search.WebFetchTool.parseFetchedSourceUrl(evidence.result());
         return !redirected.isEmpty() && normalizedSource.equals(stripTrailingSlash(redirected));
     }
 

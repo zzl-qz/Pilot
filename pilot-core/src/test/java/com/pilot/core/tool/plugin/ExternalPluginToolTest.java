@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.plugin;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -12,6 +12,7 @@ import java.util.Set;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.tool.Tool;
 import com.pilot.kit.ext.PluginHost;
 import com.pilot.kit.ext.PluginManifest;
 

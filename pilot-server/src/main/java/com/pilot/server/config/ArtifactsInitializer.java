@@ -4,7 +4,7 @@ import jakarta.annotation.PostConstruct;
 
 import org.springframework.stereotype.Component;
 
-import com.pilot.core.tool.ToolArtifacts;
+import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.server.store.PilotDataDir;
 
 import lombok.RequiredArgsConstructor;

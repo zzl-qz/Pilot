@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.agent;
 
 import java.util.List;
 import java.util.function.Supplier;
@@ -8,6 +8,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.skill.Skill;
 import com.pilot.core.skill.SkillCatalog;
 import com.pilot.core.skill.SkillManifest;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 

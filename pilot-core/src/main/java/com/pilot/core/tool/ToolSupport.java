@@ -62,7 +62,8 @@ public final class ToolSupport {
         return argumentSignature(value, item -> Objects.toString(item, nullValue));
     }
 
-    static String argumentSignature(Object value, Function<Object, String> scalar) {
+    /** 按调用方给定的标量渲染规则生成参数签名；跨包（如工具调用账本）复用同一套键排序。 */
+    public static String argumentSignature(Object value, Function<Object, String> scalar) {
         if (value instanceof Map<?, ?> map) {
             return map.entrySet().stream().sorted(Comparator.comparing(entry -> String.valueOf(entry.getKey())))
                 .map(entry -> entry.getKey() + "=" + argumentSignature(entry.getValue(), scalar))

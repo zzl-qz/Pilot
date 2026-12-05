@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.agent;
 
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
@@ -9,6 +9,7 @@ import java.util.function.Supplier;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 

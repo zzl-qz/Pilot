@@ -22,8 +22,8 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.pilot.core.tool.ToolArtifacts;
 import com.pilot.core.tool.ToolResult;
+import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.workspace.PathValidator;
 
 class ReadFileMediaTest {

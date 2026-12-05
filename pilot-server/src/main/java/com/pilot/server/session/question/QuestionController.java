@@ -9,7 +9,7 @@ import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RestController;
 
-import com.pilot.core.tool.QuestionBroker;
+import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.server.api.ApiCheck;
 
 /** 点选或自行填写后，把答案交回正在等待的任务。 */

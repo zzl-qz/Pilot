@@ -20,9 +20,9 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
-import com.pilot.core.tool.ReadGuard;
-import com.pilot.core.tool.ReadTracker;
 import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.runtime.ReadGuard;
+import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
 
 class EditFileToolTest {

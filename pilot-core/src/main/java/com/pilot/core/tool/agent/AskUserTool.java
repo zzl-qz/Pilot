@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.agent;
 
 import java.time.Duration;
 import java.util.List;
@@ -6,6 +6,9 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.ToolCallScope;
+import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ArgsBinder;
 import com.pilot.kit.tool.ArgsBindingException;

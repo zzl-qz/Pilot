@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.agent;
 
 import java.nio.file.Path;
 import java.util.List;
@@ -7,6 +7,8 @@ import java.util.Objects;
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.memory.MemoryType;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.core.tool.WritesFiles;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 

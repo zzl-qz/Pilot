@@ -33,8 +33,8 @@ import com.pilot.core.approval.InMemoryApprovalBroker;
 import com.pilot.core.approval.PendingApproval;
 import com.pilot.core.session.Session;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.tool.QuestionBroker;
-import com.pilot.core.tool.QuestionBroker.PendingQuestion;
+import com.pilot.core.tool.runtime.QuestionBroker;
+import com.pilot.core.tool.runtime.QuestionBroker.PendingQuestion;
 
 import tools.jackson.databind.ObjectMapper;
 

@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -12,6 +12,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
+
+import com.pilot.core.tool.ToolCallScope;
+import com.pilot.core.tool.runtime.QuestionBroker;
 
 class AskUserToolTest {
     @Test

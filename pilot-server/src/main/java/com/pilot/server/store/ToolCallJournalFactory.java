@@ -5,7 +5,7 @@ import java.nio.file.Path;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
-import com.pilot.core.tool.ToolCallJournal;
+import com.pilot.core.tool.runtime.ToolCallJournal;
 
 import tools.jackson.databind.ObjectMapper;
 

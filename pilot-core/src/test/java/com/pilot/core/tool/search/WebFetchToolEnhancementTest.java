@@ -1,4 +1,4 @@
-package com.pilot.core.tool;
+package com.pilot.core.tool.search;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -15,6 +15,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.WindowsJdkLoopbackSensitive;
+import com.pilot.core.tool.Tool;
 import com.sun.net.httpserver.HttpServer;
 
 @WindowsJdkLoopbackSensitive
