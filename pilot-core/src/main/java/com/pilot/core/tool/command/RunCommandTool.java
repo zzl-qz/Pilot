@@ -253,12 +253,20 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return prepared.confirmReason() == null ? null : new ConfirmInfo(prepared.confirmReason(), false);
     }
 
-    private static boolean requestedUnsandboxed(Map<String, Object> args) {
-        return args != null && Boolean.TRUE.equals(args.get("unsandboxed"));
+    private static boolean requestedUnsandboxed(CommandArgs args) {
+        return args != null && Boolean.TRUE.equals(args.unsandboxed());
     }
 
-    private static String unsandboxedReason(Map<String, Object> args, String autoDetectedReason) {
-        String custom = ToolSupport.stringArg(args, "escalation_reason");
+    private static boolean requestedUnsandboxed(Map<String, Object> args) {
+        try {
+            return requestedUnsandboxed(CommandArgs.parse(args));
+        } catch (IllegalArgumentException e) {
+            return false;
+        }
+    }
+
+    private static String unsandboxedReason(CommandArgs args, String autoDetectedReason) {
+        String custom = args == null ? null : args.escalationReason();
         String cleanedCustom = custom == null || custom.isBlank() ? null : Texts.oneLine(redact(custom.strip()), 200);
         if (autoDetectedReason != null) {
             return cleanedCustom == null ? autoDetectedReason : autoDetectedReason + "（" + cleanedCustom + "）";
@@ -305,7 +313,13 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     @Override
     public ToolResult executeResult(Map<String, Object> args) {
-        Preparation preparation = prepare(args);
+        CommandArgs commandArgs;
+        try {
+            commandArgs = CommandArgs.parse(args);
+        } catch (IllegalArgumentException e) {
+            return ToolResult.text("ERROR: " + e.getMessage());
+        }
+        Preparation preparation = prepare(commandArgs, true);
         if (preparation.error() != null) {
             return ToolResult.text(preparation.error());
         }
@@ -314,7 +328,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return ToolResult.text(
                 "ERROR: 该命令需要临时脱离 OS 沙箱在宿主机执行（" + prepared.unsandboxedReason() + "），必须经过用户逐次明确审批；当前调用未获得用户批准，已拒绝执行。");
         }
-        String raw = ToolSupport.stringArg(args, "command");
+        String raw = commandArgs.command();
         String cacheKey = raw + "\n" + prepared.workdir();
         String repeated = repeatedLook(raw);
         if (repeated != null) {
@@ -451,7 +465,17 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     }
 
     private Preparation prepare(Map<String, Object> args, boolean enforceScope) {
-        String raw = ToolSupport.stringArg(args, "command");
+        CommandArgs parsed;
+        try {
+            parsed = CommandArgs.parse(args);
+        } catch (IllegalArgumentException e) {
+            return Preparation.error("ERROR: " + e.getMessage());
+        }
+        return prepare(parsed, enforceScope);
+    }
+
+    private Preparation prepare(CommandArgs args, boolean enforceScope) {
+        String raw = args.command();
         if (raw == null) {
             return Preparation.error("ERROR: 缺少参数 command");
         }
@@ -463,11 +487,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         List<String> operators = new ArrayList<>(parsed.operators());
 
         Path workdir = paths.root();
-        Object requestedWorkdir = args == null ? null : args.get("workdir");
-        if (requestedWorkdir != null) {
-            if (!(requestedWorkdir instanceof String directory) || directory.isBlank()) {
-                return Preparation.error("ERROR: workdir 必须是工作区内的非空目录路径");
-            }
+        String directory = args.workdir();
+        if (directory != null) {
             try {
                 workdir = paths.resolve(directory);
             } catch (RuntimeException e) {
@@ -526,14 +547,6 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         }
         boolean redirected = checks.stream().anyMatch(check -> check.redirect() != null);
 
-        Object unsandboxedArg = args == null ? null : args.get("unsandboxed");
-        if (unsandboxedArg != null && !(unsandboxedArg instanceof Boolean)) {
-            return Preparation.error("ERROR: unsandboxed 必须是布尔值");
-        }
-        Object escalationArg = args == null ? null : args.get("escalation_reason");
-        if (escalationArg != null && !(escalationArg instanceof String)) {
-            return Preparation.error("ERROR: escalation_reason 必须是字符串");
-        }
         String unsandboxedReason = unsandboxedReason(args, hostInstallReason);
         boolean unsandboxed = unsandboxedReason != null;
         if (unsandboxed) {
@@ -543,25 +556,13 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             readOnly = false;
         }
 
-        Object backgroundArg = args == null ? null : args.get("background");
-        if (backgroundArg != null && !(backgroundArg instanceof Boolean)) {
-            return Preparation.error("ERROR: background 必须是布尔值");
-        }
-        boolean background = Boolean.TRUE.equals(backgroundArg);
+        boolean background = Boolean.TRUE.equals(args.background());
         if (background && commandTasks == null) {
             return Preparation.error("ERROR: 当前运行环境不支持后台命令");
         }
-        long timeoutMs = timeout(args, background);
-        Object interactiveArg = args == null ? null : args.get("interactive");
-        if (interactiveArg != null && !(interactiveArg instanceof Boolean)) {
-            return Preparation.error("ERROR: interactive 必须是布尔值");
-        }
-        boolean interactive = Boolean.TRUE.equals(interactiveArg);
-        Object ptyArg = args == null ? null : args.get("pty");
-        if (ptyArg != null && !(ptyArg instanceof Boolean)) {
-            return Preparation.error("ERROR: pty 必须是布尔值");
-        }
-        boolean pty = Boolean.TRUE.equals(ptyArg);
+        long timeoutMs = timeout(args.timeoutSeconds(), background);
+        boolean interactive = Boolean.TRUE.equals(args.interactive());
+        boolean pty = Boolean.TRUE.equals(args.pty());
         String stdinText = segments.size() == 1 ? segments.getFirst().stdinText() : null;
         if (interactive) {
             if (commandTasks == null) {
@@ -1375,8 +1376,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return wrapped;
     }
 
-    private static long timeout(Map<String, Object> args, boolean background) {
-        Object value = args == null ? null : args.get("timeoutSeconds");
+    private static long timeout(Object value, boolean background) {
         long fallback = background ? 0 : DEFAULT_TIMEOUT_MS / 1000;
         long seconds = fallback;
         if (value instanceof Number number) {
@@ -1392,6 +1392,47 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             return background ? 0 : DEFAULT_TIMEOUT_MS;
         }
         return Math.min(seconds, MAX_TIMEOUT_MS / 1000) * 1000L;
+    }
+
+    private record CommandArgs(String command, String workdir, Boolean unsandboxed, String escalationReason,
+        Boolean background, Boolean interactive, Boolean pty, Object timeoutSeconds) {
+        static CommandArgs parse(Map<String, Object> args) {
+            Map<String, Object> safe = args == null ? Map.of() : args;
+            Object rawCommand = safe.get("command");
+            String command = rawCommand == null ? null : rawCommand.toString().strip();
+            if (command != null && command.isEmpty()) {
+                command = null;
+            }
+            Object rawWorkdir = safe.get("workdir");
+            String workdir = null;
+            if (rawWorkdir != null) {
+                if (!(rawWorkdir instanceof String directory) || directory.isBlank()) {
+                    throw new IllegalArgumentException("workdir 必须是工作区内的非空目录路径");
+                }
+                workdir = directory;
+            }
+            Object rawEscalation = safe.get("escalation_reason");
+            if (rawEscalation != null && !(rawEscalation instanceof String)) {
+                throw new IllegalArgumentException("escalation_reason 必须是字符串");
+            }
+            Boolean unsandboxed = booleanValue(safe, "unsandboxed");
+            Boolean background = booleanValue(safe, "background");
+            Boolean interactive = booleanValue(safe, "interactive");
+            Boolean pty = booleanValue(safe, "pty");
+            return new CommandArgs(command, workdir, unsandboxed, (String)rawEscalation, background, interactive, pty,
+                safe.get("timeoutSeconds"));
+        }
+
+        private static Boolean booleanValue(Map<String, Object> args, String key) {
+            Object value = args.get(key);
+            if (value == null) {
+                return null;
+            }
+            if (!(value instanceof Boolean bool)) {
+                throw new IllegalArgumentException(key + " 必须是布尔值");
+            }
+            return bool;
+        }
     }
 
     private record Prepared(List<String> command, List<String> displayTokens, Path workdir, boolean background,
