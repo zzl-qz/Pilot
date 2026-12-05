@@ -18,37 +18,41 @@ import org.apache.poi.xslf.usermodel.XSLFTextShape;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 
 import com.pilot.core.message.Attachment;
+import com.pilot.core.message.ToolNames;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
-import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
-import lombok.RequiredArgsConstructor;
-
 /** 内置 Office 路径：真实 OOXML/PDF、公式计算、读回检查和页面图片。无 shell/外部 Office 依赖。 */
-@RequiredArgsConstructor
-public final class OfficeTool implements Tool {
+@ToolMeta(name = ToolNames.OFFICE)
+public final class OfficeTool extends BoundTool<OfficeTool.Args> {
+    public record Args(@Param(desc = "生成、编辑、检查或渲染动作", enumValues = {
+        "create_xlsx", "create_pptx", "create_docx", "create_pdf", "edit_xlsx", "edit_docx", "edit_pptx", "inspect",
+        "render_pptx", "render_pdf"}) String action,
+        @Param(desc = "工作区内的 xlsx/pptx/docx/pdf 路径；创建与编辑都不得覆盖已有文件") String path,
+        @Param(desc = "写操作必需的 JSON 规格文件；格式见工具说明", required = false) String spec_path,
+        @Param(desc = "edit_* 必需的原始文件，编辑结果另存到 path", required = false) String source_path,
+        @Param(desc = "仅 render_pdf：页码或范围，例如 3 或 2-5，默认全部页", required = false) String pages){
+    }
+
     private static final ObjectMapper JSON = Jsons.mapper();
     private static final List<String> ACTIONS = List.of("create_xlsx", "create_pptx", "create_docx", "create_pdf",
         "edit_xlsx", "edit_docx", "edit_pptx", "inspect", "render_pptx", "render_pdf");
     private final PathValidator paths;
     private final SnapshotSink snapshots;
 
-    @Override
-    public String name() {
-        return "office";
-    }
-
-    @Override
-    public boolean readOnly() {
-        return false;
+    public OfficeTool(PathValidator paths, SnapshotSink snapshots) {
+        super(Args.class);
+        this.paths = paths;
+        this.snapshots = snapshots;
     }
 
     @Override
@@ -57,33 +61,23 @@ public final class OfficeTool implements Tool {
     }
 
     @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas
-            .object(Map.of("action", Map.of("type", "string", "enum", ACTIONS, "description", "生成、编辑、检查或渲染动作"), "path",
-                ToolSchemas.string("工作区内的 xlsx/pptx/docx/pdf 路径；创建与编辑都不得覆盖已有文件"), "spec_path",
-                ToolSchemas.string("写操作必需的 JSON 规格文件；格式见工具说明"), "source_path",
-                ToolSchemas.string("edit_* 必需的原始文件，编辑结果另存到 path"), "pages",
-                ToolSchemas.string("仅 render_pdf：页码或范围，例如 3 或 2-5，默认全部页")), List.of("action", "path"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
+    public ToolResult executeResult(Args args) {
         List<Path> temps = new ArrayList<>();
         try {
             OfficeSupport.hardenZip();
-            String action = ToolSupport.stringArg(args, "action");
+            String action = args == null ? null : args.action();
             Checks.arg(action != null && ACTIONS.contains(action), () -> "未知 office action：" + action);
-            Path file = paths.resolve(ToolSupport.stringArg(args, "path"));
+            Path file = paths.resolve(args == null ? null : args.path());
             if ("inspect".equals(action)) {
                 return ToolResult.text(inspect(file));
             }
             if ("render_pdf".equals(action)) {
-                return OfficePdf.render(file, args.get("pages"));
+                return OfficePdf.render(file, args.pages());
             }
             if ("render_pptx".equals(action)) {
                 return renderPptx(file);
@@ -91,7 +85,7 @@ public final class OfficeTool implements Tool {
             JsonNode spec = readSpec(args);
             List<Pending> pending = new ArrayList<>();
             if (action.startsWith("edit_")) {
-                Path source = paths.resolve(ToolSupport.stringArg(args, "source_path"));
+                Path source = paths.resolve(args == null ? null : args.source_path());
                 OfficeSupport.bounded(source, OfficeSupport.MAX_OFFICE_BYTES);
                 Checks.arg(!source.equals(file), "编辑结果必须另存为新文件，不能覆盖 source_path");
                 switch (action) {
@@ -134,8 +128,8 @@ public final class OfficeTool implements Tool {
         }
     }
 
-    private JsonNode readSpec(Map<String, Object> args) throws Exception {
-        Path specFile = paths.resolve(ToolSupport.stringArg(args, "spec_path"));
+    private JsonNode readSpec(Args args) throws Exception {
+        Path specFile = paths.resolve(args == null ? null : args.spec_path());
         OfficeSupport.bounded(specFile, OfficeSupport.MAX_SPEC_BYTES);
         return JSON.readTree(Files.readString(specFile));
     }

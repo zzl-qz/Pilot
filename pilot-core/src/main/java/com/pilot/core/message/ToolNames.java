@@ -34,6 +34,7 @@ public final class ToolNames {
     public static final String READ_TOOL_OUTPUT = "read_tool_output";
     public static final String ASK_USER = "ask_user";
     public static final String PREPARE_RUNTIME = "prepare_runtime";
+    public static final String OFFICE = "office";
     public static final String BROWSER = "browser";
     public static final String BROWSER_AGENT = "browser_agent";
 

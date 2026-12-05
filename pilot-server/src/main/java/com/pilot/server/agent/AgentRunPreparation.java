@@ -126,7 +126,7 @@ public final class AgentRunPreparation {
     /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具。 */
     private static final Set<String> PLAN_EXCLUDED_TOOLS =
         Set.of("publish_artifact", "propose_skill", "install_skill", ToolNames.PREPARE_RUNTIME, "stop_command",
-            "command_input", ToolNames.MERGE_AGENT_WORKTREE, ToolNames.BROWSER_AGENT, "office", "browser", "mcp_call");
+            "command_input", ToolNames.MERGE_AGENT_WORKTREE, ToolNames.BROWSER_AGENT, ToolNames.OFFICE, "browser", "mcp_call");
 
     private final SessionService sessions;
     private final WorkspaceToolFactory toolFactory;
