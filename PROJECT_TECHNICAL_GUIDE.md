@@ -308,7 +308,7 @@ CompletionGate 会在改了代码却没有成功检查记录时催模型去验�
 
 三种结束应分别判断：模型本轮不再调用工具、计划步骤全部完成、任务通过用户验收。任何一种都不能自动替代另外两种。
 
-源码：[TaskControlService](pilot-server/src/main/java/com/pilot/server/run/TaskControlService.java)、[UpdatePlanTool](pilot-core/src/main/java/com/pilot/core/tool/UpdatePlanTool.java)、[CompletionGate](pilot-core/src/main/java/com/pilot/core/loop/CompletionGate.java)。
+源码：[TaskControlService](pilot-server/src/main/java/com/pilot/server/run/TaskControlService.java)、[UpdatePlanTool](pilot-core/src/main/java/com/pilot/core/tool/agent/UpdatePlanTool.java)、[CompletionGate](pilot-core/src/main/java/com/pilot/core/loop/CompletionGate.java)。
 
 ### CommandTaskManager 管理真实进程
 
@@ -336,7 +336,7 @@ ContextBudget 在采样前检查预算，逐步减少旧工具输出、截短超
 
 摘要能减少消息体积，但可能丢细节。因此任务要求独立保存，重要源码应按需重新读取，不能因为摘要里说“测试通过”就替代实际验证证据。
 
-源码：[ContextBudget](pilot-core/src/main/java/com/pilot/core/loop/ContextBudget.java)、[ContextCompactor](pilot-core/src/main/java/com/pilot/core/loop/ContextCompactor.java)、[ConversationRepository](pilot-core/src/main/java/com/pilot/core/session/ConversationRepository.java)。
+源码：[ContextBudget](pilot-core/src/main/java/com/pilot/core/loop/ContextBudget.java)、[ContextCompactor](pilot-core/src/main/java/com/pilot/core/loop/ContextCompactor.java)、[ConversationRepository](pilot-core/src/main/java/com/pilot/core/session/repository/ConversationRepository.java)。
 
 ### SQLite 保存结构化应用记录
 
@@ -422,7 +422,9 @@ DiffSandbox 保存子任务提交的 unified diff 和目标内容。MergePrechec
 
 其他需要完成的环节包括：有代码改动时跳过验证仍可能算整批通过；接受接口没有完整验证门控；仲裁选择缺少状态恢复；内存沙箱没有自动从审计 JSON 重建。当前的“校验”和“仲裁”已有组件，但不能据此宣称生产交付闭环已经完成。
 
-源码：[SpawnAgentTool](pilot-server/src/main/java/com/pilot/server/multi/SpawnAgentTool.java)、[DispatchAgentsTool](pilot-server/src/main/java/com/pilot/server/multi/DispatchAgentsTool.java)、[MultiAgentService](pilot-server/src/main/java/com/pilot/server/multi/MultiAgentService.java)、[TaskGraph](pilot-core/src/main/java/com/pilot/core/multi/TaskGraph.java)、[SandboxEditFileTool](pilot-core/src/main/java/com/pilot/core/tool/file/SandboxEditFileTool.java)、[CommandVerificationGate](pilot-server/src/main/java/com/pilot/server/multi/CommandVerificationGate.java)、[SandboxStore](pilot-server/src/main/java/com/pilot/server/multi/SandboxStore.java)。
+> 说明：本节部分段落描述的是早期 DAG 方案，其中 `DispatchAgentsTool`、`TaskGraph`、`SandboxEditFileTool`、`CommandVerificationGate`、`SandboxStore` 已不存在，保留为行内代码仅作历史对照；当前实现以子代理服务与工作树工具为准。
+
+源码：[SpawnAgentTool](pilot-server/src/main/java/com/pilot/server/multi/SpawnAgentTool.java)、[SubagentService](pilot-server/src/main/java/com/pilot/server/multi/SubagentService.java)、[SubagentCheckouts](pilot-server/src/main/java/com/pilot/server/multi/SubagentCheckouts.java)、[JdbcSubagentStore](pilot-server/src/main/java/com/pilot/server/multi/JdbcSubagentStore.java)。
 
 ## 12 辅助能力也有各自的问题边界
 
@@ -434,7 +436,7 @@ WebSearchTool 请求 SearXNG 搜索服务，返回资料线索；WebFetchTool �
 
 AttachmentService 将可解码文本内联到消息（默认保留 20,000 字符头尾），图片保存后由模型客户端按图片内容传递，其他二进制保存完整原件并支持通过 `read_attachment` 按需读取。工作区文件预览由 `UniversalFilePreviewService`（零外部进程依赖）提供 DOCX/XLSX/PPTX 结构化解析、压缩包目录清单及图片/PDF/音视频流式预览；Office 生成与读回校验由 `OfficeTool` 提供。
 
-源码：[WebSearchTool](pilot-core/src/main/java/com/pilot/core/tool/WebSearchTool.java)、[WebFetchTool](pilot-core/src/main/java/com/pilot/core/tool/WebFetchTool.java)、[LocalSearchRuntime](pilot-server/src/main/java/com/pilot/server/search/LocalSearchRuntime.java)、[AttachmentService](pilot-server/src/main/java/com/pilot/server/attachment/AttachmentService.java)。
+源码：[WebSearchTool](pilot-core/src/main/java/com/pilot/core/tool/search/WebSearchTool.java)、[WebFetchTool](pilot-core/src/main/java/com/pilot/core/tool/search/WebFetchTool.java)、[LocalSearchRuntime](pilot-server/src/main/java/com/pilot/server/search/LocalSearchRuntime.java)、[AttachmentService](pilot-server/src/main/java/com/pilot/server/attachment/AttachmentService.java)。
 
 ### 工具链准备与配置热更新
 
