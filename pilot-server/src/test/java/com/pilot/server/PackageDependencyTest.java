@@ -169,6 +169,20 @@ class PackageDependencyTest {
         assertOnlyDependsOn(core, "workspace", Set.of());
     }
 
+    @Test
+    void sessionAndToolSubpackagesKeepTheirLayering() {
+        // 领域模型是叶子；存储端口只向下依赖模型与基础数据结构。
+        assertOnlyDependsOn(core, "session.model", Set.of());
+        assertOnlyDependsOn(core, "session.repository", Set.of("event", "message", "plan", "session.model"));
+        assertOnlyDependsOn(core, "session.repository.memory",
+            Set.of("event", "message", "plan", "session.model", "session.repository"));
+        // 工具的实现分层：运行时协作件不依赖具体工具，内置工具只向上依赖契约与运行时。
+        assertOnlyDependsOn(core, "tool.runtime", Set.of("message", "tool", "util"));
+        assertOnlyDependsOn(core, "tool.agent", Set.of("memory", "message", "plan", "skill", "tool", "tool.runtime"));
+        assertOnlyDependsOn(core, "tool.search", Set.of("http", "message", "tool", "util"));
+        assertOnlyDependsOn(core, "tool.plugin", Set.of("contract", "tool"));
+    }
+
     private static Map<String, Map<String, Set<String>>> scan(Path sourceRoot, String base) throws IOException {
         Path root = sourceRoot;
         for (String segment : base.split("\\.")) {
