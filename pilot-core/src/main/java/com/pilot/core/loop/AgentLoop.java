@@ -39,7 +39,6 @@ import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunOutcome;
 import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunSteered;
-import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
@@ -58,7 +57,6 @@ import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestBudget;
-import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.IndependentCodeReviewer;
@@ -570,7 +568,7 @@ public final class AgentLoop {
         events = wrapBlockEvents(events);
         RepeatState repeatState = new RepeatState();
         int outputLimitStreak = 0;
-        UsageTracker usage = new UsageTracker(events, this::noteUsage, client::capacity);
+        LoopUsageTracker usage = new LoopUsageTracker(events, this::noteUsage, client::capacity);
         DynamicPollTracker dynamicPolls = new DynamicPollTracker(config.repeatRemindAt(), config.repeatAbortAt());
         LoopContext context = initLoopContext(messages, events, checkpoint);
         stopHookBlocks = 0;
@@ -699,7 +697,7 @@ public final class AgentLoop {
         }
     }
 
-    private Result handleModelStop(Result stop, LoopContext context, UsageTracker usage) {
+    private Result handleModelStop(Result stop, LoopContext context, LoopUsageTracker usage) {
         if (RunFailureCode.CANCELLED.is(stop.failureCode()) || RunFailureCode.BUDGET_EXHAUSTED.is(stop.failureCode())) {
             return stop;
         }
@@ -1138,7 +1136,7 @@ public final class AgentLoop {
     }
 
     /** 非模型故障可请求一次禁用工具的收尾；端点失败或预算耗尽时直接保留本地说明。 */
-    private Result finalizeFailure(LoopContext context, UsageTracker usage, String code, String reason,
+    private Result finalizeFailure(LoopContext context, LoopUsageTracker usage, String code, String reason,
         boolean emitFailure) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
@@ -1720,7 +1718,7 @@ public final class AgentLoop {
      * 次握手失败、EOF 或连接被重置时直接以 {@code MODEL_ERROR} 停下，不让用户干等退避预算耗尽；
      * 对话与进度已经保存，修好网络后可以继续。
      */
-    private ModelTurn callModel(List<Message> messages, Consumer<SessionEvent> events, UsageTracker usage,
+    private ModelTurn callModel(List<Message> messages, Consumer<SessionEvent> events, LoopUsageTracker usage,
         RuntimeGuidance runtimeGuidance) {
         CallState state = new CallState(wallClock.getAsLong(), monoClock.getAsLong());
         while (true) {
@@ -2210,91 +2208,6 @@ public final class AgentLoop {
     }
 
     /** 一次 run 内累计模型用量；请求开始先推估算，响应回来后再用端点 usage 校准。 */
-    private static final class UsageTracker {
-        private final Consumer<SessionEvent> events;
-        /** 每拿到一次端点用量就回传，用来记录本 run 是否出现过缓存命中。 */
-        private final Consumer<ModelUsage> observer;
-        private final Supplier<ModelCapacity> capacity;
-        private int requests;
-        private long inputTokens;
-        private long outputTokens;
-        private long cachedInputTokens;
-        private long pendingInput;
-        private int contextTokens;
-        private int contextLimit = 1;
-        private boolean allExact = true;
-
-        private UsageTracker(Consumer<SessionEvent> events, Consumer<ModelUsage> observer,
-            Supplier<ModelCapacity> capacity) {
-            this.events = events;
-            this.observer = observer;
-            this.capacity = capacity;
-        }
-
-        private void start(List<Message> messages, int limit) {
-            start(messages, limit, List.of());
-        }
-
-        private void start(List<Message> messages, int limit, List<ToolDefinition> tools) {
-            pendingInput = RequestBudget.assessRequest(messages, tools, limit, capacity.get()).estimatedInputTokens();
-            contextTokens = (int)Math.min(Integer.MAX_VALUE, pendingInput);
-            contextLimit = Math.max(1, limit);
-            requests++;
-            publish(false);
-        }
-
-        private void finish(ModelResponse response) {
-            ModelUsage reported = response == null ? ModelUsage.unknown() : response.usage();
-            if (reported != null && reported.present()) {
-                observer.accept(reported);
-                inputTokens += reported.inputTokens() > 0 ? reported.inputTokens() : pendingInput;
-                outputTokens += reported.outputTokens();
-                // 缓存命中只有在端点真的给出了输入用量时才可信；回落到本地估算的那一步
-                // 没有缓存观测，计入会让命中率虚高。
-                if (reported.exact() && reported.inputTokens() > 0) {
-                    cachedInputTokens += reported.cachedInputTokens();
-                }
-                allExact = allExact && reported.exact() && reported.inputTokens() > 0;
-            } else {
-                inputTokens += pendingInput;
-                outputTokens += estimateOutput(response);
-                allExact = false;
-            }
-            pendingInput = 0;
-            publish(allExact);
-        }
-
-        private void abort() {
-            if (pendingInput <= 0) {
-                return;
-            }
-            // 请求可能已经到达端点，但失败响应通常没有 usage；保留已发出的输入估算，
-            // 避免界面在失败/重试时先增长又倒退，并明确降为非精确值。
-            inputTokens += pendingInput;
-            pendingInput = 0;
-            allExact = false;
-            publish(false);
-        }
-
-        private long estimateOutput(ModelResponse response) {
-            if (response == null) {
-                return 0;
-            }
-            long total = ContextCompactor.estimateTokens(response.content());
-            for (ToolCall call : response.toolCalls() == null ? List.<ToolCall>of() : response.toolCalls()) {
-                total += ContextCompactor.estimateTokens(call.name());
-                total += ContextCompactor.estimateTokens(String.valueOf(call.args()));
-            }
-            return total;
-        }
-
-        private void publish(boolean exact) {
-            long visibleInput = inputTokens + pendingInput;
-            events.accept(new RunUsageUpdated(requests, visibleInput, outputTokens, cachedInputTokens, contextTokens,
-                contextLimit, exact && pendingInput == 0));
-        }
-    }
-
     /** 重试前等待。测试传入立刻返回的实现，避免真的睡几秒。 */
     interface Pause {
         void await(long millis) throws InterruptedException;
