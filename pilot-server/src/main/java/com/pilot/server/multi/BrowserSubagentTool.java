@@ -42,11 +42,12 @@ import com.pilot.core.model.ModelClient;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.Availability;
-import com.pilot.core.tool.PromptedTool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 import com.pilot.server.browser.BrowserRuntime;
 
 /**
@@ -56,7 +57,16 @@ import com.pilot.server.browser.BrowserRuntime;
  * 只暴露禁用了任意脚本 {@code evaluate} 的结构化 {@code browser} 工具，
  * 并通过 {@code <browser_host_facts>} 向主代理交回宿主机真实记录与最新截图附件。
  */
-public final class BrowserSubagentTool extends PromptedTool {
+@ToolMeta(name = ToolNames.BROWSER_AGENT, parallelSafe = true)
+public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubagentTool.Args> {
+    public record Args(@Param(desc = "要由浏览器子代理完成的页面任务、验证步骤或验收要求") String task,
+        @Param(desc = "可选起始 URL（本机回环地址或外网公开 HTTPS）", required = false) String url,
+        @Param(desc = "起始页面属于外网公开 HTTPS 时设为 true", required = false) Boolean external,
+        @Param(desc = "外网浏览或交互的目的说明，便于用户审批与记录", required = false) String purpose,
+        @Param(desc = "复用已有浏览器子代理（填入上次返回的 agent_id），继续其原页面与上下文", required = false) String resume_agent_id,
+        @Param(desc = "在界面浏览器泳道显示的简短名称，例如「移动端回归」", required = false) String label) {
+    }
+
     public static final int DEFAULT_MAX_STEPS = 24;
     public static final int DEFAULT_MAX_SPAWNS_PER_RUN = 6;
     public static final int DEFAULT_MAX_CONCURRENT = 3;
@@ -109,7 +119,7 @@ public final class BrowserSubagentTool extends PromptedTool {
     }
 
     public BrowserSubagentTool(Dependencies dependencies, Budget budget) {
-        super(ToolNames.BROWSER_AGENT);
+        super(Args.class);
         BrowserBackend backend = dependencies.backend();
         String sessionId = dependencies.sessionId();
         String runId = dependencies.runId();
@@ -146,36 +156,19 @@ public final class BrowserSubagentTool extends PromptedTool {
         return this;
     }
 
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("task", ToolSchemas.string("要由浏览器子代理完成的页面任务、验证步骤或验收要求"));
-        properties.put("url", ToolSchemas.string("可选起始 URL（本机回环地址或外网公开 HTTPS）"));
-        properties.put("external", ToolSchemas.bool("起始页面属于外网公开 HTTPS 时设为 true"));
-        properties.put("purpose", ToolSchemas.string("外网浏览或交互的目的说明，便于用户审批与记录"));
-        properties.put("resume_agent_id", ToolSchemas.string("复用已有浏览器子代理（填入上次返回的 agent_id），继续其原页面与上下文"));
-        properties.put("label", ToolSchemas.string("在界面浏览器泳道显示的简短名称，例如「移动端回归」"));
-        return ToolSchemas.object(properties, List.of("task"));
-    }
-
     /** 子代理内部每步仍受 PermissionGate 与 ApprovalBroker 保护，工具委派本身不阻塞 READ_ONLY/ASK 规划。 */
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
     @Override
     public Availability availability() {
         return backend.availability();
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
+    public ToolResult executeResult(Args args) {
         Invocation invocation = invocation(args);
         if (invocation.error() != null) {
             return ToolResult.text(invocation.error());
@@ -274,12 +267,12 @@ public final class BrowserSubagentTool extends PromptedTool {
         String agentId, String browserSessionId, String label, List<Message> priorHistory, String error) {
     }
 
-    private Invocation invocation(Map<String, Object> args) {
-        String task = SubagentSupport.text(args == null ? null : args.get("task"));
+    private Invocation invocation(Args args) {
+        String task = args == null ? "" : args.task();
         if (task.isBlank()) {
             return new Invocation(task, "", false, "", null, "", "", "", List.of(), "ERROR: task 不能为空");
         }
-        String resumeId = SubagentSupport.text(args == null ? null : args.get("resume_agent_id"));
+        String resumeId = args == null || args.resume_agent_id() == null ? "" : args.resume_agent_id();
         SubagentContext resumed = null;
         if (!resumeId.isBlank()) {
             synchronized (contexts) {
@@ -295,12 +288,12 @@ public final class BrowserSubagentTool extends PromptedTool {
         }
         String agentId = resumed != null ? resumed.agentId() : "bagent_" + UUID.randomUUID().toString().substring(0, 8);
         String browserSessionId = resumed != null ? resumed.browserSessionId() : sessionId + "::browser::" + agentId;
-        String requestedLabel = SubagentSupport.text(args == null ? null : args.get("label"));
+        String requestedLabel = args == null || args.label() == null ? "" : args.label();
         String label = !requestedLabel.isBlank() ? requestedLabel : resumed != null && !resumed.label().isBlank()
             ? resumed.label() : task.length() > 16 ? task.substring(0, 16) + "…" : task;
-        return new Invocation(task, SubagentSupport.text(args == null ? null : args.get("url")),
-            args != null && Boolean.TRUE.equals(args.get("external")),
-            SubagentSupport.text(args == null ? null : args.get("purpose")), resumed, agentId, browserSessionId, label,
+        return new Invocation(task, args == null || args.url() == null ? "" : args.url(),
+            args != null && Boolean.TRUE.equals(args.external()),
+            args == null || args.purpose() == null ? "" : args.purpose(), resumed, agentId, browserSessionId, label,
             resumed == null ? List.of() : resumed.messages(), null);
     }
 
