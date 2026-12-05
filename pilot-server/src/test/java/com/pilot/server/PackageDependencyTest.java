@@ -98,18 +98,30 @@ class PackageDependencyTest {
     void everyCorePackageHasAOneLineCharter() throws IOException {
         Path coreRoot = Path.of(System.getProperty("basedir", ".")).resolve("..").resolve("pilot-core").resolve("src")
             .resolve("main").resolve("java").resolve("com").resolve("pilot").resolve("core");
+        assertPackagesHaveCharters(coreRoot, "core");
+    }
+
+    @Test
+    void everyServerPackageHasAOneLineCharter() throws IOException {
+        Path serverRoot = Path.of(System.getProperty("basedir", ".")).resolve("src").resolve("main").resolve("java")
+            .resolve("com").resolve("pilot").resolve("server");
+        assertPackagesHaveCharters(serverRoot, "server");
+    }
+
+    /** 每个含源码的包都必须有一句职责说明；空包不要求。 */
+    private static void assertPackagesHaveCharters(Path root, String label) throws IOException {
         List<String> missing = new ArrayList<>();
-        try (Stream<Path> walk = Files.walk(coreRoot)) {
+        try (Stream<Path> walk = Files.walk(root)) {
             for (Path dir : walk.filter(Files::isDirectory).toList()) {
                 if (!containsSource(dir)) {
                     continue;
                 }
                 if (!Files.exists(dir.resolve("package-info.java"))) {
-                    missing.add(coreRoot.relativize(dir).toString().replace('\\', '/'));
+                    missing.add(root.relativize(dir).toString().replace('\\', '/'));
                 }
             }
         }
-        assertTrue(missing.isEmpty(), "以下 core 包缺少 package-info 职责说明：\n" + String.join("\n", missing));
+        assertTrue(missing.isEmpty(), "以下 " + label + " 包缺少 package-info 职责说明：\n" + String.join("\n", missing));
     }
 
     /** 目录里是否有真正的源码；只有 package-info 不算，避免空包被要求写章程。 */
