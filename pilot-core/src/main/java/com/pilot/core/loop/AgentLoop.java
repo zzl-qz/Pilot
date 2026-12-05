@@ -452,9 +452,9 @@ public final class AgentLoop {
         this.client = Objects.requireNonNull(client, "client must not be null");
         this.tools = Objects.requireNonNull(tools, "tools must not be null");
         this.permissionGate = Objects.requireNonNull(permissionGate, "permissionGate must not be null");
-        this.budget = new ContextBudget(
-            new ContextCompactor(client).withTools(tools::definitions).withTokenLimit(this::admissionLimit)
-                .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get)::compact);
+        this.budget = new ContextBudget(new ContextCompactor(client).withTools(tools::definitions)
+            .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
+            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get)::compact);
         this.toolExecutor = new ToolExecutor(tools, this.permissionGate,
             Objects.requireNonNull(approvals, "approvals must not be null"), traceRecorder, hooks);
         this.config = Objects.requireNonNull(config, "config must not be null");

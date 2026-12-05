@@ -4,6 +4,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 
 import com.pilot.core.message.ToolCall;
@@ -76,4 +77,11 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     public String changedPath(ToolCall call) {
         return ToolSupport.changedWorkspacePath(paths, call);
     }
+
+    @Override
+    public List<String> writtenPaths(Map<String, Object> args) {
+        Object path = args == null ? null : args.get("path");
+        return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
+    }
+
 }

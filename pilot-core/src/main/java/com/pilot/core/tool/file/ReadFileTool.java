@@ -346,4 +346,10 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
         }
     }
 
+    @Override
+    public List<String> readPaths(Map<String, Object> args) {
+        Object path = args == null ? null : args.get("path");
+        return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
+    }
+
 }

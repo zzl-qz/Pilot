@@ -12,6 +12,7 @@ import java.util.Set;
 import org.junit.jupiter.api.Test;
 
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.tool.Tool;
 
 class ToolCallPathsTest {
     private static ToolCall call(String name, Map<String, Object> args) {
@@ -54,6 +55,64 @@ class ToolCallPathsTest {
 
         assertEquals(List.of("a.txt"), List.copyOf(read));
         assertEquals(List.of("b.txt", "c.txt", "d.txt", "e.txt"), List.copyOf(modified));
+    }
+
+    @Test
+    void prefersTheToolsOwnResourceDeclaration() {
+        Set<String> read = new LinkedHashSet<>();
+        Set<String> modified = new LinkedHashSet<>();
+
+        ToolCallPaths.collectTouched(call("read_file", Map.of("path", "ignored.txt")), read, modified,
+            name -> toolWith(List.of("declared.txt"), List.of("written.txt")));
+
+        assertEquals(List.of("declared.txt"), List.copyOf(read));
+        assertEquals(List.of("written.txt"), List.copyOf(modified));
+    }
+
+    @Test
+    void fallsBackToTheGenericParsingWhenTheToolDeclaresNothing() {
+        Set<String> read = new LinkedHashSet<>();
+        Set<String> modified = new LinkedHashSet<>();
+
+        ToolCallPaths.collectTouched(call("read_file", Map.of("path", "a.txt")), read, modified,
+            name -> toolWith(List.of(), List.of()));
+
+        assertEquals(List.of("a.txt"), List.copyOf(read));
+        assertTrue(modified.isEmpty());
+    }
+
+    private static Tool toolWith(List<String> reads, List<String> writes) {
+        return new Tool() {
+            @Override
+            public String name() {
+                return "read_file";
+            }
+
+            @Override
+            public boolean readOnly() {
+                return true;
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of();
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "";
+            }
+
+            @Override
+            public List<String> readPaths(Map<String, Object> args) {
+                return reads;
+            }
+
+            @Override
+            public List<String> writtenPaths(Map<String, Object> args) {
+                return writes;
+            }
+        };
     }
 
     @Test

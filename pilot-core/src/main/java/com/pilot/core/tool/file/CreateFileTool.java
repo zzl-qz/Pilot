@@ -5,6 +5,8 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
+import java.util.List;
+import java.util.Map;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.tool.SnapshotSink;
@@ -66,4 +68,11 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
     public String changedPath(ToolCall call) {
         return ToolSupport.changedWorkspacePath(paths, call);
     }
+
+    @Override
+    public List<String> writtenPaths(Map<String, Object> args) {
+        Object path = args == null ? null : args.get("path");
+        return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
+    }
+
 }

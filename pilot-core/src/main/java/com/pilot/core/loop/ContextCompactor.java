@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.function.BooleanSupplier;
+import java.util.function.Function;
 import java.util.function.IntSupplier;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
@@ -27,6 +28,7 @@ import com.pilot.core.model.TokenEstimate;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
@@ -134,6 +136,14 @@ public final class ContextCompactor {
     /** token 预算：判断复用历史前缀后是否仍放得下摘要请求。 */
     public ContextCompactor withTokenLimit(IntSupplier value) {
         this.tokenLimit = value;
+        return this;
+    }
+
+    /** 工具自查资源；拿不到实例时返回 null，压缩器回退到按名称解析。 */
+    private Function<String, Tool> toolLookup = name -> null;
+
+    public ContextCompactor withToolLookup(Function<String, Tool> value) {
+        this.toolLookup = value == null ? name -> null : value;
         return this;
     }
 
@@ -725,7 +735,7 @@ public final class ContextCompactor {
     }
 
     /** 文件清单由工具调用确定性提取，上一轮摘要里的清单也要继承，不能依赖模型记住路径。 */
-    private static String fileHistory(List<Message> messages, int from, int to) {
+    private String fileHistory(List<Message> messages, int from, int to) {
         LinkedHashSet<String> read = new LinkedHashSet<>();
         LinkedHashSet<String> modified = new LinkedHashSet<>();
         Map<String, String> results = new HashMap<>();
@@ -746,7 +756,7 @@ public final class ContextCompactor {
                     || ToolResults.isSkipped(result)) {
                     continue;
                 }
-                ToolCallPaths.collectTouched(call, read, modified);
+                ToolCallPaths.collectTouched(call, read, modified, toolLookup);
             }
         }
         read.removeAll(modified);

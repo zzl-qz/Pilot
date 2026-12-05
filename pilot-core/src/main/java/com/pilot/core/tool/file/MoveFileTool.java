@@ -6,6 +6,7 @@ import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -118,4 +119,20 @@ public final class MoveFileTool extends FileWriteTool<MoveFileTool.Args> {
     public String changedPath(ToolCall call) {
         return null;
     }
+
+    @Override
+    public List<String> writtenPaths(Map<String, Object> args) {
+        if (args == null) {
+            return List.of();
+        }
+        List<String> paths = new java.util.ArrayList<>();
+        for (String key : List.of("source", "destination")) {
+            Object value = args.get(key);
+            if (value instanceof String path && !path.isBlank()) {
+                paths.add(path);
+            }
+        }
+        return paths;
+    }
+
 }

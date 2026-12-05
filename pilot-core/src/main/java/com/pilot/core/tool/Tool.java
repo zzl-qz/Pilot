@@ -1,5 +1,6 @@
 package com.pilot.core.tool;
 
+import java.util.List;
 import java.util.Map;
 
 import com.pilot.core.prompt.PromptLibrary;
@@ -104,5 +105,18 @@ public interface Tool {
      */
     default ToolResult executeResult(Map<String, Object> args) {
         return ToolResult.text(execute(args));
+    }
+
+    /**
+     * 本次调用读取的相对路径，供上下文压缩与占位描述使用；不参与权限判断。
+     * 默认空表示该工具没有可追踪的读路径，调用方回退到通用解析。
+     */
+    default List<String> readPaths(Map<String, Object> args) {
+        return List.of();
+    }
+
+    /** 本次调用写入、删除或移动的相对路径，供上下文压缩与占位描述使用。 */
+    default List<String> writtenPaths(Map<String, Object> args) {
+        return List.of();
     }
 }

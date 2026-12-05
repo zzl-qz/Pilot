@@ -5,6 +5,7 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -70,4 +71,11 @@ public final class DeleteFileTool extends FileWriteTool<DeleteFileTool.Args> {
     public String changedPath(ToolCall call) {
         return ToolSupport.changedWorkspacePath(paths, call);
     }
+
+    @Override
+    public List<String> writtenPaths(Map<String, Object> args) {
+        Object path = args == null ? null : args.get("path");
+        return path instanceof String value && !value.isBlank() ? List.of(value) : List.of();
+    }
+
 }

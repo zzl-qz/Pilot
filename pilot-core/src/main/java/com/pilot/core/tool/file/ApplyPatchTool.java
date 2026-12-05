@@ -18,6 +18,7 @@ import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.PromptedTool;
 import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.ToolPaths;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.WritesFiles;
@@ -472,4 +473,11 @@ public final class ApplyPatchTool extends PromptedTool implements WritesFiles {
         }
         return errors;
     }
+
+    @Override
+    public List<String> writtenPaths(Map<String, Object> args) {
+        Object patch = args == null ? null : args.get("patch");
+        return patch instanceof String value ? ToolPaths.fromPatch(value) : List.of();
+    }
+
 }
