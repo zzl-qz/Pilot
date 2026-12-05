@@ -488,6 +488,7 @@ export type ClientEvent =
 | 16 | `fb393e04` | 用 `LaunchOptions` 收敛运行启动参数，删除 5 层重载 |
 | 17 | `38955ff6` | 为 `ToolStartGuard`、`ToolTurn.skipCalls`、`Message.hasInput`、`LaunchOptions` 补定向测试 |
 | 18 | `dac50e88` | 完成收尾抽成 `RunFinisher`，`PlanSummary` 独立成文件 |
+| 19 | `befddc7a` | 工具调用路径解析抽成 `ToolCallPaths`，压缩器不再重复解析参数 |
 
 验证口径：
 
