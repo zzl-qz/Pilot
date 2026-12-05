@@ -1,4 +1,5 @@
 import { saveSessionMarkdown } from './session-export.mjs';
+import { brandedExecutableFor } from './branded-launch.mjs';
 import { selectProjectDirectories } from './directory-picker.mjs';
 import { installMicrophonePermissions } from './media-permission.mjs';
 import { configuredWorkbenchUrl, workbenchOrigin, workbenchIpc, installWorkbenchNavigation } from './workbench-security.mjs';
@@ -10,7 +11,7 @@ import { startBrowserControl } from './browser-control.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
 import net from 'node:net';
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
-import { basename, dirname, join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname, homedir } from 'node:os';
 import {
@@ -1037,10 +1038,10 @@ function installMenu() {
  * 只切一次（环境变量防循环），且不影响 smoke/测试与已由 Pilot.exe 启动的场景。
  */
 function relaunchBrandedHost() {
-  if (process.platform !== 'win32' || smoke || process.env.PILOT_DESKTOP_RELAUNCHED === '1') return false;
-  if (basename(process.execPath).toLowerCase() !== 'electron.exe') return false;
-  const branded = join(dirname(process.execPath), 'Pilot.exe');
-  if (!existsSync(branded)) return false;
+  const branded = brandedExecutableFor(process.execPath, {
+    platform: process.platform, exists: existsSync, smoke, env: process.env
+  });
+  if (!branded) return false;
   process.env.PILOT_DESKTOP_RELAUNCHED = '1';
   app.relaunch({ execPath: branded, args: process.argv.slice(1) });
   app.exit(0);

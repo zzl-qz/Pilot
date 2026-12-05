@@ -19,7 +19,7 @@ const execFileAsync = promisify(execFile);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const DESKTOP_RUNTIME_FILES = [
   'package.json', 'main.mjs', 'preload.cjs', 'alert-preload.cjs', 'alert-window.html',
-  'brand-host.mjs', 'desktop-shell.mjs', 'desktop-alerts.mjs', 'browser-control.mjs',
+  'brand-host.mjs', 'branded-launch.mjs', 'desktop-shell.mjs', 'desktop-alerts.mjs', 'browser-control.mjs',
   'workbench-security.mjs', 'protocol.mjs', 'clipboard-files.mjs', 'platform-menu.mjs',
   'offline-page.mjs', 'directory-picker.mjs', 'media-permission.mjs', 'session-export.mjs'
 ];
