@@ -108,6 +108,13 @@ class PackageDependencyTest {
         assertPackagesHaveCharters(serverRoot, "server");
     }
 
+    @Test
+    void everyKitPackageHasAOneLineCharter() throws IOException {
+        Path kitRoot = Path.of(System.getProperty("basedir", ".")).resolve("..").resolve("pilot-kit").resolve("src")
+            .resolve("main").resolve("java").resolve("com").resolve("pilot").resolve("kit");
+        assertPackagesHaveCharters(kitRoot, "kit");
+    }
+
     /** 每个含源码的包都必须有一句职责说明；空包不要求。 */
     private static void assertPackagesHaveCharters(Path root, String label) throws IOException {
         List<String> missing = new ArrayList<>();
