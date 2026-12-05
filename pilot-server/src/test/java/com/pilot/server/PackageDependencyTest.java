@@ -95,6 +95,32 @@ class PackageDependencyTest {
     }
 
     @Test
+    void everyCorePackageHasAOneLineCharter() throws IOException {
+        Path coreRoot = Path.of(System.getProperty("basedir", ".")).resolve("..").resolve("pilot-core").resolve("src")
+            .resolve("main").resolve("java").resolve("com").resolve("pilot").resolve("core");
+        List<String> missing = new ArrayList<>();
+        try (Stream<Path> walk = Files.walk(coreRoot)) {
+            for (Path dir : walk.filter(Files::isDirectory).toList()) {
+                if (!containsSource(dir)) {
+                    continue;
+                }
+                if (!Files.exists(dir.resolve("package-info.java"))) {
+                    missing.add(coreRoot.relativize(dir).toString().replace('\\', '/'));
+                }
+            }
+        }
+        assertTrue(missing.isEmpty(), "以下 core 包缺少 package-info 职责说明：\n" + String.join("\n", missing));
+    }
+
+    /** 目录里是否有真正的源码；只有 package-info 不算，避免空包被要求写章程。 */
+    private static boolean containsSource(Path dir) throws IOException {
+        try (Stream<Path> files = Files.list(dir)) {
+            return files.anyMatch(path -> path.toString().endsWith(".java")
+                && !path.getFileName().toString().equals("package-info.java"));
+        }
+    }
+
+    @Test
     void kitPackagesHaveNoCyclesAndNeverDependOnCoreOrServer() throws IOException {
         List<String> problems = cycleEdges(kit, Set.of());
         assertTrue(problems.isEmpty(), "pilot-kit 的包之间出现循环依赖：\n" + String.join("\n", problems));
