@@ -486,6 +486,7 @@ export type ClientEvent =
 | 14 | `4bb4b8e3` | 工具批执行抽成 `ToolTurn`，`ToolStartGuard`/`LoopContext`/`RuntimeGuidance` 独立 |
 | 15 | `42e78b12` | 权限规则文件层抽成 `PermissionRuleStore`，规则匹配与 IO 分离 |
 | 16 | `fb393e04` | 用 `LaunchOptions` 收敛运行启动参数，删除 5 层重载 |
+| 17 | `38955ff6` | 为 `ToolStartGuard`、`ToolTurn.skipCalls`、`Message.hasInput`、`LaunchOptions` 补定向测试 |
 
 验证口径：
 
