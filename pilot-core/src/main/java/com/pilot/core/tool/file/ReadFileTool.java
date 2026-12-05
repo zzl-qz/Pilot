@@ -12,17 +12,25 @@ import java.util.Locale;
 import java.util.Map;
 
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /** 按行读取工作区文本。结果里只有请求的窗口，行号用文件里的绝对行号。 */
-public final class ReadFileTool implements Tool.ParallelReadOnly {
+@ToolMeta(name = ToolNames.READ_FILE, parallelSafe = true)
+public final class ReadFileTool extends BoundTool.ParallelReadOnly<ReadFileTool.Args> {
+    public record Args(@Param(desc = "工作区内的相对文件路径") String path,
+        @Param(desc = "起始行号。正数从 1 开始，负数从末尾数，-1 是最后一行。默认 1", required = false) Integer start_line,
+        @Param(desc = "最多读取行数，默认 " + DEFAULT_LINES + "，最大 " + MAX_LINES, required = false) Integer line_count,
+        @Param(desc = "仅 PDF：页码或范围，例如 \"3\" 或 \"2-5\"，默认前 10 页，单次最多 30 页", required = false) String pages) {
+    }
+
     public static final int DEFAULT_LINES = 400;
     private static final int MAX_LINES = 2000;
     private static final int MAX_LINE_CHARS = 2000;
@@ -35,22 +43,13 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
     }
 
     public ReadFileTool(PathValidator paths, ReadGuard reads) {
+        super(Args.class);
         this.paths = paths;
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
     }
 
     public ReadGuard guard() {
         return reads;
-    }
-
-    @Override
-    public String name() {
-        return ToolNames.READ_FILE;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        return schema("工作区内的相对文件路径", "起始行号");
     }
 
     /** 附件读取沿用文本分页和 PDF 参数，调用方指定路径说明。 */
@@ -63,8 +62,8 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
 
     /** 图片、PDF 与 Office 文件走媒体/抽取分支，其余沿用文本读取。 */
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
-        String rawPath = ToolSupport.stringArg(args, "path");
+    protected ToolResult executeResult(Args args) {
+        String rawPath = args == null ? null : args.path();
         if (rawPath != null) {
             try {
                 Path file = paths.resolve(rawPath);
@@ -73,7 +72,7 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
                         return MediaFileReader.readImage(file, rawPath);
                     }
                     if (MediaFileReader.isPdf(file)) {
-                        return MediaFileReader.readPdf(file, rawPath, args.get("pages"));
+                        return MediaFileReader.readPdf(file, rawPath, args.pages());
                     }
                     if (MediaFileReader.isOfficeText(file)) {
                         return MediaFileReader.readOfficeText(file, rawPath);
@@ -89,21 +88,21 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
-        String rawPath = ToolSupport.stringArg(args, "path");
+    public String execute(Args args) {
+        String rawPath = args == null ? null : args.path();
         if (rawPath == null) {
             return "ERROR: 缺少参数 path";
         }
-        IntArg startArg = intArg(args, "start_line");
-        IntArg countArg = intArg(args, "line_count");
-        if (startArg.present() && (startArg.value() == null || startArg.value() == 0)) {
+        Integer requestedStart = args == null ? null : args.start_line();
+        Integer requestedCount = args == null ? null : args.line_count();
+        if (requestedStart != null && requestedStart == 0) {
             return "ERROR: 参数 start_line 必须是非 0 整数，正数从 1 开始，负数从末尾数";
         }
-        if (countArg.present() && (countArg.value() == null || countArg.value() < 1)) {
+        if (requestedCount != null && requestedCount < 1) {
             return "ERROR: 参数 line_count 必须是大于等于 1 的整数";
         }
-        int startLine = startArg.present() ? startArg.value() : 1;
-        int lineCount = Math.min(countArg.present() ? countArg.value() : DEFAULT_LINES, MAX_LINES);
+        int startLine = requestedStart == null ? 1 : requestedStart;
+        int lineCount = Math.min(requestedCount == null ? DEFAULT_LINES : requestedCount, MAX_LINES);
         Path file;
         try {
             file = paths.resolve(rawPath);
@@ -263,37 +262,6 @@ public final class ReadFileTool implements Tool.ParallelReadOnly {
         }
         out.append(" …");
         return out.toString();
-    }
-
-    private static IntArg intArg(Map<String, Object> args, String name) {
-        if (args == null || !args.containsKey(name) || args.get(name) == null) {
-            return new IntArg(false, null);
-        }
-        return new IntArg(true, parseInt(args.get(name)));
-    }
-
-    private static Integer parseInt(Object value) {
-        if (value instanceof Number number) {
-            double numeric = number.doubleValue();
-            if (numeric == Math.rint(numeric) && numeric >= Integer.MIN_VALUE && numeric <= Integer.MAX_VALUE) {
-                return (int)numeric;
-            }
-            return null;
-        }
-        if (value instanceof String text) {
-            try {
-                long parsed = Long.parseLong(text.strip());
-                if (parsed >= Integer.MIN_VALUE && parsed <= Integer.MAX_VALUE) {
-                    return (int)parsed;
-                }
-            } catch (NumberFormatException ignored) {
-                return null;
-            }
-        }
-        return null;
-    }
-
-    private record IntArg(boolean present, Integer value) {
     }
 
     private record ReadResult(String text, boolean hasLines, int startLine, int endLine, int totalLines) {
