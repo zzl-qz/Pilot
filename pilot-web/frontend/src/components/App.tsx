@@ -449,7 +449,7 @@ function Workbench() {
       <header className="topbar">
         <div className="topbar-leading">
           <div className="shell-brand">
-            <span className="logo" aria-hidden="true">P</span>
+            <img className="logo" src="/favicon.svg" alt="" aria-hidden="true" />
             <strong>Pilot</strong>
           </div>
           <Button

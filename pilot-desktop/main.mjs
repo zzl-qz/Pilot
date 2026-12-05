@@ -10,7 +10,7 @@ import { startBrowserControl } from './browser-control.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
 import net from 'node:net';
 import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname, homedir } from 'node:os';
 import {
@@ -767,7 +767,9 @@ function appIconFile() {
 }
 
 function appIcon() {
-  const file = appIconFile();
+  // PNG 在三大平台都能被 nativeImage 稳定解码；ICO 只作为 Windows 的兜底。
+  const png = join(here, 'assets', 'icon.png');
+  const file = existsSync(png) ? png : appIconFile();
   if (!existsSync(file)) return undefined;
   const image = nativeImage.createFromPath(file);
   return image.isEmpty() ? undefined : image;
@@ -1030,7 +1032,22 @@ function installMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+/**
+ * Windows 直接从 electron.exe 启动时，任务栏会沿用 Electron 的图标；存在品牌壳 Pilot.exe 时切换过去。
+ * 只切一次（环境变量防循环），且不影响 smoke/测试与已由 Pilot.exe 启动的场景。
+ */
+function relaunchBrandedHost() {
+  if (process.platform !== 'win32' || smoke || process.env.PILOT_DESKTOP_RELAUNCHED === '1') return false;
+  if (basename(process.execPath).toLowerCase() !== 'electron.exe') return false;
+  const branded = join(dirname(process.execPath), 'Pilot.exe');
+  if (!existsSync(branded)) return false;
+  process.env.PILOT_DESKTOP_RELAUNCHED = '1';
+  app.relaunch({ execPath: branded, args: process.argv.slice(1) });
+  app.exit(0);
+  return true;
+}
 app.whenReady().then(async () => {
+  if (relaunchBrandedHost()) return;
   const icon = appIcon();
   const iconPath = appIconFile();
   // 先换 Dock 图标，再等本地服务就绪；否则启动慢时会一直显示 Electron 默认图标。
@@ -1052,7 +1069,7 @@ app.whenReady().then(async () => {
     height: initialBounds.height,
     title: 'Pilot',
     backgroundColor: '#111111',
-    icon: process.platform === 'win32' ? appIconFile() : icon,
+    ...(icon ? { icon } : {}),
     webPreferences: {
       preload: join(here, 'preload.cjs'),
       contextIsolation: true,
@@ -1062,7 +1079,7 @@ app.whenReady().then(async () => {
     }
   });
   // Windows 下 electron.exe 自带原子图标；创建后显式再设一次，标题栏和任务栏才会切成 Pilot。
-  if (process.platform === 'win32') shell.setIcon(appIconFile());
+  if (process.platform === 'win32' && icon) shell.setIcon(icon);
   if (initialBounds.maximized && !smoke) {
     shell.maximize();
   }
@@ -1090,7 +1107,7 @@ app.whenReady().then(async () => {
     try {
       const trayIcon = process.platform === 'darwin'
         ? icon.resize({ width: 18, height: 18 })
-        : process.platform === 'win32' ? appIconFile() : icon;
+        : process.platform === 'win32' ? icon.resize({ width: 32, height: 32 }) : icon;
       tray = new Tray(trayIcon);
       tray.on('click', () => {
         focusMainShell();

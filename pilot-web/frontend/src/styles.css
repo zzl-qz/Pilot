@@ -179,7 +179,7 @@ kbd {
   background: var(--panel);
   overflow: hidden;
 }
-.logo { display: grid; place-items: center; }
+.logo { display: block; object-fit: contain; }
 .new-task span { flex: 1; text-align: left; }
 .nav { flex: 1; min-height: 0; display: flex; flex-direction: column; margin-top: 18px; }
 .session-item .session-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -1682,19 +1682,9 @@ html[data-theme] .context-chip {
 }
 html[data-theme] .event-seq { font-variant-numeric: tabular-nums; }
 html[data-theme] .logo {
-  font-family: var(--sans);
-  font-weight: 650;
-  border: 0;
-  border-radius: 0;
-  background: transparent url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%238e8e93' stroke-width='1.5'/%3E%3Cpath d='M12 6.2l3.4 10.4L12 14.3l-3.4 2.3z' fill='%230071e3'/%3E%3C/svg%3E") center / contain no-repeat;
-  box-shadow: none;
-  color: transparent;
-  font-size: 0;
   width: 24px;
   height: 24px;
-}
-html[data-theme="dark"] .logo {
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='9' fill='none' stroke='%238e8e93' stroke-width='1.5'/%3E%3Cpath d='M12 6.2l3.4 10.4L12 14.3l-3.4 2.3z' fill='%234da3ff'/%3E%3C/svg%3E");
+  border-radius: 6px;
 }
 html[data-theme] .turn-card.is-warn {
   background: color-mix(in srgb, var(--warn) 8%, var(--panel));
