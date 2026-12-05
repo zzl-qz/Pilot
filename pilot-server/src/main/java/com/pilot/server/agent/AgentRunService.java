@@ -79,7 +79,6 @@ import com.pilot.kit.util.Copies;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
-import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.ExecutionMode;
 import com.pilot.server.run.ExecutionPhase;
 import com.pilot.server.run.ReviewMode;
@@ -108,21 +107,6 @@ import lombok.extern.slf4j.Slf4j;
 @org.springframework.context.annotation.DependsOn("historyEditCoordinator")
 @Slf4j
 public class AgentRunService implements RunStarter {
-    private static final int MAX_AUTO_CONTINUE = Integer.getInteger("pilot.agent.max-auto-continue", 8);
-    /**
-     * 预算触顶不是失败：一次大型任务可以分几个预算段继续，像 DSH 的 goal round 一样
-     * 每段重新计数。上限只防失控，不把生产任务卡在第一次触顶。
-     */
-    private static final int MAX_BUDGET_SEGMENTS = Integer.getInteger("pilot.agent.max-budget-segments", 8);
-    /**
-     * 目标还没核验完时，步数触顶也在同一会话里再开一轮。
-     * dsh 默认最多 256 个 goal round，而且不要求计划先发生变化。
-     * 我们每一轮自己还有步数上限，外层再给若干轮（默认 32），避免一次触顶就把长任务停死。
-     */
-    private static final int MAX_GOAL_ROUNDS = Integer.getInteger("pilot.agent.max-goal-rounds", 32);
-    /** 断网或端点瞬时故障导致运行中断后的有界自动重连续跑上限。 */
-    private static final int MAX_NETWORK_AUTO_RECONNECT =
-        Integer.getInteger("pilot.retry.network-auto-reconnect-attempts", 2);
     private static final long DEFAULT_NETWORK_RECONNECT_DELAY_MS = 3_000L;
     /** 这些失败码与任务状态同名：运行停下后任务直接记为同名状态，不归并成 INTERRUPTED。 */
     private static final Set<TaskControlStatus> PRESERVED_FAILURE_STATUSES =
@@ -150,9 +134,8 @@ public class AgentRunService implements RunStarter {
     /** 等待其他会话释放工作区写锁的会话集合；任意写锁/独占锁释放后主动唤醒。 */
     private final Set<String> workspaceWaiters = ConcurrentHashMap.newKeySet();
     private final com.pilot.server.store.QueuedMessageRepository queuedMessages;
-    private final ConcurrentMap<String, Integer> autoContinueAttempts = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, String> autoContinueSignature = new ConcurrentHashMap<>();
-    private final ConcurrentMap<String, Integer> networkReconnectAttempts = new ConcurrentHashMap<>();
+    /** 自动续跑策略：普通续跑、预算分段、目标轮次与网络重连的判断都在这里。 */
+    private final AutoContinuePolicy autoContinuePolicy;
     long networkReconnectDelayMs =
         Long.getLong("pilot.retry.network-reconnect-delay-ms", DEFAULT_NETWORK_RECONNECT_DELAY_MS);
     /** 会话级已启用的延迟工具，按激活顺序保存，让续跑与追问沿用同一个尾部扩展段。 */
@@ -270,6 +253,7 @@ public class AgentRunService implements RunStarter {
         this.metrics = metrics;
         this.preparation = preparation;
         this.deferredTools = deferredTools;
+        this.autoContinuePolicy = new AutoContinuePolicy(plans, taskControls, runStates, conversations, properties);
         this.executor = Executors.newFixedThreadPool(properties.runThreads(), runnable -> {
             Thread thread = new Thread(runnable, "pilot-agent-run");
             thread.setDaemon(true);
@@ -859,7 +843,7 @@ public class AgentRunService implements RunStarter {
             status = execute(sessionId, runId, input, attachments, imagePositions, handle, continuation, execution);
             captureResult(sessionId, runId);
             resultCaptured = true;
-            continued = maybeAutoContinue(sessionId, runId, status, handle, before);
+            continued = continueAfterRun(sessionId, runId, status, handle, before);
         } catch (Throwable e) {
             log.error("Run {} 收尾失败", runId, e);
             taskControls.status(sessionId, TaskControlStatus.FAILED);
@@ -1187,9 +1171,7 @@ public class AgentRunService implements RunStarter {
         registry.forget(sessionId);
         inboxes.remove(sessionId);
         workspaceWaiters.remove(sessionId);
-        autoContinueAttempts.remove(sessionId);
-        autoContinueSignature.remove(sessionId);
-        networkReconnectAttempts.remove(sessionId);
+        autoContinuePolicy.forget(sessionId);
         deferredTools.forget(sessionId);
         preparation.resetNegotiationForSession(sessionId);
         if (coordination != null) {
@@ -1269,79 +1251,24 @@ public class AgentRunService implements RunStarter {
         }
     }
 
-    /**
-     * 步数/预算触顶时接上下一轮。普通任务看计划有没有动；目标任务还没核验完就在同一会话里继续。
-     *
-     * <p>普通任务最多连续 8 次，计划连续两轮没变就停下。
-     * 普通任务预算触顶时，只有本段留下新进展才自动开下一段；用户仍可手动继续。
-     * 预算最多续 8 段，目标任务步数触顶最多续 32 轮。
-     */
-    private boolean maybeAutoContinue(String sessionId, String finishedRunId, String status, RunHandle handle,
+    /** 执行自动续跑决策：普通续跑直接启动；网络重连先做有界冷却。 */
+    private boolean continueAfterRun(String sessionId, String runId, String status, RunHandle handle,
         BudgetProgress before) {
-        if (maybeAutoReconnectNetwork(sessionId, finishedRunId, status, handle)) {
-            return true;
+        AutoContinuePolicy.Decision decision = autoContinuePolicy.decide(sessionId, runId, status,
+            new AutoContinuePolicy.RunSignals(handle.cancelled.get(), handle.transientModelError), before);
+        if (decision instanceof AutoContinuePolicy.Continue cont) {
+            return startContinuationRun(sessionId, handle, cont.attempt(), cont.cap(), cont.reason(), "自动续跑启动失败：",
+                null);
         }
-        if (TaskControlStatus.COMPLETED.is(status) || RunFailureCode.CANCELLED.is(status)) {
-            networkReconnectAttempts.remove(sessionId);
+        if (decision instanceof AutoContinuePolicy.Reconnect reconnect) {
+            if (!waitReconnectCooldown(handle)) {
+                autoContinuePolicy.abandonReconnect(sessionId);
+                return false;
+            }
+            return startContinuationRun(sessionId, handle, reconnect.attempt(), reconnect.cap(), reconnect.reason(),
+                "网络自动续跑启动失败：", () -> autoContinuePolicy.abandonReconnect(sessionId));
         }
-        boolean budgetLimited = RunFailureCode.BUDGET_LIMITED.is(status);
-        if (!RunFailureCode.MAX_STEPS.is(status) && !budgetLimited || handle.cancelled.get()
-            || runStates != null && runStates.leaseLost(finishedRunId)) {
-            autoContinueAttempts.remove(sessionId);
-            autoContinueSignature.remove(sessionId);
-            return false;
-        }
-        boolean goalOpen = goalStillOpen(sessionId);
-        List<PlanItem> items = plans.load(sessionId);
-        if (!goalOpen && items.stream().noneMatch(com.pilot.core.plan.PlanItem::open)) {
-            autoContinueAttempts.remove(sessionId);
-            autoContinueSignature.remove(sessionId);
-            return false;
-        }
-        TaskControlService.TaskContract current = taskControls.load(sessionId);
-        int segments = current == null || current.execution() == null ? 0 : current.execution().budgetSegments();
-        String signature = items.stream().map(item -> item.step() + "=" + item.status())
-            .collect(java.util.stream.Collectors.joining("|"));
-        if (!goalOpen && (budgetLimited ? !BudgetProgress.from(items, current).advancedFrom(before)
-            : signature.equals(autoContinueSignature.get(sessionId)))) {
-            log.info("运行 {} 没有新增进展，停止自动续跑", finishedRunId);
-            autoContinueAttempts.remove(sessionId);
-            autoContinueSignature.remove(sessionId);
-            return false;
-        }
-        int cap = budgetLimited ? MAX_BUDGET_SEGMENTS : goalOpen ? MAX_GOAL_ROUNDS : MAX_AUTO_CONTINUE;
-        int attempt = budgetLimited ? segments + 1 : autoContinueAttempts.merge(sessionId, 1, Integer::sum);
-        if (attempt > cap) {
-            autoContinueAttempts.remove(sessionId);
-            autoContinueSignature.remove(sessionId);
-            return false;
-        }
-
-        autoContinueSignature.put(sessionId, signature);
-        String reason = budgetLimited ? "预算分段继续第 " + attempt + "/" + cap + " 段"
-            : goalOpen ? "目标尚未核验，同一会话继续第 " + attempt + " 轮" : "步数触顶，按未完成计划继续";
-        return startContinuationRun(sessionId, handle, attempt, cap, reason, "自动续跑启动失败：", null);
-    }
-
-    /** 断网或连接中断导致的可重试 MODEL_ERROR：短暂退避后自动基于已落盘记忆续跑，避免长任务因临时断网中止。 */
-    private boolean maybeAutoReconnectNetwork(String sessionId, String finishedRunId, String status, RunHandle handle) {
-        if (!TaskControlStatus.FAILED.is(status) || !handle.transientModelError || handle.cancelled.get()
-            || (runStates != null && runStates.leaseLost(finishedRunId)) || MAX_NETWORK_AUTO_RECONNECT <= 0
-            || conversations.load(sessionId).isEmpty()) {
-            return false;
-        }
-        int attempt = networkReconnectAttempts.merge(sessionId, 1, Integer::sum);
-        if (attempt > MAX_NETWORK_AUTO_RECONNECT) {
-            networkReconnectAttempts.remove(sessionId);
-            return false;
-        }
-        if (!waitReconnectCooldown(handle)) {
-            networkReconnectAttempts.remove(sessionId);
-            return false;
-        }
-        String reason = "检测到网络断开或服务端波动导致运行中断，进度已保存，正在自动重连续跑第 " + attempt + "/" + MAX_NETWORK_AUTO_RECONNECT + " 次";
-        return startContinuationRun(sessionId, handle, attempt, MAX_NETWORK_AUTO_RECONNECT, reason, "网络自动续跑启动失败：",
-            () -> networkReconnectAttempts.remove(sessionId));
+        return false;
     }
 
     private boolean startContinuationRun(String sessionId, RunHandle handle, int attempt, int cap, String reason,
@@ -1384,46 +1311,6 @@ public class AgentRunService implements RunStarter {
             remaining -= slice;
         }
         return !handle.cancelled.get();
-    }
-
-    private record BudgetProgress(Set<String> completedSteps, Set<String> changedPaths, Set<List<String>> checks) {
-        static BudgetProgress from(List<PlanItem> plan, TaskControlService.TaskContract task) {
-            Set<String> done = plan.stream().filter(PlanItem::done).map(PlanItem::step).collect(Collectors.toSet());
-            TaskControlService.Execution execution = task == null ? null : task.execution();
-            if (execution == null) {
-                return new BudgetProgress(done, Set.of(), Set.of());
-            }
-            // 同一个检查对同一份源码得到同样的结果，即使重跑时间、任务 ID 不同，也不算新证据。
-            Set<List<String>> checks = GoalEvidence.latestChecks(execution.evidence()).entrySet().stream()
-                .filter(entry -> WireEnum.in(entry.getValue().status(), EvidenceStatus.SUCCESS,
-                    EvidenceStatus.PERMANENT_FAILURE))
-                .map(entry -> List.of(entry.getKey(), entry.getValue().endVersion(), entry.getValue().status()))
-                .collect(Collectors.toSet());
-            return new BudgetProgress(done, Set.copyOf(execution.changedPaths()), checks);
-        }
-
-        boolean advancedFrom(BudgetProgress before) {
-            return !before.completedSteps.containsAll(completedSteps) || !before.changedPaths.containsAll(changedPaths)
-                || !before.checks.containsAll(checks);
-        }
-    }
-
-    /** 目标模式且还没核验通过、也不是在等用户时，步数用完不应结束整个任务。 */
-    private boolean goalStillOpen(String sessionId) {
-        if (!properties.goalModeEnabledValue()) {
-            return false;
-        }
-        TaskControlService.TaskContract task = taskControls.load(sessionId);
-        if (task == null || task.execution() == null || !ExecutionMode.GOAL.is(task.execution().mode())) {
-            return false;
-        }
-        if (ExecutionPhase.VERIFIED.is(task.execution().phase())
-            || WireEnum.in(task.execution().phase(), ExecutionPhase.NEED_INPUT, ExecutionPhase.WAIT,
-                ExecutionPhase.BLOCKED, ExecutionPhase.IMPOSSIBLE, ExecutionPhase.NO_PROGRESS)) {
-            return false;
-        }
-        return !WireEnum.in(task.status(), TaskControlStatus.COMPLETED, TaskControlStatus.NEED_INPUT,
-            TaskControlStatus.WAITING, TaskControlStatus.BLOCKED);
     }
 
     @Override
