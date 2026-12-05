@@ -10,20 +10,28 @@ import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.runtime.ExecutablePath;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.util.FileTrees;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.wire.Jsons;
 
 import tools.jackson.databind.ObjectMapper;
 
 /** 在明确批准后准备工作区私有 Python 环境；固定来源/配方，不接受任意安装命令。 */
-public final class PrepareRuntimeTool implements Tool {
+@ToolMeta(name = ToolNames.PREPARE_RUNTIME)
+public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args> {
+    public record Args(@Param(desc = "plan 查看计划、prepare 创建环境、cleanup 清理环境", enumValues = {
+        "plan", "prepare", "cleanup"}) String action,
+        @Param(desc = "依赖配方", required = false, enumValues = {"excel", "slides", "documents"}) String recipe,
+        @Param(desc = "cleanup 要清理的环境 ID", required = false) String env_id){
+    }
+
     private static final ObjectMapper MAPPER = Jsons.mapper();
     private static final String STATUS_FILE = "status.txt";
     /** 写进状态文件的标记，只给人排查环境问题用，程序不回读。 */
@@ -52,6 +60,7 @@ public final class PrepareRuntimeTool implements Tool {
     }
 
     public PrepareRuntimeTool(PathValidator paths, Runner runner, List<String> python, boolean windows) {
+        super(Args.class);
         this.paths = paths;
         this.runner = runner;
         this.python = List.copyOf(python);
@@ -59,18 +68,8 @@ public final class PrepareRuntimeTool implements Tool {
     }
 
     @Override
-    public String name() {
-        return "prepare_runtime";
-    }
-
-    @Override
     public String description() {
         return "先 action=plan 查看配方、来源、固定版本、目录和影响；prepare 在用户确认后创建工作区私有 venv 并安装固定依赖，失败清理环境、保留日志。无需 Python 时优先使用内置 office 工具。cleanup 仅删除本工具生成的 env_id，仍需确认。虚拟环境不是 OS 沙箱。";
-    }
-
-    @Override
-    public boolean readOnly() {
-        return false;
     }
 
     @Override
@@ -81,14 +80,6 @@ public final class PrepareRuntimeTool implements Tool {
     @Override
     public boolean confirm(Map<String, Object> args) {
         return args != null && List.of("prepare", "cleanup").contains(String.valueOf(args.get("action")));
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        return ToolSchemas
-            .object(Map.of("action", Map.of("type", "string", "enum", List.of("plan", "prepare", "cleanup")), "recipe",
-                Map.of("type", "string", "enum", List.of("excel", "slides", "documents")), "env_id",
-                Map.of("type", "string")), List.of("action"));
     }
 
     @Override
@@ -109,16 +100,16 @@ public final class PrepareRuntimeTool implements Tool {
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         Path bucket = null;
         try {
-            String action = ToolSupport.stringArg(args, "action");
-            String recipe = ToolSupport.stringArg(args, "recipe");
+            String action = args == null ? null : args.action();
+            String recipe = args == null ? null : args.recipe();
             if ("plan".equals(action)) {
                 return plan(recipe);
             }
             if ("cleanup".equals(action)) {
-                String id = ToolSupport.stringArg(args, "env_id");
+                String id = args == null ? null : args.env_id();
                 Checks.arg(id != null && id.matches("env_[a-f0-9-]{36}"), "无效 env_id");
                 bucket = managedBucket(id);
                 Path manifest = bucket.resolve("manifest.json");
@@ -159,7 +150,7 @@ public final class PrepareRuntimeTool implements Tool {
             return "环境准备并导入验证通过：env_id=" + id + "\nPython=" + executable + "\n记录=" + paths.display(bucket)
                 + "；仅验证环境可用，尚未验证任务产物。";
         } catch (Exception e) {
-            if (bucket != null && !"cleanup".equals(args.get("action"))) {
+            if (bucket != null && !"cleanup".equals(args == null ? null : args.action())) {
                 try {
                     FileTrees.deleteIfExists(bucket.resolve("venv"));
                     mark(bucket, STATUS_FAILED_PREFIX + e.getMessage());
