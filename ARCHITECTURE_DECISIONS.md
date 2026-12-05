@@ -66,3 +66,16 @@
 **决定**：按变化来源分四类处理——协议型（事件、工具名、结果前缀）用枚举或单一常量；部署型（端口、路径、密钥）走配置；版本/品牌型由构建产物注入；局部型（日志、异常、一次性 Map 键、SQL 文本）保留裸字符串。
 
 **后果**：`EventType`、`ToolNames`、`ToolResults`、`PilotBrand` 各自成为唯一来源；`EventCodec` 的 switch、SQL 文本、前端字面量联合类型继续裸写，因为它们本身就是边界。工具参数键不抽字符串常量，而是走已有的 `BoundTool<T>` + `SchemaGen` + `ArgsBinder` 类型化路线；未迁移的 raw 工具保留局部键名，迁移时一并消除。
+## ADR-9 哪些工具保留 raw Tool
+
+**背景**：`BoundTool<T>` 要求参数是静态 record，Schema 由字段一次生成。部分工具的参数本身是动态的，或旧实现依赖严格类型校验。
+
+**决定**：以下工具保留 raw `Tool`，不做类型化迁移：
+- `run_command`：参数 Schema 随是否启用命令任务变化，且对布尔/超时有严格解析语义；
+- `install_skill`：`overwrite` 必须是真布尔值，`ArgsBinder` 会把字符串宽松转换，迁移会放宽校验；
+- `coordinate_session`：字段随 action 变化，Schema 需要按动作裁剪；
+- `spawn_agent`：agent 字段描述来自当前可用角色列表，是运行时动态文案；
+- `browser_agent`：参数随浏览器会话/恢复状态变化；
+- 外部插件工具：Schema 由插件清单提供，不能在编译期声明。
+
+**后果**：这些工具的键名只在自己的类内出现，不跨层复制；若要消除它们的字符串键，需要先扩展 `@Param`/`SchemaGen` 支持动态 Schema，或为严格校验提供显式绑定器，而不是简单套 record。
