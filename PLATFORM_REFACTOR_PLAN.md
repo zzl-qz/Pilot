@@ -489,6 +489,7 @@ export type ClientEvent =
 | 17 | `38955ff6` | 为 `ToolStartGuard`、`ToolTurn.skipCalls`、`Message.hasInput`、`LaunchOptions` 补定向测试 |
 | 18 | `dac50e88` | 完成收尾抽成 `RunFinisher`，`PlanSummary` 独立成文件 |
 | 19 | `befddc7a` | 工具调用路径解析抽成 `ToolCallPaths`，压缩器不再重复解析参数 |
+| 20 | `9ec8b04a` | `Tool.readPaths/writtenPaths` 与 `ToolPaths`，压缩器优先使用工具自己的资源声明 |
 
 验证口径：
 
