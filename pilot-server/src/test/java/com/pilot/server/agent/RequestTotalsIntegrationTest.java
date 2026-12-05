@@ -19,7 +19,7 @@ import com.pilot.core.model.RequestReport;
 class RequestTotalsIntegrationTest {
     @Test
     void actualAttemptsIncludeCompactionAndChildrenWithoutLegacyDoubleCounting() {
-        var totals = new AgentRunService.RunUsageAccumulator();
+        var totals = new RunUsageAccumulator();
         totals.main(new RunUsageUpdated(0, 0, 0, 0, 10000, false));
         totals.request(report("main", "USD"));
         totals.request(report("subagent", "CNY"));
@@ -40,7 +40,7 @@ class RequestTotalsIntegrationTest {
 
     @Test
     void unobservedFailureDoesNotDiluteCacheRateAndIsNotFree() {
-        var totals = new AgentRunService.RunUsageAccumulator();
+        var totals = new RunUsageAccumulator();
         totals.request(report("main", "USD"));
         var failed = new RequestReport("failed", "main", "test", "generic", 1, 2, null, "failed",
             new ModelUsage(200, 0, 0, false), new ContextComposition(200, true, 0, List.of()),

@@ -16,8 +16,6 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
@@ -56,7 +54,6 @@ import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestReport;
-import com.pilot.core.model.RequestTotals;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionMode;
@@ -1897,23 +1894,6 @@ public class AgentRunService implements RunStarter {
         }
     }
 
-    private record PreparedRunContext(List<Message> history, TaskControlService.TaskContract executionTask,
-        boolean unattended, PlanSink planSink, AgentRunPreparation.PreparedRun prepared, PermissionGate sessionGate,
-        com.pilot.core.tool.runtime.ReadGuard readGuard, AtomicReference<AgentLoop> activeLoopRef,
-        Consumer<AgentLoop> configurePreflight, List<Message> activatedHistory,
-        Consumer<AgentLoop.Result> logPreflightTelemetry, java.util.function.Supplier<String> taskContextSource,
-        RunUsageAccumulator runUsage, AtomicReference<RunCompleted> lastCompleted, Consumer<SessionEvent> sink) {
-    }
-
-    private record ExecutionRunContext(PreparedRunContext prepared, RunUsageAccumulator runUsage,
-        AtomicReference<RunCompleted> lastCompleted, Consumer<SessionEvent> sink, ModelClient measuredMain,
-        AgentLoop.Config config, GoalExecutionPolicy goalPolicy, ModelClient executionClient) {
-    }
-
-    private record SessionPrefixSnapshot(String workspace, String systemPrompt,
-        List<ContextComposition.Source> promptSources, List<ToolDefinition> tools, boolean cacheWarm) {
-    }
-
     private SessionPrefixSnapshot resolveCompactionPrefix(String sessionId, String currentWorkspace,
         List<Message> history) {
         SessionPrefixSnapshot cached = sessionPrefixes.get(sessionId);
@@ -1963,87 +1943,6 @@ public class AgentRunService implements RunStarter {
         long wire = activeInputBudget();
         long local = (long)(properties.contextMaxChars() * 0.80);
         return (int)Math.max(1, Math.min(Integer.MAX_VALUE, Math.min(local, wire)));
-    }
-
-    static final class RunUsageAccumulator {
-        private RunUsageUpdated main = new RunUsageUpdated(0, 0, 0, 0, 1, false);
-        private int childRequests;
-        private long childInputTokens;
-        private long childOutputTokens;
-        private long childCachedInputTokens;
-        private boolean childExact = true;
-        private final RequestTotals observed = new RequestTotals();
-        private int latestContext;
-
-        synchronized RunUsageUpdated request(RequestReport report) {
-            observed.add(report);
-            if ("main".equals(report.purpose())) {
-                latestContext = (int)Math.min(Integer.MAX_VALUE, report.context().totalTokens());
-            }
-            return combined();
-        }
-
-        synchronized RunUsageUpdated main(RunUsageUpdated usage) {
-            main = Objects.requireNonNull(usage);
-            return combined();
-        }
-
-        synchronized RunUsageUpdated child(ModelUsage usage) {
-            ModelUsage value = usage == null ? ModelUsage.unknown() : usage;
-            childRequests++;
-            childInputTokens += value.inputTokens();
-            childOutputTokens += value.outputTokens();
-            childCachedInputTokens += value.cachedInputTokens();
-            childExact &= value.exact();
-            return combined();
-        }
-
-        private RunUsageUpdated combined() {
-            RequestTotals.Summary summary = observed.summary();
-            if (summary.requests() > 0) {
-                return new RunUsageUpdated(summary.requests(), observed.input(), observed.output(),
-                    summary.cacheReadTokens(), latestContext > 0 ? latestContext : main.contextTokens(),
-                    main.contextLimit(), summary.exact(), summary);
-            }
-            return new RunUsageUpdated(main.modelRequests() + childRequests, main.inputTokens() + childInputTokens,
-                main.outputTokens() + childOutputTokens, main.cachedInputTokens() + childCachedInputTokens,
-                main.contextTokens(), main.contextLimit(), main.exact() && childExact);
-        }
-    }
-
-    private static final class RunHandle {
-        private final AtomicBoolean cancelled = new AtomicBoolean(false);
-        private final Set<String> pendingApprovals = ConcurrentHashMap.newKeySet();
-        private final Set<String> pendingQuestions = ConcurrentHashMap.newKeySet();
-        private final String sessionId;
-        /** 用户显式点名的技能；仅本次 run 注入，自动继续/排队/重放不继承。 */
-        private final String skill;
-        /** 显式只读分析/规划模式（mode="plan"）：剥离写工具并置 readOnlySession=true。 */
-        private final boolean planMode;
-        /** 同目录协同并行模式（conflictPolicy="coordinate"）：跨自动续跑保持协同态。 */
-        private final boolean collaborative;
-        /** 跨重启与跨分段共享的幂等账本组 ID。 */
-        private final String journalGroupId;
-        /** 续跑前检查点的更新时间，用于 ReadGuard 安全预热（仅登记未变文件）。 */
-        private final java.time.Instant previousCheckpointAt;
-        private volatile boolean accepting = true;
-        private volatile boolean paused;
-        private volatile boolean sawRetryOrWakeup;
-        private volatile boolean transientModelError;
-        /** 非用户取消的中断原因（如服务重启）；为空表示普通取消/暂停。 */
-        private volatile String interruptedReason;
-        private volatile Future<?> future;
-        volatile Thread workerThread;
-
-        private RunHandle(String sessionId, String skill, boolean planMode, boolean collaborative,
-            String journalGroupId, java.time.Instant previousCheckpointAt) {
-            this.sessionId = sessionId;
-            this.skill = skill == null || skill.isBlank() ? null : skill.strip();
-            this.planMode = planMode;
-            this.collaborative = collaborative;
-            this.journalGroupId = journalGroupId;
-            this.previousCheckpointAt = previousCheckpointAt;
-        }
     }
 
     private void publish(String sessionId, String runId, SessionEvent event) {

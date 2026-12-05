@@ -176,7 +176,7 @@ class AgentRunServiceTest {
 
     @Test
     void aggregatesChildUsageWithoutReplacingMainRunSnapshot() {
-        AgentRunService.RunUsageAccumulator usage = new AgentRunService.RunUsageAccumulator();
+        RunUsageAccumulator usage = new RunUsageAccumulator();
 
         RunUsageUpdated main = usage.main(new RunUsageUpdated(2, 1_000, 100, 700, 8_000, true));
         RunUsageUpdated child = usage.child(new ModelUsage(300, 30, 0, true));
@@ -195,7 +195,7 @@ class AgentRunServiceTest {
 
     @Test
     void accumulatesChildCachedTokensIntoRunSnapshot() {
-        AgentRunService.RunUsageAccumulator usage = new AgentRunService.RunUsageAccumulator();
+        RunUsageAccumulator usage = new RunUsageAccumulator();
 
         RunUsageUpdated main = usage.main(new RunUsageUpdated(2, 1_000, 100, 400, 8_000, 120_000, true));
         RunUsageUpdated withChild = usage.child(new ModelUsage(300, 30, 0, 250, 0, true));
@@ -208,7 +208,7 @@ class AgentRunServiceTest {
 
     @Test
     void keepsCachedTokensWhenChildUsageIsUnknown() {
-        AgentRunService.RunUsageAccumulator usage = new AgentRunService.RunUsageAccumulator();
+        RunUsageAccumulator usage = new RunUsageAccumulator();
 
         usage.main(new RunUsageUpdated(1, 500, 50, 200, 4_000, 120_000, true));
         RunUsageUpdated merged = usage.child(ModelUsage.unknown());

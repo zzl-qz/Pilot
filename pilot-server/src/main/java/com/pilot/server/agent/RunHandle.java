@@ -1,0 +1,47 @@
+package com.pilot.server.agent;
+
+import java.time.Instant;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/**
+ * 一次运行的会话内状态：取消与暂停标记、待批/待答集合、执行模式、幂等账本归属和检查点时间。
+ *
+ * <p>由 {@link AgentRunService} 独占读写，所以字段保持包内可见；不要把实例交给其他包长期持有。
+ */
+final class RunHandle {
+    final AtomicBoolean cancelled = new AtomicBoolean(false);
+    final Set<String> pendingApprovals = ConcurrentHashMap.newKeySet();
+    final Set<String> pendingQuestions = ConcurrentHashMap.newKeySet();
+    final String sessionId;
+    /** 用户显式点名的技能；仅本次 run 注入，自动继续/排队/重放不继承。 */
+    final String skill;
+    /** 显式只读分析/规划模式（mode="plan"）：剥离写工具并置 readOnlySession=true。 */
+    final boolean planMode;
+    /** 同目录协同并行模式（conflictPolicy="coordinate"）：跨自动续跑保持协同态。 */
+    final boolean collaborative;
+    /** 跨重启与跨分段共享的幂等账本组 ID。 */
+    final String journalGroupId;
+    /** 续跑前检查点的更新时间，用于 ReadGuard 安全预热（仅登记未变文件）。 */
+    final Instant previousCheckpointAt;
+    volatile boolean accepting = true;
+    volatile boolean paused;
+    volatile boolean sawRetryOrWakeup;
+    volatile boolean transientModelError;
+    /** 非用户取消的中断原因（如服务重启）；为空表示普通取消/暂停。 */
+    volatile String interruptedReason;
+    volatile Future<?> future;
+    volatile Thread workerThread;
+
+    RunHandle(String sessionId, String skill, boolean planMode, boolean collaborative, String journalGroupId,
+        Instant previousCheckpointAt) {
+        this.sessionId = sessionId;
+        this.skill = skill == null || skill.isBlank() ? null : skill.strip();
+        this.planMode = planMode;
+        this.collaborative = collaborative;
+        this.journalGroupId = journalGroupId;
+        this.previousCheckpointAt = previousCheckpointAt;
+    }
+}
