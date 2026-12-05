@@ -667,7 +667,7 @@ public class AgentRunService implements RunStarter {
     }
 
     /** 一次启动的模式位；用静态工厂表达常见组合，避免多层重载。 */
-    private record LaunchOptions(boolean continuation, boolean regenerate, String skill, boolean planMode,
+    record LaunchOptions(boolean continuation, boolean regenerate, String skill, boolean planMode,
         boolean collaborative, String journalGroupId, java.time.Instant previousCheckpointAt) {
         static LaunchOptions begin() {
             return new LaunchOptions(false, false, null, false, false, null, null);
