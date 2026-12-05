@@ -2,7 +2,6 @@ package com.pilot.server.multi;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -37,11 +36,14 @@ import com.pilot.core.multi.profile.AgentProfile;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.prompt.PromptLibrary;
-import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
-import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.workspace.AgentScope;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ArgsBinder;
+import com.pilot.kit.tool.ArgsBindingException;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * {@code spawn_agent}：统一的单会话子代理派生工具。
@@ -50,7 +52,23 @@ import com.pilot.core.workspace.AgentScope;
  * 按需 Git Worktree 隔离、以及无 Docker 的 {@code verifier} 验证命令）；
  * 未绑定运行时（独立单测）时保留轻量内存执行路径并兼容旧测试回调。
  */
-public final class SpawnAgentTool implements Tool.ParallelReadOnly {
+@ToolMeta(name = ToolNames.SPAWN_AGENT, readOnly = true)
+public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
+    public record Args(@Param(desc = "子任务的完整描述，包含目标、范围、期望产出与停止条件") String task,
+        @Param(desc = "引用内置或自定义子代理（.pilot/agents/<name>.md）", required = false) String agent,
+        @Param(desc = "子任务的简短名字（10 字以内），用于界面展示，可省略", required = false) String name,
+        @Param(desc = "执行模式：不填时按 agent 角色默认", required = false, enumValues = {
+            "read", "write"}) String mode,
+        @Param(desc = "隔离方式：并行改代码或使用 worker 时用 worktree", required = false,
+            enumValues = {"none", "worktree"}) String isolation,
+        @Param(desc = "写子代理负责修改的路径 glob 列表", required = false) List<String> owned_paths,
+        @Param(desc = "是否后台异步运行，默认 false 同步等待", required = false) Boolean background,
+        @Param(desc = "none = 干净独立上下文（默认）；all = 继承当前父对话记忆", required = false,
+            enumValues = {"none", "all"}) String fork_turns,
+        @Param(desc = "兼容参数：继续同一个已有子代理", required = false) String resumeAgentId,
+        @Param(desc = "可选：覆盖该子代理使用的已配置模型", required = false) String model){
+    }
+
     private static final String ISOLATION_PROMPT = SubagentService.READ_ISOLATION_PROMPT;
     /** 大项目跨包目录定位 + 读取多个源文件通常需要 12~16 步；默认给 18 步工作请求 + 1 次阶段收尾。 */
     static final int DEFAULT_MAX_SUBAGENT_STEPS = 18;
@@ -188,6 +206,7 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
         ApprovalBroker approvals, AgentLoop.Config config, Supplier<List<Message>> history,
         Consumer<SessionEvent> events, BooleanSupplier cancelled, UsageSink usageSink, AgentProfileCatalog profiles,
         Budget budget) {
+        super(Args.class);
         this.client = Objects.requireNonNull(client, "client must not be null");
         this.tools = isolatedTools(Objects.requireNonNull(tools, "tools must not be null"));
         this.permissionGate = Objects.requireNonNull(permissionGate, "permissionGate must not be null");
@@ -202,31 +221,6 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
         this.profiles = profiles == null ? AgentProfileCatalog.EMPTY : profiles;
     }
 
-    @Override
-    public String name() {
-        return ToolNames.SPAWN_AGENT;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> props = new LinkedHashMap<>();
-        props.put("task", ToolSchemas.string("子任务的完整描述，包含目标、范围、期望产出与停止条件"));
-        props.put("agent", ToolSchemas.string(agentFieldDescription()));
-        props.put("name", ToolSchemas.string("子任务的简短名字（10 字以内，如「排查权限门」），用于界面展示，可省略"));
-        props.put("mode", Map.of("type", "string", "enum", List.of("read", "write"), "description",
-            "执行模式：不填时按 agent 角色默认（只读角色为 read，worker 等可写角色为 write）"));
-        props.put("isolation", Map.of("type", "string", "enum", List.of("none", "worktree"), "description",
-            "隔离方式：并行改代码或使用 worker 时用 worktree（Git 仓建独立分支，非 Git 仓自动降级为主工作区安全写入）；只读任务自动为 none"));
-        props.put("owned_paths", Map.of("type", "array", "items", Map.of("type", "string"), "description",
-            "可选：写子代理负责修改的路径/通配符列表（如 [\"src/auth/**\"]）。子代理仍可读全仓，但严禁越界写范围外文件；非 Git 目录下互不重叠的 owned_paths 支持安全并行"));
-        props.put("background", ToolSchemas.bool("是否后台异步运行（默认 false 同步等待；同轮多个只读或 worktree 调用无需开启也会自动并发）"));
-        props.put("fork_turns", Map.of("type", "string", "enum", List.of("none", "all"), "description",
-            "none = 干净独立上下文（默认，推荐）；all = 继承当前父对话记忆"));
-        props.put("resumeAgentId", ToolSchemas.string("兼容参数：继续同一个已有子代理（推荐改用 send_agent_message）"));
-        props.put("model", ToolSchemas.string("可选：覆盖该子代理使用的已配置模型；不填时按角色默认 > 子路由 > 父模型"));
-        return ToolSchemas.object(props, List.of("task"));
-    }
-
     /** agent 字段的动态说明：有可用代理时点名角色，模型不必猜名字。 */
     private String agentFieldDescription() {
         StringBuilder text = new StringBuilder("引用内置或自定义子代理（.pilot/agents/<name>.md），自动装配工具/路径/命令边界、隔离方式与角色提示词");
@@ -238,43 +232,64 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public boolean readOnly() {
-        return true;
+    protected Map<String, String> parameterDescriptions() {
+        return Map.of("agent", agentFieldDescription());
+    }
+
+    private static Args bind(Map<String, Object> raw) {
+        try {
+            return ArgsBinder.bind(Args.class, raw);
+        } catch (ArgsBindingException e) {
+            return null;
+        }
+    }
+
+    private static Args bindPolicy(Map<String, Object> raw) {
+        if (raw == null || raw.containsKey("task")) {
+            return bind(raw);
+        }
+        Map<String, Object> withTask = new java.util.LinkedHashMap<>(raw);
+        withTask.put("task", "policy");
+        return bind(withTask);
+    }
+
+    private static String text(String value) {
+        return value == null ? "" : value.strip();
     }
 
     @Override
     public boolean readOnly(Map<String, Object> args) {
-        return !"write".equals(resolveMode(args));
+        Args bound = bindPolicy(args);
+        return bound == null || !"write".equals(resolveMode(bound));
     }
 
-    /**
-     * 只读子代理、后台异步派生、以及启用独立 worktree 隔离的写子代理允许同轮并行执行；
-     * 共享同一目录的前台写子代理（mode=write, isolation=none, background=false）必须串行。
-     */
     @Override
     public boolean parallelSafe(Map<String, Object> args) {
-        if (readOnly(args)) {
+        Args bound = bindPolicy(args);
+        if (bound == null) {
+            return false;
+        }
+        if (!"write".equals(resolveMode(bound))) {
             return true;
         }
-        if (bool(args == null ? null : args.get("background"))) {
+        if (Boolean.TRUE.equals(bound.background())) {
             return true;
         }
-        if ("worktree".equals(resolveIsolation(args))) {
+        if ("worktree".equals(resolveIsolation(bound))) {
             return true;
         }
-        // 显式声明了 owned_paths 的写子代理允许进入同轮并行，由 SubagentService 原子校验路径互不重叠
-        return !stringList(args == null ? null : args.get("owned_paths")).isEmpty();
+        return bound.owned_paths() != null && !bound.owned_paths().isEmpty();
     }
 
-    private String resolveMode(Map<String, Object> args) {
+    private String resolveMode(Args args) {
         if (args == null) {
             return "read";
         }
-        String explicit = SubagentSupport.text(args.get("mode")).toLowerCase(Locale.ROOT);
+        String explicit = text(args.mode()).toLowerCase(Locale.ROOT);
         if (!explicit.isEmpty()) {
             return explicit;
         }
-        String agentName = SubagentSupport.text(args.get("agent"));
+        String agentName = text(args.agent());
         if (!agentName.isEmpty()) {
             AgentProfile profile = profiles.find(agentName).orElse(null);
             if (profile != null && profile.writable()) {
@@ -284,15 +299,15 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
         return "read";
     }
 
-    private String resolveIsolation(Map<String, Object> args) {
+    private String resolveIsolation(Args args) {
         if (args == null) {
             return "none";
         }
-        String explicit = SubagentSupport.text(args.get("isolation")).toLowerCase(Locale.ROOT);
+        String explicit = text(args.isolation()).toLowerCase(Locale.ROOT);
         if (!explicit.isEmpty()) {
             return explicit;
         }
-        String agentName = SubagentSupport.text(args.get("agent"));
+        String agentName = text(args.agent());
         if (!agentName.isEmpty()) {
             AgentProfile profile = profiles.find(agentName).orElse(null);
             if (profile != null && profile.wantsWorktree()) {
@@ -303,39 +318,32 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
     }
 
     @Override
-    public String execute(Map<String, Object> args) {
+    public String execute(Args args) {
         return executeResult(args).text();
     }
 
     @Override
-    public ToolResult executeResult(Map<String, Object> args) {
+    public ToolResult executeResult(Args args) {
         if (runtime != null && runtimeContext != null) {
-            SubagentService.SpawnRequest req =
-                new SubagentService.SpawnRequest(args == null ? "" : SubagentSupport.text(args.get("task")),
-                    args == null ? "" : SubagentSupport.text(args.get("agent")),
-                    args == null ? "" : SubagentSupport.text(args.get("name")),
-                    args == null ? "" : SubagentSupport.text(args.get("mode")),
-                    args == null ? "" : SubagentSupport.text(args.get("isolation")),
-                    bool(args == null ? null : args.get("background")),
-                    args == null ? "" : SubagentSupport.text(args.get("fork_turns")),
-                    args == null ? "" : SubagentSupport.text(args.get("resumeAgentId")),
-                    args == null ? "" : SubagentSupport.text(args.get("model")),
-                    stringList(args == null ? null : args.get("owned_paths")));
+            SubagentService.SpawnRequest req = new SubagentService.SpawnRequest(text(args.task()), text(args.agent()),
+                text(args.name()), text(args.mode()), text(args.isolation()), Boolean.TRUE.equals(args.background()),
+                text(args.fork_turns()), text(args.resumeAgentId()), text(args.model()),
+                args.owned_paths() == null ? List.of() : args.owned_paths());
             return runtime.spawn(runtimeContext, req);
         }
         return executeStandalone(args);
     }
 
-    private ToolResult executeStandalone(Map<String, Object> args) {
-        String task = args == null ? "" : SubagentSupport.text(args.get("task"));
+    private ToolResult executeStandalone(Args args) {
+        String task = args == null ? "" : text(args.task());
         if (task.isBlank()) {
             return ToolResult.text("ERROR: task 不能为空");
         }
         String mode = resolveMode(args);
         String isolation = "read".equals(mode) ? "none" : resolveIsolation(args);
-        String fork = args == null ? "" : SubagentSupport.text(args.get("fork_turns"));
+        String fork = args == null ? "" : text(args.fork_turns());
         boolean inherit = "all".equals(fork);
-        String resumeId = args == null ? "" : SubagentSupport.text(args.get("resumeAgentId"));
+        String resumeId = args == null ? "" : text(args.resumeAgentId());
         if (!resumeId.isEmpty() && "write".equals(mode)) {
             return ToolResult.text("ERROR: 续跑只支持只读子代理");
         }
@@ -347,7 +355,7 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
             }
         }
 
-        String agentName = args == null ? "" : SubagentSupport.text(args.get("agent"));
+        String agentName = args == null ? "" : text(args.agent());
         AgentProfile profile = null;
         if (!agentName.isEmpty()) {
             profile = profiles.find(agentName).orElse(null);
@@ -361,7 +369,7 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
             }
         }
 
-        String requestedModel = args == null ? "" : SubagentSupport.text(args.get("model"));
+        String requestedModel = args == null ? "" : text(args.model());
         String desiredModel = !requestedModel.isEmpty() ? requestedModel : (profile == null ? "" : profile.model());
         ModelClient chosen = client;
         if (!desiredModel.isEmpty()) {
@@ -383,8 +391,7 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
             }
         }
 
-        String displayName = args == null || SubagentSupport.text(args.get("name")).isEmpty() ? agentName
-            : SubagentSupport.text(args.get("name"));
+        String displayName = args == null || text(args.name()).isEmpty() ? agentName : text(args.name());
         String checkoutNote = "";
         Path checkoutPath = null;
         if ("worktree".equals(isolation) && "write".equals(mode)) {
