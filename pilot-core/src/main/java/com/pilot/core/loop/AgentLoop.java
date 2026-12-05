@@ -9,16 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
-import java.util.concurrent.CancellationException;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutionException;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -549,18 +540,6 @@ public final class AgentLoop {
         return messages;
     }
 
-    /** 单轮运行共享的会话、检查结果与输出入口；每次 loop 都重新创建。 */
-    private record LoopContext(List<Message> messages, Consumer<SessionEvent> events,
-        Consumer<List<Message>> checkpoint, Set<String> changedFiles, List<String> checks,
-        RuntimeGuidance runtimeGuidance, Set<String> inheritedPaths) {
-    }
-
-    private record ParallelBatch(List<ToolExecutor.Outcome> outcomes, Message correction) {
-    }
-
-    private record ToolBatchResult(List<ToolExecutor.Outcome> outcomes, boolean interrupted, Result cancelled) {
-    }
-
     private record PlanSummary(List<PlanItem> plan, int done, List<String> openSteps, List<String> blockedSteps) {
     }
 
@@ -611,7 +590,7 @@ public final class AgentLoop {
                 planGate.observeToolCalls(calls.size());
 
                 Message correction = pendingInput.get();
-                if (hasInput(correction)) {
+                if (correction != null && correction.hasInput()) {
                     handlePostResponseSteering(content, calls, reasoning, correction, context, repeatState);
                     continue;
                 }
@@ -726,7 +705,7 @@ public final class AgentLoop {
         List<Message> messages = context.messages();
         messages.add(Message.assistant(content, calls, reasoning));
         blockAssembler.onPostResponseSteering(content, reasoning, context.events());
-        skipCalls(messages, calls, 0, "用户已纠正当前任务，请根据新指令重新规划。");
+        ToolTurn.skipCalls(messages, calls, 0, "用户已纠正当前任务，请根据新指令重新规划。");
         applySteering(messages, context.events(), correction);
         safeCheckpoint(context.checkpoint(), messages);
         repeatState.reset();
@@ -736,7 +715,7 @@ public final class AgentLoop {
         LoopContext context) {
         List<Message> messages = context.messages();
         messages.add(Message.assistant(content, calls, reasoning));
-        skipCalls(messages, calls, 0, "模型输出在工具参数完整返回前达到长度上限，本次调用未执行。");
+        ToolTurn.skipCalls(messages, calls, 0, "模型输出在工具参数完整返回前达到长度上限，本次调用未执行。");
         Checks.rejectIf(outputLimitStreak >= 3,
             () -> new ExecutionPolicy.Stop(RunFailureCode.OUTPUT_LIMIT, "模型连续 3 次达到输出长度上限，已停止自动续写以避免重复消耗。"));
         // 被截断的中间稿作废：留着会和下一轮重新生成的内容拼成重复段落。
@@ -750,7 +729,7 @@ public final class AgentLoop {
         DynamicPollTracker dynamicPolls) {
         String signature = signature(calls);
         boolean awaitingDynamicObservation = dynamicPolls.canObserveAgain(signature, calls);
-        ToolBatchResult batch = executeToolBatch(calls, context, repeatState);
+        ToolTurn.Result batch = toolTurn(context, repeatState).run(calls);
         if (batch.cancelled() != null) {
             return batch.cancelled();
         }
@@ -778,73 +757,17 @@ public final class AgentLoop {
         return null;
     }
 
-    private ToolBatchResult executeToolBatch(List<ToolCall> calls, LoopContext context, RepeatState repeatState) {
-        List<Message> messages = context.messages();
-        Consumer<SessionEvent> events = context.events();
-        ArrayList<ToolExecutor.Outcome> stepOutcomes = new ArrayList<>();
-        boolean interrupted = false;
-        int index = 0;
-        while (index < calls.size() && !interrupted) {
-            if (cancellation.cancelledBeforeTool()) {
-                skipCalls(messages, calls, index, "运行已暂停或取消，本次调用未执行。");
-                return new ToolBatchResult(stepOutcomes, true, stopForCancellation(messages, events));
-            }
-            Message nextCorrection = pendingInput.get();
-            if (hasInput(nextCorrection)) {
-                interruptBatchForSteering(calls, index, nextCorrection, context, repeatState);
-                interrupted = true;
-                break;
-            }
-            int group = parallelRun(calls, index);
-            if (group > 1) {
-                ParallelBatch batch = executeParallelReads(calls.subList(index, index + group), context);
-                stepOutcomes.addAll(batch.outcomes());
-                if (hasInput(batch.correction())) {
-                    interruptBatchForSteering(calls, index + group, batch.correction(), context, repeatState);
-                    interrupted = true;
-                }
-                index += group;
-                continue;
-            }
-            ToolCall call = calls.get(index);
-            ToolStartGuard startGuard = new ToolStartGuard();
-            ToolExecutor.Outcome outcome = executeSingleTool(call, events, startGuard);
-            stepOutcomes.add(outcome);
-            recordToolOutcome(call, outcome, context.changedFiles(), context.checks(), messages);
-            if (hasInput(startGuard.correction)) {
-                // 审批期间的纠正也要先补齐整批 tool 结果，再追加 user 消息。
-                interruptBatchForSteering(calls, index + 1, startGuard.correction, context, repeatState);
-                interrupted = true;
-                break;
-            }
-            index++;
-        }
-        flushToolImages(messages);
-        stopIfObservationWentIdle(stepOutcomes);
-        return new ToolBatchResult(stepOutcomes, interrupted, null);
-    }
-
-    private void interruptBatchForSteering(List<ToolCall> calls, int skipFrom, Message correction, LoopContext context,
-        RepeatState repeatState) {
-        skipCalls(context.messages(), calls, skipFrom, "用户已纠正当前任务，本次调用未执行，请重新规划。");
-        applySteering(context.messages(), context.events(), correction);
-        repeatState.reset();
-    }
-
-    private ToolExecutor.Outcome executeSingleTool(ToolCall call, Consumer<SessionEvent> events,
-        ToolStartGuard startGuard) {
-        if (executionPolicy != null && !executionPolicy.permits(call)) {
-            return new ToolExecutor.Outcome(call.name(), ToolResults.skipped(executionPolicy.denialReason(call)), null,
-                null);
-        }
-        if (executionPolicy != null) {
-            executionPolicy.beforeTool(call);
-        }
-        try {
-            return toolExecutor.execute(call, events, startGuard);
-        } catch (RuntimeException e) {
-            return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
-        }
+    /** 把工具批的执行交给 ToolTurn；结果的记账与循环共享状态仍留在这里。 */
+    private ToolTurn toolTurn(LoopContext context, RepeatState repeatState) {
+        ToolTurn.Callbacks callbacks = new ToolTurn.Callbacks(
+            (call, outcome) -> recordToolOutcome(call, outcome, context.changedFiles(), context.checks(),
+                context.messages()),
+            correction -> applySteering(context.messages(), context.events(), correction), outcomes -> {
+                flushToolImages(context.messages());
+                stopIfObservationWentIdle(outcomes);
+            }, repeatState::reset, () -> stopForCancellation(context.messages(), context.events()));
+        return new ToolTurn(new ToolTurn.Runtime(toolExecutor, cancellation, pendingInput, executionPolicy,
+            this::parallelSafe, permissionGate.supportsParallelPrecheck(), callbacks), context);
     }
 
     private static void checkDynamicPolls(DynamicPollTracker dynamicPolls, String signature, List<ToolCall> calls,
@@ -1035,7 +958,7 @@ public final class AgentLoop {
         List<String> checks = context.checks();
         messages.add(Message.assistant("当前源码变化使先前验证失效，自动复跑定向检查。", List.of(reverification)));
         events.accept(new RunContinued(1, 1, "当前源码变化，自动复跑先前成功的定向检查"));
-        ToolStartGuard startGuard = new ToolStartGuard();
+        ToolStartGuard startGuard = new ToolStartGuard(cancellation, pendingInput);
         ToolExecutor.Outcome outcome;
         if (!executionPolicy.permits(reverification)) {
             outcome = new ToolExecutor.Outcome(reverification.name(),
@@ -1046,93 +969,14 @@ public final class AgentLoop {
         }
         recordToolOutcome(reverification, outcome, changedFiles, checks, messages);
         flushToolImages(messages);
-        if (hasInput(startGuard.correction)) {
-            applySteering(messages, events, startGuard.correction);
+        if (startGuard.correction() != null && startGuard.correction().hasInput()) {
+            applySteering(messages, events, startGuard.correction());
         }
         safeCheckpoint(checkpoint, messages);
         if (cancellation.cancelled()) {
             return stopForCancellation(messages, events);
         }
         return null;
-    }
-
-    /** 虚拟线程只并行执行只读调用；结果仍按请求顺序记录，保持消息协议顺序。 */
-    private ParallelBatch executeParallelReads(List<ToolCall> calls, LoopContext context) {
-        List<Message> messages = context.messages();
-        Consumer<SessionEvent> events = context.events();
-        Set<String> changedFiles = context.changedFiles();
-        List<String> checks = context.checks();
-        List<ToolExecutor.Outcome> stepOutcomes = new ArrayList<>();
-        AtomicReference<Message> correctionDuringBatch = new AtomicReference<>();
-        Consumer<SessionEvent> serializedEvents = event -> {
-            synchronized (events) {
-                events.accept(event);
-            }
-        };
-        Supplier<String> parallelStartGuard = () -> {
-            if (cancellation.cancelledBeforeTool()) {
-                return "运行已暂停或取消，本次调用未执行。";
-            }
-            synchronized (pendingInput) {
-                if (hasInput(correctionDuringBatch.get())) {
-                    return "用户已纠正当前任务，本次调用未执行，请重新规划。";
-                }
-                Message queuedCorrection = pendingInput.get();
-                if (hasInput(queuedCorrection)) {
-                    correctionDuringBatch.set(queuedCorrection);
-                    return "用户已纠正当前任务，本次调用未执行，请重新规划。";
-                }
-            }
-            return cancellation.cancelledBeforeTool() ? "运行已暂停或取消，本次调用未执行。" : null;
-        };
-        List<Boolean> permitted = new ArrayList<>(calls.size());
-        for (ToolCall call : calls) {
-            boolean allow = executionPolicy == null || executionPolicy.permits(call);
-            permitted.add(allow);
-            if (allow && executionPolicy != null) {
-                executionPolicy.beforeTool(call);
-            }
-        }
-        try (ExecutorService workers = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<ToolExecutor.Outcome>> futures = new ArrayList<>(calls.size());
-            for (int index = 0; index < calls.size(); index++) {
-                ToolCall call = calls.get(index);
-                if (!permitted.get(index)) {
-                    futures.add(CompletableFuture.completedFuture(new ToolExecutor.Outcome(call.name(),
-                        ToolResults.skipped(executionPolicy.denialReason(call)), null, null)));
-                } else {
-                    futures.add(workers.submit(() -> toolExecutor.execute(call, serializedEvents, parallelStartGuard)));
-                }
-            }
-            for (int index = 0; index < calls.size(); index++) {
-                ToolExecutor.Outcome outcome = awaitParallelOutcome(calls.get(index), futures.get(index), workers);
-                stepOutcomes.add(outcome);
-                recordToolOutcome(calls.get(index), outcome, changedFiles, checks, messages);
-            }
-        }
-        return new ParallelBatch(stepOutcomes, correctionDuringBatch.get());
-    }
-
-    /** 感知取消/暂停并立即中断仍在运行的并行子代理/工具线程，避免 join/close 死等。 */
-    private ToolExecutor.Outcome awaitParallelOutcome(ToolCall call, Future<ToolExecutor.Outcome> future,
-        ExecutorService workers) {
-        while (true) {
-            if (cancellation.cancelled()) {
-                workers.shutdownNow();
-                return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("运行已暂停或取消，工具执行已中止。"), null, null);
-            }
-            try {
-                return future.get(200, TimeUnit.MILLISECONDS);
-            } catch (TimeoutException ignored) {
-                // 继续轮询取消/暂停信号
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                workers.shutdownNow();
-                return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
-            } catch (ExecutionException | CancellationException e) {
-                return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
-            }
-        }
     }
 
     /** 非模型故障可请求一次禁用工具的收尾；端点失败或预算耗尽时直接保留本地说明。 */
@@ -1186,30 +1030,8 @@ public final class AgentLoop {
         return new Result(finalText, code, conversation(messages), changed, checksOut, plan);
     }
 
-    private static boolean hasInput(Message input) {
-        return input != null && (!input.content().isBlank() || input.hasAttachments());
-    }
-
     private static boolean hasText(String value) {
         return value != null && !value.isBlank();
-    }
-
-    /**
-     * 从下标开始，连续可并行的调用有几个。写文件、打补丁和命令返回 1，单独执行。
-     * 路障后面的只读调用会再开一组。自定义权限门不预检，整段退回逐个执行。
-     */
-    private int parallelRun(List<ToolCall> calls, int from) {
-        if (!permissionGate.supportsParallelPrecheck() || !parallelSafe(calls.get(from))) {
-            return 1;
-        }
-        int count = 0;
-        for (int index = from; index < calls.size() && count < MAX_PARALLEL_READS; index++) {
-            if (!parallelSafe(calls.get(index))) {
-                break;
-            }
-            count++;
-        }
-        return count;
     }
 
     private boolean parallelSafe(ToolCall call) {
@@ -1501,23 +1323,6 @@ public final class AgentLoop {
         return RequestBudget.assessRequest(request, tools.definitions(), contextLimit(), client.capacity());
     }
 
-    /** 审批通过不等于仍可执行；开始产生副作用前再消费一次控制信号。 */
-    private final class ToolStartGuard implements Supplier<String> {
-        private Message correction;
-
-        @Override
-        public String get() {
-            if (cancellation.cancelledBeforeTool()) {
-                return "运行已暂停或取消，本次调用未执行。";
-            }
-            correction = pendingInput.get();
-            if (cancellation.cancelledBeforeTool()) {
-                return "运行已暂停或取消，本次调用未执行。";
-            }
-            return hasInput(correction) ? "用户已纠正当前任务，本次调用未执行，请重新规划。" : null;
-        }
-    }
-
     /**
      * 收尾前读取本轮仍保留的代码文本。读取失败的文件不加入结果，避免一次快照异常阻断任务。
      */
@@ -1544,7 +1349,7 @@ public final class AgentLoop {
     }
 
     private boolean applySteering(List<Message> messages, Consumer<SessionEvent> events, Message input) {
-        if (!hasInput(input)) {
+        if (input == null || !input.hasInput()) {
             return false;
         }
         messages.add(input);
@@ -1562,13 +1367,6 @@ public final class AgentLoop {
         }
         events.accept(new RunSteered(input.content(), input.attachments(), input.imagePositions()));
         return true;
-    }
-
-    /** assistant 的每个 tool_call 都必须有对应结果，否则暂停后续跑会被模型协议拒绝。 */
-    private static void skipCalls(List<Message> messages, List<ToolCall> calls, int from, String reason) {
-        for (int index = from; index < calls.size(); index++) {
-            messages.add(Message.tool(calls.get(index).callId(), ToolResults.skipped(reason)));
-        }
     }
 
     private void refreshTaskContext(List<Message> messages) {
@@ -2150,43 +1948,6 @@ public final class AgentLoop {
     private static final class StreamRepeatException extends RuntimeException {
         StreamRepeatException() {
             super("模型输出逐行重复", null, false, false);
-        }
-    }
-
-    /**
-     * 单次采样可见的运行时控制提示。它不进入 messages，因此不会伪装成用户意图，
-     * checkpoint 与最终 conversation 也不会把它永久保存下来。
-     */
-    private static final class RuntimeGuidance {
-        private final LinkedHashSet<String> pending = new LinkedHashSet<>();
-
-        private void add(String value) {
-            if (value != null && !value.isBlank()) {
-                pending.add(value.strip());
-            }
-        }
-
-        private void clear() {
-            pending.clear();
-        }
-
-        private String render(String policyGuidance) {
-            String local = pending.isEmpty() ? null : String.join("\n\n", pending);
-            return merge(local, policyGuidance);
-        }
-
-        private static String merge(String first, String second) {
-            boolean hasFirst = first != null && !first.isBlank();
-            boolean hasSecond = second != null && !second.isBlank();
-            if (!hasFirst) {
-                return hasSecond ? second.strip() : null;
-            }
-            if (!hasSecond) {
-                return first.strip();
-            }
-            String left = first.strip();
-            String right = second.strip();
-            return left.equals(right) || left.contains(right) ? left : left + "\n\n" + right;
         }
     }
 

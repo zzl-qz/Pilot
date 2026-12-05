@@ -149,4 +149,9 @@ public record Message(String role, String content, List<ToolCall> toolCalls, Str
     public boolean hasAttachments() {
         return !attachments.isEmpty();
     }
+
+    /** 是否携带可继续任务的内容：非空文本或附件。 */
+    public boolean hasInput() {
+        return !content.isBlank() || hasAttachments();
+    }
 }
