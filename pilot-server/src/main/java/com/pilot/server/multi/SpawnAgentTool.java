@@ -63,7 +63,7 @@ public final class SpawnAgentTool implements Tool.ParallelReadOnly {
     private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
         ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
         ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL,
-        ToolNames.RECORD_RESEARCH, "ask_user", ToolNames.BROWSER_AGENT);
+        ToolNames.RECORD_RESEARCH, ToolNames.ASK_USER, ToolNames.BROWSER_AGENT);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
     /** 子代理单轮预算：支持大型多模块仓库按需调优，同时测试可压小步数快速验证边界。 */

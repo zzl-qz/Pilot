@@ -6,6 +6,7 @@ import java.util.Map;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolCallScope;
 import com.pilot.core.tool.runtime.QuestionBroker;
@@ -17,7 +18,7 @@ import com.pilot.kit.tool.ToolMeta;
 /** 有限选项时停下等用户点选或自行填写，答案回到当前任务。 */
 @ToolMeta(name = AskUserTool.NAME, description = "需要用户从至少两个明确选项里选择时使用。用户也可以自行填写。不要在正文里把选项再问一遍。", readOnly = true)
 public final class AskUserTool extends BoundTool.ReadOnly<AskUserTool.Args> {
-    public static final String NAME = "ask_user";
+    public static final String NAME = ToolNames.ASK_USER;
     private static final long WAIT_MINUTES = 10;
 
     public record Args(@Param(desc = "要问的问题") String question, @Param(desc = "至少两个选项") List<String> options) {

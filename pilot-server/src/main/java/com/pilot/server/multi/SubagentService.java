@@ -96,7 +96,7 @@ public class SubagentService {
     private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
         ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
         ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL,
-        ToolNames.RECORD_RESEARCH, "ask_user", ToolNames.BROWSER_AGENT);
+        ToolNames.RECORD_RESEARCH, ToolNames.ASK_USER, ToolNames.BROWSER_AGENT);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     private static final int MAX_WORKTREE_PREVIEW_CHARS = 4_000;
 

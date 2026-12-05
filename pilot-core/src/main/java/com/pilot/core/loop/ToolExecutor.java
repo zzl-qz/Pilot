@@ -633,7 +633,7 @@ public final class ToolExecutor {
 
     private static String summarizeArgs(ToolCall call) {
         Map<String, Object> args = call.args() == null ? Map.of() : call.args();
-        if ("ask_user".equals(call.name())) {
+        if (ToolNames.ASK_USER.equals(call.name())) {
             Object options = args.get("options");
             String joined = options instanceof List<?> list
                 ? list.stream().map(String::valueOf).collect(Collectors.joining("\u001f")) : "";

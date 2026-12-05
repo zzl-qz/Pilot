@@ -32,6 +32,7 @@ public final class ToolNames {
     public static final String UPDATE_PLAN = "update_plan";
     public static final String USE_SKILL = "use_skill";
     public static final String READ_TOOL_OUTPUT = "read_tool_output";
+    public static final String ASK_USER = "ask_user";
     public static final String BROWSER = "browser";
     public static final String BROWSER_AGENT = "browser_agent";
 
