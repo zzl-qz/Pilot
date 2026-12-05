@@ -72,9 +72,8 @@
 
 **决定**：以下工具保留 raw `Tool`，不做类型化迁移：
 - `run_command`：参数 Schema 随是否启用命令任务变化，且对布尔/超时有严格解析语义；
-- `spawn_agent`：`agent` 描述来自当前可用角色列表，是运行时动态文案；
 - 外部插件工具：Schema 由插件清单提供，不能在编译期声明。
 
-已迁移的 `install_skill` 通过 `@Param(strict = true)` 保留了“布尔只接受真值”的旧语义；`coordinate_session`、`browser_agent` 的参数是静态集合，也已迁移。
+已迁移的 `install_skill` 通过 `@Param(strict = true)` 保留了“布尔只接受真值”的旧语义；`coordinate_session`、`browser_agent` 的参数是静态集合，`spawn_agent` 通过 `parameterDescriptions()` 注入运行时“可用代理”说明，也已迁移。
 
 **后果**：这些工具的键名只在自己的类内出现，不跨层复制；若要消除它们的字符串键，需要先扩展 `@Param`/`SchemaGen` 支持动态 Schema，或为严格校验提供显式绑定器，而不是简单套 record。
