@@ -20,6 +20,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.util.FileTrees;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.SqliteStore;
@@ -240,9 +241,8 @@ public class ValidationLedger {
             List<ValidationEvidence> entries = List.of();
             if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
                 Stored stored = mapper.readValue(Files.readString(file, StandardCharsets.UTF_8), Stored.class);
-                if (stored == null || !sessionId.equals(stored.sessionId())) {
-                    throw new IOException("会话与证据文件不匹配");
-                }
+                Checks.isTrue(!(stored == null || !sessionId.equals(stored.sessionId())),
+                    () -> new IOException("会话与证据文件不匹配"));
                 entries = stored.entries();
             }
             if (Files.exists(marker(sessionId), LinkOption.NOFOLLOW_LINKS)

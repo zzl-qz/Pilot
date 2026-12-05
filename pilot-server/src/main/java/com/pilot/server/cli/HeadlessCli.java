@@ -488,7 +488,7 @@ public final class HeadlessCli {
                 jsonSchema = arg.substring("--json-schema=".length());
                 continue;
             }
-            Checks.arg(!arg.startsWith("-") || "-".equals(arg), () -> "不支持的参数：" + arg);
+            Checks.isTrue(!arg.startsWith("-") || "-".equals(arg), () -> new IllegalArgumentException("不支持的参数：" + arg));
             positionals.add(arg);
         }
 
@@ -510,7 +510,7 @@ public final class HeadlessCli {
     }
 
     private static String nextValue(String[] args, int index, String flag) {
-        Checks.arg(index < args.length, () -> flag + " 缺少参数值");
+        Checks.isTrue(index < args.length, () -> new IllegalArgumentException(flag + " 缺少参数值"));
         return args[index];
     }
 
@@ -539,7 +539,10 @@ public final class HeadlessCli {
 
     private static int parseBoundedInt(String raw, int min, int max, String flag) {
         try {
-            return Checks.inRange(Integer.parseInt(raw.strip()), min, max, flag + " 必须在 " + min + " 到 " + max + " 之间");
+            int value = Integer.parseInt(raw.strip());
+            Checks.isTrue(value >= min && value <= max,
+                () -> new IllegalArgumentException(flag + " 必须在 " + min + " 到 " + max + " 之间"));
+            return value;
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException(flag + " 必须是整数：" + raw);
         }
@@ -564,9 +567,10 @@ public final class HeadlessCli {
     }
 
     private static ModelClient defaultModelClient(Options options) {
-        String endpointRaw =
-            Checks.notBlank(options.endpoint(), "缺少模型端点（请传 --endpoint 或设置 PILOT_MODEL_ENDPOINT / OPENAI_BASE_URL）");
-        String modelName = Checks.notBlank(options.model(), "缺少模型名称（请传 --model 或设置 PILOT_MODEL / OPENAI_MODEL）");
+        String endpointRaw = Checks.isNotBlank(options.endpoint(),
+            () -> new IllegalArgumentException("缺少模型端点（请传 --endpoint 或设置 PILOT_MODEL_ENDPOINT / OPENAI_BASE_URL）"));
+        String modelName = Checks.isNotBlank(options.model(),
+            () -> new IllegalArgumentException("缺少模型名称（请传 --model 或设置 PILOT_MODEL / OPENAI_MODEL）"));
         URI endpoint = URI.create(endpointRaw);
         String apiKey = options.apiKey() == null ? "" : options.apiKey().strip();
         HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(15)).build();
@@ -591,9 +595,9 @@ public final class HeadlessCli {
             return new OpenAiResponsesModelClient(http, mapper, endpoint, apiKey, modelName, timeout,
                 ModelProfile.generic(), Set.of());
         }
-        Checks.arg("auto".equals(proto) || "chat-completions".equals(proto) || "openai".equals(proto),
-            () -> "未知的 --protocol：" + options.protocol()
-                + "（支持 auto / chat-completions / openai-responses / anthropic-messages / gemini-generate-content）");
+        Checks.isTrue("auto".equals(proto) || "chat-completions".equals(proto) || "openai".equals(proto),
+            () -> new IllegalArgumentException("未知的 --protocol：" + options.protocol()
+                + "（支持 auto / chat-completions / openai-responses / anthropic-messages / gemini-generate-content）"));
         return new OpenAiCompatibleModelClient(http, mapper, endpoint, apiKey, modelName, timeout);
     }
 
@@ -652,7 +656,7 @@ public final class HeadlessCli {
             content = Files.readString(file, StandardCharsets.UTF_8);
         }
         JsonNode node = mapper.readTree(content);
-        Checks.arg(node != null && node.isObject(), "JSON Schema 必须是 JSON 对象");
+        Checks.isTrue(node != null && node.isObject(), () -> new IllegalArgumentException("JSON Schema 必须是 JSON 对象"));
         return node;
     }
 
@@ -668,7 +672,7 @@ public final class HeadlessCli {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("模型最终输出不是合法 JSON：" + e.getMessage());
         }
-        Checks.notNull(parsed, "模型最终输出为空，无法满足 JSON Schema");
+        Checks.isNotNull(parsed, () -> new IllegalArgumentException("模型最终输出为空，无法满足 JSON Schema"));
         validateNode(parsed, schema, "$");
         return parsed;
     }
@@ -690,14 +694,16 @@ public final class HeadlessCli {
                 case "null" -> value.isNull();
                 default -> true;
             };
-            Checks.arg(ok, () -> path + " 期望类型 " + expected + "，实际为 " + value.getNodeType());
+            Checks.isTrue(ok,
+                () -> new IllegalArgumentException(path + " 期望类型 " + expected + "，实际为 " + value.getNodeType()));
         }
         if (value.isObject()) {
             JsonNode required = schema.get("required");
             if (required != null && required.isArray()) {
                 for (JsonNode req : required) {
                     String key = req.asText("");
-                    Checks.arg(key.isEmpty() || value.has(key), () -> path + " 缺少必填字段：" + key);
+                    Checks.isTrue(key.isEmpty() || value.has(key),
+                        () -> new IllegalArgumentException(path + " 缺少必填字段：" + key));
                 }
             }
             JsonNode props = schema.get("properties");

@@ -9,6 +9,7 @@ import java.sql.SQLException;
 import java.util.LinkedHashSet;
 import java.util.Set;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentReferences;
 
 import tools.jackson.databind.ObjectMapper;
@@ -42,15 +43,13 @@ final class BackupDatabase {
         throws IOException {
         try (var connection = readOnly(database); var statement = connection.createStatement()) {
             try (var rows = statement.executeQuery("PRAGMA quick_check")) {
-                if (!rows.next() || !"ok".equals(rows.getString(1))) {
-                    throw new IOException("备份数据库未通过 SQLite 完整性检查");
-                }
+                Checks.isTrue(!(!rows.next() || !"ok".equals(rows.getString(1))),
+                    () -> new IOException("备份数据库未通过 SQLite 完整性检查"));
             }
             for (var reference : AttachmentReferences.read(connection, attachmentSource, mapper, null)) {
                 Path relative = BackupManifest.relative(reference.owner() + "/" + reference.filename());
-                if (!Files.isDirectory(attachments) || !BackupManifest.regularFile(attachments, relative)) {
-                    throw new IOException("备份缺少消息引用的附件: " + relative);
-                }
+                Checks.isTrue(!(!Files.isDirectory(attachments) || !BackupManifest.regularFile(attachments, relative)),
+                    () -> new IOException("备份缺少消息引用的附件: " + relative));
             }
         } catch (SQLException e) {
             throw new IOException("备份数据库不可读取：" + e.getMessage(), e);

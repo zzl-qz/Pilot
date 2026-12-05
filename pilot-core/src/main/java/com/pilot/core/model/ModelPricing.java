@@ -4,23 +4,20 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.util.Locale;
 
+import com.pilot.kit.util.Checks;
+
 /** 每百万 token 单价。缺失不是免费，计算结果也不是厂商账单。 */
 public record ModelPricing(String currency, BigDecimal input, BigDecimal cachedInput, BigDecimal cacheWrite,
     BigDecimal output, String source) {
     public ModelPricing {
         currency = currency == null || currency.isBlank() ? "USD" : currency.strip().toUpperCase(Locale.ROOT);
-        if (!currency.matches("[A-Z]{3}")) {
-            throw new IllegalArgumentException("币种必须是三个英文字母");
-        }
+        Checks.isTrue(!(!currency.matches("[A-Z]{3}")), () -> new IllegalArgumentException("币种必须是三个英文字母"));
         for (BigDecimal rate : new BigDecimal[] {input, cachedInput, cacheWrite, output}) {
-            if (rate != null && (rate.signum() < 0 || rate.compareTo(new BigDecimal("1000000")) > 0)) {
-                throw new IllegalArgumentException("每百万 token 单价必须在 0 到 1000000 之间");
-            }
+            Checks.isTrue(!(rate != null && (rate.signum() < 0 || rate.compareTo(new BigDecimal("1000000")) > 0)),
+                () -> new IllegalArgumentException("每百万 token 单价必须在 0 到 1000000 之间"));
         }
         source = source == null ? "" : source.strip();
-        if (source.length() > 300) {
-            throw new IllegalArgumentException("报价来源不能超过 300 个字符");
-        }
+        Checks.isTrue(!(source.length() > 300), () -> new IllegalArgumentException("报价来源不能超过 300 个字符"));
     }
 
     public static ModelPricing unknown() {

@@ -101,10 +101,11 @@ public class WorkProductService {
 
     public Product get(String sessionId, String id) {
         Session session = requireSession(sessionId);
-        Checks.that(id != null && id.matches("art_[a-f0-9]{32}"), () -> new NoSuchElementException("成果不存在"));
-        Product product =
-            Checks.found(store.get(KIND, id).map(row -> mapper.readValue(row.payload(), Product.class)), "成果不存在");
-        Checks.that(product.sessionId().equals(sessionId), () -> new NoSuchElementException("成果不属于当前对话"));
+        Checks.isTrue(id != null && id.matches("art_[a-f0-9]{32}"), () -> new NoSuchElementException("成果不存在"));
+        Product product = Checks.isNotNull(
+            store.get(KIND, id).map(row -> mapper.readValue(row.payload(), Product.class)).orElse(null),
+            () -> new NoSuchElementException("成果不存在"));
+        Checks.isTrue(product.sessionId().equals(sessionId), () -> new NoSuchElementException("成果不属于当前对话"));
         return decorate(product, workspaceOf(session));
     }
 
@@ -149,13 +150,14 @@ public class WorkProductService {
         var session = requireSession(sessionId);
         String label = required(title, "成果标题", 120);
         String description = Copies.trimmed(summary);
-        Checks.arg(description.length() <= 1_200, "成果说明最多 1200 字符");
+        Checks.isTrue(description.length() <= 1_200, () -> new IllegalArgumentException("成果说明最多 1200 字符"));
         PathValidator paths = new PathValidator(workspaces.resolve(session.workspace()));
         Path source = paths.resolve(path);
         String filename = source.getFileName().toString();
-        Checks.arg(filename.chars().noneMatch(Character::isISOControl), "文件名包含控制字符");
-        String mediaType =
-            Checks.notNull(TYPES.get(FileNames.extension(filename)), "支持 Markdown、TXT、CSV、JSON、PDF、DOCX、XLSX、PPTX 成果");
+        Checks.isTrue(filename.chars().noneMatch(Character::isISOControl),
+            () -> new IllegalArgumentException("文件名包含控制字符"));
+        String mediaType = Checks.isNotNull(TYPES.get(FileNames.extension(filename)),
+            () -> new IllegalArgumentException("支持 Markdown、TXT、CSV、JSON、PDF、DOCX、XLSX、PPTX 成果"));
         try {
             byte[] bytes = readBounded(source);
             List<Source> sources = sources(sessionId, urls);
@@ -176,7 +178,8 @@ public class WorkProductService {
             Path target = snapshot(id);
             // 同一内容地址下的孤儿副本可来自上次落库前崩溃；只能复用内容相同的副本。
             if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                Checks.state(hash.equals(Sha256.hex(readBounded(target))), "成果快照发生冲突，未覆盖已有文件");
+                Checks.isTrue(hash.equals(Sha256.hex(readBounded(target))),
+                    () -> new IllegalStateException("成果快照发生冲突，未覆盖已有文件"));
             } else {
                 Files.write(target, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             }
@@ -192,9 +195,10 @@ public class WorkProductService {
     public byte[] content(Product product) {
         try {
             Path file = snapshot(product.id());
-            Checks.that(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), () -> new IOException("快照不是可读的普通文件"));
+            Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS), () -> new IOException("快照不是可读的普通文件"));
             byte[] bytes = readBounded(file);
-            Checks.state(product.sha256().equals(Sha256.hex(bytes)), "成果快照已变化，不能下载未经核对的内容");
+            Checks.isTrue(product.sha256().equals(Sha256.hex(bytes)),
+                () -> new IllegalStateException("成果快照已变化，不能下载未经核对的内容"));
             return bytes;
         } catch (IOException e) {
             throw new UncheckedIOException("成果快照缺失或无法读取，请重新生成", e);
@@ -230,7 +234,7 @@ public class WorkProductService {
         if (urls == null || urls.isEmpty()) {
             return List.of();
         }
-        Checks.arg(urls.size() <= 30, "每份成果最多附 30 个来源");
+        Checks.isTrue(urls.size() <= 30, () -> new IllegalArgumentException("每份成果最多附 30 个来源"));
         Map<String, String> read = observedSources(conversations.load(sessionId));
         Map<String, Source> unique = new LinkedHashMap<>();
         for (String raw : urls) {
@@ -274,8 +278,10 @@ public class WorkProductService {
     static String sourceUrl(String raw) {
         String value = required(raw, "来源网址", 2_048);
         URI uri = URI.create(value);
-        Checks.arg(List.of("http", "https").contains(Objects.toString(uri.getScheme(), "").toLowerCase(Locale.ROOT))
-            && uri.getHost() != null && uri.getUserInfo() == null, "来源只支持不带用户名密码的 HTTP/HTTPS 地址");
+        Checks.isTrue(
+            List.of("http", "https").contains(Objects.toString(uri.getScheme(), "").toLowerCase(Locale.ROOT))
+                && uri.getHost() != null && uri.getUserInfo() == null,
+            () -> new IllegalArgumentException("来源只支持不带用户名密码的 HTTP/HTTPS 地址"));
         // 不解码路径或查询参数，避免把 %2F 等编码改成另一个资源地址。
         return URI
             .create(uri.getScheme().toLowerCase(Locale.ROOT) + "://" + uri.getRawAuthority().toLowerCase(Locale.ROOT)
@@ -284,30 +290,31 @@ public class WorkProductService {
     }
 
     static String required(String value, String label, int max) {
-        Checks.arg(value != null && !value.isBlank() && value.strip().length() <= max,
-            () -> label + "不能为空且不能超过 " + max + " 字符");
+        Checks.isTrue(value != null && !value.isBlank() && value.strip().length() <= max,
+            () -> new IllegalArgumentException(label + "不能为空且不能超过 " + max + " 字符"));
         return value.strip();
     }
 
     private byte[] readBounded(Path file) throws IOException {
-        Checks.arg(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_BYTES,
-            "成果必须是普通文件且不超过 8 MiB");
+        Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_BYTES,
+            () -> new IllegalArgumentException("成果必须是普通文件且不超过 8 MiB"));
         try (var input = Files.newInputStream(file, LinkOption.NOFOLLOW_LINKS)) {
             byte[] bytes = input.readNBytes(MAX_BYTES + 1);
-            Checks.arg(bytes.length > 0 && bytes.length <= MAX_BYTES, "成果不能为空且不能超过 8 MiB");
+            Checks.isTrue(bytes.length > 0 && bytes.length <= MAX_BYTES,
+                () -> new IllegalArgumentException("成果不能为空且不能超过 8 MiB"));
             return bytes;
         }
     }
 
     private Path snapshot(String id) {
         Path path = root.resolve(id + ".bin");
-        Checks.state(id.matches("art_[a-f0-9]{32}") && !Files.isSymbolicLink(root) && !Files.isSymbolicLink(path),
-            "成果存储路径无效");
+        Checks.isTrue(id.matches("art_[a-f0-9]{32}") && !Files.isSymbolicLink(root) && !Files.isSymbolicLink(path),
+            () -> new IllegalStateException("成果存储路径无效"));
         return path;
     }
 
     private Session requireSession(String id) {
-        return Checks.found(sessions.find(id), "对话不存在");
+        return Checks.isNotNull(sessions.find(id).orElse(null), () -> new NoSuchElementException("对话不存在"));
     }
 
 }

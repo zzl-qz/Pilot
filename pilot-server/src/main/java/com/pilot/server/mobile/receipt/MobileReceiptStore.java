@@ -67,8 +67,8 @@ public class MobileReceiptStore {
 
     MobileReceiptStore(PilotDataDir data, ObjectMapper mapper, Clock clock, Duration lifetime, Duration retention,
         int maxCount, long maxBytes) {
-        Checks.arg(!lifetime.isNegative() && !lifetime.isZero() && !retention.isNegative() && maxCount >= 1
-            && maxBytes >= RESPONSE_RESERVE, "回执有效期、保留期或容量配置无效");
+        Checks.isTrue(!lifetime.isNegative() && !lifetime.isZero() && !retention.isNegative() && maxCount >= 1
+            && maxBytes >= RESPONSE_RESERVE, () -> new IllegalArgumentException("回执有效期、保留期或容量配置无效"));
         this.directory = data.file("mobile", "receipts");
         this.maintenance = data.maintenance();
         this.mapper = mapper;
@@ -88,11 +88,11 @@ public class MobileReceiptStore {
         State loaded;
         if (Files.exists(file)) {
             loaded = mapper.readValue(Files.readString(file), State.class);
-            Checks.that(loaded.key() != null && loaded.key().matches("[a-f0-9]{64}") && loaded.floor() >= 0,
+            Checks.isTrue(loaded.key() != null && loaded.key().matches("[a-f0-9]{64}") && loaded.floor() >= 0,
                 () -> new IOException("回执安全状态损坏，停止接收新写操作"));
         } else {
             // 已有回执文件时不得重新生成签名密钥。
-            Checks.that(files().isEmpty(), () -> new IOException("回执安全状态缺失，请恢复完整数据目录"));
+            Checks.isTrue(files().isEmpty(), () -> new IOException("回执安全状态缺失，请恢复完整数据目录"));
             byte[] key = new byte[32];
             new SecureRandom().nextBytes(key);
             loaded = new State(HexFormat.of().formatHex(key), Math.max(0, clock.millis()));
@@ -118,14 +118,14 @@ public class MobileReceiptStore {
     }
 
     static void validatePeer(String peer) {
-        Checks.that(peer != null && peer.matches("[a-f0-9]{64}"), () -> new Rejected(Rejection.INVALID_DEVICE));
+        Checks.isTrue(peer != null && peer.matches("[a-f0-9]{64}"), () -> new Rejected(Rejection.INVALID_DEVICE));
     }
 
     long validateNew(String id) throws IOException {
         verifySignature(id);
         checkpoint();
         long expiry = Long.parseLong(id.split(":", 2)[1].split("\\.")[1]);
-        Checks.that(expiry > now(), () -> new Rejected(Rejection.REQUEST_EXPIRED));
+        Checks.isTrue(expiry > now(), () -> new Rejected(Rejection.REQUEST_EXPIRED));
         checkCapacity();
         return expiry;
     }
@@ -133,12 +133,12 @@ public class MobileReceiptStore {
     private void verifySignature(String id) throws IOException {
         initialize();
         String[] parts = id == null ? new String[0] : id.split(":", 2);
-        Checks.that(parts.length == 2 && parts[0].matches("[a-f0-9]{64}") && parts[1].matches(TOKEN_PATTERN),
+        Checks.isTrue(parts.length == 2 && parts[0].matches("[a-f0-9]{64}") && parts[1].matches(TOKEN_PATTERN),
             () -> new Rejected(Rejection.INVALID_REQUEST_ID));
         String token = parts[1];
         int separator = token.lastIndexOf('.');
         String unsigned = token.substring(0, separator);
-        Checks.that(
+        Checks.isTrue(
             MessageDigest.isEqual(sign(parts[0], unsigned).getBytes(StandardCharsets.US_ASCII),
                 token.substring(separator + 1).getBytes(StandardCharsets.US_ASCII)),
             () -> new Rejected(Rejection.INVALID_REQUEST_TOKEN));
@@ -176,7 +176,7 @@ public class MobileReceiptStore {
     }
 
     private void checkCapacity() {
-        Checks.that(count < maxCount && bytes <= maxBytes - RESPONSE_RESERVE,
+        Checks.isTrue(count < maxCount && bytes <= maxBytes - RESPONSE_RESERVE,
             () -> new Rejected(Rejection.RECEIPT_CAPACITY));
     }
 
@@ -204,14 +204,14 @@ public class MobileReceiptStore {
 
     public synchronized void acknowledge(String peer, String token) throws IOException {
         validatePeer(peer);
-        Checks.that(token != null && token.matches(TOKEN_PATTERN), () -> new Rejected(Rejection.INVALID_REQUEST_ID));
+        Checks.isTrue(token != null && token.matches(TOKEN_PATTERN), () -> new Rejected(Rejection.INVALID_REQUEST_ID));
         String id = peer + ":" + token;
         Receipt receipt = get(id);
         if (receipt == null) {
             // 确认丢包后允许重复确认，但绝不创建回执或执行原操作。
             return;
         }
-        Checks.rejectIf(receipt.status() == 0 || receipt.status() >= 500,
+        Checks.isTrue(!(receipt.status() == 0 || receipt.status() >= 500),
             () -> new Rejected(Rejection.RESULT_UNCERTAIN));
         if (receipt.acknowledgedAt() == 0) {
             save(id, new Receipt(receipt.fingerprint(), receipt.status(), receipt.contentType(), receipt.body(),
@@ -291,7 +291,7 @@ public class MobileReceiptStore {
 
     private Receipt read(Path file) throws IOException {
         Receipt receipt = mapper.readValue(Files.readString(file), Receipt.class);
-        Checks.that(receipt.fingerprint() != null && receipt.contentType() != null && receipt.body() != null
+        Checks.isTrue(receipt.fingerprint() != null && receipt.contentType() != null && receipt.body() != null
             && receipt.status() >= 0 && receipt.status() <= 599, () -> new IOException("回执损坏，不能重做原操作"));
         return receipt;
     }

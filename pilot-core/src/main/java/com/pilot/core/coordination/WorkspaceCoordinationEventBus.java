@@ -17,6 +17,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 工作区协调事件的发布、有界回放与订阅分发。
  *
@@ -127,9 +129,8 @@ public final class WorkspaceCoordinationEventBus
         WorkspaceEventDelivery delivery =
             new WorkspaceEventDelivery(deliveryIds.incrementAndGet(), scope, Math.max(0, afterSequence), listener);
         synchronized (deliveries) {
-            if (deliveries.size() >= limits.maxSubscribers()) {
-                throw new IllegalStateException("工作区事件订阅数量已达上限");
-            }
+            Checks.isTrue(!(deliveries.size() >= limits.maxSubscribers()),
+                () -> new IllegalStateException("工作区事件订阅数量已达上限"));
             deliveries.put(delivery.id, delivery);
         }
         delivery.start();

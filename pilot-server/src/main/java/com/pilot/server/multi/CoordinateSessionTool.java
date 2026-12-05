@@ -27,6 +27,7 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.ToolResult;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 /**
  * {@code coordinate_session}：跨会话轻量协同、路径认领与有限轮协商工具（全程非阻塞，防死锁与防无限对话）。
@@ -312,10 +313,9 @@ public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool
     private Path resolveTargetPath(String rawPath) {
         Path p = Path.of(rawPath.strip());
         Path resolved = (p.isAbsolute() ? p : workspaceRoot.resolve(p)).toAbsolutePath().normalize();
-        if (!resolved.startsWith(workspaceRoot)) {
-            throw new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, null, resolved.toString(),
-                "路径超出当前工作区：" + rawPath);
-        }
+        Checks.isTrue(!(!resolved.startsWith(workspaceRoot)),
+            () -> new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, null, resolved.toString(),
+                "路径超出当前工作区：" + rawPath));
         return resolved;
     }
 

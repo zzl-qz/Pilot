@@ -12,6 +12,8 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 本机子进程后端。
  *
@@ -155,8 +157,7 @@ public final class LocalExecutionBackend implements ExecutionBackend {
 
     /** 便于调用方判断工作目录是否真实存在。 */
     static void requireDirectory(Path workdir) {
-        if (workdir == null || !java.nio.file.Files.isDirectory(workdir)) {
-            throw new IllegalArgumentException("工作目录不存在: " + workdir);
-        }
+        Checks.isTrue(!(workdir == null || !java.nio.file.Files.isDirectory(workdir)),
+            () -> new IllegalArgumentException("工作目录不存在: " + workdir));
     }
 }

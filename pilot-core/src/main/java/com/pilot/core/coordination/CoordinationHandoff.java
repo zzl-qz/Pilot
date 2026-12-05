@@ -3,6 +3,8 @@ package com.pilot.core.coordination;
 import java.time.Instant;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 任务交接：把一件还没做完的事交给另一个会话，由对方决定接还是不接。
  *
@@ -13,12 +15,10 @@ public record CoordinationHandoff(String id, String projectId, String fromSessio
     String summary, CoordinationHandoffStatus status, Instant createdAt, Instant updatedAt, Instant expiresAt) {
 
     public CoordinationHandoff {
-        if (id == null || id.isBlank()) {
-            throw new IllegalArgumentException("id must not be blank");
-        }
-        if (fromSessionId == null || fromSessionId.isBlank() || toSessionId == null || toSessionId.isBlank()) {
-            throw new IllegalArgumentException("handoff participants must not be blank");
-        }
+        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isTrue(
+            !(fromSessionId == null || fromSessionId.isBlank() || toSessionId == null || toSessionId.isBlank()),
+            () -> new IllegalArgumentException("handoff participants must not be blank"));
         taskId = taskId == null ? "" : taskId.strip();
         summary = summary == null ? "" : summary.strip();
         Objects.requireNonNull(status, "status must not be null");

@@ -24,6 +24,7 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.multi.UnifiedDiff;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
 
 /**
  * 变更审阅：读取工作区的 git 状态与 diff，供界面展示「这次到底改了什么」。
@@ -300,9 +301,7 @@ public class ChangeService {
     public FilePatch fileDiff(Path workspace, String path) {
         Path root = workspace.toAbsolutePath().normalize();
         String relative = safeRelative(path);
-        if (relative == null) {
-            throw new IllegalArgumentException("路径不在工作区内：" + path);
-        }
+        Checks.isTrue(!(relative == null), () -> new IllegalArgumentException("路径不在工作区内：" + path));
         if (!hasGitMetadata(root)) {
             return new FilePatch(relative, "M", 0, 0, "", false);
         }

@@ -29,10 +29,10 @@ final class WorkspaceRestore {
         List<WorkspaceArchive.Workspace> entries = new ArrayList<>();
         for (JsonNode node : manifest.path("workspaces")) {
             var workspace = mapper.treeToValue(node, WorkspaceArchive.Workspace.class);
-            Checks.rejectIf(
-                workspace.path() == null || workspace.path().isBlank()
+            Checks.isTrue(
+                !(workspace.path() == null || workspace.path().isBlank()
                     || !Set.of("directory", "git", "worktree").contains(workspace.kind())
-                    || workspace.included() && !workspace.id().matches("(wt_)?[a-f0-9-]{8,36}"),
+                    || workspace.included() && !workspace.id().matches("(wt_)?[a-f0-9-]{8,36}")),
                 () -> new IOException("备份工作区清单无效"));
             entries.add(workspace);
         }
@@ -57,10 +57,10 @@ final class WorkspaceRestore {
             Path target = requested.get(workspace.path());
             checkTarget(target, data, database, attachments, backup);
             if (workspace.linked()) {
-                Path base = Checks.notNull(requested.get(workspace.base()),
+                Path base = Checks.isNotNull(requested.get(workspace.base()),
                     () -> new IOException("恢复 Git worktree 需要同时映射其基础仓库：" + workspace.base()));
                 checkTarget(base, data, database, attachments, backup);
-                Checks.rejectIf(target.startsWith(base) || base.startsWith(target),
+                Checks.isTrue(!(target.startsWith(base) || base.startsWith(target)),
                     () -> new IOException("Git worktree 与基础仓库的恢复路径重叠"));
             }
             notices.add("将恢复工作区 " + workspace.path() + " → " + target);
@@ -85,18 +85,18 @@ final class WorkspaceRestore {
         List<String> files =
             workspace.git() ? List.of("tree.json", "history.bundle", "index.patch", "status") : List.of("tree.json");
         for (String file : files) {
-            Checks.that(Files.isRegularFile(archive.resolve(file), LinkOption.NOFOLLOW_LINKS),
+            Checks.isTrue(Files.isRegularFile(archive.resolve(file), LinkOption.NOFOLLOW_LINKS),
                 () -> new IOException("工作区备份文件缺失：" + archive.resolve(file)));
         }
     }
 
     private static void checkTarget(Path target, Path data, Path database, Path attachments, Path source)
         throws IOException {
-        Checks.rejectIf(
-            target.equals(data) || data.startsWith(target) || target.startsWith(data.resolve("backups"))
+        Checks.isTrue(
+            !(target.equals(data) || data.startsWith(target) || target.startsWith(data.resolve("backups"))
                 || target.startsWith(database) || database.startsWith(target) || target.startsWith(attachments)
                 || attachments.startsWith(target) || source.startsWith(target) || target.startsWith(source)
-                || Files.exists(target, LinkOption.NOFOLLOW_LINKS),
+                || Files.exists(target, LinkOption.NOFOLLOW_LINKS)),
             () -> new IOException("导入工作区需要独立且尚未使用的目标目录：" + target));
     }
 
@@ -109,7 +109,7 @@ final class WorkspaceRestore {
             .filter(item -> requested.containsKey(item.path()))
             .sorted(Comparator.comparing(WorkspaceArchive.Workspace::linked)).toList()) {
             Path target = requested.get(workspace.path());
-            Checks.rejectIf(stages.containsKey(target), () -> new IOException("多个工作区不能恢复到同一目录：" + target));
+            Checks.isTrue(!(stages.containsKey(target)), () -> new IOException("多个工作区不能恢复到同一目录：" + target));
             Path staged = createStage(target, data, stagedData, id, stages, steps, temporary);
             Path archive = workspace.archive(backup);
             if (workspace.linked()) {
@@ -140,7 +140,8 @@ final class WorkspaceRestore {
                 }
             }
             if (workspace.git()) {
-                Checks.that(workspace.head().equals(WorkspaceArchive.gitText(staged, "rev-parse", "--verify", "HEAD")),
+                Checks.isTrue(
+                    workspace.head().equals(WorkspaceArchive.gitText(staged, "rev-parse", "--verify", "HEAD")),
                     () -> new IOException("工作区的备份提交与清单不匹配：" + workspace.path()));
                 WorkspaceArchive.gitText(staged, "read-tree", "HEAD");
                 WorkspaceArchive.restoreIndex(archive, staged);
@@ -171,7 +172,7 @@ final class WorkspaceRestore {
     private static Path createStage(Path target, Path data, Path stagedData, String id, Map<Path, Path> stages,
         List<RestoreSwap.Step> steps, List<Path> temporary) throws IOException {
         for (Path other : stages.keySet()) {
-            Checks.rejectIf(target.startsWith(other) || other.startsWith(target),
+            Checks.isTrue(!(target.startsWith(other) || other.startsWith(target)),
                 () -> new IOException("工作区恢复路径相互重叠：" + target));
         }
         Path staged;

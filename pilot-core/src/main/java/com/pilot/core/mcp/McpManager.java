@@ -185,7 +185,7 @@ public final class McpManager implements AutoCloseable {
      * 配置损坏时拒绝写入，返回的异常由调用方转成可见错误。
      */
     public synchronized <T> T updateUserConfig(java.util.function.Function<ObjectNode, T> mutation) throws IOException {
-        Checks.that(userConfigReadable(), () -> new IOException("用户级 MCP 配置无法解析，请先修复或备份后重试；本次未写入"));
+        Checks.isTrue(userConfigReadable(), () -> new IOException("用户级 MCP 配置无法解析，请先修复或备份后重试；本次未写入"));
         ObjectNode root = (ObjectNode)readUserConfig();
         T result = mutation.apply(root);
         saveUserConfig(root);
@@ -206,10 +206,10 @@ public final class McpManager implements AutoCloseable {
     public synchronized void saveUserConfig(JsonNode root) throws IOException {
         Map<String, McpServerConfig> before = userConfig == null ? Map.of() : load(userConfig);
         Objects.requireNonNull(root, "root must not be null");
-        Checks.notNull(userConfig, () -> new IOException("没有配置用户级 mcp.json 的路径"));
+        Checks.isNotNull(userConfig, () -> new IOException("没有配置用户级 mcp.json 的路径"));
         Path absolute = userConfig.toAbsolutePath();
         byte[] bytes = mapper.writeValueAsBytes(root);
-        Checks.that(bytes.length <= McpJson.MAX_CONFIG_BYTES,
+        Checks.isTrue(bytes.length <= McpJson.MAX_CONFIG_BYTES,
             () -> new McpException("MCP 用户级配置超过 1 MiB 上限，请精简后重试；本次未写入"));
         FileTrees.writeAtomic(absolute, bytes);
         retireChangedServers(before, load(userConfig));
@@ -303,7 +303,7 @@ public final class McpManager implements AutoCloseable {
     }
 
     private McpClient clientLocked(Path workspace, String server, Selection expected, boolean allowStart, String key) {
-        Checks.rejectIf(closed, () -> new McpException("MCP 管理器已关闭"));
+        Checks.isTrue(!(closed), () -> new McpException("MCP 管理器已关闭"));
         Selection selected = selection(workspace, server);
         validateExpected(selected, expected);
         McpServerConfig config = requireUsable(server, selected.config());
@@ -327,21 +327,21 @@ public final class McpManager implements AutoCloseable {
     }
 
     private void validateExpected(Selection selected, Selection expected) {
-        Checks.that(
+        Checks.isTrue(
             Objects.equals(selected.config(), expected.config()) && selected.extraPath().equals(expected.extraPath())
                 && selected.workspace().equals(expected.workspace()),
             () -> new McpException("MCP 配置在权限检查后已变化，请重新发现并确认启动配置"));
     }
 
     private McpServerConfig requireUsable(String server, McpServerConfig config) {
-        Checks.notNull(config, () -> new McpException("没有名为 " + server + " 的 MCP 服务器；请先用 mcp_tools 查看配置"));
-        Checks.that(config.usable(), () -> new McpException(
+        Checks.isNotNull(config, () -> new McpException("没有名为 " + server + " 的 MCP 服务器；请先用 mcp_tools 查看配置"));
+        Checks.isTrue(config.usable(), () -> new McpException(
             "MCP 服务器 " + server + " 无法使用：" + (config.unsupported() == null ? "缺少 command" : config.unsupported())));
         return config;
     }
 
     private void validateRunningPermission(String server, McpClient existing, Selection expected, boolean allowStart) {
-        Checks.rejectIf(!allowStart && (existing == null || existing != expected.client() || !existing.running()),
+        Checks.isTrue(!(!allowStart && (existing == null || existing != expected.client() || !existing.running())),
             () -> new McpException("MCP 连接状态已变化或尚未启动；请先用 mcp_tools 重新发现并按权限确认，未执行本次调用"));
     }
 
@@ -495,8 +495,8 @@ public final class McpManager implements AutoCloseable {
 
     JsonNode call(Path workspace, String server, String tool, Map<String, Object> arguments, ReadOnlyGrant grant) {
         McpClient client = client(workspace, server, selection(workspace, server), false);
-        Checks.rejectIf(
-            grant != null && (!grant.equals(readOnlyGrant(workspace, server, tool)) || grant.client() != client),
+        Checks.isTrue(
+            !(grant != null && (!grant.equals(readOnlyGrant(workspace, server, tool)) || grant.client() != client)),
             () -> new McpException("MCP 本地只读策略、连接或工具列表已变化，请重新检查权限；未执行本次调用"));
         return client.call(tool, arguments, CALL_TIMEOUT);
     }
@@ -584,8 +584,8 @@ public final class McpManager implements AutoCloseable {
         JsonNode root;
         try {
             root = McpJson.readConfig(file);
-            Checks.rejectIf(
-                root == null || !root.isObject() || root.has("mcpServers") && !root.path("mcpServers").isObject(),
+            Checks.isTrue(
+                !(root == null || !root.isObject() || root.has("mcpServers") && !root.path("mcpServers").isObject()),
                 () -> new McpException("根对象或 mcpServers 结构无效"));
         } catch (IOException | RuntimeException e) {
             result.put("(" + file.getFileName() + ")", new McpServerConfig("(" + file.getFileName() + ")", null,

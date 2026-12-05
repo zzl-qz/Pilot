@@ -9,6 +9,7 @@ import com.github.difflib.DiffUtils;
 import com.github.difflib.algorithm.DiffAlgorithmListener;
 import com.github.difflib.algorithm.myers.MyersDiff;
 import com.github.difflib.patch.DeltaType;
+import com.pilot.kit.util.Checks;
 
 /**
  * 最小 unified diff 生成器：子 Agent 只提 diff，不落地真实文件。
@@ -306,9 +307,7 @@ public final class UnifiedDiff {
 
         @Override
         public void diffStep(int distance, int max) {
-            if (distance > limit) {
-                throw new EditDistanceExceeded();
-            }
+            Checks.isTrue(!(distance > limit), () -> new EditDistanceExceeded());
         }
 
         @Override

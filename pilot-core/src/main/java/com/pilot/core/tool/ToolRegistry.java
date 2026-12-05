@@ -17,6 +17,7 @@ import java.util.stream.Stream;
 
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ToolDefinition;
+import com.pilot.kit.util.Checks;
 
 /**
  * 工具注册表：按名称查找工具，并生成模型请求所需的工具定义。
@@ -53,9 +54,8 @@ public final class ToolRegistry {
     public void register(Tool tool) {
         Objects.requireNonNull(tool, "tool must not be null");
         Tool previous = tools.putIfAbsent(tool.name(), tool);
-        if (previous != null) {
-            throw new IllegalArgumentException("tool already registered: " + tool.name());
-        }
+        Checks.isTrue(!(previous != null),
+            () -> new IllegalArgumentException("tool already registered: " + tool.name()));
     }
 
     /** 注册为按需延迟加载工具（如动态 MCP/插件工具）：首次请求不带 schema，调用 enable_tools 或直接调用后公开。 */

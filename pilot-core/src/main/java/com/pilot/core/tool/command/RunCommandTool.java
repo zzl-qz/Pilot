@@ -34,6 +34,7 @@ import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
 /**
  * 在工作区内执行受限命令，用于构建、测试、运行开发服务和查看仓库。
@@ -1406,15 +1407,13 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             Object rawWorkdir = safe.get("workdir");
             String workdir = null;
             if (rawWorkdir != null) {
-                if (!(rawWorkdir instanceof String directory) || directory.isBlank()) {
-                    throw new IllegalArgumentException("workdir 必须是工作区内的非空目录路径");
-                }
-                workdir = directory;
+                Checks.isTrue(rawWorkdir instanceof String && !((String)rawWorkdir).isBlank(),
+                    () -> new IllegalArgumentException("workdir 必须是工作区内的非空目录路径"));
+                workdir = (String)rawWorkdir;
             }
             Object rawEscalation = safe.get("escalation_reason");
-            if (rawEscalation != null && !(rawEscalation instanceof String)) {
-                throw new IllegalArgumentException("escalation_reason 必须是字符串");
-            }
+            Checks.isTrue(!(rawEscalation != null && !(rawEscalation instanceof String)),
+                () -> new IllegalArgumentException("escalation_reason 必须是字符串"));
             Boolean unsandboxed = booleanValue(safe, "unsandboxed");
             Boolean background = booleanValue(safe, "background");
             Boolean interactive = booleanValue(safe, "interactive");
@@ -1428,10 +1427,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
             if (value == null) {
                 return null;
             }
-            if (!(value instanceof Boolean bool)) {
-                throw new IllegalArgumentException(key + " 必须是布尔值");
-            }
-            return bool;
+            Checks.isTrue(value instanceof Boolean, () -> new IllegalArgumentException(key + " 必须是布尔值"));
+            return (Boolean)value;
         }
     }
 

@@ -8,6 +8,7 @@ import java.util.Map;
 import java.util.Set;
 
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 
 /**
  * 容器执行后端。
@@ -86,15 +87,12 @@ public final class ContainerExecutionBackend implements ExecutionBackend {
 
     @Override
     public String cacheIdentity() {
-        if (!available()) {
-            throw new IllegalStateException("容器隔离不可用：" + unavailableReason());
-        }
+        Checks.isTrue(!(!available()), () -> new IllegalStateException("容器隔离不可用：" + unavailableReason()));
         ExecutionResult inspect =
             cli.run(new ExecutionRequest(List.of(runtime, "image", "inspect", "--format", "{{.Id}}", "--", image), "",
                 Path.of("."), Path.of("."), Map.of(), false, new ExecutionLimits(10, 1024, 256, 0.5, 64)));
-        if (!inspect.ok() || inspect.output().isBlank()) {
-            throw new IllegalStateException("构建镜像未就绪：" + image + "。请先通过容器运行时拉取或构建此镜像；不会自动下载或在宿主机执行。");
-        }
+        Checks.isTrue(!(!inspect.ok() || inspect.output().isBlank()),
+            () -> new IllegalStateException("构建镜像未就绪：" + image + "。请先通过容器运行时拉取或构建此镜像；不会自动下载或在宿主机执行。"));
         return image + "@" + inspect.output().strip();
     }
 

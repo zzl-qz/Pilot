@@ -7,8 +7,10 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.kit.util.Checks;
+
 /**
- * HTTP 控制器层断言工具：收敛重复的 {@code if (...) { throw new ResponseStatusException(...); }}，
+ * HTTP 控制器层断言工具：收敛重复的 {@code Checks.isTrue(!(...), () -> new ResponseStatusException(...));}，
  * 保留既有状态码与异常类型（兼容直接调用控制器的单元测试与 {@link GlobalApiExceptionHandler}）。
  *
  * <p>极性约定：
@@ -25,30 +27,22 @@ public final class ApiCheck {
 
     /** 通用正向断言：条件不成立时抛出指定状态码的 {@link ResponseStatusException}。 */
     public static void require(boolean condition, HttpStatusCode status, String reason) {
-        if (!condition) {
-            throw new ResponseStatusException(status, reason);
-        }
+        Checks.isTrue(!(!condition), () -> new ResponseStatusException(status, reason));
     }
 
     /** 通用正向断言（延迟拼装文案）：条件不成立时抛出指定状态码的 {@link ResponseStatusException}。 */
     public static void require(boolean condition, HttpStatusCode status, Supplier<String> reason) {
-        if (!condition) {
-            throw new ResponseStatusException(status, supply(reason));
-        }
+        Checks.isTrue(!(!condition), () -> new ResponseStatusException(status, supply(reason)));
     }
 
     /** 通用反向拒绝：条件成立时抛出指定状态码的 {@link ResponseStatusException}。 */
     public static void rejectIf(boolean invalid, HttpStatusCode status, String reason) {
-        if (invalid) {
-            throw new ResponseStatusException(status, reason);
-        }
+        Checks.isTrue(!(invalid), () -> new ResponseStatusException(status, reason));
     }
 
     /** 通用反向拒绝（延迟拼装文案）：条件成立时抛出指定状态码的 {@link ResponseStatusException}。 */
     public static void rejectIf(boolean invalid, HttpStatusCode status, Supplier<String> reason) {
-        if (invalid) {
-            throw new ResponseStatusException(status, supply(reason));
-        }
+        Checks.isTrue(!(invalid), () -> new ResponseStatusException(status, supply(reason)));
     }
 
     /** 参数前置条件：不成立时抛 400 Bad Request。 */
@@ -108,25 +102,20 @@ public final class ApiCheck {
 
     /** 校验对象非空并返回原值；为空时抛出指定状态码的 {@link ResponseStatusException}。 */
     public static <T> T notNull(T value, HttpStatusCode status, String reason) {
-        if (value == null) {
-            throw new ResponseStatusException(status, reason);
-        }
+        Checks.isTrue(!(value == null), () -> new ResponseStatusException(status, reason));
         return value;
     }
 
     /** 校验对象非空并返回原值（延迟拼装文案）；为空时抛出指定状态码的 {@link ResponseStatusException}。 */
     public static <T> T notNull(T value, HttpStatusCode status, Supplier<String> reason) {
-        if (value == null) {
-            throw new ResponseStatusException(status, supply(reason));
-        }
+        Checks.isTrue(!(value == null), () -> new ResponseStatusException(status, supply(reason)));
         return value;
     }
 
     /** 校验非空白并返回 {@link String#strip()} 结果；为空或全空白时抛 400 Bad Request。 */
     public static String notBlank(String value, String reason) {
-        if (value == null || value.isBlank()) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, reason);
-        }
+        Checks.isTrue(!(value == null || value.isBlank()),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, reason));
         return value.strip();
     }
 
@@ -142,17 +131,15 @@ public final class ApiCheck {
 
     /** 校验资源存在并解包；为空或 {@code null} 时抛 404 Not Found。 */
     public static <T> T found(Optional<T> value, String reason) {
-        if (value == null || value.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, reason);
-        }
+        Checks.isTrue(!(value == null || value.isEmpty()),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, reason));
         return value.get();
     }
 
     /** 校验资源存在并解包（延迟拼装文案）；为空或 {@code null} 时抛 404 Not Found。 */
     public static <T> T found(Optional<T> value, Supplier<String> reason) {
-        if (value == null || value.isEmpty()) {
-            throw new ResponseStatusException(HttpStatus.NOT_FOUND, supply(reason));
-        }
+        Checks.isTrue(!(value == null || value.isEmpty()),
+            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, supply(reason)));
         return value.get();
     }
 

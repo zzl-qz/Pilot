@@ -23,7 +23,8 @@ public interface ReadGuard {
     /** 1-based 闭区间 [start, end]。 */
     record LineRange(int start, int end) {
         public LineRange {
-            Checks.arg(start >= 1 && end >= start, "invalid line range: " + start + ".." + end);
+            Checks.isTrue(start >= 1 && end >= start,
+                () -> new IllegalArgumentException("invalid line range: " + start + ".." + end));
         }
 
         public int length() {

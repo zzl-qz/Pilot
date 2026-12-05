@@ -44,8 +44,8 @@ final class RestoreService {
         Path source = backup.toAbsolutePath().normalize();
         JsonNode manifest = BackupManifest.readPublished(source, mapper);
         BackupManifest.Check check = BackupManifest.verify(source, manifest);
-        Checks.that(check.valid(), () -> new IOException(String.join("；", check.failures())));
-        Checks.that(Files.isRegularFile(source.resolve(BackupManifest.DATABASE), LinkOption.NOFOLLOW_LINKS),
+        Checks.isTrue(check.valid(), () -> new IOException(String.join("；", check.failures())));
+        Checks.isTrue(Files.isRegularFile(source.resolve(BackupManifest.DATABASE), LinkOption.NOFOLLOW_LINKS),
             () -> new IOException("此备份只含文件，恢复实例需要 SQLite 数据库"));
         Path data = DataDirectoryLock.canonical(options.data());
         String originalRoot = manifest.path("dataDir").asText("");
@@ -175,22 +175,22 @@ final class RestoreService {
             return data.resolve(fallback);
         }
         String relative = RestorePaths.suffix(original, originalRoot);
-        Checks.rejectIf(relative == null || relative.isEmpty(),
+        Checks.isTrue(!(relative == null || relative.isEmpty()),
             () -> new IOException("此备份使用外置路径，请显式指定 " + option + "：" + original));
         return data.resolve(BackupManifest.relative(relative));
     }
 
     private static void checkTargets(Path data, Path database, Path attachments, Path source) throws IOException {
         Path backups = data.resolve("backups");
-        Checks.rejectIf(
-            data.getParent() == null || database.equals(data) || attachments.equals(data)
+        Checks.isTrue(
+            !(data.getParent() == null || database.equals(data) || attachments.equals(data)
                 || database.startsWith(attachments) || attachments.startsWith(database) || data.startsWith(attachments)
                 || data.startsWith(database) || database.startsWith(backups) || attachments.startsWith(backups)
                 || source.startsWith(database) || source.startsWith(attachments) || data.startsWith(source)
                 || database.startsWith(source) || attachments.startsWith(source)
                 || Files.exists(data) && !Files.isDirectory(data)
                 || Files.exists(database) && !Files.isRegularFile(database)
-                || Files.exists(attachments) && !Files.isDirectory(attachments),
+                || Files.exists(attachments) && !Files.isDirectory(attachments)),
             () -> new IOException("恢复目标路径重叠或文件类型不符"));
     }
 
@@ -210,8 +210,8 @@ final class RestoreService {
         if (relative.startsWith(plan.attachmentEntry())) {
             return attachments.resolve(plan.attachmentEntry().relativize(relative));
         }
-        Checks.rejectIf(relative.startsWith("backups") || relative.startsWith(".pilot-maintenance")
-            || relative.startsWith("_external"), () -> new IOException("备份含有未声明的保留路径：" + relative));
+        Checks.isTrue(!(relative.startsWith("backups") || relative.startsWith(".pilot-maintenance")
+            || relative.startsWith("_external")), () -> new IOException("备份含有未声明的保留路径：" + relative));
         return data.resolve(relative);
     }
 
@@ -222,10 +222,11 @@ final class RestoreService {
             Path target = relative.startsWith(WorkspaceArchive.DIRECTORY) ? bundles.resolve(relative)
                 : payloadTarget(plan, data, database, attachments, relative);
             Files.createDirectories(target.getParent());
-            Checks.that(BackupManifest.regularFile(plan.backup(), relative),
+            Checks.isTrue(BackupManifest.regularFile(plan.backup(), relative),
                 () -> new IOException("备份文件已变化：" + relative));
             Files.copy(plan.backup().resolve(relative), target, LinkOption.NOFOLLOW_LINKS);
-            Checks.that(Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && BackupManifest.matches(target, item),
+            Checks.isTrue(
+                Files.isRegularFile(target, LinkOption.NOFOLLOW_LINKS) && BackupManifest.matches(target, item),
                 () -> new IOException("恢复暂存文件校验失败：" + relative));
         }
     }
@@ -246,7 +247,7 @@ final class RestoreService {
             }
         }
         for (var volume : required.entrySet()) {
-            Checks.that(volume.getKey().getUsableSpace() >= volume.getValue(),
+            Checks.isTrue(volume.getKey().getUsableSpace() >= volume.getValue(),
                 () -> new IOException("恢复目标卷空间不足：" + volume.getKey()));
         }
     }

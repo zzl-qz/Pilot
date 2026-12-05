@@ -5,6 +5,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.Lock;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
+import com.pilot.kit.util.Checks;
+
 /** 跨数据库和文件的操作在同一维护窗口内排空。 */
 public final class DataMaintenance {
     private final ReentrantReadWriteLock lock = new ReentrantReadWriteLock(true);
@@ -16,9 +18,7 @@ public final class DataMaintenance {
     }
 
     public void requireHealthy() {
-        if (blocked != null) {
-            throw new Busy(blocked);
-        }
+        Checks.isTrue(!(blocked != null), () -> new Busy(blocked));
     }
 
     public interface Scope extends AutoCloseable {
@@ -77,9 +77,8 @@ public final class DataMaintenance {
 
     public Scope exclusive(Duration timeout) {
         requireHealthy();
-        if (lock.getReadHoldCount() > 0 && !lock.isWriteLockedByCurrentThread()) {
-            throw new Busy("当前操作尚未结束，请稍后进入维护");
-        }
+        Checks.isTrue(!(lock.getReadHoldCount() > 0 && !lock.isWriteLockedByCurrentThread()),
+            () -> new Busy("当前操作尚未结束，请稍后进入维护"));
         try {
             if (lock.writeLock().tryLock(timeout.toNanos(), TimeUnit.NANOSECONDS)) {
                 return checkedScope(lock.writeLock());

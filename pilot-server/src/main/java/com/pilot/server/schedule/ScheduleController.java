@@ -10,6 +10,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.kit.util.Checks;
+
 import lombok.RequiredArgsConstructor;
 
 @RestController
@@ -46,9 +48,7 @@ public class ScheduleController {
 
     @PostMapping("/{id}/control")
     public ScheduledTask control(@PathVariable String id, @RequestBody Control body) {
-        if (body == null || body.action() == null) {
-            throw new IllegalArgumentException("缺少操作");
-        }
+        Checks.isTrue(!(body == null || body.action() == null), () -> new IllegalArgumentException("缺少操作"));
         return schedules.control(id, body.action(), body.runAt());
     }
 }

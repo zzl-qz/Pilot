@@ -26,6 +26,7 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.browser.BrowserHome;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.runtime.SourceLayout;
@@ -247,13 +248,10 @@ public class DesktopWindowLauncher {
                 throw new IOException("准备 Pilot 开发壳超时，请查看 " + logFile);
             }
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-            if (process.exitValue() != 0 || output.isEmpty()) {
-                throw new IOException("准备 Pilot 开发壳失败，请查看 " + logFile);
-            }
+            Checks.isTrue(!(process.exitValue() != 0 || output.isEmpty()),
+                () -> new IOException("准备 Pilot 开发壳失败，请查看 " + logFile));
             Path binary = Path.of(output);
-            if (!Files.isExecutable(binary)) {
-                throw new IOException("Pilot 开发壳不可执行：" + binary);
-            }
+            Checks.isTrue(!(!Files.isExecutable(binary)), () -> new IOException("Pilot 开发壳不可执行：" + binary));
             return binary;
         } catch (InterruptedException e) {
             process.destroyForcibly();

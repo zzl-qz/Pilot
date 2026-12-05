@@ -26,6 +26,7 @@ import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.model.ReasoningEnvelope;
 import com.pilot.core.tool.ToolResults;
+import com.pilot.kit.util.Checks;
 
 /**
  * 助手消息块装配器（唯一真源）：在生成侧把推理、正文、工具调用与重试/截断续写边界
@@ -78,9 +79,8 @@ public final class AssistantBlockAssembler {
     private String lastSettledFinalText = "";
 
     public AssistantBlockAssembler(String runId) {
-        if (runId == null || runId.isBlank()) {
-            throw new IllegalArgumentException("runId must not be blank");
-        }
+        Checks.isTrue(!(runId == null || runId.isBlank()),
+            () -> new IllegalArgumentException("runId must not be blank"));
         this.runId = runId;
     }
 

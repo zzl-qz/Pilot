@@ -9,6 +9,7 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.ProcessLintRunner;
 import com.pilot.core.permission.PermissionMode;
+import com.pilot.kit.util.Checks;
 
 /**
  * Agent 运行配置。
@@ -91,10 +92,8 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         int abort = repeatAbortAt == null || repeatAbortAt < 1 ? 5 : repeatAbortAt;
         // 提醒档必须早于中断档：配反了启动就报错，不静默修正
         int remind = repeatRemindAt == null ? 3 : repeatRemindAt;
-        if (remind < 0 || (remind > 0 && remind >= abort)) {
-            throw new IllegalArgumentException(
-                "pilot.agent.repeat-remind-at 必须为 0（关闭提醒）或小于 repeat-abort-at（当前 " + abort + "）");
-        }
+        Checks.isTrue(!(remind < 0 || (remind > 0 && remind >= abort)), () -> new IllegalArgumentException(
+            "pilot.agent.repeat-remind-at 必须为 0（关闭提醒）或小于 repeat-abort-at（当前 " + abort + "）"));
         repeatRemindAt = remind;
         repeatAbortAt = abort;
         approvalTimeoutSeconds = approvalTimeoutSeconds < 1 ? 300 : approvalTimeoutSeconds;
@@ -137,10 +136,9 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         // 默认 brief：目录树模型一条 list_dir 就能拿到更新的，没必要每会话先塞一份。
         repositoryBrief = repositoryBrief == null || repositoryBrief.isBlank() ? "brief"
             : repositoryBrief.strip().toLowerCase(Locale.ROOT);
-        if (!REPOSITORY_BRIEF_MODES.contains(repositoryBrief)) {
-            throw new IllegalArgumentException(
-                "pilot.agent.repository-brief 只能是 full、brief 或 off（当前 " + repositoryBrief + "）");
-        }
+        String repositoryBriefForMessage = repositoryBrief;
+        Checks.isTrue(!(!REPOSITORY_BRIEF_MODES.contains(repositoryBrief)), () -> new IllegalArgumentException(
+            "pilot.agent.repository-brief 只能是 full、brief 或 off（当前 " + repositoryBriefForMessage + "）"));
     }
 
     /** 仓库快照是否注入。off 时首条 run 也不带快照。 */

@@ -60,12 +60,13 @@ public class ModelProfileStore {
     }
 
     public synchronized ProfilesView create(SaveRequest request) {
-        Checks.notNull(request, "请求体不能为空");
-        Checks.arg(profiles.size() < MAX_PROFILES, () -> "模型预设数量已达上限（最多 " + MAX_PROFILES + " 个）");
+        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isTrue(profiles.size() < MAX_PROFILES,
+            () -> new IllegalArgumentException("模型预设数量已达上限（最多 " + MAX_PROFILES + " 个）"));
         String name = requireValidName(request.name());
         ensureUniqueName(name, null);
         String endpoint = requireHttpEndpoint(request.endpoint());
-        String model = Checks.notBlank(request.model(), "模型名称不能为空");
+        String model = Checks.isNotBlank(request.model(), () -> new IllegalArgumentException("模型名称不能为空"));
         String apiKey = resolveCreateKey(request);
         Long context = positiveLong(request.contextTokens());
         Integer output = positiveInt(request.maxOutputTokens());
@@ -83,7 +84,7 @@ public class ModelProfileStore {
     }
 
     public synchronized ProfilesView update(String id, SaveRequest request) {
-        Checks.notNull(request, "请求体不能为空");
+        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
         int index = requireIndex(id);
         StoredProfile existing = profiles.get(index);
         String name = Texts.isBlank(request.name()) ? existing.name() : requireValidName(request.name());
@@ -215,7 +216,7 @@ public class ModelProfileStore {
 
     private int requireIndex(String id) {
         int index = findIndex(id);
-        Checks.that(index >= 0, () -> new NotFoundException("未找到指定的模型预设: " + id));
+        Checks.isTrue(index >= 0, () -> new NotFoundException("未找到指定的模型预设: " + id));
         return index;
     }
 
@@ -224,7 +225,8 @@ public class ModelProfileStore {
             if (profile.id().equals(ignoreId)) {
                 continue;
             }
-            Checks.arg(!profile.name().equalsIgnoreCase(name), () -> "预设名称已存在：" + name);
+            Checks.isTrue(!profile.name().equalsIgnoreCase(name),
+                () -> new IllegalArgumentException("预设名称已存在：" + name));
         }
     }
 
@@ -276,13 +278,14 @@ public class ModelProfileStore {
     }
 
     private static String requireValidName(String name) {
-        String trimmed = Checks.notBlank(name, "预设名称不能为空");
-        Checks.arg(trimmed.length() <= MAX_NAME_LENGTH, () -> "预设名称不能超过 " + MAX_NAME_LENGTH + " 个字符");
+        String trimmed = Checks.isNotBlank(name, () -> new IllegalArgumentException("预设名称不能为空"));
+        Checks.isTrue(trimmed.length() <= MAX_NAME_LENGTH,
+            () -> new IllegalArgumentException("预设名称不能超过 " + MAX_NAME_LENGTH + " 个字符"));
         return trimmed;
     }
 
     private static String requireHttpEndpoint(String endpoint) {
-        String trimmed = Checks.notBlank(endpoint, "模型端点不能为空");
+        String trimmed = Checks.isNotBlank(endpoint, () -> new IllegalArgumentException("模型端点不能为空"));
         URI uri;
         try {
             uri = URI.create(trimmed);
@@ -290,7 +293,8 @@ public class ModelProfileStore {
             throw new IllegalArgumentException("模型端点不是合法 URL：" + trimmed);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        Checks.arg("http".equals(scheme) || "https".equals(scheme), () -> "模型端点必须是 http/https 地址：" + trimmed);
+        Checks.isTrue("http".equals(scheme) || "https".equals(scheme),
+            () -> new IllegalArgumentException("模型端点必须是 http/https 地址：" + trimmed));
         return trimmed;
     }
 

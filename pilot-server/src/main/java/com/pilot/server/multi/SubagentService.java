@@ -645,10 +645,13 @@ public class SubagentService {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
             .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
         LiveAgent live = liveAgents.get(agentId);
-        Checks.state(live == null || live.completion.isDone(), "子代理仍在运行，请先等待完成或中止后再合入");
-        Checks.state(worktrees != null && !record.worktreePath().isEmpty(), "该子代理没有可合入的独立 Worktree 分支");
+        Checks.isTrue(live == null || live.completion.isDone(),
+            () -> new IllegalStateException("子代理仍在运行，请先等待完成或中止后再合入"));
+        Checks.isTrue(worktrees != null && !record.worktreePath().isEmpty(),
+            () -> new IllegalStateException("该子代理没有可合入的独立 Worktree 分支"));
         Path wt = Path.of(record.worktreePath());
-        Checks.state(Files.isDirectory(wt), () -> "子代理 Worktree 目录已不存在：" + record.worktreePath());
+        Checks.isTrue(Files.isDirectory(wt),
+            () -> new IllegalStateException("子代理 Worktree 目录已不存在：" + record.worktreePath()));
         List<String> previewFiles = List.of();
         try {
             previewFiles = worktrees.preview(wt).files();
@@ -672,8 +675,10 @@ public class SubagentService {
         SubagentRecord record = store.find(agentId).filter(item -> parentSessionId.equals(item.parentSessionId()))
             .orElseThrow(() -> new NoSuchElementException("没有找到子代理：" + agentId));
         LiveAgent live = liveAgents.get(agentId);
-        Checks.state(live == null || live.completion.isDone(), "子代理仍在运行，请先中止后再丢弃 Worktree");
-        Checks.state(worktrees != null && !record.worktreePath().isEmpty(), "该子代理没有关联的独立 Worktree");
+        Checks.isTrue(live == null || live.completion.isDone(),
+            () -> new IllegalStateException("子代理仍在运行，请先中止后再丢弃 Worktree"));
+        Checks.isTrue(worktrees != null && !record.worktreePath().isEmpty(),
+            () -> new IllegalStateException("该子代理没有关联的独立 Worktree"));
         Path wt = Path.of(record.worktreePath());
         removeWorktreeAndUpdateRecord(record, wt, "[已丢弃独立 Worktree 分支 " + record.worktreeBranch() + "]");
         return toSummary(store.find(agentId).orElse(record));

@@ -3,6 +3,8 @@ package com.pilot.core.session.model;
 import java.time.Instant;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 会话（对话 Thread）快照。事件列表通过 {@link SessionService#events(String)} 读取。
  *
@@ -47,12 +49,9 @@ public record Session(String id, String title, Instant createdAt, SessionStatus 
     }
 
     public Session {
-        if (id == null || id.isBlank()) {
-            throw new IllegalArgumentException("id must not be blank");
-        }
-        if (title == null || title.isBlank()) {
-            throw new IllegalArgumentException("title must not be blank");
-        }
+        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isTrue(!(title == null || title.isBlank()),
+            () -> new IllegalArgumentException("title must not be blank"));
         Objects.requireNonNull(createdAt, "createdAt must not be null");
         Objects.requireNonNull(status, "status must not be null");
         updatedAt = updatedAt == null ? createdAt : updatedAt;

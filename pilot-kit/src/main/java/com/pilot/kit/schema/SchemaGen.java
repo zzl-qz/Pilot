@@ -25,7 +25,8 @@ public final class SchemaGen {
 
     /** 为指定 Java record 生成完整 JSON Schema 对象描述。 */
     public static Map<String, Object> of(Class<?> recordType) {
-        Checks.arg(recordType != null && recordType.isRecord(), () -> "SchemaGen 仅支持 Java record 类型：" + recordType);
+        Checks.isTrue(recordType != null && recordType.isRecord(),
+            () -> new IllegalArgumentException("SchemaGen 仅支持 Java record 类型：" + recordType));
         return objectSchema(recordType, new HashSet<>());
     }
 

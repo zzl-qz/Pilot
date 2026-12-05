@@ -22,6 +22,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.office.DocumentRenderer;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.session.lookup.SessionLookup;
 
@@ -69,9 +70,8 @@ public class SessionAttachmentController {
         Path path;
         try {
             path = attachmentReferences.resolve(id, file);
-            if (!DocumentRenderer.isRenderable(path.getFileName().toString())) {
-                throw new IllegalArgumentException("不支持此附件的内容预览");
-            }
+            Checks.isTrue(!(!DocumentRenderer.isRenderable(path.getFileName().toString())),
+                () -> new IllegalArgumentException("不支持此附件的内容预览"));
             String text = DocumentRenderer.inspect(path);
             if (text.length() > 250_000) {
                 text = text.substring(0, 250_000) + "\n…内容过长，已截断";

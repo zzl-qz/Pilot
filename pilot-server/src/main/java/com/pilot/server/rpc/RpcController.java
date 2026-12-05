@@ -5,6 +5,7 @@ import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -102,8 +103,8 @@ public class RpcController {
                 return PageResult.slice(filtered, params.offset() == null ? 0 : params.offset(),
                     params.limit() == null ? 50 : params.limit(), 200);
             }).register("sessions.get", "按会话 ID 读取会话摘要", SessionGetParams.class,
-                params -> SessionSummary
-                    .from(Checks.found(sessions.find(params.sessionId()), "会话不存在：" + params.sessionId())))
+                params -> SessionSummary.from(Checks.isNotNull(sessions.find(params.sessionId()).orElse(null),
+                    () -> new NoSuchElementException("会话不存在：" + params.sessionId()))))
                 .register("projects.list", "列出全部项目", EmptyParams.class,
                     ignored -> projects.list().stream().map(ProjectSummary::from).toList())
                 .register("system.health", "查询服务端存储健康状态", EmptyParams.class, ignored -> storageHealth.snapshot())
@@ -111,7 +112,7 @@ public class RpcController {
                     ignored -> externalPlugins == null ? new ExternalPluginService.Snapshot(List.of(), Map.of())
                         : externalPlugins.snapshot())
                 .register("plugins.load", "从 manifest.json 动态加载或热重载跨进程插件", PluginLoadParams.class, params -> {
-                    Checks.state(externalPlugins != null, "外部插件宿主未启用");
+                    Checks.isTrue(externalPlugins != null, () -> new IllegalStateException("外部插件宿主未启用"));
                     try {
                         Path manifest = Path.of(params.manifestPath().strip());
                         Path workdir = params.workdir() == null || params.workdir().isBlank() ? null
@@ -121,7 +122,7 @@ public class RpcController {
                         throw new IllegalArgumentException("加载插件失败：" + e.getMessage(), e);
                     }
                 }).register("plugins.unload", "动态卸载跨进程插件并终止其子进程", PluginUnloadParams.class, params -> {
-                    Checks.state(externalPlugins != null, "外部插件宿主未启用");
+                    Checks.isTrue(externalPlugins != null, () -> new IllegalStateException("外部插件宿主未启用"));
                     return new PluginUnloadResult(params.pluginId(), externalPlugins.unload(params.pluginId()));
                 });
         this.dispatcher = reg;

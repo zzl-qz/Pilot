@@ -1,11 +1,11 @@
 package com.pilot.core.permission;
 
+import com.pilot.kit.util.Checks;
+
 /** 权限检查结果：决策加上给用户/模型看的原因。 */
 public record PermissionResult(PermissionDecision decision, String reason) {
     public PermissionResult {
-        if (decision == null) {
-            throw new IllegalArgumentException("decision must not be null");
-        }
+        Checks.isTrue(!(decision == null), () -> new IllegalArgumentException("decision must not be null"));
         reason = reason == null ? "" : reason;
     }
 

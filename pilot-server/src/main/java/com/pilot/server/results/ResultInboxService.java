@@ -22,6 +22,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.util.WireEnum;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.ExecutionPhase;
 import com.pilot.server.run.TaskControlService;
@@ -204,9 +205,7 @@ public class ResultInboxService {
 
     public Item mark(String id, String revision, String action) {
         Item item = get(id);
-        if (!item.revision.equals(revision)) {
-            throw new IllegalStateException("结果已更新，请刷新后操作");
-        }
+        Checks.isTrue(!(!item.revision.equals(revision)), () -> new IllegalStateException("结果已更新，请刷新后操作"));
         repository.mark(id, revision, action);
         return get(id);
     }
@@ -228,9 +227,7 @@ public class ResultInboxService {
     }
 
     public List<Research> sessionResearch(String sessionId) {
-        if (sessions.find(sessionId).isEmpty()) {
-            throw new IllegalArgumentException(SessionLookup.MISSING);
-        }
+        Checks.isTrue(!(sessions.find(sessionId).isEmpty()), () -> new IllegalArgumentException(SessionLookup.MISSING));
         return research(tasks.load(sessionId));
     }
 

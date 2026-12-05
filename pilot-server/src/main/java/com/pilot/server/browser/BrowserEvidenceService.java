@@ -21,6 +21,7 @@ import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.browser.BrowserEvidenceRecorder;
 import com.pilot.core.tool.runtime.ToolArtifacts;
 import com.pilot.core.util.ListenerList;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.core.type.TypeReference;
@@ -216,9 +217,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
     private Path fileFor(String sessionId) {
         String safe = sessionId.replaceAll("[^A-Za-z0-9._-]", "_");
         Path file = directory.resolve(safe + ".json").toAbsolutePath().normalize();
-        if (!file.startsWith(directory)) {
-            throw new IllegalArgumentException("非法会话编号: " + sessionId);
-        }
+        Checks.isTrue(!(!file.startsWith(directory)), () -> new IllegalArgumentException("非法会话编号: " + sessionId));
         return file;
     }
 

@@ -4,6 +4,8 @@ import java.util.Objects;
 import java.util.function.DoubleSupplier;
 import java.util.function.LongSupplier;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 模型请求重试的运行治理。
  *
@@ -42,17 +44,12 @@ public final class RetryBudget {
     public record Settings(int maxAttempts, long maxElapsedMs, long baseDelayMs, long maxDelayMs,
         int breakerAfterFailures) {
         public Settings {
-            if (maxAttempts < 0) {
-                throw new IllegalArgumentException("maxAttempts must be >= 0");
-            }
-            if (maxElapsedMs < 0) {
-                throw new IllegalArgumentException("maxElapsedMs must be >= 0");
-            }
+            Checks.isTrue(!(maxAttempts < 0), () -> new IllegalArgumentException("maxAttempts must be >= 0"));
+            Checks.isTrue(!(maxElapsedMs < 0), () -> new IllegalArgumentException("maxElapsedMs must be >= 0"));
             baseDelayMs = Math.max(1L, baseDelayMs);
             maxDelayMs = Math.max(baseDelayMs, maxDelayMs);
-            if (breakerAfterFailures < 0) {
-                throw new IllegalArgumentException("breakerAfterFailures must be >= 0");
-            }
+            Checks.isTrue(!(breakerAfterFailures < 0),
+                () -> new IllegalArgumentException("breakerAfterFailures must be >= 0"));
         }
 
         /** 默认：最多 60 次、最长 30 分钟、1 秒起翻倍到 30 秒、连续失败 20 次熔断。 */

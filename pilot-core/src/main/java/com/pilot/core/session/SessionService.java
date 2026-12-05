@@ -95,7 +95,7 @@ public final class SessionService implements AutoCloseable {
      */
     public Session createSession(String title, String workspace, String projectId, boolean isBlank,
         String parentSessionId) {
-        String cleanTitle = Checks.notBlank(title, "title must not be blank");
+        String cleanTitle = Checks.isNotBlank(title, () -> new IllegalArgumentException("title must not be blank"));
         String normalizedWorkspace = workspace == null || workspace.isBlank() ? null : workspace.strip();
         String normalizedProject = projectId == null || projectId.isBlank() ? null : projectId.strip();
         String normalizedParent = parentSessionId == null || parentSessionId.isBlank() ? null : parentSessionId.strip();
@@ -133,7 +133,8 @@ public final class SessionService implements AutoCloseable {
 
     /** 切换会话当前使用的文件夹。 */
     public boolean moveToWorkspace(String sessionId, String workspace) {
-        return repository.updateWorkspace(sessionId, Checks.notBlank(workspace, "workspace must not be blank"));
+        return repository.updateWorkspace(sessionId,
+            Checks.isNotBlank(workspace, () -> new IllegalArgumentException("workspace must not be blank")));
     }
 
     public Optional<Session> find(String sessionId) {
@@ -151,7 +152,8 @@ public final class SessionService implements AutoCloseable {
     }
 
     public boolean rename(String sessionId, String title) {
-        return repository.rename(sessionId, Checks.notBlank(title, "title must not be blank"));
+        return repository.rename(sessionId,
+            Checks.isNotBlank(title, () -> new IllegalArgumentException("title must not be blank")));
     }
 
     public boolean updatePreferences(String sessionId, Boolean pinned, Boolean unread) {
@@ -176,7 +178,8 @@ public final class SessionService implements AutoCloseable {
 
     /** 记录一次用户消息并开启新运行：立即写入 {@code run.started} 事件。 */
     public Run sendMessage(String sessionId, String content) {
-        String cleanContent = Checks.notBlank(content, "content must not be blank");
+        String cleanContent =
+            Checks.isNotBlank(content, () -> new IllegalArgumentException("content must not be blank"));
         String runId = "run_" + UUID.randomUUID();
         Instant startedAt = clock.instant();
         publish(sessionId, runId, new RunStarted(cleanContent));
@@ -305,10 +308,10 @@ public final class SessionService implements AutoCloseable {
     public int editHistory(String sessionId, long fromSequence, Long expectedRevision, Runnable otherWrites) {
         Object lock = lockFor(sessionId);
         synchronized (lock) {
-            Checks.that(repository.find(sessionId).isPresent(), () -> new NoSuchSessionException(sessionId));
+            Checks.isTrue(repository.find(sessionId).isPresent(), () -> new NoSuchSessionException(sessionId));
             finishPreview(sessionId);
             int removed = repository.transaction(sessionId, () -> {
-                Checks.rejectIf(expectedRevision != null && historyRevision(sessionId) != expectedRevision,
+                Checks.isTrue(!(expectedRevision != null && historyRevision(sessionId) != expectedRevision),
                     HistoryChangedException::new);
                 otherWrites.run();
                 int count = repository.dropEventsFrom(sessionId, fromSequence);
@@ -366,7 +369,7 @@ public final class SessionService implements AutoCloseable {
             }
             finishPreview(sessionId);
             long revision = historyRevision(sessionId);
-            Checks.rejectIf(expectedRevision != null && revision != expectedRevision, HistoryChangedException::new);
+            Checks.isTrue(!(expectedRevision != null && revision != expectedRevision), HistoryChangedException::new);
             var latest = repository.latestEvent(sessionId);
             long highWater = latest.map(SessionRepository.EventPosition::sequence).orElse(0L);
             LiveOutput snapshot = snapshots == null ? null

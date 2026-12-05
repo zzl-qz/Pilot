@@ -4,6 +4,8 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 发布一条工作区事件时提交的内容，不含序号与时间：序号由发布器按发布顺序分配。
  *
@@ -18,9 +20,8 @@ public record WorkspaceEventDraft(WorkspaceEventType type, String projectId, Str
 
     public WorkspaceEventDraft {
         Objects.requireNonNull(type, "type must not be null");
-        if (sessionId == null || sessionId.isBlank()) {
-            throw new IllegalArgumentException("sessionId must not be blank");
-        }
+        Checks.isTrue(!(sessionId == null || sessionId.isBlank()),
+            () -> new IllegalArgumentException("sessionId must not be blank"));
         details = details == null || details.isEmpty() ? Map.of() : Map.copyOf(details);
     }
 

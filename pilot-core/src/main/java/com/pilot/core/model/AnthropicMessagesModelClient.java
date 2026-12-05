@@ -15,6 +15,7 @@ import java.util.function.Consumer;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.diagnostics.ModelRequestScope;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 import tools.jackson.databind.JsonNode;
@@ -185,10 +186,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     }
 
     private ModelResponse parseJsonResponse(JsonNode root) {
-        if (!root.path("content").isArray()) {
-            throw new ModelClientException(ModelFailureKind.PERMANENT,
-                "模型响应缺少 content：" + ModelHttp.snippet(root.toString()));
-        }
+        Checks.isTrue(!(!root.path("content").isArray()), () -> new ModelClientException(ModelFailureKind.PERMANENT,
+            "模型响应缺少 content：" + ModelHttp.snippet(root.toString())));
         ModelResponse.FinishReason reason = finishReason(ModelHttp.text(root.get("stop_reason")));
         StringBuilder text = new StringBuilder();
         List<Map<String, Object>> thinkingBlocks = new ArrayList<>();
@@ -220,9 +219,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 && (reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS)) {
                 String id = ModelHttp.text(block.get("id"));
                 String name = ModelHttp.text(block.get("name"));
-                if (id.isBlank() || name.isBlank()) {
-                    throw new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name");
-                }
+                Checks.isTrue(!(id.isBlank() || name.isBlank()),
+                    () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
                 calls.add(new ToolCall(id, name, ModelHttp.toObjectMap(mapper, block.get("input"))));
             } else if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
                 handleServerToolBlock(block, text, citations);
@@ -247,9 +245,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         JsonNode result = block.path("content");
         if (result.path("type").asString().endsWith("_error")) {
             String code = result.path("error_code").asString();
-            if (NativeToolRejectedException.rejected(400, block.toString())) {
-                throw new NativeToolRejectedException("服务端执行时拒绝原生工具");
-            }
+            Checks.isTrue(!(NativeToolRejectedException.rejected(400, block.toString())),
+                () -> new NativeToolRejectedException("服务端执行时拒绝原生工具"));
             text.append("\n原生工具未成功完成：").append(code).append('\n');
         }
         collectCitations(block, citations);
@@ -760,9 +757,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             String message = ModelHttp.text(error.get("message"));
             String rawDetail = errType.isBlank() ? root.toString() : errType + ": " + message;
             String detail = ModelHttp.snippet(rawDetail);
-            if (NativeToolRejectedException.rejected(400, rawDetail)) {
-                throw new NativeToolRejectedException("服务端拒绝原生工具或协议");
-            }
+            Checks.isTrue(!(NativeToolRejectedException.rejected(400, rawDetail)),
+                () -> new NativeToolRejectedException("服务端拒绝原生工具或协议"));
             if ("rate_limit_error".equals(errType)) {
                 throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L, "模型流返回限流错误：" + detail);
             }
@@ -832,9 +828,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 if (!"tool_use".equals(block.type)) {
                     continue;
                 }
-                if (block.id.isBlank() || block.name.isBlank()) {
-                    throw new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name");
-                }
+                Checks.isTrue(!(block.id.isBlank() || block.name.isBlank()),
+                    () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
                 calls.add(new ToolCall(block.id, block.name, parseBlockInput(block)));
             }
             return calls;

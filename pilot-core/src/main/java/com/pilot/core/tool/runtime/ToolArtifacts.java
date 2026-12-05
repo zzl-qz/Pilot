@@ -5,6 +5,8 @@ import java.io.UncheckedIOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 工具运行中产生的二进制产物（截图、PDF 渲染页）的落盘位置。
  *
@@ -23,9 +25,8 @@ public final class ToolArtifacts {
         Path root = configured == null || configured.isBlank()
             ? Path.of(System.getProperty("java.io.tmpdir"), "pilot-artifacts") : Path.of(configured);
         Path dir = root.resolve(bucket).toAbsolutePath().normalize();
-        if (!dir.startsWith(root.toAbsolutePath().normalize())) {
-            throw new IllegalArgumentException("产物目录越界: " + bucket);
-        }
+        Checks.isTrue(!(!dir.startsWith(root.toAbsolutePath().normalize())),
+            () -> new IllegalArgumentException("产物目录越界: " + bucket));
         try {
             return Files.createDirectories(dir);
         } catch (IOException e) {

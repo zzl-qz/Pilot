@@ -33,6 +33,7 @@ import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 /**
  * 上下文压缩，分四层，先做不花钱的，再动模型：
@@ -164,12 +165,8 @@ public final class ContextCompactor {
     }
 
     public ContextCompactor(ModelClient client, int minKeepGroups) {
-        if (client == null) {
-            throw new IllegalArgumentException("client must not be null");
-        }
-        if (minKeepGroups < 1) {
-            throw new IllegalArgumentException("minKeepGroups must be >= 1");
-        }
+        Checks.isTrue(!(client == null), () -> new IllegalArgumentException("client must not be null"));
+        Checks.isTrue(!(minKeepGroups < 1), () -> new IllegalArgumentException("minKeepGroups must be >= 1"));
         this.client = client;
         this.minKeepGroups = minKeepGroups;
     }

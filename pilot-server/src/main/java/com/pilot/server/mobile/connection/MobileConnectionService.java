@@ -74,7 +74,8 @@ public class MobileConnectionService {
 
     @Autowired
     public void configureConnectionMode(@Value("${pilot.mobile.mode:auto}") String value) {
-        Checks.arg(List.of("auto", "direct").contains(value), "pilot.mobile.mode 只能配置 auto 或 direct");
+        Checks.isTrue(List.of("auto", "direct").contains(value),
+            () -> new IllegalArgumentException("pilot.mobile.mode 只能配置 auto 或 direct"));
         connectionMode = value;
     }
 
@@ -144,7 +145,7 @@ public class MobileConnectionService {
                 targetAdmin = this.admin;
                 currentToken = this.token;
             }
-            Checks.state(targetAdmin != null && currentToken != null, "手机连接服务已关闭");
+            Checks.isTrue(targetAdmin != null && currentToken != null, () -> new IllegalStateException("手机连接服务已关闭"));
             HttpRequest.Builder request = HttpRequest.newBuilder(targetAdmin.resolve(path))
                 .timeout(ADMIN_REQUEST_TIMEOUT).header("X-Pilot-Pairing", currentToken);
             if ("status".equals(operation)) {
@@ -161,7 +162,8 @@ public class MobileConnectionService {
                 }
                 throw new IllegalStateException(result.path("message").asText("手机连接暂不可用，请重试"));
             }
-            Checks.state(!"status".equals(operation) || result.path("version").asInt() == 2, "手机连接组件版本不兼容，请更新完整安装包");
+            Checks.isTrue(!"status".equals(operation) || result.path("version").asInt() == 2,
+                () -> new IllegalStateException("手机连接组件版本不兼容，请更新完整安装包"));
             logResponse(operation, result);
             return result;
         } catch (InterruptedException e) {
@@ -181,7 +183,7 @@ public class MobileConnectionService {
     }
 
     private JsonNode repairEnvironment() {
-        Checks.state(environment != null, "当前运行方式未启用自动环境补全");
+        Checks.isTrue(environment != null, () -> new IllegalStateException("当前运行方式未启用自动环境补全"));
         environment.repair();
         return environmentStatus();
     }
@@ -240,11 +242,11 @@ public class MobileConnectionService {
     }
 
     private void start() throws Exception {
-        Checks.state(!closed, "Pilot 已关闭，请启动后重新连接");
+        Checks.isTrue(!closed, () -> new IllegalStateException("Pilot 已关闭，请启动后重新连接"));
         if (process != null && process.isAlive() && admin != null) {
             return;
         }
-        Checks.state(port != 0, "Pilot 正在启动，请稍后重试");
+        Checks.isTrue(port != 0, () -> new IllegalStateException("Pilot 正在启动，请稍后重试"));
         if (environment == null || environment.prepared() == null) {
             requirePlatform(HostOs.name(), System.getProperty("os.arch", ""));
         }
@@ -265,7 +267,8 @@ public class MobileConnectionService {
             args.addAll(List.of("--relay", relay));
         }
         if ("direct".equals(connectionMode)) {
-            Checks.state(relay.isBlank(), "direct 模式不能同时配置中继，请清空 pilot.mobile.relay 或选择 auto");
+            Checks.isTrue(relay.isBlank(),
+                () -> new IllegalStateException("direct 模式不能同时配置中继，请清空 pilot.mobile.relay 或选择 auto"));
             args.add("--no-relay");
         }
         ProcessBuilder builder = new ProcessBuilder(args);
@@ -334,15 +337,17 @@ public class MobileConnectionService {
 
     static URI validateAdmin(String value) {
         URI uri = URI.create(value);
-        Checks.arg("http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost()) && uri.getPort() > 0
-            && uri.getUserInfo() == null && uri.getQuery() == null && "/".equals(uri.getPath())
-            && uri.getFragment() != null && uri.getFragment().matches("[A-Za-z0-9_-]{43}"), "无效的连接组件地址");
+        Checks.isTrue(
+            "http".equals(uri.getScheme()) && "127.0.0.1".equals(uri.getHost()) && uri.getPort() > 0
+                && uri.getUserInfo() == null && uri.getQuery() == null && "/".equals(uri.getPath())
+                && uri.getFragment() != null && uri.getFragment().matches("[A-Za-z0-9_-]{43}"),
+            () -> new IllegalArgumentException("无效的连接组件地址"));
         return uri;
     }
 
     static void requirePlatform(String os, String arch) {
-        Checks.state(BootstrapPlatform.detect(os, arch).mobileSupported(),
-            "当前连接组件支持 Apple Silicon、Windows x64、Linux x64/ARM64；此系统架构暂不支持");
+        Checks.isTrue(BootstrapPlatform.detect(os, arch).mobileSupported(),
+            () -> new IllegalStateException("当前连接组件支持 Apple Silicon、Windows x64、Linux x64/ARM64；此系统架构暂不支持"));
     }
 
     private Path libraries() {
@@ -351,10 +356,11 @@ public class MobileConnectionService {
         }
         if (!configuredLibraries.isBlank()) {
             Path path = Path.of(configuredLibraries).toAbsolutePath().normalize();
-            Checks.state(Files.isDirectory(path), "配置的手机连接组件目录不存在，请检查 pilot.mobile.libraries");
+            Checks.isTrue(Files.isDirectory(path),
+                () -> new IllegalStateException("配置的手机连接组件目录不存在，请检查 pilot.mobile.libraries"));
             return path;
         }
-        return Checks.notNull(SourceLayout.mobileLibraries(SourceLayout.workingDirectory()),
+        return Checks.isNotNull(SourceLayout.mobileLibraries(SourceLayout.workingDirectory()),
             () -> new IllegalStateException("未找到手机连接组件，源码运行请先执行 node scripts/mobile.mjs build-bridge；安装版请更新完整安装包"));
     }
 

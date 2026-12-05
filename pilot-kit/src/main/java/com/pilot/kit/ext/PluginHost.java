@@ -59,17 +59,18 @@ public final class PluginHost implements AutoCloseable {
     public LoadedPlugin load(PluginManifest manifest, Path workdir) throws IOException {
         Objects.requireNonNull(manifest, "manifest must not be null");
         String contractError = contractValidator.apply(manifest.requires());
-        Checks.state(contractError == null || contractError.isBlank(),
-            () -> "插件 " + manifest.id() + " 契约不兼容：" + contractError);
+        Checks.isTrue(contractError == null || contractError.isBlank(),
+            () -> new IllegalStateException("插件 " + manifest.id() + " 契约不兼容：" + contractError));
         for (String perm : manifest.permissions()) {
-            Checks.that(allowedPermissions.contains(perm),
+            Checks.isTrue(allowedPermissions.contains(perm),
                 () -> new SecurityException("插件 " + manifest.id() + " 请求了未授权权限：" + perm));
         }
         PluginProcess proc = PluginProcess.start(manifest, workdir, mapper);
         try {
             RpcResponse described =
                 proc.call("plugin.describe", Map.of(), Duration.ofSeconds(manifest.timeoutSeconds()));
-            Checks.state(!described.isError(), () -> "插件 " + manifest.id() + " 握手失败：" + described.error().message());
+            Checks.isTrue(!described.isError(),
+                () -> new IllegalStateException("插件 " + manifest.id() + " 握手失败：" + described.error().message()));
             List<PluginToolSpec> tools = parseTools(manifest.id(), described.result());
             LoadedPlugin instance = new LoadedPlugin(manifest, List.copyOf(tools), proc);
             LoadedPlugin previous = loaded.put(manifest.id(), instance);
@@ -86,7 +87,7 @@ public final class PluginHost implements AutoCloseable {
     /** 调用指定插件的某个工具；超时或崩溃均被隔离为当前调用异常，不影响宿主与其他插件。 */
     public String callTool(String pluginId, String toolName, Map<String, Object> args) {
         LoadedPlugin plugin =
-            Checks.notNull(loaded.get(pluginId), () -> new IllegalStateException("插件未加载：" + pluginId));
+            Checks.isNotNull(loaded.get(pluginId), () -> new IllegalStateException("插件未加载：" + pluginId));
         RpcResponse response =
             plugin.process().call("tool.call", Map.of("name", toolName, "arguments", args == null ? Map.of() : args),
                 Duration.ofSeconds(plugin.manifest().timeoutSeconds()));

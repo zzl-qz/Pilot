@@ -42,7 +42,7 @@ public final class OfficeWorkbookRenderer {
                     var row = sheet.createRow(r++);
                     int c = 0;
                     for (JsonNode value : values) {
-                        Checks.arg(++cells <= 50000, "一次最多 50000 单元格");
+                        Checks.isTrue(++cells <= 50000, () -> new IllegalArgumentException("一次最多 50000 单元格"));
                         var cell = row.createCell(c++);
                         setCell(cell, value);
                         if (r == 1 && headerStyle != null) {
@@ -60,7 +60,7 @@ public final class OfficeWorkbookRenderer {
                 if (merges.isArray()) {
                     OfficeSupport.requireArray(merges, 0, 32, "merges");
                     for (JsonNode merge : merges) {
-                        Checks.arg(merge.isTextual(), "merges 项必须是 A1:B2 形式的区域");
+                        Checks.isTrue(merge.isTextual(), () -> new IllegalArgumentException("merges 项必须是 A1:B2 形式的区域"));
                         sheet.addMergedRegion(CellRangeAddress.valueOf(merge.asText()));
                     }
                 }
@@ -80,12 +80,12 @@ public final class OfficeWorkbookRenderer {
             if (cells.isArray()) {
                 OfficeSupport.requireArray(cells, 0, 5_000, "cells");
                 for (JsonNode item : cells) {
-                    Sheet sheet = Checks.notNull(book.getSheet(OfficeSupport.text(item, "sheet", 128, true)),
+                    Sheet sheet = Checks.isNotNull(book.getSheet(OfficeSupport.text(item, "sheet", 128, true)),
                         () -> new IllegalArgumentException("找不到工作表：" + item.path("sheet")));
                     int rowIndex = item.path("row").asInt(-1);
                     int colIndex = item.path("col").asInt(-1);
-                    Checks.arg(rowIndex >= 0 && rowIndex <= 10_000 && colIndex >= 0 && colIndex <= 256,
-                        "row/col 须从 0 开始且不超出行列上限");
+                    Checks.isTrue(rowIndex >= 0 && rowIndex <= 10_000 && colIndex >= 0 && colIndex <= 256,
+                        () -> new IllegalArgumentException("row/col 须从 0 开始且不超出行列上限"));
                     Row row = sheet.getRow(rowIndex);
                     if (row == null) {
                         row = sheet.createRow(rowIndex);
@@ -101,7 +101,7 @@ public final class OfficeWorkbookRenderer {
             if (appendRows.isArray()) {
                 OfficeSupport.requireArray(appendRows, 0, 32, "append_rows");
                 for (JsonNode group : appendRows) {
-                    Sheet sheet = Checks.notNull(book.getSheet(OfficeSupport.text(group, "sheet", 128, true)),
+                    Sheet sheet = Checks.isNotNull(book.getSheet(OfficeSupport.text(group, "sheet", 128, true)),
                         () -> new IllegalArgumentException("找不到工作表：" + group.path("sheet")));
                     JsonNode rows = group.path("rows");
                     OfficeSupport.requireArray(rows, 1, 10_000, "append_rows.rows");
@@ -116,7 +116,8 @@ public final class OfficeWorkbookRenderer {
                     }
                 }
             }
-            Checks.arg(cells.isArray() || appendRows.isArray(), "edit_xlsx 规格需要 cells 或 append_rows");
+            Checks.isTrue(cells.isArray() || appendRows.isArray(),
+                () -> new IllegalArgumentException("edit_xlsx 规格需要 cells 或 append_rows"));
             verifyFormulas(book);
             book.write(out);
         }
@@ -133,12 +134,12 @@ public final class OfficeWorkbookRenderer {
         } else if (value.isObject() && value.has("formula")) {
             String formula = value.path("formula").asText();
             // 不解析外部工作簿、网络或宏调用。普通文本以 = 开头也仍保存为文本。
-            Checks.arg(
+            Checks.isTrue(
                 formula.length() <= 4096 && !formula.matches("(?is).*(\\[|https?:|file:|WEBSERVICE|HYPERLINK|DDE).*"),
-                "不支持外部引用或网络公式");
+                () -> new IllegalArgumentException("不支持外部引用或网络公式"));
             cell.setCellFormula(formula.startsWith("=") ? formula.substring(1) : formula);
         } else if (value.isTextual()) {
-            Checks.arg(value.asText().length() <= 32767, "单元格文本长度无效");
+            Checks.isTrue(value.asText().length() <= 32767, () -> new IllegalArgumentException("单元格文本长度无效"));
             cell.setCellValue(value.asText());
         } else {
             throw new IllegalArgumentException("单元格格式无效");
@@ -170,8 +171,8 @@ public final class OfficeWorkbookRenderer {
                     if (cell.getCellType() == CellType.FORMULA) {
                         try {
                             CellType evaluated = evaluator.evaluateFormulaCell(cell);
-                            Checks.arg(evaluated != CellType.ERROR,
-                                () -> "公式错误：" + sheet.getSheetName() + "!" + cell.getAddress());
+                            Checks.isTrue(evaluated != CellType.ERROR, () -> new IllegalArgumentException(
+                                "公式错误：" + sheet.getSheetName() + "!" + cell.getAddress()));
                         } catch (IllegalArgumentException failure) {
                             if (failure.getMessage() != null && failure.getMessage().startsWith("公式错误：")) {
                                 throw failure;

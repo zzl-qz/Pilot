@@ -27,7 +27,8 @@ public final class ArgsBinder {
 
     /** 将原始参数 Map 绑定为指定 record 类型实例；失败时抛出 {@link ArgsBindingException}。 */
     public static <T> T bind(Class<T> recordType, Map<String, Object> rawArgs) {
-        Checks.arg(recordType != null && recordType.isRecord(), () -> "ArgsBinder 仅支持 Java record 类型：" + recordType);
+        Checks.isTrue(recordType != null && recordType.isRecord(),
+            () -> new IllegalArgumentException("ArgsBinder 仅支持 Java record 类型：" + recordType));
         Map<String, Object> safeArgs = rawArgs == null ? Map.of() : rawArgs;
         RecordComponent[] components = recordType.getRecordComponents();
         Object[] values = new Object[components.length];
@@ -59,7 +60,7 @@ public final class ArgsBinder {
         Object raw = args.get(key);
 
         if (isMissing(raw, TypeMapper.rawClass(TypeMapper.unwrapOptional(genericType)), param)) {
-            Checks.rejectIf(required, () -> new ArgsBindingException("缺少参数 " + key));
+            Checks.isTrue(!(required), () -> new ArgsBindingException("缺少参数 " + key));
             if (isOptional) {
                 return Optional.empty();
             }
@@ -134,9 +135,8 @@ public final class ArgsBinder {
     }
 
     private static Object convertRecord(String key, Object raw, Class<?> recordClass) {
-        if (!(raw instanceof Map<?, ?> map)) {
-            throw new ArgsBindingException("参数 " + key + " 必须为对象");
-        }
+        Checks.isTrue(raw instanceof Map<?, ?>, () -> new ArgsBindingException("参数 " + key + " 必须为对象"));
+        Map<?, ?> map = (Map<?, ?>)raw;
         Map<String, Object> nested = new LinkedHashMap<>();
         map.forEach((k, v) -> nested.put(String.valueOf(k), v));
         return bind(recordClass, nested);
@@ -147,9 +147,8 @@ public final class ArgsBinder {
             String stripped = s.strip();
             return stripped.isEmpty() ? List.of() : List.of(stripped);
         }
-        if (!(raw instanceof Collection<?> items)) {
-            throw new ArgsBindingException("参数 " + key + " 必须为数组");
-        }
+        Checks.isTrue(raw instanceof Collection<?>, () -> new ArgsBindingException("参数 " + key + " 必须为数组"));
+        Collection<?> items = (Collection<?>)raw;
         List<Object> out = new ArrayList<>(items.size());
         int idx = 0;
         for (Object item : items) {
@@ -162,9 +161,8 @@ public final class ArgsBinder {
     }
 
     private static Map<String, Object> convertMap(String key, Object raw, Type valueType) {
-        if (!(raw instanceof Map<?, ?> map)) {
-            throw new ArgsBindingException("参数 " + key + " 必须为对象");
-        }
+        Checks.isTrue(raw instanceof Map<?, ?>, () -> new ArgsBindingException("参数 " + key + " 必须为对象"));
+        Map<?, ?> map = (Map<?, ?>)raw;
         Map<String, Object> out = new LinkedHashMap<>();
         for (Map.Entry<?, ?> entry : map.entrySet()) {
             String k = String.valueOf(entry.getKey());
@@ -179,7 +177,7 @@ public final class ArgsBinder {
         if (raw instanceof Number n) {
             if (raw instanceof Double || raw instanceof Float) {
                 double d = n.doubleValue();
-                Checks.that(Double.isFinite(d) && d == n.longValue(),
+                Checks.isTrue(Double.isFinite(d) && d == n.longValue(),
                     () -> new ArgsBindingException("参数 " + key + " 必须为整数"));
             }
             parsed = n.longValue();

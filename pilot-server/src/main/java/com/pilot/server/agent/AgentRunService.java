@@ -70,6 +70,7 @@ import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.core.trace.JsonlTraceRecorder;
 import com.pilot.core.util.WireEnum;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.model.ModelSettings;
@@ -497,9 +498,8 @@ public class AgentRunService implements RunStarter {
     @Override
     public CompactionResult compactContext(String sessionId, String focus) {
         synchronized (sessionQueue.inbox(sessionId)) {
-            if (registry.activeRun(sessionId).isPresent()) {
-                throw new IllegalStateException("任务运行中不能压缩，请先暂停或等待本轮结束");
-            }
+            Checks.isTrue(!(registry.activeRun(sessionId).isPresent()),
+                () -> new IllegalStateException("任务运行中不能压缩，请先暂停或等待本轮结束"));
             List<Message> history = conversations.load(sessionId);
             int tokensBefore = ContextCompactor.estimateTokens(history);
             if (history.size() <= 3 || tokensBefore < 1_000) {

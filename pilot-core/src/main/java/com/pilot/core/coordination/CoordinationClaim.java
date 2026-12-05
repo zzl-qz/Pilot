@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.Locale;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 文件或目录占用：占用方在租约期内独占某个位置。
  *
@@ -18,15 +20,10 @@ public record CoordinationClaim(String id, String projectId, String sessionId, S
     private static final String SEPARATOR = "/";
 
     public CoordinationClaim {
-        if (id == null || id.isBlank()) {
-            throw new IllegalArgumentException("id must not be blank");
-        }
-        if (sessionId == null || sessionId.isBlank()) {
-            throw new IllegalArgumentException("sessionId must not be blank");
-        }
-        if (path == null || path.isBlank()) {
-            throw new IllegalArgumentException("path must not be blank");
-        }
+        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isTrue(!(sessionId == null || sessionId.isBlank()),
+            () -> new IllegalArgumentException("sessionId must not be blank"));
+        Checks.isTrue(!(path == null || path.isBlank()), () -> new IllegalArgumentException("path must not be blank"));
         Objects.requireNonNull(kind, "kind must not be null");
         Objects.requireNonNull(claimedAt, "claimedAt must not be null");
         Objects.requireNonNull(expiresAt, "expiresAt must not be null");

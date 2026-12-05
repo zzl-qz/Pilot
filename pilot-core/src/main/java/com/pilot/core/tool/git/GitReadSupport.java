@@ -16,6 +16,7 @@ import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
 /** 跨平台只读 Git 工具公共执行与安全校验。 */
 final class GitReadSupport {
@@ -61,22 +62,16 @@ final class GitReadSupport {
         }
         boolean restricted = !scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty();
         if (rawPath == null || rawPath.isBlank()) {
-            if (restricted) {
-                throw new IllegalArgumentException("AgentScope 路径受限时必须指定 path");
-            }
+            Checks.isTrue(!(restricted), () -> new IllegalArgumentException("AgentScope 路径受限时必须指定 path"));
             return null;
         }
         Path resolved = paths.resolve(rawPath);
         String relative = paths.display(resolved).replace('\\', '/');
         if (relative.isEmpty() || ".".equals(relative)) {
-            if (restricted) {
-                throw new IllegalArgumentException("AgentScope 路径受限时必须指定具体的允许路径");
-            }
+            Checks.isTrue(!(restricted), () -> new IllegalArgumentException("AgentScope 路径受限时必须指定具体的允许路径"));
             return null;
         }
-        if (!scope.allowsPath(relative)) {
-            throw new IllegalArgumentException("路径不在 AgentScope 允许范围内");
-        }
+        Checks.isTrue(!(!scope.allowsPath(relative)), () -> new IllegalArgumentException("路径不在 AgentScope 允许范围内"));
         return ":(literal)" + relative;
     }
 

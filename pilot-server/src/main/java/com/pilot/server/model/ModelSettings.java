@@ -205,9 +205,9 @@ public class ModelSettings {
 
     /** 原子切换整套模型配置（供多模型预设一键切换使用），统一落盘并触发能力刷新。 */
     public synchronized Snapshot applySnapshot(Snapshot target) {
-        Checks.notNull(target, "模型配置不能为空");
+        Checks.isNotNull(target, () -> new IllegalArgumentException("模型配置不能为空"));
         String nextEndpoint = Copies.trimmed(target.endpoint());
-        String nextModel = Checks.notBlank(target.model(), "模型名称不能为空");
+        String nextModel = Checks.isNotBlank(target.model(), () -> new IllegalArgumentException("模型名称不能为空"));
         requireHttpEndpoint(nextEndpoint);
         String nextKey = Copies.trimmed(target.apiKey());
         Long context = target.contextTokens() != null && target.contextTokens() > 0 ? target.contextTokens() : null;
@@ -259,7 +259,7 @@ public class ModelSettings {
     }
 
     private static void requireHttpEndpoint(String endpoint) {
-        Checks.notBlank(endpoint, "模型端点不能为空");
+        Checks.isNotBlank(endpoint, () -> new IllegalArgumentException("模型端点不能为空"));
         URI uri;
         try {
             uri = URI.create(endpoint);
@@ -267,8 +267,10 @@ public class ModelSettings {
             throw new IllegalArgumentException("模型端点不是合法 URL：" + endpoint);
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase();
-        Checks.arg(!EndpointSecurity.isCloudMetadataHost(uri.getHost()), "模型端点不能指向云元数据地址");
-        Checks.arg("http".equals(scheme) || "https".equals(scheme), () -> "模型端点必须是 http/https 地址：" + endpoint);
+        Checks.isTrue(!EndpointSecurity.isCloudMetadataHost(uri.getHost()),
+            () -> new IllegalArgumentException("模型端点不能指向云元数据地址"));
+        Checks.isTrue("http".equals(scheme) || "https".equals(scheme),
+            () -> new IllegalArgumentException("模型端点必须是 http/https 地址：" + endpoint));
     }
 
     private static boolean blank(String value) {

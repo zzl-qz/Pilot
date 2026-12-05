@@ -178,7 +178,7 @@ public final class PromptLibrary {
         while (matcher.find()) {
             String key = matcher.group(1);
             String value =
-                Checks.notNull(variables == null ? null : variables.get(key), () -> new IllegalArgumentException(
+                Checks.isNotNull(variables == null ? null : variables.get(key), () -> new IllegalArgumentException(
                     "提示词 " + name + " 引用了未提供的变量 {{" + key + "}}；已提供：" + keys(variables)));
             matcher.appendReplacement(out, Matcher.quoteReplacement(value));
         }
@@ -205,7 +205,7 @@ public final class PromptLibrary {
                 break;
             }
         }
-        Checks.arg(end >= 0, () -> "提示词 " + name + " 的 frontmatter 缺少结束分隔符 ---");
+        Checks.isTrue(end >= 0, () -> new IllegalArgumentException("提示词 " + name + " 的 frontmatter 缺少结束分隔符 ---"));
         Set<String> requires = new LinkedHashSet<>();
         for (int i = 1; i < end; i++) {
             String line = lines.get(i).strip();
@@ -213,10 +213,12 @@ public final class PromptLibrary {
                 continue;
             }
             int colon = line.indexOf(':');
-            Checks.arg(colon >= 0, () -> "提示词 " + name + " 的 frontmatter 行无法解析：" + line);
+            Checks.isTrue(colon >= 0,
+                () -> new IllegalArgumentException("提示词 " + name + " 的 frontmatter 行无法解析：" + line));
             String key = line.substring(0, colon).strip();
             String value = line.substring(colon + 1).strip();
-            Checks.arg("requires".equals(key), () -> "提示词 " + name + " 的 frontmatter 不支持的键：" + key + "（只支持 requires）");
+            Checks.isTrue("requires".equals(key),
+                () -> new IllegalArgumentException("提示词 " + name + " 的 frontmatter 不支持的键：" + key + "（只支持 requires）"));
             requires.addAll(toolList(value));
         }
         String body = String.join("\n", lines.subList(end + 1, lines.size()));
@@ -226,7 +228,8 @@ public final class PromptLibrary {
     /** {@code [a, b]} / {@code a, b} / {@code a} 三种写法统一成工具名列表。 */
     private static List<String> toolList(String value) {
         String list = value.strip();
-        Checks.arg(list.startsWith("[") == list.endsWith("]"), () -> "frontmatter requires 列表括号不成对：" + value);
+        Checks.isTrue(list.startsWith("[") == list.endsWith("]"),
+            () -> new IllegalArgumentException("frontmatter requires 列表括号不成对：" + value));
         if (list.startsWith("[")) {
             list = list.substring(1, list.length() - 1);
         }
@@ -277,15 +280,16 @@ public final class PromptLibrary {
     }
 
     private static void requireValidName(String name) {
-        Checks.notBlank(name, "提示词名字不能为空");
-        Checks.arg(!name.contains("..") && !name.startsWith("/") && !name.startsWith("\\"), () -> "非法的提示词名字：" + name);
+        Checks.isNotBlank(name, () -> new IllegalArgumentException("提示词名字不能为空"));
+        Checks.isTrue(!name.contains("..") && !name.startsWith("/") && !name.startsWith("\\"),
+            () -> new IllegalArgumentException("非法的提示词名字：" + name));
     }
 
     private String readClasspath(String name) {
         String resource = CLASSPATH_ROOT + name + SUFFIX;
         try (InputStream in = PromptLibrary.class.getClassLoader().getResourceAsStream(resource)) {
-            Checks.state(in != null,
-                () -> "找不到提示词资源 " + resource + "；确认它位于 pilot-core/src/main/resources/prompts 并且已打包");
+            Checks.isTrue(in != null, () -> new IllegalStateException(
+                "找不到提示词资源 " + resource + "；确认它位于 pilot-core/src/main/resources/prompts 并且已打包"));
             return new String(in.readAllBytes(), StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException("读取提示词资源失败：" + resource, e);
@@ -309,8 +313,8 @@ public final class PromptLibrary {
             return null;
         }
         Path dir = Path.of(configured.strip()).toAbsolutePath().normalize();
-        Checks.state(Files.isDirectory(dir),
-            () -> "提示词目录不存在：" + dir + "（来自系统属性 " + DIR_PROPERTY + " 或环境变量 " + DIR_ENV + "）");
+        Checks.isTrue(Files.isDirectory(dir),
+            () -> new IllegalStateException("提示词目录不存在：" + dir + "（来自系统属性 " + DIR_PROPERTY + " 或环境变量 " + DIR_ENV + "）"));
         return dir;
     }
 }

@@ -32,6 +32,7 @@ import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.runtime.NpmInstall;
 import com.pilot.server.runtime.RuntimeMirrors;
 
@@ -170,9 +171,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         PlaywrightBackend current = backend;
-        if (current == null) {
-            throw new BrowserException("浏览器当前不可用：" + availability().reason());
-        }
+        Checks.isTrue(!(current == null), () -> new BrowserException("浏览器当前不可用：" + availability().reason()));
         return current.execute(sessionId, command, timeout);
     }
 

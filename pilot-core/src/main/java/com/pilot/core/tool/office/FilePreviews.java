@@ -44,6 +44,8 @@ import org.apache.poi.xwpf.usermodel.XWPFTable;
 import org.apache.poi.xwpf.usermodel.XWPFTableCell;
 import org.apache.poi.xwpf.usermodel.XWPFTableRow;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 文件工作台的逐页高清预览：与 {@link OfficeTool} 共用 POI / PDFBox 能力。
  * 按目标目录（已绑定文件 SHA-256）做并发互斥与持久化缓存，翻页直接命中磁盘，不再整份重复重绘；
@@ -159,9 +161,8 @@ public final class FilePreviews {
             List<XSLFSlide> slides = deck.getSlides();
             int total = Math.min(slides.size(), MAX_PAGES);
             Dimension size = deck.getPageSize();
-            if (size.width < 1 || size.height < 1 || size.width > 2400 || size.height > 2400) {
-                throw new IllegalArgumentException("演示文稿页面尺寸超过渲染上限");
-            }
+            Checks.isTrue(!(size.width < 1 || size.height < 1 || size.width > 2400 || size.height > 2400),
+                () -> new IllegalArgumentException("演示文稿页面尺寸超过渲染上限"));
             for (int i = 0; i < total; i++) {
                 writeAtomic(renderSlide(slides.get(i), size, SLIDE_SCALE),
                     directory.resolve("page-" + (i + 1) + ".png"));

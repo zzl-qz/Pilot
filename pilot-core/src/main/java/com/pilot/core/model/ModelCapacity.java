@@ -3,14 +3,16 @@ package com.pilot.core.model;
 import java.util.Locale;
 import java.util.concurrent.atomic.AtomicReference;
 
+import com.pilot.kit.util.Checks;
+
 /** 显式运行容量策略；不根据模型别名猜测厂商真实窗口。字符内存上限另由上下文策略管理。 */
 public record ModelCapacity(long contextTokens, long inputTokens, int outputTokens, long marginTokens,
     int imageTokens) {
     public ModelCapacity {
-        if (contextTokens < 1 || inputTokens < 1 || outputTokens < 1 || marginTokens < 0 || imageTokens < 1
-            || outputTokens >= contextTokens || marginTokens >= contextTokens - outputTokens) {
-            throw new IllegalArgumentException("模型容量配置无效：窗口必须大于输出预留与安全余量之和");
-        }
+        Checks.isTrue(
+            !(contextTokens < 1 || inputTokens < 1 || outputTokens < 1 || marginTokens < 0 || imageTokens < 1
+                || outputTokens >= contextTokens || marginTokens >= contextTokens - outputTokens),
+            () -> new IllegalArgumentException("模型容量配置无效：窗口必须大于输出预留与安全余量之和"));
     }
 
     public long inputBudget() {

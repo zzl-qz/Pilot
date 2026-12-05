@@ -55,7 +55,7 @@ public final class PermissionRuleStore {
 
     private static void save(Path workspace, List<String> allow, List<String> deny, List<String> ask)
         throws IOException {
-        Path file = Checks.notNull(workspaceFile(workspace), () -> new IOException("没有工作区，无法保存权限规则"));
+        Path file = Checks.isNotNull(workspaceFile(workspace), () -> new IOException("没有工作区，无法保存权限规则"));
         Map<String, Object> root = readJsonObject(file);
         Map<String, Object> permissions = new LinkedHashMap<>();
         putRules(permissions, "deny", deny);
@@ -86,8 +86,8 @@ public final class PermissionRuleStore {
     }
 
     public static void saveTrustedWorkspaceAllow(Path userDir, Path workspace, List<String> allow) throws IOException {
-        Checks.notNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
-        Path file = Checks.notNull(workspaceAllowFile(userDir), () -> new IOException("缺少用户配置目录，无法保存放行规则"));
+        Checks.isNotNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
+        Path file = Checks.isNotNull(workspaceAllowFile(userDir), () -> new IOException("缺少用户配置目录，无法保存放行规则"));
         String key = workspaceKey(workspace);
         List<String> cleaned = cleanRuleStrings(allow);
         synchronized (TRUSTED_ALLOW_LOCK) {
@@ -109,8 +109,8 @@ public final class PermissionRuleStore {
 
     public static List<String> appendTrustedWorkspaceAllow(Path userDir, Path workspace, String rule)
         throws IOException {
-        Checks.notNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
-        Path file = Checks.notNull(workspaceAllowFile(userDir), () -> new IOException("缺少用户配置目录，无法保存放行规则"));
+        Checks.isNotNull(workspace, () -> new IOException("没有工作区，无法保存放行规则"));
+        Path file = Checks.isNotNull(workspaceAllowFile(userDir), () -> new IOException("缺少用户配置目录，无法保存放行规则"));
         String cleanedRule = rule == null ? "" : rule.strip();
         String key = workspaceKey(workspace);
         synchronized (TRUSTED_ALLOW_LOCK) {

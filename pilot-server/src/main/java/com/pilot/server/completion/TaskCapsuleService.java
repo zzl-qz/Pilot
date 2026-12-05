@@ -60,10 +60,11 @@ public class TaskCapsuleService {
     }
 
     public ImportResult importCapsule(Capsule capsule, String projectId, String workspaceOverride) {
-        Checks.arg(capsule != null && capsule.completion() != null, "胶囊缺少 completion 内容");
-        Checks.arg(capsule.version() == 1, () -> "不支持的胶囊版本：" + capsule.version());
+        Checks.isTrue(capsule != null && capsule.completion() != null,
+            () -> new IllegalArgumentException("胶囊缺少 completion 内容"));
+        Checks.isTrue(capsule.version() == 1, () -> new IllegalArgumentException("不支持的胶囊版本：" + capsule.version()));
         CompletionBundleService.CompletionBundle bundle = capsule.completion();
-        Checks.notBlank(bundle.goal(), "胶囊缺少原始目标");
+        Checks.isNotBlank(bundle.goal(), () -> new IllegalArgumentException("胶囊缺少原始目标"));
         Project project =
             projects.find(projectId).orElseThrow(() -> new IllegalArgumentException("项目不存在：" + projectId));
         String workspace = resolveWorkspace(project, workspaceOverride);
@@ -132,9 +133,10 @@ public class TaskCapsuleService {
         if (workspace == null || workspace.isBlank()) {
             workspace = project.primaryFolder();
         }
-        Checks.arg(workspace != null && !workspace.isBlank(), "目标项目没有绑定工作区，请显式传 workspace");
+        Checks.isTrue(workspace != null && !workspace.isBlank(),
+            () -> new IllegalArgumentException("目标项目没有绑定工作区，请显式传 workspace"));
         Path path = Path.of(workspace).toAbsolutePath().normalize();
-        Checks.arg(Files.isDirectory(path), () -> "目标工作区不是目录：" + path);
+        Checks.isTrue(Files.isDirectory(path), () -> new IllegalArgumentException("目标工作区不是目录：" + path));
         return path.toString();
     }
 

@@ -14,6 +14,7 @@ import com.pilot.core.session.model.NoSuchSessionException;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
 import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.kit.util.Checks;
 
 /** 进程内存储：默认实现，也是测试用的轻量实现。重启后数据丢失。 */
 public class InMemorySessionRepository implements SessionRepository {
@@ -269,9 +270,7 @@ public class InMemorySessionRepository implements SessionRepository {
 
     private State require(String sessionId) {
         State state = sessionId == null ? null : sessions.get(sessionId);
-        if (state == null) {
-            throw new NoSuchSessionException(sessionId);
-        }
+        Checks.isTrue(!(state == null), () -> new NoSuchSessionException(sessionId));
         return state;
     }
 

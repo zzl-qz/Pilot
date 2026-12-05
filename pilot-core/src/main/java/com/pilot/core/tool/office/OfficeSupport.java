@@ -176,11 +176,13 @@ public final class OfficeSupport {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("pages 必须是页码或范围，例如 \"3\" 或 \"2-5\"");
         }
-        Checks.arg(start >= 1 && end >= start && start <= total, () -> "pages 超出范围: " + text);
+        Checks.isTrue(start >= 1 && end >= start && start <= total,
+            () -> new IllegalArgumentException("pages 超出范围: " + text));
         if (clampUpper) {
             end = Math.min(end, Math.min(total, start + maxPages - 1));
         } else {
-            Checks.arg(end <= total && end - start + 1 <= maxPages, () -> "pages 超出范围: " + text);
+            Checks.isTrue(end <= total && end - start + 1 <= maxPages,
+                () -> new IllegalArgumentException("pages 超出范围: " + text));
         }
         return new int[] {start, end};
     }
@@ -215,24 +217,26 @@ public final class OfficeSupport {
     }
 
     static void bounded(Path file, long limit) throws IOException {
-        Checks.arg(Files.isRegularFile(file) && Files.size(file) <= limit, () -> "文件不存在或超过大小限制 " + limit);
+        Checks.isTrue(Files.isRegularFile(file) && Files.size(file) <= limit,
+            () -> new IllegalArgumentException("文件不存在或超过大小限制 " + limit));
     }
 
     static void requireArray(JsonNode node, int min, int max, String field) {
-        Checks.arg(node.isArray() && node.size() >= min && node.size() <= max,
-            () -> field + " 数量须为 " + min + "–" + max);
+        Checks.isTrue(node.isArray() && node.size() >= min && node.size() <= max,
+            () -> new IllegalArgumentException(field + " 数量须为 " + min + "–" + max));
     }
 
     /** 规格里的字符串一律显式取，避免把对象/数组/超长文本塞进产物。 */
     static String text(JsonNode node, String field, int maxLength, boolean required) {
         JsonNode value = node == null ? null : node.path(field);
         if (value == null || value.isNull() || value.isMissingNode()) {
-            Checks.arg(!required, () -> "缺少字段 " + field);
+            Checks.isTrue(!required, () -> new IllegalArgumentException("缺少字段 " + field));
             return "";
         }
-        Checks.arg(value.isTextual(), () -> field + " 必须是字符串");
+        Checks.isTrue(value.isTextual(), () -> new IllegalArgumentException(field + " 必须是字符串"));
         String text = value.asText();
-        Checks.arg(text.length() <= maxLength, () -> field + " 超过 " + maxLength + " 字符上限");
+        Checks.isTrue(text.length() <= maxLength,
+            () -> new IllegalArgumentException(field + " 超过 " + maxLength + " 字符上限"));
         return text;
     }
 

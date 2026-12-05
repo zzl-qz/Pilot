@@ -57,14 +57,14 @@ public class MemoryController {
 
     @PostMapping("/entries")
     public MemoryStore.Entry create(@RequestBody(required = false) EntryRequest request) {
-        Checks.notNull(request, "请求体不能为空");
+        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
         return memories.createEntry(request.workspace(), request.scope(), request.type(), request.title(),
             request.note(), request.why());
     }
 
     @PutMapping("/entries/{slug}")
     public MemoryStore.Entry update(@PathVariable String slug, @RequestBody(required = false) EntryRequest request) {
-        Checks.notNull(request, "请求体不能为空");
+        Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
         return memories.updateEntry(request.workspace(), request.scope(), slug, request.type(), request.title(),
             request.note(), request.why());
     }

@@ -166,7 +166,7 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         Availability current = state;
-        Checks.that(current.available(), () -> new BrowserException("浏览器当前不可用：" + current.reason()));
+        Checks.isTrue(current.available(), () -> new BrowserException("浏览器当前不可用：" + current.reason()));
         Map<String, Object> arguments = new LinkedHashMap<>(command);
         String op = String.valueOf(arguments.remove("op"));
         JsonNode reply;
@@ -447,7 +447,7 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
                 stdin.flush();
             }
             JsonNode reply = future.get(Math.max(1, timeout.toMillis()), TimeUnit.MILLISECONDS);
-            Checks.that(reply.path("ok").asBoolean(false),
+            Checks.isTrue(reply.path("ok").asBoolean(false),
                 () -> new BrowserException(reply.path("error").asString("浏览器操作失败")));
             return reply;
         } catch (TimeoutException e) {
@@ -500,13 +500,13 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
 
     /** 调用方必须持有 {@code lifecycle}。 */
     private void ensureStarted() throws IOException {
-        Checks.rejectIf(closed, () -> new BrowserException("浏览器运行时已关闭"));
+        Checks.isTrue(!(closed), () -> new BrowserException("浏览器运行时已关闭"));
         if (process != null && process.isAlive()) {
             return;
         }
-        Checks.that(Files.isRegularFile(node),
+        Checks.isTrue(Files.isRegularFile(node),
             () -> new BrowserException("找不到 Node.js（" + node + "），无法启动浏览器 sidecar。"));
-        Checks.that(Files.isRegularFile(script), () -> new BrowserException("浏览器 sidecar 脚本缺失：" + script));
+        Checks.isTrue(Files.isRegularFile(script), () -> new BrowserException("浏览器 sidecar 脚本缺失：" + script));
         Files.createDirectories(home);
         ProcessBuilder builder = new ProcessBuilder(node.toString(), script.toString());
         builder.directory(home.toFile());

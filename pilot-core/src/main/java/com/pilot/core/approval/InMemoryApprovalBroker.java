@@ -13,6 +13,7 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
 import com.pilot.core.util.ListenerList;
+import com.pilot.kit.util.Checks;
 
 /**
  * 内存版审批注册表：callId → Future。
@@ -33,9 +34,8 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
 
     public InMemoryApprovalBroker(Duration timeout, Clock clock) {
         Objects.requireNonNull(timeout, "timeout must not be null");
-        if (timeout.isNegative() || timeout.isZero()) {
-            throw new IllegalArgumentException("timeout must be positive");
-        }
+        Checks.isTrue(!(timeout.isNegative() || timeout.isZero()),
+            () -> new IllegalArgumentException("timeout must be positive"));
         this.timeout = timeout;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
     }
@@ -49,17 +49,15 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
     @Override
     public CompletableFuture<Boolean> register(String sessionId, String callId, String toolName, String argsSummary,
         Map<String, Object> args) {
-        if (callId == null || callId.isBlank()) {
-            throw new IllegalArgumentException("callId must not be blank");
-        }
+        Checks.isTrue(!(callId == null || callId.isBlank()),
+            () -> new IllegalArgumentException("callId must not be blank"));
         Instant requestedAt = clock.instant();
         Instant expiresAt = requestedAt.plus(timeout);
         CompletableFuture<Boolean> future = new CompletableFuture<Boolean>();
         Entry entry = new Entry(
             new PendingApproval(callId, toolName, argsSummary, args, requestedAt, sessionId, expiresAt), future);
-        if (pending.putIfAbsent(callId, entry) != null) {
-            throw new IllegalStateException("approval already pending: " + callId);
-        }
+        Checks.isTrue(!(pending.putIfAbsent(callId, entry) != null),
+            () -> new IllegalStateException("approval already pending: " + callId));
         future.completeOnTimeout(false, timeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((approved, error) -> {
             if (pending.remove(callId, entry)) {
                 rejectionReasons.remove(callId);

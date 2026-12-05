@@ -8,6 +8,7 @@ import java.util.List;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.model.Session;
+import com.pilot.kit.util.Checks;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -38,9 +39,7 @@ public final class CoordinationScopeResolver {
      * <p>没有项目标识时只用自己的主目录；项目已被删除时仍保留项目标识，避免和别的项目混在一起。
      */
     public ProjectCoordinationScope resolve(Session session) {
-        if (session == null) {
-            throw new IllegalArgumentException("session must not be null");
-        }
+        Checks.isTrue(!(session == null), () -> new IllegalArgumentException("session must not be null"));
         List<Path> folders = new ArrayList<>();
         addPath(folders, session.workspace());
         String projectId = session.projectId();
@@ -61,9 +60,8 @@ public final class CoordinationScopeResolver {
      * <p>看板按目录打开时，这样能把「同一项目里主目录不同、但共享附加目录」的会话一起纳入。
      */
     public ProjectCoordinationScope scopeForWorkspace(String workspace, List<Session> sessions) {
-        if (workspace == null || workspace.isBlank()) {
-            throw new IllegalArgumentException("workspace must not be blank");
-        }
+        Checks.isTrue(!(workspace == null || workspace.isBlank()),
+            () -> new IllegalArgumentException("workspace must not be blank"));
         Path target = toPath(workspace.strip());
         String targetKey =
             ProjectCoordinationScope.directoryKey(ProjectCoordinationScope.canonical(target), caseInsensitive);

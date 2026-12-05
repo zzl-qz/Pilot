@@ -20,6 +20,7 @@ import com.pilot.core.session.model.NoSuchSessionException;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.model.SessionStatus;
 import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.kit.util.Checks;
 
 import lombok.RequiredArgsConstructor;
 
@@ -249,9 +250,7 @@ public final class JdbcSessionRepository implements SessionRepository {
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     long rowBytes = rows.getLong("bytes");
-                    if (rowBytes > MAX_EVENT_PAYLOAD_BYTES) {
-                        throw new EventTooLargeException();
-                    }
+                    Checks.isTrue(!(rowBytes > MAX_EVENT_PAYLOAD_BYTES), () -> new EventTooLargeException());
                     bytes += rowBytes;
                     if (!page.isEmpty() && bytes > 1024 * 1024) {
                         break;
@@ -282,9 +281,7 @@ public final class JdbcSessionRepository implements SessionRepository {
 
     @Override
     public int dropEventsFrom(String sessionId, long fromSequence) {
-        if (find(sessionId).isEmpty()) {
-            throw new NoSuchSessionException(sessionId);
-        }
+        Checks.isTrue(!(find(sessionId).isEmpty()), () -> new NoSuchSessionException(sessionId));
         return store.update("DELETE FROM events WHERE session_id = ? AND sequence >= ?", statement -> {
             statement.setString(1, sessionId);
             statement.setLong(2, fromSequence);
@@ -295,9 +292,8 @@ public final class JdbcSessionRepository implements SessionRepository {
     public EventEnvelope append(String sessionId, String runId, Instant timestamp, SessionEvent event,
         SessionStatus status) {
         String encoded = codec.encode(event);
-        if (encoded.getBytes(StandardCharsets.UTF_8).length > MAX_EVENT_PAYLOAD_BYTES) {
-            throw new EventTooLargeException();
-        }
+        Checks.isTrue(!(encoded.getBytes(StandardCharsets.UTF_8).length > MAX_EVENT_PAYLOAD_BYTES),
+            () -> new EventTooLargeException());
         SQLException last = null;
         for (int attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
             try {
@@ -422,9 +418,7 @@ public final class JdbcSessionRepository implements SessionRepository {
             try (PreparedStatement exists = connection.prepareStatement("SELECT 1 FROM sessions WHERE id = ?")) {
                 exists.setString(1, sessionId);
                 try (ResultSet rows = exists.executeQuery()) {
-                    if (!rows.next()) {
-                        throw new NoSuchSessionException(sessionId);
-                    }
+                    Checks.isTrue(!(!rows.next()), () -> new NoSuchSessionException(sessionId));
                 }
             }
             return queryEvents(connection, sql, statement -> {

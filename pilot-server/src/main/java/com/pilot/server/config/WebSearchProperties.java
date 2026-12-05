@@ -13,6 +13,7 @@ import com.pilot.core.tool.search.WebSearchConfig;
 import com.pilot.core.tool.search.WebSearchProvider;
 import com.pilot.core.tool.search.WebSearchTool;
 import com.pilot.core.util.SecretScrubber;
+import com.pilot.kit.util.Checks;
 
 /** 联网搜索配置：支持多搜索 API 提供商、本机或自建 SearXNG、代理以及免密钥公开源兜底。 */
 @ConfigurationProperties(prefix = "pilot.web-search")
@@ -37,24 +38,22 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
         }
         endpoint = normalizeHttpEndpoint(endpoint, "pilot.web-search.endpoint");
         URI uri = URI.create(endpoint);
-        if (EndpointSecurity.isCloudMetadataHost(uri.getHost())) {
-            throw new IllegalArgumentException("联网搜索端点不能指向云元数据地址");
-        }
+        Checks.isTrue(!(EndpointSecurity.isCloudMetadataHost(uri.getHost())),
+            () -> new IllegalArgumentException("联网搜索端点不能指向云元数据地址"));
         if (local && managedHost(uri) != null && uri.getPort() < 0) {
             endpoint = uri.getScheme() + "://" + uri.getHost() + ":" + WebSearchTool.DEFAULT_ENDPOINT.getPort();
         }
-        if (requestTimeoutSeconds != null && requestTimeoutSeconds < 1) {
-            throw new IllegalArgumentException("pilot.web-search.request-timeout-seconds 必须为正数");
-        }
+        Checks.isTrue(!(requestTimeoutSeconds != null && requestTimeoutSeconds < 1),
+            () -> new IllegalArgumentException("pilot.web-search.request-timeout-seconds 必须为正数"));
         python = clean(python);
         home = clean(home);
         provider = WebSearchProvider.parse(provider).id();
         apiKey = clean(apiKey);
         apiEndpoint = apiEndpoint == null || apiEndpoint.isBlank() ? ""
             : normalizeHttpEndpoint(apiEndpoint, "pilot.web-search.api-endpoint");
-        if (!apiEndpoint.isBlank() && EndpointSecurity.isCloudMetadataHost(URI.create(apiEndpoint).getHost())) {
-            throw new IllegalArgumentException("联网搜索 API 端点不能指向云元数据地址");
-        }
+        Checks.isTrue(
+            !(!apiEndpoint.isBlank() && EndpointSecurity.isCloudMetadataHost(URI.create(apiEndpoint).getHost())),
+            () -> new IllegalArgumentException("联网搜索 API 端点不能指向云元数据地址"));
         proxy = proxy == null || proxy.isBlank() ? "" : normalizeProxy(proxy);
         bochaApiKey = clean(bochaApiKey);
         tavilyApiKey = clean(tavilyApiKey);
@@ -110,14 +109,13 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException(fieldName + " 必须为不含凭据、查询参数或片段的 HTTP/HTTPS 地址");
         }
-        if (!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
-            || uri.getHost() == null || uri.getUserInfo() != null || uri.getRawQuery() != null
-            || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65_535) {
-            throw new IllegalArgumentException(fieldName + " 必须为不含凭据、查询参数或片段的 HTTP/HTTPS 地址");
-        }
-        if (EndpointSecurity.isCloudMetadataHost(uri.getHost())) {
-            throw new IllegalArgumentException(fieldName + " 不能指向云元数据地址");
-        }
+        Checks.isTrue(
+            !(!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                || uri.getHost() == null || uri.getUserInfo() != null || uri.getRawQuery() != null
+                || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65_535),
+            () -> new IllegalArgumentException(fieldName + " 必须为不含凭据、查询参数或片段的 HTTP/HTTPS 地址"));
+        Checks.isTrue(!(EndpointSecurity.isCloudMetadataHost(uri.getHost())),
+            () -> new IllegalArgumentException(fieldName + " 不能指向云元数据地址"));
         return value;
     }
 
@@ -130,17 +128,15 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
             throw new IllegalArgumentException("代理地址格式无效，请使用 http://host:port 或 socks5://host:port");
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        if (uri.getUserInfo() != null) {
-            throw new IllegalArgumentException("代理地址不支持内嵌账号密码，请使用无凭据的代理地址（如 http://127.0.0.1:7890）");
-        }
-        if (EndpointSecurity.isCloudMetadataHost(uri.getHost())) {
-            throw new IllegalArgumentException("代理地址不能指向云元数据地址");
-        }
-        if (!("http".equals(scheme) || "https".equals(scheme) || "socks5".equals(scheme) || "socks5h".equals(scheme))
-            || uri.getHost() == null || uri.getRawQuery() != null || uri.getRawFragment() != null || uri.getPort() == 0
-            || uri.getPort() > 65_535) {
-            throw new IllegalArgumentException("代理地址必须为合法的 http/https/socks5 地址（如 http://127.0.0.1:7890）");
-        }
+        Checks.isTrue(!(uri.getUserInfo() != null),
+            () -> new IllegalArgumentException("代理地址不支持内嵌账号密码，请使用无凭据的代理地址（如 http://127.0.0.1:7890）"));
+        Checks.isTrue(!(EndpointSecurity.isCloudMetadataHost(uri.getHost())),
+            () -> new IllegalArgumentException("代理地址不能指向云元数据地址"));
+        Checks.isTrue(
+            !(!("http".equals(scheme) || "https".equals(scheme) || "socks5".equals(scheme) || "socks5h".equals(scheme))
+                || uri.getHost() == null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || uri.getPort() == 0 || uri.getPort() > 65_535),
+            () -> new IllegalArgumentException("代理地址必须为合法的 http/https/socks5 地址（如 http://127.0.0.1:7890）"));
         return value;
     }
 

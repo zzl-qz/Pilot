@@ -253,7 +253,7 @@ public final class SqliteStore {
                 transaction.set(scope);
                 try {
                     T result = work.get();
-                    Checks.state(!scope.rollbackOnly, "事务已标记回滚，不能提交部分历史修改");
+                    Checks.isTrue(!scope.rollbackOnly, () -> new IllegalStateException("事务已标记回滚，不能提交部分历史修改"));
                     statement.execute("COMMIT");
                     return result;
                 } catch (RuntimeException | Error | SQLException failure) {
@@ -268,9 +268,8 @@ public final class SqliteStore {
                 }
             } catch (SQLException failure) {
                 lastSql = failure;
-                if (!isBusy(failure) || attempt >= WRITE_RETRY_ATTEMPTS) {
-                    throw new IllegalStateException("历史事务失败", failure);
-                }
+                Checks.isTrue(!(!isBusy(failure) || attempt >= WRITE_RETRY_ATTEMPTS),
+                    () -> new IllegalStateException("历史事务失败", failure));
                 sleepBeforeRetry(attempt);
             } catch (RuntimeException failure) {
                 lastRuntime = failure;
@@ -299,7 +298,7 @@ public final class SqliteStore {
     }
 
     public static SqliteStore existing(Path path) {
-        Checks.arg(Files.isRegularFile(path), () -> "数据库文件不存在：" + path);
+        Checks.isTrue(Files.isRegularFile(path), () -> new IllegalArgumentException("数据库文件不存在：" + path));
         return new SqliteStore(path, false);
     }
 
@@ -447,7 +446,7 @@ public final class SqliteStore {
                         case "close", "commit":
                             return null;
                         case "setAutoCommit":
-                            Checks.rejectIf(Boolean.TRUE.equals(args[0]), () -> new SQLException("不能在共享事务中开启自动提交"));
+                            Checks.isTrue(!(Boolean.TRUE.equals(args[0])), () -> new SQLException("不能在共享事务中开启自动提交"));
                             return null;
                         case "rollback":
                             current.rollbackOnly = true;
@@ -648,8 +647,8 @@ public final class SqliteStore {
                 if (existing) {
                     try (ResultSet rows = statement.executeQuery("PRAGMA quick_check(1)")) {
                         String status = rows.next() ? rows.getString(1) : "no result";
-                        Checks.state("ok".equalsIgnoreCase(status),
-                            () -> "SQLite 数据库未通过完整性检查（PRAGMA quick_check）：" + status);
+                        Checks.isTrue("ok".equalsIgnoreCase(status),
+                            () -> new IllegalStateException("SQLite 数据库未通过完整性检查（PRAGMA quick_check）：" + status));
                     }
                 }
                 statement.execute("PRAGMA journal_mode = WAL");

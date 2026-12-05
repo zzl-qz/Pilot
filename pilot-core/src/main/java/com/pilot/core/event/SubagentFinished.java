@@ -3,6 +3,7 @@ package com.pilot.core.event;
 import java.util.List;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.pilot.kit.util.Checks;
 
 /**
  * 子代理结束。
@@ -30,9 +31,8 @@ public record SubagentFinished(String agentId, String summary, boolean ok, Strin
     }
 
     public SubagentFinished {
-        if (agentId == null || agentId.isBlank()) {
-            throw new IllegalArgumentException("agentId must not be blank");
-        }
+        Checks.isTrue(!(agentId == null || agentId.isBlank()),
+            () -> new IllegalArgumentException("agentId must not be blank"));
         summary = summary == null ? "" : summary;
         stopReason = stopReason == null ? "" : stopReason.strip();
         childSessionId = blankToNull(childSessionId);

@@ -42,7 +42,8 @@ public final class BoundedHttp {
     public static Exchange open(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
         throws IOException, InterruptedException {
         Duration timeout = request.timeout().orElseThrow(() -> new IllegalArgumentException("请求必须设置总超时"));
-        Checks.arg(!idleTimeout.isNegative() && !idleTimeout.isZero() && maxBytes > 0, "空闲超时和响应大小上限必须为正数");
+        Checks.isTrue(!idleTimeout.isNegative() && !idleTimeout.isZero() && maxBytes > 0,
+            () -> new IllegalArgumentException("空闲超时和响应大小上限必须为正数"));
         var exchange = new Exchange(idleTimeout.toNanos(), maxBytes);
         try {
             exchange.start(client, request, timeout);
@@ -170,9 +171,8 @@ public final class BoundedHttp {
                         if (count > 0) {
                             received += count;
                             progress();
-                            if (received > limit) {
-                                throw new ResponseLimitException("HTTP 响应超过 " + limit + " 字节上限");
-                            }
+                            Checks.isTrue(!(received > limit),
+                                () -> new ResponseLimitException("HTTP 响应超过 " + limit + " 字节上限"));
                         }
                         return count;
                     }
@@ -181,8 +181,8 @@ public final class BoundedHttp {
         }
 
         private synchronized void checkFailure() throws IOException {
-            Checks.rejectIf(failure != null, () -> failure);
-            Checks.rejectIf(closed, () -> new IOException("HTTP 请求已关闭"));
+            Checks.isTrue(!(failure != null), () -> failure);
+            Checks.isTrue(!(closed), () -> new IOException("HTTP 请求已关闭"));
         }
 
         private synchronized void progress() {

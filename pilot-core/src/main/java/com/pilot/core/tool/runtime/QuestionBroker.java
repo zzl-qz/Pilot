@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 
 import com.pilot.core.util.ListenerList;
+import com.pilot.kit.util.Checks;
 
 /** 点选问题的等待表。工具线程阻塞，界面提交选项或自行填写的文字后唤醒。 */
 public final class QuestionBroker {
@@ -32,9 +33,8 @@ public final class QuestionBroker {
 
     public CompletableFuture<String> register(String callId, String sessionId, String question, List<String> options,
         Duration timeout) {
-        if (callId == null || callId.isBlank()) {
-            throw new IllegalArgumentException("callId must not be blank");
-        }
+        Checks.isTrue(!(callId == null || callId.isBlank()),
+            () -> new IllegalArgumentException("callId must not be blank"));
         String cleanCallId = callId.strip();
         String cleanSessionId = sessionId == null ? "" : sessionId.strip();
         String cleanQuestion = question == null ? "" : question.strip();
@@ -47,9 +47,8 @@ public final class QuestionBroker {
         Entry entry = new Entry(
             new PendingQuestion(cleanCallId, cleanSessionId, cleanQuestion, cleanOptions, requestedAt, expiresAt),
             future);
-        if (waiting.putIfAbsent(cleanCallId, entry) != null) {
-            throw new IllegalStateException("问题已经在等待：" + cleanCallId);
-        }
+        Checks.isTrue(!(waiting.putIfAbsent(cleanCallId, entry) != null),
+            () -> new IllegalStateException("问题已经在等待：" + cleanCallId));
         future.whenComplete((ignored, error) -> {
             if (waiting.remove(cleanCallId, entry)) {
                 notifyListeners();

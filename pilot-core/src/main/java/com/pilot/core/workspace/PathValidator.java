@@ -55,7 +55,8 @@ public final class PathValidator {
     private PathValidator(Path root, List<Path> extraRoots, AgentScope scope, WriteGuard writeGuard) {
         Objects.requireNonNull(root, "root must not be null");
         Path absolute = root.toAbsolutePath().normalize();
-        Checks.arg(Files.isDirectory(absolute), () -> "workspace root is not a directory: " + absolute);
+        Checks.isTrue(Files.isDirectory(absolute),
+            () -> new IllegalArgumentException("workspace root is not a directory: " + absolute));
         try {
             this.root = absolute.toRealPath();
         } catch (IOException e) {
@@ -114,7 +115,7 @@ public final class PathValidator {
     public Path resolve(String rawPath) {
         ParsedCandidate candidate = parseCandidate(rawPath);
         Path resolved = canonical(candidate.path(), candidate.value());
-        Checks.that(resolved.startsWith(boundFor(resolved)),
+        Checks.isTrue(resolved.startsWith(boundFor(resolved)),
             () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
         // 额外目录的展示形式是绝对路径，子 Agent 白名单里没有它，等于继续对子 Agent 关闭。
         enforceScope(resolved);
@@ -140,7 +141,7 @@ public final class PathValidator {
         }
         Path realParent = canonical(parent, candidate.value());
         Path leafPath = realParent.resolve(leaf).normalize();
-        Checks.that(realParent.startsWith(boundFor(realParent)) && leafPath.startsWith(boundFor(leafPath)),
+        Checks.isTrue(realParent.startsWith(boundFor(realParent)) && leafPath.startsWith(boundFor(leafPath)),
             () -> new WorkspaceViolationException("路径超出工作区: " + candidate.value()));
         enforceScope(leafPath);
         return checkWritable(leafPath);
@@ -150,7 +151,7 @@ public final class PathValidator {
     }
 
     private ParsedCandidate parseCandidate(String rawPath) {
-        String value = Checks.notBlank(rawPath, "path must not be blank");
+        String value = Checks.isNotBlank(rawPath, () -> new IllegalArgumentException("path must not be blank"));
         Path given;
         try {
             given = root.getFileSystem().getPath(value);
@@ -162,7 +163,7 @@ public final class PathValidator {
 
     private void enforceScope(Path resolved) {
         String relative = display(resolved);
-        Checks.rejectIf(scope != null && !".".equals(relative) && !scope.allowsPath(relative),
+        Checks.isTrue(!(scope != null && !".".equals(relative) && !scope.allowsPath(relative)),
             () -> new WorkspaceViolationException(scope.denialHint(relative)));
     }
 
@@ -172,12 +173,12 @@ public final class PathValidator {
             Path relative = owningBound.relativize(resolved);
             for (int i = 0; i < relative.getNameCount(); i++) {
                 String segment = relative.getName(i).toString();
-                Checks.rejectIf(segment.equalsIgnoreCase(".git") || segment.equalsIgnoreCase(".pilot"),
+                Checks.isTrue(!(segment.equalsIgnoreCase(".git") || segment.equalsIgnoreCase(".pilot")),
                     () -> new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录"));
             }
         }
         String relative = display(resolved);
-        Checks.rejectIf(scope != null && !".".equals(relative) && !scope.allowsWritePath(relative),
+        Checks.isTrue(!(scope != null && !".".equals(relative) && !scope.allowsWritePath(relative)),
             () -> new WorkspaceViolationException(scope.writeDenialHint(relative)));
         if (writeGuard != null) {
             writeGuard.checkWrite(resolved);
@@ -213,7 +214,7 @@ public final class PathValidator {
         while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
             existing = existing.getParent();
         }
-        Checks.notNull(existing, () -> new WorkspaceViolationException("无法验证工作区路径: " + value));
+        Checks.isNotNull(existing, () -> new WorkspaceViolationException("无法验证工作区路径: " + value));
         try {
             return existing.toRealPath().resolve(existing.relativize(candidate)).normalize();
         } catch (IOException e) {

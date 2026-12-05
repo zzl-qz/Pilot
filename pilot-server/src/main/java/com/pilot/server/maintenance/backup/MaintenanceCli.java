@@ -42,7 +42,8 @@ public final class MaintenanceCli {
             }
             List<Path> workspaces = new ArrayList<>();
             Map<String, String> flags = parse(Arrays.copyOfRange(args, 1, args.length), workspaces);
-            Checks.arg(workspaces.isEmpty() || args[0].equals("backup"), "--workspace 只用于备份");
+            Checks.isTrue(workspaces.isEmpty() || args[0].equals("backup"),
+                () -> new IllegalArgumentException("--workspace 只用于备份"));
             Path data = new PilotDataDir(flags.getOrDefault("data-dir", System.getenv("PILOT_DATA_DIR"))).root();
             Path database = path(flags.get("database"));
             Path attachments = path(flags.getOrDefault("attachments", System.getenv("PILOT_ATTACHMENTS_DIR")));
@@ -96,7 +97,7 @@ public final class MaintenanceCli {
                 service.useDefaultWorkspace(defaultWorkspace);
             }
             var result = service.backup(workspaces);
-            Checks.that(result.ok(), () -> new IOException(result.message()));
+            Checks.isTrue(result.ok(), () -> new IOException(result.message()));
             out.println(result.message());
             out.println(result.directory());
             result.workspaces()
@@ -112,7 +113,7 @@ public final class MaintenanceCli {
     }
 
     private static Path backupPath(Path data, String value) {
-        Checks.arg(value != null && !value.isBlank(), "请选择 --backup=备份目录或ID");
+        Checks.isTrue(value != null && !value.isBlank(), () -> new IllegalArgumentException("请选择 --backup=备份目录或ID"));
         Path path = Path.of(value);
         return value.matches("[0-9]{8}-[0-9]{6}(?:-[0-9A-Za-z-]+)?") ? data.resolve("backups").resolve(path) : path;
     }
@@ -122,11 +123,11 @@ public final class MaintenanceCli {
             return Map.of();
         }
         var json = mapper.readTree(Path.of(file).toFile());
-        Checks.that(json != null && json.isObject(), () -> new IOException("工作区映射必须是原路径到新路径的 JSON 对象"));
+        Checks.isTrue(json != null && json.isObject(), () -> new IOException("工作区映射必须是原路径到新路径的 JSON 对象"));
         Map<String, Path> result = new LinkedHashMap<>();
         for (String key : json.propertyNames()) {
             String target = json.get(key).asText("");
-            Checks.that(!key.isBlank() && !target.isBlank() && Path.of(target).isAbsolute(),
+            Checks.isTrue(!key.isBlank() && !target.isBlank() && Path.of(target).isAbsolute(),
                 () -> new IOException("工作区映射需要原路径和绝对目标路径"));
             result.put(key, Path.of(target));
         }
@@ -141,7 +142,8 @@ public final class MaintenanceCli {
         Map<String, String> values = new LinkedHashMap<>();
         for (String argument : args) {
             if (argument.startsWith("--workspace=")) {
-                workspaces.add(Checks.notNull(path(argument.substring("--workspace=".length())), "--workspace 需要一个目录"));
+                workspaces.add(Checks.isNotNull(path(argument.substring("--workspace=".length())),
+                    () -> new IllegalArgumentException("--workspace 需要一个目录")));
                 continue;
             }
             if (argument.equals("--apply")) {
@@ -149,11 +151,13 @@ public final class MaintenanceCli {
                 continue;
             }
             int equals = argument.indexOf('=');
-            Checks.arg(argument.startsWith("--") && equals > 2 && OPTIONS.contains(argument.substring(2, equals)),
-                () -> "无效维护选项：" + argument);
+            Checks.isTrue(argument.startsWith("--") && equals > 2 && OPTIONS.contains(argument.substring(2, equals)),
+                () -> new IllegalArgumentException("无效维护选项：" + argument));
             String key = argument.substring(2, equals);
-            Checks.arg(!key.equals("apply") && !argument.substring(equals + 1).isBlank()
-                && values.putIfAbsent(key, argument.substring(equals + 1)) == null, () -> "无效或重复的维护选项：" + key);
+            Checks.isTrue(
+                !key.equals("apply") && !argument.substring(equals + 1).isBlank()
+                    && values.putIfAbsent(key, argument.substring(equals + 1)) == null,
+                () -> new IllegalArgumentException("无效或重复的维护选项：" + key));
         }
         return values;
     }

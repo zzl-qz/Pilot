@@ -9,6 +9,7 @@ import java.util.stream.Stream;
 
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.runtime.SourceLayout;
 
 /** IDEA 直接运行 main 时，补上 Maven 原本负责的前端检查和构建。 */
@@ -36,9 +37,7 @@ public final class FrontendStartup {
             Process process = builder.start();
             try {
                 int code = process.waitFor();
-                if (code != 0) {
-                    throw new IllegalStateException("前端准备失败（退出码 " + code + "），请修复上方错误后重试。");
-                }
+                Checks.isTrue(!(code != 0), () -> new IllegalStateException("前端准备失败（退出码 " + code + "），请修复上方错误后重试。"));
             } catch (InterruptedException e) {
                 process.destroy();
                 Thread.currentThread().interrupt();

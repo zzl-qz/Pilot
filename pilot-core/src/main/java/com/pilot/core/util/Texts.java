@@ -33,18 +33,19 @@ public final class Texts {
 
     /** 校验非空白并返回去首尾空白的结果；失败抛出 {@link IllegalArgumentException}。 */
     public static String requireNonBlank(String text, String message) {
-        return Checks.notBlank(text, message == null || message.isBlank() ? "参数不能为空" : message);
+        return Checks.isNotBlank(text,
+            () -> new IllegalArgumentException(message == null || message.isBlank() ? "参数不能为空" : message));
     }
 
     /** 将整数值裁剪到 {@code [min, max]} 闭区间。 */
     public static int clamp(int value, int min, int max) {
-        Checks.arg(min <= max, "min must not exceed max");
+        Checks.isTrue(min <= max, () -> new IllegalArgumentException("min must not exceed max"));
         return Math.max(min, Math.min(max, value));
     }
 
     /** 将长整数值裁剪到 {@code [min, max]} 闭区间。 */
     public static long clamp(long value, long min, long max) {
-        Checks.arg(min <= max, "min must not exceed max");
+        Checks.isTrue(min <= max, () -> new IllegalArgumentException("min must not exceed max"));
         return Math.max(min, Math.min(max, value));
     }
 

@@ -9,6 +9,8 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.kit.util.Checks;
+
 import lombok.RequiredArgsConstructor;
 
 @RestController
@@ -43,9 +45,8 @@ public class DeliveryController {
 
     @PostMapping("/{id}/receipt")
     public void receipt(@PathVariable String id, @RequestBody DeliveryService.Receipt input) {
-        if (!DeliveryChannel.DESKTOP.is(service.get(id).channel())) {
-            throw new IllegalArgumentException("该投递由服务端处理");
-        }
+        Checks.isTrue(!(!DeliveryChannel.DESKTOP.is(service.get(id).channel())),
+            () -> new IllegalArgumentException("该投递由服务端处理"));
         service.receipt(id, input);
     }
 

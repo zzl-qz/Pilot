@@ -1,5 +1,7 @@
 package com.pilot.core.coordination;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 工作区事件流的上限：历史缓存、单条事件、订阅数与每个订阅的排队长度都有界。
  *
@@ -14,10 +16,8 @@ public record WorkspaceEventLimits(int maxEvents, long maxBytes, int maxEventByt
     int replayPageSize) {
 
     public WorkspaceEventLimits {
-        if (maxEvents < 1 || maxBytes < 1 || maxEventBytes < 128 || maxSubscribers < 1 || queueItems < 1
-            || replayPageSize < 1) {
-            throw new IllegalArgumentException("工作区事件上限必须为正数，且单条事件上限至少 128 字节");
-        }
+        Checks.isTrue(!(maxEvents < 1 || maxBytes < 1 || maxEventBytes < 128 || maxSubscribers < 1 || queueItems < 1
+            || replayPageSize < 1), () -> new IllegalArgumentException("工作区事件上限必须为正数，且单条事件上限至少 128 字节"));
     }
 
     /** 默认上限：2000 条 / 4 MiB 历史，单条 8 KiB，256 个订阅，每个队列 512 条。 */

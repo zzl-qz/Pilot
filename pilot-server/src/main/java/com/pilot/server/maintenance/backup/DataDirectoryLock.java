@@ -12,6 +12,7 @@ import java.util.Locale;
 
 import com.pilot.core.util.HostOs;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 /** 服务器和离线维护共用的进程间锁。锁文件放在要切换的目录之外。 */
 public final class DataDirectoryLock implements AutoCloseable {
@@ -39,9 +40,8 @@ public final class DataDirectoryLock implements AutoCloseable {
                 FileChannel channel =
                     FileChannel.open(directory.resolve("lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 lock.channels.add(channel);
-                if (channel.tryLock() == null) {
-                    throw new IOException("数据正被其他 Pilot 进程使用，请先退出服务：" + target);
-                }
+                Checks.isTrue(!(channel.tryLock() == null),
+                    () -> new IOException("数据正被其他 Pilot 进程使用，请先退出服务：" + target));
             }
             return lock;
         } catch (IOException | RuntimeException e) {
@@ -50,9 +50,8 @@ public final class DataDirectoryLock implements AutoCloseable {
             } catch (IOException cleanup) {
                 e.addSuppressed(cleanup);
             }
-            if (e instanceof OverlappingFileLockException) {
-                throw new IOException("数据正被其他 Pilot 实例使用，请先退出服务", e);
-            }
+            Checks.isTrue(!(e instanceof OverlappingFileLockException),
+                () -> new IOException("数据正被其他 Pilot 实例使用，请先退出服务", e));
             throw e;
         }
     }
@@ -68,9 +67,7 @@ public final class DataDirectoryLock implements AutoCloseable {
 
     static Path control(Path target) throws IOException {
         Path canonical = canonical(target);
-        if (canonical.getParent() == null) {
-            throw new IOException("文件系统根目录不能用作维护目标");
-        }
+        Checks.isTrue(!(canonical.getParent() == null), () -> new IOException("文件系统根目录不能用作维护目标"));
         String identity = canonical.toString();
         if (HostOs.isWindows()) {
             identity = identity.toLowerCase(Locale.ROOT);

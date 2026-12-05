@@ -17,17 +17,17 @@ import com.pilot.kit.util.Copies;
 public record Message(String role, String content, List<ToolCall> toolCalls, String toolCallId,
     List<Attachment> attachments, List<Integer> imagePositions, String reasoningContent) {
     public Message {
-        Checks.notBlank(role, "role must not be blank");
+        Checks.isNotBlank(role, () -> new IllegalArgumentException("role must not be blank"));
         content = Copies.text(content);
         toolCalls = Copies.list(toolCalls);
         attachments = Copies.list(attachments);
         imagePositions = Copies.list(imagePositions);
         reasoningContent = Copies.text(reasoningContent);
         long imageCount = attachments.stream().filter(Attachment::image).count();
-        Checks.arg(imagePositions.isEmpty() || imagePositions.size() == imageCount,
-            "image positions must match image attachments");
-        Checks.arg(!"tool".equals(role) || (toolCallId != null && !toolCallId.isBlank()),
-            "tool message requires toolCallId");
+        Checks.isTrue(imagePositions.isEmpty() || imagePositions.size() == imageCount,
+            () -> new IllegalArgumentException("image positions must match image attachments"));
+        Checks.isTrue(!"tool".equals(role) || (toolCallId != null && !toolCallId.isBlank()),
+            () -> new IllegalArgumentException("tool message requires toolCallId"));
     }
 
     public Message(String role, String content, List<ToolCall> toolCalls, String toolCallId,

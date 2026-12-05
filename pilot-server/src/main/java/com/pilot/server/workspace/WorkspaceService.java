@@ -121,7 +121,7 @@ public class WorkspaceService {
      * @throws IllegalArgumentException 路径非法、不存在或不是目录
      */
     public Path requireDirectory(String rawPath) {
-        String cleanPath = Checks.notBlank(rawPath, "工作区路径不能为空");
+        String cleanPath = Checks.isNotBlank(rawPath, () -> new IllegalArgumentException("工作区路径不能为空"));
         Path path;
         try {
             Path given = Path.of(cleanPath);
@@ -129,9 +129,9 @@ public class WorkspaceService {
         } catch (InvalidPathException e) {
             throw new IllegalArgumentException("非法路径: " + rawPath);
         }
-        Checks.arg(Files.exists(path), () -> "目录不存在: " + path);
-        Checks.arg(Files.isDirectory(path), () -> "不是目录: " + path);
-        Checks.arg(Files.isReadable(path), () -> "目录不可读: " + path);
+        Checks.isTrue(Files.exists(path), () -> new IllegalArgumentException("目录不存在: " + path));
+        Checks.isTrue(Files.isDirectory(path), () -> new IllegalArgumentException("不是目录: " + path));
+        Checks.isTrue(Files.isReadable(path), () -> new IllegalArgumentException("目录不可读: " + path));
         try {
             return path.toRealPath();
         } catch (IOException e) {
@@ -141,12 +141,13 @@ public class WorkspaceService {
 
     public Path requireRegisteredWorkspace(String rawPath) {
         Path requested = requireDirectory(rawPath);
-        Checks.arg(agentProperties != null && isRegistered(requested), "工作区未在项目或会话中登记，拒绝读取文件");
+        Checks.isTrue(agentProperties != null && isRegistered(requested),
+            () -> new IllegalArgumentException("工作区未在项目或会话中登记，拒绝读取文件"));
         return requested;
     }
 
     public Path requireSafeWorkspaceFile(Path workspace, String relativePath) {
-        Checks.notNull(relativePath, "文件路径不能为空");
+        Checks.isNotNull(relativePath, () -> new IllegalArgumentException("文件路径不能为空"));
         Path root = realPath(workspace);
         String trimmed = relativePath.strip();
         if (trimmed.isEmpty() || ".".equals(trimmed)) {
@@ -160,8 +161,8 @@ public class WorkspaceService {
             throw new IllegalArgumentException("文件不存在或无法访问");
         }
         Path privateRoot = dataDir == null ? null : realPath(dataDir.root());
-        Checks.arg(!(privateRoot != null && real.startsWith(privateRoot) && !root.startsWith(privateRoot))
-            && !hasPilotDirectory(root, real), "禁止访问 .pilot 数据目录");
+        Checks.isTrue(!(privateRoot != null && real.startsWith(privateRoot) && !root.startsWith(privateRoot))
+            && !hasPilotDirectory(root, real), () -> new IllegalArgumentException("禁止访问 .pilot 数据目录"));
         return real;
     }
 

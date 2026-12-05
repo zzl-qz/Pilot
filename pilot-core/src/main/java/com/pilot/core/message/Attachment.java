@@ -1,5 +1,7 @@
 package com.pilot.core.message;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 用户在消息里附带的文件。
  *
@@ -14,9 +16,8 @@ public record Attachment(String name, String mimeType, String path) {
     public Attachment {
         name = name == null || name.isBlank() ? "attachment" : name.strip();
         mimeType = mimeType == null || mimeType.isBlank() ? "application/octet-stream" : mimeType.strip();
-        if (path == null || path.isBlank()) {
-            throw new IllegalArgumentException("attachment path must not be blank");
-        }
+        Checks.isTrue(!(path == null || path.isBlank()),
+            () -> new IllegalArgumentException("attachment path must not be blank"));
     }
 
     public boolean image() {

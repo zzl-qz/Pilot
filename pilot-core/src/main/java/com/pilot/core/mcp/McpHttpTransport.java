@@ -56,7 +56,7 @@ final class McpHttpTransport implements AutoCloseable {
 
     McpHttpTransport(String name, McpServerConfig config, ObjectMapper mapper, Runnable onToolsListChanged) {
         String invalid = McpServerConfig.validateRemoteUrl(config.url());
-        Checks.rejectIf(invalid != null, () -> new McpException(invalid));
+        Checks.isTrue(!(invalid != null), () -> new McpException(invalid));
         this.name = name;
         this.config = config;
         this.baseUri = URI.create(config.url());
@@ -74,7 +74,7 @@ final class McpHttpTransport implements AutoCloseable {
     }
 
     void start(long initializeId, Map<String, Object> initParams, long deadline) {
-        Checks.rejectIf(closed.get() || connected, () -> new McpException("MCP 客户端不能重复启动"));
+        Checks.isTrue(!(closed.get() || connected), () -> new McpException("MCP 客户端不能重复启动"));
         try {
             postStreamable(initializeId, "initialize", initParams, deadline, new AtomicBoolean(), true);
             sendNotification("notifications/initialized", deadline);
@@ -89,7 +89,7 @@ final class McpHttpTransport implements AutoCloseable {
     }
 
     JsonNode request(long id, String method, Map<String, Object> params, long deadline, AtomicBoolean dispatched) {
-        Checks.rejectIf(closed.get(), () -> new McpException("MCP 服务器 " + name + " 已关闭"));
+        Checks.isTrue(!(closed.get()), () -> new McpException("MCP 服务器 " + name + " 已关闭"));
         try {
             return postStreamable(id, method, params, deadline, dispatched, true);
         } catch (ExpiredSessionException expired) {
@@ -133,16 +133,16 @@ final class McpHttpTransport implements AutoCloseable {
         HttpResponse<InputStream> response = send(req.build(), method);
         try (InputStream body = response.body()) {
             int code = response.statusCode();
-            Checks.rejectIf(code == 404 && retryExpiredSession && sentSessionId != null && !sentSessionId.isBlank(),
+            Checks.isTrue(!(code == 404 && retryExpiredSession && sentSessionId != null && !sentSessionId.isBlank()),
                 () -> new ExpiredSessionException(sentSessionId));
             response.headers().firstValue("Mcp-Session-Id").filter(v -> !v.isBlank())
                 .ifPresent(v -> sessionId = v.strip());
-            Checks.rejectIf(code >= 300 && code < 400, () -> {
+            Checks.isTrue(!(code >= 300 && code < 400), () -> {
                 String location = response.headers().firstValue("Location").orElse("");
                 return new McpException("远程 MCP 服务器返回重定向（HTTP " + code + (location.isBlank() ? "" : " -> " + location)
                     + "），为避免泄露认证头已停止跟随，请填写最终地址");
             });
-            Checks.that(code >= 200 && code < 300, () -> {
+            Checks.isTrue(code >= 200 && code < 300, () -> {
                 String snippet = readErrorSnippet(body);
                 return new McpException(
                     "远程 MCP 服务器 " + name + " 返回 HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet));
@@ -173,7 +173,7 @@ final class McpHttpTransport implements AutoCloseable {
         HttpResponse<InputStream> response = send(req.build(), method);
         try (InputStream body = response.body()) {
             int code = response.statusCode();
-            Checks.that(code >= 200 && code < 300, () -> {
+            Checks.isTrue(code >= 200 && code < 300, () -> {
                 String snippet = readErrorSnippet(body);
                 return new McpException(
                     "远程 MCP 通知 " + method + " 失败（HTTP " + code + (snippet.isBlank() ? "" : "：" + snippet) + "）");
@@ -189,9 +189,9 @@ final class McpHttpTransport implements AutoCloseable {
             long totalBytes = 0;
             String line;
             while ((line = BoundedHttp.readLine(reader, BoundedHttp.SSE_LINE_CHARS)) != null) {
-                Checks.that(System.nanoTime() < deadline, () -> new McpException("远程 MCP 流式响应读取超时"));
+                Checks.isTrue(System.nanoTime() < deadline, () -> new McpException("远程 MCP 流式响应读取超时"));
                 totalBytes += line.length() + 1L;
-                Checks.that(totalBytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("远程 MCP 流式响应超过大小上限"));
+                Checks.isTrue(totalBytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("远程 MCP 流式响应超过大小上限"));
                 if (line.isEmpty()) {
                     JsonNode matched = tryConsumeSseBlock(data.toString(), requestId);
                     data.setLength(0);
@@ -290,9 +290,9 @@ final class McpHttpTransport implements AutoCloseable {
     }
 
     private JsonNode extractRpcResult(byte[] bytes, long requestId) {
-        Checks.that(bytes.length > 0, () -> new McpException("远程 MCP 服务器返回空响应"));
+        Checks.isTrue(bytes.length > 0, () -> new McpException("远程 MCP 服务器返回空响应"));
         JsonNode parsed = McpJson.parse(bytes);
-        Checks.rejectIf(parsed == null || parsed.isMissingNode(),
+        Checks.isTrue(!(parsed == null || parsed.isMissingNode()),
             () -> new McpException("远程 MCP 服务器返回的响应不是合法 JSON-RPC"));
         if (parsed.isArray()) {
             for (JsonNode item : parsed) {
@@ -306,11 +306,14 @@ final class McpHttpTransport implements AutoCloseable {
     }
 
     private JsonNode validateAndUnwrap(JsonNode node) {
-        Checks.rejectIf(!"2.0".equals(node.path("jsonrpc").asString("")) || node.has("result") == node.has("error")
-            || node.has("result") && !node.path("result").isObject()
-            || node.has("error") && !node.path("error").isObject(), () -> new McpException("MCP 响应结构无效，不能确认调用结果"));
+        Checks
+            .isTrue(
+                !(!"2.0".equals(node.path("jsonrpc").asString("")) || node.has("result") == node.has("error")
+                    || node.has("result") && !node.path("result").isObject()
+                    || node.has("error") && !node.path("error").isObject()),
+                () -> new McpException("MCP 响应结构无效，不能确认调用结果"));
         JsonNode error = node.path("error");
-        Checks.rejectIf(!error.isMissingNode() && !error.isNull(),
+        Checks.isTrue(!(!error.isMissingNode() && !error.isNull()),
             () -> new McpException(error.path("message").asString("MCP 服务器返回错误")
                 + (error.has("code") ? "（code " + error.path("code").asInt() + "）" : "")));
         return node.path("result");
@@ -416,7 +419,7 @@ final class McpHttpTransport implements AutoCloseable {
 
     private byte[] encodeRaw(Map<String, Object> message) {
         byte[] bytes = mapper.writeValueAsString(message).getBytes(StandardCharsets.UTF_8);
-        Checks.that(bytes.length <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 请求超过大小上限，尚未发送"));
+        Checks.isTrue(bytes.length <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 请求超过大小上限，尚未发送"));
         return bytes;
     }
 
@@ -427,9 +430,7 @@ final class McpHttpTransport implements AutoCloseable {
         int n;
         while ((n = stream.read(buf)) != -1) {
             total += n;
-            if (total > maxBytes) {
-                throw new McpException("远程 MCP 响应超过大小上限（" + maxBytes + " 字节）");
-            }
+            Checks.isTrue(!(total > maxBytes), () -> new McpException("远程 MCP 响应超过大小上限（" + maxBytes + " 字节）"));
             out.write(buf, 0, n);
         }
         return out.toByteArray();

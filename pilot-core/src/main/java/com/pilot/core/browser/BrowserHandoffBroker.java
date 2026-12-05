@@ -14,6 +14,7 @@ import java.util.function.Consumer;
 
 import com.pilot.core.util.ListenerList;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
 
 /**
  * 浏览器接管等待协议：当智能体遇到登录、MFA、验证码或支付门控时挂起并等待用户完成，
@@ -60,9 +61,8 @@ public final class BrowserHandoffBroker {
     }
 
     public CompletableFuture<Resolution> request(PendingHandoff handoff, Duration timeout) {
-        if (handoff == null || handoff.browserSessionId().isBlank()) {
-            throw new IllegalArgumentException("browserSessionId must not be blank");
-        }
+        Checks.isTrue(!(handoff == null || handoff.browserSessionId().isBlank()),
+            () -> new IllegalArgumentException("browserSessionId must not be blank"));
         String key = handoff.browserSessionId();
         Instant requestedAt = handoff.requestedAt() != null ? handoff.requestedAt() : clock.instant();
         Instant expiresAt = handoff.expiresAt();

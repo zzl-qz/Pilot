@@ -9,6 +9,8 @@ import java.nio.file.StandardCopyOption;
 import java.nio.file.StandardOpenOption;
 import java.util.List;
 
+import com.pilot.kit.util.Checks;
+
 import tools.jackson.databind.ObjectMapper;
 
 /** 保存切换意图，进程在任一次重命名后退出也可以按记录还原。 */
@@ -37,9 +39,7 @@ final class RestoreSwap {
     }
 
     void requireReady() throws IOException {
-        if (exists(journal)) {
-            throw new IOException("上次恢复未完成，请停服执行 maintenance rollback：" + journal);
-        }
+        Checks.isTrue(!(exists(journal)), () -> new IOException("上次恢复未完成，请停服执行 maintenance rollback：" + journal));
     }
 
     void apply(List<Step> steps, Check verify) throws IOException {
@@ -92,9 +92,8 @@ final class RestoreSwap {
             Path staging = step.staging().isEmpty() ? null : Path.of(step.staging());
             if (exists(previous)) {
                 if (exists(target)) {
-                    if (staging == null || exists(staging)) {
-                        throw new IOException("恢复目标被其他文件占用：" + target);
-                    }
+                    Checks.isTrue(!(staging == null || exists(staging)),
+                        () -> new IOException("恢复目标被其他文件占用：" + target));
                     move(target, staging);
                 }
                 move(previous, target);
@@ -110,9 +109,7 @@ final class RestoreSwap {
     }
 
     static void move(Path from, Path to) throws IOException {
-        if (exists(to)) {
-            throw new IOException("恢复目标已存在：" + to);
-        }
+        Checks.isTrue(!(exists(to)), () -> new IOException("恢复目标已存在：" + to));
         try {
             Files.move(from, to, StandardCopyOption.ATOMIC_MOVE);
         } catch (AtomicMoveNotSupportedException e) {

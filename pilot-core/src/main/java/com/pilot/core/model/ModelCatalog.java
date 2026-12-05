@@ -11,6 +11,7 @@ import java.util.SortedSet;
 import java.util.TreeSet;
 
 import com.pilot.core.http.BoundedHttp;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -42,9 +43,7 @@ public final class ModelCatalog {
      * fail-visible 地报出来，用户可以改端点写法再试。
      */
     static URI resolveModelsUri(URI endpoint) {
-        if (endpoint == null) {
-            throw new IllegalArgumentException("model endpoint must not be null");
-        }
+        Checks.isTrue(!(endpoint == null), () -> new IllegalArgumentException("model endpoint must not be null"));
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return appendPath(endpoint, "/v1/models");
@@ -112,10 +111,8 @@ public final class ModelCatalog {
         }
 
         String body = response.body();
-        if (response.statusCode() < 200 || response.statusCode() >= 300) {
-            throw new ModelClientException(
-                "模型列表接口返回 HTTP " + response.statusCode() + "（" + modelsUri + "）：" + ModelHttp.snippet(body));
-        }
+        Checks.isTrue(!(response.statusCode() < 200 || response.statusCode() >= 300), () -> new ModelClientException(
+            "模型列表接口返回 HTTP " + response.statusCode() + "（" + modelsUri + "）：" + ModelHttp.snippet(body)));
 
         JsonNode root;
         try {
@@ -129,9 +126,8 @@ public final class ModelCatalog {
         if (!items.isArray()) {
             items = root.path("models");
         }
-        if (!items.isArray()) {
-            throw new ModelClientException("模型列表响应缺少 data 数组（" + modelsUri + "）：" + ModelHttp.snippet(body));
-        }
+        Checks.isTrue(!(!items.isArray()),
+            () -> new ModelClientException("模型列表响应缺少 data 数组（" + modelsUri + "）：" + ModelHttp.snippet(body)));
 
         SortedSet<String> ids = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         for (JsonNode item : items) {

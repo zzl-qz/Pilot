@@ -33,7 +33,8 @@ final class SkillFrontmatter {
             normalized = normalized.substring(1);
         }
         List<String> lines = normalized.lines().toList();
-        Checks.arg(!lines.isEmpty() && "---".equals(lines.getFirst().strip()), "SKILL.md 必须以 --- 开头声明 frontmatter");
+        Checks.isTrue(!lines.isEmpty() && "---".equals(lines.getFirst().strip()),
+            () -> new IllegalArgumentException("SKILL.md 必须以 --- 开头声明 frontmatter"));
         int end = -1;
         for (int i = 1; i < lines.size(); i++) {
             if ("---".equals(lines.get(i).strip())) {
@@ -41,9 +42,10 @@ final class SkillFrontmatter {
                 break;
             }
         }
-        Checks.arg(end >= 0, "frontmatter 缺少结束分隔符 ---");
+        Checks.isTrue(end >= 0, () -> new IllegalArgumentException("frontmatter 缺少结束分隔符 ---"));
         String header = String.join("\n", lines.subList(1, end));
-        Checks.arg(header.length() <= MAX_HEADER_CHARS, "frontmatter 超过 16384 字符上限");
+        Checks.isTrue(header.length() <= MAX_HEADER_CHARS,
+            () -> new IllegalArgumentException("frontmatter 超过 16384 字符上限"));
         var options = new LoaderOptions();
         options.setAllowDuplicateKeys(false);
         options.setMaxAliasesForCollections(20);
@@ -58,15 +60,17 @@ final class SkillFrontmatter {
         if (loaded == null) {
             loaded = Map.of();
         }
-        if (!(loaded instanceof Map<?, ?> values)) {
-            throw new IllegalArgumentException("frontmatter 必须是字段映射");
-        }
+        Checks.isTrue(loaded instanceof Map<?, ?>, () -> new IllegalArgumentException("frontmatter 必须是字段映射"));
+        Map<?, ?> values = (Map<?, ?>)loaded;
         String name = string(values, "name", false);
-        Checks.arg(!values.containsKey("name") || (name != null && !name.isBlank()), "name 不能为空");
+        Checks.isTrue(!values.containsKey("name") || (name != null && !name.isBlank()),
+            () -> new IllegalArgumentException("name 不能为空"));
         String description = string(values, "description", true);
-        Checks.arg(description.length() <= MAX_DESCRIPTION_CHARS, "description 超过 2048 字符上限");
+        Checks.isTrue(description.length() <= MAX_DESCRIPTION_CHARS,
+            () -> new IllegalArgumentException("description 超过 2048 字符上限"));
         String command = string(values, "command", false);
-        Checks.arg(command == null || COMMAND.matcher(command).matches(), "command 必须是 / 加小写连字符词");
+        Checks.isTrue(command == null || COMMAND.matcher(command).matches(),
+            () -> new IllegalArgumentException("command 必须是 / 加小写连字符词"));
         Object hint = values.get("argument-hint");
         // 兼容 Pilot 原有未加引号的 [参数] 写法，标准 YAML 中它是列表。
         String argumentHint = hint instanceof List<?> list ? "[" + String.join(", ", strings(list)) + "]"
@@ -74,13 +78,14 @@ final class SkillFrontmatter {
         Object allowed = values.get("allowed-tools");
         List<String> tools = allowed instanceof List<?> list ? strings(list) : allowed == null ? List.of() : Arrays
             .stream(string(values, "allowed-tools", true).split("[,，\\s]+")).filter(value -> !value.isBlank()).toList();
-        Checks.arg(tools.stream().distinct().count() == tools.size(), "allowed-tools 存在重复项");
+        Checks.isTrue(tools.stream().distinct().count() == tools.size(),
+            () -> new IllegalArgumentException("allowed-tools 存在重复项"));
         // 契约声明：插件依赖的是契约，不是核心版本号。缺必需契约不加载，缺可选契约降级加载。
         List<String> requires = contractList(values.get("requires"));
         List<String> requiresOptional = contractList(values.get("requires-optional"));
         for (String reference : requires) {
-            Checks.arg(!requiresOptional.contains(reference),
-                () -> "契约 " + reference + " 不能同时出现在 requires 与 requires-optional");
+            Checks.isTrue(!requiresOptional.contains(reference),
+                () -> new IllegalArgumentException("契约 " + reference + " 不能同时出现在 requires 与 requires-optional"));
         }
         return new Parsed(name, description, command, argumentHint, List.copyOf(tools), requires, requiresOptional,
             String.join("\n", lines.subList(end + 1, lines.size())).strip());
@@ -93,16 +98,17 @@ final class SkillFrontmatter {
         }
         List<String> items = value instanceof List<?> list ? strings(list)
             : Arrays.stream(String.valueOf(value).split("[,，\\s]+")).filter(item -> !item.isBlank()).toList();
-        Checks.arg(items.stream().distinct().count() == items.size(), "requires 存在重复项");
+        Checks.isTrue(items.stream().distinct().count() == items.size(),
+            () -> new IllegalArgumentException("requires 存在重复项"));
         return List.copyOf(items);
     }
 
     private static String string(Map<?, ?> values, String key, boolean required) {
         Object value = values.get(key);
-        Checks.arg(value == null || value instanceof String, () -> key + " 必须是文本");
+        Checks.isTrue(value == null || value instanceof String, () -> new IllegalArgumentException(key + " 必须是文本"));
         String result = value == null ? null : ((String)value).strip();
         if (result == null || result.isEmpty()) {
-            Checks.arg(!required, () -> "缺少 " + key + "（必填）");
+            Checks.isTrue(!required, () -> new IllegalArgumentException("缺少 " + key + "（必填）"));
             return null;
         }
         return result;
@@ -111,9 +117,9 @@ final class SkillFrontmatter {
     private static List<String> strings(List<?> values) {
         List<String> result = new ArrayList<>();
         for (Object value : values) {
-            if (!(value instanceof String text) || text.isBlank()) {
-                throw new IllegalArgumentException("列表项必须是非空文本");
-            }
+            Checks.isTrue(value instanceof String && !((String)value).isBlank(),
+                () -> new IllegalArgumentException("列表项必须是非空文本"));
+            String text = (String)value;
             result.add(text.strip());
         }
         return result;

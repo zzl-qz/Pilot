@@ -19,7 +19,7 @@ public final class RuntimePromptAssembler {
     }
 
     public List<Message> assemble(Input input) {
-        Checks.notNull(input, "input must not be null");
+        Checks.isNotNull(input, () -> new IllegalArgumentException("input must not be null"));
         if (input.runtimeGuidance().isBlank() && input.phaseHint().isBlank() && input.pathRules().isBlank()) {
             return input.baseMessages();
         }

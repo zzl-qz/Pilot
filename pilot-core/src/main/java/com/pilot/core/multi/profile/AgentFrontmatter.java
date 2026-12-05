@@ -57,7 +57,8 @@ final class AgentFrontmatter {
             normalized = normalized.substring(1);
         }
         List<String> lines = normalized.lines().toList();
-        Checks.arg(!lines.isEmpty() && "---".equals(lines.getFirst().strip()), "代理定义必须以 --- 开头声明 frontmatter");
+        Checks.isTrue(!lines.isEmpty() && "---".equals(lines.getFirst().strip()),
+            () -> new IllegalArgumentException("代理定义必须以 --- 开头声明 frontmatter"));
         int end = -1;
         for (int i = 1; i < lines.size(); i++) {
             if ("---".equals(lines.get(i).strip())) {
@@ -65,21 +66,25 @@ final class AgentFrontmatter {
                 break;
             }
         }
-        Checks.arg(end >= 0, "frontmatter 缺少结束分隔符 ---");
+        Checks.isTrue(end >= 0, () -> new IllegalArgumentException("frontmatter 缺少结束分隔符 ---"));
         String header = preprocessHeader(lines.subList(1, end));
-        Checks.arg(header.length() <= MAX_HEADER_CHARS, "frontmatter 超过 " + MAX_HEADER_CHARS + " 字符上限");
+        Checks.isTrue(header.length() <= MAX_HEADER_CHARS,
+            () -> new IllegalArgumentException("frontmatter 超过 " + MAX_HEADER_CHARS + " 字符上限"));
         Map<?, ?> values = parseYamlMap(header);
         for (Object rawKey : values.keySet()) {
             String key = String.valueOf(rawKey);
-            Checks.arg(KEYS.contains(key), () -> "不支持的键：" + key + "（只支持 " + String.join(" / ", KEYS) + "）");
+            Checks.isTrue(KEYS.contains(key),
+                () -> new IllegalArgumentException("不支持的键：" + key + "（只支持 " + String.join(" / ", KEYS) + "）"));
         }
         String name = stringValue(values, "name");
-        Checks.arg(!values.containsKey("name") || (name != null && !name.isEmpty()), "name 为空（以文件名为准，可不写）");
+        Checks.isTrue(!values.containsKey("name") || (name != null && !name.isEmpty()),
+            () -> new IllegalArgumentException("name 为空（以文件名为准，可不写）"));
         String description = stringValue(values, "description");
-        Checks.arg(values.containsKey("description"), "缺少 description（必填）");
-        Checks.arg(description != null && !description.isEmpty(), "description 必填：模型靠它判断何时引用该代理");
-        Checks.arg(description.length() <= MAX_DESCRIPTION_CHARS,
-            () -> "description 超过 " + MAX_DESCRIPTION_CHARS + " 字符上限（当前 " + description.length() + "）");
+        Checks.isTrue(values.containsKey("description"), () -> new IllegalArgumentException("缺少 description（必填）"));
+        Checks.isTrue(description != null && !description.isEmpty(),
+            () -> new IllegalArgumentException("description 必填：模型靠它判断何时引用该代理"));
+        Checks.isTrue(description.length() <= MAX_DESCRIPTION_CHARS, () -> new IllegalArgumentException(
+            "description 超过 " + MAX_DESCRIPTION_CHARS + " 字符上限（当前 " + description.length() + "）"));
         List<String> tools = listValue(values.get("tools"), "tools");
         List<String> files = listValue(values.get("files"), "files");
         List<String> denyFiles = listValue(values.get("deny-files"), "deny-files");
@@ -111,10 +116,8 @@ final class AgentFrontmatter {
         if (loaded == null) {
             return Map.of();
         }
-        if (!(loaded instanceof Map<?, ?> map)) {
-            throw new IllegalArgumentException("frontmatter 必须是字段映射");
-        }
-        return map;
+        Checks.isTrue(loaded instanceof Map<?, ?>, () -> new IllegalArgumentException("frontmatter 必须是字段映射"));
+        return (Map<?, ?>)loaded;
     }
 
     /** 禁用 YAML 1.1 隐式布尔/数字/日期转换，避免 yes/no/on/off 在列表或文本字段里被改写。 */
@@ -282,10 +285,8 @@ final class AgentFrontmatter {
         if (value == null) {
             return null;
         }
-        if (!(value instanceof String text)) {
-            throw new IllegalArgumentException(key + " 必须是文本");
-        }
-        return text.strip();
+        Checks.isTrue(value instanceof String, () -> new IllegalArgumentException(key + " 必须是文本"));
+        return ((String)value).strip();
     }
 
     /** 兼容 YAML 列表与逗号分隔文本；仅按逗号拆分以保留带空格的命令前缀（如 {@code mvn test}）。 */
@@ -299,10 +300,8 @@ final class AgentFrontmatter {
                 if (entry == null) {
                     continue;
                 }
-                if (!(entry instanceof String text)) {
-                    throw new IllegalArgumentException(key + " 的元素必须是文本：" + entry);
-                }
-                String item = text.strip();
+                Checks.isTrue(entry instanceof String, () -> new IllegalArgumentException(key + " 的元素必须是文本：" + entry));
+                String item = ((String)entry).strip();
                 if (!item.isEmpty()) {
                     items.add(item);
                 }
@@ -317,7 +316,8 @@ final class AgentFrontmatter {
         } else {
             throw new IllegalArgumentException(key + " 必须是列表或逗号分隔文本");
         }
-        Checks.arg(items.stream().distinct().count() == items.size(), () -> key + " 存在重复项：" + raw);
+        Checks.isTrue(items.stream().distinct().count() == items.size(),
+            () -> new IllegalArgumentException(key + " 存在重复项：" + raw));
         return List.copyOf(items);
     }
 
@@ -325,10 +325,8 @@ final class AgentFrontmatter {
         if (raw == null) {
             return false;
         }
-        if (!(raw instanceof String textValue)) {
-            throw new IllegalArgumentException("writable 只接受 true/false：" + raw);
-        }
-        String text = textValue.strip().toLowerCase(Locale.ROOT);
+        Checks.isTrue(raw instanceof String, () -> new IllegalArgumentException("writable 只接受 true/false：" + raw));
+        String text = ((String)raw).strip().toLowerCase(Locale.ROOT);
         return switch (text) {
             case "true", "yes", "1" -> true;
             case "false", "no", "0", "" -> false;
@@ -340,10 +338,9 @@ final class AgentFrontmatter {
         if (raw == null) {
             return "";
         }
-        if (!(raw instanceof String textValue)) {
-            throw new IllegalArgumentException("isolation 只接受 none 或 worktree：" + raw);
-        }
-        String text = textValue.strip().toLowerCase(Locale.ROOT);
+        Checks.isTrue(raw instanceof String,
+            () -> new IllegalArgumentException("isolation 只接受 none 或 worktree：" + raw));
+        String text = ((String)raw).strip().toLowerCase(Locale.ROOT);
         return switch (text) {
             case "", "none", "worktree" -> text;
             default -> throw new IllegalArgumentException("isolation 只接受 none 或 worktree：" + raw);
@@ -354,10 +351,8 @@ final class AgentFrontmatter {
         if (raw == null) {
             return 0;
         }
-        if (!(raw instanceof String textValue)) {
-            throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
-        }
-        String text = textValue.strip();
+        Checks.isTrue(raw instanceof String, () -> new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw));
+        String text = ((String)raw).strip();
         if (text.isEmpty()) {
             return 0;
         }
@@ -367,7 +362,8 @@ final class AgentFrontmatter {
         } catch (NumberFormatException e) {
             throw new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw);
         }
-        Checks.arg(parsed >= 2 && parsed <= 60, () -> "max-steps 必须是 2 到 60 之间的整数：" + raw);
+        Checks.isTrue(parsed >= 2 && parsed <= 60,
+            () -> new IllegalArgumentException("max-steps 必须是 2 到 60 之间的整数：" + raw));
         return parsed;
     }
 }

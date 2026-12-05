@@ -2,6 +2,8 @@ package com.pilot.core.plan;
 
 import java.util.Set;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 计划清单里的一项。
  *
@@ -25,18 +27,13 @@ public record PlanItem(String step, String status, String note) {
     private static final Set<String> STATUSES = Set.of(PENDING, IN_PROGRESS, COMPLETED, BLOCKED, SKIPPED);
 
     public PlanItem {
-        if (step == null || step.isBlank()) {
-            throw new IllegalArgumentException("step must not be blank");
-        }
+        Checks.isTrue(!(step == null || step.isBlank()), () -> new IllegalArgumentException("step must not be blank"));
         status = status == null || status.isBlank() ? PENDING : status.strip();
-        if (!STATUSES.contains(status)) {
-            throw new IllegalArgumentException(
-                "status 必须是 pending / in_progress / completed / blocked / skipped: " + status);
-        }
+        String invalidStatus = "status 必须是 pending / in_progress / completed / blocked / skipped: " + status;
+        Checks.isTrue(STATUSES.contains(status), () -> new IllegalArgumentException(invalidStatus));
         note = note == null ? "" : note.strip();
-        if ((BLOCKED.equals(status) || SKIPPED.equals(status)) && note.isBlank()) {
-            throw new IllegalArgumentException("blocked/skipped 必须在 note 中写明原因");
-        }
+        Checks.isTrue(!((BLOCKED.equals(status) || SKIPPED.equals(status)) && note.isBlank()),
+            () -> new IllegalArgumentException("blocked/skipped 必须在 note 中写明原因"));
         step = step.strip();
     }
 

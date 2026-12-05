@@ -4,6 +4,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 
+import com.pilot.kit.util.Checks;
+
 import tools.jackson.databind.JsonNode;
 
 /**
@@ -45,14 +47,12 @@ public final class McpArgsParser {
             throw new McpException(
                 "args 看起来是 JSON 数组但解析失败（" + e.getMessage() + "）；" + "示例：[\"-y\", \"@scope/server\"]，或改用空格分隔的简写。");
         }
-        if (!root.isArray()) {
-            throw new McpException("args 的 JSON 格式必须是字符串数组；示例：[\"-y\", \"@scope/server\"]，" + "或改用空格分隔的简写。");
-        }
+        Checks.isTrue(!(!root.isArray()),
+            () -> new McpException("args 的 JSON 格式必须是字符串数组；示例：[\"-y\", \"@scope/server\"]，" + "或改用空格分隔的简写。"));
         List<String> args = new ArrayList<>();
         for (JsonNode item : root) {
-            if (!item.isString()) {
-                throw new McpException("args 的 JSON 数组里每个元素都必须是字符串；" + "示例：[\"-y\", \"@scope/server\"]");
-            }
+            Checks.isTrue(!(!item.isString()),
+                () -> new McpException("args 的 JSON 数组里每个元素都必须是字符串；" + "示例：[\"-y\", \"@scope/server\"]"));
             args.add(item.asString());
         }
         return List.copyOf(args);
@@ -93,9 +93,8 @@ public final class McpArgsParser {
             current.append(c);
             hasToken = true;
         }
-        if (quote != 0) {
-            throw new McpException("args 里的引号没有成对；包含空格的参数用引号包住，" + "示例：-y @scope/server \"D:\\my dir\"，或改用 JSON 数组格式。");
-        }
+        Checks.isTrue(!(quote != 0), () -> new McpException(
+            "args 里的引号没有成对；包含空格的参数用引号包住，" + "示例：-y @scope/server \"D:\\my dir\"，或改用 JSON 数组格式。"));
         if (hasToken) {
             args.add(current.toString());
         }

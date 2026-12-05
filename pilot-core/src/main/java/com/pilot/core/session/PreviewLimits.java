@@ -1,12 +1,12 @@
 package com.pilot.core.session;
 
+import com.pilot.kit.util.Checks;
+
 public record PreviewLimits(long mergeMillis, int mergeBytes, int snapshotBytes, long totalSnapshotBytes,
     int sessions) {
     public PreviewLimits {
-        if (mergeMillis < 1 || mergeBytes < 4 || snapshotBytes < mergeBytes || totalSnapshotBytes < snapshotBytes
-            || sessions < 1) {
-            throw new IllegalArgumentException("临时输出预算无效");
-        }
+        Checks.isTrue(!(mergeMillis < 1 || mergeBytes < 4 || snapshotBytes < mergeBytes
+            || totalSnapshotBytes < snapshotBytes || sessions < 1), () -> new IllegalArgumentException("临时输出预算无效"));
     }
 
     public static PreviewLimits defaults() {

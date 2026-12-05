@@ -14,6 +14,7 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 
@@ -124,9 +125,8 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
     private static int[] requirePosition(Args args) {
         int line = args == null || args.line() == null ? -1 : args.line();
         int character = args == null || args.character() == null ? -1 : args.character();
-        if (line < 1 || character < 1) {
-            throw new IllegalArgumentException("line 与 character 必须是 >= 1 的整数（1-based）");
-        }
+        Checks.isTrue(!(line < 1 || character < 1),
+            () -> new IllegalArgumentException("line 与 character 必须是 >= 1 的整数（1-based）"));
         return new int[] {line - 1, character - 1};
     }
 

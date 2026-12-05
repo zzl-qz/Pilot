@@ -45,6 +45,7 @@ import com.pilot.core.tool.search.WebSearchModels.ProviderOutcome;
 import com.pilot.core.tool.search.WebSearchModels.SearchHit;
 import com.pilot.core.tool.search.WebSearchModels.SearchRequest;
 import com.pilot.core.util.SecretScrubber;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -981,9 +982,8 @@ public final class WebSearchClients {
             int read;
             while ((read = in.read(buffer)) != -1) {
                 total += read;
-                if (total > maxBytes) {
-                    throw new BoundedHttp.ResponseLimitException("解压后响应超过 " + maxBytes + " 字节上限");
-                }
+                Checks.isTrue(!(total > maxBytes),
+                    () -> new BoundedHttp.ResponseLimitException("解压后响应超过 " + maxBytes + " 字节上限"));
                 out.write(buffer, 0, read);
             }
             return out.toByteArray();

@@ -36,10 +36,10 @@ public class TaskControlService {
 
     public record Acceptance(String text, Boolean checked, String evidence) {
         public Acceptance {
-            text = Checks.notBlank(text, "验收条件不能为空");
+            text = Checks.isNotBlank(text, () -> new IllegalArgumentException("验收条件不能为空"));
             checked = Boolean.TRUE.equals(checked);
             evidence = Copies.trimmed(evidence);
-            Checks.arg(!checked || !evidence.isBlank(), "勾选已验收的条件必须填写验证证据");
+            Checks.isTrue(!checked || !evidence.isBlank(), () -> new IllegalArgumentException("勾选已验收的条件必须填写验证证据"));
         }
     }
 
@@ -217,13 +217,14 @@ public class TaskControlService {
         }
 
         public TaskContract {
-            Checks.notBlank(taskId, "taskId must not be blank");
-            Checks.notBlank(originalGoal, "原始目标不能为空");
+            Checks.isNotBlank(taskId, () -> new IllegalArgumentException("taskId must not be blank"));
+            Checks.isNotBlank(originalGoal, () -> new IllegalArgumentException("原始目标不能为空"));
             constraints = normalizeConstraints(constraints);
             acceptance = Copies.list(acceptance);
             corrections = Copies.list(corrections);
             // 合法状态以 TaskControlStatus 为准，不再另外维护一份字符串清单。
-            Checks.arg(WireEnum.parse(TaskControlStatus.class, status).isPresent(), "未知任务状态: " + status);
+            Checks.isTrue(WireEnum.parse(TaskControlStatus.class, status).isPresent(),
+                () -> new IllegalArgumentException("未知任务状态: " + status));
         }
     }
 
@@ -363,7 +364,7 @@ public class TaskControlService {
     public synchronized TaskContract correct(String sessionId, String text) {
         TaskContract task = requireTask(sessionId);
         List<String> corrections = new ArrayList<>(task.corrections());
-        corrections.add(Checks.notBlank(text, "纠正内容不能为空"));
+        corrections.add(Checks.isNotBlank(text, () -> new IllegalArgumentException("纠正内容不能为空")));
         // 改了任务方向后，之前的验收证据仍保留供查看，但需要重新确认。
         List<Acceptance> acceptance =
             task.acceptance().stream().map(item -> new Acceptance(item.text(), false, item.evidence())).toList();
@@ -546,7 +547,7 @@ public class TaskControlService {
     }
 
     private TaskContract requireTask(String sessionId) {
-        return Checks.notNull(load(sessionId), () -> new IllegalStateException("该会话还没有任务目标，请先发送任务"));
+        return Checks.isNotNull(load(sessionId), () -> new IllegalStateException("该会话还没有任务目标，请先发送任务"));
     }
 
     /** 验收条件全部勾选才算完成，否则停在待复核。 */
@@ -559,12 +560,12 @@ public class TaskControlService {
     }
 
     private static List<String> normalizeConstraints(List<String> constraints) {
-        return constraints == null ? List.of()
-            : constraints.stream().map(value -> Checks.notBlank(value, "约束内容不能为空")).toList();
+        return constraints == null ? List.of() : constraints.stream()
+            .map(value -> Checks.isNotBlank(value, () -> new IllegalArgumentException("约束内容不能为空"))).toList();
     }
 
     private static String id(String value) {
-        Checks.arg(value != null && value.matches("[A-Za-z0-9_-]+"), "非法标识符");
+        Checks.isTrue(value != null && value.matches("[A-Za-z0-9_-]+"), () -> new IllegalArgumentException("非法标识符"));
         return value;
     }
 

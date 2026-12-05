@@ -147,12 +147,14 @@ public final class MemoryStore {
     }
 
     public static void validateSlug(String slug) {
-        Checks.arg(slug != null && SLUG_PATTERN.matcher(slug).matches(), "记忆标识 slug 须为 1–64 位小写字母、数字或连字符");
+        Checks.isTrue(slug != null && SLUG_PATTERN.matcher(slug).matches(),
+            () -> new IllegalArgumentException("记忆标识 slug 须为 1–64 位小写字母、数字或连字符"));
     }
 
     public static String validateScope(String scope) {
         String normalized = scope == null ? "" : scope.strip().toLowerCase(Locale.ROOT);
-        Checks.arg(SCOPE_PROJECT.equals(normalized) || SCOPE_USER.equals(normalized), "记忆作用域只支持 project 或 user");
+        Checks.isTrue(SCOPE_PROJECT.equals(normalized) || SCOPE_USER.equals(normalized),
+            () -> new IllegalArgumentException("记忆作用域只支持 project 或 user"));
         return normalized;
     }
 
@@ -217,11 +219,11 @@ public final class MemoryStore {
 
     public void discardDraft(Path workspace, String draftId) {
         synchronized (lock()) {
-            Checks.notBlank(draftId, "缺少草稿 id");
+            Checks.isNotBlank(draftId, () -> new IllegalArgumentException("缺少草稿 id"));
             Path file = projectDir(workspace).resolve(DRAFTS_FILE);
             List<Draft> drafts = new ArrayList<>(readDrafts(file));
             boolean removed = drafts.removeIf(item -> draftId.equals(item.id()));
-            Checks.that(removed, () -> new NoSuchElementException("记忆草稿不存在：" + draftId));
+            Checks.isTrue(removed, () -> new NoSuchElementException("记忆草稿不存在：" + draftId));
             if (drafts.isEmpty()) {
                 deleteIfRegular(file);
             } else {
@@ -233,7 +235,7 @@ public final class MemoryStore {
     public Entry approveDraft(Path workspace, String draftId, String scope, MemoryType typeOverride,
         String titleOverride, String noteOverride, String whyOverride) {
         synchronized (lock()) {
-            Checks.notBlank(draftId, "缺少草稿 id");
+            Checks.isNotBlank(draftId, () -> new IllegalArgumentException("缺少草稿 id"));
             Path draftFile = projectDir(workspace).resolve(DRAFTS_FILE);
             List<Draft> drafts = new ArrayList<>(readDrafts(draftFile));
             Draft found = drafts.stream().filter(item -> draftId.equals(item.id())).findFirst()
@@ -273,8 +275,8 @@ public final class MemoryStore {
                 slug = slugOrNull.strip();
                 validateSlug(slug);
                 Path existing = topicsDir.resolve(slug + ".md");
-                Checks.rejectIf(
-                    hasSymlinkUnderRoot(existing) || !Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS),
+                Checks.isTrue(
+                    !(hasSymlinkUnderRoot(existing) || !Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)),
                     () -> new NoSuchElementException("记忆条目不存在：" + slug));
             } else {
                 ensureNotSymlink(topicsDir);
@@ -298,7 +300,7 @@ public final class MemoryStore {
             Path dir = scopeDir(workspace, actualScope);
             Path file = dir.resolve(TOPICS_DIR).resolve(slug + ".md");
             ensureNotSymlink(file);
-            Checks.that(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS),
+            Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS),
                 () -> new NoSuchElementException("记忆条目不存在：" + slug));
             deleteIfRegular(file);
             rebuildIndex(dir, actualScope);
@@ -600,10 +602,11 @@ public final class MemoryStore {
     }
 
     private static String validateText(String raw, String label, int maxChars, boolean flatten) {
-        Checks.notBlank(raw, () -> new IllegalArgumentException(label + "不能为空"));
+        Checks.isNotBlank(raw, () -> new IllegalArgumentException(label + "不能为空"));
         String text = flatten ? raw.replace('\r', ' ').replace('\n', ' ').replaceAll("\\s+", " ").strip()
             : raw.replace("\r\n", "\n").strip();
-        Checks.arg(text.length() <= maxChars, () -> label + "超过 " + maxChars + " 字符上限");
+        Checks.isTrue(text.length() <= maxChars,
+            () -> new IllegalArgumentException(label + "超过 " + maxChars + " 字符上限"));
         return text;
     }
 
@@ -894,6 +897,7 @@ public final class MemoryStore {
 
     private boolean hasSymlinkUnderRoot(Path target) {
         for (Path current = target; current != null; current = current.getParent()) {
+            Path entry = current;
             if (Files.isSymbolicLink(current)) {
                 return true;
             }
@@ -906,9 +910,9 @@ public final class MemoryStore {
 
     private void ensureNotSymlink(Path target) {
         for (Path current = target; current != null; current = current.getParent()) {
-            if (Files.isSymbolicLink(current)) {
-                throw new IllegalArgumentException("拒绝访问符号链接记忆路径：" + current.getFileName());
-            }
+            Path entry = current;
+            Checks.isTrue(!(Files.isSymbolicLink(entry)),
+                () -> new IllegalArgumentException("拒绝访问符号链接记忆路径：" + entry.getFileName()));
             if (current.equals(root)) {
                 break;
             }
@@ -916,7 +920,8 @@ public final class MemoryStore {
     }
 
     private static void deleteIfRegular(Path file) {
-        Checks.arg(!Files.isSymbolicLink(file), () -> "拒绝删除符号链接：" + file.getFileName());
+        Checks.isTrue(!Files.isSymbolicLink(file),
+            () -> new IllegalArgumentException("拒绝删除符号链接：" + file.getFileName()));
         try {
             Files.deleteIfExists(file);
         } catch (IOException e) {

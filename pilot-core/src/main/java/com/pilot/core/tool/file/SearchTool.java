@@ -29,6 +29,7 @@ import com.pilot.core.tool.BoundTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
+import com.pilot.kit.util.Checks;
 
 /**
  * 在工作区内按正则搜索文本，支持正文命中、仅文件分布（{@code files_only}）和前后上下文行（{@code context_lines}）。
@@ -498,18 +499,14 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 braceDepth++;
                 regex.append("(?:");
             } else if (ch == '}') {
-                if (braceDepth == 0) {
-                    throw new IllegalArgumentException("未匹配的 '}'");
-                }
+                Checks.isTrue(!(braceDepth == 0), () -> new IllegalArgumentException("未匹配的 '}'"));
                 braceDepth--;
                 regex.append(')');
             } else if (ch == ',' && braceDepth > 0) {
                 regex.append('|');
             } else if (ch == '[') {
                 int close = normalized.indexOf(']', i + 1);
-                if (close < 0) {
-                    throw new IllegalArgumentException("未闭合的字符类 '['");
-                }
+                Checks.isTrue(!(close < 0), () -> new IllegalArgumentException("未闭合的字符类 '['"));
                 String content = normalized.substring(i + 1, close);
                 regex.append('[');
                 if (content.startsWith("!") || content.startsWith("^")) {
@@ -526,9 +523,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 regex.append(Pattern.quote(String.valueOf(ch)));
             }
         }
-        if (braceDepth != 0) {
-            throw new IllegalArgumentException("未闭合的 '{'");
-        }
+        Checks.isTrue(!(braceDepth != 0), () -> new IllegalArgumentException("未闭合的 '{'"));
         regex.append('$');
         return Pattern.compile(regex.toString());
     }

@@ -15,6 +15,8 @@ import java.util.Optional;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 自定义子代理目录的扫描器：{@code <dir>/<name>.md} 平铺文件（对齐 Claude Code 的
  * {@code .claude/agents} 惯例），两级目录项目级遮蔽用户级。
@@ -185,19 +187,15 @@ public final class AgentProfileCatalog {
 
     /** 解析并校验单个代理定义（名称、frontmatter、正文非空与行数上限），作为扫描与写接口的单一事实来源。 */
     public static AgentProfile parseProfile(String name, String text) {
-        if (name == null || !VALID_NAME.matcher(name).matches()) {
-            throw new IllegalArgumentException("文件名必须匹配 ^[a-z][a-z0-9-]{0,63}$");
-        }
+        Checks.isTrue(!(name == null || !VALID_NAME.matcher(name).matches()),
+            () -> new IllegalArgumentException("文件名必须匹配 ^[a-z][a-z0-9-]{0,63}$"));
         AgentFrontmatter.Parsed parsed = AgentFrontmatter.parse(text);
-        if (parsed.name() != null && !parsed.name().equals(name)) {
-            throw new IllegalArgumentException("name 声明（" + parsed.name() + "）与文件名不一致；文件名是真源名");
-        }
-        if (parsed.body().isEmpty()) {
-            throw new IllegalArgumentException("正文为空：代理定义只有 frontmatter，没有角色提示词");
-        }
-        if (parsed.body().lines().count() > MAX_PROMPT_LINES) {
-            throw new IllegalArgumentException("角色提示词超过 " + MAX_PROMPT_LINES + " 行上限");
-        }
+        Checks.isTrue(!(parsed.name() != null && !parsed.name().equals(name)),
+            () -> new IllegalArgumentException("name 声明（" + parsed.name() + "）与文件名不一致；文件名是真源名"));
+        Checks.isTrue(!(parsed.body().isEmpty()),
+            () -> new IllegalArgumentException("正文为空：代理定义只有 frontmatter，没有角色提示词"));
+        Checks.isTrue(!(parsed.body().lines().count() > MAX_PROMPT_LINES),
+            () -> new IllegalArgumentException("角色提示词超过 " + MAX_PROMPT_LINES + " 行上限"));
         return new AgentProfile(name, parsed.description(), parsed.tools(), parsed.files(), parsed.denyFiles(),
             parsed.commands(), parsed.denyCommands(), parsed.writable(), parsed.body(), parsed.model(),
             parsed.isolation(), parsed.maxSteps());

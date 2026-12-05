@@ -290,7 +290,7 @@ public class SessionController {
 
     @DeleteMapping("/{id}")
     public ResponseEntity<Void> delete(@PathVariable String id) {
-        Checks.that(cleanup.delete(id), () -> SessionLookup.notFound(id));
+        Checks.isTrue(cleanup.delete(id), () -> SessionLookup.notFound(id));
         return ResponseEntity.noContent().build();
     }
 
@@ -382,9 +382,7 @@ public class SessionController {
             return claimed.get();
         }
         Optional<RunStarter.WorkspaceConflict> conflict = runStarter.workspaceWriteConflict(sessionId);
-        if (conflict.isPresent()) {
-            throw new WorkspaceBusyException(conflict.get());
-        }
+        Checks.isTrue(!(conflict.isPresent()), () -> new WorkspaceBusyException(conflict.get()));
         throw new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行");
     }
 
@@ -613,13 +611,10 @@ public class SessionController {
                 .body(new MessageResponse(id, isolatedRun, created.path(), created.worktreeBranch()));
         }
         if ("coordinate".equals(policy)) {
-            if (conflict.operation()) {
-                throw new WorkspaceBusyException(conflict);
-            }
+            Checks.isTrue(!(conflict.operation()), () -> new WorkspaceBusyException(conflict));
             String collabRun = runStarter.claimRun(id, mode, true).orElse(null);
-            if (collabRun == null) {
-                throw new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict));
-            }
+            Checks.isTrue(!(collabRun == null),
+                () -> new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict)));
             RunSubmissionService.start(sessions, runStarter, id, collabRun, prepared.content(),
                 new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode,
                     true));

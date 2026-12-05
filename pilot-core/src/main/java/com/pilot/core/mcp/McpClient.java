@@ -121,7 +121,7 @@ final class McpClient implements AutoCloseable {
     }
 
     void start(Duration timeout) {
-        Checks.rejectIf(closed.get() || process != null || httpTransport != null,
+        Checks.isTrue(!(closed.get() || process != null || httpTransport != null),
             () -> new McpException("MCP 客户端不能重复启动"));
         long deadline = deadline(timeout);
         if (config.isRemote()) {
@@ -198,9 +198,9 @@ final class McpClient implements AutoCloseable {
             }
             JsonNode result = request("tools/list", params, remainingDuration(deadline));
             bytes += mapper.writeValueAsBytes(result).length;
-            Checks.that(bytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 工具发现累计数据超过大小上限，未缓存不完整列表"));
+            Checks.isTrue(bytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 工具发现累计数据超过大小上限，未缓存不完整列表"));
             for (JsonNode item : result.path("tools")) {
-                Checks.that(all.size() < 1000, () -> new McpException("MCP 工具数量超过上限（1000），未缓存不完整列表"));
+                Checks.isTrue(all.size() < 1000, () -> new McpException("MCP 工具数量超过上限（1000），未缓存不完整列表"));
                 String toolName = item.path("name").asString("");
                 if (toolName.isBlank()) {
                     continue;
@@ -213,12 +213,12 @@ final class McpClient implements AutoCloseable {
             if (cursor.isBlank()) {
                 List<McpToolInfo> discovered = List.copyOf(all);
                 synchronized (toolsRevision) {
-                    Checks.that(toolsRevision.get() == revision, () -> new McpException("MCP 工具列表在发现期间已变化，请重新查询"));
+                    Checks.isTrue(toolsRevision.get() == revision, () -> new McpException("MCP 工具列表在发现期间已变化，请重新查询"));
                     tools = discovered;
                 }
                 return discovered;
             }
-            Checks.that(cursors.add(cursor), () -> new McpException("MCP 工具分页游标重复，未缓存不完整列表"));
+            Checks.isTrue(cursors.add(cursor), () -> new McpException("MCP 工具分页游标重复，未缓存不完整列表"));
         }
         throw new McpException("MCP 工具分页超过上限，未缓存不完整列表");
     }
@@ -270,7 +270,7 @@ final class McpClient implements AutoCloseable {
             }
             JsonNode result = request(method, params, remainingDuration(deadline));
             bytes += mapper.writeValueAsBytes(result).length;
-            Checks.that(bytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP " + method + " 累计数据超过大小上限"));
+            Checks.isTrue(bytes <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP " + method + " 累计数据超过大小上限"));
             for (JsonNode item : result.path(arrayField)) {
                 if (items.size() >= 1000) {
                     return List.copyOf(items);
@@ -281,7 +281,7 @@ final class McpClient implements AutoCloseable {
             if (cursor.isBlank()) {
                 return List.copyOf(items);
             }
-            Checks.that(cursors.add(cursor), () -> new McpException("MCP " + method + " 分页游标重复"));
+            Checks.isTrue(cursors.add(cursor), () -> new McpException("MCP " + method + " 分页游标重复"));
         }
         return List.copyOf(items);
     }
@@ -304,7 +304,7 @@ final class McpClient implements AutoCloseable {
 
     private JsonNode request(String method, Map<String, Object> params, Duration timeout) {
         long deadline = deadline(timeout);
-        Checks.that(slots.tryAcquire(), () -> new McpException("MCP 并发请求已达上限，尚未发送本次请求"));
+        Checks.isTrue(slots.tryAcquire(), () -> new McpException("MCP 并发请求已达上限，尚未发送本次请求"));
         long id = ids.getAndIncrement();
         McpHttpTransport remote = httpTransport;
         if (remote != null) {
@@ -332,7 +332,7 @@ final class McpClient implements AutoCloseable {
             JsonNode reply = future.get(remaining(deadline), TimeUnit.NANOSECONDS);
             consecutiveReadTimeouts.set(0);
             JsonNode error = reply.path("error");
-            Checks.rejectIf(!error.isMissingNode() && !error.isNull(),
+            Checks.isTrue(!(!error.isMissingNode() && !error.isNull()),
                 () -> new McpException(error.path("message").asString("MCP 服务器返回错误")
                     + (error.has("code") ? "（code " + error.path("code").asInt() + "）" : "")));
             return reply.path("result");
@@ -397,14 +397,14 @@ final class McpClient implements AutoCloseable {
             }
         });
         try {
-            Checks.that(running(), () -> new McpException("MCP 服务器 " + name + " 未运行"));
+            Checks.isTrue(running(), () -> new McpException("MCP 服务器 " + name + " 未运行"));
             writer.execute(() -> {
                 if (written.isDone() || closed.get()) {
                     return;
                 }
                 try {
                     byte[] line = (mapper.writeValueAsString(message) + "\n").getBytes(StandardCharsets.UTF_8);
-                    Checks.that(line.length <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 请求超过大小上限，尚未发送"));
+                    Checks.isTrue(line.length <= McpJson.MAX_FRAME_BYTES, () -> new McpException("MCP 请求超过大小上限，尚未发送"));
                     // 先标为可能发送，再检查关闭；否则关闭方可能误判未发送，而写线程随后继续写入。
                     dispatched.set(true);
                     if (written.isDone() || closed.get() || System.nanoTime() >= deadline) {
@@ -455,10 +455,11 @@ final class McpClient implements AutoCloseable {
                 } else if (!hasMethod && node.has("id")) {
                     CompletableFuture<JsonNode> future = pending.get(node.path("id").asLong(-1));
                     if (future != null) {
-                        Checks.rejectIf(
-                            !"2.0".equals(node.path("jsonrpc").asString("")) || node.has("result") == node.has("error")
+                        Checks.isTrue(
+                            !(!"2.0".equals(node.path("jsonrpc").asString(""))
+                                || node.has("result") == node.has("error")
                                 || node.has("result") && !node.path("result").isObject()
-                                || node.has("error") && !node.path("error").isObject(),
+                                || node.has("error") && !node.path("error").isObject()),
                             () -> new McpException("MCP 响应结构无效，不能确认调用结果"));
                         future.complete(node);
                     }

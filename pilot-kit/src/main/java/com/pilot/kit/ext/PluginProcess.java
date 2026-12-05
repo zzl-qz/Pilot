@@ -73,7 +73,8 @@ public final class PluginProcess implements AutoCloseable {
 
     /** 发送 JSON-RPC 2.0 请求并在指定超时内等待响应。 */
     public RpcResponse call(String method, Map<String, Object> params, Duration timeout) {
-        Checks.state(!closed && process.isAlive(), () -> "插件 " + pluginId + " 进程未运行" + stderrSummary());
+        Checks.isTrue(!closed && process.isAlive(),
+            () -> new IllegalStateException("插件 " + pluginId + " 进程未运行" + stderrSummary()));
         String id = String.valueOf(seq.getAndIncrement());
         CompletableFuture<RpcResponse> future = new CompletableFuture<>();
         pending.put(id, future);
@@ -130,9 +131,8 @@ public final class PluginProcess implements AutoCloseable {
                 return sb.toString();
             }
             if (ch != '\r') {
-                if (sb.length() >= MAX_LINE_CHARS) {
-                    throw new IOException("单帧超过 " + MAX_LINE_CHARS + " 字符上限");
-                }
+                Checks.isTrue(!(sb.length() >= MAX_LINE_CHARS),
+                    () -> new IOException("单帧超过 " + MAX_LINE_CHARS + " 字符上限"));
                 sb.append((char)ch);
             }
         }

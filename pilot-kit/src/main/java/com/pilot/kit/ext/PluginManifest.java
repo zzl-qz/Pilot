@@ -31,13 +31,16 @@ public record PluginManifest(String id, String version, List<String> command, Li
         permissions = Copies.list(permissions);
         env = Copies.map(env);
         timeoutSeconds = timeoutSeconds <= 0 ? DEFAULT_TIMEOUT_SECONDS : Math.min(MAX_TIMEOUT_SECONDS, timeoutSeconds);
-        Checks.arg(VALID_ID.matcher(id).matches(), "插件 id 非法（仅允许小写字母、数字、点、短横线、下划线）：" + id);
-        Checks.arg(!command.isEmpty() && !command.getFirst().isBlank(), "插件 " + id + " 必须提供非空启动命令 command");
+        String idForMessage = id;
+        Checks.isTrue(VALID_ID.matcher(id).matches(),
+            () -> new IllegalArgumentException("插件 id 非法（仅允许小写字母、数字、点、短横线、下划线）：" + idForMessage));
+        Checks.isTrue(!command.isEmpty() && !command.getFirst().isBlank(),
+            () -> new IllegalArgumentException("插件 " + idForMessage + " 必须提供非空启动命令 command"));
     }
 
     /** 从插件目录中的 {@code manifest.json} 加载清单，并把 {@code ${pluginDir}} 占位符替换为真实目录路径。 */
     public static PluginManifest load(ObjectMapper mapper, Path manifestPath) throws IOException {
-        Checks.that(Files.isRegularFile(manifestPath), () -> new IOException("插件清单不存在：" + manifestPath));
+        Checks.isTrue(Files.isRegularFile(manifestPath), () -> new IOException("插件清单不存在：" + manifestPath));
         Path pluginDir = manifestPath.toAbsolutePath().normalize().getParent();
         PluginManifest raw = mapper.readValue(Files.readString(manifestPath), PluginManifest.class);
         List<String> resolvedCmd = new ArrayList<>(raw.command().size());

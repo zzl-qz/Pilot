@@ -6,6 +6,8 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 项目：对话的上级容器，绑定一个或多个本地文件夹。
  *
@@ -23,12 +25,8 @@ public record Project(String id, String name, List<String> folders, String baseC
     }
 
     public Project {
-        if (id == null || id.isBlank()) {
-            throw new IllegalArgumentException("id must not be blank");
-        }
-        if (name == null || name.isBlank()) {
-            throw new IllegalArgumentException("name must not be blank");
-        }
+        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isTrue(!(name == null || name.isBlank()), () -> new IllegalArgumentException("name must not be blank"));
         Objects.requireNonNull(createdAt, "createdAt must not be null");
         Objects.requireNonNull(updatedAt, "updatedAt must not be null");
         name = name.strip();

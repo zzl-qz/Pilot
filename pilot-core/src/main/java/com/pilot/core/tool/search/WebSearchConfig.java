@@ -9,6 +9,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 联网搜索运行时配置。
  *
@@ -47,9 +49,7 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         apiEndpoint = apiEndpoint == null ? null : stripTrailingSlash(apiEndpoint);
         searxngEndpoint = searxngEndpoint == null ? DEFAULT_ENDPOINT : stripTrailingSlash(searxngEndpoint);
         timeout = Objects.requireNonNull(timeout == null ? DEFAULT_TIMEOUT : timeout);
-        if (timeout.isZero() || timeout.isNegative()) {
-            throw new IllegalArgumentException("搜索请求超时必须为正数");
-        }
+        Checks.isTrue(!(timeout.isZero() || timeout.isNegative()), () -> new IllegalArgumentException("搜索请求超时必须为正数"));
         Map<WebSearchProvider, String> cleanedKeys = new EnumMap<>(WebSearchProvider.class);
         if (providerKeys != null) {
             for (Map.Entry<WebSearchProvider, String> entry : providerKeys.entrySet()) {

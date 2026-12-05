@@ -18,21 +18,24 @@ public final class PublicHttpUrls {
      * 离线安全的静态校验：检查协议、端口、主机名及字面量 IP（不触发 DNS 查询）。
      */
     public static void validateStatic(URI uri) throws IOException {
-        Checks.that(uri != null, () -> new IOException("URL 不能为空"));
+        Checks.isTrue(uri != null, () -> new IOException("URL 不能为空"));
         String scheme = uri.getScheme();
-        Checks.that("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme),
+        Checks.isTrue("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme),
             () -> new IOException("仅允许 HTTP(S)"));
-        Checks.rejectIf(
-            uri.getRawUserInfo() != null || uri.getHost() == null || uri.getPort() == 0 || uri.getPort() > 65535,
+        Checks.isTrue(
+            !(uri.getRawUserInfo() != null || uri.getHost() == null || uri.getPort() == 0 || uri.getPort() > 65535),
             () -> new IOException("URL 格式不允许"));
         String host = stripBrackets(uri.getHost()).toLowerCase(Locale.ROOT);
         while (host.endsWith(".")) {
             host = host.substring(0, host.length() - 1);
         }
-        Checks.rejectIf(host.isEmpty(), () -> new IOException("URL 缺少主机名"));
-        Checks.rejectIf(host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local")
-            || host.endsWith(".internal") || host.equals("metadata.goog"), () -> new IOException("禁止访问本机或内网地址"));
-        Checks.rejectIf(isObfuscatedIpv4(host), () -> new IOException("禁止使用混淆数字 IP 地址"));
+        Checks.isTrue(!(host.isEmpty()), () -> new IOException("URL 缺少主机名"));
+        Checks
+            .isTrue(
+                !(host.equals("localhost") || host.endsWith(".localhost") || host.endsWith(".local")
+                    || host.endsWith(".internal") || host.equals("metadata.goog")),
+                () -> new IOException("禁止访问本机或内网地址"));
+        Checks.isTrue(!(isObfuscatedIpv4(host)), () -> new IOException("禁止使用混淆数字 IP 地址"));
         if (isIpLiteral(host)) {
             validateAddress(InetAddress.getByName(host));
         }
@@ -50,8 +53,11 @@ public final class PublicHttpUrls {
     }
 
     public static void validateAddress(InetAddress address) throws IOException {
-        Checks.rejectIf(address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
-            || address.isSiteLocalAddress() || address.isMulticastAddress(), () -> new IOException("禁止访问本机或内网地址"));
+        Checks
+            .isTrue(
+                !(address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
+                    || address.isSiteLocalAddress() || address.isMulticastAddress()),
+                () -> new IOException("禁止访问本机或内网地址"));
         byte[] bytes = address.getAddress();
         if (bytes.length == 4) {
             validateIpv4(bytes);
@@ -66,16 +72,16 @@ public final class PublicHttpUrls {
         int first = bytes[0] & 0xFF;
         int second = bytes[1] & 0xFF;
         int third = bytes[2] & 0xFF;
-        Checks.rejectIf(first == 0 || first == 10 || first == 127 || first >= 224,
+        Checks.isTrue(!(first == 0 || first == 10 || first == 127 || first >= 224),
             () -> new IOException("禁止访问本机或保留地址"));
-        Checks.rejectIf(first == 100 && (second & 0xC0) == 64, () -> new IOException("禁止访问保留或运营商内网地址"));
-        Checks.rejectIf(first == 169 && second == 254, () -> new IOException("禁止访问链路本地或云元数据地址"));
-        Checks.rejectIf(first == 172 && (second & 0xF0) == 16, () -> new IOException("禁止访问内网地址"));
-        Checks.rejectIf(first == 192 && second == 168, () -> new IOException("禁止访问内网地址"));
-        Checks.rejectIf(first == 198 && (second & 0xFE) == 18, () -> new IOException("禁止访问基准测试保留网段地址"));
-        Checks.rejectIf(
-            (first == 192 && second == 0 && (third == 0 || third == 2))
-                || (first == 198 && second == 51 && third == 100) || (first == 203 && second == 0 && third == 113),
+        Checks.isTrue(!(first == 100 && (second & 0xC0) == 64), () -> new IOException("禁止访问保留或运营商内网地址"));
+        Checks.isTrue(!(first == 169 && second == 254), () -> new IOException("禁止访问链路本地或云元数据地址"));
+        Checks.isTrue(!(first == 172 && (second & 0xF0) == 16), () -> new IOException("禁止访问内网地址"));
+        Checks.isTrue(!(first == 192 && second == 168), () -> new IOException("禁止访问内网地址"));
+        Checks.isTrue(!(first == 198 && (second & 0xFE) == 18), () -> new IOException("禁止访问基准测试保留网段地址"));
+        Checks.isTrue(
+            !((first == 192 && second == 0 && (third == 0 || third == 2))
+                || (first == 198 && second == 51 && third == 100) || (first == 203 && second == 0 && third == 113)),
             () -> new IOException("禁止访问保留网段地址"));
     }
 
@@ -83,14 +89,14 @@ public final class PublicHttpUrls {
         int b0 = bytes[0] & 0xFF;
         int b1 = bytes[1] & 0xFF;
         // IPv6 ULA fc00::/7
-        Checks.rejectIf((b0 & 0xFE) == 0xFC, () -> new IOException("禁止访问 IPv6 ULA 内网地址"));
+        Checks.isTrue(!((b0 & 0xFE) == 0xFC), () -> new IOException("禁止访问 IPv6 ULA 内网地址"));
         // IPv6 link-local fe80::/10
-        Checks.rejectIf(b0 == 0xFE && (b1 & 0xC0) == 0x80, () -> new IOException("禁止访问 IPv6 链路本地地址"));
+        Checks.isTrue(!(b0 == 0xFE && (b1 & 0xC0) == 0x80), () -> new IOException("禁止访问 IPv6 链路本地地址"));
         // NAT64 64:ff9b::/96 & 64:ff9b:1::/48
-        Checks.rejectIf(b0 == 0x00 && b1 == 0x64 && (bytes[2] & 0xFF) == 0xFF && (bytes[3] & 0xFF) == 0x9B,
+        Checks.isTrue(!(b0 == 0x00 && b1 == 0x64 && (bytes[2] & 0xFF) == 0xFF && (bytes[3] & 0xFF) == 0x9B),
             () -> new IOException("禁止访问 NAT64 保留地址"));
         // Discard 100::/64
-        Checks.rejectIf(b0 == 0x01 && b1 == 0x00 && allZero(bytes, 2, 8), () -> new IOException("禁止访问 IPv6 保留地址"));
+        Checks.isTrue(!(b0 == 0x01 && b1 == 0x00 && allZero(bytes, 2, 8)), () -> new IOException("禁止访问 IPv6 保留地址"));
         // IPv4-mapped IPv6 ::ffff:a.b.c.d
         if (allZero(bytes, 0, 10) && (bytes[10] & 0xFF) == 0xFF && (bytes[11] & 0xFF) == 0xFF) {
             validateIpv4(new byte[] {bytes[12], bytes[13], bytes[14], bytes[15]});

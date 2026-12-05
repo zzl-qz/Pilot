@@ -54,10 +54,10 @@ public record RunCheckpoint(String runId, String sessionId, String phase, int st
     public static final Duration DEFAULT_LEASE = Duration.ofSeconds(DEFAULT_LEASE_SECONDS);
 
     public RunCheckpoint {
-        runId = Checks.notBlank(runId, "runId must not be blank");
-        sessionId = Checks.notBlank(sessionId, "sessionId must not be blank");
+        runId = Checks.isNotBlank(runId, () -> new IllegalArgumentException("runId must not be blank"));
+        sessionId = Checks.isNotBlank(sessionId, () -> new IllegalArgumentException("sessionId must not be blank"));
         phase = Copies.trimmedOr(phase, PHASE_STARTING);
-        Checks.arg(step >= 0, "step must be >= 0");
+        Checks.isTrue(step >= 0, () -> new IllegalArgumentException("step must be >= 0"));
         lastToolCallId = blankToNull(lastToolCallId);
         lastSuccessfulStep = blankToNull(lastSuccessfulStep);
         nextAction = blankToNull(nextAction);

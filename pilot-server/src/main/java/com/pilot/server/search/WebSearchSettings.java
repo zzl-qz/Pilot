@@ -20,6 +20,7 @@ import org.springframework.stereotype.Component;
 import com.pilot.core.tool.search.WebSearchConfig;
 import com.pilot.core.tool.search.WebSearchProvider;
 import com.pilot.core.util.SecretScrubber;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.store.SettingsStore;
 
@@ -164,9 +165,7 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
     }
 
     public synchronized Snapshot update(UpdateCommand command) {
-        if (command == null) {
-            throw new IllegalArgumentException("请求体不能为空");
-        }
+        Checks.isTrue(!(command == null), () -> new IllegalArgumentException("请求体不能为空"));
         Snapshot before = current;
         Map<String, String> writes = new LinkedHashMap<>();
 

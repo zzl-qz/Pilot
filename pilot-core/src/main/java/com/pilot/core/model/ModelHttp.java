@@ -46,6 +46,7 @@ import com.pilot.core.model.diagnostics.ModelRequestDumper;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.provider.SseReader;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -78,9 +79,7 @@ final class ModelHttp {
     }
 
     static URI nativeEndpoint(URI endpoint, String suffix, boolean preserveExplicitPath) {
-        if (endpoint == null) {
-            throw new IllegalArgumentException("model endpoint must not be null");
-        }
+        Checks.isTrue(!(endpoint == null), () -> new IllegalArgumentException("model endpoint must not be null"));
         String[] split = splitQuery(endpoint);
         String base = split[0];
         String query = split[1];
@@ -150,9 +149,8 @@ final class ModelHttp {
     static void throwNativeHttpError(int statusCode, HttpHeaders headers, String rawBody) {
         String fullBody = rawBody == null ? "" : rawBody;
         String detail = snippet(fullBody);
-        if (NativeToolRejectedException.rejected(statusCode, fullBody)) {
-            throw new NativeToolRejectedException("服务端未接受原生工具或协议", statusCode == 404 || statusCode == 405);
-        }
+        Checks.isTrue(!(NativeToolRejectedException.rejected(statusCode, fullBody)),
+            () -> new NativeToolRejectedException("服务端未接受原生工具或协议", statusCode == 404 || statusCode == 405));
         throw ModelClientException.httpError(ModelFailureSignals.statusKind(statusCode, fullBody), statusCode,
             retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + "：" + detail);
     }
@@ -190,10 +188,9 @@ final class ModelHttp {
         }
         try {
             JsonNode parsed = mapper.readTree(raw);
-            if (parsed == null || !parsed.isObject()) {
-                throw new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
-                    "工具调用参数必须为 JSON 对象：" + snippet(raw));
-            }
+            Checks.isTrue(!(parsed == null || !parsed.isObject()),
+                () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
+                    "工具调用参数必须为 JSON 对象：" + snippet(raw)));
             return toObjectMap(mapper, parsed);
         } catch (ModelClientException e) {
             throw e;

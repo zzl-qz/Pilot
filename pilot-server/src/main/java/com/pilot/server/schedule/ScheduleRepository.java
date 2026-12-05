@@ -8,6 +8,7 @@ import java.util.Optional;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.util.Checks;
 import com.pilot.server.store.SqliteStore;
 
 import tools.jackson.databind.ObjectMapper;
@@ -43,9 +44,7 @@ public class ScheduleRepository {
 
     public synchronized void insert(ScheduledTask task) {
         if (store == null) {
-            if (memory.putIfAbsent(task.id(), task) != null) {
-                throw new IllegalStateException("计划已存在");
-            }
+            Checks.isTrue(!(memory.putIfAbsent(task.id(), task) != null), () -> new IllegalStateException("计划已存在"));
             return;
         }
         store.update("INSERT INTO scheduled_tasks(id, version, payload) VALUES (?, ?, ?)", s -> {
@@ -56,9 +55,7 @@ public class ScheduleRepository {
     }
 
     public synchronized boolean replace(ScheduledTask old, ScheduledTask next) {
-        if (next.version() != old.version() + 1) {
-            throw new IllegalArgumentException("计划版本必须递增");
-        }
+        Checks.isTrue(!(next.version() != old.version() + 1), () -> new IllegalArgumentException("计划版本必须递增"));
         if (store == null) {
             return memory.replace(old.id(), old, next);
         }

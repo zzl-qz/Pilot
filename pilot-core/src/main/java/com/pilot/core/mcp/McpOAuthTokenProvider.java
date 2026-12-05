@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.Objects;
 
 import com.pilot.core.http.BoundedHttp;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -50,9 +51,7 @@ final class McpOAuthTokenProvider {
             return cachedToken;
         }
         String invalid = McpServerConfig.validateRemoteUrl(config.tokenUrl());
-        if (invalid != null) {
-            throw new McpException("MCP OAuth tokenUrl 无效：" + invalid);
-        }
+        Checks.isTrue(!(invalid != null), () -> new McpException("MCP OAuth tokenUrl 无效：" + invalid));
         StringBuilder form = new StringBuilder("grant_type=client_credentials");
         form.append("&client_id=").append(encode(config.clientId()));
         if (!config.clientSecret().isEmpty()) {
@@ -67,14 +66,10 @@ final class McpOAuthTokenProvider {
         try (BoundedHttp.Exchange exchange = BoundedHttp.open(http, req, TOKEN_TIMEOUT, 64 * 1024)) {
             int code = exchange.statusCode();
             byte[] body = exchange.body().readAllBytes();
-            if (code < 200 || code >= 300) {
-                throw new McpException("MCP OAuth 令牌请求失败（HTTP " + code + "）");
-            }
+            Checks.isTrue(!(code < 200 || code >= 300), () -> new McpException("MCP OAuth 令牌请求失败（HTTP " + code + "）"));
             JsonNode json = mapper.readTree(body);
             String token = json.path("access_token").asString("").strip();
-            if (token.isEmpty()) {
-                throw new McpException("MCP OAuth 响应缺少 access_token");
-            }
+            Checks.isTrue(!(token.isEmpty()), () -> new McpException("MCP OAuth 响应缺少 access_token"));
             long expiresIn = Math.max(60L, json.path("expires_in").asLong(3600L));
             cachedToken = token;
             expiresAt = now.plusSeconds(expiresIn);

@@ -555,7 +555,7 @@ public class RunSnapshotService
             return CommandChangeTracker.Handle.none();
         }
         Path requested = workspace.toAbsolutePath().normalize();
-        Checks.state(sameWorkspace(requested, context.workspace), "命令工作区与当前运行快照不一致");
+        Checks.isTrue(sameWorkspace(requested, context.workspace), () -> new IllegalStateException("命令工作区与当前运行快照不一致"));
         // Keep the lexical root captured by bind(). Snapshot entries may already use that spelling
         // (for example /var on macOS), even when PathValidator resolved the same directory as /private/var.
         Path normalized = context.workspace;
@@ -678,7 +678,7 @@ public class RunSnapshotService
                 byte[] content = null;
                 if (before != null && before.backedUp()) {
                     Path backup = directory.resolve("files").resolve(name).normalize();
-                    Checks.that(
+                    Checks.isTrue(
                         backup.startsWith(directory.resolve("files").normalize()) && Files.isRegularFile(backup),
                         () -> new IOException("命令基线备份缺失: " + name));
                     content = Files.readAllBytes(backup);
@@ -822,9 +822,8 @@ public class RunSnapshotService
                     return FileVisitResult.CONTINUE;
                 }
                 count[0]++;
-                if (count[0] > MAX_COMMAND_FILES) {
-                    throw new IOException("工作区可跟踪文件超过上限 " + MAX_COMMAND_FILES);
-                }
+                Checks.isTrue(!(count[0] > MAX_COMMAND_FILES),
+                    () -> new IOException("工作区可跟踪文件超过上限 " + MAX_COMMAND_FILES));
                 String relative = workspace.relativize(file).toString().replace('\\', '/');
                 if (!degraded[0] && backupRoot != null && ((count[0] - 1) & 0x1F) == 0
                     && System.nanoTime() - deadlineNanos >= 0) {
@@ -839,9 +838,8 @@ public class RunSnapshotService
                     return FileVisitResult.CONTINUE;
                 }
                 Path target = backupRoot == null ? null : backupRoot.resolve(relative).normalize();
-                if (target != null && !target.startsWith(backupRoot.normalize())) {
-                    throw new IOException("非法命令基线路径");
-                }
+                Checks.isTrue(!(target != null && !target.startsWith(backupRoot.normalize())),
+                    () -> new IOException("非法命令基线路径"));
                 try {
                     files.put(relative, recordCommandFile(file, attributes, target, backedUpBytes));
                 } catch (IOException e) {
@@ -891,7 +889,8 @@ public class RunSnapshotService
     }
 
     private Path commandTrackingDirectory(String runId, String id) {
-        Checks.arg(id != null && id.matches("command_[A-Za-z0-9-]{1,160}"), "非法命令基线标识符");
+        Checks.isTrue(id != null && id.matches("command_[A-Za-z0-9-]{1,160}"),
+            () -> new IllegalArgumentException("非法命令基线标识符"));
         return root.resolve(sanitize(runId)).resolve("commands").resolve(id).normalize();
     }
 
@@ -918,21 +917,23 @@ public class RunSnapshotService
      */
     public synchronized String originalText(String relativePath) {
         Context context = current.get();
-        Checks.state(context != null && relativePath != null && !relativePath.isBlank(), "当前运行没有可用的写前快照");
+        Checks.isTrue(context != null && relativePath != null && !relativePath.isBlank(),
+            () -> new IllegalStateException("当前运行没有可用的写前快照"));
         String key = relativePath.replace('\\', '/');
         SnapshotEntry entry =
-            Checks.notNull(findEntry(context, key), () -> new IllegalStateException("缺少写前快照: " + key));
+            Checks.isNotNull(findEntry(context, key), () -> new IllegalStateException("缺少写前快照: " + key));
         if (!entry.existed()) {
             return null;
         }
         Path filesDir = context.directory().resolve("files").toAbsolutePath().normalize();
         Path backup = storagePath(filesDir, entry);
-        Checks.state(!backup.equals(filesDir) && backup.startsWith(filesDir) && Files.isRegularFile(backup),
-            () -> "写前快照不可读: " + key);
+        Checks.isTrue(!backup.equals(filesDir) && backup.startsWith(filesDir) && Files.isRegularFile(backup),
+            () -> new IllegalStateException("写前快照不可读: " + key));
         try {
-            Checks.state(Files.size(backup) <= MAX_SNAPSHOT_BYTES, () -> "写前快照超过文本检查上限: " + key);
+            Checks.isTrue(Files.size(backup) <= MAX_SNAPSHOT_BYTES,
+                () -> new IllegalStateException("写前快照超过文本检查上限: " + key));
             byte[] bytes = Files.readAllBytes(backup);
-            Checks.state(!Texts.isBinary(bytes), () -> "写前快照不是文本: " + key);
+            Checks.isTrue(!Texts.isBinary(bytes), () -> new IllegalStateException("写前快照不是文本: " + key));
             return new String(bytes, StandardCharsets.UTF_8);
         } catch (IOException e) {
             throw new UncheckedIOException("读取写前快照失败: " + key, e);
@@ -946,7 +947,7 @@ public class RunSnapshotService
             return;
         }
         Path absolute = file.toAbsolutePath().normalize();
-        ResolvedTarget resolved = Checks.notNull(resolveTarget(context, absolute),
+        ResolvedTarget resolved = Checks.isNotNull(resolveTarget(context, absolute),
             () -> new IllegalStateException("拒绝快照工作区之外的路径: " + absolute));
         String key = resolved.key;
         if (!context.recorded.add(key)) {
@@ -978,7 +979,8 @@ public class RunSnapshotService
                 } else {
                     Path filesDir = context.directory().resolve("files").toAbsolutePath().normalize();
                     Path target = storagePath(filesDir, entry);
-                    Checks.state(!target.equals(filesDir) && target.startsWith(filesDir), () -> "非法快照备份路径: " + key);
+                    Checks.isTrue(!target.equals(filesDir) && target.startsWith(filesDir),
+                        () -> new IllegalStateException("非法快照备份路径: " + key));
                     Files.createDirectories(target.getParent());
                     Files.copy(absolute, target, StandardCopyOption.REPLACE_EXISTING);
                 }
@@ -1040,7 +1042,7 @@ public class RunSnapshotService
             return;
         }
         Path absolute = file.toAbsolutePath().normalize();
-        ResolvedTarget resolved = Checks.notNull(resolveTarget(context, absolute),
+        ResolvedTarget resolved = Checks.isNotNull(resolveTarget(context, absolute),
             () -> new IllegalStateException("拒绝记录工作区之外的命令变更: " + absolute));
         String key = resolved.key;
         try {
@@ -1070,7 +1072,8 @@ public class RunSnapshotService
             if (existed && content != null) {
                 Path filesDir = context.directory().resolve("files").toAbsolutePath().normalize();
                 Path target = storagePath(filesDir, entry);
-                Checks.state(!target.equals(filesDir) && target.startsWith(filesDir), () -> "非法命令快照路径: " + key);
+                Checks.isTrue(!target.equals(filesDir) && target.startsWith(filesDir),
+                    () -> new IllegalStateException("非法命令快照路径: " + key));
                 Files.createDirectories(target.getParent());
                 Files.write(target, content);
             }
@@ -1216,8 +1219,9 @@ public class RunSnapshotService
      */
     public synchronized List<HistoryFileChange> historyChanges(List<String> runIds, boolean force) {
         RestorePlan plan = prepare(runIds);
-        Checks.state(plan.unavailable.isEmpty() && plan.unsafePaths.isEmpty(), "检查点文件不可用或路径不安全，无法回退，请重新预览");
-        Checks.state(force || plan.conflicts.isEmpty(), "检查点文件已变化或不可用，请重新预览");
+        Checks.isTrue(plan.unavailable.isEmpty() && plan.unsafePaths.isEmpty(),
+            () -> new IllegalStateException("检查点文件不可用或路径不安全，无法回退，请重新预览"));
+        Checks.isTrue(force || plan.conflicts.isEmpty(), () -> new IllegalStateException("检查点文件已变化或不可用，请重新预览"));
         return plan.actions.values().stream()
             .map(action -> new HistoryFileChange(action.workspace, action.target, action.previous, action.content))
             .toList();
@@ -1273,18 +1277,18 @@ public class RunSnapshotService
     public synchronized List<HistoryFileChange> undoHistoryChanges(String sessionId, String expectedToken,
         boolean force) {
         UndoRecord record = undoPoint(sessionId).orElseThrow(() -> new IllegalStateException("没有可撤销的代码回退记录"));
-        Checks.state(expectedToken == null || expectedToken.isBlank() || expectedToken.equals(record.token()),
-            "撤销点已过期，请刷新后重试");
+        Checks.isTrue(expectedToken == null || expectedToken.isBlank() || expectedToken.equals(record.token()),
+            () -> new IllegalStateException("撤销点已过期，请刷新后重试"));
         Path workspace = Path.of(record.workspace()).toAbsolutePath().normalize();
         List<HistoryFileChange> changes = new ArrayList<>(record.files().size());
         for (UndoFile file : record.files()) {
             Path entryRoot = file.root() == null ? workspace : Path.of(file.root()).toAbsolutePath().normalize();
             Path target = entryRoot.resolve(file.path()).normalize();
             try {
-                Checks.state(safePath(entryRoot, target), () -> "撤销目标路径不安全：" + file.path());
+                Checks.isTrue(safePath(entryRoot, target), () -> new IllegalStateException("撤销目标路径不安全：" + file.path()));
                 String currentHash = hashIfRegularFile(target);
-                Checks.state(force || Objects.equals(currentHash, file.afterHash()),
-                    () -> "文件 " + file.path() + " 在回退后已被再次修改，拒绝自动覆盖");
+                Checks.isTrue(force || Objects.equals(currentHash, file.afterHash()),
+                    () -> new IllegalStateException("文件 " + file.path() + " 在回退后已被再次修改，拒绝自动覆盖"));
                 byte[] currentBytes = currentHash == null ? null : Files.readAllBytes(target);
                 changes.add(new HistoryFileChange(entryRoot, target, currentBytes, file.beforeRestore()));
             } catch (IOException e) {
@@ -1368,7 +1372,7 @@ public class RunSnapshotService
     }
 
     public synchronized RollbackReport rollback(String runId) {
-        Checks.arg(meta(runId) != null, () -> "没有该运行的回滚快照: " + runId);
+        Checks.isTrue(meta(runId) != null, () -> new IllegalArgumentException("没有该运行的回滚快照: " + runId));
         return rollback(List.of(runId));
     }
 

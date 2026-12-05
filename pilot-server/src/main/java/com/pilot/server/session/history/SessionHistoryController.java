@@ -249,13 +249,13 @@ public class SessionHistoryController {
     public Map<String, Object> referencedEvent(@PathVariable String id, @PathVariable long sequence,
         @RequestParam long revision) {
         SessionLookup.require(sessions, id);
-        Checks.that(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
+        Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
         var page = sessions.replayPage(id, sequence - 1, sequence, 1);
         ApiCheck.notFoundIf(page.isEmpty() || page.getFirst().sequence() != sequence, "事件已不存在");
         var event = page.getFirst();
         ApiCheck.rejectIf(objectMapper.writeValueAsBytes(event).length > 8 * 1024 * 1024, HttpStatus.PAYLOAD_TOO_LARGE,
             "单条事件超过 8 MiB，请检查事件数据");
-        Checks.that(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
+        Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
         return Map.of("event", event, "historyRevision", revision);
     }
 
@@ -295,11 +295,14 @@ public class SessionHistoryController {
         sendControl(stream, "stream.ready", id, Map.of("historyRevision", revision));
         try {
             var handle = sessions.subscribe(id, cursor, revision,
-                envelope -> Checks.state(stream.send(envelope.type(), Long.toString(envelope.sequence()),
-                    objectMapper.writeValueAsString(envelope)), "事件流已关闭"),
-                reference -> Checks.state(sendControl(stream, "stream.event", id,
-                    Map.of("sequence", reference.sequence(), "historyRevision", revision)), "事件流已关闭"),
-                snapshot -> Checks.state(sendControl(stream, "stream.preview", id, snapshot), "事件流已关闭"),
+                envelope -> Checks.isTrue(stream.send(envelope.type(), Long.toString(envelope.sequence()),
+                    objectMapper.writeValueAsString(envelope)), () -> new IllegalStateException("事件流已关闭")),
+                reference -> Checks.isTrue(
+                    sendControl(stream, "stream.event", id,
+                        Map.of("sequence", reference.sequence(), "historyRevision", revision)),
+                    () -> new IllegalStateException("事件流已关闭")),
+                snapshot -> Checks.isTrue(sendControl(stream, "stream.preview", id, snapshot),
+                    () -> new IllegalStateException("事件流已关闭")),
                 () -> registered.thenRun(finish));
             subscription.set(handle);
             registered.complete(null);

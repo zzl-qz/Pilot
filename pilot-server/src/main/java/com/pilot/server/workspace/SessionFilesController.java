@@ -37,6 +37,7 @@ import com.pilot.core.util.FileNames;
 import com.pilot.core.util.Texts;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.api.ApiCheck;
 import com.pilot.server.api.ApiErrors;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -151,9 +152,8 @@ public class SessionFilesController {
                 }
             });
         } catch (IOException e) {
-            if (files.isEmpty()) {
-                throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取工作区文件", e);
-            }
+            Checks.isTrue(!(files.isEmpty()),
+                () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取工作区文件", e));
             truncated[0] = true;
         }
         files.sort(String.CASE_INSENSITIVE_ORDER);

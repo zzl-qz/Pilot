@@ -52,21 +52,27 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
             : HOST_DEEPSEEK.equals(host) ? PROVIDER_DEEPSEEK : HOST_ANTHROPIC.equals(host) ? PROVIDER_ANTHROPIC
                 : HOST_GEMINI.equals(host) ? PROVIDER_GEMINI : PROVIDER_GENERIC;
         String actual = provider == null || provider.equals(AUTO) ? detected : provider;
-        Checks.arg(PROVIDERS.contains(actual), "不支持的模型端点类型");
+        Checks.isTrue(PROVIDERS.contains(actual), () -> new IllegalArgumentException("不支持的模型端点类型"));
         String mode = cacheMode == null ? AUTO : cacheMode;
-        Checks.arg(Set.of(AUTO, CACHE_EXPLICIT, CACHE_NONE).contains(mode), "不支持的缓存策略");
-        Checks.arg(!mode.equals(CACHE_EXPLICIT) || actual.equals(PROVIDER_ANTHROPIC)
-            || actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE), "显式缓存需要 Anthropic 或已确认支持 Anthropic 缓存格式的兼容端点");
+        Checks.isTrue(Set.of(AUTO, CACHE_EXPLICIT, CACHE_NONE).contains(mode),
+            () -> new IllegalArgumentException("不支持的缓存策略"));
+        Checks.isTrue(
+            !mode.equals(CACHE_EXPLICIT) || actual.equals(PROVIDER_ANTHROPIC)
+                || actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE),
+            () -> new IllegalArgumentException("显式缓存需要 Anthropic 或已确认支持 Anthropic 缓存格式的兼容端点"));
         if (mode.equals(AUTO)) {
             mode = actual.equals(PROVIDER_ANTHROPIC) || actual.equals(PROVIDER_ANTHROPIC_COMPATIBLE) ? CACHE_EXPLICIT
                 : CACHE_IMPLICIT;
         }
         String lifetime = ttl == null ? "" : ttl;
-        Checks.arg(Set.of("", "5m", "1h").contains(lifetime), "显式缓存有效期只支持默认、5m 或 1h");
-        Checks.arg(lifetime.isBlank() || mode.equals(CACHE_EXPLICIT), "当前端点不支持显式缓存有效期");
+        Checks.isTrue(Set.of("", "5m", "1h").contains(lifetime),
+            () -> new IllegalArgumentException("显式缓存有效期只支持默认、5m 或 1h"));
+        Checks.isTrue(lifetime.isBlank() || mode.equals(CACHE_EXPLICIT),
+            () -> new IllegalArgumentException("当前端点不支持显式缓存有效期"));
         String compact = compactionMode == null
             ? (PROVIDER_DEEPSEEK.equals(actual) ? COMPACTION_PREFIX : COMPACTION_SHORT) : compactionMode;
-        Checks.arg(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX).contains(compact), "不支持的压缩策略");
+        Checks.isTrue(Set.of(COMPACTION_SHORT, COMPACTION_PREFIX).contains(compact),
+            () -> new IllegalArgumentException("不支持的压缩策略"));
         boolean key = actual.equals(PROVIDER_OPENAI) && model != null
             && model.matches("(?:gpt-4.*|gpt-5(?:[.-](?:[0-5](?:[.-].*)?|mini|nano|codex).*)?|o[134].*)");
         return new ModelProfile(actual, model == null ? "" : model, mode, lifetime,

@@ -23,9 +23,11 @@ public record CoordinationRequest(String id, String projectId, String fromSessio
     }
 
     public CoordinationRequest {
-        id = Checks.notBlank(id, "id must not be blank");
-        fromSessionId = Checks.notBlank(fromSessionId, "fromSessionId must not be blank");
-        toSessionId = Checks.notBlank(toSessionId, "toSessionId must not be blank");
+        id = Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
+        fromSessionId =
+            Checks.isNotBlank(fromSessionId, () -> new IllegalArgumentException("fromSessionId must not be blank"));
+        toSessionId =
+            Checks.isNotBlank(toSessionId, () -> new IllegalArgumentException("toSessionId must not be blank"));
         reason = Copies.trimmed(reason);
         taskId = Copies.trimmed(taskId);
         Objects.requireNonNull(status, "status must not be null");

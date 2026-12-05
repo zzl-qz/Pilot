@@ -3,6 +3,7 @@ package com.pilot.core.event;
 import java.util.List;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import com.pilot.kit.util.Checks;
 
 /**
  * 子代理开始工作。子代理有独立上下文，只把最终结论回传给父代理。
@@ -15,9 +16,8 @@ import com.fasterxml.jackson.annotation.JsonInclude;
 public record SubagentStarted(String agentId, String task, String name, String childSessionId, String role, String mode,
     String isolation, String worktreeBranch, Boolean background, List<String> ownedPaths) implements SessionEvent {
     public SubagentStarted {
-        if (agentId == null || agentId.isBlank()) {
-            throw new IllegalArgumentException("agentId must not be blank");
-        }
+        Checks.isTrue(!(agentId == null || agentId.isBlank()),
+            () -> new IllegalArgumentException("agentId must not be blank"));
         task = task == null ? "" : task;
         name = blankToNull(name);
         childSessionId = blankToNull(childSessionId);

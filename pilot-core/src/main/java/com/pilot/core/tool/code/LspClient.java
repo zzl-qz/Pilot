@@ -27,6 +27,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.pilot.core.exec.ProcessSupport;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -62,9 +63,8 @@ public final class LspClient implements AutoCloseable {
 
     public static LspClient startProcess(Path workspace, List<String> command, Duration timeout) throws IOException {
         Objects.requireNonNull(workspace, "workspace must not be null");
-        if (command == null || command.isEmpty()) {
-            throw new IllegalArgumentException("LSP command must not be empty");
-        }
+        Checks.isTrue(!(command == null || command.isEmpty()),
+            () -> new IllegalArgumentException("LSP command must not be empty"));
         ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
         Process process = builder.start();
         // 持续排空 stderr，防止子进程写满缓冲区卡死
@@ -212,9 +212,7 @@ public final class LspClient implements AutoCloseable {
     }
 
     JsonNode request(String method, Object params) throws IOException {
-        if (!isAlive()) {
-            throw new IOException("LSP 服务器已退出");
-        }
+        Checks.isTrue(!(!isAlive()), () -> new IOException("LSP 服务器已退出"));
         int id = idSeq.getAndIncrement();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         pending.put(id, future);
@@ -253,9 +251,7 @@ public final class LspClient implements AutoCloseable {
     }
 
     void notify(String method, Object params) throws IOException {
-        if (!isAlive()) {
-            throw new IOException("LSP 服务器已退出");
-        }
+        Checks.isTrue(!(!isAlive()), () -> new IOException("LSP 服务器已退出"));
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("jsonrpc", "2.0");
         message.put("method", method);
@@ -282,9 +278,8 @@ public final class LspClient implements AutoCloseable {
                 if (contentLength < 0) {
                     break;
                 }
-                if (contentLength > MAX_FRAME_BYTES) {
-                    throw new IOException("LSP 消息体超过上限：" + contentLength);
-                }
+                Checks.isTrue(!(contentLength > MAX_FRAME_BYTES),
+                    () -> new IOException("LSP 消息体超过上限：" + contentLength));
                 byte[] body = input.readNBytes(contentLength);
                 if (body.length < contentLength) {
                     break;

@@ -87,13 +87,15 @@ public class DocumentService {
         String now = Instant.now().toString();
         Document document = new Document(newId("doc"), sessionId, title(title), normalizeKind(kind), normalized,
             Sha256.hex(normalized), 1, createdBy == null ? "human" : createdBy, now, now);
-        Checks.state(store.put(KIND, document.id(), 0, json.writeValueAsString(document)), "文档标识冲突，请重试");
+        Checks.isTrue(store.put(KIND, document.id(), 0, json.writeValueAsString(document)),
+            () -> new IllegalStateException("文档标识冲突，请重试"));
         return document;
     }
 
     public Document update(String sessionId, String id, long version, String title, String spec, String createdBy) {
         Document current = require(sessionId, id);
-        Checks.arg(current.version() == version, () -> "文档已被其他编辑更新（当前版本 " + current.version() + "），请刷新后再保存");
+        Checks.isTrue(current.version() == version,
+            () -> new IllegalArgumentException("文档已被其他编辑更新（当前版本 " + current.version() + "），请刷新后再保存"));
         String normalized = validateSpec(spec);
         String now = Instant.now().toString();
         Version snapshot = new Version(current.version(), current.spec(), current.specHash(), current.updatedAt(),
@@ -101,7 +103,8 @@ public class DocumentService {
         store.put(VERSION_KIND, id + ":" + current.version(), 0, json.writeValueAsString(snapshot));
         Document next = new Document(id, sessionId, title(title), current.kind(), normalized, Sha256.hex(normalized),
             version + 1, createdBy == null ? "human" : createdBy, current.createdAt(), now);
-        Checks.arg(store.put(KIND, id, version, json.writeValueAsString(next)), "并发更新冲突，请刷新后再保存");
+        Checks.isTrue(store.put(KIND, id, version, json.writeValueAsString(next)),
+            () -> new IllegalArgumentException("并发更新冲突，请刷新后再保存"));
         return next;
     }
 
@@ -130,14 +133,15 @@ public class DocumentService {
     public RenderResult render(String sessionId, String id, JsonNode body) {
         Document document = require(sessionId, id);
         JsonNode formats = body == null ? null : body.path("formats");
-        Checks.arg(formats != null && formats.isArray() && !formats.isEmpty() && formats.size() <= 4,
-            "formats 须为 1–4 个导出格式");
+        Checks.isTrue(formats != null && formats.isArray() && !formats.isEmpty() && formats.size() <= 4,
+            () -> new IllegalArgumentException("formats 须为 1–4 个导出格式"));
         // 整批先校验再渲染：不能让「首项有效、后项无效」留下半批产物
         List<String> requested = new ArrayList<>();
         for (JsonNode item : formats) {
-            Checks.arg(item.isTextual() && DocumentRenderer.FORMATS.contains(item.asText()), () -> "不支持的导出格式：" + item);
+            Checks.isTrue(item.isTextual() && DocumentRenderer.FORMATS.contains(item.asText()),
+                () -> new IllegalArgumentException("不支持的导出格式：" + item));
             String format = item.asText();
-            Checks.arg(!requested.contains(format), () -> "导出格式不能重复：" + format);
+            Checks.isTrue(!requested.contains(format), () -> new IllegalArgumentException("导出格式不能重复：" + format));
             requested.add(format);
         }
         JsonNode spec;
@@ -211,18 +215,22 @@ public class DocumentService {
 
     public Download download(String sessionId, String id, String artifactId) {
         Document document = require(sessionId, id);
-        Checks.arg(SAFE_ID.matcher(artifactId).matches(), "产物标识非法");
+        Checks.isTrue(SAFE_ID.matcher(artifactId).matches(), () -> new IllegalArgumentException("产物标识非法"));
         Artifact artifact =
             store.get(ARTIFACT_KIND, artifactId).map(row -> json.readValue(row.payload(), Artifact.class))
                 .filter(item -> item.documentId().equals(id)).orElseThrow(() -> new IllegalArgumentException("产物不存在"));
-        Checks.arg(DocumentRenderer.isRenderable(artifact.filename())
-            && artifact.filename().equals(artifactId + "." + artifact.format()), "产物文件名与记录不一致");
+        Checks.isTrue(
+            DocumentRenderer.isRenderable(artifact.filename())
+                && artifact.filename().equals(artifactId + "." + artifact.format()),
+            () -> new IllegalArgumentException("产物文件名与记录不一致"));
         try {
             Path directory = validateDocumentDirectory(document, false);
             Path realDirectory = directory.toRealPath();
             Path file = directory.resolve(artifact.filename()).normalize();
-            Checks.arg(file.startsWith(directory) && !Files.isSymbolicLink(file) && Files.isRegularFile(file)
-                && file.toRealPath().startsWith(realDirectory), "产物文件已丢失，请重新导出");
+            Checks.isTrue(
+                file.startsWith(directory) && !Files.isSymbolicLink(file) && Files.isRegularFile(file)
+                    && file.toRealPath().startsWith(realDirectory),
+                () -> new IllegalArgumentException("产物文件已丢失，请重新导出"));
             return new Download(file, artifact.filename(), mediaType(artifact.format()));
         } catch (IOException e) {
             throw new IllegalArgumentException("产物文件已丢失，请重新导出", e);
@@ -235,7 +243,8 @@ public class DocumentService {
             .orElseThrow(() -> new IllegalArgumentException("成果不存在：" + productId));
         byte[] bytes = products.content(product);
         String suffix = FileNames.dotExtension(product.filename());
-        Checks.arg(DocumentRenderer.isRenderable(product.filename()), "该成果不是可导入的 Office 文件");
+        Checks.isTrue(DocumentRenderer.isRenderable(product.filename()),
+            () -> new IllegalArgumentException("该成果不是可导入的 Office 文件"));
         Path directory = dataDir.file("studio", "imports");
         Path temp = directory.resolve(".import-" + UUID.randomUUID() + suffix);
         List<String> blocks = new ArrayList<>();
@@ -293,8 +302,8 @@ public class DocumentService {
     }
 
     private void deleteRow(String kind, String id) {
-        store.get(kind, id)
-            .ifPresent(row -> Checks.state(store.delete(kind, id, row.version()), () -> "清理文档记录失败：" + kind + "/" + id));
+        store.get(kind, id).ifPresent(row -> Checks.isTrue(store.delete(kind, id, row.version()),
+            () -> new IllegalStateException("清理文档记录失败：" + kind + "/" + id)));
     }
 
     private void deleteDirectory(Path directory) {
@@ -309,11 +318,11 @@ public class DocumentService {
         }
         List<String> failures = new ArrayList<>();
         FileTrees.deleteBestEffort(directory, (path, error) -> failures.add(path + "：" + error.getMessage()));
-        Checks.state(failures.isEmpty(), () -> "清理文档导出目录失败：" + String.join("；", failures));
+        Checks.isTrue(failures.isEmpty(), () -> new IllegalStateException("清理文档导出目录失败：" + String.join("；", failures)));
     }
 
     private Document require(String sessionId, String id) {
-        Checks.arg(SAFE_ID.matcher(id).matches(), "文档标识非法");
+        Checks.isTrue(SAFE_ID.matcher(id).matches(), () -> new IllegalArgumentException("文档标识非法"));
         return store.get(KIND, id).map(this::parse).filter(doc -> doc.sessionId().equals(sessionId))
             .orElseThrow(() -> new IllegalArgumentException("文档不存在：" + id));
     }
@@ -326,7 +335,8 @@ public class DocumentService {
 
     private Path documentDir(Document document) {
         Path studio = dataDir.file("studio").toAbsolutePath().normalize();
-        Checks.arg(SAFE_ID.matcher(document.id()).matches() && document.id().startsWith("doc_"), "文档标识非法");
+        Checks.isTrue(SAFE_ID.matcher(document.id()).matches() && document.id().startsWith("doc_"),
+            () -> new IllegalArgumentException("文档标识非法"));
         return studio.resolve(document.id()).normalize();
     }
 
@@ -349,24 +359,27 @@ public class DocumentService {
 
     private void assertStudioDirectory(Path realStudio, Path directory) throws IOException {
         Path realDirectory = directory.toRealPath();
-        Checks.arg(!Files.isSymbolicLink(directory) && realDirectory.startsWith(realStudio), "文档目录越界");
+        Checks.isTrue(!Files.isSymbolicLink(directory) && realDirectory.startsWith(realStudio),
+            () -> new IllegalArgumentException("文档目录越界"));
     }
 
     private static String validateSpec(String spec) {
-        Checks.notBlank(spec, "spec 不能为空");
-        Checks.arg(spec.getBytes(StandardCharsets.UTF_8).length <= MAX_SPEC_BYTES, "spec 超过 2 MB 上限");
+        Checks.isNotBlank(spec, () -> new IllegalArgumentException("spec 不能为空"));
+        Checks.isTrue(spec.getBytes(StandardCharsets.UTF_8).length <= MAX_SPEC_BYTES,
+            () -> new IllegalArgumentException("spec 超过 2 MB 上限"));
         JsonNode node;
         try {
             node = JSON.readTree(spec);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("spec 不是合法 JSON");
         }
-        Checks.arg(node.isObject(), "spec 必须是 JSON 对象");
+        Checks.isTrue(node.isObject(), () -> new IllegalArgumentException("spec 必须是 JSON 对象"));
         return node.toString();
     }
 
     private static void validateId(String sessionId) {
-        Checks.arg(sessionId != null && sessionId.matches("^[A-Za-z0-9_-]{1,128}$"), "会话标识非法");
+        Checks.isTrue(sessionId != null && sessionId.matches("^[A-Za-z0-9_-]{1,128}$"),
+            () -> new IllegalArgumentException("会话标识非法"));
     }
 
     private static String normalizeKind(String kind) {

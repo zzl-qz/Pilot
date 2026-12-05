@@ -13,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
 
 /** 需要完整读入原文件的文本编辑工具共用的读取与编码保持策略。 */
 final class EditableText {
@@ -171,9 +172,7 @@ final class EditableText {
         if (bytes.length > MAX_BYTES) {
             throw tooLarge(largeFileSuffix);
         }
-        if (isBinary(bytes)) {
-            throw new IllegalArgumentException(binaryMessage);
-        }
+        Checks.isTrue(!(isBinary(bytes)), () -> new IllegalArgumentException(binaryMessage));
         return decode(bytes);
     }
 

@@ -17,6 +17,7 @@ import java.util.function.Function;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 
 /**
@@ -104,9 +105,8 @@ public final class LspManager implements AutoCloseable {
     }
 
     public synchronized LspClient clientFor(ServerSpec spec) throws IOException {
-        if (spec == null || spec.command().isEmpty()) {
-            throw new IOException(spec == null ? "未知语言服务器" : spec.installHint());
-        }
+        Checks.isTrue(!(spec == null || spec.command().isEmpty()),
+            () -> new IOException(spec == null ? "未知语言服务器" : spec.installHint()));
         LspClient existing = clients.get(spec.languageKey());
         if (existing != null && existing.isAlive()) {
             return existing;

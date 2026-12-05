@@ -18,6 +18,7 @@ import java.util.stream.Stream;
 
 import com.pilot.core.contract.Contracts;
 import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
 
 /**
  * 技能目录：扫描两级来源（项目级在前、用户级在后，roots 按优先级降序传入）并解析 SKILL.md。
@@ -85,9 +86,8 @@ public final class SkillCatalog {
     public static String installationName(Path directory) {
         try {
             Path file = directory.resolve("SKILL.md");
-            if (Files.size(file) > MAX_BODY_BYTES + 64 * 1024) {
-                throw new IllegalArgumentException("SKILL.md 过大");
-            }
+            Checks.isTrue(!(Files.size(file) > MAX_BODY_BYTES + 64 * 1024),
+                () -> new IllegalArgumentException("SKILL.md 过大"));
             String declared = SkillFrontmatter.parse(Files.readString(file, StandardCharsets.UTF_8)).name();
             return declared == null ? directory.getFileName().toString() : declared;
         } catch (IOException | IllegalArgumentException failure) {
@@ -320,27 +320,22 @@ public final class SkillCatalog {
      */
     public String readFile(Skill skill, String file) {
         String cleaned = file == null ? "" : file.strip().replace('\\', '/');
-        if (cleaned.isEmpty() || cleaned.startsWith("/") || cleaned.contains("../") || cleaned.equals("..")) {
-            throw new IllegalArgumentException("非法的文件路径：" + file);
-        }
+        Checks.isTrue(
+            !(cleaned.isEmpty() || cleaned.startsWith("/") || cleaned.contains("../") || cleaned.equals("..")),
+            () -> new IllegalArgumentException("非法的文件路径：" + file));
         if (skill.manifest().source() == SkillSource.BUILTIN) {
             String resource = "skills/" + skill.manifest().name() + "/" + cleaned;
             String text = readClasspathText(SkillCatalog.class.getClassLoader(), resource);
-            if (text == null) {
-                throw new IllegalArgumentException("文件不存在或无法访问：" + cleaned);
-            }
+            Checks.isTrue(!(text == null), () -> new IllegalArgumentException("文件不存在或无法访问：" + cleaned));
             return text;
         }
         Path root = skill.manifest().directory();
         Path target = root.resolve(cleaned).normalize();
-        if (!target.startsWith(root)) {
-            throw new IllegalArgumentException("文件路径越出技能目录：" + file);
-        }
+        Checks.isTrue(!(!target.startsWith(root)), () -> new IllegalArgumentException("文件路径越出技能目录：" + file));
         try {
             // 符号链接可能指向技能目录之外，与 PathValidator 同思路做 realpath 复核
-            if (!target.toRealPath().startsWith(root.toRealPath())) {
-                throw new IllegalArgumentException("文件路径越出技能目录（符号链接）：" + file);
-            }
+            Checks.isTrue(!(!target.toRealPath().startsWith(root.toRealPath())),
+                () -> new IllegalArgumentException("文件路径越出技能目录（符号链接）：" + file));
         } catch (IOException e) {
             throw new IllegalArgumentException("文件不存在或无法访问：" + file);
         }
@@ -350,9 +345,7 @@ public final class SkillCatalog {
         } catch (IOException | OutOfMemoryError e) {
             throw new IllegalArgumentException("读取文件失败：" + cleaned);
         }
-        if (Texts.isBinary(raw)) {
-            throw new IllegalArgumentException("疑似二进制文件，不进入提示词：" + cleaned);
-        }
+        Checks.isTrue(!(Texts.isBinary(raw)), () -> new IllegalArgumentException("疑似二进制文件，不进入提示词：" + cleaned));
         String text = new String(raw, StandardCharsets.UTF_8);
         List<String> lines = text.lines().toList();
         if (lines.size() > MAX_FILE_LINES || raw.length > MAX_FILE_BYTES) {

@@ -14,6 +14,7 @@ import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.loop.ExecutionPolicy;
 import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
+import com.pilot.kit.util.Checks;
 
 /**
  * 子代理工具与多智能体调度共享的事件转发、预算限流、模型路由和结论收口辅助。
@@ -85,9 +86,7 @@ final class SubagentSupport {
         }
         String name = route.strip();
         ModelClient routed = routedModels == null ? null : routedModels.apply(name);
-        if (routed == null) {
-            throw new IllegalStateException("子代理模型 " + name + " 未能创建");
-        }
+        Checks.isTrue(!(routed == null), () -> new IllegalStateException("子代理模型 " + name + " 未能创建"));
         return routed;
     }
 
@@ -95,12 +94,10 @@ final class SubagentSupport {
         AtomicInteger runRequests, int maxRequestsPerRun, String runLimitMessage, SpawnAgentTool.UsageSink usageSink) {
         AtomicInteger requests = new AtomicInteger();
         return MeteredModelClient.observeUsage(delegate, () -> {
-            if (requests.incrementAndGet() > maxRequests) {
-                throw new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, childLimitMessage);
-            }
-            if (runRequests != null && runRequests.incrementAndGet() > maxRequestsPerRun) {
-                throw new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, runLimitMessage);
-            }
+            Checks.isTrue(!(requests.incrementAndGet() > maxRequests),
+                () -> new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, childLimitMessage));
+            Checks.isTrue(!(runRequests != null && runRequests.incrementAndGet() > maxRequestsPerRun),
+                () -> new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, runLimitMessage));
             usageSink.beforeRequest();
         }, usageSink::afterRequest);
     }

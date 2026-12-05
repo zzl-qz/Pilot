@@ -9,6 +9,7 @@ import com.pilot.kit.tool.ArgsBinder;
 import com.pilot.kit.tool.ArgsBindingException;
 import com.pilot.kit.tool.ToolMeta;
 import com.pilot.kit.tool.TypedTool;
+import com.pilot.kit.util.Checks;
 
 /**
  * {@code pilot-core} 侧的类型化工具基类（P4）：桥接 {@link Tool} 与 {@link TypedTool}。
@@ -32,9 +33,8 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
 
     protected BoundTool(Class<T> argsType) {
         ToolMeta meta = getClass().getAnnotation(ToolMeta.class);
-        if (meta == null || meta.name().isBlank()) {
-            throw new IllegalStateException(getClass().getSimpleName() + " 必须标注非空 @ToolMeta(name=...)");
-        }
+        Checks.isTrue(!(meta == null || meta.name().isBlank()),
+            () -> new IllegalStateException(getClass().getSimpleName() + " 必须标注非空 @ToolMeta(name=...)"));
         this.name = meta.name();
         this.description = meta.description();
         this.readOnly = meta.readOnly() || meta.parallelSafe();

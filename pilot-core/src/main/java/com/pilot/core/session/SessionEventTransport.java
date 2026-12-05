@@ -24,6 +24,7 @@ import com.pilot.core.event.EventEnvelope;
 import com.pilot.core.event.EventType;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.session.repository.SessionRepository;
+import com.pilot.kit.util.Checks;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -68,9 +69,8 @@ final class SessionEventTransport implements AutoCloseable {
 
     void acceptPreview(String sessionId, String runId, SessionEvent event, java.time.Instant timestamp,
         LongSupplier sequenceWithoutPending, Consumer<Runnable> sessionLock) {
-        if (!(event instanceof AssistantBlockPreview blockPreview)) {
-            throw new IllegalArgumentException("preview 只接收块预览增量");
-        }
+        Checks.isTrue(event instanceof AssistantBlockPreview, () -> new IllegalArgumentException("preview 只接收块预览增量"));
+        AssistantBlockPreview blockPreview = (AssistantBlockPreview)event;
         var input = new BlockPreviewAggregator.Input(sessionId, runId, blockPreview, timestamp);
         boolean accepted = blockPreviews.accept(input, sequenceWithoutPending, this::deliverBlockPreview,
             task -> Thread.ofVirtual().name("pilot-preview-flush").start(() -> sessionLock.accept(task)));
@@ -111,9 +111,8 @@ final class SessionEventTransport implements AutoCloseable {
     Registration register(String sessionId, Consumer<EventEnvelope> listener, Consumer<EventReference> references,
         Runnable onClosed, long afterSequence, long highWater, long revision, Consumer<LiveOutput> snapshots,
         LiveOutput snapshot) {
-        if (listeners(sessionId).size() >= limits.subscribersPerSession()) {
-            throw new IllegalStateException("会话订阅数量已达上限");
-        }
+        Checks.isTrue(!(listeners(sessionId).size() >= limits.subscribersPerSession()),
+            () -> new IllegalStateException("会话订阅数量已达上限"));
         if (workers.incrementAndGet() > limits.subscribers()) {
             workers.decrementAndGet();
             throw new IllegalStateException("事件流连接数量已达上限");
@@ -238,9 +237,8 @@ final class SessionEventTransport implements AutoCloseable {
             if (snapshot != null) {
                 long blocksBytes = snapshot.blocks().stream().mapToLong(EventSize::estimate).sum();
                 snapshotBytes = 1024 + blocksBytes;
-                if (snapshotBytes > limits.queueBytes() || !reserve(snapshotBytes)) {
-                    throw new IllegalStateException("临时输出交付预算不足");
-                }
+                Checks.isTrue(!(snapshotBytes > limits.queueBytes() || !reserve(snapshotBytes)),
+                    () -> new IllegalStateException("临时输出交付预算不足"));
                 bytes = snapshotBytes;
             }
             this.afterSequence = afterSequence;

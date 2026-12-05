@@ -43,30 +43,35 @@ final class ExactEditBatch {
     }
 
     static List<Edit> parse(Map<String, Object> args) {
-        Checks.notNull(args, "缺少编辑参数");
+        Checks.isNotNull(args, () -> new IllegalArgumentException("缺少编辑参数"));
         boolean legacy = args.containsKey("old_string") || args.containsKey("new_string");
         Object batch = args.get("edits");
-        Checks.arg(batch == null || !legacy, "edits 与 old_string/new_string 不能同时提供");
+        Checks.isTrue(batch == null || !legacy,
+            () -> new IllegalArgumentException("edits 与 old_string/new_string 不能同时提供"));
         if (batch == null) {
             Object old = args.get("old_string");
             Object replacement = args.get("new_string");
-            if (!(old instanceof String text) || text.isEmpty()) {
-                throw new IllegalArgumentException("缺少参数 old_string（不能为空）或 edits");
-            }
-            if (!(replacement instanceof String newText)) {
-                throw new IllegalArgumentException("缺少参数 new_string");
-            }
+            Checks.isTrue(old instanceof String && !((String)old).isEmpty(),
+                () -> new IllegalArgumentException("缺少参数 old_string（不能为空）或 edits"));
+            Checks.isTrue(replacement instanceof String, () -> new IllegalArgumentException("缺少参数 new_string"));
+            String text = (String)old;
+            String newText = (String)replacement;
             return List.of(new Edit(text, newText));
         }
-        if (!(batch instanceof List<?> entries) || entries.isEmpty() || entries.size() > 64) {
-            throw new IllegalArgumentException("edits 必须包含 1 到 64 个替换项");
-        }
+        Checks.isTrue(batch instanceof List<?> && !((List<?>)batch).isEmpty() && ((List<?>)batch).size() <= 64,
+            () -> new IllegalArgumentException("edits 必须包含 1 到 64 个替换项"));
+        List<?> entries = (List<?>)batch;
         List<Edit> edits = new ArrayList<>(entries.size());
         for (int i = 0; i < entries.size(); i++) {
-            if (!(entries.get(i) instanceof Map<?, ?> item) || !(item.get("old_string") instanceof String old)
-                || old.isEmpty() || !(item.get("new_string") instanceof String replacement)) {
-                throw new IllegalArgumentException("edits[" + i + "] 需要非空 old_string 和字符串 new_string");
-            }
+            int index = i;
+            Checks.isTrue(
+                entries.get(i) instanceof Map<?, ?> && ((Map<?, ?>)entries.get(i)).get("old_string") instanceof String
+                    && !((String)((Map<?, ?>)entries.get(i)).get("old_string")).isEmpty()
+                    && ((Map<?, ?>)entries.get(i)).get("new_string") instanceof String,
+                () -> new IllegalArgumentException("edits[" + index + "] 需要非空 old_string 和字符串 new_string"));
+            Map<?, ?> item = (Map<?, ?>)entries.get(i);
+            String old = (String)item.get("old_string");
+            String replacement = (String)item.get("new_string");
             edits.add(new Edit(old, replacement));
         }
         return List.copyOf(edits);
@@ -85,7 +90,9 @@ final class ExactEditBatch {
         for (int i = 0; i < edits.size(); i++) {
             Edit edit = edits.get(i);
             String search = normalize(edit.oldText());
-            Checks.arg(!search.isEmpty(), "edits[" + i + "] 的 old_string 不能为空");
+            int index = i;
+            Checks.isTrue(!search.isEmpty(),
+                () -> new IllegalArgumentException("edits[" + index + "] 的 old_string 不能为空"));
             String replacement = normalize(edit.newText());
             Match located = locateExact(normalized, search, replacement, i);
             if (located == null) {
@@ -94,10 +101,8 @@ final class ExactEditBatch {
                 }
                 located = locateTolerant(spans, search, replacement, i);
             }
-            if (located == null) {
-                throw new IllegalArgumentException("edits[" + i + "] 未找到 old_string。最接近的文件片段：\n"
-                    + closestExcerpt(normalized, search) + "\n请基于该片段提供更精确的旧内容。");
-            }
+            Checks.isTrue(!(located == null), () -> new IllegalArgumentException("edits[" + index
+                + "] 未找到 old_string。最接近的文件片段：\n" + closestExcerpt(normalized, search) + "\n请基于该片段提供更精确的旧内容。"));
             if (located.tolerant()) {
                 tolerantMatches++;
             }
@@ -107,7 +112,8 @@ final class ExactEditBatch {
         }
         matches.sort(Comparator.comparingInt(Match::start));
         for (int i = 1; i < matches.size(); i++) {
-            Checks.arg(matches.get(i).start() >= matches.get(i - 1).end(), "edits 包含重叠或嵌套的 old_string；请合并相邻修改");
+            Checks.isTrue(matches.get(i).start() >= matches.get(i - 1).end(),
+                () -> new IllegalArgumentException("edits 包含重叠或嵌套的 old_string；请合并相邻修改"));
         }
         StringBuilder updated = new StringBuilder(normalized.length());
         List<String> lineRanges = new ArrayList<>(matches.size());
@@ -212,8 +218,8 @@ final class ExactEditBatch {
                 }
             }
         }
-        Checks.arg(trailingMatches.size() <= 1, () -> "edits[" + editIndex + "] 的 old_string（忽略行尾空白后）匹配到多处（第 "
-            + formatZeroBasedLines(trailingMatches) + " 行），无法唯一定位。请扩大上下文。");
+        Checks.isTrue(trailingMatches.size() <= 1, () -> new IllegalArgumentException("edits[" + editIndex
+            + "] 的 old_string（忽略行尾空白后）匹配到多处（第 " + formatZeroBasedLines(trailingMatches) + " 行），无法唯一定位。请扩大上下文。"));
         if (trailingMatches.size() == 1) {
             int trailingMatchStart = trailingMatches.getFirst();
             int startOffset = spans.get(trailingMatchStart).start();
@@ -248,8 +254,8 @@ final class ExactEditBatch {
                 }
             }
         }
-        Checks.arg(indentMatches.size() <= 1, () -> "edits[" + editIndex + "] 的 old_string（忽略整体缩进差异后）匹配到多处（第 "
-            + formatZeroBasedLines(indentMatches) + " 行），无法唯一定位。请扩大上下文。");
+        Checks.isTrue(indentMatches.size() <= 1, () -> new IllegalArgumentException("edits[" + editIndex
+            + "] 的 old_string（忽略整体缩进差异后）匹配到多处（第 " + formatZeroBasedLines(indentMatches) + " 行），无法唯一定位。请扩大上下文。"));
         if (indentMatches.size() == 1) {
             int indentMatchStart = indentMatches.getFirst();
             int startOffset = spans.get(indentMatchStart).start();

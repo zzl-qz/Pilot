@@ -88,11 +88,12 @@ public class MessageLibrary {
 
     public synchronized Bookmark save(String session, long sequence) {
         require(session);
-        Checks.arg(sequence >= 1, "消息序号无效");
+        Checks.isTrue(sequence >= 1, () -> new IllegalArgumentException("消息序号无效"));
         var event = event(session, sequence);
-        Checks.arg(isBookmarkable(event), "消息不存在或不能收藏");
+        Checks.isTrue(isBookmarkable(event), () -> new IllegalArgumentException("消息不存在或不能收藏"));
         var old = bookmarks(session);
-        Checks.arg(old.size() < 500 || old.stream().anyMatch(b -> b.sequence() == sequence), "每个对话最多 500 个书签");
+        Checks.isTrue(old.size() < 500 || old.stream().anyMatch(b -> b.sequence() == sequence),
+            () -> new IllegalArgumentException("每个对话最多 500 个书签"));
         String text = text(event);
         String title = text.lines().filter(line -> !line.isBlank()).findFirst().orElse("附件消息");
         String blockId = event.payload() instanceof AssistantBlockEvent block ? block.blockId() : null;
@@ -116,7 +117,8 @@ public class MessageLibrary {
 
     public synchronized Bookmark saveByBlockId(String session, String blockId) {
         require(session);
-        Long sequence = Checks.notNull(sequenceForBlockId(session, blockId), "消息块不存在或不能收藏");
+        Long sequence =
+            Checks.isNotNull(sequenceForBlockId(session, blockId), () -> new IllegalArgumentException("消息块不存在或不能收藏"));
         return save(session, sequence);
     }
 
@@ -159,9 +161,11 @@ public class MessageLibrary {
     public Page search(String query, String session, boolean saved, int offset, String role, String projectId) {
         String term = query == null ? "" : query.strip();
         String roleFilter = role == null ? "" : role.strip().toLowerCase(Locale.ROOT);
-        Checks.arg(roleFilter.isEmpty() || Set.of("user", "assistant").contains(roleFilter), () -> "无效的角色筛选：" + role);
+        Checks.isTrue(roleFilter.isEmpty() || Set.of("user", "assistant").contains(roleFilter),
+            () -> new IllegalArgumentException("无效的角色筛选：" + role));
         String projectFilter = projectId == null ? "" : projectId.strip();
-        Checks.arg(term.length() <= 200 && offset >= 0 && offset <= 100000, "搜索条件过长或页码无效");
+        Checks.isTrue(term.length() <= 200 && offset >= 0 && offset <= 100000,
+            () -> new IllegalArgumentException("搜索条件过长或页码无效"));
         if (term.isEmpty() && !saved) {
             return new Page(List.of(), false, 0);
         }
@@ -307,7 +311,7 @@ public class MessageLibrary {
     }
 
     private void require(String id) {
-        Checks.arg(sessions.find(id).isPresent(), "对话不存在");
+        Checks.isTrue(sessions.find(id).isPresent(), () -> new IllegalArgumentException("对话不存在"));
     }
 
     private EventEnvelope event(String id, long sequence) {

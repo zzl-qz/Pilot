@@ -29,10 +29,10 @@ public final class McpConfigImports {
      * @return 服务器名 → 条目原文（保持输入顺序）；条目内容原样保留，含 args/env/type 等字段
      */
     public static Map<String, JsonNode> parse(String json) {
-        String text = Checks.notBlank(json,
+        String text = Checks.isNotBlank(json,
             () -> new McpException("配置内容不能为空。支持直接粘贴 {\"服务器名\": {…}} " + "或 {\"mcpServers\": {\"服务器名\": {…}}}。"));
         byte[] bytes = text.getBytes(StandardCharsets.UTF_8);
-        Checks.that(bytes.length <= McpJson.MAX_CONFIG_BYTES, () -> new McpException("配置超过 1 MiB 上限，请精简后重试；本次未导入"));
+        Checks.isTrue(bytes.length <= McpJson.MAX_CONFIG_BYTES, () -> new McpException("配置超过 1 MiB 上限，请精简后重试；本次未导入"));
         JsonNode root;
         try {
             root = McpJson.parse(bytes);
@@ -40,7 +40,7 @@ public final class McpConfigImports {
             throw new McpException(
                 "JSON 解析失败（" + e.getMessage() + "）。支持直接粘贴 " + "{\"服务器名\": {…}} 或 {\"mcpServers\": {\"服务器名\": {…}}}。");
         }
-        Checks.that(root.isObject(),
+        Checks.isTrue(root.isObject(),
             () -> new McpException("配置必须是 JSON 对象。支持直接粘贴 {\"服务器名\": {…}} " + "或 {\"mcpServers\": {\"服务器名\": {…}}}。"));
         // 有 mcpServers 字段且为对象 → 标准包裹格式；否则顶层按服务器映射处理
         JsonNode wrapped = root.path("mcpServers");
@@ -48,11 +48,11 @@ public final class McpConfigImports {
         Map<String, JsonNode> servers = new LinkedHashMap<>();
         for (String name : entries.propertyNames()) {
             JsonNode entry = entries.path(name);
-            Checks.that(entry.isObject(), () -> new McpException(
+            Checks.isTrue(entry.isObject(), () -> new McpException(
                 "服务器 " + name + " 的配置必须是对象：\"" + name + "\": {\"command\": \"…\", \"args\": […]}。"));
             servers.put(name, entry);
         }
-        Checks.rejectIf(servers.isEmpty(),
+        Checks.isTrue(!(servers.isEmpty()),
             () -> new McpException("没有可导入的服务器。支持直接粘贴 {\"服务器名\": {…}} " + "或 {\"mcpServers\": {\"服务器名\": {…}}}。"));
         return servers;
     }

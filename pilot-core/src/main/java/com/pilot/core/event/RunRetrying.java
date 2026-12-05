@@ -1,5 +1,7 @@
 package com.pilot.core.event;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 模型请求暂时失败，运行没有结束，等一会儿再试。
  *
@@ -13,12 +15,8 @@ package com.pilot.core.event;
 public record RunRetrying(int attempt, long delayMs, String reason, Long elapsedMs, Long remainingMs,
     Integer maxAttempts) implements SessionEvent {
     public RunRetrying {
-        if (attempt < 1) {
-            throw new IllegalArgumentException("attempt must be >= 1");
-        }
-        if (delayMs < 0) {
-            throw new IllegalArgumentException("delayMs must be >= 0");
-        }
+        Checks.isTrue(!(attempt < 1), () -> new IllegalArgumentException("attempt must be >= 1"));
+        Checks.isTrue(!(delayMs < 0), () -> new IllegalArgumentException("delayMs must be >= 0"));
         reason = reason == null ? "" : reason;
     }
 

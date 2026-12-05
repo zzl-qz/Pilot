@@ -14,6 +14,7 @@ import java.util.Objects;
 import java.util.Set;
 
 import com.pilot.core.multi.UnifiedDiff;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.workspace.ChangeService.RunChangeReport;
 import com.pilot.server.workspace.ChangeService.RunDiffBudget;
 import com.pilot.server.workspace.ChangeService.RunFileChange;
@@ -142,24 +143,20 @@ final class RunSnapshotDiff {
 
     private static String readText(Path root, Path path, String expectedHash, String changedMessage)
         throws IOException {
-        if (!RunSnapshotService.safePath(root, path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)) {
-            throw new PreviewUnavailable(changedMessage);
-        }
+        Checks.isTrue(
+            !(!RunSnapshotService.safePath(root, path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)),
+            () -> new PreviewUnavailable(changedMessage));
         byte[] content;
         try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
             content = input.readNBytes(ChangeService.MAX_TEXT_PREVIEW_BYTES + 1);
         }
-        if (content.length > ChangeService.MAX_TEXT_PREVIEW_BYTES) {
-            throw new PreviewUnavailable("文件超过 " + ChangeService.MAX_TEXT_PREVIEW_BYTES / 1024 + " KiB 的文本预览上限。");
-        }
-        if (!Objects.equals(RunSnapshotService.hash(content), expectedHash)) {
-            throw new PreviewUnavailable(changedMessage);
-        }
+        Checks.isTrue(!(content.length > ChangeService.MAX_TEXT_PREVIEW_BYTES),
+            () -> new PreviewUnavailable("文件超过 " + ChangeService.MAX_TEXT_PREVIEW_BYTES / 1024 + " KiB 的文本预览上限。"));
+        Checks.isTrue(!(!Objects.equals(RunSnapshotService.hash(content), expectedHash)),
+            () -> new PreviewUnavailable(changedMessage));
         try {
             String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
-            if (text.indexOf('\0') >= 0) {
-                throw new PreviewUnavailable(NON_TEXT);
-            }
+            Checks.isTrue(!(text.indexOf('\0') >= 0), () -> new PreviewUnavailable(NON_TEXT));
             return text;
         } catch (CharacterCodingException e) {
             throw new PreviewUnavailable(NON_TEXT, e);

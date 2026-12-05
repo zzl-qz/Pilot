@@ -6,6 +6,8 @@ import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 已发布的工作区协调事件：不可变，发布后只读。
  *
@@ -23,14 +25,12 @@ public record WorkspaceCoordinationEvent(long sequence, Instant timestamp, Works
     private static final int ENVELOPE_BYTES = 96;
 
     public WorkspaceCoordinationEvent {
-        if (sequence < 1) {
-            throw new IllegalArgumentException("sequence must start at 1, but was " + sequence);
-        }
+        Checks.isTrue(!(sequence < 1),
+            () -> new IllegalArgumentException("sequence must start at 1, but was " + sequence));
         Objects.requireNonNull(timestamp, "timestamp must not be null");
         Objects.requireNonNull(type, "type must not be null");
-        if (sessionId == null || sessionId.isBlank()) {
-            throw new IllegalArgumentException("sessionId must not be blank");
-        }
+        Checks.isTrue(!(sessionId == null || sessionId.isBlank()),
+            () -> new IllegalArgumentException("sessionId must not be blank"));
         subject = subject == null ? "" : subject;
         details = details == null || details.isEmpty() ? Map.of() : Map.copyOf(details);
     }

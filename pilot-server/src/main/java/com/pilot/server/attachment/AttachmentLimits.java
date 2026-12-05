@@ -3,6 +3,8 @@ package com.pilot.server.attachment;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 附件请求的边界，作为单一事实源供服务层、HTTP 过滤器与移动端能力一起消费，
  * 避免不同入口出现互相矛盾的限额。
@@ -28,9 +30,8 @@ public class AttachmentLimits {
         @Value("${pilot.attachments.max-file-bytes:" + DEFAULT_MAX_FILE_BYTES + "}") int maxFileBytes,
         @Value("${pilot.attachments.max-total-bytes:" + DEFAULT_MAX_TOTAL_BYTES + "}") int maxTotalBytes,
         @Value("${pilot.attachments.inline-max-chars:" + DEFAULT_INLINE_MAX_CHARS + "}") int inlineMaxChars) {
-        if (maxFiles < 1 || maxFileBytes < 1 || maxTotalBytes < 1 || inlineMaxChars < 1) {
-            throw new IllegalArgumentException("附件数量、字节和内联预算必须大于 0");
-        }
+        Checks.isTrue(!(maxFiles < 1 || maxFileBytes < 1 || maxTotalBytes < 1 || inlineMaxChars < 1),
+            () -> new IllegalArgumentException("附件数量、字节和内联预算必须大于 0"));
         this.maxFiles = maxFiles;
         this.maxFileBytes = maxFileBytes;
         this.maxTotalBytes = maxTotalBytes;

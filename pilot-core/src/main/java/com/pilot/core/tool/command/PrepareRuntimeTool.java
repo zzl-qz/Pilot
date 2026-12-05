@@ -92,7 +92,7 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
     }
 
     private String plan(String recipe) {
-        String dependency = Checks.notNull(PACKAGES.get(recipe), "未知配方");
+        String dependency = Checks.isNotNull(PACKAGES.get(recipe), () -> new IllegalArgumentException("未知配方"));
         return "配方=" + recipe + "，依赖=" + dependency + "\n来源=https://pypi.org/simple（仅 wheel，拒绝源码构建）；传递依赖由安装报告记录版本和下载哈希。"
             + "\n执行=" + python + " -m venv --copies；仅写 " + paths.root().resolve(".pilot-task-envs")
             + " 下的新环境，不修改全局 PATH 或系统 Python。需要联网，安装后运行包导入检查。失败删除 venv，保留日志和状态；cleanup 可移除。"
@@ -110,15 +110,16 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
             }
             if ("cleanup".equals(action)) {
                 String id = args == null ? null : args.env_id();
-                Checks.arg(id != null && id.matches("env_[a-f0-9-]{36}"), "无效 env_id");
+                Checks.isTrue(id != null && id.matches("env_[a-f0-9-]{36}"),
+                    () -> new IllegalArgumentException("无效 env_id"));
                 bucket = managedBucket(id);
                 Path manifest = bucket.resolve("manifest.json");
-                Checks.arg(Files.isRegularFile(manifest), "找不到该环境的准备记录");
+                Checks.isTrue(Files.isRegularFile(manifest), () -> new IllegalArgumentException("找不到该环境的准备记录"));
                 FileTrees.deleteIfExists(bucket.resolve("venv"));
                 mark(bucket, STATUS_CLEANED);
                 return "已清理 " + id + "，保留准备记录与日志";
             }
-            Checks.arg("prepare".equals(action), "未知 action");
+            Checks.isTrue("prepare".equals(action), () -> new IllegalArgumentException("未知 action"));
             String details = plan(recipe);
             if (python.isEmpty()) {
                 return "ERROR: 未发现 Python，可使用内置 office 工具或请用户安装 Python 后重试";
@@ -132,17 +133,17 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
             Path environment = bucket.resolve("venv");
             List<String> create = new ArrayList<>(python);
             create.addAll(List.of("-I", "-m", "venv", "--copies", environment.toString()));
-            Checks.that(runner.run(create, paths.root(), bucket.resolve("prepare.log")) == 0,
+            Checks.isTrue(runner.run(create, paths.root(), bucket.resolve("prepare.log")) == 0,
                 () -> new IOException("venv 创建失败"));
             Path executable = environment.resolve(windows ? "Scripts/python.exe" : "bin/python");
             List<String> install = List.of(executable.toString(), "-I", "-m", "pip", "--isolated",
                 "--disable-pip-version-check", "install", "--no-input", "--no-cache-dir", "--only-binary=:all:",
                 "--index-url", "https://pypi.org/simple", "--report", bucket.resolve("install-report.json").toString(),
                 PACKAGES.get(recipe));
-            Checks.that(runner.run(install, paths.root(), bucket.resolve("install.log")) == 0,
+            Checks.isTrue(runner.run(install, paths.root(), bucket.resolve("install.log")) == 0,
                 () -> new IOException("依赖安装失败"));
             String module = Map.of("excel", "openpyxl", "slides", "pptx", "documents", "docx").get(recipe);
-            Checks.that(
+            Checks.isTrue(
                 runner.run(List.of(executable.toString(), "-I", "-c", "import " + module + "; print('IMPORT_OK')"),
                     paths.root(), bucket.resolve("verify.log")) == 0,
                 () -> new IOException("依赖导入验证失败"));
@@ -168,7 +169,7 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
     private Path managedBucket(String id) {
         Path lexical = paths.root().resolve(".pilot-task-envs").resolve(id).normalize();
         Path resolved = paths.resolve(".pilot-task-envs/" + id);
-        Checks.arg(lexical.equals(resolved), "环境目录不能经符号链接重定向");
+        Checks.isTrue(lexical.equals(resolved), () -> new IllegalArgumentException("环境目录不能经符号链接重定向"));
         return resolved;
     }
 
@@ -194,7 +195,7 @@ public final class PrepareRuntimeTool extends BoundTool<PrepareRuntimeTool.Args>
         builder.environment().remove("PYTHONHOME");
         Process process = builder.start();
         try {
-            Checks.that(process.waitFor(180, TimeUnit.SECONDS), () -> new IOException("环境准备命令超时（180 秒）"));
+            Checks.isTrue(process.waitFor(180, TimeUnit.SECONDS), () -> new IOException("环境准备命令超时（180 秒）"));
             return process.exitValue();
         } finally {
             if (process.isAlive()) {

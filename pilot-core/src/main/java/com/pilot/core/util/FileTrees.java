@@ -23,6 +23,8 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.BiConsumer;
 
+import com.pilot.kit.util.Checks;
+
 /** 先删除子项，再删除根路径；符号链接仅删除链接本身。 */
 public final class FileTrees {
     public record Deletion(int files, int directories) {
@@ -131,18 +133,16 @@ public final class FileTrees {
             Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
             if (mode == MoveMode.FAIL_IF_EXISTS) {
-                if (Files.exists(target)) {
-                    throw new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e);
-                }
+                Checks.isTrue(!(Files.exists(target)),
+                    () -> new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e));
                 Files.move(tmp, target);
                 return;
             }
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (FileAlreadyExistsException e) {
             // Windows 某些驱动上 ATOMIC_MOVE + REPLACE_EXISTING 可能仍抛 FileAlreadyExistsException
-            if (mode == MoveMode.FAIL_IF_EXISTS) {
-                throw new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e);
-            }
+            Checks.isTrue(!(mode == MoveMode.FAIL_IF_EXISTS),
+                () -> new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e));
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         }
     }

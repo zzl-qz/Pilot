@@ -7,6 +7,8 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
+import com.pilot.kit.util.Checks;
+
 /** 录音上传的实际预算，包含 multipart 请求所需的封装空间。 */
 @Component
 public final class VoiceLimits {
@@ -33,9 +35,8 @@ public final class VoiceLimits {
                 maxBytes = Math.min(maxBytes, request - MULTIPART_OVERHEAD);
             }
         }
-        if (maxBytes < 1 || maxBytes > Integer.MAX_VALUE - MULTIPART_OVERHEAD || maxSeconds < 1) {
-            throw new IllegalArgumentException("录音上传限额和录音时长必须为正数，且 multipart 请求需预留 1024 字节");
-        }
+        Checks.isTrue(!(maxBytes < 1 || maxBytes > Integer.MAX_VALUE - MULTIPART_OVERHEAD || maxSeconds < 1),
+            () -> new IllegalArgumentException("录音上传限额和录音时长必须为正数，且 multipart 请求需预留 1024 字节"));
         budget = new Budget((int)maxBytes, maxSeconds);
     }
 

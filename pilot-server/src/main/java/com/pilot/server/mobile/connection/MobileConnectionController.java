@@ -56,9 +56,12 @@ public class MobileConnectionController {
         String origin = request.getHeader("Origin");
         try {
             URI host = URI.create(request.getRequestURL().toString());
-            Checks.arg("localhost".equals(host.getHost()) || AccessControl.isLoopback(host.getHost()), "host");
-            Checks.arg(origin == null || origin.equals(host.getScheme() + "://" + host.getRawAuthority()), "origin");
-            Checks.arg(!"cross-site".equals(request.getHeader("Sec-Fetch-Site")), "site");
+            Checks.isTrue("localhost".equals(host.getHost()) || AccessControl.isLoopback(host.getHost()),
+                () -> new IllegalArgumentException("host"));
+            Checks.isTrue(origin == null || origin.equals(host.getScheme() + "://" + host.getRawAuthority()),
+                () -> new IllegalArgumentException("origin"));
+            Checks.isTrue(!"cross-site".equals(request.getHeader("Sec-Fetch-Site")),
+                () -> new IllegalArgumentException("site"));
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.FORBIDDEN, "请从 Pilot 工作台管理设备");
         }

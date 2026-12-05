@@ -24,8 +24,10 @@ public record ExecutionRequest(List<String> argv, String script, Path workdir, P
         // argv 是已分词参数，空参数和首尾空格都有语义，不能像命令文本一样裁剪。
         argv = Copies.list(argv);
         script = Copies.trimmed(script);
-        Checks.arg(!argv.isEmpty() || !script.isEmpty(), "argv or script must not be empty");
-        Checks.arg(argv.isEmpty() || !argv.getFirst().isBlank(), "executable must not be blank");
+        Checks.isTrue(!argv.isEmpty() || !script.isEmpty(),
+            () -> new IllegalArgumentException("argv or script must not be empty"));
+        Checks.isTrue(argv.isEmpty() || !argv.getFirst().isBlank(),
+            () -> new IllegalArgumentException("executable must not be blank"));
         Objects.requireNonNull(workdir, "workdir must not be null");
         workspaceRoot = workspaceRoot == null ? workdir : workspaceRoot;
         env = Copies.map(env);

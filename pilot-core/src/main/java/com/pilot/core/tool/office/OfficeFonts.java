@@ -16,6 +16,7 @@ import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.util.Checks;
 
 /**
  * PDF 字体能力检测：纯 ASCII 用 PDF 标准字体（三平台一致），含中文时必须找到并嵌入
@@ -80,12 +81,10 @@ final class OfficeFonts {
         if (configured != null && !configured.isBlank()) {
             Path resolved = paths.resolve(configured.strip());
             String suffix = resolved.getFileName().toString().toLowerCase(Locale.ROOT);
-            if (!suffix.endsWith(".ttf") && !suffix.endsWith(".otf") && !suffix.endsWith(".ttc")) {
-                throw new IllegalArgumentException("font_path 必须是工作区内的 .ttf/.otf/.ttc 字体文件");
-            }
-            if (!Files.isRegularFile(resolved)) {
-                throw new IllegalArgumentException("font_path 指向的字体文件不存在：" + configured);
-            }
+            Checks.isTrue(!(!suffix.endsWith(".ttf") && !suffix.endsWith(".otf") && !suffix.endsWith(".ttc")),
+                () -> new IllegalArgumentException("font_path 必须是工作区内的 .ttf/.otf/.ttc 字体文件"));
+            Checks.isTrue(!(!Files.isRegularFile(resolved)),
+                () -> new IllegalArgumentException("font_path 指向的字体文件不存在：" + configured));
             return List.of(resolved);
         }
         return systemCandidates().stream().filter(Files::isRegularFile).toList();
@@ -110,10 +109,8 @@ final class OfficeFonts {
                     }
                 }
             });
-            if (chosen.get() == null) {
-                throw new IOException(
-                    "字体集合中没有可加载的字体：" + font + (last.get() == null ? "" : "（" + last.get().getMessage() + "）"));
-            }
+            Checks.isTrue(!(chosen.get() == null), () -> new IOException(
+                "字体集合中没有可加载的字体：" + font + (last.get() == null ? "" : "（" + last.get().getMessage() + "）")));
             return new FontHandle(chosen.get(), collection, font.toString());
         } catch (IOException | RuntimeException e) {
             collection.close();

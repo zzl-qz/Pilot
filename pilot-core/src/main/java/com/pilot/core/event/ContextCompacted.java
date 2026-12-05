@@ -1,5 +1,7 @@
 package com.pilot.core.event;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 上下文压缩：早期消息被折叠成一份交接摘要。
  *
@@ -11,12 +13,9 @@ package com.pilot.core.event;
 public record ContextCompacted(int coveredMessages, int charactersBefore, int charactersAfter,
     String summary) implements SessionEvent {
     public ContextCompacted {
-        if (coveredMessages < 0) {
-            throw new IllegalArgumentException("coveredMessages must be >= 0");
-        }
-        if (charactersBefore < 0 || charactersAfter < 0) {
-            throw new IllegalArgumentException("character counts must be >= 0");
-        }
+        Checks.isTrue(!(coveredMessages < 0), () -> new IllegalArgumentException("coveredMessages must be >= 0"));
+        Checks.isTrue(!(charactersBefore < 0 || charactersAfter < 0),
+            () -> new IllegalArgumentException("character counts must be >= 0"));
         summary = summary == null ? "" : summary;
     }
 

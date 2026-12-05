@@ -148,9 +148,10 @@ public class FileWorkbenchService {
         Path directory =
             dataDir.file("file-workbench", sessionId, id, Sha256.hex(file, LinkOption.NOFOLLOW_LINKS), "pages");
         FilePreviews.Result result = FilePreviews.generate(file, directory);
-        Checks.arg(page >= 1 && page <= result.pages(), () -> "页码超出范围：1.." + result.pages());
+        Checks.isTrue(page >= 1 && page <= result.pages(),
+            () -> new IllegalArgumentException("页码超出范围：1.." + result.pages()));
         Path image = directory.resolve("page-" + page + ".png");
-        Checks.that(Files.isRegularFile(image), () -> new IOException("预览图片缺失，请重新生成预览"));
+        Checks.isTrue(Files.isRegularFile(image), () -> new IOException("预览图片缺失，请重新生成预览"));
         return new Download("page-" + page + ".png", "image/png", Files.readAllBytes(image));
     }
 
@@ -210,7 +211,7 @@ public class FileWorkbenchService {
             }
             Version version = new Version(next, Sha256.hex(saved, LinkOption.NOFOLLOW_LINKS), Instant.now().toString(),
                 label == null || label.isBlank() ? "快照 " + next : label.trim());
-            Checks.that(store.put(VERSION_KIND, key(sessionId, id, String.valueOf(next)), 0, write(version)),
+            Checks.isTrue(store.put(VERSION_KIND, key(sessionId, id, String.valueOf(next)), 0, write(version)),
                 () -> new IOException("快照版本冲突，请刷新后重试：v" + next));
             committed = true;
             return version;
@@ -236,10 +237,10 @@ public class FileWorkbenchService {
             Path file = resolve(sessionId, id);
             Path saved = snapshotPath(sessionId, id, version, file);
             List<Version> existing = versions(sessionId, id);
-            Checks.arg(
+            Checks.isTrue(
                 Files.isRegularFile(saved, LinkOption.NOFOLLOW_LINKS)
                     && existing.stream().anyMatch(item -> item.version() == version),
-                () -> "快照 v" + version + " 不存在，无法回退");
+                () -> new IllegalArgumentException("快照 v" + version + " 不存在，无法回退"));
             long next = nextVersion(existing);
             // 1) 回退前的现场另存一份，回退失败时这条记录也能保住原内容
             Version backup = snapshotFile(sessionId, id, file, "回退前的当前版本", next);
@@ -302,7 +303,7 @@ public class FileWorkbenchService {
     }
 
     public Annotation annotate(String sessionId, String id, int page, String anchor, String text) throws IOException {
-        Checks.notBlank(text, "批注内容不能为空");
+        Checks.isNotBlank(text, () -> new IllegalArgumentException("批注内容不能为空"));
         PreviewInfo preview = preview(sessionId, id);
         int boundedPage = Math.max(1, Math.min(page, Math.max(1, preview.pages())));
         Annotation annotation = new Annotation("ann_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
@@ -340,14 +341,14 @@ public class FileWorkbenchService {
     /** PDF 页面级操作是确定性动作：结果另存为新文件，绝不覆盖可编辑源。 */
     public FileAsset pdfOperations(String sessionId, String id, JsonNode operations) throws IOException {
         Path source = resolve(sessionId, id);
-        Checks.arg(source.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".pdf"),
-            "页面级操作只支持 PDF，可编辑源请用本机应用修改");
-        Checks.arg(operations != null && operations.size() > 0, "请至少选择一个页面操作");
+        Checks.isTrue(source.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".pdf"),
+            () -> new IllegalArgumentException("页面级操作只支持 PDF，可编辑源请用本机应用修改"));
+        Checks.isTrue(operations != null && operations.size() > 0, () -> new IllegalArgumentException("请至少选择一个页面操作"));
         Path root = root(sessionId);
         String name = FileNames.stem(source.getFileName().toString()) + "-页面操作-"
             + UUID.randomUUID().toString().substring(0, 8) + ".pdf";
         Path target = source.getParent().resolve(name).normalize();
-        Checks.arg(target.startsWith(root), "输出路径越界");
+        Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("输出路径越界"));
         DocumentRenderer.editPdf(source, target, operations, new PathValidator(root), source.getParent());
         return assetByPath(sessionId, root, target);
     }

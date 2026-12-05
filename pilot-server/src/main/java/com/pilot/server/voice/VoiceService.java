@@ -89,13 +89,13 @@ public class VoiceService {
     }
 
     public synchronized Settings update(Update update) {
-        Checks.notNull(update, "语音配置不能为空");
+        Checks.isNotNull(update, () -> new IllegalArgumentException("语音配置不能为空"));
         String endpoint = update.endpoint() == null ? settings().endpoint() : update.endpoint().strip();
         if (!endpoint.isBlank()) {
             transcriptionEndpoint(endpoint);
         }
         String model = update.model() == null || update.model().isBlank() ? model() : update.model().strip();
-        Checks.arg(model.matches("[\\w./:@-]{1,200}"), "语音模型名称格式不正确");
+        Checks.isTrue(model.matches("[\\w./:@-]{1,200}"), () -> new IllegalArgumentException("语音模型名称格式不正确"));
         String mode = normalizeMode(update.mode() == null || update.mode().isBlank() ? mode() : update.mode());
         String key = Boolean.TRUE.equals(update.clearApiKey()) ? ""
             : update.apiKey() == null || update.apiKey().isBlank() ? key() : update.apiKey().strip();
@@ -119,8 +119,8 @@ public class VoiceService {
 
     private static String normalizeMode(String raw) {
         String value = raw == null ? "auto" : raw.strip().toLowerCase(Locale.ROOT);
-        Checks.arg("auto".equals(value) || "browser".equals(value) || "server".equals(value),
-            () -> "语音识别方式只支持 auto / browser / server：" + raw);
+        Checks.isTrue("auto".equals(value) || "browser".equals(value) || "server".equals(value),
+            () -> new IllegalArgumentException("语音识别方式只支持 auto / browser / server：" + raw));
         return value;
     }
 
@@ -149,11 +149,11 @@ public class VoiceService {
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("语音端点不是有效 URL");
         }
-        Checks.arg(
+        Checks.isTrue(
             uri.getHost() != null
                 && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))
                 && uri.getUserInfo() == null && uri.getRawQuery() == null && uri.getFragment() == null,
-            "语音端点应为不含凭据、查询参数的 HTTP/HTTPS 地址");
+            () -> new IllegalArgumentException("语音端点应为不含凭据、查询参数的 HTTP/HTTPS 地址"));
         String path = uri.getRawPath().replaceAll("/+$", "");
         if (!path.endsWith("/audio/transcriptions") && !path.endsWith("/inference")) {
             path = path.replaceFirst("/(chat/completions|responses)$", "");
@@ -166,8 +166,9 @@ public class VoiceService {
     }
 
     public String transcribe(byte[] audio, String contentType) {
-        Checks.arg(audio != null && audio.length > 0, "录音为空，请重新录音");
-        Checks.arg(!limits.exceedsUploadLimit(audio.length), limits::uploadLimitMessage);
+        Checks.isTrue(audio != null && audio.length > 0, () -> new IllegalArgumentException("录音为空，请重新录音"));
+        Checks.isTrue(!limits.exceedsUploadLimit(audio.length),
+            () -> new IllegalArgumentException(limits.uploadLimitMessage()));
         String mime = contentType == null ? "" : contentType.split(";", 2)[0].strip().toLowerCase(Locale.ROOT);
         String extension = switch (mime) {
             case "audio/webm" -> "webm";
@@ -221,15 +222,15 @@ public class VoiceService {
                     default -> "语音服务未能完成转写（HTTP " + response.statusCode() + "），请检查语音模型配置后重试";
                 }, upstream));
             }
-            Checks.that(result.length <= 256 * 1024, () -> new VoiceException("语音服务返回内容过大，请缩短录音后重试"));
+            Checks.isTrue(result.length <= 256 * 1024, () -> new VoiceException("语音服务返回内容过大，请缩短录音后重试"));
             String text;
             try {
                 text = mapper.readTree(result).path("text").asText("").strip();
             } catch (RuntimeException e) {
                 throw new VoiceException("语音服务返回格式不正确，请检查转写端点");
             }
-            Checks.that(!text.isEmpty(), () -> new VoiceException("没有识别到文字，请重试或重新录音"));
-            Checks.that(text.length() <= 20000, () -> new VoiceException("转写文字过长，请缩短录音后重试"));
+            Checks.isTrue(!text.isEmpty(), () -> new VoiceException("没有识别到文字，请重试或重新录音"));
+            Checks.isTrue(text.length() <= 20000, () -> new VoiceException("转写文字过长，请缩短录音后重试"));
             return text;
         } catch (HttpTimeoutException e) {
             throw new VoiceException("语音转写超时，请重试");

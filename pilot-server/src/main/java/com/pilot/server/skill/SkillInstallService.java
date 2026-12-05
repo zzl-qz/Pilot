@@ -144,7 +144,7 @@ public class SkillInstallService {
                 copyTree(Path.of(src.value()), repo, "来源", stageMaxFiles, stageMaxBytes);
             }
             Path selected = src.path().isEmpty() ? repo : repo.resolve(src.path()).normalize();
-            Checks.that(selected.startsWith(repo) && Files.isDirectory(selected, LinkOption.NOFOLLOW_LINKS),
+            Checks.isTrue(selected.startsWith(repo) && Files.isDirectory(selected, LinkOption.NOFOLLOW_LINKS),
                 () -> new InstallException("来源中没有找到技能目录：" + src.path()));
             Path scanRoot = stageCandidates(stageRoot, selected);
             SkillCatalog catalog = SkillCatalog.installationCandidates(scanRoot);
@@ -180,9 +180,9 @@ public class SkillInstallService {
         boolean overwrite) {
         requireEnabled();
         sweep();
-        Staged entry = Checks.notNull(token == null ? null : staged.get(token),
+        Staged entry = Checks.isNotNull(token == null ? null : staged.get(token),
             () -> new InstallException("预览不存在或已过期（10 分钟），请重新查看内容"));
-        Checks.that(names != null && !names.isEmpty(), () -> new InstallException("请选择要安装的技能"));
+        Checks.isTrue(names != null && !names.isEmpty(), () -> new InstallException("请选择要安装的技能"));
         SkillCatalog catalog = SkillCatalog.installationCandidates(entry.scanRoot());
         Set<String> valid = catalog.list().stream().map(SkillManifest::name).collect(Collectors.toSet());
         Path root = (project ? skills.projectRootFor(workspace) : skills.userRootOf()).toAbsolutePath().normalize();
@@ -247,7 +247,7 @@ public class SkillInstallService {
         boolean retainedBackup = false;
         try {
             copyTree(from, next, "技能", skillMaxFiles, skillMaxBytes);
-            Checks.rejectIf(SkillCatalog.installationCandidates(transaction).find(name).isEmpty(),
+            Checks.isTrue(!(SkillCatalog.installationCandidates(transaction).find(name).isEmpty()),
                 () -> new IOException("复制后的技能校验失败"));
             boolean hadPrevious = Files.exists(to, LinkOption.NOFOLLOW_LINKS);
             if (hadPrevious) {
@@ -274,7 +274,7 @@ public class SkillInstallService {
     }
 
     private void requireEnabled() {
-        Checks.that(skills.enabled(), () -> new InstallException("技能功能已关闭（pilot.skills.enabled=false）"));
+        Checks.isTrue(skills.enabled(), () -> new InstallException("技能功能已关闭（pilot.skills.enabled=false）"));
     }
 
     /** 优先标准技能集合，递归发现分类目录；不让仓库里的模板抢占真实技能。 */
@@ -298,7 +298,7 @@ public class SkillInstallService {
                 }
                 if (Files.isRegularFile(dir.resolve("SKILL.md"), LinkOption.NOFOLLOW_LINKS)) {
                     found.add(dir);
-                    Checks.that(found.size() <= 256, () -> new IOException("来源超过 256 个技能，请使用具体技能目录链接"));
+                    Checks.isTrue(found.size() <= 256, () -> new IOException("来源超过 256 个技能，请使用具体技能目录链接"));
                     return FileVisitResult.SKIP_SUBTREE;
                 }
                 return FileVisitResult.CONTINUE;
@@ -307,9 +307,9 @@ public class SkillInstallService {
         Path normalized = Files.createDirectories(stageRoot.resolve("candidates"));
         for (Path source : found.stream().sorted().toList()) {
             String name = SkillCatalog.installationName(source);
-            Checks.that(REPO_NAME.matcher(name).matches(), () -> new InstallException("技能名称不能作为安装目录：" + name));
+            Checks.isTrue(REPO_NAME.matcher(name).matches(), () -> new InstallException("技能名称不能作为安装目录：" + name));
             Path target = normalized.resolve(name);
-            Checks.rejectIf(Files.exists(target), () -> new InstallException("来源包含多个同名技能 " + name + "，请使用具体技能目录链接"));
+            Checks.isTrue(!(Files.exists(target)), () -> new InstallException("来源包含多个同名技能 " + name + "，请使用具体技能目录链接"));
             copyTree(source, target, "技能候选", stageMaxFiles, stageMaxBytes);
         }
         return normalized;
@@ -365,12 +365,12 @@ public class SkillInstallService {
                 if (".git".equals(file.getFileName().toString())) {
                     return FileVisitResult.CONTINUE;
                 }
-                Checks.that(attrs.isRegularFile() && !attrs.isSymbolicLink(),
+                Checks.isTrue(attrs.isRegularFile() && !attrs.isSymbolicLink(),
                     () -> new IOException(what + "包含符号链接或特殊文件，无法安全导入：" + from.relativize(file)));
                 state.files += 1;
                 state.bytes += attrs.size();
-                Checks.that(state.files <= maxFiles, () -> new IOException(what + "文件数超过上限（" + maxFiles + "），已中止"));
-                Checks.that(state.bytes <= maxBytes,
+                Checks.isTrue(state.files <= maxFiles, () -> new IOException(what + "文件数超过上限（" + maxFiles + "），已中止"));
+                Checks.isTrue(state.bytes <= maxBytes,
                     () -> new IOException(what + "体积超过上限（" + (maxBytes / 1024 / 1024) + "MB），已中止"));
                 Files.copy(file, to.resolve(from.relativize(file).toString()), StandardCopyOption.REPLACE_EXISTING);
                 return FileVisitResult.CONTINUE;
@@ -481,7 +481,7 @@ public class SkillInstallService {
             });
             try {
                 while (!process.waitFor(250, TimeUnit.MILLISECONDS)) {
-                    Checks.that(System.nanoTime() < deadline,
+                    Checks.isTrue(System.nanoTime() < deadline,
                         () -> new InstallException("Git 下载超时（60 秒），请检查网络或使用本机目录"));
                     checkDiskBudget(target);
                 }
@@ -524,7 +524,7 @@ public class SkillInstallService {
                     }
                     if (attrs.isRegularFile()) {
                         bytes += attrs.size();
-                        Checks.rejectIf(++files > 10000 || bytes > 128L * 1024 * 1024,
+                        Checks.isTrue(!(++files > 10000 || bytes > 128L * 1024 * 1024),
                             () -> new InstallException("Git 暂存超过 10000 文件 / 128MB 上限，请使用具体技能目录链接"));
                     }
                 }

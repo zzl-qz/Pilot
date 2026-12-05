@@ -59,7 +59,8 @@ public final class DocumentRenderer {
     /** 独立读回：四类文件统一抽成可核对的纯文本，不还原排版。 */
     public static String inspect(Path file) throws IOException {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
-        Checks.arg(OfficeSupport.isSupported(file), "仅支持 xlsx/pptx/docx/pdf 的读回");
+        Checks.isTrue(OfficeSupport.isSupported(file),
+            () -> new IllegalArgumentException("仅支持 xlsx/pptx/docx/pdf 的读回"));
         return OfficeSupport.extractText(file);
     }
 
@@ -81,17 +82,17 @@ public final class DocumentRenderer {
             if (merge.isArray()) {
                 OfficeSupport.requireArray(merge, 0, 8, "merge");
                 for (JsonNode item : merge) {
-                    Checks.arg(item.isTextual(), "merge 项必须是 PDF 文件名或工作区内路径");
+                    Checks.isTrue(item.isTextual(), () -> new IllegalArgumentException("merge 项必须是 PDF 文件名或工作区内路径"));
                     String name = item.asText();
                     Path extra;
                     if (mergeBase != null && !name.contains("/") && !name.contains("\\")
                         && name.toLowerCase(Locale.ROOT).endsWith(".pdf")) {
                         Path normalizedBase = mergeBase.toAbsolutePath().normalize();
                         Path candidate = normalizedBase.resolve(name).normalize();
-                        Checks.arg(
+                        Checks.isTrue(
                             candidate.startsWith(normalizedBase) && !Files.isSymbolicLink(candidate)
                                 && candidate.toRealPath().startsWith(normalizedBase.toRealPath()),
-                            () -> "merge 文件名非法：" + name);
+                            () -> new IllegalArgumentException("merge 文件名非法：" + name));
                         extra = candidate;
                     } else {
                         extra = paths.resolve(name);
@@ -106,7 +107,7 @@ public final class DocumentRenderer {
                 }
             }
             int total = document.getNumberOfPages();
-            Checks.arg(total >= 1 && total <= 200, "PDF 页数须为 1–200");
+            Checks.isTrue(total >= 1 && total <= 200, () -> new IllegalArgumentException("PDF 页数须为 1–200"));
             Set<Integer> keep = new HashSet<>();
             for (int page = 1; page <= total; page++) {
                 keep.add(page);
@@ -116,7 +117,7 @@ public final class DocumentRenderer {
                 keep.clear();
                 for (JsonNode item : keepPages) {
                     int page = item.asInt();
-                    Checks.arg(page >= 1 && page <= total, () -> "页码超出范围：" + page);
+                    Checks.isTrue(page >= 1 && page <= total, () -> new IllegalArgumentException("页码超出范围：" + page));
                     keep.add(page);
                 }
                 applied.add("保留指定页");
@@ -125,12 +126,12 @@ public final class DocumentRenderer {
             if (dropPages.isArray()) {
                 for (JsonNode item : dropPages) {
                     int page = item.asInt();
-                    Checks.arg(page >= 1 && page <= total, () -> "页码超出范围：" + page);
+                    Checks.isTrue(page >= 1 && page <= total, () -> new IllegalArgumentException("页码超出范围：" + page));
                     keep.remove(page);
                 }
                 applied.add("删除指定页");
             }
-            Checks.arg(!keep.isEmpty(), "不能删除全部页面");
+            Checks.isTrue(!keep.isEmpty(), () -> new IllegalArgumentException("不能删除全部页面"));
             for (int page = total; page >= 1; page--) {
                 if (!keep.contains(page)) {
                     document.removePage(page - 1);
@@ -139,20 +140,22 @@ public final class DocumentRenderer {
             JsonNode rotate = spec.path("rotate");
             if (rotate.isObject()) {
                 int degrees = rotate.path("degrees").asInt();
-                Checks.arg(degrees % 90 == 0 && Math.abs(degrees) <= 270, "旋转角度须为 90 的倍数且不超过 270");
+                Checks.isTrue(degrees % 90 == 0 && Math.abs(degrees) <= 270,
+                    () -> new IllegalArgumentException("旋转角度须为 90 的倍数且不超过 270"));
                 JsonNode pages = rotate.path("pages");
                 OfficeSupport.requireArray(pages, 1, 200, "rotate.pages");
                 for (JsonNode item : pages) {
                     int index = item.asInt() - 1;
-                    Checks.arg(index >= 0 && index < document.getNumberOfPages(), () -> "旋转页码超出范围：" + item.asInt());
+                    Checks.isTrue(index >= 0 && index < document.getNumberOfPages(),
+                        () -> new IllegalArgumentException("旋转页码超出范围：" + item.asInt()));
                     PDPage page = document.getPage(index);
                     page.setRotation((page.getRotation() + degrees + 360) % 360);
                 }
                 applied.add("旋转 " + pages.size() + " 页");
             }
             String watermark = OfficeSupport.text(spec, "watermark", 120, false);
-            Checks.arg(watermark.isBlank() || !OfficeFonts.needsEmbeddedFont(watermark),
-                "水印只支持 ASCII 文本；中文水印请用 create_pdf 生成正式文档");
+            Checks.isTrue(watermark.isBlank() || !OfficeFonts.needsEmbeddedFont(watermark),
+                () -> new IllegalArgumentException("水印只支持 ASCII 文本；中文水印请用 create_pdf 生成正式文档"));
             boolean pageNumbers = spec.path("page_numbers").asBoolean(false);
             if (!watermark.isBlank() || pageNumbers) {
                 PDFont font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);

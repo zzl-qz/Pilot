@@ -9,6 +9,7 @@ import java.util.Set;
 
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.kit.util.Checks;
 
 /** Conservative admission check for the complete visible model request. */
 public final class RequestBudget {
@@ -131,10 +132,8 @@ public final class RequestBudget {
         List<Message> safe = repairedDanglingToolCalls(messages);
         validateProtocol(safe);
         Assessment budget = assess(safe, tools, capacity);
-        if (!budget.fits()) {
-            throw new BudgetExceeded("CONTEXT_TOO_LARGE: 完整请求估算 " + budget.estimatedInputTokens() + " token，输入预算 "
-                + budget.inputLimit() + "；未发送请求");
-        }
+        Checks.isTrue(!(!budget.fits()), () -> new BudgetExceeded("CONTEXT_TOO_LARGE: 完整请求估算 "
+            + budget.estimatedInputTokens() + " token，输入预算 " + budget.inputLimit() + "；未发送请求"));
         return safe;
     }
 
@@ -143,23 +142,19 @@ public final class RequestBudget {
         Set<String> seen = new HashSet<>();
         for (Message message : messages) {
             if ("tool".equals(message.role())) {
-                if (!pending.remove(message.toolCallId())) {
-                    throw new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 孤立或重复工具结果 " + message.toolCallId());
-                }
+                Checks.isTrue(!(!pending.remove(message.toolCallId())),
+                    () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 孤立或重复工具结果 " + message.toolCallId()));
             } else {
-                if (!pending.isEmpty()) {
-                    throw new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending);
-                }
+                Checks.isTrue(!(!pending.isEmpty()),
+                    () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending));
                 for (var call : message.toolCalls()) {
-                    if (call.callId() == null || call.callId().isBlank() || !seen.add(call.callId())) {
-                        throw new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 重复或空调用 ID");
-                    }
+                    Checks.isTrue(!(call.callId() == null || call.callId().isBlank() || !seen.add(call.callId())),
+                        () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 重复或空调用 ID"));
                     pending.add(call.callId());
                 }
             }
         }
-        if (!pending.isEmpty()) {
-            throw new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending);
-        }
+        Checks.isTrue(!(!pending.isEmpty()),
+            () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending));
     }
 }

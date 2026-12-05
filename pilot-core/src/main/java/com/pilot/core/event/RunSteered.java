@@ -17,7 +17,8 @@ public record RunSteered(String input, List<Attachment> attachments,
         attachments = Copies.list(attachments);
         imagePositions = Copies.list(imagePositions);
         input = Copies.trimmed(input);
-        Checks.arg(!input.isBlank() || !attachments.isEmpty(), "input must not be blank");
+        Checks.isTrue(!input.isBlank() || !attachments.isEmpty(),
+            () -> new IllegalArgumentException("input must not be blank"));
     }
 
     @Override

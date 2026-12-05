@@ -14,6 +14,7 @@ import java.util.Optional;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.util.Sha256;
+import com.pilot.kit.util.Checks;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -153,16 +154,12 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
         }
         try {
             Path file = workspace.resolve(relative).normalize();
-            if (!file.startsWith(workspace)) {
-                throw new IOException("文件路径越出工作区");
-            }
+            Checks.isTrue(!(!file.startsWith(workspace)), () -> new IOException("文件路径越出工作区"));
             if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
                 return DELETED;
             }
-            if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                || !file.toRealPath().startsWith(workspace.toRealPath())) {
-                throw new IOException("文件无法可靠读取");
-            }
+            Checks.isTrue(!(!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                || !file.toRealPath().startsWith(workspace.toRealPath())), () -> new IOException("文件无法可靠读取"));
             return Sha256.hex(file);
         } catch (IOException | RuntimeException e) {
             throw unavailable("无法核对工具调用涉及的文件", e);

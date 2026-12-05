@@ -18,6 +18,7 @@ import java.util.concurrent.TimeoutException;
 import org.slf4j.Logger;
 
 import com.pilot.core.util.HostOs;
+import com.pilot.kit.util.Checks;
 
 /**
  * 子进程执行的公共细节：跨平台 shell 包装与输出解码。
@@ -67,9 +68,7 @@ public final class ProcessSupport {
         Process process = builder.redirectErrorStream(true).redirectOutput(output).start();
         try {
             process.getOutputStream().close();
-            if (!process.waitFor(timeout)) {
-                throw new TimeoutException();
-            }
+            Checks.isTrue(!(!process.waitFor(timeout)), () -> new TimeoutException());
             return process.exitValue();
         } finally {
             if (process.isAlive()) {
@@ -107,9 +106,7 @@ public final class ProcessSupport {
 
     private static CapturedOutput captureUtf8Internal(ProcessBuilder builder, boolean mergeStderr, byte[] stdin,
         Duration timeout, int maxBytes) throws IOException, InterruptedException, TimeoutException {
-        if (maxBytes < 0) {
-            throw new IllegalArgumentException("maxBytes must be nonnegative");
-        }
+        Checks.isTrue(!(maxBytes < 0), () -> new IllegalArgumentException("maxBytes must be nonnegative"));
         long budget = timeout.toNanos();
         if (mergeStderr) {
             builder.redirectErrorStream(true).redirectOutput(ProcessBuilder.Redirect.PIPE);
@@ -137,9 +134,8 @@ public final class ProcessSupport {
                 });
                 Thread.startVirtualThread(writer);
             }
-            if (!process.waitFor(Duration.ofNanos(deadline - System.nanoTime()))) {
-                throw new TimeoutException();
-            }
+            Checks.isTrue(!(!process.waitFor(Duration.ofNanos(deadline - System.nanoTime()))),
+                () -> new TimeoutException());
             // 进程已退出，给读线程留出最小收尾余量以完成 EOF 读取和解码，避免临近 deadline 时误判超时
             long readNanos = Math.max(TimeUnit.MILLISECONDS.toNanos(500), deadline - System.nanoTime());
             return new CapturedOutput(process.exitValue(), output.get(readNanos, TimeUnit.NANOSECONDS));
@@ -344,9 +340,7 @@ public final class ProcessSupport {
 
     /** 保留至多 {@code maxBytes} 字节，超出上限仍继续排空流避免阻塞写端，结束时关闭流。 */
     public static byte[] readBoundedBytes(InputStream input, int maxBytes) throws IOException {
-        if (maxBytes < 0) {
-            throw new IllegalArgumentException("maxBytes must be nonnegative");
-        }
+        Checks.isTrue(!(maxBytes < 0), () -> new IllegalArgumentException("maxBytes must be nonnegative"));
         try (input) {
             byte[] buffer = new byte[8192];
             var output = new ByteArrayOutputStream(Math.min(maxBytes, buffer.length));

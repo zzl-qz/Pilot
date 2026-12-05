@@ -57,7 +57,8 @@ public class HistoryEditCoordinator {
     private DataMaintenance.Scope writeAccess(String key) {
         String sessionId = key.substring(0, key.indexOf(':'));
         ReentrantReadWriteLock rw = access[(sessionId.hashCode() & Integer.MAX_VALUE) % access.length];
-        Checks.state(rw.getReadHoldCount() == 0, () -> "同一线程持有会话读锁时禁止升级写锁（防自死锁）：" + sessionId);
+        Checks.isTrue(rw.getReadHoldCount() == 0,
+            () -> new IllegalStateException("同一线程持有会话读锁时禁止升级写锁（防自死锁）：" + sessionId));
         var lock = rw.writeLock();
         lock.lock();
         return lock::unlock;
@@ -89,7 +90,7 @@ public class HistoryEditCoordinator {
 
     public static String operationId(String supplied) {
         String id = supplied == null ? UUID.randomUUID().toString() : supplied;
-        Checks.arg(id.matches("[a-zA-Z0-9_-]{16,100}"), "历史操作标识无效");
+        Checks.isTrue(id.matches("[a-zA-Z0-9_-]{16,100}"), () -> new IllegalArgumentException("历史操作标识无效"));
         return id;
     }
 
@@ -99,7 +100,7 @@ public class HistoryEditCoordinator {
         }
         operationId(id);
         return committed(id).map(value -> {
-            Checks.arg(Objects.equals(key, value.key()), "操作标识已用于不同的历史修改");
+            Checks.isTrue(Objects.equals(key, value.key()), () -> new IllegalArgumentException("操作标识已用于不同的历史修改"));
             return mapper.readValue(value.result(), type);
         });
     }
@@ -109,19 +110,20 @@ public class HistoryEditCoordinator {
         Consumer<Runnable> commit) {
         operationId(id);
         try (var activity = maintenance.activity(); var access = writeAccess(key)) {
-            Checks.state(committed(id).isEmpty(), "历史操作已完成，请读取原结果");
+            Checks.isTrue(committed(id).isEmpty(), () -> new IllegalStateException("历史操作已完成，请读取原结果"));
             Path pendingFile = file(id);
-            Checks.state(!Files.exists(pendingFile), "历史操作尚待恢复，请重启后重试");
+            Checks.isTrue(!Files.exists(pendingFile), () -> new IllegalStateException("历史操作尚待恢复，请重启后重试"));
             List<Entry> entries = new ArrayList<>();
             long bytes = 0;
             var targets = new HashSet<Path>();
             for (var change : changes) {
-                Checks.that(targets.add(change.target()) && RunSnapshotService.safePath(change.root(), change.target()),
+                Checks.isTrue(
+                    targets.add(change.target()) && RunSnapshotService.safePath(change.root(), change.target()),
                     () -> new IOException("恢复目标不安全或重复：" + change.target()));
                 bytes += (change.before() == null ? 0 : change.before().length)
                     + (long)(change.after() == null ? 0 : change.after().length);
-                Checks.that(bytes <= MAX_BYTES && entries.size() < 10_000, () -> new IOException("恢复文件超过单次操作预算"));
-                Checks.that(Objects.equals(currentHash(change.target()), hash(change.before())),
+                Checks.isTrue(bytes <= MAX_BYTES && entries.size() < 10_000, () -> new IOException("恢复文件超过单次操作预算"));
+                Checks.isTrue(Objects.equals(currentHash(change.target()), hash(change.before())),
                     () -> new IOException("文件在准备期间已变化：" + change.target()));
                 String permissions = null;
                 if (Files.exists(change.target())) {
@@ -151,7 +153,7 @@ public class HistoryEditCoordinator {
                 if (store == null && memoryMarked.get()) {
                     write(directory.resolve(id + ".committed"), value.getBytes(StandardCharsets.UTF_8));
                 }
-                Checks.state(committed(id).isPresent(), "历史事务缺少提交标记");
+                Checks.isTrue(committed(id).isPresent(), () -> new IllegalStateException("历史事务缺少提交标记"));
                 faults.accept("committed");
                 Files.delete(pendingFile);
                 forceDirectory(directory);
@@ -200,13 +202,13 @@ public class HistoryEditCoordinator {
         if (!Files.exists(file)) {
             return;
         }
-        Checks.that(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_BYTES * 2,
+        Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS) && Files.size(file) <= MAX_BYTES * 2,
             () -> new IOException("历史操作日志无效"));
         Pending pending = mapper.readValue(Files.readAllBytes(file), Pending.class);
-        Checks.that(pending.version() == 1 && file.equals(file(operationId(pending.operationId())))
+        Checks.isTrue(pending.version() == 1 && file.equals(file(operationId(pending.operationId())))
             && pending.files() != null && pending.files().size() <= 10_000, () -> new IOException("历史操作日志格式无效"));
         Optional<Committed> committed = committed(pending.operationId());
-        Checks.that(committed.isEmpty() || Objects.equals(committed.get().key(), pending.key()),
+        Checks.isTrue(committed.isEmpty() || Objects.equals(committed.get().key(), pending.key()),
             () -> new IOException("历史提交标记不匹配"));
         apply(pending, committed.isPresent());
         Files.delete(file);
@@ -219,7 +221,7 @@ public class HistoryEditCoordinator {
             Entry entry = entries.get(i);
             Path root = Path.of(entry.root()).toAbsolutePath().normalize();
             Path target = Path.of(entry.target()).toAbsolutePath().normalize();
-            Checks.that(Objects.equals(hash(entry.before()), entry.beforeHash())
+            Checks.isTrue(Objects.equals(hash(entry.before()), entry.beforeHash())
                 && Objects.equals(hash(entry.after()), entry.afterHash()) && RunSnapshotService.safePath(root, target),
                 () -> new IOException("历史文件记录校验失败：" + target));
             String current = currentHash(target);
@@ -227,7 +229,7 @@ public class HistoryEditCoordinator {
             if (Objects.equals(current, desired)) {
                 continue;
             }
-            Checks.that(Objects.equals(current, forward ? entry.beforeHash() : entry.afterHash()),
+            Checks.isTrue(Objects.equals(current, forward ? entry.beforeHash() : entry.afterHash()),
                 () -> new IOException("恢复期间文件被外部修改：" + target));
             RunSnapshotService.writeContent(target, forward ? entry.after() : entry.before());
             if (Files.exists(target) && entry.permissions() != null) {
@@ -262,7 +264,7 @@ public class HistoryEditCoordinator {
         if (!Files.exists(path, LinkOption.NOFOLLOW_LINKS)) {
             return null;
         }
-        Checks.that(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && Files.size(path) <= MAX_BYTES,
+        Checks.isTrue(Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS) && Files.size(path) <= MAX_BYTES,
             () -> new IOException("文件类型或大小不支持恢复：" + path));
         return hash(Files.readAllBytes(path));
     }

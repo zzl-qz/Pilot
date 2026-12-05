@@ -30,14 +30,16 @@ public record EventEnvelope(long sequence, Instant timestamp, String type, Strin
     }
 
     public EventEnvelope {
-        Checks.arg(sequence >= 1, "sequence must start at 1, but was " + sequence);
+        Checks.isTrue(sequence >= 1,
+            () -> new IllegalArgumentException("sequence must start at 1, but was " + sequence));
         Objects.requireNonNull(timestamp, "timestamp must not be null");
-        Checks.notBlank(type, "type must not be blank");
-        Checks.notBlank(sessionId, "sessionId must not be blank");
-        Checks.notBlank(runId, "runId must not be blank");
+        Checks.isNotBlank(type, () -> new IllegalArgumentException("type must not be blank"));
+        Checks.isNotBlank(sessionId, () -> new IllegalArgumentException("sessionId must not be blank"));
+        Checks.isNotBlank(runId, () -> new IllegalArgumentException("runId must not be blank"));
         Objects.requireNonNull(payload, "payload must not be null");
-        Checks.arg(version >= 1, "version must be positive, but was " + version);
-        Checks.arg(type.equals(payload.type().wireName()), "type must match payload event type");
+        Checks.isTrue(version >= 1, () -> new IllegalArgumentException("version must be positive, but was " + version));
+        Checks.isTrue(type.equals(payload.type().wireName()),
+            () -> new IllegalArgumentException("type must match payload event type"));
     }
 
     public static EventEnvelope of(long sequence, Instant timestamp, String sessionId, String runId,

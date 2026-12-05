@@ -1,5 +1,7 @@
 package com.pilot.core.event;
 
+import com.pilot.kit.util.Checks;
+
 /**
  * 自动续跑：上一轮因步数或预算触顶结束，满足继续条件后接上下一轮。
  *
@@ -9,9 +11,8 @@ package com.pilot.core.event;
  */
 public record RunContinued(int attempt, int maxAttempts, String reason) implements SessionEvent {
     public RunContinued {
-        if (attempt < 1 || maxAttempts < 1) {
-            throw new IllegalArgumentException("attempt and maxAttempts must be >= 1");
-        }
+        Checks.isTrue(!(attempt < 1 || maxAttempts < 1),
+            () -> new IllegalArgumentException("attempt and maxAttempts must be >= 1"));
         reason = reason == null ? "" : reason;
     }
 
