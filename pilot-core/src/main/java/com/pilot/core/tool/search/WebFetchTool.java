@@ -11,10 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashSet;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.function.Supplier;
@@ -24,16 +22,21 @@ import java.util.regex.Pattern;
 import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.http.PublicHttpUrls;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.tool.Tool;
-import com.pilot.core.tool.ToolSchemas;
-import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
 
 /**
  * 读取公开 HTTP(S) 网页正文（HTML/纯文本/JSON/Markdown/XML）。
  *
  * <p>最多跟随 5 次重定向（共享总超时预算），且每一跳都在发请求前与建连后执行公网地址与 SSRF 校验。
  */
-public final class WebFetchTool implements Tool.ParallelReadOnly {
+@ToolMeta(name = ToolNames.WEB_FETCH, parallelSafe = true)
+public final class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.Args> {
+    public record Args(@Param(desc = "要读取的网页 URL") String url, @Param(desc = "返回正文最大字符数：1000 到 40000，默认 20000",
+        required = false, min = 1000, max = 40000, clamp = true) Integer max_chars) {
+    }
+
     private static final int MAX_BYTES = 2 * 1024 * 1024;
     private static final int DEFAULT_MAX_CHARS = 20_000;
     private static final int MIN_MAX_CHARS = 1_000;
@@ -88,36 +91,19 @@ public final class WebFetchTool implements Tool.ParallelReadOnly {
     }
 
     WebFetchTool(Supplier<HttpClient> clientSupplier, UriValidator validator, Duration fetchTimeout) {
+        super(Args.class);
         this.clientSupplier = Objects.requireNonNull(clientSupplier);
         this.validator = Objects.requireNonNull(validator);
         this.fetchTimeout = Objects.requireNonNull(fetchTimeout);
     }
 
     @Override
-    public String name() {
-        return ToolNames.WEB_FETCH;
-    }
-
-    @Override
-    public boolean readOnly() {
-        return true;
-    }
-
-    @Override
-    public Map<String, Object> parameters() {
-        Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("url", ToolSchemas.string("要读取的网页 URL"));
-        properties.put("max_chars", ToolSchemas.integer("返回正文最大字符数，1000 到 40000，默认 20000"));
-        return ToolSchemas.object(properties, List.of("url"));
-    }
-
-    @Override
-    public String execute(Map<String, Object> args) {
-        String raw = ToolSupport.stringArg(args, "url");
+    public String execute(Args args) {
+        String raw = args == null ? null : args.url();
         if (raw == null || raw.isBlank()) {
             return "ERROR: 缺少参数 url";
         }
-        int maxChars = parseMaxChars(args);
+        int maxChars = args.max_chars() == null ? DEFAULT_MAX_CHARS : args.max_chars();
         long deadlineNanos = System.nanoTime() + fetchTimeout.toNanos();
         try {
             URI initialUri = URI.create(raw.strip()).normalize();
@@ -465,10 +451,6 @@ public final class WebFetchTool implements Tool.ParallelReadOnly {
             blankRun = 0;
         }
         return out.toString().strip();
-    }
-
-    private static int parseMaxChars(Map<String, Object> args) {
-        return ToolSupport.clampedIntArg(args, "max_chars", DEFAULT_MAX_CHARS, MIN_MAX_CHARS, MAX_MAX_CHARS);
     }
 
     static void validate(URI uri) throws IOException {
