@@ -172,7 +172,6 @@ public final class AgentLoop {
     /** 非失败类相同工具调用连续重复的兜底熔断下限，避免失控模型空转耗尽 maxSteps。 */
     private static final int MIN_NON_ERROR_REPEAT_ABORT = 12;
     /** 动态后台状态即使暂时不变也可能稍后完成；给它比普通重复调用更宽的有界观察窗口。 */
-    private static final int MIN_DYNAMIC_POLL_ABORT = 8;
     private static final int MAX_PARALLEL_READS = 10;
     /** 预算压力下保留最近几条带图片的工具观察；更早的换成文字说明。 */
     private static final int MAX_TOOL_IMAGE_MESSAGES = 3;
@@ -2193,109 +2192,7 @@ public final class AgentLoop {
         }
     }
 
-    /**
-     * 后台状态工具的重复参数代表“再次观察”，而不是静态重复读取。只有结果也连续不变时才计入停滞，
-     * 且窗口仍然有上限，避免模型无限消耗请求轮询一个不会结束的任务。
-     */
-    private static final class DynamicPollTracker {
-        private final int remindAt;
-        private final int abortAt;
-        private String signature;
-        private String observation;
-        private int unchangedCount;
-        private boolean awaiting;
-
-        private DynamicPollTracker(int remindAt, int ordinaryAbortAt) {
-            this.remindAt = remindAt;
-            long expanded = Math.max(MIN_DYNAMIC_POLL_ABORT, ordinaryAbortAt * 2L);
-            this.abortAt = (int)Math.min(Integer.MAX_VALUE, expanded);
-        }
-
-        private boolean canObserveAgain(String nextSignature, List<ToolCall> calls) {
-            return awaiting && nextSignature.equals(signature) && dynamicBatch(calls);
-        }
-
-        private Decision observe(String currentSignature, List<ToolCall> calls, List<ToolExecutor.Outcome> outcomes) {
-            if (!dynamicBatch(calls) || outcomes.size() != calls.size()) {
-                reset();
-                return Decision.NONE;
-            }
-            boolean stillAwaiting = true;
-            StringBuilder current = new StringBuilder();
-            for (int i = 0; i < calls.size(); i++) {
-                ToolCall call = calls.get(i);
-                ToolExecutor.Outcome outcome = outcomes.get(i);
-                boolean callAwaiting = outcome.status() == ToolExecutor.OutcomeStatus.RUNNING
-                    || (ToolNames.COMMAND_LOGS.equals(call.name()) && outcome.result() != null
-                        && outcome.result().contains("eof: false"));
-                stillAwaiting &= callAwaiting;
-                current.append(call.name()).append(':').append(outcome.status()).append(':').append(outcome.result())
-                    .append('\n');
-            }
-            if (!stillAwaiting) {
-                reset();
-                return Decision.NONE;
-            }
-
-            String currentObservation = current.toString();
-            if (currentSignature.equals(signature) && currentObservation.equals(observation)) {
-                unchangedCount++;
-            } else {
-                unchangedCount = 1;
-            }
-            signature = currentSignature;
-            observation = currentObservation;
-            awaiting = true;
-            return new Decision(remindAt > 0 && unchangedCount == remindAt, unchangedCount >= abortAt, unchangedCount);
-        }
-
-        private void reset() {
-            signature = null;
-            observation = null;
-            unchangedCount = 0;
-            awaiting = false;
-        }
-
-        private static boolean dynamicBatch(List<ToolCall> calls) {
-            return !calls.isEmpty() && calls.stream().allMatch(
-                call -> ToolNames.COMMAND_STATUS.equals(call.name()) || ToolNames.COMMAND_LOGS.equals(call.name()));
-        }
-
-        private record Decision(boolean remind, boolean abort, int unchangedCount) {
-            private static final Decision NONE = new Decision(false, false, 0);
-        }
-    }
-
     private record ModelTurn(ModelResponse response, Result stop) {
-    }
-
-    /** 追踪同一工具调用与结果连续不变的次数，用于无进展提醒。 */
-    private static final class RepeatState {
-        private String lastSignature;
-        private List<String> lastOutcomes = List.of();
-        private int count;
-
-        private int record(String signature, List<ToolExecutor.Outcome> outcomes) {
-            List<String> results = outcomes.stream().map(o -> normalizeOutcome(o.result())).toList();
-            count = signature.equals(lastSignature) && results.equals(lastOutcomes) ? count + 1 : 1;
-            lastSignature = signature;
-            lastOutcomes = results;
-            return count;
-        }
-
-        private static String normalizeOutcome(String result) {
-            if (result == null) {
-                return "";
-            }
-            int hint = result.indexOf("\n\n[自纠偏提示]");
-            return hint >= 0 ? result.substring(0, hint) : result;
-        }
-
-        private void reset() {
-            lastSignature = null;
-            lastOutcomes = List.of();
-            count = 0;
-        }
     }
 
     /** 单次模型调用重试循环的局部状态。 */
