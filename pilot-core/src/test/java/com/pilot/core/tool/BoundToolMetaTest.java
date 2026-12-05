@@ -9,6 +9,7 @@ import java.util.Map;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
 class BoundToolMetaTest {
@@ -21,6 +22,26 @@ class BoundToolMetaTest {
         @Override
         public String execute(EmptyArgs args) {
             return "pong";
+        }
+    }
+
+    record DemoArgs(@Param(desc = "static description") String query) {
+    }
+
+    @ToolMeta(name = "demo_dynamic")
+    private static final class DynamicDescriptionTool extends BoundTool<DemoArgs> {
+        DynamicDescriptionTool() {
+            super(DemoArgs.class);
+        }
+
+        @Override
+        protected Map<String, String> parameterDescriptions() {
+            return Map.of("query", "runtime description");
+        }
+
+        @Override
+        public String execute(DemoArgs args) {
+            return args.query();
         }
     }
 
@@ -46,6 +67,15 @@ class BoundToolMetaTest {
         assertEquals("object", tool.parameters().get("type"));
         assertEquals(Map.of(), tool.parameters().get("properties"));
         assertFalse((Boolean)tool.parameters().get("additionalProperties"));
+    }
+
+    @Test
+    void appliesRuntimeParameterDescriptionsWithoutChangingShape() {
+        Map<String, Object> schema = new DynamicDescriptionTool().parameters();
+        Map<?, ?> properties = (Map<?, ?>)schema.get("properties");
+        Map<?, ?> query = (Map<?, ?>)properties.get("query");
+        assertEquals("runtime description", query.get("description"));
+        assertEquals("string", query.get("type"));
     }
 
     @Test

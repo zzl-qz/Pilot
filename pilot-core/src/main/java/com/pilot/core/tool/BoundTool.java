@@ -1,5 +1,6 @@
 package com.pilot.core.tool;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Objects;
 
@@ -58,7 +59,34 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
 
     @Override
     public Map<String, Object> parameters() {
-        return schema;
+        Map<String, Object> generated = SchemaGen.of(argsType);
+        Map<String, String> overrides = parameterDescriptions();
+        if (overrides.isEmpty()) {
+            return generated;
+        }
+        Object properties = generated.get("properties");
+        if (!(properties instanceof Map<?, ?> rawProperties)) {
+            return generated;
+        }
+        @SuppressWarnings("unchecked")
+        Map<String, Object> mutableProperties = (Map<String, Object>)rawProperties;
+        overrides.forEach((key, description) -> {
+            if (mutableProperties.get(key) instanceof Map<?, ?> rawProperty) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> property = new LinkedHashMap<>((Map<String, Object>)rawProperty);
+                property.put("description", description);
+                mutableProperties.put(key, property);
+            }
+        });
+        return generated;
+    }
+
+    /**
+     * 允许子类在生成 Schema 后补充运行时才确定的参数说明（例如当前可用的子代理列表）。
+     * 只改描述，不改字段、类型与必填项；默认没有覆盖。
+     */
+    protected Map<String, String> parameterDescriptions() {
+        return Map.of();
     }
 
     @Override
