@@ -6,11 +6,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
 
-import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
 
+import com.pilot.core.util.Frontmatter;
 import com.pilot.kit.util.Checks;
 
 /** 标准 YAML frontmatter；扩展元数据可以保留，但不会提升工具权限或执行代码。 */
@@ -28,32 +28,13 @@ final class SkillFrontmatter {
     }
 
     static Parsed parse(String text) {
-        String normalized = text == null ? "" : text;
-        if (normalized.startsWith("\ufeff")) {
-            normalized = normalized.substring(1);
-        }
-        List<String> lines = normalized.lines().toList();
-        Checks.isTrue(!lines.isEmpty() && "---".equals(lines.getFirst().strip()),
-            () -> new IllegalArgumentException("SKILL.md 必须以 --- 开头声明 frontmatter"));
-        int end = -1;
-        for (int i = 1; i < lines.size(); i++) {
-            if ("---".equals(lines.get(i).strip())) {
-                end = i;
-                break;
-            }
-        }
-        Checks.isTrue(end >= 0, () -> new IllegalArgumentException("frontmatter 缺少结束分隔符 ---"));
-        String header = String.join("\n", lines.subList(1, end));
+        Frontmatter.Split split = Frontmatter.split(text, "SKILL.md");
+        String header = String.join("\n", split.headerLines());
         Checks.isTrue(header.length() <= MAX_HEADER_CHARS,
             () -> new IllegalArgumentException("frontmatter 超过 16384 字符上限"));
-        var options = new LoaderOptions();
-        options.setAllowDuplicateKeys(false);
-        options.setMaxAliasesForCollections(20);
-        options.setNestingDepthLimit(20);
-        options.setCodePointLimit(MAX_HEADER_CHARS);
         Object loaded;
         try {
-            loaded = new Yaml(new SafeConstructor(options)).load(header);
+            loaded = new Yaml(new SafeConstructor(Frontmatter.loaderOptions(MAX_HEADER_CHARS))).load(header);
         } catch (YAMLException failure) {
             throw new IllegalArgumentException("frontmatter YAML 无效：" + failure.getMessage());
         }
@@ -88,7 +69,7 @@ final class SkillFrontmatter {
                 () -> new IllegalArgumentException("契约 " + reference + " 不能同时出现在 requires 与 requires-optional"));
         }
         return new Parsed(name, description, command, argumentHint, List.copyOf(tools), requires, requiresOptional,
-            String.join("\n", lines.subList(end + 1, lines.size())).strip());
+            split.body());
     }
 
     /** 契约清单既接受列表也接受逗号分隔文本，与 allowed-tools 的两种写法保持一致。 */

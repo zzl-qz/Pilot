@@ -241,9 +241,10 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                 if (at >= 0) {
                     start = at;
                     headerAnchored = true;
-                } else
+                } else {
                     Checks.isTrue(!(hunk.oldLines().isEmpty()),
                         () -> new PatchException(shown + " 的 hunk " + (hunkIndex + 1) + " 找不到定位行 @@ " + hunk.header()));
+                }
             }
             int position;
             if (hunk.oldLines().isEmpty()) {

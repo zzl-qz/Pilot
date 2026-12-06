@@ -1,8 +1,6 @@
 package com.pilot.server.agent;
 
 import java.io.IOException;
-import java.io.Reader;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
@@ -387,21 +385,10 @@ final class ProjectRuleLoader {
     }
 
     private static String readLimited(Path file, int limit) {
-        try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            char[] buffer = new char[limit + 1];
-            int length = 0;
-            while (length < buffer.length) {
-                int count = reader.read(buffer, length, buffer.length - length);
-                if (count < 0) {
-                    break;
-                }
-                length += count;
-            }
-            String content = new String(buffer, 0, Math.min(length, limit)).strip();
-            if (length > limit) {
-                content += "\n…（规则文件过长，已截断）";
-            }
-            return content;
+        try {
+            ProjectRulesFile.Preview preview = ProjectRulesFile.read(file, limit);
+            String content = preview.text().strip();
+            return preview.truncated() ? content + "\n…（规则文件过长，已截断）" : content;
         } catch (IOException e) {
             return "";
         }
@@ -529,31 +516,21 @@ final class ProjectRuleLoader {
             if (Files.isSymbolicLink(file) || !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
                 continue;
             }
-            try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-                char[] buffer = new char[limit + 1];
-                int length = 0;
-                while (length < buffer.length) {
-                    int count = reader.read(buffer, length, buffer.length - length);
-                    if (count < 0) {
-                        break;
-                    }
-                    length += count;
-                }
-                String content = new String(buffer, 0, Math.min(length, limit));
-                if (content.startsWith("\uFEFF")) {
-                    content = content.substring(1);
-                }
-                content = content.strip();
-                if (content.isEmpty()) {
-                    continue;
-                }
-                if (length > limit) {
-                    content += "\n…（" + truncated + "）";
-                }
-                return new Rule(file, content);
+            ProjectRulesFile.Preview preview;
+            try {
+                preview = ProjectRulesFile.read(file, limit);
             } catch (IOException ignored) {
                 // 一份文件不可读时继续尝试当前目录的下一个候选及上层目录。
+                continue;
             }
+            String content = preview.text().strip();
+            if (content.isEmpty()) {
+                continue;
+            }
+            if (preview.truncated()) {
+                content += "\n…（" + truncated + "）";
+            }
+            return new Rule(file, content);
         }
         return null;
     }

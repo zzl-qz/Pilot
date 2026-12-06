@@ -1,6 +1,9 @@
 package com.pilot.server.multi;
 
+import java.util.ArrayList;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
@@ -12,6 +15,9 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.loop.ExecutionPolicy;
+import com.pilot.core.loop.ToolExecutor;
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
 import com.pilot.kit.util.Checks;
@@ -69,6 +75,54 @@ final class SubagentSupport {
 
     static String text(Object value) {
         return value == null ? "" : String.valueOf(value).strip();
+    }
+
+    /** 子代理提前结束时的结算抬头；步数上限与其它失败码用不同措辞，父代理据此决定补查多少。 */
+    static String settlementNote(String code) {
+        if (RunFailureCode.MAX_STEPS.is(code)) {
+            return "达到探索步数上限（MAX_STEPS），以下为已收集证据的阶段结论；未核实部分由父代理按需补查";
+        }
+        return "提前结束（" + code + "），以下为已收集证据的阶段结论";
+    }
+
+    /**
+     * 收集子代理本次运行产生的改动路径与检查名，供父端写结算。
+     *
+     * <p>生产路径与未绑定运行时的单测路径都用这一份，避免两边对“哪些结果算工件”判断不一致。
+     */
+    static final class ArtifactCollector implements ExecutionPolicy {
+        private final LinkedHashSet<String> changedPaths = new LinkedHashSet<>();
+        private final ArrayList<String> checks = new ArrayList<>();
+
+        @Override
+        public void beforeRequest(List<Message> history) {
+        }
+
+        @Override
+        public void observed(ToolCall call, ToolExecutor.Outcome outcome) {
+            if (outcome == null) {
+                return;
+            }
+            changedPaths.addAll(outcome.changedPaths());
+            for (String check : outcome.checks()) {
+                if (!checks.contains(check)) {
+                    checks.add(check);
+                }
+            }
+        }
+
+        @Override
+        public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+            return null;
+        }
+
+        List<String> changedPaths() {
+            return List.copyOf(changedPaths);
+        }
+
+        List<String> checks() {
+            return List.copyOf(checks);
+        }
     }
 
     static AgentLoop.Config subagentConfig(AgentLoop.Config parent, int maxSteps, String promptAddition) {

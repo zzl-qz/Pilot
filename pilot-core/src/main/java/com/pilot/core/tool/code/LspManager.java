@@ -128,7 +128,7 @@ public final class LspManager implements AutoCloseable {
     private List<String> resolveServerCommand(String langKey, Path nearDir) {
         return switch (langKey) {
             case "typescript" -> {
-                Path local = resolveLocalNodeBin(nearDir, "typescript-language-server");
+                Path local = NodeBinaries.find(nearDir, workspace, "typescript-language-server");
                 if (local != null) {
                     yield wrapExecutable(local, List.of("--stdio"));
                 }
@@ -163,33 +163,6 @@ public final class LspManager implements AutoCloseable {
             }
             default -> List.of();
         };
-    }
-
-    private Path resolveLocalNodeBin(Path nearDir, String binary) {
-        Path cursor = nearDir != null && nearDir.startsWith(workspace) ? nearDir : workspace;
-        while (cursor != null && cursor.startsWith(workspace)) {
-            Path binDir = cursor.resolve("node_modules").resolve(".bin");
-            if (Files.isDirectory(binDir)) {
-                if (WINDOWS) {
-                    for (String suffix : List.of(".cmd", ".exe", ".bat")) {
-                        Path candidate = binDir.resolve(binary + suffix);
-                        if (Files.isRegularFile(candidate)) {
-                            return candidate;
-                        }
-                    }
-                } else {
-                    Path candidate = binDir.resolve(binary);
-                    if (Files.isRegularFile(candidate)) {
-                        return candidate;
-                    }
-                }
-            }
-            if (cursor.equals(workspace)) {
-                break;
-            }
-            cursor = cursor.getParent();
-        }
-        return null;
     }
 
     private static Path resolveOnPath(String binary) {

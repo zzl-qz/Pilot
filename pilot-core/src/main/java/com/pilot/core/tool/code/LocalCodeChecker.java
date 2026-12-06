@@ -320,7 +320,7 @@ public final class LocalCodeChecker {
 
     private CheckPlan buildTypeScriptPlan(Path projectDir) {
         List<String> args = typeScriptArgs(projectDir);
-        Path localBin = resolveLocalNodeBin(projectDir, "tsc");
+        Path localBin = NodeBinaries.inDirectory(projectDir, "tsc");
         if (localBin != null) {
             List<String> cmd = buildExecutableCommand(localBin, args);
             return new CheckPlan(Kind.TYPESCRIPT, "tsc", projectDir, cmd, FAST_TIMEOUT_SECONDS);
@@ -429,24 +429,6 @@ public final class LocalCodeChecker {
         List<String> args = List.of(task, "--console=plain");
         List<String> cmd = wrapper != null ? buildWrapperCommand(wrapper, args) : buildPathCommand("gradle", args);
         return new CheckPlan(Kind.GRADLE, "gradle", rootDir, cmd, BUILD_TIMEOUT_SECONDS);
-    }
-
-    private Path resolveLocalNodeBin(Path projectDir, String binary) {
-        Path binDir = projectDir.resolve("node_modules").resolve(".bin");
-        if (!Files.isDirectory(binDir)) {
-            return null;
-        }
-        if (WINDOWS) {
-            for (String suffix : List.of(".cmd", ".exe", ".bat")) {
-                Path candidate = binDir.resolve(binary + suffix);
-                if (Files.isRegularFile(candidate)) {
-                    return candidate;
-                }
-            }
-            return null;
-        }
-        Path direct = binDir.resolve(binary);
-        return Files.isRegularFile(direct) ? direct : null;
     }
 
     private Path findWrapper(Path rootDir, String fileName) {

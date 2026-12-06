@@ -21,6 +21,11 @@ public final class ProjectRulesFile {
     }
 
     public static Preview read(Path file) throws IOException {
+        return read(file, MAX_CHARS);
+    }
+
+    /** 读取约定文件，最多返回 {@code maxChars} 个字符；调用方决定截断提示的措辞。 */
+    public static Preview read(Path file, int maxChars) throws IOException {
         if (!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)) {
             return new Preview("", false);
         }
@@ -31,7 +36,7 @@ public final class ProjectRulesFile {
             if (reader.read() != '\uFEFF') {
                 reader.reset();
             }
-            char[] buffer = new char[MAX_CHARS + 1];
+            char[] buffer = new char[maxChars + 1];
             int length = 0;
             while (length < buffer.length) {
                 int count = reader.read(buffer, length, buffer.length - length);
@@ -40,11 +45,11 @@ public final class ProjectRulesFile {
                 }
                 length += count;
             }
-            int end = Math.min(length, MAX_CHARS);
+            int end = Math.min(length, maxChars);
             if (length > end && Character.isSurrogatePair(buffer[end - 1], buffer[end])) {
                 end--;
             }
-            return new Preview(new String(buffer, 0, end), length > MAX_CHARS);
+            return new Preview(new String(buffer, 0, end), length > maxChars);
         }
     }
 

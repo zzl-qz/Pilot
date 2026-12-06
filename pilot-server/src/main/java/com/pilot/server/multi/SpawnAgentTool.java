@@ -2,7 +2,6 @@ package com.pilot.server.multi;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -20,15 +19,11 @@ import java.util.function.Supplier;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.event.RunCompleted;
-import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
 import com.pilot.core.loop.AgentLoop;
-import com.pilot.core.loop.ExecutionPolicy;
-import com.pilot.core.loop.ToolExecutor;
 import com.pilot.core.message.Message;
-import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelUsage;
@@ -418,7 +413,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
 
             String agentId = resumeId.isEmpty() ? "agent_" + UUID.randomUUID().toString().substring(0, 8) : resumeId;
             events.accept(new SubagentStarted(agentId, profile == null ? task : profile.prefixGoal(task), displayName));
-            ArtifactCollector artifacts = new ArtifactCollector();
+            SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
             AtomicReference<RunCompleted> completion = new AtomicReference<>();
             boolean slotHeld = false;
             boolean finishedSent = false;
@@ -452,7 +447,7 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
                 if (result.failed()) {
                     String code = result.failureCode() == null ? "UNKNOWN" : result.failureCode();
                     if (SubagentSupport.hasAuthoredConclusion(closing, code)) {
-                        String header = "[子代理阶段结算：" + settlementNote(code) + "]";
+                        String header = "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]";
                         String report = header + "\n\n" + closing + manifest + agentLine(agentId);
                         events.accept(new SubagentFinished(agentId, report, false, code, true));
                         finishedSent = true;
@@ -527,13 +522,6 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return "\nagent_id: " + agentId;
     }
 
-    private static String settlementNote(String code) {
-        if (RunFailureCode.MAX_STEPS.is(code)) {
-            return "达到探索步数上限（MAX_STEPS），以下为已收集证据的阶段结论；未核实部分由父代理按需补查";
-        }
-        return "提前结束（" + code + "），以下为已收集证据的阶段结论";
-    }
-
     private ModelClient boundedClient(ModelClient delegate, int maxSteps) {
         int maxRequests = maxSteps + 1;
         return SubagentSupport.boundedClient(delegate, maxRequests, "子代理已达到独立模型请求上限 " + maxRequests + "，返回已有证据给父代理收尾。",
@@ -584,19 +572,8 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
             config.completionChecks());
     }
 
-    private static boolean bool(Object value) {
-        if (value instanceof Boolean flag) {
-            return flag;
-        }
-        if (value == null) {
-            return false;
-        }
-        String text = String.valueOf(value).strip().toLowerCase(Locale.ROOT);
-        return "true".equals(text) || "1".equals(text);
-    }
-
     /** 让父模型拿到可合并的结果清单；生命周期状态仍由父 run 自己决定。 */
-    private static String resultManifest(ArtifactCollector artifacts, RunCompleted completed) {
+    private static String resultManifest(SubagentSupport.ArtifactCollector artifacts, RunCompleted completed) {
         List<String> openSteps = completed == null ? List.of() : completed.openSteps();
         return "\n\n<subagent_result>\n" + "changed_files: " + artifacts.changedPaths() + "\n" + "checks: "
             + artifacts.checks() + "\n" + "open_steps: " + openSteps + "\n" + "</subagent_result>";
@@ -620,38 +597,4 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return single.isEmpty() ? List.of() : List.of(single);
     }
 
-    private static final class ArtifactCollector implements ExecutionPolicy {
-        private final LinkedHashSet<String> changedPaths = new LinkedHashSet<>();
-        private final ArrayList<String> checks = new ArrayList<>();
-
-        @Override
-        public void beforeRequest(List<Message> history) {
-        }
-
-        @Override
-        public void observed(ToolCall call, ToolExecutor.Outcome outcome) {
-            if (outcome == null) {
-                return;
-            }
-            changedPaths.addAll(outcome.changedPaths());
-            for (String check : outcome.checks()) {
-                if (!checks.contains(check)) {
-                    checks.add(check);
-                }
-            }
-        }
-
-        @Override
-        public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
-            return null;
-        }
-
-        List<String> changedPaths() {
-            return List.copyOf(changedPaths);
-        }
-
-        List<String> checks() {
-            return List.copyOf(checks);
-        }
-    }
 }

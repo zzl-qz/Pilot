@@ -8,7 +8,6 @@ import java.util.Set;
 import java.util.regex.Pattern;
 
 import org.yaml.snakeyaml.DumperOptions;
-import org.yaml.snakeyaml.LoaderOptions;
 import org.yaml.snakeyaml.Yaml;
 import org.yaml.snakeyaml.constructor.SafeConstructor;
 import org.yaml.snakeyaml.error.YAMLException;
@@ -16,6 +15,7 @@ import org.yaml.snakeyaml.nodes.Tag;
 import org.yaml.snakeyaml.representer.Representer;
 import org.yaml.snakeyaml.resolver.Resolver;
 
+import com.pilot.core.util.Frontmatter;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -52,22 +52,8 @@ final class AgentFrontmatter {
      * @throws IllegalArgumentException 缺少分隔符、未知键、重复键、description 缺失或超限
      */
     static Parsed parse(String text) {
-        String normalized = text == null ? "" : text;
-        if (normalized.startsWith("\ufeff")) {
-            normalized = normalized.substring(1);
-        }
-        List<String> lines = normalized.lines().toList();
-        Checks.isTrue(!lines.isEmpty() && "---".equals(lines.getFirst().strip()),
-            () -> new IllegalArgumentException("代理定义必须以 --- 开头声明 frontmatter"));
-        int end = -1;
-        for (int i = 1; i < lines.size(); i++) {
-            if ("---".equals(lines.get(i).strip())) {
-                end = i;
-                break;
-            }
-        }
-        Checks.isTrue(end >= 0, () -> new IllegalArgumentException("frontmatter 缺少结束分隔符 ---"));
-        String header = preprocessHeader(lines.subList(1, end));
+        Frontmatter.Split split = Frontmatter.split(text, "代理定义");
+        String header = preprocessHeader(split.headerLines());
         Checks.isTrue(header.length() <= MAX_HEADER_CHARS,
             () -> new IllegalArgumentException("frontmatter 超过 " + MAX_HEADER_CHARS + " 字符上限"));
         Map<?, ?> values = parseYamlMap(header);
@@ -94,17 +80,13 @@ final class AgentFrontmatter {
         String model = stringValue(values, "model");
         String isolation = parseIsolation(values.get("isolation"));
         int maxSteps = parseMaxSteps(values.get("max-steps"));
-        String body = String.join("\n", lines.subList(end + 1, lines.size())).strip();
+        String body = split.body();
         return new Parsed(name, description, tools, files, denyFiles, commands, denyCommands, writable,
             model == null ? "" : model, isolation, maxSteps, body);
     }
 
     private static Map<?, ?> parseYamlMap(String header) {
-        var options = new LoaderOptions();
-        options.setAllowDuplicateKeys(false);
-        options.setMaxAliasesForCollections(20);
-        options.setNestingDepthLimit(20);
-        options.setCodePointLimit(MAX_HEADER_CHARS);
+        var options = Frontmatter.loaderOptions(MAX_HEADER_CHARS);
         var dumper = new DumperOptions();
         Object loaded;
         try {

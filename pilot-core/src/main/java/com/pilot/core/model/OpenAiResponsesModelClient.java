@@ -90,8 +90,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         if (!cacheParametersDisabled) {
             return p;
         }
-        return new ModelProfile(p.provider(), p.model(), ModelProfile.CACHE_NONE, p.cacheTtl(), p.instructionMessages(),
-            p.streamUsage(), false, p.compactionMode(), p.pricing());
+        return p.withCacheMode(ModelProfile.CACHE_NONE).withCacheKey(false);
     }
 
     @Override

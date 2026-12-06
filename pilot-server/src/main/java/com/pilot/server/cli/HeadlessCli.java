@@ -41,27 +41,10 @@ import com.pilot.core.model.OpenAiResponsesModelClient;
 import com.pilot.core.model.WireModelClient;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
-import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolRegistry;
-import com.pilot.core.tool.code.CodeDiagnosticsTool;
-import com.pilot.core.tool.code.CodeSymbolTool;
-import com.pilot.core.tool.code.LocalCodeChecker;
-import com.pilot.core.tool.command.RunCommandTool;
-import com.pilot.core.tool.file.ApplyPatchTool;
-import com.pilot.core.tool.file.CreateFileTool;
-import com.pilot.core.tool.file.DeleteFileTool;
-import com.pilot.core.tool.file.EditFileTool;
-import com.pilot.core.tool.file.GlobFilesTool;
-import com.pilot.core.tool.file.ListDirTool;
-import com.pilot.core.tool.file.MoveFileTool;
-import com.pilot.core.tool.file.ReadFileTool;
-import com.pilot.core.tool.file.SearchTool;
-import com.pilot.core.tool.git.GitDiffTool;
-import com.pilot.core.tool.git.GitLogTool;
-import com.pilot.core.tool.git.GitStatusTool;
-import com.pilot.core.tool.runtime.ReadTracker;
-import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
+import com.pilot.server.tool.CoreWorkspaceTools;
+import com.pilot.server.workspace.ProjectRulesFile;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -87,7 +70,6 @@ public final class HeadlessCli {
 
     private static final String RUN_RESULT_EVENT = "run.result";
     private static final int MAX_STDIN_BYTES = 1024 * 1024;
-    private static final int MAX_RULES_CHARS = 32_000;
     private static final int DEFAULT_MAX_STEPS = 40;
     private static final int MAX_ALLOWED_STEPS = 200;
     private static final int DEFAULT_TIMEOUT_SECONDS = 120;
@@ -169,7 +151,7 @@ public final class HeadlessCli {
         }
 
         long startedAt = System.nanoTime();
-        ToolRegistry tools = buildWorkspaceTools(options.workspace());
+        ToolRegistry tools = CoreWorkspaceTools.headless(options.workspace());
         String systemPrompt = buildSystemPrompt(options.workspace(), options.jsonSchema());
         AgentLoop.Config config =
             new AgentLoop.Config(options.maxSteps(), 0, 3, systemPrompt, List::of, 120_000, options.completionChecks());
@@ -601,47 +583,21 @@ public final class HeadlessCli {
         return new OpenAiCompatibleModelClient(http, mapper, endpoint, apiKey, modelName, timeout);
     }
 
-    private static ToolRegistry buildWorkspaceTools(Path workspace) {
-        PathValidator paths = new PathValidator(workspace);
-        ReadTracker reads = new ReadTracker();
-        SnapshotSink snapshots = SnapshotSink.none();
-        ToolRegistry registry = new ToolRegistry();
-        registry.register(new ReadFileTool(paths, reads));
-        registry.register(new ListDirTool(paths));
-        registry.register(new GlobFilesTool(paths));
-        registry.register(new SearchTool(paths));
-        registry.register(new GitStatusTool(paths));
-        registry.register(new GitDiffTool(paths));
-        registry.register(new GitLogTool(paths));
-        registry.register(new CodeSymbolTool(paths));
-        LocalCodeChecker checker = LocalCodeChecker.installed(workspace);
-        registry.register(new CodeDiagnosticsTool(() -> checker.available() ? "local" : "", checker::diagnose));
-        registry.register(new EditFileTool(paths, snapshots, reads));
-        registry.register(new CreateFileTool(paths, snapshots, reads));
-        registry.register(new DeleteFileTool(paths, snapshots, reads));
-        registry.register(new MoveFileTool(paths, snapshots, reads));
-        registry.register(new ApplyPatchTool(paths, snapshots, reads));
-        registry.register(new RunCommandTool(paths).withReads(reads));
-        return registry;
-    }
-
     private static String buildSystemPrompt(Path workspace, String jsonSchema) {
         StringBuilder out = new StringBuilder(AgentLoop.DEFAULT_SYSTEM_PROMPT);
         out.append("\n\n[Headless CLI 模式]\n").append("当前运行在无界面的单次批处理模式（工作区：").append(workspace).append("）。\n")
             .append("不要向用户追问或等待交互审批；直接基于工作区证据完成任务并给出简洁准确的结果。");
-        Path agentsMd = workspace.resolve("AGENTS.md");
-        if (Files.isRegularFile(agentsMd) && !Files.isSymbolicLink(agentsMd)) {
-            try {
-                String rules = Files.readString(agentsMd, StandardCharsets.UTF_8).strip();
-                if (!rules.isEmpty()) {
-                    if (rules.length() > MAX_RULES_CHARS) {
-                        rules = rules.substring(0, MAX_RULES_CHARS) + "\n…（已截断）";
-                    }
-                    out.append("\n\n[项目约定 AGENTS.md]\n").append(rules);
+        try {
+            ProjectRulesFile.Preview preview = ProjectRulesFile.read(ProjectRulesFile.path(workspace));
+            String rules = preview.text().strip();
+            if (!rules.isEmpty()) {
+                out.append("\n\n[项目约定 AGENTS.md]\n").append(rules);
+                if (preview.truncated()) {
+                    out.append("\n…（约定文件过长，已截断）");
                 }
-            } catch (IOException ignored) {
-                // AGENTS.md 读取失败不阻断执行
             }
+        } catch (IOException ignored) {
+            // AGENTS.md 读取失败不阻断执行
         }
         if (jsonSchema != null && !jsonSchema.isBlank()) {
             out.append("\n\n[结构化 JSON 输出]\n最终回复只输出合法 JSON，不要包含 Markdown 解释文本。");

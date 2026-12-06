@@ -45,6 +45,24 @@ public record ModelProfile(String provider, String model, String cacheMode, Stri
         return resolve(null, "", AUTO, AUTO, "", null, null, COMPACTION_SHORT, null);
     }
 
+    /** 同一端点的另一份缓存策略快照；端点拒绝缓存参数时用它降级，不必逐字段重建。 */
+    public ModelProfile withCacheMode(String mode) {
+        return new ModelProfile(provider, model, mode, cacheTtl, instructionMessages, streamUsage, cacheKey,
+            compactionMode, pricing);
+    }
+
+    /** 同一端点的另一份缓存键开关快照。 */
+    public ModelProfile withCacheKey(boolean enabled) {
+        return new ModelProfile(provider, model, cacheMode, cacheTtl, instructionMessages, streamUsage, enabled,
+            compactionMode, pricing);
+    }
+
+    /** 同一端点的另一份流式用量开关快照。 */
+    public ModelProfile withStreamUsage(boolean enabled) {
+        return new ModelProfile(provider, model, cacheMode, cacheTtl, instructionMessages, enabled, cacheKey,
+            compactionMode, pricing);
+    }
+
     public static ModelProfile resolve(URI endpoint, String model, String provider, String cacheMode, String ttl,
         Boolean instructionMessages, Boolean streamUsage, String compactionMode, ModelPricing pricing) {
         String host = endpoint == null || endpoint.getHost() == null ? "" : endpoint.getHost().toLowerCase(Locale.ROOT);

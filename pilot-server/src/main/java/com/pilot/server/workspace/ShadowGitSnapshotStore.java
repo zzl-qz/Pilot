@@ -114,7 +114,7 @@ public final class ShadowGitSnapshotStore {
                 return Optional.empty();
             }
             // 用户 Git 仓里可能存在被 .gitignore 命中但已强制跟踪的源码文件，显式补进索引。
-            if (insideGitRepo(normalized)) {
+            if (WorkspaceGit.insideGitRepo(normalized)) {
                 List<String> trackedIgnored = userTrackedIgnoredFiles(normalized);
                 if (!trackedIgnored.isEmpty()) {
                     byte[] stdin = nullSeparatedBytes(trackedIgnored);
@@ -409,16 +409,6 @@ public final class ShadowGitSnapshotStore {
             key = key.toLowerCase(Locale.ROOT);
         }
         return Sha256.hex(key.getBytes(StandardCharsets.UTF_8)).substring(0, 16);
-    }
-
-    private static boolean insideGitRepo(Path workspace) {
-        Path current = workspace.toAbsolutePath().normalize();
-        for (int depth = 0; current != null && depth < 16; depth++, current = current.getParent()) {
-            if (Files.exists(current.resolve(".git"))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static String toPosix(Path relative) {

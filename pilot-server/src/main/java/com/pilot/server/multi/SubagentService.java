@@ -43,7 +43,6 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
 import com.pilot.core.loop.AgentLoop;
-import com.pilot.core.loop.ExecutionPolicy;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
@@ -724,7 +723,7 @@ public class SubagentService {
 
     private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live) {
         live.workerThread = Thread.currentThread();
-        ArtifactCollector artifacts = new ArtifactCollector();
+        SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
         AtomicReference<RunCompleted> completion = new AtomicReference<>();
         boolean slotHeld = false;
         boolean finishedSent = false;
@@ -802,7 +801,7 @@ public class SubagentService {
                     toolResult = new ToolResult(text, parentChanged, parentChecks);
                 } else if (SubagentSupport.hasAuthoredConclusion(closing, code)) {
                     finalStatus = "partial";
-                    String header = "[子代理阶段结算：" + settlementNote(code) + "]";
+                    String header = "[子代理阶段结算：" + SubagentSupport.settlementNote(code) + "]";
                     finalSummary = header + "\n\n" + closing;
                     String report = finalSummary + manifest + wtFinal.note() + agentLine(plan);
                     emit(runSession, ctx.events(), new SubagentFinished(plan.agentId(), report, false, code, true,
@@ -1234,13 +1233,6 @@ public class SubagentService {
         return out.toString();
     }
 
-    private static String settlementNote(String code) {
-        if (RunFailureCode.MAX_STEPS.is(code)) {
-            return "达到探索步数上限（MAX_STEPS），以下为已收集证据的阶段结论；未核实部分由父代理按需补查";
-        }
-        return "提前结束（" + code + "），以下为已收集证据的阶段结论";
-    }
-
     private static String resultManifest(List<String> changed, List<String> checks, RunCompleted completed) {
         List<String> openSteps = completed == null ? List.of() : completed.openSteps();
         return "\n\n<subagent_result>\nchanged_files: " + changed + "\nchecks: " + checks + "\nopen_steps: " + openSteps
@@ -1305,38 +1297,4 @@ public class SubagentService {
         }
     }
 
-    private static final class ArtifactCollector implements ExecutionPolicy {
-        private final LinkedHashSet<String> changedPaths = new LinkedHashSet<>();
-        private final ArrayList<String> checks = new ArrayList<>();
-
-        @Override
-        public void beforeRequest(List<Message> history) {
-        }
-
-        @Override
-        public void observed(ToolCall call, com.pilot.core.loop.ToolExecutor.Outcome outcome) {
-            if (outcome == null) {
-                return;
-            }
-            changedPaths.addAll(outcome.changedPaths());
-            for (String check : outcome.checks()) {
-                if (!checks.contains(check)) {
-                    checks.add(check);
-                }
-            }
-        }
-
-        @Override
-        public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
-            return null;
-        }
-
-        List<String> changedPaths() {
-            return List.copyOf(changedPaths);
-        }
-
-        List<String> checks() {
-            return List.copyOf(checks);
-        }
-    }
 }

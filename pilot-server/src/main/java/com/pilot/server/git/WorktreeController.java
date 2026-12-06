@@ -19,6 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
+import com.pilot.core.workspace.RealPaths;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.workspace.WorkspaceService;
@@ -68,11 +69,11 @@ public class WorktreeController {
         Map<String, Session> byPath = new LinkedHashMap<>();
         for (Session session : sessions.list()) {
             if (session.workspace() != null && !session.workspace().isBlank()) {
-                byPath.putIfAbsent(normalize(session.workspace()), session);
+                byPath.putIfAbsent(RealPaths.realOrAbsolute(session.workspace()), session);
             }
         }
         return worktrees.list(filter).stream().map(entry -> {
-            Session owner = byPath.get(normalize(entry.path()));
+            Session owner = byPath.get(RealPaths.realOrAbsolute(entry.path()));
             return new Listed(entry.id(), entry.path(), entry.base(), entry.baseBranch(), entry.worktreeBranch(),
                 entry.commit(), entry.exists(), entry.changedFiles(), owner == null ? "" : owner.id(),
                 owner == null ? "" : owner.title(), owner == null);
@@ -110,14 +111,6 @@ public class WorktreeController {
             }
         }
         return worktrees.pruneOrphans(active, deleteBranch);
-    }
-
-    private static String normalize(String raw) {
-        try {
-            return Path.of(raw).toRealPath().toString();
-        } catch (Exception e) {
-            return Path.of(raw).toAbsolutePath().normalize().toString();
-        }
     }
 
     public record CreateRequest(String workspace, String branch, String title, String projectId,

@@ -33,6 +33,7 @@ import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import com.pilot.core.WindowsJdkLoopbackCondition;
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.AssistantBlockKind;
 import com.pilot.core.block.AssistantBlockPhase;
@@ -74,7 +75,6 @@ import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
-import com.pilot.server.WindowsJdkLoopbackCondition;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
 import com.pilot.server.config.WebSearchProperties;

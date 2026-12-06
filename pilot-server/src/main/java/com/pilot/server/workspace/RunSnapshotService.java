@@ -754,7 +754,8 @@ public class RunSnapshotService
      * {@code git check-ignore} 默认不命中已跟踪文件；非 Git 目录、git 不可用或超时一律回退保留原清单。
      */
     static Set<String> gitIgnoredUntracked(Path workspace, List<String> relativePaths) {
-        if (workspace == null || relativePaths == null || relativePaths.isEmpty() || !insideGitRepo(workspace)) {
+        if (workspace == null || relativePaths == null || relativePaths.isEmpty()
+            || !WorkspaceGit.insideGitRepo(workspace)) {
             return Set.of();
         }
         ByteArrayOutputStream stdin = new ByteArrayOutputStream();
@@ -776,16 +777,6 @@ public class RunSnapshotService
             Thread.currentThread().interrupt();
             return Set.of();
         }
-    }
-
-    private static boolean insideGitRepo(Path workspace) {
-        Path current = workspace.toAbsolutePath().normalize();
-        for (int depth = 0; current != null && depth < 16; depth++, current = current.getParent()) {
-            if (Files.exists(current.resolve(".git"))) {
-                return true;
-            }
-        }
-        return false;
     }
 
     private static Set<String> parseNullSeparatedPaths(String raw) {

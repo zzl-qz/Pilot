@@ -37,6 +37,16 @@ public final class Copies {
         return value == null ? "" : value.strip();
     }
 
+    /** 返回第一个非空白文本的去空白值；全部为空时返回空串。 */
+    public static String firstNonBlank(String... values) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value.strip();
+            }
+        }
+        return "";
+    }
+
     /** {@code null} 或全空白时返回 {@code fallback}（其本身为 {@code null} 时返回 {@code ""}），否则返回去空白文本。 */
     public static String trimmedOr(String value, String fallback) {
         if (value == null || value.isBlank()) {

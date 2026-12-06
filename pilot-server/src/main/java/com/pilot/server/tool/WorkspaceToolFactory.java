@@ -446,16 +446,10 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         // 每次 run 一份「先读后改」记录：read_file 登记过的文件才允许 edit_file
         // （刚创建或刚编辑过的文件同样登记，连续编辑不受影响）
         ReadTracker reads = new ReadTracker();
-        registry.register(new ReadFileTool(validator, reads));
-        registry.register(new ListDirTool(validator));
-        registry.register(new GlobFilesTool(validator));
-        registry.register(new SearchTool(validator));
+        CoreWorkspaceTools.registerReadTools(registry, validator, reads);
         registry.register(searchTool());
         registry.register(fetchTool());
-        registry.register(new EditFileTool(validator, snapshots, reads));
-        registry.register(new CreateFileTool(validator, snapshots, reads));
-        registry.register(new DeleteFileTool(validator, snapshots, reads));
-        registry.register(new MoveFileTool(validator, snapshots, reads));
+        CoreWorkspaceTools.registerWriteTools(registry, validator, snapshots, reads);
         if (dataDir != null) {
             MemoryStore memoryStore = new MemoryStore(dataDir.file("memory"));
             registry.register(new RememberTool(memoryStore, root));
@@ -464,7 +458,6 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         registry.register(new OfficeTool(validator, snapshots));
         registry.register(new PrepareRuntimeTool(validator));
         registry.register(new LocalResourcesTool());
-        registry.register(new ApplyPatchTool(validator, snapshots, reads));
         registry.register(new RunCommandTool(validator, commandChanges()));
         registry.register(new ProcessListTool());
         if (planSink != null) {
@@ -474,9 +467,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
         registry.register(new CodeSymbolTool(validator));
         registry.registerDeferred(new LspTool(validator, lspManagerFor(root)));
-        registry.register(new GitStatusTool(validator));
-        registry.register(new GitDiffTool(validator));
-        registry.register(new GitLogTool(validator));
+        CoreWorkspaceTools.registerGitTools(registry, validator);
         if (questions != null) {
             registry.register(new AskUserTool(questions, sessionId));
         }

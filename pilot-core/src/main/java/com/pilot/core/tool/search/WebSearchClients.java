@@ -46,6 +46,7 @@ import com.pilot.core.tool.search.WebSearchModels.SearchHit;
 import com.pilot.core.tool.search.WebSearchModels.SearchRequest;
 import com.pilot.core.util.SecretScrubber;
 import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -118,10 +119,11 @@ public final class WebSearchClients {
                 String title = cleanText(item.path("title").asString(""));
                 String hitUrl = item.path("url").asString("").strip();
                 String snippet = truncate(
-                    cleanText(firstNonBlank(item.path("content").asString(""), item.path("description").asString(""))),
+                    cleanText(
+                        Copies.firstNonBlank(item.path("content").asString(""), item.path("description").asString(""))),
                     MAX_SNIPPET_CHARS);
                 String published =
-                    firstNonBlank(item.path("publishedDate").asString(""), item.path("pubdate").asString(""));
+                    Copies.firstNonBlank(item.path("publishedDate").asString(""), item.path("pubdate").asString(""));
                 List<String> engines = readEngines(item);
                 double score = item.path("score").isNumber() ? item.path("score").asDouble(0.0) : 0.0;
                 if (!title.isEmpty() || !hitUrl.isEmpty()) {
@@ -131,7 +133,7 @@ public final class WebSearchClients {
             List<String> answers = new ArrayList<>();
             for (JsonNode answer : root.path("answers")) {
                 String text = answer.isString() ? answer.asString("")
-                    : firstNonBlank(answer.path("answer").asString(""), answer.path("content").asString(""));
+                    : Copies.firstNonBlank(answer.path("answer").asString(""), answer.path("content").asString(""));
                 String cleaned = truncate(cleanText(text), MAX_SNIPPET_CHARS);
                 if (!cleaned.isEmpty()) {
                     answers.add(cleaned);
@@ -290,9 +292,10 @@ public final class WebSearchClients {
                     String title = cleanText(item.path("name").asString(""));
                     String hitUrl = item.path("url").asString("").strip();
                     String snippet = truncate(
-                        cleanText(firstNonBlank(item.path("summary").asString(""), item.path("snippet").asString(""))),
+                        cleanText(
+                            Copies.firstNonBlank(item.path("summary").asString(""), item.path("snippet").asString(""))),
                         MAX_SNIPPET_CHARS);
-                    String published = firstNonBlank(item.path("datePublished").asString(""),
+                    String published = Copies.firstNonBlank(item.path("datePublished").asString(""),
                         item.path("dateLastCrawled").asString(""));
                     if (!title.isEmpty() || !hitUrl.isEmpty()) {
                         hits.add(new SearchHit(title, hitUrl, snippet, normalizeDate(published), List.of("bocha"),
@@ -384,7 +387,8 @@ public final class WebSearchClients {
                     String title = cleanText(item.path("title").asString(""));
                     String hitUrl = item.path("url").asString("").strip();
                     String snippet = truncate(cleanText(item.path("description").asString("")), MAX_SNIPPET_CHARS);
-                    String published = firstNonBlank(item.path("page_age").asString(""), item.path("age").asString(""));
+                    String published =
+                        Copies.firstNonBlank(item.path("page_age").asString(""), item.path("age").asString(""));
                     if (!title.isEmpty() || !hitUrl.isEmpty()) {
                         hits.add(new SearchHit(title, hitUrl, snippet, normalizeDate(published), List.of("brave-api"),
                             Math.max(0.1, 1.0 - idx * 0.02)));
@@ -438,8 +442,8 @@ public final class WebSearchClients {
                 List<String> answers = new ArrayList<>();
                 JsonNode answerBox = root.path("answerBox");
                 if (answerBox.isObject()) {
-                    String ans =
-                        firstNonBlank(answerBox.path("answer").asString(""), answerBox.path("snippet").asString(""));
+                    String ans = Copies.firstNonBlank(answerBox.path("answer").asString(""),
+                        answerBox.path("snippet").asString(""));
                     if (!ans.isEmpty()) {
                         answers.add(truncate(cleanText(ans), MAX_SNIPPET_CHARS));
                     }
@@ -509,8 +513,8 @@ public final class WebSearchClients {
                 for (JsonNode item : root.path("results")) {
                     String title = cleanText(item.path("title").asString(""));
                     String hitUrl = item.path("url").asString("").strip();
-                    String snippet = truncate(
-                        cleanText(firstNonBlank(item.path("text").asString(""), item.path("summary").asString(""),
+                    String snippet = truncate(cleanText(
+                        Copies.firstNonBlank(item.path("text").asString(""), item.path("summary").asString(""),
                             item.path("highlights").isArray() && !item.path("highlights").isEmpty()
                                 ? item.path("highlights").get(0).asString("") : "")),
                         MAX_SNIPPET_CHARS);
@@ -876,7 +880,7 @@ public final class WebSearchClients {
             for (JsonNode item : items) {
                 String title = cleanText(item.path("title").asString(""));
                 String objectId = item.path("objectID").asString("").strip();
-                String hitUrl = firstNonBlank(item.path("url").asString(""),
+                String hitUrl = Copies.firstNonBlank(item.path("url").asString(""),
                     objectId.isEmpty() ? "" : "https://news.ycombinator.com/item?id=" + objectId);
                 int points = item.path("points").asInt(0);
                 int comments = item.path("num_comments").asInt(0);
@@ -901,10 +905,11 @@ public final class WebSearchClients {
             List<SearchHit> hits = new ArrayList<>();
             int idx = 0;
             for (JsonNode item : items) {
-                String title =
-                    cleanText(firstNonBlank(item.path("display_name").asString(""), item.path("title").asString("")));
-                String hitUrl = firstNonBlank(item.path("primary_location").path("landing_page_url").asString(""),
-                    item.path("doi").asString(""), item.path("id").asString(""));
+                String title = cleanText(
+                    Copies.firstNonBlank(item.path("display_name").asString(""), item.path("title").asString("")));
+                String hitUrl =
+                    Copies.firstNonBlank(item.path("primary_location").path("landing_page_url").asString(""),
+                        item.path("doi").asString(""), item.path("id").asString(""));
                 int cited = item.path("cited_by_count").asInt(0);
                 String venue =
                     cleanText(item.path("primary_location").path("source").path("display_name").asString(""));
@@ -913,7 +918,7 @@ public final class WebSearchClients {
                     snippet.append(venue).append(" · ");
                 }
                 snippet.append("被引 ").append(cited);
-                String date = normalizeDate(firstNonBlank(item.path("publication_date").asString(""),
+                String date = normalizeDate(Copies.firstNonBlank(item.path("publication_date").asString(""),
                     item.path("publication_year").asString("")));
                 if (!title.isEmpty() || !hitUrl.isEmpty()) {
                     hits.add(new SearchHit(title, hitUrl, snippet.toString(), date, List.of(source),
@@ -1094,15 +1099,6 @@ public final class WebSearchClients {
             return trimmed.substring(0, 10);
         }
         return truncate(trimmed, 32);
-    }
-
-    private static String firstNonBlank(String... values) {
-        for (String value : values) {
-            if (value != null && !value.isBlank()) {
-                return value.strip();
-            }
-        }
-        return "";
     }
 
     private static String truncate(String text, int max) {

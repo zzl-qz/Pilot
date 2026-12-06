@@ -20,6 +20,7 @@ import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.SessionRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.core.workspace.RealPaths;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunRegistry;
 
@@ -72,21 +73,21 @@ public class WorkspaceOverviewService {
         for (Session session : all) {
             sessionById.put(session.id(), session);
             if (session.workspace() != null && !session.workspace().isBlank()) {
-                sessionByPath.putIfAbsent(normalize(session.workspace()), session);
+                sessionByPath.putIfAbsent(RealPaths.realOrAbsolute(session.workspace()), session);
             }
         }
         List<GitWorktrees.Entry> listedWorktrees = worktrees == null ? List.of() : worktrees.list(scope.directories());
         Map<String, GitWorktrees.Entry> worktreeByPath = new LinkedHashMap<>();
         List<Path> lockScopeDirs = new ArrayList<>(scope.directories());
         for (GitWorktrees.Entry entry : listedWorktrees) {
-            worktreeByPath.put(normalize(entry.path()), entry);
+            worktreeByPath.put(RealPaths.realOrAbsolute(entry.path()), entry);
             lockScopeDirs.add(Path.of(entry.path()));
         }
         Map<String, List<CommandView>> running = runningCommands(scope);
         List<SessionView> views = new ArrayList<>();
         for (Session session : all) {
-            String normalizedWorkspace =
-                session.workspace() == null || session.workspace().isBlank() ? "" : normalize(session.workspace());
+            String normalizedWorkspace = session.workspace() == null || session.workspace().isBlank() ? ""
+                : RealPaths.realOrAbsolute(session.workspace());
             GitWorktrees.Entry worktreeEntry = worktreeByPath.get(normalizedWorkspace);
             if (scopes.resolve(session).sharesCoordinationWith(scope) || worktreeEntry != null) {
                 views.add(view(session, running.getOrDefault(session.id(), List.of()), worktreeEntry));
@@ -94,7 +95,7 @@ public class WorkspaceOverviewService {
         }
         List<WorkspaceLockView> activeLocks = activeLocks(lockScopeDirs, sessionById);
         List<WorktreeView> worktreeViews = listedWorktrees.stream().map(entry -> {
-            Session owner = sessionByPath.get(normalize(entry.path()));
+            Session owner = sessionByPath.get(RealPaths.realOrAbsolute(entry.path()));
             return new WorktreeView(entry.id(), entry.path(), entry.base(), entry.baseBranch(), entry.worktreeBranch(),
                 entry.commit(), entry.exists(), entry.changedFiles(), owner == null ? "" : owner.id(),
                 owner == null ? "" : owner.title(), owner == null);
@@ -125,14 +126,6 @@ public class WorkspaceOverviewService {
         return new SessionView(session.id(), session.title(), running, runningCommands, runMode,
             session.workspace() == null ? "" : session.workspace(), worktreeEntry != null,
             worktreeEntry == null ? "" : worktreeEntry.worktreeBranch());
-    }
-
-    private static String normalize(String raw) {
-        try {
-            return Path.of(raw).toRealPath().toString();
-        } catch (Exception e) {
-            return Path.of(raw).toAbsolutePath().normalize().toString();
-        }
     }
 
     /** 范围里每个目录上跑着的命令；同一任务只记一次。 */

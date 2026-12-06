@@ -332,14 +332,14 @@ public final class Hooks {
                 return Decision.NONE;
             }
             JsonNode specific = node.path("hookSpecificOutput");
-            String decision = firstNonBlank(node.path("decision").asString(""),
+            String decision = Copies.firstNonBlank(node.path("decision").asString(""),
                 specific.path("permissionDecision").asString(""), node.path("permissionDecision").asString(""));
             if (node.has("continue") && !node.path("continue").asBoolean(true) && decision.isEmpty()) {
                 decision = "block";
             }
-            String reason = firstNonBlank(node.path("reason").asString(""),
+            String reason = Copies.firstNonBlank(node.path("reason").asString(""),
                 specific.path("permissionDecisionReason").asString(""), node.path("systemMessage").asString(""));
-            String additionalContext = firstNonBlank(node.path("additionalContext").asString(""),
+            String additionalContext = Copies.firstNonBlank(node.path("additionalContext").asString(""),
                 specific.path("additionalContext").asString(""));
             JsonNode inputNode = node.has("updatedInput") ? node.path("updatedInput") : specific.path("updatedInput");
             Map<String, Object> updatedInput = Map.of();
@@ -375,15 +375,6 @@ public final class Hooks {
             }
         }
         return null;
-    }
-
-    private static String firstNonBlank(String... values) {
-        for (String value : values) {
-            if (value != null && !value.isBlank()) {
-                return value.strip();
-            }
-        }
-        return "";
     }
 
     private static void appendLine(StringBuilder out, String text) {

@@ -106,10 +106,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     @Override
     public ModelProfile profile() {
         ModelProfile p = profile;
-        return new ModelProfile(p.provider(), p.model(),
-            cacheParametersDisabled ? ModelProfile.CACHE_NONE : p.cacheMode(), p.cacheTtl(), p.instructionMessages(),
-            p.streamUsage() && !streamUsageDisabled, p.cacheKey() && !cacheParametersDisabled, p.compactionMode(),
-            p.pricing());
+        return p.withCacheMode(cacheParametersDisabled ? ModelProfile.CACHE_NONE : p.cacheMode())
+            .withStreamUsage(p.streamUsage() && !streamUsageDisabled)
+            .withCacheKey(p.cacheKey() && !cacheParametersDisabled);
     }
 
     @Override
