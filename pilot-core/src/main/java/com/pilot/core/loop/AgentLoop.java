@@ -540,7 +540,12 @@ public final class AgentLoop {
         return messages;
     }
 
+    /**
+     * 主循环：反复「问模型 → 执行它要的工具 → 把结果喂回去」，直到模型给出最终答复，
+     * 或撞上步数上限、取消、熔断。run() 和 resume() 都从这里进入。
+     */
     private Result loop(List<Message> messages, Consumer<SessionEvent> events, Consumer<List<Message>> checkpoint) {
+        // 本轮的一次性状态：事件包装、重复调用/用量/轮询计数、上下文容器
         events = wrapBlockEvents(events);
         RepeatState repeatState = new RepeatState();
         int outputLimitStreak = 0;
@@ -550,6 +555,7 @@ public final class AgentLoop {
         stopHookBlocks = 0;
 
         try {
+            // 用户提示词提交钩子：被拦下就直接结束运行，否则把它补充的内容当作本轮指引交给模型
             if (hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) {
                 int lastUserIdx = Message.lastRealUserTurnIndex(messages);
                 String promptText = lastUserIdx >= 0 ? messages.get(lastUserIdx).content() : "";
@@ -565,12 +571,15 @@ public final class AgentLoop {
                     context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.output());
                 }
             }
+            // 一步 = 一次模型调用 + 它要求的这批工具调用
             for (int step = 1; step <= config.maxSteps(); step++) {
                 if (cancellation.cancelled()) {
                     return stopForCancellation(messages, events);
                 }
+                // 发请求前先整理上下文：压缩历史、接入用户中途插话、提醒剩余步数
                 prepareStep(step, context);
 
+                // 真实调用模型，并判断处理stop和response，stop（cancel、上下文爆了、达到重试次数上限）
                 ModelTurn turn = callModel(messages, events, usage, context.runtimeGuidance());
                 if (turn.stop() != null) {
                     return handleModelStop(turn.stop(), context, usage);
@@ -586,17 +595,21 @@ public final class AgentLoop {
                 List<ToolCall> calls = response.toolCalls() == null ? List.of() : response.toolCalls();
                 planGate.observeToolCalls(calls.size());
 
+                // 模型返回期间用户插了话：这批工具调用全部作废，下一轮按新指令重新规划
                 Message correction = pendingInput.get();
                 if (correction != null && correction.hasInput()) {
                     handlePostResponseSteering(content, calls, reasoning, correction, context, repeatState);
                     continue;
                 }
+                // 输出被长度上限截断：半截的工具调用不能执行，连续 3 次就停下来
                 if (response.finishReason() == ModelResponse.FinishReason.LENGTH) {
                     handleOutputLimit(content, calls, reasoning, ++outputLimitStreak, context);
                     continue;
                 }
+                // 这轮正常收尾，清空连续截断计数，避免影响后面的判断
                 outputLimitStreak = 0;
                 // 带工具调用的正文属于中间轮次，不是给用户的答复；只提交最终轮正文。
+                // 没有工具调用说明模型自认为说完了：过完成门，没过就继续循环。
                 if (calls.isEmpty()) {
                     Result completed = completeTurn(content, reasoning, context);
                     if (completed != null) {
@@ -605,6 +618,7 @@ public final class AgentLoop {
                     continue;
                 }
 
+                // 有工具调用：先把模型这轮的发言记进历史并推给界面，再执行工具（内含重复调用熔断）
                 messages.add(Message.assistant(content, calls, reasoning));
                 emitIntermediateResponse(content, reasoning, events);
                 Result cancelled = handleToolCalls(calls, context, repeatState, dynamicPolls);
@@ -618,14 +632,17 @@ public final class AgentLoop {
                 }
             }
 
+            // 步数用完还没收尾：按失败返回，历史保留所以可以直接续跑
             return finalizeFailure(context, usage, RunFailureCode.MAX_STEPS.name(),
                 "已达到本轮步数上限 " + config.maxSteps() + "，历史已保留，可以继续执行。", true);
         } catch (ExecutionPolicy.Stop stop) {
+            // 循环里的各种熔断/中止都以 Stop 抛出，这里统一转成失败结果
             if (cancellation.cancelled()) {
                 return stopForCancellation(messages, events);
             }
             return finalizeFailure(context, usage, stop.code(), stop.getMessage(), true);
         } finally {
+            // 不管从哪条路退出，都再落一次盘
             safeCheckpoint(checkpoint, messages);
         }
     }
@@ -652,6 +669,9 @@ public final class AgentLoop {
             .forEach(target::add);
     }
 
+    /**
+     * 压缩历史、接入用户中途插话、提醒剩余步数
+     */
     private void prepareStep(int step, LoopContext context) {
         List<Message> messages = context.messages();
         int beforeCompression = messages.size();
@@ -668,7 +688,7 @@ public final class AgentLoop {
             context.runtimeGuidance().clear();
         }
         int remainingSteps = config.maxSteps() - step + 1;
-        if (remainingSteps <= Math.min(2, Math.max(1, config.maxSteps() / 4))) {
+        if (remainingSteps <= Math.clamp(config.maxSteps() / 4, 1, 2)) {
             context.runtimeGuidance().add(LoopPromptCatalog.render("loop/budget-approaching", Map.of()));
         }
     }
@@ -708,6 +728,9 @@ public final class AgentLoop {
         repeatState.reset();
     }
 
+    /**
+     * 输出被截断
+     */
     private void handleOutputLimit(String content, List<ToolCall> calls, String reasoning, int outputLimitStreak,
         LoopContext context) {
         List<Message> messages = context.messages();
@@ -735,8 +758,7 @@ public final class AgentLoop {
                 int repeated = repeatState.record(signature, batch.outcomes());
                 boolean allFailed = !batch.outcomes().isEmpty() && batch.outcomes().stream()
                     .allMatch(o -> ToolResults.isError(o.result()) || ToolResults.isSkipped(o.result()));
-                int abortAt = allFailed ? config.repeatAbortAt() : (int)Math.min(Integer.MAX_VALUE,
-                    Math.max(MIN_NON_ERROR_REPEAT_ABORT, config.repeatAbortAt() * 2L));
+                int abortAt = allFailed ? config.repeatAbortAt() : (int) Math.clamp(config.repeatAbortAt() * 2L, MIN_NON_ERROR_REPEAT_ABORT, Integer.MAX_VALUE);
                 Checks.isTrue(!(repeated >= abortAt), () -> {
                     String toolNames = calls.stream().map(ToolCall::name).distinct().collect(Collectors.joining(", "));
                     return new ExecutionPolicy.Stop(RunFailureCode.NO_PROGRESS, "工具调用 " + toolNames + " 连续 " + repeated
@@ -920,9 +942,8 @@ public final class AgentLoop {
         boolean emitFailure) {
         List<Message> messages = context.messages();
         Consumer<SessionEvent> events = context.events();
-        String fallback = "本轮未能完整结束（" + code + "）：" + Texts.oneLine(reason, 500) + (RunFailureCode.NO_PROGRESS.is(code)
+        String finalText = "本轮未能完整结束（" + code + "）：" + Texts.oneLine(reason, 500) + (RunFailureCode.NO_PROGRESS.is(code)
             ? "\n\n已有进度已保存。可以先继续一次推进未完成步骤，或直接补充要执行的命令与资料后重新发送。" : "\n\n已有进度已保存。请根据上面的原因补充条件或选择继续执行。");
-        String finalText = fallback;
         if (!cancellation.cancelled() && !WireEnum.in(code, RunFailureCode.NO_PROGRESS, RunFailureCode.MODEL_ERROR,
             RunFailureCode.MODEL_INCOMPLETE)) {
             try {
@@ -1558,13 +1579,13 @@ public final class AgentLoop {
                 return;
             }
             // 同一行连续重复到阈值就止损：继续流下去只会把上下文和界面一起刷满。
-            Checks.isTrue(!(repeatGuard.accept(delta) > 0), () -> new StreamRepeatException());
+            Checks.isTrue(!(repeatGuard.accept(delta) > 0), StreamRepeatException::new);
             forwardLiveText(delta, events);
         }, delta -> {
             if (delta == null || delta.isEmpty()) {
                 return;
             }
-            Checks.isTrue(!(reasoningRepeatGuard.accept(delta) > 0), () -> new StreamRepeatException());
+            Checks.isTrue(!(reasoningRepeatGuard.accept(delta) > 0), StreamRepeatException::new);
             forwardLiveReasoning(delta, events);
         });
     }
