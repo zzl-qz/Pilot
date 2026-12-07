@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { assessChangeScope, resumePlan, createRunContext, dryRunRecords, expandRuns, faultConfigPatch, faultControl, faultScenarioAt, hashSources, parseArgs, prepareWorkspace, recordMetadata, runCommand, runTask, selectTasks, serverIdentity, traceMetrics, waitForTerminal } from './runner.mjs';
+import { assessChangeScope, collectTrace, resumePlan, createRunContext, dryRunRecords, expandRuns, faultConfigPatch, faultControl, faultScenarioAt, hashSources, parseArgs, prepareWorkspace, recordMetadata, runCommand, runTask, selectTasks, serverIdentity, traceMetrics, waitForTerminal } from './runner.mjs';
 import { cacheHitRate, gate } from './metrics.mjs';
 
 async function fixture(t) {
@@ -637,4 +637,52 @@ test('异常清理取消实际活动续跑而不是诊断中的旧运行', async
 test('缺少活动运行字段不能把终态当成已结束', async t => {
   const mock = await server(t, path => path.endsWith('/runs/active') ? { runId: undefined } : { sessionStatus: 'COMPLETED' });
   await assert.rejects(waitForTerminal({ base: mock.base, timeoutMinutes: 1 }, 's'), /不能确认终态/);
+});
+
+test('collectTrace 提取终态原因、工具错误、前缀变更与逐请求缓存轨迹', async t => {
+  const mock = await server(t, () => ({
+    hasMore: false,
+    events: [
+      { sequence: 1, type: 'tool.started', payload: { callId: 'c1', name: 'edit_file' } },
+      { sequence: 2, type: 'tool.completed', payload: { callId: 'c1', resultSummary: 'ERROR: target not found' } },
+      { sequence: 3, type: 'model.request', payload: { report: { purpose: 'agent_loop', status: 'ok', durationMs: 800, firstTokenMs: 120,
+        usage: { inputTokens: 1000, outputTokens: 100, cachedInputTokens: 0, cacheReadObserved: true },
+        prefix: { change: 'initial' } } } },
+      { sequence: 4, type: 'model.request', payload: { report: { purpose: 'agent_loop', status: 'ok', durationMs: 600, firstTokenMs: 90,
+        usage: { inputTokens: 1400, outputTokens: 80, cachedInputTokens: 800, cacheReadObserved: true },
+        prefix: { change: 'history_changed' } } } },
+      { sequence: 5, type: 'context.compacted', payload: {} },
+      { sequence: 6, type: 'run.ended', payload: { outcome: 'PARTIAL', code: 'TASK_INCOMPLETE', summary: '计划未勾完', changedFiles: ['src/a.js'] } }
+    ]
+  }));
+  const trace = await collectTrace({ base: mock.base }, 's');
+  assert.equal(trace.terminalEventType, 'run.ended');
+  assert.equal(trace.runOutcome, 'PARTIAL');
+  assert.equal(trace.failureCode, 'TASK_INCOMPLETE');
+  assert.equal(trace.failureSummary, '计划未勾完');
+  assert.equal(trace.toolErrorCount, 1);
+  assert.equal(trace.editErrorCount, 1);
+  assert.equal(trace.compactionCount, 1);
+  assert.equal(trace.prefixChangeCount, 1);
+  assert.deepEqual(trace.prefixChangeReasons, { history_changed: 1 });
+  assert.deepEqual(trace.toolCounts, { edit_file: 1 });
+  assert.deepEqual(trace.changedFiles, ['src/a.js']);
+  assert.equal(trace.modelRequestTrace.length, 2);
+  assert.equal(trace.modelRequestTrace[1].cachedInputTokens, 800);
+});
+
+test('未观测到缓存读命中时 cachedInputTokens 记为 null 而不填 0', async t => {
+  const { args, task } = await fixture(t); let workspace;
+  const mock = await server(t, async (path, body) => {
+    if (path === '/api/sessions') { workspace = body.workspace; return { sessionId: 'own' }; }
+    if (path.endsWith('/messages')) await writeFile(join(workspace, 'src.cjs'), 'module.exports = 2;');
+    return {
+      sessionStatus: 'COMPLETED', step: 3, inputTokens: 500, outputTokens: 50, cachedInputTokens: 0, usageExact: true,
+      usageDetails: { requests: 2, observedCacheRequests: 0, observedCacheInputTokens: 0, cacheReadTokens: 0, pricedRequests: 0, costs: {}, exact: true }
+    };
+  });
+  const result = await runTask({ ...args, base: mock.base }, task);
+  assert.equal(result.stepCount, 3);
+  assert.equal(result.cacheReadObserved, false);
+  assert.equal(result.cachedInputTokens, null);
 });

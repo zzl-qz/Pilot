@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { aggregate, cacheHitRate, compare, gate, percentile, regressionProbability, summarize, validateBaseline } from './metrics.mjs';
+import { aggregate, cacheHitRate, classifyFailure, compare, gate, inputOutputTokenRatio, isClosingFalseNegative, percentile, regressionProbability, summarize, validateBaseline } from './metrics.mjs';
 
 let sessionSequence = 0;
 function record(overrides = {}) {
@@ -312,4 +312,93 @@ test('故障覆盖未知或确认没有注入时不能制造存活成绩', () =>
     assert.equal(summarize(rows).faultSurvivalRate, null);
     assert.equal(summarize(rows).faultScenarioSuccessRate, 0);
   }
+});
+
+test('输入/输出 Token 比与缓存命中统计在缺失或零输出时保持 null', () => {
+  assert.equal(inputOutputTokenRatio([
+    record({ inputTokens: 1000, outputTokens: 200 }),
+    record({ inputTokens: 2000, outputTokens: 300 }),
+    record({ inputTokens: null, outputTokens: 500 })
+  ]), 3000 / 500);
+  assert.equal(inputOutputTokenRatio([record({ inputTokens: 1000, outputTokens: 0 })]), null);
+  assert.equal(inputOutputTokenRatio([]), null);
+  const summary = summarize([
+    record({ inputTokens: 1000, outputTokens: 100, cachedInputTokens: 600, cacheReadObserved: true, stepCount: 4 }),
+    record({ inputTokens: 2000, outputTokens: 200, cachedInputTokens: null, cacheReadObserved: false, stepCount: 6 })
+  ]);
+  assert.equal(summary.cacheHitRate, 0.6);
+  assert.equal(summary.cacheObservedRuns, 1);
+  assert.equal(summary.avgCachedInputTokens, 600);
+  assert.equal(summary.avgInputTokens, 1500);
+  assert.equal(summary.avgOutputTokens, 150);
+  assert.equal(summary.inputOutputTokenRatio, 10);
+  assert.equal(summary.avgSteps, 5);
+});
+
+test('收尾假阴性与状态可信度：验收通过但被误标 PARTIAL/BLOCKED/TASK_INCOMPLETE/FAILED 必须检出', () => {
+  const passOk = record();
+  const fnPartial = record({
+    success: false, acceptancePassed: true, reportedComplete: false,
+    terminalStatus: 'INTERRUPTED', runOutcome: 'PARTIAL', failureCode: 'TASK_INCOMPLETE'
+  });
+  const fnBlocked = record({
+    success: false, acceptancePassed: true, reportedComplete: false,
+    terminalStatus: 'INTERRUPTED', runOutcome: 'BLOCKED', failureCode: 'BLOCKED'
+  });
+  const fnFailed = record({
+    success: false, acceptancePassed: true, reportedComplete: false,
+    terminalStatus: 'FAILED', runOutcome: 'FAILED', failureCode: 'MODEL_ERROR'
+  });
+  const trueNeg = record({
+    success: false, acceptancePassed: false, reportedComplete: false,
+    terminalStatus: 'FAILED', runOutcome: 'FAILED', failureCode: 'NO_PROGRESS'
+  });
+  assert.equal(isClosingFalseNegative(passOk), false);
+  assert.equal(isClosingFalseNegative(fnPartial), true);
+  assert.equal(isClosingFalseNegative(fnBlocked), true);
+  assert.equal(isClosingFalseNegative(fnFailed), true);
+  assert.equal(isClosingFalseNegative(trueNeg), false);
+
+  const summary = summarize([passOk, fnPartial, fnBlocked, fnFailed, trueNeg]);
+  assert.equal(summary.acceptanceObservedRuns, 5);
+  assert.equal(summary.acceptancePassCount, 4);
+  assert.equal(summary.acceptancePassRate, 0.8);
+  assert.equal(summary.successRate, 0.2);
+  assert.equal(summary.closingFalseNegativeCount, 3);
+  assert.equal(summary.closingFalseNegativeRate, 0.75);
+  assert.deepEqual(summary.closingFalseNegativeLabels, {
+    'PARTIAL:TASK_INCOMPLETE': 1,
+    'BLOCKED': 1,
+    'FAILED:MODEL_ERROR': 1
+  });
+  assert.equal(summary.closingStatusCheckedRuns, 5);
+  assert.equal(summary.closingStatusAccuracy, 0.4);
+  assert.equal(summarize([trueNeg]).closingFalseNegativeRate, null, '零验收通过样本不能把收尾假阴性率填 0');
+});
+
+test('失败归因基于结构化 failureCode 与轨迹信号准确分类', () => {
+  assert.equal(classifyFailure(record()), null);
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: true, reportedComplete: false, terminalStatus: 'INTERRUPTED', runOutcome: 'PARTIAL', failureCode: 'TASK_INCOMPLETE' })), 'gate_false_reject');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: true, reportedComplete: false, terminalStatus: 'FAILED', failureCode: 'MODEL_ERROR' })), 'upstream_error');
+  assert.equal(classifyFailure(record({ success: false, evaluationError: true, acceptanceRan: false })), 'upstream_error');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false, reportedComplete: false, terminalStatus: 'FAILED', failureCode: 'MAX_STEPS' })), 'budget_limit');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false, reportedComplete: false, terminalStatus: 'INTERRUPTED', runOutcome: 'BLOCKED', failureCode: 'HOOK_BLOCKED' })), 'gate_blocked');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false, reportedComplete: false, terminalStatus: 'INTERRUPTED', runOutcome: 'NO_PROGRESS', failureCode: 'NO_PROGRESS' })), 'loop_stall');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false, editErrorCount: 2 })), 'edit_failure');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false, changeRecordObserved: true, changedFiles: [] })), 'search_blindspot');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false, toolErrorCount: 1 })), 'tool_failure');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false, prefixChangeCount: 2 })), 'cache_bust');
+  assert.equal(classifyFailure(record({ success: false, acceptancePassed: false })), 'acceptance_failure');
+
+  const summary = summarize([
+    record(),
+    record({ success: false, acceptancePassed: true, reportedComplete: false, terminalStatus: 'INTERRUPTED', runOutcome: 'PARTIAL', failureCode: 'TASK_INCOMPLETE' }),
+    record({ success: false, acceptancePassed: false, editErrorCount: 1 })
+  ]);
+  assert.equal(summary.failedRuns, 2);
+  assert.deepEqual(summary.failureAttribution, {
+    totalFailed: 2,
+    byCategory: { gate_false_reject: 1, edit_failure: 1 },
+    byFailureCode: { TASK_INCOMPLETE: 1 }
+  });
 });

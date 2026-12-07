@@ -358,12 +358,23 @@ export async function recordMetadata(args, task) {
       timeoutMinutes: Math.min(args.timeoutMinutes, task.maxMinutes ?? args.timeoutMinutes) })) };
 }
 
+const EDIT_TOOLS = new Set(['edit_file', 'apply_patch', 'create_file', 'delete_file', 'move_file']);
+const PREFIX_BREAK_REASONS = new Set(['model_changed', 'tools_changed', 'instructions_changed', 'history_changed']);
+const BUDGET_STOP_CODES = new Set(['BUDGET_LIMITED', 'BUDGET_EXHAUSTED', 'MAX_STEPS']);
+const TOOL_ERROR_PREFIX = /^(?:ERROR\b|错误[:：]?|失败[:：]?)/i;
+
 /** Only count structured events; tool output prose is not a reliable error/repair label. */
-export async function traceMetrics(args, sessionId) {
+export async function collectTrace(args, sessionId) {
   let after = 0, toolCallCount = 0, modelRetryCount = 0, budgetStopObserved = false;
   let changeRecordObserved = false;
+  let toolErrorCount = 0, editErrorCount = 0, compactionCount = 0, prefixChangeCount = 0;
+  let terminalEventType = null, runOutcome = null, failureCode = null, failureSummary = null;
   const changedFiles = new Set();
   const seen = new Set();
+  const toolCallNames = new Map();
+  const toolCounts = {};
+  const prefixChangeReasons = {};
+  const modelRequestTrace = [];
   try {
     for (let page = 0; page < 100; page++) {
       const history = await api(args, `/api/sessions/${sessionId}/history?after=${after}&limit=500`);
@@ -371,24 +382,107 @@ export async function traceMetrics(args, sessionId) {
       for (const event of history.events) {
         if (!Number.isSafeInteger(event.sequence) || event.sequence <= after || seen.has(event.sequence)) continue;
         seen.add(event.sequence);
-        if (event.type === 'tool.started') toolCallCount++;
+        if (event.type === 'tool.started') {
+          toolCallCount++;
+          const name = typeof event.payload?.name === 'string' && event.payload.name ? event.payload.name : null;
+          if (name) toolCounts[name] = (toolCounts[name] ?? 0) + 1;
+          if (typeof event.payload?.callId === 'string' && name) toolCallNames.set(event.payload.callId, name);
+        }
+        if (event.type === 'tool.completed') {
+          const summary = typeof event.payload?.resultSummary === 'string' ? event.payload.resultSummary.trim() : '';
+          if (summary && TOOL_ERROR_PREFIX.test(summary)) {
+            toolErrorCount++;
+            if (EDIT_TOOLS.has(toolCallNames.get(event.payload?.callId))) editErrorCount++;
+          }
+        }
         if (event.type === 'run.retrying') modelRetryCount++;
-        if (event.type === 'run.failed' && ['BUDGET_LIMITED', 'BUDGET_EXHAUSTED', 'MAX_STEPS'].includes(event.payload?.code)) budgetStopObserved = true;
-        if (event.type === 'run.completed' && Array.isArray(event.payload?.changedFiles)
-          && event.payload.changedFiles.every(path => typeof path === 'string' && path.length > 0)) {
-          changeRecordObserved = true;
-          for (const path of event.payload.changedFiles) changedFiles.add(path);
+        if (event.type === 'context.compacted') compactionCount++;
+        if (event.type === 'model.request') {
+          const report = event.payload?.report;
+          const change = typeof report?.prefix?.change === 'string' ? report.prefix.change : null;
+          if (change && PREFIX_BREAK_REASONS.has(change)) {
+            prefixChangeCount++;
+            prefixChangeReasons[change] = (prefixChangeReasons[change] ?? 0) + 1;
+          }
+          modelRequestTrace.push({
+            purpose: typeof report?.purpose === 'string' ? report.purpose : null,
+            status: typeof report?.status === 'string' ? report.status : null,
+            durationMs: typeof report?.durationMs === 'number' ? report.durationMs : null,
+            firstTokenMs: typeof report?.firstTokenMs === 'number' ? report.firstTokenMs : null,
+            inputTokens: typeof report?.usage?.inputTokens === 'number' ? report.usage.inputTokens : null,
+            outputTokens: typeof report?.usage?.outputTokens === 'number' ? report.usage.outputTokens : null,
+            cachedInputTokens: report?.usage?.cacheReadObserved === true && typeof report?.usage?.cachedInputTokens === 'number'
+              ? report.usage.cachedInputTokens : null,
+            cacheReadObserved: report?.usage?.cacheReadObserved === true,
+            prefixChange: change
+          });
+        }
+        if (event.type === 'run.failed') {
+          const code = typeof event.payload?.code === 'string' && event.payload.code.trim() ? event.payload.code.trim() : null;
+          if (code && BUDGET_STOP_CODES.has(code)) budgetStopObserved = true;
+          terminalEventType = 'run.failed';
+          runOutcome = 'FAILED';
+          failureCode = code;
+          failureSummary = typeof event.payload?.message === 'string' ? event.payload.message.slice(0, 500) : null;
+        }
+        if (event.type === 'run.ended') {
+          const code = typeof event.payload?.code === 'string' && event.payload.code.trim() ? event.payload.code.trim() : null;
+          const outcome = typeof event.payload?.outcome === 'string' && event.payload.outcome.trim() ? event.payload.outcome.trim() : null;
+          if ((code && BUDGET_STOP_CODES.has(code)) || outcome === 'BUDGET_LIMITED') budgetStopObserved = true;
+          terminalEventType = 'run.ended';
+          runOutcome = outcome;
+          failureCode = code;
+          failureSummary = typeof event.payload?.summary === 'string' ? event.payload.summary.slice(0, 500) : null;
+          if (Array.isArray(event.payload?.changedFiles)
+            && event.payload.changedFiles.every(path => typeof path === 'string' && path.length > 0)) {
+            changeRecordObserved = true;
+            for (const path of event.payload.changedFiles) changedFiles.add(path);
+          }
+        }
+        if (event.type === 'run.cancelled') {
+          terminalEventType = 'run.cancelled';
+          runOutcome = 'CANCELLED';
+          failureCode = 'CANCELLED';
+          failureSummary = null;
+        }
+        if (event.type === 'run.completed') {
+          terminalEventType = 'run.completed';
+          runOutcome = 'COMPLETED';
+          failureCode = null;
+          failureSummary = null;
+          if (Array.isArray(event.payload?.changedFiles)
+            && event.payload.changedFiles.every(path => typeof path === 'string' && path.length > 0)) {
+            changeRecordObserved = true;
+            for (const path of event.payload.changedFiles) changedFiles.add(path);
+          }
         }
       }
       const cursor = Math.max(after, ...history.events.map(e => e.sequence).filter(Number.isSafeInteger));
-      if (!history.hasMore) return { traceObserved: true, toolCallCount, modelRetryCount, budgetStopObserved,
-        changeRecordObserved, changedFiles: [...changedFiles].sort() };
+      if (!history.hasMore) {
+        return {
+          traceObserved: true, toolCallCount, modelRetryCount, budgetStopObserved,
+          changeRecordObserved, changedFiles: [...changedFiles].sort(),
+          terminalEventType, runOutcome, failureCode, failureSummary,
+          toolCounts, toolErrorCount, editErrorCount, compactionCount,
+          prefixChangeCount, prefixChangeReasons, modelRequestTrace
+        };
+      }
       if (cursor <= after) throw new Error('历史游标没有前进');
       after = cursor;
     }
   } catch { /* Optional diagnostics failure must not invent zero tool work. */ }
-  return { traceObserved: false, toolCallCount: null, modelRetryCount: null, budgetStopObserved: null,
-    changeRecordObserved: false, changedFiles: null };
+  return {
+    traceObserved: false, toolCallCount: null, modelRetryCount: null, budgetStopObserved: null,
+    changeRecordObserved: false, changedFiles: null,
+    terminalEventType: null, runOutcome: null, failureCode: null, failureSummary: null,
+    toolCounts: null, toolErrorCount: null, editErrorCount: null, compactionCount: null,
+    prefixChangeCount: null, prefixChangeReasons: null, modelRequestTrace: null
+  };
+}
+
+export async function traceMetrics(args, sessionId) {
+  const { traceObserved, toolCallCount, modelRetryCount, budgetStopObserved, changeRecordObserved, changedFiles } = await collectTrace(args, sessionId);
+  return { traceObserved, toolCallCount, modelRetryCount, budgetStopObserved, changeRecordObserved, changedFiles };
 }
 
 const normalizedChangePath = path => posix.normalize(path.replaceAll('\\', '/'));
@@ -504,12 +598,17 @@ export async function runTask(args, task) {
   }
   const executionSeconds = (Date.now() - started) / 1000;
   const acceptance = await verifyCandidate(task, workspace, tests);
-  const trace = await traceMetrics(args, sessionId);
+  const trace = await collectTrace(args, sessionId);
   const changeScope = assessChangeScope(task, trace);
   const after = args.runContext ? await serverIdentity(args).catch(() => null) : null;
   const durationSeconds = (Date.now() - started) / 1000;
   const failedCommands = Array.isArray(diagnostics?.commands) ? diagnostics.commands.filter(item =>
     (typeof item.exitCode === "number" && item.exitCode !== 0) || item.status === "FAILED") : null;
+  const hasUsageDetails = diagnostics?.usageDetails != null && typeof diagnostics.usageDetails === "object";
+  const cacheReadObserved = Number(diagnostics?.usageDetails?.observedCacheRequests) > 0;
+  const cachedInputTokens = hasUsageDetails
+    ? (cacheReadObserved ? (diagnostics?.cachedInputTokens ?? diagnostics?.usageDetails?.cacheReadTokens ?? null) : null)
+    : (diagnostics?.cachedInputTokens ?? null);
 
   // 场景覆盖：必需场景没有实际触发就不算成功（引导 / 故障注入 / 长链路 / 预算耗尽）。
   const scenarioNotes = [];
@@ -595,6 +694,7 @@ export async function runTask(args, task) {
     rework: null, // 失败命令不等于返工；没有人工标注时保持未知。
     takeover: null, // 非完成不是人工接管。脚本引导也不是人工接管。
     failedCommandCount: failedCommands?.length ?? null,
+    stepCount: Number.isSafeInteger(diagnostics?.step) ? diagnostics.step : null,
     modelRequestCount: diagnostics?.modelRequests ?? null,
     costUsd: diagnostics?.usageDetails?.costs?.USD ?? null,
     costKnown: typeof diagnostics?.usageDetails?.costs?.USD === "number"
@@ -603,11 +703,14 @@ export async function runTask(args, task) {
       && Object.keys(diagnostics.usageDetails.costs || {}).every(currency => currency === 'USD'),
     inputTokens: diagnostics?.inputTokens ?? null,
     outputTokens: diagnostics?.outputTokens ?? null,
-    cachedInputTokens: diagnostics?.cachedInputTokens ?? 0,
+    cachedInputTokens,
     usageExact: diagnostics?.usageExact === true,
     usageDetails: diagnostics?.usageDetails ?? null,
-    cacheReadObserved: Number(diagnostics?.usageDetails?.observedCacheRequests) > 0,
+    cacheReadObserved,
     validationCovered: diagnostics?.validation?.covered ?? false,
+    validationStatus: diagnostics?.validation?.status ?? null,
+    validationCode: diagnostics?.validation?.code ?? null,
+    validationReason: diagnostics?.validation?.reason ?? null,
     acceptanceDetail: acceptance.detail,
     storageHealth: diagnostics?.storageHealth ?? "",
     notes: scenarioNotes.join("；")
@@ -826,9 +929,14 @@ async function main() {
     const percent = value => value == null ? '未知' : `${(value * 100).toFixed(1)}%`;
     console.log('\n结果：');
     for (const group of summary.groups) {
-      console.log(`  ${group.key}  ${group.uniqueTasks} 个任务 / ${group.tasks} 次运行  成功率 ${percent(group.successRate)}  ` +
-        `正常收尾但外部验收失败率 ${percent(group.falseCompletionRate)}  p50/p95 ${display(group.p50DurationSeconds)}/${display(group.p95DurationSeconds)}s  ` +
-        `每成功任务成本 ${display(group.costPerSuccessfulTaskUsd, 4)}`);
+      const attribution = Object.entries(group.failureAttribution?.byCategory ?? {}).map(([k, v]) => `${k}=${v}`).join(', ') || '无';
+      console.log(`  ${group.key}  ${group.uniqueTasks} 个任务 / ${group.tasks} 次运行  ` +
+        `端到端成功 ${percent(group.successRate)}  外部验收 ${percent(group.acceptancePassRate)}  ` +
+        `收尾假阴性 ${percent(group.closingFalseNegativeRate)}（状态准确 ${percent(group.closingStatusAccuracy)}）  ` +
+        `正常收尾但外部验收失败率 ${percent(group.falseCompletionRate)}  ` +
+        `缓存命中 ${percent(group.cacheHitRate)}  I/O比 ${display(group.inputOutputTokenRatio, 1)}  ` +
+        `p50/p95 ${display(group.p50DurationSeconds)}/${display(group.p95DurationSeconds)}s  ` +
+        `每成功任务成本 ${display(group.costPerSuccessfulTaskUsd, 4)}  失败归因 ${attribution}`);
     }
     if (args.dryRun) console.log('  dry-run：未运行模型或验收，不产生能力和成本结论。');
     if (decision) {

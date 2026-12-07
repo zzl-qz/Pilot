@@ -20,6 +20,104 @@ const byTask = rows => {
   for (const row of rows) { const key = keyOf(row); if (!groups.has(key)) groups.set(key, []); groups.get(key).push(row); }
   return groups;
 };
+const hasStatusObservation = r => typeof r.terminalStatus === 'string'
+  || typeof r.reportedComplete === 'boolean'
+  || typeof r.runOutcome === 'string';
+const reportedCompleted = r => {
+  if (!hasStatusObservation(r)) return false;
+  if (typeof r.runOutcome === 'string' && r.runOutcome !== 'COMPLETED') return false;
+  if (typeof r.failureCode === 'string' && r.failureCode.trim().length > 0) return false;
+  if (typeof r.terminalStatus === 'string' && r.terminalStatus !== 'COMPLETED') return false;
+  if (typeof r.reportedComplete === 'boolean' && !r.reportedComplete) return false;
+  return true;
+};
+const cacheSample = item => {
+  const details = item.usageDetails;
+  const observed = details ? Number(details.observedCacheRequests) > 0 : item.cacheReadObserved === true;
+  const denominator = Number(details?.observedCacheInputTokens ?? item.inputTokens);
+  const numerator = Number(details?.cacheReadTokens ?? item.cachedInputTokens);
+  if (!observed || !Number.isFinite(denominator) || denominator <= 0 || !Number.isFinite(numerator)) return null;
+  return { input: denominator, cached: Math.min(denominator, Math.max(0, numerator)) };
+};
+const UPSTREAM_CODES = new Set([
+  'MODEL_ERROR', 'MODEL_INCOMPLETE', 'OUTPUT_LIMIT', 'INTERNAL_ERROR',
+  'START_FAILED', 'QUEUE_START_FAILED', 'INTERRUPTED', 'CONTEXT_TOO_LARGE'
+]);
+const BUDGET_CODES = new Set(['BUDGET_LIMITED', 'BUDGET_EXHAUSTED', 'MAX_STEPS']);
+const GATE_CODES = new Set(['HOOK_BLOCKED', 'BLOCKED', 'VERIFICATION_FAILED', 'REVIEW_UNAVAILABLE']);
+const STALL_CODES = new Set(['NO_PROGRESS', 'MODEL_REPEATED', 'TASK_INCOMPLETE']);
+
+export function isClosingFalseNegative(record) {
+  return record?.acceptanceRan === true && record?.acceptancePassed === true
+    && hasStatusObservation(record) && !reportedCompleted(record);
+}
+
+export function closingStatusLabel(record) {
+  const parts = [];
+  if (typeof record?.runOutcome === 'string' && record.runOutcome && record.runOutcome !== 'COMPLETED') parts.push(record.runOutcome);
+  else if (typeof record?.terminalStatus === 'string' && record.terminalStatus && record.terminalStatus !== 'COMPLETED') parts.push(record.terminalStatus);
+  if (typeof record?.failureCode === 'string' && record.failureCode.trim()) {
+    const code = record.failureCode.trim();
+    if (!parts.includes(code)) parts.push(code);
+  }
+  return parts.length ? parts.join(':') : (record?.reportedComplete === false ? 'REPORTED_INCOMPLETE' : 'UNKNOWN');
+}
+
+/** Input-to-output token ratio across runs where both inputTokens and outputTokens are observed. */
+export function inputOutputTokenRatio(items) {
+  let input = 0, output = 0;
+  for (const item of items) {
+    if (!number(item.inputTokens) || !number(item.outputTokens)) continue;
+    input += item.inputTokens;
+    output += item.outputTokens;
+  }
+  return output > 0 ? input / output : null;
+}
+
+/** Concise failure attribution based strictly on structured failure codes and trace counters. */
+export function classifyFailure(record) {
+  if (!record || succeeded(record)) return null;
+  const code = typeof record.failureCode === 'string' && record.failureCode.trim()
+    ? record.failureCode.trim().toUpperCase() : null;
+  const outcome = typeof record.runOutcome === 'string' && record.runOutcome.trim()
+    ? record.runOutcome.trim().toUpperCase() : null;
+  const summary = `${record.failureSummary ?? ''} ${record.notes ?? ''}`;
+  if (record.evaluationError === true || (code && UPSTREAM_CODES.has(code))
+    || ((record.terminalStatus === 'FAILED' || outcome === 'FAILED') && /timeout|超时|429|502|503|504|ECONN|MODEL_ERROR/i.test(summary))) {
+    return 'upstream_error';
+  }
+  if (isClosingFalseNegative(record)) {
+    if (code === 'CANCELLED' || record.terminalStatus === 'CANCELLED' || outcome === 'CANCELLED') return 'cancelled';
+    if (record.budgetStopObserved === true || (code && BUDGET_CODES.has(code)) || outcome === 'BUDGET_LIMITED') return 'budget_limit';
+    return 'gate_false_reject';
+  }
+  if (record.budgetStopObserved === true || (code && BUDGET_CODES.has(code)) || outcome === 'BUDGET_LIMITED') {
+    return 'budget_limit';
+  }
+  if (code === 'CANCELLED' || record.terminalStatus === 'CANCELLED' || outcome === 'CANCELLED') return 'cancelled';
+  if (record.acceptanceRan === true && record.acceptancePassed === true && record.scenarioCovered === false) {
+    return 'scenario_uncovered';
+  }
+  if ((code && GATE_CODES.has(code)) || (outcome && ['BLOCKED', 'VERIFICATION_FAILED', 'REVIEW_UNAVAILABLE'].includes(outcome))) {
+    return 'gate_blocked';
+  }
+  if ((code && STALL_CODES.has(code)) || outcome === 'NO_PROGRESS' || outcome === 'PARTIAL') {
+    return 'loop_stall';
+  }
+  if (record.acceptanceRan === true && record.acceptancePassed === false) {
+    if (number(record.editErrorCount) && record.editErrorCount > 0) return 'edit_failure';
+    if (record.changeRecordObserved === true && Array.isArray(record.changedFiles) && record.changedFiles.length === 0) {
+      return 'search_blindspot';
+    }
+    if ((number(record.toolErrorCount) && record.toolErrorCount > 0)
+      || (number(record.failedCommandCount) && record.failedCommandCount > 0)) {
+      return 'tool_failure';
+    }
+    if (number(record.prefixChangeCount) && record.prefixChangeCount > 0) return 'cache_bust';
+    return 'acceptance_failure';
+  }
+  return 'unknown';
+}
 
 export function groupKey(record) {
   return [record.model ?? 'unknown', record.promptVersion ?? '-', record.toolVersion ?? '-'].join('|');
@@ -46,6 +144,27 @@ function observations(rows) {
   const injectedObserved = faultRows.filter(r => Number.isInteger(r.faultInjectedCount));
   const input = tokenTotal(rows, 'inputTokens'), output = tokenTotal(rows, 'outputTokens');
   const cached = tokenTotal(rows, 'cachedInputTokens');
+  const cacheSamples = rows.map(cacheSample).filter(Boolean);
+  const acceptanceObserved = rows.filter(r => r.acceptanceRan === true && typeof r.acceptancePassed === 'boolean');
+  const acceptancePassedRows = acceptanceObserved.filter(r => r.acceptancePassed === true);
+  const passedWithStatus = acceptancePassedRows.filter(hasStatusObservation);
+  const closingFalseNegatives = passedWithStatus.filter(r => !reportedCompleted(r));
+  const closingFalseNegativeLabels = {};
+  for (const row of closingFalseNegatives) {
+    const label = closingStatusLabel(row);
+    closingFalseNegativeLabels[label] = (closingFalseNegativeLabels[label] ?? 0) + 1;
+  }
+  const statusChecked = acceptanceObserved.filter(hasStatusObservation);
+  const statusAccurate = statusChecked.filter(r => r.acceptancePassed === reportedCompleted(r));
+  const prefixObserved = rows.filter(r => number(r.prefixChangeCount));
+  const failed = rows.filter(r => !succeeded(r));
+  const byCategory = {}, byFailureCode = {};
+  for (const row of failed) {
+    const category = classifyFailure(row) ?? 'unknown';
+    byCategory[category] = (byCategory[category] ?? 0) + 1;
+    const code = typeof row.failureCode === 'string' && row.failureCode.trim() ? row.failureCode.trim() : null;
+    if (code) byFailureCode[code] = (byFailureCode[code] ?? 0) + 1;
+  }
   return {
     totalCostUsd,
     knownCostUsd: knownCosts.reduce((sum, r) => sum + r.costUsd, 0),
@@ -60,6 +179,14 @@ function observations(rows) {
     falseCompletionRate: checkedCompletions.length ? falseCompletions.length / checkedCompletions.length : null,
     completionVerificationCoverage: completed.length ? checkedCompletions.length / completed.length : null,
     incompleteRate: rate(completionObserved, r => !(r.reportedComplete === true || r.terminalStatus === 'COMPLETED')),
+    acceptanceObservedRuns: acceptanceObserved.length,
+    acceptancePassCount: acceptancePassedRows.length,
+    acceptancePassRate: acceptanceObserved.length ? acceptancePassedRows.length / acceptanceObserved.length : null,
+    closingFalseNegativeCount: closingFalseNegatives.length,
+    closingFalseNegativeRate: passedWithStatus.length ? closingFalseNegatives.length / passedWithStatus.length : null,
+    closingFalseNegativeLabels,
+    closingStatusCheckedRuns: statusChecked.length,
+    closingStatusAccuracy: statusChecked.length ? statusAccurate.length / statusChecked.length : null,
     scenarioCoverage: rate(rows.filter(r => typeof r.scenarioCovered === 'boolean'), r => r.scenarioCovered),
     takeoverRate: rate(takeoverObserved, r => r.takeover === true),
     takeoverObservedRuns: takeoverObserved.length,
@@ -68,16 +195,27 @@ function observations(rows) {
     p95DurationSeconds: percentile(rows.map(r => r.durationSeconds), 0.95),
     avgExecutionSeconds: observedMean(rows, 'executionSeconds'),
     p95ExecutionSeconds: percentile(rows.map(r => r.executionSeconds), 0.95),
+    avgSteps: observedMean(rows, 'stepCount'),
     avgModelRequests: observedMean(rows, 'modelRequestCount'),
     avgRework: observedMean(rows, 'rework'),
     avgToolCalls: observedMean(rows, 'toolCallCount'),
     avgFailedCommands: observedMean(rows, 'failedCommandCount'),
     avgModelRetries: observedMean(rows, 'modelRetryCount'),
     inputTokens: input.total, knownInputTokens: input.known, inputTokenObservedRuns: input.observed,
+    avgInputTokens: observedMean(rows, 'inputTokens'),
     outputTokens: output.total, knownOutputTokens: output.known, outputTokenObservedRuns: output.observed,
+    avgOutputTokens: observedMean(rows, 'outputTokens'),
+    inputOutputTokenRatio: inputOutputTokenRatio(rows),
     cachedInputTokens: cached.total, knownCachedInputTokens: cached.known, cachedInputTokenObservedRuns: cached.observed,
+    avgCachedInputTokens: mean(cacheSamples.map(s => s.cached)),
+    cacheObservedRuns: cacheSamples.length,
     usageExact: input.total !== null && output.total !== null && rows.every(r => r.usageExact === true),
     cacheHitRate: cacheHitRate(rows),
+    prefixBreakObservedRuns: prefixObserved.length,
+    prefixBreakRuns: prefixObserved.filter(r => r.prefixChangeCount > 0).length,
+    avgPrefixBreaks: observedMean(rows, 'prefixChangeCount'),
+    failedRuns: failed.length,
+    failureAttribution: { totalFailed: failed.length, byCategory, byFailureCode },
     faultScenarioRuns: faultRows.length,
     faultInjectionCoverage: injectedObserved.length
       ? injectedObserved.filter(r => r.faultInjectedCount >= 1).length / injectedObserved.length : null,
@@ -108,12 +246,9 @@ export function aggregate(records) {
 export function cacheHitRate(items) {
   let input = 0, cached = 0;
   for (const item of items) {
-    const details = item.usageDetails;
-    const observed = details ? Number(details.observedCacheRequests) > 0 : item.cacheReadObserved === true;
-    const denominator = Number(details?.observedCacheInputTokens ?? item.inputTokens);
-    const numerator = Number(details?.cacheReadTokens ?? item.cachedInputTokens);
-    if (!observed || !Number.isFinite(denominator) || denominator <= 0 || !Number.isFinite(numerator)) continue;
-    input += denominator; cached += Math.min(denominator, Math.max(0, numerator));
+    const sample = cacheSample(item);
+    if (!sample) continue;
+    input += sample.input; cached += sample.cached;
   }
   return input > 0 ? cached / input : null;
 }
