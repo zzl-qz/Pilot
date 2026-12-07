@@ -6,6 +6,7 @@ import java.time.ZoneOffset;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.stereotype.Component;
 
@@ -14,19 +15,23 @@ import com.pilot.core.event.EventType;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunRetrying;
 import com.pilot.core.session.SessionService;
-import com.pilot.core.util.SecretScrubber;
 import com.pilot.server.run.RecoveryReportService;
 import com.pilot.server.run.RunStateTracker;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.ObjectNode;
+import tools.jackson.databind.node.StringNode;
 
 import lombok.RequiredArgsConstructor;
 
 /**
  * 脱敏诊断包导出服务：汇总运行环境、启动恢复状态、最近脱敏事件与失败请求记录。
  *
- * <p>所有文本字段均经 {@link Redaction#text(String)} 截断脱敏，最终序列化 JSON 再经 {@link SecretScrubber#scrub(String)}
- * 做兜底扫描，避免任何嵌套字段携带 API Key、令牌或密码出站。
+ * <p>所有文本字段均经 {@link Redaction#text(String)} 截断脱敏，最终整包在 JSON AST 节点层经
+ * {@link Redaction#scrub(String)} 递归兜底扫描后再序列化，避免任何嵌套字段携带 API Key、令牌、Cookie、
+ * 敏感路径或密码出站，且绝不因跨 JSON 语法边界替换而破坏输出 JSON 合法性。
  */
 @Component
 @RequiredArgsConstructor
@@ -74,7 +79,8 @@ public class DiagnosticsExportService {
         ExportBundle bundle = new ExportBundle(now, resolveAppVersion(), resolveOs(),
             System.getProperty("java.version", "unknown"), Redaction.text(runStates.instanceId()), normalizedSessionId,
             recentEvents, failedRequests, recoveryView, true);
-        String json = SecretScrubber.scrub(mapper.writerWithDefaultPrettyPrinter().writeValueAsString(bundle));
+        JsonNode scrubbedTree = scrubJsonNode(mapper.valueToTree(bundle));
+        String json = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(scrubbedTree);
         String filename = "pilot-diagnostics-" + FILE_TIMESTAMP.format(now) + ".json";
         return new ExportResult(filename, json.getBytes(StandardCharsets.UTF_8));
     }
@@ -128,10 +134,36 @@ public class DiagnosticsExportService {
 
     private String sanitizePayload(EventEnvelope event) {
         try {
-            return Redaction.text(mapper.writeValueAsString(event.payload()));
+            JsonNode tree = scrubJsonNode(mapper.valueToTree(event.payload()));
+            String serialized = mapper.writeValueAsString(tree);
+            return serialized.length() <= 2_000 ? serialized : serialized.substring(0, 2_000) + "…";
         } catch (Exception ignored) {
             return Redaction.text(String.valueOf(event.payload()));
         }
+    }
+
+    private JsonNode scrubJsonNode(JsonNode node) {
+        if (node == null || node.isNull()) {
+            return node;
+        }
+        if (node.isString()) {
+            return StringNode.valueOf(Redaction.scrub(node.asString()));
+        }
+        if (node.isArray()) {
+            ArrayNode out = mapper.createArrayNode();
+            for (JsonNode child : node) {
+                out.add(scrubJsonNode(child));
+            }
+            return out;
+        }
+        if (node.isObject()) {
+            ObjectNode out = mapper.createObjectNode();
+            for (Map.Entry<String, JsonNode> entry : node.properties()) {
+                out.set(Redaction.scrub(entry.getKey()), scrubJsonNode(entry.getValue()));
+            }
+            return out;
+        }
+        return node;
     }
 
     private static String resolveAppVersion() {

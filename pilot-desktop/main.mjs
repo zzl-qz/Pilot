@@ -5,39 +5,90 @@ import { installMicrophonePermissions } from './media-permission.mjs';
 import { configuredWorkbenchUrl, workbenchOrigin, workbenchIpc, installWorkbenchNavigation } from './workbench-security.mjs';
 import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen } from 'electron';
 import { createDesktopAlertManager } from './desktop-alerts.mjs';
-import { buildTrayMenuTemplate, createOfflineReconnector, createPowerAwakeController, formatTrayStatus, normalizeWindowBounds, resolveThemeMode, shouldHideOnClose, windowChromeOptions } from './desktop-shell.mjs';
+import {
+  DEFAULT_WINDOW_BOUNDS,
+  MIN_WINDOW_HEIGHT,
+  MIN_WINDOW_WIDTH,
+  buildDesktopDiagnosticSnapshot,
+  buildTrayMenuTemplate,
+  createCrashRecoveryPolicy,
+  createOfflineReconnector,
+  createPowerAwakeController,
+  createShutdownCoordinator,
+  createStartupTracker,
+  createWindowStateStore,
+  exportDesktopDiagnostics,
+  formatTrayStatus,
+  normalizeWindowBounds,
+  resolveThemeMode,
+  sanitizeDesktopText,
+  shouldHideOnClose,
+  windowChromeOptions,
+  writeFileAtomic,
+  writeJsonAtomic
+} from './desktop-shell.mjs';
 import { readClipboardFiles } from './clipboard-files.mjs';
 import { startBrowserControl } from './browser-control.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
 import net from 'node:net';
-import { mkdirSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hostname, homedir } from 'node:os';
+import { hostname, homedir, release as osRelease } from 'node:os';
 import {
   formatPageLogs,
   isDangerousDownloadExtension,
   markerPath,
   partitionName,
+  sanitizeDiagnosticUrl,
   sanitizeDownloadFilename,
   snapBounds,
   userPageUrl
 } from './protocol.mjs';
-import { offlinePage } from './offline-page.mjs';
-import { windowSizeMenuItem, workbenchMenuItems, workbenchShortcut } from './platform-menu.mjs';
+import { buildRecoveryExportUrl, isValidRecoveryExportUrl, offlinePage } from './offline-page.mjs';
+import { browserTabShortcut, buildApplicationMenuTemplate, workbenchShortcut } from './platform-menu.mjs';
 
+
+const startup = createStartupTracker();
+startup.mark('mainEvaluated');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const smoke = process.env.PILOT_DESKTOP_SMOKE === '1';
 const workbenchUrl = configuredWorkbenchUrl();
 const origin = workbenchOrigin(workbenchUrl);
+const diagnosticEvents = [];
+function recordDiagnosticEvent(kind, detail = '') {
+  diagnosticEvents.push({
+    at: new Date().toISOString(),
+    kind: String(kind || 'event'),
+    detail: String(detail || '').slice(0, 500)
+  });
+  if (diagnosticEvents.length > 200) diagnosticEvents.shift();
+}
+function extractWorkbenchControlToken(url) {
+  try { return new URL(url).searchParams.get('controlToken') || ''; } catch { return ''; }
+}
+function currentScrubOptions() {
+  return {
+    homeDir: homedir(),
+    secrets: [token, extractWorkbenchControlToken(workbenchUrl)].filter(Boolean)
+  };
+}
+
 app.setName('Pilot');
+let pendingFocusOnReady = false;
 const singleInstanceLocked = smoke || process.env.PILOT_DISABLE_SINGLE_INSTANCE === '1' || app.requestSingleInstanceLock();
 if (!singleInstanceLocked) {
   app.exit(0);
   process.exit(0);
 }
-if (!smoke && process.env.PILOT_DISABLE_SINGLE_INSTANCE !== '1') app.on('second-instance', () => focusMainShell());
+if (!smoke && process.env.PILOT_DISABLE_SINGLE_INSTANCE !== '1') {
+  app.on('second-instance', () => {
+    if (shell && !shell.isDestroyed()) focusMainShell();
+    else pendingFocusOnReady = true;
+  });
+}
 if (process.env.PILOT_DISABLE_SINGLE_INSTANCE === '1') process.stderr.write('PILOT_DISABLE_SINGLE_INSTANCE is enabled; single-instance protection is disabled.\n');
 // 旧版本用过 com.pilot.desktop；Windows 会把任务栏图钉/图标缓存绑在这个 AUMID 上，
 // 于是升级到 Pilot.exe 后仍复用 Electron 图标。改成品牌专用 ID，让任务栏重新按 Pilot 取图标。
@@ -45,6 +96,7 @@ if (process.platform === 'win32') app.setAppUserModelId('com.pilot.desktop.pilot
 let lastFatalReportAt = 0;
 function reportMainProcessError(kind, error) {
   const detail = error && error.stack ? String(error.stack) : String(error);
+  recordDiagnosticEvent(kind, detail);
   process.stderr.write(`[${new Date().toISOString()}] ${kind}: ${detail}\n`);
   const now = Date.now();
   if (smoke || now - lastFatalReportAt < 15000) return;
@@ -65,21 +117,44 @@ process.on('unhandledRejection', (error) => {
   reportMainProcessError('unhandledRejection', error);
 });
 
+let cachedBrowserHomeKey = '';
+let cachedBrowserHomeDir = '';
 function browserHome() {
-  if (process.env.PILOT_BROWSER_HOME) return process.env.PILOT_BROWSER_HOME;
-  const starts = [process.cwd(), here];
-  for (const start of starts) {
-    let dir = start;
-    for (let i = 0; i < 6; i++) {
-      if (existsSync(join(dir, 'pom.xml')) && existsSync(join(dir, 'pilot-server', 'pom.xml'))) {
-        return join(dir, '.pilot', 'browser');
+  const envHome = process.env.PILOT_BROWSER_HOME || '';
+  const key = `${envHome}\0${process.cwd()}`;
+  if (cachedBrowserHomeDir && cachedBrowserHomeKey === key) return cachedBrowserHomeDir;
+  let resolved = '';
+  if (envHome) {
+    resolved = envHome;
+  } else {
+    const starts = [process.cwd(), here];
+    for (const start of starts) {
+      let dir = start;
+      for (let i = 0; i < 6; i++) {
+        if (existsSync(join(dir, 'pom.xml')) && existsSync(join(dir, 'pilot-server', 'pom.xml'))) {
+          resolved = join(dir, '.pilot', 'browser');
+          break;
+        }
+        const parent = dirname(dir);
+        if (parent === dir) break;
+        dir = parent;
       }
-      const parent = dirname(dir);
-      if (parent === dir) break;
-      dir = parent;
+      if (resolved) break;
     }
+    if (!resolved) resolved = join(here, '.pilot', 'browser');
   }
-  return join(here, '.pilot', 'browser');
+  cachedBrowserHomeKey = key;
+  cachedBrowserHomeDir = resolved;
+  return resolved;
+}
+
+function stateDir() {
+  if (process.env.PILOT_BROWSER_HOME) return process.env.PILOT_BROWSER_HOME;
+  try {
+    const userData = app.getPath('userData');
+    if (userData) return userData;
+  } catch { /* 回退到 browserHome */ }
+  return browserHome();
 }
 
 function defaultEndpointFile() {
@@ -102,6 +177,7 @@ if (!cdpDisabled) {
   app.commandLine.appendSwitch('remote-debugging-port', String(cdpPort));
   app.commandLine.appendSwitch('remote-debugging-address', '127.0.0.1');
 }
+startup.mark('cdpPortReady', cdpDisabled ? null : undefined);
 
 const token = randomBytes(24).toString('hex');
 const tabs = new Map();
@@ -195,26 +271,26 @@ function state() {
 }
 
 function recentsFile() {
-  return join(browserHome(), 'recents.json');
+  return join(stateDir(), 'recents.json');
 }
 
-function loadRecents() {
-  try {
-    const data = JSON.parse(readFileSync(recentsFile(), 'utf8'));
-    if (!Array.isArray(data)) return;
-    recents.splice(0, recents.length, ...data.filter((item) => item && item.url).slice(0, 12));
-  } catch {
-    // 第一次打开没有这份记录
+async function loadRecentsAsync() {
+  for (const file of [recentsFile(), join(browserHome(), 'recents.json')]) {
+    try {
+      const data = JSON.parse(await readFile(file, 'utf8'));
+      if (!Array.isArray(data)) continue;
+      recents.splice(0, recents.length, ...data.filter((item) => item && item.url).slice(0, 12));
+      return;
+    } catch {
+      // 第一次打开没有这份记录
+    }
   }
 }
 
 function saveRecents() {
-  try {
-    mkdirSync(browserHome(), { recursive: true });
-    writeFileSync(recentsFile(), JSON.stringify(recents.slice(0, 12)));
-  } catch {
+  void writeJsonAtomic(recentsFile(), recents.slice(0, 12)).catch(() => {
     // 写失败不影响浏览
-  }
+  });
 }
 
 function rememberRecent(contents) {
@@ -343,10 +419,17 @@ function wire(tab) {
     tab.loadError = description ? `${description}（${url || ''}）` : `页面没有打开（${code}）`;
     refresh();
   });
-  contents.on('render-process-gone', () => {
+  contents.on('render-process-gone', (_event, details) => {
     tab.agentControlled = false;
     tab.controlStatus = '';
+    if (!quitting && details?.reason !== 'clean-exit') {
+      tab.loadError = `网页进程意外中断（${details?.reason || 'unknown'}），请重新加载该标签`;
+      recordDiagnosticEvent('tab-render-process-gone', `tab=${tab.id} reason=${details?.reason || 'unknown'} exitCode=${details?.exitCode ?? 'n/a'}`);
+    }
     refresh();
+  });
+  contents.on('will-prevent-unload', (event) => {
+    if (quitting) event.preventDefault();
   });
   contents.on('page-favicon-updated', (_event, favicons) => {
     tab.favicon = Array.isArray(favicons) && favicons.length ? favicons[0] : '';
@@ -387,19 +470,12 @@ function wire(tab) {
   });
   installWorkbenchKeys(contents);
   contents.on('before-input-event', (event, input) => {
-    const key = String(input.key || '').toLowerCase();
-    const mod = input.meta || input.control;
-    if (!mod || input.type !== 'keyDown') return;
-    if (key === 'l') {
-      event.preventDefault();
-      workbench.send('pilot-browser-focus-address');
-    } else if (key === 't') {
-      event.preventDefault();
-      createTab({ url: null, sessionId: null });
-    } else if (key === 'w') {
-      event.preventDefault();
-      closeTab(tab.id);
-    }
+    const action = browserTabShortcut(input, process.platform);
+    if (!action) return;
+    event.preventDefault();
+    if (action === 'focus-address') workbench.send('pilot-browser-focus-address');
+    else if (action === 'new-tab') createTab({ url: null, sessionId: null });
+    else if (action === 'close-tab') closeTab(tab.id);
   });
 }
 
@@ -585,6 +661,8 @@ function resolveControlTargets(body) {
 }
 
 let controlPort = 0;
+let controlServer = null;
+let controlReady = null;
 
 async function startControl() {
   controlPort = await startBrowserControl(token, {
@@ -628,13 +706,20 @@ async function startControl() {
       broadcast();
       return { ok: true, agentControlled: active, controlStatus: status };
     }
+  }, {
+    onServer: (server) => { controlServer = server; }
   });
+  startup.mark('controlServerReady');
 }
 
-function writeEndpoint() {
+async function ensureControlPort() {
+  if (!controlPort && controlReady) await controlReady;
+  if (!controlPort) throw new Error('本地浏览器控制口尚未就绪');
+}
+
+async function writeEndpoint() {
   endpointFile = defaultEndpointFile();
-  mkdirSync(dirname(endpointFile), { recursive: true, mode: 0o700 });
-  writeFileSync(endpointFile, JSON.stringify({
+  const payload = JSON.stringify({
     pid: process.pid,
     // 进程启动时刻：后端据此识别「PID 被系统复用」的残留端点，避免误判窗口已开。
     startMillis: Math.round(Date.now() - process.uptime() * 1000),
@@ -642,7 +727,9 @@ function writeEndpoint() {
     controlPort,
     token,
     host: hostname()
-  }), { mode: 0o600 });
+  });
+  await writeFileAtomic(endpointFile, payload, { mode: 0o600, dirMode: 0o700 });
+  startup.mark('endpointWritten');
 }
 
 function clearEndpoint() {
@@ -655,20 +742,21 @@ function clearEndpoint() {
 }
 
 const tabActions = {
-  ensure: sessionId => ensureTab(sessionId || null),
-  new: () => createTab({ url: null, sessionId: null }),
+  ensure: async sessionId => { await ensureControlPort(); return ensureTab(sessionId || null); },
+  new: async () => { await ensureControlPort(); return createTab({ url: null, sessionId: null }); },
   close: closeTab,
   select: selectTab,
   detach: detachActive,
   'reset-emulation': () => emulate(activeTab(), 0, 0)
 };
 for (const [name, action] of Object.entries(tabActions)) {
-  workbench.handle('pilot-browser-' + name, (_event, input) => {
-    action(input);
+  workbench.handle('pilot-browser-' + name, async (_event, input) => {
+    await action(input);
     return state();
   });
 }
-workbench.handle('pilot-browser-navigate', (_event, url) => {
+workbench.handle('pilot-browser-navigate', async (_event, url) => {
+  await ensureControlPort();
   const tab = activeTab() || createTab({ url: null, sessionId: null });
   const next = userPageUrl(url);
   if (!next) return { ok: false, error: '地址无效' };
@@ -779,8 +867,30 @@ function appIcon() {
 }
 
 let workbenchReady = false;
+let recoveryNonce = '';
+let offlineReconnector = null;
+let unresponsiveTimer = null;
+let crashReloadTimer = null;
+let unresponsiveDialogOpen = false;
+let lastUnresponsivePromptAt = 0;
+let exportingDiagnostics = false;
+const crashPolicy = createCrashRecoveryPolicy();
+
+function reconnectWorkbench() {
+  if (!shell || shell.isDestroyed()) return;
+  recoveryNonce = '';
+  recordDiagnosticEvent('workbench-reconnect', origin);
+  shell.loadURL(workbenchUrl).catch(() => {});
+}
+
 function dispatchWorkbenchCommand(command) {
   if (!shell || shell.isDestroyed()) return;
+  if (command === 'reconnect') return reconnectWorkbench();
+  if (command === 'force-reload') {
+    if (workbench.current()) shell.webContents.reloadIgnoringCache();
+    else reconnectWorkbench();
+    return;
+  }
   if (workbenchReady && workbench.current()) workbench.send('pilot-workbench-command', command);
   else if (!workbench.current()) shell.loadURL(workbenchUrl).catch(() => {});
   else shell.webContents.reloadIgnoringCache();
@@ -802,18 +912,119 @@ async function openMobileConnection() {
   if (!workbench.send('pilot-mobile-open')) throw new Error('请先连接 Pilot 工作台，再打开手机连接');
 }
 
-workbench.on('pilot-workbench-ready', () => { workbenchReady = true; });
-workbench.handle('pilot-workbench-reload', event => {
+function showRecoveryPage(kind, detail = '') {
+  if (!shell || shell.isDestroyed() || smoke) return;
+  recoveryNonce = randomBytes(16).toString('hex');
+  const safeDetail = detail ? sanitizeDesktopText(detail, currentScrubOptions()) : '';
+  const html = offlinePage(workbenchUrl, {
+    kind,
+    detail: safeDetail,
+    exportActionUrl: buildRecoveryExportUrl(recoveryNonce)
+  });
+  shell.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`).catch(() => {});
+}
+
+function collectDiagnosticsSnapshot(options = {}) {
+  const sessionId = typeof options?.sessionId === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(options.sessionId.trim())
+    ? options.sessionId.trim()
+    : '';
+  const serverExportUrl = sessionId
+    ? `${origin}/api/diagnostics/export?sessionId=${encodeURIComponent(sessionId)}`
+    : `${origin}/api/diagnostics/export`;
+  const primaryDisplay = screen.getPrimaryDisplay?.() || null;
+  const displays = (screen.getAllDisplays?.() || []).map((d) => ({
+    ...d,
+    primary: Boolean(primaryDisplay && d.id === primaryDisplay.id)
+  }));
+  const currentTab = activeTab();
+  const activeTabLogs = currentTab ? {
+    console: formatPageLogs(currentTab.console.slice(-50), 'console'),
+    network: formatPageLogs(currentTab.network.slice(-50), 'network')
+  } : null;
+  let windowState = null;
+  if (shell && !shell.isDestroyed()) {
+    const currentUrl = shell.webContents.getURL() || '';
+    windowState = {
+      bounds: shell.getBounds(),
+      normalBounds: typeof shell.getNormalBounds === 'function' ? shell.getNormalBounds() : null,
+      visible: shell.isVisible(),
+      focused: shell.isFocused(),
+      minimized: shell.isMinimized(),
+      maximized: shell.isMaximized(),
+      fullScreen: shell.isFullScreen(),
+      zoomFactor: shell.webContents.getZoomFactor?.() || 1,
+      crashed: shell.webContents.isCrashed?.() || false,
+      workbenchReady,
+      url: currentUrl.startsWith('data:') ? 'data:text/html (recovery)' : sanitizeDiagnosticUrl(currentUrl)
+    };
+  }
+  return buildDesktopDiagnosticSnapshot({
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    osRelease: osRelease(),
+    memoryUsage: process.memoryUsage(),
+    workbenchOrigin: origin,
+    startupTiming: startup.snapshot(),
+    windowState,
+    displays,
+    runtimeStatus: { ...runtimeStatus, trayAvailable: Boolean(tray), powerAwakeActive: powerAwake.isActive() },
+    ports: { cdpPort: cdpDisabled ? null : cdpPort, controlPort },
+    tabs: [...tabs.values()].map((tab) => ({
+      id: tab.id,
+      title: tabTitle(tab),
+      url: sanitizeDiagnosticUrl(tab.view.webContents.isDestroyed() ? '' : tab.view.webContents.getURL()),
+      loading: !tab.view.webContents.isDestroyed() && tab.view.webContents.isLoading(),
+      detached: Boolean(tab.detached),
+      agentControlled: Boolean(tab.agentControlled),
+      loadError: tab.loadError || ''
+    })),
+    events: diagnosticEvents,
+    activeTabLogs,
+    launchLogPath: join(browserHome(), 'desktop-launch.log'),
+    serverExportUrl,
+    scrubOptions: currentScrubOptions()
+  });
+}
+
+async function runDiagnosticsExportFromShell() {
+  if (exportingDiagnostics) return { ok: false, error: '已有诊断导出任务正在进行' };
+  exportingDiagnostics = true;
+  try {
+    return await exportDesktopDiagnostics({
+      showSaveDialog: (opts) => dialog.showSaveDialog(shell && !shell.isDestroyed() ? shell : undefined, opts),
+      buildSnapshot: () => collectDiagnosticsSnapshot()
+    });
+  } catch (error) {
+    const message = sanitizeDesktopText(error?.message || error, currentScrubOptions());
+    recordDiagnosticEvent('diagnostics-export-failed', message);
+    if (!smoke && app.isReady()) {
+      try { dialog.showErrorBox('导出诊断快照失败', message); } catch { /* 忽略弹窗异常 */ }
+    }
+    return { ok: false, error: message };
+  } finally {
+    exportingDiagnostics = false;
+  }
+}
+
+workbench.on('pilot-workbench-ready', () => {
+  workbenchReady = true;
+  startup.mark('firstScreenReady');
+  if (process.env.PILOT_DESKTOP_PERF_LOG === '1') {
+    process.stderr.write(`[pilot-startup] ${JSON.stringify(startup.snapshot())}\n`);
+  }
+});
+workbench.handle('pilot-workbench-reload', () => {
   shell.webContents.reloadIgnoringCache();
   return { ok: true };
 });
 
-workbench.handle('pilot-mobile-open', async event => {
+workbench.handle('pilot-mobile-open', async () => {
   await openMobileConnection();
   return { ok: true };
 });
 
-workbench.handle('pilot-mobile-copy', async (event, code) => {
+workbench.handle('pilot-mobile-copy', async (_event, code) => {
   if (typeof code !== 'string' || !/^pilot:\/\/pair\/[A-Za-z0-9_-]{20,8192}$/.test(code)) {
     return { ok: false };
   }
@@ -830,6 +1041,25 @@ workbench.handle('pilot:save-session-markdown', (event, name, text) => saveSessi
   if (!workbench.trusted(event)) throw new Error('工作台已关闭或切换，请重新导出。');
   return result;
 }));
+workbench.handle('pilot:export-diagnostics', async (event, options) => {
+  if (exportingDiagnostics) return { ok: false, error: '已有诊断导出任务正在进行' };
+  exportingDiagnostics = true;
+  try {
+    return await exportDesktopDiagnostics({
+      showSaveDialog: async dialogOpts => {
+        const result = await dialog.showSaveDialog(shell, dialogOpts);
+        if (!workbench.trusted(event)) throw new Error('工作台已关闭或切换，请重新导出。');
+        return result;
+      },
+      buildSnapshot: () => collectDiagnosticsSnapshot(options)
+    });
+  } catch (error) {
+    throw new Error(sanitizeDesktopText(error?.message || error, currentScrubOptions()));
+  } finally {
+    exportingDiagnostics = false;
+  }
+});
+workbench.handle('pilot:startup-metrics', () => ({ ok: true, timing: startup.snapshot() }));
 workbench.handle('pilot:select-directories', () => selectProjectDirectories({ origin, parent: shell, dialog }));
 workbench.handle('pilot:read-clipboard-files', (_event, limits) => readClipboardFiles(limits, { clipboard }));
 
@@ -837,7 +1067,6 @@ let alerts = null;
 let tray = null;
 let quitting = false;
 let activeShortcut = '';
-let boundsSaveTimer = null;
 const runtimeStatus = {
   runningCount: 0,
   pendingCount: 0,
@@ -848,23 +1077,36 @@ const runtimeStatus = {
 const powerAwake = createPowerAwakeController({ powerSaveBlocker });
 
 function windowBoundsFile() {
-  return join(browserHome(), 'window-bounds.json');
+  return join(stateDir(), 'window-bounds.json');
 }
 
 function themePreferenceFile() {
-  return join(browserHome(), 'theme-pref.json');
+  return join(stateDir(), 'theme-pref.json');
 }
 
-function loadSavedThemeMode() {
+const windowStateStore = smoke ? null : createWindowStateStore({
+  filePath: windowBoundsFile(),
+  legacyFilePath: join(browserHome(), 'window-bounds.json')
+});
+
+async function loadSavedThemeModeAsync() {
   if (smoke) return 'light';
-  try {
-    const parsed = JSON.parse(readFileSync(themePreferenceFile(), 'utf8'));
-    const mode = String(parsed?.themeMode || '').trim().toLowerCase();
-    return ['light', 'dark', 'system'].includes(mode) ? mode : 'light';
-  } catch {
-    return 'light';
+  for (const file of [themePreferenceFile(), join(browserHome(), 'theme-pref.json')]) {
+    try {
+      const parsed = JSON.parse(await readFile(file, 'utf8'));
+      const mode = String(parsed?.themeMode || '').trim().toLowerCase();
+      if (['light', 'dark', 'system'].includes(mode)) return mode;
+    } catch {
+      // 无旧主题配置
+    }
   }
+  return 'light';
 }
+
+// 与 Chromium 启动并行预读磁盘偏好，避免在 whenReady 后阻塞主线程同步读盘。
+const savedBoundsPromise = smoke ? Promise.resolve(null) : windowStateStore.load();
+const savedThemePromise = loadSavedThemeModeAsync();
+const recentsPromise = loadRecentsAsync();
 
 function applyDesktopTheme(themeMode, persist = true) {
   const normalized = ['light', 'dark', 'system'].includes(String(themeMode || '').toLowerCase())
@@ -882,36 +1124,31 @@ function applyDesktopTheme(themeMode, persist = true) {
     }
   }
   if (persist && !smoke) {
-    try {
-      mkdirSync(browserHome(), { recursive: true });
-      writeFileSync(themePreferenceFile(), JSON.stringify({ themeMode: normalized }));
-    } catch { /* 持久化主题失败不影响主流程 */ }
+    void writeJsonAtomic(themePreferenceFile(), { themeMode: normalized }).catch(() => {
+      /* 持久化主题失败不影响主流程 */
+    });
   }
   return { ok: true, themeMode: normalized, dark };
 }
 
-function loadSavedBounds() {
-  if (smoke) return null;
-  try {
-    return JSON.parse(readFileSync(windowBoundsFile(), 'utf8'));
-  } catch {
-    return null;
-  }
+function scheduleSaveBounds() {
+  if (smoke || !windowStateStore || !shell || shell.isDestroyed()) return;
+  windowStateStore.scheduleSave(shell);
 }
 
-function scheduleSaveBounds() {
-  if (smoke || !shell || shell.isDestroyed()) return;
-  clearTimeout(boundsSaveTimer);
-  boundsSaveTimer = setTimeout(() => {
-    boundsSaveTimer = null;
-    if (!shell || shell.isDestroyed()) return;
-    try {
-      const maximized = shell.isMaximized();
-      const raw = maximized && typeof shell.getNormalBounds === 'function' ? shell.getNormalBounds() : shell.getBounds();
-      mkdirSync(browserHome(), { recursive: true });
-      writeFileSync(windowBoundsFile(), JSON.stringify({ ...raw, maximized }));
-    } catch { /* 写窗口边界失败不影响主功能 */ }
-  }, 400);
+function ensureWindowOnScreen() {
+  if (smoke || !shell || shell.isDestroyed() || shell.isMinimized() || shell.isMaximized() || shell.isFullScreen()) return;
+  const current = shell.getBounds();
+  const normalized = normalizeWindowBounds(
+    { ...current, isMaximized: false },
+    screen.getAllDisplays?.() || [],
+    DEFAULT_WINDOW_BOUNDS,
+    screen.getPrimaryDisplay?.() || null
+  );
+  if (normalized.x !== current.x || normalized.y !== current.y
+    || normalized.width !== current.width || normalized.height !== current.height) {
+    shell.setBounds({ x: normalized.x, y: normalized.y, width: normalized.width, height: normalized.height });
+  }
 }
 
 function focusMainShell() {
@@ -951,6 +1188,9 @@ function refreshTrayMenu() {
       toggleKeepAwake: () => {
         workbench.send('pilot-desktop-pref-action', 'toggle-keep-awake');
       },
+      exportDiagnostics: () => {
+        void runDiagnosticsExportFromShell();
+      },
       quit: () => {
         quitting = true;
         app.quit();
@@ -988,9 +1228,7 @@ workbench.handle('pilot:desktop-shortcut-set', (_event, accelerator) => {
     try { globalShortcut.unregister(activeShortcut); } catch { /* 忽略注销异常 */ }
     activeShortcut = '';
   }
-  if (!next) {
-    return { ok: true, accelerator: '' };
-  }
+  if (!next) return { ok: true, accelerator: '' };
   try {
     const ok = globalShortcut.register(next, () => {
       focusMainShell();
@@ -1017,61 +1255,25 @@ alertOn('pilot-alert-resize', (height) => alerts.handleAlertResize(height));
 
 function installMenu() {
   if (smoke) return;
-  const template = [
-    ...(process.platform === 'darwin' ? [{
-      label: 'Pilot',
-      submenu: [
-        { role: 'about', label: '关于 Pilot' },
-        { type: 'separator' },
-        { role: 'hide', label: '隐藏 Pilot' },
-        { role: 'hideOthers', label: '隐藏其他' },
-        { role: 'unhide', label: '全部显示' },
-        { type: 'separator' },
-        { role: 'quit', label: '退出 Pilot' }
-      ]
-    }] : []),
-    {
-      label: '编辑',
-      submenu: [
-        { role: 'undo', label: '撤销' },
-        { role: 'redo', label: '重做' },
-        { type: 'separator' },
-        { role: 'cut', label: '剪切' },
-        { role: 'copy', label: '复制' },
-        { role: 'paste', label: '粘贴' },
-        { role: 'pasteAndMatchStyle', label: '粘贴并匹配样式' },
-        { role: 'selectAll', label: '全选' }
-      ]
-    },
-    {
-      label: '视图',
-      submenu: [
-        ...workbenchMenuItems(dispatchWorkbenchCommand),
-        { type: 'separator' },
-        { role: 'zoomIn', label: '放大界面' },
-        { role: 'zoomOut', label: '缩小界面' },
-        { role: 'resetZoom', label: '恢复实际大小' },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: '进入全屏' }
-      ]
-    },
-    {
-      label: '设备',
-      submenu: [{ label: '连接手机…', click: async () => {
+  const template = buildApplicationMenuTemplate({
+    platform: process.platform,
+    actions: {
+      dispatchWorkbench: dispatchWorkbenchCommand,
+      reconnect: reconnectWorkbench,
+      exportDiagnostics: () => { void runDiagnosticsExportFromShell(); },
+      openMobile: async () => {
         try { await openMobileConnection(); }
         catch (error) { dialog.showErrorBox('无法连接手机', error.message); }
-      } }],
-    },
-    {
-      label: '窗口',
-      submenu: [
-        { role: 'minimize', label: '最小化' },
-        windowSizeMenuItem(),
-        { type: 'separator' },
-        { role: 'close', label: '关闭窗口' }
-      ]
+      },
+      toggleDevTools: () => {
+        if (shell && !shell.isDestroyed()) shell.webContents.toggleDevTools();
+      },
+      showAbout: () => {
+        if (typeof app.showAboutPanel === 'function') app.showAboutPanel();
+        else dialog.showMessageBox(shell || undefined, { type: 'info', title: '关于 Pilot', message: `Pilot ${app.getVersion()}` });
+      }
     }
-  ];
+  });
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
@@ -1089,24 +1291,94 @@ function relaunchBrandedHost() {
   app.exit(0);
   return true;
 }
+
+const shutdownCoordinator = createShutdownCoordinator({
+  timeoutMs: 3000,
+  onError: (name, error) => {
+    process.stderr.write(`shutdown step ${name || 'unknown'} failed: ${error?.message || error}\n`);
+  },
+  onForceExit: () => {
+    clearEndpoint();
+    app.exit(0);
+  },
+  steps: [
+    {
+      name: 'flush-window-state',
+      run: async () => {
+        if (!smoke && windowStateStore) await windowStateStore.flush(shell);
+      }
+    },
+    {
+      name: 'stop-timers-and-reconnector',
+      run: () => {
+        if (unresponsiveTimer) { clearTimeout(unresponsiveTimer); unresponsiveTimer = null; }
+        if (crashReloadTimer) { clearTimeout(crashReloadTimer); crashReloadTimer = null; }
+        offlineReconnector?.stop();
+        offlineReconnector = null;
+      }
+    },
+    {
+      name: 'release-shell-resources',
+      run: () => {
+        powerAwake.destroy();
+        try { globalShortcut.unregisterAll(); } catch { /* 忽略 */ }
+        tray?.destroy?.();
+        tray = null;
+        alerts?.destroy();
+        alerts = null;
+      }
+    },
+    {
+      name: 'close-browser-tabs',
+      run: () => {
+        for (const tab of [...tabs.values()]) {
+          try {
+            if (tab.detached && tab.window && !tab.window.isDestroyed()) tab.window.destroy();
+            if (tab.view?.webContents && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+          } catch { /* 忽略关闭中的标签异常 */ }
+        }
+        tabs.clear();
+        sessionTabs.clear();
+        tabsByContentsId.clear();
+      }
+    },
+    {
+      name: 'close-control-server',
+      run: async () => {
+        const srv = controlServer;
+        controlServer = null;
+        if (!srv) return;
+        srv.closeAllConnections?.();
+        await Promise.race([
+          new Promise((resolve) => srv.close(() => resolve())),
+          new Promise((resolve) => { const t = setTimeout(resolve, 500); t.unref?.(); })
+        ]);
+      }
+    },
+    {
+      name: 'clear-endpoint',
+      run: () => clearEndpoint()
+    }
+  ]
+});
+
 app.whenReady().then(async () => {
+  startup.mark('appReady');
   if (relaunchBrandedHost()) return;
+  // 控制端口与主窗口创建/首屏加载并行，消除不必要的冷启动串行等待；预先吞掉孤立拒绝对话框，错误仍由后文 await 统一处理。
+  controlReady = startControl();
+  controlReady.catch(() => {});
   const icon = appIcon();
   const iconPath = appIconFile();
-  // 先换 Dock 图标，再等本地服务就绪；否则启动慢时会一直显示 Electron 默认图标。
+  // 先换 Dock 图标，再加载窗口；否则启动慢时会一直显示 Electron 默认图标。
   if (icon && process.platform === 'darwin' && app.dock) app.dock.setIcon(icon);
-  app.setAboutPanelOptions({
-    applicationName: 'Pilot',
-    applicationVersion: app.getVersion(),
-    ...(process.platform === 'darwin' && existsSync(iconPath) ? { iconPath } : {})
-  });
-  loadRecents();
-  await startControl();
-  installMenu();
+  const [savedBounds, savedThemeMode] = await Promise.all([savedBoundsPromise, savedThemePromise]);
+  if (quitting || shutdownCoordinator.isStarted()) return;
+  const displays = screen.getAllDisplays?.() || [];
+  const primaryDisplay = screen.getPrimaryDisplay?.() || null;
   const initialBounds = smoke
     ? { width: 800, height: 600, maximized: false }
-    : normalizeWindowBounds(loadSavedBounds(), screen.getAllDisplays?.() || []);
-  const savedThemeMode = loadSavedThemeMode();
+    : normalizeWindowBounds(savedBounds, displays, DEFAULT_WINDOW_BOUNDS, primaryDisplay);
   try { nativeTheme.themeSource = savedThemeMode; } catch { /* 忽略 */ }
   const initialDark = resolveThemeMode(savedThemeMode, Boolean(nativeTheme?.shouldUseDarkColors)) === 'dark';
   const chrome = windowChromeOptions({ platform: process.platform, dark: initialDark, smoke });
@@ -1114,6 +1386,8 @@ app.whenReady().then(async () => {
     ...(Number.isFinite(initialBounds.x) && Number.isFinite(initialBounds.y) ? { x: initialBounds.x, y: initialBounds.y } : {}),
     width: initialBounds.width,
     height: initialBounds.height,
+    minWidth: smoke ? 320 : MIN_WINDOW_WIDTH,
+    minHeight: smoke ? 240 : MIN_WINDOW_HEIGHT,
     title: 'Pilot',
     backgroundColor: chrome.backgroundColor,
     ...(chrome.titleBarStyle ? { titleBarStyle: chrome.titleBarStyle } : {}),
@@ -1131,18 +1405,156 @@ app.whenReady().then(async () => {
       ]
     }
   });
+  startup.mark('windowCreated');
   // Windows 下 electron.exe 自带原子图标；创建后显式再设一次，标题栏和任务栏才会切成 Pilot。
   if (process.platform === 'win32' && icon) shell.setIcon(icon);
-  if (initialBounds.maximized && !smoke) {
-    shell.maximize();
+  // Windows 混合 DPI 副屏创建时可能按主屏缩放漂移，先校准目标屏坐标再决定是否最大化，避免最大化落错屏。
+  if (!smoke && process.platform === 'win32'
+    && Number.isFinite(initialBounds.x) && Number.isFinite(initialBounds.y)) {
+    const targetDisp = screen.getDisplayMatching?.(initialBounds);
+    if (targetDisp && primaryDisplay && targetDisp.scaleFactor !== primaryDisplay.scaleFactor) {
+      shell.setBounds({
+        x: initialBounds.x,
+        y: initialBounds.y,
+        width: initialBounds.width,
+        height: initialBounds.height
+      });
+    }
   }
-  const offlineReconnector = createOfflineReconnector({
+  if (initialBounds.maximized && !smoke) shell.maximize();
+
+  offlineReconnector = createOfflineReconnector({
     healthUrl: `${origin}/api/health`,
     onReady: () => {
+      startup.mark('backendReady');
+      recordDiagnosticEvent('offline-reconnector-ready', origin);
       if (shell && !shell.isDestroyed() && !workbench.current()) {
+        recoveryNonce = '';
         shell.loadURL(workbenchUrl).catch(() => {});
       }
     }
+  });
+
+  // Electron 25+ 点击链接时 will-frame-navigate 先于 will-navigate 触发；两处统一前置拦截恢复页一次性导出链接，且零 preload 授权。
+  const handleRecoveryExportNavigation = (event, url) => {
+    if (event.isMainFrame === false || !recoveryNonce || !shell || shell.isDestroyed()) return;
+    if (!shell.webContents.getURL().startsWith('data:text/html')) return;
+    const target = url || event.url;
+    if (isValidRecoveryExportUrl(target, recoveryNonce)) {
+      event.preventDefault();
+      void runDiagnosticsExportFromShell();
+    }
+  };
+  shell.webContents.on('will-frame-navigate', handleRecoveryExportNavigation);
+  shell.webContents.on('will-navigate', handleRecoveryExportNavigation);
+  installWorkbenchNavigation(shell.webContents, workbenchUrl, {
+    // 等取消导航生效后再检查当前文档，避免将候选 URL 当成已提交页面。
+    openPage: url => setImmediate(() => workbench.send('pilot-browser-open', url)),
+    notify: message => setImmediate(() => workbench.send('pilot-navigation-notice', message))
+  });
+  installWorkbenchKeys(shell.webContents);
+  shell.webContents.on('will-prevent-unload', (event) => {
+    if (quitting) event.preventDefault();
+  });
+  shell.webContents.on('did-navigate', (_event, url) => {
+    workbenchReady = false;
+    if (url && !url.startsWith('data:')) recoveryNonce = '';
+  });
+  shell.webContents.on('did-finish-load', () => {
+    if (workbench.current()) {
+      recoveryNonce = '';
+      offlineReconnector?.stop();
+      crashPolicy.reset();
+      startup.mark('backendReady');
+      const hadDomReady = startup.snapshot().milestonesMs.domReady != null;
+      if (hadDomReady) startup.markReload();
+      else startup.mark('domReady');
+    }
+  });
+  installMicrophonePermissions(shell.webContents, workbenchUrl, systemPreferences);
+  shell.webContents.on('did-fail-load', (_event, code, desc, url, isMainFrame) => {
+    if (!isMainFrame || code === -3 || smoke || url?.startsWith('data:')) return;
+    startup.mark('backendOfflineAt');
+    const summary = desc ? `${desc} (${code})` : `错误码 ${code}`;
+    recordDiagnosticEvent('did-fail-load', summary);
+    showRecoveryPage('offline', summary);
+    offlineReconnector?.start();
+  });
+  shell.webContents.on('render-process-gone', (_event, details) => {
+    if (smoke || !shell || shell.isDestroyed()) return;
+    const reason = details?.reason || 'unknown';
+    const exitCode = details?.exitCode ?? 'n/a';
+    recordDiagnosticEvent('render-process-gone', `reason=${reason} exitCode=${exitCode}`);
+    const decision = crashPolicy.onCrash({ reason, exitCode: details?.exitCode ?? 0, quitting });
+    if (decision.action === 'ignore') return;
+    if (decision.action === 'reload') {
+      process.stderr.write(`主窗口渲染进程异常退出（${reason}，第 ${decision.attempt} 次自动恢复）。\n`);
+      if (crashReloadTimer) clearTimeout(crashReloadTimer);
+      crashReloadTimer = setTimeout(() => {
+        crashReloadTimer = null;
+        if (quitting || !shell || shell.isDestroyed()) return;
+        shell.loadURL(workbenchUrl).catch(() => {
+          // 若服务端已不可达并由 did-fail-load 切入离线恢复页，则不覆写离线文案。
+          if (!quitting && !recoveryNonce && !workbench.current()) {
+            showRecoveryPage('crashed', `渲染进程退出（${reason}，退出码 ${exitCode}）`);
+          }
+        });
+      }, decision.delayMs);
+      crashReloadTimer.unref?.();
+      return;
+    }
+    process.stderr.write(`主窗口渲染进程短时间内多次异常退出（${reason}），已切换至安全恢复页。\n`);
+    showRecoveryPage('crashed', `渲染进程多次异常退出（${reason}，退出码 ${exitCode}）`);
+  });
+
+  shell.on('unresponsive', () => {
+    if (smoke || quitting || !shell || shell.isDestroyed()) return;
+    recordDiagnosticEvent('window-unresponsive', 'renderer became unresponsive');
+    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
+    unresponsiveTimer = setTimeout(() => {
+      unresponsiveTimer = null;
+      if (quitting || !shell || shell.isDestroyed() || unresponsiveDialogOpen) return;
+      const now = Date.now();
+      if (now - lastUnresponsivePromptAt < 30_000) return;
+      unresponsiveDialogOpen = true;
+      lastUnresponsivePromptAt = now;
+      void dialog.showMessageBox(shell, {
+        type: 'warning',
+        title: 'Pilot 工作台无响应',
+        message: '工作台页面长时间未响应用户操作。',
+        detail: '你可以继续等待恢复，或者立即重新加载工作台 / 导出脱敏诊断快照。',
+        buttons: ['继续等待', '重新加载工作台', '导出诊断快照'],
+        defaultId: 0,
+        cancelId: 0
+      }).then(({ response }) => {
+        if (!shell || shell.isDestroyed()) return;
+        if (response === 1) {
+          if (workbench.current()) shell.webContents.reloadIgnoringCache();
+          else reconnectWorkbench();
+        } else if (response === 2) {
+          void runDiagnosticsExportFromShell();
+        }
+      }).catch(() => {}).finally(() => {
+        unresponsiveDialogOpen = false;
+      });
+    }, 5000);
+    unresponsiveTimer.unref?.();
+  });
+  shell.on('responsive', () => {
+    if (unresponsiveTimer) { clearTimeout(unresponsiveTimer); unresponsiveTimer = null; }
+    recordDiagnosticEvent('window-responsive', 'renderer recovered');
+  });
+
+  startup.mark('loadStarted');
+  if (!smoke) shell.loadURL(workbenchUrl).catch(() => {});
+  else shell.loadURL('about:blank');
+
+  // 非首屏外围能力放在 loadURL 之后初始化，与渲染进程并行。
+  installMenu();
+  app.setAboutPanelOptions({
+    applicationName: 'Pilot',
+    applicationVersion: app.getVersion(),
+    ...(process.platform === 'darwin' && existsSync(iconPath) ? { iconPath } : {})
   });
   alerts = createDesktopAlertManager({
     BrowserWindow,
@@ -1178,7 +1590,10 @@ app.whenReady().then(async () => {
   shell.on('unmaximize', scheduleSaveBounds);
   shell.on('show', refreshTrayMenu);
   shell.on('hide', refreshTrayMenu);
+  screen.on?.('display-removed', ensureWindowOnScreen);
+  screen.on?.('display-metrics-changed', ensureWindowOnScreen);
   shell.on('close', (event) => {
+    windowStateStore?.capture(shell);
     if (quitting || smoke) return;
     if (shouldHideOnClose({ minimizeToTray: runtimeStatus.minimizeToTray, trayAvailable: Boolean(tray) })) {
       event.preventDefault();
@@ -1218,75 +1633,64 @@ app.whenReady().then(async () => {
   shell.on('blur', () => {
     workbench.send('pilot-window-focus', { focused: false });
   });
-  installWorkbenchNavigation(shell.webContents, workbenchUrl, {
-    // 等取消导航生效后再检查当前文档，避免将候选 URL 当成已提交页面。
-    openPage: url => setImmediate(() => workbench.send('pilot-browser-open', url)),
-    notify: message => setImmediate(() => workbench.send('pilot-navigation-notice', message))
-  });
-  installWorkbenchKeys(shell.webContents);
-  shell.webContents.on('did-navigate', () => { workbenchReady = false; });
-  shell.webContents.on('did-finish-load', () => {
-    if (workbench.current()) offlineReconnector.stop();
-  });
-  installMicrophonePermissions(shell.webContents, workbenchUrl, systemPreferences);
-  shell.webContents.on('did-fail-load', (_event, code, _desc, _url, isMainFrame) => {
-    if (!isMainFrame || code === -3 || smoke || _url?.startsWith('data:')) return;
-    shell.webContents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(offlinePage(workbenchUrl))}`).catch(() => {});
-    offlineReconnector.start();
-  });
-  shell.webContents.on('render-process-gone', (_event, details) => {
-    if (smoke || shell?.isDestroyed()) return;
-    process.stderr.write(`主窗口渲染进程异常退出（${details?.reason || 'unknown'}），正在恢复。\n`);
-    const contents = shell.webContents;
-    setTimeout(() => {
-      if (!shell || shell.isDestroyed()) return;
-      try {
-        if (contents.isCrashed()) contents.reload();
-      } catch {
-        contents.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent('<meta charset="utf-8"><h1>Pilot 已恢复</h1><p>渲染进程意外退出，请重新加载工作台。</p><button onclick="location.reload()">重新加载</button>')}`).catch(() => {});
-      }
-    }, 250);
-  });
-  if (!smoke) shell.loadURL(workbenchUrl).catch(() => {});
-  else shell.loadURL('about:blank');
-  writeEndpoint();
   shell.on('closed', () => {
+    screen.removeListener?.('display-removed', ensureWindowOnScreen);
+    screen.removeListener?.('display-metrics-changed', ensureWindowOnScreen);
+    if (unresponsiveTimer) { clearTimeout(unresponsiveTimer); unresponsiveTimer = null; }
+    if (crashReloadTimer) { clearTimeout(crashReloadTimer); crashReloadTimer = null; }
     for (const tab of tabs.values()) {
       if (tab.detached && tab.window && !tab.window.isDestroyed()) tab.window.close();
     }
-    clearTimeout(boundsSaveTimer);
-    offlineReconnector.stop();
+    offlineReconnector?.stop();
     alerts?.destroy();
     alerts = null;
     shell = null;
   });
+
+  if (pendingFocusOnReady) {
+    pendingFocusOnReady = false;
+    focusMainShell();
+  }
+  await Promise.all([controlReady, recentsPromise]);
+  if (quitting || shutdownCoordinator.isStarted()) {
+    if (controlServer) {
+      controlServer.closeAllConnections?.();
+      controlServer.close();
+      controlServer = null;
+    }
+    return;
+  }
+  await writeEndpoint();
 }).catch((error) => {
   process.stderr.write(String(error && error.stack || error) + '\n');
-  app.quit();
+  quitting = true;
+  void shutdownCoordinator.run('startup-error').finally(() => app.exit(1));
 });
 
 app.on('activate', () => {
   focusMainShell();
 });
 
-let cleanedUp = false;
-function cleanupOnExit() {
-  if (cleanedUp) return;
-  cleanedUp = true;
+app.on('before-quit', () => {
   quitting = true;
-  clearTimeout(boundsSaveTimer);
-  boundsSaveTimer = null;
-  powerAwake.destroy();
-  try { globalShortcut.unregisterAll(); } catch { /* 忽略 */ }
-  tray?.destroy?.();
-  tray = null;
-  alerts?.destroy();
-  alerts = null;
-  clearEndpoint();
-}
+});
 
-app.on('before-quit', cleanupOnExit);
+app.on('will-quit', (event) => {
+  if (shutdownCoordinator.isCompleted()) return;
+  event.preventDefault();
+  quitting = true;
+  void shutdownCoordinator.run('will-quit').finally(() => app.exit(0));
+});
+
 app.on('window-all-closed', () => {
-  cleanupOnExit();
+  quitting = true;
   app.quit();
 });
+
+const exitSignals = process.platform === 'win32' ? ['SIGINT', 'SIGTERM', 'SIGBREAK'] : ['SIGINT', 'SIGTERM'];
+for (const signal of exitSignals) {
+  process.on(signal, () => {
+    quitting = true;
+    void shutdownCoordinator.run(signal).finally(() => app.exit(0));
+  });
+}

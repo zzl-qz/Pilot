@@ -97,8 +97,12 @@ export function startBrowserControl(token, actions, options = {}) {
       response.end(String(error.message || error));
     }
   });
-  return new Promise(resolve => server.listen(0, '127.0.0.1', () => {
-    if (typeof options.onServer === 'function') options.onServer(server);
-    resolve(server.address().port);
-  }));
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      server.removeListener('error', reject);
+      if (typeof options.onServer === 'function') options.onServer(server);
+      resolve(server.address().port);
+    });
+  });
 }

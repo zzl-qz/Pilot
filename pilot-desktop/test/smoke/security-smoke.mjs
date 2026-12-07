@@ -40,7 +40,9 @@ const invokeCases=[
   ['pilot:notify-show', { title: 'probe', body: 'probe' }], ['pilot:window-attention', { urgentCount: 1 }],
   ['pilot:window-focus'],
   ['pilot:desktop-runtime-sync', { runningCount: 0, pendingCount: 0, dndActive: false, keepAwake: false, minimizeToTray: false }],
-  ['pilot:desktop-shortcut-set', '']
+  ['pilot:desktop-shortcut-set', ''],
+  ['pilot:export-diagnostics'],
+  ['pilot:startup-metrics']
 ];
 const probe=join(temp,'probe.cjs');
 await writeFile(probe,`const {contextBridge,ipcRenderer}=require('electron');const events=[];for(const channel of ['pilot-browser-log','pilot-browser-state','pilot-browser-download'])ipcRenderer.on(channel,()=>events.push(channel));contextBridge.exposeInMainWorld('ipcProbe',{invoke:(channel,...args)=>ipcRenderer.invoke(channel,...args),send:(channel,value)=>ipcRenderer.send(channel,value),events:()=>events});`);
@@ -53,7 +55,7 @@ async function denies(target,label){
   passed.push(label + `: all ${invokeCases.length} invoke channels denied`);
 }
 try{
-  desktop=await _electron.launch({chromiumSandbox:true,executablePath:prepareDevelopmentHost(),args:[root,`--user-data-dir=${join(temp,'profile')}`],env,timeout:20000});
+  desktop=await _electron.launch({chromiumSandbox:true,executablePath:await prepareDevelopmentHost(),args:[root,`--user-data-dir=${join(temp,'profile')}`],env,timeout:20000});
   assert.equal(await desktop.evaluate(({app})=>app.commandLine.hasSwitch('no-sandbox')),false);
   page=await desktop.firstWindow();await page.locator('#home').waitFor();
   preloadId=await desktop.evaluate(({BrowserWindow},filePath)=>BrowserWindow.getAllWindows()[0].webContents.session.registerPreloadScript({type:'frame',filePath}),probe);

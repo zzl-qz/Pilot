@@ -13,7 +13,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 const require = createRequire(join(root, '../pilot-web/frontend/package.json'));
 const { chromium } = require('playwright-core');
 const home = mkdtempSync(join(tmpdir(), 'pilot-desktop-'));
-const electron = prepareDevelopmentHost();
+const electron = await prepareDevelopmentHost();
 const cdpPort = await new Promise((resolve, reject) => {
   const server = net.createServer();
   server.once('error', reject);

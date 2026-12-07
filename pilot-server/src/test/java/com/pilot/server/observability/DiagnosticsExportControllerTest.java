@@ -93,16 +93,23 @@ class DiagnosticsExportControllerTest {
             sessions.publish(sessionId, "run_1", new RunStarted("普通步骤 " + i));
         }
         sessions.publish(sessionId, "run_1",
-            new RunRetrying(1, 2000L, "上游 429，Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretToken999"));
+            new RunRetrying(1, 2000L, "上游 429，Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.secretToken999 "
+                + "Cookie: PILOT_LOCAL_GUARD=cookieSecret123; sid=sidSecret456"));
         sessions.publish(sessionId, "run_1",
             new RunFailed("MODEL_ERROR",
-                "请求失败 key=sk-live-secret1234567890 password=superSecret999 https://admin:topSecret@internal.local/api",
+                "请求失败 key=sk-live-secret1234567890 password=\"super secret 999\" "
+                    + "https://admin:topSecret@internal.local/api?controlToken=ctrlToken888 "
+                    + "pilot://pair/AbCdEfGhIjKlMnOpQrStUvWxYz /Users/alice/work C:\\Users\\charlie\\proj",
                 true));
+        // 边界用例：消息末尾紧贴敏感参数、用户路径或密码（双层 JSON 序列化不能吞掉反斜杠破坏结构）
+        sessions.publish(sessionId, "run_1", new RunFailed("EDGE_1", "https://x/?controlToken=endCtrl999", false));
+        sessions.publish(sessionId, "run_1", new RunFailed("EDGE_2", "failed at /Users/alice", false));
+        sessions.publish(sessionId, "run_1", new RunFailed("EDGE_3", "password=endSecret999", false));
         recovery.record("inst-test",
             List.of(new RunStateTracker.RecoveryEntry("run_old", sessionId, "step-2", "Bearer secretBearerToken12345",
-                "-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----", root.toString(), "released",
+                "-----BEGIN PRIVATE KEY-----\nabc123\n-----END PRIVATE KEY-----", "/home/bob/secret-repo", "released",
                 Instant.now())),
-            "恢复备注 api_key=sk-test-abcdef123456");
+            "恢复备注 api_key=sk-test-abcdef123456 Authorization: Token rawTokSecret777");
 
         MvcResult result = mockMvc.perform(get("/api/diagnostics/export").param("sessionId", sessionId))
             .andExpect(status().isOk()).andReturn();
@@ -112,16 +119,26 @@ class DiagnosticsExportControllerTest {
         assertFalse(raw.contains("sk-test-abcdef123456"), "导出内容不能泄露恢复备注里的 sk- 密钥");
         assertFalse(raw.contains("eyJhbGciOiJIUzI1NiJ9.secretToken999"), "导出内容不能泄露 Bearer 令牌");
         assertFalse(raw.contains("secretBearerToken12345"), "导出内容不能泄露恢复记录里的 Bearer 令牌");
-        assertFalse(raw.contains("superSecret999"), "导出内容不能泄露密码字段");
+        assertFalse(raw.contains("cookieSecret123"), "导出内容不能泄露 Cookie 凭据");
+        assertFalse(raw.contains("sidSecret456"), "导出内容不能泄露会话 Cookie");
+        assertFalse(raw.contains("super secret 999"), "导出内容不能泄露含空格密码字段");
+        assertFalse(raw.contains("endSecret999"), "导出内容不能泄露末尾密码字段");
         assertFalse(raw.contains("topSecret"), "导出内容不能泄露 URL 口令");
+        assertFalse(raw.contains("ctrlToken888"), "导出内容不能泄露控制令牌查询参数");
+        assertFalse(raw.contains("endCtrl999"), "导出内容不能泄露末尾控制令牌");
+        assertFalse(raw.contains("AbCdEfGhIjKlMnOpQrStUvWxYz"), "导出内容不能泄露手机配对码");
+        assertFalse(raw.contains("rawTokSecret777"), "导出内容不能泄露非 Bearer Authorization 凭据");
+        assertFalse(raw.contains("alice"), "导出内容不能泄露 macOS 用户名路径");
+        assertFalse(raw.contains("bob"), "导出内容不能泄露 Linux 用户名路径");
+        assertFalse(raw.contains("charlie"), "导出内容不能泄露 Windows 用户名路径");
         assertFalse(raw.contains("BEGIN PRIVATE KEY"), "导出内容不能泄露私钥块");
 
         JsonNode body = mapper.readTree(raw);
         assertTrue(body.path("sanitized").asBoolean());
         assertEquals(sessionId, body.path("sessionId").asString());
         assertEquals(200, body.path("recentEvents").size(), "recentEvents 最多保留最近 200 条");
-        assertEquals(222L, body.path("recentEvents").get(199).path("sequence").asLong());
-        assertEquals(2, body.path("failedRequests").size());
+        assertEquals(225L, body.path("recentEvents").get(199).path("sequence").asLong());
+        assertEquals(5, body.path("failedRequests").size());
         assertEquals("run.retrying", body.path("failedRequests").get(0).path("kind").asString());
         assertEquals("run.failed", body.path("failedRequests").get(1).path("kind").asString());
     }

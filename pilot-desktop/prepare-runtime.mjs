@@ -4,6 +4,7 @@ import {join,relative,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import {desktopRoot,electronBinary,prepareDevelopmentHost} from './brand-host.mjs';
+import {terminateProcessTree} from './desktop-shell.mjs';
 
 /** Reads the native header rather than launching an incompatible or incomplete executable. */
 export function binaryArchitectures(file){
@@ -40,8 +41,8 @@ export function runtimeReady(root=desktopRoot,platform=process.platform,arch=pro
 }
 function execute(command,args,options){
  return new Promise((resolve,reject)=>{
-  const child=spawn(command,args,options);
-  const timer=setTimeout(()=>{child.kill();reject(new Error('桌面运行时下载超时，请检查网络后重试'));},15*60*1000);
+  const child=spawn(command,args,{...options,detached:process.platform!=='win32'});
+  const timer=setTimeout(()=>{void terminateProcessTree(child.pid,{force:true}).catch(()=>child.kill());reject(new Error('桌面运行时下载超时，请检查网络后重试'));},15*60*1000);
   child.once('error',error=>{clearTimeout(timer);reject(error);});
   child.once('exit',code=>{clearTimeout(timer);code===0?resolve():reject(new Error('桌面运行时下载未完成，请检查网络、原生库或目录权限后重试'));});
  });

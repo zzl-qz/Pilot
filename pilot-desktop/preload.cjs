@@ -37,6 +37,8 @@ if (window === window.top && ['http:', 'https:'].includes(location.protocol) && 
     onWindowFocusChange: (callback) => subscribe('pilot-window-focus', callback),
     syncDesktopRuntime: (payload) => ipcRenderer.invoke('pilot:desktop-runtime-sync', payload),
     setGlobalShortcut: (accelerator) => ipcRenderer.invoke('pilot:desktop-shortcut-set', accelerator),
+    exportDiagnostics: (options) => ipcRenderer.invoke('pilot:export-diagnostics', options),
+    getStartupMetrics: () => ipcRenderer.invoke('pilot:startup-metrics'),
     onDesktopPreferenceAction: (callback) => subscribe('pilot-desktop-pref-action', callback),
     onMobileConnection: callback => subscribe('pilot-mobile-open', callback, false),
     openMobileConnection: () => ipcRenderer.invoke('pilot-mobile-open'),

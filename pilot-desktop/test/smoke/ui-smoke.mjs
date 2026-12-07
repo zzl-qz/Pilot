@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
@@ -18,13 +18,30 @@ delete env.PILOT_URL;
 delete env.ELECTRON_RUN_AS_NODE; delete env.PILOT_DESKTOP_SMOKE;
 let desktop;
 try {
-  desktop = await _electron.launch({ chromiumSandbox: true, executablePath: prepareDevelopmentHost(), args: [root, `--user-data-dir=${join(temp, 'profile')}`], env });
+  desktop = await _electron.launch({ chromiumSandbox: true, executablePath: await prepareDevelopmentHost(), args: [root, `--user-data-dir=${join(temp, 'profile')}`], env });
   const page = await desktop.firstWindow();
   await page.getByRole('heading', { name: '暂时无法连接服务' }).waitFor();
   assert.match(await page.locator('code').innerText(), new RegExp(':' + port));
   const menuRoles = await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().items.flatMap(item => item.submenu?.items.map(child => child.role) || []));
   for (const role of ['zoomin', 'zoomout', 'resetzoom', 'paste']) assert.ok(menuRoles.map(value => value?.toLowerCase()).includes(role), role);
   await page.screenshot({ path: join(temp, 'desktop-offline.png') });
+  // 真实点击离线恢复页「导出诊断快照」链接，验证 will-frame-navigate 拦截与离线脱敏快照落盘。
+  const diagPath = join(temp, 'offline-diagnostics.json');
+  await desktop.evaluate(({ dialog }, targetPath) => {
+    dialog.showSaveDialog = async () => ({ canceled: false, filePath: targetPath });
+  }, diagPath);
+  await page.getByRole('link', { name: '导出诊断快照' }).click();
+  let diagRaw = '';
+  for (let i = 0; i < 60 && !diagRaw; i++) {
+    try { diagRaw = await readFile(diagPath, 'utf8'); } catch { await new Promise(r => setTimeout(r, 100)); }
+  }
+  assert.ok(diagRaw, '离线恢复页点击导出诊断快照必须写出脱敏快照文件');
+  const diagJson = JSON.parse(diagRaw);
+  assert.equal(diagJson.sanitized, true);
+  assert.equal(diagJson.mode, 'offline-desktop-only');
+  assert.equal(diagJson.desktop.window.url, 'data:text/html (recovery)');
+  assert.equal(diagJson.desktop.startupTiming.clock, 'monotonic-performance-now');
+  assert.equal(diagRaw.includes('pilot-recovery://'), false, '诊断快照不能泄露恢复页一次性 nonce');
   const retryFailed = page.waitForEvent('framenavigated', frame => frame === page.mainFrame() && frame.url().startsWith('data:'));
   await page.getByRole('link', { name: '重新连接' }).click();
   await retryFailed;
