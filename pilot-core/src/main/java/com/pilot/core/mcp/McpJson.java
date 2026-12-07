@@ -32,10 +32,10 @@ final class McpJson {
             if (value == '\n') {
                 return bytes.toByteArray();
             }
-            Checks.isTrue(!(bytes.size() >= limit), () -> new McpException("MCP 消息超过原始字节大小上限（" + limit + " 字节），已关闭连接"));
+            Checks.isTrue(bytes.size() < limit, () -> new McpException("MCP 消息超过原始字节大小上限（" + limit + " 字节），已关闭连接"));
             bytes.write(value);
         }
-        Checks.isTrue(!(bytes.size() != 0), () -> new McpException("MCP 输出在消息换行前结束，结果不完整"));
+        Checks.isTrue(bytes.size() == 0, () -> new McpException("MCP 输出在消息换行前结束，结果不完整"));
         return null;
     }
 
@@ -50,7 +50,7 @@ final class McpJson {
     static JsonNode readConfig(Path path) throws IOException {
         try (InputStream input = Files.newInputStream(path)) {
             byte[] bytes = input.readNBytes(MAX_CONFIG_BYTES + 1);
-            Checks.isTrue(!(bytes.length > MAX_CONFIG_BYTES),
+            Checks.isTrue(bytes.length <= MAX_CONFIG_BYTES,
                 () -> new McpException("MCP 配置超过大小上限（" + MAX_CONFIG_BYTES + " 字节）"));
             return parse(bytes);
         }

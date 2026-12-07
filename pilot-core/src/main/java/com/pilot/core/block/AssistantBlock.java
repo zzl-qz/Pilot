@@ -29,9 +29,9 @@ public record AssistantBlock(String blockId, int ordinal, AssistantBlockKind kin
     /** 统一校验块标识、序号、类型与版本号，供块快照、持久化事件与预览事件共享。 */
     public static void validateHeader(String blockId, int ordinal, AssistantBlockKind kind, int revision) {
         Checks.isNotBlank(blockId, () -> new IllegalArgumentException("blockId must not be blank"));
-        Checks.isTrue(!(ordinal < 0), () -> new IllegalArgumentException("ordinal must not be negative"));
+        Checks.isTrue(ordinal >= 0, () -> new IllegalArgumentException("ordinal must not be negative"));
         Objects.requireNonNull(kind, "kind must not be null");
-        Checks.isTrue(!(revision < 1), () -> new IllegalArgumentException("revision must start at 1"));
+        Checks.isTrue(revision >= 1, () -> new IllegalArgumentException("revision must start at 1"));
     }
 
     public boolean isAborted() {

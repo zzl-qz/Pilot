@@ -62,16 +62,16 @@ final class GitReadSupport {
         }
         boolean restricted = !scope.allowFiles().isEmpty() || !scope.denyFiles().isEmpty();
         if (rawPath == null || rawPath.isBlank()) {
-            Checks.isTrue(!(restricted), () -> new IllegalArgumentException("AgentScope 路径受限时必须指定 path"));
+            Checks.isTrue(!restricted, () -> new IllegalArgumentException("AgentScope 路径受限时必须指定 path"));
             return null;
         }
         Path resolved = paths.resolve(rawPath);
         String relative = paths.display(resolved).replace('\\', '/');
         if (relative.isEmpty() || ".".equals(relative)) {
-            Checks.isTrue(!(restricted), () -> new IllegalArgumentException("AgentScope 路径受限时必须指定具体的允许路径"));
+            Checks.isTrue(!restricted, () -> new IllegalArgumentException("AgentScope 路径受限时必须指定具体的允许路径"));
             return null;
         }
-        Checks.isTrue(!(!scope.allowsPath(relative)), () -> new IllegalArgumentException("路径不在 AgentScope 允许范围内"));
+        Checks.isTrue(scope.allowsPath(relative), () -> new IllegalArgumentException("路径不在 AgentScope 允许范围内"));
         return ":(literal)" + relative;
     }
 

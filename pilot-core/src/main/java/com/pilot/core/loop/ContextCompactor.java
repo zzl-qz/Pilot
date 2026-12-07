@@ -165,8 +165,8 @@ public final class ContextCompactor {
     }
 
     public ContextCompactor(ModelClient client, int minKeepGroups) {
-        Checks.isTrue(!(client == null), () -> new IllegalArgumentException("client must not be null"));
-        Checks.isTrue(!(minKeepGroups < 1), () -> new IllegalArgumentException("minKeepGroups must be >= 1"));
+        Checks.isNotNull(client, () -> new IllegalArgumentException("client must not be null"));
+        Checks.isTrue(minKeepGroups >= 1, () -> new IllegalArgumentException("minKeepGroups must be >= 1"));
         this.client = client;
         this.minKeepGroups = minKeepGroups;
     }

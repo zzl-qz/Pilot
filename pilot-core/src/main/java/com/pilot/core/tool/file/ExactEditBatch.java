@@ -101,7 +101,7 @@ final class ExactEditBatch {
                 }
                 located = locateTolerant(spans, search, replacement, i);
             }
-            Checks.isTrue(!(located == null), () -> new IllegalArgumentException("edits[" + index
+            Checks.isNotNull(located, () -> new IllegalArgumentException("edits[" + index
                 + "] 未找到 old_string。最接近的文件片段：\n" + closestExcerpt(normalized, search) + "\n请基于该片段提供更精确的旧内容。"));
             if (located.tolerant()) {
                 tolerantMatches++;

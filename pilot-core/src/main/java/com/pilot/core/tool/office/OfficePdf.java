@@ -49,7 +49,7 @@ final class OfficePdf {
             return write(target, title, blocks, null);
         }
         List<Path> candidates = OfficeFonts.candidates(paths, OfficeSupport.text(spec, "font_path", 500, false));
-        Checks.isTrue(!(candidates.isEmpty()), () -> new IllegalArgumentException(OfficeFonts.missingFontHint()));
+        Checks.isTrue(!candidates.isEmpty(), () -> new IllegalArgumentException(OfficeFonts.missingFontHint()));
         // 字体存在不等于可加载、也不等于覆盖所需字形：每个候选用独立文档试生成，全失败才报错。
         IOException last = null;
         for (Path candidate : candidates) {
@@ -120,7 +120,7 @@ final class OfficePdf {
         OfficeSupport.bounded(file, OfficeSupport.MAX_OFFICE_BYTES);
         try (PDDocument document = Loader.loadPDF(file.toFile())) {
             int total = document.getNumberOfPages();
-            Checks.isTrue(!(total < 1 || total > MAX_PAGES),
+            Checks.isTrue(total >= 1 && total <= MAX_PAGES,
                 () -> new IllegalArgumentException("PDF 页数须为 1–" + MAX_PAGES + "，当前 " + total));
             int[] range = OfficeSupport.parsePageRange(pagesArg, total, total, MAX_PAGES, false);
             OfficeSupport.RenderedPdf result = OfficeSupport.renderPdfPages(document, file, range,

@@ -21,8 +21,8 @@ final class BootstrapProcess {
     }
 
     static void run(List<String> command, Path directory, Map<String, String> env, Duration timeout) throws Exception {
-        Checks.isTrue(!(execute(command, directory, env, timeout, true).code() != 0),
-            () -> new IOException("环境准备命令失败，请查看上方构建输出；未继续启动应用"));
+        Execution result = execute(command, directory, env, timeout, true);
+        Checks.isTrue(result.code() == 0, () -> new IOException("环境准备命令失败，请查看上方构建输出；未继续启动应用"));
     }
 
     static Execution execute(List<String> command, Path directory, Map<String, String> env, Duration timeout,
@@ -58,8 +58,8 @@ final class BootstrapProcess {
             }
         });
         try {
-            Checks.isTrue(!(!child.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS)),
-                () -> new IOException("环境准备命令超时"));
+            boolean finished = child.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
+            Checks.isTrue(finished, () -> new IOException("环境准备命令超时"));
             if (reader != null) {
                 reader.join(1000);
             }

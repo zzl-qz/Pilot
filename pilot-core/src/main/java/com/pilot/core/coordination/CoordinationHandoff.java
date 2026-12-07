@@ -15,9 +15,9 @@ public record CoordinationHandoff(String id, String projectId, String fromSessio
     String summary, CoordinationHandoffStatus status, Instant createdAt, Instant updatedAt, Instant expiresAt) {
 
     public CoordinationHandoff {
-        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
         Checks.isTrue(
-            !(fromSessionId == null || fromSessionId.isBlank() || toSessionId == null || toSessionId.isBlank()),
+            fromSessionId != null && !fromSessionId.isBlank() && toSessionId != null && !toSessionId.isBlank(),
             () -> new IllegalArgumentException("handoff participants must not be blank"));
         taskId = taskId == null ? "" : taskId.strip();
         summary = summary == null ? "" : summary.strip();

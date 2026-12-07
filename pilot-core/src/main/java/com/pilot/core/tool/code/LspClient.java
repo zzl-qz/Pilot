@@ -63,7 +63,7 @@ public final class LspClient implements AutoCloseable {
 
     public static LspClient startProcess(Path workspace, List<String> command, Duration timeout) throws IOException {
         Objects.requireNonNull(workspace, "workspace must not be null");
-        Checks.isTrue(!(command == null || command.isEmpty()),
+        Checks.isTrue(command != null && !command.isEmpty(),
             () -> new IllegalArgumentException("LSP command must not be empty"));
         ProcessBuilder builder = new ProcessBuilder(command).directory(workspace.toFile());
         Process process = builder.start();
@@ -212,7 +212,7 @@ public final class LspClient implements AutoCloseable {
     }
 
     JsonNode request(String method, Object params) throws IOException {
-        Checks.isTrue(!(!isAlive()), () -> new IOException("LSP 服务器已退出"));
+        Checks.isTrue(isAlive(), () -> new IOException("LSP 服务器已退出"));
         int id = idSeq.getAndIncrement();
         CompletableFuture<JsonNode> future = new CompletableFuture<>();
         pending.put(id, future);
@@ -251,7 +251,7 @@ public final class LspClient implements AutoCloseable {
     }
 
     void notify(String method, Object params) throws IOException {
-        Checks.isTrue(!(!isAlive()), () -> new IOException("LSP 服务器已退出"));
+        Checks.isTrue(isAlive(), () -> new IOException("LSP 服务器已退出"));
         Map<String, Object> message = new LinkedHashMap<>();
         message.put("jsonrpc", "2.0");
         message.put("method", method);
@@ -278,8 +278,7 @@ public final class LspClient implements AutoCloseable {
                 if (contentLength < 0) {
                     break;
                 }
-                Checks.isTrue(!(contentLength > MAX_FRAME_BYTES),
-                    () -> new IOException("LSP 消息体超过上限：" + contentLength));
+                Checks.isTrue(contentLength <= MAX_FRAME_BYTES, () -> new IOException("LSP 消息体超过上限：" + contentLength));
                 byte[] body = input.readNBytes(contentLength);
                 if (body.length < contentLength) {
                     break;

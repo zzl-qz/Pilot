@@ -2,6 +2,7 @@ package com.pilot.core.exec;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Path;
@@ -87,5 +88,17 @@ class ContainerExecutionBackendTest {
         ExecutionResult result = backend.run(request(Path.of("."), Path.of(".")));
         assertEquals(ExecutionIsolation.CONTAINER, result.isolation());
         assertFalse(result.error().isEmpty());
+    }
+
+    @Test
+    void limitsRejectInvalidResourceBoundsIncludingNaN() {
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionLimits(60, 1_023, 64, 1.0, 8));
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionLimits(60, 1_024, 63, 1.0, 8));
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionLimits(60, 1_024, 64, 0.0, 8));
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionLimits(60, 1_024, 64, -1.0, 8));
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionLimits(60, 1_024, 64, Double.NaN, 8));
+        assertThrows(IllegalArgumentException.class, () -> new ExecutionLimits(60, 1_024, 64, 1.0, 7));
+        ExecutionLimits minimum = new ExecutionLimits(60, 1_024, 64, 0.5, 8);
+        assertEquals(0.5, minimum.cpus());
     }
 }

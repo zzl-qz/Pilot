@@ -20,10 +20,9 @@ public record CoordinationClaim(String id, String projectId, String sessionId, S
     private static final String SEPARATOR = "/";
 
     public CoordinationClaim {
-        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
-        Checks.isTrue(!(sessionId == null || sessionId.isBlank()),
-            () -> new IllegalArgumentException("sessionId must not be blank"));
-        Checks.isTrue(!(path == null || path.isBlank()), () -> new IllegalArgumentException("path must not be blank"));
+        Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isNotBlank(sessionId, () -> new IllegalArgumentException("sessionId must not be blank"));
+        Checks.isNotBlank(path, () -> new IllegalArgumentException("path must not be blank"));
         Objects.requireNonNull(kind, "kind must not be null");
         Objects.requireNonNull(claimedAt, "claimedAt must not be null");
         Objects.requireNonNull(expiresAt, "expiresAt must not be null");

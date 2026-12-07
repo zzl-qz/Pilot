@@ -10,8 +10,8 @@ public record ModelCapacity(long contextTokens, long inputTokens, int outputToke
     int imageTokens) {
     public ModelCapacity {
         Checks.isTrue(
-            !(contextTokens < 1 || inputTokens < 1 || outputTokens < 1 || marginTokens < 0 || imageTokens < 1
-                || outputTokens >= contextTokens || marginTokens >= contextTokens - outputTokens),
+            contextTokens >= 1 && inputTokens >= 1 && outputTokens >= 1 && marginTokens >= 0 && imageTokens >= 1
+                && outputTokens < contextTokens && marginTokens < contextTokens - outputTokens,
             () -> new IllegalArgumentException("模型容量配置无效：窗口必须大于输出预留与安全余量之和"));
     }
 

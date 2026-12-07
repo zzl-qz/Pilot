@@ -98,9 +98,11 @@ public final class IsolatedWorkspace implements AutoCloseable {
                 }
                 Checks.isTrue(attrs.isRegularFile() && !attrs.isSymbolicLink(),
                     () -> new IOException("隔离副本不支持链接或特殊文件：" + name));
-                Checks.isTrue(
-                    !(attrs.size() > MAX_FILE || (total[0] += attrs.size()) > MAX_TOTAL || baseline.size() >= 50000),
+                long size = attrs.size();
+                Checks.isTrue(size <= MAX_FILE && baseline.size() < 50000,
                     () -> new IOException("隔离副本超过文件或总大小上限，命令未执行：" + name));
+                total[0] += size;
+                Checks.isTrue(total[0] <= MAX_TOTAL, () -> new IOException("隔离副本超过文件或总大小上限，命令未执行：" + name));
                 source.resolve(name); // 复制前再检查祖先路径，不能沿已换成外部链接的目录读取。
                 Path target = root.resolve(name);
                 Files.createDirectories(target.getParent());
@@ -117,16 +119,17 @@ public final class IsolatedWorkspace implements AutoCloseable {
     private void applyProposals(PathValidator source, Map<String, String> proposals, long[] total) throws IOException {
         PathValidator targetPaths = new PathValidator(root, source.scope());
         for (var entry : proposals.entrySet()) {
-            Checks.isTrue(!(reserved(entry.getKey())), () -> new IOException("提案包含受保护路径：" + entry.getKey()));
+            Checks.isTrue(!reserved(entry.getKey()), () -> new IOException("提案包含受保护路径：" + entry.getKey()));
             Path target = targetPaths.resolve(entry.getKey());
             String normalized = targetPaths.display(target);
             Checks.isTrue(
-                !(excluded.stream().anyMatch(dir -> normalized.equals(dir) || normalized.startsWith(dir + "/"))),
+                !excluded.stream().anyMatch(dir -> normalized.equals(dir) || normalized.startsWith(dir + "/")),
                 () -> new IOException("提案修改了被排除的构建产物，不能校验：" + normalized));
             byte[] content = entry.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8);
-            Checks.isTrue(!(content.length > MAX_FILE || (total[0] += content.length) > MAX_TOTAL),
-                () -> new IOException("提案超过隔离副本大小上限"));
-            Checks.isTrue(!(!baseline.containsKey(normalized) && baseline.size() >= 50000),
+            Checks.isTrue(content.length <= MAX_FILE, () -> new IOException("提案超过隔离副本大小上限"));
+            total[0] += content.length;
+            Checks.isTrue(total[0] <= MAX_TOTAL, () -> new IOException("提案超过隔离副本大小上限"));
+            Checks.isTrue(baseline.containsKey(normalized) || baseline.size() < 50000,
                 () -> new IOException("提案超过隔离副本文件数量上限"));
             Files.createDirectories(target.getParent());
             Files.write(target, content);
@@ -156,8 +159,7 @@ public final class IsolatedWorkspace implements AutoCloseable {
     public void verifySourceUnchanged() throws IOException {
         for (var entry : baseline.entrySet()) {
             for (Path part = root.resolve(entry.getKey()); !part.equals(root); part = part.getParent()) {
-                Checks.isTrue(!(Files.isSymbolicLink(part)),
-                    () -> new IOException("校验命令把候选文件替换成了链接：" + entry.getKey()));
+                Checks.isTrue(!Files.isSymbolicLink(part), () -> new IOException("校验命令把候选文件替换成了链接：" + entry.getKey()));
             }
             Path file = new PathValidator(root).resolve(entry.getKey());
             Checks.isTrue(
@@ -174,7 +176,8 @@ public final class IsolatedWorkspace implements AutoCloseable {
             int count;
             long bytes = 0;
             while ((count = input.read(buffer)) >= 0) {
-                Checks.isTrue(!((bytes += count) > MAX_FILE), () -> new IOException("快照文件超过大小上限"));
+                bytes += count;
+                Checks.isTrue(bytes <= MAX_FILE, () -> new IOException("快照文件超过大小上限"));
                 digest.update(buffer, 0, count);
             }
             return digest.digest();

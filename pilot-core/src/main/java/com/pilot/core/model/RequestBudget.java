@@ -132,7 +132,7 @@ public final class RequestBudget {
         List<Message> safe = repairedDanglingToolCalls(messages);
         validateProtocol(safe);
         Assessment budget = assess(safe, tools, capacity);
-        Checks.isTrue(!(!budget.fits()), () -> new BudgetExceeded("CONTEXT_TOO_LARGE: 完整请求估算 "
+        Checks.isTrue(budget.fits(), () -> new BudgetExceeded("CONTEXT_TOO_LARGE: 完整请求估算 "
             + budget.estimatedInputTokens() + " token，输入预算 " + budget.inputLimit() + "；未发送请求"));
         return safe;
     }
@@ -142,19 +142,22 @@ public final class RequestBudget {
         Set<String> seen = new HashSet<>();
         for (Message message : messages) {
             if ("tool".equals(message.role())) {
-                Checks.isTrue(!(!pending.remove(message.toolCallId())),
+                boolean matched = pending.remove(message.toolCallId());
+                Checks.isTrue(matched,
                     () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 孤立或重复工具结果 " + message.toolCallId()));
             } else {
-                Checks.isTrue(!(!pending.isEmpty()),
+                Checks.isTrue(pending.isEmpty(),
                     () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending));
                 for (var call : message.toolCalls()) {
-                    Checks.isTrue(!(call.callId() == null || call.callId().isBlank() || !seen.add(call.callId())),
+                    Checks.isNotBlank(call.callId(),
                         () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 重复或空调用 ID"));
+                    boolean fresh = seen.add(call.callId());
+                    Checks.isTrue(fresh, () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 重复或空调用 ID"));
                     pending.add(call.callId());
                 }
             }
         }
-        Checks.isTrue(!(!pending.isEmpty()),
+        Checks.isTrue(pending.isEmpty(),
             () -> new IllegalArgumentException("INVALID_TOOL_PROTOCOL: 工具结果缺失 " + pending));
     }
 }

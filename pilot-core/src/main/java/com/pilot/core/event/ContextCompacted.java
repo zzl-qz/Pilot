@@ -13,8 +13,8 @@ import com.pilot.kit.util.Checks;
 public record ContextCompacted(int coveredMessages, int charactersBefore, int charactersAfter,
     String summary) implements SessionEvent {
     public ContextCompacted {
-        Checks.isTrue(!(coveredMessages < 0), () -> new IllegalArgumentException("coveredMessages must be >= 0"));
-        Checks.isTrue(!(charactersBefore < 0 || charactersAfter < 0),
+        Checks.isTrue(coveredMessages >= 0, () -> new IllegalArgumentException("coveredMessages must be >= 0"));
+        Checks.isTrue(charactersBefore >= 0 && charactersAfter >= 0,
             () -> new IllegalArgumentException("character counts must be >= 0"));
         summary = summary == null ? "" : summary;
     }

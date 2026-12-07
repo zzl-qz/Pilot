@@ -774,12 +774,12 @@ public final class CommandTaskManager implements AutoCloseable {
     }
 
     private void recoverTask(Path file) throws IOException {
-        Checks.isTrue(!(Files.size(file) > 128 * 1024 || Files.isSymbolicLink(file)),
+        Checks.isTrue(Files.size(file) <= 128 * 1024 && !Files.isSymbolicLink(file),
             () -> new IOException("Invalid task metadata file"));
         Task task = mapper.readValue(Files.readString(file), Task.class);
         Checks.isTrue(
-            !(task == null || task.startedAt() == null || task.command() == null || task.workdir() == null
-                || WireEnum.parse(CommandTaskStatus.class, task.status()).isEmpty() || !file.equals(metadata(task))),
+            task != null && task.startedAt() != null && task.command() != null && task.workdir() != null
+                && WireEnum.parse(CommandTaskStatus.class, task.status()).isPresent() && file.equals(metadata(task)),
             () -> new IOException("Invalid task metadata"));
         Path.of(task.workdir());
         if (running(task)) {
@@ -791,7 +791,7 @@ public final class CommandTaskManager implements AutoCloseable {
         Path logPath = logFile(task);
         if (Files.exists(logPath)) {
             entry.logBytes = Files.size(logPath);
-            Checks.isTrue(!(entry.logBytes > outputLimit || Files.isSymbolicLink(logPath)),
+            Checks.isTrue(entry.logBytes <= outputLimit && !Files.isSymbolicLink(logPath),
                 () -> new IOException("Invalid task log"));
             try (Reader reader = Files.newBufferedReader(logPath, StandardCharsets.UTF_8)) {
                 while (readCodePoint(reader) >= 0) {

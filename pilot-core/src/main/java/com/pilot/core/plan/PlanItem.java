@@ -27,7 +27,7 @@ public record PlanItem(String step, String status, String note) {
     private static final Set<String> STATUSES = Set.of(PENDING, IN_PROGRESS, COMPLETED, BLOCKED, SKIPPED);
 
     public PlanItem {
-        Checks.isTrue(!(step == null || step.isBlank()), () -> new IllegalArgumentException("step must not be blank"));
+        Checks.isNotBlank(step, () -> new IllegalArgumentException("step must not be blank"));
         status = status == null || status.isBlank() ? PENDING : status.strip();
         String invalidStatus = "status 必须是 pending / in_progress / completed / blocked / skipped: " + status;
         Checks.isTrue(STATUSES.contains(status), () -> new IllegalArgumentException(invalidStatus));

@@ -34,7 +34,7 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
 
     public InMemoryApprovalBroker(Duration timeout, Clock clock) {
         Objects.requireNonNull(timeout, "timeout must not be null");
-        Checks.isTrue(!(timeout.isNegative() || timeout.isZero()),
+        Checks.isTrue(!timeout.isNegative() && !timeout.isZero(),
             () -> new IllegalArgumentException("timeout must be positive"));
         this.timeout = timeout;
         this.clock = Objects.requireNonNull(clock, "clock must not be null");
@@ -49,15 +49,14 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
     @Override
     public CompletableFuture<Boolean> register(String sessionId, String callId, String toolName, String argsSummary,
         Map<String, Object> args) {
-        Checks.isTrue(!(callId == null || callId.isBlank()),
-            () -> new IllegalArgumentException("callId must not be blank"));
+        Checks.isNotBlank(callId, () -> new IllegalArgumentException("callId must not be blank"));
         Instant requestedAt = clock.instant();
         Instant expiresAt = requestedAt.plus(timeout);
         CompletableFuture<Boolean> future = new CompletableFuture<Boolean>();
         Entry entry = new Entry(
             new PendingApproval(callId, toolName, argsSummary, args, requestedAt, sessionId, expiresAt), future);
-        Checks.isTrue(!(pending.putIfAbsent(callId, entry) != null),
-            () -> new IllegalStateException("approval already pending: " + callId));
+        Entry existing = pending.putIfAbsent(callId, entry);
+        Checks.isTrue(existing == null, () -> new IllegalStateException("approval already pending: " + callId));
         future.completeOnTimeout(false, timeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((approved, error) -> {
             if (pending.remove(callId, entry)) {
                 rejectionReasons.remove(callId);

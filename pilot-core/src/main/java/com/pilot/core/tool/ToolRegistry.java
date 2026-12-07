@@ -54,8 +54,7 @@ public final class ToolRegistry {
     public void register(Tool tool) {
         Objects.requireNonNull(tool, "tool must not be null");
         Tool previous = tools.putIfAbsent(tool.name(), tool);
-        Checks.isTrue(!(previous != null),
-            () -> new IllegalArgumentException("tool already registered: " + tool.name()));
+        Checks.isTrue(previous == null, () -> new IllegalArgumentException("tool already registered: " + tool.name()));
     }
 
     /** 注册为按需延迟加载工具（如动态 MCP/插件工具）：首次请求不带 schema，调用 enable_tools 或直接调用后公开。 */

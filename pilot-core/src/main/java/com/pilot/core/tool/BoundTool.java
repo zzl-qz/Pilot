@@ -33,7 +33,7 @@ public abstract class BoundTool<T> implements Tool, TypedTool<T> {
 
     protected BoundTool(Class<T> argsType) {
         ToolMeta meta = getClass().getAnnotation(ToolMeta.class);
-        Checks.isTrue(!(meta == null || meta.name().isBlank()),
+        Checks.isTrue(meta != null && !meta.name().isBlank(),
             () -> new IllegalStateException(getClass().getSimpleName() + " 必须标注非空 @ToolMeta(name=...)"));
         this.name = meta.name();
         this.description = meta.description();

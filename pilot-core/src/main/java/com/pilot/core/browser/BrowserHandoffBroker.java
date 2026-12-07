@@ -61,7 +61,7 @@ public final class BrowserHandoffBroker {
     }
 
     public CompletableFuture<Resolution> request(PendingHandoff handoff, Duration timeout) {
-        Checks.isTrue(!(handoff == null || handoff.browserSessionId().isBlank()),
+        Checks.isTrue(handoff != null && !handoff.browserSessionId().isBlank(),
             () -> new IllegalArgumentException("browserSessionId must not be blank"));
         String key = handoff.browserSessionId();
         Instant requestedAt = handoff.requestedAt() != null ? handoff.requestedAt() : clock.instant();

@@ -187,14 +187,13 @@ public final class AgentProfileCatalog {
 
     /** 解析并校验单个代理定义（名称、frontmatter、正文非空与行数上限），作为扫描与写接口的单一事实来源。 */
     public static AgentProfile parseProfile(String name, String text) {
-        Checks.isTrue(!(name == null || !VALID_NAME.matcher(name).matches()),
+        Checks.isTrue(name != null && VALID_NAME.matcher(name).matches(),
             () -> new IllegalArgumentException("文件名必须匹配 ^[a-z][a-z0-9-]{0,63}$"));
         AgentFrontmatter.Parsed parsed = AgentFrontmatter.parse(text);
-        Checks.isTrue(!(parsed.name() != null && !parsed.name().equals(name)),
+        Checks.isTrue(parsed.name() == null || parsed.name().equals(name),
             () -> new IllegalArgumentException("name 声明（" + parsed.name() + "）与文件名不一致；文件名是真源名"));
-        Checks.isTrue(!(parsed.body().isEmpty()),
-            () -> new IllegalArgumentException("正文为空：代理定义只有 frontmatter，没有角色提示词"));
-        Checks.isTrue(!(parsed.body().lines().count() > MAX_PROMPT_LINES),
+        Checks.isTrue(!parsed.body().isEmpty(), () -> new IllegalArgumentException("正文为空：代理定义只有 frontmatter，没有角色提示词"));
+        Checks.isTrue(parsed.body().lines().count() <= MAX_PROMPT_LINES,
             () -> new IllegalArgumentException("角色提示词超过 " + MAX_PROMPT_LINES + " 行上限"));
         return new AgentProfile(name, parsed.description(), parsed.tools(), parsed.files(), parsed.denyFiles(),
             parsed.commands(), parsed.denyCommands(), parsed.writable(), parsed.body(), parsed.model(),

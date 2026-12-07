@@ -35,7 +35,7 @@ final class BootstrapHttp {
         URI proxy;
         try {
             proxy = URI.create(value);
-            Checks.isTrue(!(!"http".equals(proxy.getScheme()) || proxy.getHost() == null),
+            Checks.isTrue("http".equals(proxy.getScheme()) && proxy.getHost() != null,
                 () -> new IllegalArgumentException());
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("下载代理配置无效，请使用 HTTP CONNECT 代理地址");

@@ -15,8 +15,8 @@ import com.pilot.kit.util.Checks;
 public record RunRetrying(int attempt, long delayMs, String reason, Long elapsedMs, Long remainingMs,
     Integer maxAttempts) implements SessionEvent {
     public RunRetrying {
-        Checks.isTrue(!(attempt < 1), () -> new IllegalArgumentException("attempt must be >= 1"));
-        Checks.isTrue(!(delayMs < 0), () -> new IllegalArgumentException("delayMs must be >= 0"));
+        Checks.isTrue(attempt >= 1, () -> new IllegalArgumentException("attempt must be >= 1"));
+        Checks.isTrue(delayMs >= 0, () -> new IllegalArgumentException("delayMs must be >= 0"));
         reason = reason == null ? "" : reason;
     }
 

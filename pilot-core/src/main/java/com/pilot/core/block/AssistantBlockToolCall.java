@@ -9,9 +9,8 @@ public record AssistantBlockToolCall(String callId, String name, String args, St
     String agentId) {
 
     public AssistantBlockToolCall {
-        Checks.isTrue(!(callId == null || callId.isBlank()),
-            () -> new IllegalArgumentException("callId must not be blank"));
-        Checks.isTrue(!(name == null || name.isBlank()), () -> new IllegalArgumentException("name must not be blank"));
+        Checks.isNotBlank(callId, () -> new IllegalArgumentException("callId must not be blank"));
+        Checks.isNotBlank(name, () -> new IllegalArgumentException("name must not be blank"));
         args = args == null ? "" : args;
         status = status == null || status.isBlank() ? "run" : status.strip();
         if (agentId != null && agentId.isBlank()) {

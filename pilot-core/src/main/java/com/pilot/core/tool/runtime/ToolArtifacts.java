@@ -25,7 +25,7 @@ public final class ToolArtifacts {
         Path root = configured == null || configured.isBlank()
             ? Path.of(System.getProperty("java.io.tmpdir"), "pilot-artifacts") : Path.of(configured);
         Path dir = root.resolve(bucket).toAbsolutePath().normalize();
-        Checks.isTrue(!(!dir.startsWith(root.toAbsolutePath().normalize())),
+        Checks.isTrue(dir.startsWith(root.toAbsolutePath().normalize()),
             () -> new IllegalArgumentException("产物目录越界: " + bucket));
         try {
             return Files.createDirectories(dir);

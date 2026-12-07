@@ -311,7 +311,7 @@ public final class SessionService implements AutoCloseable {
             Checks.isTrue(repository.find(sessionId).isPresent(), () -> new NoSuchSessionException(sessionId));
             finishPreview(sessionId);
             int removed = repository.transaction(sessionId, () -> {
-                Checks.isTrue(!(expectedRevision != null && historyRevision(sessionId) != expectedRevision),
+                Checks.isTrue(expectedRevision == null || historyRevision(sessionId) == expectedRevision,
                     HistoryChangedException::new);
                 otherWrites.run();
                 int count = repository.dropEventsFrom(sessionId, fromSequence);
@@ -369,7 +369,7 @@ public final class SessionService implements AutoCloseable {
             }
             finishPreview(sessionId);
             long revision = historyRevision(sessionId);
-            Checks.isTrue(!(expectedRevision != null && revision != expectedRevision), HistoryChangedException::new);
+            Checks.isTrue(expectedRevision == null || revision == expectedRevision, HistoryChangedException::new);
             var latest = repository.latestEvent(sessionId);
             long highWater = latest.map(SessionRepository.EventPosition::sequence).orElse(0L);
             LiveOutput snapshot = snapshots == null ? null

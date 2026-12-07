@@ -11,13 +11,13 @@ public record ModelPricing(String currency, BigDecimal input, BigDecimal cachedI
     BigDecimal output, String source) {
     public ModelPricing {
         currency = currency == null || currency.isBlank() ? "USD" : currency.strip().toUpperCase(Locale.ROOT);
-        Checks.isTrue(!(!currency.matches("[A-Z]{3}")), () -> new IllegalArgumentException("币种必须是三个英文字母"));
+        Checks.isTrue(currency.matches("[A-Z]{3}"), () -> new IllegalArgumentException("币种必须是三个英文字母"));
         for (BigDecimal rate : new BigDecimal[] {input, cachedInput, cacheWrite, output}) {
-            Checks.isTrue(!(rate != null && (rate.signum() < 0 || rate.compareTo(new BigDecimal("1000000")) > 0)),
+            Checks.isTrue(rate == null || (rate.signum() >= 0 && rate.compareTo(new BigDecimal("1000000")) <= 0),
                 () -> new IllegalArgumentException("每百万 token 单价必须在 0 到 1000000 之间"));
         }
         source = source == null ? "" : source.strip();
-        Checks.isTrue(!(source.length() > 300), () -> new IllegalArgumentException("报价来源不能超过 300 个字符"));
+        Checks.isTrue(source.length() <= 300, () -> new IllegalArgumentException("报价来源不能超过 300 个字符"));
     }
 
     public static ModelPricing unknown() {

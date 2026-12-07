@@ -185,7 +185,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
     }
 
     private ModelResponse parseJsonResponse(JsonNode root) {
-        Checks.isTrue(!(!root.path("content").isArray()), () -> new ModelClientException(ModelFailureKind.PERMANENT,
+        Checks.isTrue(root.path("content").isArray(), () -> new ModelClientException(ModelFailureKind.PERMANENT,
             "模型响应缺少 content：" + ModelHttp.snippet(root.toString())));
         ModelResponse.FinishReason reason = finishReason(ModelHttp.text(root.get("stop_reason")));
         StringBuilder text = new StringBuilder();
@@ -218,7 +218,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 && (reason == ModelResponse.FinishReason.STOP || reason == ModelResponse.FinishReason.TOOL_CALLS)) {
                 String id = ModelHttp.text(block.get("id"));
                 String name = ModelHttp.text(block.get("name"));
-                Checks.isTrue(!(id.isBlank() || name.isBlank()),
+                Checks.isTrue(!id.isBlank() && !name.isBlank(),
                     () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
                 calls.add(new ToolCall(id, name, ModelHttp.toObjectMap(mapper, block.get("input"))));
             } else if (type.startsWith("web_search") || type.startsWith("web_fetch")) {
@@ -244,7 +244,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         JsonNode result = block.path("content");
         if (result.path("type").asString().endsWith("_error")) {
             String code = result.path("error_code").asString();
-            Checks.isTrue(!(NativeToolRejectedException.rejected(400, block.toString())),
+            Checks.isTrue(!NativeToolRejectedException.rejected(400, block.toString()),
                 () -> new NativeToolRejectedException("服务端执行时拒绝原生工具"));
             text.append("\n原生工具未成功完成：").append(code).append('\n');
         }
@@ -756,7 +756,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             String message = ModelHttp.text(error.get("message"));
             String rawDetail = errType.isBlank() ? root.toString() : errType + ": " + message;
             String detail = ModelHttp.snippet(rawDetail);
-            Checks.isTrue(!(NativeToolRejectedException.rejected(400, rawDetail)),
+            Checks.isTrue(!NativeToolRejectedException.rejected(400, rawDetail),
                 () -> new NativeToolRejectedException("服务端拒绝原生工具或协议"));
             if ("rate_limit_error".equals(errType)) {
                 throw ModelClientException.httpError(ModelFailureKind.TRANSIENT, 429, -1L, "模型流返回限流错误：" + detail);
@@ -827,7 +827,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 if (!"tool_use".equals(block.type)) {
                     continue;
                 }
-                Checks.isTrue(!(block.id.isBlank() || block.name.isBlank()),
+                Checks.isTrue(!block.id.isBlank() && !block.name.isBlank(),
                     () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型返回的 tool_use 缺少 id 或 name"));
                 calls.add(new ToolCall(block.id, block.name, parseBlockInput(block)));
             }

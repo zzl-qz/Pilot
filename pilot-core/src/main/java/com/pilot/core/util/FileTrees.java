@@ -127,7 +127,7 @@ public final class FileTrees {
             Files.move(tmp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
         } catch (AtomicMoveNotSupportedException e) {
             if (mode == MoveMode.FAIL_IF_EXISTS) {
-                Checks.isTrue(!(Files.exists(target)),
+                Checks.isTrue(!Files.exists(target),
                     () -> new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e));
                 Files.move(tmp, target);
                 return;
@@ -135,7 +135,7 @@ public final class FileTrees {
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         } catch (FileAlreadyExistsException e) {
             // Windows 某些驱动上 ATOMIC_MOVE + REPLACE_EXISTING 可能仍抛 FileAlreadyExistsException
-            Checks.isTrue(!(mode == MoveMode.FAIL_IF_EXISTS),
+            Checks.isTrue(mode != MoveMode.FAIL_IF_EXISTS,
                 () -> new IOException(nonAtomicError == null ? "目标磁盘不支持原子替换" : nonAtomicError, e));
             Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
         }

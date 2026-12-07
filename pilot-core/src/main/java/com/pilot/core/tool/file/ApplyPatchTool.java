@@ -154,7 +154,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             Checks.isTrue(seen.add(file), () -> new PatchException("同一文件在补丁中出现多次：" + shown));
             switch (op.kind()) {
                 case ADD -> {
-                    Checks.isTrue(!(Files.exists(file)),
+                    Checks.isTrue(!Files.exists(file),
                         () -> new PatchException("文件已存在: " + shown + "，修改请用 Update File"));
                     String content = String.join("\n", op.addLines()) + (op.addLines().isEmpty() ? "" : "\n");
                     plan.add(new Planned(Kind.ADD, file, null, null, content.getBytes(StandardCharsets.UTF_8),
@@ -168,8 +168,11 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                 }
                 case UPDATE -> {
                     Planned update = planUpdate(op, file, shown);
-                    Checks.isTrue(!(update.target() != null && !seen.add(update.target())),
-                        () -> new PatchException("同一文件在补丁中出现多次：" + paths.display(update.target())));
+                    if (update.target() != null) {
+                        boolean fresh = seen.add(update.target());
+                        Checks.isTrue(fresh,
+                            () -> new PatchException("同一文件在补丁中出现多次：" + paths.display(update.target())));
+                    }
                     plan.add(update);
                 }
                 default -> throw new IllegalStateException("不支持的补丁操作类型：" + op.kind());
@@ -196,7 +199,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         if (op.moveTo() != null && !op.moveTo().isBlank()) {
             Path resolvedTarget = paths.resolveWritable(op.moveTo());
             String resolvedShown = paths.display(resolvedTarget);
-            Checks.isTrue(!(!resolvedTarget.equals(file) && Files.exists(resolvedTarget)),
+            Checks.isTrue(resolvedTarget.equals(file) || !Files.exists(resolvedTarget),
                 () -> new PatchException("重命名目标已存在: " + resolvedShown));
             target = resolvedTarget;
             targetShown = resolvedShown;
@@ -242,7 +245,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     start = at;
                     headerAnchored = true;
                 } else {
-                    Checks.isTrue(!(hunk.oldLines().isEmpty()),
+                    Checks.isTrue(!hunk.oldLines().isEmpty(),
                         () -> new PatchException(shown + " 的 hunk " + (hunkIndex + 1) + " 找不到定位行 @@ " + hunk.header()));
                 }
             }
@@ -299,7 +302,7 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     break;
                 }
             }
-            Checks.isTrue(!(hits.size() > 1), () -> new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 "
+            Checks.isTrue(hits.size() <= 1, () -> new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 "
                 + ExactEditBatch.formatZeroBasedLines(hits) + " 行），无法唯一定位。请增加上下文行，或用 @@ 指定所在的函数/类"));
             if (hits.size() == 1) {
                 return hits.getFirst();

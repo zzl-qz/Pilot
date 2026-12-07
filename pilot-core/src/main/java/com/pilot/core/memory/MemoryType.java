@@ -25,7 +25,7 @@ public enum MemoryType {
     }
 
     public static MemoryType parse(String raw) {
-        Checks.isTrue(!(raw == null || raw.isBlank()),
+        Checks.isNotBlank(raw,
             () -> new IllegalArgumentException("记忆类型不能为空（支持 user / feedback / project / reference）"));
         String normalized = raw.strip().toLowerCase(Locale.ROOT);
         for (MemoryType value : values()) {

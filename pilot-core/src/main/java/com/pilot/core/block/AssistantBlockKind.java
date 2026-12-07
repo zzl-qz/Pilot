@@ -21,8 +21,7 @@ public enum AssistantBlockKind {
 
     @JsonCreator
     public static AssistantBlockKind fromWire(String raw) {
-        Checks.isTrue(!(raw == null || raw.isBlank()),
-            () -> new IllegalArgumentException("block kind must not be blank"));
+        Checks.isNotBlank(raw, () -> new IllegalArgumentException("block kind must not be blank"));
         return switch (raw.strip().toLowerCase()) {
             case "text" -> TEXT;
             case "reasoning" -> REASONING;

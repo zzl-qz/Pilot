@@ -49,7 +49,7 @@ public record WebSearchConfig(WebSearchProvider provider, String apiKey, URI api
         apiEndpoint = apiEndpoint == null ? null : stripTrailingSlash(apiEndpoint);
         searxngEndpoint = searxngEndpoint == null ? DEFAULT_ENDPOINT : stripTrailingSlash(searxngEndpoint);
         timeout = Objects.requireNonNull(timeout == null ? DEFAULT_TIMEOUT : timeout);
-        Checks.isTrue(!(timeout.isZero() || timeout.isNegative()), () -> new IllegalArgumentException("搜索请求超时必须为正数"));
+        Checks.isTrue(!timeout.isZero() && !timeout.isNegative(), () -> new IllegalArgumentException("搜索请求超时必须为正数"));
         Map<WebSearchProvider, String> cleanedKeys = new EnumMap<>(WebSearchProvider.class);
         if (providerKeys != null) {
             for (Map.Entry<WebSearchProvider, String> entry : providerKeys.entrySet()) {

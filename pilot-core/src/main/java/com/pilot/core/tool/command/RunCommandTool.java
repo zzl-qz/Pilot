@@ -1412,7 +1412,7 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 workdir = (String)rawWorkdir;
             }
             Object rawEscalation = safe.get("escalation_reason");
-            Checks.isTrue(!(rawEscalation != null && !(rawEscalation instanceof String)),
+            Checks.isTrue(rawEscalation == null || rawEscalation instanceof String,
                 () -> new IllegalArgumentException("escalation_reason 必须是字符串"));
             Boolean unsandboxed = booleanValue(safe, "unsandboxed");
             Boolean background = booleanValue(safe, "background");

@@ -105,7 +105,7 @@ public final class LspManager implements AutoCloseable {
     }
 
     public synchronized LspClient clientFor(ServerSpec spec) throws IOException {
-        Checks.isTrue(!(spec == null || spec.command().isEmpty()),
+        Checks.isTrue(spec != null && !spec.command().isEmpty(),
             () -> new IOException(spec == null ? "未知语言服务器" : spec.installHint()));
         LspClient existing = clients.get(spec.languageKey());
         if (existing != null && existing.isAlive()) {

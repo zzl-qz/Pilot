@@ -171,7 +171,7 @@ public final class BoundedHttp {
                         if (count > 0) {
                             received += count;
                             progress();
-                            Checks.isTrue(!(received > limit),
+                            Checks.isTrue(received <= limit,
                                 () -> new ResponseLimitException("HTTP 响应超过 " + limit + " 字节上限"));
                         }
                         return count;
@@ -181,8 +181,8 @@ public final class BoundedHttp {
         }
 
         private synchronized void checkFailure() throws IOException {
-            Checks.isTrue(!(failure != null), () -> failure);
-            Checks.isTrue(!(closed), () -> new IOException("HTTP 请求已关闭"));
+            Checks.isTrue(failure == null, () -> failure);
+            Checks.isTrue(!closed, () -> new IOException("HTTP 请求已关闭"));
         }
 
         private synchronized void progress() {

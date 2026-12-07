@@ -79,8 +79,7 @@ public final class AssistantBlockAssembler {
     private String lastSettledFinalText = "";
 
     public AssistantBlockAssembler(String runId) {
-        Checks.isTrue(!(runId == null || runId.isBlank()),
-            () -> new IllegalArgumentException("runId must not be blank"));
+        Checks.isNotBlank(runId, () -> new IllegalArgumentException("runId must not be blank"));
         this.runId = runId;
     }
 

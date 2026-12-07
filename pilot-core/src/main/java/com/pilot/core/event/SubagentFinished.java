@@ -31,8 +31,7 @@ public record SubagentFinished(String agentId, String summary, boolean ok, Strin
     }
 
     public SubagentFinished {
-        Checks.isTrue(!(agentId == null || agentId.isBlank()),
-            () -> new IllegalArgumentException("agentId must not be blank"));
+        Checks.isNotBlank(agentId, () -> new IllegalArgumentException("agentId must not be blank"));
         summary = summary == null ? "" : summary;
         stopReason = stopReason == null ? "" : stopReason.strip();
         childSessionId = blankToNull(childSessionId);

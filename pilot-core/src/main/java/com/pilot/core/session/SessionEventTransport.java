@@ -111,7 +111,7 @@ final class SessionEventTransport implements AutoCloseable {
     Registration register(String sessionId, Consumer<EventEnvelope> listener, Consumer<EventReference> references,
         Runnable onClosed, long afterSequence, long highWater, long revision, Consumer<LiveOutput> snapshots,
         LiveOutput snapshot) {
-        Checks.isTrue(!(listeners(sessionId).size() >= limits.subscribersPerSession()),
+        Checks.isTrue(listeners(sessionId).size() < limits.subscribersPerSession(),
             () -> new IllegalStateException("会话订阅数量已达上限"));
         if (workers.incrementAndGet() > limits.subscribers()) {
             workers.decrementAndGet();
@@ -237,8 +237,9 @@ final class SessionEventTransport implements AutoCloseable {
             if (snapshot != null) {
                 long blocksBytes = snapshot.blocks().stream().mapToLong(EventSize::estimate).sum();
                 snapshotBytes = 1024 + blocksBytes;
-                Checks.isTrue(!(snapshotBytes > limits.queueBytes() || !reserve(snapshotBytes)),
-                    () -> new IllegalStateException("临时输出交付预算不足"));
+                Checks.isTrue(snapshotBytes <= limits.queueBytes(), () -> new IllegalStateException("临时输出交付预算不足"));
+                boolean reserved = reserve(snapshotBytes);
+                Checks.isTrue(reserved, () -> new IllegalStateException("临时输出交付预算不足"));
                 bytes = snapshotBytes;
             }
             this.afterSequence = afterSequence;

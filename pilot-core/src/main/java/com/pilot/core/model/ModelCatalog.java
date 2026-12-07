@@ -43,7 +43,7 @@ public final class ModelCatalog {
      * fail-visible 地报出来，用户可以改端点写法再试。
      */
     static URI resolveModelsUri(URI endpoint) {
-        Checks.isTrue(!(endpoint == null), () -> new IllegalArgumentException("model endpoint must not be null"));
+        Checks.isNotNull(endpoint, () -> new IllegalArgumentException("model endpoint must not be null"));
         String path = endpoint.getPath();
         if (path == null || path.isEmpty() || "/".equals(path)) {
             return appendPath(endpoint, "/v1/models");
@@ -111,7 +111,7 @@ public final class ModelCatalog {
         }
 
         String body = response.body();
-        Checks.isTrue(!(response.statusCode() < 200 || response.statusCode() >= 300), () -> new ModelClientException(
+        Checks.isTrue(response.statusCode() >= 200 && response.statusCode() < 300, () -> new ModelClientException(
             "模型列表接口返回 HTTP " + response.statusCode() + "（" + modelsUri + "）：" + ModelHttp.snippet(body)));
 
         JsonNode root;
@@ -126,7 +126,7 @@ public final class ModelCatalog {
         if (!items.isArray()) {
             items = root.path("models");
         }
-        Checks.isTrue(!(!items.isArray()),
+        Checks.isTrue(items.isArray(),
             () -> new ModelClientException("模型列表响应缺少 data 数组（" + modelsUri + "）：" + ModelHttp.snippet(body)));
 
         SortedSet<String> ids = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);

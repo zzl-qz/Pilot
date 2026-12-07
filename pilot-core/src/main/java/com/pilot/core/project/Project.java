@@ -25,8 +25,8 @@ public record Project(String id, String name, List<String> folders, String baseC
     }
 
     public Project {
-        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
-        Checks.isTrue(!(name == null || name.isBlank()), () -> new IllegalArgumentException("name must not be blank"));
+        Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isNotBlank(name, () -> new IllegalArgumentException("name must not be blank"));
         Objects.requireNonNull(createdAt, "createdAt must not be null");
         Objects.requireNonNull(updatedAt, "updatedAt must not be null");
         name = name.strip();

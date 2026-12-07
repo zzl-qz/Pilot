@@ -163,7 +163,7 @@ public final class PathValidator {
 
     private void enforceScope(Path resolved) {
         String relative = display(resolved);
-        Checks.isTrue(!(scope != null && !".".equals(relative) && !scope.allowsPath(relative)),
+        Checks.isTrue(scope == null || ".".equals(relative) || scope.allowsPath(relative),
             () -> new WorkspaceViolationException(scope.denialHint(relative)));
     }
 
@@ -173,12 +173,12 @@ public final class PathValidator {
             Path relative = owningBound.relativize(resolved);
             for (int i = 0; i < relative.getNameCount(); i++) {
                 String segment = relative.getName(i).toString();
-                Checks.isTrue(!(segment.equalsIgnoreCase(".git") || segment.equalsIgnoreCase(".pilot")),
+                Checks.isTrue(!segment.equalsIgnoreCase(".git") && !segment.equalsIgnoreCase(".pilot"),
                     () -> new WorkspaceViolationException("禁止写入工作区的 .git 或 .pilot 受保护目录"));
             }
         }
         String relative = display(resolved);
-        Checks.isTrue(!(scope != null && !".".equals(relative) && !scope.allowsWritePath(relative)),
+        Checks.isTrue(scope == null || ".".equals(relative) || scope.allowsWritePath(relative),
             () -> new WorkspaceViolationException(scope.writeDenialHint(relative)));
         if (writeGuard != null) {
             writeGuard.checkWrite(resolved);

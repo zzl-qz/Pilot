@@ -129,7 +129,7 @@ public final class WorkspaceCoordinationEventBus
         WorkspaceEventDelivery delivery =
             new WorkspaceEventDelivery(deliveryIds.incrementAndGet(), scope, Math.max(0, afterSequence), listener);
         synchronized (deliveries) {
-            Checks.isTrue(!(deliveries.size() >= limits.maxSubscribers()),
+            Checks.isTrue(deliveries.size() < limits.maxSubscribers(),
                 () -> new IllegalStateException("工作区事件订阅数量已达上限"));
             deliveries.put(delivery.id, delivery);
         }

@@ -172,7 +172,7 @@ final class EditableText {
         if (bytes.length > MAX_BYTES) {
             throw tooLarge(largeFileSuffix);
         }
-        Checks.isTrue(!(isBinary(bytes)), () -> new IllegalArgumentException(binaryMessage));
+        Checks.isTrue(!isBinary(bytes), () -> new IllegalArgumentException(binaryMessage));
         return decode(bytes);
     }
 

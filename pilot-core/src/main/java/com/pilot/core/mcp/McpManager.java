@@ -303,7 +303,7 @@ public final class McpManager implements AutoCloseable {
     }
 
     private McpClient clientLocked(Path workspace, String server, Selection expected, boolean allowStart, String key) {
-        Checks.isTrue(!(closed), () -> new McpException("MCP 管理器已关闭"));
+        Checks.isTrue(!closed, () -> new McpException("MCP 管理器已关闭"));
         Selection selected = selection(workspace, server);
         validateExpected(selected, expected);
         McpServerConfig config = requireUsable(server, selected.config());
@@ -341,7 +341,7 @@ public final class McpManager implements AutoCloseable {
     }
 
     private void validateRunningPermission(String server, McpClient existing, Selection expected, boolean allowStart) {
-        Checks.isTrue(!(!allowStart && (existing == null || existing != expected.client() || !existing.running())),
+        Checks.isTrue(allowStart || (existing != null && existing == expected.client() && existing.running()),
             () -> new McpException("MCP 连接状态已变化或尚未启动；请先用 mcp_tools 重新发现并按权限确认，未执行本次调用"));
     }
 
@@ -496,7 +496,7 @@ public final class McpManager implements AutoCloseable {
     JsonNode call(Path workspace, String server, String tool, Map<String, Object> arguments, ReadOnlyGrant grant) {
         McpClient client = client(workspace, server, selection(workspace, server), false);
         Checks.isTrue(
-            !(grant != null && (!grant.equals(readOnlyGrant(workspace, server, tool)) || grant.client() != client)),
+            grant == null || (grant.equals(readOnlyGrant(workspace, server, tool)) && grant.client() == client),
             () -> new McpException("MCP 本地只读策略、连接或工具列表已变化，请重新检查权限；未执行本次调用"));
         return client.call(tool, arguments, CALL_TIMEOUT);
     }
@@ -585,7 +585,7 @@ public final class McpManager implements AutoCloseable {
         try {
             root = McpJson.readConfig(file);
             Checks.isTrue(
-                !(root == null || !root.isObject() || root.has("mcpServers") && !root.path("mcpServers").isObject()),
+                root != null && root.isObject() && (!root.has("mcpServers") || root.path("mcpServers").isObject()),
                 () -> new McpException("根对象或 mcpServers 结构无效"));
         } catch (IOException | RuntimeException e) {
             result.put("(" + file.getFileName() + ")", new McpServerConfig("(" + file.getFileName() + ")", null,

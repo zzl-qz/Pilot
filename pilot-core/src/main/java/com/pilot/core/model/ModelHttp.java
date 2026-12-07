@@ -79,7 +79,7 @@ final class ModelHttp {
     }
 
     static URI nativeEndpoint(URI endpoint, String suffix, boolean preserveExplicitPath) {
-        Checks.isTrue(!(endpoint == null), () -> new IllegalArgumentException("model endpoint must not be null"));
+        Checks.isNotNull(endpoint, () -> new IllegalArgumentException("model endpoint must not be null"));
         String[] split = splitQuery(endpoint);
         String base = split[0];
         String query = split[1];
@@ -149,7 +149,7 @@ final class ModelHttp {
     static void throwNativeHttpError(int statusCode, HttpHeaders headers, String rawBody) {
         String fullBody = rawBody == null ? "" : rawBody;
         String detail = snippet(fullBody);
-        Checks.isTrue(!(NativeToolRejectedException.rejected(statusCode, fullBody)),
+        Checks.isTrue(!NativeToolRejectedException.rejected(statusCode, fullBody),
             () -> new NativeToolRejectedException("服务端未接受原生工具或协议", statusCode == 404 || statusCode == 405));
         throw ModelClientException.httpError(ModelFailureSignals.statusKind(statusCode, fullBody), statusCode,
             retryAfterMs(headers), "模型接口返回 HTTP " + statusCode + "：" + detail);
@@ -188,7 +188,7 @@ final class ModelHttp {
         }
         try {
             JsonNode parsed = mapper.readTree(raw);
-            Checks.isTrue(!(parsed == null || !parsed.isObject()),
+            Checks.isTrue(parsed != null && parsed.isObject(),
                 () -> new ModelClientException(ModelFailureKind.MALFORMED_TOOL_CALL,
                     "工具调用参数必须为 JSON 对象：" + snippet(raw)));
             return toObjectMap(mapper, parsed);

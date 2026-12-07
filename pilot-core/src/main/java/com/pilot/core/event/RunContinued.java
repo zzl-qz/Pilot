@@ -11,7 +11,7 @@ import com.pilot.kit.util.Checks;
  */
 public record RunContinued(int attempt, int maxAttempts, String reason) implements SessionEvent {
     public RunContinued {
-        Checks.isTrue(!(attempt < 1 || maxAttempts < 1),
+        Checks.isTrue(attempt >= 1 && maxAttempts >= 1,
             () -> new IllegalArgumentException("attempt and maxAttempts must be >= 1"));
         reason = reason == null ? "" : reason;
     }

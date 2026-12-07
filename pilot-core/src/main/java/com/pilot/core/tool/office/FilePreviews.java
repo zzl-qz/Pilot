@@ -161,7 +161,7 @@ public final class FilePreviews {
             List<XSLFSlide> slides = deck.getSlides();
             int total = Math.min(slides.size(), MAX_PAGES);
             Dimension size = deck.getPageSize();
-            Checks.isTrue(!(size.width < 1 || size.height < 1 || size.width > 2400 || size.height > 2400),
+            Checks.isTrue(size.width >= 1 && size.height >= 1 && size.width <= 2400 && size.height <= 2400,
                 () -> new IllegalArgumentException("演示文稿页面尺寸超过渲染上限"));
             for (int i = 0; i < total; i++) {
                 writeAtomic(renderSlide(slides.get(i), size, SLIDE_SCALE),

@@ -499,14 +499,14 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 braceDepth++;
                 regex.append("(?:");
             } else if (ch == '}') {
-                Checks.isTrue(!(braceDepth == 0), () -> new IllegalArgumentException("未匹配的 '}'"));
+                Checks.isTrue(braceDepth != 0, () -> new IllegalArgumentException("未匹配的 '}'"));
                 braceDepth--;
                 regex.append(')');
             } else if (ch == ',' && braceDepth > 0) {
                 regex.append('|');
             } else if (ch == '[') {
                 int close = normalized.indexOf(']', i + 1);
-                Checks.isTrue(!(close < 0), () -> new IllegalArgumentException("未闭合的字符类 '['"));
+                Checks.isTrue(close >= 0, () -> new IllegalArgumentException("未闭合的字符类 '['"));
                 String content = normalized.substring(i + 1, close);
                 regex.append('[');
                 if (content.startsWith("!") || content.startsWith("^")) {
@@ -523,7 +523,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 regex.append(Pattern.quote(String.valueOf(ch)));
             }
         }
-        Checks.isTrue(!(braceDepth != 0), () -> new IllegalArgumentException("未闭合的 '{'"));
+        Checks.isTrue(braceDepth == 0, () -> new IllegalArgumentException("未闭合的 '{'"));
         regex.append('$');
         return Pattern.compile(regex.toString());
     }

@@ -121,7 +121,7 @@ final class McpClient implements AutoCloseable {
     }
 
     void start(Duration timeout) {
-        Checks.isTrue(!(closed.get() || process != null || httpTransport != null),
+        Checks.isTrue(!closed.get() && process == null && httpTransport == null,
             () -> new McpException("MCP 客户端不能重复启动"));
         long deadline = deadline(timeout);
         if (config.isRemote()) {
@@ -332,7 +332,7 @@ final class McpClient implements AutoCloseable {
             JsonNode reply = future.get(remaining(deadline), TimeUnit.NANOSECONDS);
             consecutiveReadTimeouts.set(0);
             JsonNode error = reply.path("error");
-            Checks.isTrue(!(!error.isMissingNode() && !error.isNull()),
+            Checks.isTrue(error.isMissingNode() || error.isNull(),
                 () -> new McpException(error.path("message").asString("MCP 服务器返回错误")
                     + (error.has("code") ? "（code " + error.path("code").asInt() + "）" : "")));
             return reply.path("result");
@@ -456,10 +456,9 @@ final class McpClient implements AutoCloseable {
                     CompletableFuture<JsonNode> future = pending.get(node.path("id").asLong(-1));
                     if (future != null) {
                         Checks.isTrue(
-                            !(!"2.0".equals(node.path("jsonrpc").asString(""))
-                                || node.has("result") == node.has("error")
-                                || node.has("result") && !node.path("result").isObject()
-                                || node.has("error") && !node.path("error").isObject()),
+                            "2.0".equals(node.path("jsonrpc").asString("")) && node.has("result") != node.has("error")
+                                && (!node.has("result") || node.path("result").isObject())
+                                && (!node.has("error") || node.path("error").isObject()),
                             () -> new McpException("MCP 响应结构无效，不能确认调用结果"));
                         future.complete(node);
                     }

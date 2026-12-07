@@ -157,7 +157,7 @@ public final class LocalExecutionBackend implements ExecutionBackend {
 
     /** 便于调用方判断工作目录是否真实存在。 */
     static void requireDirectory(Path workdir) {
-        Checks.isTrue(!(workdir == null || !java.nio.file.Files.isDirectory(workdir)),
+        Checks.isTrue(workdir != null && java.nio.file.Files.isDirectory(workdir),
             () -> new IllegalArgumentException("工作目录不存在: " + workdir));
     }
 }

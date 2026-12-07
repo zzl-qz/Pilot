@@ -987,7 +987,7 @@ public final class WebSearchClients {
             int read;
             while ((read = in.read(buffer)) != -1) {
                 total += read;
-                Checks.isTrue(!(total > maxBytes),
+                Checks.isTrue(total <= maxBytes,
                     () -> new BoundedHttp.ResponseLimitException("解压后响应超过 " + maxBytes + " 字节上限"));
                 out.write(buffer, 0, read);
             }

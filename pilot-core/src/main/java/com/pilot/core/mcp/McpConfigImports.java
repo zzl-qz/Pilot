@@ -52,7 +52,7 @@ public final class McpConfigImports {
                 "服务器 " + name + " 的配置必须是对象：\"" + name + "\": {\"command\": \"…\", \"args\": […]}。"));
             servers.put(name, entry);
         }
-        Checks.isTrue(!(servers.isEmpty()),
+        Checks.isTrue(!servers.isEmpty(),
             () -> new McpException("没有可导入的服务器。支持直接粘贴 {\"服务器名\": {…}} " + "或 {\"mcpServers\": {\"服务器名\": {…}}}。"));
         return servers;
     }

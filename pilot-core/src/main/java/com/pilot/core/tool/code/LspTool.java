@@ -125,7 +125,7 @@ public final class LspTool extends BoundTool.ParallelReadOnly<LspTool.Args> {
     private static int[] requirePosition(Args args) {
         int line = args == null || args.line() == null ? -1 : args.line();
         int character = args == null || args.character() == null ? -1 : args.character();
-        Checks.isTrue(!(line < 1 || character < 1),
+        Checks.isTrue(line >= 1 && character >= 1,
             () -> new IllegalArgumentException("line 与 character 必须是 >= 1 的整数（1-based）"));
         return new int[] {line - 1, character - 1};
     }

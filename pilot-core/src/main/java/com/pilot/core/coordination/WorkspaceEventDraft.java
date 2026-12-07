@@ -20,8 +20,7 @@ public record WorkspaceEventDraft(WorkspaceEventType type, String projectId, Str
 
     public WorkspaceEventDraft {
         Objects.requireNonNull(type, "type must not be null");
-        Checks.isTrue(!(sessionId == null || sessionId.isBlank()),
-            () -> new IllegalArgumentException("sessionId must not be blank"));
+        Checks.isNotBlank(sessionId, () -> new IllegalArgumentException("sessionId must not be blank"));
         details = details == null || details.isEmpty() ? Map.of() : Map.copyOf(details);
     }
 

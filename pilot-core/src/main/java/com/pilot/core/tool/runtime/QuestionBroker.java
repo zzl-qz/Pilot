@@ -33,8 +33,7 @@ public final class QuestionBroker {
 
     public CompletableFuture<String> register(String callId, String sessionId, String question, List<String> options,
         Duration timeout) {
-        Checks.isTrue(!(callId == null || callId.isBlank()),
-            () -> new IllegalArgumentException("callId must not be blank"));
+        Checks.isNotBlank(callId, () -> new IllegalArgumentException("callId must not be blank"));
         String cleanCallId = callId.strip();
         String cleanSessionId = sessionId == null ? "" : sessionId.strip();
         String cleanQuestion = question == null ? "" : question.strip();
@@ -47,8 +46,8 @@ public final class QuestionBroker {
         Entry entry = new Entry(
             new PendingQuestion(cleanCallId, cleanSessionId, cleanQuestion, cleanOptions, requestedAt, expiresAt),
             future);
-        Checks.isTrue(!(waiting.putIfAbsent(cleanCallId, entry) != null),
-            () -> new IllegalStateException("问题已经在等待：" + cleanCallId));
+        Entry existing = waiting.putIfAbsent(cleanCallId, entry);
+        Checks.isTrue(existing == null, () -> new IllegalStateException("问题已经在等待：" + cleanCallId));
         future.whenComplete((ignored, error) -> {
             if (waiting.remove(cleanCallId, entry)) {
                 notifyListeners();

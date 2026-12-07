@@ -81,9 +81,9 @@ final class OfficeFonts {
         if (configured != null && !configured.isBlank()) {
             Path resolved = paths.resolve(configured.strip());
             String suffix = resolved.getFileName().toString().toLowerCase(Locale.ROOT);
-            Checks.isTrue(!(!suffix.endsWith(".ttf") && !suffix.endsWith(".otf") && !suffix.endsWith(".ttc")),
+            Checks.isTrue(suffix.endsWith(".ttf") || suffix.endsWith(".otf") || suffix.endsWith(".ttc"),
                 () -> new IllegalArgumentException("font_path 必须是工作区内的 .ttf/.otf/.ttc 字体文件"));
-            Checks.isTrue(!(!Files.isRegularFile(resolved)),
+            Checks.isTrue(Files.isRegularFile(resolved),
                 () -> new IllegalArgumentException("font_path 指向的字体文件不存在：" + configured));
             return List.of(resolved);
         }
@@ -109,7 +109,7 @@ final class OfficeFonts {
                     }
                 }
             });
-            Checks.isTrue(!(chosen.get() == null), () -> new IOException(
+            Checks.isNotNull(chosen.get(), () -> new IOException(
                 "字体集合中没有可加载的字体：" + font + (last.get() == null ? "" : "（" + last.get().getMessage() + "）")));
             return new FontHandle(chosen.get(), collection, font.toString());
         } catch (IOException | RuntimeException e) {

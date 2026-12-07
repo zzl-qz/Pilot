@@ -26,8 +26,7 @@ final class OfficeBlocks {
             switch (type) {
                 case "heading" -> {
                     int level = item.path("level").isNumber() ? item.path("level").asInt() : 1;
-                    Checks.isTrue(!(level < 1 || level > 3),
-                        () -> new IllegalArgumentException("heading level 须为 1–3"));
+                    Checks.isTrue(level >= 1 && level <= 3, () -> new IllegalArgumentException("heading level 须为 1–3"));
                     blocks.add(new Block(type, OfficeSupport.text(item, "text", OfficeSupport.MAX_TEXT_LENGTH, true),
                         level, List.of()));
                 }
@@ -41,14 +40,14 @@ final class OfficeBlocks {
                         OfficeSupport.requireArray(row, 1, 32, "table.row");
                         List<String> cellsInRow = new ArrayList<>();
                         for (JsonNode cell : row) {
-                            Checks.isTrue(!(!cell.isTextual() || cell.asText().length() > 2_000),
+                            Checks.isTrue(cell.isTextual() && cell.asText().length() <= 2_000,
                                 () -> new IllegalArgumentException("表格单元格必须是字符串且不超过 2000 字符"));
                             cellsInRow.add(cell.asText());
                         }
                         values.add(cellsInRow);
                         cells += cellsInRow.size();
                     }
-                    Checks.isTrue(!(cells > OfficeSupport.MAX_TABLE_CELLS),
+                    Checks.isTrue(cells <= OfficeSupport.MAX_TABLE_CELLS,
                         () -> new IllegalArgumentException("表格单元格总数超过 " + OfficeSupport.MAX_TABLE_CELLS));
                     blocks.add(new Block(type, "", 1, values));
                 }

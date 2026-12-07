@@ -23,11 +23,11 @@ public record ExecutionLimits(long timeoutSeconds, int maxOutputBytes, int memor
     public static final int MIN_PIDS = 8;
 
     public ExecutionLimits {
-        Checks.isTrue(!(maxOutputBytes < 1_024), () -> new IllegalArgumentException("maxOutputBytes must be >= 1024"));
-        Checks.isTrue(!(memoryMb < MIN_MEMORY_MB),
+        Checks.isTrue(maxOutputBytes >= 1_024, () -> new IllegalArgumentException("maxOutputBytes must be >= 1024"));
+        Checks.isTrue(memoryMb >= MIN_MEMORY_MB,
             () -> new IllegalArgumentException("memoryMb must be >= " + MIN_MEMORY_MB));
-        Checks.isTrue(!(cpus <= 0), () -> new IllegalArgumentException("cpus must be > 0"));
-        Checks.isTrue(!(pidsLimit < MIN_PIDS), () -> new IllegalArgumentException("pidsLimit must be >= " + MIN_PIDS));
+        Checks.isTrue(cpus > 0, () -> new IllegalArgumentException("cpus must be > 0"));
+        Checks.isTrue(pidsLimit >= MIN_PIDS, () -> new IllegalArgumentException("pidsLimit must be >= " + MIN_PIDS));
     }
 
     public static ExecutionLimits defaults() {

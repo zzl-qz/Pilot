@@ -199,7 +199,7 @@ public final class RuntimeAssets {
                     int size;
                     while ((size = input.read(buffer)) != -1) {
                         count += size;
-                        Checks.isTrue(!(count > MAX_DOWNLOAD), () -> new IOException("运行环境下载超过大小上限"));
+                        Checks.isTrue(count <= MAX_DOWNLOAD, () -> new IOException("运行环境下载超过大小上限"));
                         output.write(buffer, 0, size);
                     }
                     return null;
@@ -235,7 +235,7 @@ public final class RuntimeAssets {
     }
 
     static Path safeEntry(Path destination, String name) throws IOException {
-        Checks.isTrue(!(name.startsWith("/") || name.contains("\\") || name.matches("^[A-Za-z]:.*")),
+        Checks.isTrue(!name.startsWith("/") && !name.contains("\\") && !name.matches("^[A-Za-z]:.*"),
             () -> new IOException("压缩包包含非法路径"));
         Path target = destination.resolve(name).normalize();
         Checks.isTrue(target.startsWith(destination), () -> new IOException("压缩包条目越出安装目录"));
@@ -259,7 +259,7 @@ public final class RuntimeAssets {
                         int size;
                         while ((size = zip.read(buffer)) != -1) {
                             total += size;
-                            Checks.isTrue(!(total > MAX_UNPACKED), () -> new IOException("运行环境解压后超过大小上限"));
+                            Checks.isTrue(total <= MAX_UNPACKED, () -> new IOException("运行环境解压后超过大小上限"));
                             output.write(buffer, 0, size);
                         }
                     }

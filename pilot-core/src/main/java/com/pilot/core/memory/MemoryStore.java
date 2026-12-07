@@ -276,7 +276,7 @@ public final class MemoryStore {
                 validateSlug(slug);
                 Path existing = topicsDir.resolve(slug + ".md");
                 Checks.isTrue(
-                    !(hasSymlinkUnderRoot(existing) || !Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS)),
+                    !hasSymlinkUnderRoot(existing) && Files.isRegularFile(existing, LinkOption.NOFOLLOW_LINKS),
                     () -> new NoSuchElementException("记忆条目不存在：" + slug));
             } else {
                 ensureNotSymlink(topicsDir);
@@ -911,7 +911,7 @@ public final class MemoryStore {
     private void ensureNotSymlink(Path target) {
         for (Path current = target; current != null; current = current.getParent()) {
             Path entry = current;
-            Checks.isTrue(!(Files.isSymbolicLink(entry)),
+            Checks.isTrue(!Files.isSymbolicLink(entry),
                 () -> new IllegalArgumentException("拒绝访问符号链接记忆路径：" + entry.getFileName()));
             if (current.equals(root)) {
                 break;

@@ -25,12 +25,11 @@ public record WorkspaceCoordinationEvent(long sequence, Instant timestamp, Works
     private static final int ENVELOPE_BYTES = 96;
 
     public WorkspaceCoordinationEvent {
-        Checks.isTrue(!(sequence < 1),
+        Checks.isTrue(sequence >= 1,
             () -> new IllegalArgumentException("sequence must start at 1, but was " + sequence));
         Objects.requireNonNull(timestamp, "timestamp must not be null");
         Objects.requireNonNull(type, "type must not be null");
-        Checks.isTrue(!(sessionId == null || sessionId.isBlank()),
-            () -> new IllegalArgumentException("sessionId must not be blank"));
+        Checks.isNotBlank(sessionId, () -> new IllegalArgumentException("sessionId must not be blank"));
         subject = subject == null ? "" : subject;
         details = details == null || details.isEmpty() ? Map.of() : Map.copyOf(details);
     }

@@ -44,11 +44,11 @@ public final class RetryBudget {
     public record Settings(int maxAttempts, long maxElapsedMs, long baseDelayMs, long maxDelayMs,
         int breakerAfterFailures) {
         public Settings {
-            Checks.isTrue(!(maxAttempts < 0), () -> new IllegalArgumentException("maxAttempts must be >= 0"));
-            Checks.isTrue(!(maxElapsedMs < 0), () -> new IllegalArgumentException("maxElapsedMs must be >= 0"));
+            Checks.isTrue(maxAttempts >= 0, () -> new IllegalArgumentException("maxAttempts must be >= 0"));
+            Checks.isTrue(maxElapsedMs >= 0, () -> new IllegalArgumentException("maxElapsedMs must be >= 0"));
             baseDelayMs = Math.max(1L, baseDelayMs);
             maxDelayMs = Math.max(baseDelayMs, maxDelayMs);
-            Checks.isTrue(!(breakerAfterFailures < 0),
+            Checks.isTrue(breakerAfterFailures >= 0,
                 () -> new IllegalArgumentException("breakerAfterFailures must be >= 0"));
         }
 

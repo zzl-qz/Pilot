@@ -417,7 +417,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
             && escalateReasoningReplay(attempt.messages(), attempt.replay())) {
             return RetryAction.ESCALATE_REASONING;
         }
-        Checks.isTrue(!(requiresEarlierReasoningReplay(statusCode, rawError)),
+        Checks.isTrue(!requiresEarlierReasoningReplay(statusCode, rawError),
             () -> new ModelClientException(ModelFailureKind.PERMANENT,
                 "该端点要求回传历史思考内容（reasoning_content），已回放并补齐可用历史仍被拒绝（" + elapsedMs(attempt.startedAt()) + " ms, model="
                     + model + "）：" + errorBody));
@@ -435,7 +435,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         Checks.isTrue(choices.isArray() && !choices.isEmpty(),
             () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 choices：" + ModelHttp.snippet(rawBody)));
         JsonNode message = choices.get(0).path("message");
-        Checks.isTrue(!(message.isMissingNode()),
+        Checks.isTrue(!message.isMissingNode(),
             () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 message：" + ModelHttp.snippet(rawBody)));
         String rawContent = ModelHttp.text(message.get("content"));
         String explicitReasoning = reasoningText(message);
@@ -455,7 +455,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         ModelResponse.FinishReason finishReason =
             ModelResponse.FinishReason.fromWire(ModelHttp.text(choices.get(0).get("finish_reason")));
-        Checks.isTrue(!(finishReason == ModelResponse.FinishReason.UNKNOWN),
+        Checks.isTrue(finishReason != ModelResponse.FinishReason.UNKNOWN,
             () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型响应缺少有效 finish_reason，未提交本次输出"));
         List<ToolCall> calls = usable(finishReason) ? toolCalls(message.get("tool_calls")) : List.of();
         return new ModelResponse(content, calls, usage(root.get("usage"), messages, content, calls), finishReason,
@@ -503,7 +503,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
                     if (!sawEvent) {
                         String trimmed = line.stripLeading();
                         String lower = trimmed.toLowerCase(Locale.ROOT);
-                        Checks.isTrue(!(lower.startsWith("<html") || lower.startsWith("<!doctype html")),
+                        Checks.isTrue(!lower.startsWith("<html") && !lower.startsWith("<!doctype html"),
                             () -> new ModelClientException(ModelFailureKind.PERMANENT,
                                 "流式模型端点返回了 HTML 页面而非 SSE 数据：" + ModelHttp.snippet(trimmed)));
                         if (trimmed.startsWith("{")) {
@@ -596,7 +596,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         if (root != null) {
             JsonNode error = root.get("error");
-            Checks.isTrue(!(error != null && !error.isNull()), () -> streamError(error, raw));
+            Checks.isTrue(error == null || error.isNull(), () -> streamError(error, raw));
             JsonNode choices = root.path("choices");
             if (choices.isArray() && !choices.isEmpty()) {
                 ModelResponse parsed = parseChatCompletion(root, messages, raw);
@@ -750,7 +750,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
         private void applyFrame(JsonNode root, String rawData) {
             JsonNode error = root.get("error");
-            Checks.isTrue(!(error != null && !error.isNull()), () -> streamError(error, rawData));
+            Checks.isTrue(error == null || error.isNull(), () -> streamError(error, rawData));
             ModelUsage chunkUsage = reportedUsage(root.get("usage"));
             if (chunkUsage != null) {
                 reportedUsage = chunkUsage;
@@ -833,7 +833,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
 
         private ModelResponse finish(List<Message> messages) {
-            Checks.isTrue(!(finishReason == ModelResponse.FinishReason.UNKNOWN),
+            Checks.isTrue(finishReason != ModelResponse.FinishReason.UNKNOWN,
                 () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流在有效 finish_reason 到达前结束，未提交本次输出或执行工具"));
             thoughts.finish(piece -> {
                 content.append(piece);

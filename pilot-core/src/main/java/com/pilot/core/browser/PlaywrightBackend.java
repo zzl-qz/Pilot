@@ -500,7 +500,7 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
 
     /** 调用方必须持有 {@code lifecycle}。 */
     private void ensureStarted() throws IOException {
-        Checks.isTrue(!(closed), () -> new BrowserException("浏览器运行时已关闭"));
+        Checks.isTrue(!closed, () -> new BrowserException("浏览器运行时已关闭"));
         if (process != null && process.isAlive()) {
             return;
         }

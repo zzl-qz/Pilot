@@ -49,9 +49,8 @@ public record Session(String id, String title, Instant createdAt, SessionStatus 
     }
 
     public Session {
-        Checks.isTrue(!(id == null || id.isBlank()), () -> new IllegalArgumentException("id must not be blank"));
-        Checks.isTrue(!(title == null || title.isBlank()),
-            () -> new IllegalArgumentException("title must not be blank"));
+        Checks.isNotBlank(id, () -> new IllegalArgumentException("id must not be blank"));
+        Checks.isNotBlank(title, () -> new IllegalArgumentException("title must not be blank"));
         Objects.requireNonNull(createdAt, "createdAt must not be null");
         Objects.requireNonNull(status, "status must not be null");
         updatedAt = updatedAt == null ? createdAt : updatedAt;

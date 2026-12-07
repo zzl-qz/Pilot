@@ -147,9 +147,9 @@ public final class OpenAiResponsesModelClient implements ModelClient {
     }
 
     private ModelResponse parseJsonResponse(JsonNode root, String rawBody) {
-        Checks.isTrue(!(!root.path("output").isArray() && root.path("choices").isArray()),
+        Checks.isTrue(root.path("output").isArray() || !root.path("choices").isArray(),
             () -> new NativeToolRejectedException("端点忽略了 Responses 协议，已返回聊天协议响应", true));
-        Checks.isTrue(!("failed".equals(root.path("status").asString()) || root.hasNonNull("error")),
+        Checks.isTrue(!"failed".equals(root.path("status").asString()) && !root.hasNonNull("error"),
             () -> classifyResponsesFailure(root.get("error"), rawBody));
         Checks.isTrue(root.path("output").isArray(),
             () -> new ModelClientException(ModelFailureKind.PERMANENT, "模型响应缺少 output：" + ModelHttp.snippet(rawBody)));
@@ -179,7 +179,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             } else if ("function_call".equals(type) && reason == ModelResponse.FinishReason.STOP) {
                 String id = ModelHttp.text(item.get("call_id"));
                 String name = ModelHttp.text(item.get("name"));
-                Checks.isTrue(!(id.isBlank() || name.isBlank()),
+                Checks.isTrue(!id.isBlank() && !name.isBlank(),
                     () -> new ModelClientException(ModelFailureKind.PERMANENT,
                         "模型返回的 function_call 缺少 call_id 或 name"));
                 calls.add(new ToolCall(id, name, ModelHttp.parseToolArgs(mapper, item.get("arguments"))));
@@ -220,7 +220,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
         if (rawDetail.isBlank()) {
             rawDetail = fallbackRaw == null ? "" : fallbackRaw;
         }
-        Checks.isTrue(!(NativeToolRejectedException.rejected(400, rawDetail)),
+        Checks.isTrue(!NativeToolRejectedException.rejected(400, rawDetail),
             () -> new NativeToolRejectedException("服务端执行时拒绝原生工具"));
         String lower = rawDetail.toLowerCase(Locale.ROOT);
         if (ModelFailureSignals.billingOrQuota(rawDetail)) {
@@ -543,11 +543,10 @@ public final class OpenAiResponsesModelClient implements ModelClient {
 
         ModelResponse finish() {
             Checks.isTrue(
-                !(completedResponse == null || completedResponse.isMissingNode() || completedResponse.isNull()),
+                completedResponse != null && !completedResponse.isMissingNode() && !completedResponse.isNull(),
                 () -> new ModelClientException(ModelFailureKind.INCOMPLETE, "模型流提前结束且未收到完成事件，未提交本次输出或执行工具"));
             Checks.isTrue(
-                !("failed".equals(completedResponse.path("status").asString())
-                    || completedResponse.hasNonNull("error")),
+                !"failed".equals(completedResponse.path("status").asString()) && !completedResponse.hasNonNull("error"),
                 () -> classifyResponsesFailure(completedResponse.get("error"), completedResponse.toString()));
             ModelResponse.FinishReason reason = finishReasonOf(completedResponse);
             // 若某些代理只在 response.completed.output 中返回完整项而漏发中间 item.done，这里补收
@@ -585,7 +584,7 @@ public final class OpenAiResponsesModelClient implements ModelClient {
             List<ToolCall> calls = new ArrayList<>();
             if (reason == ModelResponse.FinishReason.STOP) {
                 for (StreamCall call : callsByKey.values()) {
-                    Checks.isTrue(!(call.callId.isBlank() || call.name.isBlank()),
+                    Checks.isTrue(!call.callId.isBlank() && !call.name.isBlank(),
                         () -> new ModelClientException(ModelFailureKind.PERMANENT,
                             "流式 function_call 缺少 call_id 或 name"));
                     calls.add(new ToolCall(call.callId, call.name,

@@ -16,8 +16,7 @@ import com.pilot.kit.util.Checks;
 public record SubagentStarted(String agentId, String task, String name, String childSessionId, String role, String mode,
     String isolation, String worktreeBranch, Boolean background, List<String> ownedPaths) implements SessionEvent {
     public SubagentStarted {
-        Checks.isTrue(!(agentId == null || agentId.isBlank()),
-            () -> new IllegalArgumentException("agentId must not be blank"));
+        Checks.isNotBlank(agentId, () -> new IllegalArgumentException("agentId must not be blank"));
         task = task == null ? "" : task;
         name = blankToNull(name);
         childSessionId = blankToNull(childSessionId);

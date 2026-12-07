@@ -39,7 +39,7 @@ public final class OfficePresentationRenderer {
         OfficeSupport.hardenZip();
         try (InputStream in = Files.newInputStream(source); var deck = new XMLSlideShow(in);
             OutputStream out = Files.newOutputStream(target)) {
-            Checks.isTrue(!(deck.getSlides().size() + slides.size() > 40),
+            Checks.isTrue(deck.getSlides().size() + slides.size() <= 40,
                 () -> new IllegalArgumentException("追加后超过 40 页上限"));
             addSlides(deck, slides, spec.path("theme").asText("light"));
             deck.write(out);
@@ -51,7 +51,7 @@ public final class OfficePresentationRenderer {
         Color foreground = dark ? new Color(240, 246, 252) : new Color(25, 40, 55);
         for (JsonNode item : slides) {
             String title = item.path("title").asText();
-            Checks.isTrue(!(title.isBlank() || title.length() > 45),
+            Checks.isTrue(!title.isBlank() && title.length() <= 45,
                 () -> new IllegalArgumentException("每页标题须为 1–45 字符"));
             JsonNode bullets = item.path("bullets");
             OfficeSupport.requireArray(bullets, 0, 7, "bullets");
@@ -69,7 +69,7 @@ public final class OfficePresentationRenderer {
             var body = slide.createTextBox();
             body.setAnchor(new Rectangle2D.Double(48, 126, 864, 360));
             for (JsonNode bullet : bullets) {
-                Checks.isTrue(!(!bullet.isTextual() || bullet.asText().length() > 90),
+                Checks.isTrue(bullet.isTextual() && bullet.asText().length() <= 90,
                     () -> new IllegalArgumentException("每条正文最多 90 字符，请拆页"));
                 var paragraph = body.addNewTextParagraph();
                 paragraph.setSpaceAfter(12.0);
@@ -78,7 +78,7 @@ public final class OfficePresentationRenderer {
                 run.setFontSize(20.0);
                 run.setFontColor(foreground);
             }
-            Checks.isTrue(!(heading.getTextHeight() > 70 || body.getTextHeight() > 360),
+            Checks.isTrue(heading.getTextHeight() <= 70 && body.getTextHeight() <= 360,
                 () -> new IllegalArgumentException("文字超出页面布局，请减少文本或拆页"));
         }
     }

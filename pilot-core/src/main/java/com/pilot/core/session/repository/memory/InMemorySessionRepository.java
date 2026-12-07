@@ -270,7 +270,7 @@ public class InMemorySessionRepository implements SessionRepository {
 
     private State require(String sessionId) {
         State state = sessionId == null ? null : sessions.get(sessionId);
-        Checks.isTrue(!(state == null), () -> new NoSuchSessionException(sessionId));
+        Checks.isNotNull(state, () -> new NoSuchSessionException(sessionId));
         return state;
     }
 

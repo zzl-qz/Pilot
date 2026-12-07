@@ -118,7 +118,7 @@ public final class SessionCoordinationService {
             sweep(out);
             Session from = requireSession(fromSessionId);
             Session to = requireSession(toSessionId);
-            Checks.isTrue(!(from.id().equals(to.id())),
+            Checks.isTrue(!from.id().equals(to.id()),
                 () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, to.id(), null,
                     "不能向自己发起协作请求"));
             requireSharedScope(from, to);
@@ -352,7 +352,7 @@ public final class SessionCoordinationService {
             sweep(out);
             Session from = requireSession(fromSessionId);
             Session to = requireSession(toSessionId);
-            Checks.isTrue(!(from.id().equals(to.id())),
+            Checks.isTrue(!from.id().equals(to.id()),
                 () -> new CoordinationRefusedException(CoordinationRefusedException.DENIED, to.id(), null,
                     "不能把任务交接给自己"));
             requireSharedScope(from, to);

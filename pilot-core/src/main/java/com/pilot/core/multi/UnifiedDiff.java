@@ -307,7 +307,7 @@ public final class UnifiedDiff {
 
         @Override
         public void diffStep(int distance, int max) {
-            Checks.isTrue(!(distance > limit), () -> new EditDistanceExceeded());
+            Checks.isTrue(distance <= limit, () -> new EditDistanceExceeded());
         }
 
         @Override
