@@ -60,7 +60,7 @@ public final class ArgsBinder {
         Object raw = args.get(key);
 
         if (isMissing(raw, TypeMapper.rawClass(TypeMapper.unwrapOptional(genericType)), param)) {
-            Checks.isTrue(!(required), () -> new ArgsBindingException("缺少参数 " + key));
+            Checks.isTrue(!required, () -> new ArgsBindingException("缺少参数 " + key));
             if (isOptional) {
                 return Optional.empty();
             }

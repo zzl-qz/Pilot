@@ -131,8 +131,7 @@ public final class PluginProcess implements AutoCloseable {
                 return sb.toString();
             }
             if (ch != '\r') {
-                Checks.isTrue(!(sb.length() >= MAX_LINE_CHARS),
-                    () -> new IOException("单帧超过 " + MAX_LINE_CHARS + " 字符上限"));
+                Checks.isTrue(sb.length() < MAX_LINE_CHARS, () -> new IOException("单帧超过 " + MAX_LINE_CHARS + " 字符上限"));
                 sb.append((char)ch);
             }
         }

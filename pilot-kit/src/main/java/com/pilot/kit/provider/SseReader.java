@@ -60,7 +60,7 @@ public final class SseReader {
     /** 按字节上限读取完整 JSON 响应体。 */
     public static String readLimitedJson(InputStream body, int maxBytes) throws IOException {
         byte[] bytes = body.readNBytes(maxBytes + 1);
-        Checks.isTrue(!(bytes.length > maxBytes), () -> new LimitExceededException("响应正文超过 " + maxBytes + " 字节上限"));
+        Checks.isTrue(bytes.length <= maxBytes, () -> new LimitExceededException("响应正文超过 " + maxBytes + " 字节上限"));
         return new String(bytes, StandardCharsets.UTF_8);
     }
 
@@ -71,7 +71,7 @@ public final class SseReader {
         int cap = Math.max(0, remainingChars);
         String line;
         while ((line = readLine(reader, maxLineChars)) != null) {
-            Checks.isTrue(!(out.length() + line.length() + 1 > cap), () -> new LimitExceededException("JSON 响应超过上限"));
+            Checks.isTrue(out.length() + line.length() + 1 <= cap, () -> new LimitExceededException("JSON 响应超过上限"));
             if (!out.isEmpty()) {
                 out.append('\n');
             }
@@ -95,7 +95,7 @@ public final class SseReader {
                 }
                 return result.toString();
             }
-            Checks.isTrue(!(result.length() >= maxChars),
+            Checks.isTrue(result.length() < maxChars,
                 () -> new LimitExceededException("SSE 行超过 " + maxChars + " 字符上限"));
             result.append((char)value);
         }
