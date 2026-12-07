@@ -1,6 +1,7 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 const expectedOrigin = process.argv.find(value => value.startsWith('--pilot-workbench-origin='))?.slice('--pilot-workbench-origin='.length);
+const chromePlatform = process.argv.find(value => value.startsWith('--pilot-window-chrome='))?.slice('--pilot-window-chrome='.length) || 'standard';
 // 默认拒绝：离线页、外部文档和子框架不获得桌面桥；主进程仍独立校验实际来源。
 if (window === window.top && ['http:', 'https:'].includes(location.protocol) && location.origin === expectedOrigin) {
   const subscribe = (channel, callback, passPayload = true) => {
@@ -10,6 +11,11 @@ if (window === window.top && ['http:', 'https:'].includes(location.protocol) && 
   };
 
   contextBridge.exposeInMainWorld('pilotDesktop', {
+    windowChrome: {
+      platform: chromePlatform,
+      integratedTitleBar: chromePlatform === 'darwin' || chromePlatform === 'win32'
+    },
+    syncTheme: (themeMode) => ipcRenderer.invoke('pilot:theme-sync', themeMode),
     onBrowserOpen: callback => subscribe('pilot-browser-open', callback),
     onNavigationNotice: callback => subscribe('pilot-navigation-notice', callback),
     reloadWorkbench: () => ipcRenderer.invoke('pilot-workbench-reload'),

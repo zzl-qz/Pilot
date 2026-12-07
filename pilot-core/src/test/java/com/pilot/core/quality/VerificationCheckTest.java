@@ -130,4 +130,31 @@ class VerificationCheckTest {
             assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand(unsafe), unsafe);
         }
     }
+
+    @Test
+    void recognizesMonorepoJsTsPackageManagerFiltersRunnersAndCompoundScripts() {
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.classifyCommand("pnpm --filter @vue/runtime-core test"));
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.classifyCommand("pnpm -F @vue/compiler-sfc test:unit"));
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.classifyCommand("yarn workspace @mui/material test-unit"));
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.classifyCommand("yarn mocha packages/material-ui/src/Select/Select.test.js"));
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.classifyCommand("pnpm vitest run packages/reactivity"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("pnpx vitest run"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("bunx jest src/app.test.ts"));
+        assertEquals(VerificationCheck.Kind.TEST,
+            VerificationCheck.classifyCommand("node ./node_modules/.bin/mocha --exit test.js"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifyCommand("npm run unit-test"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("npm run type-check"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS, VerificationCheck.classifyCommand("yarn check-types"));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("yarn tsc --noEmit"));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifyCommand("pnpm -r build-packages"));
+
+        // 仍拒绝假阳性前缀与探针
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand("yarn mocha --version"));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand("npm run contest"));
+    }
 }

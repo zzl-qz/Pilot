@@ -663,6 +663,7 @@ const TurnStats = memo(function TurnStats({ stats, reports, agentCount }: { stat
   const statsRunId = stats?.runId || null;
   const live = useStore(state => Boolean(state.running && state.runId && (!statsRunId || statsRunId === state.runId)));
   const runStartedAt = useStore(state => (live ? state.runStartedAt : 0));
+  const showTurnStats = useStore(state => Boolean(state.ui.showTurnStats));
   const [open, setOpen] = useState(false);
   useSecondTick(live);
   if (!stats) {
@@ -689,15 +690,15 @@ const TurnStats = memo(function TurnStats({ stats, reports, agentCount }: { stat
   const requests = stats.details?.requests ?? stats.modelRequests ?? 0;
   let priceNote: string;
   if (!stats.details) {
-    priceNote = '这是较早的记录，没有缓存和单价。';
+    priceNote = '这是较早的记录，未包含缓存与单价明细。';
   } else if (priced === 0) {
-    priceNote = '端点没有返回单价，费用先空着。token 和缓存仍然有效。';
+    priceNote = '当前模型端点未返回计费单价，Token 与缓存统计正常可用。';
   } else {
     const incomplete = priced < requests ? '，合计不完整' : '';
     priceNote = `含压缩与子代理。可计价 ${priced}/${requests} 次${incomplete}。`;
   }
   return (
-    <details className="turn-stats-detail" onToggle={event => setOpen(event.currentTarget.open)}>
+    <details className={`turn-stats-detail${!showTurnStats && !live ? ' is-quiet' : ''}`} onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>
         <span>{elapsedLabel ? `${elapsedLabel} · ` : ''}用量详情</span>
         {cacheSeen && <span className="turn-cache" title={`本轮累计命中缓存 ${formatCount(stats.cachedInputTokens)} / 总输入 ${formatCount(stats.inputTokens)}`}>缓存命中 {cacheLabel}</span>}

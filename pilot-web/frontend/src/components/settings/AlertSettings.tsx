@@ -31,9 +31,9 @@ const SOUND_SCENARIOS: ReadonlyArray<{
   title: string;
   desc: string;
 }> = [
-  { key: 'soundOnDone', kind: 'done', title: '任务完成提示音', desc: '类似 Codex 的柔和双音谐波，表示本轮执行结束。' },
+  { key: 'soundOnDone', kind: 'done', title: '任务完成提示音', desc: '柔和双音提示，表示本轮执行结束。' },
   { key: 'soundOnApproval', kind: 'approval', title: '等待授权提示音', desc: '需要批准命令、文件写入或 MCP 工具时提醒你回来确认。' },
-  { key: 'soundOnQuestion', kind: 'question', title: '等待选择提示音', desc: '智能体发起 ask_user 提问时发出清晰问询声。' },
+  { key: 'soundOnQuestion', kind: 'question', title: '等待选择提示音', desc: '智能体向你发起提问等待选择时发出清晰提醒。' },
   { key: 'soundOnError', kind: 'error', title: '运行失败提示音', desc: '任务中止、网络或工具异常时提示检查结果。' }
 ];
 

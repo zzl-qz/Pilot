@@ -1,5 +1,6 @@
 import type { TimelineItem } from '../../types/thread.js';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
 import { useStore } from '../../store.js';
 import { formatTime } from '../../thread-utils.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
@@ -185,8 +186,8 @@ function ApprovalInline({ callId }: { callId: string }) {
   }
   return (
     <div className="approval-actions" onClick={(event) => event.stopPropagation()}>
-      <button type="button" className="btn btn-primary" onClick={() => useStore.getState().resolveApproval(callId, true)}>批准</button>
-      <button type="button" className="btn" onClick={() => useStore.getState().resolveApproval(callId, false)}>拒绝</button>
+      <Button size="sm" variant="primary" label="批准" onClick={() => useStore.getState().resolveApproval(callId, true)} />
+      <Button size="sm" variant="ghost" label="拒绝" onClick={() => useStore.getState().resolveApproval(callId, false)} />
     </div>
   );
 }

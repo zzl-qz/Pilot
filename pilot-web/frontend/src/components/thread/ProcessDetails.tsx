@@ -399,7 +399,9 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
   const renderedSegments = hiddenSegments > 0 ? segments.slice(-visibleLimit) : segments;
   let focusSelector: string | undefined;
   if (needsAttention) focusSelector = '.tool-row.is-attention';
+  const activeTools = running > 0 ? tools.filter(tool => tool.status === 'run').slice(-2) : [];
   return (
+    <div className="process-live-shell">
     <details
       ref={detailsRef}
       className={`tool-group conversation-tools${running > 0 ? ' is-live' : ''}`}
@@ -463,6 +465,24 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
         </ProcessScrollViewport>
       )}
     </details>
+    {!open && activeTools.length > 0 && (
+      <div className="tool-group-live-feed" role="status" aria-live="polite">
+        {activeTools.map((tool) => {
+          const display = parseToolDisplay(tool);
+          const sec = tool.startedAt != null ? elapsedSeconds(tool.startedAt, null) : null;
+          return (
+            <div key={tool.callId} className="tool-live-row">
+              <span className="tool-live-dot" aria-hidden="true" />
+              <ProcessKindIcon kind={display.kind} />
+              <span className="tool-live-name">{toolLabel(tool.name)}</span>
+              {display.primary && <span className="tool-live-target" title={display.fullTarget || display.primary}>{display.primary}</span>}
+              {sec != null && sec >= 1 && <span className="tool-live-time">{formatProcessDuration(sec)}</span>}
+            </div>
+          );
+        })}
+      </div>
+    )}
+    </div>
   );
 });
 
@@ -767,7 +787,7 @@ function LiveCommandTail({ seconds }: { seconds: number }) {
   );
 }
 
-/** 思考块：默认收起为单行摘要，点击后再在限高可滑动区域查看详情；实时思考展开时自动贴底跟随。 */
+/** 思考块：实时思考时附带 2 行轻预览让用户感知进展；完成后自动收起为单行摘要，点击可展开完整思考过程。 */
 export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinking: Thinking }) {
   const [open, setOpen] = useState(false);
   const live = Boolean(thinking.live);
@@ -775,29 +795,37 @@ export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinkin
   const seconds = elapsedSeconds(thinking.startedAt, thinking.finishedAt);
   const duration = thinking.startedAt == null || (!live && thinking.finishedAt == null) ? '' : ` ${seconds}s`;
   const action = thinking.action ? ` · ${thinking.action}` : '';
+  const liveSnippet = live && !open && thinking.text.trim()
+    ? thinking.text.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ')
+    : '';
   return (
-    <details
-      className={`think-block${live ? ' is-live' : ''}`}
-      open={open}
-      onToggle={event => setOpen(event.currentTarget.open)}
-    >
-      <summary>
-        <span className="think-summary-text">{live ? `思考中${duration}${action}` : `已思考${duration}`}</span>
-        <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
-      </summary>
-      {/* 思考正文同样只在展开后挂载，收起的历史回合不留正文节点。 */}
-      {open && (
-        <ProcessScrollViewport
-          active
-          className="think-body"
-          autoFollow={live}
-          followKey={thinking.text.length}
-          tabIndex={0}
-        >
-          {thinking.text}
-        </ProcessScrollViewport>
+    <div className="process-live-shell">
+      <details
+        className={`think-block${live ? ' is-live' : ''}`}
+        open={open}
+        onToggle={event => setOpen(event.currentTarget.open)}
+      >
+        <summary>
+          <span className="think-summary-text">{live ? `思考中${duration}${action}` : `已思考${duration}`}</span>
+          <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
+        </summary>
+        {/* 思考正文同样只在展开后挂载，收起的历史回合不留正文节点。 */}
+        {open && (
+          <ProcessScrollViewport
+            active
+            className="think-body"
+            autoFollow={live}
+            followKey={thinking.text.length}
+            tabIndex={0}
+          >
+            {thinking.text}
+          </ProcessScrollViewport>
+        )}
+      </details>
+      {liveSnippet && (
+        <p className="think-live-snippet" aria-hidden="true">{liveSnippet}</p>
       )}
-    </details>
+    </div>
   );
 });
 

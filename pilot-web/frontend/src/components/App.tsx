@@ -102,6 +102,15 @@ function Workbench() {
   const [resizing, setResizing] = useState<{ kind: ResizeKind; startX: number; startWidth: number } | null>(null);
   const appRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
+    const chrome = window.pilotDesktop?.windowChrome;
+    if (chrome?.integratedTitleBar && (chrome.platform === 'darwin' || chrome.platform === 'win32')) {
+      document.documentElement.dataset.desktopChrome = chrome.platform;
+      return () => { delete document.documentElement.dataset.desktopChrome; };
+    }
+    return undefined;
+  }, []);
+
+  useEffect(() => {
     useStore.getState().init();
   }, []);
 

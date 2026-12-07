@@ -672,4 +672,20 @@ class CompletionGateTest {
             assertTrue(nudge.reason().contains("自审"), file + ": " + nudge.reason());
         }
     }
+
+    @Test
+    void disablingSelfReviewCompletesVerifiedEditsAndReadonlyResearchInOnePass() {
+        CompletionGate codeGate = new CompletionGate(true, "修复登录接口", LintGate.disabled(), false, false);
+        assertNotNull(codeGate.evaluate(Set.of("src/Auth.java"), List.of(), List.of(), List.of()), "未验证的代码改动仍须拦截");
+        assertNull(codeGate.evaluate(Set.of("src/Auth.java"), List.of("mvn test → exit 0"), List.of(), List.of()),
+            "通过验证后关闭自审时应直接交付，不再撤回草稿重跑");
+
+        CompletionGate docGate = new CompletionGate(true, "更新文档", LintGate.disabled(), false, false);
+        assertNull(docGate.evaluate(Set.of("README.md"), List.of(), List.of(), List.of()), "纯文档改动关闭自审时直接放行");
+
+        CompletionGate researchGate = new CompletionGate(true, "梳理调用链", LintGate.disabled(), true, false);
+        researchGate.countToolCall();
+        researchGate.countToolCall();
+        assertNull(researchGate.evaluate(Set.of(), List.of(), List.of(), List.of()), "只读调研关闭自审时直接放行");
+    }
 }

@@ -63,7 +63,8 @@ export function createWorkbenchRefresher({
           if (!current()) { superseded = true; return false; }
           get().flushEvents();
           set(state => {
-            if (detail && detail.id === sessionId) {
+            const detailId = detail ? (detail.id ?? (detail as { sessionId?: string }).sessionId) : undefined;
+            if (detail && detailId === sessionId) {
               if (state.sessionTitle === sessionTitle) state.sessionTitle = detail.title || state.sessionTitle;
               if (state.workspace === workspace && typeof detail.workspace === 'string' && state.workspace !== detail.workspace) {
                 state.workspace = detail.workspace; state.fileIndex = { items: [], sessionId: null, loading: false };

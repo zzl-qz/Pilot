@@ -52,4 +52,25 @@ class GeminiWireRoutingTest {
             server.stop(0);
         }
     }
+
+    @Test
+    void autoResolvesThinkingDefaultsForAnthropicAndOpenAiReasoningFamilies() {
+        var defaults = ModelRuntimeSettings.Options.defaults();
+        var sonnet46 = DiscoveredModelClient.resolveAnthropicThinking("claude-sonnet-4-6", defaults);
+        assertEquals("adaptive", sonnet46.mode());
+        assertEquals("medium", sonnet46.effort());
+
+        var sonnet37 = DiscoveredModelClient.resolveAnthropicThinking("claude-3-7-sonnet-20250219", defaults);
+        assertEquals("enabled", sonnet37.mode());
+        assertEquals(4096, sonnet37.budgetTokens());
+
+        var explicitOff = new ModelRuntimeSettings.Options("anthropic", "auto", "", null, null, "short", "auto", null,
+            null, null, "off", null, null);
+        assertEquals("off", DiscoveredModelClient.resolveAnthropicThinking("claude-opus-4-6", explicitOff).mode());
+
+        assertEquals("medium", DiscoveredModelClient.resolveOpenAiReasoningEffort("gpt-5.4", defaults, true));
+        assertEquals("medium", DiscoveredModelClient.resolveOpenAiReasoningEffort("o3", defaults, true));
+        assertEquals("", DiscoveredModelClient.resolveOpenAiReasoningEffort("gpt-4o", defaults, true));
+        assertEquals("", DiscoveredModelClient.resolveOpenAiReasoningEffort("gpt-5.4", explicitOff, true));
+    }
 }

@@ -120,7 +120,7 @@ export function Sidebar() {
   return (
     <aside id="sidebar" className="sidebar rail" aria-label="项目导航">
       <button id="new-session" className="new-task" type="button" onClick={() => useStore.getState().startNewSession()}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
         <span>新任务</span>
         <kbd>{shortcut('N')}</kbd>
       </button>
@@ -164,7 +164,7 @@ export function Sidebar() {
               aria-label="新建项目"
               onClick={() => useStore.getState().setUi({ projectEditor: { id: null } })}
             >
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
             </button>
           </header>
 
@@ -276,7 +276,7 @@ function ProjectGroup({ group, activeId, collapsed, filtering, onToggle, sidebar
                 requestAnimationFrame(() => useStore.getState().composerApi?.focus());
               }}
             >
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
+              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
             </button>
             <button
               type="button"

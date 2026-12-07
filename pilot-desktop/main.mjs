@@ -3,9 +3,9 @@ import { brandedExecutableFor } from './branded-launch.mjs';
 import { selectProjectDirectories } from './directory-picker.mjs';
 import { installMicrophonePermissions } from './media-permission.mjs';
 import { configuredWorkbenchUrl, workbenchOrigin, workbenchIpc, installWorkbenchNavigation } from './workbench-security.mjs';
-import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, systemPreferences, dialog, clipboard, Notification, screen } from 'electron';
+import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen } from 'electron';
 import { createDesktopAlertManager } from './desktop-alerts.mjs';
-import { buildTrayMenuTemplate, createOfflineReconnector, createPowerAwakeController, formatTrayStatus, normalizeWindowBounds, shouldHideOnClose } from './desktop-shell.mjs';
+import { buildTrayMenuTemplate, createOfflineReconnector, createPowerAwakeController, formatTrayStatus, normalizeWindowBounds, resolveThemeMode, shouldHideOnClose, windowChromeOptions } from './desktop-shell.mjs';
 import { readClipboardFiles } from './clipboard-files.mjs';
 import { startBrowserControl } from './browser-control.mjs';
 import { randomBytes, randomInt } from 'node:crypto';
@@ -851,6 +851,45 @@ function windowBoundsFile() {
   return join(browserHome(), 'window-bounds.json');
 }
 
+function themePreferenceFile() {
+  return join(browserHome(), 'theme-pref.json');
+}
+
+function loadSavedThemeMode() {
+  if (smoke) return 'light';
+  try {
+    const parsed = JSON.parse(readFileSync(themePreferenceFile(), 'utf8'));
+    const mode = String(parsed?.themeMode || '').trim().toLowerCase();
+    return ['light', 'dark', 'system'].includes(mode) ? mode : 'light';
+  } catch {
+    return 'light';
+  }
+}
+
+function applyDesktopTheme(themeMode, persist = true) {
+  const normalized = ['light', 'dark', 'system'].includes(String(themeMode || '').toLowerCase())
+    ? String(themeMode).toLowerCase()
+    : 'light';
+  try {
+    nativeTheme.themeSource = normalized;
+  } catch { /* 某些无头环境不支持 nativeTheme.themeSource */ }
+  const dark = resolveThemeMode(normalized, Boolean(nativeTheme?.shouldUseDarkColors)) === 'dark';
+  const chrome = windowChromeOptions({ platform: process.platform, dark, smoke });
+  if (shell && !shell.isDestroyed()) {
+    try { shell.setBackgroundColor(chrome.backgroundColor); } catch { /* 忽略 */ }
+    if (process.platform === 'win32' && chrome.titleBarOverlay && typeof shell.setTitleBarOverlay === 'function') {
+      try { shell.setTitleBarOverlay(chrome.titleBarOverlay); } catch { /* 忽略 */ }
+    }
+  }
+  if (persist && !smoke) {
+    try {
+      mkdirSync(browserHome(), { recursive: true });
+      writeFileSync(themePreferenceFile(), JSON.stringify({ themeMode: normalized }));
+    } catch { /* 持久化主题失败不影响主流程 */ }
+  }
+  return { ok: true, themeMode: normalized, dark };
+}
+
 function loadSavedBounds() {
   if (smoke) return null;
   try {
@@ -942,6 +981,7 @@ workbench.handle('pilot:desktop-runtime-sync', (_event, payload) => {
   }
   return { ok: true };
 });
+workbench.handle('pilot:theme-sync', (_event, themeMode) => applyDesktopTheme(themeMode, true));
 workbench.handle('pilot:desktop-shortcut-set', (_event, accelerator) => {
   const next = String(accelerator ?? '').trim().slice(0, 64);
   if (activeShortcut) {
@@ -1066,19 +1106,29 @@ app.whenReady().then(async () => {
   const initialBounds = smoke
     ? { width: 800, height: 600, maximized: false }
     : normalizeWindowBounds(loadSavedBounds(), screen.getAllDisplays?.() || []);
+  const savedThemeMode = loadSavedThemeMode();
+  try { nativeTheme.themeSource = savedThemeMode; } catch { /* 忽略 */ }
+  const initialDark = resolveThemeMode(savedThemeMode, Boolean(nativeTheme?.shouldUseDarkColors)) === 'dark';
+  const chrome = windowChromeOptions({ platform: process.platform, dark: initialDark, smoke });
   shell = new BrowserWindow({
     ...(Number.isFinite(initialBounds.x) && Number.isFinite(initialBounds.y) ? { x: initialBounds.x, y: initialBounds.y } : {}),
     width: initialBounds.width,
     height: initialBounds.height,
     title: 'Pilot',
-    backgroundColor: '#111111',
+    backgroundColor: chrome.backgroundColor,
+    ...(chrome.titleBarStyle ? { titleBarStyle: chrome.titleBarStyle } : {}),
+    ...(chrome.trafficLightPosition ? { trafficLightPosition: chrome.trafficLightPosition } : {}),
+    ...(chrome.titleBarOverlay ? { titleBarOverlay: chrome.titleBarOverlay } : {}),
     ...(icon ? { icon } : {}),
     webPreferences: {
       preload: join(here, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
-      additionalArguments: [`--pilot-workbench-origin=${origin}`]
+      additionalArguments: [
+        `--pilot-workbench-origin=${origin}`,
+        `--pilot-window-chrome=${chrome.chromePlatform}`
+      ]
     }
   });
   // Windows 下 electron.exe 自带原子图标；创建后显式再设一次，标题栏和任务栏才会切成 Pilot。

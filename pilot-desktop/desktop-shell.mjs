@@ -6,6 +6,56 @@
 export const DEFAULT_WINDOW_BOUNDS = { width: 1280, height: 840, maximized: false };
 const MIN_WIDTH = 720;
 const MIN_HEIGHT = 520;
+export const THEME_BACKGROUNDS = { dark: '#18181b', light: '#f8f9fb' };
+
+/** 按用户主题偏好与系统深浅色解析首屏窗口底色，消除深浅主题切换时的启动闪屏。 */
+export function resolveThemeMode(themeMode, shouldUseDarkColors = false) {
+  const normalized = String(themeMode || '').trim().toLowerCase();
+  if (normalized === 'dark') return 'dark';
+  if (normalized === 'light') return 'light';
+  return shouldUseDarkColors ? 'dark' : 'light';
+}
+
+export function resolveThemeBackground(themeMode, shouldUseDarkColors = false) {
+  const effective = resolveThemeMode(themeMode, shouldUseDarkColors);
+  return THEME_BACKGROUNDS[effective];
+}
+
+/**
+ * 跨平台主窗口标题栏配置：
+ * - macOS：hiddenInset 将红黄绿交通灯融入工作台顶栏，消除双层标题栏；
+ * - Windows：hidden + titleBarOverlay 保留原生最小化/最大化/关闭控件并融入顶栏；
+ * - Linux 与 smoke 模式：保留标准系统标题栏，尊重桌面环境与自动化测试几何约定。
+ */
+export function windowChromeOptions({ platform = process.platform, dark = false, smoke = false } = {}) {
+  const backgroundColor = dark ? THEME_BACKGROUNDS.dark : THEME_BACKGROUNDS.light;
+  if (smoke) {
+    return { backgroundColor, integratedTitleBar: false, chromePlatform: 'standard' };
+  }
+  if (platform === 'darwin') {
+    return {
+      backgroundColor,
+      titleBarStyle: 'hiddenInset',
+      trafficLightPosition: { x: 14, y: 15 },
+      integratedTitleBar: true,
+      chromePlatform: 'darwin'
+    };
+  }
+  if (platform === 'win32') {
+    return {
+      backgroundColor,
+      titleBarStyle: 'hidden',
+      titleBarOverlay: {
+        color: backgroundColor,
+        symbolColor: dark ? '#e4e4e7' : '#18181b',
+        height: 46
+      },
+      integratedTitleBar: true,
+      chromePlatform: 'win32'
+    };
+  }
+  return { backgroundColor, integratedTitleBar: false, chromePlatform: 'standard' };
+}
 
 export function shouldHideOnClose({ minimizeToTray, trayAvailable }) {
   return Boolean(minimizeToTray && trayAvailable);

@@ -147,14 +147,17 @@ final class DiscoveredModelClient implements ModelClient {
         ModelCapacity boundCapacity = target.capacity();
         ModelRuntimeSettings.Options runtimeOptions = runtime.options(target);
         if (gemini) {
+            String geminiMode = runtimeOptions.thinkingMode() == null || runtimeOptions.thinkingMode().isBlank()
+                ? "auto" : runtimeOptions.thinkingMode();
+            int geminiBudget =
+                runtimeOptions.thinkingBudgetTokens() == null ? 0 : runtimeOptions.thinkingBudgetTokens();
             applied = WireModelClient.gemini(http, mapper, endpoint, target.apiKey(), target.model(), timeout)
-                .withProfile(profile).withIdleTimeout(idleTimeout).withCapacity(boundCapacity);
+                .withProfile(profile).withIdleTimeout(idleTimeout).withCapacity(boundCapacity)
+                .withThinking(geminiMode, geminiBudget, runtimeOptions.reasoningEffort());
         } else if (messages) {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.ANTHROPIC_MESSAGES);
             AnthropicMessagesModelClient.ThinkingConfig thinking =
-                new AnthropicMessagesModelClient.ThinkingConfig(runtimeOptions.thinkingMode(),
-                    runtimeOptions.thinkingBudgetTokens() == null ? 0 : runtimeOptions.thinkingBudgetTokens(),
-                    runtimeOptions.reasoningEffort());
+                resolveAnthropicThinking(target.model(), runtimeOptions);
             applied = new AnthropicMessagesModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout,
                 profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity).withThinking(thinking);
         } else if (capabilities.contains(NativeCapability.WEB_SEARCH)
@@ -162,16 +165,72 @@ final class DiscoveredModelClient implements ModelClient {
             endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.OPENAI_RESPONSES);
             applied = new OpenAiResponsesModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout,
                 profile, capabilities).withIdleTimeout(idleTimeout).withCapacity(boundCapacity)
-                .withReasoningEffort(runtimeOptions.reasoningEffort());
+                .withReasoningEffort(resolveOpenAiReasoningEffort(target.model(), runtimeOptions, true));
         } else {
             // 原有自定义聊天完整路径必须原样保留；只替换明确的其他协议后缀。
             if (endpoint.getPath().endsWith("/messages") || endpoint.getPath().endsWith("/responses")) {
                 endpoint = ModelCapabilityDiscovery.endpoint(target.endpoint(), ModelProtocols.CHAT_COMPLETIONS);
             }
             applied = new OpenAiCompatibleModelClient(http, mapper, endpoint, target.apiKey(), target.model(), timeout)
-                .withProfile(profile).withIdleTimeout(idleTimeout).withCapacity(boundCapacity);
+                .withProfile(profile).withIdleTimeout(idleTimeout).withCapacity(boundCapacity)
+                .withReasoningEffort(resolveOpenAiReasoningEffort(target.model(), runtimeOptions, false));
         }
         appliedPlan = plan;
         return applied;
+    }
+
+    static AnthropicMessagesModelClient.ThinkingConfig resolveAnthropicThinking(String model,
+        ModelRuntimeSettings.Options options) {
+        String mode = options == null || options.thinkingMode() == null ? ""
+            : options.thinkingMode().strip().toLowerCase(java.util.Locale.ROOT);
+        int budget = options == null || options.thinkingBudgetTokens() == null ? 0 : options.thinkingBudgetTokens();
+        String effort = options == null || options.reasoningEffort() == null ? "" : options.reasoningEffort().strip();
+        if ("off".equals(mode) || "none".equals(mode)) {
+            return AnthropicMessagesModelClient.ThinkingConfig.OFF;
+        }
+        if ("enabled".equals(mode)) {
+            return AnthropicMessagesModelClient.ThinkingConfig.enabled(budget >= 1024 ? budget : 4096);
+        }
+        if ("adaptive".equals(mode)) {
+            return AnthropicMessagesModelClient.ThinkingConfig.adaptive(effort);
+        }
+        // 未显式配置（auto/空）时按 Anthropic 模型家族自动开启合理思考档位，网关不支持会在 400 自动降级。
+        String normalized = normalizeModelName(model);
+        if (normalized.matches("claude-(?:opus|sonnet)-(?:4-[6-9]|5)(?:[.-].*)?")) {
+            return AnthropicMessagesModelClient.ThinkingConfig.adaptive(effort.isBlank() ? "medium" : effort);
+        }
+        if (normalized.matches("claude-(?:3-7-sonnet|(?:opus|sonnet)-4|haiku-4-5)(?:[.-].*)?")) {
+            return AnthropicMessagesModelClient.ThinkingConfig.enabled(budget >= 1024 ? budget : 4096);
+        }
+        return AnthropicMessagesModelClient.ThinkingConfig.OFF;
+    }
+
+    static String resolveOpenAiReasoningEffort(String model, ModelRuntimeSettings.Options options,
+        boolean responsesProtocol) {
+        String raw = options == null || options.reasoningEffort() == null ? ""
+            : options.reasoningEffort().strip().toLowerCase(java.util.Locale.ROOT);
+        if ("off".equals(raw) || "none".equals(raw)) {
+            return "";
+        }
+        if (!raw.isBlank() && !"auto".equals(raw)) {
+            return raw;
+        }
+        String thinkingMode = options == null || options.thinkingMode() == null ? ""
+            : options.thinkingMode().strip().toLowerCase(java.util.Locale.ROOT);
+        if ("off".equals(thinkingMode) || "none".equals(thinkingMode)) {
+            return "";
+        }
+        String normalized = normalizeModelName(model);
+        boolean reasoningFamily = normalized.matches("(?:o[134]|gpt-[56])(?:$|[\\-._].*)");
+        return responsesProtocol && reasoningFamily ? "medium" : "";
+    }
+
+    private static String normalizeModelName(String model) {
+        String normalized = model == null ? "" : model.strip().toLowerCase(java.util.Locale.ROOT);
+        int slash = normalized.lastIndexOf('/');
+        if (slash >= 0 && slash + 1 < normalized.length()) {
+            return normalized.substring(slash + 1);
+        }
+        return normalized;
     }
 }

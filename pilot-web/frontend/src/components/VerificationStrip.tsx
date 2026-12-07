@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
 import { useStore } from '../store.js';
 import { REVERIFY_TEXT, rerunFailedText, stripView } from '../lib/verification/strip.js';
 import { latestRunResult } from '../lib/events.js';
@@ -45,16 +46,19 @@ export function VerificationStrip() {
         <span className="verification-strip-detail" title={view.detail}>{view.detail}</span>
         <div className="verification-strip-actions">
           {view.facts.length > 0 && (
-            <button type="button" className="verification-strip-link" aria-expanded={open}
-              onClick={() => setOpen(value => !value)}>{open ? '收起依据' : '看依据'}</button>
+            <Button size="sm" variant="ghost" className="verification-strip-link" aria-expanded={open}
+              label={open ? '收起依据' : '看依据'}
+              onClick={() => setOpen(value => !value)} />
           )}
           {failedCommands.length > 0 ? (
-            <button type="button" className="verification-strip-button"
-              title={failedCommands.join('\n')}
-              onClick={() => { void useStore.getState().submitInput(rerunFailedText(failedCommands)); }}>重跑失败的检查</button>
+            <Button size="sm" variant="secondary" className="verification-strip-button"
+              label="重跑失败的检查"
+              tooltip={failedCommands.join('\n')}
+              onClick={() => { void useStore.getState().submitInput(rerunFailedText(failedCommands)); }} />
           ) : view.needsRerun && (
-            <button type="button" className="verification-strip-button"
-              onClick={() => { void useStore.getState().submitInput(REVERIFY_TEXT); }}>重新验证</button>
+            <Button size="sm" variant="secondary" className="verification-strip-button"
+              label="重新验证"
+              onClick={() => { void useStore.getState().submitInput(REVERIFY_TEXT); }} />
           )}
         </div>
       </div>

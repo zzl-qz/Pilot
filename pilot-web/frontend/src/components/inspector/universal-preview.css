@@ -74,7 +74,7 @@
 }
 .upv-binary-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
 
-/* 轻量代码语法高亮 */
+/* 轻量代码语法高亮（Preview + Diff 共用） */
 .preview-source-line { display: block; }
 .tok-kw { color: var(--accent); font-weight: 550; }
 .tok-str { color: #2b8a57; }
@@ -82,7 +82,48 @@
 .tok-com { color: var(--dim); font-style: italic; }
 .tok-type { color: #6f42c1; }
 .tok-fn { color: #1f6feb; }
+.tok-tag { color: #116329; font-weight: 550; }
+.tok-attr { color: #0550ae; }
 html[data-theme="dark"] .tok-str { color: #7ee787; }
 html[data-theme="dark"] .tok-num { color: #f2cc60; }
 html[data-theme="dark"] .tok-type { color: #d2a8ff; }
 html[data-theme="dark"] .tok-fn { color: #79c0ff; }
+html[data-theme="dark"] .tok-tag { color: #7ee787; }
+html[data-theme="dark"] .tok-attr { color: #a5d6ff; }
+
+.preview-editor-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.preview-editor-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--err) 10%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--err) 30%, var(--line-soft));
+  color: var(--err);
+  font-size: 12px;
+}
+.preview-editor {
+  flex: 1 1 auto;
+  min-height: 280px;
+  width: 100%;
+  box-sizing: border-box;
+  margin: 0;
+  padding: 12px 14px;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--ink);
+  font: 12.5px/1.6 var(--mono);
+  tab-size: 2;
+}
+.preview-editor.is-nowrap {
+  white-space: pre;
+  overflow: auto;
+}

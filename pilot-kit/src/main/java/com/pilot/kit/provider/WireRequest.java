@@ -12,25 +12,50 @@ import com.pilot.kit.util.Copies;
  */
 public record WireRequest(String model, List<WireMessage> messages, List<WireTool> tools, Duration timeout,
     Duration idleTimeout, Map<String, Object> attributes) {
+    public record WireAttachment(String mediaType, String base64Data, String name) {
+        public WireAttachment {
+            mediaType = Copies.text(mediaType);
+            base64Data = Copies.text(base64Data);
+            name = Copies.text(name);
+        }
+    }
+
     public record WireMessage(String role, String content, List<WireToolCall> toolCalls, String toolCallId,
-        String reasoning) {
+        String reasoning, List<WireAttachment> attachments) {
+        public WireMessage {
+            toolCalls = Copies.list(toolCalls);
+            attachments = Copies.list(attachments);
+        }
+
+        public WireMessage(String role, String content, List<WireToolCall> toolCalls, String toolCallId,
+            String reasoning) {
+            this(role, content, toolCalls, toolCallId, reasoning, List.of());
+        }
+
         public static WireMessage system(String content) {
-            return new WireMessage("system", content, List.of(), null, "");
+            return new WireMessage("system", content, List.of(), null, "", List.of());
         }
 
         public static WireMessage user(String content) {
-            return new WireMessage("user", content, List.of(), null, "");
+            return new WireMessage("user", content, List.of(), null, "", List.of());
         }
 
         public static WireMessage assistant(String content, List<WireToolCall> toolCalls) {
-            return new WireMessage("assistant", content, Copies.list(toolCalls), null, "");
+            return new WireMessage("assistant", content, Copies.list(toolCalls), null, "", List.of());
         }
     }
 
     public record WireTool(String name, String description, Map<String, Object> parameters) {
     }
 
-    public record WireToolCall(String callId, String name, Map<String, Object> args) {
+    public record WireToolCall(String callId, String name, Map<String, Object> args, String thoughtSignature) {
+        public WireToolCall {
+            thoughtSignature = Copies.text(thoughtSignature);
+        }
+
+        public WireToolCall(String callId, String name, Map<String, Object> args) {
+            this(callId, name, args, "");
+        }
     }
 
     public WireRequest {

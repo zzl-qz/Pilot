@@ -10,6 +10,8 @@ import java.net.InetSocketAddress;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -18,6 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.sun.net.httpserver.HttpServer;
@@ -172,6 +175,69 @@ class WireModelClientTest {
             assertEquals(ModelFailureKind.NETWORK, idleErr.kind());
             assertTrue(idleErr.getMessage().contains("空闲超时"), idleErr.getMessage());
         } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void roundTripsGeminiThoughtSignatureImageAttachmentsAndDowngradesRejectedThinking() throws Exception {
+        List<JsonNode> receivedBodies = new CopyOnWriteArrayList<>();
+        AtomicInteger callCount = new AtomicInteger();
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/v1beta", exchange -> {
+            String raw = new String(exchange.getRequestBody().readAllBytes(), StandardCharsets.UTF_8);
+            receivedBodies.add(MAPPER.readTree(raw));
+            int n = callCount.incrementAndGet();
+            if (n == 1) {
+                byte[] json = ("{\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"分析截图\"},"
+                    + "{\"functionCall\":{\"id\":\"fc_9\",\"name\":\"read_file\",\"args\":{\"path\":\"A.java\"}},"
+                    + "\"thoughtSignature\":\"opaque-sig-9\"}]},\"finishReason\":\"STOP\"}]}")
+                    .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, json.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(json);
+                }
+            } else {
+                byte[] json =
+                    ("{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"已修好\"}]}," + "\"finishReason\":\"STOP\"}]}")
+                        .getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, json.length);
+                try (OutputStream out = exchange.getResponseBody()) {
+                    out.write(json);
+                }
+            }
+        });
+        server.start();
+        Path img = Files.createTempFile("pilot-gem-", ".png");
+        Files.write(img, new byte[] {(byte)0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A});
+        try {
+            URI base = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/v1beta");
+            WireModelClient client =
+                WireModelClient.gemini(HTTP, MAPPER, base, "k", "gemini-2.5-pro", Duration.ofSeconds(5))
+                    .withThinking("auto", 0, "medium");
+
+            Message userWithImg = Message.user("看这张图", List.of(new Attachment("ui.png", "image/png", img.toString())));
+            ModelResponse turn1 = client.chat(List.of(userWithImg), List.of());
+            assertEquals("分析截图", ReasoningEnvelope.displayText(turn1.reasoningContent()),
+                "displayText 必须剥离 thoughtSignature 信封头");
+            assertEquals("image/png", receivedBodies.getFirst().path("contents").get(0).path("parts").get(1)
+                .path("inlineData").path("mimeType").asString());
+
+            client.chat(
+                List.of(userWithImg, Message.assistant(turn1.content(), turn1.toolCalls(), turn1.reasoningContent()),
+                    Message.tool("fc_9", "class A {}")),
+                List.of());
+            assertEquals("opaque-sig-9",
+                receivedBodies.get(1).path("contents").get(1).path("parts").get(0).path("thoughtSignature").asString(),
+                "多轮必须原样回传 thoughtSignature");
+
+            ModelClientException rejected =
+                ModelClientException.httpError(ModelFailureKind.PERMANENT, 400, 0, "Unknown name \"thinkingConfig\"");
+            assertTrue(client.disableRejectedCache(rejected), "400 拒绝 thinkingConfig 时应自动降级");
+        } finally {
+            Files.deleteIfExists(img);
             server.stop(0);
         }
     }

@@ -862,7 +862,7 @@ function WebBrowserPanel() {
     if (!sessionId || viewMode !== 'stage' || browserStatus?.capable === false) {
       return undefined;
     }
-    const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/browser/stream`);
+    let source: EventSource | null = null;
     const onFrame = (message: MessageEvent<string>) => {
       try {
         const data = JSON.parse(message.data) as {
@@ -881,10 +881,26 @@ function WebBrowserPanel() {
         }
       } catch { /* 忽略格式异常帧 */ }
     };
-    source.addEventListener('frame', onFrame as EventListener);
-    return () => {
+    const openStream = () => {
+      if (source || document.hidden) return;
+      source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/browser/stream`);
+      source.addEventListener('frame', onFrame as EventListener);
+    };
+    const closeStream = () => {
+      if (!source) return;
       source.removeEventListener('frame', onFrame as EventListener);
       source.close();
+      source = null;
+    };
+    const onVisibility = () => {
+      if (document.hidden) closeStream();
+      else openStream();
+    };
+    openStream();
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      closeStream();
     };
   }, [sessionId, viewMode, browserStatus?.capable]);
 
@@ -1205,35 +1221,56 @@ function DesktopBrowserPanel({ desktopBridge, toolsMenuOpen }: { desktopBridge: 
     const observer = new ResizeObserver(schedulePush);
     observer.observe(stage);
     window.addEventListener('resize', schedulePush);
+    document.addEventListener('visibilitychange', schedulePush);
     document.addEventListener('scroll', schedulePush, true);
     const onPointerDown = (event: PointerEvent) => {
       if ((event.target as Element | null)?.closest('.gutter')) {
         draggingGutter = true;
         sendBounds({ visible: false, x: 0, y: 0, width: 0, height: 0 });
+        return;
       }
+      schedulePush();
     };
     const onPointerEnd = () => {
-      if (!draggingGutter) return;
+      if (!draggingGutter) {
+        schedulePush();
+        return;
+      }
       draggingGutter = false;
       schedulePush();
     };
-    const mutationObserver = new MutationObserver(schedulePush);
-    mutationObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'class', 'aria-expanded', 'aria-hidden'] });
+    const onKeyInteraction = () => schedulePush();
+    // 仅观察 document.body 直接子节点增删（弹窗/浮层 Portal）及 store 弹层状态，移除 400ms 轮询与全树 MutationObserver。
+    const bodyPortalObserver = new MutationObserver(schedulePush);
+    bodyPortalObserver.observe(document.body, { childList: true });
+    const unsubscribeStore = useStore.subscribe((state, previous) => {
+      if (state.ui.settingsOpen !== previous.ui.settingsOpen
+        || state.ui.paletteOpen !== previous.ui.paletteOpen
+        || state.ui.picker !== previous.ui.picker
+        || state.ui.confirm !== previous.ui.confirm
+        || state.ui.inspectorOpen !== previous.ui.inspectorOpen
+        || state.ui.inspectorTab !== previous.ui.inspectorTab
+        || state.ui.sidebarOpen !== previous.ui.sidebarOpen) {
+        schedulePush();
+      }
+    });
     document.addEventListener('pointerdown', onPointerDown, true);
     window.addEventListener('pointerup', onPointerEnd, true);
     window.addEventListener('pointercancel', onPointerEnd, true);
-    const timer = setInterval(push, 400);
+    window.addEventListener('keydown', onKeyInteraction, true);
     push();
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
       observer.disconnect();
-      mutationObserver.disconnect();
+      bodyPortalObserver.disconnect();
+      unsubscribeStore();
       window.removeEventListener('resize', schedulePush);
+      document.removeEventListener('visibilitychange', schedulePush);
       document.removeEventListener('scroll', schedulePush, true);
       document.removeEventListener('pointerdown', onPointerDown, true);
       window.removeEventListener('pointerup', onPointerEnd, true);
       window.removeEventListener('pointercancel', onPointerEnd, true);
-      clearInterval(timer);
+      window.removeEventListener('keydown', onKeyInteraction, true);
       desktopBridge.setBounds({ visible: false, x: 0, y: 0, width: 0, height: 0 });
     };
   }, [desktopBridge, toolsMenuOpen, desktopState?.url, viewMode]);

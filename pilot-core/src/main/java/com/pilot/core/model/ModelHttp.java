@@ -171,11 +171,12 @@ final class ModelHttp {
     }
 
     static boolean isRejectedCache400(Throwable failure) {
-        if (!(failure instanceof ModelClientException) || failure.getMessage() == null) {
+        if (!(failure instanceof ModelClientException mce) || mce.getMessage() == null) {
             return false;
         }
-        String message = failure.getMessage().toLowerCase(Locale.ROOT);
-        return message.contains("http 400") && REJECTED_CACHE_400.matcher(message).matches();
+        String message = mce.getMessage().toLowerCase(Locale.ROOT);
+        return (mce.statusCode() == 400 || message.contains("http 400"))
+            && REJECTED_CACHE_400.matcher(message).matches();
     }
 
     static String promptCacheKey(String cacheGroup) {

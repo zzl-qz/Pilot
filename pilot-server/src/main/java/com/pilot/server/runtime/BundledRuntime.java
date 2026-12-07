@@ -8,6 +8,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -40,6 +41,7 @@ public class BundledRuntime implements SmartLifecycle {
 
     private final boolean provision;
     private final Path runtimeRoot;
+    private final AtomicReference<Thread> provisionThread = new AtomicReference<>();
     private volatile boolean running;
 
     public BundledRuntime(PilotDataDir dataDir, @Value("${pilot.runtime.provision:true}") boolean provision) {
@@ -50,16 +52,40 @@ public class BundledRuntime implements SmartLifecycle {
 
     @Override
     public void start() {
-        if (provision) {
-            ensure(runtimeRoot.resolve("python"), pythonArchive(), "python3", "python.exe");
-        }
         publish(runtimeRoot);
         running = true;
+        if (provision && findBin(runtimeRoot.resolve("python"), "python3", "python.exe") == null) {
+            Thread worker = new Thread(this::provisionInBackground, "pilot-bundled-runtime");
+            worker.setDaemon(true);
+            if (provisionThread.compareAndSet(null, worker)) {
+                worker.start();
+            }
+        }
+    }
+
+    private void provisionInBackground() {
+        try {
+            if (!running) {
+                return;
+            }
+            ensure(runtimeRoot.resolve("python"), pythonArchive(), "python3", "python.exe");
+            if (running) {
+                publish(runtimeRoot);
+            }
+        } catch (RuntimeException e) {
+            log.warn("后台准备内置运行时失败：{}", e.toString());
+        } finally {
+            provisionThread.set(null);
+        }
     }
 
     @Override
     public void stop() {
         running = false;
+        Thread worker = provisionThread.getAndSet(null);
+        if (worker != null) {
+            worker.interrupt();
+        }
     }
 
     /** 实际使用的内置运行时根目录，单独暴露出来便于验证装配结果。 */

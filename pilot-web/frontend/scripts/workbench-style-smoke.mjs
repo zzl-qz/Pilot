@@ -19,7 +19,8 @@ for(const k of Object.keys(api))if(typeof api[k]==='function')api[k]=async()=>({
 api.schedules=api.bookmarks=api.workProducts=api.skillDrafts=async()=>[];api.queue=async()=>({items:[]});api.worktreeInfo=async()=>({branch:'main'});
 api.files=async()=>({entries:['pilot-core','pilot-server','pilot-web','docs'].map(name=>({name,path:name,directory:true}))});
 const sessions=['完善工作台的状态与层次','检查模型选择与请求同步','优化旧会话的活动排序','补充跨平台交互验证'].map((title,i)=>({id:'style-'+i,title,projectId:'pilot',status:i===2?'RUNNING':'COMPLETED',isBlank:false,pinned:i===0,unread:i===1}));
-const rows=[{type:'user',key:'u1',sequence:1,text:'检查这次改动，重点看看会话状态和输入区。'},{type:'turn',key:'t1',runIds:['r1'],tools:[],reply:{text:'已整理工作台的状态与交互层次。\\n\\n**当前会话**、任务状态和消息内容分别呈现，发送前仍会等待模型配置保存完成。',live:false},stats:{startedAt:1000,finishedAt:5000,modelRequests:1,inputTokens:12040,outputTokens:328,contextTokens:12368,contextLimit:300000,exact:true}},{type:'result',key:'r1',tone:'text',title:'执行结束',detail:'',runIds:['r1']},{type:'user',key:'u2',sequence:2,text:'深色和浅色主题都检查一下，窄屏也要能正常使用。'},{type:'turn',key:'t2',runIds:['r2'],tools:[],reply:{text:'接下来检查三种窗口宽度，以及键盘焦点、菜单和等待批准时的状态。\\n\\n结果会保留在当前会话，方便继续审阅。',live:false},stats:{startedAt:6000,finishedAt:9000,modelRequests:1,inputTokens:12800,outputTokens:186,contextTokens:12986,contextLimit:300000,exact:true}},{type:'result',key:'r2',tone:'text',title:'执行结束',detail:'',runIds:['r2']}];
+const mkBlock=(id,runId,text)=>({blockId:id,runId,ordinal:0,kind:'text',phase:'final',revision:1,settled:true,text});
+const rows=[{type:'user',key:'u1',sequence:1,text:'检查这次改动，重点看看会话状态和输入区。'},{type:'turn',key:'t1',runIds:['r1'],tools:[],blocks:[mkBlock('r1:0:0','r1','已整理工作台的状态与交互层次。\\n\\n**当前会话**、任务状态和消息内容分别呈现，发送前仍会等待模型配置保存完成。')],reply:{text:'已整理工作台的状态与交互层次。\\n\\n**当前会话**、任务状态和消息内容分别呈现，发送前仍会等待模型配置保存完成。',live:false},stats:{startedAt:1000,finishedAt:5000,modelRequests:1,inputTokens:12040,outputTokens:328,contextTokens:12368,contextLimit:300000,exact:true}},{type:'result',key:'r1',tone:'text',title:'执行结束',detail:'',runIds:['r1']},{type:'user',key:'u2',sequence:2,text:'深色和浅色主题都检查一下，窄屏也要能正常使用。'},{type:'turn',key:'t2',runIds:['r2'],tools:[],blocks:[mkBlock('r2:0:0','r2','接下来检查三种窗口宽度，以及键盘焦点、菜单和等待批准时的状态。\\n\\n结果会保留在当前会话，方便继续审阅。')],reply:{text:'接下来检查三种窗口宽度，以及键盘焦点、菜单和等待批准时的状态。\\n\\n结果会保留在当前会话，方便继续审阅。',live:false},stats:{startedAt:6000,finishedAt:9000,modelRequests:1,inputTokens:12800,outputTokens:186,contextTokens:12986,contextLimit:300000,exact:true}},{type:'result',key:'r2',tone:'text',title:'执行结束',detail:'',runIds:['r2']}];
 useStore.setState({init:async()=>{},sessionId:'style-0',sessionTitle:sessions[0].title,workspace:'/workspace/pilot',sessions,projects:[{id:'pilot',name:'pilot',folders:['/workspace/pilot']}],settingsData:{model:'gpt-6.1-sol'},task:{goal:'检查工作台状态与交互层次',status:'COMPLETED',acceptance:[]},thread:{...useStore.getState().thread,rows,history:{...useStore.getState().thread.history,hasMore:false}},contextStatus:{usedTokens:12986,limitTokens:300000},lastOutcome:'completed'});
 useStore.getState().setUi({resultUnread:2,inspectorOpen:false,themeMode:'dark',accent:'sky'});
 if(new URLSearchParams(location.search).has('review')){
@@ -31,8 +32,9 @@ if(new URLSearchParams(location.search).has('review')){
 }
 if(new URLSearchParams(location.search).has('citation')){
  setMarkdownContext({getWorkspace:()=>useStore.getState().workspace,openFile:(path,line)=>useStore.getState().openPreview(path,line)});
- const reply={...rows[1].reply,text:'[查看校验](/workspace/pilot/src/example.ts:120) · [另一处](/workspace/pilot/src/example.ts:35) · [越界](/workspace/pilot/src/example.ts:999) · [整个文件](/workspace/pilot/src/example.ts)'};
- useStore.setState(state=>({thread:{...state.thread,rows:rows.map((row,i)=>i===1?{...row,reply}:row)}}));
+ const citeText='[查看校验](/workspace/pilot/src/example.ts:120) · [另一处](/workspace/pilot/src/example.ts:35) · [越界](/workspace/pilot/src/example.ts:999) · [整个文件](/workspace/pilot/src/example.ts)';
+ const reply={...rows[1].reply,text:citeText};
+ useStore.setState(state=>({thread:{...state.thread,rows:rows.map((row,i)=>i===1?{...row,reply,blocks:[mkBlock('r1:0:0','r1',citeText)]}:row)}}));
  api.file=async(_session,path)=>({path,size:4096,binary:false,truncated:false,content:Array.from({length:180},(_,i)=>'const line'+(i+1)+' = '+(i+1)+';').join('\\r\\n')});
 }
 createRoot(document.getElementById('root')).render(React.createElement(App));
@@ -74,7 +76,7 @@ async function run(page,name){
   const workspace=page.locator('#workspace-name');
   await workspace.click();
   const workspaceDialog=page.getByRole('dialog',{name:'工作区',exact:true});
-  await workspaceDialog.getByRole('textbox',{name:'分支',exact:true}).waitFor();
+  await workspaceDialog.getByRole('textbox',{name:'基线分支',exact:true}).waitFor();
   await workspaceDialog.evaluate(el=>Promise.allSettled(el.getAnimations().map(animation=>animation.finished)));
   assert.ok(await workspaceDialog.evaluate(el=>el.scrollWidth<=el.clientWidth+1),'工作区弹窗无横向溢出');
   assert.equal(await workspaceDialog.getByRole('button',{name:'/workspace/pilot',exact:true}).getAttribute('aria-current'),'true');
@@ -91,8 +93,8 @@ async function run(page,name){
  await page.locator('#workspace-name').click();
  const workspaceDialog=page.getByRole('dialog',{name:'工作区',exact:true});
  await workspaceDialog.getByRole('alert').filter({hasText:'模拟检出状态读取失败'}).waitFor();
- await workspaceDialog.getByRole('textbox',{name:'分支',exact:true}).fill('  feature/ui  ');
- await workspaceDialog.getByRole('textbox',{name:'分支',exact:true}).press('Enter');
+ await workspaceDialog.getByRole('textbox',{name:'基线分支',exact:true}).fill('  feature/ui  ');
+ await workspaceDialog.getByRole('textbox',{name:'基线分支',exact:true}).press('Enter');
  await workspaceDialog.waitFor({state:'hidden'});
  assert.equal(await page.evaluate(()=>window.submittedBranch),'feature/ui');
  await page.evaluate(()=>store.setState(s=>({thread:{...s.thread,rows:[...s.thread.rows,

@@ -3667,6 +3667,39 @@
         ]
       }
     },
+    "/api/sessions/{id}/file/save": {
+      "post": {
+        "operationId": "SessionFilesController.save",
+        "tags": [
+          "SessionFiles"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/files": {
       "get": {
         "operationId": "SessionFilesController.tree",
@@ -6998,6 +7031,29 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/workspaces/file/save": {
+      "post": {
+        "operationId": "WorkspaceController.save",
+        "tags": [
+          "Workspace"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
           }
         }
       }

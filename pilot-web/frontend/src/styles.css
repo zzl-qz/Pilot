@@ -3325,16 +3325,36 @@ html[data-theme="dark"] .file-ref-line { color: #d0d0d0; background: #333; }
 .diff-mode-switch button.is-active { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
 .diff-word-del { background: color-mix(in srgb, var(--err) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
 .diff-word-add { background: color-mix(in srgb, var(--ok) 30%, transparent); color: inherit; border-radius: 3px; padding: 0 1px; }
-.diff-split-table { display: flex; flex-direction: column; min-width: 0; }
-.diff-split-row {
+html[data-theme] .diff-split-table { display: flex; flex-direction: column; min-width: 0; width: 100%; }
+html[data-theme] .diff-split-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  width: 100%;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 35%, transparent);
 }
-.diff-split-cell { min-width: 0; border-right: 1px solid color-mix(in srgb, var(--line) 55%, transparent); }
-.diff-split-cell:last-child { border-right: 0; }
-.diff-split-cell.is-empty { background: color-mix(in srgb, var(--ink) 2.5%, transparent); opacity: 0.55; }
-.diff-split-cell code { overflow-x: auto; white-space: pre; }
+html[data-theme] .diff-split-hunk {
+  display: flex;
+  min-width: 0;
+  width: 100%;
+}
+html[data-theme] .diff-split-hunk code {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+html[data-theme] .diff-split-cell {
+  display: flex;
+  align-items: stretch;
+  min-width: 0;
+  width: 100%;
+  overflow: hidden;
+  border-right: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
+}
+html[data-theme] .diff-split-cell:last-child { border-right: 0; }
+html[data-theme] .diff-split-cell.is-empty { background: color-mix(in srgb, var(--ink) 2.5%, transparent); opacity: 0.55; }
+html[data-theme] .diff-split-cell code { flex: 1 1 0%; min-width: 0; overflow-x: auto; white-space: pre; scrollbar-width: none; }
+html[data-theme] .diff-split-cell code::-webkit-scrollbar { display: none; }
 .diff-line.is-hunk { background: rgba(123, 140, 255, 0.07); align-items: center; }
 .diff-hunk-undo {
   flex: none;

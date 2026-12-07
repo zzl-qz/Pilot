@@ -94,8 +94,8 @@ html[data-theme] .conversation-thread :is(.turn-shell, .turn-card, .changed-card
 }
 
 /*
- * 回到底部按钮独占 transcript 与执行计划条之间的一行固定高度停靠带（对齐 Codex 的 composer gap）：
- * 无论按钮显隐，停靠带始终占用完全一致的 40px 高度，杜绝贴底临界时滚动容器高度反复跳动 40px。
+ * 回到底部按钮停靠带：贴底闲置时仅保留 8px 轻量呼吸间隙，上滑脱离底部后展开至 40px；
+ * 因为展开只在已脱离底部时发生、收起只在回底后发生，不会在临界点震荡，也始终位于消息滚动区之外不遮正文。
  */
 html[data-theme] .conversation-thread > .thread-bottom-dock {
   position: relative;
@@ -104,10 +104,10 @@ html[data-theme] .conversation-thread > .thread-bottom-dock {
   flex-direction: row;
   align-items: center;
   justify-content: center;
-  height: 40px;
-  min-height: 40px;
+  height: 8px;
+  min-height: 8px;
   padding-inline: max(48px, var(--conversation-gutter)) var(--conversation-gutter);
-  padding-block: 4px;
+  padding-block: 0;
   pointer-events: none;
 }
 html[data-theme] .conversation-thread > .thread-bottom-dock::before {
@@ -121,6 +121,9 @@ html[data-theme] .conversation-thread > .thread-bottom-dock::before {
   pointer-events: none;
 }
 html[data-theme] .conversation-thread > .thread-bottom-dock.is-visible {
+  height: 40px;
+  min-height: 40px;
+  padding-block: 4px;
   pointer-events: auto;
 }
 .conversation-thread .conversation-latest {
@@ -1778,9 +1781,158 @@ html .conversation-thread details[open] > summary > .process-chevron {
 html .conversation-thread .turn-stats-detail {
   min-width: 0;
   border-radius: 9px;
+  transition: opacity 0.16s ease;
+}
+html .conversation-thread .turn-stats-detail.is-quiet:not([open]) {
+  opacity: 0.44;
+}
+html .conversation-thread .turn-shell:hover .turn-stats-detail.is-quiet,
+html .conversation-thread .turn-stats-detail.is-quiet:hover,
+html .conversation-thread .turn-stats-detail.is-quiet:focus-within {
+  opacity: 1;
 }
 html .conversation-thread .msg-assistant + .turn-stats-detail {
   margin-top: -6px;
+}
+
+html[data-theme] .composer-mode-pill.is-plan {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+}
+html[data-theme] .composer-mode-pill.is-plan:hover {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+html[data-theme] .composer-plan-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 10px 5px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 22%, var(--line-soft));
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  color: var(--accent);
+  font-size: 12px;
+}
+html[data-theme] .composer-plan-banner-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-theme] .composer-popover-section {
+  margin-top: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+
+/* 实时过程流：执行中展示轻量活动胶囊，完成后自动消失，保持历史紧凑 */
+.process-live-shell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+html[data-theme] .tool-group-live-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 6px 10px;
+  border-left: 2px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 0 8px 8px 0;
+  background: color-mix(in srgb, var(--accent) 5%, transparent);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.tool-live-row {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+}
+.tool-live-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 999px;
+  background: var(--accent);
+}
+.tool-live-name {
+  flex: none;
+  font-weight: 560;
+  color: var(--ink);
+}
+.tool-live-target {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.tool-live-time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+  color: var(--dim);
+}
+html[data-theme] .think-live-snippet {
+  margin: 0;
+  padding: 4px 10px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 审批卡片操作分组：主操作与次级规则分离 */
+html[data-theme] .approval-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+}
+html[data-theme] .approval-actions-primary,
+html[data-theme] .approval-actions-secondary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+html[data-theme] .approval-actions-primary {
+  order: 2;
+  margin-left: auto;
+}
+html[data-theme] .approval-actions-secondary {
+  order: 1;
+}
+
+/* 变更审阅标记 */
+.changes-reviewed-progress {
+  padding: 1px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  color: var(--ok);
+  background: color-mix(in srgb, var(--ok) 12%, transparent);
+  font-variant-numeric: tabular-nums;
+}
+.change-reviewed-mark {
+  flex: none;
+  color: var(--ok);
+  font-size: 12px;
+  font-weight: 600;
+}
+.change-row-wrap.is-reviewed .change-row-name {
+  opacity: 0.72;
+}
+.change-review-toggle.is-reviewed {
+  color: var(--ok);
 }
 
 html .conversation-thread .turn-stats-detail > summary {

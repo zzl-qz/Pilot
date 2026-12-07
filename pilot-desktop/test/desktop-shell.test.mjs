@@ -2,12 +2,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   DEFAULT_WINDOW_BOUNDS,
+  THEME_BACKGROUNDS,
   buildTrayMenuTemplate,
   createOfflineReconnector,
   createPowerAwakeController,
   formatTrayStatus,
   normalizeWindowBounds,
-  shouldHideOnClose
+  resolveThemeBackground,
+  resolveThemeMode,
+  shouldHideOnClose,
+  windowChromeOptions
 } from '../desktop-shell.mjs';
 
 test('normalizeWindowBounds clamps bounds onto available display workArea', () => {
@@ -112,4 +116,34 @@ test('offline reconnector probes healthUrl and fires onReady once healthy', asyn
   assert.equal(await reconnector.probe(), true);
   assert.equal(recovered, 1);
   assert.equal(reconnector.isActive(), false);
+});
+
+test('windowChromeOptions and theme background adapt cleanly across macOS, Windows, Linux and smoke', () => {
+  assert.equal(resolveThemeMode('dark', false), 'dark');
+  assert.equal(resolveThemeMode('light', true), 'light');
+  assert.equal(resolveThemeMode('system', true), 'dark');
+  assert.equal(resolveThemeBackground('light', true), THEME_BACKGROUNDS.light);
+  assert.equal(resolveThemeBackground('dark', false), THEME_BACKGROUNDS.dark);
+
+  const mac = windowChromeOptions({ platform: 'darwin', dark: false, smoke: false });
+  assert.equal(mac.titleBarStyle, 'hiddenInset');
+  assert.equal(mac.integratedTitleBar, true);
+  assert.equal(mac.chromePlatform, 'darwin');
+  assert.equal(mac.backgroundColor, THEME_BACKGROUNDS.light);
+
+  const win = windowChromeOptions({ platform: 'win32', dark: true, smoke: false });
+  assert.equal(win.titleBarStyle, 'hidden');
+  assert.equal(win.integratedTitleBar, true);
+  assert.equal(win.chromePlatform, 'win32');
+  assert.equal(win.titleBarOverlay.color, THEME_BACKGROUNDS.dark);
+  assert.equal(win.titleBarOverlay.height, 46);
+
+  const linux = windowChromeOptions({ platform: 'linux', dark: false, smoke: false });
+  assert.equal(linux.titleBarStyle, undefined);
+  assert.equal(linux.integratedTitleBar, false);
+  assert.equal(linux.chromePlatform, 'standard');
+
+  const smokeOpts = windowChromeOptions({ platform: 'darwin', dark: true, smoke: true });
+  assert.equal(smokeOpts.integratedTitleBar, false);
+  assert.equal(smokeOpts.titleBarStyle, undefined);
 });

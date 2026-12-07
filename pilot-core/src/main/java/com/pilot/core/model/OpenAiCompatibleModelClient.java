@@ -38,7 +38,9 @@ import tools.jackson.databind.ObjectMapper;
 public final class OpenAiCompatibleModelClient implements ModelClient {
     /** 调用方没指定时，单次模型请求最多等这么久。 */
     private static final Duration DEFAULT_REQUEST_TIMEOUT = Duration.ofSeconds(90);
-    private static final Pattern OPENAI_REASONING_MODEL = Pattern.compile("^(?:o1|o3|o4|gpt-5)(?:$|[\\-._].*)");
+    private static final Pattern OPENAI_REASONING_MODEL = Pattern.compile("^(?:o1|o3|o4|gpt-5|gpt-6)(?:$|[\\-._].*)");
+    private static final java.util.Set<String> VALID_EFFORTS =
+        java.util.Set.of("minimal", "low", "medium", "high", "xhigh");
 
     private final HttpClient httpClient;
     private final ObjectMapper objectMapper;
@@ -51,6 +53,8 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     private ModelProfile profile;
     private volatile boolean cacheParametersDisabled;
     private volatile boolean streamUsageDisabled;
+    private volatile boolean reasoningParametersDisabled;
+    private volatile String reasoningEffort = "";
     /** 兼容网关拒绝 max_tokens / max_completion_tokens 后自动切换并缓存。 */
     private volatile String outputParameterOverride;
     /**
@@ -97,6 +101,13 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         return this;
     }
 
+    /** 可选推理强度（minimal/low/medium/high/xhigh）；网关不支持时会在 HTTP 400 自动降级关闭。 */
+    public OpenAiCompatibleModelClient withReasoningEffort(String effort) {
+        String normalized = effort == null ? "" : effort.strip().toLowerCase(Locale.ROOT);
+        this.reasoningEffort = VALID_EFFORTS.contains(normalized) ? normalized : "";
+        return this;
+    }
+
     @Override
     public ModelCapacity capacity() {
         ModelCapacity override = capacityOverride;
@@ -123,6 +134,10 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         }
         if (!streamUsageDisabled && message.contains("stream_options")) {
             streamUsageDisabled = true;
+            return true;
+        }
+        if (!reasoningParametersDisabled && !reasoningEffort.isBlank() && message.contains("reasoning_effort")) {
+            reasoningParametersDisabled = true;
             return true;
         }
         return false;
@@ -203,6 +218,9 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
         // 个别兼容网关把 max_tokens 当成「要写满」的目标，反而诱发长文复读；可关掉这个参数对照验证。
         if (sendOutputLimit()) {
             body.put(outputParameter, capacity.outputTokens());
+        }
+        if (!reasoningParametersDisabled && !reasoningEffort.isBlank()) {
+            body.put("reasoning_effort", reasoningEffort);
         }
         body.put("messages", items);
         if (streaming) {

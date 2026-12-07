@@ -100,7 +100,7 @@ final class ContextBudget {
      */
     boolean apply(List<Message> messages, int tokenBudget, int charBudget, int fixedOverheadTokens,
         Consumer<SessionEvent> events, int observedThrough) {
-        int boundary = Math.max(1, Math.min(observedThrough, messages.size()));
+        int boundary = Math.clamp(observedThrough, 1, messages.size());
         applyIndex++;
         int tokensLimit = Math.max(1, tokenBudget);
         int charsLimit = Math.max(1, charBudget);

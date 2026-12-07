@@ -92,4 +92,53 @@ class ProviderKitTest {
             assertTrue(server.requests().getFirst().path().contains("gemini-2.5-pro:streamGenerateContent"));
         }
     }
+
+    @Test
+    void geminiAdapterEncodesAttachmentsThoughtSignaturesThinkingConfigAndSanitizesSchemas() throws Exception {
+        try (SseFixtureServer server = SseFixtureServer.start()) {
+            var adapter = new GeminiGenerateContentAdapter(MAPPER, URI.create(server.url("/v1beta")), "gm-key");
+            var client = new WireClient(HTTP, adapter, List.of());
+
+            server.enqueueSse("data: {\"candidates\":[{\"content\":{\"parts\":[{\"thought\":true,\"text\":\"推理中\"},"
+                + "{\"functionCall\":{\"id\":\"fc_sig\",\"name\":\"edit_file\",\"args\":{\"path\":\"A.java\"}},"
+                + "\"thoughtSignature\":\"sig_abc123\"}]},\"finishReason\":\"STOP\"}]}\n\n");
+            server.enqueue(new SseFixtureRecorder.RecordedResponse(200, "application/json", Map.of(),
+                "{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"done\"}]},\"finishReason\":\"STOP\"}]}"));
+
+            var imgMsg = new WireRequest.WireMessage("user", "看图修复", List.of(), null, "",
+                List.of(new WireRequest.WireAttachment("image/png", "iVBORw0KGgo=", "shot.png")));
+            Map<String, Object> rawSchema = Map.of("type", "object", "additionalProperties", false, "properties",
+                Map.of("path", Map.of("type", List.of("string", "null"), "default", "a.txt")));
+            WireRequest req1 = new WireRequest("gemini-3-pro", List.of(imgMsg),
+                List.of(new WireRequest.WireTool("edit_file", "改文件", rawSchema)), Duration.ofSeconds(5),
+                Duration.ofSeconds(5), Map.of("maxOutputTokens", 8192, "thinkingMode", "auto"));
+
+            WireResponse res1 = client.stream(req1, WireResponse.DeltaSink.NOOP);
+            assertEquals("sig_abc123", res1.toolCalls().getFirst().thoughtSignature());
+
+            var req1Json = MAPPER.readTree(server.requests().getFirst().body());
+            assertEquals("image/png",
+                req1Json.path("contents").get(0).path("parts").get(1).path("inlineData").path("mimeType").asString());
+            assertEquals(8192, req1Json.path("generationConfig").path("maxOutputTokens").asInt());
+            assertTrue(req1Json.path("generationConfig").path("thinkingConfig").path("includeThoughts").asBoolean());
+            var declParams = req1Json.path("tools").get(0).path("functionDeclarations").get(0).path("parameters");
+            assertTrue(declParams.get("additionalProperties") == null, "应剔除 Gemini 不支持的 additionalProperties");
+            assertEquals("string", declParams.path("properties").path("path").path("type").asString());
+            assertTrue(declParams.path("properties").path("path").path("nullable").asBoolean());
+
+            WireRequest req2 =
+                new WireRequest("gemini-3-pro",
+                    List.of(imgMsg,
+                        new WireRequest.WireMessage("assistant", "", res1.toolCalls(), null, res1.reasoning(),
+                            List.of()),
+                        new WireRequest.WireMessage("tool", "ok", List.of(), "fc_sig", "", List.of())),
+                    List.of(), Duration.ofSeconds(5), Duration.ofSeconds(5), Map.of("thinkingMode", "off"));
+            client.call(req2);
+
+            var req2Json = MAPPER.readTree(server.requests().get(1).body());
+            assertEquals("sig_abc123",
+                req2Json.path("contents").get(1).path("parts").get(0).path("thoughtSignature").asString());
+            assertTrue(req2Json.path("generationConfig").get("thinkingConfig") == null, "显式 off 时不应发送 thinkingConfig");
+        }
+    }
 }

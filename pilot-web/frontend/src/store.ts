@@ -65,6 +65,7 @@ export const initialUi = (): UiState => ({
   inspectorOpen: false,
   inspectorTab: 'changes',
   executionMode: 'act',
+  showTurnStats: localStore.getItem('pilot.showTurnStats') === '1',
   workbenchFileId: null,
   shortcutsOpen: false,
   reviewExpanded: false,
@@ -310,11 +311,16 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     localStore.setItem('pilot.theme', mode);
     set((draft) => { draft.ui.themeMode = mode; });
     applyTheme(mode, get().ui.accent);
+    void globalThis.window?.pilotDesktop?.syncTheme?.(mode)?.catch?.(() => {});
   },
   setAccent(accent) {
     localStore.setItem('pilot.accent', accent);
     set((draft) => { draft.ui.accent = accent; });
     applyTheme(get().ui.themeMode, accent);
+  },
+  setShowTurnStats(show) {
+    localStore.setItem('pilot.showTurnStats', show ? '1' : '0');
+    set((draft) => { draft.ui.showTurnStats = show; });
   },
   /** 桌面通知开关：打开时顺手申请一次浏览器权限（旧版 toggleNotifications 同语义）。 */
   async toggleNotify() {
@@ -447,6 +453,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     let restore = null;
     try { restore = takeWorkbenchView(sessionStore); } catch (error) { console.warn('无法读取工作区恢复状态', error); }
     applyTheme(get().ui.themeMode, get().ui.accent);
+    void globalThis.window?.pilotDesktop?.syncTheme?.(get().ui.themeMode)?.catch?.(() => {});
     get().loadSkills();
     void get().refreshMemoryDraftCount();
     try {
@@ -459,7 +466,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         : (response as { frontendStale?: boolean } | null);
       set((draft) => { draft.ui.connection = { status: 'ok', text: '已连接' }; });
       if (health?.frontendStale) {
-        get().showNotice('界面资源不是最新构建：请运行 npm --prefix pilot-web/frontend run build 后刷新。');
+        get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。');
       }
     } catch {
       set((draft) => { draft.ui.connection = { status: 'error', text: '无法连接后端' }; });

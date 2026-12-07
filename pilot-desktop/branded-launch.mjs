@@ -1,4 +1,4 @@
-import { basename, dirname, join } from 'node:path';
+import { posix, win32 } from 'node:path';
 
 /**
  * Windows 直接运行 electron.exe 时，任务栏会沿用 Electron 图标。
@@ -13,7 +13,8 @@ export function brandedExecutableFor(execPath, options = {}) {
   const exists = options.exists ?? (() => false);
   const env = options.env ?? process.env;
   if (platform !== 'win32' || options.smoke || env.PILOT_DESKTOP_RELAUNCHED === '1') return null;
-  if (basename(execPath).toLowerCase() !== 'electron.exe') return null;
-  const candidate = join(dirname(execPath), 'Pilot.exe');
+  const pathApi = platform === 'win32' ? win32 : posix;
+  if (pathApi.basename(execPath).toLowerCase() !== 'electron.exe') return null;
+  const candidate = pathApi.join(pathApi.dirname(execPath), 'Pilot.exe');
   return exists(candidate) ? candidate : null;
 }

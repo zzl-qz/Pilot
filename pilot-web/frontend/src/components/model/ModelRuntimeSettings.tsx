@@ -112,17 +112,36 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
         </div>
         <p className="settings-status">缓存写入无额外计费时，填写与普通输入相同的单价。估算不包含税费、订阅优惠或服务商额外收费。</p>
         <div className="settings-field-grid">
+          <label className="settings-native-field">思考与推理模式<select value={value.options.thinkingMode || 'auto'} onChange={e => update('thinkingMode', e.target.value)}>
+            <option value="auto">自动（按模型家族推荐）</option>
+            <option value="adaptive">自适应思考（Adaptive）</option>
+            <option value="enabled">显式开启（固定预算）</option>
+            <option value="off">关闭</option>
+          </select></label>
+          <label className="settings-native-field">推理强度<select value={value.options.reasoningEffort || ''} onChange={e => update('reasoningEffort', e.target.value)}>
+            <option value="">自动（默认中等）</option>
+            <option value="low">低（Low · 更快）</option>
+            <option value="medium">中（Medium · 均衡）</option>
+            <option value="high">高（High · 复杂任务）</option>
+            <option value="xhigh">极高（XHigh · 深度推理）</option>
+            <option value="off">关闭</option>
+          </select></label>
+        </div>
+        <p className="settings-status">默认按模型家族自动启用原生思考能力（Claude / Gemini / OpenAI 推理模型），若中转网关不支持相关参数会自动降级，不会中断请求。</p>
+        <div className="settings-field-grid">
           <label className="settings-native-field">端点能力<select value={value.options.provider || 'auto'} onChange={e => update('provider', e.target.value)}>
             <option value="auto">自动识别端点协议</option><option value="generic">通用兼容端点</option>
             <option value="openai">已确认的 OpenAI 能力</option><option value="deepseek">已确认的 DeepSeek 能力</option>
             <option value="anthropic">Anthropic Messages API</option>
             <option value="anthropic-compatible">支持 Anthropic 缓存标记的兼容网关</option>
+            <option value="gemini">Google Gemini 原生协议</option>
           </select></label>
           <label className="settings-native-field">网页搜索<select value={value.options.webSearchMode || 'auto'} onChange={e => update('webSearchMode', e.target.value)}>
             <option value="auto">自动检测并优先使用服务端能力</option>
             <option value="local">始终使用 Pilot 本地搜索</option>
             <option value="openai-responses">使用 OpenAI Responses 原生搜索</option>
             <option value="anthropic-messages">使用 Anthropic Messages 原生搜索</option>
+            <option value="gemini-generate-content">使用 Gemini GenerateContent 协议</option>
           </select></label>
         </div>
         <p className="settings-status">当前使用 {value.webSearchSource || 'Pilot 本地搜索'}。原生能力 {value.nativeCapabilities?.join('、') || '无'}。自动验证在后台进行，未确认时继续使用 Pilot 工具。</p>

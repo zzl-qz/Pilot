@@ -272,8 +272,10 @@ public final class ToolExecutor {
             if (!feedback.isBlank()) {
                 result = result + "\n\n" + feedback;
             }
-            // 名字对照不是失败，也不计入 lint 打回次数；空结果或已提示过则什么都不加。
-            result = result + siblingHints.note(lintWorkspace, changedPaths);
+            // 同目录名字提示只在显式启用浅检查时附带，默认保持编辑返回干净紧凑。
+            if (lintGate.shallowChecksEnabled()) {
+                result = result + siblingHints.note(lintWorkspace, changedPaths);
+            }
         }
         result = trackEditFailures(call, result, changedPaths);
         remember(call, replayed, result, changedPaths, checks);

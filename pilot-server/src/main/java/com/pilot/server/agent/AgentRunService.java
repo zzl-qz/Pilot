@@ -1478,7 +1478,7 @@ public class AgentRunService implements RunStarter {
             () -> handle.cancelled.get() || runStates != null && runStates.leaseLost(runId), () -> null, traceRecorder)
             .withReadOnlySession(
                 prepared.planMode() || review.active() || properties.permissionMode() == PermissionMode.READ_ONLY)
-            .withPendingMessages(() -> pollSteering(sessionId))
+            .withSelfReview(properties.selfReviewEnabledValue()).withPendingMessages(() -> pollSteering(sessionId))
             .withBlockAssembler(new com.pilot.core.block.assembly.AssistantBlockAssembler(runId))
             .withTaskContext(runContext.taskContextSource())
             .withCompletionClaim(() -> claimCompletion(sessionId, handle)).withRestoredPaths(snapshots::restoredPaths)
@@ -1487,7 +1487,7 @@ public class AgentRunService implements RunStarter {
             .withLintGate(properties.lintGate())
             .withScopedRules(paths -> com.pilot.server.agent.ProjectRuleLoader.scoped(resolvedWorkspace, paths,
                 com.pilot.core.prompt.PromptLibrary.standard()))
-            .withIndependentCodeReviewer(review.active() ? null
+            .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
                 : new IndependentCodeReviewer(measuredMain, resolvedWorkspace, handle.cancelled::get))
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
             .withHooks(com.pilot.core.hook.Hooks.load(toolFactory.resolve(workspace)))

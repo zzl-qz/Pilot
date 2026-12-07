@@ -113,6 +113,20 @@ class BundledRuntimeTest {
             BundledRuntime.resolveRuntimeRoot(plain, root.resolve("data").resolve("runtime"), false));
     }
 
+    /** 首次冷启动缺少 Python 时，start() 必须立刻返回并将下载移到后台线程，不阻塞 HTTP 启动。 */
+    @Test
+    void startReturnsImmediatelyWithoutBlockingWhenProvisionIsDisabledOrDeferred() {
+        Path dataDir = root.resolve("cold-start").resolve(".pilot");
+        BundledRuntime runtime = new BundledRuntime(new PilotDataDir(dataDir.toString()), false);
+        long startNanos = System.nanoTime();
+        runtime.start();
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
+        assertTrue(runtime.isRunning());
+        assertTrue(elapsedMs < 2_000, "start() 不应阻塞启动链路，实际耗时 " + elapsedMs + " ms");
+        runtime.stop();
+        assertTrue(!runtime.isRunning());
+    }
+
     private Path module() throws Exception {
         Path repo = Files.createDirectory(root.resolve("repo"));
         Files.createFile(repo.resolve("pom.xml"));

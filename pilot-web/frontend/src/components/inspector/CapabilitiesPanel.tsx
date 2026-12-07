@@ -1,4 +1,5 @@
 import { useEffect, useMemo } from 'react';
+import { Button } from '@astryxdesign/core/Button';
 import type * as S from '../../types/server.js';
 import { useStore } from '../../store.js';
 import { MCP_TRUST_LABELS, mcpSourceLabel } from '../../lib/mcp.js';
@@ -57,10 +58,10 @@ export function CapabilitiesPanel() {
         <span className="commands-state">
           {state === 'loading' ? '读取中…' : `${available} / ${tools.length} 个工具可用`}
         </span>
-        <button type="button" className="btn" onClick={() => {
+        <Button size="sm" variant="ghost" label="刷新" onClick={() => {
           void useStore.getState().loadCapabilities();
           void useStore.getState().loadAgentProfiles();
-        }}>刷新</button>
+        }} />
       </div>
       <div className="cap-scroll">
         <section className="cap-section">

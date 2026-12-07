@@ -300,7 +300,10 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         dropDraft(localStore, null);
         get().loadSessions();
         get().connectSse(id, 0);
-        connectMirror();
+        // 浏览器状态流改为按需连接（打开浏览器面板或收到浏览器工具事件时建立），节省 HTTP/1.1 并发连接槽。
+        if (get().ui.inspectorOpen && get().ui.inspectorTab === 'browser') {
+          connectMirror();
+        }
         connectCommandTasks();
         get().loadPlan();
         get().loadQueue();
@@ -369,6 +372,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       const unreadClear = detail?.unread
         ? get().updateSessionPreferences(sessionId, { unread: false })
         : Promise.resolve(true);
+      const prevWorkspace = get().workspace;
       set((draft) => {
         draft.workspace = detail?.workspace || '';
         draft.sessionTitle = detail?.title || '';
@@ -381,6 +385,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
           sessionId, workspace: draft.workspace
         }).activeId;
       });
+      const workspaceChanged = prevWorkspace !== (detail?.workspace || '') || !get().skills.length;
       const historyLoaded = await historyPromise;
       await unreadClear;
       if (!current()) return false;
@@ -389,21 +394,27 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       // 历史窗口就绪后再按当前游标续订，避免事件落在重建窗口之前被覆盖；
       // 若命中缓存但远端历史版本已变，SSE stream.reset 会无缝触发重建。
       get().connectSse(sessionId, get().thread.cursor);
-      await Promise.all([
+      const secondaryLoads: Promise<unknown>[] = [
         get().loadPlan(), get().loadQueue(), get().loadTask(), get().refreshContext(),
-        // 技能按工作区解析（项目级技能随仓库走），换会话后 / 菜单必须跟着换
-        get().loadSkills(),
-        get().refreshMemoryDraftCount(),
         // 切会话就要看到这个会话自己的结论，不能沿用上一个会话的
         get().loadValidation()
-      ]);
+      ];
+      if (workspaceChanged) {
+        // 仅在切换工作区或首次加载时刷新项目级技能清单，避免同工作区切会话重复拉取。
+        secondaryLoads.push(get().loadSkills());
+      }
+      // 候选记忆计数属于设置角标，不阻塞会话切换主链路。
+      void get().refreshMemoryDraftCount();
+      await Promise.all(secondaryLoads);
       if (!current()) return false;
       set((draft) => {
         draft.inputHistory = loadInputHistory(localStore, sessionId);
         draft.inputHistoryIndex = -1;
         draft.inputHistoryDraft = '';
       });
-      connectMirror();
+      if (get().ui.inspectorOpen && get().ui.inspectorTab === 'browser') {
+        connectMirror();
+      }
       connectCommandTasks();
       get().refreshActiveRun();
       return true;

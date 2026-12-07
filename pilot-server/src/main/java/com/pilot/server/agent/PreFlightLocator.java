@@ -70,12 +70,16 @@ final class PreFlightLocator {
         "too-many-statements", "long-method", "too-many-parameters", "deep-nesting", "duplicate-code",
         "checkstyle-strict", "spotless-check", "checkstyle-check");
 
-    private static final Set<String> STOP_WORDS =
-        Set.of("error", "config", "service", "controller", "manager", "helper", "utils", "index", "main", "test",
-            "tests", "readme", "build", "target", "status", "result", "state", "value", "default", "false", "true",
-            "null", "string", "object", "number", "boolean", "button", "input", "output", "message", "request",
-            "response", "client", "server", "model", "agent", "pilot", "window", "system", "local", "start", "update",
-            "create", "delete", "check", "enable", "disable", "failed", "success", "warning", "package");
+    private static final Set<String> STOP_WORDS = Set.of("error", "config", "service", "controller", "manager",
+        "helper", "utils", "index", "main", "test", "tests", "readme", "build", "target", "status", "result", "state",
+        "value", "default", "false", "true", "null", "string", "object", "number", "boolean", "button", "input",
+        "output", "message", "request", "response", "client", "server", "model", "agent", "pilot", "window", "system",
+        "local", "start", "update", "create", "delete", "check", "enable", "disable", "failed", "success", "warning",
+        "package", "typescript", "javascript", "springboot", "playwright", "electron", "markdown", "checkstyle",
+        "spotless", "eslint", "prettier", "vitest", "webpack", "tsconfig", "localhost");
+    private static final Pattern IGNORED_ARTIFACT_TOKEN = Pattern.compile(
+        "(?<![\\w./\\\\-])[A-Za-z0-9_./\\\\-]+\\.(?:jar|war|zip|tar|gz|tgz|png|jpe?g|gif|webp|ico|log|lock|map|pdf|dmg|exe)(?![\\w.-])",
+        Pattern.CASE_INSENSITIVE);
 
     record Candidate(String displayPath, int score, String reason) {
     }
@@ -249,8 +253,9 @@ final class PreFlightLocator {
 
     static List<Anchor> extractAnchors(String query) {
         LinkedHashMap<String, Anchor> found = new LinkedHashMap<>();
-        extractPathAndRouteAnchors(query, found);
-        extractIdentifierAnchors(query, found);
+        String sanitized = IGNORED_ARTIFACT_TOKEN.matcher(query).replaceAll(" ");
+        extractPathAndRouteAnchors(sanitized, found);
+        extractIdentifierAnchors(sanitized, found);
         extractQuotedAnchors(query, found);
         return found.values().stream()
             .sorted(Comparator.comparingInt(Anchor::weight).reversed()
@@ -286,8 +291,7 @@ final class PreFlightLocator {
         Matcher delimMatcher = DELIMITED_IDENTIFIER.matcher(query);
         while (delimMatcher.find()) {
             String id = delimMatcher.group(1);
-            if (id.length() >= 6 && !isStopWord(id) && !looksLikeVersionOrDate(id)
-                && !LINT_OR_GATE_NOISE.contains(id.toLowerCase(Locale.ROOT))) {
+            if (id.length() >= 6 && !isStopWord(id) && !looksLikeVersionOrDate(id) && !looksLikeCliOrGateNoise(id)) {
                 addAnchor(found, id, AnchorKind.IDENTIFIER, TIER_IDENTIFIER);
             }
         }
@@ -316,7 +320,8 @@ final class PreFlightLocator {
 
     private static boolean looksLikeCliOrGateNoise(String text) {
         String lower = text.toLowerCase(Locale.ROOT);
-        return LINT_OR_GATE_NOISE.contains(lower) || CLI_OR_BUILD_LITERAL.matcher(text).matches();
+        return LINT_OR_GATE_NOISE.contains(lower) || CLI_OR_BUILD_LITERAL.matcher(text).matches()
+            || IGNORED_ARTIFACT_TOKEN.matcher(text).matches();
     }
 
     private static void addAnchor(Map<String, Anchor> found, String text, AnchorKind kind, int weight) {

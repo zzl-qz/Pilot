@@ -328,6 +328,11 @@ export const api = {
       ? apiJson<{ ok: boolean; message: string; alternative?: string }>(`${sessionBase(sessionId)}/file/open`, jsonBody('POST', { path, mode }))
       : apiJson<{ ok: boolean; message: string; alternative?: string }>('/api/workspaces/file/open', jsonBody('POST', { root: workspace, path, mode }))
   ),
+  saveFile: (sessionId: string | null, workspace: string, path: string, content: string, expectedHash?: string | null) => (
+    sessionId
+      ? apiJson<{ path: string; size: number; sha256: string }>(`${sessionBase(sessionId)}/file/save`, jsonBody('POST', { path, content, expectedHash: expectedHash || undefined }))
+      : apiJson<{ path: string; size: number; sha256: string }>('/api/workspaces/file/save', jsonBody('POST', { root: workspace, path, content, expectedHash: expectedHash || undefined }))
+  ),
   projects: () => apiJson<ApiResults['projects']>('/api/projects'),
   createProject: (body: { name: string; folders?: string[]; agents?: string }) => apiJson<ApiResults['createProject']>('/api/projects', jsonBody('POST', body)),
   renameProject: (id: string, body: { name: string }) => apiJson<ApiResults['renameProject']>(`/api/projects/${encodeURIComponent(id)}`, jsonBody('PATCH', body)),

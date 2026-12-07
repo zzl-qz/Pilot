@@ -70,6 +70,7 @@ final class CompletionGate {
     private final boolean enabled;
     private final String goal;
     private final boolean readOnlySession;
+    private final boolean selfReviewEnabled;
     private final RefactorEvidenceGate evidenceGate;
     /** 本轮开始前就已经失败、且之后没有变化的检查。 */
     private Set<String> baselineChecks = Set.of();
@@ -99,9 +100,15 @@ final class CompletionGate {
     }
 
     CompletionGate(boolean enabled, String goal, LintGate lintGate, boolean readOnlySession) {
+        this(enabled, goal, lintGate, readOnlySession, true);
+    }
+
+    CompletionGate(boolean enabled, String goal, LintGate lintGate, boolean readOnlySession,
+        boolean selfReviewEnabled) {
         this.enabled = enabled;
         this.goal = goal;
         this.readOnlySession = readOnlySession;
+        this.selfReviewEnabled = selfReviewEnabled;
         this.evidenceGate = new RefactorEvidenceGate(goal);
         this.lintGate = lintGate == null ? LintGate.disabled() : lintGate;
     }
@@ -390,7 +397,7 @@ final class CompletionGate {
     }
 
     private Nudge checkSelfReview(GateContext ctx) {
-        if (ctx.review().independentReview() || reviewPrompts >= MAX_REVIEW_PROMPTS) {
+        if (!selfReviewEnabled || ctx.review().independentReview() || reviewPrompts >= MAX_REVIEW_PROMPTS) {
             return null;
         }
         reviewPrompts++;

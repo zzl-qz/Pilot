@@ -177,7 +177,7 @@ public final class VerificationCheck {
         if (Set.of("npm", "pnpm", "yarn", "bun").contains(executable)) {
             return classifyPackageManager(args);
         }
-        if ("npx".equals(executable)) {
+        if (Set.of("npx", "pnpx", "bunx").contains(executable)) {
             return classifyRunner(args);
         }
         if ("node".equals(executable)) {
@@ -341,13 +341,15 @@ public final class VerificationCheck {
         int index = 0;
         while (index < args.size()) {
             String option = args.get(index);
-            if (Set.of("--prefix", "--workspace", "-w", "--dir", "-c", "--cwd").contains(option)) {
+            if (Set.of("--prefix", "--workspace", "-w", "--dir", "-c", "--cwd", "--filter", "-f").contains(option)) {
                 if (index + 1 >= args.size() || args.get(index + 1).startsWith("-")) {
                     return Kind.OTHER;
                 }
                 index += 2;
-            } else if (Set.of("--prefix", "--workspace", "--dir", "--cwd").stream()
+            } else if (Set.of("--prefix", "--workspace", "--dir", "--cwd", "--filter").stream()
                 .anyMatch(flag -> option.startsWith(flag + "=") && option.length() > flag.length() + 1)) {
+                index++;
+            } else if (Set.of("-r", "--recursive", "--silent", "-s", "--if-present").contains(option)) {
                 index++;
             } else {
                 break;
@@ -357,21 +359,39 @@ public final class VerificationCheck {
             return Kind.OTHER;
         }
         List<String> command = args.subList(index, args.size());
-        int scriptIndex = "run".equals(command.getFirst()) ? 1 : 0;
+        if ("workspace".equals(command.getFirst()) && command.size() >= 3) {
+            command = command.subList(2, command.size());
+        } else if ("workspaces".equals(command.getFirst()) && command.size() >= 3 && "run".equals(command.get(1))) {
+            command = command.subList(2, command.size());
+        }
         if (Set.of("exec", "dlx").contains(command.getFirst())) {
             return classifyRunner(command.subList(1, command.size()));
         }
+        Kind directRunner = classifyRunner(command);
+        if (directRunner != Kind.OTHER) {
+            return directRunner;
+        }
+        int scriptIndex = "run".equals(command.getFirst()) ? 1 : 0;
         if (scriptIndex >= command.size()) {
             return Kind.OTHER;
         }
-        String script = command.get(scriptIndex).split(":", 2)[0];
-        if (SCRIPT_TESTS.contains(script)) {
+        return classifyPackageScript(command.get(scriptIndex));
+    }
+
+    private static Kind classifyPackageScript(String rawScript) {
+        String script = rawScript.split(":", 2)[0];
+        if (SCRIPT_TESTS.contains(script) || script.startsWith("test-") || script.startsWith("test_")
+            || script.endsWith("-test") || script.endsWith("_test") || script.endsWith("-tests")
+            || script.endsWith("_tests")) {
             return Kind.TEST;
         }
-        if (SCRIPT_BUILDS.contains(script)) {
+        if (SCRIPT_BUILDS.contains(script) || script.startsWith("build-") || script.startsWith("build_")
+            || script.endsWith("-build") || script.endsWith("_build")) {
             return Kind.BUILD;
         }
-        if (SCRIPT_CHECKS.contains(script)) {
+        if (SCRIPT_CHECKS.contains(script) || "type-check".equals(script) || "check-types".equals(script)
+            || script.startsWith("lint-") || script.startsWith("lint_") || script.startsWith("typecheck-")
+            || script.startsWith("check-")) {
             return Kind.STATIC_ANALYSIS;
         }
         return Kind.OTHER;
@@ -388,6 +408,13 @@ public final class VerificationCheck {
         }
         if ("cypress".equals(runner)) {
             return !runnerArgs.isEmpty() && "run".equals(runnerArgs.getFirst()) ? Kind.TEST : Kind.OTHER;
+        }
+        if ("biome".equals(runner)) {
+            return !runnerArgs.isEmpty() && Set.of("check", "lint", "ci").contains(runnerArgs.getFirst())
+                ? Kind.STATIC_ANALYSIS : Kind.OTHER;
+        }
+        if ("tsc".equals(runner)) {
+            return Kind.BUILD;
         }
         if (TEST_RUNNERS.contains(runner)) {
             return Kind.TEST;
@@ -410,6 +437,10 @@ public final class VerificationCheck {
         }
         if (args.isEmpty()) {
             return Kind.OTHER;
+        }
+        Kind runnerKind = classifyRunner(args);
+        if (runnerKind != Kind.OTHER) {
+            return runnerKind;
         }
         String script = scriptName(bare(args.getFirst()));
         if (SCRIPT_TESTS.contains(script) || script.endsWith("-smoke") || script.endsWith(".test")

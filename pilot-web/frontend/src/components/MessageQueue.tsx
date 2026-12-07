@@ -3,7 +3,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { useRef, useState } from 'react';
 import { useStore } from '../store.js';
 import { splitAttachmentMarkers, joinAttachmentMarkers } from '../lib/attachments/attachments.js';
-import { locateQueueTarget, queueBlockReason, queueEntryBadges, queueEntryKey, queueHeader, queueLane, textWithoutParkedMark } from '../lib/queue.js';
+import { locateQueueTarget, queueEntryBadges, queueEntryKey, queueHeader } from '../lib/queue.js';
 import { shouldReorderQueueOnArrow } from '../lib/interaction.js';
 import type { QueueEditTarget } from '../types/store.js';
 import { Icon } from './Icon.jsx';
@@ -15,11 +15,9 @@ export function MessageQueue() {
   const collapsed = useStore((state) => state.ui.queueCollapsed);
   const queueHeld = useStore((state) => state.queueHeld);
   const queueWaitingReason = useStore((state) => state.queueWaitingReason);
-  const sendable = entries.filter(entry => queueLane(entry.text ?? entry.content ?? '') === 'send');
-  const header = queueHeader({ count: sendable.length, held: queueHeld, waitingReason: queueWaitingReason });
+  const header = queueHeader({ count: entries.length, held: queueHeld, waitingReason: queueWaitingReason });
   // 队列被取空时编辑区还要留着，否则用户没保存的文字会一起消失
-  const hasSide = entries.some(entry => queueLane(entry.text ?? entry.content ?? '') !== 'send');
-  if (!header && !queueEdit && !hasSide) {
+  if (!header && !queueEdit) {
     return null;
   }
   return (
@@ -51,7 +49,7 @@ function QueueList({ entries, queueEdit, collapsed, header, held }: { entries: Q
           <Button id="queue-hold" size="sm" variant="ghost"
             label={holding ? (held ? '正在恢复…' : '正在暂停…') : (held ? '恢复队列' : '暂停队列')}
             isDisabled={holding} onClick={() => void useStore.getState().setQueueHeld(!held).then(ok => {
-              if (ok) useStore.getState().showNotice(held ? '队列已恢复。空闲后只会发送上面会做的那几条。' : '队列已暂停，不会自动发送下一条。');
+              if (ok) useStore.getState().showNotice(held ? '队列已恢复，当前任务结束后将按顺序发送。' : '队列已暂停，不会自动发送下一条。');
             })} />
         </span>
       </div>}
@@ -59,25 +57,19 @@ function QueueList({ entries, queueEdit, collapsed, header, held }: { entries: Q
         <p role="status">原来的排队消息已被发送、删除或修改。未保存的输入已保留，可复制后重新选择目标。</p>
         <QueueEditor target={queueEdit!} text="" orphan onClose={closeEditor} />
       </div>}
-      {!collapsed && <QueueGroup entries={entries} lane="send" held={held} editAt={editAt} dragFrom={dragFrom} dragOver={dragOver} setDragFrom={setDragFrom} setDragOver={setDragOver} closeEditor={closeEditor} />}
-      <QueueGroup entries={entries} lane="blocked" held={held} title="还不能做" hint="这些不会自动发出去。写清点的是哪个按钮、或哪一个名字之后，才会进入上面的排队。" editAt={editAt} dragFrom={dragFrom} dragOver={dragOver} setDragFrom={setDragFrom} setDragOver={setDragOver} closeEditor={closeEditor} />
-      <QueueGroup entries={entries} lane="parked" held={held} title="这次不会执行" hint="范围外的说明留在这里。点「移回排队」之前，不会变成下一条任务。" editAt={editAt} dragFrom={dragFrom} dragOver={dragOver} setDragFrom={setDragFrom} setDragOver={setDragOver} closeEditor={closeEditor} />
-      <QueueGroup entries={entries} lane="wrapup" held={held} title="这些做完后再提交并推送" hint="这是收尾方式，不和界面修改抢顺序。当前这些功能做完之后再提交。" editAt={editAt} dragFrom={dragFrom} dragOver={dragOver} setDragFrom={setDragFrom} setDragOver={setDragOver} closeEditor={closeEditor} />
+      {!collapsed && <QueueGroup entries={entries} held={held} editAt={editAt} dragFrom={dragFrom} dragOver={dragOver} setDragFrom={setDragFrom} setDragOver={setDragOver} closeEditor={closeEditor} />}
     </div>
   );
 }
 
-function QueueGroup({ entries, lane, held, title, hint, editAt, dragFrom, dragOver, setDragFrom, setDragOver, closeEditor }: {
-  entries: QueueEntry[]; lane: 'send' | 'blocked' | 'parked' | 'wrapup'; held: boolean; title?: string; hint?: string;
+function QueueGroup({ entries, held, editAt, dragFrom, dragOver, setDragFrom, setDragOver, closeEditor }: {
+  entries: QueueEntry[]; held: boolean;
   editAt: number; dragFrom: number | null; dragOver: number | null; setDragFrom: (index: number | null) => void; setDragOver: (index: number | null) => void; closeEditor: () => void }) {
-  const rows = entries.map((entry, index) => ({ entry, index })).filter(row => queueLane(row.entry.text ?? row.entry.content ?? '') === lane);
-  if (!rows.length) return null;
+  if (!entries.length) return null;
   return (
-    <section className={`queue-lane is-${lane}`}>
-      {title && <h3 className="queue-lane-title">{title}</h3>}
-      {hint && <p className="queue-lane-hint">{hint}</p>}
+    <section className="queue-lane is-send">
       <ol className="queue-list">
-        {rows.map(({ entry, index }, position) => {
+        {entries.map((entry, index) => {
           const text = entry.text ?? entry.content ?? '';
           const isEditing = editAt === index;
           return (
@@ -117,7 +109,7 @@ function QueueGroup({ entries, lane, held, title, hint, editAt, dragFrom, dragOv
                 <QueueEditor target={{ index, key: queueEntryKey(entry) }} text={text}
                   requirements={entry.requirements} onClose={closeEditor} />
               ) : (
-                <QueueRow entry={entry} index={index} position={position} count={entries.length} lane={lane} held={held}
+                <QueueRow entry={entry} index={index} count={entries.length} held={held}
                   onDragStart={() => setDragFrom(index)} onDragEnd={() => { setDragFrom(null); setDragOver(null); }} />
               )}
             </li>
@@ -128,8 +120,8 @@ function QueueGroup({ entries, lane, held, title, hint, editAt, dragFrom, dragOv
   );
 }
 
-function QueueRow({ entry, index, position, count, lane, held, onDragStart, onDragEnd }: {
-  entry: QueueEntry; index: number; position: number; count: number; lane: 'send' | 'blocked' | 'parked' | 'wrapup'; held: boolean;
+function QueueRow({ entry, index, count, held, onDragStart, onDragEnd }: {
+  entry: QueueEntry; index: number; count: number; held: boolean;
   onDragStart: () => void; onDragEnd: () => void }) {
   const running = useStore(state => state.running);
   const busy = useStore(state => state.queueBusy || state.cancelling || state.pausing);
@@ -142,7 +134,6 @@ function QueueRow({ entry, index, position, count, lane, held, onDragStart, onDr
   const files = spoken.files || [];
   const label = spoken.body || (images.length || files.length ? '这条没有文字，只有附件' : '这条没有文字');
   const long = spoken.body.length > 80 || spoken.body.includes('\n');
-  const blocked = queueBlockReason(text);
   const constraints = entry.requirements?.constraints || [];
   const acceptance = entry.requirements?.acceptance || [];
   const requirementSummary = constraints.length || acceptance.length
@@ -177,18 +168,15 @@ function QueueRow({ entry, index, position, count, lane, held, onDragStart, onDr
           <circle cx="10" cy="12" r="1.1" fill="currentColor" />
         </svg>
       </button>
-      {lane === 'send' && (
-        <span className={`queue-order${position === 0 && !held ? ' is-next' : ''}`} aria-hidden="true">
-          {position + 1}
-        </span>
-      )}
+      <span className={`queue-order${index === 0 && !held ? ' is-next' : ''}`} aria-hidden="true">
+        {index + 1}
+      </span>
       <div className="queue-main">
         <button type="button" className={`queue-text${open || !long ? '' : ' is-clamped'}`} disabled={busy}
           onClick={() => { if (long) setOpen(value => !value); }}>{label}</button>
         {long && <button type="button" className="queue-expand" disabled={busy} onClick={() => setOpen(value => !value)}>
           {open ? '收起全文' : '展开全文'}
         </button>}
-        {blocked && <p className="queue-block">{blocked}</p>}
         {(badges.length > 0 || requirementSummary) && (
           <div className="queue-meta-badges">
             {badges.map(badge => (
@@ -211,20 +199,8 @@ function QueueRow({ entry, index, position, count, lane, held, onDragStart, onDr
         )}
       </div>
       <div className="queue-actions">
-        {running && lane === 'send' && <Button className="queue-steer-action" label="插到当前这轮里做" icon={<Icon name="steer" />}
+        {running && <Button className="queue-steer-action" label="插到当前这轮里做" icon={<Icon name="steer" />}
           variant="ghost" size="sm" isDisabled={busy} onClick={() => useStore.getState().steerQueueItem(index)}>插到当前这轮里做</Button>}
-        {lane === 'parked' && <Button label="移回排队" variant="ghost" size="sm" isDisabled={busy} onClick={() => {
-          const next = textWithoutParkedMark(text);
-          if (!next) {
-            useStore.getState().showNotice('这条去掉范围外标记后没有正文，没有移回。');
-            return;
-          }
-          void useStore.getState().saveQueueItem({ index, key: queueEntryKey(entry) }, next, entry.requirements
-            ? { constraints: entry.requirements.constraints || [], acceptance: entry.requirements.acceptance || [] }
-            : undefined).then(ok => {
-            if (ok) useStore.getState().showNotice('已移回排队。这轮结束后会按顺序发送。');
-          });
-        }}>移回排队</Button>}
         <Button label="改这条" variant="ghost" size="sm" isDisabled={busy} onClick={edit}>改这条</Button>
         <Button className="queue-takeback" label={takingBack ? '正在放回…' : '放回输入框'} variant="ghost" size="sm"
           isDisabled={busy || takingBack}

@@ -934,6 +934,29 @@ class OpenAiCompatibleModelClientTest {
         assertTrue(degraded instanceof ModelHttp.TextPart text && text.text().contains("超过单图大小上限"));
     }
 
+    @Test
+    void sendsReasoningEffortWhenConfiguredAndDisablesOn400Rejection() throws IOException {
+        AtomicReference<String> captured = new AtomicReference<>();
+        HttpServer server = startServer(captured, 200,
+            "{\"choices\":[{\"finish_reason\":\"stop\",\"message\":{\"role\":\"assistant\",\"content\":\"ok\"}}]}");
+        server.start();
+        try {
+            OpenAiCompatibleModelClient client = client(server).withReasoningEffort("high");
+            client.chat(List.of(Message.user("分析架构")), List.of());
+            JsonNode first = json.readTree(captured.get());
+            assertEquals("high", first.path("reasoning_effort").asString());
+
+            ModelClientException rejected = ModelClientException.httpError(ModelFailureKind.PERMANENT, 400, 0,
+                "Unrecognized request argument supplied: reasoning_effort");
+            assertTrue(client.disableRejectedCache(rejected));
+            client.chat(List.of(Message.user("继续")), List.of());
+            JsonNode second = json.readTree(captured.get());
+            assertTrue(second.get("reasoning_effort") == null, "降级后不应再发 reasoning_effort");
+        } finally {
+            server.stop(0);
+        }
+    }
+
     private static OpenAiCompatibleModelClient client(HttpServer server) {
         return new OpenAiCompatibleModelClient(HttpClient.newHttpClient(), JsonMapper.builder().build(),
             URI.create("http://localhost:" + server.getAddress().getPort() + "/v1/chat/completions"), "test-key",

@@ -568,6 +568,9 @@ export function createSessionStreams(
       const runEnded = isRunEnd(event.type);
       const runChanged = event.type === 'run.started' || runEnded;
       const sessionChanged = runChanged || event.type === 'run.steered';
+      if (event.type === 'tool.started' && String(event.payload?.name || '').startsWith('browser_')) {
+        get().ensureMirror();
+      }
       if (event.type === 'tool.completed' && after.thread.rows.some(row => row.type === 'turn'
           && row.toolIndex[event.payload.callId]?.name === 'install_skill')) {
         void get().loadSkills();

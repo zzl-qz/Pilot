@@ -65,6 +65,15 @@ public class WorkspaceController {
             request.mode());
     }
 
+    @PostMapping("/file/save")
+    public SessionFilesController.SaveFileResponse save(@RequestBody WorkspaceSaveRequest request) {
+        Checks.isTrue(request != null && request.root() != null && !request.root().isBlank() && request.path() != null
+            && !request.path().isBlank(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少工作区或文件路径"));
+        Checks.isTrue(request.content() != null, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少文件内容"));
+        return SessionFilesController.saveWorkspace(safeWorkspace(request.root(), request.path()), request.path(),
+            request.content(), request.expectedHash());
+    }
+
     private Path safeWorkspace(String root, String path) {
         Path workspace = workspaces.requireRegisteredWorkspace(root);
         workspaces.requireSafeWorkspaceFile(workspace, path);
@@ -72,6 +81,9 @@ public class WorkspaceController {
     }
 
     public record WorkspaceOpenRequest(String root, String path, String mode) {
+    }
+
+    public record WorkspaceSaveRequest(String root, String path, String content, String expectedHash) {
     }
 
     @GetMapping("/browse")

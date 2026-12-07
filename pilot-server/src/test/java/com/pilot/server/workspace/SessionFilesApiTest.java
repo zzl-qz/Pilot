@@ -14,6 +14,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -208,6 +209,44 @@ class SessionFilesApiTest {
 
         mvc.perform(get("/api/sessions/{id}/file", sessionId).param("path", "../outside.txt"))
             .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void savesTextFileWithOptimisticHashCheckAndRejectsUnsafePaths() throws Exception {
+        Files.writeString(workspace.resolve("note.ts"), "export const v = 1;\n");
+        Files.write(workspace.resolve("blob.bin"), new byte[] {0, 1, 2, 3});
+        Files.createDirectories(workspace.resolve(".git"));
+        Files.writeString(workspace.resolve(".git/config"), "[core]\n");
+        String sessionId = createSession();
+
+        String preview =
+            mvc.perform(get("/api/sessions/{id}/file", sessionId).param("path", "note.ts")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.sha256").isNotEmpty()).andReturn().getResponse().getContentAsString();
+        String hash = json.readTree(preview).get("sha256").asString();
+
+        // 匹配 expectedHash 时成功落盘并返回新 hash
+        String saveOk = json
+            .writeValueAsString(Map.of("path", "note.ts", "content", "export const v = 2;\n", "expectedHash", hash));
+        mvc.perform(
+            post("/api/sessions/{id}/file/save", sessionId).contentType(MediaType.APPLICATION_JSON).content(saveOk))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.path").value("note.ts"))
+            .andExpect(jsonPath("$.sha256").isNotEmpty());
+        Assertions.assertEquals("export const v = 2;\n", Files.readString(workspace.resolve("note.ts")));
+
+        // 使用过期 hash 时返回 409 Conflict，不覆盖磁盘内容
+        String saveStale = json
+            .writeValueAsString(Map.of("path", "note.ts", "content", "export const v = 999;\n", "expectedHash", hash));
+        mvc.perform(
+            post("/api/sessions/{id}/file/save", sessionId).contentType(MediaType.APPLICATION_JSON).content(saveStale))
+            .andExpect(status().isConflict());
+        Assertions.assertEquals("export const v = 2;\n", Files.readString(workspace.resolve("note.ts")));
+
+        // 越界路径、.git 内部文件与二进制文件均拒绝保存
+        for (String badPath : new String[] {"../escape.ts", ".git/config", "blob.bin"}) {
+            String badBody = json.writeValueAsString(Map.of("path", badPath, "content", "x"));
+            mvc.perform(post("/api/sessions/{id}/file/save", sessionId).contentType(MediaType.APPLICATION_JSON)
+                .content(badBody)).andExpect(status().isBadRequest());
+        }
     }
 
     private void registerProject() throws Exception {

@@ -40,6 +40,7 @@ public final class LintGate {
     private final boolean enabled;
     private final LintRunner runner;
     private final FailurePolicy policy;
+    private volatile boolean shallowChecks = true;
     private String releaseNote = "";
     private int findingRounds;
     private int sameCount;
@@ -80,6 +81,16 @@ public final class LintGate {
         return new LintGate(false, ProcessLintRunner.INSTANCE);
     }
 
+    /** 控制是否启用无项目 lint 时的内置浅检查（裸数字/重复字符串）与启发式 ReuseScan；关闭后只执行仓库真实 lint。 */
+    public LintGate withShallowChecks(boolean enabled) {
+        this.shallowChecks = enabled;
+        return this;
+    }
+
+    public boolean shallowChecksEnabled() {
+        return enabled && shallowChecks;
+    }
+
     /** 规范没过时是否直接终止。stop 才终止。 */
     public boolean stopsOnFailure() {
         return policy == FailurePolicy.STOP;
@@ -116,17 +127,16 @@ public final class LintGate {
         }
         LintAssessment merged;
         if (frozen == null || !frozen.ready()) {
-            merged = withReuse(workspace, sources, builtin(workspace, sources));
+            merged = shallowChecks ? withReuse(workspace, sources, builtin(workspace, sources))
+                : LintAssessment.unconfigured();
         } else {
-            merged = withReuse(workspace, sources, run(workspace, frozen, sources));
+            LintAssessment project = run(workspace, frozen, sources);
+            merged = shallowChecks ? withReuse(workspace, sources, project) : project;
         }
         return retain(countStyleRound ? account(merged) : merged);
     }
 
-    /**
-     * 写文件刚结束时调用。只跑能限定到本次文件的命令（命令里有 {files}）。
-     * 整仓命令留到收尾，避免每改一个文件就扫全库。
-     */
+    /** 写文件刚结束时只跑限定到本次文件的命令（含 {files}）；整仓命令留到收尾。 */
     public String feedbackAfterEdit(Path workspace, Collection<String> changedFiles) {
         if (!enabled) {
             return "";
@@ -140,14 +150,17 @@ public final class LintGate {
             return "";
         }
         if (frozen == null || !frozen.ready()) {
-            LintAssessment builtin = withReuse(workspace, sources, builtin(workspace, sources));
+            LintAssessment builtin = shallowChecks ? withReuse(workspace, sources, builtin(workspace, sources))
+                : LintAssessment.unconfigured();
             return builtin.needsFix() ? builtin.prompt() : "";
         }
         if (!frozen.command().contains("{files}")) {
-            LintAssessment local = account(withReuse(workspace, sources, LintAssessment.clean()));
+            LintAssessment local =
+                shallowChecks ? account(withReuse(workspace, sources, LintAssessment.clean())) : LintAssessment.clean();
             return local.needsFix() ? local.prompt() : "";
         }
-        LintAssessment assessment = account(withReuse(workspace, sources, run(workspace, frozen, sources)));
+        LintAssessment project = run(workspace, frozen, sources);
+        LintAssessment assessment = account(shallowChecks ? withReuse(workspace, sources, project) : project);
         return assessment.needsFix() ? assessment.prompt() : "";
     }
 

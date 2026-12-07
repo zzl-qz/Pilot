@@ -244,7 +244,7 @@ public final class JdbcSessionRepository implements SessionRepository {
             statement.setString(1, sessionId);
             statement.setLong(2, after);
             statement.setLong(3, through);
-            statement.setInt(4, Math.max(1, Math.min(limit, 512)));
+            statement.setInt(4, Math.clamp(limit, 1, 512));
             List<EventEnvelope> page = new ArrayList<>();
             long bytes = 0;
             try (ResultSet rows = statement.executeQuery()) {

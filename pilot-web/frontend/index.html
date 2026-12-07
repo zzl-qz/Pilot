@@ -57,8 +57,12 @@
               '#pilot-boot-hint p{margin:0 0 12px;color:#b4b4b4}',
               '#pilot-boot-hint code{padding:2px 6px;border-radius:4px;background:#2a2a2a;color:#f2f2f2;',
               'font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}',
+              '#pilot-boot-hint button{margin:6px 0 12px;padding:7px 14px;border-radius:8px;border:1px solid #4a4a4a;background:#2f2f2f;color:#f4f4f4;font:500 13px/1.2 inherit;cursor:pointer}',
+              '#pilot-boot-hint details{margin-top:8px;font-size:12.5px;color:#9a9a9a}',
+              '#pilot-boot-hint summary{cursor:pointer;user-select:none}',
               '@media (prefers-color-scheme: light){#pilot-boot-hint{background:#fafafa;border-color:#dcdcdc;color:#252525}',
-              '#pilot-boot-hint p{color:#5a5a5a}#pilot-boot-hint code{background:#ececec;color:#252525}}'
+              '#pilot-boot-hint p,#pilot-boot-hint details{color:#5a5a5a}#pilot-boot-hint code{background:#ececec;color:#252525}',
+              '#pilot-boot-hint button{background:#ffffff;border-color:#cfcfcf;color:#222222}}'
             ].join('');
             document.head.appendChild(style);
           }
@@ -66,24 +70,34 @@
           box.id = 'pilot-boot-hint';
           box.setAttribute('role', 'alert');
           var title = document.createElement('h1');
-          title.textContent = '界面没有加载出来';
+          title.textContent = '界面未能完整加载';
           var reason = document.createElement('p');
           reason.textContent = missing
-            ? '缺少前端文件 ' + missing + '，页面脚本没有执行。通常是更新代码后没有重新构建前端。'
-            : '前端脚本没有启动。通常是更新代码后没有重新构建前端。';
+            ? '未能加载界面脚本 ' + missing + '，可能是本地服务正在重启或资源已更新。'
+            : '界面脚本尚未启动，可能是本地服务正在重启或浏览器缓存已过期。';
+          var reload = document.createElement('button');
+          reload.type = 'button';
+          reload.textContent = '重新加载页面';
+          reload.addEventListener('click', function () {
+            try { sessionStorage.removeItem(KEY); } catch (e) {}
+            location.reload();
+          });
+          var dev = document.createElement('details');
+          var summary = document.createElement('summary');
+          summary.textContent = '开发者排查说明';
           var steps = document.createElement('p');
-          steps.textContent = '在电脑上执行下面的命令，然后刷新这个页面：';
+          steps.textContent = '若在源码开发模式运行，请先重新构建前端资源再刷新：';
           var command = document.createElement('p');
           var code = document.createElement('code');
-          code.textContent = 'cd pilot-web/frontend && npm run build';
+          code.textContent = 'npm --prefix pilot-web/frontend run build';
           command.appendChild(code);
-          var action = document.createElement('p');
-          action.textContent = '也可以直接重新启动 Pilot：start.cmd / start.sh 会自动构建前端。';
+          dev.appendChild(summary);
+          dev.appendChild(steps);
+          dev.appendChild(command);
           box.appendChild(title);
           box.appendChild(reason);
-          box.appendChild(steps);
-          box.appendChild(command);
-          box.appendChild(action);
+          box.appendChild(reload);
+          box.appendChild(dev);
           root.textContent = '';
           root.appendChild(box);
         }

@@ -97,6 +97,7 @@ const ACCENTS = [
 function AppearanceSettings() {
   const themeMode = useStore(state => state.ui.themeMode);
   const accent = useStore(state => state.ui.accent);
+  const showTurnStats = useStore(state => Boolean(state.ui.showTurnStats));
   return <>
     <section className="settings-group settings-row">
       <div><h3>主题</h3><p>跟随系统时，Pilot 会随系统切换浅色与深色。</p></div>
@@ -112,6 +113,14 @@ function AppearanceSettings() {
           onClick={() => useStore.getState().setAccent(item.name)} />)}
         <p aria-live="polite">当前为 {ACCENTS.find(item => item.name === accent)?.label || '天蓝'}</p>
       </div>
+    </section>
+    <section className="settings-group settings-row">
+      <div><h3>每轮用量显示</h3><p>简洁模式下默认淡化每轮耗时与缓存条，悬停或展开时清晰呈现。</p></div>
+      <SegmentedControl id="turn-stats-options" label="每轮用量显示" value={showTurnStats ? 'always' : 'quiet'}
+        onChange={value => useStore.getState().setShowTurnStats(value === 'always')}>
+        <SegmentedControlItem value="quiet" label="简洁" />
+        <SegmentedControlItem value="always" label="始终高亮" />
+      </SegmentedControl>
     </section>
   </>;
 }

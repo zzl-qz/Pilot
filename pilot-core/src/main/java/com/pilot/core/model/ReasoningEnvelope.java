@@ -20,6 +20,7 @@ import tools.jackson.databind.json.JsonMapper;
 public final class ReasoningEnvelope {
     static final String ANTHROPIC_BLOCKS_PREFIX = "\u001e[pilot:anthropic-blocks]";
     static final String OPENAI_REASONING_PREFIX = "\u001e[pilot:openai-reasoning]";
+    static final String GEMINI_THOUGHT_PREFIX = "\u001e[pilot:gemini-thought]";
 
     private ReasoningEnvelope() {
     }
@@ -35,7 +36,55 @@ public final class ReasoningEnvelope {
         if (stored.startsWith(OPENAI_REASONING_PREFIX)) {
             return extractJsonText(stored.substring(OPENAI_REASONING_PREFIX.length()), true);
         }
+        if (stored.startsWith(GEMINI_THOUGHT_PREFIX)) {
+            return extractGeminiText(stored.substring(GEMINI_THOUGHT_PREFIX.length()));
+        }
         return stored;
+    }
+
+    /** 将 Gemini 思考文本与 functionCall 的 thoughtSignature 映射编码到单字符串字段中，供多轮无损回放。 */
+    public static String encodeGeminiThought(ObjectMapper mapper, String thinking, Map<String, String> signatures) {
+        String cleanThinking = thinking == null ? "" : thinking;
+        if (signatures == null || signatures.isEmpty()) {
+            return cleanThinking;
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("thinking", cleanThinking);
+        payload.put("signatures", signatures);
+        return GEMINI_THOUGHT_PREFIX + mapper.writeValueAsString(payload);
+    }
+
+    /** 提取保存的 Gemini functionCall thoughtSignature（callId -> signature）；非 Gemini 信封返回空映射。 */
+    public static Map<String, String> decodeGeminiSignatures(ObjectMapper mapper, String stored) {
+        if (stored == null || !stored.startsWith(GEMINI_THOUGHT_PREFIX)) {
+            return Map.of();
+        }
+        try {
+            JsonNode root = mapper.readTree(stored.substring(GEMINI_THOUGHT_PREFIX.length()));
+            JsonNode sigs = root == null ? null : root.get("signatures");
+            if (sigs == null || !sigs.isObject()) {
+                return Map.of();
+            }
+            Map<String, String> out = new LinkedHashMap<>();
+            sigs.properties().forEach(entry -> {
+                String value = ModelHttp.text(entry.getValue());
+                if (!entry.getKey().isBlank() && !value.isBlank()) {
+                    out.put(entry.getKey(), value);
+                }
+            });
+            return Map.copyOf(out);
+        } catch (RuntimeException ignored) {
+            return Map.of();
+        }
+    }
+
+    private static String extractGeminiText(String rawJson) {
+        try {
+            JsonNode root = new JsonMapper().readTree(rawJson);
+            return root == null ? "" : ModelHttp.text(root.get("thinking"));
+        } catch (RuntimeException ignored) {
+            return "";
+        }
     }
 
     /** 将 Anthropic 响应中的 thinking / redacted_thinking 块列表编码到单字符串字段中。 */

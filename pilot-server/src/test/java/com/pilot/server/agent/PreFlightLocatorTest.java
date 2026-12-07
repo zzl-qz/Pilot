@@ -163,4 +163,16 @@ class PreFlightLocatorTest {
         assertFalse(result.candidatePaths().contains("src/test/java/demo/RunCommandNoiseTest.java"),
             "CLI/构建/质量门禁命令字面量不应污染候选列表: " + result.candidates());
     }
+
+    @Test
+    void ignoresBinaryArtifactsAndFrameworkStopWordsInAnchors() throws Exception {
+        Files.createDirectories(workspace.resolve("scripts"));
+        Files.writeString(workspace.resolve("scripts/smoke.mjs"),
+            "// pilot-server-0.0.1-SNAPSHOT.jar and TypeScript Playwright check\n");
+        PreFlightLocator locator = new PreFlightLocator(false, 300, 500, 6);
+        PreFlightLocator.Result result = locator.locate(workspace, new PathValidator(workspace),
+            "排查 pilot-server-0.0.1-SNAPSHOT.jar 启动时 TypeScript 与 Playwright 报错", Set.of());
+        assertFalse(result.candidatePaths().contains("scripts/smoke.mjs"),
+            "jar 构建产物和通用框架名不应把无关脚本推入候选: " + result.candidates());
+    }
 }

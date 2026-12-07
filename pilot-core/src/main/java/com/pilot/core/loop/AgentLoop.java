@@ -209,6 +209,7 @@ public final class AgentLoop {
     /** 收尾门：有了目标之后在 run/resume 里创建，一次运行一个。 */
     private CompletionGate completionGate;
     private boolean readOnlySession;
+    private boolean selfReviewEnabled = true;
     private final List<String> touchedPaths = new ArrayList<>();
     private int emptyBrowserSnapshots;
     private int idleDedupRounds;
@@ -488,7 +489,8 @@ public final class AgentLoop {
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
         List<Message> messages = seed(history);
-        this.completionGate = new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession);
+        this.completionGate =
+            new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
             imagePositions == null ? List.of() : imagePositions));
@@ -498,6 +500,12 @@ public final class AgentLoop {
     /** 显式只读会话（如 mode="plan" 或 review）：收尾门直接放行无改动结果，不依赖 GoalIntent 动词推断。 */
     public AgentLoop withReadOnlySession(boolean readOnlySession) {
         this.readOnlySession = readOnlySession;
+        return this;
+    }
+
+    /** 是否在收尾前强制追加一轮模型自审；关闭后通过验证的改动可直接交付，避免撤回流式草稿重跑。 */
+    public AgentLoop withSelfReview(boolean selfReviewEnabled) {
+        this.selfReviewEnabled = selfReviewEnabled;
         return this;
     }
 
@@ -524,7 +532,8 @@ public final class AgentLoop {
         List<Message> messages = seed(history);
         RequestBudget.closeDanglingToolCalls(messages);
         Checks.isTrue(messages.size() > 1, () -> new IllegalArgumentException("history is empty, nothing to resume"));
-        this.completionGate = new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession);
+        this.completionGate =
+            new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         this.completionGate.restoreFrom(history);
         return loop(messages, events, checkpoint);
@@ -1867,7 +1876,7 @@ public final class AgentLoop {
     int admissionLimit() {
         long wire = client.capacity().inputBudget();
         long local = (long)(contextLimit() * 0.80);
-        return (int)Math.max(1, Math.min(Integer.MAX_VALUE, Math.min(local, wire)));
+        return (int)Math.clamp(local, 1, Math.min(Integer.MAX_VALUE, wire));
     }
 
     private int contextLimit() {

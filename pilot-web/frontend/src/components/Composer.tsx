@@ -568,6 +568,17 @@ export function Composer() {
         {pendingFiles > 0 && <div className="attachment-status" role="status">
           正在读取 {pendingFiles} 个附件…
         </div>}
+        {executionMode === 'plan' && (
+          <div className="composer-plan-banner" role="status">
+            <span className="composer-plan-banner-text">只读规划模式 · 仅分析排查与拟定方案，不修改文件</span>
+            <Button size="sm" variant="ghost" label="切回执行"
+              onClick={() => {
+                useStore.getState().setUi({ executionMode: 'act' });
+                useStore.getState().showNotice('已切换为执行模式（Shift+Tab）');
+                inputRef.current?.focus();
+              }} />
+          </div>
+        )}
         <div id="input-flow" className="input-flow" contentEditable={!submitting}
           role="textbox" aria-label="消息输入框" aria-multiline="true" aria-busy={pendingFiles > 0 || submitting}
           aria-readonly={submitting || undefined} tabIndex={0} aria-autocomplete="list"
@@ -609,14 +620,34 @@ export function Composer() {
               </span>
             </div>
             <div className="perm-picker">
-              <Button id="perm-chip" ref={permTriggerRef} className="composer-choice" size="sm" variant="ghost"
-                label={permissionLabel(permissionMode)} icon={<Icon name="shield" />}
+              <Button id="perm-chip" ref={permTriggerRef}
+                className={`composer-choice${executionMode === 'plan' ? ' composer-mode-pill is-plan' : ''}`}
+                size="sm" variant="ghost"
+                label={executionMode === 'plan' ? '规划' : permissionLabel(permissionMode)} icon={<Icon name="shield" />}
                 aria-haspopup="menu" aria-expanded={permOpen} aria-controls={permOpen ? 'perm-menu' : undefined}
                 onKeyDown={movePermissionFocus} onClick={() => toggleToolbarPanel('perm')} />
               {permOpen && (
-                <div id="perm-menu" ref={permMenuRef} className="composer-permissions composer-flyout" role="menu" aria-label="权限档位"
+                <div id="perm-menu" ref={permMenuRef} className="composer-permissions composer-flyout" role="menu" aria-label="执行模式与权限档位"
                   onKeyDown={movePermissionFocus}>
-                  <p className="composer-popover-label" aria-hidden="true">权限</p>
+                  <p className="composer-popover-label" aria-hidden="true">执行模式 (Shift+Tab)</p>
+                  {([
+                    { mode: 'act' as const, label: '执行模式', hint: '按下方权限档位修改文件与运行命令' },
+                    { mode: 'plan' as const, label: '只读规划', hint: '仅分析排查与拟定方案，不修改文件' }
+                  ]).map(item => (
+                    <Button key={item.mode} className="composer-permission-option" variant="ghost" width="100%"
+                      label={item.label + ' · ' + item.hint} role="menuitemradio" tabIndex={-1}
+                      aria-checked={executionMode === item.mode} onClick={() => {
+                        useStore.getState().setUi({ executionMode: item.mode });
+                        setToolbarPanel(null);
+                        permTriggerRef.current?.focus({ preventScroll: true });
+                      }}>
+                      <span className="composer-permission-content">
+                        <span className="composer-permission-text"><strong>{item.label}</strong><span>{item.hint}</span></span>
+                        {executionMode === item.mode && <Icon name="check" />}
+                      </span>
+                    </Button>
+                  ))}
+                  <p className="composer-popover-label composer-popover-section" aria-hidden="true">权限档位</p>
                   {PERMISSION_MODES.map(item => (
                     <Button key={item.mode} className="composer-permission-option" variant="ghost" width="100%"
                       label={item.label + ' · ' + item.hint} role="menuitemradio" tabIndex={-1}

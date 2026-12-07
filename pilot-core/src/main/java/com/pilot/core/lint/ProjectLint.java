@@ -148,7 +148,19 @@ public record ProjectLint(Status status, String command, String source, int time
         if (!command.contains("{files}")) {
             return command;
         }
-        return command.replace("{files}", joinSafe(relativeFiles)).replaceAll("\\s+", " ").strip();
+        String joined = joinSafe(relativeFiles);
+        String template = command;
+        // 避免把 `eslint .` / `biome check .` 展开成 `eslint . src/a.ts` 从而在每次编辑后扫描整个仓库。
+        if (!joined.isBlank() && isScopedFileLinter(template)) {
+            template = template.replaceFirst("\\s+\\.\\s+\\{files\\}$", " {files}");
+        }
+        return template.replace("{files}", joined).replaceAll("\\s+", " ").strip();
+    }
+
+    private static boolean isScopedFileLinter(String cmd) {
+        String lower = cmd.strip().toLowerCase(Locale.ROOT);
+        return lower.startsWith("eslint ") || lower.startsWith("biome ") || lower.startsWith("ruff ")
+            || lower.startsWith("oxlint ") || lower.startsWith("stylelint ") || lower.startsWith("prettier ");
     }
 
     private static String joinSafe(List<String> relativeFiles) {

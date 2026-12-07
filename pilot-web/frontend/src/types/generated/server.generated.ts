@@ -1062,6 +1062,7 @@ export interface SessionFilesControllerFileResponse {
   kind: string;
   mimeType: string;
   structured: unknown;
+  sha256: string;
 }
 
 /** SessionFilesController.java / FlatResponse */

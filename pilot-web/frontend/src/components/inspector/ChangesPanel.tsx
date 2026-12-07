@@ -4,13 +4,34 @@ import type { GitBranchReport, GitCommitLogReport, GitStashReport } from '../../
 import { reviewQuote } from '../../lib/interaction.js';
 import { errorInfo } from '../../lib/errors.js';
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
 import { useStore } from '../../store.js';
 import { api } from '../../api.js';
 import { ReviewActions } from '../ReviewActions.jsx';
 import { hasDiffTruncation, normalizePath, parseDiff } from '../../lib/diff.js';
 import { sortChangeFiles, splitPath, statusKind, sumChangeLines } from '../../lib/changes.js';
 import { buildSplitDiffRows, buildWordDiffMap, extractHunkPatch, type WordSegment } from '../../lib/word-diff.js';
-import { safeLocalStorage } from '../../lib/safe-storage.js';
+import { detectCodeLanguage, mergeTokensWithWordDiff, tokenizeCodeLines } from '../../lib/code-highlight.js';
+import { safeLocalStorage, safeSessionStorage } from '../../lib/safe-storage.js';
+import './universal-preview.css';
+
+function readReviewedSet(sessionId: string | null): Set<string> {
+  if (!sessionId) return new Set();
+  try {
+    const raw = safeSessionStorage().getItem(`pilot.reviewed:${sessionId}`);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? new Set(parsed.filter((item): item is string => typeof item === 'string')) : new Set();
+  } catch {
+    return new Set();
+  }
+}
+
+function writeReviewedSet(sessionId: string | null, set: Set<string>) {
+  if (!sessionId) return;
+  try {
+    safeSessionStorage().setItem(`pilot.reviewed:${sessionId}`, JSON.stringify([...set]));
+  } catch { /* 存储受限时忽略 */ }
+}
 
 /* ---------- 变更面板 ---------- */
 
@@ -61,6 +82,21 @@ export function ChangesPanel() {
   const [gitError, setGitError] = useState('');
   const [gitFeedback, setGitFeedback] = useState('');
   const [stashMessage, setStashMessage] = useState('');
+  const [reviewedPaths, setReviewedPaths] = useState<Set<string>>(() => readReviewedSet(sessionId));
+
+  useEffect(() => {
+    setReviewedPaths(readReviewedSet(sessionId));
+  }, [sessionId]);
+
+  const toggleReviewed = useCallback((filePath: string) => {
+    setReviewedPaths((prev) => {
+      const next = new Set(prev);
+      if (next.has(filePath)) next.delete(filePath);
+      else next.add(filePath);
+      writeReviewedSet(sessionId, next);
+      return next;
+    });
+  }, [sessionId]);
 
   /*
    * 后端 /diff 的 files 是数组、没有顶层 totals：增删行要从每个文件累加，
@@ -317,6 +353,7 @@ export function ChangesPanel() {
       key={file.path}
       file={file}
       active={view === file.path}
+      reviewed={reviewedPaths.has(file.path)}
       untracked={isUntracked || undefined}
       selectable={canCommit}
       selected={selectedSet.has(file.path)}
@@ -329,6 +366,8 @@ export function ChangesPanel() {
       onUndo={() => (isUntracked ? restoreOne(file.path) : discardOne(file.path))}
     />
   );
+
+  const reviewedCount = useMemo(() => files.filter((file) => reviewedPaths.has(file.path)).length, [files, reviewedPaths]);
 
   // 还没开始任务时没有会话，也就没有工作区可读；给一句明确的话，别显示「没有改动」
   if (!sessionId) {
@@ -346,7 +385,9 @@ export function ChangesPanel() {
           <option value="run" disabled={isGit && !lastRunId}>最近一轮改动</option>
           {scope === 'selected' && <option value="selected">所选轮次改动</option>}
         </select></label>
-        <button type="button" className="btn" aria-pressed={expanded} onClick={() => useStore.getState().setUi({ reviewExpanded: !expanded })}>{expanded ? '退出全屏审阅' : '全屏审阅'}</button>
+        <Button size="sm" variant={expanded ? 'secondary' : 'ghost'} aria-pressed={expanded}
+          label={expanded ? '退出全屏审阅' : '全屏审阅'}
+          onClick={() => useStore.getState().setUi({ reviewExpanded: !expanded })} />
       </div>
       {!scoped && <p className="review-scope-note">包含你和其他任务的未提交改动。</p>}
       {scoped && runReport && !runReport.snapshot && files.length > 0 && <p className="review-scope-note">
@@ -364,6 +405,11 @@ export function ChangesPanel() {
             <>
               <span id="changes-totals" className="changes-totals">
                 <span className="changes-count">{files.length} 个文件</span>
+                {reviewedCount > 0 && (
+                  <span className="changes-reviewed-progress" title="当前会话已标记审阅的改动文件">
+                    已审阅 {reviewedCount}/{files.length}
+                  </span>
+                )}
                 {tracked.length > 0 && (totals.known ? (
                   <span className="changes-line-counts" title="已跟踪文件的增删行数"><span className="add">+{totals.added}</span><span className="del">−{totals.removed}</span></span>
                 ) : (
@@ -416,13 +462,13 @@ export function ChangesPanel() {
             }, '已保存本地暂存（stash）');
           }}>
             <input aria-label="stash 说明" placeholder="可选：输入 stash 说明" value={stashMessage} onChange={event => setStashMessage(event.target.value)} disabled={gitBusy || running} />
-            <button type="submit" className="btn btn-xs" disabled={gitBusy || running}>保存 stash</button>
+            <Button type="submit" size="sm" variant="ghost" label="保存 stash" isDisabled={gitBusy || running} />
           </form>
           {stashes && !stashes.stashes.length && <p className="git-history-empty">暂无本地暂存（stash）。</p>}
           {(stashes?.stashes || []).map(stash => <div key={stash.reference} className="git-history-item git-tools-stash-row">
             <code className="git-history-hash">{stash.reference}</code>
             <span className="git-history-subject" title={stash.message}>{stash.message}</span>
-            <button type="button" className="btn btn-xs" disabled={gitBusy || running} onClick={() => void runGitAction(() => api.gitStashPop(sessionId, stash.reference), `已弹出 ${stash.reference}`)}>弹出</button>
+            <Button size="sm" variant="ghost" label="弹出" isDisabled={gitBusy || running} onClick={() => void runGitAction(() => api.gitStashPop(sessionId, stash.reference), `已弹出 ${stash.reference}`)} />
           </div>)}
         </div>
       </details>}
@@ -435,11 +481,9 @@ export function ChangesPanel() {
           <div className="git-commit-head">
             <span>已选 {selectedPaths.length} / {files.length} 个文件</span>
             <div className="git-commit-select-actions">
-              <button type="button" className="btn btn-xs" disabled={committing} onClick={() => { setSelectionTouched(true); setSelectedPaths(allPaths); }}>全选</button>
-              <button type="button" className="btn btn-xs" disabled={committing} onClick={() => { setSelectionTouched(true); setSelectedPaths([]); }}>清空</button>
-              <button type="button" className="btn btn-xs" disabled={committing || drafting || !selectedPaths.length} onClick={() => void generateDraft()}>
-                {drafting ? '生成中…' : '生成草稿'}
-              </button>
+              <Button size="sm" variant="ghost" label="全选" isDisabled={committing} onClick={() => { setSelectionTouched(true); setSelectedPaths(allPaths); }} />
+              <Button size="sm" variant="ghost" label="清空" isDisabled={committing} onClick={() => { setSelectionTouched(true); setSelectedPaths([]); }} />
+              <Button size="sm" variant="ghost" label={drafting ? '生成中…' : '生成草稿'} isDisabled={committing || drafting || !selectedPaths.length} onClick={() => void generateDraft()} />
             </div>
           </div>
           <textarea
@@ -463,14 +507,14 @@ export function ChangesPanel() {
                 {commitFeedback.text}
               </span>
             )}
-            <button
-              type="button"
-              className="btn btn-primary"
-              disabled={committing || !selectedPaths.length || !commitMessage.trim()}
+            <Button
+              size="sm"
+              variant="primary"
+              label={committing ? '提交中…' : `提交选中 (${selectedPaths.length})`}
+              isLoading={committing}
+              isDisabled={committing || !selectedPaths.length || !commitMessage.trim()}
               onClick={() => void submitCommit()}
-            >
-              {committing ? '提交中…' : `提交选中 (${selectedPaths.length})`}
-            </button>
+            />
           </div>
         </div>
       )}
@@ -545,6 +589,8 @@ export function ChangesPanel() {
               nextPath={viewIndex >= 0 && viewIndex < trackedPaths.length - 1 ? trackedPaths[viewIndex + 1] : null}
               index={viewIndex >= 0 ? viewIndex + 1 : 0}
               total={trackedPaths.length}
+              reviewed={reviewedPaths.has(view)}
+              onToggleReviewed={() => toggleReviewed(view)}
               canUndo={canUndo}
               busy={restoring || gitBusy}
               onUndo={() => {
@@ -559,7 +605,7 @@ export function ChangesPanel() {
         <details className="git-history-box" open={historyOpen} onToggle={(event) => setHistoryOpen(event.currentTarget.open)}>
           <summary>
             <span>近期提交{gitLog?.branch ? ` · ${gitLog.branch}` : ''}</span>
-            {historyOpen && <button type="button" className="btn btn-xs" disabled={historyLoading} onClick={(event) => { event.preventDefault(); void loadGitLog(); }}>刷新</button>}
+            {historyOpen && <Button size="sm" variant="ghost" label="刷新" isDisabled={historyLoading} onClick={(event) => { event.preventDefault(); void loadGitLog(); }} />}
           </summary>
           {historyLoading && !gitLog && <p className="git-history-empty">读取提交历史中…</p>}
           {gitLog && !gitLog.commits.length && <p className="git-history-empty">当前仓库尚无提交记录。</p>}
@@ -605,8 +651,8 @@ function lineStat(file: ChangeFile, className: string) {
   );
 }
 
-/** 变更列表的一行：可选复选框 + 状态徽标 + 文件名（目录弱化）+ 增删行，悬停露出撤销。 */
-function ChangeRow({ file, active, untracked, selectable, selected, onToggleSelect, confirming, canUndo, busy, onAskUndo, onCancelUndo, onUndo }: { file: ChangeFile; active: boolean; untracked?: boolean; selectable?: boolean; selected?: boolean; onToggleSelect?: () => void; confirming?: boolean; canUndo: boolean; busy: boolean; onAskUndo: () => void; onCancelUndo: () => void; onUndo: () => void }) {
+/** 变更列表的一行：可选复选框 + 状态徽标 + 文件名（目录弱化）+ 已审阅标 + 增删行，悬停露出撤销。 */
+function ChangeRow({ file, active, reviewed, untracked, selectable, selected, onToggleSelect, confirming, canUndo, busy, onAskUndo, onCancelUndo, onUndo }: { file: ChangeFile; active: boolean; reviewed?: boolean; untracked?: boolean; selectable?: boolean; selected?: boolean; onToggleSelect?: () => void; confirming?: boolean; canUndo: boolean; busy: boolean; onAskUndo: () => void; onCancelUndo: () => void; onUndo: () => void }) {
   const { name, dir } = splitPath(file.path);
   if (confirming && canUndo) {
     return (
@@ -619,14 +665,14 @@ function ChangeRow({ file, active, untracked, selectable, selected, onToggleSele
           <span className="change-row-dir">{untracked ? '未跟踪文件会被删除' : '放弃工作区未暂存改动（不影响已暂存内容）'}</span>
         </span>
         <span className="change-row-actions">
-          <button type="button" className="btn btn-danger" disabled={busy} onClick={onUndo}>撤销</button>
-          <button type="button" className="btn" disabled={busy} onClick={onCancelUndo}>取消</button>
+          <Button size="sm" variant="ghost" className="btn-danger" label="撤销" isDisabled={busy} onClick={onUndo} />
+          <Button size="sm" variant="ghost" label="取消" isDisabled={busy} onClick={onCancelUndo} />
         </span>
       </div>
     );
   }
   return (
-    <div className={`change-row-wrap${active ? ' is-active' : ''}`}>
+    <div className={`change-row-wrap${active ? ' is-active' : ''}${reviewed ? ' is-reviewed' : ''}`}>
       {selectable && (
         <label className="change-select-cell" title={`勾选 ${file.path} 参与提交`}>
           <input
@@ -649,6 +695,7 @@ function ChangeRow({ file, active, untracked, selectable, selected, onToggleSele
           <span className="change-row-name">{name}</span>
           {dir && <span className="change-row-dir">{dir}</span>}
         </span>
+        {reviewed && <span className="change-reviewed-mark" title="已审阅" aria-label="已审阅">✓</span>}
         {!untracked && lineStat(file, 'change-row-stat')}
       </button>
       {canUndo && <button
@@ -666,7 +713,7 @@ function ChangeRow({ file, active, untracked, selectable, selected, onToggleSele
 /** 单文件差异最多渲染这么多行：再多滚动会明显掉帧。 */
 const DIFF_LINE_LIMIT = 4000;
 
-function DiffView({ report, scoped, path, change, prevPath, nextPath, index, total, canUndo, busy, onUndo }: { report: ReviewReport | null; scoped: boolean; path: string; change?: ChangeFile; prevPath: string | null; nextPath: string | null; index: number; total: number; canUndo: boolean; busy: boolean; onUndo: () => void | Promise<boolean> }) {
+function DiffView({ report, scoped, path, change, prevPath, nextPath, index, total, reviewed, onToggleReviewed, canUndo, busy, onUndo }: { report: ReviewReport | null; scoped: boolean; path: string; change?: ChangeFile; prevPath: string | null; nextPath: string | null; index: number; total: number; reviewed: boolean; onToggleReviewed: () => void; canUndo: boolean; busy: boolean; onUndo: () => void | Promise<boolean> }) {
   const sessionId = useStore((state) => state.sessionId);
   const untracked = change?.status === '??';
   /*
@@ -729,6 +776,18 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
   const truncated = summaryTruncated || Boolean(patch?.truncated);
   const displayableLines = useMemo(() => (file?.lines || []).filter(line => line.kind !== 'meta'), [file]);
   const lines = useMemo(() => displayableLines.slice(0, DIFF_LINE_LIMIT), [displayableLines]);
+  const codeLang = useMemo(() => detectCodeLanguage(path), [path]);
+  const diffTokens = useMemo(() => {
+    if (!codeLang || lines.length > 2500) return null;
+    // 统一按代码行做状态化词法着色；hunk 头留原样，del/add/ctx 按原代码文本着色。
+    return tokenizeCodeLines(lines.map((line) => (line.kind === 'hunk' ? '' : line.text)), codeLang);
+  }, [codeLang, lines]);
+  const rawTokens = useMemo(() => {
+    if (!untracked || content == null || !codeLang) return null;
+    const rawLines = content.split(/\r\n|\r|\n/);
+    if (rawLines.length > 2500) return null;
+    return tokenizeCodeLines(rawLines, codeLang);
+  }, [untracked, content, codeLang]);
   const wordDiffMap = useMemo(() => buildWordDiffMap(lines), [lines]);
   const [diffMode, setDiffMode] = useState<'unified' | 'split'>(() => (safeLocalStorage().getItem('pilot.diffMode') === 'split' ? 'split' : 'unified'));
   const [discardingHunk, setDiscardingHunk] = useState<number | null>(null);
@@ -779,7 +838,21 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
   );
   const renderNoDiffFallback = () => {
     if (truncated || change?.note) return null;
-    if (untracked && !scoped) return <pre className="diff-raw">{content ?? '读取中…'}</pre>;
+    if (untracked && !scoped) {
+      if (rawTokens) {
+        return (
+          <pre className="diff-raw">
+            {rawTokens.map((tokens, i) => (
+              <span key={i} className="preview-source-line">
+                {tokens.map((tok, j) => tok.kind === 'plain' ? tok.text : <span key={j} className={`tok-${tok.kind}`}>{tok.text}</span>)}
+                {'\n'}
+              </span>
+            ))}
+          </pre>
+        );
+      }
+      return <pre className="diff-raw">{content ?? '读取中…'}</pre>;
+    }
     if (patchState === 'loading') return <p className="diff-empty">读取差异中…</p>;
     if (patchState === 'error') return <p className="diff-empty">读取差异失败，点右上角的刷新再试一次。</p>;
     return <p className="diff-empty">这个文件没有可显示的文本差异（可能是二进制、纯重命名或权限变更）。</p>;
@@ -803,9 +876,22 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
   };
   const renderCodeWithWords = (lineText: string, lineIndex: number, kind: string) => {
     const segments: WordSegment[] | undefined = wordDiffMap.get(lineIndex);
-    if (!segments) return lineText;
+    const tokens = diffTokens?.[lineIndex];
     const cls = kind === 'del' ? 'diff-word-del' : 'diff-word-add';
+    if (tokens) {
+      const spans = mergeTokensWithWordDiff(tokens, segments);
+      return spans.map((span, idx) => {
+        const inner = span.kind === 'plain' ? span.text : <span className={`tok-${span.kind}`}>{span.text}</span>;
+        return span.changed ? <mark key={idx} className={cls}>{inner}</mark> : <span key={idx}>{inner}</span>;
+      });
+    }
+    if (!segments) return lineText;
     return segments.map((seg, idx) => (seg.changed ? <mark key={idx} className={cls}>{seg.text}</mark> : <span key={idx}>{seg.text}</span>));
+  };
+  const openEditor = () => {
+    const state = useStore.getState();
+    state.setUi({ reviewExpanded: false, previewEdit: true });
+    void state.openPreview(path);
   };
   const close = () => useStore.getState().setUi({ changeView: '' });
   const select = (target: string | null) => {
@@ -845,29 +931,36 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
           disabled={!nextPath}
           onClick={() => select(nextPath)}
         >›</button>
+        <Button size="sm" variant={reviewed ? 'secondary' : 'ghost'} className={`change-review-toggle${reviewed ? ' is-reviewed' : ''}`}
+          aria-pressed={reviewed} label={reviewed ? '已审阅 ✓' : '标为已审阅'} onClick={onToggleReviewed} />
+        {!scoped && change?.status !== 'D' && (
+          <Button size="sm" variant="ghost" label="编辑" tooltip="在预览面板直接微调此文件" onClick={openEditor} />
+        )}
         {canUndo && (confirming ? (
           <>
             <span className="change-view-confirm">{untracked ? '删除这个未跟踪文件？' : '放弃未暂存改动？'}</span>
-            <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void Promise.resolve(onUndo()).then(ok => { if (ok) setConfirming(false); })}>确认</button>
-            <button type="button" className="btn" onClick={() => setConfirming(false)}>取消</button>
+            <Button size="sm" variant="ghost" className="btn-danger" label="确认" isDisabled={busy} onClick={() => void Promise.resolve(onUndo()).then(ok => { if (ok) setConfirming(false); })} />
+            <Button size="sm" variant="ghost" label="取消" onClick={() => setConfirming(false)} />
           </>
         ) : (
-          <button
-            type="button"
-            className="btn btn-danger change-view-undo"
-            title="撤销这个文件的改动"
-            disabled={busy}
+          <Button
+            size="sm"
+            variant="ghost"
+            className="btn-danger change-view-undo"
+            label="撤销"
+            tooltip="撤销这个文件的改动"
+            isDisabled={busy}
             onClick={() => setConfirming(true)}
-          >撤销</button>
+          />
         ))}
         <button type="button" className="icon-btn change-view-close" title="关闭差异" aria-label="关闭差异" onClick={close}>×</button>
       </div>
       <p className="review-line-hint">点击行号选择，Shift + 点击选择多行，再添加审阅意见。</p>
       {selection && <div className="review-feedback" onKeyDown={event => { if (!event.nativeEvent?.isComposing && event.keyCode !== 229 && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setSelection(null); } }}>
         <label>对选中代码的意见<textarea aria-label="审阅意见" value={feedback} onChange={event => setFeedback(event.target.value)} placeholder="描述需要调整的地方" rows={2} /></label>
-        <button type="button" className="btn" onClick={addFeedback}>引用到输入框</button>
-        <button type="button" className="btn btn-primary" onClick={sendFeedbackNow}>直接发送修改</button>
-        <button type="button" className="btn" onClick={() => { setSelection(null); setFeedback(''); }}>取消选择</button>
+        <Button size="sm" variant="ghost" label="引用到输入框" onClick={addFeedback} />
+        <Button size="sm" variant="primary" label="直接发送修改" onClick={sendFeedbackNow} />
+        <Button size="sm" variant="ghost" label="取消选择" onClick={() => { setSelection(null); setFeedback(''); }} />
       </div>}
       <div id="change-diff" className={`change-diff${diffMode === 'split' ? ' is-split' : ''}`}>
         {change?.note && <p className="diff-empty">{change.note}</p>}

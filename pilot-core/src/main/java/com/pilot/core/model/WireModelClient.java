@@ -3,11 +3,14 @@ package com.pilot.core.model;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.function.Consumer;
 
+import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.kit.provider.GeminiGenerateContentAdapter;
@@ -19,6 +22,7 @@ import com.pilot.kit.provider.WireRequest;
 import com.pilot.kit.provider.WireResponse;
 
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.json.JsonMapper;
 
 /**
  * 将 {@link WireClient} + {@link WireAdapter} 桥接为 {@link ModelClient}（P3 生产接入）：
@@ -28,14 +32,25 @@ public final class WireModelClient implements ModelClient {
     private static final Duration DEFAULT_TIMEOUT = Duration.ofSeconds(90);
 
     private final WireClient wireClient;
+    private final ObjectMapper mapper;
     private final String model;
     private final Duration requestTimeout;
     private volatile Duration idleTimeout;
     private volatile ModelProfile profile;
     private volatile ModelCapacity capacityOverride;
+    private volatile String thinkingMode = "";
+    private volatile int thinkingBudgetTokens;
+    private volatile String reasoningEffort = "";
+    private volatile boolean thinkingParametersDisabled;
 
     public WireModelClient(WireClient wireClient, String model, Duration requestTimeout, ModelProfile profile) {
+        this(wireClient, JsonMapper.builder().build(), model, requestTimeout, profile);
+    }
+
+    public WireModelClient(WireClient wireClient, ObjectMapper mapper, String model, Duration requestTimeout,
+        ModelProfile profile) {
         this.wireClient = Objects.requireNonNull(wireClient, "wireClient must not be null");
+        this.mapper = mapper == null ? JsonMapper.builder().build() : mapper;
         this.model = Objects.requireNonNull(model, "model must not be null");
         this.requestTimeout = requestTimeout == null ? DEFAULT_TIMEOUT : requestTimeout;
         this.idleTimeout = this.requestTimeout;
@@ -47,7 +62,7 @@ public final class WireModelClient implements ModelClient {
         String model, Duration timeout) {
         WireAdapter adapter = new GeminiGenerateContentAdapter(mapper, endpoint, apiKey);
         WireClient wire = new WireClient(httpClient, adapter, List.of());
-        return new WireModelClient(wire, model, timeout, ModelProfile.generic());
+        return new WireModelClient(wire, mapper, model, timeout, ModelProfile.generic());
     }
 
     public static WireModelClient of(HttpClient httpClient, WireAdapter adapter, List<WireMiddleware> middlewares,
@@ -70,6 +85,26 @@ public final class WireModelClient implements ModelClient {
     public WireModelClient withCapacity(ModelCapacity value) {
         this.capacityOverride = value;
         return this;
+    }
+
+    public WireModelClient withThinking(String mode, int budgetTokens, String effort) {
+        this.thinkingMode = mode == null ? "" : mode.strip().toLowerCase(Locale.ROOT);
+        this.thinkingBudgetTokens = Math.max(0, budgetTokens);
+        this.reasoningEffort = effort == null ? "" : effort.strip().toLowerCase(Locale.ROOT);
+        return this;
+    }
+
+    @Override
+    public synchronized boolean disableRejectedCache(Throwable failure) {
+        if (thinkingParametersDisabled || !ModelHttp.isRejectedCache400(failure)) {
+            return false;
+        }
+        String message = failure.getMessage().toLowerCase(Locale.ROOT);
+        if (message.contains("thinking") || message.contains("includethoughts") || message.contains("thinkingbudget")) {
+            thinkingParametersDisabled = true;
+            return true;
+        }
+        return false;
     }
 
     @Override
@@ -105,27 +140,71 @@ public final class WireModelClient implements ModelClient {
 
     private WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
         List<WireRequest.WireMessage> wireMessages =
-            messages == null ? List.of() : messages.stream().map(WireModelClient::toWireMessage).toList();
+            messages == null ? List.of() : messages.stream().map(this::toWireMessage).toList();
         List<WireRequest.WireTool> wireTools = tools == null ? List.of()
             : tools.stream().map(t -> new WireRequest.WireTool(t.name(), t.description(), t.parameters())).toList();
-        return new WireRequest(model, wireMessages, wireTools, requestTimeout, idleTimeout, Map.of());
+        Map<String, Object> attrs = new LinkedHashMap<>();
+        attrs.put("maxOutputTokens", capacity().outputTokens());
+        if (thinkingParametersDisabled) {
+            attrs.put("thinkingMode", "off");
+        } else {
+            if (!thinkingMode.isBlank()) {
+                attrs.put("thinkingMode", thinkingMode);
+            }
+            if (thinkingBudgetTokens > 0) {
+                attrs.put("thinkingBudgetTokens", thinkingBudgetTokens);
+            }
+            if (!reasoningEffort.isBlank()) {
+                attrs.put("reasoningEffort", reasoningEffort);
+            }
+        }
+        return new WireRequest(model, wireMessages, wireTools, requestTimeout, idleTimeout, attrs);
     }
 
-    private static WireRequest.WireMessage toWireMessage(Message msg) {
-        List<WireRequest.WireToolCall> calls = msg.toolCalls() == null ? List.of() : msg.toolCalls().stream()
-            .map(tc -> new WireRequest.WireToolCall(tc.callId(), tc.name(), tc.args())).toList();
-        return new WireRequest.WireMessage(msg.role(), msg.content(), calls, msg.toolCallId(), msg.reasoningContent());
+    private WireRequest.WireMessage toWireMessage(Message msg) {
+        Map<String, String> signatures = ReasoningEnvelope.decodeGeminiSignatures(mapper, msg.reasoningContent());
+        List<WireRequest.WireToolCall> calls = msg.toolCalls() == null ? List.of()
+            : msg.toolCalls().stream().map(tc -> new WireRequest.WireToolCall(tc.callId(), tc.name(), tc.args(),
+                signatures.getOrDefault(tc.callId(), ""))).toList();
+        StringBuilder content = new StringBuilder(msg.content() == null ? "" : msg.content());
+        List<WireRequest.WireAttachment> attachments = new java.util.ArrayList<>();
+        if (msg.attachments() != null) {
+            for (Attachment att : msg.attachments()) {
+                if (att == null || !att.image()) {
+                    continue;
+                }
+                ModelHttp.ContentPart part = ModelHttp.imagePart(att);
+                if (part instanceof ModelHttp.ImagePart img) {
+                    attachments.add(new WireRequest.WireAttachment(img.mimeType(), img.base64(), att.name()));
+                } else if (part instanceof ModelHttp.TextPart fallback && !fallback.text().isBlank()) {
+                    if (!content.isEmpty()) {
+                        content.append('\n');
+                    }
+                    content.append(fallback.text());
+                }
+            }
+        }
+        return new WireRequest.WireMessage(msg.role(), content.toString(), calls, msg.toolCallId(),
+            ReasoningEnvelope.displayText(msg.reasoningContent()), attachments);
     }
 
-    private static ModelResponse toModelResponse(WireResponse res) {
+    private ModelResponse toModelResponse(WireResponse res) {
         List<ToolCall> calls =
             res.toolCalls().stream().map(tc -> new ToolCall(tc.callId(), tc.name(), tc.args())).toList();
+        Map<String, String> signatures = new LinkedHashMap<>();
+        for (WireRequest.WireToolCall tc : res.toolCalls()) {
+            if (tc.callId() != null && !tc.callId().isBlank() && tc.thoughtSignature() != null
+                && !tc.thoughtSignature().isBlank()) {
+                signatures.put(tc.callId(), tc.thoughtSignature());
+            }
+        }
         WireResponse.WireUsage wu = res.usage();
         ModelUsage usage = wu != null && wu.reported() ? new ModelUsage(wu.inputTokens(), wu.outputTokens(), 0L,
             wu.cachedInputTokens(), 0L, true, wu.cachedInputTokens() > 0, false) : ModelUsage.unknown();
         ModelResponse.FinishReason finish = !calls.isEmpty() ? ModelResponse.FinishReason.TOOL_CALLS
             : ModelResponse.FinishReason.fromWire(res.finishReason());
-        return new ModelResponse(res.content(), calls, usage, finish, res.reasoning());
+        String reasoning = ReasoningEnvelope.encodeGeminiThought(mapper, res.reasoning(), signatures);
+        return new ModelResponse(res.content(), calls, usage, finish, reasoning);
     }
 
     private static ModelClientException translateFailure(RuntimeException error) {

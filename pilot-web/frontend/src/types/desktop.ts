@@ -77,6 +77,8 @@ export interface DesktopBridge {
   onDesktopPreferenceAction(callback: (action: string) => void): () => void;
   onMobileConnection(callback: () => void): () => void;
   openMobileConnection(): Promise<DesktopAction>;
+  windowChrome?: { platform: string; integratedTitleBar: boolean };
+  syncTheme?(themeMode: string): Promise<{ ok: boolean; themeMode?: string; dark?: boolean }>;
   ensureTab(sessionId: string | null): Promise<DesktopBrowserState>;
   navigate(url: string): Promise<DesktopAction>;
   back(): Promise<DesktopAction>; forward(): Promise<DesktopAction>; reload(): Promise<DesktopAction>; stop(): Promise<DesktopAction>;

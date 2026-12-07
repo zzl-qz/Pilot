@@ -37,6 +37,10 @@ class AgentPropertiesTest {
         assertEquals(400_000, properties.contextMaxChars());
         assertTrue(properties.completionChecksEnabled(), "收尾门默认开启");
         assertTrue(properties.preflightLocalizationEnabledValue(), "Pre-flight 预定位默认开启");
+        assertFalse(properties.selfReviewEnabledValue(), "无条件收尾自审默认关闭，避免撤回流式草稿");
+        assertFalse(properties.independentReviewEnabledValue(), "同步阻塞独立代码审查默认关闭");
+        assertFalse(properties.shallowLintEnabledValue(), "启发式裸数字/ReuseScan 浅检查默认关闭");
+        assertFalse(properties.lintGate().shallowChecksEnabled(), "生产 LintGate 默认不启用浅检查");
     }
 
     @Test

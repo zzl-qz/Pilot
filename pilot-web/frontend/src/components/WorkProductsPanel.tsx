@@ -2,6 +2,7 @@ import type * as S from '../types/server.js';
 import { errorInfo } from '../lib/errors.js';
 import { verificationNeedsAttention, verificationStatusDetail, verificationStatusLabel, verificationStatusTone, reverifyPrompt, shortFingerprint } from '../lib/verification/products.js';
 import { useEffect, useRef, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { MarkdownBody } from './MarkdownBody.jsx';
@@ -62,10 +63,10 @@ function SessionProducts({ session }: { session: string }) {
   const draft = selected?.kind === 'draft' ? drafts.find(item => item.id === selected.id) : null;
   return <section ref={panel} className="work-products" aria-label="任务成果">
     <div className="work-toolbar">
-      {selected ? <button className="btn" onClick={() => setSelected(null)}>返回成果列表</button> : <span>{products.length} 份成果 · {drafts.filter(d => d.status === 'PENDING').length} 项待审核</span>}
+      {selected ? <Button size="sm" variant="ghost" label="返回成果列表" onClick={() => setSelected(null)} /> : <span>{products.length} 份成果 · {drafts.filter(d => d.status === 'PENDING').length} 项待审核</span>}
       <a className="btn" href={`/api/sessions/${encodeURIComponent(session)}/completion/markdown`} target="_blank" rel="noreferrer">完成凭证</a>
       <a className="btn" href={`/api/sessions/${encodeURIComponent(session)}/capsule`} target="_blank" rel="noreferrer" download={`capsule-${session}.json`}>导出胶囊</a>
-      <button className="btn" onClick={refresh} disabled={loading} aria-label="刷新成果">刷新</button>
+      <Button size="sm" variant="ghost" label="刷新成果" isDisabled={loading} onClick={refresh}>刷新</Button>
     </div>
     {error && <p className="work-error" role="alert">加载失败：{error}。可刷新重试。</p>}
     {loading && !products.length && !drafts.length && <p role="status">正在读取成果…</p>}
@@ -118,9 +119,9 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
     <h2 tabIndex={-1}>{product.title}</h2><p>{product.summary}</p>
     <VerificationBlock verification={product.verification} />
     <div className="work-toolbar"><small>{product.filename} · {dateText(product.createdAt)}</small>
-      <button className="btn" onClick={openInWorkbench}>审阅工作区文件</button>
-      <button className="btn" onClick={download} disabled={downloading}>{downloading ? '正在下载…' : '下载文件'}</button></div>
-    {error && <div role="alert" className="work-error">{error}<button className="btn" onClick={() => setRetry(v => v + 1)}>重试预览</button></div>}
+      <Button size="sm" variant="ghost" label="审阅工作区文件" onClick={openInWorkbench} />
+      <Button size="sm" variant="secondary" label={downloading ? '正在下载…' : '下载文件'} isDisabled={downloading} onClick={download} /></div>
+    {error && <div role="alert" className="work-error">{error}<Button size="sm" variant="ghost" label="重试预览" onClick={() => setRetry(v => v + 1)} /></div>}
     {!preview && !error && <p role="status">正在读取预览…</p>}
     {preview && <><p className="work-hint">{preview.notice}{preview.truncated ? ' 预览已截断，完整内容请下载。' : ''}</p>
       <div className="work-preview">{preview.format === 'markdown' ? <MarkdownBody text={preview.text} />
@@ -143,10 +144,10 @@ function VerificationBlock({ verification }: { verification: S.WorkProductServic
     <p><VerificationBadge status={verification?.status} />{verificationStatusDetail(verification)}</p>
     {verification?.recordedAt && verification.recordedAt !== '1970-01-01T00:00:00Z' && <small>证据记录于 {dateText(verification.recordedAt)}</small>}
     {fingerprint && <small>产物指纹 {fingerprint}（与任务详情核对是否同一份）</small>}
-    {stale && <button className="btn work-reverify" onClick={() => {
+    {stale && <Button size="sm" variant="secondary" className="work-reverify" label="重新验证" onClick={() => {
       // 让会话重新跑一次验证，产生新证据；这里不重置任何状态，等新证据回来自然覆盖结论。
       void useStore.getState().submitInput(reverifyPrompt(verification?.reason));
-    }}>重新验证</button>}
+    }} />}
   </section>;
 }
 
@@ -167,14 +168,14 @@ function DraftDetail({ session, draft, onChange, onRefresh }: { session: string;
     {draft.previousContent != null && <details><summary>查看接受前的版本</summary><pre>{draft.previousContent}</pre></details>}
     {error && <p className="work-error" role="alert">{error}</p>}
     <div className="work-actions">
-      {draft.status === 'PENDING' && <button className="btn btn-primary" disabled={busy} onClick={() => decide('approve')}>接受技能</button>}
-      {['PENDING', 'CONFLICT'].includes(draft.status) && <button className="btn" disabled={busy} onClick={() => decide('reject')}>拒绝草稿</button>}
-      {draft.status === 'APPROVED' && <button className="btn" disabled={busy} onClick={() => useStore.getState().askConfirm({
+      {draft.status === 'PENDING' && <Button size="sm" variant="primary" label="接受技能" isDisabled={busy} onClick={() => decide('approve')} />}
+      {['PENDING', 'CONFLICT'].includes(draft.status) && <Button size="sm" variant="ghost" label="拒绝草稿" isDisabled={busy} onClick={() => decide('reject')} />}
+      {draft.status === 'APPROVED' && <Button size="sm" variant="ghost" label="撤回此版本" isDisabled={busy} onClick={() => useStore.getState().askConfirm({
         title: '撤回技能版本？',
         message: '已有技能将恢复为接受前的内容。如果之后另有修改，撤回会停止。',
         confirmText: '确认撤回',
         onConfirm: () => decide('revert')
-      })}>撤回此版本</button>}
+      })} />}
       {busy && <span role="status">正在保存审核结果…</span>}
     </div>
   </article>;

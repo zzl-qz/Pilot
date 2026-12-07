@@ -486,6 +486,22 @@ class LintGateTest {
         assertFalse(SuppressionScan.added("", "@SuppressWarnings(\"unchecked\")\n").isEmpty());
     }
 
+    @Test
+    void shallowChecksDisabledSkipsBuiltinMagicNumberNagAndScopesDotLinter() throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/Server.java"),
+            "public class Server { int port = 8080; String a = \"repeat-text\"; String b = \"repeat-text\"; String c = \"repeat-text\"; }\n");
+        LintGate quiet =
+            new LintGate(true, ProcessLintRunner.INSTANCE, LintGate.FailurePolicy.RETRY).withShallowChecks(false);
+        assertEquals(LintGate.LintAssessment.Kind.UNCONFIGURED, quiet.assess(root, List.of("src/Server.java")).kind(),
+            "关闭浅检查且仓库无 lint 时不应报裸数字或重复字符串");
+        assertEquals("", quiet.feedbackAfterEdit(root, List.of("src/Server.java")));
+
+        ProjectLint dotEslint = new ProjectLint(ProjectLint.Status.READY, "eslint . {files}", "package.json", 60);
+        assertEquals("eslint src/app.ts", dotEslint.render(List.of("src/app.ts")), "单文件编辑时应替换前导 '.'，避免每次编辑全仓扫描");
+        assertEquals("eslint .", dotEslint.render(List.of()));
+    }
+
     private void writeSample() throws Exception {
         Files.createDirectories(root.resolve("src"));
         Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js\"}}");

@@ -123,3 +123,19 @@ html[data-theme] .topbar .crumb-root.workbench-control {
   .workbench-workspace-heading button { min-width: 44px; }
   .workbench-worktree-form { grid-template-columns: 1fr; align-items: stretch; }
 }
+
+/* 桌面端一体式标题栏：macOS 预留左侧交通灯安全区，Windows 预留右侧原生窗口按钮安全区 */
+html[data-desktop-chrome] .app > .topbar {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+html[data-desktop-chrome] .app > .topbar :is(button, a, input, select, [role="button"], .workbench-control, .topbar-spotlight, .run-state) {
+  -webkit-app-region: no-drag;
+}
+html[data-desktop-chrome="darwin"] .app > .topbar .topbar-leading {
+  padding-left: 78px;
+}
+html[data-desktop-chrome="win32"] .app > .topbar .topbar-right,
+html[data-desktop-chrome="win32"] .app > .topbar .topbar-trailing {
+  padding-right: 140px;
+}

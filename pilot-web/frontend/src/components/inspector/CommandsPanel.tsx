@@ -1,5 +1,6 @@
 import type { CommandTask } from '../../types/store.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
 import { useStore } from '../../store.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { isCommandActive, commandStatusLabel, stripAnsi } from '../../lib/command-tasks.js';
@@ -87,10 +88,10 @@ export function CommandsPanel() {
     <div id="panel-commands" className="panel">
       <div className="panel-toolbar">
         <span id="commands-state" className="commands-state">{active.length ? `${active.length} 个命令运行中` : '没有运行中的命令'}</span>
-        <button type="button" className="btn" onClick={() => useStore.getState().loadCommandTasks()}>刷新</button>
+        <Button size="sm" variant="ghost" label="刷新" onClick={() => useStore.getState().loadCommandTasks()} />
       </div>
       <div id="commands-list" className="commands-list">
-        {tasksError && <p role="alert">{tasksError} <button type="button" className="btn" onClick={() => useStore.getState().loadCommandTasks()}>重试</button></p>}
+        {tasksError && <p role="alert">{tasksError} <Button size="sm" variant="ghost" label="重试" onClick={() => useStore.getState().loadCommandTasks()} /></p>}
         {tasks.map((task) => {
           const taskId = task.taskId || task.id;
           const running = isCommandActive(task);
@@ -126,14 +127,10 @@ export function CommandsPanel() {
           <div className="command-detail-head">
             <p id="command-title" className="command-title">{detail.command || detail.taskId}</p>
             {isCommandActive(detail) && (
-              <button
-                type="button"
-                className="btn btn-danger"
-                title="停止这个命令"
-                onClick={() => useStore.getState().stopCommand(detail)}
-              >停止</button>
+              <Button size="sm" variant="ghost" className="btn-danger" label="停止" tooltip="停止这个命令"
+                onClick={() => useStore.getState().stopCommand(detail)} />
             )}
-            <button type="button" className="btn" onClick={copyLog}>复制输出</button>
+            <Button size="sm" variant="ghost" label="复制输出" onClick={copyLog} />
           </div>
           <dl className="command-facts">
             <div><dt>状态</dt><dd>{commandStatusLabel(detail)}</dd></div>
@@ -143,13 +140,13 @@ export function CommandsPanel() {
             {detail.pid != null && <div><dt>PID</dt><dd>{detail.pid}</dd></div>}
           </dl>
           {detail.reason && <p className="command-reason">{detail.reason}</p>}
-          {logError && <p role="alert">{logError} <button type="button" className="btn" onClick={() => useStore.getState().loadCommandLog(detail)}>重试</button></p>}
+          {logError && <p role="alert">{logError} <Button size="sm" variant="ghost" label="重试" onClick={() => useStore.getState().loadCommandLog(detail)} /></p>}
           {log?.truncated && <p className="command-log-note">输出超过上限，已截断。</p>}
           <div className="command-log-head">
             <span className="command-log-note">{follow ? '自动跟随最新输出' : '已暂停跟随'}</span>
-            <button type="button" className={`btn${follow ? ' is-on' : ''}`} onClick={() => setFollow((value) => !value)}>
-              {follow ? '暂停跟随' : '跟随最新'}
-            </button>
+            <Button size="sm" variant={follow ? 'secondary' : 'ghost'} className={follow ? 'is-on' : undefined}
+              label={follow ? '暂停跟随' : '跟随最新'}
+              onClick={() => setFollow((value) => !value)} />
           </div>
           <pre
             id="command-log"

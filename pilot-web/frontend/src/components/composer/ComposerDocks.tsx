@@ -11,6 +11,7 @@ import { questionChoice, toolArgsText, toolLabel } from "../../lib/tool-meta.js"
 import { agentStatusLabel, agentStatusDotVariant, summarizeAgents } from "../../lib/agents.js";
 import { isModalBlockingShortcuts } from "../../lib/interaction.js";
 import { HANDOFF_KIND_LABELS } from "../../lib/browser-mirror.js";
+import { detectCodeLanguage, tokenizeCodeLine } from "../../lib/code-highlight.js";
 import { Icon } from "../Icon.jsx";
 
 const EMPTY_ROWS: ThreadRow[] = [];
@@ -237,16 +238,35 @@ function ApprovalCard({
         </div>
       </header>
       {formattedArgs && <pre className="approval-args" tabIndex={0} aria-label="操作参数">{formattedArgs}</pre>}
-      {previewDiff && (
-        <details className="approval-diff-preview">
-          <summary>预览改动差异{previewPath ? `（${previewPath}）` : ''}</summary>
-          <pre className="approval-diff-lines">
-            {previewDiff.split('\n').map((line, i) => (
-              <span key={i} className={`approval-diff-line ${previewDiffLineClass(line)}`}>{line}{'\n'}</span>
-            ))}
-          </pre>
-        </details>
-      )}
+      {previewDiff && (() => {
+        const diffLines = previewDiff.split('\n');
+        const diffLang = detectCodeLanguage(previewPath);
+        return (
+          <details className="approval-diff-preview" open={diffLines.length <= 40}>
+            <summary>预览改动差异{previewPath ? `（${previewPath}）` : ''}</summary>
+            <pre className="approval-diff-lines">
+              {diffLines.map((line, i) => {
+                const cls = previewDiffLineClass(line);
+                const isCode = diffLang && (cls === 'is-add' || cls === 'is-del' || cls === '');
+                const prefix = isCode && (line.startsWith('+') || line.startsWith('-') || line.startsWith(' ')) ? line[0] : '';
+                const codeBody = prefix ? line.slice(1) : line;
+                const tokens = isCode ? tokenizeCodeLine(codeBody, diffLang) : null;
+                return (
+                  <span key={i} className={`approval-diff-line ${cls}`}>
+                    {tokens ? (
+                      <>
+                        {prefix}
+                        {tokens.map((tok, j) => tok.kind === 'plain' ? tok.text : <span key={j} className={`tok-${tok.kind}`}>{tok.text}</span>)}
+                      </>
+                    ) : line}
+                    {'\n'}
+                  </span>
+                );
+              })}
+            </pre>
+          </details>
+        );
+      })()}
       {rejectOpen && (
         <form className="approval-reason-form" onSubmit={(event) => { event.preventDefault(); submitRejectWithReason(); }}>
           <input
@@ -263,52 +283,56 @@ function ApprovalCard({
       )}
       {item.error && <p className="approval-error" role="alert">{item.error}</p>}
       <div className="approval-actions">
-        {item.busy && <span role="status">正在确认审批…</span>}
-        <Button
-          label={rejectOpen ? '收起说明' : '拒绝并说明'}
-          size="sm"
-          variant="ghost"
-          isDisabled={item.busy}
-          onClick={() => setRejectOpen((open) => !open)}
-        />
-        <Button
-          label="拒绝"
-          size="sm"
-          variant="ghost"
-          isDisabled={item.busy}
-          tooltip={index === 0 ? '拒绝 (Alt+N)' : undefined}
-          aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
-          onClick={() => resolve(item.callId, false)}
-        />
-        <Button
-          label={isUnsandboxedOnce ? '允许本次出沙箱执行' : '批准'}
-          size="sm"
-          variant="primary"
-          isDisabled={item.busy}
-          tooltip={index === 0 ? '批准 (Alt+Y)' : undefined}
-          aria-keyshortcuts={index === 0 ? 'Alt+Y' : undefined}
-          onClick={() => resolve(item.callId, true)}
-        />
-        {allowSuggestion && (
+        <div className="approval-actions-primary">
+          {item.busy && <span role="status">正在确认审批…</span>}
           <Button
-            label={allowSuggestion.label}
+            label="拒绝"
             size="sm"
             variant="ghost"
             isDisabled={item.busy}
-            tooltip={`批准本次并将规则写入工作区权限白名单：${allowSuggestion.rule}`}
-            onClick={() => resolveWithRule(item.callId, allowSuggestion.rule)}
+            tooltip={index === 0 ? '拒绝 (Alt+N)' : undefined}
+            aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
+            onClick={() => resolve(item.callId, false)}
           />
-        )}
-        {isMcp && server && configHash && (
-          <Button label="批准并信任服务器" size="sm" variant="ghost" isDisabled={item.busy}
-            aria-label={`记住 ${server} 当前这条启动命令，之后再启动不再询问`}
-            onClick={() => resolveWithTrust(item.callId, true, { action: 'trust', server, configHash })} />
-        )}
-        {isMcp && server && tool && toolHash && (
-          <Button label="始终允许此工具" size="sm" variant="ghost" isDisabled={item.busy}
-            aria-label={`记住 ${server}.${tool}（以当前定义为准），之后自动放行`}
-            onClick={() => resolveWithTrust(item.callId, true, { action: 'allow-tool', server, tool, configHash, toolHash })} />
-        )}
+          <Button
+            label={isUnsandboxedOnce ? '允许本次出沙箱执行' : '批准'}
+            size="sm"
+            variant="primary"
+            isDisabled={item.busy}
+            tooltip={index === 0 ? '批准 (Alt+Y)' : undefined}
+            aria-keyshortcuts={index === 0 ? 'Alt+Y' : undefined}
+            onClick={() => resolve(item.callId, true)}
+          />
+        </div>
+        <div className="approval-actions-secondary">
+          <Button
+            label={rejectOpen ? '收起说明' : '拒绝并说明'}
+            size="sm"
+            variant="ghost"
+            isDisabled={item.busy}
+            onClick={() => setRejectOpen((open) => !open)}
+          />
+          {allowSuggestion && (
+            <Button
+              label={allowSuggestion.label}
+              size="sm"
+              variant="ghost"
+              isDisabled={item.busy}
+              tooltip={`批准本次并将规则写入工作区权限白名单：${allowSuggestion.rule}`}
+              onClick={() => resolveWithRule(item.callId, allowSuggestion.rule)}
+            />
+          )}
+          {isMcp && server && configHash && (
+            <Button label="批准并信任服务器" size="sm" variant="ghost" isDisabled={item.busy}
+              aria-label={`记住 ${server} 当前这条启动命令，之后再启动不再询问`}
+              onClick={() => resolveWithTrust(item.callId, true, { action: 'trust', server, configHash })} />
+          )}
+          {isMcp && server && tool && toolHash && (
+            <Button label="始终允许此工具" size="sm" variant="ghost" isDisabled={item.busy}
+              aria-label={`记住 ${server}.${tool}（以当前定义为准），之后自动放行`}
+              onClick={() => resolveWithTrust(item.callId, true, { action: 'allow-tool', server, tool, configHash, toolHash })} />
+          )}
+        </div>
       </div>
     </article>
   );
@@ -488,7 +512,16 @@ export function AgentDock() {
 export function ComposerChangesStrip() {
   const files = useStore((state) => state.changeReport?.files);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
+  const rows = useStore((state) => state.thread?.rows ?? EMPTY_ROWS);
   if (inspectorOpen || !files || !files.length) return null;
+  // 若消息流末尾的运行结果卡已经紧贴输入框展示同一批改动文件，则不重复叠放第二条改动列表。
+  const lastRow = rows[rows.length - 1];
+  if (lastRow?.type === 'result' && lastRow.changedFiles?.length) {
+    const shown = new Set(lastRow.changedFiles.map((item) => item.path));
+    if (files.every((file) => shown.has(file.path))) {
+      return null;
+    }
+  }
   // 这条汇总读的是工作区 git diff，行数都由补丁算出来，不存在「未知」的情况
   let added = 0;
   let removed = 0;

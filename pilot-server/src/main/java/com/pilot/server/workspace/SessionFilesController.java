@@ -2,15 +2,20 @@ package com.pilot.server.workspace;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.AtomicMoveNotSupportedException;
 import java.nio.file.FileVisitOption;
 import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.BasicFileAttributes;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -187,6 +192,88 @@ public class SessionFilesController {
         return openWorkspace(root, request.path(), request.mode());
     }
 
+    /** 轻编辑保存工作区内的文本文件：校验路径边界、拒绝二进制与 .git 内部文件，并按 SHA-256 做乐观并发冲突检测。 */
+    @PostMapping("/{id}/file/save")
+    public SaveFileResponse save(@PathVariable String id, @RequestBody SaveFileRequest request) {
+        Checks.isTrue(request != null && request.path() != null && !request.path().isBlank(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少文件路径"));
+        Checks.isTrue(request.content() != null, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少文件内容"));
+        Path root = paths(id).root();
+        workspaceService.requireSafeWorkspaceFile(root, request.path());
+        return saveWorkspace(root, request.path(), request.content(), request.expectedHash());
+    }
+
+    static SaveFileResponse saveWorkspace(Path workspace, String path, String content, String expectedHash) {
+        PathValidator paths = new PathValidator(workspace);
+        Path file = paths.resolve(path);
+        String rel = relative(paths.root(), file);
+        Checks.isTrue(!isProtectedPath(rel),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不允许编辑受保护目录中的文件"));
+        Checks.isTrue(Files.exists(file) && Files.isRegularFile(file),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "仅支持保存已存在的普通文件: " + path));
+        byte[] nextBytes = content.getBytes(StandardCharsets.UTF_8);
+        Checks.isTrue(nextBytes.length <= MAX_PREVIEW_BYTES,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "文件内容超过在线编辑大小上限（512 KB）"));
+        try {
+            long currentSize = Files.size(file);
+            Checks.isTrue(currentSize <= MAX_PREVIEW_BYTES,
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "原文件超过在线编辑大小上限（512 KB）"));
+            byte[] existingBytes = Files.readAllBytes(file);
+            Checks.isTrue(!Texts.isBinary(existingBytes),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "二进制文件不支持在线文本编辑"));
+            if (expectedHash != null && !expectedHash.isBlank()) {
+                String currentHash = sha256Hex(existingBytes);
+                if (!currentHash.equalsIgnoreCase(expectedHash.strip())) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "文件已被外部修改，请重新读取后再保存");
+                }
+            }
+            writeAtomically(file, nextBytes);
+            return new SaveFileResponse(rel, nextBytes.length, sha256Hex(nextBytes));
+        } catch (ResponseStatusException e) {
+            throw e;
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法保存文件: " + path, e);
+        }
+    }
+
+    private static boolean isProtectedPath(String relativePath) {
+        String normalized = relativePath == null ? "" : relativePath.replace('\\', '/');
+        for (String segment : normalized.split("/")) {
+            if (".git".equalsIgnoreCase(segment) || ".pilot".equalsIgnoreCase(segment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void writeAtomically(Path file, byte[] bytes) throws IOException {
+        Path parent = file.getParent();
+        if (parent == null) {
+            Files.write(file, bytes);
+            return;
+        }
+        Path tmp = Files.createTempFile(parent, ".pilot-edit-", ".tmp");
+        try {
+            Files.write(tmp, bytes);
+            try {
+                Files.move(tmp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException e) {
+                Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException e) {
+            Files.deleteIfExists(tmp);
+            throw e;
+        }
+    }
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
     static ResponseEntity<Resource> rawWorkspace(Path workspace, String path, boolean download) {
         PathValidator paths = new PathValidator(workspace);
         return UniversalFilePreviewService.rawResponse(paths.resolve(path), download);
@@ -231,21 +318,22 @@ public class SessionFilesController {
                 UniversalFilePreviewService.StructuredPreview structured =
                     UniversalFilePreviewService.parseStructured(file, meta.kind(), size);
                 return new FileResponse(path, size, false, structured != null && structured.truncated(), null,
-                    meta.kind(), meta.mimeType(), structured);
+                    meta.kind(), meta.mimeType(), structured, null);
             }
             if ("image".equals(meta.kind()) || "pdf".equals(meta.kind()) || "audio".equals(meta.kind())
                 || "video".equals(meta.kind())) {
-                return new FileResponse(path, size, false, false, null, meta.kind(), meta.mimeType(), null);
+                return new FileResponse(path, size, false, false, null, meta.kind(), meta.mimeType(), null, null);
             }
             if (size > MAX_PREVIEW_BYTES) {
-                return new FileResponse(path, size, false, true, null, "text", "text/plain", null);
+                return new FileResponse(path, size, false, true, null, "text", "text/plain", null, null);
             }
             byte[] bytes = Files.readAllBytes(file);
             if (Texts.isBinary(bytes)) {
-                return new FileResponse(path, size, true, false, null, "binary", "application/octet-stream", null);
+                return new FileResponse(path, size, true, false, null, "binary", "application/octet-stream", null,
+                    null);
             }
             return new FileResponse(path, size, false, false, new String(bytes, StandardCharsets.UTF_8), "text",
-                "text/plain", null);
+                "text/plain", null, sha256Hex(bytes));
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取文件: " + path, e);
         }
@@ -300,11 +388,17 @@ public class SessionFilesController {
     public record OpenFileRequest(String path, String mode) {
     }
 
+    public record SaveFileRequest(String path, String content, String expectedHash) {
+    }
+
+    public record SaveFileResponse(String path, long size, String sha256) {
+    }
+
     public record FileResponse(String path, long size, boolean binary, boolean truncated, String content, String kind,
-        String mimeType, UniversalFilePreviewService.StructuredPreview structured) {
+        String mimeType, UniversalFilePreviewService.StructuredPreview structured, String sha256) {
         public FileResponse(String path, long size, boolean binary, boolean truncated, String content) {
             this(path, size, binary, truncated, content, binary ? "binary" : "text",
-                binary ? "application/octet-stream" : "text/plain", null);
+                binary ? "application/octet-stream" : "text/plain", null, null);
         }
 
         public FileResponse(String path, long size, boolean binary, boolean truncated) {

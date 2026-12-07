@@ -1,19 +1,21 @@
 import { statusLetter } from './diff-format.js';
 import type { ChangeFile } from '../../types/core.js';
-import { useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { api } from '../../api.js';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Button } from '@astryxdesign/core/Button';
+import { ApiError, api } from '../../api.js';
 import { useStore } from '../../store.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
 import { writeClipboard } from '../../lib/clipboard.js';
-import { detectCodeLanguage, tokenizeCodeLine } from '../../lib/code-highlight.js';
+import { detectCodeLanguage, tokenizeCodeLines } from '../../lib/code-highlight.js';
 import { sortChangeFiles, splitPath, statusKind } from '../../lib/changes.js';
 import { errorInfo } from '../../lib/errors.js';
+import { shortcut } from '../../lib/interaction.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { StructuredDocumentView } from '../files/StructuredDocumentView.jsx';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
 
-/* ---------- 通用文件预览面板（内置跨平台 kkFileView 体验） ---------- */
+/* ---------- 通用文件预览与轻编辑面板 ---------- */
 
 const KIND_LABELS: Record<string, string> = {
   image: '图片', pdf: 'PDF', audio: '音频', video: '视频',
@@ -24,6 +26,7 @@ export function PreviewPanel() {
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
   const path = useStore((state) => state.ui.previewPath);
+  const wantEdit = useStore((state) => Boolean(state.ui.previewEdit));
   const data = useStore((state) => state._previewData);
   const loading = useStore((state) => state._previewLoading);
   const line = useStore((state) => state._previewLine);
@@ -31,6 +34,11 @@ export function PreviewPanel() {
   const report = useStore((state) => state.changeReport);
   const [wrap, setWrap] = useState(false);
   const [opening, setOpening] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  const [conflict, setConflict] = useState(false);
 
   const changed = useMemo(() => sortChangeFiles<ChangeFile>(Array.isArray(report?.files) ? report.files : []).slice(0, 12), [report]);
   const activePath = data?.path || path;
@@ -39,10 +47,32 @@ export function PreviewPanel() {
   const isTabular = kind === 'text' && /\.(csv|tsv)$/i.test(activePath || '');
   const codeLang = useMemo(() => (kind === 'text' && !isMarkdown && !isTabular ? detectCodeLanguage(activePath || '') : null), [kind, isMarkdown, isTabular, activePath]);
   const content = data?.content || '';
+  const canEdit = Boolean(data && kind === 'text' && !data.binary && !data.truncated && activePath && (sessionId || workspace));
+  const dirty = editing && draft !== content;
   const lines = useMemo(() => (content ? content.split(/\r\n|\r|\n/) : []), [content]);
+  const highlightLang = lines.length <= 2500 ? codeLang : null;
+  const tokenizedLines = useMemo(() => (highlightLang ? tokenizeCodeLines(lines, highlightLang) : null), [lines, highlightLang]);
   const target = line && line <= lines.length ? line : null;
   const source = useRef<HTMLPreElement>(null);
   const highlighted = useRef<HTMLSpanElement>(null);
+
+  // 切换文件或刷新预览时退出编辑态。
+  useEffect(() => {
+    setEditing(false);
+    setSaveError('');
+    setConflict(false);
+  }, [activePath, request]);
+
+  // 支持从变更面板一键跳入编辑：文件加载完成后进入编辑并清除一次性标记。
+  useEffect(() => {
+    if (wantEdit && canEdit && !loading) {
+      setDraft(content);
+      setSaveError('');
+      setConflict(false);
+      setEditing(true);
+      useStore.getState().setUi({ previewEdit: false });
+    }
+  }, [wantEdit, canEdit, loading, content]);
 
   useLayoutEffect(() => {
     const row = highlighted.current;
@@ -56,9 +86,10 @@ export function PreviewPanel() {
   const downloadUrl = activePath && (sessionId || workspace) ? previewRawUrl(sessionId, workspace, activePath, true) : '';
 
   const copy = async () => {
-    if (!content) return;
+    const textToCopy = editing ? draft : content;
+    if (!textToCopy) return;
     try {
-      if (!await writeClipboard(content)) throw new Error('clipboard unavailable');
+      if (!await writeClipboard(textToCopy)) throw new Error('clipboard unavailable');
       useStore.getState().showNotice('已复制文件内容');
     } catch {
       useStore.getState().showNotice('复制失败，请手动选择内容');
@@ -82,15 +113,54 @@ export function PreviewPanel() {
     }
   };
 
+  const startEdit = () => {
+    if (!canEdit) return;
+    setDraft(content);
+    setSaveError('');
+    setConflict(false);
+    setEditing(true);
+  };
+
+  const cancelEdit = () => {
+    setEditing(false);
+    setDraft(content);
+    setSaveError('');
+    setConflict(false);
+  };
+
+  const saveEdit = useCallback(async () => {
+    if (!canEdit || !activePath || saving) return;
+    setSaving(true);
+    setSaveError('');
+    setConflict(false);
+    try {
+      const res = await api.saveFile(sessionId, workspace, activePath, draft, data?.sha256);
+      if (!res) throw new Error('服务端未返回保存结果');
+      useStore.setState((state) => {
+        if (state._previewData && state._previewData.path === activePath) {
+          state._previewData = { ...state._previewData, content: draft, size: res.size, sha256: res.sha256 };
+        }
+      });
+      setEditing(false);
+      useStore.getState().showNotice(`已保存 ${activePath}`);
+      if (sessionId) void useStore.getState().loadChanges();
+    } catch (failure) {
+      const isConflict = failure instanceof ApiError && failure.status === 409;
+      setConflict(isConflict);
+      setSaveError(errorInfo(failure).message || '保存失败，请稍后重试');
+    } finally {
+      setSaving(false);
+    }
+  }, [canEdit, activePath, saving, sessionId, workspace, draft, data?.sha256]);
+
   function renderCodeLines(withSourceClass: boolean) {
     const preClass = `preview-body${wrap ? '' : ' is-nowrap'}${withSourceClass ? ' preview-source' : ''}`;
-    const highlightLimit = lines.length <= 2500 ? codeLang : null;
     return (
       <pre ref={source} id="preview-body" className={preClass}>
         {lines.map((text, index) => {
           const number = index + 1;
           const selected = number === target;
-          const tokens = highlightLimit ? tokenizeCodeLine(text, highlightLimit) : null;
+          const tokens = tokenizedLines ? tokenizedLines[index] : null;
           return (
             <span key={number} ref={selected ? highlighted : undefined} data-line={number}
               aria-current={selected ? 'location' : undefined} className="preview-source-line">
@@ -108,6 +178,45 @@ export function PreviewPanel() {
 
   function renderContent() {
     if (!data || loading) return null;
+    if (editing && canEdit) {
+      return (
+        <div className="preview-editor-wrap">
+          {saveError && (
+            <div className="preview-editor-alert" role="alert">
+              <span>{saveError}</span>
+              {conflict && (
+                <Button size="sm" variant="ghost" label="重新加载最新"
+                  onClick={() => {
+                    setEditing(false);
+                    setConflict(false);
+                    setSaveError('');
+                    void useStore.getState().openPreview(activePath);
+                  }} />
+              )}
+            </div>
+          )}
+          <textarea
+            id="preview-editor"
+            className={`preview-editor${wrap ? '' : ' is-nowrap'}`}
+            aria-label={`编辑 ${activePath}`}
+            spellCheck={false}
+            disabled={saving}
+            value={draft}
+            onChange={(event) => setDraft(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
+              if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
+                event.preventDefault();
+                void saveEdit();
+              } else if (event.key === 'Escape' && !dirty) {
+                event.preventDefault();
+                cancelEdit();
+              }
+            }}
+          />
+        </div>
+      );
+    }
     if (kind === 'image' && rawUrl) return <ImageFileViewer url={rawUrl} name={activePath} />;
     if (kind === 'pdf' && rawUrl) return <PdfPreview url={rawUrl} name={activePath} />;
     if ((kind === 'audio' || kind === 'video') && rawUrl) {
@@ -121,8 +230,8 @@ export function PreviewPanel() {
         <div className="upv-binary-card">
           <p>该文件为通用二进制格式（{formatBytes(data.size, '0 B')}），可直接交给本机默认软件打开或下载查看。</p>
           <div className="upv-binary-actions">
-            <button type="button" className="btn" disabled={opening} onClick={() => void openNative('open')}>系统默认应用打开</button>
-            <button type="button" className="btn" disabled={opening} onClick={() => void openNative('reveal')}>在文件夹中显示</button>
+            <Button size="sm" variant="secondary" label="系统默认应用打开" isDisabled={opening} onClick={() => void openNative('open')} />
+            <Button size="sm" variant="ghost" label="在文件夹中显示" isDisabled={opening} onClick={() => void openNative('reveal')} />
             {downloadUrl && <a className="btn" href={downloadUrl} download>下载文件</a>}
           </div>
         </div>
@@ -147,19 +256,29 @@ export function PreviewPanel() {
           placeholder="文件路径"
           aria-label="预览文件路径"
           onChange={(event) => useStore.getState().setUi({ previewPath: event.target.value })}
- onKeyDown={(event) => { if (event.nativeEvent?.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); useStore.getState().openPreview(path); } }}
+          onKeyDown={(event) => { if (event.nativeEvent?.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); useStore.getState().openPreview(path); } }}
         />
-        <button type="button" className="btn" id="preview-refresh" disabled={!path.trim()} onClick={() => useStore.getState().openPreview(path)}>打开</button>
-        {kind === 'text' && (
-          <button type="button" className={`btn preview-wrap${wrap ? ' is-on' : ''}`} title="长行是否自动换行" aria-pressed={wrap} onClick={() => setWrap((value) => !value)}>换行</button>
+        <Button id="preview-refresh" size="sm" variant="secondary" label="打开" isDisabled={!path.trim()} onClick={() => useStore.getState().openPreview(path)} />
+        {canEdit && !editing && (
+          <Button id="preview-edit" size="sm" variant="ghost" label="编辑" tooltip="直接微调当前文本文件" onClick={startEdit} />
         )}
-        {kind === 'text' && (
-          <button type="button" className="btn" disabled={!content} onClick={copy}>复制</button>
-        )}
-        {activePath && (
+        {editing && (
           <>
-            <button type="button" className="btn" title="用系统默认应用打开" disabled={opening} onClick={() => void openNative('open')}>系统打开</button>
-            <button type="button" className="btn" title="在系统文件夹中定位" disabled={opening} onClick={() => void openNative('reveal')}>定位</button>
+            <Button id="preview-save" size="sm" variant="primary" label={saving ? '保存中…' : '保存'}
+              tooltip={`保存修改 (${shortcut('S')})`} isLoading={saving} isDisabled={saving || !dirty} onClick={() => void saveEdit()} />
+            <Button size="sm" variant="ghost" label="取消" isDisabled={saving} onClick={cancelEdit} />
+          </>
+        )}
+        {kind === 'text' && (
+          <Button size="sm" variant={wrap ? 'secondary' : 'ghost'} className={`preview-wrap${wrap ? ' is-on' : ''}`} label="换行" tooltip="长行是否自动换行" aria-pressed={wrap} onClick={() => setWrap((value) => !value)} />
+        )}
+        {kind === 'text' && (
+          <Button size="sm" variant="ghost" label="复制" isDisabled={!content && !draft} onClick={copy} />
+        )}
+        {activePath && !editing && (
+          <>
+            <Button size="sm" variant="ghost" label="系统打开" tooltip="用系统默认应用打开" isDisabled={opening} onClick={() => void openNative('open')} />
+            <Button size="sm" variant="ghost" label="定位" tooltip="在系统文件夹中定位" isDisabled={opening} onClick={() => void openNative('reveal')} />
             {downloadUrl && <a className="btn" href={downloadUrl} download title="下载原文件">下载</a>}
           </>
         )}
@@ -172,8 +291,9 @@ export function PreviewPanel() {
           {KIND_LABELS[kind] && <span className="preview-meta-tag">{KIND_LABELS[kind]}</span>}
           {codeLang && <span className="preview-meta-tag">{codeLang.toUpperCase()}</span>}
           {isMarkdown && <span className="preview-meta-tag">Markdown</span>}
+          {editing && <span className={`preview-meta-tag${dirty ? ' is-warn' : ''}`}>{dirty ? '编辑中 · 未保存' : '编辑模式'}</span>}
           {data.truncated && <span className="preview-meta-tag is-warn">已截断</span>}
-          {line && kind === 'text' && <span className={`preview-meta-tag${target ? '' : ' is-warn'}`}>
+          {line && kind === 'text' && !editing && <span className={`preview-meta-tag${target ? '' : ' is-warn'}`}>
             {target ? `第 ${target} 行` : `第 ${line} 行不在预览范围内`}
           </span>}
         </div>
