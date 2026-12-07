@@ -99,3 +99,106 @@ export function planProgressLabel(done: unknown, total: unknown) {
   }
   return ` · 计划 ${Number(done || 0)}/${totalCount}`;
 }
+
+export type RunOutcomeCategory = 'completed' | 'partial' | 'blocked' | 'cancelled' | 'failed';
+
+export interface ResolvedRunOutcome {
+  category: RunOutcomeCategory;
+  outcome: string;
+  tone: 'text' | 'warn' | 'error';
+  title: string;
+  status: string;
+  phase: string;
+  resumable: boolean;
+  attention: 'done' | 'idle' | 'attention' | 'error';
+}
+
+const ENDED_OUTCOME_SPEC: Record<string, Omit<ResolvedRunOutcome, 'outcome'>> = {
+  COMPLETED: { category: 'completed', tone: 'text', title: '执行结束', status: '结束', phase: '就绪', resumable: false, attention: 'done' },
+  PARTIAL: { category: 'partial', tone: 'warn', title: '本轮部分交付', status: '可继续', phase: '可继续', resumable: true, attention: 'attention' },
+  TASK_INCOMPLETE: { category: 'partial', tone: 'warn', title: '还有步骤没做完', status: '可继续', phase: '可继续', resumable: true, attention: 'attention' },
+  BLOCKED: { category: 'blocked', tone: 'warn', title: '任务遇到阻塞', status: '遇到阻塞', phase: '遇到阻塞', resumable: true, attention: 'attention' },
+  NEED_INPUT: { category: 'blocked', tone: 'warn', title: '等待补充信息', status: '需要输入', phase: '等待补充', resumable: false, attention: 'attention' },
+  WAITING: { category: 'blocked', tone: 'warn', title: '等待外部事件', status: '等待外部事件', phase: '等待外部事件', resumable: true, attention: 'attention' },
+  BUDGET_LIMITED: { category: 'partial', tone: 'warn', title: '本轮已达预算', status: '已达预算', phase: '已达预算', resumable: true, attention: 'attention' },
+  BUDGET_EXHAUSTED: { category: 'partial', tone: 'warn', title: '本轮已达预算', status: '已达预算', phase: '已达预算', resumable: true, attention: 'attention' },
+  MAX_STEPS: { category: 'partial', tone: 'warn', title: '本轮已暂停', status: '可继续', phase: '已暂停', resumable: true, attention: 'idle' },
+  PAUSED: { category: 'partial', tone: 'warn', title: '本轮已暂停', status: '可继续', phase: '已暂停', resumable: true, attention: 'idle' },
+  INTERRUPTED: { category: 'partial', tone: 'warn', title: '运行已中断', status: '已中断', phase: '已中断', resumable: true, attention: 'attention' },
+  NO_PROGRESS: { category: 'partial', tone: 'warn', title: '暂无有效进展', status: '暂无有效进展', phase: '暂无有效进展', resumable: true, attention: 'attention' },
+  UNVERIFIED: { category: 'partial', tone: 'warn', title: '结果未验证', status: '结果未验证', phase: '结果待核验', resumable: true, attention: 'attention' },
+  REVIEW_UNAVAILABLE: { category: 'partial', tone: 'warn', title: '核验暂不可用', status: '核验暂不可用', phase: '核验暂不可用', resumable: true, attention: 'attention' },
+  VERIFICATION_FAILED: { category: 'partial', tone: 'warn', title: '验证未通过', status: '验证未通过', phase: '验证未通过', resumable: true, attention: 'attention' },
+  CANCELLED: { category: 'cancelled', tone: 'warn', title: '运行已取消', status: '取消', phase: '已取消', resumable: true, attention: 'idle' },
+  FAILED: { category: 'failed', tone: 'error', title: '运行失败', status: '失败', phase: '运行失败', resumable: false, attention: 'error' }
+};
+
+/**
+ * 统一的运行结束态映射（单一事实源）：供 reducer、顶栏状态、结果卡共享，避免多处字典漂移。
+ */
+export function resolveRunOutcome(
+  rawOutcome: unknown,
+  eventType: typeof RUN_END_EVENTS[number] = 'run.ended',
+  code?: unknown
+): ResolvedRunOutcome {
+  if (eventType === 'run.completed') {
+    return { outcome: 'COMPLETED', ...ENDED_OUTCOME_SPEC.COMPLETED };
+  }
+  if (eventType === 'run.cancelled') {
+    return { outcome: 'CANCELLED', ...ENDED_OUTCOME_SPEC.CANCELLED };
+  }
+  const normalized = String(rawOutcome || '').trim().toUpperCase();
+  const normalizedCode = String(code || '').trim().toUpperCase();
+  if (eventType === 'run.ended') {
+    const key = normalized || 'PARTIAL';
+    const matched = ENDED_OUTCOME_SPEC[key];
+    if (matched) return { outcome: key, ...matched };
+    // 后端新增未知非失败结束态统一归为 PARTIAL，确保 reducer、结果卡与顶栏 runPhase 口径一致不漂移。
+    return {
+      outcome: 'PARTIAL',
+      category: 'partial',
+      tone: 'warn',
+      title: '本轮结束',
+      status: '可继续',
+      phase: '可继续',
+      resumable: true,
+      attention: 'attention'
+    };
+  }
+  // run.failed：保留既有 classifyRunFailure 归类与标题契约（如 NEED_INPUT / MAX_STEPS）。
+  const failureCode = normalizedCode || normalized;
+  const failure = classifyRunFailure(failureCode);
+  const outcome = failure.outcome || failureCode || 'FAILED';
+  if (failure.outcome) {
+    const spec = ENDED_OUTCOME_SPEC[failure.outcome];
+    const label = spec?.status || failure.outcome;
+    return {
+      outcome: failure.outcome,
+      category: spec?.category ?? 'partial',
+      tone: 'warn',
+      title: `本轮结束 · ${label}`,
+      status: label,
+      phase: spec?.phase ?? label,
+      resumable: failure.outcome !== 'NEED_INPUT',
+      attention: 'attention'
+    };
+  }
+  if (failure.incomplete) return { outcome, ...ENDED_OUTCOME_SPEC.TASK_INCOMPLETE };
+  if (failure.blocked) return { outcome, ...ENDED_OUTCOME_SPEC.BLOCKED };
+  if (failure.budgetLimited) return { outcome, ...ENDED_OUTCOME_SPEC.BUDGET_LIMITED };
+  if (failure.paused) return { outcome, ...ENDED_OUTCOME_SPEC.PAUSED };
+  if (failure.interrupted) return { outcome, ...ENDED_OUTCOME_SPEC.INTERRUPTED };
+  if (failure.cancelled) {
+    return { outcome, category: 'cancelled', tone: 'warn', title: '本轮已取消', status: '已取消', phase: '已取消', resumable: false, attention: 'idle' };
+  }
+  return {
+    outcome,
+    category: 'failed',
+    tone: 'error',
+    title: `运行失败 · ${failureCode || 'ERROR'}`,
+    status: '失败',
+    phase: '运行失败',
+    resumable: false,
+    attention: 'error'
+  };
+}

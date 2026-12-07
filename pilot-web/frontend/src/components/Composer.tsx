@@ -15,6 +15,7 @@ import { resolveComposerAction, resolveSteerEntry } from '../lib/composer-state.
 import { stepHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, writeDraft, readDraft, dropDraft, readDraftSnapshot, writeDraftSnapshot, dropDraftSnapshot } from '../lib/drafts.js';
 import { PERMISSION_MODES, normalizePermission, permissionLabel } from '../lib/permission.js';
+import { modifierKey } from '../lib/interaction.js';
 import { usageBudgetTitle, usageLevel } from '../lib/context-usage.js';
 import { useComposerAttachments } from './composer/useComposerAttachments.js';
 import { ComposerSuggestions, useComposerSuggestions } from './composer/ComposerSuggestions.js';
@@ -252,6 +253,7 @@ export function Composer() {
       },
       insertMention: (path) => input.insertMention(path),
       openContext: () => setToolbarPanel('context'),
+      submit: () => submitRef.current?.(),
       focus: () => input.focus()
     } });
     return () => {
@@ -340,6 +342,7 @@ export function Composer() {
     setSendAction(sendState());
   }, [running, queueHeld, lastOutcome, pendingInputs.length, steering, pausing, cancelling, editTarget, modelSaving, composerEnabled]);
 
+  const submitRef = useRef<(() => Promise<void>) | null>(null);
   async function submit() {
     const input = inputRef.current;
     if (voiceBusyRef.current || pendingFilesRef.current || submittingRef.current || sendState().disabled) return;
@@ -376,6 +379,7 @@ export function Composer() {
       setSubmitting(false);
     }
   }
+  submitRef.current = submit;
 
   /** 「纠正本轮」：绑定点击时看到的运行，成功后才清空输入；本轮结束仍未应用时把内容放回输入框。 */
   async function steerCurrent() {
@@ -532,7 +536,7 @@ export function Composer() {
   }
 
   const defaultSendTitle = sendKey === 'mod-enter'
-    ? '发送任务 (Ctrl/Cmd+Enter · Shift+Tab 切模式)'
+    ? `发送任务 (${modifierKey}+Enter · Shift+Tab 切模式)`
     : '发送任务 (Enter · Shift+Tab 切模式)';
   const sendTitle = sendAction.stop ? sendAction.title : defaultSendTitle;
   const defaultSendShortcut = sendKey === 'mod-enter' ? 'Control+Enter Meta+Enter' : 'Enter';

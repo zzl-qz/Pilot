@@ -306,8 +306,13 @@ function PluginCompatSection({ sessionId }: { sessionId: string | null }) {
 
   const copy = async () => {
     if (!report?.markdown) return;
+    setError('');
     try {
-      await writeClipboard(report.markdown);
+      const ok = await writeClipboard(report.markdown);
+      if (!ok) {
+        setError('当前浏览器不允许自动复制，请手动选择报告文本复制。');
+        return;
+      }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
     } catch (err) {

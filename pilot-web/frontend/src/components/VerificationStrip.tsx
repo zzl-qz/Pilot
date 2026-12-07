@@ -20,9 +20,13 @@ export function VerificationStrip() {
   const validation = useStore(state => state.validation);
   const hasRun = useStore(state => state.hasRun);
   const running = useStore(state => state.running);
-  const resumable = useStore(state => {
+  // 运行中短路避免 60fps 扫描 rows；且与 ResumeBar（可续跑/待补充）和硬失败结果卡严格互斥，不叠条。
+  const suppressedByOutcome = useStore(state => {
+    if (state.running) return true;
+    if (state.lastOutcome === 'NEED_INPUT') return true;
     const latest = latestRunResult(state.thread?.rows);
-    return Boolean(latest?.resumable && !latest.continued);
+    if (!latest || latest.continued) return false;
+    return Boolean(latest.resumable || latest.tone === 'error');
   });
   const [open, setOpen] = useState(false);
 
@@ -32,8 +36,8 @@ export function VerificationStrip() {
   if (!sessionId) return null;
   // 跑的过程中不给验证结论，也不另起一条运行提示条：顶栏已经在报状态。
   if (running) return null;
-  // 任务中断待续跑时，输入框上方已有「继续执行」主动作条，不再叠放一条「未验证」干扰主操作。
-  if (resumable) return null;
+  // 任务中断待续跑、等待补充信息或本轮硬失败时，已有对应的主状态卡或继续条，不再叠放验证条造成口径冲突。
+  if (suppressedByOutcome) return null;
 
   const view = stripView(validation, hasRun, running);
   if (!view.visible) return null;

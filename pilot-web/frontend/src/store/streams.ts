@@ -6,7 +6,7 @@ import type { PendingQuestion, ResultRow } from '../types/thread.js';
 import { api, apiJson } from '../api.js';
 import { applyEvent, restoreLiveOutput } from '../thread-reducer.js';
 import { EVENT_TYPES } from '../event-types.js';
-import { errorInfo } from '../lib/errors.js';
+import { humanizeError } from '../lib/errors.js';
 import { isEphemeral, isRunEnd } from '../lib/events.js';
 import { browserStateUpdate } from '../lib/browser-mirror.js';
 import { sortChangeFiles } from '../lib/changes.js';
@@ -150,7 +150,10 @@ export function createSessionStreams(
       draft.ui.connection = { status: 'error', text: retry ? '正在恢复事件' : '事件恢复失败，请刷新' };
     });
     if (retry) get().scheduleReconnect(sessionId);
-    else get().showNotice(reason + '，已暂停自动重试。请刷新页面或检查服务端状态。');
+    else get().showNotice(reason + '，已暂停自动重试。可点击重新连接或检查服务端状态。', {
+      label: '重新连接',
+      onAction: () => { void get().refreshWorkbench({ full: true, reconnect: true }); }
+    });
   }
 
   /** 历史编辑后重建显示；不重置输入组件或附件草稿。 */
@@ -451,7 +454,7 @@ export function createSessionStreams(
         } catch (error) {
           if (get().sessionId !== sessionId || get().sessionEpoch !== epoch || generation !== streamGeneration) return;
           streamPaused = false;
-          recoverEventStream(sessionId, '长消息读取失败：' + errorInfo(error).message);
+          recoverEventStream(sessionId, '长消息读取失败：' + humanizeError(error).message);
         }
       });
       for (const kind of ['stream.ready', 'stream.reset']) {
@@ -618,14 +621,19 @@ export function createSessionStreams(
           }
         }).catch(() => {});
       }
-      // 模型调用失败：把原始报错翻译成可行动的提示（401 去填 Key、404 查端点…）
-      if (event.type === 'run.failed' && String(event.payload?.code || '') === 'MODEL_ERROR') {
-        const modelError = classifyModelError(event.payload?.message || '');
-        if (modelError?.hint) {
-          get().showNotice(modelError.hint, {
-            label: '模型设置',
-            onAction: () => get().setUi({ settingsOpen: true, settingsSection: 'model' })
-          });
+      // 模型或上下文失败：把原始报错翻译成可行动的提示（401 去填 Key、404 查端点、超限去压缩…）
+      if (event.type === 'run.failed') {
+        const failCode = String(event.payload?.code || '');
+        if (failCode === 'MODEL_ERROR' || failCode === 'CONTEXT_TOO_LARGE') {
+          const modelError = classifyModelError(failCode === 'CONTEXT_TOO_LARGE' ? 'CONTEXT_TOO_LARGE' : (event.payload?.message || ''));
+          if (modelError?.hint) {
+            const action = modelError.action === 'compact'
+              ? { label: '压缩上下文', onAction: () => { void get().compactContext(); } }
+              : modelError.action === 'model-settings'
+                ? { label: '模型设置', onAction: () => get().setUi({ settingsOpen: true, settingsSection: 'model' }) }
+                : undefined;
+            get().showNotice(modelError.hint, action);
+          }
         }
       }
       // 上下文状态跟手刷新

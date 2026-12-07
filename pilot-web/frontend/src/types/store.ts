@@ -51,6 +51,7 @@ export interface ComposerBridge {
   prepareReload?(): { ok: boolean; reason?: string };
   insertMention?(path: string): void;
   openContext?(): void;
+  submit?(): Promise<void> | void;
   editMessage?(sequence: number, text: string): void;
   cancelEdit?(): void;
 }

@@ -6,8 +6,11 @@ import { Icon } from './Icon.jsx';
 
 /** 全局入口独立于项目列表，桌面收起项目栏后仍可使用。 */
 export function NavigationRail() {
-  const ui = useStore(state => state.ui);
-  const unread = ui.resultUnread || 0;
+  const unread = useStore(state => state.ui.resultUnread || 0);
+  const searchOpen = useStore(state => state.ui.searchOpen);
+  const resultsOpen = useStore(state => state.ui.resultsOpen);
+  const ideasOpen = useStore(state => state.ui.ideasOpen);
+  const themeMode = useStore(state => state.ui.themeMode);
   const pendingMemoryDrafts = useStore(state => state.pendingMemoryDrafts);
   const moreRef = useRef<HTMLDetailsElement>(null);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -44,11 +47,11 @@ export function NavigationRail() {
     <div className="navigation-rail-group">
       <RailButton id="nav-new-session" icon="plus" label="新任务" hint={shortcut('N')}
         onClick={() => useStore.getState().startNewSession()} />
-      <RailButton id="nav-message-search" icon="search" label="搜索消息与书签" active={ui.searchOpen}
+      <RailButton id="nav-message-search" icon="search" label="搜索消息与书签" active={searchOpen}
         onClick={() => open({ searchOpen: true })} />
-      <RailButton icon="inbox" label="任务收件箱" active={ui.resultsOpen} count={unread}
+      <RailButton icon="inbox" label="任务收件箱" active={resultsOpen} count={unread}
         onClick={() => open({ resultsOpen: true, resultTarget: null })} />
-      <RailButton id="nav-ideas" icon="note" label="想法库" active={ui.ideasOpen}
+      <RailButton id="nav-ideas" icon="note" label="想法库" active={ideasOpen}
         onClick={() => open({ ideasOpen: true })} />
     </div>
     <div className="navigation-rail-group navigation-rail-bottom">
@@ -94,7 +97,7 @@ export function NavigationRail() {
           <MenuButton id="nav-schedules" icon="clock" label="定时任务" onClick={() => invoke(() => open({ schedulesOpen: true, scheduleDraft: null }))} />
           <MenuButton id="mobile-connect" icon="phone" label="连接手机" onClick={() => invoke(() => open({ mobileConnectionOpen: true }))} />
           <MenuButton icon="code" label={`命令面板 (${shortcut('K')})`} onClick={() => invoke(() => open({ paletteOpen: true }))} />
-          <MenuButton id="theme-toggle" icon={ui.themeMode === 'light' ? 'moon' : 'sun'} label="切换明暗主题"
+          <MenuButton id="theme-toggle" icon={themeMode === 'light' ? 'moon' : 'sun'} label="切换明暗主题"
             onClick={() => invoke(() => useStore.getState().setTheme(document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'))} />
           <MenuButton id="settings-open" icon="settings"
             label={pendingMemoryDrafts > 0 ? `设置 (${shortcut(',')}) · 待审 ${pendingMemoryDrafts}` : `设置 (${shortcut(',')})`}

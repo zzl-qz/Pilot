@@ -82,11 +82,20 @@ function upsertBlock(turn: TurnRow, next: AssistantBlock): { existingIndex: numb
   const idx = findBlockIndex(blocks, next.blockId);
   if (idx >= 0) {
     blocks[idx] = next;
-    return { existingIndex: idx, appendedAtTail: idx === blocks.length - 1 };
+    const isTailInOrder = idx === blocks.length - 1
+      && (idx === 0 || compareTurnBlocks(turn, blocks[idx - 1], next) <= 0);
+    if (!isTailInOrder) {
+      blocks.sort((left, right) => compareTurnBlocks(turn, left, right));
+    }
+    return { existingIndex: idx, appendedAtTail: isTailInOrder };
   }
   const prev = blocks.length > 0 ? blocks[blocks.length - 1] : null;
   const inOrder = !prev || compareTurnBlocks(turn, prev, next) <= 0;
   blocks.push(next);
+  if (!inOrder) {
+    // 乱序到达极少发生；立即重排维持 blocks 升序不变量，确保后续尾部增量判断恒为 O(1)。
+    blocks.sort((left, right) => compareTurnBlocks(turn, left, right));
+  }
   return { existingIndex: -1, appendedAtTail: inOrder };
 }
 
@@ -282,31 +291,95 @@ function syncIncrementalBlock(
     return;
   }
   if (next.kind === 'text' && next.phase === 'commentary') {
+    const trimmed = (next.text || '').trim();
     if (!previous && next.settled) {
-      const trimmed = (next.text || '').trim();
       if (trimmed) {
         turn.commentaries ??= [];
         turn.commentaries.push(trimmed);
       }
       return;
     }
+    if (!next.settled && previous && previous.kind === 'text' && !previous.settled && previous.phase === 'commentary') {
+      const prevTrimmed = (previous.text || '').trim();
+      if (!next.text) {
+        syncDerivedTurnFields(turn, timestamp);
+        return;
+      }
+      turn.reply.live = true;
+      if (prevTrimmed && trimmed && turn.commentaries?.length) {
+        turn.commentaries[turn.commentaries.length - 1] = trimmed;
+        return;
+      }
+      if (!prevTrimmed && trimmed) {
+        turn.commentaries ??= [];
+        turn.commentaries.push(trimmed);
+        return;
+      }
+      if (!prevTrimmed && !trimmed) return;
+    }
+    syncDerivedTurnFields(turn, timestamp);
+    return;
+  }
+  if (next.kind === 'reasoning' && !next.settled) {
+    const prevText = previous?.text || '';
+    const nextText = next.text || '';
+    // activeNativeBlocks 会过滤空未定稿块，空文本回退全量同步以保持 live/finishedAt 一致。
+    if (!nextText) {
+      syncDerivedTurnFields(turn, timestamp);
+      return;
+    }
+    const startedAt = turn.thinking?.startedAt == null
+      ? next.startedAt
+      : next.startedAt == null ? turn.thinking.startedAt : Math.min(turn.thinking.startedAt, next.startedAt);
+    if (previous && previous.kind === 'reasoning' && !previous.settled && turn.thinking && nextText.startsWith(prevText)) {
+      const added = nextText.slice(prevText.length);
+      if (added) {
+        const merged = !prevText && turn.thinking.text ? `${turn.thinking.text}\n\n${added}` : `${turn.thinking.text}${added}`;
+        turn.thinking.text = merged;
+        turn.thinking.preview = merged;
+      }
+      turn.thinking.live = true;
+      turn.thinking.startedAt = startedAt;
+      turn.thinking.finishedAt = null;
+      return;
+    }
+    if (!previous) {
+      const existingText = turn.thinking?.text || '';
+      const merged = existingText ? `${existingText}\n\n${nextText}` : nextText;
+      turn.thinking = {
+        text: merged,
+        preview: merged,
+        live: true,
+        action: turn.thinking?.action || '',
+        startedAt,
+        finishedAt: null
+      };
+      return;
+    }
     syncDerivedTurnFields(turn, timestamp);
     return;
   }
   if (next.kind === 'text' && next.phase !== 'commentary') {
+    const prevText = previous?.text || '';
+    const nextText = next.text || '';
+    if (!next.settled && !nextText) {
+      syncDerivedTurnFields(turn, timestamp);
+      return;
+    }
     if (!previous && !next.settled && !turn.reply.preview) {
-      turn.reply.preview = next.text || '';
+      turn.reply.preview = nextText;
       turn.reply.live = true;
       return;
     }
-    if (previous && !previous.settled && !next.settled && previous.phase !== 'commentary') {
-      const added = (next.text || '').slice((previous.text || '').length);
+    if (previous && previous.kind === 'text' && !previous.settled && !next.settled
+      && previous.phase !== 'commentary' && nextText.startsWith(prevText)) {
+      const added = nextText.slice(prevText.length);
       turn.reply.preview = (turn.reply.preview || '') + added;
       turn.reply.live = true;
       return;
     }
     if (!previous && next.settled) {
-      turn.reply.text += next.text || '';
+      turn.reply.text += nextText;
       if (next.sequence != null) turn.replySequence = next.sequence;
       return;
     }
@@ -451,11 +524,16 @@ export function resolveTurnBlocks(turn: TurnRow): AssistantBlock[] {
   return activeNativeBlocks(turn);
 }
 
-/** 按块判定回合是否已有可见最终回复（替代 thread-display 里靠拼字符串猜测）。 */
+/** 按块判定回合是否已有可见最终回复（零数组分配，避免 buildThreadDisplay 高频扫描时反复克隆）。 */
 export function hasVisibleReplyBlock(turn: TurnRow): boolean {
-  const blocks = resolveTurnBlocks(turn);
-  for (const block of blocks) {
+  const blocks = turn.blocks;
+  if (!blocks?.length) return false;
+  const aborted = turn.abortedBlockIds?.length ? new Set(turn.abortedBlockIds) : null;
+  for (let i = 0; i < blocks.length; i += 1) {
+    const block = blocks[i];
+    if (block.aborted || (aborted && aborted.has(block.blockId))) continue;
     if (block.kind !== 'text' || block.phase === 'commentary') continue;
+    if (!block.settled && !block.text) continue;
     if (!block.settled || (block.text || '').trim()) return true;
   }
   return false;
@@ -559,19 +637,28 @@ export function groupBlocksForDisplay(blocks: readonly AssistantBlock[], turn: T
       for (const item of grouped) {
         if (!item.toolCall || item.toolCall.agentId) continue;
         const known = ownTool(turn.toolIndex, item.toolCall.callId);
-        tools.push(known ? { ...known, status: item.toolCall.status, body: item.toolCall.body ?? known.body, meta: item.toolCall.meta ?? known.meta } : {
-          callId: item.toolCall.callId,
-          name: item.toolCall.name,
-          args: item.toolCall.args,
-          status: item.toolCall.status,
-          meta: item.toolCall.meta || '',
-          body: item.toolCall.body || '',
-          detailSequence: item.detailSequence,
-          startedAt: item.startedAt,
-          finishedAt: item.finishedAt,
-          agentId: item.toolCall.agentId ?? null,
-          runId: item.runId ?? null
-        });
+        if (known) {
+          const nextBody = item.toolCall.body ?? known.body;
+          const nextMeta = item.toolCall.meta ?? known.meta;
+          // 关键字段未变化时直接复用原引用，让正文流式输出期间 ToolGroup 稳定命中 React.memo。
+          tools.push(known.status === item.toolCall.status && known.body === nextBody && known.meta === nextMeta
+            ? known
+            : { ...known, status: item.toolCall.status, body: nextBody, meta: nextMeta });
+        } else {
+          tools.push({
+            callId: item.toolCall.callId,
+            name: item.toolCall.name,
+            args: item.toolCall.args,
+            status: item.toolCall.status,
+            meta: item.toolCall.meta || '',
+            body: item.toolCall.body || '',
+            detailSequence: item.detailSequence,
+            startedAt: item.startedAt,
+            finishedAt: item.finishedAt,
+            agentId: item.toolCall.agentId ?? null,
+            runId: item.runId ?? null
+          });
+        }
       }
       if (tools.length > 0) {
         segments.push({

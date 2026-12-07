@@ -1,4 +1,6 @@
 import type { BuiltinCommand, QuickCommand } from '../types/input.js';
+import type { SessionSummary } from '../types/core.js';
+import { PERMISSION_MODES, normalizePermission, type PermissionMode } from './permission.js';
 import { shortcut } from './interaction.js';
 export const QUICK_COMMANDS: BuiltinCommand[] = [
   {
@@ -89,4 +91,258 @@ export function filterPaletteActions(query: unknown) {
 
 export function expandQuickCommand(command: BuiltinCommand, args = '') {
   return command.prompt(String(args).trim());
+}
+
+export type PaletteGroup = '快捷操作' | '审阅与检查器' | '切换会话' | '更多命令';
+
+export type PaletteAction =
+  | { kind: 'command'; name: string }
+  | { kind: 'session'; sessionId: string }
+  | { kind: 'execution-mode'; mode: 'act' | 'plan' }
+  | { kind: 'permission-mode'; mode: PermissionMode }
+  | { kind: 'inspector-tab'; tab: string }
+  | { kind: 'settings'; section?: string }
+  | { kind: 'open-search' };
+
+export interface PaletteEntry {
+  id: string;
+  group: PaletteGroup;
+  label: string;
+  description?: string;
+  shortcutKeys?: string;
+  badge?: string;
+  keywords: readonly string[];
+  action: PaletteAction;
+}
+
+export interface PaletteSnapshot {
+  sessions: readonly SessionSummary[];
+  sideChatIds?: ReadonlySet<string>;
+  currentSessionId?: string | null;
+  executionMode: 'act' | 'plan';
+  permissionMode: string;
+  inspectorOpen: boolean;
+  inspectorTab: string;
+}
+
+const INSPECTOR_TAB_ENTRIES: ReadonlyArray<{ tab: string; label: string; description: string; keywords: readonly string[] }> = [
+  { tab: 'changes', label: '检查器 · 变更 (Diff)', description: '查看本轮与工作区 Git 改动', keywords: ['检查器', '变更', 'diff', 'git', '改动', '审阅', 'changes', 'inspector'] },
+  { tab: 'preview', label: '检查器 · 预览', description: '预览当前选中的代码或文档', keywords: ['检查器', '预览', '文件', 'preview', 'inspector'] },
+  { tab: 'commands', label: '检查器 · 命令与终端', description: '查看后台命令与终端输出', keywords: ['检查器', '终端', '命令', 'terminal', 'commands', 'shell', 'inspector'] },
+  { tab: 'browser', label: '检查器 · 浏览器', description: '查看受控浏览器画面与日志', keywords: ['检查器', '浏览器', '网页', 'browser', 'inspector'] },
+  { tab: 'products', label: '检查器 · 成果', description: '查看本会话沉淀的文档与产物', keywords: ['检查器', '成果', '产物', 'products', 'inspector'] },
+  { tab: 'chat', label: '检查器 · 侧边对话', description: '独立追问而不打断主任务', keywords: ['检查器', '侧边', '对话', 'side', 'chat', 'inspector'] },
+  { tab: 'activity', label: '检查器 · 活动记录', description: '查看完整事件与工具时间线', keywords: ['检查器', '活动', '事件', '日志', 'activity', 'timeline', 'inspector'] }
+];
+
+const EXTRA_COMMAND_META: Record<string, { shortcutKeys?: string; featured?: boolean }> = {
+  'pick-workspace': { featured: true },
+  'toggle-theme': { featured: true },
+  'toggle-sidebar': { shortcutKeys: 'mod+b', featured: true },
+  'open-shortcuts': { shortcutKeys: 'mod+/', featured: true },
+  'focus-composer': {},
+  'open-context': {},
+  'refresh-workbench': { shortcutKeys: 'F5' },
+  'reload-workbench': { shortcutKeys: 'mod+r' },
+  'refresh-changes': {},
+  'copy-session-id': {},
+  'reset-view': {},
+  'export-markdown': {},
+  'toggle-notify': {},
+  'open-alerts': {},
+  'toggle-sound': {},
+  'reconnect': {}
+};
+
+function matchesTokens(tokens: readonly string[], fields: ReadonlyArray<string | undefined>): boolean {
+  if (!tokens.length) return true;
+  const haystack = fields.filter(Boolean).join(' ').toLowerCase();
+  return tokens.every((token) => haystack.includes(token));
+}
+
+function shortWorkspace(path: string | null | undefined): string {
+  const parts = String(path || '').split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : '';
+}
+
+/**
+ * 构建全局命令面板的分桶条目：
+ * - 命令优先且独立限流，绝不被长会话列表挤掉；
+ * - 支持多关键词空格分词匹配（中英文、路径名、模式名）。
+ */
+export function buildPaletteEntries(query: unknown, snapshot: PaletteSnapshot): PaletteEntry[] {
+  const raw = String(query || '').trim().toLowerCase();
+  const tokens = raw ? raw.split(/\s+/).filter(Boolean) : [];
+  const hasQuery = tokens.length > 0;
+  const items: PaletteEntry[] = [];
+
+  const pushIfMatch = (entry: PaletteEntry) => {
+    if (matchesTokens(tokens, [entry.label, entry.description, entry.group, entry.badge, ...entry.keywords])) {
+      items.push(entry);
+    }
+  };
+
+  // 1. 快捷操作
+  const nextMode: 'act' | 'plan' = snapshot.executionMode === 'plan' ? 'act' : 'plan';
+  pushIfMatch({
+    id: 'cmd:new-session',
+    group: '快捷操作',
+    label: '新任务（新建会话）',
+    description: '在当前工作区开始新对话',
+    shortcutKeys: 'mod+n',
+    keywords: ['新任务', '新建', '会话', '对话', 'new', 'session', 'workspace'],
+    action: { kind: 'command', name: 'new-session' }
+  });
+  pushIfMatch({
+    id: `mode:${nextMode}`,
+    group: '快捷操作',
+    label: nextMode === 'plan' ? '切换到规划模式 (Plan)' : '切换到执行模式 (Act)',
+    description: nextMode === 'plan' ? '只读分析与出方案，不改动文件' : '允许改代码与运行命令',
+    shortcutKeys: 'shift+tab',
+    badge: snapshot.executionMode === 'plan' ? '当前 Plan' : '当前 Act',
+    keywords: ['切换', '模式', 'plan', 'act', '规划', '分析', '执行', '只读', 'mode'],
+    action: { kind: 'execution-mode', mode: nextMode }
+  });
+  if (hasQuery) {
+    // 有搜索词时也允许直接搜当前所处的另一个执行模式
+    pushIfMatch({
+      id: `mode:${snapshot.executionMode}`,
+      group: '快捷操作',
+      label: snapshot.executionMode === 'plan' ? '规划模式 (Plan)' : '执行模式 (Act)',
+      description: snapshot.executionMode === 'plan' ? '当前处于只读规划模式' : '当前处于执行模式',
+      badge: '当前',
+      keywords: ['模式', 'plan', 'act', '规划', '分析', '执行', 'mode'],
+      action: { kind: 'execution-mode', mode: snapshot.executionMode }
+    });
+  }
+  pushIfMatch({
+    id: 'cmd:open-settings',
+    group: '快捷操作',
+    label: '打开设置',
+    description: '外观、通知、技能与诊断配置',
+    shortcutKeys: 'mod+,',
+    keywords: ['设置', '偏好', '外观', '主题', 'settings', 'preferences'],
+    action: { kind: 'settings' }
+  });
+  pushIfMatch({
+    id: 'cmd:open-model-settings',
+    group: '快捷操作',
+    label: '打开模型设置',
+    description: '配置对话模型、端点与 API Key',
+    keywords: ['模型', '设置', 'api', 'key', '密钥', '端点', 'ollama', 'model', 'settings'],
+    action: { kind: 'settings', section: 'model' }
+  });
+  pushIfMatch({
+    id: 'cmd:open-search',
+    group: '快捷操作',
+    label: '搜索消息与书签',
+    description: '跨会话检索历史问答与收藏',
+    shortcutKeys: 'mod+shift+f',
+    keywords: ['搜索', '消息', '书签', '历史', 'search', 'bookmark', 'find'],
+    action: { kind: 'open-search' }
+  });
+  const currentPermission = normalizePermission(snapshot.permissionMode);
+  for (const option of PERMISSION_MODES) {
+    const active = currentPermission === option.mode;
+    const entry: PaletteEntry = {
+      id: `perm:${option.mode}`,
+      group: '快捷操作',
+      label: `权限模式 · ${option.label}`,
+      description: option.hint,
+      badge: active ? '当前' : undefined,
+      keywords: ['权限', '安全', '审批', 'permission', 'mode', option.mode.toLowerCase(), option.label],
+      action: { kind: 'permission-mode', mode: option.mode }
+    };
+    // 空查询仅展示切换权限入口（非当前高频档位），有查询词时全量匹配全部 4 档。
+    if (hasQuery) pushIfMatch(entry);
+  }
+  if (!hasQuery) {
+    items.push({
+      id: 'cmd:open-permission-settings',
+      group: '快捷操作',
+      label: `切换权限模式（当前：${PERMISSION_MODES.find(item => item.mode === currentPermission)?.label || currentPermission}）`,
+      description: '输入「权限」可直接切换完全放行 / 自动改文件 / 逐次批准 / 只读',
+      keywords: ['权限', 'permission'],
+      action: { kind: 'settings', section: 'permission' }
+    });
+  }
+
+  // 2. 审阅与检查器
+  pushIfMatch({
+    id: 'cmd:toggle-activity',
+    group: '审阅与检查器',
+    label: snapshot.inspectorOpen ? '收起检查器面板' : '展开检查器面板',
+    description: '切换右侧审阅与检查器抽屉',
+    shortcutKeys: 'mod+j',
+    badge: snapshot.inspectorOpen ? '已展开' : '已收起',
+    keywords: ['检查器', '审阅', '面板', '开关', 'inspector', 'toggle', 'review'],
+    action: { kind: 'command', name: 'toggle-activity' }
+  });
+  const inspectorLimit = hasQuery ? INSPECTOR_TAB_ENTRIES.length : 4;
+  let inspectorCount = 0;
+  for (const tabEntry of INSPECTOR_TAB_ENTRIES) {
+    if (inspectorCount >= inspectorLimit) break;
+    const active = snapshot.inspectorOpen && snapshot.inspectorTab === tabEntry.tab;
+    const entry: PaletteEntry = {
+      id: `inspector:${tabEntry.tab}`,
+      group: '审阅与检查器',
+      label: tabEntry.label,
+      description: tabEntry.description,
+      badge: active ? '当前' : undefined,
+      keywords: tabEntry.keywords,
+      action: { kind: 'inspector-tab', tab: tabEntry.tab }
+    };
+    if (matchesTokens(tokens, [entry.label, entry.description, entry.group, ...entry.keywords])) {
+      items.push(entry);
+      inspectorCount += 1;
+    }
+  }
+
+  // 3. 切换会话（排除空白会话与侧边对话；空查询不挤占命令）
+  const sessionLimit = hasQuery ? 12 : 6;
+  let sessionCount = 0;
+  for (const session of snapshot.sessions || []) {
+    if (sessionCount >= sessionLimit) break;
+    if (session.isBlank || snapshot.sideChatIds?.has(session.id)) continue;
+    if (session.archived && !hasQuery) continue;
+    const title = session.title || '新对话';
+    const dir = shortWorkspace(session.workspace);
+    const badge = session.id === snapshot.currentSessionId
+      ? '当前'
+      : session.status === 'RUNNING'
+        ? '运行中'
+        : session.archived
+          ? '已归档'
+          : undefined;
+    if (matchesTokens(tokens, [title, session.workspace || '', dir, '会话', 'session', badge])) {
+      items.push({
+        id: `session:${session.id}`,
+        group: '切换会话',
+        label: title,
+        description: dir || undefined,
+        badge,
+        keywords: [title, session.workspace || '', dir, '会话'],
+        action: { kind: 'session', sessionId: session.id }
+      });
+      sessionCount += 1;
+    }
+  }
+
+  // 4. 更多命令（复用 COMMAND_PALETTE_ACTIONS 其余条目，去重已在快捷操作中的条目）
+  const handledActions = new Set(['new-session', 'open-settings', 'toggle-activity']);
+  for (const command of COMMAND_PALETTE_ACTIONS) {
+    if (handledActions.has(command.action)) continue;
+    const meta = EXTRA_COMMAND_META[command.action];
+    if (!hasQuery && !meta?.featured) continue;
+    pushIfMatch({
+      id: `cmd:${command.action}`,
+      group: '更多命令',
+      label: command.label,
+      shortcutKeys: meta?.shortcutKeys,
+      keywords: [...command.keywords, command.hint],
+      action: { kind: 'command', name: command.action }
+    });
+  }
+
+  return items;
 }

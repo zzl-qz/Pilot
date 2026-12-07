@@ -484,7 +484,8 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
     )}
     </div>
   );
-});
+}, (prev, next) => prev.tools === next.tools
+  || (prev.tools.length === next.tools.length && prev.tools.every((item, index) => item === next.tools[index])));
 
 /** 「计划 1 · 命令 3 · 读取 2」：按首次出现顺序，带次数（旧版 refreshToolGroup 的文案）。 */
 function toolCounts(tools: ToolView[]) {
@@ -827,7 +828,12 @@ export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinkin
       )}
     </div>
   );
-});
+}, (prev, next) => prev.thinking === next.thinking
+  || (prev.thinking.text === next.thinking.text
+    && Boolean(prev.thinking.live) === Boolean(next.thinking.live)
+    && prev.thinking.action === next.thinking.action
+    && prev.thinking.startedAt === next.thinking.startedAt
+    && prev.thinking.finishedAt === next.thinking.finishedAt));
 
 /** 每秒重渲染一次，给计时类文案（思考中 Ns、运行耗时）用。 */
 export const AgentGroup = memo(function AgentGroup({ agents }: { agents: Record<string, AgentView> }) {

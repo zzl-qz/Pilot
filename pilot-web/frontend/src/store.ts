@@ -474,7 +474,10 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     await Promise.all([get().loadProjects(), get().loadSettings()]);
     const sessions = await get().loadSessions();
     if (get().ui.syncError) {
-      get().showNotice(`无法读取工作区数据：${get().ui.syncError}。请检查访问来源或点击右上角刷新重试。`);
+      get().showNotice(`无法读取工作区数据：${get().ui.syncError}。`, {
+        label: '重试',
+        onAction: () => { void get().refreshWorkbench({ full: true, reconnect: true }); }
+      });
     }
     get().connectGlobalInteractions();
     const shortcut = get().alertPrefs.globalShortcut;

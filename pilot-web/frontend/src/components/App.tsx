@@ -3,6 +3,7 @@ type ResizeKind = 'sidebar' | 'activity';
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Dialog } from '@astryxdesign/core/Dialog';
+import { Kbd } from '@astryxdesign/core/Kbd';
 import { closeStreams, useStore } from '../store.js';
 import { isCommandActive } from '../lib/command-tasks.js';
 import { formatClock } from '../thread-utils.js';
@@ -121,7 +122,8 @@ function Workbench() {
     window.addEventListener('beforeunload', closeStreams);
     const refreshCommandPolling = () => useStore.getState().refreshCommandPolling();
     const unsubscribe = useStore.subscribe((state, previous) => {
-      const activeChanged = state.commandTasks.some(isCommandActive) !== previous.commandTasks.some(isCommandActive);
+      const activeChanged = state.commandTasks !== previous.commandTasks
+        && state.commandTasks.some(isCommandActive) !== previous.commandTasks.some(isCommandActive);
       if (activeChanged || state.running !== previous.running || state.ui.inspectorOpen !== previous.ui.inspectorOpen
         || state.ui.inspectorTab !== previous.ui.inspectorTab) {
         refreshCommandPolling();
@@ -276,8 +278,21 @@ function Workbench() {
       if (event.defaultPrevented) {
         return;
       }
-      if (isModalBlockingShortcuts()) return;
       const mod = isShortcutModifier(event);
+      // 命令面板处于最顶层打开时，允许再次按 ⌘K / Ctrl+K 直接关闭。
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {
+        const state = useStore.getState();
+        if (state.ui.paletteOpen) {
+          const openDialogs = document.querySelectorAll('dialog[open]');
+          const topDialog = openDialogs[openDialogs.length - 1];
+          if (!topDialog || topDialog.id === 'palette') {
+            event.preventDefault();
+            state.setUi({ paletteOpen: false });
+            return;
+          }
+        }
+      }
+      if (isModalBlockingShortcuts()) return;
       const refreshMod = isShortcutModifier({
         ctrlKey: event.ctrlKey,
         metaKey: event.metaKey,
@@ -298,39 +313,39 @@ function Workbench() {
         useStore.getState().toggleSideChatPane();
         return;
       }
-      if (mod && event.shiftKey && event.key.toLowerCase() === 'f') {
+      if (mod && event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'f') {
         event.preventDefault();
         useStore.getState().setUi({ searchOpen: !useStore.getState().ui.searchOpen });
         return;
       }
-      if (mod && event.key.toLowerCase() === 'k') {
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {
         event.preventDefault();
         useStore.getState().setUi({ paletteOpen: !useStore.getState().ui.paletteOpen });
         return;
       }
-      if (mod && event.key.toLowerCase() === 'j') {
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'j') {
         event.preventDefault();
         useStore.getState().setUi({ inspectorOpen: !useStore.getState().ui.inspectorOpen });
         return;
       }
       // Ctrl N：旧版是「新任务（先选工作区）」，沿用
-      if (mod && event.key.toLowerCase() === 'n') {
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'n') {
         event.preventDefault();
         useStore.getState().startNewSession();
         requestAnimationFrame(() => useStore.getState().composerApi?.focus());
         return;
       }
-      if (mod && event.key.toLowerCase() === 'b') {
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         useStore.getState().setUi({ sidebarOpen: !useStore.getState().ui.sidebarOpen });
         return;
       }
-      if (mod && event.key === ',') {
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === ',') {
         event.preventDefault();
         useStore.getState().setUi({ settingsOpen: !useStore.getState().ui.settingsOpen });
         return;
       }
-      if (mod && event.key === '/') {
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === '/') {
         event.preventDefault();
         useStore.getState().setUi({ shortcutsOpen: !useStore.getState().ui.shortcutsOpen });
         return;
@@ -515,7 +530,7 @@ function Workbench() {
           >
             <Icon name="search" />
             <span>命令</span>
-            <kbd>{shortcut('K')}</kbd>
+            <Kbd keys="mod+k" className="topbar-spotlight-kbd" />
           </button>
           <Button id="refresh-workbench" className="workbench-control"
             label="刷新工作台数据" icon={<Icon name="refresh" />} isIconOnly variant="ghost"
@@ -642,7 +657,6 @@ function BackgroundAttentionBar() {
 function RunStatus() {
   const running = useStore(state => state.running);
   const runStartedAt = useStore(state => state.runStartedAt);
-  const lastEventAt = useStore(state => state.lastEventAt);
   const phase = useStore(runPhase);
   const [, setTick] = useState(0);
   useEffect(() => {
@@ -652,6 +666,8 @@ function RunStatus() {
   }, [running]);
 
   const now = Date.now();
+  // 按 1s tick 按需读取 lastEventAt，避免每次 SSE 刷写（~60fps）都重渲染顶栏状态。
+  const lastEventAt = running ? useStore.getState().lastEventAt : 0;
   const idleSeconds = running && lastEventAt ? Math.round((now - lastEventAt) / 1000) : 0;
   const stalled = running && runTone(phase) === 'running' && idleSeconds >= 75;
   const tone = runTone(phase, stalled);

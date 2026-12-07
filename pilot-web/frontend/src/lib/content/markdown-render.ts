@@ -832,7 +832,10 @@ function patchMarkdownBlock(existing: Node, next: MarkdownBlock, _previous?: Mar
     }
     const existingCodeEl = existingPre.querySelector('code');
     if (!existingCodeEl) return false;
-    populateCodeElement(existingCodeEl, nextCode, language);
+    const nextCodeEl = next.node.querySelector('pre > code');
+    // parseBlocks 已对 next.node 完成语法高亮，直接迁移其子节点即可，避免单帧内跑两遍词法高亮。
+    if (nextCodeEl) existingCodeEl.replaceChildren(...Array.from(nextCodeEl.childNodes));
+    else populateCodeElement(existingCodeEl, nextCode, language);
     if (prevScrollLeft > 0) existingPre.scrollLeft = prevScrollLeft;
     if (prevScrollTop > 0) existingPre.scrollTop = prevScrollTop;
     return true;

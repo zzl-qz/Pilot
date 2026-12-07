@@ -72,6 +72,36 @@ export function describeModelsFetched(data: { models?: unknown } | null | undefi
   return `已获取 ${models.length} 个可用模型${from}，点击列表中的模型即可选择。`;
 }
 
+/** 判断端点是否指向本机或局域网私有服务（如本机/内网/Docker 的 Ollama、LM Studio、vLLM），允许免密钥使用。 */
+export function isLocalEndpoint(endpoint: string | null | undefined): boolean {
+  const raw = String(endpoint ?? '').trim();
+  if (!raw) return false;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')
+      || host === 'host.docker.internal' || host === '127.0.0.1'
+      || host === '::1' || host === '[::1]' || host === '0.0.0.0'
+      || /^127\.\d+\.\d+\.\d+$/.test(host)
+      || /^10\.\d+\.\d+\.\d+$/.test(host)
+      || /^192\.168\.\d+\.\d+$/.test(host)
+      || /^172\.(1[6-9]|2\d|3[01])\.\d+\.\d+$/.test(host);
+  } catch {
+    return false;
+  }
+}
+
+/** 判定当前模型配置是否完整可用；本地环回端点（如 Ollama/LM Studio）允许免密钥。 */
+export function isModelConfigured(
+  settings: Pick<SettingsControllerSettingsResponse, 'model' | 'modelEndpoint' | 'modelApiKeySet'> | null | undefined
+): boolean {
+  if (!settings) return false;
+  const model = String(settings.model ?? '').trim();
+  if (!model) return false;
+  const endpoint = settings.modelEndpoint === undefined ? undefined : String(settings.modelEndpoint ?? '').trim();
+  if (endpoint !== undefined && !endpoint) return false;
+  return Boolean(settings.modelApiKeySet || (endpoint && isLocalEndpoint(endpoint)));
+}
+
 /**
  * 把「模型调用失败」的原始报错翻译成可行动的提示。
  *
@@ -93,18 +123,39 @@ export function classifyModelError(message: unknown) {
       action: 'model-settings'
     };
   }
-  if (/\b429\b/.test(text)) {
+  if (/\b429\b/.test(text) || /rate[ _-]?limit|too many requests|quota/i.test(text)) {
     return {
       kind: 'quota',
       hint: '模型接口限流或额度不足（HTTP 429）：稍后重试，或更换密钥/模型。',
       action: null
     };
   }
-  if (/timeout|timed out|超时/i.test(text)) {
+  if (/timeout|timed out|sockettimeout|超时/i.test(text)) {
     return {
       kind: 'timeout',
       hint: '模型请求超时：请检查连接，或在模型设置中调整当前端点与模型的等待时限，再继续执行。',
       action: 'model-settings'
+    };
+  }
+  if (/context[ _-]?length|maximum context|context[ _-]?window|context[ _-]?too[ _-]?large|too many tokens|prompt is too long|上下文超限|超出上下文/i.test(text)) {
+    return {
+      kind: 'context',
+      hint: '当前对话上下文已超出模型窗口限制：请先压缩上下文或新开任务后再重试。',
+      action: 'compact'
+    };
+  }
+  if (/econnrefused|connection refused|failed to fetch|load failed|networkerror|enotfound|econnreset|socket hang up|无法连接/i.test(text)) {
+    return {
+      kind: 'network',
+      hint: '无法连接到模型端点：请确认模型服务已启动且网络畅通，或在模型设置中检查端点地址。',
+      action: 'model-settings'
+    };
+  }
+  if (/\b(500|502|503|504)\b/.test(text) || /bad gateway|service unavailable|internal server error|overloaded/i.test(text)) {
+    return {
+      kind: 'server',
+      hint: '模型服务暂时不可用（HTTP 5xx）：请稍后重试，或切换备用模型。',
+      action: 'retry'
     };
   }
   return { kind: 'unknown', hint: '', action: null };

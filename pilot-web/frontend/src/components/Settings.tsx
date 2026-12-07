@@ -7,6 +7,7 @@ import { errorInfo } from "../lib/errors.js";
 import { browserSpeechSupported } from "../lib/voice-input.js";
 import { shortcut } from "../lib/interaction.js";
 import { permissionLabel } from "../lib/permission.js";
+import { isLocalEndpoint } from "../lib/model-settings.js";
 import { useStore } from "../store.js";
 import { api } from "../api.js";
 import { Icon } from "./Icon.jsx";
@@ -123,18 +124,6 @@ function AppearanceSettings() {
       </SegmentedControl>
     </section>
   </>;
-}
-
-function isLocalEndpoint(endpoint: string): boolean {
-  const raw = endpoint.trim();
-  if (!raw) return false;
-  try {
-    const host = new URL(raw).hostname.toLowerCase();
-    return host === 'localhost' || host.endsWith('.localhost') || host === '127.0.0.1'
-      || host === '::1' || host === '[::1]' || host === '0.0.0.0' || /^127\.\d+\.\d+\.\d+$/.test(host);
-  } catch {
-    return false;
-  }
 }
 
 const LOCAL_MODEL_TEMPLATES = [

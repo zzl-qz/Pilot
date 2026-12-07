@@ -1,6 +1,6 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import { api } from '../api.js';
-import { errorInfo } from '../lib/errors.js';
+import { humanizeError } from '../lib/errors.js';
 import { submissions, type SubmissionOperation } from '../lib/submissions.js';
 
 /** 运行入口统一沿用提交回执；控制请求只更新发起时的会话与运行。 */
@@ -42,7 +42,7 @@ export function createRunControlActions({ set, get }: StoreContext): StoreSlice<
       try {
         await api.pauseRun(runId);
       } catch (error) {
-        if (current()) get().showNotice('暂停失败：' + errorInfo(error).message);
+        if (current()) get().showNotice('暂停失败：' + humanizeError(error).message);
       } finally {
         if (current()) set((draft) => { draft.pausing = false; });
       }
@@ -59,7 +59,7 @@ export function createRunControlActions({ set, get }: StoreContext): StoreSlice<
       try {
         await api.cancelRun(runId);
       } catch (error) {
-        if (current()) get().showNotice('取消失败：' + errorInfo(error).message);
+        if (current()) get().showNotice('取消失败：' + humanizeError(error).message);
       } finally {
         if (current()) set((draft) => { draft.cancelling = false; });
       }

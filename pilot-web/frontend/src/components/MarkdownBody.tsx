@@ -3,10 +3,13 @@ import { createBlockStreamRenderer } from '../lib/content/markdown-stream.js';
 import { markdownBlockRecords, patchMarkdownBlock } from '../lib/content/markdown-render.js';
 import { nextSmoothLength, safeSliceLength } from '../lib/content/stream-smoother.js';
 
+let reducedMotionQuery: MediaQueryList | null | undefined;
 function prefersReducedMotion() {
-  return typeof window !== 'undefined'
-    && typeof window.matchMedia === 'function'
-    && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return false;
+  if (reducedMotionQuery === undefined) {
+    reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  }
+  return Boolean(reducedMotionQuery?.matches);
 }
 
 /**
@@ -64,6 +67,9 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
       return;
     }
 
+    // 已有待执行帧时仅更新 targetRef，避免每次流式 delta 都在 useLayoutEffect 里同步额外重绘一帧。
+    if (rafRef.current != null || timerRef.current != null) return;
+
     const step = () => {
       cancelPending();
       const target = targetRef.current;
@@ -86,7 +92,6 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
     };
 
     step();
-    return cancelPending;
   }, [fullText, streaming]);
 
   useEffect(() => () => {
@@ -94,6 +99,8 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
       cancelAnimationFrame(rafRef.current);
     }
     clearTimeout(timerRef.current);
+    rafRef.current = undefined;
+    timerRef.current = undefined;
   }, []);
 
   return <div ref={ref} className={`bubble-md${streaming ? ' is-streaming' : ''}`} />;

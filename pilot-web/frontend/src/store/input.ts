@@ -1,7 +1,8 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import { attachmentBatchError, requireAttachmentLimits } from '../lib/attachments/attachments.js';
 import type { InputMessage, WorkspaceConflictInfo } from '../types/api.js';
-import { errorInfo } from '../lib/errors.js';
+import { humanizeError } from '../lib/errors.js';
+import { isModelConfigured } from '../lib/model-settings.js';
 import { submissions } from '../lib/submissions.js';
 import { api } from '../api.js';
 import { appendUserRow } from '../thread-reducer.js';
@@ -21,9 +22,21 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
     composerApi: null,
 
     modelReady() {
-      if (!get().modelSave.busy) return true;
-      get().showNotice('模型配置保存中，请稍候再发送；当前草稿已保留。');
-      return false;
+      const state = get();
+      if (state.modelSave.busy) {
+        state.showNotice('模型配置保存中，请稍候再发送；当前草稿已保留。');
+        return false;
+      }
+      const settings = state.settingsData;
+      // 仅当设置已返回显式模型配置字段且尚未配置完成时才拦截，避免阻塞尚未拉回设置的冷启动或测试桩。
+      if (settings && (settings.model !== undefined || settings.modelApiKeySet !== undefined) && !isModelConfigured(settings)) {
+        state.showNotice('请先配置对话模型后再发送，当前输入已保留。', {
+          label: '去模型设置',
+          onAction: () => get().setUi({ settingsOpen: true, settingsSection: 'model' })
+        });
+        return false;
+      }
+      return true;
     },
 
     async submitInput(text, attachments, imagePositions, options) {
@@ -40,7 +53,7 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
           const error = attachmentBatchError(attachments, attachmentBudget);
           if (error) throw new Error(error);
         } catch (error) {
-          get().showNotice('无法发送附件：' + errorInfo(error).message);
+          get().showNotice('无法发送附件：' + humanizeError(error).message);
           return false;
         }
       }
@@ -51,7 +64,7 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
         try {
           sessionId = await get().ensureSession();
         } catch (error) {
-          get().showNotice('创建对话失败：' + errorInfo(error).message);
+          get().showNotice('创建对话失败：' + humanizeError(error).message);
           return false;
         }
         if (!sessionId || get().sessionEpoch !== ownerEpoch) {

@@ -34,7 +34,12 @@ function mergeStats(base: RunUsage | null | undefined, next: RunUsage | null | u
   return { ...next, startedAt: start, finishedAt: ends.length ? Math.max(...ends) : next.finishedAt ?? base.finishedAt };
 }
 
+/** 按 (base, next) 缓存合并后的历史回合对象，避免每次流式 delta 导致历史合并轮次击穿 React.memo。 */
+const mergedTurnCache = new WeakMap<TurnRow, WeakMap<TurnRow, TurnRow>>();
+
 function mergeTurns(base: TurnRow, next: TurnRow): TurnRow {
+  const cached = mergedTurnCache.get(base)?.get(next);
+  if (cached) return cached;
   const seenCalls = new Set((base.tools || []).map(tool => tool.callId));
   const mergedTools = [...(base.tools || [])];
   for (const tool of next.tools || []) {
@@ -59,6 +64,7 @@ function mergeTurns(base: TurnRow, next: TurnRow): TurnRow {
     if (note && mergedCommentaries[mergedCommentaries.length - 1] !== note) mergedCommentaries.push(note);
   }
   const mergedBlocks = mergeTurnBlocks(base, next);
+  const baseThinking = next.thinking || base.thinking;
   const merged: TurnRow = {
     ...next,
     key: base.key,
@@ -67,7 +73,9 @@ function mergeTurns(base: TurnRow, next: TurnRow): TurnRow {
     runIds: mergedRunIds,
     tools: mergedTools,
     toolIndex: { ...(base.toolIndex || {}), ...(next.toolIndex || {}) },
-    thinking: next.thinking || base.thinking,
+    // Immer 冻结了原始行及其嵌套对象：克隆 reply/thinking，确保后续 syncDerivedTurnFields 写入安全。
+    reply: { ...(next.reply || { text: '', preview: '', live: false }) },
+    thinking: baseThinking ? { ...baseThinking } : null,
     commentaries: mergedCommentaries.length ? mergedCommentaries : undefined,
     replySequence: next.replySequence ?? base.replySequence,
     ...mergedBlocks,
@@ -76,6 +84,12 @@ function mergeTurns(base: TurnRow, next: TurnRow): TurnRow {
     stats: mergeStats(base.stats, next.stats)
   };
   if (merged.blocks?.length) syncDerivedTurnFields(merged);
+  let inner = mergedTurnCache.get(base);
+  if (!inner) {
+    inner = new WeakMap<TurnRow, TurnRow>();
+    mergedTurnCache.set(base, inner);
+  }
+  inner.set(next, merged);
   return merged;
 }
 
@@ -158,11 +172,14 @@ export function buildThreadDisplay(rows: readonly ThreadRow[]): ThreadDisplayMod
 
   // 三次收敛：如果一个无回复过程回合后紧跟压缩记录（且其后只有结果卡或已到末尾），
   // 避免同一操作组上下被两条「较早上下文已自动整理」夹击，把尾部压缩并入前一条压缩记录。
-  for (let i = compact.length - 1; i >= 1; i -= 1) {
+  let seenLaterWork = false;
+  for (let i = compact.length - 1; i >= 0; i -= 1) {
     const row = compact[i];
-    if (row.type !== 'compaction-group') continue;
-    const hasLaterWork = compact.slice(i + 1).some(item => item.type === 'user' || item.type === 'turn');
-    if (hasLaterWork) continue;
+    if (row.type === 'user' || row.type === 'turn') {
+      seenLaterWork = true;
+      continue;
+    }
+    if (i < 1 || row.type !== 'compaction-group' || seenLaterWork) continue;
     const prev = compact[i - 1];
     if (prev && prev.type === 'turn' && !hasVisibleReply(prev)) {
       const beforeTurn = i >= 2 ? compact[i - 2] : null;

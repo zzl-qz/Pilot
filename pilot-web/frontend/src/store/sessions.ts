@@ -4,7 +4,7 @@ import type { ThreadState, PlanItem, RunUsage } from '../types/thread.js';
 import type * as S from '../types/server.js';
 import { api } from '../api.js';
 import { initialThread } from '../thread-reducer.js';
-import { errorInfo } from '../lib/errors.js';
+import { humanizeError } from '../lib/errors.js';
 import { loadInputHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, readDraft, writeDraft, dropDraft, dropDraftSnapshot } from '../lib/drafts.js';
 import { normalizePermission } from '../lib/permission.js';
@@ -180,7 +180,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         if (!Array.isArray(projects)) throw new Error('项目数据格式无效');
         if (request === projectLoadSequence) set((draft) => { draft.projects = projects; });
       } catch (error) {
-        const message = errorInfo(error).message || '读取项目列表失败';
+        const message = humanizeError(error, { fallback: '读取项目列表失败' }).message;
         if (request === projectLoadSequence) {
           set((draft) => {
             draft.ui.syncError = message;
@@ -209,7 +209,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         });
         return sessions;
       } catch (error) {
-        const message = errorInfo(error).message || '读取会话列表失败';
+        const message = humanizeError(error, { fallback: '读取会话列表失败' }).message;
         if (request === sessionLoadSequence) {
           set((draft) => {
             draft.ui.syncError = message;
@@ -364,7 +364,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         if (current()) {
           closeStreams();
           set((draft) => { draft.sessionLoading = false; });
-          get().showNotice('读取会话失败：' + errorInfo(error).message);
+          get().showNotice('读取会话失败：' + humanizeError(error).message);
         }
         return false;
       }
@@ -438,7 +438,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         });
         return true;
       } catch (error) {
-        get().showNotice('重命名失败：' + errorInfo(error).message);
+        get().showNotice('重命名失败：' + humanizeError(error).message);
         return false;
       }
     },
@@ -453,7 +453,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         });
         return true;
       } catch (error) {
-        get().showNotice('会话设置保存失败：' + errorInfo(error).message);
+        get().showNotice('会话设置保存失败：' + humanizeError(error).message);
         return false;
       }
     },
@@ -475,7 +475,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         }
         return true;
       } catch (error) {
-        get().showNotice('归档失败：' + errorInfo(error).message);
+        get().showNotice('归档失败：' + humanizeError(error).message);
         return false;
       }
     },
@@ -516,7 +516,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         }
         return true;
       } catch (error) {
-        get().showNotice('删除失败：' + errorInfo(error).message);
+        get().showNotice('删除失败：' + humanizeError(error).message);
         return false;
       }
     },

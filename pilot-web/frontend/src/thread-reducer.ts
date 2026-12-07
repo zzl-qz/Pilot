@@ -18,7 +18,7 @@ import {
   mergeHistoryEvents,
   trimHistoryWindowAtRows
 } from './lib/history.js';
-import { classifyRunFailure, isEphemeral, isRunEnd, planProgressLabel, type RUN_END_EVENTS } from './lib/events.js';
+import { isEphemeral, isRunEnd, planProgressLabel, resolveRunOutcome, type RUN_END_EVENTS } from './lib/events.js';
 import {
   applyBlockEvent,
   applyBlockPreview,
@@ -29,7 +29,7 @@ import {
 } from './lib/assistant-blocks.js';
 import { eventTimestamp, parseAsk, parseTimestamp, toolArgsText, toolLabel } from './lib/tool-meta.js';
 import { shortAgentId } from './lib/agents.js';
-import { preview, estimateTokens, sameUserInput } from './thread-utils.js';
+import { preview, sameUserInput } from './thread-utils.js';
 import { splitAttachmentMarkers } from './lib/attachments/attachments.js';
 
 /** 活动流保留上限，与旧版 MAX_TIMELINE_EVENTS 一致。 */
@@ -236,38 +236,20 @@ function settleRun(draft: ReducerState, event: EventMetadata) {
   return turn;
 }
 
-const OUTCOME_LABELS: Record<string, string> = {
-  WAITING: '等待外部事件', NEED_INPUT: '需要输入', UNVERIFIED: '结果未验证',
-  NO_PROGRESS: '暂无有效进展', REVIEW_UNAVAILABLE: '核验暂不可用'
-};
-
-const ENDED_OUTCOME_TITLES: Record<string, string> = {
-  BLOCKED: '任务遇到阻塞',
-  NEED_INPUT: '等待补充信息',
-  WAITING: '等待外部事件',
-  BUDGET_LIMITED: '本轮已达预算',
-  NO_PROGRESS: '暂无有效进展',
-  REVIEW_UNAVAILABLE: '核验暂不可用',
-  VERIFICATION_FAILED: '验证未通过',
-  PARTIAL: '本轮部分交付'
-};
-
-function describeRunFailure(failure: ReturnType<typeof classifyRunFailure>, code: string): { title: string; status: string } {
-  const label = OUTCOME_LABELS[failure.outcome];
-  if (label) return { title: `本轮结束 · ${label}`, status: label };
-  if (failure.incomplete) return { title: '还有步骤没做完', status: '可继续' };
-  if (failure.blocked) return { title: '任务遇到阻塞', status: '遇到阻塞' };
-  if (failure.budgetLimited) return { title: '本轮已达预算', status: '已达预算' };
-  if (failure.paused) return { title: '本轮已暂停', status: '可继续' };
-  if (failure.interrupted) return { title: '运行已中断', status: '已中断' };
-  if (failure.cancelled) return { title: '本轮已取消', status: '已取消' };
-  return { title: `运行失败 · ${code || 'ERROR'}`, status: '失败' };
-}
-
 function subagentOutcome(isOk: boolean, isPartial: boolean) {
   if (isOk) return { agentStatus: 'done', tone: 'ok', status: '完成' };
   if (isPartial) return { agentStatus: 'partial', tone: 'warn', status: '阶段交付' };
   return { agentStatus: 'failed', tone: 'err', status: '失败' };
+}
+
+function stringList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value) || !value.length) return undefined;
+  const items = value.map(item => String(item ?? '').trim()).filter(Boolean);
+  return items.length ? items : undefined;
+}
+
+function liveReplyTokens(turn: TurnRow): number {
+  return Math.ceil(((turn.reply.text?.length || 0) + (turn.reply.preview?.length || 0)) / 3);
 }
 
 function appendRunResult(draft: ReducerState, event: Extract<EventEnvelope, { type: typeof RUN_END_EVENTS[number] }>, live: boolean) {
@@ -286,48 +268,75 @@ function appendRunResult(draft: ReducerState, event: Extract<EventEnvelope, { ty
   let attention = 'idle';
   let status: string;
   if (event.type === 'run.completed') {
+    const completed = event.payload;
     draft.lastOutcome = 'completed';
     result.outcome = 'COMPLETED';
-    result.detail = event.payload?.summary || null;
+    result.detail = completed?.summary || null;
+    if (Array.isArray(completed?.changedFiles) && completed.changedFiles.length) {
+      result.changedFiles = completed.changedFiles.map(path => ({ path, countsKnown: false }));
+    }
+    result.checks = stringList(completed?.checks);
+    if (Number(completed?.planTotal) > 0) {
+      result.planDone = Number(completed?.planDone || 0);
+      result.planTotal = Number(completed?.planTotal || 0);
+    }
+    result.openSteps = stringList(completed?.openSteps);
     if (turn?.runIds?.length) result.runIds = turn.runIds;
     status = '结束';
     attention = 'done';
   } else if (event.type === 'run.cancelled') {
-    Object.assign(result, { tone: 'warn', title: '运行已取消', detail: event.payload?.reason || null, outcome: 'CANCELLED', resumable: true });
-    status = '取消';
-  } else if (event.type === 'run.ended') {
-    // 部分交付/阻塞/等用户：不是失败，卡片必须带改动与下一步。
-    const ended = event.payload;
-    const outcome = String(ended.outcome || 'PARTIAL');
-    result.outcome = outcome;
+    const resolved = resolveRunOutcome('CANCELLED', 'run.cancelled');
     Object.assign(result, {
-      tone: 'warn',
-      title: ENDED_OUTCOME_TITLES[outcome] || '本轮结束',
+      tone: resolved.tone,
+      title: resolved.title,
+      detail: event.payload?.reason || null,
+      outcome: resolved.outcome,
+      resumable: resolved.resumable
+    });
+    draft.lastOutcome = resolved.outcome;
+    status = resolved.status;
+    attention = resolved.attention;
+  } else if (event.type === 'run.ended') {
+    const ended = event.payload || {} as typeof event.payload;
+    const resolved = resolveRunOutcome(ended.outcome, 'run.ended', ended.code);
+    const resumable = resolved.resumable && ended.resumable !== false;
+    Object.assign(result, {
+      outcome: resolved.outcome,
+      tone: resolved.tone,
+      title: resolved.title,
       detail: ended.summary || null,
       changedFiles: (ended.changedFiles || []).map(path => ({ path, countsKnown: false })),
-      resumable: ended.resumable !== false
+      resumable,
+      errorCode: ended.code || null,
+      checks: stringList(ended.checks),
+      openSteps: stringList(ended.openSteps),
+      blockedSteps: stringList(ended.blockedSteps),
+      nextActions: stringList(ended.nextActions)
     });
-    status = result.resumable ? '可继续' : '结束';
-    draft.lastOutcome = outcome;
-    if (outcome === 'COMPLETED') attention = 'done';
-    else if (result.resumable) attention = 'attention';
-    else attention = 'error';
+    if (Number(ended.planTotal) > 0) {
+      result.planDone = Number(ended.planDone || 0);
+      result.planTotal = Number(ended.planTotal || 0);
+    }
+    if (resolved.category === 'completed' && turn?.runIds?.length) result.runIds = turn.runIds;
+    status = resolved.category === 'completed' ? '结束' : resumable ? '可继续' : resolved.status;
+    draft.lastOutcome = resolved.category === 'completed' ? 'completed' : resolved.outcome;
+    attention = resolved.category === 'completed'
+      ? 'done'
+      : resumable || resolved.outcome === 'NEED_INPUT'
+        ? resolved.attention
+        : resolved.tone === 'error' ? 'error' : resolved.attention;
   } else {
     const code = String(event.payload?.code || '');
-    const failure = classifyRunFailure(code);
-    result.outcome = failure.outcome || code;
-    const summary = describeRunFailure(failure, code);
-    result.title = summary.title;
-    status = summary.status;
-    result.tone = failure.resumable || failure.cancelled ? 'warn' : 'error';
+    const resolved = resolveRunOutcome(code, 'run.failed', code);
+    result.outcome = resolved.outcome;
+    result.title = resolved.title;
+    status = resolved.status;
+    result.tone = resolved.tone;
     result.detail = event.payload?.message || event.payload?.error || null;
-    // NEED_INPUT 需要补充信息，隐藏原样继续的按钮。
-    result.resumable = failure.resumable && code !== 'NEED_INPUT';
+    result.resumable = resolved.resumable;
     result.errorCode = code || null;
-    draft.lastOutcome = failure.outcome || code;
-    if (failure.cancelled || failure.paused) attention = 'idle';
-    else if (failure.resumable || code === 'NEED_INPUT') attention = 'attention';
-    else attention = 'error';
+    draft.lastOutcome = resolved.outcome;
+    attention = resolved.attention;
   }
   pushRow(draft, result);
   if (live) {
@@ -432,7 +441,7 @@ export function restoreLiveOutput(draft: ReducerState, snapshot: LiveOutput) {
       turn.thinking.live = finishedAt == null;
       turn.thinking.action = '';
     }
-    draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
+    draft.liveOutputTokens = liveReplyTokens(turn);
   }
   draft.thread.previewId = snapshot.previewId;
   draft.thread.previewOffset = snapshot.previewOffset;
@@ -585,7 +594,7 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
         sequence: event.sequence,
         timestamp: eventTimestamp(event)
       });
-      draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
+      draft.liveOutputTokens = liveReplyTokens(turn);
       if (event.payload?.kind === 'text' && event.payload?.delta) settleThinking(turn, event);
       break;
     }
@@ -598,7 +607,7 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
         timestamp: eventTimestamp(event),
         detailAvailable: event.detailAvailable
       });
-      draft.liveOutputTokens = estimateTokens((turn.reply.text || '') + (turn.reply.preview || ''));
+      draft.liveOutputTokens = liveReplyTokens(turn);
       if (event.payload?.kind === 'text' && !event.payload?.aborted) {
         settleThinking(turn, event);
         record(draft, event, { kind: 'run', tone: 'text', status: '增量', title: null, detail: preview(event.payload?.text || event.payload?.delta || '', 160) });

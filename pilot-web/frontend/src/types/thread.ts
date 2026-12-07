@@ -63,7 +63,25 @@ export interface TurnRow extends RowBase {
   agents: Record<string, AgentView>;
   requests?: RequestReport[];
 }
-export interface ResultRow extends RowBase { type: 'result'; tone: string; title: string; detail: string | null; changedFiles: ChangeFile[]; changedSummary?: string | null; runIds: string[]; outcome?: string; resumable?: boolean; errorCode?: string | null; continued?: boolean }
+export interface ResultRow extends RowBase {
+  type: 'result';
+  tone: string;
+  title: string;
+  detail: string | null;
+  changedFiles: ChangeFile[];
+  changedSummary?: string | null;
+  runIds: string[];
+  outcome?: string;
+  resumable?: boolean;
+  errorCode?: string | null;
+  continued?: boolean;
+  checks?: string[];
+  planDone?: number;
+  planTotal?: number;
+  openSteps?: string[];
+  blockedSteps?: string[];
+  nextActions?: string[];
+}
 export interface CompactionRow extends RowBase { type: 'compaction'; coveredMessages: number; charactersBefore: number; charactersAfter: number; summary: string }
 export interface PlanRow extends RowBase { type: 'plan'; items: PlanItem[] }
 export type ThreadRow = UserRow | TurnRow | ResultRow | CompactionRow | PlanRow;

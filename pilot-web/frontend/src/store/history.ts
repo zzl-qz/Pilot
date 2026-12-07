@@ -6,7 +6,7 @@ import type { Draft } from 'immer';
 import type { StoreState } from '../types/store.js';
 import { api } from '../api.js';
 import { sortChangeFiles } from '../lib/changes.js';
-import { errorInfo } from '../lib/errors.js';
+import { humanizeError } from '../lib/errors.js';
 import { canLoadEarlier, isValidEarlierHistoryPage } from '../lib/history.js';
 import { applyEvent, initialThread, prependHistoryPage, appendHistoryPage, settleStoppedWork } from '../thread-reducer.js';
 import { requireData } from './shared.js';
@@ -148,13 +148,16 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
             runChanges: data.runChanges,
             epoch
           });
+          if (draft.thread.rows.some((row) => row.type === 'turn' || row.type === 'result')) {
+            draft.hasRun = true;
+          }
           // 窗口整体重建（切会话 / 重连）后落在最新一条，而不是停在上次的滚动位置。
           draft.ui.bottomSignal += 1;
         });
         attachRunDiffs();
         return true;
       } catch (error) {
-        if (get().sessionId === sessionId && historyGeneration === generation) get().showNotice('读取历史失败：' + errorInfo(error).message);
+        if (get().sessionId === sessionId && historyGeneration === generation) get().showNotice('读取历史失败：' + humanizeError(error).message);
         return false;
       }
     },
@@ -322,7 +325,7 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
           draft.thread.history.loading = false;
           draft.thread.history.error = true;
         });
-        get().showNotice('加载更早的消息失败：' + errorInfo(error).message);
+        get().showNotice('加载更早的消息失败：' + humanizeError(error).message);
         return false;
       }
     },
@@ -407,7 +410,7 @@ export function createHistoryController({ set, get }: StoreContext, rebuildStrea
       } catch (error) {
         if (historyGeneration !== generation || get().sessionId !== sessionId) return false;
         set((draft) => { draft.thread.history.forwardError = true; });
-        get().showNotice('加载更新的消息失败：' + errorInfo(error).message);
+        get().showNotice('加载更新的消息失败：' + humanizeError(error).message);
         return false;
       }
       })();

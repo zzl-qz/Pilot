@@ -1,9 +1,7 @@
 import type * as S from '../types/server.js';
 import type { ApiResults } from '../types/api.js';
-import type { SessionSummary } from '../types/core.js';
-type PaletteItem = { label: string; hint: string; run: () => unknown };
 import { errorInfo } from '../lib/errors.js';
-import { Suspense, lazy, useEffect, useId, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { TextArea } from '@astryxdesign/core/TextArea';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -16,13 +14,13 @@ import { downloadSessionExport, exportFailureMessage, saveSessionMarkdown } from
 import { buildThreadTranscript } from '../lib/transcript.js';
 import { SessionActionDialog } from './SessionActionDialog.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
-import { filterPaletteActions } from '../lib/commands.js';
 import { shortcut } from '../lib/interaction.js';
 import { verificationLabel, verificationHint, verificationTone, verificationNeedsRerun } from '../lib/verification/run.js';
 
 const ProjectEditor = lazy(() => import('./ProjectEditor.jsx').then(m => ({ default: m.ProjectEditor })));
 const SettingsModal = lazy(() => import('./Settings.jsx').then(m => ({ default: m.SettingsModal })));
 const MobileConnectionContent = lazy(() => import('./MobileConnection.jsx').then(m => ({ default: m.MobileConnectionContent })));
+const CommandPaletteModal = lazy(() => import('./CommandPaletteModal.jsx').then(m => ({ default: m.CommandPaletteModal })));
 import { reverifyPrompt } from '../lib/verification/products.js';
 import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
 
@@ -35,7 +33,8 @@ const TASK_STATUS_LABELS: Record<string, string> = {
   AWAITING_REVIEW: '待验收', COMPLETED: '已验收', FAILED: '待处理',
   BLOCKED: '遇到阻塞', BUDGET_LIMITED: '已达预算',
   WAITING: '等待外部事件', NEED_INPUT: '需要输入',
-  UNVERIFIED: '结果未验证', NO_PROGRESS: '暂无有效进展', REVIEW_UNAVAILABLE: '核验暂不可用'
+  UNVERIFIED: '结果未验证', NO_PROGRESS: '暂无有效进展', REVIEW_UNAVAILABLE: '核验暂不可用',
+  VERIFICATION_FAILED: '验证未通过', PARTIAL: '本轮部分交付'
 };
 const EXECUTION_MODES: Record<string, string> = { DIRECT: '普通执行', GOAL: '持续推进目标' };
 
@@ -208,7 +207,12 @@ export function Modals() {
       {settingsOpen && <ErrorBoundary name="设置" onReset={closeSettings} fallback={<ModalLoadError name="设置" close={closeSettings} />}><Suspense fallback={null}><SettingsModal /></Suspense></ErrorBoundary>}
       {exportCopy != null && <SessionActionDialog action={{ kind: 'copy', value: exportCopy, title: '', trigger: null }}
         onClose={() => useStore.getState().setUi({ exportCopy: null })} />}
-      {paletteOpen && <Palette />}
+      {paletteOpen && (
+        <ErrorBoundary name="命令面板" onReset={() => useStore.getState().setUi({ paletteOpen: false })}
+          fallback={<ModalLoadError name="命令面板" close={() => useStore.getState().setUi({ paletteOpen: false })} />}>
+          <Suspense fallback={null}><CommandPaletteModal onRunCommand={runPaletteAction} /></Suspense>
+        </ErrorBoundary>
+      )}
       {checkpoint && <CheckpointDialog key={checkpoint.sequence} />}
       {confirm && <ConfirmDialog />}
       {workspaceConflict && <WorkspaceConflictModal />}
@@ -457,79 +461,7 @@ function WorkspacePicker() {
   </Modal>;
 }
 
-/* ---------- 命令面板 ---------- */
-
-function Palette() {
-  const [query, setQuery] = useState('');
-  const [index, setIndex] = useState(0);
-  const sessions = useStore(state => state.sessions);
-  const items = paletteItems(query, sessions);
-  const activeIndex = Math.min(index, items.length - 1);
-  const listId = useId();
-  const close = () => useStore.getState().setUi({ paletteOpen: false });
-
-  useEffect(() => {
-    if (activeIndex >= 0) document.getElementById(`${listId}-${activeIndex}`)?.scrollIntoView({ block: 'nearest' });
-  }, [activeIndex, listId]);
-
-  function pick(item: PaletteItem | undefined) {
-    if (!item) return;
-    item.run();
-    close();
-  }
-
-  return <Modal id="palette" title="命令面板" onClose={close}>
-    <div className="palette-search">
-      <Icon name="search" />
-      <input id="palette-input" role="combobox" aria-label="搜索命令或对话" aria-autocomplete="list" aria-expanded="true"
-        aria-controls="palette-list" aria-activedescendant={activeIndex >= 0 ? `${listId}-${activeIndex}` : undefined}
-        autoComplete="off" spellCheck={false} value={query} placeholder="搜索会话或输入命令…"
-        onChange={event => { setQuery(event.target.value); setIndex(0); }}
-        onKeyDown={event => {
-          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-          if (event.key === 'Enter') {
-            event.preventDefault();
-            pick(items[activeIndex]);
-          } else if (items.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
-            event.preventDefault();
-            const delta = event.key === 'ArrowDown' ? 1 : -1;
-            setIndex((activeIndex + delta + items.length) % items.length);
-          }
-        }} />
-    </div>
-    <ul id="palette-list" className="picker-list" role="listbox" aria-label="匹配的命令和对话">
-      {items.map((item, position) => <li key={`${item.label}-${position}`} role="presentation">
-        <button id={`${listId}-${position}`} type="button" role="option" tabIndex={-1} aria-selected={position === activeIndex}
-          className={`picker-item${position === activeIndex ? ' is-on' : ''}`} title={item.label}
-          onPointerMove={event => { if (event.pointerType === 'mouse') setIndex(position); }}
-          onMouseDown={event => event.preventDefault()} onClick={() => pick(item)}>
-          <span>{item.label}</span>
-          {item.hint && <span className="picker-hint">{item.hint}</span>}
-        </button>
-      </li>)}
-    </ul>
-    {!items.length && <p className="pilot-inline-status" role="status">没有匹配的命令或会话。</p>}
-  </Modal>;
-}
-
-/** 面板条目 = 会话 + 旧版动作表（lib/commands.js 里那份，之前没人用）。 */
-function paletteItems(query: string, sessions: SessionSummary[]) {
-  const needle = String(query || '').trim().toLowerCase();
-  const items: PaletteItem[] = [];
-  for (const session of sessions || []) {
-    if (!needle || (session.title || '').toLowerCase().includes(needle)) {
-      items.push({
-        label: `会话 · ${session.title || '新对话'}`,
-        hint: '',
-        run: () => useStore.getState().activate(session.id)
-      });
-    }
-  }
-  for (const action of filterPaletteActions(query)) {
-    items.push({ label: action.label, hint: action.hint || '', run: () => runPaletteAction(action.action) });
-  }
-  return items.slice(0, 16);
-}
+/* ---------- 命令面板动作分派 ---------- */
 
 function runPaletteAction(action: string) {
   const state = useStore.getState();
@@ -575,6 +507,8 @@ function runPaletteAction(action: string) {
     case 'copy-session-id':
       if (state.sessionId) {
         writeClipboard(state.sessionId).then(ok => state.showNotice(ok ? '会话 ID 已复制' : '自动复制不可用。请在对话操作中选择「复制会话 ID」，然后手动复制。'));
+      } else {
+        state.showNotice('当前还没有已创建的会话');
       }
       break;
     case 'reset-view':
@@ -602,6 +536,8 @@ function runPaletteAction(action: string) {
       if (state.sessionId) {
         state.connectSse(state.sessionId, state.thread.cursor);
         state.showNotice('已重新连接事件流');
+      } else {
+        state.showNotice('当前还没有已创建的会话');
       }
       break;
     default:

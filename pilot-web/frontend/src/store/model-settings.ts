@@ -1,7 +1,7 @@
 import type { StoreContext, StoreSlice } from './context.js';
 import type { StoreState } from '../types/store.js';
 import type { ApiResults } from '../types/api.js';
-import { errorInfo } from '../lib/errors.js';
+import { humanizeError } from '../lib/errors.js';
 import { api } from '../api.js';
 import { normalizePermission, permissionLabel } from '../lib/permission.js';
 import { describeModelSaved } from '../lib/model-settings.js';
@@ -43,7 +43,7 @@ export function createModelSettingsActions({ set, get }: StoreContext): StoreSli
         });
         get().showNotice('权限模式已切换为「' + permissionLabel(next) + '」');
       } catch (error) {
-        get().showNotice('保存权限模式失败：' + errorInfo(error).message);
+        get().showNotice('保存权限模式失败：' + humanizeError(error).message);
       }
     },
     /** 清除已保存的 API Key（后端独立接口，和「留空表示不改」区分开）。 */
@@ -77,7 +77,7 @@ export function createModelSettingsActions({ set, get }: StoreContext): StoreSli
         get().showNotice(message);
         return true;
       } catch (error) {
-        const message = (clearKey ? '清除失败：' : '保存失败：') + (errorInfo(error).message || '无法连接服务，请检查网络后重试');
+        const message = (clearKey ? '清除失败：' : '保存失败：') + humanizeError(error, { context: 'model', fallback: '无法连接服务，请检查网络后重试' }).message;
         set((draft) => { draft.modelSave = { busy: false, message, error: true }; });
         get().showNotice(message);
         return false;

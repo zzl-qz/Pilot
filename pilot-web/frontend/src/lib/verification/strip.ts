@@ -99,7 +99,12 @@ export function stripView(view: S.DiagnosticsControllerValidationView | null | u
     };
   }
 
-  // no_evidence / no_changes / not_covered / 其它：都没有可支撑完成的证据
+  if (code === 'no_changes') {
+    // 纯问答或只读分析未修改文件，不弹「未验证 + 重新验证」噪音条。
+    return HIDDEN;
+  }
+
+  // no_evidence / not_covered / 其它：改过文件但没有可支撑完成的证据
   return {
     visible: true,
     label: '未验证',

@@ -132,6 +132,23 @@ function tokenizeMarkdownLine(line: string): CodeToken[] {
   return tokens.length ? tokens : [{ kind: 'plain', text: line }];
 }
 
+const STICKY_COLON_RE = /\s*:/y;
+const STICKY_AT_RE = /@[A-Za-z_-][A-Za-z0-9_-]*/y;
+const STICKY_NUM_RE = /(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?(?:px|rem|em|%|ms|s|fr|vh|vw)?)/y;
+const STICKY_HEX_RE = /#[0-9a-fA-F]{3,8}\b/y;
+const STICKY_WORD_HYPHEN_RE = /[A-Za-z_][A-Za-z0-9_-]*/y;
+const STICKY_WORD_RE = /[A-Za-z_][A-Za-z0-9_]*/y;
+
+function matchAt(re: RegExp, text: string, index: number): RegExpExecArray | null {
+  re.lastIndex = index;
+  return re.exec(text);
+}
+
+function hasColonAt(text: string, index: number): boolean {
+  STICKY_COLON_RE.lastIndex = index;
+  return STICKY_COLON_RE.test(text);
+}
+
 function tokenizeCodeLineStateful(line: string, lang: string, state: LexState): { tokens: CodeToken[]; state: LexState } {
   if (!line) return { tokens: [{ kind: 'plain', text: '' }], state };
   if (lang === 'xml') return tokenizeXmlLine(line, state);
@@ -236,7 +253,7 @@ function tokenizeCodeLineStateful(line: string, lang: string, state: LexState): 
         j += 1;
       }
       const slice = line.slice(i, j);
-      const isJsonKey = lang === 'json' && ch === '"' && closed && /^\s*:/.test(line.slice(j));
+      const isJsonKey = lang === 'json' && ch === '"' && closed && hasColonAt(line, j);
       pushToken(tokens, isJsonKey ? 'attr' : 'str', slice);
       i = j;
       if (!closed && ch === '`' && allowTemplate) {
@@ -245,7 +262,7 @@ function tokenizeCodeLineStateful(line: string, lang: string, state: LexState): 
       continue;
     }
     if ((lang === 'java' || lang === 'ts' || lang === 'py' || lang === 'css') && ch === '@' && /[A-Za-z_-]/.test(next || '')) {
-      const m = /^@[A-Za-z_-][A-Za-z0-9_-]*/.exec(line.slice(i));
+      const m = matchAt(STICKY_AT_RE, line, i);
       if (m) {
         pushToken(tokens, lang === 'css' ? 'kw' : 'type', m[0]);
         i += m[0].length;
@@ -253,28 +270,26 @@ function tokenizeCodeLineStateful(line: string, lang: string, state: LexState): 
       }
     }
     if (ch >= '0' && ch <= '9' && (i === 0 || !/[A-Za-z0-9_]/.test(line[i - 1]))) {
-      const m = /^(?:0x[0-9a-fA-F_]+|\d[\d_]*(?:\.[\d_]+)?(?:[eE][+-]?\d+)?(?:px|rem|em|%|ms|s|fr|vh|vw)?)/.exec(line.slice(i));
+      const m = matchAt(STICKY_NUM_RE, line, i);
       if (m) {
         pushToken(tokens, 'num', m[0]);
         i += m[0].length;
         continue;
       }
     }
-    if (lang === 'css' && ch === '#' && /^[0-9a-fA-F]{3,8}\b/.test(line.slice(i + 1))) {
-      const m = /^#[0-9a-fA-F]{3,8}/.exec(line.slice(i));
+    if (lang === 'css' && ch === '#') {
+      const m = matchAt(STICKY_HEX_RE, line, i);
       if (m) { pushToken(tokens, 'num', m[0]); i += m[0].length; continue; }
     }
     if (/[A-Za-z_]/.test(ch)) {
-      const m = lang === 'css' || lang === 'yaml'
-        ? /^[A-Za-z_][A-Za-z0-9_-]*/.exec(line.slice(i))
-        : /^[A-Za-z_][A-Za-z0-9_]*/.exec(line.slice(i));
+      const m = matchAt(lang === 'css' || lang === 'yaml' ? STICKY_WORD_HYPHEN_RE : STICKY_WORD_RE, line, i);
       if (m) {
         const word = m[0];
         const end = i + word.length;
         let kind: CodeTokenKind = 'plain';
-        if (lang === 'yaml' && /^\s*:/.test(line.slice(end)) && !/^\s*:\s*$/.test(word)) {
+        if (lang === 'yaml' && hasColonAt(line, end) && !/^\s*:\s*$/.test(word)) {
           kind = 'attr';
-        } else if (lang === 'css' && /^\s*:/.test(line.slice(end))) {
+        } else if (lang === 'css' && hasColonAt(line, end)) {
           kind = 'attr';
         } else if (keywords && (keywords.has(word) || (lang === 'sql' && keywords.has(word.toUpperCase())))) {
           kind = 'kw';

@@ -129,6 +129,15 @@ export function ChangesPanel() {
   const trackedPaths = useMemo(() => tracked.map((file) => file.path), [tracked]);
   const allPaths = useMemo(() => files.map((file) => file.path), [files]);
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
+  // 整份工作区 diff 最高 200KB：在面板层只解析一次并建路径索引，切换文件不再重复全量 parseDiff。
+  const workspaceDiffIndex = useMemo(() => {
+    const raw = scoped ? undefined : report?.diff;
+    if (!raw) return { byPath: new Map<string, DiffFile>(), lastFile: undefined as DiffFile | undefined, truncated: false };
+    const parsed = parseDiff(raw);
+    const byPath = new Map<string, DiffFile>();
+    for (const item of parsed) byPath.set(normalizePath(item.path), item);
+    return { byPath, lastFile: parsed.at(-1), truncated: hasDiffTruncation(raw) };
+  }, [scoped, report?.diff]);
   const viewIndex = trackedPaths.indexOf(view || '');
   const canCommit = !scoped && isGit && !empty && state !== 'error';
 
@@ -578,27 +587,32 @@ export function ChangesPanel() {
           </div>
         )}
         {view
-          ? (
-            <DiffView
-              key={`${sessionId}:${scope}:${runId}:${view}`}
-              report={report}
-              scoped={scoped}
-              path={view}
-              change={files.find((file) => file.path === view)}
-              prevPath={viewIndex > 0 ? trackedPaths[viewIndex - 1] : null}
-              nextPath={viewIndex >= 0 && viewIndex < trackedPaths.length - 1 ? trackedPaths[viewIndex + 1] : null}
-              index={viewIndex >= 0 ? viewIndex + 1 : 0}
-              total={trackedPaths.length}
-              reviewed={reviewedPaths.has(view)}
-              onToggleReviewed={() => toggleReviewed(view)}
-              canUndo={canUndo}
-              busy={restoring || gitBusy}
-              onUndo={() => {
-                const target = files.find((file) => file.path === view);
-                return target?.status === '??' ? restoreOne(view) : discardOne(view);
-              }}
-            />
-          )
+          ? (() => {
+            const preParsed = scoped ? undefined : workspaceDiffIndex.byPath.get(normalizePath(view));
+            return (
+              <DiffView
+                key={`${sessionId}:${scope}:${runId}:${view}`}
+                report={report}
+                scoped={scoped}
+                path={view}
+                change={files.find((file) => file.path === view)}
+                preParsedFile={preParsed}
+                preParsedTruncated={!scoped && workspaceDiffIndex.truncated && preParsed !== undefined && preParsed === workspaceDiffIndex.lastFile}
+                prevPath={viewIndex > 0 ? trackedPaths[viewIndex - 1] : null}
+                nextPath={viewIndex >= 0 && viewIndex < trackedPaths.length - 1 ? trackedPaths[viewIndex + 1] : null}
+                index={viewIndex >= 0 ? viewIndex + 1 : 0}
+                total={trackedPaths.length}
+                reviewed={reviewedPaths.has(view)}
+                onToggleReviewed={() => toggleReviewed(view)}
+                canUndo={canUndo}
+                busy={restoring || gitBusy}
+                onUndo={() => {
+                  const target = files.find((file) => file.path === view);
+                  return target?.status === '??' ? restoreOne(view) : discardOne(view);
+                }}
+              />
+            );
+          })()
           : (!empty && <p className="panel-empty change-empty">选一个文件看差异。</p>)}
       </div>
       {!scoped && isGit && (
@@ -710,10 +724,33 @@ function ChangeRow({ file, active, reviewed, untracked, selectable, selected, on
   );
 }
 
+/** 独立持有审阅反馈输入状态，键入文字时不会触发 4,000 行 diff 重渲染。 */
+function DiffReviewFeedback({ onAdd, onSend, onCancel }: {
+  onAdd: (feedback: string) => void;
+  onSend: (feedback: string) => void;
+  onCancel: () => void;
+}) {
+  const [feedback, setFeedback] = useState('');
+  return (
+    <div className="review-feedback" onKeyDown={event => {
+      if (!event.nativeEvent?.isComposing && event.keyCode !== 229 && event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onCancel();
+      }
+    }}>
+      <label>对选中代码的意见<textarea aria-label="审阅意见" value={feedback} onChange={event => setFeedback(event.target.value)} placeholder="描述需要调整的地方" rows={2} /></label>
+      <Button size="sm" variant="ghost" label="引用到输入框" onClick={() => onAdd(feedback)} />
+      <Button size="sm" variant="primary" label="直接发送修改" onClick={() => onSend(feedback)} />
+      <Button size="sm" variant="ghost" label="取消选择" onClick={onCancel} />
+    </div>
+  );
+}
+
 /** 单文件差异最多渲染这么多行：再多滚动会明显掉帧。 */
 const DIFF_LINE_LIMIT = 4000;
 
-function DiffView({ report, scoped, path, change, prevPath, nextPath, index, total, reviewed, onToggleReviewed, canUndo, busy, onUndo }: { report: ReviewReport | null; scoped: boolean; path: string; change?: ChangeFile; prevPath: string | null; nextPath: string | null; index: number; total: number; reviewed: boolean; onToggleReviewed: () => void; canUndo: boolean; busy: boolean; onUndo: () => void | Promise<boolean> }) {
+function DiffView({ report, scoped, path, change, preParsedFile, preParsedTruncated = false, prevPath, nextPath, index, total, reviewed, onToggleReviewed, canUndo, busy, onUndo }: { report: ReviewReport | null; scoped: boolean; path: string; change?: ChangeFile; preParsedFile?: DiffFile; preParsedTruncated?: boolean; prevPath: string | null; nextPath: string | null; index: number; total: number; reviewed: boolean; onToggleReviewed: () => void; canUndo: boolean; busy: boolean; onUndo: () => void | Promise<boolean> }) {
   const sessionId = useStore((state) => state.sessionId);
   const untracked = change?.status === '??';
   /*
@@ -721,14 +758,14 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
    * 整份补丁有 200k 字符上限：改动一多，后面的文件在补丁里根本没有内容，
    * 这时按需再取一次单文件补丁，既不把正文当 diff 展示，也不用一次拉全仓库。
    */
-  const summary = scoped ? change?.diff : report?.diff;
   const { summaryFile, summaryTruncated } = useMemo(() => {
+    if (!scoped) {
+      return { summaryFile: preParsedFile, summaryTruncated: preParsedTruncated };
+    }
+    const summary = change?.diff;
     const parsed = parseDiff(summary);
-    const file = scoped ? parsed[0] : parsed.find((item) => normalizePath(item.path) === normalizePath(path));
-    // 运行报告逐文件返回补丁，只有工作区的整份补丁需要把末尾提示归到最后一个文件。
-    const truncated = hasDiffTruncation(summary ?? undefined) && (scoped || (file !== undefined && file === parsed.at(-1)));
-    return { summaryFile: file, summaryTruncated: truncated };
-  }, [summary, scoped, path]);
+    return { summaryFile: parsed[0], summaryTruncated: hasDiffTruncation(summary ?? undefined) };
+  }, [scoped, change?.diff, preParsedFile, preParsedTruncated]);
   const [confirming, setConfirming] = useState(false);
   /** 按需取回的单文件补丁：{ file, truncated }。 */
   const [patch, setPatch] = useState<{ file: DiffFile | null; truncated: boolean } | null>(null);
@@ -736,7 +773,6 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
   /** 未跟踪文件不在补丁里，直接展示正文。 */
   const [content, setContent] = useState<string | null>(null);
   const [selection, setSelection] = useState<{ anchor: number; end: number } | null>(null);
-  const [feedback, setFeedback] = useState('');
 
   useEffect(() => {
     if (summaryFile || !sessionId || scoped) {
@@ -818,7 +854,7 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
     setDiffMode(next);
     safeLocalStorage().setItem('pilot.diffMode', next);
   };
-  useEffect(() => { setSelection(null); setFeedback(''); }, [path, report]);
+  useEffect(() => { setSelection(null); }, [path, report]);
   const selStart = selection ? Math.min(selection.anchor, selection.end) : -1;
   const selEnd = selection ? Math.max(selection.anchor, selection.end) : -1;
   const isLineSelected = (lineIndex: number | null | undefined) => lineIndex != null && selection !== null && lineIndex >= selStart && lineIndex <= selEnd;
@@ -857,27 +893,28 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
     if (patchState === 'error') return <p className="diff-empty">读取差异失败，点右上角的刷新再试一次。</p>;
     return <p className="diff-empty">这个文件没有可显示的文本差异（可能是二进制、纯重命名或权限变更）。</p>;
   };
-  const addFeedback = () => {
+  const addFeedback = (feedbackText: string) => {
     const state = useStore.getState();
-    const quote = reviewQuote(path, selected, feedback);
+    const quote = reviewQuote(path, selected, feedbackText);
     if (!quote || !state.composerApi) return;
     state.composerApi.appendText(quote);
     state.setUi({ reviewExpanded: false });
-    setSelection(null); setFeedback('');
+    setSelection(null);
     requestAnimationFrame(() => state.composerApi?.focus());
   };
-  const sendFeedbackNow = () => {
+  const sendFeedbackNow = (feedbackText: string) => {
     const state = useStore.getState();
-    const quote = reviewQuote(path, selected, feedback);
+    const quote = reviewQuote(path, selected, feedbackText);
     if (!quote) return;
     state.setUi({ reviewExpanded: false });
-    setSelection(null); setFeedback('');
+    setSelection(null);
     void state.submitInput(quote);
   };
-  const renderCodeWithWords = (lineText: string, lineIndex: number, kind: string) => {
+  // 预计算每行词级 diff 与语法高亮片段，点击选行时零重复运行 mergeTokensWithWordDiff。
+  const renderedCodeLines = useMemo(() => lines.map((line, lineIndex) => {
     const segments: WordSegment[] | undefined = wordDiffMap.get(lineIndex);
     const tokens = diffTokens?.[lineIndex];
-    const cls = kind === 'del' ? 'diff-word-del' : 'diff-word-add';
+    const cls = line.kind === 'del' ? 'diff-word-del' : 'diff-word-add';
     if (tokens) {
       const spans = mergeTokensWithWordDiff(tokens, segments);
       return spans.map((span, idx) => {
@@ -885,9 +922,10 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
         return span.changed ? <mark key={idx} className={cls}>{inner}</mark> : <span key={idx}>{inner}</span>;
       });
     }
-    if (!segments) return lineText;
+    if (!segments) return line.text;
     return segments.map((seg, idx) => (seg.changed ? <mark key={idx} className={cls}>{seg.text}</mark> : <span key={idx}>{seg.text}</span>));
-  };
+  }), [lines, diffTokens, wordDiffMap]);
+  const renderCodeWithWords = (lineText: string, lineIndex: number) => renderedCodeLines[lineIndex] ?? lineText;
   const openEditor = () => {
     const state = useStore.getState();
     state.setUi({ reviewExpanded: false, previewEdit: true });
@@ -956,12 +994,13 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
         <button type="button" className="icon-btn change-view-close" title="关闭差异" aria-label="关闭差异" onClick={close}>×</button>
       </div>
       <p className="review-line-hint">点击行号选择，Shift + 点击选择多行，再添加审阅意见。</p>
-      {selection && <div className="review-feedback" onKeyDown={event => { if (!event.nativeEvent?.isComposing && event.keyCode !== 229 && event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); setSelection(null); } }}>
-        <label>对选中代码的意见<textarea aria-label="审阅意见" value={feedback} onChange={event => setFeedback(event.target.value)} placeholder="描述需要调整的地方" rows={2} /></label>
-        <Button size="sm" variant="ghost" label="引用到输入框" onClick={addFeedback} />
-        <Button size="sm" variant="primary" label="直接发送修改" onClick={sendFeedbackNow} />
-        <Button size="sm" variant="ghost" label="取消选择" onClick={() => { setSelection(null); setFeedback(''); }} />
-      </div>}
+      {selection && (
+        <DiffReviewFeedback
+          onAdd={addFeedback}
+          onSend={sendFeedbackNow}
+          onCancel={() => setSelection(null)}
+        />
+      )}
       <div id="change-diff" className={`change-diff${diffMode === 'split' ? ' is-split' : ''}`}>
         {change?.note && <p className="diff-empty">{change.note}</p>}
         {truncated && <p className="diff-truncated" role="status">
@@ -998,7 +1037,7 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
                                 onClick={event => selectLine(row.leftIndex!, event.shiftKey)}>
                                 {row.left.old}
                               </button>
-                              <code>{renderCodeWithWords(row.left.text, row.leftIndex, row.left.kind)}</code>
+                              <code>{renderCodeWithWords(row.left.text, row.leftIndex)}</code>
                             </>
                           ) : <><span className="n" /><code /></>}
                         </div>
@@ -1011,7 +1050,7 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
                                 onClick={event => selectLine(row.rightIndex!, event.shiftKey)}>
                                 {row.right.next}
                               </button>
-                              <code>{renderCodeWithWords(row.right.text, row.rightIndex, row.right.kind)}</code>
+                              <code>{renderCodeWithWords(row.right.text, row.rightIndex)}</code>
                             </>
                           ) : <><span className="n" /><code /></>}
                         </div>
@@ -1031,7 +1070,7 @@ function DiffView({ report, scoped, path, change, prevPath, nextPath, index, tot
                         onClick={event => selectLine(index, event.shiftKey)}>
                         {line.kind === 'del' ? line.old : line.next}
                       </button>}
-                      <code>{renderCodeWithWords(line.text, index, line.kind)}</code>
+                      <code>{renderCodeWithWords(line.text, index)}</code>
                       {line.kind === 'hunk' && renderHunkUndo(index)}
                     </div>
                   );

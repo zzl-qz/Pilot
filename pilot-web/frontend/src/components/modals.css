@@ -98,45 +98,58 @@ dialog#review-action-dialog.pilot-dialog { max-width: min(440px, calc(100vw - 32
 .pilot-dialog-content .picker-item .picker-hint { flex: 0 1 auto; }
 .pilot-dialog-content .picker-item.is-on { background: var(--ui-selected); color: var(--ink); }
 .picker-status { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; color: var(--muted); font-size: 13px; margin: 10px 0; }
-#palette .palette-search {
+dialog#palette.pilot-command-palette[open] {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line-soft);
+}
+dialog#palette.pilot-command-palette .pilot-palette-row {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 0 13px;
-  border: 1px solid var(--line-soft);
-  border-radius: 12px;
-  color: var(--muted);
-  background: var(--bg-soft);
-  transition: border-color 0.14s ease, background-color 0.14s ease, box-shadow 0.14s ease;
-}
-#palette .palette-search:focus-within {
-  outline: none;
-  background: var(--bg);
-  border-color: var(--accent-line);
-  box-shadow: var(--focus-shadow);
-}
-#palette .palette-search input {
+  justify-content: space-between;
+  gap: 12px;
   width: 100%;
   min-width: 0;
-  min-height: 44px;
-  padding: 6px 0;
-  border: 0;
-  background: transparent;
+}
+dialog#palette.pilot-command-palette .pilot-palette-copy {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1 1 auto;
+  gap: 1px;
+}
+dialog#palette.pilot-command-palette .pilot-palette-label {
+  font-size: 13.5px;
+  line-height: 1.35;
   color: var(--ink);
-  outline: none;
-  font: 14.5px/1.5 var(--sans);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-#palette .picker-list { max-height: min(380px, 46vh); margin-top: 10px; padding-bottom: 6px; overflow: auto; overscroll-behavior: contain; }
-#palette .picker-item { min-height: 38px; padding-inline: 11px; border-radius: 9px; font-size: 13.5px; }
-#palette .picker-item .picker-hint {
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--ink) 6%, transparent);
+dialog#palette.pilot-command-palette .pilot-palette-desc {
+  font-size: 11.5px;
+  line-height: 1.35;
   color: var(--muted);
-  font-family: var(--mono);
-  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-#palette .pilot-inline-status { margin-top: 8px; }
+dialog#palette.pilot-command-palette .pilot-palette-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+dialog#palette.pilot-command-palette .pilot-palette-badge {
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line-soft);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.45;
+  white-space: nowrap;
+}
 .pilot-dialog-content .checkpoint-choices label:has(:checked) {
   border-color: var(--muted);
   background: var(--ui-selected);
@@ -163,7 +176,7 @@ dialog#review-action-dialog.pilot-dialog { max-width: min(440px, calc(100vw - 32
 @media (max-width: 640px), (pointer: coarse) {
   .pilot-dialog-frame :where(button.astryx-button, .picker-item, .dialog-close) { min-height: 44px; }
   .pilot-dialog-frame .dialog-close { min-width: 44px; }
-  #palette .palette-search input, #picker .picker-toolbar input { min-height: 44px; font-size: 16px; }
+  #palette #palette-input, #picker .picker-toolbar input { min-height: 44px; font-size: 16px; }
 }
 @media (max-width: 640px) {
   dialog.pilot-dialog.modal { max-width: calc(100vw - 20px); }

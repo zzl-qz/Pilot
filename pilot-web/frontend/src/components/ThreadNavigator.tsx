@@ -49,11 +49,26 @@ function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, befor
   const popup = useRef<HTMLDivElement>(null);
   const closeTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const operation = useRef(0);
+  const userRowsRef = useRef<UserRow[]>([]);
+  // 流式吐字只改末尾 turn 行，不改动历史 user 行；仅当 user 行集合变化时才重建索引并跑正则。
+  let userRows = userRowsRef.current;
+  let userCount = 0;
+  let userChanged = false;
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (row.type !== 'user') continue;
+    if (userRows[userCount] !== row) userChanged = true;
+    userCount += 1;
+  }
+  if (userChanged || userCount !== userRows.length) {
+    userRows = rows.filter((row): row is UserRow => row.type === 'user');
+    userRowsRef.current = userRows;
+  }
   const entries = useMemo(() => {
     const map = new Map<string, NavEntry>(bookmarks.map(e => [String(e.sequence), { ...e, key: '' }]));
-    for (const row of rows) if (row.type === 'user') { const e = entryFor(row); map.set(e.id, e); }
+    for (const row of userRows) { const e = entryFor(row); map.set(e.id, e); }
     return [...map.values()].sort((a, b) => (a.sequence ?? Infinity) - (b.sequence ?? Infinity));
-  }, [rows, bookmarks]);
+  }, [userRows, bookmarks]);
   const identities = entries.map(e => `${e.id}:${e.key}`).join('|');
   const saved = new Set(bookmarks.map(e => String(e.sequence)));
   const target = useCallback((entry: JumpEntry) => {

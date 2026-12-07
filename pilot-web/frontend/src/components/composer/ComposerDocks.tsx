@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type React from "react";
-import type { PendingApproval, PendingQuestion, ThreadRow } from "../../types/thread.js";
+import type { PendingApproval, PendingQuestion } from "../../types/thread.js";
 import { Button } from "@astryxdesign/core/Button";
 import { StatusDot } from "@astryxdesign/core/StatusDot";
 import { useStore } from "../../store.js";
@@ -14,15 +14,19 @@ import { HANDOFF_KIND_LABELS } from "../../lib/browser-mirror.js";
 import { detectCodeLanguage, tokenizeCodeLine } from "../../lib/code-highlight.js";
 import { Icon } from "../Icon.jsx";
 
-const EMPTY_ROWS: ThreadRow[] = [];
-
 export function ResumeBar() {
   const running = useStore((state) => state.running);
   const lastOutcome = useStore((state) => state.lastOutcome);
-  const rows = useStore((state) => state.thread?.rows ?? EMPTY_ROWS);
-  const latestResult = latestRunResult(rows);
-  const resumable = Boolean(latestResult?.resumable && !latestResult.continued);
-  const bar = resumeBar({ running, needInput: lastOutcome === 'NEED_INPUT', resumable, outcome: latestResult?.outcome || latestResult?.errorCode || '' });
+  // 运行中直接短路，避免高频流式 delta 触发扫描与重渲染。
+  const resumeState = useStore((state) => {
+    if (state.running) return '';
+    const latest = latestRunResult(state.thread?.rows);
+    if (!latest?.resumable || latest.continued) return '';
+    return latest.outcome || latest.errorCode || 'RESUMABLE';
+  });
+  const needInput = !running && lastOutcome === 'NEED_INPUT';
+  const resumable = Boolean(resumeState);
+  const bar = resumeBar({ running, needInput, resumable, outcome: resumeState === 'RESUMABLE' ? '' : resumeState });
   const barKey = bar ? bar.label : '';
   useEffect(() => {
     document.body.classList.toggle('has-resume-bar', Boolean(barKey));
@@ -31,10 +35,28 @@ export function ResumeBar() {
   if (!bar) {
     return null;
   }
+  const onAction = () => {
+    const state = useStore.getState();
+    if (needInput) {
+      const draftText = state.composerApi?.getText?.().trim() || '';
+      const attachmentCount = state.composerApi?.attachmentIds?.().length ?? 0;
+      if (!draftText && !attachmentCount) {
+        state.composerApi?.focus();
+        state.showNotice('请先在下方输入框补充信息，然后发送即可继续这一轮。');
+        return;
+      }
+      // 有补充草稿或附件时走完整发送链路，避免 continueRun 丢弃用户输入。
+      if (state.composerApi?.submit) {
+        void state.composerApi.submit();
+        return;
+      }
+    }
+    void state.continueRun();
+  };
   return (
     <div id="task-resume-controls" className="task-live-controls" role="status">
       <span>{bar.text}</span>
-      <Button id="task-resume" size="sm" label={bar.label} onClick={() => useStore.getState().continueRun()} />
+      <Button id="task-resume" size="sm" label={bar.label} onClick={onAction} />
     </div>
   );
 }
@@ -512,12 +534,16 @@ export function AgentDock() {
 export function ComposerChangesStrip() {
   const files = useStore((state) => state.changeReport?.files);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
-  const rows = useStore((state) => state.thread?.rows ?? EMPTY_ROWS);
+  // 只追踪末尾 result 行的 changedFiles 引用，避免流式回复更新末尾 turn 时 60fps 重渲染。
+  const lastResultFiles = useStore((state) => {
+    const rows = state.thread?.rows;
+    const lastRow = rows?.[rows.length - 1];
+    return lastRow?.type === 'result' ? lastRow.changedFiles : null;
+  });
   if (inspectorOpen || !files || !files.length) return null;
   // 若消息流末尾的运行结果卡已经紧贴输入框展示同一批改动文件，则不重复叠放第二条改动列表。
-  const lastRow = rows[rows.length - 1];
-  if (lastRow?.type === 'result' && lastRow.changedFiles?.length) {
-    const shown = new Set(lastRow.changedFiles.map((item) => item.path));
+  if (lastResultFiles?.length) {
+    const shown = new Set(lastResultFiles.map((item) => item.path));
     if (files.every((file) => shown.has(file.path))) {
       return null;
     }

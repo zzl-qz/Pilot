@@ -1,6 +1,6 @@
 import type { RunPhaseInput, PhaseRow } from '../types/input.js';
 import type { DiffLine } from '../types/core.js';
-import { classifyRunFailure } from './events.js';
+import { resolveRunOutcome } from './events.js';
 
 /** 平台快捷键文案与界面派生状态，保持事件数据本身不变。 */
 export function platformModifier(nav: { platform?: string; userAgentData?: { platform?: string } } | undefined = globalThis.navigator) {
@@ -67,19 +67,19 @@ export function runPhase({running, cancelling, pausing, queueHeld, pendingApprov
   if (!running) {
     if (lastOutcome === 'NEED_INPUT') return '等待补充';
     if (queueHeld) return '已暂停';
-    if (!lastOutcome || lastOutcome === 'completed') return '就绪';
-    const failure = classifyRunFailure(lastOutcome);
-    if (failure.cancelled) return '已取消';
-    if (failure.paused) return '已暂停';
-    if (failure.interrupted) return '已中断';
-    if (failure.blocked) return '遇到阻塞';
-    if (failure.budgetLimited) return '已达预算';
-    if (failure.incomplete) return '可继续';
-    return ({ WAITING: '等待外部事件', UNVERIFIED: '结果待核验', NO_PROGRESS: '暂无有效进展',
-      REVIEW_UNAVAILABLE: '核验暂不可用' } as Record<string, string>)[failure.outcome] || '运行失败';
+    if (!lastOutcome || lastOutcome === 'completed' || lastOutcome === 'COMPLETED') return '就绪';
+    return resolveRunOutcome(lastOutcome, 'run.failed', lastOutcome).phase;
   }
-  const turn = [...(thread?.rows || [])].reverse().find(row => row.type === 'turn');
-  const tool = [...(turn?.tools || [])].reverse().find(tool => tool.status === 'run');
+  const rows = thread?.rows || [];
+  let turn: PhaseRow | undefined;
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    if (rows[i].type === 'turn') { turn = rows[i]; break; }
+  }
+  const tools = turn?.tools || [];
+  let tool: NonNullable<PhaseRow['tools']>[number] | undefined;
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    if (tools[i].status === 'run') { tool = tools[i]; break; }
+  }
   if (tool) {
     const name = tool.name || '';
     if (/read|list|search|glob|web_fetch|web_search|command_logs/.test(name)) return '正在读取';

@@ -8,6 +8,10 @@ import { api } from "../../api.js";
 import { parseDiff } from "../../lib/diff.js";
 import { sumChangeLines } from "../../lib/changes.js";
 import { extractFileMeta } from "../../lib/tool-meta.js";
+import { planProgressLabel } from "../../lib/events.js";
+import { humanizeError } from "../../lib/errors.js";
+import { writeClipboard } from "../../lib/clipboard.js";
+import { stripView } from "../../lib/verification/strip.js";
 import { MarkdownBody } from "../MarkdownBody.jsx";
 import { ProcessChevron, ProcessKindIcon } from "./ProcessDetails.js";
 
@@ -319,31 +323,110 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
 }) {
   const rollbackRun = useStore((state) => state.rollbackRun);
   const running = useStore((state) => isLastResult && state.running);
+  const validationShown = useStore((state) => {
+    if (!isLastResult || state.running || !state.hasRun) return false;
+    return stripView(state.validation, state.hasRun, state.running).visible;
+  });
+  const [copiedError, setCopiedError] = useState<'idle' | 'ok' | 'fail'>('idle');
+  const copyTimerRef = useRef<number | null>(null);
   const files = row.changedFiles || [];
+  const checks = row.checks || [];
+  const openSteps = row.openSteps || [];
+  const blockedSteps = row.blockedSteps || [];
   const settled = row.tone === 'ok' || row.tone === 'text';
-  // 失败时结论收成一行，改动卡不跟着失败原因换样子。
-  const compact = !row.detail || duplicate || row.continued || row.resumable || (!settled && files.length > 0);
-  // 纯文本问答已经有回复正文时，不再重复一行「执行结束」。改过的文件仍然单独留下。
-  const hideStatus = compact && hasPrecedingReply && (row.tone === 'ok' || row.tone === 'text') && !row.continued && !row.resumable;
+  const isError = row.tone === 'error' || row.tone === 'err';
+  const planText = planProgressLabel(row.planDone, row.planTotal).replace(/^\s*·\s*/, '');
+  const facts: string[] = [];
+  if (planText) facts.push(planText);
+  if (files.length > 0) facts.push(`已改动 ${files.length} 个文件`);
+  if (checks.length > 0) facts.push(`已执行 ${checks.length} 项检查`);
+  const steps = blockedSteps.length ? blockedSteps : openSteps;
+  const stepsHeading = blockedSteps.length ? '阻塞项' : '待完成步骤';
+
+  const errorView = isError
+    ? humanizeError(row.detail || row.title, {
+        context: row.errorCode === 'MODEL_ERROR' ? 'model' : 'api',
+        code: row.errorCode,
+        fallback: '本轮未能完成，可展开技术详情核对原因后重试。'
+      })
+    : null;
+  const visibleDetail = isError ? errorView?.message || null : row.detail;
+  const techDetail = isError && errorView?.detail && errorView.detail !== visibleDetail ? errorView.detail : null;
+  const hasBody = Boolean((visibleDetail && !duplicate) || facts.length || steps.length || techDetail);
+
+  useEffect(() => {
+    setCopiedError('idle');
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    return () => {
+      if (copyTimerRef.current != null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, [row.key, techDetail]);
+
+  // hasBody 已对重复正文去重；若仍有事实/步骤/技术详情则保持完整语义卡，避免被压成单行胶囊导致排版破损。
+  const compact = !hasBody || Boolean(row.continued);
+  // 正常完成且没有未完步骤、已有回复正文时，保持界面干净不重复挂「执行结束」。改过的文件卡仍独立保留。
+  const hideStatus = settled && hasPrecedingReply && !row.continued && !row.resumable && !steps.length && (!row.detail || duplicate);
+
   const fillPrompt = (prompt: string, mode?: 'act' | 'plan') => {
     const state = useStore.getState();
     if (mode) state.setUi({ executionMode: mode });
     state.composerApi?.setText(prompt);
     state.composerApi?.focus();
   };
+  const copyTechDetail = async () => {
+    if (!techDetail) return;
+    if (copyTimerRef.current != null) {
+      window.clearTimeout(copyTimerRef.current);
+      copyTimerRef.current = null;
+    }
+    const ok = await writeClipboard(techDetail);
+    setCopiedError(ok ? 'ok' : 'fail');
+    if (ok) {
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null;
+        setCopiedError('idle');
+      }, 1600);
+    }
+  };
+
   const showNextSteps = isLastResult && !running && !row.continued && !row.resumable;
   const nextSteps = showNextSteps ? (
-    row.tone === 'error' ? (
-      <div className="result-next-steps" aria-label="快捷下一步">
-        <Button size="sm" variant="ghost" label="切到分析模式排查"
-          onClick={() => fillPrompt('请以只读分析模式排查上一轮运行失败的根因，先定位问题再给出修复方案。', 'plan')} />
-        <Button size="sm" variant="ghost" label="带错误上下文重试"
-          onClick={() => fillPrompt('请结合刚才的失败信息继续排查并完成修复。', 'act')} />
+    isError ? (
+      <div className="result-next-steps" aria-label="推荐下一步">
+        {errorView?.action === 'model-settings' ? (
+          <>
+            <Button size="sm" variant="primary" label="去模型设置"
+              onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' })} />
+            <Button size="sm" variant="ghost" label="重试"
+              onClick={() => fillPrompt('请重新尝试上一轮未完成的任务。', 'act')} />
+          </>
+        ) : errorView?.action === 'compact' ? (
+          <Button size="sm" variant="primary" label="压缩上下文"
+            onClick={() => { void useStore.getState().compactContext(); }} />
+        ) : errorView?.action === 'reconnect' ? (
+          <Button size="sm" variant="primary" label="重新连接"
+            onClick={() => { void useStore.getState().refreshWorkbench({ full: true, reconnect: true }); }} />
+        ) : (
+          <>
+            <Button size="sm" variant="secondary" label="带错误上下文重试"
+              onClick={() => fillPrompt('请结合刚才的失败信息继续排查并完成修复。', 'act')} />
+            <Button size="sm" variant="ghost" label="切到分析模式排查"
+              onClick={() => fillPrompt('请以只读分析模式排查上一轮运行失败的根因，先定位问题再给出修复方案。', 'plan')} />
+          </>
+        )}
       </div>
     ) : settled && files.length > 0 ? (
       <div className="result-next-steps" aria-label="快捷下一步">
-        <Button size="sm" variant="ghost" label="运行验证测试"
-          onClick={() => fillPrompt('请运行本仓库相关测试并核对改动结果，确认没有回归。')} />
+        {!validationShown && (
+          <Button size="sm" variant="ghost" label="运行验证测试"
+            onClick={() => fillPrompt('请运行本仓库相关测试并核对改动结果，确认没有回归。')} />
+        )}
         <Button size="sm" variant="ghost" label="生成中文提交说明"
           onClick={() => fillPrompt('请基于本次实际修改生成简洁准确的中文 Git 提交标题与正文。', 'plan')} />
       </div>
@@ -375,29 +458,58 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
         <div className="turn-card-head">
           <span className="turn-card-title">{row.title}</span>
           {row.continued && <span className="turn-resolved">已继续执行</span>}
+          {!row.continued && facts.length > 0 && (
+            <span className="turn-card-facts" aria-label="本轮已完成事实">
+              {facts.map((fact) => <span key={fact} className="turn-card-fact">{fact}</span>)}
+            </span>
+          )}
         </div>
-        {row.detail && !duplicate && (
-          row.continued || row.resumable || (!settled && files.length > 0)
+        {visibleDetail && !duplicate && (
+          row.continued
             ? (
               <details className="turn-card-more">
                 <summary>
-                  <span>{row.continued ? '查看错误详情' : '查看运行详情'}</span>
+                  <span>查看错误详情</span>
                   <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
                 </summary>
-                <div className="turn-card-detail"><MarkdownBody text={row.detail} /></div>
+                <div className="turn-card-detail"><MarkdownBody text={visibleDetail} /></div>
               </details>
             )
-            : String(row.detail).length > 280
+            : String(visibleDetail).length > 280
             ? (
               <details className="turn-card-more">
                 <summary>
-                  <span>查看结论</span>
+                  <span>查看完整说明</span>
                   <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
                 </summary>
-                <div className="turn-card-detail"><MarkdownBody text={row.detail} /></div>
+                <div className="turn-card-detail"><MarkdownBody text={visibleDetail} /></div>
               </details>
             )
-            : <div className="turn-card-detail"><MarkdownBody text={row.detail} /></div>
+            : <div className="turn-card-detail"><MarkdownBody text={visibleDetail} /></div>
+        )}
+        {!row.continued && steps.length > 0 && (
+          <div className="turn-card-steps">
+            <span className="turn-card-steps-label">{stepsHeading}</span>
+            <ul>
+              {steps.slice(0, 3).map((step, index) => <li key={`${index}-${step}`}>{step}</li>)}
+              {steps.length > 3 && <li className="turn-card-steps-more">其余 {steps.length - 3} 项未展开</li>}
+            </ul>
+          </div>
+        )}
+        {!row.continued && techDetail && (
+          <details className="turn-card-more turn-card-tech">
+            <summary>
+              <span>查看技术详情</span>
+              <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
+            </summary>
+            <pre className="turn-card-tech-body">{techDetail}</pre>
+            <div className="turn-card-tech-actions">
+              <Button size="sm" variant="ghost"
+                label={copiedError === 'ok' ? '已复制详情' : '复制错误详情'}
+                onClick={() => { void copyTechDetail(); }} />
+              {copiedError === 'fail' && <span className="turn-card-copy-hint" role="status">当前浏览器不允许自动复制，请手动选中上方详情复制。</span>}
+            </div>
+          </details>
         )}
       </article>
       {filesCard}
