@@ -74,8 +74,8 @@ final class WorkspaceArchive {
             Path root = DataDirectoryLock.canonical(selection);
             Path worktrees = dataRoot.resolve("worktrees");
             Checks.isTrue(
-                !(!Files.isDirectory(root) || root.getParent() == null
-                    || root.startsWith(dataRoot) && (!root.startsWith(worktrees) || root.equals(worktrees))),
+                Files.isDirectory(root) && root.getParent() != null
+                    && (!root.startsWith(dataRoot) || (root.startsWith(worktrees) && !root.equals(worktrees))),
                 () -> new IOException("不能导出此工作区目录：" + selection));
             if (!seen.add(root)) {
                 continue;
@@ -110,8 +110,8 @@ final class WorkspaceArchive {
             exported =
                 new Workspace(entry.path(), entry.kind(), entry.id(), entry.base(), branch, baseline, head, true);
             Checks.isTrue(
-                !(gitBytes(root, "ls-files", "--unmerged", "-z").length > 0
-                    || gitText(root, "ls-files", "--stage").lines().anyMatch(line -> line.startsWith("160000 "))),
+                gitBytes(root, "ls-files", "--unmerged", "-z").length == 0
+                    && gitText(root, "ls-files", "--stage").lines().noneMatch(line -> line.startsWith("160000 ")),
                 () -> new IOException("工作区含有合并冲突或子模块，请先处理再导出：" + root));
             Files.write(archive.resolve("status"), gitBytes(root, STATUS));
             git(root, archive.resolve("index.patch"), INDEX_DIFF);
@@ -133,15 +133,16 @@ final class WorkspaceArchive {
         for (var file : files.entrySet()) {
             FileItem item = file.getValue();
             Checks.isTrue(
-                !(!item.directory() && item.link().isEmpty()
-                    && Files.mismatch(file.getKey(), payload.resolve(BackupManifest.relative(item.path()))) != -1),
+                item.directory() || !item.link().isEmpty()
+                    || Files.mismatch(file.getKey(), payload.resolve(BackupManifest.relative(item.path()))) == -1,
                 () -> new IOException("导出期间工作区文件发生变化：" + file.getKey()));
         }
-        Checks.isTrue(
-            !(entry.git() && (!exported.head().equals(gitText(root, "rev-parse", "--verify", "HEAD"))
-                || !Arrays.equals(gitBytes(root, STATUS), Files.readAllBytes(archive.resolve("status")))
-                || !sameIndex(root, archive.resolve("index.patch")))),
-            () -> new IOException("导出期间 Git 状态发生变化：" + root));
+        Checks
+            .isTrue(
+                !entry.git() || (exported.head().equals(gitText(root, "rev-parse", "--verify", "HEAD"))
+                    && Arrays.equals(gitBytes(root, STATUS), Files.readAllBytes(archive.resolve("status")))
+                    && sameIndex(root, archive.resolve("index.patch"))),
+                () -> new IOException("导出期间 Git 状态发生变化：" + root));
         return exported;
     }
 
@@ -225,7 +226,7 @@ final class WorkspaceArchive {
         Path relative = root.relativize(path);
         validateWorkspacePath(relative);
         for (Path parent = path.getParent(); !parent.equals(root); parent = parent.getParent()) {
-            Checks.isTrue(!(Files.isSymbolicLink(parent)), () -> new IOException("工作区路径的父目录包含符号链接：" + path));
+            Checks.isTrue(!Files.isSymbolicLink(parent), () -> new IOException("工作区路径的父目录包含符号链接：" + path));
         }
         String link = "";
         boolean directory = Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS);
@@ -275,7 +276,7 @@ final class WorkspaceArchive {
             Path link = Path.of(item.link());
             checkLink(target, file, link);
             for (Path parent = file.getParent(); !parent.equals(target); parent = parent.getParent()) {
-                Checks.isTrue(!(Files.isSymbolicLink(parent)), () -> new IOException("工作区链接的父目录是符号链接：" + file));
+                Checks.isTrue(!Files.isSymbolicLink(parent), () -> new IOException("工作区链接的父目录是符号链接：" + file));
             }
             Files.createDirectories(file.getParent());
             try {
@@ -289,14 +290,14 @@ final class WorkspaceArchive {
     private static void validateWorkspacePath(Path relative) throws IOException {
         BackupManifest.relative(BackupManifest.portable(relative));
         for (Path part : relative) {
-            Checks.isTrue(!(part.toString().equalsIgnoreCase(".git") || part.toString().equals(".pilot-maintenance")),
+            Checks.isTrue(!part.toString().equalsIgnoreCase(".git") && !part.toString().equals(".pilot-maintenance"),
                 () -> new IOException("工作区包含嵌套 Git 元数据或维护目录：" + relative));
         }
     }
 
     private static void checkLink(Path root, Path file, Path target) throws IOException {
         Path resolved = file.getParent().resolve(target).normalize();
-        Checks.isTrue(!(target.isAbsolute() || !resolved.startsWith(root)),
+        Checks.isTrue(!target.isAbsolute() && resolved.startsWith(root),
             () -> new IOException("工作区符号链接指向选定目录之外：" + file));
         if (!resolved.equals(root)) {
             validateWorkspacePath(root.relativize(resolved));

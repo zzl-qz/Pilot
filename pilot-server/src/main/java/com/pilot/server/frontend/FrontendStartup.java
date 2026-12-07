@@ -37,7 +37,7 @@ public final class FrontendStartup {
             Process process = builder.start();
             try {
                 int code = process.waitFor();
-                Checks.isTrue(!(code != 0), () -> new IllegalStateException("前端准备失败（退出码 " + code + "），请修复上方错误后重试。"));
+                Checks.isTrue(code == 0, () -> new IllegalStateException("前端准备失败（退出码 " + code + "），请修复上方错误后重试。"));
             } catch (InterruptedException e) {
                 process.destroy();
                 Thread.currentThread().interrupt();

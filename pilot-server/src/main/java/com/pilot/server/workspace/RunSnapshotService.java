@@ -813,7 +813,7 @@ public class RunSnapshotService
                     return FileVisitResult.CONTINUE;
                 }
                 count[0]++;
-                Checks.isTrue(!(count[0] > MAX_COMMAND_FILES),
+                Checks.isTrue(count[0] <= MAX_COMMAND_FILES,
                     () -> new IOException("工作区可跟踪文件超过上限 " + MAX_COMMAND_FILES));
                 String relative = workspace.relativize(file).toString().replace('\\', '/');
                 if (!degraded[0] && backupRoot != null && ((count[0] - 1) & 0x1F) == 0
@@ -829,7 +829,7 @@ public class RunSnapshotService
                     return FileVisitResult.CONTINUE;
                 }
                 Path target = backupRoot == null ? null : backupRoot.resolve(relative).normalize();
-                Checks.isTrue(!(target != null && !target.startsWith(backupRoot.normalize())),
+                Checks.isTrue(target == null || target.startsWith(backupRoot.normalize()),
                     () -> new IOException("非法命令基线路径"));
                 try {
                     files.put(relative, recordCommandFile(file, attributes, target, backedUpBytes));

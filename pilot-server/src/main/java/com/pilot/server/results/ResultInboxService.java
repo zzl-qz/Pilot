@@ -205,7 +205,7 @@ public class ResultInboxService {
 
     public Item mark(String id, String revision, String action) {
         Item item = get(id);
-        Checks.isTrue(!(!item.revision.equals(revision)), () -> new IllegalStateException("结果已更新，请刷新后操作"));
+        Checks.isTrue(item.revision.equals(revision), () -> new IllegalStateException("结果已更新，请刷新后操作"));
         repository.mark(id, revision, action);
         return get(id);
     }
@@ -227,7 +227,7 @@ public class ResultInboxService {
     }
 
     public List<Research> sessionResearch(String sessionId) {
-        Checks.isTrue(!(sessions.find(sessionId).isEmpty()), () -> new IllegalArgumentException(SessionLookup.MISSING));
+        Checks.isTrue(!sessions.find(sessionId).isEmpty(), () -> new IllegalArgumentException(SessionLookup.MISSING));
         return research(tasks.load(sessionId));
     }
 

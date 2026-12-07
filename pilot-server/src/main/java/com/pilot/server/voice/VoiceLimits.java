@@ -35,7 +35,7 @@ public final class VoiceLimits {
                 maxBytes = Math.min(maxBytes, request - MULTIPART_OVERHEAD);
             }
         }
-        Checks.isTrue(!(maxBytes < 1 || maxBytes > Integer.MAX_VALUE - MULTIPART_OVERHEAD || maxSeconds < 1),
+        Checks.isTrue(maxBytes >= 1 && maxBytes <= Integer.MAX_VALUE - MULTIPART_OVERHEAD && maxSeconds >= 1,
             () -> new IllegalArgumentException("录音上传限额和录音时长必须为正数，且 multipart 请求需预留 1024 字节"));
         budget = new Budget((int)maxBytes, maxSeconds);
     }

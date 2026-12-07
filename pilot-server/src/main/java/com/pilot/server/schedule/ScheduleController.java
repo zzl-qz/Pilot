@@ -48,7 +48,7 @@ public class ScheduleController {
 
     @PostMapping("/{id}/control")
     public ScheduledTask control(@PathVariable String id, @RequestBody Control body) {
-        Checks.isTrue(!(body == null || body.action() == null), () -> new IllegalArgumentException("缺少操作"));
+        Checks.isTrue(body != null && body.action() != null, () -> new IllegalArgumentException("缺少操作"));
         return schedules.control(id, body.action(), body.runAt());
     }
 }

@@ -112,7 +112,7 @@ public class McpConfigController {
         String command = Copies.trimmed(request.command());
         boolean remote = REMOTE_TYPES.contains(rawTransport) || (!url.isEmpty() && command.isEmpty());
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
-        Checks.isTrue(!(manager.definedInWorkspaceConfig(workspace, name)),
+        Checks.isTrue(!manager.definedInWorkspaceConfig(workspace, name),
             () -> new ResponseStatusException(HttpStatus.CONFLICT,
                 "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除"));
         boolean preserve = Boolean.TRUE.equals(request.preserveExistingSecrets());
@@ -141,7 +141,7 @@ public class McpConfigController {
                 servers.set(name, entry);
             });
         } else {
-            Checks.isTrue(!(command.isEmpty()),
+            Checks.isTrue(!command.isEmpty(),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "command 不能为空，例如 npx / node / uvx"));
             Map<String, String> env = sanitizeStringMap(request.env(), "env");
             List<String> args;
@@ -192,13 +192,13 @@ public class McpConfigController {
     public void delete(@PathVariable String id, @PathVariable String name) {
         McpManager manager = required();
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
-        Checks.isTrue(!(manager.definedInWorkspaceConfig(workspace, name)),
+        Checks.isTrue(!manager.definedInWorkspaceConfig(workspace, name),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "服务器 " + name + " 定义在工作区 .mcp.json 里，请直接编辑该文件"));
         Checks.isTrue(manager.userConfigReadable(),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "用户级 MCP 配置无法解析，请先修复或备份后重试；本次未删除"));
         updateConfig(manager, root -> {
             JsonNode servers = root.path("mcpServers");
-            Checks.isTrue(!(!servers.isObject() || !servers.has(name)),
+            Checks.isTrue(servers.isObject() && servers.has(name),
                 () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + name + " 的 MCP 服务器"));
             ((ObjectNode)servers).remove(name);
         });
@@ -230,7 +230,7 @@ public class McpConfigController {
             String name = item.getKey();
             Checks.isTrue(NAME.matcher(name).matches(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "服务器名 " + name + " 不合法：只能包含字母、数字、点、下划线和连字符，长度 1–64"));
-            Checks.isTrue(!(manager.definedInWorkspaceConfig(workspace, name)),
+            Checks.isTrue(!manager.definedInWorkspaceConfig(workspace, name),
                 () -> new ResponseStatusException(HttpStatus.CONFLICT,
                     "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除；本次导入未写入任何内容"));
             sanitized.put(name, sanitizeImport(name, item.getValue()));
@@ -238,7 +238,7 @@ public class McpConfigController {
                 overwritten.add(name);
             }
         }
-        Checks.isTrue(!(!overwritten.isEmpty() && !Boolean.TRUE.equals(request.confirmOverwrite())),
+        Checks.isTrue(overwritten.isEmpty() || Boolean.TRUE.equals(request.confirmOverwrite()),
             () -> new ResponseStatusException(HttpStatus.CONFLICT,
                 "导入会覆盖同名用户级配置：" + String.join("、", overwritten) + "；确认后再次导入；本次未写入"));
         updateConfig(manager, root -> {
@@ -290,7 +290,7 @@ public class McpConfigController {
     }
 
     private static Map<String, String> sanitizeStringMap(Map<String, String> raw, String fieldName) {
-        Checks.isTrue(!(raw != null && raw.values().stream().anyMatch(Objects::isNull)),
+        Checks.isTrue(raw == null || !raw.values().stream().anyMatch(Objects::isNull),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, fieldName + " 的值不能为 null"));
         Map<String, String> clean = new LinkedHashMap<>();
         if (raw != null) {
@@ -318,9 +318,8 @@ public class McpConfigController {
 
     private static void validateRemoteUrl(String url, String prefix) {
         String urlError = McpServerConfig.validateRemoteUrl(url);
-        Checks.isTrue(!(urlError != null),
-            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, prefix + urlError));
-        Checks.isTrue(!(EndpointSecurity.isCloudMetadataUrl(url)),
+        Checks.isTrue(urlError == null, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, prefix + urlError));
+        Checks.isTrue(!EndpointSecurity.isCloudMetadataUrl(url),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, prefix + "远程 MCP 地址不能指向云元数据地址"));
     }
 

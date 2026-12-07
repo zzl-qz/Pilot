@@ -216,7 +216,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         ensureInitialized();
         Checks.isTrue(!(researchRouteUnavailable && needsResearch()),
             () -> new Stop(RunFailureCode.NEED_INPUT, "开源调研路径连续失败；请恢复网络或检索工具后继续，尚未跳过调研开始实现。"));
-        Checks.isTrue(!(task() != null && TaskControlStatus.WAITING.is(task().status())),
+        Checks.isTrue(task() == null || !TaskControlStatus.WAITING.is(task().status()),
             () -> new Stop(RunFailureCode.WAITING, "已预约后续唤醒"));
         if (!finalizing) {
             checkBudget();
@@ -296,7 +296,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private synchronized void checkBudget() {
-        Checks.isTrue(!(cancelled.getAsBoolean()), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停或取消"));
+        Checks.isTrue(!cancelled.getAsBoolean(), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停或取消"));
         TaskControlService.Execution state = state();
         TaskControlService.Usage usage = state.usage();
         boolean goal = ExecutionMode.GOAL.is(state.mode());
@@ -783,9 +783,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
      */
     @Override
     public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
-        Checks.isTrue(!(cancelled.getAsBoolean()), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停"));
+        Checks.isTrue(!cancelled.getAsBoolean(), () -> new Stop(RunFailureCode.CANCELLED, "任务已暂停"));
         TaskControlService.TaskContract requirements = task();
-        Checks.isTrue(!(requirements != null && TaskControlStatus.WAITING.is(requirements.status())),
+        Checks.isTrue(requirements == null || !TaskControlStatus.WAITING.is(requirements.status()),
             () -> new Stop(RunFailureCode.WAITING, "已预约后续唤醒"));
         if (needsResearch()) {
             return "尚未完成开源调研；请阅读开源仓库并调用 record_research。不能将任务标记完成。";
@@ -931,11 +931,11 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         }
         String finalGap = gap;
         String finalExpected = expected;
-        Checks.isTrue(!(ReviewDecision.WAIT.is(decision)),
+        Checks.isTrue(!ReviewDecision.WAIT.is(decision),
             () -> new Stop(RunFailureCode.WAITING, detail(finalGap, finalExpected)));
-        Checks.isTrue(!(ReviewDecision.NEED_INPUT.is(decision)),
+        Checks.isTrue(!ReviewDecision.NEED_INPUT.is(decision),
             () -> new Stop(RunFailureCode.NEED_INPUT, detail(finalGap, finalExpected)));
-        Checks.isTrue(!(WireEnum.in(decision, ReviewDecision.BLOCKED, ReviewDecision.IMPOSSIBLE)),
+        Checks.isTrue(!WireEnum.in(decision, ReviewDecision.BLOCKED, ReviewDecision.IMPOSSIBLE),
             () -> new Stop(RunFailureCode.BLOCKED, detail(finalGap, finalExpected)));
         Checks.isTrue(ReviewDecision.CONTINUE.is(decision) && !nextAction.isBlank() && !expected.isBlank(),
             () -> new Stop(RunFailureCode.REVIEW_UNAVAILABLE, "核验器没有返回可执行的下一步，现有结果保持为未核验状态。"));

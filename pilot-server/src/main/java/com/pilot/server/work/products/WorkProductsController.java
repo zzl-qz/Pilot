@@ -57,7 +57,7 @@ public class WorkProductsController {
     @PostMapping("/skill-drafts/{id}/{action}")
     public SkillDraftService.Draft decide(@PathVariable String sessionId, @PathVariable String id,
         @PathVariable String action, @RequestBody Decision request) {
-        Checks.isTrue(!(request == null || request.version() == null || request.version() < 1),
+        Checks.isTrue(request != null && request.version() != null && request.version() >= 1,
             () -> new IllegalArgumentException("请提供草稿当前版本"));
         return drafts.decide(sessionId, id, request.version(), action);
     }

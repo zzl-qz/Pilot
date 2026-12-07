@@ -217,7 +217,7 @@ public class BrowserEvidenceService implements BrowserEvidenceRecorder {
     private Path fileFor(String sessionId) {
         String safe = sessionId.replaceAll("[^A-Za-z0-9._-]", "_");
         Path file = directory.resolve(safe + ".json").toAbsolutePath().normalize();
-        Checks.isTrue(!(!file.startsWith(directory)), () -> new IllegalArgumentException("非法会话编号: " + sessionId));
+        Checks.isTrue(file.startsWith(directory), () -> new IllegalArgumentException("非法会话编号: " + sessionId));
         return file;
     }
 

@@ -211,8 +211,7 @@ public class MobileReceiptStore {
             // 确认丢包后允许重复确认，但绝不创建回执或执行原操作。
             return;
         }
-        Checks.isTrue(!(receipt.status() == 0 || receipt.status() >= 500),
-            () -> new Rejected(Rejection.RESULT_UNCERTAIN));
+        Checks.isTrue(receipt.status() != 0 && receipt.status() < 500, () -> new Rejected(Rejection.RESULT_UNCERTAIN));
         if (receipt.acknowledgedAt() == 0) {
             save(id, new Receipt(receipt.fingerprint(), receipt.status(), receipt.contentType(), receipt.body(),
                 receipt.createdAt(), receipt.expiresAt(), now()));

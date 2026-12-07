@@ -498,7 +498,7 @@ public class AgentRunService implements RunStarter {
     @Override
     public CompactionResult compactContext(String sessionId, String focus) {
         synchronized (sessionQueue.inbox(sessionId)) {
-            Checks.isTrue(!(registry.activeRun(sessionId).isPresent()),
+            Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
                 () -> new IllegalStateException("任务运行中不能压缩，请先暂停或等待本轮结束"));
             List<Message> history = conversations.load(sessionId);
             int tokensBefore = ContextCompactor.estimateTokens(history);

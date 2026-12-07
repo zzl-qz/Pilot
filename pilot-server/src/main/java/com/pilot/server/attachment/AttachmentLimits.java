@@ -30,7 +30,7 @@ public class AttachmentLimits {
         @Value("${pilot.attachments.max-file-bytes:" + DEFAULT_MAX_FILE_BYTES + "}") int maxFileBytes,
         @Value("${pilot.attachments.max-total-bytes:" + DEFAULT_MAX_TOTAL_BYTES + "}") int maxTotalBytes,
         @Value("${pilot.attachments.inline-max-chars:" + DEFAULT_INLINE_MAX_CHARS + "}") int inlineMaxChars) {
-        Checks.isTrue(!(maxFiles < 1 || maxFileBytes < 1 || maxTotalBytes < 1 || inlineMaxChars < 1),
+        Checks.isTrue(maxFiles >= 1 && maxFileBytes >= 1 && maxTotalBytes >= 1 && inlineMaxChars >= 1,
             () -> new IllegalArgumentException("附件数量、字节和内联预算必须大于 0"));
         this.maxFiles = maxFiles;
         this.maxFileBytes = maxFileBytes;

@@ -313,7 +313,7 @@ public final class CoordinateSessionTool extends BoundTool<CoordinateSessionTool
     private Path resolveTargetPath(String rawPath) {
         Path p = Path.of(rawPath.strip());
         Path resolved = (p.isAbsolute() ? p : workspaceRoot.resolve(p)).toAbsolutePath().normalize();
-        Checks.isTrue(!(!resolved.startsWith(workspaceRoot)),
+        Checks.isTrue(resolved.startsWith(workspaceRoot),
             () -> new CoordinationRefusedException(CoordinationRefusedException.OUT_OF_SCOPE, null, resolved.toString(),
                 "路径超出当前工作区：" + rawPath));
         return resolved;

@@ -48,7 +48,7 @@ public class SubagentController {
         @RequestParam(value = "discardWorktree", defaultValue = "false") boolean discardWorktree) {
         SessionLookup.require(sessions, id);
         String message = subagents.closeAgent(id, agentId, discardWorktree).text();
-        Checks.isTrue(!(message.startsWith("ERROR:")),
+        Checks.isTrue(!message.startsWith("ERROR:"),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, message.substring("ERROR:".length()).strip()));
         SubagentService.SubagentSummary summary =
             subagents.detail(id, agentId).map(SubagentService.SubagentDetail::agent).orElse(null);

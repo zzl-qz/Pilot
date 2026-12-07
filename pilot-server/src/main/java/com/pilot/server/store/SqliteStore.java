@@ -268,7 +268,7 @@ public final class SqliteStore {
                 }
             } catch (SQLException failure) {
                 lastSql = failure;
-                Checks.isTrue(!(!isBusy(failure) || attempt >= WRITE_RETRY_ATTEMPTS),
+                Checks.isTrue(isBusy(failure) && attempt < WRITE_RETRY_ATTEMPTS,
                     () -> new IllegalStateException("历史事务失败", failure));
                 sleepBeforeRetry(attempt);
             } catch (RuntimeException failure) {
@@ -446,7 +446,7 @@ public final class SqliteStore {
                         case "close", "commit":
                             return null;
                         case "setAutoCommit":
-                            Checks.isTrue(!(Boolean.TRUE.equals(args[0])), () -> new SQLException("不能在共享事务中开启自动提交"));
+                            Checks.isTrue(!Boolean.TRUE.equals(args[0]), () -> new SQLException("不能在共享事务中开启自动提交"));
                             return null;
                         case "rollback":
                             current.rollbackOnly = true;

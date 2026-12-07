@@ -30,7 +30,8 @@ public class RunController {
 
     @PostMapping("/{runId}/cancel")
     public CancelResponse cancel(@PathVariable String runId) {
-        Checks.isTrue(!(!runStarter.cancel(runId)),
+        boolean cancelled = runStarter.cancel(runId);
+        Checks.isTrue(cancelled,
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "run not found or already finished: " + runId));
         return new CancelResponse(runId, true);
     }

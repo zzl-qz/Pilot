@@ -248,10 +248,10 @@ public class DesktopWindowLauncher {
                 throw new IOException("准备 Pilot 开发壳超时，请查看 " + logFile);
             }
             String output = new String(process.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
-            Checks.isTrue(!(process.exitValue() != 0 || output.isEmpty()),
+            Checks.isTrue(process.exitValue() == 0 && !output.isEmpty(),
                 () -> new IOException("准备 Pilot 开发壳失败，请查看 " + logFile));
             Path binary = Path.of(output);
-            Checks.isTrue(!(!Files.isExecutable(binary)), () -> new IOException("Pilot 开发壳不可执行：" + binary));
+            Checks.isTrue(Files.isExecutable(binary), () -> new IOException("Pilot 开发壳不可执行：" + binary));
             return binary;
         } catch (InterruptedException e) {
             process.destroyForcibly();

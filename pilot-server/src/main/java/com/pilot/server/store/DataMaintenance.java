@@ -18,7 +18,7 @@ public final class DataMaintenance {
     }
 
     public void requireHealthy() {
-        Checks.isTrue(!(blocked != null), () -> new Busy(blocked));
+        Checks.isTrue(blocked == null, () -> new Busy(blocked));
     }
 
     public interface Scope extends AutoCloseable {
@@ -77,7 +77,7 @@ public final class DataMaintenance {
 
     public Scope exclusive(Duration timeout) {
         requireHealthy();
-        Checks.isTrue(!(lock.getReadHoldCount() > 0 && !lock.isWriteLockedByCurrentThread()),
+        Checks.isTrue(lock.getReadHoldCount() <= 0 || lock.isWriteLockedByCurrentThread(),
             () -> new Busy("当前操作尚未结束，请稍后进入维护"));
         try {
             if (lock.writeLock().tryLock(timeout.toNanos(), TimeUnit.NANOSECONDS)) {

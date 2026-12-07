@@ -101,9 +101,8 @@ public class RunRegistry {
     public synchronized void register(String runId, String sessionId, List<Path> workspaces, boolean readOnly,
         boolean collaborative) {
         List<String> keys = workspaceKeys(workspaces);
-        Checks.isTrue(!(hasConflictingOperation(runId, keys)),
-            () -> new IllegalStateException("工作区正在回退、切换分支或执行 Git 操作"));
-        Checks.isTrue(!(!readOnly && !collaborative && hasConflictingWriteRun(runId, sessionId, keys)),
+        Checks.isTrue(!hasConflictingOperation(runId, keys), () -> new IllegalStateException("工作区正在回退、切换分支或执行 Git 操作"));
+        Checks.isTrue(readOnly || collaborative || !hasConflictingWriteRun(runId, sessionId, keys),
             () -> new IllegalStateException("工作区正被其他会话写入，不能并发修改同一目录"));
         if (!readOnly && collaborative) {
             promoteOverlappingWriteLocks(keys);

@@ -154,12 +154,12 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
         }
         try {
             Path file = workspace.resolve(relative).normalize();
-            Checks.isTrue(!(!file.startsWith(workspace)), () -> new IOException("文件路径越出工作区"));
+            Checks.isTrue(file.startsWith(workspace), () -> new IOException("文件路径越出工作区"));
             if (Files.notExists(file, LinkOption.NOFOLLOW_LINKS)) {
                 return DELETED;
             }
-            Checks.isTrue(!(!Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
-                || !file.toRealPath().startsWith(workspace.toRealPath())), () -> new IOException("文件无法可靠读取"));
+            Checks.isTrue(Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS)
+                && file.toRealPath().startsWith(workspace.toRealPath()), () -> new IOException("文件无法可靠读取"));
             return Sha256.hex(file);
         } catch (IOException | RuntimeException e) {
             throw unavailable("无法核对工具调用涉及的文件", e);

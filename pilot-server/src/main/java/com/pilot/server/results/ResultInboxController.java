@@ -32,7 +32,7 @@ public class ResultInboxController {
 
     @PostMapping("/{id}/receipt")
     public ResultInboxService.Item mark(@PathVariable String id, @RequestBody Mark mark) {
-        Checks.isTrue(!(mark == null || mark.revision() == null || mark.action() == null),
+        Checks.isTrue(mark != null && mark.revision() != null && mark.action() != null,
             () -> new IllegalArgumentException("缺少结果版本或操作"));
         return service.mark(id, mark.revision(), mark.action());
     }

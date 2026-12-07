@@ -85,9 +85,9 @@ public class SessionHistoryController {
         int cursorParams = (before != null ? 1 : 0) + (after != null ? 1 : 0) + (around != null ? 1 : 0);
         Checks.isTrue(cursorParams <= 1,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "before、after 和 around 不能同时使用"));
-        Checks.isTrue(!(around != null && around < 1),
+        Checks.isTrue(around == null || around >= 1,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "around 必须大于等于 1"));
-        Checks.isTrue(!(around != null && around == Long.MAX_VALUE),
+        Checks.isTrue(around == null || around != Long.MAX_VALUE,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "around 超出有效范围"));
         int capped = Math.max(1, Math.min(limit, 500));
         long revision = sessions.historyRevision(id);
@@ -255,10 +255,10 @@ public class SessionHistoryController {
         SessionLookup.require(sessions, id);
         Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
         var page = sessions.replayPage(id, sequence - 1, sequence, 1);
-        Checks.isTrue(!(page.isEmpty() || page.getFirst().sequence() != sequence),
+        Checks.isTrue(!page.isEmpty() && page.getFirst().sequence() == sequence,
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "事件已不存在"));
         var event = page.getFirst();
-        Checks.isTrue(!(objectMapper.writeValueAsBytes(event).length > 8 * 1024 * 1024),
+        Checks.isTrue(objectMapper.writeValueAsBytes(event).length <= 8 * 1024 * 1024,
             () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "单条事件超过 8 MiB，请检查事件数据"));
         Checks.isTrue(sessions.historyRevision(id) == revision, SessionService.HistoryChangedException::new);
         return Map.of("event", event, "historyRevision", revision);

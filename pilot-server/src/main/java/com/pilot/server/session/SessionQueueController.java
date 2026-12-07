@@ -59,8 +59,8 @@ public class SessionQueueController {
         SessionController.requireContentWithinLimit(request.content());
         RunStarter.QueueRequirements requirements = request.constraints() == null && request.acceptance() == null ? null
             : new RunStarter.QueueRequirements(request.constraints(), request.acceptance());
-        Checks.isTrue(!(!runStarter.editQueued(id, index, request.content(), requirements, request.revision())),
-            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试"));
+        boolean edited = runStarter.editQueued(id, index, request.content(), requirements, request.revision());
+        Checks.isTrue(edited, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试"));
         return queueResponse(id);
     }
 
@@ -68,8 +68,8 @@ public class SessionQueueController {
     @PostMapping("/{id}/queue/{index}/up")
     public QueueResponse moveQueuedUp(@PathVariable String id, @PathVariable int index) {
         SessionLookup.require(sessions, id);
-        Checks.isTrue(!(!runStarter.moveQueuedUp(id, index)),
-            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "这一句已经在最前面，或已经不在队列里"));
+        boolean moved = runStarter.moveQueuedUp(id, index);
+        Checks.isTrue(moved, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "这一句已经在最前面，或已经不在队列里"));
         return queueResponse(id);
     }
 
@@ -78,8 +78,8 @@ public class SessionQueueController {
     public QueueResponse moveQueued(@PathVariable String id, @PathVariable int index, @RequestParam int to,
         @RequestParam(required = false) String revision) {
         SessionLookup.require(sessions, id);
-        Checks.isTrue(!(!runStarter.moveQueued(id, index, to, revision)),
-            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "位置无效，或这一句已经不在队列里"));
+        boolean moved = runStarter.moveQueued(id, index, to, revision);
+        Checks.isTrue(moved, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "位置无效，或这一句已经不在队列里"));
         return queueResponse(id);
     }
 
@@ -87,8 +87,8 @@ public class SessionQueueController {
     public QueueResponse removeQueued(@PathVariable String id, @PathVariable int index,
         @RequestParam(required = false) String revision) {
         SessionLookup.require(sessions, id);
-        Checks.isTrue(!(!runStarter.removeQueued(id, index, revision)),
-            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试"));
+        boolean removed = runStarter.removeQueued(id, index, revision);
+        Checks.isTrue(removed, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "队列已变化或消息不存在，请刷新后重试"));
         return queueResponse(id);
     }
 

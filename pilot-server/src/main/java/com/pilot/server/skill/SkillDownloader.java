@@ -62,7 +62,7 @@ final class SkillDownloader implements SkillInstallService.Cloner {
             } catch (BoundedHttp.ResponseLimitException failure) {
                 throw new SkillInstallService.InstallException("技能归档下载超过 64MB 上限，请使用更小的来源");
             } catch (IOException failure) {
-                Checks.isTrue(!(Thread.currentThread().isInterrupted()), () -> new InterruptedException("技能下载已取消"));
+                Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new InterruptedException("技能下载已取消"));
                 git.clone(url, target, ref, path);
                 return;
             }
@@ -84,7 +84,7 @@ final class SkillDownloader implements SkillInstallService.Cloner {
                     int status = response.statusCode();
                     if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
                         String location = response.headers().firstValue("Location").orElse("");
-                        Checks.isTrue(!(location.isBlank()), () -> new IOException("技能归档重定向缺少 Location"));
+                        Checks.isTrue(!location.isBlank(), () -> new IOException("技能归档重定向缺少 Location"));
                         current = current.resolve(location);
                         continue;
                     }
@@ -108,7 +108,7 @@ final class SkillDownloader implements SkillInstallService.Cloner {
         try (var zip = new ZipFile(archive.toFile())) {
             var iterator = zip.entries();
             while (iterator.hasMoreElements()) {
-                Checks.isTrue(!(Thread.currentThread().isInterrupted()), () -> new IOException("技能解包已取消"));
+                Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new IOException("技能解包已取消"));
                 var item = iterator.nextElement();
                 Checks.isTrue(++entries <= 20000, () -> new IOException("归档目录项过多"));
                 String name = item.getName();
@@ -140,7 +140,7 @@ final class SkillDownloader implements SkillInstallService.Cloner {
                     int count;
                     while ((count = input.read(buffer)) != -1) {
                         bytes += count;
-                        Checks.isTrue(!(bytes > MAX_BYTES), () -> new IOException("技能解包体积超过 64MB 上限"));
+                        Checks.isTrue(bytes <= MAX_BYTES, () -> new IOException("技能解包体积超过 64MB 上限"));
                         output.write(buffer, 0, count);
                     }
                 }

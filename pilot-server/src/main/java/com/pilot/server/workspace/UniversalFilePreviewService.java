@@ -137,7 +137,7 @@ public final class UniversalFilePreviewService {
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不是文件: " + file.getFileName()));
         try {
             long size = Files.size(file);
-            Checks.isTrue(!(!download && size > MAX_RAW_BYTES),
+            Checks.isTrue(download || size <= MAX_RAW_BYTES,
                 () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "文件超过 200 MB，请改用下载或系统默认应用打开"));
             PreviewMeta meta = classify(file);
             String contentType = download ? MediaType.APPLICATION_OCTET_STREAM_VALUE : meta.mimeType();

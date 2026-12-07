@@ -124,9 +124,9 @@ final class BackupManifest {
     static Path relative(String name) throws IOException {
         List<String> parts = List.of(name.split("/", -1));
         Checks.isTrue(
-            !(parts.stream()
+            !parts.stream()
                 .anyMatch(part -> part.isEmpty() || part.endsWith(".") || part.endsWith(" ")
-                    || NONPORTABLE.matcher(part).find() || WINDOWS_DEVICE.matcher(part).matches())),
+                    || NONPORTABLE.matcher(part).find() || WINDOWS_DEVICE.matcher(part).matches()),
             () -> new IOException("无效的备份相对路径: " + name));
         Path path = Path.of(name);
         Checks.isTrue(!path.isAbsolute() && portable(path).equals(name), () -> new IOException("无效的备份相对路径: " + name));

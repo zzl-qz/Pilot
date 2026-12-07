@@ -38,12 +38,12 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
         }
         endpoint = normalizeHttpEndpoint(endpoint, "pilot.web-search.endpoint");
         URI uri = URI.create(endpoint);
-        Checks.isTrue(!(EndpointSecurity.isCloudMetadataHost(uri.getHost())),
+        Checks.isTrue(!EndpointSecurity.isCloudMetadataHost(uri.getHost()),
             () -> new IllegalArgumentException("联网搜索端点不能指向云元数据地址"));
         if (local && managedHost(uri) != null && uri.getPort() < 0) {
             endpoint = uri.getScheme() + "://" + uri.getHost() + ":" + WebSearchTool.DEFAULT_ENDPOINT.getPort();
         }
-        Checks.isTrue(!(requestTimeoutSeconds != null && requestTimeoutSeconds < 1),
+        Checks.isTrue(requestTimeoutSeconds == null || requestTimeoutSeconds >= 1,
             () -> new IllegalArgumentException("pilot.web-search.request-timeout-seconds 必须为正数"));
         python = clean(python);
         home = clean(home);
@@ -51,8 +51,7 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
         apiKey = clean(apiKey);
         apiEndpoint = apiEndpoint == null || apiEndpoint.isBlank() ? ""
             : normalizeHttpEndpoint(apiEndpoint, "pilot.web-search.api-endpoint");
-        Checks.isTrue(
-            !(!apiEndpoint.isBlank() && EndpointSecurity.isCloudMetadataHost(URI.create(apiEndpoint).getHost())),
+        Checks.isTrue(apiEndpoint.isBlank() || !EndpointSecurity.isCloudMetadataHost(URI.create(apiEndpoint).getHost()),
             () -> new IllegalArgumentException("联网搜索 API 端点不能指向云元数据地址"));
         proxy = proxy == null || proxy.isBlank() ? "" : normalizeProxy(proxy);
         bochaApiKey = clean(bochaApiKey);
@@ -110,11 +109,11 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
             throw new IllegalArgumentException(fieldName + " 必须为不含凭据、查询参数或片段的 HTTP/HTTPS 地址");
         }
         Checks.isTrue(
-            !(!("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
-                || uri.getHost() == null || uri.getUserInfo() != null || uri.getRawQuery() != null
-                || uri.getRawFragment() != null || uri.getPort() == 0 || uri.getPort() > 65_535),
+            ("http".equalsIgnoreCase(uri.getScheme()) || "https".equalsIgnoreCase(uri.getScheme()))
+                && uri.getHost() != null && uri.getUserInfo() == null && uri.getRawQuery() == null
+                && uri.getRawFragment() == null && uri.getPort() != 0 && uri.getPort() <= 65_535,
             () -> new IllegalArgumentException(fieldName + " 必须为不含凭据、查询参数或片段的 HTTP/HTTPS 地址"));
-        Checks.isTrue(!(EndpointSecurity.isCloudMetadataHost(uri.getHost())),
+        Checks.isTrue(!EndpointSecurity.isCloudMetadataHost(uri.getHost()),
             () -> new IllegalArgumentException(fieldName + " 不能指向云元数据地址"));
         return value;
     }
@@ -128,14 +127,14 @@ public record WebSearchProperties(boolean local, String endpoint, String python,
             throw new IllegalArgumentException("代理地址格式无效，请使用 http://host:port 或 socks5://host:port");
         }
         String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
-        Checks.isTrue(!(uri.getUserInfo() != null),
+        Checks.isTrue(uri.getUserInfo() == null,
             () -> new IllegalArgumentException("代理地址不支持内嵌账号密码，请使用无凭据的代理地址（如 http://127.0.0.1:7890）"));
-        Checks.isTrue(!(EndpointSecurity.isCloudMetadataHost(uri.getHost())),
+        Checks.isTrue(!EndpointSecurity.isCloudMetadataHost(uri.getHost()),
             () -> new IllegalArgumentException("代理地址不能指向云元数据地址"));
         Checks.isTrue(
-            !(!("http".equals(scheme) || "https".equals(scheme) || "socks5".equals(scheme) || "socks5h".equals(scheme))
-                || uri.getHost() == null || uri.getRawQuery() != null || uri.getRawFragment() != null
-                || uri.getPort() == 0 || uri.getPort() > 65_535),
+            ("http".equals(scheme) || "https".equals(scheme) || "socks5".equals(scheme) || "socks5h".equals(scheme))
+                && uri.getHost() != null && uri.getRawQuery() == null && uri.getRawFragment() == null
+                && uri.getPort() != 0 && uri.getPort() <= 65_535,
             () -> new IllegalArgumentException("代理地址必须为合法的 http/https/socks5 地址（如 http://127.0.0.1:7890）"));
         return value;
     }

@@ -45,7 +45,7 @@ public class DeliveryController {
 
     @PostMapping("/{id}/receipt")
     public void receipt(@PathVariable String id, @RequestBody DeliveryService.Receipt input) {
-        Checks.isTrue(!(!DeliveryChannel.DESKTOP.is(service.get(id).channel())),
+        Checks.isTrue(DeliveryChannel.DESKTOP.is(service.get(id).channel()),
             () -> new IllegalArgumentException("该投递由服务端处理"));
         service.receipt(id, input);
     }

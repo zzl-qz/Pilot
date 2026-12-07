@@ -152,7 +152,7 @@ public class SessionFilesController {
                 }
             });
         } catch (IOException e) {
-            Checks.isTrue(!(files.isEmpty()),
+            Checks.isTrue(!files.isEmpty(),
                 () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取工作区文件", e));
             truncated[0] = true;
         }

@@ -168,7 +168,7 @@ public class DeliveryService {
 
     public synchronized Settings configure(long version, boolean desktop, String webhook) {
         var old = storedSettings();
-        Checks.isTrue(!(old.version() != version), () -> new IllegalStateException("通知设置已变化，请刷新"));
+        Checks.isTrue(old.version() == version, () -> new IllegalStateException("通知设置已变化，请刷新"));
         String url = webhook == null ? "" : webhook.strip();
         if (!old.webhookUrl().isBlank() && url.equals(scrubWebhook(old.webhookUrl()))) {
             url = old.webhookUrl();
@@ -177,8 +177,8 @@ public class DeliveryService {
         var next = new Settings(version + 1, desktop, url,
             desktop ? (old.desktop() ? old.desktopSince() : clock.instant()) : null,
             url.isBlank() ? null : url.equals(old.webhookUrl()) ? old.webhookSince() : clock.instant());
-        Checks.isTrue(!(!store.put(SETTINGS_KIND, SETTINGS_ID, version, mapper.writeValueAsString(next))),
-            () -> new IllegalStateException("通知设置已变化，请刷新"));
+        boolean saved = store.put(SETTINGS_KIND, SETTINGS_ID, version, mapper.writeValueAsString(next));
+        Checks.isTrue(saved, () -> new IllegalStateException("通知设置已变化，请刷新"));
         for (var d : candidates()) {
             if (!enabled(d, next) && !DeliveryState.SENDING.is(d.state)) {
                 save(d, DeliveryState.CANCELLED, d.attempts, clock.instant(), "", CHANNEL_CLOSED);
@@ -195,16 +195,16 @@ public class DeliveryService {
         if (url.isBlank()) {
             return;
         }
-        Checks.isTrue(!(url.length() > MAX_WEBHOOK_URL_CHARS), () -> new IllegalArgumentException("Webhook URL 过长"));
+        Checks.isTrue(url.length() <= MAX_WEBHOOK_URL_CHARS, () -> new IllegalArgumentException("Webhook URL 过长"));
         try {
             URI uri = URI.create(url);
             String host = uri.getHost();
-            Checks.isTrue(!(host == null || uri.getUserInfo() != null || uri.getFragment() != null
-                || !Set.of("https", "http").contains(uri.getScheme())), () -> new IllegalArgumentException());
+            Checks.isTrue(host != null && uri.getUserInfo() == null && uri.getFragment() == null
+                && Set.of("https", "http").contains(uri.getScheme()), () -> new IllegalArgumentException());
             Checks.isTrue(
-                !(!allowPrivateTargets
-                    && (isBlockedHostName(host) || isPrivateLiteral(host) || !isPublicHost(host, resolver))),
-                () -> new IllegalArgumentException());
+                allowPrivateTargets
+                    || (!isBlockedHostName(host) && !isPrivateLiteral(host) && isPublicHost(host, resolver)),
+                IllegalArgumentException::new);
         } catch (RuntimeException e) {
             throw new IllegalArgumentException("Webhook 须为公网 HTTP(S) 地址，不能包含账号密码或片段");
         }
@@ -372,16 +372,16 @@ public class DeliveryService {
 
     public synchronized void receipt(String id, Receipt receipt) {
         var row = get(id);
-        Checks.isTrue(!(receipt == null || !validLease(row, receipt.lease())),
+        Checks.isTrue(receipt != null && validLease(row, receipt.lease()),
             () -> new IllegalStateException("投递租约已过期，请刷新"));
         boolean ok = receipt.success();
         DeliveryState state =
             ok ? DeliveryState.DELIVERED : row.attempts >= MAX_ATTEMPTS ? DeliveryState.FAILED : DeliveryState.RETRY;
         String error = ok ? "" : Objects.toString(receipt.error(), "投递失败");
         error = error.substring(0, Math.min(error.length(), MAX_ERROR_CHARS));
-        Checks.isTrue(!(save(row, state, row.attempts,
-            clock.instant().plusSeconds(ok ? 0 : retryDelaySeconds(row.attempts)), "", error) == null),
-            () -> new IllegalStateException("投递状态已变化"));
+        var saved = save(row, state, row.attempts,
+            clock.instant().plusSeconds(ok ? 0 : retryDelaySeconds(row.attempts)), "", error);
+        Checks.isNotNull(saved, () -> new IllegalStateException("投递状态已变化"));
     }
 
     private static long retryDelaySeconds(int attempts) {
@@ -390,11 +390,11 @@ public class DeliveryService {
 
     public synchronized void retry(String id, long version) {
         var d = get(id);
-        Checks.isTrue(!(d.version != version), () -> new IllegalStateException("投递状态已变化，请刷新"));
-        Checks.isTrue(!(!DeliveryState.retryable(d.state)), () -> new IllegalArgumentException("只有失败的投递可以重试"));
-        Checks.isTrue(!(!enabled(d, storedSettings())), () -> new IllegalArgumentException("通知渠道已关闭或地址已变化，请检查设置"));
-        Checks.isTrue(!(save(d, DeliveryState.PENDING, 0, clock.instant(), "", "") == null),
-            () -> new IllegalStateException("投递状态已变化"));
+        Checks.isTrue(d.version == version, () -> new IllegalStateException("投递状态已变化，请刷新"));
+        Checks.isTrue(DeliveryState.retryable(d.state), () -> new IllegalArgumentException("只有失败的投递可以重试"));
+        Checks.isTrue(enabled(d, storedSettings()), () -> new IllegalArgumentException("通知渠道已关闭或地址已变化，请检查设置"));
+        var saved = save(d, DeliveryState.PENDING, 0, clock.instant(), "", "");
+        Checks.isNotNull(saved, () -> new IllegalStateException("投递状态已变化"));
     }
 
     public void send(Delivery d) {

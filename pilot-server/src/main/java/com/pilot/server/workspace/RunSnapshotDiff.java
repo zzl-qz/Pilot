@@ -143,20 +143,19 @@ final class RunSnapshotDiff {
 
     private static String readText(Path root, Path path, String expectedHash, String changedMessage)
         throws IOException {
-        Checks.isTrue(
-            !(!RunSnapshotService.safePath(root, path) || !Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS)),
+        Checks.isTrue(RunSnapshotService.safePath(root, path) && Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS),
             () -> new PreviewUnavailable(changedMessage));
         byte[] content;
         try (InputStream input = Files.newInputStream(path, LinkOption.NOFOLLOW_LINKS)) {
             content = input.readNBytes(ChangeService.MAX_TEXT_PREVIEW_BYTES + 1);
         }
-        Checks.isTrue(!(content.length > ChangeService.MAX_TEXT_PREVIEW_BYTES),
+        Checks.isTrue(content.length <= ChangeService.MAX_TEXT_PREVIEW_BYTES,
             () -> new PreviewUnavailable("文件超过 " + ChangeService.MAX_TEXT_PREVIEW_BYTES / 1024 + " KiB 的文本预览上限。"));
-        Checks.isTrue(!(!Objects.equals(RunSnapshotService.hash(content), expectedHash)),
+        Checks.isTrue(Objects.equals(RunSnapshotService.hash(content), expectedHash),
             () -> new PreviewUnavailable(changedMessage));
         try {
             String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(content)).toString();
-            Checks.isTrue(!(text.indexOf('\0') >= 0), () -> new PreviewUnavailable(NON_TEXT));
+            Checks.isTrue(text.indexOf('\0') < 0, () -> new PreviewUnavailable(NON_TEXT));
             return text;
         } catch (CharacterCodingException e) {
             throw new PreviewUnavailable(NON_TEXT, e);

@@ -92,7 +92,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         int abort = repeatAbortAt == null || repeatAbortAt < 1 ? 5 : repeatAbortAt;
         // 提醒档必须早于中断档：配反了启动就报错，不静默修正
         int remind = repeatRemindAt == null ? 3 : repeatRemindAt;
-        Checks.isTrue(!(remind < 0 || (remind > 0 && remind >= abort)), () -> new IllegalArgumentException(
+        Checks.isTrue(remind >= 0 && (remind == 0 || remind < abort), () -> new IllegalArgumentException(
             "pilot.agent.repeat-remind-at 必须为 0（关闭提醒）或小于 repeat-abort-at（当前 " + abort + "）"));
         repeatRemindAt = remind;
         repeatAbortAt = abort;
@@ -137,7 +137,7 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         repositoryBrief = repositoryBrief == null || repositoryBrief.isBlank() ? "brief"
             : repositoryBrief.strip().toLowerCase(Locale.ROOT);
         String repositoryBriefForMessage = repositoryBrief;
-        Checks.isTrue(!(!REPOSITORY_BRIEF_MODES.contains(repositoryBrief)), () -> new IllegalArgumentException(
+        Checks.isTrue(REPOSITORY_BRIEF_MODES.contains(repositoryBrief), () -> new IllegalArgumentException(
             "pilot.agent.repository-brief 只能是 full、brief 或 off（当前 " + repositoryBriefForMessage + "）"));
     }
 

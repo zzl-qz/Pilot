@@ -250,7 +250,7 @@ public final class JdbcSessionRepository implements SessionRepository {
             try (ResultSet rows = statement.executeQuery()) {
                 while (rows.next()) {
                     long rowBytes = rows.getLong("bytes");
-                    Checks.isTrue(!(rowBytes > MAX_EVENT_PAYLOAD_BYTES), () -> new EventTooLargeException());
+                    Checks.isTrue(rowBytes <= MAX_EVENT_PAYLOAD_BYTES, () -> new EventTooLargeException());
                     bytes += rowBytes;
                     if (!page.isEmpty() && bytes > 1024 * 1024) {
                         break;
@@ -281,7 +281,7 @@ public final class JdbcSessionRepository implements SessionRepository {
 
     @Override
     public int dropEventsFrom(String sessionId, long fromSequence) {
-        Checks.isTrue(!(find(sessionId).isEmpty()), () -> new NoSuchSessionException(sessionId));
+        Checks.isTrue(!find(sessionId).isEmpty(), () -> new NoSuchSessionException(sessionId));
         return store.update("DELETE FROM events WHERE session_id = ? AND sequence >= ?", statement -> {
             statement.setString(1, sessionId);
             statement.setLong(2, fromSequence);
@@ -292,7 +292,7 @@ public final class JdbcSessionRepository implements SessionRepository {
     public EventEnvelope append(String sessionId, String runId, Instant timestamp, SessionEvent event,
         SessionStatus status) {
         String encoded = codec.encode(event);
-        Checks.isTrue(!(encoded.getBytes(StandardCharsets.UTF_8).length > MAX_EVENT_PAYLOAD_BYTES),
+        Checks.isTrue(encoded.getBytes(StandardCharsets.UTF_8).length <= MAX_EVENT_PAYLOAD_BYTES,
             () -> new EventTooLargeException());
         SQLException last = null;
         for (int attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
@@ -418,7 +418,8 @@ public final class JdbcSessionRepository implements SessionRepository {
             try (PreparedStatement exists = connection.prepareStatement("SELECT 1 FROM sessions WHERE id = ?")) {
                 exists.setString(1, sessionId);
                 try (ResultSet rows = exists.executeQuery()) {
-                    Checks.isTrue(!(!rows.next()), () -> new NoSuchSessionException(sessionId));
+                    boolean found = rows.next();
+                    Checks.isTrue(found, () -> new NoSuchSessionException(sessionId));
                 }
             }
             return queryEvents(connection, sql, statement -> {

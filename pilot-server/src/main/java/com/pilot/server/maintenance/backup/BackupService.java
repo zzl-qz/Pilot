@@ -125,7 +125,7 @@ public class BackupService {
             List<WorkspaceArchive.Workspace> workspaces;
             try (var maintenance = dataDir.maintenance().exclusive(QUIESCE_TIMEOUT)) {
                 CommandTaskManager tasks = commandTasks == null ? null : commandTasks.getIfAvailable();
-                Checks.isTrue(!(tasks != null && tasks.hasRunningTasks()),
+                Checks.isTrue(tasks == null || !tasks.hasRunningTasks(),
                     () -> new DataMaintenance.Busy("后台命令仍在运行，请等命令结束后备份"));
                 try (Connection reserved = reserveDatabase(sqlite); FileChannel mobile = reservePairing()) {
                     capture(staging, manifest, sqlite, attachmentRoot, attachmentEntry);
@@ -302,8 +302,8 @@ public class BackupService {
         Path root = DataDirectoryLock.canonical(dataDir.root());
         Path physical = DataDirectoryLock.canonical(attachmentsPath);
         Checks.isTrue(
-            !(root.startsWith(physical) || physical.startsWith(root.resolve("backups"))
-                || physical.startsWith(root.resolve("_external")) || physical.startsWith(root.resolve("worktrees"))),
+            !root.startsWith(physical) && !physical.startsWith(root.resolve("backups"))
+                && !physical.startsWith(root.resolve("_external")) && !physical.startsWith(root.resolve("worktrees")),
             () -> new IOException("附件目录与数据目录或备份仓库重叠: " + attachmentsPath));
         return physical.startsWith(root) ? BackupManifest.portable(root.relativize(physical)) : EXTERNAL_ATTACHMENTS;
     }

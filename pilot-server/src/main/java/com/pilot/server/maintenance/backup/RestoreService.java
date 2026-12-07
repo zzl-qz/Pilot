@@ -175,7 +175,7 @@ final class RestoreService {
             return data.resolve(fallback);
         }
         String relative = RestorePaths.suffix(original, originalRoot);
-        Checks.isTrue(!(relative == null || relative.isEmpty()),
+        Checks.isTrue(relative != null && !relative.isEmpty(),
             () -> new IOException("此备份使用外置路径，请显式指定 " + option + "：" + original));
         return data.resolve(BackupManifest.relative(relative));
     }
@@ -210,8 +210,8 @@ final class RestoreService {
         if (relative.startsWith(plan.attachmentEntry())) {
             return attachments.resolve(plan.attachmentEntry().relativize(relative));
         }
-        Checks.isTrue(!(relative.startsWith("backups") || relative.startsWith(".pilot-maintenance")
-            || relative.startsWith("_external")), () -> new IOException("备份含有未声明的保留路径：" + relative));
+        Checks.isTrue(!relative.startsWith("backups") && !relative.startsWith(".pilot-maintenance")
+            && !relative.startsWith("_external"), () -> new IOException("备份含有未声明的保留路径：" + relative));
         return data.resolve(relative);
     }
 

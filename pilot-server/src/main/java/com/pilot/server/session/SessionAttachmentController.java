@@ -70,7 +70,7 @@ public class SessionAttachmentController {
         Path path;
         try {
             path = attachmentReferences.resolve(id, file);
-            Checks.isTrue(!(!DocumentRenderer.isRenderable(path.getFileName().toString())),
+            Checks.isTrue(DocumentRenderer.isRenderable(path.getFileName().toString()),
                 () -> new IllegalArgumentException("不支持此附件的内容预览"));
             String text = DocumentRenderer.inspect(path);
             if (text.length() > 250_000) {

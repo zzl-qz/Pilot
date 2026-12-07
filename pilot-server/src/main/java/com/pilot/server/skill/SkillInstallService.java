@@ -247,7 +247,7 @@ public class SkillInstallService {
         boolean retainedBackup = false;
         try {
             copyTree(from, next, "技能", skillMaxFiles, skillMaxBytes);
-            Checks.isTrue(!(SkillCatalog.installationCandidates(transaction).find(name).isEmpty()),
+            Checks.isTrue(!SkillCatalog.installationCandidates(transaction).find(name).isEmpty(),
                 () -> new IOException("复制后的技能校验失败"));
             boolean hadPrevious = Files.exists(to, LinkOption.NOFOLLOW_LINKS);
             if (hadPrevious) {
@@ -309,7 +309,7 @@ public class SkillInstallService {
             String name = SkillCatalog.installationName(source);
             Checks.isTrue(REPO_NAME.matcher(name).matches(), () -> new InstallException("技能名称不能作为安装目录：" + name));
             Path target = normalized.resolve(name);
-            Checks.isTrue(!(Files.exists(target)), () -> new InstallException("来源包含多个同名技能 " + name + "，请使用具体技能目录链接"));
+            Checks.isTrue(!Files.exists(target), () -> new InstallException("来源包含多个同名技能 " + name + "，请使用具体技能目录链接"));
             copyTree(source, target, "技能候选", stageMaxFiles, stageMaxBytes);
         }
         return normalized;
@@ -523,8 +523,9 @@ public class SkillInstallService {
                         continue;
                     }
                     if (attrs.isRegularFile()) {
+                        files++;
                         bytes += attrs.size();
-                        Checks.isTrue(!(++files > 10000 || bytes > 128L * 1024 * 1024),
+                        Checks.isTrue(files <= 10000 && bytes <= 128L * 1024 * 1024,
                             () -> new InstallException("Git 暂存超过 10000 文件 / 128MB 上限，请使用具体技能目录链接"));
                     }
                 }

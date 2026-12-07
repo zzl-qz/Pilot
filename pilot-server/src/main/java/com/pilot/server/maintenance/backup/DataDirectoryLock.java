@@ -40,8 +40,8 @@ public final class DataDirectoryLock implements AutoCloseable {
                 FileChannel channel =
                     FileChannel.open(directory.resolve("lock"), StandardOpenOption.CREATE, StandardOpenOption.WRITE);
                 lock.channels.add(channel);
-                Checks.isTrue(!(channel.tryLock() == null),
-                    () -> new IOException("数据正被其他 Pilot 进程使用，请先退出服务：" + target));
+                var acquired = channel.tryLock();
+                Checks.isNotNull(acquired, () -> new IOException("数据正被其他 Pilot 进程使用，请先退出服务：" + target));
             }
             return lock;
         } catch (IOException | RuntimeException e) {
@@ -67,7 +67,7 @@ public final class DataDirectoryLock implements AutoCloseable {
 
     static Path control(Path target) throws IOException {
         Path canonical = canonical(target);
-        Checks.isTrue(!(canonical.getParent() == null), () -> new IOException("文件系统根目录不能用作维护目标"));
+        Checks.isNotNull(canonical.getParent(), () -> new IOException("文件系统根目录不能用作维护目标"));
         String identity = canonical.toString();
         if (HostOs.isWindows()) {
             identity = identity.toLowerCase(Locale.ROOT);

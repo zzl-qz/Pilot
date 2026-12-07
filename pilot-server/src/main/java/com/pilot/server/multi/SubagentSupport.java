@@ -140,7 +140,7 @@ final class SubagentSupport {
         }
         String name = route.strip();
         ModelClient routed = routedModels == null ? null : routedModels.apply(name);
-        Checks.isTrue(!(routed == null), () -> new IllegalStateException("子代理模型 " + name + " 未能创建"));
+        Checks.isNotNull(routed, () -> new IllegalStateException("子代理模型 " + name + " 未能创建"));
         return routed;
     }
 
@@ -148,10 +148,14 @@ final class SubagentSupport {
         AtomicInteger runRequests, int maxRequestsPerRun, String runLimitMessage, SpawnAgentTool.UsageSink usageSink) {
         AtomicInteger requests = new AtomicInteger();
         return MeteredModelClient.observeUsage(delegate, () -> {
-            Checks.isTrue(!(requests.incrementAndGet() > maxRequests),
+            int count = requests.incrementAndGet();
+            Checks.isTrue(count <= maxRequests,
                 () -> new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, childLimitMessage));
-            Checks.isTrue(!(runRequests != null && runRequests.incrementAndGet() > maxRequestsPerRun),
-                () -> new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, runLimitMessage));
+            if (runRequests != null) {
+                int total = runRequests.incrementAndGet();
+                Checks.isTrue(total <= maxRequestsPerRun,
+                    () -> new ExecutionPolicy.Stop(RunFailureCode.MAX_STEPS, runLimitMessage));
+            }
             usageSink.beforeRequest();
         }, usageSink::afterRequest);
     }

@@ -293,7 +293,7 @@ public class CheckpointController {
     }
 
     private void checkRevision(Selection selection, Long revision) {
-        Checks.isTrue(!(revision != null && selection.events().getLast().sequence() != revision),
+        Checks.isTrue(revision == null || selection.events().getLast().sequence() == revision,
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "对话在预览后已变化，请关闭并重新选择检查点"));
     }
 

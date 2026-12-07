@@ -196,9 +196,8 @@ public class AttachmentService {
                 () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64"));
             for (int index = 0; index < symbols; index++) {
                 char ch = raw.charAt(index);
-                Checks.isTrue(!(!(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9'
-                    || ch == '+' || ch == '/')),
-                    () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64"));
+                Checks.isTrue(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '+'
+                    || ch == '/', () -> new IllegalArgumentException("附件「" + item.name() + "」不是合法的 base64"));
             }
             long bytes = symbols * 6L / 8L;
             Checks.isTrue(bytes > 0, () -> new IllegalArgumentException("附件「" + item.name() + "」是空文件，无法添加"));

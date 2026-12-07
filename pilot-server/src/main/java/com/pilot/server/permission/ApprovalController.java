@@ -29,9 +29,9 @@ public class ApprovalController {
         @RequestBody(required = false) ApprovalRequest request) {
         Checks.isTrue(request != null,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "body with approved=true/false is required"));
-        Checks.isTrue(!(!approvals.resolve(callId, request.approved(), request.reason())),
-            () -> new ResponseStatusException(HttpStatus.NOT_FOUND,
-                "no pending approval for callId " + callId + "（可能已超时或已处理）"));
+        boolean resolved = approvals.resolve(callId, request.approved(), request.reason());
+        Checks.isTrue(resolved, () -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+            "no pending approval for callId " + callId + "（可能已超时或已处理）"));
         return new ApprovalResponse(callId, request.approved(), true);
     }
 

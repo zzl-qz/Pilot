@@ -69,7 +69,7 @@ public class AgentProfilesController {
         Path target = resolveProfileFile(root, name);
         try {
             Files.createDirectories(root);
-            Checks.isTrue(!(Files.isSymbolicLink(target)),
+            Checks.isTrue(!Files.isSymbolicLink(target),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不允许覆盖符号链接代理"));
             Files.writeString(target, request.content(), StandardCharsets.UTF_8);
         } catch (IOException e) {
@@ -84,10 +84,10 @@ public class AgentProfilesController {
         Path root = profiles.userRoot().toAbsolutePath().normalize();
         Path target = resolveProfileFile(root, name);
         try {
-            Checks.isTrue(!(Files.isSymbolicLink(target)),
+            Checks.isTrue(!Files.isSymbolicLink(target),
                 () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "不允许删除符号链接代理"));
-            Checks.isTrue(!(!Files.deleteIfExists(target)),
-                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "用户级代理不存在：" + name));
+            boolean deleted = Files.deleteIfExists(target);
+            Checks.isTrue(deleted, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "用户级代理不存在：" + name));
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "删除用户级代理失败", e);
         }

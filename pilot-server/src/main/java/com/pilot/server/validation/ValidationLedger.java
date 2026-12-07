@@ -241,7 +241,7 @@ public class ValidationLedger {
             List<ValidationEvidence> entries = List.of();
             if (Files.exists(file, LinkOption.NOFOLLOW_LINKS)) {
                 Stored stored = mapper.readValue(Files.readString(file, StandardCharsets.UTF_8), Stored.class);
-                Checks.isTrue(!(stored == null || !sessionId.equals(stored.sessionId())),
+                Checks.isTrue(stored != null && sessionId.equals(stored.sessionId()),
                     () -> new IOException("会话与证据文件不匹配"));
                 entries = stored.entries();
             }

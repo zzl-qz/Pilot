@@ -165,7 +165,7 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
     }
 
     public synchronized Snapshot update(UpdateCommand command) {
-        Checks.isTrue(!(command == null), () -> new IllegalArgumentException("请求体不能为空"));
+        Checks.isNotNull(command, () -> new IllegalArgumentException("请求体不能为空"));
         Snapshot before = current;
         Map<String, String> writes = new LinkedHashMap<>();
 

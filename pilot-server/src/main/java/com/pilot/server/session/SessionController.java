@@ -100,7 +100,7 @@ public class SessionController {
         if (project != null) {
             Optional<Session> existingBlank = sessions.findBlank(projectId);
             if (existingBlank.isPresent()) {
-                Checks.isTrue(!(request.replaceBlank() == null || !request.replaceBlank()),
+                Checks.isTrue(request.replaceBlank() != null && request.replaceBlank(),
                     () -> new ResponseStatusException(HttpStatus.CONFLICT,
                         "该项目已有未使用的空白对话（" + existingBlank.get().id() + "），请先归档它再新建，或者直接回到那条对话。"));
                 sessions.setArchived(existingBlank.get().id(), true);
@@ -127,8 +127,7 @@ public class SessionController {
     @PostMapping("/{id}/side")
     public SessionResponse openSide(@PathVariable String id) {
         Session parent = requireSession(id);
-        Checks.isTrue(!(parent.isSide()),
-            () -> new ResponseStatusException(HttpStatus.CONFLICT, "侧边对话里不能再开侧边对话，请回到主对话"));
+        Checks.isTrue(!parent.isSide(), () -> new ResponseStatusException(HttpStatus.CONFLICT, "侧边对话里不能再开侧边对话，请回到主对话"));
         Session side = sessions.createSession("侧边对话", parent.workspace(), parent.projectId(), false, parent.id());
         try {
             // 继承父对话的模型记忆：侧边问「这里为什么这么写」才有上下文可看
@@ -388,7 +387,7 @@ public class SessionController {
             return claimed.get();
         }
         Optional<RunStarter.WorkspaceConflict> conflict = runStarter.workspaceWriteConflict(sessionId);
-        Checks.isTrue(!(conflict.isPresent()), () -> new WorkspaceBusyException(conflict.get()));
+        Checks.isTrue(!conflict.isPresent(), () -> new WorkspaceBusyException(conflict.get()));
         throw new ResponseStatusException(HttpStatus.CONFLICT, "该会话仍有运行在进行");
     }
 
@@ -500,7 +499,7 @@ public class SessionController {
     private static final int MAX_MESSAGE_CONTENT_BYTES = 4 * 1024 * 1024;
 
     static void requireContentWithinLimit(String content) {
-        Checks.isTrue(!(content != null && content.getBytes(StandardCharsets.UTF_8).length > MAX_MESSAGE_CONTENT_BYTES),
+        Checks.isTrue(content == null || content.getBytes(StandardCharsets.UTF_8).length <= MAX_MESSAGE_CONTENT_BYTES,
             () -> new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE, "消息正文超过 4 MB 上限，请拆分发送或改用附件上传"));
     }
 
@@ -624,9 +623,9 @@ public class SessionController {
                 .body(new MessageResponse(id, isolatedRun, created.path(), created.worktreeBranch()));
         }
         if ("coordinate".equals(policy)) {
-            Checks.isTrue(!(conflict.operation()), () -> new WorkspaceBusyException(conflict));
+            Checks.isTrue(!conflict.operation(), () -> new WorkspaceBusyException(conflict));
             String collabRun = runStarter.claimRun(id, mode, true).orElse(null);
-            Checks.isTrue(!(collabRun == null),
+            Checks.isNotNull(collabRun,
                 () -> new WorkspaceBusyException(runStarter.workspaceWriteConflict(id).orElse(conflict)));
             RunSubmissionService.start(sessions, runStarter, id, collabRun, prepared.content(),
                 new RunStarter.StartOptions(prepared.attachments(), prepared.imagePositions(), task, skill, mode,

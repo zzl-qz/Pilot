@@ -301,7 +301,7 @@ public class ChangeService {
     public FilePatch fileDiff(Path workspace, String path) {
         Path root = workspace.toAbsolutePath().normalize();
         String relative = safeRelative(path);
-        Checks.isTrue(!(relative == null), () -> new IllegalArgumentException("路径不在工作区内：" + path));
+        Checks.isNotNull(relative, () -> new IllegalArgumentException("路径不在工作区内：" + path));
         if (!hasGitMetadata(root)) {
             return new FilePatch(relative, "M", 0, 0, "", false);
         }

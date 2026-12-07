@@ -171,7 +171,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
         PlaywrightBackend current = backend;
-        Checks.isTrue(!(current == null), () -> new BrowserException("浏览器当前不可用：" + availability().reason()));
+        Checks.isNotNull(current, () -> new BrowserException("浏览器当前不可用：" + availability().reason()));
         return current.execute(sessionId, command, timeout);
     }
 

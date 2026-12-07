@@ -114,8 +114,8 @@ public class ProjectController {
         require(id);
         List<String> folders = folders(request == null ? null : request.folders());
         Checks.isTrue(!folders.isEmpty(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "至少保留一个文件夹"));
-        Checks.isTrue(!(!projects.updateFolders(id, folders, clock.instant())),
-            () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
+        boolean updated = projects.updateFolders(id, folders, clock.instant());
+        Checks.isTrue(updated, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
         return response(require(id));
     }
 
@@ -228,7 +228,7 @@ public class ProjectController {
 
     private void writeAgents(String folder, String text) {
         Path file = agentsFile(folder);
-        Checks.isTrue(!(Files.isSymbolicLink(file)),
+        Checks.isTrue(!Files.isSymbolicLink(file),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "AGENTS.md 是符号链接，请在仓库里直接改"));
         String body = text == null ? "" : text.replace("\r\n", "\n");
         if (body.strip().isEmpty()) {

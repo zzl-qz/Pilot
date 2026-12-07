@@ -53,8 +53,8 @@ public class BranchController {
         try {
             for (Session other : sessions.list()) {
                 Checks.isTrue(
-                    !(!other.id().equals(id) && root.toString().equals(other.workspace())
-                        && runs.activeRun(other.id()).isPresent()),
+                    other.id().equals(id) || !root.toString().equals(other.workspace())
+                        || runs.activeRun(other.id()).isEmpty(),
                     () -> new ResponseStatusException(HttpStatus.CONFLICT, "同一工作区有其他对话正在运行"));
             }
             Checks.isTrue(runs.lockWorkspace(slot, root),
