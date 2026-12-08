@@ -1,11 +1,11 @@
 import React, { useEffect, useRef, useState, type RefObject } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import type { QuickCommand } from '../../types/input.js';
 import type { ComposerInputHandle } from './useComposerAttachments.js';
 import { api } from '../../api.js';
 import { useStore } from '../../store.js';
 import { rankFileMatches } from '../../lib/mention.js';
 import { filterQuickCommands, expandQuickCommand } from '../../lib/commands.js';
+import { ActionButton } from '../ui/index.js';
 
 export interface ReferenceMenu {
   items: string[];
@@ -220,7 +220,7 @@ export function ComposerSuggestions({
     <div className="composer-suggestions composer-flyout" ref={menuRef}>
       <div id="composer-suggestions" role="listbox" aria-label={refMenu ? '文件引用' : '快捷指令'}>
         {items.map((item, index) => (
-          <Button
+          <ActionButton
             key={typeof item === 'string' ? item : item.name}
             id={'composer-option-' + index}
             label={suggestionAriaLabel(item)}
@@ -240,7 +240,7 @@ export function ComposerSuggestions({
                 <><strong>{commandDisplayName(item)}</strong> · {item.hint || item.label}</>
               )}
             </span>
-          </Button>
+          </ActionButton>
         ))}
       </div>
     </div>
