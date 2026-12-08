@@ -16,11 +16,27 @@ export interface BlockApplyMeta {
   detailAvailable?: boolean;
 }
 
+export type ProcessTimelineStep =
+  | { kind: 'thinking'; key: string; blockIds: string[]; text: string; startedAt?: number; finishedAt?: number | null }
+  | { kind: 'tool'; key: string; tool: ToolRow };
+
 export type TurnDisplaySegment =
   | { kind: 'thinking'; key: string; blockIds: string[]; text: string; live: boolean; startedAt?: number; finishedAt?: number | null; action: string; sequence?: number }
   | { kind: 'commentary'; key: string; blocks: AssistantBlock[] }
-  | { kind: 'tools'; key: string; blockIds: string[]; tools: ToolRow[] }
+  | { kind: 'tools'; key: string; blockIds: string[]; tools: ToolRow[]; steps?: ProcessTimelineStep[]; startedAt?: number; finishedAt?: number | null }
   | { kind: 'final'; key: string; blocks: AssistantBlock[]; text: string; live: boolean; primaryBlockId: string; primarySequence?: number };
+
+export interface ParsedCheckEntry {
+  command: string;
+  exitCode: number | null;
+  status: 'passed' | 'failed';
+  raw: string;
+}
+
+export interface LegacyHaltCheckSplit {
+  bodyText: string;
+  checks: ParsedCheckEntry[];
+}
 
 function compareBlocks(left: AssistantBlock, right: AssistantBlock): number {
   if (left.ordinal !== right.ordinal) return left.ordinal - right.ordinal;
@@ -578,7 +594,131 @@ export function mergeTurnBlocks(older: TurnRow, newer: TurnRow): { blocks?: Assi
   };
 }
 
-/** 把有序块聚合成渲染段：保持严格出现顺序，同时把相邻工具块收拢为默认折叠的操作组。 */
+function resolveToolRow(turn: TurnRow, item: AssistantBlock): ToolRow | null {
+  if (!item.toolCall || item.toolCall.agentId) return null;
+  const known = ownTool(turn.toolIndex, item.toolCall.callId);
+  if (known) {
+    const nextBody = item.toolCall.body ?? known.body;
+    const nextMeta = item.toolCall.meta ?? known.meta;
+    // 关键字段未变化时直接复用原引用，让正文流式输出期间 ToolGroup 稳定命中 React.memo。
+    return known.status === item.toolCall.status && known.body === nextBody && known.meta === nextMeta
+      ? known
+      : { ...known, status: item.toolCall.status, body: nextBody, meta: nextMeta };
+  }
+  return {
+    callId: item.toolCall.callId,
+    name: item.toolCall.name,
+    args: item.toolCall.args,
+    status: item.toolCall.status,
+    meta: item.toolCall.meta || '',
+    body: item.toolCall.body || '',
+    detailSequence: item.detailSequence,
+    startedAt: item.startedAt,
+    finishedAt: item.finishedAt,
+    agentId: item.toolCall.agentId ?? null,
+    runId: item.runId ?? null
+  };
+}
+
+function buildThinkingSegment(grouped: AssistantBlock[], turn: TurnRow, live: boolean): TurnDisplaySegment {
+  const text = grouped.map(item => item.text || '').filter(Boolean).join('\n\n');
+  const turnStartedAt = turn.thinking?.startedAt;
+  const turnFinishedAt = turn.thinking?.finishedAt ?? null;
+  const blockStart = grouped.find(item => item.startedAt != null)?.startedAt;
+  const blockFinish = [...grouped].reverse().find(item => item.finishedAt != null)?.finishedAt ?? null;
+  // 快照恢复时已定稿思考块可能落成 start === finish 的 0ms 占位，此时沿用 turn.thinking 的真实时长。
+  const zeroSpanBlock = blockStart != null && blockFinish != null && blockFinish <= blockStart;
+  const startedAt = live && turnStartedAt != null
+    ? (blockStart != null ? Math.min(blockStart, turnStartedAt) : turnStartedAt)
+    : (zeroSpanBlock && turnStartedAt != null ? turnStartedAt : (blockStart ?? turnStartedAt));
+  const finishedAt = live
+    ? null
+    : (zeroSpanBlock && turnFinishedAt != null && turnFinishedAt > (startedAt ?? 0)
+        ? turnFinishedAt
+        : (blockFinish ?? turnFinishedAt));
+  return {
+    kind: 'thinking',
+    key: grouped[0].blockId,
+    blockIds: grouped.map(item => item.blockId),
+    text,
+    live,
+    startedAt,
+    finishedAt,
+    action: live ? (turn.thinking?.action || '') : '',
+    sequence: grouped[0].sequence
+  };
+}
+
+function pickTimeRange(blocks: readonly AssistantBlock[], tools: readonly ToolRow[]): { startedAt?: number; finishedAt: number | null } {
+  let startedAt: number | undefined;
+  let finishedAt: number | null = null;
+  const recordStart = (value?: number | null) => {
+    if (typeof value === 'number' && Number.isFinite(value)) startedAt = startedAt == null ? value : Math.min(startedAt, value);
+  };
+  const recordFinish = (value?: number | null) => {
+    if (typeof value === 'number' && Number.isFinite(value)) finishedAt = finishedAt == null ? value : Math.max(finishedAt, value);
+  };
+  for (const item of blocks) {
+    recordStart(item.startedAt);
+    recordFinish(item.finishedAt);
+  }
+  for (const tool of tools) {
+    recordStart(tool.startedAt);
+    recordFinish(tool.finishedAt);
+  }
+  const hasRunning = tools.some(tool => tool.status === 'run');
+  return { startedAt, finishedAt: hasRunning ? null : finishedAt };
+}
+
+/** 解析单条检查记录（支持 `cmd -> exit N` / `cmd → exit N` / `cmd (exit N)`）。 */
+export function parseCheckEntry(raw: string): ParsedCheckEntry {
+  const cleaned = String(raw || '').trim();
+  const arrowMatch = cleaned.match(/^(.*?)\s*(?:→|->)\s*exit\s+(-?\d+)\s*$/i);
+  if (arrowMatch) {
+    const exitCode = Number(arrowMatch[2]);
+    return {
+      command: arrowMatch[1].trim() || cleaned,
+      exitCode,
+      status: exitCode === 0 ? 'passed' : 'failed',
+      raw: cleaned
+    };
+  }
+  const parenMatch = cleaned.match(/^(.*?)\s*\(exit\s+(-?\d+)\)\s*$/i);
+  if (parenMatch) {
+    const exitCode = Number(parenMatch[2]);
+    return {
+      command: parenMatch[1].trim() || cleaned,
+      exitCode,
+      status: exitCode === 0 ? 'passed' : 'failed',
+      raw: cleaned
+    };
+  }
+  return {
+    command: cleaned,
+    exitCode: null,
+    status: /(?:fail|error|失败|异常)/i.test(cleaned) ? 'failed' : 'passed',
+    raw: cleaned
+  };
+}
+
+/** 从历史已落盘的 `已有检查记录：...` 文本中温和剥离并结构化拆出检查记录列表。 */
+export function extractLegacyHaltChecks(text: string): LegacyHaltCheckSplit {
+  const source = String(text || '');
+  const marker = /(?:^|\n|[；;])\s*已有检查记录[：:]\s*([^\n]+)/;
+  const match = source.match(marker);
+  if (!match) return { bodyText: source, checks: [] };
+  const rawList = match[1].trim();
+  const hasExitSyntax = /(?:→|->)\s*exit\s+-?\d+/i.test(rawList);
+  const parts = (hasExitSyntax
+    ? rawList.split(/(?<=(?:→|->)\s*exit\s+-?\d+)\s*[;；]\s*/i)
+    : rawList.split(/\s*[;；]\s*/)
+  ).map(part => part.trim()).filter(Boolean);
+  const checks = parts.map(parseCheckEntry);
+  const bodyText = source.replace(marker, '').replace(/\n{3,}/g, '\n\n').trim();
+  return { bodyText, checks };
+}
+
+/** 把有序块聚合成渲染段：保持严格出现顺序，同时把未被可见正文打断的过程段合并为单组。 */
 export function groupBlocksForDisplay(blocks: readonly AssistantBlock[], turn: TurnRow): TurnDisplaySegment[] {
   const segments: TurnDisplaySegment[] = [];
   let index = 0;
@@ -586,28 +726,77 @@ export function groupBlocksForDisplay(blocks: readonly AssistantBlock[], turn: T
   while (index < blocks.length) {
     const block = blocks[index];
 
-    if (block.kind === 'reasoning') {
-      const grouped: AssistantBlock[] = [block];
-      while (index + 1 < blocks.length && blocks[index + 1].kind === 'reasoning') {
+    if (block.kind === 'reasoning' || block.kind === 'tool') {
+      const span: AssistantBlock[] = [block];
+      while (index + 1 < blocks.length && (blocks[index + 1].kind === 'reasoning' || blocks[index + 1].kind === 'tool')) {
         index += 1;
-        grouped.push(blocks[index]);
+        span.push(blocks[index]);
       }
-      const text = grouped.map(item => item.text || '').filter(Boolean).join('\n\n');
-      const live = grouped.some(item => !item.settled);
-      const startedAt = grouped.find(item => item.startedAt != null)?.startedAt ?? turn.thinking?.startedAt;
-      const lastFinished = [...grouped].reverse().find(item => item.finishedAt != null)?.finishedAt;
-      const finishedAt = live ? null : (lastFinished ?? turn.thinking?.finishedAt ?? null);
-      segments.push({
-        kind: 'thinking',
-        key: grouped[0].blockId,
-        blockIds: grouped.map(item => item.blockId),
-        text,
-        live,
-        startedAt,
-        finishedAt,
-        action: live ? (turn.thinking?.action || '') : '',
-        sequence: grouped[0].sequence
-      });
+
+      // 将尾部仍在流式输出的连续思考保留为实时节点，其余已定稿思考与工具统一折叠进一组。
+      let tailStart = span.length;
+      while (tailStart > 0 && span[tailStart - 1].kind === 'reasoning') tailStart -= 1;
+      const tailBlocks = span.slice(tailStart);
+      const hasLiveTail = tailBlocks.some(item => !item.settled);
+      const processBlocks = hasLiveTail ? span.slice(0, tailStart) : span;
+      const liveTail = hasLiveTail ? tailBlocks : [];
+
+      if (processBlocks.length > 0) {
+        const tools: ToolRow[] = [];
+        const steps: ProcessTimelineStep[] = [];
+        let cursor = 0;
+        while (cursor < processBlocks.length) {
+          const item = processBlocks[cursor];
+          if (item.kind === 'reasoning') {
+            const noteGroup: AssistantBlock[] = [item];
+            while (cursor + 1 < processBlocks.length && processBlocks[cursor + 1].kind === 'reasoning') {
+              cursor += 1;
+              noteGroup.push(processBlocks[cursor]);
+            }
+            const noteText = noteGroup.map(note => note.text || '').filter(Boolean).join('\n\n');
+            if (noteText.trim()) {
+              steps.push({
+                kind: 'thinking',
+                key: noteGroup[0].blockId,
+                blockIds: noteGroup.map(note => note.blockId),
+                text: noteText,
+                startedAt: noteGroup[0].startedAt,
+                finishedAt: noteGroup[noteGroup.length - 1].finishedAt ?? null
+              });
+            }
+            cursor += 1;
+            continue;
+          }
+          const resolved = resolveToolRow(turn, item);
+          if (resolved) {
+            tools.push(resolved);
+            steps.push({ kind: 'tool', key: resolved.callId, tool: resolved });
+          }
+          cursor += 1;
+        }
+
+        if (tools.length > 0) {
+          const { startedAt, finishedAt } = pickTimeRange(processBlocks, tools);
+          segments.push({
+            kind: 'tools',
+            key: processBlocks[0].blockId,
+            blockIds: processBlocks.map(item => item.blockId),
+            tools,
+            steps,
+            startedAt,
+            finishedAt
+          });
+        } else {
+          const reasoningOnly = processBlocks.filter(item => item.kind === 'reasoning');
+          if (reasoningOnly.length > 0) {
+            const live = reasoningOnly.some(item => !item.settled);
+            const seg = buildThinkingSegment(reasoningOnly, turn, live);
+            if (seg.kind === 'thinking' && (seg.live || seg.text.trim())) segments.push(seg);
+          }
+        }
+      }
+
+      if (liveTail.length > 0) segments.push(buildThinkingSegment(liveTail, turn, true));
       index += 1;
       continue;
     }
@@ -623,51 +812,6 @@ export function groupBlocksForDisplay(blocks: readonly AssistantBlock[], turn: T
         key: grouped[0].blockId,
         blocks: grouped
       });
-      index += 1;
-      continue;
-    }
-
-    if (block.kind === 'tool') {
-      const grouped: AssistantBlock[] = [block];
-      while (index + 1 < blocks.length && blocks[index + 1].kind === 'tool') {
-        index += 1;
-        grouped.push(blocks[index]);
-      }
-      const tools: ToolRow[] = [];
-      for (const item of grouped) {
-        if (!item.toolCall || item.toolCall.agentId) continue;
-        const known = ownTool(turn.toolIndex, item.toolCall.callId);
-        if (known) {
-          const nextBody = item.toolCall.body ?? known.body;
-          const nextMeta = item.toolCall.meta ?? known.meta;
-          // 关键字段未变化时直接复用原引用，让正文流式输出期间 ToolGroup 稳定命中 React.memo。
-          tools.push(known.status === item.toolCall.status && known.body === nextBody && known.meta === nextMeta
-            ? known
-            : { ...known, status: item.toolCall.status, body: nextBody, meta: nextMeta });
-        } else {
-          tools.push({
-            callId: item.toolCall.callId,
-            name: item.toolCall.name,
-            args: item.toolCall.args,
-            status: item.toolCall.status,
-            meta: item.toolCall.meta || '',
-            body: item.toolCall.body || '',
-            detailSequence: item.detailSequence,
-            startedAt: item.startedAt,
-            finishedAt: item.finishedAt,
-            agentId: item.toolCall.agentId ?? null,
-            runId: item.runId ?? null
-          });
-        }
-      }
-      if (tools.length > 0) {
-        segments.push({
-          kind: 'tools',
-          key: grouped[0].blockId,
-          blockIds: grouped.map(item => item.blockId),
-          tools
-        });
-      }
       index += 1;
       continue;
     }

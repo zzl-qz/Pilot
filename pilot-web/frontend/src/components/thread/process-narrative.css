@@ -5,7 +5,7 @@
  */
 
 html[data-theme] .conversation-thread .turn-process { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
-html[data-theme] .conversation-thread .turn-process :is(.think-block, .conversation-tools, .agent-group) {
+html[data-theme] .conversation-thread .turn-process :is(.think-block, .agent-group) {
   min-width: 0;
   margin: 0;
   border: 0;
@@ -14,8 +14,17 @@ html[data-theme] .conversation-thread .turn-process :is(.think-block, .conversat
   box-shadow: var(--shadow-card);
   overflow: visible;
 }
+html[data-theme] .conversation-thread .turn-process .conversation-tools {
+  min-width: 0;
+  margin: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  box-shadow: var(--shadow-card);
+  overflow: hidden;
+}
 
-html[data-theme] .conversation-thread .turn-process :is(.think-block > summary, .conversation-tools > .tool-group-head, .agent-group > .agent-group-head) {
+html[data-theme] .conversation-thread .turn-process :is(.think-block > summary, .agent-group > .agent-group-head) {
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -34,7 +43,27 @@ html[data-theme] .conversation-thread .turn-process :is(.think-block > summary, 
   user-select: none;
   transition: color var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease);
 }
-html[data-theme] .conversation-thread .turn-process .conversation-tools > .tool-group-head { display: flex; width: fit-content; flex-wrap: nowrap; }
+html[data-theme] .conversation-thread .turn-process .conversation-tools > .tool-group-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  margin-inline-start: 0;
+  padding: 7px 12px;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  line-height: 1.4;
+  flex-wrap: nowrap;
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: color var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease);
+}
 html[data-theme] .conversation-thread .turn-process :is(.think-block > summary, .conversation-tools > .tool-group-head, .agent-group > .agent-group-head)::-webkit-details-marker { display: none; }
 html[data-theme] .conversation-thread .turn-process :is(.think-block > summary, .conversation-tools > .tool-group-head, .agent-group > .agent-group-head):hover { background: var(--surface-hover); color: var(--ink-primary); }
 html[data-theme] .conversation-thread .turn-process .think-block > summary::before,
@@ -87,9 +116,10 @@ html[data-theme] .conversation-thread .turn-process .think-block[open] > summary
 html[data-theme] .conversation-thread .turn-process :is(.conversation-tool-line, .tool-explore-toggle)[aria-expanded="true"] .tool-row-chevron { transform: rotate(90deg); color: var(--ink-secondary); }
 html[data-theme] .conversation-thread .turn-process :is(summary, .conversation-tool-line):hover :is(.tool-group-chevron, .process-chevron, .tool-row-chevron) { color: var(--ink-primary); }
 
-html[data-theme] .conversation-thread .turn-process .tool-group-label { flex: none; color: var(--ink-secondary); font-size: var(--text-md); font-weight: 500; white-space: nowrap; letter-spacing: -0.005em; }
-html[data-theme] .conversation-thread .turn-process .tool-group-duration { flex: none; color: var(--ink-tertiary); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
+html[data-theme] .conversation-thread .turn-process .tool-group-label { flex: none; color: var(--ink-primary); font-size: var(--text-md); font-weight: 500; white-space: nowrap; letter-spacing: -0.005em; }
+html[data-theme] .conversation-thread .turn-process .tool-group-duration { flex: none; margin-inline-start: auto; color: var(--ink-tertiary); font-size: var(--text-sm); font-variant-numeric: tabular-nums; white-space: nowrap; }
 html[data-theme] .conversation-thread .turn-process .tool-group-count { flex: 0 1 auto; min-width: 0; margin-left: 0; margin-inline-start: 0; padding: 0; border-radius: 0; background: transparent; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-tertiary); font: var(--text-sm)/1.4 var(--font-sans); }
+html[data-theme] .conversation-thread .turn-process .tool-group-head:not(:has(.tool-group-duration)) > .tool-group-chevron { margin-inline-start: auto; }
 html[data-theme] .conversation-thread .turn-process .tool-group-peek { flex: 0 1 220px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-tertiary); font-size: var(--text-sm); }
 html[data-theme] .conversation-thread .turn-process .tool-group-peek::before { content: '·'; margin-inline-end: 6px; color: var(--ink-tertiary); }
 
@@ -116,6 +146,7 @@ html[data-theme] .conversation-thread .turn-process .tool-group-earlier.pilot-bt
 
 /* 限高滚动壳：上下渐隐遮罩 + 跨平台一致细滑块 */
 html[data-theme] .conversation-thread .process-scroll-shell { --scroll-fade-bg: var(--surface-canvas); position: relative; min-width: 0; margin-top: 2px; }
+html[data-theme] .conversation-thread .turn-process .conversation-tools > .process-scroll-shell { --scroll-fade-bg: var(--surface-subtle); margin-top: 0; border-top: 1px solid var(--border-subtle); }
 html[data-theme] .conversation-thread .process-scroll-track { position: absolute; top: 6px; bottom: 6px; inset-inline-end: 0; width: 12px; z-index: 3; display: flex; justify-content: flex-end; padding-inline-end: 3px; opacity: 0; pointer-events: none; transition: opacity var(--motion-base) var(--motion-ease); }
 html[data-theme] .conversation-thread .process-scroll-shell[data-scrollable="true"] > .process-scroll-track { opacity: 1; pointer-events: auto; }
 html[data-theme] .conversation-thread .process-scroll-thumb { width: 4px; border-radius: var(--radius-pill); background: var(--scrollbar-thumb); cursor: pointer; touch-action: none; will-change: transform; transition: background-color var(--motion-fast) var(--motion-ease), width var(--motion-fast) var(--motion-ease); }
@@ -143,6 +174,40 @@ html[data-theme] .conversation-thread .turn-process .conversation-tools .tool-gr
 }
 html[data-theme] .conversation-thread .turn-process :is(.conversation-tools .tool-group-list, .agent-tools)::before { content: none; display: none; }
 html[data-theme] .conversation-thread .turn-process .conversation-tools .tool-group-list > .process-scroll-content { margin-inline-start: var(--space-1); padding-inline-start: var(--space-3); border-inline-start: 1px solid var(--border-subtle); }
+
+/* 过程抽屉内的合并思考笔记 */
+html[data-theme] .conversation-thread .turn-process .process-step-thinking { margin: 1px 0; border: 0; border-radius: var(--radius-sm); background: transparent; }
+html[data-theme] .conversation-thread .turn-process .process-step-thinking-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  min-height: var(--control-row);
+  padding: 3px var(--space-2);
+  border-radius: var(--radius-sm);
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  cursor: pointer;
+  list-style: none;
+  user-select: none;
+  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+html[data-theme] .conversation-thread .turn-process .process-step-thinking-head::-webkit-details-marker { display: none; }
+html[data-theme] .conversation-thread .turn-process .process-step-thinking-head:hover { background: var(--surface-hover); color: var(--ink-primary); }
+html[data-theme] .conversation-thread .turn-process .process-step-thinking[open] > .process-step-thinking-head .tool-row-chevron { transform: rotate(90deg); opacity: 1; }
+html[data-theme] .conversation-thread .turn-process .process-step-thinking-label { flex: none; color: var(--ink-secondary); font-weight: 500; white-space: nowrap; }
+html[data-theme] .conversation-thread .turn-process .process-step-thinking-preview { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-tertiary); }
+html[data-theme] .conversation-thread .turn-process .process-step-thinking-dur { flex: none; color: var(--ink-tertiary); font-family: var(--font-mono); font-size: var(--text-xs); white-space: nowrap; }
+html[data-theme] .conversation-thread .turn-process .process-step-thinking-body {
+  margin: 2px var(--space-2) 6px 26px;
+  padding: 2px 0 2px var(--space-3);
+  border-inline-start: 2px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.65;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 
 /* 探索工具折叠簇 */
 html[data-theme] .conversation-thread .turn-process .tool-explore-cluster { display: flex; flex-direction: column; gap: 2px; min-width: 0; }

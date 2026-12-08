@@ -125,9 +125,7 @@ export function NavigationRail() {
           >
             <Icon name="more" />
             {pendingMemoryDrafts > 0 && (
-              <span className="rail-unread tabular-nums" aria-label={`${pendingMemoryDrafts} 条待审记忆`}>
-                {pendingMemoryDrafts > 99 ? '99+' : pendingMemoryDrafts}
-              </span>
+              <span className="rail-unread" aria-label={`${pendingMemoryDrafts} 条待审记忆`} />
             )}
             <span className="rail-tooltip" aria-hidden="true">更多功能</span>
           </summary>
@@ -187,9 +185,7 @@ function RailButton({ id, icon, label, hint, active, count = 0, onClick }: {
         <>
           <Icon name={icon} />
           {count > 0 && (
-            <span className="rail-unread tabular-nums" aria-label={`${count} 条未读`}>
-              {count > 99 ? '99+' : count}
-            </span>
+            <span className="rail-unread" aria-label={`${count} 条未读`} />
           )}
           <span className="rail-tooltip" aria-hidden="true">{description}</span>
         </>

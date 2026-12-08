@@ -579,8 +579,8 @@ html[data-theme] body .sidebar .workspace-files.is-open .workspace-files-toggle 
 
 /* === 7. Sidebar Footer (Connection Status & Workspace Chip) === */
 html[data-theme] body .sidebar .sidebar-foot.rail-foot {
-  min-height: var(--control-lg);
-  padding: 6px var(--space-1);
+  min-height: 36px;
+  padding: 4px var(--space-2);
   border-top: 1px solid var(--border-subtle);
   gap: var(--space-2);
 }
@@ -595,11 +595,11 @@ html[data-theme] body .sidebar .rail-foot .conn .dot {
 }
 
 html[data-theme] body .sidebar .rail-foot .conn.is-ok {
-  color: var(--ink-secondary);
+  color: var(--ink-tertiary);
 }
 
 html[data-theme] body .sidebar .rail-foot .conn.is-ok .dot {
-  background: var(--status-ok-ink);
+  background: var(--ink-tertiary);
   box-shadow: none;
 }
 

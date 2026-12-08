@@ -5,7 +5,8 @@ import { bookmarksChanged } from '../../lib/bookmark-sync.js';
 import { errorInfo } from '../../lib/errors.js';
 import { appendQuote } from '../../lib/side-chat.js';
 import { formatTime } from '../../thread-utils.js';
-import { groupBlocksForDisplay, resolveTurnBlocks, type TurnDisplaySegment } from '../../lib/assistant-blocks.js';
+import { extractLegacyHaltChecks, groupBlocksForDisplay, resolveTurnBlocks, type TurnDisplaySegment } from '../../lib/assistant-blocks.js';
+import { ChecksSummaryCard } from './OutcomeCards.js';
 import { useStore } from '../../store.js';
 import type { AssistantBlock, TurnRow } from '../../types/thread.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
@@ -149,18 +150,27 @@ const FinalReplySegment = memo(function FinalReplySegment({
   isLast,
   activeRunning,
   replyTime,
-  hasPinnedPlan = false
+  hasPinnedPlan = false,
+  hasFollowingResultChecks = false
 }: {
   segment: Extract<TurnDisplaySegment, { kind: 'final' }>;
   isLast: boolean;
   activeRunning: boolean;
   replyTime: string;
   hasPinnedPlan?: boolean;
+  hasFollowingResultChecks?: boolean;
 }) {
   const sessionId = useStore((state) => (isLast ? state.sessionId : null));
   const isPlanMode = useStore((state) => isLast && state.ui.executionMode === 'plan');
   const canRegenerate = isLast && !activeRunning && !segment.live && Boolean(segment.text);
   const showPlanReview = isPlanMode && !activeRunning && !segment.live && !hasPinnedPlan && Boolean(segment.text.trim());
+  const legacySplit = useMemo(
+    () => (!segment.live && segment.text ? extractLegacyHaltChecks(segment.text) : { bodyText: segment.text, checks: [] }),
+    [segment.live, segment.text]
+  );
+  const displayText = legacySplit.bodyText;
+  const legacyChecks = legacySplit.checks;
+  const lastBlockIndex = segment.blocks.length - 1;
   const single = segment.blocks.length === 1;
   return (
     <article
@@ -178,26 +188,35 @@ const FinalReplySegment = memo(function FinalReplySegment({
           </StatusPill>
         )}
       </header>
-      {segment.text && single && (
+      {displayText && single && (
         <div className="bubble">
-          <MarkdownBody key={segment.blocks[0].blockId} text={segment.blocks[0].text || ''} streaming={!segment.blocks[0].settled} />
+          <MarkdownBody key={segment.blocks[0].blockId} text={displayText} streaming={!segment.blocks[0].settled} />
         </div>
       )}
-      {segment.text && !single && (
+      {displayText && !single && (
         <div className="bubble">
-          {segment.blocks.map((block) => (
-            <div
-              key={block.blockId}
-              className="assistant-text-block"
-              data-block-id={block.blockId}
-              data-block-kind="text"
-              data-block-phase="final"
-              data-sequence={block.sequence ?? undefined}
-            >
-              <MarkdownBody text={block.text || ''} streaming={!block.settled} />
-            </div>
-          ))}
+          {segment.blocks.map((block, index) => {
+            const blockText = !segment.live && index === lastBlockIndex && legacyChecks.length > 0
+              ? extractLegacyHaltChecks(block.text || '').bodyText
+              : (block.text || '');
+            if (!segment.live && !blockText) return null;
+            return (
+              <div
+                key={block.blockId}
+                className="assistant-text-block"
+                data-block-id={block.blockId}
+                data-block-kind="text"
+                data-block-phase="final"
+                data-sequence={block.sequence ?? undefined}
+              >
+                <MarkdownBody text={blockText} streaming={!block.settled} />
+              </div>
+            );
+          })}
         </div>
+      )}
+      {!hasFollowingResultChecks && legacyChecks.length > 0 && (
+        <ChecksSummaryCard checks={legacyChecks} />
       )}
       {segment.text && (
         <footer className={`conversation-reply-foot${segment.live ? ' is-placeholder' : ''}`} aria-hidden={segment.live || undefined}>
@@ -242,12 +261,14 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
   row,
   isLast,
   activeRunning,
-  hasPinnedPlan = false
+  hasPinnedPlan = false,
+  hasFollowingResultChecks = false
 }: {
   row: TurnRow;
   isLast: boolean;
   activeRunning: boolean;
   hasPinnedPlan?: boolean;
+  hasFollowingResultChecks?: boolean;
 }) {
   const blocks = useMemo(() => resolveTurnBlocks(row), [row]);
   const segments = useMemo(() => groupBlocksForDisplay(blocks, row), [blocks, row]);
@@ -291,7 +312,12 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
       return (
         <ErrorBoundary key={segment.key} name="运行详情">
           <div className="turn-process" data-block-id={segment.key} data-block-kind="tool">
-            <ToolGroup tools={segment.tools} />
+            <ToolGroup
+              tools={segment.tools}
+              steps={segment.steps}
+              startedAt={segment.startedAt}
+              finishedAt={segment.finishedAt}
+            />
           </div>
         </ErrorBoundary>
       );
@@ -304,6 +330,7 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
         activeRunning={activeRunning}
         replyTime={replyTime}
         hasPinnedPlan={hasPinnedPlan}
+        hasFollowingResultChecks={hasFollowingResultChecks}
       />
     );
   };

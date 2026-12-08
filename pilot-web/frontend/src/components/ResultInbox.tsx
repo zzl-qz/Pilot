@@ -119,10 +119,19 @@ function InboxDialog({ target }: { target?: string | null }) {
 
   const item = detail?.item;
   const visible = items.filter(i => matchesResultFilter(filter, i));
+  const unreadItems = items.filter((entry) => !entry.read);
 
   async function receipt(action: string) {
     if (!item) return;
     await act(async current => { const updated = required(await api.resultReceipt(item.id, { revision: item.revision, action })); if (current()) { setDetail(d => d && ({ ...d, item: updated })); await refresh(); } });
+  }
+
+  async function markAllRead() {
+    if (!unreadItems.length) return;
+    await act(async () => {
+      await Promise.allSettled(unreadItems.map((entry) => api.resultReceipt(entry.id, { revision: entry.revision, action: 'read' })));
+      await refresh();
+    });
   }
 
   const openNotifications = () => { close(); useStore.getState().setUi({ notificationsOpen: true }); };
@@ -144,6 +153,13 @@ function InboxDialog({ target }: { target?: string | null }) {
         {[["pending", "待处理"], ["unread", "未读"], ["all", "全部"], ["handled", "已处理"]].map(([value, label]) => <SegmentedControlItem key={value} value={value} label={label} />)}
       </SegmentedControl>
       <div className="results-actions">
+        <ActionButton
+          variant="ghost"
+          size="sm"
+          label="全部标为已读"
+          disabled={busy || loading || unreadItems.length === 0}
+          onClick={() => { void markAllRead(); }}
+        />
         {supportsAnchoredLayers() ? <DropdownMenu button={{ label: '结果操作', variant: 'secondary', isDisabled: busy || loading }} menuWidth={180} alignment="end" items={[
           { label: '刷新结果', onClick: () => { void refresh(); } },
           { label: '通知与投递', onClick: openNotifications }
@@ -198,28 +214,40 @@ function InboxDialog({ target }: { target?: string | null }) {
       {selected && <section ref={detailRef} className="result-detail" tabIndex={-1} aria-label="结果详情" aria-busy={detailLoading}>
         <ActionButton className="results-back" label="返回结果列表" variant="ghost" disabled={busy} onClick={() => { lastRow.current = selected; setSelected(null); }} />
         {detailLoading && <p role="status">正在读取详情…</p>}
-        {item && detail && <><h2>{item.title || '未命名任务'}</h2><p>{labels[item.state] || item.state} · {item.handled ? '已处理' : '待处理'}</p><div className="result-summary"><MarkdownBody text={item.summary || '暂无摘要，请打开执行对话查看。'} /></div>
-          <nav className="result-sections" aria-label="结果内容导航">{[['verification', '验收'], ['changes', '改动'], ...(item.workspace ? [['workspace', '工作区']] : []), ['research', '开源参考']].map(([key, text]) => <ActionButton key={key} size="sm" label={text} variant="ghost" onClick={() => gotoSection(key)} />)}</nav>
-          <h3 id="result-verification">验收与验证</h3><p data-verification-phase={detail.verification} data-verification-tone={verificationTone(detail.verification)}><span className="result-verification-badge">{verificationLabel(detail.verification)}</span>{verificationHint(detail.verification) && <span className="results-note">{verificationHint(detail.verification)}</span>}</p>
-          {verificationNeedsRerun(detail.verification) && <ActionButton size="sm" variant="secondary" label="重新验证" disabled={busy} onClick={() => act(async () => { await useStore.getState().activate(item.sessionId); await useStore.getState().submitInput(reverifyPrompt(verificationHint(detail.verification))); close(); })} />}
-          {detail.verificationDetail && <p className="results-note">{detail.verificationDetail}</p>}
-          {!!detail.acceptance?.length && <ul>{detail.acceptance.map((a, i) => <li key={i}>{a.checked ? '已满足' : '待核对'} · {a.text}{a.evidence && <small>{a.evidence}</small>}</li>)}</ul>}
-          <ResultList title="记录的验证项" rows={item.checks} empty="没有记录验证项。" />
-          {!!item.openSteps.length && <ResultList title="未完成事项" rows={item.openSteps} />}
-          <div className="results-actions result-receipt-actions">
-            <ActionButton label={item.handled ? '重新打开' : '标记已处理'} variant={preview ? 'secondary' : 'primary'} disabled={busy} onClick={() => receipt(item.handled ? 'reopen' : 'handle')} />
-            <ActionButton variant="secondary" label={item.read ? '标记未读' : '标记已读'} disabled={busy} onClick={() => receipt(item.read ? 'unread' : 'read')} />
-            <ActionButton variant="secondary" label="打开执行对话" disabled={busy} onClick={() => act(async () => { await useStore.getState().activate(item.sessionId); close(); })} />
-          </div>
-          <h3 id="result-changes">文件改动</h3><ResultList rows={item.changedFiles} empty="没有记录文件改动。" />
-          {item.runId && <ActionButton variant="secondary" disabled={busy} onClick={() => act(async current => { const data = required(await api.runChanges(item.runId)); if (current()) setDiff((data.files || []).map(f => f.diff || '').join('\n') || '没有可用的运行差异。'); })} label="查看本次运行差异" />}
-          {diff !== null && <pre className="result-diff" tabIndex={0} aria-label="运行差异">{diff}</pre>}
-          {item.workspace && <><h3 id="result-workspace">执行工作区</h3><dl><dt>{item.workspace.mode === 'ISOLATED' ? '独立工作区' : '原目录执行'}</dt><dd>{item.workspace.path || '默认工作区'}</dd>{item.workspace.mode === 'ISOLATED' && <><dt>交回目录</dt><dd>{item.workspace.base}</dd><dt>创建基线</dt><dd>{item.workspace.commit}</dd></>}</dl>
-            {item.workspace.handedOffAt ? <p role="status">已于 {formatDateTime(item.workspace.handedOffAt, { fallback: item.workspace.handedOffAt })} 交回；执行目录仍保留。</p> : item.workspace.mode === 'ISOLATED' && <ActionButton variant="secondary" disabled={busy} onClick={() => act(async current => { setPreview(null); const data = await api.scheduleHandoffPreview(item.scheduleId); if (current()) setPreview(data); })} label="预览交回改动" />}
-          </>}
-          {preview && <div className="result-handoff"><h3>交回预览 · {preview.files.length} 个文件</h3><p>包含从创建基线开始的全部改动。交回到：{preview.base}</p><ResultList rows={preview.files} />{preview.conflict && <p role="alert">{preview.conflict}</p>}{preview.truncated && <p>差异超过展示上限；请在独立工作区查看完整内容。</p>}<pre className="result-diff" tabIndex={0} aria-label="交回差异">{preview.diff || '没有需要交回的改动。'}</pre><ActionButton variant="primary" disabled={busy || !!preview.conflict || !preview.files.length} onClick={() => act(async current => { const revision = preview.revision; setPreview(null); await api.scheduleHandoff(item.scheduleId, { revision }); if (current()) { setDetail(await api.result(item.id)); await refresh(); } })} label="交回原目录" /></div>}
-          <h3 id="result-research">开源参考</h3><ResearchRecords records={detail.research} />
-        </>}
+        {item && detail && (() => {
+          const hasChangesSection = item.changedFiles.length > 0 || diff !== null;
+          const hasResearchSection = Boolean(detail.research?.length);
+          const sectionLinks: [string, string][] = [
+            ['verification', '验收'],
+            ...(hasChangesSection ? [['changes', '改动'] as [string, string]] : []),
+            ...(item.workspace ? [['workspace', '工作区'] as [string, string]] : []),
+            ...(hasResearchSection ? [['research', '开源参考'] as [string, string]] : [])
+          ];
+          return <><h2>{item.title || '未命名任务'}</h2><p>{labels[item.state] || item.state} · {item.handled ? '已处理' : '待处理'}</p><div className="result-summary"><MarkdownBody text={item.summary || '暂无摘要，请打开执行对话查看。'} /></div>
+            {sectionLinks.length > 1 && (
+              <nav className="result-sections" aria-label="结果内容导航">{sectionLinks.map(([key, text]) => <ActionButton key={key} size="sm" label={text} variant="ghost" onClick={() => gotoSection(key)} />)}</nav>
+            )}
+            <h3 id="result-verification">验收与验证</h3><p data-verification-phase={detail.verification} data-verification-tone={verificationTone(detail.verification)}><span className="result-verification-badge">{verificationLabel(detail.verification)}</span>{verificationHint(detail.verification) && <span className="results-note">{verificationHint(detail.verification)}</span>}</p>
+            {verificationNeedsRerun(detail.verification) && <ActionButton size="sm" variant="secondary" label="重新验证" disabled={busy} onClick={() => act(async () => { await useStore.getState().activate(item.sessionId); await useStore.getState().submitInput(reverifyPrompt(verificationHint(detail.verification))); close(); })} />}
+            {detail.verificationDetail && <p className="results-note">{detail.verificationDetail}</p>}
+            {!!detail.acceptance?.length && <ul>{detail.acceptance.map((a, i) => <li key={i}>{a.checked ? '已满足' : '待核对'} · {a.text}{a.evidence && <small>{a.evidence}</small>}</li>)}</ul>}
+            {!!item.checks.length && <ResultList title="记录的验证项" rows={item.checks} />}
+            {!!item.openSteps.length && <ResultList title="未完成事项" rows={item.openSteps} />}
+            <div className="results-actions result-receipt-actions">
+              <ActionButton label={item.handled ? '重新打开' : '标记已处理'} variant={preview ? 'secondary' : 'primary'} disabled={busy} onClick={() => receipt(item.handled ? 'reopen' : 'handle')} />
+              <ActionButton variant="secondary" label={item.read ? '标记未读' : '标记已读'} disabled={busy} onClick={() => receipt(item.read ? 'unread' : 'read')} />
+              <ActionButton variant="secondary" label="打开执行对话" disabled={busy} onClick={() => act(async () => { await useStore.getState().activate(item.sessionId); close(); })} />
+            </div>
+            {hasChangesSection && <><h3 id="result-changes">文件改动</h3><ResultList rows={item.changedFiles} /></>}
+            {item.runId && hasChangesSection && <ActionButton variant="secondary" disabled={busy} onClick={() => act(async current => { const data = required(await api.runChanges(item.runId)); if (current()) setDiff((data.files || []).map(f => f.diff || '').join('\n') || '没有可用的运行差异。'); })} label="查看本次运行差异" />}
+            {diff !== null && <pre className="result-diff" tabIndex={0} aria-label="运行差异">{diff}</pre>}
+            {item.workspace && <><h3 id="result-workspace">执行工作区</h3><dl><dt>{item.workspace.mode === 'ISOLATED' ? '独立工作区' : '原目录执行'}</dt><dd>{item.workspace.path || '默认工作区'}</dd>{item.workspace.mode === 'ISOLATED' && <><dt>交回目录</dt><dd>{item.workspace.base}</dd><dt>创建基线</dt><dd>{item.workspace.commit}</dd></>}</dl>
+              {item.workspace.handedOffAt ? <p role="status">已于 {formatDateTime(item.workspace.handedOffAt, { fallback: item.workspace.handedOffAt })} 交回；执行目录仍保留。</p> : item.workspace.mode === 'ISOLATED' && <ActionButton variant="secondary" disabled={busy} onClick={() => act(async current => { setPreview(null); const data = await api.scheduleHandoffPreview(item.scheduleId); if (current()) setPreview(data); })} label="预览交回改动" />}
+            </>}
+            {preview && <div className="result-handoff"><h3>交回预览 · {preview.files.length} 个文件</h3><p>包含从创建基线开始的全部改动。交回到：{preview.base}</p><ResultList rows={preview.files} />{preview.conflict && <p role="alert">{preview.conflict}</p>}{preview.truncated && <p>差异超过展示上限；请在独立工作区查看完整内容。</p>}<pre className="result-diff" tabIndex={0} aria-label="交回差异">{preview.diff || '没有需要交回的改动。'}</pre><ActionButton variant="primary" disabled={busy || !!preview.conflict || !preview.files.length} onClick={() => act(async current => { const revision = preview.revision; setPreview(null); await api.scheduleHandoff(item.scheduleId, { revision }); if (current()) { setDetail(await api.result(item.id)); await refresh(); } })} label="交回原目录" /></div>}
+            {hasResearchSection && <><h3 id="result-research">开源参考</h3><ResearchRecords records={detail.research} /></>}
+          </>;
+        })()}
       </section>}
     </div>
     </div>

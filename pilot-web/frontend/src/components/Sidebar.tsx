@@ -176,8 +176,6 @@ export function Sidebar() {
     });
   }
 
-  const workspaceShort = workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : '';
-
   return (
     <aside id="sidebar" className="sidebar rail" aria-label="项目导航">
       <ActionButton
@@ -283,8 +281,11 @@ export function Sidebar() {
               <span className="nav-count tabular-nums">{sideItems.length}</span>
             </header>
             <ul className="session-list">
-              {sideItems.map((item) => {
-                const title = item.title || '侧边对话';
+              {sideItems.map((item, index) => {
+                const rawTitle = (item.title || '').trim();
+                const title = !rawTitle || rawTitle === '侧边对话'
+                  ? (sideItems.length === 1 ? '当前分支问答' : `分支问答 ${index + 1}`)
+                  : rawTitle;
                 return (
                   <li key={item.id}>
                     <ActionButton
@@ -316,13 +317,13 @@ export function Sidebar() {
           id="workspace-chip"
           variant="ghost"
           size="xs"
-          className="workspace-chip mono"
+          className="workspace-chip"
           hidden={!workspace}
-          label={workspaceShort || '切换工作区'}
-          title={workspace || '切换工作区'}
+          label="切换工作区"
+          title={workspace ? `当前工作区：${workspace}（点击切换）` : '切换工作区'}
           onClick={() => useStore.getState().setUi({ picker: { title: '切换工作区' } })}
         >
-          <span>{workspaceShort}</span>
+          <span>切换工作区</span>
         </ActionButton>
       </div>
       {action && (

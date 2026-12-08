@@ -423,7 +423,7 @@ function Navigation({ session, rows, scrollRef, contentRef, stopFollowing, befor
     }
   }
 
-  if (!entries.length) return null;
+  if (entries.length <= 1 && bookmarks.length === 0) return null;
   const preview = peek && entries.find((e) => e.id === peek.entry.id);
   const tabStop = entries.some((entry) => entry.id === active) ? active : entries[0].id;
   return (

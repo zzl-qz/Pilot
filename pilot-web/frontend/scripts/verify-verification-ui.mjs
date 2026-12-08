@@ -278,7 +278,7 @@ await check('想法库独立于侧边对话，跨项目保存文字与附件', a
 // 4. 任务卡：过期的检查证据要与「未验证」分开，并提供重新验证
 await check('任务卡把过期证据单独标出并可重新验证', async () => {
   const { view, pageErrors, context } = await open('task', '/__task');
-  await view.getByText('任务契约').waitFor();
+  await view.getByText('任务目标').waitFor();
   await view.locator('#task-contract-summary').click();
   const block = view.locator('.task-verification');
   await block.waitFor();

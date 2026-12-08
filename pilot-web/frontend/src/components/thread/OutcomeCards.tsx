@@ -11,6 +11,7 @@ import { planProgressLabel } from '../../lib/events.js';
 import { humanizeError } from '../../lib/errors.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { stripView } from '../../lib/verification/strip.js';
+import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../../lib/assistant-blocks.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ActionButton, StatusPill } from '../ui/index.js';
 import { ProcessChevron, ProcessKindIcon } from './ProcessDetails.js';
@@ -330,6 +331,40 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
   );
 }
 
+export function ChecksSummaryCard({ checks }: { checks: readonly ParsedCheckEntry[] }) {
+  const [open, setOpen] = useState(false);
+  if (!checks.length) return null;
+  const failedCount = checks.filter((item) => item.status === 'failed').length;
+  const title = failedCount > 0
+    ? `检查记录 · ${failedCount}/${checks.length} 项未通过`
+    : `检查记录 · ${checks.length} 项通过`;
+  return (
+    <details
+      className={`checks-summary-card${failedCount > 0 ? ' is-warn' : ''}`}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary className="checks-summary-head">
+        <span className="checks-summary-title">{title}</span>
+        <span className="checks-summary-meta tabular-nums">{checks.length} 项</span>
+        <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
+      </summary>
+      {open && (
+        <ul className="checks-summary-list">
+          {checks.map((item, index) => (
+            <li key={`${index}-${item.raw}`} className={`checks-summary-row is-${item.status}`}>
+              <code className="checks-summary-cmd" title={item.command}>{item.command}</code>
+              <StatusPill tone={item.status === 'failed' ? 'danger' : 'ok'} size="sm" className="checks-summary-exit">
+                {item.exitCode != null ? `exit ${item.exitCode}` : (item.status === 'failed' ? '失败' : '通过')}
+              </StatusPill>
+            </li>
+          ))}
+        </ul>
+      )}
+    </details>
+  );
+}
+
 export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastResult = false }: {
   row: ResultRow;
   duplicate: boolean;
@@ -345,16 +380,21 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
   const [copiedError, setCopiedError] = useState<'idle' | 'ok' | 'fail'>('idle');
   const copyTimerRef = useRef<number | null>(null);
   const files = row.changedFiles || [];
-  const checks = row.checks || [];
+  const rawChecks = row.checks || [];
   const openSteps = row.openSteps || [];
   const blockedSteps = row.blockedSteps || [];
   const settled = row.tone === 'ok' || row.tone === 'text';
   const isError = row.tone === 'error' || row.tone === 'err';
+  const legacyCheckSplit = !isError && row.detail ? extractLegacyHaltChecks(row.detail) : null;
+  const resolvedChecks = rawChecks.length > 0
+    ? rawChecks.map(parseCheckEntry)
+    : (legacyCheckSplit?.checks || []);
+  const cleanDetail = legacyCheckSplit ? (legacyCheckSplit.bodyText || null) : (row.detail || null);
   const planText = planProgressLabel(row.planDone, row.planTotal).replace(/^\s*·\s*/, '');
   const facts: string[] = [];
   if (planText) facts.push(planText);
   if (files.length > 0) facts.push(`已改动 ${files.length} 个文件`);
-  if (checks.length > 0) facts.push(`已执行 ${checks.length} 项检查`);
+  if (resolvedChecks.length > 0) facts.push(`已执行 ${resolvedChecks.length} 项检查`);
   const steps = blockedSteps.length ? blockedSteps : openSteps;
   const stepsHeading = blockedSteps.length ? '阻塞项' : '待完成步骤';
 
@@ -365,7 +405,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
       fallback: '本轮未能完成，可展开技术详情核对原因后重试。'
     })
     : null;
-  const visibleDetail = isError ? errorView?.message || null : row.detail;
+  const visibleDetail = isError ? errorView?.message || null : cleanDetail;
   const techDetail = isError && errorView?.detail && errorView.detail !== visibleDetail ? errorView.detail : null;
   const hasBody = Boolean((visibleDetail && !duplicate) || facts.length || steps.length || techDetail);
 
@@ -384,7 +424,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
   }, [row.key, techDetail]);
 
   const compact = !hasBody || Boolean(row.continued);
-  const hideStatus = settled && hasPrecedingReply && !row.continued && !row.resumable && !steps.length && (!row.detail || duplicate);
+  const hideStatus = settled && hasPrecedingReply && !row.continued && !row.resumable && !steps.length && (!visibleDetail || duplicate);
 
   const fillPrompt = (prompt: string, mode?: 'act' | 'plan') => {
     const state = useStore.getState();
@@ -480,7 +520,8 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
     ) : null
   ) : null;
 
-  if (hideStatus && !files.length && !nextSteps) return null;
+  const checksCard = !row.continued && resolvedChecks.length > 0 && <ChecksSummaryCard checks={resolvedChecks} />;
+  if (hideStatus && !files.length && !checksCard && !nextSteps) return null;
   const filesCard = files.length > 0 && (
     <ChangedFilesCard
       files={files}
@@ -498,7 +539,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
       }}
     />
   );
-  if (hideStatus) return <>{filesCard}{nextSteps}</>;
+  if (hideStatus) return <>{filesCard}{checksCard}{nextSteps}</>;
   return (
     <>
       <article className={`turn-card is-${row.tone}${compact ? ' is-compact' : ''}${row.continued ? ' is-continued' : ''}`} data-row-key={row.key}>
@@ -563,6 +604,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
         )}
       </article>
       {filesCard}
+      {checksCard}
       {nextSteps}
     </>
   );

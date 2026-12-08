@@ -8,8 +8,10 @@ export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinkin
   const [open, setOpen] = useState(false);
   const live = Boolean(thinking.live);
   useSecondTick(live);
+  if (!live && !thinking.text.trim()) return null;
   const seconds = elapsedSeconds(thinking.startedAt, thinking.finishedAt);
-  const duration = thinking.startedAt == null || (!live && thinking.finishedAt == null) ? '' : ` ${seconds}s`;
+  const hasDuration = thinking.startedAt != null && (live || thinking.finishedAt != null) && seconds >= 1;
+  const duration = hasDuration ? ` ${seconds}s` : '';
   const action = thinking.action ? ` · ${thinking.action}` : '';
   const liveSnippet = live && !open && thinking.text.trim()
     ? thinking.text.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ')

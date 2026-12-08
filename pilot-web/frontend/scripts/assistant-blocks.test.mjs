@@ -6,8 +6,10 @@ import { buildThreadDisplay } from '../src/lib/thread-display.js';
 import { buildThreadTranscript } from '../src/lib/transcript.js';
 import {
   activeNativeBlocks,
+  extractLegacyHaltChecks,
   groupBlocksForDisplay,
   hasVisibleReplyBlock,
+  parseCheckEntry,
   resolveTurnBlocks
 } from '../src/lib/assistant-blocks.js';
 
@@ -331,4 +333,79 @@ test('性能预算：1000 块 / 10 万字符会话归约与渲染分组在 1s �
   assert.equal(blocks.length, 1000);
   assert.ok(segments.length > 0);
   assert.ok(elapsed < 1000, `1000 块归约与分组耗时过长：${elapsed.toFixed(1)} ms`);
+});
+
+test('V5 过程折叠：连续交替的已定稿思考与工具调用归并为单组，0s 空壳与尾随流式思考边界清晰', () => {
+  let state = baseState();
+  state = produce(state, draft => applyEvent(draft, { sequence: 1, type: 'run.started', runId: 'r_v5', payload: { input: '检查架构' } }, { live: false }));
+  state = produce(state, draft => {
+    const pushBlock = (seq, payload) => applyEvent(draft, {
+      sequence: seq,
+      type: 'assistant.block',
+      runId: 'r_v5',
+      timestamp: new Date(1000 + seq * 200).toISOString(),
+      payload
+    }, { live: false });
+    pushBlock(2, { blockId: 'r_v5:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: '先检查 package.json' });
+    pushBlock(3, { blockId: 'r_v5:0:1', ordinal: 1, kind: 'tool', revision: 1, settled: true, toolCall: { callId: 'c1', name: 'read_file', args: 'package.json', status: 'ok', body: 'ok', meta: '2 ms' } });
+    // 空壳 0s 思考不应占一行也不应出现在展开笔记中
+    pushBlock(4, { blockId: 'r_v5:0:2', ordinal: 2, kind: 'reasoning', revision: 1, settled: true, text: '   ' });
+    pushBlock(5, { blockId: 'r_v5:0:3', ordinal: 3, kind: 'tool', revision: 1, settled: true, toolCall: { callId: 'c2', name: 'list_dir', args: 'src', status: 'ok', body: 'ok', meta: '1 ms' } });
+    pushBlock(6, { blockId: 'r_v5:0:4', ordinal: 4, kind: 'reasoning', revision: 1, settled: true, text: '查看入口实现' });
+    pushBlock(7, { blockId: 'r_v5:0:5', ordinal: 5, kind: 'tool', revision: 1, settled: true, toolCall: { callId: 'c3', name: 'search_text', args: 'App', status: 'ok', body: 'ok', meta: '3 ms' } });
+    pushBlock(8, { blockId: 'r_v5:0:6', ordinal: 6, kind: 'text', phase: 'final', revision: 1, settled: true, text: '已梳理结构。' });
+  });
+  const turn = lastTurn(state);
+  const segments = groupBlocksForDisplay(resolveTurnBlocks(turn), turn);
+  assert.deepEqual(segments.map(s => s.kind), ['tools', 'final']);
+  assert.equal(segments[0].tools.length, 3);
+  assert.deepEqual(segments[0].steps.map(step => step.kind), ['thinking', 'tool', 'tool', 'thinking', 'tool']);
+  assert.equal(segments[0].steps[0].text, '先检查 package.json');
+
+  // 尾部正在流式思考保留为独立的 live thinking 段
+  const streamingTurn = {
+    ...turn,
+    blocks: [
+      ...turn.blocks.slice(0, 6),
+      { blockId: 'r_v5:0:99', ordinal: 99, kind: 'reasoning', revision: 1, settled: false, text: '正在归纳结论', startedAt: 5000 }
+    ]
+  };
+  const liveSegments = groupBlocksForDisplay(resolveTurnBlocks(streamingTurn), streamingTurn);
+  assert.deepEqual(liveSegments.map(s => s.kind), ['tools', 'thinking']);
+  assert.equal(liveSegments[1].live, true);
+
+  // 独立空思考壳不渲染
+  const emptyShellTurn = {
+    ...turn,
+    blocks: [
+      { blockId: 'e:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: '', startedAt: 1000, finishedAt: 1200 },
+      { blockId: 'e:1', ordinal: 1, kind: 'text', phase: 'final', revision: 1, settled: true, text: '完成' }
+    ]
+  };
+  assert.deepEqual(groupBlocksForDisplay(resolveTurnBlocks(emptyShellTurn), emptyShellTurn).map(s => s.kind), ['final']);
+});
+
+test('V5 结案检查解析：准确拆分带分号脚本的历史检查记录且不破坏正文', () => {
+  const legacy = '已完成主体核验，详见报告。\n\n已有检查记录：node -e "const fs = require(\'fs\'); console.log(1);" -> exit 0; npm test -> exit 1';
+  const split = extractLegacyHaltChecks(legacy);
+  assert.equal(split.bodyText, '已完成主体核验，详见报告。');
+  assert.equal(split.checks.length, 2);
+  assert.deepEqual(split.checks[0], {
+    command: 'node -e "const fs = require(\'fs\'); console.log(1);"',
+    exitCode: 0,
+    status: 'passed',
+    raw: 'node -e "const fs = require(\'fs\'); console.log(1);" -> exit 0'
+  });
+  assert.deepEqual(split.checks[1], {
+    command: 'npm test',
+    exitCode: 1,
+    status: 'failed',
+    raw: 'npm test -> exit 1'
+  });
+  assert.deepEqual(parseCheckEntry('pnpm build → exit 0'), {
+    command: 'pnpm build',
+    exitCode: 0,
+    status: 'passed',
+    raw: 'pnpm build → exit 0'
+  });
 });

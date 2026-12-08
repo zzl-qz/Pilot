@@ -318,9 +318,14 @@
   display: none;
 }
 
-.results-dialog :focus-visible {
+.results-dialog :is(button, a, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+}
+.results-dialog :is(input, textarea, select):focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
 }
 
 .result-detail h4,

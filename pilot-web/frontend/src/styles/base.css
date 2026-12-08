@@ -96,9 +96,15 @@ kbd {
 }
 
 /* === 3. Unified Keyboard Focus Ring === */
-:where(button, a, input, textarea, select, summary, [contenteditable], [tabindex]:not([tabindex="-1"])):focus-visible {
+:where(button, a, summary, [contenteditable], [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+}
+
+html[data-theme] body :is(input, textarea, select):focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
 }
 
 /* === 4. Unified File-Type Badge Palette === */

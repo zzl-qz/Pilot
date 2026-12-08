@@ -93,7 +93,7 @@ html[data-theme="light"] {
   --border-subtle: rgba(0, 0, 0, 0.07);
   --border-default: rgba(0, 0, 0, 0.12);
   --border-strong: rgba(0, 0, 0, 0.16);
-  --border-focus: var(--accent-primary);
+  --border-focus: color-mix(in srgb, var(--accent-primary) 58%, var(--border-strong));
   --border-tooltip: rgba(255, 255, 255, 0.1);
 
   /* Neutral Text Hierarchy (all >= 4.5:1 WCAG AA on canvas & elevated surfaces) */
@@ -153,8 +153,8 @@ html[data-theme="light"] {
   --shadow-tooltip: 0 6px 18px rgba(0, 0, 0, 0.16);
 
   /* Focus Ring */
-  --focus-ring: color-mix(in srgb, var(--accent-primary) 26%, transparent);
-  --focus-shadow: 0 0 0 2px var(--focus-ring);
+  --focus-ring: color-mix(in srgb, var(--accent-primary) 18%, transparent);
+  --focus-shadow: 0 0 0 3px var(--focus-ring);
 
   /* Live Shimmer Sweep */
   --shimmer-base: rgba(20, 20, 23, 0.05);
@@ -185,7 +185,7 @@ html[data-theme="dark"] {
   --border-subtle: rgba(255, 255, 255, 0.07);
   --border-default: rgba(255, 255, 255, 0.12);
   --border-strong: rgba(255, 255, 255, 0.16);
-  --border-focus: var(--accent-primary);
+  --border-focus: color-mix(in srgb, var(--accent-primary) 58%, var(--border-strong));
   --border-tooltip: rgba(255, 255, 255, 0.12);
 
   /* Neutral Text Hierarchy (all >= 4.5:1 WCAG AA on canvas & elevated surfaces) */
@@ -245,8 +245,8 @@ html[data-theme="dark"] {
   --shadow-tooltip: 0 8px 20px rgba(0, 0, 0, 0.42);
 
   /* Focus Ring */
-  --focus-ring: color-mix(in srgb, var(--accent-primary) 28%, transparent);
-  --focus-shadow: 0 0 0 2px var(--focus-ring);
+  --focus-ring: color-mix(in srgb, var(--accent-primary) 20%, transparent);
+  --focus-shadow: 0 0 0 3px var(--focus-ring);
 
   /* Live Shimmer Sweep */
   --shimmer-base: rgba(255, 255, 255, 0.05);

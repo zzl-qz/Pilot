@@ -1,6 +1,7 @@
 import { lazy, Suspense, useMemo } from 'react';
 import type { ThreadRow, TurnRow } from '../types/thread.js';
 import { duplicateResult } from '../lib/interaction.js';
+import { extractLegacyHaltChecks } from '../lib/assistant-blocks.js';
 import { buildThreadDisplay } from '../lib/thread-display.js';
 import { useStore } from '../store.js';
 import { formatTime } from '../thread-utils.js';
@@ -85,17 +86,24 @@ export function Thread() {
               ) : null}
             </div>
           )}
-          {display.rows.map((row, index) => (
-            <RowView
-              key={row.key}
-              row={row}
-              duplicate={row.type === 'result' && duplicateResult(display.rows as ThreadRow[], index)}
-              hasPrecedingReply={index > 0 && display.rows[index - 1]?.type === 'turn' && Boolean((display.rows[index - 1] as TurnRow).reply?.text)}
-              isLast={index >= lastInteractionIndex}
-              isLastResult={Boolean(lastResultRow && row.key === lastResultRow.key)}
-              hasPinnedPlan={hasActivePinnedPlan}
-            />
-          ))}
+          {display.rows.map((row, index) => {
+            const nextRow = display.rows[index + 1];
+            const hasFollowingResultChecks = row.type === 'turn'
+              && nextRow?.type === 'result'
+              && (Boolean(nextRow.checks?.length) || extractLegacyHaltChecks(nextRow.detail || '').checks.length > 0);
+            return (
+              <RowView
+                key={row.key}
+                row={row}
+                duplicate={row.type === 'result' && duplicateResult(display.rows as ThreadRow[], index)}
+                hasPrecedingReply={index > 0 && display.rows[index - 1]?.type === 'turn' && Boolean((display.rows[index - 1] as TurnRow).reply?.text)}
+                hasFollowingResultChecks={hasFollowingResultChecks}
+                isLast={index >= lastInteractionIndex}
+                isLastResult={Boolean(lastResultRow && row.key === lastResultRow.key)}
+                hasPinnedPlan={hasActivePinnedPlan}
+              />
+            );
+          })}
           {history.hasNewer && history.forwardError && (
             <RetryRow label="加载更新失败，点击重试" onClick={() => { void requestLaterHistory({ force: true }); }} />
           )}

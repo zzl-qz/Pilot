@@ -17,8 +17,12 @@
   overflow: hidden;
 }
 .verification-strip[data-tone='ok'] {
-  border-color: var(--status-ok-border);
-  background: var(--status-ok-bg);
+  padding: 5px var(--space-3);
+  border-color: var(--border-subtle);
+  background: var(--surface-subtle);
+}
+.verification-strip[data-tone='ok'] .verification-strip-detail {
+  color: var(--ink-tertiary);
 }
 .verification-strip[data-tone='stale'] {
   border-color: var(--status-warn-border);

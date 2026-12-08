@@ -141,12 +141,20 @@ function Workbench() {
 
   const appStyle: React.CSSProperties & { '--sidebar-w'?: string; '--activity-w'?: string } = {};
   if (layout.sidebarW) appStyle['--sidebar-w'] = `${layout.sidebarW}px`;
-  if ((inspectorTab === 'preview' || inspectorTab === 'files') && inspectorOpen) {
+  const wideInspector = inspectorTab === 'browser' || inspectorTab === 'preview' || inspectorTab === 'files'
+    || inspectorTab === 'commands' || inspectorTab === 'changes' || inspectorTab === 'products';
+  if (wideInspector && inspectorOpen) {
+    const isBrowserTab = inspectorTab === 'browser';
+    const minTarget = isBrowserTab ? 480 : 460;
+    const maxTarget = isBrowserTab ? 640 : 580;
+    const vwRatio = isBrowserTab ? 0.42 : 0.38;
     const available = narrowViewport
       ? Math.max(280, viewportWidth - 52)
       : Math.min(760, Math.max(280, viewportWidth - 52 - (sidebarOpen ? 240 : 0) - 420));
-    const preferred = narrowViewport ? available : Math.min(560, Math.max(420, viewportWidth * 0.34));
-    appStyle['--activity-w'] = `${Math.max(Math.min(420, available), Math.min(available, layout.activityW || preferred))}px`;
+    const preferred = narrowViewport
+      ? available
+      : Math.min(maxTarget, Math.max(minTarget, Math.round(viewportWidth * vwRatio)));
+    appStyle['--activity-w'] = `${Math.max(Math.min(minTarget, available), Math.min(available, layout.activityW || preferred))}px`;
   } else if (layout.activityW) {
     appStyle['--activity-w'] = `${layout.activityW}px`;
   }

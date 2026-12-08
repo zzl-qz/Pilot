@@ -64,20 +64,24 @@ export function TaskContract() {
     ? '执行结束'
     : (TASK_STATUS_LABELS[status] || status || '已保存');
   const execution = task.execution || null;
+  const executionPhase = String(execution?.phase || '').toUpperCase();
   const hasExplicitContract = Boolean(
-    (task.constraints || []).length
+    String(execution?.mode || '').toUpperCase() === 'GOAL'
+    || (task.constraints || []).length
     || items.length
     || (task.corrections || []).length
     || execution?.gap
     || (execution?.criteria || []).length
-    || ['AWAITING_REVIEW', 'FAILED', 'BLOCKED', 'UNVERIFIED', 'NO_PROGRESS', 'BUDGET_LIMITED', 'NEED_INPUT'].includes(status)
+    || ['AWAITING_REVIEW', 'FAILED', 'BLOCKED', 'UNVERIFIED', 'NO_PROGRESS', 'BUDGET_LIMITED', 'NEED_INPUT', 'WAITING_APPROVAL', 'REVIEW_UNAVAILABLE', 'VERIFICATION_FAILED', 'PARTIAL'].includes(status)
+    || ['CHECKS_STALE', 'CHECKS_FAILED'].includes(executionPhase)
   );
+  if (!hasExplicitContract) return null;
   const phaseTone = execution ? verificationTone(execution.phase) : 'muted';
 
   return (
-    <details id="task-contract" className={`task-contract${hasExplicitContract ? '' : ' is-quiet'}`} open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details id="task-contract" className="task-contract" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary id="task-contract-summary">
-        <span className="task-contract-label">任务契约</span>
+        <span className="task-contract-label">任务目标</span>
         <span className="task-contract-goal" title={displayGoal}>{summaryGoal || '未设定目标'}</span>
         <span className="task-contract-status">{lifecycle}{items.length ? ` · 验收 ${checked}/${items.length}` : ''}</span>
       </summary>

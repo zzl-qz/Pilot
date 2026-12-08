@@ -18,6 +18,7 @@ export const RowView = memo(function RowView({
   isLast,
   duplicate,
   hasPrecedingReply = false,
+  hasFollowingResultChecks = false,
   isLastResult = false,
   hasPinnedPlan = false
 }: {
@@ -25,6 +26,7 @@ export const RowView = memo(function RowView({
   isLast: boolean;
   duplicate: boolean;
   hasPrecedingReply?: boolean;
+  hasFollowingResultChecks?: boolean;
   isLastResult?: boolean;
   hasPinnedPlan?: boolean;
 }) {
@@ -32,7 +34,7 @@ export const RowView = memo(function RowView({
     case 'user':
       return <UserMessage row={row} />;
     case 'turn':
-      return <Turn row={row} isLast={isLast} hasPinnedPlan={hasPinnedPlan} />;
+      return <Turn row={row} isLast={isLast} hasPinnedPlan={hasPinnedPlan} hasFollowingResultChecks={hasFollowingResultChecks} />;
     case 'compaction-group':
       return <CompactionGroupCard row={row} />;
     case 'result':
@@ -51,10 +53,11 @@ export const RowView = memo(function RowView({
   }
 });
 
-const Turn = memo(function Turn({ row, isLast, hasPinnedPlan = false }: {
+const Turn = memo(function Turn({ row, isLast, hasPinnedPlan = false, hasFollowingResultChecks = false }: {
   row: TurnRow;
   isLast: boolean;
   hasPinnedPlan?: boolean;
+  hasFollowingResultChecks?: boolean;
 }) {
   // 历史回合不订阅全局 running，避免每次启停新任务都重绘整页历史消息。
   const activeRunning = useStore((state) => isLast && state.running);
@@ -65,7 +68,13 @@ const Turn = memo(function Turn({ row, isLast, hasPinnedPlan = false }: {
       data-row-key={row.key}
       data-run={row.runIds?.join(',') || undefined}
     >
-      <AssistantTurnBlocks row={row} isLast={isLast} activeRunning={activeRunning} hasPinnedPlan={hasPinnedPlan} />
+      <AssistantTurnBlocks
+        row={row}
+        isLast={isLast}
+        activeRunning={activeRunning}
+        hasPinnedPlan={hasPinnedPlan}
+        hasFollowingResultChecks={hasFollowingResultChecks}
+      />
       <TurnStats stats={row.stats} reports={row.requests} agentCount={agentCount} />
     </div>
   );

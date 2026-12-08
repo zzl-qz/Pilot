@@ -3,6 +3,7 @@ import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'rea
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { ToolRow as ToolView } from '../../types/thread.js';
+import type { ProcessTimelineStep } from '../../lib/assistant-blocks.js';
 import { useStore } from '../../store.js';
 import { api } from '../../api.js';
 import { writeClipboard } from '../../lib/clipboard.js';
@@ -24,7 +25,10 @@ import { ProcessKindIcon } from './ProcessKindIcon.js';
 import { ProcessScrollViewport } from './ProcessScrollViewport.js';
 import { LiveActivityStrip, LiveCommandTail } from './LiveActivityStrip.js';
 
-const EXPLORE_TOOL_NAMES = new Set(['read_file', 'search_text', 'glob_files', 'list_dir', 'code_symbol']);
+const EXPLORE_TOOL_NAMES = new Set([
+  'read_file', 'search_text', 'glob_files', 'list_dir', 'code_symbol',
+  'rg_search', 'grep', 'ripgrep', 'find_files', 'workspace_overview'
+]);
 const INITIAL_TOOL_SEGMENTS = 40;
 const TOOL_SEGMENT_STEP = 80;
 /** 只有失败和等待批准会在展开组内自动露出详情；「已中断」只是收尾常态，不替用户撑开行。 */
@@ -32,7 +36,8 @@ const AUTO_REVEAL_STATUS = new Set(['error', 'wait']);
 
 type ToolSegment =
   | { kind: 'item'; tool: ToolView }
-  | { kind: 'cluster'; key: string; tools: ToolView[] };
+  | { kind: 'cluster'; key: string; tools: ToolView[] }
+  | { kind: 'thinking'; key: string; text: string; startedAt?: number; finishedAt?: number | null };
 
 function isFoldableExploreTool(tool: ToolView, sessionLive: boolean): boolean {
   if (!EXPLORE_TOOL_NAMES.has(tool.name)) return false;
@@ -40,7 +45,7 @@ function isFoldableExploreTool(tool: ToolView, sessionLive: boolean): boolean {
   return shown === 'ok';
 }
 
-function partitionToolSegments(tools: ToolView[], sessionLive: boolean): ToolSegment[] {
+function partitionToolSegments(tools: ToolView[], sessionLive: boolean, steps?: ProcessTimelineStep[]): ToolSegment[] {
   const segments: ToolSegment[] = [];
   let buffer: ToolView[] = [];
   const flush = () => {
@@ -51,6 +56,27 @@ function partitionToolSegments(tools: ToolView[], sessionLive: boolean): ToolSeg
     }
     buffer = [];
   };
+  if (steps && steps.length > 0) {
+    for (const step of steps) {
+      if (step.kind === 'thinking') {
+        flush();
+        segments.push({
+          kind: 'thinking',
+          key: `think:${step.key}`,
+          text: step.text,
+          startedAt: step.startedAt,
+          finishedAt: step.finishedAt
+        });
+      } else if (isFoldableExploreTool(step.tool, sessionLive)) {
+        buffer.push(step.tool);
+      } else {
+        flush();
+        segments.push({ kind: 'item', tool: step.tool });
+      }
+    }
+    flush();
+    return segments;
+  }
   for (const tool of tools) {
     if (isFoldableExploreTool(tool, sessionLive)) buffer.push(tool);
     else {
@@ -116,11 +142,56 @@ const ExploreCluster = memo(function ExploreCluster({ tools }: { tools: ToolView
   );
 });
 
+export interface ToolGroupProps {
+  tools: ToolView[];
+  steps?: ProcessTimelineStep[];
+  startedAt?: number;
+  finishedAt?: number | null;
+}
+
+function stepsEqual(a?: ProcessTimelineStep[], b?: ProcessTimelineStep[]): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  return a.every((step, index) => {
+    const other = b[index];
+    if (step.kind !== other.kind || step.key !== other.key) return false;
+    return step.kind === 'tool' && other.kind === 'tool'
+      ? step.tool === other.tool
+      : step.kind === 'thinking' && other.kind === 'thinking' && step.text === other.text;
+  });
+}
+
+const ThinkingStepRow = memo(function ThinkingStepRow({
+  text,
+  startedAt,
+  finishedAt
+}: {
+  text: string;
+  startedAt?: number;
+  finishedAt?: number | null;
+}) {
+  const preview = text.trim().split(/\r?\n/).find(Boolean) || '思考笔记';
+  const sec = elapsedSeconds(startedAt, finishedAt);
+  const dur = startedAt != null && finishedAt != null && sec >= 1 ? formatProcessDuration(sec) : '';
+  return (
+    <details className="process-step-thinking">
+      <summary className="process-step-thinking-head">
+        <Icon name="note" className="tool-row-kind-icon" />
+        <span className="process-step-thinking-label">思考笔记</span>
+        <span className="process-step-thinking-preview" title={preview}>{preview}</span>
+        {dur && <span className="process-step-thinking-dur tabular-nums">{dur}</span>}
+        <span className="tool-row-chevron" aria-hidden="true"><ProcessChevron /></span>
+      </summary>
+      <div className="process-step-thinking-body">{text}</div>
+    </details>
+  );
+});
+
 /**
- * 操作组单独 memo：流式输出时只有 reply 在变，tools 数组引用不变，这一整块（可能几十行）
- * 直接跳过比对。默认收起为单行摘要，展开后在固定最大高度内滚动，不把对话拉成无限高度。
+ * 操作组单独 memo：流式输出时只有 reply 在变，tools 与 steps 未变时直接跳过比对。
+ * 默认收起为单行摘要，展开后按时间序呈现在思考笔记与操作记录，并在固定最大高度内滚动。
  */
-export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] }) {
+export const ToolGroup = memo(function ToolGroup({ tools, steps, startedAt, finishedAt }: ToolGroupProps) {
   const hasActive = tools.some((tool) => tool.status === 'run');
   const sessionLive = useStore((state) => hasActive && state.running);
   const running = sessionLive ? tools.filter((tool) => tool.status === 'run').length : 0;
@@ -131,6 +202,7 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
   });
   const needsAttention = attention.length > 0;
   const failed = attention.some((tool) => tool.status === 'error');
+  const isPureExplore = tools.length > 0 && tools.every((tool) => EXPLORE_TOOL_NAMES.has(tool.name));
   // 操作组一律收起，除非用户自己点开：滚动历史或新建回合时不自动撑开，避免把正在看的位置顶走。
   const [open, setOpen] = useState(false);
   const [attentionOnly, setAttentionOnly] = useState(false);
@@ -140,13 +212,23 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
   const filterAttention = attentionOnly && needsAttention;
   const visibleTools = filterAttention ? attention : tools;
   const segments = useMemo(
-    () => (filterAttention ? visibleTools.map((tool) => ({ kind: 'item' as const, tool })) : partitionToolSegments(visibleTools, sessionLive)),
-    [filterAttention, visibleTools, sessionLive]
+    () => (filterAttention ? visibleTools.map((tool) => ({ kind: 'item' as const, tool })) : partitionToolSegments(visibleTools, sessionLive, steps)),
+    [filterAttention, visibleTools, sessionLive, steps]
   );
-  const spanSeconds = computeToolSpanSeconds(tools, running > 0);
+  const toolSpan = computeToolSpanSeconds(tools, running > 0);
+  const spanEnd = running > 0 ? Date.now() : finishedAt;
+  const overallSpan = startedAt != null && spanEnd != null ? Math.max(0, Math.round((spanEnd - startedAt) / 1000)) : null;
+  const spanSeconds = overallSpan != null ? Math.max(toolSpan ?? 0, overallSpan) : toolSpan;
   const durationLabel = spanSeconds != null && spanSeconds >= 1 ? formatProcessDuration(spanSeconds) : '';
   const activePeek = running > 0 ? summarizeActiveTool(tools) : '';
   const lastTool = tools[tools.length - 1];
+  const groupTitle = running > 0
+    ? `${running} 项正在执行`
+    : needsAttention
+      ? `${tools.length} 项操作`
+      : isPureExplore
+        ? `已探索工作区 · ${tools.length} 项操作`
+        : `已完成 ${tools.length} 项操作`;
 
   const toggleAttentionFilter = (event: React.MouseEvent<HTMLButtonElement>) => {
     event.preventDefault();
@@ -182,10 +264,10 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
         <summary className="tool-group-head">
           {running > 0 && !needsAttention && <Spinner size="sm" shade="subtle" aria-hidden="true" />}
           <span className={`tool-group-label tabular-nums${running > 0 ? ' pilot-shimmer process-live-shimmer' : ''}`}>
-            {running ? `${running} 项正在执行` : `${tools.length} 项操作`}
+            {groupTitle}
           </span>
-          {durationLabel && <span className="tool-group-duration tabular-nums">{durationLabel}</span>}
           <span className="tool-group-count">{toolCounts(tools)}</span>
+          {durationLabel && <span className="tool-group-duration tabular-nums">{durationLabel}</span>}
           {!open && activePeek && <span className="tool-group-peek" title={activePeek}>{activePeek}</span>}
           {needsAttention && (
             <ActionButton
@@ -232,7 +314,9 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
             {renderedSegments.map((seg) => (
               seg.kind === 'cluster'
                 ? <ExploreCluster key={seg.key} tools={seg.tools} />
-                : <ToolRow key={seg.tool.callId} tool={seg.tool} />
+                : seg.kind === 'thinking'
+                  ? <ThinkingStepRow key={seg.key} text={seg.text} startedAt={seg.startedAt} finishedAt={seg.finishedAt} />
+                  : <ToolRow key={seg.tool.callId} tool={seg.tool} />
             ))}
           </ProcessScrollViewport>
         )}
@@ -240,8 +324,13 @@ export const ToolGroup = memo(function ToolGroup({ tools }: { tools: ToolView[] 
       {!open && activeTools.length > 0 && <LiveActivityStrip tools={activeTools} />}
     </div>
   );
-}, (prev, next) => prev.tools === next.tools
-  || (prev.tools.length === next.tools.length && prev.tools.every((item, index) => item === next.tools[index])));
+}, (prev, next) => (
+  (prev.tools === next.tools
+    || (prev.tools.length === next.tools.length && prev.tools.every((item, index) => item === next.tools[index])))
+  && stepsEqual(prev.steps, next.steps)
+  && prev.startedAt === next.startedAt
+  && prev.finishedAt === next.finishedAt
+));
 
 /**
  * 单条操作叙事行：14px 统一线性图标 + 动词短语 + 等宽目标胶囊 + 增减行/耗时；

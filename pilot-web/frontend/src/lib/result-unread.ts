@@ -3,8 +3,12 @@ import { api } from '../api.js';
 import { useStore } from '../store.js';
 import type { ResultInboxServiceItem } from '../types/server.js';
 
+export function isActionableUnreadResult(item: ResultInboxServiceItem): boolean {
+  return !item.read && !item.handled && (item.state !== 'COMPLETED' || item.source === 'SCHEDULE');
+}
+
 export function updateResultUnread(items: ResultInboxServiceItem[]) {
-  const unread = items.filter(item => !item.read && !item.handled).length;
+  const unread = items.filter(isActionableUnreadResult).length;
   const state = useStore.getState();
   if (unread !== state.ui.resultUnread) state.setUi({ resultUnread: unread });
 }
