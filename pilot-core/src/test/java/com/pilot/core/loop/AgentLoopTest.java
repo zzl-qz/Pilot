@@ -1533,10 +1533,10 @@ class AgentLoopTest {
             .anyMatch(c -> c.reason().contains("休眠唤醒")), "休眠唤醒应推送明确恢复事件");
     }
 
-    /** 无计划的多步任务：提醒一次 update_plan，但不判失败、也不反复催。 */
+    /** 无计划的长程多步任务：提醒一次 update_plan，但不判失败、也不反复催。 */
     @Test
     void remindsOnceToUpdatePlanWhenRunHasNoPlan() {
-        ScriptedModelClient client = new ScriptedModelClient(multiStepReplies(7, "按文件逐个看完了。"));
+        ScriptedModelClient client = new ScriptedModelClient(multiStepReplies(9, "按文件逐个看完了。"));
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(), ApprovalBroker.denyAll(), config(12, 3),
             Cancellation.none(), () -> null, (call, result, latencyMs) -> {
             }, millis -> {
@@ -1549,13 +1549,13 @@ class AgentLoopTest {
             .filter(request -> request.stream()
                 .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan")))
             .count();
-        assertEquals(1, reminded, "无计划的多步任务只提醒一次");
+        assertEquals(1, reminded, "无计划的长程多步任务只提醒一次");
     }
 
     /** 已经维护过计划的 run 不该收到计划提醒。 */
     @Test
     void staysQuietWhenRunAlreadyHasPlan() {
-        ScriptedModelClient client = new ScriptedModelClient(multiStepReplies(7, "按计划看完了。"));
+        ScriptedModelClient client = new ScriptedModelClient(multiStepReplies(9, "按计划看完了。"));
         List<PlanItem> plan = List.of(new PlanItem("逐个读文件", PlanItem.IN_PROGRESS));
         AgentLoop loop = new AgentLoop(client, registry(), readOnlyGate(),
             new AgentLoop.Config(12, 0, 3, "你是测试代理", () -> plan, 120_000, false));
@@ -1567,6 +1567,233 @@ class AgentLoopTest {
             client.requests.stream()
                 .noneMatch(request -> request.stream().anyMatch(message -> message.content().contains("update_plan"))),
             "已有计划的任务不该被打扰");
+    }
+
+    /** 普通小改（含首轮并行多读与 1–2 个文件编辑）不得在验证/收尾前闪现瞬态补计划提醒。 */
+    @Test
+    void doesNotFlashPlanReminderForParallelReadsAndSmallEdit() {
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("r1", "read_file", Map.of("path", "src/a.js")),
+                    new ToolCall("r2", "read_file", Map.of("path", "src/b.js")),
+                    new ToolCall("r3", "read_file", Map.of("path", "test/a.test.js")),
+                    new ToolCall("r4", "read_file", Map.of("path", "package.json")))),
+            new ModelResponse("",
+                List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/a.js")),
+                    new ToolCall("e2", "edit_file", Map.of("path", "src/b.js")))),
+            new ModelResponse("", List.of(new ToolCall("r5", "read_file", Map.of("path", "README.md")))),
+            new ModelResponse("小改动已完成。", List.of()));
+        AgentLoop loop =
+            new AgentLoop(client, registry(pathWritingTool()), new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withLintGate(LintGate.disabled());
+
+        AgentLoop.Result result = loop.run("修复小问题", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertTrue(
+            client.requests.stream()
+                .noneMatch(request -> request.stream().anyMatch(
+                    message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan"))),
+            "并行只读 + 2 文件小改不应闪现补计划瞬态提醒");
+    }
+
+    /** 跨多文件（>=3）且持续 >=4 轮仍无计划时，只提醒一次 update_plan。 */
+    @Test
+    void remindsOnceForComplexMultiFileEditWithoutPlan() {
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("r1", "read_file", Map.of("path", "src/a.js")))),
+            new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/a.js")))),
+            new ModelResponse("", List.of(new ToolCall("e2", "edit_file", Map.of("path", "src/b.js")))),
+            new ModelResponse("", List.of(new ToolCall("e3", "edit_file", Map.of("path", "src/c.js")))),
+            new ModelResponse("", List.of(new ToolCall("r2", "read_file", Map.of("path", "src/d.js")))),
+            new ModelResponse("跨模块改动已完成。", List.of()));
+        AgentLoop loop =
+            new AgentLoop(client, registry(pathWritingTool()), new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withLintGate(LintGate.disabled());
+
+        AgentLoop.Result result = loop.run("重构三个模块", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        long reminded = client.requests.stream()
+            .filter(request -> request.stream()
+                .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan")))
+            .count();
+        assertEquals(1, reminded, "跨 3 文件且持续 >=4 轮无计划应只提醒一次");
+    }
+
+    /** post-response steering 作废的工具批与 LENGTH 截断的工具批均未执行，不得计入 PlanGate.toolTurns。 */
+    @Test
+    void discardedSteeringAndTruncatedToolBatchesDoNotCountTowardPlanGate() {
+        AtomicInteger steeringDeliveries = new AtomicInteger();
+        AtomicInteger callSeq = new AtomicInteger();
+        List<List<Message>> seen = new ArrayList<>();
+        ModelClient client = (request, tools) -> {
+            seen.add(List.copyOf(request));
+            return switch (callSeq.getAndIncrement()) {
+                // Turn 1: 真实编辑 3 个文件（toolTurns -> 1, changedFiles -> 3）
+                case 0 -> new ModelResponse("",
+                    List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/a.js")),
+                        new ToolCall("e2", "edit_file", Map.of("path", "src/b.js")),
+                        new ToolCall("e3", "edit_file", Map.of("path", "src/c.js"))));
+                // Turn 2: 返回工具批，但在响应后立刻收到 steering，整批作废（toolTurns 保持 1）
+                case 1 -> {
+                    steeringDeliveries.set(1);
+                    yield new ModelResponse("", List.of(new ToolCall("s1", "read_file", Map.of("path", "src/a.js"))));
+                }
+                // Turn 3: 响应被 LENGTH 截断，工具批作废（toolTurns 保持 1）
+                case 2 -> new ModelResponse("", List.of(new ToolCall("l1", "read_file", Map.of("path", "src/b.js"))),
+                    ModelUsage.unknown(), ModelResponse.FinishReason.LENGTH);
+                // Turn 4 & 5: 再执行 2 轮真实工具（toolTurns -> 2 -> 3，仍 < 4）
+                case 3 -> new ModelResponse("", List.of(new ToolCall("r1", "read_file", Map.of("path", "src/a.js"))));
+                case 4 -> new ModelResponse("", List.of(new ToolCall("r2", "read_file", Map.of("path", "src/b.js"))));
+                default -> new ModelResponse("全部处理完毕。", List.of());
+            };
+        };
+        AgentLoop loop = new AgentLoop(client, registry(pathWritingTool()),
+            new PolicyPermissionGate(PermissionMode.AUTO), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(12, 0, 3, "你是测试代理", List::of, 120_000, false), Cancellation.none(),
+            () -> steeringDeliveries.compareAndSet(1, 0) ? "继续按当前方向处理" : null, (call, result, latencyMs) -> {
+            }, millis -> {
+            }).withLintGate(LintGate.disabled());
+
+        AgentLoop.Result result = loop.run("修改三个文件", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertTrue(
+            seen.stream()
+                .noneMatch(request -> request.stream().anyMatch(
+                    message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan"))),
+            "被 steering 作废或 LENGTH 截断的未执行工具批不得推动 PlanGate 误触发");
+    }
+
+    /** 单步内的瞬时模型重试不得通胀 PlanGate.modelRequests 而误触发补计划提醒。 */
+    @Test
+    void transientModelRetriesDoNotInflatePlanGateModelRequests() {
+        AtomicInteger attempts = new AtomicInteger();
+        List<List<Message>> seen = new ArrayList<>();
+        ModelClient flaky = (request, tools) -> {
+            seen.add(List.copyOf(request));
+            if (attempts.getAndIncrement() < PlanGate.MODEL_REQUEST_THRESHOLD + 1) {
+                throw new ModelClientException(ModelFailureKind.TRANSIENT, "HTTP 503 service unavailable");
+            }
+            return new ModelResponse("重试恢复后直接完成。", List.of());
+        };
+        AgentLoop loop = new AgentLoop(flaky, registry(), readOnlyGate(), ApprovalBroker.denyAll(),
+            new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false), Cancellation.none(), () -> null,
+            (call, result, latencyMs) -> {
+            }, millis -> {
+            }).withRetryBudget(new RetryBudget(new RetryBudget.Settings(20, 60_000, 1, 1, 0)));
+
+        AgentLoop.Result result = loop.run("回答一个简单问题", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals(PlanGate.MODEL_REQUEST_THRESHOLD + 2, seen.size());
+        assertTrue(
+            seen.stream()
+                .noneMatch(request -> request.stream().anyMatch(
+                    message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan"))),
+            "同一步内多次瞬时重试不应通胀 modelRequests 触发 update_plan 提醒");
+    }
+
+    /** resume 继承的 priorChangedPaths 与 pruneRestoredPaths 还原必须与 PlanGate 改动文件数保持同步。 */
+    @Test
+    void planGateSyncsPriorChangedPathsOnResumeAndRestoredPathDrops() {
+        // 场景 A：resume 继承 3 个历史改动文件后持续 4 轮只读，PlanGate 显式继承基线并在第 5 次请求提醒一次
+        ScriptedModelClient resumeClient = new ScriptedModelClient(multiStepReplies(4, "续跑复核完成。"));
+        ExecutionPolicy inheritedPolicy = new ExecutionPolicy() {
+            @Override
+            public void beforeRequest(List<Message> history) {
+            }
+
+            @Override
+            public Set<String> priorChangedPaths() {
+                return Set.of("src/a.js", "src/b.js", "src/c.js");
+            }
+
+            @Override
+            public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+                return null;
+            }
+        };
+        AgentLoop resumed = new AgentLoop(resumeClient, registry(), readOnlyGate(),
+            new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withExecutionPolicy(inheritedPolicy)
+            .withLintGate(LintGate.disabled());
+        AgentLoop.Result resumeResult = resumed.resume(List.of(Message.user("继续完成三个模块的改动")), events::add, ignored -> {
+        });
+        assertNull(resumeResult.failureCode());
+        long resumeReminded = resumeClient.requests.stream()
+            .filter(request -> request.stream()
+                .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan")))
+            .count();
+        assertEquals(1, resumeReminded, "resume 显式继承 >=3 个历史改动文件且继续执行 >=4 轮应提醒一次");
+
+        // 场景 B：3 轮内改了 3 个文件，随后其中 2 个被还原为原内容；收尾复核继续推进到第 4 轮时净改动仅 1 个，不应误触
+        AtomicInteger reviewCalls = new AtomicInteger();
+        ExecutionPolicy continueOncePolicy = new ExecutionPolicy() {
+            @Override
+            public void beforeRequest(List<Message> history) {
+            }
+
+            @Override
+            public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+                return reviewCalls.getAndIncrement() == 0 ? "再核对一下 README" : null;
+            }
+        };
+        ScriptedModelClient restoreClient = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/a.js")))),
+            new ModelResponse("", List.of(new ToolCall("e2", "edit_file", Map.of("path", "src/b.js")))),
+            new ModelResponse("", List.of(new ToolCall("e3", "edit_file", Map.of("path", "src/c.js")))),
+            new ModelResponse("先尝试收尾触发 pruneRestoredPaths", List.of()),
+            new ModelResponse("", List.of(new ToolCall("r1", "read_file", Map.of("path", "README.md")))),
+            new ModelResponse("最终收尾。", List.of()));
+        AgentLoop restoredLoop =
+            new AgentLoop(restoreClient, registry(pathWritingTool()), new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false))
+                .withExecutionPolicy(continueOncePolicy).withRestoredPaths(() -> Set.of("src/b.js", "src/c.js"))
+                .withLintGate(LintGate.disabled());
+
+        AgentLoop.Result restoreResult = restoredLoop.run("尝试修改后回退无关文件", List.of(), events::add);
+        assertNull(restoreResult.failureCode());
+        assertTrue(
+            restoreClient.requests.stream()
+                .noneMatch(request -> request.stream().anyMatch(
+                    message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan"))),
+            "文件还原使净改动降回 1 个后，后续回合不应按旧高水位误触 update_plan 提醒");
+    }
+
+    private static Tool pathWritingTool() {
+        class PathEditStub implements Tool, WritesFiles {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "edit";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "已修改 " + args.get("path");
+            }
+
+            @Override
+            public String changedPath(ToolCall call) {
+                return String.valueOf(call.args().get("path"));
+            }
+        }
+        return new PathEditStub();
     }
 
     /** 多步脚本：每轮只调一次 read_file（路径不同，避免被判成重复调用），最后一轮收尾。 */

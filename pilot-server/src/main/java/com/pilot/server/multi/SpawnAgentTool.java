@@ -49,19 +49,18 @@ import com.pilot.kit.tool.ToolMeta;
  */
 @ToolMeta(name = ToolNames.SPAWN_AGENT, readOnly = true)
 public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
-    public record Args(@Param(desc = "子任务的完整描述，包含目标、范围、期望产出与停止条件") String task,
-        @Param(desc = "引用内置或自定义子代理（.pilot/agents/<name>.md）", required = false) String agent,
-        @Param(desc = "子任务的简短名字（10 字以内），用于界面展示，可省略", required = false) String name,
-        @Param(desc = "执行模式：不填时按 agent 角色默认", required = false, enumValues = {
+    public record Args(@Param(desc = "子任务目标、范围与产出要求") String task,
+        @Param(desc = "角色名（内置或 .pilot/agents/<name>.md）", required = false) String agent,
+        @Param(desc = "简短展示名（可省略）", required = false) String name,
+        @Param(desc = "执行模式，默认按角色", required = false, enumValues = {
             "read", "write"}) String mode,
-        @Param(desc = "隔离方式：并行改代码或使用 worker 时用 worktree", required = false,
+        @Param(desc = "隔离方式，并行写或 worker 用 worktree", required = false,
             enumValues = {"none", "worktree"}) String isolation,
-        @Param(desc = "写子代理负责修改的路径 glob 列表", required = false) List<String> owned_paths,
-        @Param(desc = "是否后台异步运行，默认 false 同步等待", required = false) Boolean background,
-        @Param(desc = "none = 干净独立上下文（默认）；all = 继承当前父对话记忆", required = false,
-            enumValues = {"none", "all"}) String fork_turns,
-        @Param(desc = "兼容参数：继续同一个已有子代理", required = false) String resumeAgentId,
-        @Param(desc = "可选：覆盖该子代理使用的已配置模型", required = false) String model){
+        @Param(desc = "写子代理可改路径 glob 列表", required = false) List<String> owned_paths,
+        @Param(desc = "是否后台异步运行（默认 false）", required = false) Boolean background,
+        @Param(desc = "none 独立上下文（默认）；all 继承父对话", required = false, enumValues = {"none", "all"}) String fork_turns,
+        @Param(desc = "续跑已有子代理 ID", required = false) String resumeAgentId,
+        @Param(desc = "可选：覆盖子代理模型", required = false) String model){
     }
 
     private static final String ISOLATION_PROMPT = SubagentService.READ_ISOLATION_PROMPT;
@@ -218,10 +217,10 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
 
     /** agent 字段的动态说明：有可用代理时点名角色，模型不必猜名字。 */
     private String agentFieldDescription() {
-        StringBuilder text = new StringBuilder("引用内置或自定义子代理（.pilot/agents/<name>.md），自动装配工具/路径/命令边界、隔离方式与角色提示词");
+        StringBuilder text = new StringBuilder("角色名（内置或 .pilot/agents/<name>.md）");
         String names = profiles.nameListText();
         if (!names.isEmpty()) {
-            text.append("。可用代理：").append(names);
+            text.append("；可用：").append(names);
         }
         return text.toString();
     }

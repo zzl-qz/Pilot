@@ -1,31 +1,31 @@
 package com.pilot.core.loop;
 
 /**
- * 计划门：多步任务跑了很久仍没有 {@code update_plan} 时，提醒一次。
+ * 计划门：跨多文件持续推进或长程多步任务仍无 {@code update_plan} 时提醒一次。
  *
- * <p>只计数、只提醒一次，绝不因为缺少计划而判失败：计划是给用户看的执行轨迹，
- * 强制它存在反而会把简单的问答任务逼成形式主义。计数阈值按工具调用与模型请求分别累计，
- * 任一到达上限且本次 run 仍无计划，就注入一次提醒，之后不再打扰。
+ * <p>只计数、只提醒一次，绝不因为缺少计划而判失败；普通 1–2 文件小改动（含同轮并行只读）
+ * 不触发瞬态提醒，避免在验证/收尾前向尾部闪插临时消息造成前缀缓存抖动。
  */
 final class PlanGate {
-    /** 连续工具调用达到这个次数仍无计划就提醒。 */
-    static final int TOOL_CALL_THRESHOLD = 6;
-    /** 模型请求达到这个次数仍无计划就提醒。 */
-    static final int MODEL_REQUEST_THRESHOLD = 8;
+    /** 跨多文件改动触发提醒的不同文件数下限。 */
+    static final int MULTI_FILE_THRESHOLD = 3;
+    /** 跨多文件改动触发提醒的最小工具回合数（避免单次批量改 3 文件后立刻测试收尾时误闪）。 */
+    static final int MULTI_FILE_TURN_THRESHOLD = 4;
+    /** 长程多步任务兜底提醒的模型请求阈值（普通小改不触达）。 */
+    static final int MODEL_REQUEST_THRESHOLD = 10;
 
-    private static final String REMINDER = """
-        连续执行了多步操作，但本次 run 还没有 update_plan。
-        如果任务还有多步未完成，请先调用 update_plan 列出剩余可验证步骤（小任务 2–4 步，跨模块大任务 5–8 步），再继续执行；
-        只差一两个动作就能收尾时忽略这条提醒。""";
+    private static final String REMINDER = "已连续执行多步且尚无计划；若仍有多个未完成步骤，先调用 update_plan 列出剩余步骤，即将收尾则忽略。";
 
-    private int toolCalls;
+    private int toolTurns;
+    private int changedFiles;
     private int modelRequests;
     private boolean planned;
     private boolean reminded;
 
     /** 每个 run 开始时重置状态。 */
     void reset() {
-        toolCalls = 0;
+        toolTurns = 0;
+        changedFiles = 0;
         modelRequests = 0;
         planned = false;
         reminded = false;
@@ -36,9 +36,14 @@ final class PlanGate {
         planned = true;
     }
 
-    /** 记一批工具调用。 */
-    void observeToolCalls(int count) {
-        toolCalls += Math.max(0, count);
+    /** 记一轮包含工具调用的步进（同轮并行多调用按 1 轮计）。 */
+    void observeToolTurn() {
+        toolTurns++;
+    }
+
+    /** 同步本轮当前有效的去重改动文件数（含续跑继承基线与文件还原后的回落）。 */
+    void observeChangedFiles(int count) {
+        changedFiles = Math.max(0, count);
     }
 
     /** 记一次模型请求。 */
@@ -47,7 +52,7 @@ final class PlanGate {
     }
 
     /**
-     * 达到阈值且仍无计划时返回提醒文本；每个 run 最多返回一次。
+     * 达到复杂度阈值且仍无计划时返回提醒文本；每个 run 最多返回一次。
      *
      * @return 需要注入的提醒，或 {@code null}
      */
@@ -55,7 +60,9 @@ final class PlanGate {
         if (planned || reminded) {
             return null;
         }
-        if (toolCalls < TOOL_CALL_THRESHOLD && modelRequests < MODEL_REQUEST_THRESHOLD) {
+        boolean complexEdit = changedFiles >= MULTI_FILE_THRESHOLD && toolTurns >= MULTI_FILE_TURN_THRESHOLD;
+        boolean longMultiStep = modelRequests >= MODEL_REQUEST_THRESHOLD;
+        if (!complexEdit && !longMultiStep) {
             return null;
         }
         reminded = true;

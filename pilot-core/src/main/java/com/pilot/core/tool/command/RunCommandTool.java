@@ -135,40 +135,34 @@ public final class RunCommandTool implements Tool, ProducesCheck {
 
     @Override
     public String description() {
-        return PromptLibrary.standard()
-            .render("tools/run_command",
-                Map.of("inspection", inspectionList(), "development",
-                    String.join("/", CommandPolicy.DEVELOPMENT.stream().sorted().toList()), "mutators",
-                    String.join("/", CommandPolicy.FILE_MUTATORS.stream().sorted().toList()), "gitReadonly",
-                    String.join("/", CommandPolicy.GIT_READONLY.stream().sorted().toList()), "gitWrite",
-                    String.join("/", CommandPolicy.GIT_WRITE.stream().sorted().toList()), "backgroundHelp",
-                    commandTasks == null ? "本运行环境仅支持同步执行。"
-                        : "background=true 会立即返回任务 ID，适合开发服务器或长测试。后台默认不设超时；显式 timeoutSeconds 最大 600。"
-                            + "用 command_status 查询实际状态、command_logs 增量读取日志、stop_command 停止进程树。"
-                            + "启动成功不代表验证通过；测试必须等到完成并检查退出码。" + windowsFileCommandNote()))
+        return PromptLibrary.standard().render("tools/run_command", Map.of("inspection", inspectionList(),
+            "development", String.join("/", CommandPolicy.DEVELOPMENT.stream().sorted().toList()), "mutators",
+            String.join("/", CommandPolicy.FILE_MUTATORS.stream().sorted().toList()), "gitReadonly",
+            String.join("/", CommandPolicy.GIT_READONLY.stream().sorted().toList()), "gitWrite",
+            String.join("/", CommandPolicy.GIT_WRITE.stream().sorted().toList()), "backgroundHelp",
+            commandTasks == null ? "本运行环境仅支持同步执行。"
+                : "background=true 立即返回任务 ID（后台默认不设超时，上限 600），用 command_status/command_logs/stop_command 管理；测试必须等退出码 0 才算通过。"
+                    + windowsFileCommandNote()))
             .strip();
     }
 
     @Override
     public Map<String, Object> parameters() {
         Map<String, Object> properties = new java.util.LinkedHashMap<>();
-        properties.put("command", ToolSchemas.string("完整命令，例如 \"mvn -q test\" 或 \"git status --porcelain\""));
-        properties.put("workdir", ToolSchemas.string("可选，工作目录：工作区内的相对路径（例如 pilot-web），或项目其他文件夹的绝对路径；默认工作区根目录"));
+        properties.put("command", ToolSchemas.string("完整命令，如 \"mvn -q test\""));
+        properties.put("workdir", ToolSchemas.string("可选，工作区内相对目录或项目附加目录，默认根目录"));
         properties.put("timeoutSeconds",
-            Map.of("type", "integer", "minimum", 0, "maximum", 600, "description", "前台默认 120 秒，后台默认 0（不设超时），最大 600 秒"));
+            Map.of("type", "integer", "minimum", 0, "maximum", 600, "description", "超时秒数：前台默认 120、后台默认 0，上限 600"));
         properties.put("unsandboxed",
-            Map.of("type", "boolean", "default", false, "description",
-                "可选：仅当命令确需写入工作区外（如 brew install、npm install -g、winget/choco/scoop/apt/pipx 等全局安装）并受 OS 沙箱限制时设为 true；"
-                    + "会触发一次明确的用户确认弹窗，批准后仅本条命令临时脱离 OS 沙箱在宿主机执行，后续命令自动恢复沙箱"));
-        properties.put("escalation_reason",
-            ToolSchemas.string("可选：当 unsandboxed=true 时简明说明为何需要脱离 OS 沙箱在宿主机执行（例如：安装本机缺失的 jq 工具）"));
+            Map.of("type", "boolean", "default", false, "description", "可选：确需脱离 OS 沙箱（如全局安装）时设 true，经用户确认仅本次生效"));
+        properties.put("escalation_reason", ToolSchemas.string("可选：unsandboxed=true 时的简明原因"));
         if (commandTasks != null) {
             properties.put("background",
-                Map.of("type", "boolean", "default", false, "description", "后台运行并立即返回任务 ID；默认 false，等待命令结束"));
+                Map.of("type", "boolean", "default", false, "description", "后台运行并立即返回任务 ID（默认 false）"));
             properties.put("interactive", Map.of("type", "boolean", "default", false, "description",
-                "保留标准输入，启动后用 command_input 写输入（需要 background=true 且只有单条命令）；默认 false"));
+                "保留 stdin 供 command_input 写入（须配 background=true 且单条命令）"));
             properties.put("pty", Map.of("type", "boolean", "default", false, "description",
-                "可选：启用伪终端（PTY）模式以支持依赖 isatty 的交互式命令行程序（需要 background=true 且 interactive=true，仅单条命令；macOS/Linux 自动启用，Windows 显式回退管道模式）；默认 false"));
+                "可选：启用 PTY（须 background=true 且 interactive=true；Windows 回退管道）"));
         }
         return ToolSchemas.object(properties, List.of("command"));
     }

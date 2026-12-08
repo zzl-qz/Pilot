@@ -216,7 +216,7 @@ class AgentRunPreparationTest {
     }
 
     @Test
-    void fullWorkspacePreparationConvergesFirstTurnCoreToolSurfaceTo12To15Primitives() {
+    void fullWorkspacePreparationConvergesFirstTurnCoreToolSurfaceTo11To14Primitives() {
         JsonMapper mapper = JsonMapper.builder().build();
         SessionService sessions = new SessionService();
         String sessionId = sessions.createSession("lean-tools", workspace.toString()).id();
@@ -241,10 +241,10 @@ class AgentRunPreparationTest {
                 }, ignored -> {
                 });
             List<String> coreNames = prepared.tools().definitions().stream().map(d -> d.name()).toList();
-            assertTrue(coreNames.size() >= 12 && coreNames.size() <= 15,
-                "全量真实工作区装配的首轮核心工具应收敛至 12~15 个，实际 " + coreNames.size() + " 个：" + coreNames);
+            assertTrue(coreNames.size() >= 11 && coreNames.size() <= 14,
+                "全量真实工作区装配的首轮核心工具应收敛至 11~14 个，实际 " + coreNames.size() + " 个：" + coreNames);
             // 延迟工具依然完整注册在 ToolRegistry 中，可随时按需激活
-            for (String deferred : List.of("git_status", "git_diff", "git_log", "move_file", "delete_file",
+            for (String deferred : List.of("git_status", "git_diff", "git_log", "move_file", "delete_file", "web_fetch",
                 "command_status", "command_tasks", "command_logs", "command_input", "stop_command", "read_task_history",
                 "workspace_overview", "process_list")) {
                 assertTrue(prepared.tools().find(deferred).isPresent(), "延迟工具必须保持已注册：" + deferred);
@@ -252,9 +252,11 @@ class AgentRunPreparationTest {
             }
             // 直调延迟工具自动激活且不改变前段核心工具顺序
             prepared.tools().enableIfDeferred("delete_file");
+            prepared.tools().enableIfDeferred("web_fetch");
             List<String> afterActivate = prepared.tools().definitions().stream().map(d -> d.name()).toList();
             assertEquals(coreNames, afterActivate.subList(0, coreNames.size()));
-            assertEquals("delete_file", afterActivate.getLast());
+            assertEquals(List.of("delete_file", "web_fetch"),
+                afterActivate.subList(coreNames.size(), afterActivate.size()));
         } finally {
             commandTasks.close();
         }
@@ -404,12 +406,16 @@ class AgentRunPreparationTest {
             assertTrue(review.review().active());
             assertTrue(review.tools().definitions().stream().anyMatch(d -> "web_search".equals(d.name())),
                 "review 模式白名单放行 web_search 时必须直接暴露 schema");
+            assertTrue(review.tools().definitions().stream().anyMatch(d -> "web_fetch".equals(d.name())),
+                "review 模式白名单放行 web_fetch 时必须直接暴露 schema");
 
-            var scope =
-                AgentScope.readOnly(List.of(), List.of()).withTools(List.of("read_file", "web_search"), List.of());
+            var scope = AgentScope.readOnly(List.of(), List.of())
+                .withTools(List.of("read_file", "web_search", "web_fetch"), List.of());
             ToolRegistry scoped = realFactory.scopedLocalRegistryFor(workspace.toString(), scope, List.of(), true);
             assertTrue(scoped.definitions().stream().anyMatch(d -> "web_search".equals(d.name())),
                 "显式白名单包含 web_search 的窄白名单子代理必须直接暴露 web_search");
+            assertTrue(scoped.definitions().stream().anyMatch(d -> "web_fetch".equals(d.name())),
+                "显式白名单包含 web_fetch 的窄白名单子代理必须直接暴露 web_fetch");
         } finally {
             commandTasks.close();
         }

@@ -133,6 +133,10 @@ class GoalExecutionPolicyTest {
         assertEquals("GOAL", tasks.load("s").execution().mode());
         var write = new ToolCall("write", "edit_file", Map.of("path", "a.java"));
         assertFalse(p.permits(write));
+        assertFalse(p.permits(new ToolCall("cmd", "run_command", Map.of("command", "npm test"))));
+        assertTrue(
+            p.permits(new ToolCall("enable", "enable_tools", Map.of("names", List.of("web_search", "web_fetch")))),
+            "requireResearch 阶段必须允许 enable_tools 解锁延迟注册的 web_search/web_fetch");
         Map<String, Object> report = Map.of("sources", List.of("https://github.com/openclaw/openclaw"), "decision",
             "复用已有任务投递与检查点机制，不重新实现 agent 循环", "license", "已检查 MIT 许可");
         assertTrue(p.researchTool().execute(report).startsWith("ERROR:"));

@@ -25,6 +25,7 @@ import com.pilot.server.compat.PluginCompatService;
 import com.pilot.server.compat.PluginCompatService.Counts;
 import com.pilot.server.compat.PluginCompatService.Item;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.mcp.McpSecretRedactor;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.permission.PermissionSettings;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -104,9 +105,12 @@ public class CapabilitiesController {
         for (McpServerConfig config : configured.values()) {
             boolean running = manager.running(workspace, config.name());
             List<McpToolInfo> known = manager.knownTools(workspace, config.name());
-            result.add(new McpServerPayload(config.name(), config.displayCommand(), config.usable(), running,
-                manager.failure(workspace, config.name()), config.unsupported(),
-                known.stream().map(McpToolInfo::name).toList(),
+            String failure = manager.failure(workspace, config.name());
+            String safeFailure = failure == null ? null : McpSecretRedactor.scrubDiagnosticText(failure, config);
+            String safeUnsupported = config.unsupported() == null ? null
+                : McpSecretRedactor.scrubDiagnosticText(config.unsupported(), config);
+            result.add(new McpServerPayload(config.name(), McpSecretRedactor.displayCommand(config), config.usable(),
+                running, safeFailure, safeUnsupported, known.stream().map(McpToolInfo::name).toList(),
                 manager.definedInWorkspaceConfig(workspace, config.name()) ? "workspace" : "user",
                 manager.trustState(workspace, config.name())));
         }

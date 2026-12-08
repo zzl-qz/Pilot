@@ -127,7 +127,14 @@ class PromptLibraryTest {
         assertTrue(workflow.contains("首轮最小证据集"));
         assertTrue(workflow.contains("动态反馈优先"));
         assertTrue(workflow.contains("4 条扩展条件"));
+        assertTrue(workflow.contains("全绿后直接收尾"));
+        assertTrue(workflow.contains("重读未改或已改文件"));
         assertFalse(workflow.contains("缺一项就先搜索或读取确认"));
+
+        String output = prompts.get("system/output");
+        assertTrue(output.contains("严禁为补行号重读文件"));
+        assertTrue(output.contains("不贴已写入的大段代码"));
+        assertTrue(prompts.get("system/orchestration").contains("不为凑行号重读"));
     }
 
     @Test

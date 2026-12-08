@@ -608,7 +608,7 @@ public final class LintGate {
 
         static LintAssessment failed(String command, String detail) {
             String prompt = "准备按仓库配置运行 lint，但命令没有跑成：" + command + "。\n" + detail
-                + "\n请改用这个仓库里实际能执行的检查命令，或在 .pilot/settings.json 写入 quality.command。不要把没跑成说成已通过。";
+                + "\n禁止修改 lint 配置或 .pilot/settings.json，请改为直接通过项目构建与测试验证。不要把没跑成说成已通过。";
             return new LintAssessment(Kind.FAILED, prompt, "仓库 lint 命令没有跑成");
         }
 

@@ -25,7 +25,7 @@ import tools.jackson.databind.JsonNode;
  * 配置展示字段（URL / args / command）仅脱敏密钥与内嵌凭据、不改写本地文件系统路径；
  * 诊断与报错文本先按 URL 敏感查询规则脱敏再交 {@link Redaction#text(String)} 兜底与截断。
  */
-final class McpSecretRedactor {
+public final class McpSecretRedactor {
     static final String MASK = "***";
     private static final String MASK_LIT = Matcher.quoteReplacement(MASK);
 
@@ -74,18 +74,30 @@ final class McpSecretRedactor {
     }
 
     /** 诊断/错误文本统一脱敏：先清洗任意 URL 内嵌凭据与敏感查询参数（含短值与 ?key=/?auth=），再交 Redaction 兜底截断。 */
-    static String scrubDiagnosticText(String text) {
-        return scrubDiagnosticText(text, null);
+    public static String scrubDiagnosticText(String text) {
+        return scrubDiagnosticText(text, (String)null);
     }
 
-    static String scrubDiagnosticText(String text, String rawUrl) {
+    /** 诊断/错误文本按完整 MCP 配置脱敏：同时覆盖远程 url 与 oauth.tokenUrl（即使含空格等非法 URI 字符），再走通用内嵌 URL 与 Redaction 兜底。 */
+    public static String scrubDiagnosticText(String text, McpServerConfig config) {
         if (text == null || text.isEmpty()) {
             return "";
         }
         String result = text;
-        if (rawUrl != null && !rawUrl.isEmpty() && result.contains(rawUrl)) {
-            result = result.replace(rawUrl, scrubUrl(rawUrl));
+        if (config != null) {
+            result = replaceRawUrl(result, config.url());
+            if (config.oauth() != null) {
+                result = replaceRawUrl(result, config.oauth().tokenUrl());
+            }
         }
+        return scrubDiagnosticText(result, (String)null);
+    }
+
+    public static String scrubDiagnosticText(String text, String rawUrl) {
+        if (text == null || text.isEmpty()) {
+            return "";
+        }
+        String result = replaceRawUrl(text, rawUrl);
         Matcher matcher = EMBEDDED_URL.matcher(result);
         StringBuilder sb = new StringBuilder(result.length());
         while (matcher.find()) {
@@ -93,6 +105,13 @@ final class McpSecretRedactor {
         }
         matcher.appendTail(sb);
         return Redaction.text(sb.toString());
+    }
+
+    private static String replaceRawUrl(String text, String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty() || !text.contains(rawUrl)) {
+            return text;
+        }
+        return text.replace(rawUrl, scrubUrl(rawUrl));
     }
 
     static List<String> scrubArgs(List<String> args) {
@@ -122,6 +141,14 @@ final class McpSecretRedactor {
             result.add(scrubSingleArg(arg));
         }
         return List.copyOf(result);
+    }
+
+    /** 按传输类型结构化脱敏展示命令或远程 URL，供能力清单与配置展示统一复用。 */
+    public static String displayCommand(McpServerConfig config) {
+        if (config == null) {
+            return "";
+        }
+        return displayCommand(config, scrubCommand(config.command()), scrubArgs(config.args()), scrubUrl(config.url()));
     }
 
     static String displayCommand(McpServerConfig config, String scrubbedCommand, List<String> scrubbedArgs,

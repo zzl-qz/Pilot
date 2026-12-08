@@ -356,6 +356,53 @@ class LintGateTest {
         LintGate.LintAssessment assessment = LintGate.enabled().assess(root, List.of("src/app.js"));
         assertEquals(LintGate.LintAssessment.Kind.FAILED, assessment.kind());
         assertTrue(assessment.needsFix());
+        assertTrue(assessment.prompt().contains("禁止修改 lint 配置或 .pilot/settings.json"), assessment.prompt());
+        assertTrue(assessment.prompt().contains("项目构建与测试验证"), assessment.prompt());
+        assertTrue(assessment.prompt().contains("不要把没跑成说成已通过"), assessment.prompt());
+        assertFalse(assessment.prompt().contains("quality.command"), assessment.prompt());
+        assertFalse(assessment.prompt().contains("写入"), assessment.prompt());
+        assertFalse(assessment.prompt().contains("在 .pilot/settings.json"), assessment.prompt());
+    }
+
+    @Test
+    void failedLintPromptsAndFeedbackNeverSuggestWritingProtectedSettings() throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/app.js"), "export const x = 1;\n");
+        Files.writeString(root.resolve("eslint.config.js"), "export default [];\n");
+
+        List<LintRunner.LintResult> failureModes = List.of(new LintRunner.LintResult(-1, "启动失败", false, false),
+            new LintRunner.LintResult(-1, "执行超时", true, true),
+            new LintRunner.LintResult(127, "eslint: command not found", false, true));
+        for (LintRunner.LintResult result : failureModes) {
+            LintGate gate = new LintGate(true, (workspace, command, timeout) -> result);
+            LintGate.LintAssessment assessed = gate.assess(root, List.of("src/app.js"));
+            assertEquals(LintGate.LintAssessment.Kind.FAILED, assessed.kind());
+            assertTrue(assessed.prompt().contains("禁止修改 lint 配置或 .pilot/settings.json"), assessed.prompt());
+            assertTrue(assessed.prompt().contains("项目构建与测试验证"), assessed.prompt());
+            assertFalse(assessed.prompt().contains("quality.command"), assessed.prompt());
+            assertFalse(assessed.prompt().contains("写入"), assessed.prompt());
+
+            String feedback = gate.feedbackAfterEdit(root, List.of("src/app.js"));
+            assertTrue(feedback.contains("禁止修改 lint 配置或 .pilot/settings.json"), feedback);
+            assertFalse(feedback.contains("quality.command"), feedback);
+            assertFalse(feedback.contains("写入"), feedback);
+        }
+
+        List<LintGate.LintAssessment> allAssessments = List.of(LintGate.LintAssessment.disabled(),
+            LintGate.LintAssessment.unconfigured(), LintGate.LintAssessment.clean(),
+            LintGate.LintAssessment.reuse("dup"), LintGate.LintAssessment.builtin("magic"),
+            LintGate.LintAssessment.findings("package.json", "eslint", "err"),
+            LintGate.LintAssessment.failed("eslint", "missing"), LintGate.LintAssessment.suppressed("eslint-disable"),
+            LintGate.LintAssessment.tampered(), LintGate.LintAssessment.blocked(3, 3, "err"));
+        for (LintGate.LintAssessment item : allAssessments) {
+            assertFalse(item.prompt().contains("quality.command"), item.prompt());
+            assertFalse(item.prompt().contains("在 .pilot/settings.json"), item.prompt());
+            assertFalse(item.prompt().contains("写入 .pilot/settings.json"), item.prompt());
+            assertFalse(item.reason().contains(".pilot/settings.json"), item.reason());
+            if (item.kind() != LintGate.LintAssessment.Kind.FAILED) {
+                assertFalse(item.prompt().contains(".pilot/settings.json"), item.prompt());
+            }
+        }
     }
 
     @Test

@@ -17,13 +17,13 @@ import com.pilot.kit.tool.ToolMeta;
  * 每次请求少带一整份用不到的 schema，长任务才不容易被固定底噪顶满。
  */
 @ToolMeta(name = EnableToolsTool.NAME,
-    description = "发现或打开按需延迟加载的扩展工具。传 names 打开指定工具（如 git_status/git_diff/git_log、delete_file/move_file、command_status/command_logs/stop_command、web_search、browser、office、mcp_call、remember/read_memory、send_agent_message/wait_agents/merge_agent_worktree、coordinate_session、install_skill、workspace_overview、read_task_history、read_attachment 等），或传 query 按关键词检索；直接点名调用也会自动激活。",
+    description = "发现或打开延迟加载的扩展工具。传 names 激活指定工具（git_*、delete_file/move_file、web_search/web_fetch、command_*、browser、office、mcp_*、remember/read_memory、子代理管理/跨会话协同、skill/attachment 等），或传 query 检索（* 列全部）；直调也会自动激活。",
     readOnly = true)
 public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
     public static final String NAME = "enable_tools";
 
     public record Args(@Param(required = false, desc = "要打开的工具名列表") List<String> names,
-        @Param(required = false, desc = "可选：按关键词检索延迟加载的扩展工具名与简介（传 * 可列出全部）") String query) {
+        @Param(required = false, desc = "按关键词检索延迟工具（* 列全部）") String query) {
     }
 
     private final ToolRegistry registry;

@@ -12,6 +12,7 @@ import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ToolDefinition;
 import com.pilot.core.tool.agent.EnableToolsTool;
 
@@ -221,6 +222,32 @@ class ToolRegistryTest {
         assertTrue(okResp.contains("未找到以下工具：nonexistent_tool"), okResp);
         assertEquals(List.of("read_file", "mcp_linear_search"),
             registry.definitions().stream().map(ToolDefinition::name).toList());
+    }
+
+    @Test
+    void webFetchIsSessionDeferredAndDirectRegistrationLeavesItCoreForScopedSubagents() {
+        assertTrue(ToolRegistry.SESSION_DEFERRED.contains(ToolNames.WEB_SEARCH));
+        assertTrue(ToolRegistry.SESSION_DEFERRED.contains(ToolNames.WEB_FETCH));
+
+        registry.register(tool("read_file", "读文件"));
+        registry.register(tool(ToolNames.WEB_FETCH, "抓取网页"));
+
+        // 裸注册表直接 register 时 SESSION_DEFERRED 不延迟（保障窄白名单子代理与 review 模式直接暴露）
+        assertEquals(List.of("read_file", ToolNames.WEB_FETCH),
+            registry.definitions().stream().map(ToolDefinition::name).toList());
+
+        // 主会话装配通过 registerDeferred 登记后，首轮隐藏、直调时尾部追加且不改核心顺序
+        ToolRegistry session = new ToolRegistry();
+        session.register(tool("read_file", "读文件"));
+        session.registerDeferred(tool(ToolNames.WEB_FETCH, "抓取网页"));
+        List<ToolDefinition> core = session.definitions();
+        assertEquals(List.of("read_file"), core.stream().map(ToolDefinition::name).toList());
+        assertTrue(session.isDeferred(ToolNames.WEB_FETCH));
+
+        session.enableIfDeferred(ToolNames.WEB_FETCH);
+        List<ToolDefinition> expanded = session.definitions();
+        assertEquals(List.of("read_file", ToolNames.WEB_FETCH), expanded.stream().map(ToolDefinition::name).toList());
+        assertEquals(core, expanded.subList(0, core.size()));
     }
 
     private static Tool tool(String name, String description, Availability availability) {

@@ -39,6 +39,7 @@ import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.ToolSchemas;
 import com.pilot.core.tool.ToolSupport;
+import com.pilot.core.tool.agent.EnableToolsTool;
 import com.pilot.core.util.Sha256;
 import com.pilot.core.util.Texts;
 import com.pilot.core.util.WireEnum;
@@ -71,10 +72,10 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private static final Set<String> RESEARCH_TOOLS = Set.of(ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     /** 命令的发起与查询：两者的证据按同一条命令归并。 */
     private static final Set<String> COMMAND_TOOLS = Set.of(ToolNames.RUN_COMMAND, ToolNames.COMMAND_STATUS);
-    /** 还欠调研结论时允许用的工具：只能查资料、读文件、记结论。 */
+    /** 还欠调研结论时允许用的工具：只能查资料、读文件、按需解锁联网工具与记结论。 */
     private static final Set<String> RESEARCH_PHASE_TOOLS = Set.of(ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH,
-        ToolNames.READ_FILE, ToolNames.LIST_DIR, ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, ToolNames.RECORD_RESEARCH,
-        ToolNames.USE_SKILL, ToolNames.UPDATE_PLAN, ToolNames.PROMOTE_GOAL);
+        EnableToolsTool.NAME, ToolNames.READ_FILE, ToolNames.LIST_DIR, ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES,
+        ToolNames.RECORD_RESEARCH, ToolNames.USE_SKILL, ToolNames.UPDATE_PLAN, ToolNames.PROMOTE_GOAL);
 
     private final ModelClient model;
     private final ObjectMapper mapper;

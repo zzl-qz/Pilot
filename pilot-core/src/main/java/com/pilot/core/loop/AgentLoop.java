@@ -604,7 +604,6 @@ public final class AgentLoop {
                 String content = response.content() == null ? "" : response.content();
                 String reasoning = response.reasoningContent() == null ? "" : response.reasoningContent();
                 List<ToolCall> calls = response.toolCalls() == null ? List.of() : response.toolCalls();
-                planGate.observeToolCalls(calls.size());
 
                 // 模型返回期间用户插了话：这批工具调用全部作废，下一轮按新指令重新规划
                 Message correction = pendingInput.get();
@@ -668,6 +667,7 @@ public final class AgentLoop {
             completionGate.baseline(List.copyOf(checks));
         }
         planGate.reset();
+        planGate.observeChangedFiles(changedFiles.size());
         return new LoopContext(messages, events, checkpoint, changedFiles, checks, new RuntimeGuidance(),
             Set.copyOf(changedFiles));
     }
@@ -763,6 +763,9 @@ public final class AgentLoop {
         ToolTurn.Result batch = toolTurn(context, repeatState).run(calls);
         if (batch.cancelled() != null) {
             return batch.cancelled();
+        }
+        if (batch.outcomes().stream().anyMatch(o -> !ToolResults.isSkipped(o.result()))) {
+            planGate.observeToolTurn();
         }
         if (!batch.interrupted()) {
             if (!awaitingDynamicObservation) {
@@ -911,6 +914,7 @@ public final class AgentLoop {
             if (restored != null) {
                 context.changedFiles()
                     .removeIf(path -> restored.contains(path) && !context.inheritedPaths().contains(path));
+                planGate.observeChangedFiles(context.changedFiles().size());
             }
         } catch (RuntimeException ignored) {
             // 无法核验时保守保留改动，继续走验证门。
@@ -1051,6 +1055,7 @@ public final class AgentLoop {
             completionGate.recordOutcome(outcome.changedPaths(), outcome.checks());
         }
         changedFiles.addAll(outcome.changedPaths());
+        planGate.observeChangedFiles(changedFiles.size());
         synchronized (touchedPaths) {
             touchedPaths.addAll(outcome.changedPaths());
             Object readPath = call.args() == null ? null : call.args().get("path");
@@ -1587,8 +1592,11 @@ public final class AgentLoop {
     private List<Message> prepareModelRequest(List<Message> messages, Consumer<SessionEvent> events,
         RuntimeGuidance runtimeGuidance, String policyGuidance, CallState state) {
         // 本地控制提示与 policy guidance 都只属于这次采样。模型请求发生瞬时失败时
-        // retainedGuidance 会沿重试保留；真正拿到响应后才消费。
-        planGate.observeModelRequest();
+        // retainedGuidance 会沿重试保留；真正拿到响应后才消费。同一步内重试不重复计入 planGate。
+        if (!state.planRequestCounted) {
+            state.planRequestCounted = true;
+            planGate.observeModelRequest();
+        }
         if (!planSnapshot().isEmpty()) {
             planGate.markPlanned();
         }
@@ -1970,6 +1978,7 @@ public final class AgentLoop {
         private int repeatAborts;
         private int overflowRetries;
         private int malformedToolRetries;
+        private boolean planRequestCounted;
         private String retainedGuidance;
         private final long[] clockMark;
 

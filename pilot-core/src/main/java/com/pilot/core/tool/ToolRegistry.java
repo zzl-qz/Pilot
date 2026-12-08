@@ -29,7 +29,7 @@ import com.pilot.kit.util.Checks;
  */
 public final class ToolRegistry {
     /**
-     * 低频与按需工具不进首轮请求的 schema，收敛主会话首轮核心工具面到 ~12-15 个高信噪比原语。
+     * 低频与按需工具不进首轮请求的 schema，收敛主会话首轮核心工具面到 ~11-14 个高信噪比原语。
      * 模型需要时可调用 enable_tools，或直接点名调用，执行层通过 {@link #enableIfDeferred} 当场激活并照常执行。
      * 名字放在这里作为静态单一真源，复制到新注册表后仍然生效。
      */
@@ -44,8 +44,8 @@ public final class ToolRegistry {
      * 主会话首轮延迟、但受 {@code AgentScope} 显式白名单约束的子代理与 review 模式仍可直接使用的低频工作区/搜索工具。
      * 由主会话装配层通过 {@link #registerDeferred(Tool)} 登记，避免影响无 {@code enable_tools} 的窄白名单子代理。
      */
-    public static final Set<String> SESSION_DEFERRED =
-        Set.of("git_status", "git_diff", "git_log", ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.WEB_SEARCH);
+    public static final Set<String> SESSION_DEFERRED = Set.of("git_status", "git_diff", "git_log",
+        ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     /**
