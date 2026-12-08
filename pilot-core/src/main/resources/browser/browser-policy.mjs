@@ -172,7 +172,7 @@ export function externalAgentHostAllowed(value, hosts) {
 
 const SENSITIVE_QUERY_NAMES = 'access[_-]?token|refresh[_-]?token|id[_-]?token|oauth[_-]?token|token|secret|password|passwd|authorization|auth|credential|session|sessionid|sid|cookie|api[_-]?key|client[_-]?secret|code|otp|state|jwt|sig|signature|key';
 const SENSITIVE_QUERY_KEY = new RegExp(`^(?:${SENSITIVE_QUERY_NAMES})$`, 'i');
-const SENSITIVE_QUERY_PARAM = new RegExp(`([?&#](?:${SENSITIVE_QUERY_NAMES})=)[^&#\\s]*`, 'gi');
+const SENSITIVE_QUERY_PARAM = new RegExp(`([?&#](?:${SENSITIVE_QUERY_NAMES})=)(?!\\[已遮挡\\])[^&#\\s"'<>)}\\]\\\\,]*`, 'gi');
 
 /** Remove credential-like values before browser diagnostics are retained or returned to the model. */
 export function sanitizeDiagnosticText(value) {
@@ -182,7 +182,7 @@ export function sanitizeDiagnosticText(value) {
     .replace(/\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{8,})?/g, '[已遮挡令牌]')
     .replace(/(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{8,}|github_pat_[A-Za-z0-9_]{16,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_-]{20,}|xox[baprs]-[A-Za-z0-9-]{10,}|glpat-[A-Za-z0-9_-]{10,}|hf_[A-Za-z0-9]{12,})/g, '[已遮挡密钥]')
     .replace(SENSITIVE_QUERY_PARAM, '$1[已遮挡]')
-    .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|authorization|secret|token)\s*[=:]\s*)(["']?)[^\s"',;&]{4,}/gi, '$1$2[已遮挡]');
+    .replace(/((?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|authorization|secret|token)\s*[=:]\s*)(["']?)(?!\[已遮挡\])[^\s"',;&}\])>]{4,}/gi, '$1$2[已遮挡]');
 }
 
 /** Remove URL userinfo and credential-like query/fragment values while preserving useful diagnostics. */

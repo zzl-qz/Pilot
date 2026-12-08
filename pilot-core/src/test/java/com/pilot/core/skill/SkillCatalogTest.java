@@ -8,7 +8,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.IntStream;
@@ -240,6 +242,39 @@ class SkillCatalogTest {
         assertEquals("/triage", merged.find("my-triage").orElseThrow().manifest().command());
         assertEquals(null, merged.find("bug-triage").orElseThrow().manifest().command());
         assertTrue(merged.invalid().isEmpty(), "内置技能快捷命令冲突时不应污染 invalid 列表");
+    }
+
+    @Test
+    void loadsAllGeneralistBuiltinSkillsWithCompactDescriptionsAndUniqueCommands() {
+        SkillCatalog builtins = SkillCatalog.scan(List.of(), true);
+        assertTrue(builtins.invalid().isEmpty(), "内置技能不应有解析或校验错误：" + builtins.invalid());
+
+        List<String> expected =
+            List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design", "frontend-craft",
+                "data-analysis", "document-studio", "deep-research", "repo-architect", "interactive-canvas");
+        assertEquals(expected.size(), builtins.list().size(), "应加载全部 11 个内置技能");
+
+        Set<String> commands = new HashSet<>();
+        for (String name : expected) {
+            Skill skill = builtins.find(name).orElseThrow(() -> new AssertionError("缺少内置技能：" + name));
+            SkillManifest manifest = skill.manifest();
+            assertEquals(SkillSource.BUILTIN, manifest.source(), name);
+            assertEquals(name, manifest.name(), name);
+            assertFalse(manifest.description().isBlank(), name + " description 不能为空");
+            assertTrue(manifest.description().length() <= 80,
+                name + " description 超过 80 字（" + manifest.description().length() + "）：" + manifest.description());
+            assertTrue(manifest.command() != null && manifest.command().startsWith("/"), name + " 应声明合法快捷命令");
+            assertTrue(commands.add(manifest.command()), "内置技能快捷命令重复：" + manifest.command());
+            assertFalse(manifest.allowedTools().isEmpty(), name + " 应声明真实 allowed-tools");
+            assertFalse(skill.body().isBlank(), name + " 正文不能为空");
+            assertTrue(skill.body().lines().count() <= 200, name + " 正文应保持高密度精炼");
+        }
+
+        // 核心实战闭环约束抽检，防止内置指南退化为空洞套话
+        assertTrue(builtins.find("frontend-craft").orElseThrow().body().contains("layout=true"));
+        assertTrue(builtins.find("document-studio").orElseThrow().body().contains("render_pdf"));
+        assertTrue(builtins.find("deep-research").orElseThrow().body().contains("提示词注入"));
+        assertTrue(builtins.find("interactive-canvas").orElseThrow().body().contains("prefers-color-scheme"));
     }
 
     @Test

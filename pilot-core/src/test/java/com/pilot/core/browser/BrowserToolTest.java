@@ -218,6 +218,12 @@ class BrowserToolTest {
         assertEquals(1, backend.commands.size());
         tool.execute(Map.of("action", "inspect", "selector", "#title", "expression", "document.body.remove()"));
         assertEquals(Map.of("op", "inspect", "selector", "#title"), backend.commands.getLast());
+        tool.execute(Map.of("action", "inspect", "layout", true));
+        assertEquals(Map.of("op", "inspect", "layout", true), backend.commands.getLast());
+        tool.execute(Map.of("action", "inspect", "layout", false));
+        assertEquals(Map.of("op", "inspect"), backend.commands.getLast());
+        assertTrue(tool.readOnly(Map.of("action", "inspect", "layout", true)));
+        assertFalse(tool.confirm(Map.of("action", "inspect", "layout", true)));
         assertFalse(tool.confirm(Map.of("action", "inspect")));
         assertTrue(tool.confirm(Map.of("action", "evaluate")));
     }

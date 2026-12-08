@@ -786,6 +786,136 @@ class BrowserIntegrationTest {
         assertTrue(run("click", "selector", "#cb1").startsWith("已点击"));
     }
 
+    @Test
+    void auditsLayoutGeometryForCleanDefectiveAndSensitivePages() throws IOException {
+        ObjectMapper mapper = new ObjectMapper();
+
+        // 1) 正常页对照：含刻意单行 ellipsis、固定导航、sr-only、渐变背景卡片、被祖先裁切的装饰块——必须零误报
+        registerHtml("/layout-clean",
+            """
+                <!doctype html><html><head><meta charset="utf-8"><title>Clean Layout</title><style>
+                  * { box-sizing: border-box; }
+                  body { margin: 0; font-family: sans-serif; background: #ffffff; color: #111827; padding-top: 56px; }
+                  header { position: fixed; top: 0; left: 0; right: 0; height: 48px; background: #0f172a; color: #f8fafc;
+                    display: flex; align-items: center; padding: 0 16px; }
+                  main { max-width: 720px; margin: 0 auto; padding: 16px; }
+                  .ellipsis { width: 140px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+                  .clipped-wrap { width: 200px; overflow-x: hidden; }
+                  .clipped-inner { width: 1200px; height: 24px; }
+                  .gradient-card { background-image: linear-gradient(135deg, #0ea5e9, #1e293b); color: #e2e8f0; padding: 12px; }
+                  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+                  .actions { display: flex; gap: 12px; margin-top: 12px; }
+                  .actions button { padding: 8px 16px; background: #1d4ed8; color: #ffffff; border: 0; }
+                </style></head><body>
+                  <header><span>Pilot Console</span></header>
+                  <main>
+                    <h1>系统概览</h1>
+                    <p class="ellipsis">这是一段刻意单行省略展示的长标题文本用于防误报验证</p>
+                    <div class="clipped-wrap"><div class="clipped-inner">被容器裁切</div></div>
+                    <div class="gradient-card">渐变背景上的文字应跳过不确定背景检测</div>
+                    <span class="sr-only">屏幕阅读器辅助说明</span>
+                    <div class="actions"><button id="ok-a">确认</button><button id="ok-b">取消</button></div>
+                  </main>
+                </body></html>
+                """);
+
+        // 2) 404 断链图片与失败 API 桩
+        server.createContext("/missing-banner.png", exchange -> {
+            exchange.getRequestBody().readAllBytes();
+            byte[] body = "not found".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(404, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+
+        // 3) 综合缺陷页：水平溢出 + 文本截断 + 兄弟按钮重叠 + 断链图片 + 零尺寸主容器 + 低对比度 + Console/PageError/404
+        registerHtml("/layout-broken",
+            """
+                <!doctype html><html><head><meta charset="utf-8"><title>Broken Layout</title><style>
+                  body { margin: 0; background: #ffffff; color: #111827; font-family: sans-serif; }
+                  #wide-offender { width: 1600px; height: 32px; background: #e2e8f0; }
+                  #clipped-label { width: 90px; height: 24px; overflow: hidden; white-space: nowrap; }
+                  .overlap-box { position: relative; height: 60px; margin-top: 12px; }
+                  #btn-a { position: absolute; left: 10px; top: 10px; width: 120px; height: 36px; background: #1d4ed8; color: #fff; border: 0; }
+                  #btn-b { position: absolute; left: 40px; top: 14px; width: 120px; height: 36px; background: #dc2626; color: #fff; border: 0; }
+                  #empty-main { height: 0; overflow: hidden; }
+                  #low-contrast-note { color: #d1d5db; background: #ffffff; font-size: 14px; margin-top: 12px; }
+                </style></head><body>
+                  <div id="wide-offender">超宽横幅撑出视口导致水平滚动溢出</div>
+                  <div id="clipped-label">这段隐藏溢出的按钮文案被容器硬截断了</div>
+                  <div class="overlap-box">
+                    <button id="btn-a">主操作按钮</button>
+                    <button id="btn-b">重叠冲突按钮</button>
+                  </div>
+                  <img id="broken-hero" src="/missing-banner.png?token=secret123" alt="缺失头图" width="180" height="90">
+                  <main id="empty-main"><p>零高度主容器</p></main>
+                  <p id="low-contrast-note">浅灰低对比度说明文字</p>
+                  <script>
+                    console.error('layout-audit-console-error');
+                    setTimeout(() => { throw new Error('layout-audit-pageerror'); }, 0);
+                  </script>
+                </body></html>
+                """);
+
+        // 4) 敏感登录页：必须禁止布局探测
+        registerHtml("/login",
+            "<!doctype html><html><head><title>Login</title></head><body><input type='password'></body></html>");
+
+        // 验证正常页（新会话，未加载过带 console.error 的默认页）
+        run("resize", "width", 1024, "height", 768);
+        run("navigate", "url", base + "layout-clean");
+        JsonNode cleanInfo = mapper.readTree(run("inspect", "layout", true));
+        JsonNode cleanAudit = cleanInfo.path("layoutAudit");
+        assertTrue(cleanAudit.path("pass").asBoolean(), "正常页应零误报通过：" + cleanInfo);
+        assertEquals(0, cleanAudit.path("counts").path("overflow").asInt());
+        assertEquals(0, cleanAudit.path("counts").path("clippedText").asInt());
+        assertEquals(0, cleanAudit.path("counts").path("overlap").asInt());
+        assertEquals(0, cleanAudit.path("counts").path("brokenImages").asInt());
+        assertEquals(0, cleanAudit.path("counts").path("zeroContainers").asInt());
+        assertEquals(0, cleanAudit.path("counts").path("lowContrast").asInt());
+        assertTrue(cleanInfo.path("summary").asText().startsWith("pass=true"));
+
+        // 验证不传 layout 时保持历史结构，不附带 layoutAudit
+        JsonNode legacyInfo = mapper.readTree(run("inspect"));
+        assertTrue(legacyInfo.path("layoutAudit").isMissingNode(), "未传 layout=true 不应附带 layoutAudit");
+
+        // 验证综合缺陷页（并先点一次触发 Pilot 控制覆盖层，确认覆盖层不产生误报）
+        run("navigate", "url", base + "layout-broken");
+        run("wait", "ms", 250);
+        run("click", "selector", "#btn-b");
+        JsonNode brokenInfo = mapper.readTree(run("inspect", "layout", true));
+        JsonNode brokenAudit = brokenInfo.path("layoutAudit");
+        JsonNode counts = brokenAudit.path("counts");
+        JsonNode issues = brokenAudit.path("issues");
+        assertFalse(brokenAudit.path("pass").asBoolean(), "缺陷页不应通过：" + brokenInfo);
+        assertTrue(counts.path("overflow").asInt() >= 1, "应检出水平溢出：" + brokenAudit);
+        assertTrue(counts.path("clippedText").asInt() >= 1, "应检出文本截断：" + brokenAudit);
+        assertTrue(counts.path("overlap").asInt() >= 1, "应检出按钮重叠：" + brokenAudit);
+        assertTrue(counts.path("brokenImages").asInt() >= 1, "应检出断链图片：" + brokenAudit);
+        assertTrue(counts.path("zeroContainers").asInt() >= 1, "应检出零尺寸主容器：" + brokenAudit);
+        assertTrue(counts.path("lowContrast").asInt() >= 1, "应检出低对比度文本：" + brokenAudit);
+        assertTrue(counts.path("consoleErrors").asInt() >= 1, "应汇总 console.error：" + brokenAudit);
+        assertTrue(counts.path("pageErrors").asInt() >= 1, "应汇总 pageerror：" + brokenAudit);
+        assertTrue(counts.path("failedRequests").asInt() >= 1, "应汇总失败网络请求：" + brokenAudit);
+
+        String auditJson = brokenAudit.toString();
+        assertTrue(auditJson.contains("#wide-offender"), auditJson);
+        assertTrue(auditJson.contains("#clipped-label"), auditJson);
+        assertTrue(auditJson.contains("#broken-hero"), auditJson);
+        assertTrue(auditJson.contains("#empty-main"), auditJson);
+        assertTrue(auditJson.contains("#low-contrast-note"), auditJson);
+        assertFalse(auditJson.contains("secret123"), "断链图片 URL 中的敏感 query 参数必须脱敏：" + auditJson);
+        assertFalse(auditJson.contains("pilot-agent-overlay") || auditJson.contains("停止控制"),
+            "Pilot 控制覆盖层不得污染审计结果：" + auditJson);
+        assertTrue(issues.path("runtime").path("pageErrors").toString().contains("layout-audit-pageerror"), auditJson);
+
+        // 验证敏感登录页拦截布局探测
+        run("navigate", "url", base + "login");
+        String blocked = run("inspect", "layout", true);
+        assertTrue(blocked.contains("已隐藏布局和元素信息"), "敏感页必须拦截布局审计：" + blocked);
+        assertFalse(blocked.contains("layoutAudit"), "敏感页不得返回布局审计 JSON：" + blocked);
+    }
+
     private void registerHtml(String path, String html) {
         server.createContext(path, exchange -> {
             exchange.getRequestBody().readAllBytes();

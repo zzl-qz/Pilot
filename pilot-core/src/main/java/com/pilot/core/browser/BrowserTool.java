@@ -185,6 +185,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("files", Map.of("type", "array", "items", Map.of("type", "string"), "description",
             "upload 的文件，工作区内的相对路径；ref 指向 <input type=file>"));
         properties.put("fullPage", ToolSchemas.bool("screenshot 是否截取整页，默认只截可视区域"));
+        properties.put("layout",
+            ToolSchemas.bool("inspect 是否执行 DOM 几何布局审计（水平溢出、文本截断、元素重叠、断链图片、零尺寸主容器、低对比度及控制台/网络错误摘要）；默认 false"));
         properties.put("width", Map.of("type", "integer", "minimum", 280, "maximum", 1920, "description",
             "resize 的视口宽度（CSS 像素），如桌面 1440、平板 768、手机 390"));
         properties.put("height",

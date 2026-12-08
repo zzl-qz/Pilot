@@ -3,3 +3,9 @@ bug-triage
 refactor-check
 security-audit
 test-design
+frontend-craft
+data-analysis
+document-studio
+deep-research
+repo-architect
+interactive-canvas

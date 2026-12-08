@@ -109,8 +109,13 @@ public final class BrowserCommand {
                 }
                 yield null;
             }
-            case "screenshot", "inspect" -> {
+            case "screenshot" -> {
                 copyFlag(args, command, "fullPage");
+                yield null;
+            }
+            case "inspect" -> {
+                copyFlag(args, command, "fullPage");
+                copyFlag(args, command, "layout");
                 yield null;
             }
             case "console", "network" -> {

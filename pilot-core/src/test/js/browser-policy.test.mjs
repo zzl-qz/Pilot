@@ -98,6 +98,12 @@ test('浏览器诊断会遮挡认证凭据、令牌和敏感 URL 参数', () => 
   const url = sanitizeDiagnosticUrl('https://user:pass@example.test/api?ok=1&access_token=secret#state=private');
   assert.match(url, /ok=1/);
   assert.doesNotMatch(url, /user|pass|secret|private/);
+  const jsonPayload = JSON.stringify({ src: 'http://127.0.0.1/img.png?token=secret123', rect: [0, 0, 10, 10] });
+  const once = sanitizeDiagnosticText(jsonPayload);
+  const parsed = JSON.parse(once);
+  assert.equal(parsed.src, 'http://127.0.0.1/img.png?token=[已遮挡]');
+  assert.deepEqual(parsed.rect, [0, 0, 10, 10]);
+  assert.equal(sanitizeDiagnosticText(once), once);
 });
 
 test('脱敏不会误伤普通筛选参数', () => {
