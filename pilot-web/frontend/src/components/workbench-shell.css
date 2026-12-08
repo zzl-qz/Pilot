@@ -1,24 +1,500 @@
-html[data-theme] .topbar .workbench-control,
-html[data-theme] .topbar .workbench-agents {
+/*
+ * Pilot Workbench Shell Stylesheet (Wave 4 · Style 1: Antigravity / Linear)
+ * Covers: Shell Chrome, Topbar (44px), NavigationRail (52px), RunStatus,
+ * NoticeBanner, BackgroundAttentionBar, Scrim, Gutters, WorkspaceDialog,
+ * Multi-Platform Desktop Titlebar Safe Areas, and Responsive Breakpoints.
+ *
+ * Rules: 100% semantic tokens from src/styles/tokens.css; zero hardcoded colors,
+ * zero backdrop-filter blur, zero < 11px typography, zero decorative gradients.
+ */
+
+/* === 1. Workbench Chrome & Frame === */
+html[data-theme] body .app {
+  background: var(--surface-sidebar);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .app > .main {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  background: var(--surface-canvas);
+}
+
+/* === 2. Topbar (locked --toolbar-h: 44px) === */
+html[data-theme] body .app > .topbar {
+  height: var(--toolbar-h);
+  min-height: var(--toolbar-h);
+  padding: 0 var(--space-3) 0 0;
+  gap: var(--space-2);
+  border-bottom: 0;
+  background: var(--surface-sidebar);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading {
+  width: calc(var(--navigation-w) + var(--sidebar-w));
+  background: var(--surface-sidebar);
+  border-right: 1px solid transparent;
+}
+
+html[data-theme] body .app.sidebar-collapsed > .topbar > .topbar-leading,
+html[data-theme] body .app.review-expanded > .topbar > .topbar-leading {
+  width: auto;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  background: transparent;
+  border-right: 0;
+}
+
+html[data-theme] body .app > .topbar .shell-brand {
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .app > .topbar .shell-brand strong {
+  font-size: var(--text-base);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+html[data-theme] body .app > .topbar .crumbs {
+  min-width: 0;
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow: hidden;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .app > .topbar .crumb-sep {
+  color: var(--border-strong);
+  user-select: none;
+}
+
+html[data-theme] body .app > .topbar .crumb-title {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 600;
+  letter-spacing: -0.012em;
+  line-height: 1.35;
+}
+
+html[data-theme] body .app > .topbar .workbench-control,
+html[data-theme] body .app > .topbar .workbench-agents {
   flex: none;
 }
 
-html[data-theme] .topbar .crumb-root.workbench-control {
+html[data-theme] body .app > .topbar .crumb-root.workbench-control {
   flex: 0 1 auto;
   min-width: 0;
+  max-width: 196px;
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  padding-inline: var(--space-2);
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  font-weight: 500;
 }
 
+html[data-theme] body .app > .topbar .crumb-root.workbench-control:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .app > .topbar .topbar-right {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+html[data-theme] body .app > .topbar .topbar-spotlight.pilot-btn {
+  flex: none;
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+html[data-theme] body .app > .topbar .topbar-spotlight.pilot-btn:hover {
+  border-color: var(--border-default);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme="dark"] body .app > .topbar .topbar-spotlight.pilot-btn {
+  background: var(--surface-subtle);
+}
+
+html[data-theme="dark"] body .app > .topbar .topbar-spotlight.pilot-btn:hover {
+  background: var(--surface-elevated);
+}
+
+html[data-theme] body .app > .topbar .topbar-spotlight .ui-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .app > .topbar .topbar-spotlight .topbar-spotlight-kbd {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+}
+
+html[data-theme] body .app > .topbar .topbar-spotlight kbd {
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface-hover);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+
+html[data-theme] body .app > .topbar .workbench-agents.pilot-btn {
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+html[data-theme] body .app > .topbar .workbench-review.pilot-btn {
+  position: relative;
+  height: var(--control-sm);
+  min-height: var(--control-sm);
+  padding-inline: var(--space-2);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] body .app > .topbar .workbench-review .review-count-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  margin-left: 0;
+  border-radius: var(--radius-full);
+  background: var(--accent-surface);
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* === 3. RunStatus (StatusPill with opaque AA semantic surfaces + reduced-motion guard) === */
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill {
+  --state-ink: var(--status-ok-ink);
+  --pill-ink: var(--status-ok-ink);
+  --pill-bg: color-mix(in srgb, var(--status-ok-ink) 8%, var(--surface-canvas));
+  --pill-border: var(--status-ok-border);
+
+  flex: none;
+  height: 26px;
+  min-height: 26px;
+  gap: 6px;
+  padding: 0 10px;
+  border: 1px solid var(--pill-border);
+  border-radius: var(--radius-full);
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="ready"] {
+  --state-ink: var(--status-ok-ink);
+  --pill-ink: var(--status-ok-ink);
+  --pill-bg: color-mix(in srgb, var(--status-ok-ink) 8%, var(--surface-canvas));
+  --pill-border: var(--status-ok-border);
+}
+
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="running"] {
+  --state-ink: var(--accent-primary);
+  --pill-ink: var(--accent-primary);
+  --pill-bg: color-mix(in srgb, var(--accent-primary) 9%, var(--surface-canvas));
+  --pill-border: var(--accent-border);
+}
+
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="attention"] {
+  --state-ink: var(--status-warn-ink);
+  --pill-ink: var(--status-warn-ink);
+  --pill-bg: color-mix(in srgb, var(--status-warn-ink) 8%, var(--surface-canvas));
+  --pill-border: var(--status-warn-border);
+}
+
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="error"] {
+  --state-ink: var(--status-danger-ink);
+  --pill-ink: var(--status-danger-ink);
+  --pill-bg: color-mix(in srgb, var(--status-danger-ink) 8%, var(--surface-canvas));
+  --pill-border: var(--status-danger-border);
+}
+
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="paused"] {
+  --state-ink: var(--ink-tertiary);
+  --pill-ink: var(--ink-tertiary);
+  --pill-bg: var(--surface-subtle);
+  --pill-border: var(--border-default);
+}
+
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill::before {
+  content: '';
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+  animation: none;
+}
+
+html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="running"]::before {
+  width: 9px;
+  height: 9px;
+  background: transparent;
+  border: 1.5px solid currentColor;
+  border-right-color: transparent;
+  animation: status-spin 1s linear infinite;
+}
+
+html[data-theme] body .app > .topbar .run-state .pilot-status-pill__label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+html[data-theme] body .app > .topbar .run-state .run-state-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-theme] body .app > .topbar .run-state .run-state-time {
+  padding-left: 6px;
+  border-left: 1px solid color-mix(in srgb, currentColor 24%, transparent);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] body .app > .topbar .run-state.pilot-status-pill::before,
+  html[data-theme] body .app > .topbar .run-state.pilot-status-pill[data-tone="running"]::before {
+    animation: none;
+  }
+}
+
+/* === 4. NavigationRail (locked --navigation-w: 52px) === */
+html[data-theme] body .app > .navigation-rail {
+  width: var(--navigation-w);
+  padding: var(--space-2) 6px;
+  background: var(--surface-sidebar);
+  border-right: 1px solid var(--border-subtle);
+}
+
+html[data-theme] body .app.sidebar-open:not(.review-expanded) > .navigation-rail {
+  border-right-color: transparent;
+}
+
+html[data-theme] body .navigation-rail .rail-button,
+html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn {
+  position: relative;
+  width: 34px;
+  min-width: 34px;
+  height: 34px;
+  min-height: 34px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--ink-tertiary);
+  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .navigation-rail .rail-button:hover,
+html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .navigation-rail .rail-button.is-active,
+html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn.is-active,
+html[data-theme] body .navigation-rail .navigation-rail-more[open] > summary.rail-button {
+  background: var(--surface-active);
+  color: var(--ink-primary);
+  border-color: transparent;
+}
+
+html[data-theme] body .navigation-rail .rail-button.is-active::after {
+  display: none;
+}
+
+html[data-theme] body .navigation-rail .rail-button .ui-icon {
+  width: 17px;
+  height: 17px;
+}
+
+html[data-theme] body .navigation-rail .rail-unread {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  min-width: 15px;
+  padding: 0 4px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+  color: var(--accent-ink);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 15px;
+  box-shadow: 0 0 0 1.5px var(--surface-sidebar);
+}
+
+html[data-theme] body .navigation-rail .rail-tooltip {
+  border: 1px solid var(--border-tooltip);
+  border-radius: var(--radius-sm);
+  background: var(--surface-tooltip);
+  color: var(--ink-tooltip);
+  font-size: var(--text-sm);
+  box-shadow: var(--shadow-tooltip);
+}
+
+html[data-theme] body .navigation-more-menu {
+  padding: var(--space-1);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-popover);
+  box-shadow: var(--shadow-pop);
+}
+
+html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn {
+  width: 100%;
+  height: auto;
+  min-height: 34px;
+  padding: 6px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  justify-content: flex-start;
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  font-weight: 450;
+}
+
+html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn > span {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+
+html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn:hover,
+html[data-theme] body .navigation-more-menu .navigation-more-item.pilot-btn:focus-visible {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .navigation-more-menu .navigation-more-item .ui-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .navigation-more-menu #mobile-connect.pilot-btn {
+  min-height: var(--control-touch);
+}
+
+/* === 5. Scrim & Split Gutters === */
+html[data-theme] body .app > .sidebar-scrim.pilot-btn {
+  display: none;
+}
+
+html[data-theme] body .app .gutter:hover::after,
+html[data-theme] body .app .gutter.is-dragging::after,
+html[data-theme] body .app .gutter:active::after {
+  background: var(--accent-border);
+}
+
+/* === 6. Shell Feedback Banners (Notice & Background Attention) === */
+html[data-theme] body .app .notice {
+  margin: var(--space-2) var(--space-4) 0;
+  padding: 6px var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  box-shadow: none;
+}
+
+html[data-theme] body .app .notice .notice-action.pilot-btn {
+  color: var(--accent-primary);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] body .app .notice .notice-close.pilot-icon-btn {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .app .notice .notice-close.pilot-icon-btn:hover {
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .app .bg-attention-bar {
+  padding: var(--space-2) var(--space-4);
+  border-bottom: 1px solid var(--status-info-border);
+  background: var(--status-info-bg);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] body .app .bg-attention-bar.is-high-risk {
+  border-bottom-color: var(--status-danger-border);
+  background: var(--status-danger-bg);
+}
+
+html[data-theme] body .app .bg-attention-bar .bg-attention-tag.pilot-status-pill {
+  padding: 0 var(--space-2);
+  min-height: 20px;
+}
+
+html[data-theme] body .app .bg-attention-title {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme] body .app .bg-attention-summary {
+  color: var(--ink-secondary);
+}
+
+/* === 7. Workspace Dialog & Deferred Placeholders === */
 .workbench-workspace-dialog {
-  color: var(--color-text-primary);
-  background: var(--color-background-surface);
+  color: var(--ink-primary);
+  background: var(--surface-canvas);
 }
 
 .workbench-workspace-heading {
   display: flex;
   justify-content: space-between;
   align-items: flex-start;
-  gap: 12px;
-  margin-bottom: 18px;
+  gap: var(--space-3);
+  margin-bottom: var(--space-4);
 }
 
 .workbench-workspace-heading h2,
@@ -27,19 +503,19 @@ html[data-theme] .topbar .crumb-root.workbench-control {
   font-weight: 600;
 }
 
-.workbench-workspace-heading h2 { font-size: 20px; }
-.workbench-workspace-section h3 { font-size: 15px; }
+.workbench-workspace-heading h2 { font-size: var(--text-xl); }
+.workbench-workspace-section h3 { font-size: var(--text-base); }
 .workbench-workspace-heading p,
 .workbench-workspace-section p {
   margin: 6px 0 0;
-  color: var(--color-text-secondary);
+  color: var(--ink-tertiary);
   overflow-wrap: anywhere;
 }
 
 .workbench-workspace-folders {
   display: grid;
-  gap: 4px;
-  margin-bottom: 8px;
+  gap: var(--space-1);
+  margin-bottom: var(--space-2);
 }
 
 .workbench-workspace-folder {
@@ -49,23 +525,23 @@ html[data-theme] .topbar .crumb-root.workbench-control {
 
 .workbench-workspace-section {
   display: grid;
-  gap: 12px;
-  margin-top: 20px;
-  padding-top: 16px;
-  border-top: 1px solid var(--color-border);
+  gap: var(--space-3);
+  margin-top: var(--space-5);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--border-subtle);
 }
 
 .workbench-worktree-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: end;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .workbench-worktree-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .workbench-worktree-options {
@@ -76,66 +552,195 @@ html[data-theme] .topbar .crumb-root.workbench-control {
 .workbench-worktree-option {
   display: flex;
   align-items: center;
-  gap: 8px;
-  font-size: 13px;
+  gap: var(--space-2);
+  font-size: var(--text-md);
   cursor: pointer;
 }
 
 .workbench-worktree-list {
   display: grid;
-  gap: 8px;
-  padding-top: 8px;
-  border-top: 1px dashed var(--color-border);
-  font-size: 13px;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px dashed var(--border-default);
+  font-size: var(--text-md);
 }
 
 .workbench-worktree-list-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 8px;
+  gap: var(--space-2);
 }
 
 .workbench-worktree-list ul {
   margin: 0;
-  padding-left: 16px;
+  padding-left: var(--space-4);
   display: grid;
-  gap: 4px;
+  gap: var(--space-1);
 }
 
 .workbench-deferred-dialog p,
 .workbench-inspector-placeholder p {
-  margin: 0 0 12px;
+  margin: 0 0 var(--space-3);
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
 }
 
 .workbench-inspector-placeholder {
   display: block;
-  padding: 16px;
+  padding: var(--space-4);
+}
+
+/* === 8. Responsive Breakpoints (960px Tablet/Drawer & 600px/390px Mobile) === */
+@media (max-width: 960px) {
+  html[data-theme] body .app > .topbar {
+    padding-inline: var(--space-2);
+    gap: var(--space-2);
+    background: var(--surface-sidebar);
+  }
+
+  html[data-theme] body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading,
+  html[data-theme] body .app.sidebar-collapsed > .topbar > .topbar-leading,
+  html[data-theme] body .app.review-expanded > .topbar > .topbar-leading,
+  html[data-theme] body .app > .topbar > .topbar-leading {
+    width: auto;
+    padding: 0;
+    background: transparent;
+    border-right: 0;
+    gap: 6px;
+  }
+
+  html[data-theme] body .app > .main {
+    margin: 0;
+    border: 0;
+    border-top: 1px solid var(--border-subtle);
+    border-radius: 0;
+  }
+
+  html[data-theme] body .app > .navigation-rail {
+    background: var(--surface-sidebar);
+    border-right: 1px solid var(--border-subtle);
+  }
+
+  html[data-theme] body .navigation-rail .rail-button,
+  html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn {
+    width: 40px;
+    min-width: 40px;
+    height: var(--control-touch);
+    min-height: var(--control-touch);
+  }
+
+  html[data-theme] body .app > .sidebar-scrim.pilot-btn {
+    display: block;
+    position: fixed;
+    inset: var(--toolbar-h) 0 0 0;
+    z-index: 34;
+    width: auto;
+    height: auto;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: var(--surface-scrim);
+  }
+
+  html[data-theme] body .app > .sidebar-scrim.pilot-btn:hover {
+    background: var(--surface-scrim);
+  }
+
+  html[data-theme] body .app.inspector-preview .activity.inspector {
+    box-shadow: var(--shadow-modal);
+  }
+
+  html[data-theme] body .app > .topbar .workbench-review .review-count-badge {
+    position: absolute;
+    top: -3px;
+    right: -3px;
+    min-width: 15px;
+    height: 15px;
+    padding: 0 3px;
+    margin-left: 0;
+    background: var(--accent-primary);
+    color: var(--accent-ink);
+  }
+}
+
+@media (max-width: 840px) {
+  html[data-theme] body .app > .topbar .topbar-spotlight.pilot-btn {
+    display: none;
+  }
 }
 
 @media (max-width: 600px) {
-  html[data-theme] .app > .topbar { padding-inline: 8px; gap: 4px; }
-  html[data-theme] .app > .topbar .crumb-root.workbench-control { display: inline-flex; }
-  html[data-theme] .app > .topbar .crumbs { gap: 4px; }
-  html[data-theme] .topbar .workbench-control { min-width: 44px; min-height: 44px; }
-  html[data-theme] .topbar .workbench-agents { max-width: 75px; }
-  .workbench-workspace-dialog button { min-height: 44px; }
-  .workbench-workspace-heading button { min-width: 44px; }
+  html[data-theme] body .app > .topbar {
+    padding-inline: var(--space-2);
+    gap: var(--space-1);
+  }
+
+  html[data-theme] body .app > .topbar .crumb-root.workbench-control {
+    display: inline-flex;
+    padding-inline: 0;
+  }
+
+  html[data-theme] body .app > .topbar .crumbs {
+    gap: var(--space-1);
+  }
+
+  html[data-theme] body .app > .topbar .workbench-control,
+  html[data-theme] body .app > .topbar .workbench-control.pilot-icon-btn,
+  html[data-theme] body .app > .topbar .workbench-control.pilot-btn {
+    min-width: var(--control-touch);
+    min-height: var(--control-touch);
+    width: auto;
+    height: auto;
+  }
+
+  html[data-theme] body .app > .topbar .workbench-agents {
+    max-width: 75px;
+  }
+
+  html[data-theme] body .app > .topbar .run-state.pilot-status-pill {
+    max-width: 116px;
+    padding: 0 var(--space-2);
+  }
+
+  html[data-theme] body .app > .topbar .workbench-review .review-count-badge {
+    top: 2px;
+    right: 2px;
+  }
+
+  .workbench-workspace-dialog button { min-height: var(--control-touch); }
+  .workbench-workspace-heading button { min-width: var(--control-touch); }
   .workbench-worktree-form { grid-template-columns: 1fr; align-items: stretch; }
 }
 
-/* 桌面端一体式标题栏：macOS 预留左侧交通灯安全区，Windows 预留右侧原生窗口按钮安全区 */
+/* === 9. Desktop Integrated Titlebar Safe Areas (macOS / Windows / Linux native) === */
 html[data-desktop-chrome] .app > .topbar {
   -webkit-app-region: drag;
   user-select: none;
 }
-html[data-desktop-chrome] .app > .topbar :is(button, a, input, select, [role="button"], .workbench-control, .topbar-spotlight, .run-state) {
+
+html[data-desktop-chrome] .app > .topbar :is(button, a, input, select, [role="button"], .pilot-btn, .workbench-control, .topbar-spotlight, .run-state) {
   -webkit-app-region: no-drag;
 }
-html[data-desktop-chrome="darwin"] .app > .topbar .topbar-leading {
+
+html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app > .topbar > .topbar-leading,
+html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading,
+html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-collapsed > .topbar > .topbar-leading,
+html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.review-expanded > .topbar > .topbar-leading {
   padding-left: 78px;
 }
-html[data-desktop-chrome="win32"] .app > .topbar .topbar-right,
-html[data-desktop-chrome="win32"] .app > .topbar .topbar-trailing {
+
+@media (max-width: 960px) {
+  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app > .topbar > .topbar-leading,
+  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading,
+  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-collapsed > .topbar > .topbar-leading,
+  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.review-expanded > .topbar > .topbar-leading {
+    padding-left: 70px;
+  }
+}
+
+html[data-desktop-chrome="win32"]:is([data-theme], :root) body .app > .topbar .topbar-right,
+html[data-desktop-chrome="win32"]:is([data-theme], :root) body .app > .topbar .topbar-trailing {
   padding-right: 140px;
 }

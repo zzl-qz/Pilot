@@ -1,0 +1,134 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const componentsDir = join(root, 'src', 'components');
+const shellDir = join(componentsDir, 'shell');
+
+async function readText(relPath) {
+  return readFile(join(root, relPath), 'utf8');
+}
+
+async function listShellTsFiles() {
+  const entries = await readdir(shellDir);
+  return entries.filter((name) => /\.(ts|tsx)$/.test(name)).map((name) => `src/components/shell/${name}`);
+}
+
+test('Shell/Topbar/Sidebar/NavigationRail 领地内清零全部裸 <button>', async () => {
+  const files = [
+    'src/components/App.tsx',
+    'src/components/Sidebar.tsx',
+    'src/components/NavigationRail.tsx',
+    ...(await listShellTsFiles())
+  ];
+  for (const file of files) {
+    const content = await readText(file);
+    assert.equal(
+      /<button\b/i.test(content),
+      false,
+      `${file} 不允许存在裸 <button>，应统一迁移到 src/components/ui/ 原语`
+    );
+  }
+});
+
+test('workbench-shell.css 与 sidebar.css 严格遵守 Style 1 语义 Token 护栏', async () => {
+  for (const file of ['src/components/workbench-shell.css', 'src/components/sidebar.css']) {
+    const raw = await readText(file);
+    const css = raw.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(
+      /#[0-9a-f]{3,8}\b/i.test(css),
+      false,
+      `${file} 不允许硬编码 hex 色值`
+    );
+    assert.equal(
+      /\b(?:rgb|rgba|hsl|hsla)\s*\(/i.test(css),
+      false,
+      `${file} 不允许硬编码 rgb/rgba/hsl 色值`
+    );
+    assert.equal(
+      /backdrop-filter\s*:\s*[^;]*blur\s*\(/i.test(css),
+      false,
+      `${file} 不允许使用 backdrop-filter: blur`
+    );
+    assert.equal(
+      /\b(?:linear|radial|conic)-gradient\s*\(/i.test(css),
+      false,
+      `${file} 不允许使用装饰性渐变`
+    );
+    const fontSizes = [...css.matchAll(/font-size\s*:\s*([0-9.]+)px/gi)].map((m) => Number(m[1]));
+    for (const size of fontSizes) {
+      assert.ok(size >= 11, `${file} 出现小于 11px 的字号：${size}px`);
+    }
+  }
+});
+
+test('CSS 导入顺序与独立样式装配契约', async () => {
+  const app = await readText('src/components/App.tsx');
+  const harnessIdx = app.indexOf("import '../harness.css'");
+  const shellCssIdx = app.indexOf("import './workbench-shell.css'");
+  assert.ok(harnessIdx >= 0 && shellCssIdx > harnessIdx, 'workbench-shell.css 必须在 ../harness.css 之后导入以压制浅色冷灰覆写');
+
+  const sidebar = await readText('src/components/Sidebar.tsx');
+  assert.ok(sidebar.includes("import './sidebar.css'"), 'Sidebar.tsx 必须直接导入 ./sidebar.css');
+});
+
+test('关键 DOM ID、ARIA、桌面安全区与原语防坑契约', async () => {
+  const app = await readText('src/components/App.tsx');
+  assert.match(app, /sidebar:\s*248/, 'App.tsx 侧栏默认宽度应与 tokens.css --sidebar-w (248px) 一致');
+  assert.match(app, /activity:\s*356/, 'App.tsx 审阅栏默认宽度应与 tokens.css --activity-w (356px) 一致');
+  assert.match(app, /className="sidebar-scrim"/, 'App.tsx 必须保留 .sidebar-scrim 抽屉关闭按钮');
+  assert.match(app, /label="关闭导航"/, 'sidebar-scrim 必须保留 label="关闭导航"');
+  assert.match(app, /id="gutter-left"/, 'App.tsx 必须保留 #gutter-left');
+  assert.match(app, /id="gutter-right"/, 'App.tsx 必须保留 #gutter-right');
+
+  const topbar = await readText('src/components/shell/WorkbenchTopbar.tsx');
+  for (const id of ['sidebar-toggle', 'workspace-name', 'crumb-title', 'topbar-spotlight', 'refresh-workbench', 'toggle-activity']) {
+    assert.ok(topbar.includes(`id="${id}"`), `WorkbenchTopbar 必须保留 #${id}`);
+  }
+
+  const runStatus = await readText('src/components/shell/RunStatus.tsx');
+  assert.ok(runStatus.includes('StatusPill'), 'RunStatus 应复用 StatusPill 原语');
+  assert.ok(runStatus.includes('id="run-state"'), 'RunStatus 必须保留 #run-state');
+  assert.ok(runStatus.includes('data-tone={tone}'), 'RunStatus 必须保留 5 态 data-tone 契约');
+  assert.ok(runStatus.includes('className="run-state-label"'), 'RunStatus 必须保留 .run-state-label');
+  assert.equal(/\bdot\b|\bpulse\b/.test(runStatus), false, 'RunStatus 不应叠加 StatusPill dot/pulse 与 ::before 双点冲突');
+
+  const nav = await readText('src/components/NavigationRail.tsx');
+  assert.ok(nav.includes('<summary'), 'NavigationRail 必须保留 <summary> 披露语义契约');
+  assert.ok(nav.includes('aria-label="更多功能"'), 'NavigationRail 必须保留 aria-label="更多功能"');
+  assert.ok(nav.includes('aria-controls="navigation-more-menu"'), 'NavigationRail 必须保留 aria-controls="navigation-more-menu"');
+  assert.ok(nav.includes('id="mobile-connect"'), 'NavigationRail 必须保留 #mobile-connect');
+
+  const sidebar = await readText('src/components/Sidebar.tsx');
+  assert.ok(sidebar.includes('aria-current={isActive ? \'page\' : undefined}'), 'SessionRow 必须使用 aria-current="page"');
+  assert.ok(sidebar.includes('id="session-empty"'), 'Sidebar 必须保留 #session-empty');
+  assert.ok(sidebar.includes('id="workspace-chip"'), 'Sidebar 必须保留 #workspace-chip');
+
+  const shellCss = await readText('src/components/workbench-shell.css');
+  assert.ok(shellCss.includes('data-desktop-chrome="darwin"'), 'workbench-shell.css 必须保留 macOS 交通灯安全区');
+  assert.ok(
+    shellCss.includes('data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-collapsed')
+    && shellCss.includes('data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.review-expanded')
+    && /@media \(max-width: 960px\)[\s\S]*data-desktop-chrome="darwin"[\s\S]*padding-left:\s*70px/.test(shellCss),
+    'macOS 交通灯安全区必须覆盖侧栏折叠、审阅展开与 <= 960px 窄屏状态'
+  );
+  assert.ok(shellCss.includes('data-desktop-chrome="win32"'), 'workbench-shell.css 必须保留 Windows 原生标题栏按钮安全区');
+  assert.ok(shellCss.includes('prefers-reduced-motion: reduce'), 'workbench-shell.css 必须保留 reduced-motion 守卫');
+});
+
+test('60fps 标量 selector 订阅纪律守卫', async () => {
+  const app = await readText('src/components/App.tsx');
+  assert.equal(/useStore\(\(state\)\s*=>\s*state\.running\)/.test(app), false, 'App.tsx 不应直接订阅 state.running');
+  assert.equal(/useStore\(\(state\)\s*=>\s*state\.ui\.notice\)/.test(app), false, 'App.tsx 不应直接订阅 state.ui.notice');
+  assert.equal(/useStore\(\(state\)\s*=>\s*state\.sessionTitle\)/.test(app), false, 'App.tsx 不应直接订阅 state.sessionTitle');
+
+  const runStatus = await readText('src/components/shell/RunStatus.tsx');
+  assert.equal(/useStore\([^)]*lastEventAt/.test(runStatus), false, 'RunStatus 绝不能订阅 60fps 刷新的 lastEventAt');
+
+  const sidebar = await readText('src/components/Sidebar.tsx');
+  assert.equal(/useStore\(\(state\)\s*=>\s*state\.ui\.connection\)/.test(sidebar), false, 'Sidebar 应拆分 connection.status 与 connection.text 标量订阅');
+  assert.ok(sidebar.includes('memo(function SessionRow({ session, isActive'), 'SessionRow 应接收标量 isActive 以保证 React.memo 有效隔离重渲染');
+});

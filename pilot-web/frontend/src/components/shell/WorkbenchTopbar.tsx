@@ -1,0 +1,148 @@
+import { Kbd } from '@astryxdesign/core/Kbd';
+import { useStore } from '../../store.js';
+import { shortcut } from '../../lib/interaction.js';
+import { Icon } from '../Icon.jsx';
+import { ActionButton } from '../ui/ActionButton.js';
+import { IconActionButton } from '../ui/IconActionButton.js';
+import { RunStatus } from './RunStatus.js';
+
+interface WorkbenchTopbarProps {
+  narrowViewport: boolean;
+  viewportWidth: number;
+  workspaceOpen: boolean;
+  onOpenWorkspace: () => void;
+}
+
+const REVIEW_PANE_ICON = (
+  <svg viewBox="0 0 16 16" aria-hidden="true">
+    <path d="M2.5 3.5h11v9h-11zM9.5 3.5v9" stroke="currentColor" strokeWidth="1.4" fill="none" strokeLinejoin="round" />
+  </svg>
+);
+
+/** 工作台顶部 44px 工具栏：严格标量 selector 订阅，三平台无边框安全区由 CSS 驱动。 */
+export function WorkbenchTopbar({
+  narrowViewport,
+  viewportWidth,
+  workspaceOpen,
+  onOpenWorkspace
+}: WorkbenchTopbarProps) {
+  const sidebarOpen = useStore((state) => state.ui.sidebarOpen);
+  const agentsDockOpen = useStore((state) => state.ui.agentsDockOpen);
+  const sessionTitle = useStore((state) => state.sessionTitle);
+  const workspace = useStore((state) => state.workspace);
+  const agentCount = useStore((state) => Object.keys(state.agents || {}).length);
+  const refreshing = useStore((state) => state.ui.refreshing);
+  const syncError = useStore((state) => state.ui.syncError);
+  const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
+  const changeCount = useStore((state) => state.changeReport?.files?.length || 0);
+
+  const workspaceShort = workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : '选择工作区';
+  const reviewBadge = changeCount > 0 ? (
+    <span className="review-count-badge tabular-nums" aria-label={`${changeCount} 个文件改动`}>
+      {changeCount > 99 ? '99+' : changeCount}
+    </span>
+  ) : null;
+
+  return (
+    <header className="topbar">
+      <div className="topbar-leading">
+        <div className="shell-brand">
+          <img className="logo" src="/favicon.svg" alt="" aria-hidden="true" />
+          <strong>Pilot</strong>
+        </div>
+        <IconActionButton
+          id="sidebar-toggle"
+          className="workbench-control sidebar-toggle-btn"
+          variant="ghost"
+          size="sm"
+          label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
+          icon={<Icon name="sidebar" />}
+          tooltip={`${sidebarOpen ? '收起侧栏' : '展开侧栏'} (${shortcut('B')})`}
+          aria-expanded={sidebarOpen}
+          aria-controls="sidebar"
+          onClick={() => useStore.getState().setUi((ui) => ({ sidebarOpen: !ui.sidebarOpen }))}
+        />
+      </div>
+
+      <div className="crumbs">
+        <ActionButton
+          id="workspace-name"
+          className="crumb-root workbench-control"
+          variant="ghost"
+          size="sm"
+          label={workspace ? `切换工作区：${workspaceShort}` : '选择工作区'}
+          icon={<Icon name="folder" />}
+          isIconOnly={viewportWidth <= 600}
+          tooltip={workspace || '选择工作区'}
+          aria-haspopup="dialog"
+          aria-expanded={workspaceOpen}
+          onClick={onOpenWorkspace}
+        >
+          {workspaceShort}
+        </ActionButton>
+        <span className="crumb-sep" aria-hidden="true">/</span>
+        <h1 id="crumb-title" className="crumb-title" title={sessionTitle}>{sessionTitle || '新任务'}</h1>
+      </div>
+
+      <div className="topbar-right">
+        {agentCount > 0 && (
+          <ActionButton
+            id="agents-chip"
+            className="workbench-agents tabular-nums"
+            variant="subtle"
+            size="sm"
+            label={`子智能体 · ${agentCount}`}
+            tooltip="查看本对话的子智能体"
+            aria-expanded={agentsDockOpen}
+            aria-controls="agents-dock"
+            onClick={() => useStore.getState().setUi({ agentsDockOpen: !useStore.getState().ui.agentsDockOpen })}
+          />
+        )}
+        <ActionButton
+          id="topbar-spotlight"
+          className="topbar-spotlight"
+          variant="subtle"
+          size="sm"
+          label="打开命令面板"
+          title={`搜索会话与快捷命令 (${shortcut('K')})`}
+          icon={<Icon name="search" />}
+          endContent={<Kbd keys="mod+k" className="topbar-spotlight-kbd" />}
+          onClick={() => useStore.getState().setUi({ paletteOpen: true })}
+        >
+          命令
+        </ActionButton>
+        <IconActionButton
+          id="refresh-workbench"
+          className="workbench-control"
+          variant="ghost"
+          size="sm"
+          label="刷新工作台数据"
+          icon={<Icon name="refresh" />}
+          aria-busy={Boolean(refreshing)}
+          isDisabled={Boolean(refreshing)}
+          tooltip={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
+          onClick={() => useStore.getState().refreshWorkbench()}
+        />
+        <RunStatus />
+        <ActionButton
+          id="toggle-activity"
+          className={`workbench-control workbench-review${changeCount > 0 ? ' has-changes' : ''}`}
+          variant={inspectorOpen ? 'secondary' : 'ghost'}
+          size="sm"
+          label="切换审阅面板"
+          icon={narrowViewport ? <>{REVIEW_PANE_ICON}{reviewBadge}</> : REVIEW_PANE_ICON}
+          endContent={!narrowViewport ? reviewBadge : undefined}
+          isIconOnly={narrowViewport}
+          aria-pressed={inspectorOpen}
+          tooltip={changeCount > 0 ? `审阅面板 · ${changeCount} 个文件改动 (${shortcut('J')})` : `审阅面板 (${shortcut('J')})`}
+          onClick={() => useStore.getState().setUi((ui) => {
+            if (!ui.inspectorOpen && changeCount > 0) return { inspectorOpen: true, inspectorTab: 'changes' };
+            return { inspectorOpen: !ui.inspectorOpen };
+          })}
+        >
+          审阅
+        </ActionButton>
+      </div>
+    </header>
+  );
+}

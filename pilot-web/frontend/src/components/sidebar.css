@@ -1,0 +1,668 @@
+/*
+ * Pilot Sidebar Stylesheet (Wave 4 · Style 1: Antigravity / Linear — Navigation Recedes)
+ * Direct import by Sidebar.tsx.
+ *
+ * Rules: 100% semantic tokens from src/styles/tokens.css; zero hardcoded colors,
+ * zero backdrop-filter blur, zero < 11px typography, zero decorative gradients,
+ * zero glowing dot box-shadows.
+ */
+
+/* === 1. Sidebar Container === */
+html[data-theme] body .app > .sidebar.rail {
+  padding: var(--space-1) var(--space-2) 0;
+  border: 0;
+  border-right: 0;
+  background: var(--surface-sidebar);
+  color: var(--ink-secondary);
+}
+
+html[data-theme] body .app.sidebar-collapsed > .sidebar.rail {
+  padding-inline: 0;
+}
+
+/* === 2. Primary "New Task" Action === */
+html[data-theme] body .sidebar .new-task.pilot-btn {
+  width: 100%;
+  height: 34px;
+  min-height: 34px;
+  margin: 0 0 var(--space-2);
+  padding: 0 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 500;
+  box-shadow: none;
+  justify-content: flex-start;
+  transition: background-color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme="dark"] body .sidebar .new-task.pilot-btn {
+  background: var(--surface-subtle);
+}
+
+html[data-theme] body .sidebar .new-task.pilot-btn:hover {
+  border-color: var(--border-default);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme="dark"] body .sidebar .new-task.pilot-btn:hover {
+  background: var(--surface-elevated);
+}
+
+/* Reset legacy `.new-task span { flex: 1 }` so iconWrapper stays pinned flush-left */
+html[data-theme] body .sidebar .new-task.pilot-btn span {
+  flex: 0 0 auto;
+}
+
+html[data-theme] body .sidebar .new-task.pilot-btn > span {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: var(--space-2);
+}
+
+html[data-theme] body .sidebar .new-task.pilot-btn > span > span:has(.new-task-label) {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+}
+
+html[data-theme] body .sidebar .new-task .ui-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .new-task .new-task-kbd {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0;
+  background: transparent;
+}
+
+html[data-theme] body .sidebar .new-task kbd {
+  flex: none;
+  padding: 1px 4px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--surface-hover);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.3;
+}
+
+/* === 3. Search Field & Status Filter Bar === */
+html[data-theme] body .sidebar .session-search {
+  min-height: var(--control-md);
+  margin: 0 0 var(--space-2);
+  border-radius: var(--radius-md);
+}
+
+html[data-theme] body .sidebar .session-search-control {
+  min-height: var(--control-md);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+  transition: background-color var(--motion-fast) var(--motion-ease), border-color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .session-search-control:focus-within {
+  background: var(--surface-canvas);
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
+}
+
+html[data-theme] body .sidebar .session-search-control input {
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .session-search-control input::placeholder {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .session-filter-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  margin: 0 0 var(--space-2);
+  border-radius: var(--radius-md);
+  background: var(--surface-hover);
+}
+
+html[data-theme] body .sidebar .session-filter-pill.pilot-btn {
+  min-width: 0;
+  width: 100%;
+  height: 26px;
+  min-height: 26px;
+  padding-inline: var(--space-1);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+html[data-theme] body .sidebar .session-filter-pill.pilot-btn > span {
+  gap: 3px;
+  min-width: 0;
+}
+
+html[data-theme] body .sidebar .session-filter-pill.pilot-btn:hover {
+  background: transparent;
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .session-filter-pill.pilot-btn.is-active {
+  border-color: transparent;
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme="dark"] body .sidebar .session-filter-pill.pilot-btn.is-active {
+  background: var(--surface-elevated);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .session-filter-count {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--accent-primary);
+}
+
+/* === 4. Navigation Section Headers & Project Groups === */
+html[data-theme] body .sidebar .nav-head {
+  min-height: var(--control-sm);
+  padding: 0 6px;
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+html[data-theme] body .sidebar .nav-count {
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] body .sidebar .nav-empty {
+  padding: var(--space-2);
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.55;
+}
+
+html[data-theme] body .sidebar .project-groups {
+  gap: var(--space-2);
+}
+
+html[data-theme] body .sidebar .project-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-height: var(--control-sm);
+  padding: 6px 2px 4px;
+  border-radius: var(--radius-sm);
+}
+
+html[data-theme] body .sidebar .project-toggle.pilot-icon-btn {
+  flex: none;
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .project-toggle.pilot-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .project-toggle svg {
+  width: 12px;
+  height: 12px;
+  transform: rotate(90deg);
+  transition: transform var(--motion-base) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .project-toggle.is-collapsed svg {
+  transform: rotate(0deg);
+}
+
+html[data-theme] body .sidebar .project-name.pilot-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: 26px;
+  padding: 2px var(--space-1);
+  border: 0;
+  border-radius: var(--radius-xs);
+  justify-content: flex-start;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+html[data-theme] body .sidebar .project-name.pilot-btn > span {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+html[data-theme] body .sidebar .project-name.pilot-btn > span > span:has(.project-label) {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-theme] body .sidebar .project-name.pilot-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .project-name .ui-icon {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .project-count {
+  flex: none;
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+/* Hover / focus-within reveal — zero decorative gradients */
+html[data-theme] body .sidebar .project-head .project-actions {
+  position: absolute;
+  inset-inline-end: 2px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-inline-start: var(--space-1);
+  background: var(--surface-sidebar);
+  background-image: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .project-head:is(:hover, :focus-within) .project-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+html[data-theme] body .sidebar .project-actions .icon-btn.pilot-icon-btn,
+html[data-theme] body .sidebar .nav-head .icon-btn.pilot-icon-btn {
+  width: var(--control-xs);
+  min-width: var(--control-xs);
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding: 0;
+  border-radius: var(--radius-xs);
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .project-actions .icon-btn.pilot-icon-btn:hover,
+html[data-theme] body .sidebar .nav-head .icon-btn.pilot-icon-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .project-actions .icon-btn svg,
+html[data-theme] body .sidebar .nav-head .icon-btn svg {
+  width: 14px;
+  height: 14px;
+}
+
+html[data-theme] body .sidebar .project-sessions {
+  margin-left: var(--space-3);
+  padding: 2px 0;
+  gap: 2px;
+}
+
+html[data-theme] body .sidebar .project-empty {
+  padding: 6px var(--space-2);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] body .sidebar .project-archived > summary {
+  padding: var(--space-1) 6px;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] body .sidebar .project-archived[open] > summary {
+  color: var(--ink-secondary);
+}
+
+/* === 5. Session Rows (Restrained Neutral Pill + Hover-Only Actions) === */
+html[data-theme] body .sidebar .session-item.pilot-btn {
+  position: relative;
+  width: 100%;
+  height: auto;
+  min-height: var(--control-md);
+  padding: 6px var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  font-weight: 400;
+  justify-content: flex-start;
+  transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .session-row .session-item.pilot-btn {
+  padding-right: var(--space-2);
+}
+
+html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-item.pilot-btn,
+html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-item.pilot-btn {
+  padding-right: 32px;
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn > span {
+  width: 100%;
+  min-width: 0;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn > span > span:has(.session-title) {
+  flex: 1 1 auto;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn:not(.is-active):hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn.is-active {
+  background: var(--surface-active);
+  color: var(--ink-primary);
+  font-weight: 500;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn.is-blank {
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn.is-blank:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .session-item.pilot-btn.is-blank.is-active {
+  background: var(--surface-active);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .session-row.is-unread .session-title {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme] body .sidebar .session-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+}
+
+html[data-theme] body .sidebar .session-time {
+  flex: none;
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1;
+  transition: opacity var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-time,
+html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-time {
+  display: none;
+}
+
+html[data-theme] body .sidebar .session-pending-badge.pilot-status-pill {
+  min-height: 18px;
+  padding: 0 6px;
+  font-size: var(--text-xs);
+}
+
+/* Status dots: pure 6px indicators without neon box-shadow glows */
+html[data-theme] body .sidebar .session-item .dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  margin: 0;
+  border-radius: var(--radius-full);
+  background: var(--ink-tertiary);
+  box-shadow: none;
+}
+
+html[data-theme] body .sidebar .session-item .dot:is(.is-idle, .is-completed, .is-done, .is-ready) {
+  display: none;
+}
+
+html[data-theme] body .sidebar .session-item .dot.is-running {
+  background: var(--accent-primary);
+  box-shadow: none;
+  animation: pulse 1.6s ease-in-out infinite;
+}
+
+html[data-theme] body .sidebar .session-item .dot.is-waiting_approval,
+html[data-theme] body .sidebar .session-item .dot.is-paused,
+html[data-theme] body .sidebar .session-item .dot.is-interrupted,
+html[data-theme] body .sidebar .session-item .dot.is-blocked,
+html[data-theme] body .sidebar .session-item .dot.is-budget_limited {
+  background: var(--status-warn-ink);
+  box-shadow: none;
+  animation: none;
+}
+
+html[data-theme] body .sidebar .session-item .dot.is-failed,
+html[data-theme] body .sidebar .session-item .dot.is-error {
+  background: var(--status-danger-ink);
+  box-shadow: none;
+}
+
+html[data-theme] body .sidebar .session-unread {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: var(--accent-primary);
+}
+
+html[data-theme] body .sidebar .session-pin {
+  flex: none;
+  display: inline-flex;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .session-new-icon {
+  color: var(--accent-primary);
+}
+
+html[data-theme] body .sidebar .session-more {
+  top: 50%;
+  right: 2px;
+  transform: translateY(-50%);
+  width: var(--control-sm);
+  height: var(--control-sm);
+  border-radius: var(--radius-xs);
+  color: var(--ink-tertiary);
+  transition: opacity var(--motion-fast) var(--motion-ease), background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .session-more:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+/* === 6. Workspace Files Toggle (descendant selector restores icon rotation inside ActionButton) === */
+html[data-theme] body .sidebar .workspace-files {
+  margin: 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+html[data-theme] body .sidebar .workspace-files-toggle.pilot-btn {
+  width: 100%;
+  height: auto;
+  min-height: 34px;
+  padding: 6px var(--space-1);
+  border: 0;
+  border-radius: var(--radius-xs);
+  justify-content: flex-start;
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+html[data-theme] body .sidebar .workspace-files-toggle.pilot-btn > span {
+  width: 100%;
+  justify-content: flex-start;
+  gap: 6px;
+}
+
+html[data-theme] body .sidebar .workspace-files-toggle.pilot-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .workspace-files-toggle svg {
+  width: 12px;
+  height: 12px;
+  transition: transform var(--motion-base) var(--motion-ease);
+}
+
+html[data-theme] body .sidebar .workspace-files.is-open .workspace-files-toggle svg {
+  transform: rotate(90deg);
+}
+
+/* === 7. Sidebar Footer (Connection Status & Workspace Chip) === */
+html[data-theme] body .sidebar .sidebar-foot.rail-foot {
+  min-height: var(--control-lg);
+  padding: 6px var(--space-1);
+  border-top: 1px solid var(--border-subtle);
+  gap: var(--space-2);
+}
+
+html[data-theme] body .sidebar .rail-foot .conn {
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] body .sidebar .rail-foot .conn .dot {
+  box-shadow: none;
+}
+
+html[data-theme] body .sidebar .rail-foot .conn.is-ok {
+  color: var(--ink-secondary);
+}
+
+html[data-theme] body .sidebar .rail-foot .conn.is-ok .dot {
+  background: var(--status-ok-ink);
+  box-shadow: none;
+}
+
+html[data-theme] body .sidebar .rail-foot .conn.is-pending .dot {
+  background: var(--status-warn-ink);
+}
+
+html[data-theme] body .sidebar .rail-foot .conn.is-error .dot {
+  background: var(--status-danger-ink);
+}
+
+html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn {
+  flex: 0 1 auto;
+  height: auto;
+  min-height: var(--control-xs);
+  max-width: 48%;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 450;
+}
+
+html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+/* === 8. Responsive Drawer & Touch Targets === */
+@media (max-width: 960px) {
+  html[data-theme] body .app > .sidebar.rail {
+    background: var(--surface-sidebar);
+    border-right: 1px solid var(--border-subtle);
+  }
+
+  html[data-theme] body .sidebar .new-task.pilot-btn,
+  html[data-theme] body .sidebar .session-item.pilot-btn {
+    min-height: 40px;
+  }
+}
+
+@media (pointer: coarse), (max-width: 640px) {
+  html[data-theme] body .sidebar .session-row .session-item.pilot-btn {
+    min-height: 40px;
+    padding-right: 38px;
+  }
+
+  html[data-theme] body .sidebar .session-time {
+    display: none;
+  }
+
+  html[data-theme] body .sidebar .session-more {
+    opacity: 1;
+    min-width: var(--control-lg);
+    height: var(--control-lg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] body .sidebar .session-item .dot.is-running {
+    animation: none;
+  }
+}

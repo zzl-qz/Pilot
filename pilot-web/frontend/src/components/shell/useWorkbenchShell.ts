@@ -1,0 +1,330 @@
+import { useEffect, type RefObject } from 'react';
+import { errorInfo } from '../../lib/errors.js';
+import { closeStreams, useStore } from '../../store.js';
+import { isCommandActive } from '../../lib/command-tasks.js';
+import { isShortcutModifier, isModalBlockingShortcuts, isSideChatShortcut } from '../../lib/interaction.js';
+import { installSoundUnlock, isDndActive } from '../../lib/sound.js';
+import { watchWorkbench } from '../../lib/workbench-sync.js';
+
+/** 工作台生命周期与桌面壳桥接：初始化、桌面 IPC、窗口焦点、命令轮询、三平台标题栏安全区。 */
+export function useWorkbenchBridge(ready: boolean) {
+  useEffect(() => window.pilotDesktop?.onMobileConnection?.(() => {
+    useStore.getState().setUi({ mobileConnectionOpen: true });
+  }), []);
+
+  useEffect(() => {
+    const bridge = window.pilotDesktop;
+    return bridge?.onBrowserOpen(async (url) => {
+      const state = useStore.getState();
+      try {
+        await bridge.ensureTab(state.sessionId || null);
+        const result = await bridge.navigate(url);
+        if (!result?.ok) throw new Error(result?.error || '链接暂时无法打开');
+        state.setUi({ inspectorOpen: true, inspectorTab: 'browser' });
+        state.showNotice('已在内置浏览器打开链接');
+      } catch (error) {
+        state.showNotice(errorInfo(error).message || '链接暂时无法打开');
+      }
+    });
+  }, []);
+
+  useEffect(() => window.pilotDesktop?.onNavigationNotice?.((message) => {
+    useStore.getState().showNotice(message);
+  }), []);
+
+  useEffect(() => window.pilotDesktop?.onWorkbenchCommand?.((command) => {
+    const state = useStore.getState();
+    if (command === 'refresh') state.refreshWorkbench();
+    if (command === 'reload') state.reloadWorkbench();
+    if (command === 'focus-composer') state.composerApi?.focus();
+    if (command === 'new-session') {
+      state.startNewSession();
+      requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+    }
+    if (command === 'focus-pending') {
+      const target = state.globalPendingApprovals[0]?.sessionId || state.globalPendingQuestions[0]?.sessionId;
+      if (target && target !== state.sessionId) {
+        void state.activate(target);
+      } else {
+        document.getElementById('approval-dock')?.scrollIntoView({ block: 'nearest' });
+        document.getElementById('question-dock')?.scrollIntoView({ block: 'nearest' });
+      }
+    }
+  }), []);
+
+  useEffect(() => (
+    ready ? watchWorkbench({ refresh: (options) => useStore.getState().refreshWorkbench(options) }) : undefined
+  ), [ready]);
+
+  useEffect(() => {
+    const chrome = window.pilotDesktop?.windowChrome;
+    if (chrome?.integratedTitleBar && (chrome.platform === 'darwin' || chrome.platform === 'win32')) {
+      document.documentElement.dataset.desktopChrome = chrome.platform;
+      return () => { delete document.documentElement.dataset.desktopChrome; };
+    }
+    return undefined;
+  }, []);
+
+  useEffect(() => { useStore.getState().init(); }, []);
+  useEffect(() => installSoundUnlock(), []);
+
+  useEffect(() => {
+    window.addEventListener('pagehide', closeStreams);
+    window.addEventListener('beforeunload', closeStreams);
+    const refreshCommandPolling = () => useStore.getState().refreshCommandPolling();
+    const unsubscribe = useStore.subscribe((state, previous) => {
+      const activeChanged = state.commandTasks !== previous.commandTasks
+        && state.commandTasks.some(isCommandActive) !== previous.commandTasks.some(isCommandActive);
+      if (activeChanged || state.running !== previous.running || state.ui.inspectorOpen !== previous.ui.inspectorOpen
+        || state.ui.inspectorTab !== previous.ui.inspectorTab) {
+        refreshCommandPolling();
+      }
+    });
+    document.addEventListener('visibilitychange', refreshCommandPolling);
+    return () => {
+      window.removeEventListener('pagehide', closeStreams);
+      window.removeEventListener('beforeunload', closeStreams);
+      document.removeEventListener('visibilitychange', refreshCommandPolling);
+      unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    const syncFocus = () => {
+      const focused = !document.hidden && (typeof document.hasFocus !== 'function' || document.hasFocus());
+      useStore.getState().setDesktopFocused(focused);
+    };
+    const onBlur = () => useStore.getState().setDesktopFocused(false);
+    const onVisibility = () => {
+      if (document.hidden) useStore.getState().setDesktopFocused(false);
+      else {
+        syncFocus();
+        const state = useStore.getState();
+        if (state.sessionId && state.ui.connection.status !== 'ok') {
+          void state.refreshWorkbench({ silent: true, full: true, reconnect: true });
+        }
+      }
+    };
+    window.addEventListener('focus', syncFocus);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('visibilitychange', onVisibility);
+    const offFocus = window.pilotDesktop?.onWindowFocusChange?.(({ focused }) => {
+      useStore.getState().setDesktopFocused(Boolean(focused));
+    });
+    const offAlert = window.pilotDesktop?.onAlertAction?.((action) => {
+      const state = useStore.getState();
+      if (action.action === 'approve' && action.callId) {
+        void state.resolveApproval(action.callId, true, action.sessionId);
+      } else if (action.action === 'reject' && action.callId) {
+        void state.resolveApproval(action.callId, false, action.sessionId, action.reason);
+      } else if (action.action === 'answer' && action.callId && action.choice) {
+        void state.answerQuestion(action.callId, action.choice, action.sessionId);
+      } else if (action.action === 'focus-session') {
+        void window.pilotDesktop?.focusMainWindow?.()?.catch?.(() => {});
+        if (action.sessionId && action.sessionId !== state.sessionId) {
+          void state.activate(action.sessionId);
+        }
+      }
+    });
+    const offDesktopPref = window.pilotDesktop?.onDesktopPreferenceAction?.((action) => {
+      const state = useStore.getState();
+      if (action === 'toggle-dnd') {
+        const nextDnd = isDndActive(state.alertPrefs) ? null : -1;
+        state.updateAlertPrefs({ dndUntil: nextDnd });
+        state.showNotice(nextDnd === -1 ? '已开启勿扰模式（声音与浮窗已暂停）' : '已关闭勿扰模式');
+      } else if (action === 'toggle-keep-awake') {
+        const next = !state.alertPrefs.keepAwake;
+        state.updateAlertPrefs({ keepAwake: next });
+        state.showNotice(next ? '已开启任务运行防休眠' : '已关闭防休眠');
+      }
+    });
+    return () => {
+      window.removeEventListener('focus', syncFocus);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('visibilitychange', onVisibility);
+      offFocus?.();
+      offAlert?.();
+      offDesktopPref?.();
+    };
+  }, []);
+}
+
+/** 独立零 DOM 同步组件：隔离运行态/待处理计数/偏好订阅，避免 App 壳体随后台状态重渲染。 */
+export function DesktopRuntimeSync() {
+  const running = useStore((state) => state.running);
+  const localApprovalsCount = useStore((state) => Object.keys(state.pendingApprovals || {}).length);
+  const localQuestionsCount = useStore((state) => Object.keys(state.pendingQuestions || {}).length);
+  const globalApprovalsCount = useStore((state) => (state.globalPendingApprovals || []).length);
+  const globalQuestionsCount = useStore((state) => (state.globalPendingQuestions || []).length);
+  const dndUntil = useStore((state) => state.alertPrefs.dndUntil);
+  const keepAwake = useStore((state) => state.alertPrefs.keepAwake);
+  const minimizeToTray = useStore((state) => state.alertPrefs.minimizeToTray);
+
+  useEffect(() => {
+    const bridge = window.pilotDesktop;
+    if (!bridge?.syncDesktopRuntime) return;
+    const pendingCount = Math.max(globalApprovalsCount + globalQuestionsCount, localApprovalsCount + localQuestionsCount);
+    const dndActive = dndUntil === -1 || (typeof dndUntil === 'number' && dndUntil > Date.now());
+    void bridge.syncDesktopRuntime({
+      runningCount: running ? 1 : 0,
+      pendingCount,
+      dndActive,
+      keepAwake,
+      minimizeToTray
+    })?.catch?.(() => {});
+  }, [running, localApprovalsCount, localQuestionsCount, globalApprovalsCount, globalQuestionsCount, dndUntil, keepAwake, minimizeToTray]);
+
+  return null;
+}
+
+/** 窄屏抽屉焦点陷阱：抽屉打开时对 .main 挂 inert 并约束 Tab 循环；折叠后焦点回落触发按钮。 */
+export function useDrawerFocusTrap(
+  appRef: RefObject<HTMLDivElement | null>,
+  sidebarOpen: boolean,
+  narrowViewport: boolean
+) {
+  useEffect(() => {
+    const sidebar = document.getElementById('sidebar');
+    const toggle = document.getElementById('sidebar-toggle');
+    const rail = document.querySelector('.navigation-rail');
+    const main = appRef.current?.querySelector('.main');
+    if (!sidebarOpen) {
+      if (sidebar?.contains(document.activeElement) || (narrowViewport && rail?.contains(document.activeElement))) {
+        toggle?.focus();
+      }
+      return;
+    }
+    if (!narrowViewport) return;
+    main?.setAttribute('inert', '');
+    const frame = requestAnimationFrame(() => document.getElementById('new-session')?.focus());
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || event.defaultPrevented || document.querySelector('dialog[open], [data-workbench-menu-open]')) return;
+      const items = [toggle, ...document.querySelectorAll<HTMLElement>('.navigation-rail :is(button, summary, [role="menuitem"]), #sidebar :is(button, input, summary, [tabindex="0"])')]
+        .filter((el): el is HTMLElement => Boolean(el && el.tabIndex >= 0 && !el.matches(':disabled,[aria-disabled="true"]')
+          && el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden'));
+      const index = items.findIndex((item) => item === document.activeElement);
+      event.preventDefault();
+      const next = index < 0 ? 0 : (index + (event.shiftKey ? -1 : 1) + items.length) % items.length;
+      items[next]?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => {
+      cancelAnimationFrame(frame);
+      main?.removeAttribute('inert');
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [appRef, sidebarOpen, narrowViewport]);
+}
+
+/** 跨平台全局快捷键：macOS Meta / Win & Linux Ctrl，完整保护 IME 与弹层优先级。 */
+export function useWorkbenchShortcuts() {
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const mod = isShortcutModifier(event);
+      // 命令面板处于最顶层打开时，允许再次按 ⌘K / Ctrl+K 直接关闭。
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {
+        const state = useStore.getState();
+        if (state.ui.paletteOpen) {
+          const openDialogs = document.querySelectorAll('dialog[open]');
+          const topDialog = openDialogs[openDialogs.length - 1];
+          if (!topDialog || topDialog.id === 'palette') {
+            event.preventDefault();
+            state.setUi({ paletteOpen: false });
+            return;
+          }
+        }
+      }
+      if (isModalBlockingShortcuts()) return;
+
+      const refreshMod = isShortcutModifier({
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        getModifierState: event.getModifierState?.bind(event)
+      });
+      const refreshKey = event.key === 'F5' || (refreshMod && event.key.toLowerCase() === 'r');
+      if (!event.altKey && !event.getModifierState?.('AltGraph') && refreshKey) {
+        event.preventDefault();
+        if (event.isComposing || event.keyCode === 229) return;
+        if (!event.repeat) {
+          if (event.key === 'F5' && !event.shiftKey) useStore.getState().refreshWorkbench();
+          else useStore.getState().reloadWorkbench();
+        }
+        return;
+      }
+      if (isSideChatShortcut(event) && mod) {
+        event.preventDefault();
+        useStore.getState().toggleSideChatPane();
+        return;
+      }
+      if (mod && event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        useStore.getState().setUi({ searchOpen: !useStore.getState().ui.searchOpen });
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        useStore.getState().setUi({ paletteOpen: !useStore.getState().ui.paletteOpen });
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'j') {
+        event.preventDefault();
+        useStore.getState().setUi({ inspectorOpen: !useStore.getState().ui.inspectorOpen });
+        return;
+      }
+      // Ctrl/⌘+N：新任务并聚焦输入框
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'n') {
+        event.preventDefault();
+        useStore.getState().startNewSession();
+        requestAnimationFrame(() => useStore.getState().composerApi?.focus());
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'b') {
+        event.preventDefault();
+        useStore.getState().setUi({ sidebarOpen: !useStore.getState().ui.sidebarOpen });
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === ',') {
+        event.preventDefault();
+        useStore.getState().setUi({ settingsOpen: !useStore.getState().ui.settingsOpen });
+        return;
+      }
+      if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key === '/') {
+        event.preventDefault();
+        useStore.getState().setUi({ shortcutsOpen: !useStore.getState().ui.shortcutsOpen });
+        return;
+      }
+      /*
+       * Esc 优先级：弹层 > 窄屏抽屉 > 展开审阅 > 取消运行。
+       * 弹层各自监听 Esc，这里只在无弹层时向下处理，避免关闭弹层的同时误中止 Agent。
+       */
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      const state = useStore.getState();
+      const overlayOpen = Boolean(
+        state.ui.picker || state.ui.projectEditor || state.ui.settingsOpen
+        || state.ui.searchOpen || state.ui.resultsOpen || state.ui.schedulesOpen || state.ui.recurringOpen || state.ui.ideasOpen
+        || state.ui.paletteOpen || state.ui.checkpointDialog || state.ui.skillsInstall || state.ui.confirm || state.ui.sandboxModal
+        || state.ui.mobileConnectionOpen || state.ui.notificationsOpen || state.ui.shortcutsOpen
+        || document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')
+      );
+      if (overlayOpen || isModalBlockingShortcuts()) return;
+      if (state.ui.sidebarOpen && window.matchMedia('(max-width: 960px)').matches) {
+        event.preventDefault();
+        state.setUi({ sidebarOpen: false });
+        document.getElementById('sidebar-toggle')?.focus();
+        return;
+      }
+      if (state.ui.reviewExpanded && state.ui.inspectorOpen) {
+        event.preventDefault();
+        state.setUi({ reviewExpanded: false });
+        return;
+      }
+      if (state.running) {
+        event.preventDefault();
+        state.cancelRun();
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, []);
+}

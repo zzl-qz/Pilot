@@ -1,16 +1,53 @@
 import type { SessionSummary } from '../types/core.js';
+import { Kbd } from '@astryxdesign/core/Kbd';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { shortcut } from '../lib/interaction.js';
-import { lazy, Suspense, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react';
 import { useStore } from '../store.js';
 import { groupSessionsByProject } from '../lib/project/sessions.js';
+import { sideChatsFor } from '../lib/side-chat.js';
 import { Icon } from './Icon.jsx';
 import { SessionMenu, type SessionAction } from './SessionMenu.jsx';
-import { sideChatsFor } from '../lib/side-chat.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
+import { ActionButton } from './ui/ActionButton.js';
+import { IconActionButton } from './ui/IconActionButton.js';
+import { StatusPill } from './ui/StatusPill.js';
+import './sidebar.css';
 
-const WorkspaceTree = lazy(() => import('./files/WorkspaceTree.jsx').then(m => ({ default: m.WorkspaceTree })));
-const SessionActionDialog = lazy(() => import('./SessionActionDialog.jsx').then(m => ({ default: m.SessionActionDialog })));
+const WorkspaceTree = lazy(() => import('./files/WorkspaceTree.jsx').then((m) => ({ default: m.WorkspaceTree })));
+const SessionActionDialog = lazy(() => import('./SessionActionDialog.jsx').then((m) => ({ default: m.SessionActionDialog })));
+
+type SessionFilter = 'all' | 'running' | 'pending' | 'unread';
+
+const SESSION_STATUS_LABELS: Record<string, string> = {
+  running: '执行中',
+  waiting_approval: '等待批准',
+  waiting_question: '等待选择',
+  paused: '已暂停',
+  interrupted: '已中断',
+  blocked: '遇到阻塞',
+  budget_limited: '已达预算',
+  failed: '执行失败',
+  error: '执行失败',
+  completed: '已完成'
+};
+
+function formatCompactSessionTime(raw?: string): string {
+  if (!raw) return '';
+  const ts = Date.parse(raw);
+  if (!Number.isFinite(ts)) return '';
+  const diffSec = Math.max(0, Math.floor((Date.now() - ts) / 1000));
+  if (diffSec < 60) return '刚刚';
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHour = Math.floor(diffMin / 60);
+  if (diffHour < 24) return `${diffHour}h`;
+  const diffDay = Math.floor(diffHour / 24);
+  if (diffDay < 7) return `${diffDay}d`;
+  const date = new Date(ts);
+  const now = new Date();
+  const md = `${date.getMonth() + 1}/${date.getDate()}`;
+  return date.getFullYear() === now.getFullYear() ? md : `${String(date.getFullYear()).slice(-2)}/${md}`;
+}
 
 function DeferredWorkspaceTree() {
   const [activated, setActivated] = useState(false);
@@ -18,29 +55,48 @@ function DeferredWorkspaceTree() {
     return (
       <section className="workspace-files" aria-label="工作区文件">
         <header className="workspace-files-head">
-          <button type="button" className="workspace-files-toggle" aria-expanded={false} aria-controls="file-tree" onClick={() => setActivated(true)}>
-            <Icon name="chevron" /><span>工作区文件</span>
-          </button>
+          <ActionButton
+            variant="ghost"
+            size="sm"
+            className="workspace-files-toggle"
+            icon={<Icon name="chevron" />}
+            label="工作区文件"
+            aria-expanded={false}
+            aria-controls="file-tree"
+            onClick={() => setActivated(true)}
+          >
+            <span>工作区文件</span>
+          </ActionButton>
         </header>
       </section>
     );
   }
   return (
-    <ErrorBoundary name="工作区文件"><Suspense fallback={
-      <section className="workspace-files is-open" aria-label="工作区文件">
-        <header className="workspace-files-head">
-          <button type="button" className="workspace-files-toggle" aria-expanded={true} aria-controls="file-tree">
-            <Icon name="chevron" /><span>工作区文件</span>
-          </button>
-        </header>
-      </section>
-    }>
-      <WorkspaceTree defaultOpen />
-    </Suspense></ErrorBoundary>
+    <ErrorBoundary name="工作区文件">
+      <Suspense
+        fallback={(
+          <section className="workspace-files is-open" aria-label="工作区文件">
+            <header className="workspace-files-head">
+              <ActionButton
+                variant="ghost"
+                size="sm"
+                className="workspace-files-toggle"
+                icon={<Icon name="chevron" />}
+                label="工作区文件"
+                aria-expanded={true}
+                aria-controls="file-tree"
+              >
+                <span>工作区文件</span>
+              </ActionButton>
+            </header>
+          </section>
+        )}
+      >
+        <WorkspaceTree defaultOpen />
+      </Suspense>
+    </ErrorBoundary>
   );
 }
-
-type SessionFilter = 'all' | 'running' | 'pending' | 'unread';
 
 /** 左侧导航：项目分组的会话列表 + 工作区文件树 + 连接状态。 */
 export function Sidebar() {
@@ -48,19 +104,22 @@ export function Sidebar() {
   const projects = useStore((state) => state.projects);
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
-  const connection = useStore((state) => state.ui.connection);
+  const connectionStatus = useStore((state) => state.ui.connection.status);
+  const connectionText = useStore((state) => state.ui.connection.text);
   const syncError = useStore((state) => state.ui.syncError);
   const sidebarOpen = useStore((state) => state.ui.sidebarOpen);
   const sideChats = useStore((state) => state.sideChats);
   const globalApprovals = useStore((state) => state.globalPendingApprovals);
   const globalQuestions = useStore((state) => state.globalPendingQuestions);
+
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<SessionFilter>('all');
   const [action, setAction] = useState<SessionAction | null>(null);
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<string>());
+
   const filtering = Boolean(query.trim()) || statusFilter !== 'all';
-  const showAction = (next: SessionAction) => setAction(current => current ?? next);
+  const showAction = useCallback((next: SessionAction) => setAction((current) => current ?? next), []);
 
   // 侧边对话属于当前任务：换任务后这里只列出那条任务的，跨项目也不会串台
   const { items: sideItems, activeId: sideActiveId } = sideChatsFor(sideChats, { sessionId, workspace });
@@ -105,7 +164,7 @@ export function Sidebar() {
       : byStatus;
     // 注意参数顺序：projects 在前、sessions 在后
     const grouped = groupSessionsByProject(projects, filtered);
-    return filtering ? grouped.filter(group => group.active.length || group.archived.length) : grouped;
+    return filtering ? grouped.filter((group) => group.active.length || group.archived.length) : grouped;
   }, [sessions, projects, query, sideIds, statusFilter, pendingSessionIds, filtering]);
 
   function toggleProject(key: string) {
@@ -117,19 +176,40 @@ export function Sidebar() {
     });
   }
 
+  const workspaceShort = workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : '';
+
   return (
     <aside id="sidebar" className="sidebar rail" aria-label="项目导航">
-      <button id="new-session" className="new-task" type="button" onClick={() => useStore.getState().startNewSession()}>
-        <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
-        <span>新任务</span>
-        <kbd>{shortcut('N')}</kbd>
-      </button>
+      <ActionButton
+        id="new-session"
+        className="new-task"
+        variant="secondary"
+        size="md"
+        width="100%"
+        icon={<Icon name="plus" />}
+        label="新任务"
+        endContent={<Kbd keys="mod+n" className="new-task-kbd" />}
+        onClick={() => useStore.getState().startNewSession()}
+      >
+        <span className="new-task-label">新任务</span>
+      </ActionButton>
 
-      <TextInput id="session-search" type="search" label="搜索对话" isLabelHidden placeholder="搜索对话"
-        autoComplete="off" hasSpellCheck={false} hasClear value={query} width="100%"
-        containerClassName="session-search" controlClassName="session-search-control"
+      <TextInput
+        id="session-search"
+        type="search"
+        label="搜索对话"
+        isLabelHidden
+        placeholder="搜索对话"
+        autoComplete="off"
+        hasSpellCheck={false}
+        hasClear
+        value={query}
+        width="100%"
+        containerClassName="session-search"
+        controlClassName="session-search-control"
         startIcon={<Icon name="search" />}
-        onChange={value => { setQuery(value); setSearchCollapsed(new Set()); }} />
+        onChange={(value) => { setQuery(value); setSearchCollapsed(new Set()); }}
+      />
 
       <div className="session-filter-bar" role="group" aria-label="会话状态筛选">
         {([
@@ -138,16 +218,18 @@ export function Sidebar() {
           ['pending', '待处理', filterCounts.pending],
           ['unread', '未读', filterCounts.unread]
         ] as const).map(([key, label, count]) => (
-          <button
+          <ActionButton
             key={key}
-            type="button"
-            className={`session-filter-pill${statusFilter === key ? ' is-active' : ''}`}
-            aria-pressed={statusFilter === key}
+            variant="ghost"
+            size="xs"
+            active={statusFilter === key}
+            className="session-filter-pill"
+            label={key !== 'all' && count > 0 ? `${label} ${count}` : label}
+            endContent={key !== 'all' && count > 0 ? <span className="session-filter-count tabular-nums">{count}</span> : undefined}
             onClick={() => { setStatusFilter(key); setSearchCollapsed(new Set()); }}
           >
             <span>{label}</span>
-            {key !== 'all' && count > 0 && <span className="session-filter-count">{count}</span>}
-          </button>
+          </ActionButton>
         ))}
       </div>
 
@@ -155,32 +237,35 @@ export function Sidebar() {
         <section className="nav-block" aria-label="项目">
           <header className="nav-head">
             <span>项目</span>
-            <span id="session-count" className="nav-count" title="项目总数">{projects.length}</span>
-            <button
+            <span id="session-count" className="nav-count tabular-nums" title="项目总数">{projects.length}</span>
+            <IconActionButton
               id="new-project"
+              variant="ghost"
+              size="xs"
               className="icon-btn icon-btn-sm"
-              type="button"
+              label="新建项目"
               title="新建项目"
-              aria-label="新建项目"
+              icon={<Icon name="plus" />}
               onClick={() => useStore.getState().setUi({ projectEditor: { id: null } })}
-            >
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
-            </button>
+            />
           </header>
 
           <ul id="session-list" className="session-list project-groups">
-            {groups.map((group) => (
-              <ProjectGroup
-                key={group.project.id || 'ungrouped'}
-                group={group}
-                activeId={sessionId}
-                sidebarOpen={sidebarOpen}
-                onAction={showAction}
-                collapsed={(filtering ? searchCollapsed : collapsed).has(group.project.id || 'ungrouped')}
-                filtering={filtering}
-                onToggle={() => toggleProject(group.project.id || 'ungrouped')}
-              />
-            ))}
+            {groups.map((group) => {
+              const key = group.project.id || 'ungrouped';
+              return (
+                <ProjectGroup
+                  key={key}
+                  group={group}
+                  activeId={sessionId}
+                  sidebarOpen={sidebarOpen}
+                  onAction={showAction}
+                  collapsed={(filtering ? searchCollapsed : collapsed).has(key)}
+                  filtering={filtering}
+                  onToggle={() => toggleProject(key)}
+                />
+              );
+            })}
           </ul>
           {!groups.length && (
             <p id="session-empty" className="nav-empty">
@@ -195,107 +280,143 @@ export function Sidebar() {
           <section className="nav-block" aria-label="侧边对话">
             <header className="nav-head">
               <span>侧边对话</span>
-              <span className="nav-count">{sideItems.length}</span>
+              <span className="nav-count tabular-nums">{sideItems.length}</span>
             </header>
             <ul className="session-list">
-              {sideItems.map((item) => (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    className={`session-item${item.id === sideActiveId ? ' is-active' : ''}`}
-                    title={`${item.title || '侧边对话'}（当前任务的临时对话）`}
-                    onClick={() => useStore.getState().selectSideChat(item.id)}
-                  >
-                    <span className="session-title">{item.title || '侧边对话'}</span>
-                  </button>
-                </li>
-              ))}
+              {sideItems.map((item) => {
+                const title = item.title || '侧边对话';
+                return (
+                  <li key={item.id}>
+                    <ActionButton
+                      variant="ghost"
+                      size="sm"
+                      width="100%"
+                      className={`session-item${item.id === sideActiveId ? ' is-active' : ''}`}
+                      label={title}
+                      title={`${title}（当前任务的临时对话）`}
+                      onClick={() => useStore.getState().selectSideChat(item.id)}
+                    >
+                      <span className="session-title">{title}</span>
+                    </ActionButton>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
-
-
       </div>
 
       <DeferredWorkspaceTree />
       <div className="sidebar-foot rail-foot">
-        <div id="connection" className={`conn is-${connection.status}`} role="status" title={syncError || connection.text}>
+        <div id="connection" className={`conn is-${connectionStatus}`} role="status" title={syncError || connectionText}>
           <span className="dot" aria-hidden="true" />
-          <span id="connection-text">{connection.text}</span>
+          <span id="connection-text">{connectionText}</span>
         </div>
-        <button id="workspace-chip" className="workspace-chip mono" type="button" hidden={!workspace} title={workspace || '切换工作区'} onClick={() => useStore.getState().setUi({ picker: { title: '切换工作区' } })}>
-          {workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() : ''}
-        </button>
+        <ActionButton
+          id="workspace-chip"
+          variant="ghost"
+          size="xs"
+          className="workspace-chip mono"
+          hidden={!workspace}
+          label={workspaceShort || '切换工作区'}
+          title={workspace || '切换工作区'}
+          onClick={() => useStore.getState().setUi({ picker: { title: '切换工作区' } })}
+        >
+          <span>{workspaceShort}</span>
+        </ActionButton>
       </div>
-        {action && <ErrorBoundary name="会话操作" onReset={() => setAction(null)}><Suspense fallback={null}><SessionActionDialog action={action} onClose={() => setAction(null)} /></Suspense></ErrorBoundary>}
+      {action && (
+        <ErrorBoundary name="会话操作" onReset={() => setAction(null)}>
+          <Suspense fallback={null}>
+            <SessionActionDialog action={action} onClose={() => setAction(null)} />
+          </Suspense>
+        </ErrorBoundary>
+      )}
     </aside>
   );
 }
 
 function ProjectGroup({ group, activeId, collapsed, filtering, onToggle, sidebarOpen, onAction }: {
-  group: ReturnType<typeof groupSessionsByProject>[number]; activeId: string | null; collapsed: boolean;
-  filtering: boolean; onToggle: () => void; sidebarOpen: boolean; onAction: (action: SessionAction) => void;
+  group: ReturnType<typeof groupSessionsByProject>[number];
+  activeId: string | null;
+  collapsed: boolean;
+  filtering: boolean;
+  onToggle: () => void;
+  sidebarOpen: boolean;
+  onAction: (action: SessionAction) => void;
 }) {
   // 空白对话（isBlank）是旧版「先建后聊」的遗留：新对话不再落库，这里也不再给它留位置
   const { project, active, archived } = group;
   const count = active.length;
+  const toggleLabel = `${collapsed ? '展开' : '收起'}「${project.name}」`;
+
   return (
     <li className="project-group">
       <div className="project-head">
-        <button
-          type="button"
+        <IconActionButton
+          variant="ghost"
+          size="xs"
           className={`project-toggle${collapsed ? ' is-collapsed' : ''}`}
-          title={`${collapsed ? '展开「' : '收起「'}${project.name}」`}
-          aria-label={`${collapsed ? '展开' : '收起'}「${project.name}」`}
+          label={toggleLabel}
+          title={toggleLabel}
           aria-expanded={!collapsed}
+          icon={<Icon name="chevron" />}
           onClick={onToggle}
-        >
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6 3.5 10 8l-4 4.5" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" /></svg>
-        </button>
-        <button
-          type="button"
+        />
+        <ActionButton
+          variant="ghost"
+          size="sm"
           className="project-name"
+          icon={<Icon name="folder" />}
+          label={project.name || '未分组'}
           title={project.folders && project.folders.length ? project.folders.join('\n') : project.name}
+          endContent={<span className="project-count tabular-nums">{count}</span>}
           onClick={onToggle}
         >
-          <Icon name="folder" />
           <span className="project-label">{project.name}</span>
-          <span className="project-count">{count}</span>
-        </button>
+        </ActionButton>
         {project.id && (
           <div className="project-actions">
-            <button
-              type="button"
+            <IconActionButton
+              variant="ghost"
+              size="xs"
               className="icon-btn icon-btn-sm"
+              label="在此项目新建对话"
               title="在此项目新建对话"
-              aria-label="在此项目新建对话"
+              icon={<Icon name="plus" />}
               onClick={(event) => {
                 event.stopPropagation();
                 // 带上 projectId：否则从项目里新建的对话会掉进「未分组」
                 useStore.getState().startNewSession({ projectId: project.id, workspace: project.folders?.[0] });
                 requestAnimationFrame(() => useStore.getState().composerApi?.focus());
               }}
-            >
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3v10M3 8h10" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" /></svg>
-            </button>
-            <button
-              type="button"
+            />
+            <IconActionButton
+              variant="ghost"
+              size="xs"
               className="icon-btn icon-btn-sm"
+              label="项目设置"
               title="项目设置"
-              aria-label="项目设置"
+              icon={<Icon name="more" />}
               onClick={(event) => {
                 event.stopPropagation();
                 useStore.getState().setUi({ projectEditor: { id: project.id } });
               }}
-            >
-              ⋯
-            </button>
+            />
           </div>
         )}
       </div>
 
       <ul className="project-sessions" hidden={collapsed}>
-        {active.map((session) => <SessionRow key={session.id} session={session} activeId={activeId} visible={sidebarOpen && !collapsed} onAction={onAction} />)}
+        {active.map((session) => (
+          <SessionRow
+            key={session.id}
+            session={session}
+            isActive={session.id === activeId}
+            visible={sidebarOpen && !collapsed}
+            onAction={onAction}
+          />
+        ))}
         {!active.length && !filtering && (
           <li className="project-empty">{project.id ? '还没有对话' : '没有未分组的对话'}</li>
         )}
@@ -303,9 +424,17 @@ function ProjectGroup({ group, activeId, collapsed, filtering, onToggle, sidebar
 
       {archived.length > 0 && (
         <details className="project-archived" hidden={collapsed} open={filtering || undefined}>
-          <summary>{`已归档 ${archived.length}`}</summary>
+          <summary className="tabular-nums">{`已归档 ${archived.length}`}</summary>
           <ul className="project-sessions">
-            {archived.map((session) => <SessionRow key={session.id} session={session} activeId={activeId} visible={sidebarOpen && !collapsed} onAction={onAction} />)}
+            {archived.map((session) => (
+              <SessionRow
+                key={session.id}
+                session={session}
+                isActive={session.id === activeId}
+                visible={sidebarOpen && !collapsed}
+                onAction={onAction}
+              />
+            ))}
           </ul>
         </details>
       )}
@@ -313,21 +442,11 @@ function ProjectGroup({ group, activeId, collapsed, filtering, onToggle, sidebar
   );
 }
 
-const SESSION_STATUS_LABELS: Record<string, string> = {
-  running: '执行中',
-  waiting_approval: '等待批准',
-  waiting_question: '等待选择',
-  paused: '已暂停',
-  interrupted: '已中断',
-  blocked: '遇到阻塞',
-  budget_limited: '已达预算',
-  failed: '执行失败',
-  error: '执行失败',
-  completed: '已完成'
-};
-
-function SessionRow({ session, activeId, visible, onAction }: {
-  session: SessionSummary; activeId: string | null; visible: boolean; onAction: (action: SessionAction) => void;
+const SessionRow = memo(function SessionRow({ session, isActive, visible, onAction }: {
+  session: SessionSummary;
+  isActive: boolean;
+  visible: boolean;
+  onAction: (action: SessionAction) => void;
 }) {
   const hasPendingApproval = useStore((state) => state.globalPendingApprovals.some((item) => item.sessionId === session.id));
   const hasPendingQuestion = useStore((state) => state.globalPendingQuestions.some((item) => item.sessionId === session.id));
@@ -336,34 +455,51 @@ function SessionRow({ session, activeId, visible, onAction }: {
   const status = hasPendingApproval ? 'waiting_approval' : hasPendingQuestion ? 'waiting_question' : rawStatus;
   const pendingBadge = hasPendingApproval ? '待批准' : hasPendingQuestion ? '待选择' : '';
   const statusLabel = SESSION_STATUS_LABELS[status] || '';
+  const relativeTime = blank ? '' : formatCompactSessionTime(session.updatedAt || session.createdAt);
+  const titleText = blank ? '新对话' : (session.title || '未命名对话');
   const rowTitle = blank
     ? '新对话：还没有消息，发送第一条后自动变成历史对话'
     : [session.title, statusLabel ? `状态：${statusLabel}` : '', session.workspace || ''].filter(Boolean).join('\n');
+
+  const dotStatus = hasPendingApproval || hasPendingQuestion ? 'waiting_approval' : (status || 'idle');
+  const endMeta = !blank ? (
+    <span className="session-meta">
+      {pendingBadge && (
+        <StatusPill
+          tone={hasPendingApproval ? 'danger' : 'info'}
+          size="sm"
+          className={`session-pending-badge ${hasPendingApproval ? 'is-approval' : 'is-question'}`}
+        >
+          {pendingBadge}
+        </StatusPill>
+      )}
+      <span className={`dot is-${dotStatus}`} title={statusLabel || undefined} aria-hidden="true" />
+      {session.pinned && <span className="session-pin" aria-label="已置顶"><Icon name="pin" /></span>}
+      {session.unread && <span className="session-unread" title="未读" aria-label="未读" />}
+      {!pendingBadge && relativeTime && (
+        <span className="session-time tabular-nums" aria-hidden="true">{relativeTime}</span>
+      )}
+    </span>
+  ) : undefined;
+
   return (
     <li className={`session-row${session.unread ? ' is-unread' : ''}`} data-session-id={session.id}>
       <SessionMenu key={visible ? 'visible' : 'collapsed'} session={session} onAction={onAction}>
-        <button
-          type="button"
-          className={`session-item${session.id === activeId ? ' is-active' : ''}${blank ? ' is-blank' : ''}${session.archived ? ' is-archived' : ''}`}
-          aria-current={session.id === activeId ? 'page' : undefined}
+        <ActionButton
+          variant="ghost"
+          size="sm"
+          width="100%"
+          className={`session-item${isActive ? ' is-active' : ''}${blank ? ' is-blank' : ''}${session.archived ? ' is-archived' : ''}`}
+          aria-current={isActive ? 'page' : undefined}
+          label={titleText}
           title={rowTitle}
+          icon={blank ? <span className="session-new-icon" aria-hidden="true"><Icon name="plus" /></span> : undefined}
+          endContent={endMeta}
           onClick={() => useStore.getState().activate(session.id)}
         >
-          {blank ? (
-            <span className="session-new-icon" aria-hidden="true">
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 3.5v9M3.5 8h9" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" /></svg>
-            </span>
-          ) : (
-            <span className={`dot is-${hasPendingApproval || hasPendingQuestion ? 'waiting_approval' : (status || 'idle')}`} title={statusLabel || undefined} aria-hidden="true" />
-          )}
           <span className="session-title">{blank ? '新对话' : session.title}</span>
-          {!blank && pendingBadge && (
-            <span className={`session-pending-badge ${hasPendingApproval ? 'is-approval' : 'is-question'}`}>{pendingBadge}</span>
-          )}
-          {session.pinned && <span className="session-pin" aria-label="已置顶"><Icon name="pin" /></span>}
-          {session.unread && <span className="session-unread" title="未读" aria-label="未读" />}
-        </button>
+        </ActionButton>
       </SessionMenu>
     </li>
   );
-}
+});
