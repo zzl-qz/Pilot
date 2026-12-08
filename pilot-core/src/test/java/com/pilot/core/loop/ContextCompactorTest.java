@@ -566,6 +566,129 @@ class ContextCompactorTest {
         assertToolPairsIntact(messages);
     }
 
+    @Test
+    void threeConsecutiveCompactionsPreserveConstraintsDeadEndsModifiedFilesAndVerificationState() {
+        ArrayList<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.user("重构计费引擎。不要修改对外 REST 契约，禁止新增第三方依赖。"));
+        messages.add(Message.assistant("try missing runner",
+            List.of(new ToolCall("bad_cmd", "run_command", Map.of("command", "pytest -q")))));
+        messages.add(Message.tool("bad_cmd", "命令: pytest -q\n退出码: 127\n输出:\ncommand not found: pytest"));
+        messages.add(Message.assistant("edit core",
+            List.of(new ToolCall("ed1", "edit_file", Map.of("path", "src/BillingEngine.java")))));
+        messages.add(Message.tool("ed1", "已修改 src/BillingEngine.java"));
+        messages.add(Message.assistant("run test",
+            List.of(new ToolCall("t1", "run_command", Map.of("command", "mvn -q test")))));
+        messages.add(Message.tool("t1", "命令: mvn -q test\n退出码: 0\n输出:\nTests run: 12, Failures: 0\nBUILD SUCCESS"));
+        for (int i = 0; i < 8; i++) {
+            messages.add(
+                Message.assistant("read " + i, List.of(new ToolCall("r1_" + i, "read_file", Map.of("path", "f" + i)))));
+            messages.add(Message.tool("r1_" + i, "a".repeat(2_500)));
+        }
+
+        // 第 1 次压缩（即使模型摘要极其偷懒丢掉所有细节，程序元数据也必须全部钉住）
+        ContextCompactor compactor = new ContextCompactor(summarizing("精简摘要"), 2);
+        assertTrue(compactor.compact(messages, 12_000).compacted());
+
+        // 第 2 轮推进：中途纠偏 + 再改另一个业务文件（使旧验证过期）
+        messages.add(Message.user("中途纠偏：只允许修改 billing 目录下的代码"));
+        messages.add(Message.assistant("edit second",
+            List.of(new ToolCall("ed2", "edit_file", Map.of("path", "src/InvoiceMapper.java")))));
+        messages.add(Message.tool("ed2", "已修改 src/InvoiceMapper.java"));
+        for (int i = 0; i < 8; i++) {
+            messages.add(Message.assistant("read2 " + i,
+                List.of(new ToolCall("r2_" + i, "read_file", Map.of("path", "g" + i)))));
+            messages.add(Message.tool("r2_" + i, "b".repeat(2_500)));
+        }
+        assertTrue(compactor.compact(messages, 12_000).compacted());
+        String afterSecond = messages.get(1).content();
+        assertTrue(afterSecond.contains("\"status\":\"stale\""), "代码二次修改后验证状态必须降级为 stale：" + afterSecond);
+
+        // 第 3 轮推进：复验通过 + 触发第 3 次压缩
+        messages.add(
+            Message.assistant("retest", List.of(new ToolCall("t2", "run_command", Map.of("command", "mvn -q test")))));
+        messages.add(Message.tool("t2", "命令: mvn -q test\n退出码: 0\n输出:\nTests run: 15, Failures: 0\nBUILD SUCCESS"));
+        for (int i = 0; i < 8; i++) {
+            messages.add(Message.assistant("read3 " + i,
+                List.of(new ToolCall("r3_" + i, "read_file", Map.of("path", "h" + i)))));
+            messages.add(Message.tool("r3_" + i, "c".repeat(2_500)));
+        }
+        assertTrue(compactor.compact(messages, 12_000).compacted());
+
+        String afterThird = messages.get(1).content();
+        assertTrue(afterThird.contains("不要修改对外 REST 契约"), afterThird);
+        assertTrue(afterThird.contains("只允许修改 billing 目录下的代码"), afterThird);
+        assertTrue(afterThird.contains("pytest -q"), afterThird);
+        assertTrue(afterThird.contains("src/BillingEngine.java"), afterThird);
+        assertTrue(afterThird.contains("src/InvoiceMapper.java"), afterThird);
+        assertTrue(afterThird.contains("\"status\":\"verified\""), afterThird);
+        assertTrue(afterThird.endsWith("</pilot_context_metadata>"), afterThird);
+    }
+
+    @Test
+    void manyReadFilesDoNotStarveModifiedFilesAndHardDropPreservesModifiedFilesIntoNextCompaction() {
+        ArrayList<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.user("修复核心逻辑，不要破坏兼容接口"));
+        messages.add(Message.assistant("edit",
+            List.of(new ToolCall("ed1", "edit_file", Map.of("path", "src/core/ImportantFix.java")))));
+        messages.add(Message.tool("ed1", "已修改 src/core/ImportantFix.java"));
+        for (int i = 0; i < 160; i++) {
+            String longPath =
+                "modules/very/deep/package/structure/subdir_" + i + "/ReadOnlyReferenceFile_" + i + ".java";
+            messages.add(Message.assistant("read " + i,
+                List.of(new ToolCall("rd_" + i, "read_file", Map.of("path", longPath)))));
+            messages.add(Message.tool("rd_" + i, "x".repeat(400)));
+        }
+
+        ContextCompactor compactor = new ContextCompactor(summarizing("摘要"), 2);
+        assertTrue(compactor.compact(messages, 18_000).compacted());
+        String summary1 = messages.get(1).content();
+        assertTrue(summary1.contains("<modified_files>\nsrc/core/ImportantFix.java\n</modified_files>"),
+            "大量只读文件绝不能饿死 <modified_files>：" + summary1);
+
+        // 触发硬裁剪后，再追加记录并触发下一次摘要压缩：modified_files 必须完整继承零丢失
+        for (int i = 0; i < 10; i++) {
+            messages.add(
+                Message.assistant("more " + i, List.of(new ToolCall("m_" + i, "read_file", Map.of("path", "m" + i)))));
+            messages.add(Message.tool("m_" + i, "y".repeat(2_500)));
+        }
+        int dropped = ContextCompactor.dropOldestGroups(messages, 9_000);
+        assertTrue(dropped > 0);
+        assertTrue(messages.get(1).content().contains("src/core/ImportantFix.java"), "硬裁剪必须保留 modified_files");
+
+        for (int i = 0; i < 8; i++) {
+            messages.add(
+                Message.assistant("after " + i, List.of(new ToolCall("a_" + i, "read_file", Map.of("path", "a" + i)))));
+            messages.add(Message.tool("a_" + i, "z".repeat(2_500)));
+        }
+        assertTrue(compactor.compact(messages, 12_000).compacted());
+        assertTrue(
+            messages.get(1).content().contains("<modified_files>\nsrc/core/ImportantFix.java\n</modified_files>"),
+            "硬裁剪之后的下一次摘要压缩必须继承 modified_files：" + messages.get(1).content());
+    }
+
+    @Test
+    void hardDropPinsOnlyDroppedPrefixWithoutDuplicatingKeptTailUserMessage() {
+        ArrayList<Message> messages = new ArrayList<>();
+        messages.add(Message.system("sys"));
+        messages.add(Message.user("首轮目标：不要修改公共 API"));
+        for (int i = 0; i < 8; i++) {
+            messages.add(
+                Message.assistant("step " + i, List.of(new ToolCall("c" + i, "read_file", Map.of("path", "f" + i)))));
+            messages.add(Message.tool("c" + i, "x".repeat(2_500)));
+        }
+        messages.add(Message.user("TAIL_KEPT_USER_MESSAGE_仍在尾部保留"));
+
+        int dropped = ContextCompactor.dropOldestGroups(messages, 8_000);
+
+        assertTrue(dropped > 0);
+        String pinned = messages.get(1).content();
+        assertTrue(pinned.contains("\"covered_messages\":" + dropped), "covered_messages 应精确等于实际丢弃条数：" + pinned);
+        assertFalse(pinned.contains("TAIL_KEPT_USER_MESSAGE"), "仍保留在尾部的用户消息不应提前重复钉入已丢弃元数据：" + pinned);
+        assertTrue(messages.getLast().content().contains("TAIL_KEPT_USER_MESSAGE"));
+    }
+
     private static List<Message> history(int groups, int charsPerTool) {
         ArrayList<Message> messages = new ArrayList<Message>();
         messages.add(Message.system("sys"));

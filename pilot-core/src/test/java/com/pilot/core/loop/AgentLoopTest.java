@@ -42,6 +42,7 @@ import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.LintRunner;
 import com.pilot.core.lint.LintRunner.LintResult;
+import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelCapacity;
@@ -56,6 +57,7 @@ import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PermissionResult;
 import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
+import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
@@ -2533,5 +2535,264 @@ class AgentLoopTest {
         AgentLoop.Result result = loop.run("并行改两个模块", List.of(), events::add);
         assertNull(result.failureCode());
         assertEquals(2, maxInFlight.get(), "包装权限门下的 worktree 子代理必须在同轮真正并发执行");
+    }
+
+    @Test
+    void independentCodeReviewerReceivesObjectiveEvidenceOnlyAndDrivesFixReverifyLoop() {
+        class PathEditTool implements Tool, WritesFiles {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "test edit tool";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "已修改 " + args.get("path");
+            }
+
+            @Override
+            public String changedPath(ToolCall call) {
+                return String.valueOf(call.args().get("path"));
+            }
+        }
+        class VerifyingCommand implements Tool, ProducesCheck {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "test command";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "命令: mvn -q test\n退出码: 0\n输出:\nTests run: 18, Failures: 0\nBUILD SUCCESS";
+            }
+
+            @Override
+            public String checkSummary(ToolCall call, String result) {
+                return "mvn -q test → exit 0";
+            }
+        }
+
+        List<List<Message>> reviewRequests = new ArrayList<>();
+        ModelClient reviewerModel = (messages, tools) -> {
+            reviewRequests.add(List.copyOf(messages));
+            return new ModelResponse("", List.of(new ToolCall("rev_1", "submit_code_review", Map.of("verdict",
+                "REFACTOR", "issues", List.of("src/main/RefundService.java:1 缺少入参空值保护 -> 在入口补 null 校验")))));
+        };
+
+        ScriptedModelClient mainModel = new ScriptedModelClient(
+            new ModelResponse("INTERMEDIATE_AUTHOR_BOAST_绝对无缺陷",
+                List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/main/OrderService.java")),
+                    new ToolCall("e2", "edit_file", Map.of("path", "src/main/RefundService.java")))),
+            new ModelResponse("", List.of(new ToolCall("t1", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("CANDIDATE_SELF_PRAISE_测试全绿代码完美", List.of(), ModelUsage.unknown(),
+                ModelResponse.FinishReason.STOP, "HIDDEN_REASONING_略过空值检查"),
+            new ModelResponse("",
+                List.of(new ToolCall("e3", "edit_file", Map.of("path", "src/main/RefundService.java")))),
+            new ModelResponse("", List.of(new ToolCall("t2", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("已补齐空值校验并重新验证通过。", List.of()));
+
+        Map<String, String> afterTexts = Map.of("src/main/OrderService.java", "class OrderService { void pay() {} }\n",
+            "src/main/RefundService.java", "class RefundService { void refund(String id) {} }\n");
+        AgentLoop loop = new AgentLoop(mainModel, registry(new PathEditTool(), new VerifyingCommand()),
+            new PolicyPermissionGate(PermissionMode.AUTO), new AgentLoop.Config(10, 3, "sys", List::of, 120_000, true))
+            .withLintGate(LintGate.disabled()).withQualityTexts(path -> null, afterTexts::get)
+            .withIndependentCodeReviewer(new IndependentCodeReviewer(reviewerModel, null, () -> false));
+
+        AgentLoop.Result result = loop.run("实现订单与退款，不要修改对外接口签名", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals("已补齐空值校验并重新验证通过。", result.finalText());
+        assertEquals(1, reviewRequests.size(), "独立审查器每轮最多触发一次");
+        String wire = reviewRequests.getFirst().stream()
+            .map(m -> m.role() + "\n" + m.content() + "\n" + m.reasoningContent()).reduce("", (a, b) -> a + "\n" + b);
+        assertFalse(wire.contains("INTERMEDIATE_AUTHOR_BOAST"), "不得泄漏作者中间自夸");
+        assertFalse(wire.contains("CANDIDATE_SELF_PRAISE"), "不得泄漏候选答复自夸");
+        assertFalse(wire.contains("HIDDEN_REASONING"), "不得泄漏作者思考内容");
+        assertTrue(wire.contains("src/main/OrderService.java"), wire);
+        assertTrue(wire.contains("src/main/RefundService.java"), wire);
+        assertTrue(wire.contains("mvn -q test → exit 0"), wire);
+        assertTrue(wire.contains("Tests run: 18, Failures: 0"), wire);
+    }
+
+    @Test
+    void independentCodeReviewerIsolatesCurrentTurnEvidenceFromPreviousCompletedSessionTurns() {
+        class PathEditTool implements Tool, WritesFiles {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "test edit tool";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "已修改 " + args.get("path");
+            }
+
+            @Override
+            public String changedPath(ToolCall call) {
+                return String.valueOf(call.args().get("path"));
+            }
+        }
+        class CompileOnlyCommand implements Tool, ProducesCheck {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "compile command";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "命令: mvn -q compile\n退出码: 0\n输出:\nCURRENT_TURN_COMPILE_OK";
+            }
+
+            @Override
+            public String checkSummary(ToolCall call, String result) {
+                return "mvn -q compile → exit 0";
+            }
+        }
+
+        // 前序已结束轮次：包含无关旧请求与上一轮跑过的 mvn test 通过记录
+        List<Message> priorSessionHistory = List.of(Message.user("PRIOR_TURN_GOAL_更新 README 文档"),
+            Message.assistant("", List.of(new ToolCall("old_t1", "run_command", Map.of("command", "mvn -q test")))),
+            Message.tool("old_t1", "命令: mvn -q test\n退出码: 0\n输出:\nPRIOR_TURN_TEST_PASSED_SENTINEL"),
+            Message.assistant("上一轮已完成。", List.of()));
+
+        List<List<Message>> reviewRequests = new ArrayList<>();
+        ModelClient reviewerModel = (messages, tools) -> {
+            reviewRequests.add(List.copyOf(messages));
+            return new ModelResponse("",
+                List.of(new ToolCall("rev_1", "submit_code_review", Map.of("verdict", "PASS", "issues", List.of()))));
+        };
+
+        ScriptedModelClient mainModel = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/main/ModuleB.java")),
+                    new ToolCall("e2", "edit_file", Map.of("path", "src/main/ModuleBHelper.java")))),
+            new ModelResponse("", List.of(new ToolCall("c1", "run_command", Map.of("command", "mvn -q compile")))),
+            new ModelResponse("本轮修改完成。", List.of()));
+
+        Map<String, String> afterTexts = Map.of("src/main/ModuleB.java", "class ModuleB { void run() {} }\n",
+            "src/main/ModuleBHelper.java", "class ModuleBHelper { void help() {} }\n");
+        AgentLoop loop = new AgentLoop(mainModel, registry(new PathEditTool(), new CompileOnlyCommand()),
+            new PolicyPermissionGate(PermissionMode.AUTO), new AgentLoop.Config(8, 3, "sys", List::of, 120_000, true))
+            .withLintGate(LintGate.disabled()).withQualityTexts(path -> null, afterTexts::get)
+            .withIndependentCodeReviewer(new IndependentCodeReviewer(reviewerModel, null, () -> false));
+
+        AgentLoop.Result result = loop.run("修改模块 B 逻辑", priorSessionHistory, events::add);
+
+        assertNull(result.failureCode());
+        assertEquals(1, reviewRequests.size());
+        String wire = reviewRequests.getFirst().get(1).content();
+        assertFalse(wire.contains("PRIOR_TURN_GOAL_更新 README 文档"), "前序已结束轮次的旧请求不得串入本轮约束：" + wire);
+        assertFalse(wire.contains("PRIOR_TURN_TEST_PASSED_SENTINEL"), "前序轮次的 mvn test 不得冒充本轮测试证据：" + wire);
+        assertTrue(wire.contains("CURRENT_TURN_COMPILE_OK"), wire);
+    }
+
+    @Test
+    void serverOverflowShavingAndImageDropKeepHandoffMetadataClosedAndIntact() {
+        String pins = ContextPins.capture(List.of(Message.system("sys"), Message.user("目标：不要修改对外协议")), 2, "hash");
+        // 先验证接近 460 字符阈值且带钉住原图的交接消息：触发 dropOldestImage 后仍保持尾部闭合，绝不落入裸 substring 截断
+        String compactHandoff = "[上下文交接摘要（自动生成，已折叠 12 条较早消息）]\n" + "阶段摘要".repeat(72) + pins;
+        Attachment pinnedImage = new Attachment("ui.png", "image/png", "/stable/ui.png");
+        List<Message> tightHistory =
+            List.of(Message.user(compactHandoff, List.of(pinnedImage)), Message.assistant("观察已完成", List.of()));
+        List<List<Message>> tightRequests = new ArrayList<>();
+        ModelClient okClient = (request, tools) -> {
+            tightRequests.add(List.copyOf(request));
+            return new ModelResponse("图片移除后成功继续。", List.of());
+        };
+        AgentLoop tightLoop = new AgentLoop(okClient, registry(), readOnlyGate(),
+            new AgentLoop.Config(4, 3, "sys", List::of, 2_000, false));
+        AgentLoop.Result tightResult = tightLoop.run("继续验证", tightHistory, events::add);
+        assertNull(tightResult.failureCode());
+        String afterImageDrop = tightRequests.getFirst().get(1).content();
+        assertTrue(afterImageDrop.contains("[图片已从本次请求移除以留出上下文]"), afterImageDrop);
+        assertTrue(afterImageDrop.endsWith("</pilot_context_metadata>"),
+            "dropOldestImage 追加说明后闭合元数据块仍必须位于末尾：" + afterImageDrop);
+        assertTrue(afterImageDrop.contains("不要修改对外协议"), afterImageDrop);
+
+        // 再验证服务端返回 CONTEXT_OVERFLOW 后的连续 shaveWhile：摘要被裁短且闭合元数据完整存活
+        String longHandoff = "[上下文交接摘要（自动生成，已折叠 12 条较早消息）]\n" + "阶段摘要内容".repeat(400) + pins;
+        List<Message> history =
+            List.of(Message.user(longHandoff, List.of(pinnedImage)), Message.assistant("观察已完成", List.of()));
+        AtomicInteger calls = new AtomicInteger();
+        List<List<Message>> seenRequests = new ArrayList<>();
+        ModelClient overflowOnce = (request, tools) -> {
+            seenRequests.add(List.copyOf(request));
+            if (calls.getAndIncrement() == 0) {
+                throw new ModelClientException(ModelFailureKind.CONTEXT_OVERFLOW, "HTTP 400：context_length_exceeded");
+            }
+            return new ModelResponse("收缩后成功继续。", List.of());
+        };
+
+        AgentLoop loop = new AgentLoop(overflowOnce, registry(), readOnlyGate(),
+            new AgentLoop.Config(4, 3, "sys", List::of, 20_000, false));
+        AgentLoop.Result result = loop.run("继续验证", history, events::add);
+
+        assertNull(result.failureCode());
+        assertEquals(2, seenRequests.size());
+        String shrunkHandoff = seenRequests.get(1).get(1).content();
+        assertTrue(shrunkHandoff.length() < longHandoff.length(), "超窗后交接摘要应被有效裁短");
+        assertTrue(shrunkHandoff.endsWith("</pilot_context_metadata>"),
+            "服务端超窗触发连续裁短后，闭合元数据块必须保持完好且位于末尾：" + shrunkHandoff);
+        assertTrue(shrunkHandoff.contains("不要修改对外协议"), shrunkHandoff);
     }
 }

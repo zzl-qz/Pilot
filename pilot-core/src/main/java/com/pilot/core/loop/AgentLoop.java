@@ -492,6 +492,7 @@ public final class AgentLoop {
         this.completionGate =
             new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
+        runStartIndex = messages.size();
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
             imagePositions == null ? List.of() : imagePositions));
         return loop(messages, events, checkpoint);
@@ -535,6 +536,7 @@ public final class AgentLoop {
         this.completionGate =
             new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
+        runStartIndex = locateResumeStartIndex(messages, goal);
         this.completionGate.restoreFrom(history);
         return loop(messages, events, checkpoint);
     }
@@ -688,7 +690,7 @@ public final class AgentLoop {
         ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
         budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), context.events(),
             observedThroughIndex);
-        observedThroughIndex = Math.max(0, observedThroughIndex - (beforeCompression - messages.size()));
+        shiftMessageBoundaries(beforeCompression, messages.size());
         if (ContextCompactor.totalChars(messages) < beforeChars) {
             notifyContextShrink();
         }
@@ -826,11 +828,14 @@ public final class AgentLoop {
             return reverifyCandidate(reverification, context);
         }
         pruneRestoredPaths(context);
-        // 通用验证先于模式级 reviewer；有独立审查时跳过重复的模型自审。
+        // 通用验证先于模式级 reviewer；有独立审查时跳过重复的模型自审，并仅在真正触发审查时惰性构造剥离作者话术的本轮客观证据包。
+        IndependentCodeReviewer turnReviewer = independentCodeReviewer == null ? null
+            : independentCodeReviewer.withEvidence(() -> IndependentCodeReviewer.ReviewEvidence
+                .from(runMessagesSlice(messages), context.changedFiles(), context.checks()));
         CompletionGate.Nudge nudge = completionGate.evaluate(context.changedFiles(), context.checks(),
             planSummary.plan(), planSummary.openSteps(),
             executionPolicy != null && executionPolicy.independentCompletionReview(context.changedFiles()),
-            qualityChanges(context.changedFiles()), qualityWorkspace, independentCodeReviewer, content);
+            qualityChanges(context.changedFiles()), qualityWorkspace, turnReviewer, content);
         if (nudge != null && !nudge.halt() && shouldSkipNudgeUnderPressure(context)) {
             nudge = completionGate.evaluateUnderPressure(context.changedFiles(), context.checks(), qualityWorkspace,
                 independentCodeReviewer);
@@ -1013,6 +1018,8 @@ public final class AgentLoop {
     private final List<PendingToolImages> pendingToolImages = new ArrayList<>();
     /** Exclusive message index that was included in the last successful model request. */
     private int observedThroughIndex;
+    /** 本轮对话在 messages 中的起始下标（排除同会话前序已结束轮次），随前缀压缩同步左移且最低保住 messages[1]。 */
+    private int runStartIndex = 1;
 
     private record PendingToolImages(ToolCall call, List<Attachment> images) {
     }
@@ -1134,7 +1141,7 @@ public final class AgentLoop {
             int beforeSize = messages.size();
             budget.apply(messages, Math.max(1, wireLimit), contextLimit(), fixedOverheadTokens(messages), events,
                 observedThroughIndex);
-            observedThroughIndex = shiftObservedBoundary(observedThroughIndex, beforeSize, messages.size());
+            shiftMessageBoundaries(beforeSize, messages.size());
         }
         int guard = messages.size() + 1;
         while (guard-- > 0 && !requestFits(messages, guidance)) {
@@ -1146,7 +1153,7 @@ public final class AgentLoop {
             if (dropped == 0) {
                 break;
             }
-            observedThroughIndex = shiftObservedBoundary(observedThroughIndex, beforeSize, messages.size());
+            shiftMessageBoundaries(beforeSize, messages.size());
         }
         // 只剩最近几组、又没有任何一条长到截断阈值时，整组丢弃会停住。再差一点就中断任务。
         // 这里改截短最长的历史正文，或去掉最早的工具图片，直到放得下。系统提示不动。
@@ -1185,12 +1192,12 @@ public final class AgentLoop {
             int beforeSize = messages.size();
             budget.apply(messages, targetTokens, targetChars, fixedOverheadTokens(messages), events,
                 observedThroughIndex);
-            observedThroughIndex = shiftObservedBoundary(observedThroughIndex, beforeSize, messages.size());
+            shiftMessageBoundaries(beforeSize, messages.size());
         }
         if (overTarget(messages, targetChars, targetTokens)) {
             int beforeSize = messages.size();
             ContextCompactor.dropOldestGroups(messages, targetChars, targetTokens);
-            observedThroughIndex = shiftObservedBoundary(observedThroughIndex, beforeSize, messages.size());
+            shiftMessageBoundaries(beforeSize, messages.size());
         }
         shaveWhile(messages, () -> overTarget(messages, targetChars, targetTokens));
         observedThroughIndex = Math.min(observedThroughIndex, messages.size());
@@ -1201,10 +1208,33 @@ public final class AgentLoop {
         return true;
     }
 
-    /** 折叠/裁剪从历史前缀移除消息后，同步左移已观察边界，避免把尾部未观察的新工具结果/截图误标成已观察。 */
-    private static int shiftObservedBoundary(int observed, int beforeSize, int afterSize) {
+    /** 折叠/裁剪从历史前缀移除消息后，同步左移已观察边界与本轮起始边界。 */
+    private void shiftMessageBoundaries(int beforeSize, int afterSize) {
         int removed = Math.max(0, beforeSize - afterSize);
-        return Math.max(0, Math.min(afterSize, observed - removed));
+        observedThroughIndex = Math.max(0, Math.min(afterSize, observedThroughIndex - removed));
+        runStartIndex = Math.max(1, Math.min(afterSize, runStartIndex - removed));
+    }
+
+    private List<Message> runMessagesSlice(List<Message> messages) {
+        if (messages == null || messages.size() <= 1) {
+            return List.of();
+        }
+        int start = Math.clamp(runStartIndex, 1, messages.size());
+        return messages.subList(start, messages.size());
+    }
+
+    private static int locateResumeStartIndex(List<Message> messages, String goal) {
+        if (goal != null && !goal.isBlank()) {
+            String target = goal.strip();
+            for (int i = messages.size() - 1; i >= 1; i--) {
+                Message message = messages.get(i);
+                if (message.isRealUserTurn() && !ContextPins.isHandoff(message.content())
+                    && target.equals(message.content().strip())) {
+                    return i;
+                }
+            }
+        }
+        return 1;
     }
 
     private static boolean overTarget(List<Message> messages, int targetChars, int targetTokens) {
@@ -1229,16 +1259,28 @@ public final class AgentLoop {
                 Message message = messages.get(index);
                 String content = message.content();
                 int keep = Math.max(400, content.length() / 2);
-                int tail = Math.max(120, keep / 3);
-                int head = Math.max(120, keep - tail);
-                if (head + tail >= content.length() - 80) {
+                String shavedHandoff = ContextPins.shaveHandoff(content, keep);
+                if (shavedHandoff != null) {
+                    if (!shavedHandoff.isEmpty() && shavedHandoff.length() < content.length() - 80) {
+                        messages.set(index,
+                            new Message(message.role(), shavedHandoff, message.toolCalls(), message.toolCallId(),
+                                message.attachments(), message.imagePositions(), message.reasoningContent()));
+                        continue;
+                    }
                     index = -1;
                 } else {
-                    String trimmed =
-                        content.substring(0, head) + "\n[中间已截断以留出上下文]\n" + content.substring(content.length() - tail);
-                    messages.set(index, new Message(message.role(), trimmed, message.toolCalls(), message.toolCallId(),
-                        message.attachments(), message.imagePositions(), message.reasoningContent()));
-                    continue;
+                    int tail = Math.max(120, keep / 3);
+                    int head = Math.max(120, keep - tail);
+                    if (head + tail >= content.length() - 80) {
+                        index = -1;
+                    } else {
+                        String trimmed = content.substring(0, head) + "\n[中间已截断以留出上下文]\n"
+                            + content.substring(content.length() - tail);
+                        messages.set(index,
+                            new Message(message.role(), trimmed, message.toolCalls(), message.toolCallId(),
+                                message.attachments(), message.imagePositions(), message.reasoningContent()));
+                        continue;
+                    }
                 }
             }
             if (!dropOldestImage(messages)) {
@@ -1270,8 +1312,9 @@ public final class AgentLoop {
             if (!image && !message.isToolImages()) {
                 continue;
             }
-            messages.set(i, new Message(message.role(), message.content() + "\n[图片已从本次请求移除以留出上下文]", message.toolCalls(),
-                message.toolCallId(), List.of(), List.of(), message.reasoningContent()));
+            messages.set(i,
+                new Message(message.role(), ContextPins.appendBodyNote(message.content(), "\n[图片已从本次请求移除以留出上下文]"),
+                    message.toolCalls(), message.toolCallId(), List.of(), List.of(), message.reasoningContent()));
             return true;
         }
         return false;

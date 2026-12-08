@@ -33,6 +33,7 @@ import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
 import com.pilot.core.util.Sha256;
+import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 
 /**
@@ -210,7 +211,7 @@ public final class ContextCompactor {
         }
 
         int end = groups.get(start)[0];
-        String pins = ContextPins.capture(messages, end, sourceFingerprint(messages.subList(0, end)));
+        String pins = ContextPins.capture(messages, end, sourceFingerprint(messages.subList(0, end)), toolLookup);
         int pinLimit = Math.min(SUMMARY_INPUT_CHARS / 2, Math.max(4_000, targetChars / 3));
         if (pins.length() > pinLimit) {
             // 不能只留开头：已读文件列表常常在目标前面，截开头会把用户目标切掉。
@@ -456,7 +457,8 @@ public final class ContextCompactor {
     public static int dropOldestGroups(List<Message> messages, int targetChars, int targetTokens) {
         int charCap = Math.max(1, targetChars);
         int tokenCap = Math.max(1, targetTokens);
-        String pinnedState = ContextPins.capture(messages, messages.size(), sourceFingerprint(messages));
+        List<Message> snapshot = List.copyOf(messages);
+        String pinnedState = ContextPins.capture(snapshot, snapshot.size(), sourceFingerprint(snapshot));
         int pinCap = Math.min(DROP_PIN_MAX_CHARS, Math.max(256, charCap / 3));
         if (charCap < 256) {
             pinCap = Math.max(0, charCap - 80);
@@ -489,11 +491,16 @@ public final class ContextCompactor {
             messages.subList(1, end).clear();
         }
         if (dropped > 0) {
+            int droppedEnd = Math.min(snapshot.size(), 1 + dropped);
+            String droppedPins =
+                ContextPins.capture(snapshot, droppedEnd, sourceFingerprint(snapshot.subList(0, droppedEnd)));
+            int effectivePinCap = Math.min(pinCap, Math.max(256, pinnedState.length()));
+            droppedPins = ContextPins.limit(droppedPins, effectivePinCap);
             PinnedAttachments pinned = boundedAttachments(List.copyOf(pinnedAttachments.values()));
             String unarchivedNote = droppedUnarchived ? "（其中包含未归档的工具输出）" : "";
             messages.add(1,
                 Message.user(
-                    "[更早的 " + dropped + " 条消息已因上下文超限丢弃" + unarchivedNote + "]" + pinned.omittedNote() + pinnedState,
+                    "[更早的 " + dropped + " 条消息已因上下文超限丢弃" + unarchivedNote + "]" + pinned.omittedNote() + droppedPins,
                     pinned.kept()));
         }
         return dropped;
@@ -592,10 +599,7 @@ public final class ContextCompactor {
             return "";
         }
         int keptCount = history.size() - foldEnd;
-        String anchor = render(history.get(foldEnd)).replaceAll("\\s+", " ").strip();
-        if (anchor.length() > 120) {
-            anchor = anchor.substring(0, 120) + "…";
-        }
+        String anchor = Texts.oneLine(render(history.get(foldEnd)), 120);
         return "\n\n【摘要范围边界】末尾最近 " + keptCount + " 条消息（自「" + anchor
             + "」起）将被原文保留在交接摘要之后，请仅总结这之前的较早对话，切勿重复概括即将原文保留的最近消息。";
     }
@@ -744,8 +748,9 @@ public final class ContextCompactor {
         }
         for (int index = from; index < to; index++) {
             Message message = messages.get(index);
-            if ("user".equals(message.role()) && message.content().startsWith("[上下文交接摘要")) {
+            if ("user".equals(message.role()) && ContextPins.isHandoff(message.content())) {
                 inheritedFiles(message.content(), read, modified);
+                ContextPins.extractModifiedFiles(message.content(), modified);
             }
             for (ToolCall call : message.toolCalls()) {
                 String result = results.get(call.callId());
@@ -760,9 +765,10 @@ public final class ContextCompactor {
         if (read.isEmpty() && modified.isEmpty()) {
             return "";
         }
+        int sectionMax = FILE_LIST_MAX_CHARS / 2;
         StringBuilder output = new StringBuilder("\n\n");
-        appendPaths(output, READ_FILES_START, READ_FILES_END, read);
-        appendPaths(output, MODIFIED_FILES_START, MODIFIED_FILES_END, modified);
+        appendPaths(output, READ_FILES_START, READ_FILES_END, read, sectionMax);
+        appendPaths(output, MODIFIED_FILES_START, MODIFIED_FILES_END, modified, sectionMax);
         return output.toString().stripTrailing();
     }
 
@@ -776,7 +782,7 @@ public final class ContextCompactor {
                 continue;
             }
             String text = message.content().replaceAll("\\s+", " ").strip();
-            if (text.isEmpty() || text.startsWith("[上下文交接摘要")) {
+            if (text.isEmpty() || ContextPins.isHandoff(text) || Message.isInternalUserText(text)) {
                 continue;
             }
             if (!text.contains("点击") && !text.contains("控件") && !text.contains("命名") && !text.contains("名字")) {
@@ -808,14 +814,15 @@ public final class ContextCompactor {
         }
     }
 
-    private static void appendPaths(StringBuilder output, String start, String end, Set<String> paths) {
+    private static void appendPaths(StringBuilder output, String start, String end, Set<String> paths, int maxChars) {
         if (paths.isEmpty()) {
             return;
         }
+        int sectionStart = output.length();
         output.append(start).append('\n');
         int omitted = 0;
         for (String path : paths) {
-            if (output.length() + path.length() + end.length() + 2 > FILE_LIST_MAX_CHARS) {
+            if (output.length() - sectionStart + path.length() + end.length() + 2 > maxChars) {
                 omitted++;
                 continue;
             }

@@ -166,4 +166,21 @@ class ContextIntegrityTest {
         assertFalse(summary.contains("[Runtime task context]"), summary);
         assertFalse(summary.contains("第 3 版计划"), summary);
     }
+
+    @Test
+    void repeatedShavingNeverSplitsClosedMetadataBlock() {
+        String pins = ContextPins.capture(List.of(Message.system("s"), Message.user("目标：不要修改公共协议字段"),
+            Message.assistant("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/Protocol.java")))),
+            Message.tool("e1", "已修改 src/Protocol.java")), 4, "hash");
+        String handoff = "[上下文交接摘要（自动生成，已折叠 30 条较早消息）]\n" + "冗长阶段摘要内容".repeat(500) + pins;
+
+        String current = handoff;
+        for (int budget : new int[] {2_000, 1_000, 500}) {
+            current = ContextPins.shaveHandoff(current, budget);
+            assertTrue(current != null && current.length() <= budget, "budget=" + budget);
+            assertTrue(current.endsWith("</pilot_context_metadata>"), current);
+            assertEquals(current.indexOf("<pilot_context_metadata>"), current.lastIndexOf("<pilot_context_metadata>"));
+            assertTrue(current.contains("不要修改公共协议字段"), current);
+        }
+    }
 }
