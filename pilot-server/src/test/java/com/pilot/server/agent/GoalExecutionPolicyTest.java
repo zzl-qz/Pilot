@@ -180,7 +180,41 @@ class GoalExecutionPolicyTest {
         assertEquals(0, calls.get());
         assertNull(policy.review(history, Set.of(), List.of()));
         assertEquals("UNVERIFIED", tasks.load("s").execution().phase());
+        assertEquals("", tasks.load("s").execution().gap(), "纯只读 DIRECT 任务收尾不得残留缺验证 gap 告警");
         assertEquals("COMPLETED", tasks.finish("s").status(), "没有检查的回答仍可结束，不能虚报已核验");
+    }
+
+    @Test
+    void directReadOnlyAndDocOnlyTasksLeaveGapEmptyWhileCodeEditsPreserveGap() {
+        GoalExecutionPolicy docPolicy = policy((messages, tools) -> fail("reviewer not expected"), 20);
+        docPolicy.beforeRequest(history);
+        observe(docPolicy, "read_file", "src/App.java", "源码内容", null);
+        observe(docPolicy, "create_file", "docs/pilot-overview-interactive.html", "written", null);
+        assertNull(docPolicy.review(history, Set.of("docs/pilot-overview-interactive.html", "README.md"), List.of()));
+        TaskControlService.Execution docExecution = tasks.load("s").execution();
+        assertEquals("DIRECT", docExecution.mode());
+        assertEquals("UNVERIFIED", docExecution.phase());
+        assertEquals("", docExecution.gap(), "纯文档/独立 HTML 的 DIRECT 任务不应误写未验证 gap");
+
+        // 即使纯只读任务在检查失败后仍应保留失败详情，不得吞掉失败检查
+        GoalExecutionPolicy failedReadPolicy = policy((messages, tools) -> fail("reviewer not expected"), 20);
+        tasks.start("s", "排查测试失败", List.of(), List.of());
+        failedReadPolicy.beforeRequest(history);
+        check(failedReadPolicy, "mvn -q test", ".", 1);
+        assertNull(failedReadPolicy.review(history, Set.of(), List.of()));
+        TaskControlService.Execution failedExecution = tasks.load("s").execution();
+        assertEquals("CHECKS_FAILED", failedExecution.phase());
+        assertTrue(failedExecution.gap().contains("mvn -q test"));
+
+        // 真实修改了工程源码且未跑验证时，仍必须保留未验证提示
+        GoalExecutionPolicy codePolicy = policy((messages, tools) -> fail("reviewer not expected"), 20);
+        tasks.start("s", "修复接口", List.of(), List.of());
+        codePolicy.beforeRequest(history);
+        observe(codePolicy, "edit_file", "src/Order.java", "updated", null);
+        assertNull(codePolicy.review(history, Set.of("src/Order.java"), List.of()));
+        TaskControlService.Execution codeExecution = tasks.load("s").execution();
+        assertEquals("UNVERIFIED", codeExecution.phase());
+        assertTrue(codeExecution.gap().contains("未记录"), codeExecution.gap());
     }
 
     @Test

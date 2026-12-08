@@ -513,6 +513,28 @@ class AgentRunTaskControlTest {
     }
 
     @Test
+    void directReadOnlyRunCompletesWithEmptyGapOnTaskExecution() throws Exception {
+        Files.writeString(workspace.resolve("known.txt"), "项目概况");
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = (messages, tools) -> switch (calls.getAndIncrement()) {
+            case 0 -> new ModelResponse("", List.of(new ToolCall("r1", "read_file", Map.of("path", "known.txt"))));
+            default -> done();
+        };
+        try (Fixture f = new Fixture(model, null, true)) {
+            f.start(null);
+            f.finished("COMPLETED");
+            TaskControlService.TaskContract task = f.tasks.load(f.id);
+            assertNotNull(task);
+            assertEquals("COMPLETED", task.status());
+            assertNotNull(task.execution());
+            assertEquals("DIRECT", task.execution().mode());
+            assertEquals("UNVERIFIED", task.execution().phase());
+            assertTrue(task.execution().changedPaths().isEmpty());
+            assertEquals("", task.execution().gap(), "纯只读 DIRECT 完成后不得残留缺验证 gap");
+        }
+    }
+
+    @Test
     void autoModeGoalClearsStalePlanOnVerificationAndBlocksUnverifiedCodeEvenWhenDefaultGateOff() throws Exception {
         // 场景 1：PermissionMode.AUTO + completionChecks=false 下，Goal 经独立核验 VERIFIED 后应清理陈旧未勾计划并 COMPLETED（不得被 RunFinisher 反杀）
         Files.writeString(workspace.resolve("known.txt"), "实际资料");

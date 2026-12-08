@@ -827,10 +827,11 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         boolean stale =
             checks.values().stream().filter(e -> EvidenceStatus.STALE.is(e.status()) || !version.equals(e.endVersion()))
                 .anyMatch(e -> !passedCurrentScopes.contains(GoalEvidence.verificationScope(e)));
+        boolean verifiableCodeChanged = hasVerifiableCodeChanges(state);
         ExecutionPhase phase = failed ? ExecutionPhase.CHECKS_FAILED : running ? ExecutionPhase.UNVERIFIED : stale
             ? ExecutionPhase.CHECKS_STALE : checks.isEmpty() ? ExecutionPhase.UNVERIFIED : ExecutionPhase.CHECKS_PASSED;
         String detail = directVerificationDetail(phase, realFailed.isEmpty() ? sandboxBlocked : realFailed,
-            sandboxBlocked, running, checks.isEmpty(), recoveredFailures);
+            sandboxBlocked, running, checks.isEmpty(), verifiableCodeChanged, recoveredFailures);
         var finished = stamp(state.withPhase(phase.name(), detail));
         if (!tasks.executionForRequirements(session, requirements, finished)) {
             return false;
@@ -845,7 +846,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private static String directVerificationDetail(ExecutionPhase phase, List<String> displayedFailures,
-        List<String> sandboxBlocked, boolean running, boolean empty, List<TaskControlService.Evidence> recovered) {
+        List<String> sandboxBlocked, boolean running, boolean empty, boolean verifiableCodeChanged,
+        List<TaskControlService.Evidence> recovered) {
         if (phase == ExecutionPhase.CHECKS_FAILED) {
             return "当前版本仍有未通过的检查（" + String.join("；", displayedFailures) + "）；执行已结束，不能声称验证通过。";
         }
@@ -856,7 +858,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             return "部分检查早于当前代码或用户要求，不能用旧结果证明当前版本。";
         }
         if (empty) {
-            return "未记录测试、构建或静态检查证据；执行结束不等于已核验。";
+            return verifiableCodeChanged ? "未记录测试、构建或静态检查证据；执行结束不等于已核验。" : "";
         }
         if (!sandboxBlocked.isEmpty()) {
             return "已记录的当前版本检查通过（另有 " + sandboxBlocked.size() + " 项因外层 OS 沙箱嵌套限制未在沙箱内通过："
@@ -1188,6 +1190,18 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (tasks.execution(session, task, next)) {
             updates.accept(next);
         }
+    }
+
+    private boolean hasVerifiableCodeChanges(TaskControlService.Execution state) {
+        Set<String> restored = restoredInCurrentRun();
+        if (changedPaths.stream().filter(path -> !isRestoredCurrentRunPath(path, restored))
+            .anyMatch(GoalExecutionPolicy::isCodePath)) {
+            return true;
+        }
+        return state.changedPaths().stream().filter(path -> !isRestoredCurrentRunPath(path, restored))
+            .anyMatch(GoalExecutionPolicy::isCodePath)
+            || state.evidence().stream().anyMatch(e -> ToolNames.FILE_EDITS.contains(e.tool()) && isCodePath(e.target())
+                && !isRestoredCurrentRunPath(e.target(), restored) && GoalEvidence.successfulEvidence(e));
     }
 
     private static boolean codeEvidence(TaskControlService.Execution state) {
