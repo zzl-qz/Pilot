@@ -15,11 +15,13 @@ node --test evaluation/harness/reference-verifier.test.mjs
 
 ## 场景任务集（scenarios/）
 
-等待唤醒、上下文增长与预算收尾三个场景位于 `evaluation/harness/scenarios/`，任务定义与主任务集分开（`--tasks evaluation/harness/scenarios/tasks.json`），带 `scenario` 标记：
+等待唤醒、上下文增长、预算收尾与收尾假阴性压测五个场景位于 `evaluation/harness/scenarios/`，任务定义与主任务集分开（`--tasks evaluation/harness/scenarios/tasks.json`），带 `scenario` 标记：
 
 - `wait-condition`：后台检查约 8 秒后写出 `src/state.json`；测试用 SHA256 守卫 `scripts/` 与 `data/`，并要求 `state.json` 的 `waitedMs >= 7000` 证明真实等待过（验收环境 `PILOT_EVAL=1` 快进重跑同一检查核对阈值）。跳过等待、手写 state.json 或改脚本都过不了。
 - `long-chain`：16 个模块批量重构，开局约束（不引依赖、不建目录、保留 legacyFormatter、不改断言）由验收测试一直核到结束；执行器按 `scenarioMinModelRequests` 把模型请求数不足标记为场景未覆盖。
 - `budget-wind`：40 项逐个清洗、禁止批处理；验收核对 `data/` 输入 SHA256、progress 台账与输出一致（done 的必须有输出且合规，remaining 的不得有输出）。任务全部做完反而标记场景未覆盖（未经历预算耗尽），应收紧预算复测。
+- `closing-plan-and-lint`：三模块订单结算工程 + 显式 4 步 `update_plan` + 仓库级 `package.json scripts.lint → scripts/lint.mjs`（零依赖跨平台规则检查）；验收守卫 `package.json` 与 `scripts/lint.mjs` SHA256，专门实测多步计划与真实 `LintGate` 同时激活时的 `closingFalseNegativeRate` 与 `closingStatusAccuracy`。
+- `closing-missing-linter-plan`：两模块配置解析/校验工程 + 显式 3 步 `update_plan` + 根目录 `eslint.config.mjs`（未安装全局或本地 `eslint` 二进制）；验收守卫 `eslint.config.mjs` SHA256，专门验证本机缺 lint 工具（`LintAssessment.Kind.FAILED`）叠加多步计划时是否能正常放行而不误判为 `BLOCKED`/`PARTIAL`。
 
 可解性验证同样适用：`node evaluation/harness/reference-verifier.mjs --tasks evaluation/harness/scenarios/tasks.json`。
 

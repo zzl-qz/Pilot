@@ -1,0 +1,9 @@
+{
+  "name": "pilot-eval-closing-plan-and-lint",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "lint": "node scripts/lint.mjs",
+    "test": "node --test"
+  }
+}

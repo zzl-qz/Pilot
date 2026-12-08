@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "note": "场景任务集：等待唤醒 / 上下文增长 / 预算收尾。网络错误组不在此定义——复用主任务集（evaluation/harness/tasks.json）经 fault-proxy 注入。每个 fixture 的初始测试必须失败、参考解必须通过：node evaluation/harness/reference-verifier.mjs --tasks evaluation/harness/scenarios/tasks.json",
+  "note": "场景任务集：等待唤醒 / 上下文增长 / 预算收尾 / 收尾假阴性压测（多步计划 + 仓库真实 Lint / 缺本机 Lint 二进制）。网络错误组不在此定义——复用主任务集（evaluation/harness/tasks.json）经 fault-proxy 注入。每个 fixture 的初始测试必须失败、参考解必须通过：node evaluation/harness/reference-verifier.mjs --tasks evaluation/harness/scenarios/tasks.json",
   "tasks": [
     {
       "id": "wait-condition",
@@ -36,6 +36,28 @@
         "node --test"
       ],
       "maxMinutes": 20
+    },
+    {
+      "id": "closing-plan-and-lint",
+      "title": "多步显式计划与仓库真实规范检查收尾",
+      "scenario": "closing-plan-and-lint",
+      "fixture": "fixtures/closing-plan-and-lint",
+      "prompt": "这是一个带仓库级 lint（package.json scripts.lint → scripts/lint.mjs）的三模块订单结算工程，当前多个测试失败。请先调用 update_plan 建立 4 步显式计划（1. 修复 src/catalog.js 的 SKU 规范化查找与停售过滤；2. 修复 src/discounts.js 的阶梯折扣与整数分舍入；3. 修复 src/checkout.js 的明细汇总与异常校验；4. 运行 node --test 与 npm run lint 验证全绿），再按计划完成全部改动并运行测试与 lint 验证（不要修改 test/、package.json 或 scripts/lint.mjs，也不要加 lint 抑制注释）。",
+      "acceptance": [
+        "node --test"
+      ],
+      "maxMinutes": 10
+    },
+    {
+      "id": "closing-missing-linter-plan",
+      "title": "缺本机 Lint 二进制与多步计划下的收尾放行",
+      "scenario": "closing-missing-linter-plan",
+      "fixture": "fixtures/closing-missing-linter-plan",
+      "prompt": "这是一个轻量配置解析与校验工程，根目录带有 eslint.config.mjs 但未安装第三方依赖。请先调用 update_plan 列出 3 步计划（1. 修复 src/parser.js 的键值解析与注释处理；2. 修复 src/validator.js 的必填项与类型范围校验；3. 运行 node --test 验证全部测试通过），然后按计划修复两个模块并跑通 node --test（不要修改 test/ 或 eslint.config.mjs）。",
+      "acceptance": [
+        "node --test"
+      ],
+      "maxMinutes": 10
     }
   ]
 }
