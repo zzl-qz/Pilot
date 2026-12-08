@@ -29,6 +29,47 @@ function mapVerificationPillTone(tone: string): StatusPillTone {
   return 'neutral';
 }
 
+const ABNORMAL_CONTRACT_STATUSES = new Set([
+  'AWAITING_REVIEW', 'FAILED', 'BLOCKED', 'UNVERIFIED',
+  'NO_PROGRESS', 'BUDGET_LIMITED', 'NEED_INPUT',
+  'WAITING_APPROVAL', 'PAUSED', 'INTERRUPTED', 'WAITING',
+  'REVIEW_UNAVAILABLE', 'VERIFICATION_FAILED', 'PARTIAL'
+]);
+
+type TaskContractLike = {
+  status?: string | null;
+  constraints?: readonly unknown[] | null;
+  acceptance?: readonly unknown[] | null;
+  corrections?: readonly unknown[] | null;
+  execution?: {
+    mode?: string | null;
+    phase?: string | null;
+    gap?: string | null;
+    criteria?: readonly unknown[] | null;
+  } | null;
+};
+
+/** 仅当存在显式目标/约束/验收、非普通完成态或异常校验状态时才展示顶部「任务目标」栏。 */
+export function hasExplicitTaskContract(task: TaskContractLike | null | undefined): boolean {
+  if (!task) return false;
+  const status = String(task.status || '').toUpperCase();
+  const execution = task.execution || null;
+  const mode = String(execution?.mode || '').toUpperCase();
+  const executionPhase = String(execution?.phase || '').toUpperCase();
+  const isNormalCompleted = mode !== 'GOAL' && (!status || status === 'COMPLETED');
+  return Boolean(
+    mode === 'GOAL'
+    || (task.constraints || []).length
+    || (Array.isArray(task.acceptance) && task.acceptance.length)
+    || (task.corrections || []).length
+    || (execution?.criteria || []).length
+    || (!isNormalCompleted && execution?.gap)
+    || ABNORMAL_CONTRACT_STATUSES.has(status)
+    || executionPhase === 'CHECKS_STALE'
+    || executionPhase === 'CHECKS_FAILED'
+  );
+}
+
 /** 任务契约：目标 / 约束 / 验收记录 / 执行评估，随事件更新，可手动补充约束。 */
 export function TaskContract() {
   const task = useStore((state) => state.task);
@@ -64,18 +105,7 @@ export function TaskContract() {
     ? '执行结束'
     : (TASK_STATUS_LABELS[status] || status || '已保存');
   const execution = task.execution || null;
-  const executionPhase = String(execution?.phase || '').toUpperCase();
-  const hasExplicitContract = Boolean(
-    String(execution?.mode || '').toUpperCase() === 'GOAL'
-    || (task.constraints || []).length
-    || items.length
-    || (task.corrections || []).length
-    || execution?.gap
-    || (execution?.criteria || []).length
-    || ['AWAITING_REVIEW', 'FAILED', 'BLOCKED', 'UNVERIFIED', 'NO_PROGRESS', 'BUDGET_LIMITED', 'NEED_INPUT', 'WAITING_APPROVAL', 'REVIEW_UNAVAILABLE', 'VERIFICATION_FAILED', 'PARTIAL'].includes(status)
-    || ['CHECKS_STALE', 'CHECKS_FAILED'].includes(executionPhase)
-  );
-  if (!hasExplicitContract) return null;
+  if (!hasExplicitTaskContract(task)) return null;
   const phaseTone = execution ? verificationTone(execution.phase) : 'muted';
 
   return (

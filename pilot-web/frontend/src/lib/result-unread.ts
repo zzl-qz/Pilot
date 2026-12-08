@@ -3,8 +3,25 @@ import { api } from '../api.js';
 import { useStore } from '../store.js';
 import type { ResultInboxServiceItem } from '../types/server.js';
 
-export function isActionableUnreadResult(item: ResultInboxServiceItem): boolean {
-  return !item.read && !item.handled && (item.state !== 'COMPLETED' || item.source === 'SCHEDULE');
+export type ResultFilterKey = 'pending' | 'unread' | 'all' | 'handled';
+
+export function isPendingActionableResult(item: Pick<ResultInboxServiceItem, 'handled' | 'state' | 'source'>): boolean {
+  if (item.handled) return false;
+  return item.state !== 'COMPLETED' || item.source === 'SCHEDULE';
+}
+
+export function isActionableUnreadResult(item: Pick<ResultInboxServiceItem, 'read' | 'handled' | 'state' | 'source'>): boolean {
+  return !item.read && isPendingActionableResult(item);
+}
+
+export function matchesResultFilter(
+  filter: string,
+  item: Pick<ResultInboxServiceItem, 'handled' | 'read' | 'state' | 'source'>
+): boolean {
+  if (filter === 'all') return true;
+  if (filter === 'pending') return isPendingActionableResult(item);
+  if (filter === 'unread') return isActionableUnreadResult(item);
+  return Boolean(item.handled);
 }
 
 export function updateResultUnread(items: ResultInboxServiceItem[]) {

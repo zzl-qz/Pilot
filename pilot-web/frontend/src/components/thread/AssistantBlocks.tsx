@@ -278,6 +278,7 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
 
   // 把子智能体卡片放在最后一组过程块之后、最终答复之前；若没有最终答复则跟在末尾。
   const finalIndex = segments.findIndex((seg) => seg.kind === 'final');
+  const lastFinalKey = [...segments].reverse().find((seg) => seg.kind === 'final')?.key;
   const beforeFinal = finalIndex >= 0 ? segments.slice(0, finalIndex) : segments;
   const afterFinal = finalIndex >= 0 ? segments.slice(finalIndex) : [];
 
@@ -330,7 +331,7 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
         activeRunning={activeRunning}
         replyTime={replyTime}
         hasPinnedPlan={hasPinnedPlan}
-        hasFollowingResultChecks={hasFollowingResultChecks}
+        hasFollowingResultChecks={hasFollowingResultChecks || segment.key !== lastFinalKey}
       />
     );
   };

@@ -43,6 +43,18 @@ async function run(page, name, url) {
   assert.deepEqual(await page.evaluate(() => opens), [{ path: 'src/a.ts', line: 12 }]);
   assert.equal(await page.locator('a').count(), 1);
   assert.match(await page.locator('a').getAttribute('rel'), /noopener/);
+  await page.evaluate(() => {
+    window.opens = [];
+    render('[docs/pilot-overview-interactive.html](docs/pilot-overview-interactive.html) [SourceEnvironment.java](pilot-core/src/main/java/com/pilot/core/env/SourceEnvironment.java:285) [vite.config.js](./pilot-web/frontend/vite.config.js:24) [越界](../secret.txt) [坏协议](javascript:alert(1))');
+  });
+  assert.equal(await page.locator('.file-ref').count(), 3);
+  for (let i = 0; i < 3; i += 1) await page.locator('.file-ref').nth(i).click();
+  assert.deepEqual(await page.evaluate(() => opens), [
+    { path: 'docs/pilot-overview-interactive.html', line: null },
+    { path: 'pilot-core/src/main/java/com/pilot/core/env/SourceEnvironment.java', line: 285 },
+    { path: 'pilot-web/frontend/vite.config.js', line: 24 }
+  ]);
+  assert.equal(await page.locator('a').count(), 0);
   await page.evaluate(() => render('```js\nconst text = "中文";\n```'));
   await page.getByRole('button', { name: '复制代码', exact: true }).click();
   assert.deepEqual(await page.evaluate(() => copies), ['const text = "中文";']);

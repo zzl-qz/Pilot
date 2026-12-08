@@ -8,7 +8,7 @@ globalThis.requestAnimationFrame ??= () => 1;
 globalThis.cancelAnimationFrame ??= () => {};
 
 const { useStore } = await import('../src/store.js');
-const { isActionableUnreadResult, updateResultUnread } = await import('../src/lib/result-unread.js');
+const { isActionableUnreadResult, isPendingActionableResult, matchesResultFilter, updateResultUnread } = await import('../src/lib/result-unread.js');
 
 function makeResult(partial = {}) {
   return {
@@ -49,4 +49,25 @@ test('result-unread：只统计需人工处理、异常或定时任务新产出�
     makeResult({ id: '5', source: 'SCHEDULE', state: 'COMPLETED', read: true, handled: false })
   ]);
   assert.equal(useStore.getState().ui.resultUnread, 2);
+});
+
+test('result-unread：matchesResultFilter 将普通 COMPLETED 对话归入全部而非待处理或未读', () => {
+  const normalChat = makeResult({ source: 'CHAT', state: 'COMPLETED', read: false, handled: false });
+  const scheduled = makeResult({ source: 'SCHEDULE', state: 'COMPLETED', read: false, handled: false });
+  const partialChat = makeResult({ source: 'CHAT', state: 'PARTIAL', read: false, handled: false });
+  const reviewChat = makeResult({ source: 'CHAT', state: 'AWAITING_REVIEW', read: true, handled: false });
+  const handledItem = makeResult({ source: 'CHAT', state: 'NEEDS_ATTENTION', read: true, handled: true });
+
+  assert.equal(isPendingActionableResult(normalChat), false);
+  assert.equal(matchesResultFilter('pending', normalChat), false);
+  assert.equal(matchesResultFilter('unread', normalChat), false);
+  assert.equal(matchesResultFilter('all', normalChat), true);
+  assert.equal(matchesResultFilter('handled', normalChat), false);
+
+  assert.equal(matchesResultFilter('pending', scheduled), true);
+  assert.equal(matchesResultFilter('pending', partialChat), true);
+  assert.equal(matchesResultFilter('pending', reviewChat), true);
+  assert.equal(matchesResultFilter('unread', reviewChat), false);
+  assert.equal(matchesResultFilter('pending', handledItem), false);
+  assert.equal(matchesResultFilter('handled', handledItem), true);
 });

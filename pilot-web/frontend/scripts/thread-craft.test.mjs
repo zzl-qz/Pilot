@@ -26,6 +26,8 @@ if (typeof globalThis.window === 'undefined') {
     removeEventListener: () => {},
     matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} }),
   };
+  globalThis.requestAnimationFrame ??= () => 1;
+  globalThis.cancelAnimationFrame ??= () => {};
 }
 
 const {
@@ -38,6 +40,8 @@ const {
   ProcessScrollViewport,
 } = await import('../src/components/thread/ProcessDetails.tsx');
 const { ResultCard } = await import('../src/components/thread/OutcomeCards.tsx');
+const { AssistantTurnBlocks } = await import('../src/components/thread/AssistantBlocks.tsx');
+const { hasExplicitTaskContract } = await import('../src/components/modals/TaskContract.tsx');
 const { PlanStepAnnotationEditor } = await import('../src/components/thread/PlanReview.tsx');
 const { ThreadLoadingSkeleton, ThreadBottomButton, RetryRow } = await import('../src/components/thread/ThreadChrome.tsx');
 const { ThreadEmptyState } = await import('../src/components/thread/ThreadEmptyState.tsx');
@@ -359,4 +363,126 @@ test('SSR DOM contracts: ThinkingBlock, ToolGroup lazy-mount & shimmer, LiveActi
     const emptyHtml = renderToStaticMarkup(React.createElement(ThreadEmptyState));
     assert.match(emptyHtml, /conversation-empty/);
     assert.match(emptyHtml, /conversation-prompt/);
+
+    // V5 Gate-4 fix 1: 普通 COMPLETED 对话即使含 execution.gap 也绝不弹出顶部任务目标栏
+    assert.equal(hasExplicitTaskContract({
+      originalGoal: '普通问答任务',
+      status: 'COMPLETED',
+      constraints: [],
+      acceptance: [],
+      execution: { mode: 'DIRECT', phase: 'NOT_RUN', gap: '历史遗留未清空缺口' }
+    }), false);
+    assert.equal(hasExplicitTaskContract({
+      originalGoal: '只读完成后带缺口字段',
+      status: 'COMPLETED',
+      constraints: [],
+      acceptance: [],
+      execution: { phase: 'NOT_RUN', gap: '仍存在gap' }
+    }), false);
+    assert.equal(hasExplicitTaskContract({
+      originalGoal: '目标模式任务',
+      status: 'COMPLETED',
+      constraints: [],
+      acceptance: [],
+      execution: { mode: 'GOAL', phase: 'CHECKS_PASSED', gap: '' }
+    }), true);
+    assert.equal(hasExplicitTaskContract({
+      originalGoal: '部分交付任务',
+      status: 'PARTIAL',
+      constraints: [],
+      acceptance: [],
+      execution: { mode: 'DIRECT', phase: 'CHECKS_FAILED', gap: '剩1项验证' }
+    }), true);
+    assert.equal(hasExplicitTaskContract({
+      originalGoal: '带约束对话',
+      status: 'COMPLETED',
+      constraints: ['只改前端'],
+      acceptance: [],
+      execution: { mode: 'DIRECT', phase: 'NOT_RUN' }
+    }), true);
+
+    // V5 Gate-4 fix 2: ChangedFilesCard countsKnown=false 时不输出重复「行数未知」；部分交付正文+结果卡去重只保留1张 ChecksSummaryCard
+    const unknownLinesHtml = renderToStaticMarkup(
+      React.createElement(ResultCard, {
+        row: {
+          key: 'result:unknown',
+          type: 'result',
+          runIds: ['r_unk'],
+          tone: 'warn',
+          title: '部分交付',
+          detail: '停机总结。\n\n已有检查记录：npm test -> exit 1; npm run build -> exit 0',
+          changedFiles: [{ path: 'src/App.tsx', countsKnown: false }],
+          checks: ['npm test -> exit 1', 'npm run build -> exit 0'],
+          ts: Date.now()
+        },
+        duplicate: false,
+        hasPrecedingReply: false,
+        isLastResult: true
+      })
+    );
+    assert.doesNotMatch(unknownLinesHtml, /行数未知/);
+    assert.equal((unknownLinesHtml.match(/checks-summary-card/g) || []).length, 1);
+
+    const suppressedTurnChecksHtml = renderToStaticMarkup(
+      React.createElement(AssistantTurnBlocks, {
+        row: {
+          key: 'turn:partial',
+          type: 'turn',
+          start: 1,
+          end: 2,
+          runIds: ['r_partial'],
+          tools: [],
+          toolIndex: {},
+          thinking: null,
+          reply: { text: '部分完成。\n\n已有检查记录：npm test -> exit 1; npm run build -> exit 0', preview: '', live: false },
+          blocks: [{
+            blockId: 'r_partial:0:0',
+            ordinal: 0,
+            kind: 'text',
+            phase: 'final',
+            revision: 1,
+            settled: true,
+            text: '部分完成。\n\n已有检查记录：npm test -> exit 1; npm run build -> exit 0'
+          }],
+          stats: null,
+          agents: {}
+        },
+        isLast: false,
+        activeRunning: false,
+        hasFollowingResultChecks: true
+      })
+    );
+    assert.equal((suppressedTurnChecksHtml.match(/checks-summary-card/g) || []).length, 0);
+    assert.doesNotMatch(suppressedTurnChecksHtml, /已有检查记录/);
+
+    const fallbackTurnChecksHtml = renderToStaticMarkup(
+      React.createElement(AssistantTurnBlocks, {
+        row: {
+          key: 'turn:legacy-only',
+          type: 'turn',
+          start: 1,
+          end: 2,
+          runIds: ['r_legacy'],
+          tools: [],
+          toolIndex: {},
+          thinking: null,
+          reply: { text: '历史结论。\n\n已有检查记录：npm test -> exit 1; npm run build -> exit 0', preview: '', live: false },
+          blocks: [{
+            blockId: 'r_legacy:0:0',
+            ordinal: 0,
+            kind: 'text',
+            phase: 'final',
+            revision: 1,
+            settled: true,
+            text: '历史结论。\n\n已有检查记录：npm test -> exit 1; npm run build -> exit 0'
+          }],
+          stats: null,
+          agents: {}
+        },
+        isLast: false,
+        activeRunning: false,
+        hasFollowingResultChecks: false
+      })
+    );
+    assert.equal((fallbackTurnChecksHtml.match(/checks-summary-card/g) || []).length, 1);
 });

@@ -49,7 +49,32 @@ test('resolveFileReference 识别 Windows 盘符路径并归一化分隔符', ()
   assert.deepEqual(resolveFileReference('/workspace/src/App.tsx', '/workspace'), {
     path: 'src/App.tsx', line: null, column: null
   });
-  assert.equal(resolveFileReference('src/App.tsx', '/workspace'), null);
+  assert.deepEqual(resolveFileReference('src/App.tsx', '/workspace'), {
+    path: 'src/App.tsx', line: null, column: null
+  });
+});
+
+test('resolveFileReference 支持工作区相对路径、./ 前缀、行号与 #L 锚点并拦截不安全协议与越界', () => {
+  const workspace = '/Users/smt/Desktop/pilot';
+  assert.deepEqual(resolveFileReference('docs/pilot-overview-interactive.html', workspace), {
+    path: 'docs/pilot-overview-interactive.html', line: null, column: null
+  });
+  assert.deepEqual(resolveFileReference('pilot-core/src/main/java/com/pilot/core/env/SourceEnvironment.java:285', workspace), {
+    path: 'pilot-core/src/main/java/com/pilot/core/env/SourceEnvironment.java', line: 285, column: null
+  });
+  assert.deepEqual(resolveFileReference('./pilot-web/frontend/vite.config.js:24', workspace), {
+    path: 'pilot-web/frontend/vite.config.js', line: 24, column: null
+  });
+  assert.deepEqual(resolveFileReference('README.md#L42', workspace), {
+    path: 'README.md', line: 42, column: null
+  });
+  assert.equal(resolveFileReference('../secret.txt', workspace), null);
+  assert.equal(resolveFileReference('docs/../../secret.txt', workspace), null);
+  assert.equal(resolveFileReference('javascript:alert(1)', workspace), null);
+  assert.equal(resolveFileReference('javascript:123', workspace), null);
+  assert.equal(resolveFileReference('data:text/html,<script>alert(1)</script>', workspace), null);
+  assert.equal(resolveFileReference('mailto:user@example.com', workspace), null);
+  assert.equal(resolveFileReference('#section-only', workspace), null);
 });
 
 test('languageLabel 把常见代码围栏名称转成可读标签', () => {

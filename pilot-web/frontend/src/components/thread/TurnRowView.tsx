@@ -44,6 +44,7 @@ export const RowView = memo(function RowView({
             row={row}
             duplicate={duplicate}
             hasPrecedingReply={hasPrecedingReply}
+            hasFollowingResultChecks={hasFollowingResultChecks}
             isLastResult={isLastResult}
           />
         </ErrorBoundary>

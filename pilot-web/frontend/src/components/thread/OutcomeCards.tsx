@@ -27,21 +27,14 @@ function changedCount(value: number) {
 
 /**
  * 改动卡的增删行。
- * 后端算不出逐行差异时（文件太大、二进制、完成态副本对不上）给的是「未知」，界面标注行数未知。
+ * 后端算不出逐行差异时（文件太大、二进制、完成态副本对不上）直接留空，避免在卡头与文件行重复刷出「行数未知」。
  */
-function ChangedCounts({ added, removed, known = true, note }: {
+function ChangedCounts({ added, removed, known = true }: {
   added: number;
   removed: number;
   known?: boolean;
-  note?: string | null;
 }) {
-  if (!known) {
-    return (
-      <span className="changed-counts" title={note || '行数未知'}>
-        <span className="changed-unknown">行数未知</span>
-      </span>
-    );
-  }
+  if (!known) return null;
   return (
     <span className="changed-counts tabular-nums">
       <span className="changed-added">+{changedCount(added)}</span>
@@ -137,7 +130,7 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
   const [preview, setPreview] = useState<number | null>(null);
   const [closing, setClosing] = useState(false);
   const [place, setPlace] = useState<{ left: number; top: number; width: number; maxHeight: number } | null>(null);
-  const { added, removed, known, note } = sumChangeLines(files);
+  const { added, removed, known } = sumChangeLines(files);
   const foldable = files.length > CHANGED_COLLAPSED_ROWS;
   const rows = foldable && !expanded ? files.slice(0, CHANGED_COLLAPSED_ROWS) : files;
   const hiddenCount = files.length - rows.length;
@@ -246,7 +239,7 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
         <span className="changed-tile"><EditedGlyph /></span>
         <span className="changed-titles">
           <span className="changed-title">{`已编辑 ${files.length} 个文件`}</span>
-          <ChangedCounts added={added} removed={removed} known={known} note={note} />
+          <ChangedCounts added={added} removed={removed} known={known} />
         </span>
         <span className="changed-actions">
           {canRollback && (
@@ -278,6 +271,7 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
               width="100%"
               className="changed-row"
               aria-label={`查看 ${file.path} 的改动`}
+              title={file.countsKnown === false && file.note ? file.note : undefined}
               onClick={() => { dismissPreview(true); onOpen(file); }}
               onPointerEnter={(event) => schedulePreview(index, event.currentTarget, event)}
               onPointerLeave={() => armClose()}
@@ -291,7 +285,6 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
                   added={Number(file.added || 0)}
                   removed={Number(file.removed || 0)}
                   known={file.countsKnown !== false}
-                  note={file.note}
                 />
               </span>
             </ActionButton>
@@ -365,10 +358,11 @@ export function ChecksSummaryCard({ checks }: { checks: readonly ParsedCheckEntr
   );
 }
 
-export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastResult = false }: {
+export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollowingResultChecks = false, isLastResult = false }: {
   row: ResultRow;
   duplicate: boolean;
   hasPrecedingReply?: boolean;
+  hasFollowingResultChecks?: boolean;
   isLastResult?: boolean;
 }) {
   const rollbackRun = useStore((state) => state.rollbackRun);
@@ -520,7 +514,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
     ) : null
   ) : null;
 
-  const checksCard = !row.continued && resolvedChecks.length > 0 && <ChecksSummaryCard checks={resolvedChecks} />;
+  const checksCard = !row.continued && !hasFollowingResultChecks && resolvedChecks.length > 0 && <ChecksSummaryCard checks={resolvedChecks} />;
   if (hideStatus && !files.length && !checksCard && !nextSteps) return null;
   const filesCard = files.length > 0 && (
     <ChangedFilesCard

@@ -1021,7 +1021,10 @@ function inlineToken(token: string) {
     control.className = 'file-ref';
     const name = document.createElement('span');
     name.className = 'file-ref-name';
-    name.textContent = link[1];
+    const rawLabel = link[1];
+    name.textContent = rawLabel.length > 2 && rawLabel.startsWith('`') && rawLabel.endsWith('`') && !rawLabel.slice(1, -1).includes('`')
+      ? rawLabel.slice(1, -1)
+      : rawLabel;
     control.append(name);
     if (file.line) {
       const line = document.createElement('span');

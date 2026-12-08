@@ -30,8 +30,8 @@ export async function checkWorkbench(page, name, output) {
   await page.locator('#palette-input').dispatchEvent('keydown', { key: 'Enter', isComposing: true });
   assert.equal(await page.locator('#palette').count(), 1, '输入法确认候选字不能执行命令');
   await page.keyboard.press('Escape');
-  await page.evaluate(() => store.setState({ task: { originalGoal: '普通对话不显示任务目标栏', constraints: [], acceptance: [], execution: { mode: 'DIRECT', phase: 'NOT_RUN' } } }));
-  assert.equal(await page.locator('#task-contract').count(), 0, '普通对话无显式契约时隐藏任务目标栏');
+  await page.evaluate(() => store.setState({ task: { originalGoal: '普通对话不显示任务目标栏', status: 'COMPLETED', constraints: [], acceptance: [], execution: { mode: 'DIRECT', phase: 'NOT_RUN', gap: '残留 gap 也不弹出' } } }));
+  assert.equal(await page.locator('#task-contract').count(), 0, '普通 COMPLETED 对话即使含 gap 也必须隐藏任务目标栏');
   await page.evaluate(() => store.setState({ task: { originalGoal: '验证输入法', constraints: [], acceptance: [], execution: { mode: 'GOAL', phase: 'NOT_RUN' } } }));
   await page.locator('#task-contract-summary').click();
   await page.locator('#task-add-criterion').fill('新增验收条件');

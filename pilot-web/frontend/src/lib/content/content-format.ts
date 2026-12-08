@@ -21,38 +21,66 @@ export function parseCallout(lines: readonly string[] | null | undefined) {
   };
 }
 
+const EXPLICIT_BLOCKED_SCHEMES = /^(?:javascript|vbscript|data|blob|mailto|tel|sms|about|file):/i;
+
 export function resolveFileReference(href: unknown, workspace: unknown) {
   if (typeof href !== 'string') {
     return null;
   }
 
-  let decoded;
+  let decoded: string;
   try {
-    decoded = decodeURIComponent(href);
-  } catch (error) {
+    decoded = decodeURIComponent(href).trim();
+  } catch {
+    return null;
+  }
+  if (!decoded || decoded.startsWith('#') || decoded.startsWith('?') || decoded.startsWith('//')) {
     return null;
   }
 
-  const location = decoded.match(/:(\d+)(?::(\d+))?$/);
-  const rawPath = (location ? decoded.slice(0, location.index) : decoded).replace(/\\/g, '/');
-  const windowsAbsolute = /^[A-Za-z]:\//.test(rawPath);
-  if ((!rawPath.startsWith('/') && !windowsAbsolute) || rawPath.startsWith('//')) return null;
+  const normalizedInput = decoded.replace(/\\/g, '/');
+  const windowsAbsolute = /^[A-Za-z]:\//.test(normalizedInput);
+  if (!windowsAbsolute && (EXPLICIT_BLOCKED_SCHEMES.test(normalizedInput) || /:\/\/|^[A-Za-z][A-Za-z0-9+.-]*:[^\d]/.test(normalizedInput))) {
+    return null;
+  }
+
+  // 支持可选 `#L12` / `#section` 后缀：优先识别 `#L12` 行号，再按 `:line[:col]` 解析。
+  let target = normalizedInput;
+  let hashLine: number | null = null;
+  const hashIndex = target.indexOf('#');
+  if (hashIndex >= 0) {
+    const fragment = target.slice(hashIndex + 1);
+    const lineMatch = fragment.match(/^L(\d+)(?:-L?\d+)?$/i);
+    if (lineMatch) hashLine = Number(lineMatch[1]);
+    target = target.slice(0, hashIndex);
+  }
+  if (!target) return null;
+
+  const location = target.match(/:(\d+)(?::(\d+))?$/);
+  const rawPath = location ? target.slice(0, location.index) : target;
+  if (!rawPath || rawPath.startsWith('//')) return null;
+  if (!windowsAbsolute && rawPath.includes(':')) return null;
+
   const cleanWorkspace = String(workspace || '').replace(/\\/g, '/').replace(/\/+$/, '');
   const workspaceName = cleanWorkspace.split('/').filter(Boolean).pop() || '';
   let path = '';
 
-  const sameRoot = cleanWorkspace && (windowsAbsolute
-    ? rawPath.toLowerCase() === cleanWorkspace.toLowerCase() || rawPath.toLowerCase().startsWith(cleanWorkspace.toLowerCase() + '/')
-    : rawPath === cleanWorkspace || rawPath.startsWith(cleanWorkspace + '/'));
-  if (sameRoot) {
-    path = rawPath.slice(cleanWorkspace.length).replace(/^\/+/, '');
-  } else {
-    const relative = rawPath.replace(/^\/+/, '');
-    const first = relative.split('/')[0] || '';
-    if (!workspaceName || (first !== workspaceName && !first.startsWith(workspaceName + '-'))) {
-      return null;
+  if (rawPath.startsWith('/') || windowsAbsolute) {
+    const sameRoot = cleanWorkspace && (windowsAbsolute
+      ? rawPath.toLowerCase() === cleanWorkspace.toLowerCase() || rawPath.toLowerCase().startsWith(cleanWorkspace.toLowerCase() + '/')
+      : rawPath === cleanWorkspace || rawPath.startsWith(cleanWorkspace + '/'));
+    if (sameRoot) {
+      path = rawPath.slice(cleanWorkspace.length).replace(/^\/+/, '');
+    } else {
+      const relative = rawPath.replace(/^\/+/, '');
+      const first = relative.split('/')[0] || '';
+      if (!workspaceName || (first !== workspaceName && !first.startsWith(workspaceName + '-'))) {
+        return null;
+      }
+      path = first === workspaceName ? relative.slice(first.length).replace(/^\/+/, '') : relative;
     }
-    path = first === workspaceName ? relative.slice(first.length).replace(/^\/+/, '') : relative;
+  } else {
+    path = rawPath.replace(/^(?:\.\/)+/, '').replace(/\/+$/, '');
   }
 
   if (!path || path.split('/').some((part) => !part || part === '.' || part === '..')) {
@@ -60,7 +88,7 @@ export function resolveFileReference(href: unknown, workspace: unknown) {
   }
   return {
     path,
-    line: location ? Number(location[1]) : null,
+    line: location ? Number(location[1]) : hashLine,
     column: location && location[2] ? Number(location[2]) : null
   };
 }

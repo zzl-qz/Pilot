@@ -12,7 +12,7 @@ import { useStore } from '../store.js';
 import { ResearchRecords } from './ResearchPanel.jsx';
 import { verificationLabel, verificationHint, verificationTone, verificationNeedsRerun } from '../lib/verification/run.js';
 import { reverifyPrompt } from '../lib/verification/products.js';
-import { updateResultUnread } from '../lib/result-unread.js';
+import { matchesResultFilter, updateResultUnread } from '../lib/result-unread.js';
 import { Icon } from './Icon.jsx';
 import { MarkdownBody } from './MarkdownBody.jsx';
 import { ActionButton } from './ui/ActionButton.js';
@@ -259,13 +259,6 @@ const RESULT_FILTER_EMPTY_LABELS: Record<string, string> = {
   unread: '未读',
   pending: '待处理',
 };
-
-function matchesResultFilter(filter: string, item: { handled?: boolean; read?: boolean }): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'pending') return !item.handled;
-  if (filter === 'unread') return !item.read && !item.handled;
-  return Boolean(item.handled);
-}
 
 function formatResultsCount(loading: boolean, hasLoaded: boolean, listError: string, count: number): string {
   if (loading) return hasLoaded ? '正在刷新结果…' : '正在读取结果…';

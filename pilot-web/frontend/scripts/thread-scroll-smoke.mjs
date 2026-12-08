@@ -149,7 +149,8 @@ async function run(page, name, { screenshots = true } = {}) {
   assert.ok(sizes && sizes[1]<sizes[0]/10,'历史分页响应保留摘要');
   console.log(name+': 30 项操作历史页 '+sizes[0]+' → '+sizes[1]+' 字节');
   const unknown=page.getByRole('button',{name:'查看 binary.png 的改动'});
-  assert.match(await unknown.innerText(),/行数未知/);
+  assert.doesNotMatch(await unknown.innerText(),/行数未知/);
+  assert.equal(await unknown.locator('.changed-counts').count(),0);
   const changed=page.getByRole('button',{name:'查看 old.txt 的改动'});
   assert.match(await changed.innerText(),/\+3.*-1/s);
   assert.deepEqual(await page.evaluate(()=>diffCalls),[true],'翻页只读取改动统计');

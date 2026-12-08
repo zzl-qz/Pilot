@@ -2,6 +2,21 @@ import { lazy, Suspense, useMemo } from 'react';
 import type { ThreadRow, TurnRow } from '../types/thread.js';
 import { duplicateResult } from '../lib/interaction.js';
 import { extractLegacyHaltChecks } from '../lib/assistant-blocks.js';
+import type { DisplayThreadRow } from '../lib/thread-display.js';
+
+function rowHasChecks(row: DisplayThreadRow): boolean {
+  if (row.type !== 'result' || row.continued) return false;
+  return Boolean(row.checks?.length) || extractLegacyHaltChecks(row.detail || '').checks.length > 0;
+}
+
+function hasFollowingChecks(rows: readonly DisplayThreadRow[], index: number): boolean {
+  for (let i = index + 1; i < rows.length; i += 1) {
+    const candidate = rows[i];
+    if (candidate.type === 'user') break;
+    if (rowHasChecks(candidate)) return true;
+  }
+  return false;
+}
 import { buildThreadDisplay } from '../lib/thread-display.js';
 import { useStore } from '../store.js';
 import { formatTime } from '../thread-utils.js';
@@ -86,24 +101,18 @@ export function Thread() {
               ) : null}
             </div>
           )}
-          {display.rows.map((row, index) => {
-            const nextRow = display.rows[index + 1];
-            const hasFollowingResultChecks = row.type === 'turn'
-              && nextRow?.type === 'result'
-              && (Boolean(nextRow.checks?.length) || extractLegacyHaltChecks(nextRow.detail || '').checks.length > 0);
-            return (
-              <RowView
-                key={row.key}
-                row={row}
-                duplicate={row.type === 'result' && duplicateResult(display.rows as ThreadRow[], index)}
-                hasPrecedingReply={index > 0 && display.rows[index - 1]?.type === 'turn' && Boolean((display.rows[index - 1] as TurnRow).reply?.text)}
-                hasFollowingResultChecks={hasFollowingResultChecks}
-                isLast={index >= lastInteractionIndex}
-                isLastResult={Boolean(lastResultRow && row.key === lastResultRow.key)}
-                hasPinnedPlan={hasActivePinnedPlan}
-              />
-            );
-          })}
+          {display.rows.map((row, index) => (
+            <RowView
+              key={row.key}
+              row={row}
+              duplicate={row.type === 'result' && duplicateResult(display.rows as ThreadRow[], index)}
+              hasPrecedingReply={index > 0 && display.rows[index - 1]?.type === 'turn' && Boolean((display.rows[index - 1] as TurnRow).reply?.text)}
+              hasFollowingResultChecks={hasFollowingChecks(display.rows, index)}
+              isLast={index >= lastInteractionIndex}
+              isLastResult={Boolean(lastResultRow && row.key === lastResultRow.key)}
+              hasPinnedPlan={hasActivePinnedPlan}
+            />
+          ))}
           {history.hasNewer && history.forwardError && (
             <RetryRow label="加载更新失败，点击重试" onClick={() => { void requestLaterHistory({ force: true }); }} />
           )}
