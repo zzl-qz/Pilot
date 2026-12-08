@@ -11,6 +11,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 
@@ -848,5 +849,21 @@ class CompletionGateTest {
         researchGate.countToolCall();
         researchGate.countToolCall();
         assertNull(researchGate.evaluate(Set.of(), List.of(), List.of(), List.of()), "只读调研关闭自审时直接放行");
+    }
+
+    @Test
+    void dynamicSupplierEnablesGateMidRunAndIndependentReviewSkipsPlanAndActionNudges() {
+        AtomicBoolean active = new AtomicBoolean(false);
+        CompletionGate gate = new CompletionGate(active::get, "修复登录接口并跑通单测", LintGate.disabled(), false, false);
+        List<PlanItem> plan = List.of(new PlanItem("补齐单测", PlanItem.PENDING));
+
+        assertNull(gate.evaluate(Set.of("src/Auth.java"), List.of(), plan, List.of("补齐单测")), "默认关闭时直接放行，不催补计划或测试");
+
+        active.set(true);
+        assertNull(gate.evaluate(Set.of(), List.of(), plan, List.of("补齐单测"), true),
+            "Goal 独立核验模式下不按未勾计划或动词启发式提前打断，交由 GoalExecutionPolicy 核验");
+        CompletionGate.Nudge verify = gate.evaluate(Set.of("src/Auth.java"), List.of(), plan, List.of("补齐单测"), true);
+        assertNotNull(verify, "Goal 模式下代码改动未验证仍须拦截");
+        assertTrue(verify.reason().contains("未验证"), verify.reason());
     }
 }

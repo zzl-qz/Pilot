@@ -7,6 +7,19 @@ import { api } from "../../api.js";
 import { Icon } from "../Icon.jsx";
 import { ActionButton } from "../ui/ActionButton.js";
 
+const COMPLETION_GATE_OPTIONS = [
+  {
+    enabled: false,
+    label: '关闭（默认 · 主流对话模式）',
+    hint: '模型完成后直接交付，不撤回回复；编辑文件仍保留实时内联诊断，Goal 模式与自定义 Stop Hook 始终生效。'
+  },
+  {
+    enabled: true,
+    label: '开启（严格收尾门禁）',
+    hint: '普通对话改完代码未跑通测试/规范检查或计划未勾完时，打回继续处理。'
+  }
+] as const;
+
 export function PermissionSettings() {
   const mode = useStore(state => state.permissionMode);
   const workspace = useStore(state => state.workspace);
@@ -21,7 +34,7 @@ export function PermissionSettings() {
       setNotice(useStore.getState().ui.notice?.text || '');
     } finally { setBusy(false); }
   }
-  return (
+  return <>
     <section className="settings-group">
       <div className="settings-group-heading">
         <h3>权限模式</h3>
@@ -49,6 +62,54 @@ export function PermissionSettings() {
       <p id="settings-permission-hint" className="settings-status">请仅在可信工作区使用「完全放行」。</p>
       {notice && <p className="settings-status" role={notice.startsWith('保存权限模式失败') ? 'alert' : 'status'}>{notice}</p>}
       <PermissionRuleEditor workspace={workspace} />
+    </section>
+    <CompletionGateSection />
+  </>;
+}
+
+function CompletionGateSection() {
+  const enabled = useStore(state => state.completionChecks);
+  const [busy, setBusy] = useState(false);
+  const [status, setStatus] = useState<{ message: string; error?: boolean } | null>(null);
+
+  async function choose(next: boolean) {
+    if (next === enabled || busy) return;
+    setBusy(true);
+    setStatus(null);
+    try {
+      const ok = await useStore.getState().saveCompletionChecks(next);
+      const message = useStore.getState().ui.notice?.text
+        || (ok ? (next ? '严格收尾门禁已开启，对后续对话立即生效' : '严格收尾门禁已关闭，恢复默认对话模式') : '保存严格收尾门禁失败');
+      setStatus({ message, error: !ok });
+    } finally { setBusy(false); }
+  }
+
+  return (
+    <section className="settings-group">
+      <div className="settings-group-heading">
+        <h3>严格收尾门禁</h3>
+        <p>当前为{enabled ? '开启（严格收尾门禁）' : '关闭（默认 · 主流对话模式）'}。切换后即时保存，对后续对话生效。</p>
+      </div>
+      <div className="settings-choices" id="completion-gate-options" role="group" aria-label="严格收尾门禁" aria-busy={busy}>
+        {COMPLETION_GATE_OPTIONS.map(item => (
+          <ActionButton
+            key={String(item.enabled)}
+            variant="ghost"
+            className="settings-choice"
+            label={item.label}
+            aria-pressed={enabled === item.enabled}
+            disabled={busy}
+            onClick={() => void choose(item.enabled)}
+          >
+            <span className="settings-choice-copy">
+              <strong>{item.label}</strong>
+              <span>{item.hint}</span>
+            </span>
+            {enabled === item.enabled && <Icon name="check" />}
+          </ActionButton>
+        ))}
+      </div>
+      {status && <p className="settings-status" role={status.error ? 'alert' : 'status'}>{status.message}</p>}
     </section>
   );
 }

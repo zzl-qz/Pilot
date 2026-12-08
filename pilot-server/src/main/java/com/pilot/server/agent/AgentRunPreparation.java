@@ -83,6 +83,7 @@ import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.git.GitWorktrees.Created;
 import com.pilot.server.git.GitWorktrees.Handoff;
@@ -154,6 +155,7 @@ public final class AgentRunPreparation {
     private SubagentService subagents;
     private SessionCoordinationService coordination;
     private RunRegistry runRegistry;
+    private volatile CompletionGateSettings completionGateSettings;
     private final CoordinateSessionTool.NegotiationGuard negotiationGuard =
         new CoordinateSessionTool.NegotiationGuard();
 
@@ -223,6 +225,11 @@ public final class AgentRunPreparation {
         this.runRegistry = runRegistry;
     }
 
+    @Autowired(required = false)
+    public void setCompletionGateSettings(CompletionGateSettings completionGateSettings) {
+        this.completionGateSettings = completionGateSettings;
+    }
+
     public void resetNegotiationForSession(String sessionId) {
         negotiationGuard.resetForSession(sessionId);
     }
@@ -244,9 +251,10 @@ public final class AgentRunPreparation {
     }
 
     public AgentLoop.Config loopConfig(PreparedRun prepared, String sessionId) {
+        CompletionGateSettings gateSettings = this.completionGateSettings;
+        boolean completionChecks = gateSettings == null ? properties.completionChecksEnabled() : gateSettings.enabled();
         return new AgentLoop.Config(properties.maxSteps(), properties.repeatRemindAt(), properties.repeatAbortAt(),
-            prepared.systemPrompt(), () -> plans.load(sessionId), properties.contextMaxChars(),
-            properties.completionChecksEnabled());
+            prepared.systemPrompt(), () -> plans.load(sessionId), properties.contextMaxChars(), completionChecks);
     }
 
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,

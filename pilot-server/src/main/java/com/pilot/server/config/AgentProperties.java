@@ -22,12 +22,12 @@ import com.pilot.kit.util.Checks;
  * @param approvalTimeoutSeconds 审批等待超时（秒），超时按拒绝处理
  * @param runThreads            同时执行的 run 数，单个 run 卡住时不影响其他会话
  * @param contextMaxChars       上下文预算（字符估算）。太小会频繁压缩、丢细节，任务做得浅
- * @param completionChecks      通用收尾检查门，默认开启；不决定 Direct 的验证状态，也不关闭 Goal 独立核验
+ * @param completionChecks      通用收尾检查门，默认关闭（普通对话完成后直接交付，不撤回流式草稿）；Goal 独立核验与 Stop 钩子始终生效，可手动开启
  * @param directMaxRequests     单个普通任务的模型请求收敛上限（默认 500，对齐 OpenHands）；继续执行开新一段额度，不用它判断任务是否完成
  * @param directMaxInputTokens  普通执行累计输入的高位事故熔断
  * @param directMaxOutputTokens 普通执行累计输出的高位事故熔断
  * @param directMaxActiveMillis 普通执行模型活跃时间的高位事故熔断
- * @param lintGateEnabled      收尾时是否运行当前仓库的 lint。默认开启，设为 false 可做对照
+ * @param lintGateEnabled      收尾时是否运行当前仓库的 lint。默认关闭，开启严格收尾门禁或显式设为 true 时启用
  * @param lintOnFailure        规范没过时的处理：retry 先改，次数用尽且测试通过才放行（默认）；pass 直接记录并放行；stop 直接终止
  * @param preflightLocalizationEnabled 是否在每次新用户消息进入循环前执行确定性候选目标预定位；默认开启，设为 false 可做对照
  * @param repositoryBrief      仓库快照档位：brief（默认）只留分支、脏文件数、构建与 lint；full 另带目录树；off 不注入
@@ -112,10 +112,10 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         runThreads = runThreads < 1 ? 4 : Math.min(runThreads, 16);
         contextMaxChars =
             contextMaxChars == null || contextMaxChars < 20_000 ? 400_000 : Math.min(contextMaxChars, 2_000_000);
-        // 通用收尾检查门默认开启；Direct 收尾仍按实际证据区分检查通过、失败、陈旧或未验证。
-        // Goal 的独立核验不受此开关影响；执行结束本身不代表已核验。
+        // 通用收尾检查门默认关闭（对齐主流工作台：普通对话直接交付、不撤回流式草稿；编辑时即时内联诊断仍保留）。
+        // Goal 独立核验与用户显式配置的 Stop 钩子始终生效，不受此默认开关影响。
         if (completionChecks == null) {
-            completionChecks = true;
+            completionChecks = systemFlagTrue("pilot.agent.completion-checks");
         }
         int directRequests = directMaxRequests == null ? DEFAULT_DIRECT_MAX_REQUESTS : directMaxRequests;
         directMaxRequests = directRequests < 4 ? maxSteps : Math.min(directRequests, maxSteps);
@@ -131,10 +131,9 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
             : goalMaxOutputTokens;
         goalMaxActiveMillis = goalMaxActiveMillis == null || goalMaxActiveMillis < 60_000 ? DEFAULT_MAX_ACTIVE_MILLIS
             : goalMaxActiveMillis;
-        // 默认开启。显式 false 才关闭，方便同一套样例做开/关对照。
+        // 收尾规范检查门禁默认关闭；开启严格收尾门禁或显式设为 true 时启用。
         if (lintGateEnabled == null) {
-            String flag = System.getProperty("pilot.agent.lint-gate-enabled");
-            lintGateEnabled = flag == null || flag.isBlank() || !"false".equalsIgnoreCase(flag.strip());
+            lintGateEnabled = systemFlagTrue("pilot.agent.lint-gate-enabled");
         }
         if (lintOnFailure == null || lintOnFailure.isBlank()) {
             String policy = System.getProperty("pilot.agent.lint-on-failure");
@@ -146,16 +145,13 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         }
         // 高摩擦的收尾自审、同步阻塞独立代码审查与启发式浅检查默认关闭，避免撤回流式草稿或误拦正常改动。
         if (selfReviewEnabled == null) {
-            selfReviewEnabled =
-                "true".equalsIgnoreCase(System.getProperty("pilot.agent.self-review-enabled", "").strip());
+            selfReviewEnabled = systemFlagTrue("pilot.agent.self-review-enabled");
         }
         if (independentReviewEnabled == null) {
-            independentReviewEnabled =
-                "true".equalsIgnoreCase(System.getProperty("pilot.agent.independent-review-enabled", "").strip());
+            independentReviewEnabled = systemFlagTrue("pilot.agent.independent-review-enabled");
         }
         if (shallowLintEnabled == null) {
-            shallowLintEnabled =
-                "true".equalsIgnoreCase(System.getProperty("pilot.agent.shallow-lint-enabled", "").strip());
+            shallowLintEnabled = systemFlagTrue("pilot.agent.shallow-lint-enabled");
         }
         // 仓库快照档位：写错就启动失败，不静默当成 brief 或 full。
         // 默认 brief：目录树模型一条 list_dir 就能拿到更新的，没必要每会话先塞一份。
@@ -181,9 +177,9 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         return !Boolean.FALSE.equals(preflightLocalizationEnabled);
     }
 
-    /** 收尾 lint 默认开启。 */
+    /** 收尾 lint 默认关闭；开启严格收尾门禁或显式设为 true 时启用。 */
     public boolean lintGateEnabledValue() {
-        return !Boolean.FALSE.equals(lintGateEnabled);
+        return Boolean.TRUE.equals(lintGateEnabled);
     }
 
     /** 规范没过时是否直接终止。只有 stop 才直接终止。 */
@@ -193,7 +189,12 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
 
     /** 按开关和失败策略构造本次运行的规范检查。默认只执行仓库真实 lint，不启用浅层裸数字/滑窗启发式告警。 */
     public LintGate lintGate() {
-        if (!lintGateEnabledValue()) {
+        return lintGate(lintGateEnabledValue());
+    }
+
+    /** 按显式启用状态与失败策略构造规范检查（供运行时严格收尾门禁开关复用）。 */
+    public LintGate lintGate(boolean enabled) {
+        if (!enabled) {
             return LintGate.disabled();
         }
         LintGate.FailurePolicy policy = LintGate.FailurePolicy.RETRY;
@@ -220,8 +221,12 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         return Boolean.TRUE.equals(shallowLintEnabled);
     }
 
-    /** 通用收尾提醒门默认开启，与实际验证状态和 Goal 独立核验分别处理。 */
+    /** 通用收尾检查门默认关闭；Goal 模式独立核验与 Stop 钩子始终生效。 */
     public boolean completionChecksEnabled() {
         return Boolean.TRUE.equals(completionChecks);
+    }
+
+    private static boolean systemFlagTrue(String key) {
+        return "true".equalsIgnoreCase(System.getProperty(key, "").strip());
     }
 }

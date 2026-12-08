@@ -15,6 +15,7 @@ import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -39,6 +40,13 @@ import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
+import com.pilot.core.exec.ExecutionBackend;
+import com.pilot.core.exec.ExecutionBackends;
+import com.pilot.core.exec.ExecutionIsolation;
+import com.pilot.core.exec.ExecutionRequest;
+import com.pilot.core.exec.ExecutionResult;
+import com.pilot.core.exec.ExecutionSettings;
+import com.pilot.core.hook.Hooks;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.LintRunner;
 import com.pilot.core.lint.LintRunner.LintResult;
@@ -59,9 +67,14 @@ import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.tool.ProducesCheck;
+import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.WritesFiles;
+import com.pilot.core.tool.file.EditFileTool;
+import com.pilot.core.tool.file.PostEditDiagnostics;
+import com.pilot.core.tool.runtime.ReadTracker;
+import com.pilot.core.workspace.PathValidator;
 
 class AgentLoopTest {
     private final List<SessionEvent> events = new ArrayList<>();
@@ -3021,5 +3034,211 @@ class AgentLoopTest {
         assertTrue(shrunkHandoff.endsWith("</pilot_context_metadata>"),
             "服务端超窗触发连续裁短后，闭合元数据块必须保持完好且位于末尾：" + shrunkHandoff);
         assertTrue(shrunkHandoff.contains("不要修改对外协议"), shrunkHandoff);
+    }
+
+    /** 方案 A 默认零收尾拦截：普通对话关闭 completionChecks 与 LintGate 时，改代码未跑测试且有未勾计划直接 COMPLETED，0 撤回、0 续跑；编辑内联诊断照常返回。 */
+    @Test
+    void defaultZeroCompletionGateDeliversUnverifiedEditWithOpenPlanWithoutRetractionAndKeepsInlineDiagnostics(
+        @org.junit.jupiter.api.io.TempDir Path dir) throws Exception {
+        Path source = dir.resolve("src/App.java");
+        Files.createDirectories(source.getParent());
+        Files.writeString(source, "class App { int x = 1; }\n");
+        var validator = new PathValidator(dir);
+        var reads = new ReadTracker();
+        reads.observed(validator.resolve("src/App.java"));
+        AtomicInteger inlineChecks = new AtomicInteger();
+        PostEditDiagnostics inlineDiagnostics = writtenFiles -> {
+            inlineChecks.incrementAndGet();
+            return "[内联诊断] 本次新增 1 处错误：\nsrc/App.java:1:20: cannot find symbol";
+        };
+        var editTool = new EditFileTool(validator, SnapshotSink.none(), reads, inlineDiagnostics);
+        List<PlanItem> plan = List.of(new PlanItem("修改 App.java", PlanItem.COMPLETED),
+            new PlanItem("补充单元测试", PlanItem.PENDING), new PlanItem("外网联调", PlanItem.BLOCKED, "本地无网络"));
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("",
+                List.of(new ToolCall("e1", "edit_file",
+                    Map.of("path", "src/App.java", "old_string", "int x = 1;", "new_string", "int x = missingVar;")))),
+            new ModelResponse("已按要求修改完成。", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(editTool), new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", () -> plan, 120_000, false)).withSelfReview(false)
+            .withLintGate(LintGate.disabled());
+
+        AgentLoop.Result result = loop.run("修改 App.java", List.of(), events::add);
+
+        assertNull(result.failureCode(), "普通对话默认关闭收尾门禁，不应判 TASK_INCOMPLETE");
+        assertEquals("已按要求修改完成。", result.finalText());
+        assertEquals(2, client.requests.size(), "模型只调用两轮，不触发收尾催办");
+        assertEquals(0, events.stream().filter(RunContinued.class::isInstance).count(), "0 次 RunContinued 拦截");
+        assertTrue(events.stream().noneMatch(e -> e instanceof AssistantBlockEvent block && block.isAborted()),
+            "绝不撤回流式草稿");
+        assertTrue(events.stream().anyMatch(RunCompleted.class::isInstance));
+        assertFalse(events.stream().anyMatch(RunEnded.class::isInstance));
+        assertEquals(1, inlineChecks.get(), "关闭收尾门禁和 LintGate 时编辑内联诊断仍须生效");
+        assertTrue(
+            client.requests.get(1).stream().anyMatch(m -> "tool".equals(m.role()) && m.content().contains("[内联诊断]")),
+            "工具结果应携带即时内联诊断");
+    }
+
+    /** 普通对话 completionChecks=false 时，用户显式配置的 Stop 钩子依然 100% 生效拦截。 */
+    @Test
+    void stopHookStillBlocksWhenCompletionChecksAndLintGateDisabled(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws Exception {
+        Path settings = dir.resolve(".pilot/settings.json");
+        Files.createDirectories(settings.getParent());
+        Files.writeString(settings, """
+            {
+              "hooks": {
+                "Stop": [{"matcher": "*", "command": "stop-gate"}]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(dir, dir.resolve("user-home"));
+        AtomicInteger stopInvocations = new AtomicInteger();
+        ExecutionBackend backend = new ExecutionBackend() {
+            @Override
+            public String id() {
+                return "stub";
+            }
+
+            @Override
+            public ExecutionIsolation isolation() {
+                return ExecutionIsolation.CONTAINER;
+            }
+
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public ExecutionResult run(ExecutionRequest request) {
+                if (stopInvocations.getAndIncrement() == 0) {
+                    return new ExecutionResult(0, "{\"decision\":\"block\",\"reason\":\"请先补充回归说明\"}", false, false,
+                        id(), isolation(), "");
+                }
+                return new ExecutionResult(0, "{\"decision\":\"allow\"}", false, false, id(), isolation(), "");
+            }
+
+            @Override
+            public List<String> describe(ExecutionRequest request) {
+                return List.of();
+            }
+        };
+        WritingTool write = new WritingTool("edit_file", "src/A.java", null);
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("初稿回答。", List.of()), new ModelResponse("已补充回归说明并收尾。", List.of()));
+        AgentLoop loop = new AgentLoop(client, registry(write), new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, s, a) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(8, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
+            .withLintGate(LintGate.disabled()).withHooks(hooks).withHookExecution(new ExecutionBackends.Selection(
+                backend, ExecutionIsolation.CONTAINER, false, "", ExecutionSettings.local()));
+
+        AgentLoop.Result result = loop.run("修改 A.java", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertEquals(2, stopInvocations.get(), "Stop 钩子首轮阻断、次轮放行");
+        assertEquals("已补充回归说明并收尾。", result.finalText());
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunContinued c && c.reason().contains("Stop 钩子")));
+    }
+
+    /** 默认 completionChecks=false 下，中途激活 Goal 模式时动态启用严格收尾验证门；Goal 独立核验通过后即使有旧计划也正常 COMPLETED。 */
+    @Test
+    void goalModeDynamicallyEnforcesVerificationAndVerifiedGoalIsNotHijackedByStalePlan() {
+        // 场景 1：completionChecks=false，但中途 goalActive 变为 true，代码改动未验证必须被拦截
+        AtomicBoolean goalActive = new AtomicBoolean(false);
+        WritingTool write = new WritingTool("edit_file", "src/Goal.java", null);
+        Tool promote = new Tool() {
+            @Override
+            public String name() {
+                return "promote_goal";
+            }
+
+            @Override
+            public String description() {
+                return "promote";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return true;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                goalActive.set(true);
+                return "Goal 已激活";
+            }
+        };
+        ExecutionPolicy goalPolicy = new ExecutionPolicy() {
+            @Override
+            public void beforeRequest(List<Message> history) {
+            }
+
+            @Override
+            public boolean goalActive() {
+                return goalActive.get();
+            }
+
+            @Override
+            public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+                return null;
+            }
+        };
+        ScriptedModelClient unverifiedClient =
+            new ScriptedModelClient(new ModelResponse("", List.of(new ToolCall("p1", "promote_goal", Map.of()))),
+                new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/Goal.java")))),
+                new ModelResponse("第一次尝试直接交付。", List.of()), new ModelResponse("第二次仍未验证。", List.of()),
+                new ModelResponse("第三次仍未验证。", List.of()));
+        AgentLoop unverifiedLoop =
+            new AgentLoop(unverifiedClient, registry(promote, write), new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(10, 0, 3, "你是测试代理", List::of, 120_000, false)).withSelfReview(false)
+                .withLintGate(LintGate.disabled()).withExecutionPolicy(goalPolicy);
+
+        AgentLoop.Result blocked = unverifiedLoop.run("重构 Goal.java", List.of(), events::add);
+        assertEquals("TASK_INCOMPLETE", blocked.failureCode(), "Goal 激活后即使全局 completionChecks=false 也必须拦截未验证代码改动");
+        assertTrue(events.stream().anyMatch(e -> e instanceof RunEnded ended && ended.outcome() == RunOutcome.PARTIAL));
+
+        // 场景 2：Goal 独立核验返回 null 通过时，即使非只读会话存在陈旧未勾计划且无代码改动，RunFinisher 不得反杀为 TASK_INCOMPLETE
+        List<SessionEvent> goalEvents = new ArrayList<>();
+        List<PlanItem> stalePlan =
+            List.of(new PlanItem("旧未勾步骤", PlanItem.PENDING), new PlanItem("旧阻塞步骤", PlanItem.BLOCKED, "历史阻塞"));
+        ExecutionPolicy verifiedGoalPolicy = new ExecutionPolicy() {
+            @Override
+            public void beforeRequest(List<Message> history) {
+            }
+
+            @Override
+            public boolean goalActive() {
+                return true;
+            }
+
+            @Override
+            public String review(List<Message> history, Set<String> changedFiles, List<String> checks) {
+                return null;
+            }
+        };
+        ScriptedModelClient verifiedClient = new ScriptedModelClient(new ModelResponse("Goal 已独立核验交付。", List.of()));
+        AgentLoop verifiedLoop =
+            new AgentLoop(verifiedClient, registry(), new PolicyPermissionGate(PermissionMode.AUTO),
+                new AgentLoop.Config(8, 0, 3, "你是测试代理", () -> stalePlan, 120_000, false)).withSelfReview(false)
+                .withLintGate(LintGate.disabled()).withExecutionPolicy(verifiedGoalPolicy);
+
+        AgentLoop.Result verified = verifiedLoop.run("修复线上配置", List.of(), goalEvents::add);
+        assertNull(verified.failureCode(), "已通过 Goal 独立核验的交付不得被陈旧内部计划改判为 TASK_INCOMPLETE");
+        assertTrue(goalEvents.stream().anyMatch(RunCompleted.class::isInstance));
+        assertFalse(goalEvents.stream().anyMatch(RunEnded.class::isInstance));
+        assertEquals(0, goalEvents.stream().filter(RunContinued.class::isInstance).count(),
+            "Goal 模式不因陈旧计划或无改动启发式产生额外撤回催办");
     }
 }

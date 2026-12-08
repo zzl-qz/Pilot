@@ -10,10 +10,11 @@ let settingsLoadSequence = 0;
 function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.settingsData = data;
   if (data?.permissionMode) draft.permissionMode = normalizePermission(data.permissionMode);
+  if (typeof data?.completionChecks === 'boolean') draft.completionChecks = data.completionChecks;
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext): StoreSlice<'loadSettings' | 'savePermissionMode' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   return {
     /* ---------- 设置 ---------- */
     async loadSettings() {
@@ -44,6 +45,29 @@ export function createModelSettingsActions({ set, get }: StoreContext): StoreSli
         get().showNotice('权限模式已切换为「' + permissionLabel(next) + '」');
       } catch (error) {
         get().showNotice('保存权限模式失败：' + humanizeError(error).message);
+      }
+    },
+    async saveCompletionChecks(enabled) {
+      const next = Boolean(enabled);
+      settingsLoadSequence++;
+      try {
+        const data = await api.saveCompletionChecks(next);
+        if (typeof data?.completionChecks !== 'boolean') {
+          throw new Error('无法确认严格收尾门禁状态，请刷新设置核对');
+        }
+        const saved = data.completionChecks;
+        settingsLoadSequence++;
+        set((draft) => {
+          draft.completionChecks = saved;
+          if (draft.settingsData) {
+            draft.settingsData.completionChecks = saved;
+          }
+        });
+        get().showNotice(saved ? '严格收尾门禁已开启，对后续对话立即生效' : '严格收尾门禁已关闭，恢复默认对话模式');
+        return true;
+      } catch (error) {
+        get().showNotice('保存严格收尾门禁失败：' + humanizeError(error).message);
+        return false;
       }
     },
     /** 清除已保存的 API Key（后端独立接口，和「留空表示不改」区分开）。 */

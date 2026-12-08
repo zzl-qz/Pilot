@@ -9,6 +9,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
@@ -70,7 +71,7 @@ final class CompletionGate {
         }
     }
 
-    private final boolean enabled;
+    private final BooleanSupplier enabled;
     private final String goal;
     private final boolean readOnlySession;
     private final boolean selfReviewEnabled;
@@ -111,7 +112,12 @@ final class CompletionGate {
 
     CompletionGate(boolean enabled, String goal, LintGate lintGate, boolean readOnlySession,
         boolean selfReviewEnabled) {
-        this.enabled = enabled;
+        this(() -> enabled, goal, lintGate, readOnlySession, selfReviewEnabled);
+    }
+
+    CompletionGate(BooleanSupplier enabled, String goal, LintGate lintGate, boolean readOnlySession,
+        boolean selfReviewEnabled) {
+        this.enabled = enabled == null ? () -> false : enabled;
         this.goal = goal;
         this.readOnlySession = readOnlySession;
         this.selfReviewEnabled = selfReviewEnabled;
@@ -250,7 +256,7 @@ final class CompletionGate {
     Nudge evaluate(Set<String> changedFiles, List<String> checks, List<PlanItem> plan, List<String> openSteps,
         boolean independentReview, Map<String, TextChange> qualityChanges, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer, String candidateAnswer) {
-        if (!enabled) {
+        if (!enabled.getAsBoolean()) {
             return null;
         }
         Path workspace =
@@ -266,7 +272,7 @@ final class CompletionGate {
      */
     Nudge evaluateUnderPressure(Set<String> changedFiles, List<String> checks, Path workspaceRoot,
         IndependentCodeReviewer codeReviewer) {
-        if (!enabled || changedFiles == null || changedFiles.isEmpty()) {
+        if (!enabled.getAsBoolean() || changedFiles == null || changedFiles.isEmpty()) {
             return null;
         }
         Path workspace =
@@ -327,7 +333,7 @@ final class CompletionGate {
     }
 
     private Nudge checkOpenPlan(GateContext ctx, boolean readOnlyTask) {
-        if (readOnlyTask || ctx.openSteps().isEmpty() || planPrompts >= 2) {
+        if (readOnlyTask || ctx.review().independentReview() || ctx.openSteps().isEmpty() || planPrompts >= 2) {
             return null;
         }
         planPrompts++;
@@ -340,8 +346,9 @@ final class CompletionGate {
 
     private Nudge checkNoAction(GateContext ctx, boolean readOnlyTask, boolean researching) {
         // 实现类目标却一个文件都没改就想收尾，先温和提醒一次；若模型确认用户意在提问或无需改动而再次收尾，则尊重结论放行。
-        if (readOnlyTask || ctx.changed() || researching || !GoalIntent.looksLikeAction(goal)
-            || GoalIntent.looksLikeResearch(goal)) {
+        // 具备独立目标核验（Goal 模式）时，是否满足目标条件交由 GoalExecutionPolicy 按 criteria 核验，不按动词启发式强制改仓库文件。
+        if (readOnlyTask || ctx.review().independentReview() || ctx.changed() || researching
+            || !GoalIntent.looksLikeAction(goal) || GoalIntent.looksLikeResearch(goal)) {
             return null;
         }
         if (actionPrompts < MAX_ACTION_PROMPTS) {

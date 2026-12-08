@@ -12,6 +12,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeoutException;
+import java.util.function.BooleanSupplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
@@ -44,13 +45,20 @@ final class RepositoryContext {
     private final AgentProperties properties;
     private final WorkspaceToolFactory toolFactory;
     private final RepositoryBriefCache repositoryBriefs;
+    private final BooleanSupplier lintGateEnabled;
     private final Map<String, String> sessionBriefs = new ConcurrentHashMap<>();
 
     RepositoryContext(AgentProperties properties, WorkspaceToolFactory toolFactory,
         RepositoryBriefCache repositoryBriefs) {
+        this(properties, toolFactory, repositoryBriefs, properties::lintGateEnabledValue);
+    }
+
+    RepositoryContext(AgentProperties properties, WorkspaceToolFactory toolFactory,
+        RepositoryBriefCache repositoryBriefs, BooleanSupplier lintGateEnabled) {
         this.properties = properties;
         this.toolFactory = toolFactory;
         this.repositoryBriefs = repositoryBriefs;
+        this.lintGateEnabled = lintGateEnabled == null ? properties::lintGateEnabledValue : lintGateEnabled;
     }
 
     List<Message> withRepositoryBrief(List<Message> history, String workspace, String sessionId) {
@@ -66,12 +74,13 @@ final class RepositoryContext {
         if (!Files.isDirectory(root)) {
             return history;
         }
+        boolean lintEnabled = lintGateEnabled.getAsBoolean();
         RepoState state = repoState(root);
-        String fingerprint = sessionFingerprint(root, state);
+        String fingerprint = sessionFingerprint(root, state, lintEnabled);
         if (fingerprint.equals(sessionBriefs.get(sessionId))) {
             return history;
         }
-        String brief = repositoryBrief(root, state);
+        String brief = repositoryBrief(root, state, lintEnabled);
         if (brief.isEmpty()) {
             return history;
         }
@@ -82,22 +91,20 @@ final class RepositoryContext {
     }
 
     /** 仓库现状包括 Git、构建方式和规范检查；full 模式还包含顶层目录结构。 */
-    private String repositoryBrief(Path root, RepoState state) {
+    private String repositoryBrief(Path root, RepoState state, boolean lintEnabled) {
         boolean detailed = properties.repositoryBriefDetailed();
         String tree = detailed ? workspaceTree(root) : "";
         String build = buildHint(root);
         String key = RepositoryBriefCache.key(root);
-        String fingerprint =
-            Sha256.hex(state.branch() + "\u0000" + state.status() + "\u0000" + tree + "\u0000" + build);
+        String fingerprint = Sha256.hex(state.branch() + "\u0000" + state.status() + "\u0000" + detailed + "\u0000"
+            + lintEnabled + "\u0000" + tree + "\u0000" + build);
         String cached = repositoryBriefs.cached(key, fingerprint);
         if (cached != null) {
             return cached;
         }
         try {
-            String text = PROMPTS
-                .render(detailed ? "context/repository" : "context/repository-brief",
-                    Map.of("tree", tree, "git", gitState(state, detailed), "build", build, "lint", lintNote(root)))
-                .strip();
+            String text = PROMPTS.render(detailed ? "context/repository" : "context/repository-brief", Map.of("tree",
+                tree, "git", gitState(state, detailed), "build", build, "lint", lintNote(root, lintEnabled))).strip();
             repositoryBriefs.store(key, fingerprint, text);
             return text;
         } catch (RuntimeException e) {
@@ -118,26 +125,35 @@ final class RepositoryContext {
         return new RepoState(true, branchName(root), status, head == null ? "" : head.strip());
     }
 
-    private static String sessionFingerprint(Path root, RepoState state) {
+    private static String sessionFingerprint(Path root, RepoState state, boolean lintEnabled) {
         if (!state.git()) {
             try {
-                return NON_GIT + "\u0000" + String.join("\u0000", topEntries(root));
+                return NON_GIT + "\u0000" + String.join("\u0000", topEntries(root)) + "\u0000" + lintEnabled;
             } catch (IOException e) {
-                return NON_GIT;
+                return NON_GIT + "\u0000" + lintEnabled;
             }
         }
         long dirty = state.status() == null ? -1 : state.status().lines().filter(line -> !line.isBlank()).count();
-        return state.branch() + "\u0000" + dirty + "\u0000" + state.head();
+        return state.branch() + "\u0000" + dirty + "\u0000" + state.head() + "\u0000" + lintEnabled;
     }
 
-    private String lintNote(Path root) {
-        if (!properties.lintGateEnabledValue()) {
-            return "已关闭（pilot.agent.lint-gate-enabled=false），本次不跑规范检查";
+    private String lintNote(Path root, boolean lintEnabled) {
+        if (!lintEnabled) {
+            try {
+                ProjectLint lint = ProjectLint.discover(root);
+                if (lint.ready()) {
+                    return lint.source() + "：`" + lint.command() + "`（自动收尾门禁默认关闭，改代码后按需自跑）";
+                }
+            } catch (RuntimeException ignored) {
+                // 探测失败时简明降级，不影响主流程
+            }
+            return "未开启自动收尾门禁";
         }
         try {
             ProjectLint lint = ProjectLint.discover(root);
             if (!lint.ready()) {
-                return "未发现仓库自己的 lint。将使用内置通用检查，只看裸数字和重复字符串";
+                return properties.shallowLintEnabledValue() ? "未发现仓库自己的 lint。将使用内置通用检查，只看裸数字和重复字符串"
+                    : "未发现仓库自己的 lint（已开启严格收尾门禁，改代码后请跑测试或构建验证）";
             }
             return lint.source() + "：`" + lint.command() + "`。运行开始后命令和规则文件会被锁定，模型不能关闭或改掉。";
         } catch (RuntimeException e) {

@@ -118,7 +118,7 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   settingsData: S.SettingsControllerSettingsResponse | null; modelSave: { busy: boolean; message: string; error: boolean };
   notifyEnabled: boolean; alertPrefs: AlertPreferences; desktopFocused: boolean | null;
   globalPendingApprovals: GlobalPendingApproval[]; globalPendingQuestions: GlobalPendingQuestion[];
-  permissionMode: string; usageData: S.UsageServiceUsageReport | null;
+  permissionMode: string; completionChecks: boolean; usageData: S.UsageServiceUsageReport | null;
   fileIndex: { key?: string; items: string[]; sessionId: string | null; loading: boolean };
   commandTasks: CommandTask[]; commandTasksError: string; commandDetail: CommandTask | null; commandLog: CommandLog | null; commandLogError: string; commandLogTaskId: string | null;
   capabilities: S.CapabilitiesControllerCapabilitiesResponse | null; capabilitiesState: string;
@@ -181,6 +181,7 @@ export interface StoreActions {
   renameSession(title: string, id?: string | null): Promise<boolean>; updateSessionPreferences(id: string, values: { pinned?: boolean; unread?: boolean }): Promise<boolean>;
   archiveSession(id: string, archived?: boolean): Promise<boolean>; deleteSession(id: string): Promise<boolean>; regenerate(): Promise<void>;
   askConfirm(options: ConfirmDialog): Promise<boolean>; loadSettings(): Promise<void>; savePermissionMode(mode: string): Promise<void>;
+  saveCompletionChecks(enabled: boolean): Promise<boolean>;
   clearModelKey(): Promise<boolean>; resetModelFeedback(): void;
   saveModel(body: Parameters<ApiClient['saveModel']>[0], options?: { clearKey?: boolean }): Promise<boolean>;
   probeModels(body: Parameters<ApiClient['probeModels']>[0]): ReturnType<ApiClient['probeModels']>;

@@ -881,3 +881,49 @@ test('askConfirm 回调仅触发一次、外部清空不挂起且旧取消异常
     assert.equal(await p4, false);
   } finally { useStore.setState(saved); }
 });
+
+test('严格收尾门禁设置读取、切换防乱序覆盖与失败反馈正确', async () => {
+  reset();
+  const saved = useStore.getState();
+  const previousFetch = fetchHandler;
+  const notices = [];
+  const staleLoad = deferred();
+  let saveAttempts = 0;
+  useStore.setState({
+    completionChecks: false,
+    settingsData: { permissionMode: 'AUTO', completionChecks: false },
+    showNotice: message => notices.push(message)
+  });
+  fetchHandler = async (url, init) => {
+    if (url === '/api/settings') return staleLoad.promise;
+    if (url === '/api/settings/completion-checks') {
+      saveAttempts += 1;
+      assert.equal(init.method, 'PUT');
+      const body = JSON.parse(init.body);
+      if (saveAttempts === 1) {
+        return Response.json({ permissionMode: 'AUTO', completionChecks: body.enabled });
+      }
+      return new Response(JSON.stringify({ message: '设置存储只读' }), { status: 500, headers: { 'Content-Type': 'application/json' } });
+    }
+    throw Error('unexpected url: ' + url);
+  };
+  try {
+    const inFlightLoad = useStore.getState().loadSettings();
+    const ok = await useStore.getState().saveCompletionChecks(true);
+    assert.equal(ok, true);
+    assert.equal(useStore.getState().completionChecks, true);
+    assert.equal(useStore.getState().settingsData?.completionChecks, true);
+    assert.match(notices.at(-1), /严格收尾门禁已开启/);
+
+    // 迟到的旧 loadSettings 绝不可覆盖刚刚保存成功的开关状态
+    staleLoad.resolve(Response.json({ permissionMode: 'AUTO', completionChecks: false }));
+    await inFlightLoad;
+    assert.equal(useStore.getState().completionChecks, true);
+
+    // 保存失败时返回 false、保留原值并给出明确失败反馈
+    const failed = await useStore.getState().saveCompletionChecks(false);
+    assert.equal(failed, false);
+    assert.equal(useStore.getState().completionChecks, true);
+    assert.match(notices.at(-1), /保存严格收尾门禁失败.*设置存储只读/);
+  } finally { fetchHandler = previousFetch; useStore.setState(saved); }
+});

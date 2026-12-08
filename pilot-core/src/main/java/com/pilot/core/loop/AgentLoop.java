@@ -490,7 +490,7 @@ public final class AgentLoop {
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
         List<Message> messages = seed(history);
         this.completionGate =
-            new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession, selfReviewEnabled);
+            new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         runStartIndex = messages.size();
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
@@ -534,7 +534,7 @@ public final class AgentLoop {
         RequestBudget.closeDanglingToolCalls(messages);
         Checks.isTrue(messages.size() > 1, () -> new IllegalArgumentException("history is empty, nothing to resume"));
         this.completionGate =
-            new CompletionGate(config.completionChecks(), goal, lintGate, readOnlySession, selfReviewEnabled);
+            new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
         runStartIndex = locateResumeStartIndex(messages, goal);
         this.completionGate.restoreFrom(history);
@@ -892,10 +892,18 @@ public final class AgentLoop {
             completionGate.isVerifiedDelivery(context.changedFiles(), context.checks()));
     }
 
+    private boolean isGoalActive() {
+        return executionPolicy != null && executionPolicy.goalActive();
+    }
+
+    private boolean strictCompletionChecks() {
+        return config.completionChecks() || isGoalActive();
+    }
+
     private RunFinisher finisher(LoopContext context) {
-        return new RunFinisher(lintGate::releaseSummary, lintGate::stopsOnFailure, config::completionChecks,
-            this::emitFinalTextBlock, AgentLoop::conversation, this::rejectDraftForContinuation,
-            messages -> safeCheckpoint(context.checkpoint(), messages));
+        return new RunFinisher(lintGate::releaseSummary, lintGate::stopsOnFailure,
+            () -> config.completionChecks() && !isGoalActive(), this::emitFinalTextBlock, AgentLoop::conversation,
+            this::rejectDraftForContinuation, messages -> safeCheckpoint(context.checkpoint(), messages));
     }
 
     private PlanSummary currentPlanSummary() {

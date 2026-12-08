@@ -1123,6 +1123,7 @@ export interface SettingsControllerSettingsResponse {
   contextTokens?: number | null;
   maxOutputTokens?: number | null;
   childModel?: string;
+  completionChecks?: boolean;
 }
 
 /** PermissionRulesController.java / InheritedRules */

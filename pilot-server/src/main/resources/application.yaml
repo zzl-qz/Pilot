@@ -82,8 +82,8 @@ pilot:
     # PILOT_MODEL_CONNECT_TIMEOUT_SECONDS 默认 10，供聊天和模型列表共用。
   agent:
     goal-mode-enabled: ${PILOT_AGENT_GOAL_MODE_ENABLED:true}
-    # 收尾时运行当前仓库自己的 lint。默认开启；设为 false 时不做规范检查。
-    lint-gate-enabled: ${PILOT_AGENT_LINT_GATE_ENABLED:true}
+    # 收尾时是否运行当前仓库自己的 lint 门禁。默认关闭；手动开启严格收尾门禁或显式设为 true 时启用。
+    lint-gate-enabled: ${PILOT_AGENT_LINT_GATE_ENABLED:false}
     # 规范没过时：retry 先改，同一问题到次数上限且测试或构建已通过才放行（默认）。
     # pass 直接记录并放行。stop 直接终止。改 lint 规则或加抑制注释不会因为次数用尽而放行。
     lint-on-failure: ${PILOT_AGENT_LINT_ON_FAILURE:retry}
@@ -113,8 +113,8 @@ pilot:
     # AUTO_EDIT 写入直接生效、命令仍批准；AUTO 全部放行（Pilot 默认，工作区边界仍生效）
     permission-mode: ${PILOT_PERMISSION_MODE:AUTO}
     # PILOT_AGENT_APPROVAL_TIMEOUT_SECONDS 可覆盖审批等待时限，默认 300 秒。
-    # 通用收尾检查门默认开启；Direct 按实际证据报告检查通过、失败、陈旧或未验证。
-    # 执行结束不代表已核验；Goal 独立核验不受此开关影响。
+    # 通用严格收尾门禁默认关闭（普通对话完成后直接交付，不撤回流式草稿，编辑时即时内联诊断仍保留）。
+    # Goal 模式独立核验与用户显式配置的 Stop 钩子始终生效；可在设置页或设 true 手动开启严格收尾门禁。
     completion-checks: ${PILOT_AGENT_COMPLETION_CHECKS:}
     # 同时能跑的任务数。一个任务卡住时，不要把后面的任务全堵死
     # PILOT_AGENT_RUN_THREADS 可覆盖默认的 4 个运行线程。

@@ -59,6 +59,30 @@ class SettingsApiTest {
     }
 
     @Test
+    void completionChecksDefaultsOffRoundTripsAndRejectsNullPayload() throws Exception {
+        mvc.perform(get("/api/settings")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.completionChecks").value(false));
+        try {
+            mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":true}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.completionChecks").value(true));
+            mvc.perform(get("/api/settings")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.completionChecks").value(true));
+
+            mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON).content("{}"))
+                .andExpect(status().isBadRequest());
+            mvc.perform(put("/api/settings/completion-checks")).andExpect(status().isBadRequest());
+
+            mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.completionChecks").value(false));
+        } finally {
+            mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON)
+                .content("{\"enabled\":false}")).andExpect(status().isOk());
+        }
+    }
+
+    @Test
     void exposesAttachmentBudgetFromServerConfiguration() throws Exception {
         mvc.perform(get("/api/settings")).andExpect(status().isOk())
             .andExpect(jsonPath("$.attachmentLimits.maxFiles").value(64))

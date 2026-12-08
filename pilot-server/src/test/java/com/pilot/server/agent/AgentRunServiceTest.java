@@ -77,6 +77,7 @@ import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.config.SkillProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.model.ModelProperties;
@@ -1956,6 +1957,78 @@ class AgentRunServiceTest {
             releaseVerified.countDown();
             fixture.awaitFinished("COMPLETED", "COMPLETED");
             assertTrue(fixture.queue().isEmpty(), "已验证交付进入 COMPLETED 后应自动消费排队消息");
+        }
+    }
+
+    @Test
+    void runtimeCompletionGateToggleTakesEffectImmediatelyAndRefreshesRepositoryBrief() throws Exception {
+        Files.writeString(workspace.resolve("package.json"), "{\"scripts\":{\"lint\":\"eslint .\"}}");
+        CopyOnWriteArrayList<List<Message>> seenRequests = new CopyOnWriteArrayList<>();
+        AtomicInteger turn = new AtomicInteger();
+        ModelClient model = (messages, tools) -> {
+            seenRequests.add(List.copyOf(messages));
+            int step = turn.getAndIncrement();
+            if (step == 0 || step == 2) {
+                return new ModelResponse("",
+                    List.of(new ToolCall("e" + step, "edit_file", Map.of("path", "src/A.java"))));
+            }
+            return new ModelResponse("修改完成。", List.of());
+        };
+        try (Fixture fixture = new Fixture(model, 8, false, 1, PermissionMode.AUTO, null, "brief", false, false)) {
+            AgentProperties defaultProps = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300,
+                1, 60_000, false, false, null, null, null, null, null, null, null, false, null, "brief");
+            CompletionGateSettings gateSettings = new CompletionGateSettings(defaultProps, new InMemorySettingsStore());
+            fixture.preparation.setCompletionGateSettings(gateSettings);
+            fixture.service.setCompletionGateSettings(gateSettings);
+            fixture.sessionExtras = List.of(new Tool() {
+                @Override
+                public String name() {
+                    return "edit_file";
+                }
+
+                @Override
+                public String description() {
+                    return "edit";
+                }
+
+                @Override
+                public Map<String, Object> parameters() {
+                    return Map.of("type", "object");
+                }
+
+                @Override
+                public boolean readOnly() {
+                    return true;
+                }
+
+                @Override
+                public String execute(Map<String, Object> args) {
+                    return "ok";
+                }
+
+                @Override
+                public ToolResult executeResult(Map<String, Object> args) {
+                    return new ToolResult("ok", List.of("src/A.java"), List.of());
+                }
+            });
+
+            // 第一次运行：默认关闭，改代码未跑测试直接 COMPLETED，仓库摘要提示默认关闭且给出按需自跑命令
+            fixture.start();
+            fixture.awaitFinished("COMPLETED");
+            assertEquals(2, turn.get(), "默认关闭时改完代码直接交付，不触发收尾催办");
+            String firstBrief = seenRequests.getFirst().stream().map(Message::content)
+                .filter(c -> c.contains("自动收尾门禁默认关闭")).findFirst().orElse("");
+            assertTrue(firstBrief.contains("eslint ."), "关闭门禁时仍应简明提供仓库 lint 命令供按需自跑：" + firstBrief);
+            assertFalse(firstBrief.contains("本次不跑规范检查"), "不得误导模型跳过规范检查");
+
+            // 运行时打开严格收尾门禁：无需重启，下一轮立即拦截未验证代码并刷新仓库摘要
+            gateSettings.update(true);
+            fixture.start();
+            fixture.awaitFinished("TASK_INCOMPLETE");
+            assertTrue(turn.get() >= 5, "热开启后下一轮应立即触发验证催办与阻断，实际模型调用数：" + turn.get());
+            boolean refreshedBrief = seenRequests.stream().skip(2).flatMap(List::stream).map(Message::content)
+                .anyMatch(c -> c.contains("运行开始后命令和规则文件会被锁定"));
+            assertTrue(refreshedBrief, "热切换严格收尾门禁后应刷新 RepositoryContext 摘要，不命中过期缓存");
         }
     }
 }

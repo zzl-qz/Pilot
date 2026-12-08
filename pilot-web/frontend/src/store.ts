@@ -257,6 +257,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   globalPendingApprovals: [],
   globalPendingQuestions: [],
   permissionMode: 'default',
+  completionChecks: false,
   usageData: null,
   fileIndex: { items: [], sessionId: null, loading: false },
   commandTasks: [],

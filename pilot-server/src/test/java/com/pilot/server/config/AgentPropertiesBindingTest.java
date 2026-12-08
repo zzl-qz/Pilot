@@ -1,6 +1,7 @@
 package com.pilot.server.config;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.Map;
@@ -24,7 +25,8 @@ class AgentPropertiesBindingTest {
     void applicationConfigurationUsesAgentPropertiesDefaults() {
         runner.run(context -> {
             var properties = context.getBean(AgentProperties.class);
-            assertTrue(properties.completionChecksEnabled());
+            assertFalse(properties.completionChecksEnabled(), "默认关闭严格收尾门禁");
+            assertFalse(properties.lintGateEnabledValue(), "默认关闭收尾规范检查门禁");
             // application.yaml 里 direct-max-requests 留空，取 AgentProperties 自己的默认值，不再跟随 max-steps
             assertEquals(500, properties.directMaxRequests());
             assertEquals(300, properties.approvalTimeoutSeconds());
@@ -35,7 +37,7 @@ class AgentPropertiesBindingTest {
     void environmentOverridesDefaultsAndExplicitCompletionSettingWins() {
         var variables = Map.<String, Object>of("PILOT_AGENT_MAX_STEPS", "1500", "PILOT_AGENT_DIRECT_MAX_REQUESTS",
             "1250", "PILOT_AGENT_APPROVAL_TIMEOUT_SECONDS", "90", "PILOT_AGENT_REPEAT_REMIND_AT", "0",
-            "PILOT_AGENT_COMPLETION_CHECKS", "true");
+            "PILOT_AGENT_COMPLETION_CHECKS", "true", "PILOT_AGENT_LINT_GATE_ENABLED", "true");
         runner.withInitializer(context -> context.getEnvironment().getPropertySources()
             .replace(StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, new SystemEnvironmentPropertySource(
                 StandardEnvironment.SYSTEM_ENVIRONMENT_PROPERTY_SOURCE_NAME, variables)))
@@ -46,6 +48,7 @@ class AgentPropertiesBindingTest {
                 assertEquals(90, properties.approvalTimeoutSeconds());
                 assertEquals(0, properties.repeatRemindAt());
                 assertTrue(properties.completionChecksEnabled());
+                assertTrue(properties.lintGateEnabledValue());
             });
     }
 

@@ -113,7 +113,7 @@
     {"ts":"SettingsControllerModelsRequest","java":"SettingsController.java / ModelsRequest"},
     {"ts":"SettingsControllerModelsResponse","java":"SettingsController.java / ModelsResponse"},
     {"ts":"AttachmentLimitsBudget","java":"AttachmentLimits.java / Budget"},
-    {"ts":"SettingsControllerSettingsResponse","java":"SettingsController.java / SettingsResponse","optional":["attachmentLimits","voiceLimits","contextTokens","maxOutputTokens","childModel"],"nullable":["contextTokens","maxOutputTokens"]},
+    {"ts":"SettingsControllerSettingsResponse","java":"SettingsController.java / SettingsResponse","optional":["attachmentLimits","voiceLimits","contextTokens","maxOutputTokens","childModel","completionChecks"],"nullable":["contextTokens","maxOutputTokens"]},
     {"ts":"PermissionRuleSet","java":"PermissionRulesController.java / InheritedRules"},
     {"ts":"PermissionRulesControllerRulesResponse","java":"PermissionRulesController.java / RulesResponse","optional":["allowFile"]},
     {"ts":"SkillDraftServiceDraft","java":"SkillDraftService.java / Draft"},

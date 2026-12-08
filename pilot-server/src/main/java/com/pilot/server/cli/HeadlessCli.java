@@ -31,6 +31,7 @@ import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
+import com.pilot.core.lint.LintGate;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.loop.Cancellation;
 import com.pilot.core.model.AnthropicMessagesModelClient;
@@ -167,7 +168,8 @@ public final class HeadlessCli {
         }
 
         AgentLoop loop = new AgentLoop(client, tools, new PolicyPermissionGate(options.permissionMode()),
-            ApprovalBroker.denyAll(), config, cancellation);
+            ApprovalBroker.denyAll(), config, cancellation).withSelfReview(false).withLintGate(
+                options.completionChecks() ? LintGate.enabled().withShallowChecks(false) : LintGate.disabled());
         AtomicReference<RunUsageUpdated> latestUsage = new AtomicReference<>();
 
         if (options.outputFormat() == OutputFormat.STREAM_JSON) {
@@ -362,7 +364,7 @@ public final class HeadlessCli {
         int timeoutSeconds = DEFAULT_TIMEOUT_SECONDS;
         OutputFormat format = OutputFormat.TEXT;
         String jsonSchema = null;
-        boolean completionChecks = true;
+        boolean completionChecks = false;
         boolean help = false;
         List<String> positionals = new ArrayList<>();
 
@@ -374,6 +376,10 @@ public final class HeadlessCli {
             }
             if ("--stdin".equals(arg)) {
                 readStdin = true;
+                continue;
+            }
+            if ("--completion-checks".equals(arg)) {
+                completionChecks = true;
                 continue;
             }
             if ("--no-completion-checks".equals(arg)) {
@@ -713,7 +719,8 @@ public final class HeadlessCli {
         out.println("  --timeout-seconds <秒>          单次模型请求超时（默认 120，上限 600）");
         out.println("  --output-format <格式>          text（默认）| json | stream-json");
         out.println("  --json-schema <JSON|@文件>      要求最终回复输出并校验指定 JSON Schema");
-        out.println("  --no-completion-checks          关闭收尾门校验（适用于纯问答）");
+        out.println("  --completion-checks             开启严格收尾门禁校验（默认关闭）");
+        out.println("  --no-completion-checks          关闭严格收尾门禁校验（默认，兼容既有脚本）");
         out.println("  -h, --help                      显示此帮助信息");
         out.println();
         out.println("退出码：0=成功，1=运行/Schema 失败，2=参数/配置错误，3=权限或步数受阻，130=中断");

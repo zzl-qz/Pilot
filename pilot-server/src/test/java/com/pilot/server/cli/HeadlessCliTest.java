@@ -55,7 +55,10 @@ class HeadlessCliTest {
                 throw new AssertionError("help should not construct ModelClient");
             });
         assertEquals(HeadlessCli.EXIT_OK, helpCode);
-        assertTrue(out.toString(StandardCharsets.UTF_8).contains("Pilot Headless CLI"));
+        String helpText = out.toString(StandardCharsets.UTF_8);
+        assertTrue(helpText.contains("Pilot Headless CLI"));
+        assertTrue(helpText.contains("--completion-checks"));
+        assertTrue(helpText.contains("--no-completion-checks"));
 
         ByteArrayOutputStream err2 = new ByteArrayOutputStream();
         int missingPrompt = HeadlessCli.run(new String[] {"exec", "--workspace=" + workspace},
@@ -152,5 +155,41 @@ class HeadlessCliTest {
             new PrintStream(err, true, StandardCharsets.UTF_8), Map.of(), opts -> loopingClient);
 
         assertEquals(HeadlessCli.EXIT_BLOCKED, code, out.toString(StandardCharsets.UTF_8));
+    }
+
+    @Test
+    void completionChecksDefaultsOffSupportsEnableFlagAndKeepsLegacyDisableFlag() throws Exception {
+        HeadlessCli.Options defaults =
+            HeadlessCli.parseOptions(new String[] {"exec", "hello"}, InputStream.nullInputStream(), Map.of());
+        assertFalse(defaults.completionChecks(), "Headless CLI 默认关闭严格收尾门禁");
+
+        HeadlessCli.Options enabled = HeadlessCli.parseOptions(new String[] {"exec", "--completion-checks", "hello"},
+            InputStream.nullInputStream(), Map.of());
+        assertTrue(enabled.completionChecks());
+
+        HeadlessCli.Options disabledAfterEnable =
+            HeadlessCli.parseOptions(new String[] {"exec", "--completion-checks", "--no-completion-checks", "hello"},
+                InputStream.nullInputStream(), Map.of());
+        assertFalse(disabledAfterEnable.completionChecks());
+
+        HeadlessCli.Options enabledAfterDisable =
+            HeadlessCli.parseOptions(new String[] {"exec", "--no-completion-checks", "--completion-checks", "hello"},
+                InputStream.nullInputStream(), Map.of());
+        assertTrue(enabledAfterDisable.completionChecks());
+
+        // 默认无 --no-completion-checks 时直接运行实现类提示词，也不会被收尾门禁额外催办
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient directAnswer = (messages, tools) -> {
+            calls.incrementAndGet();
+            return new ModelResponse("已直接给出修复方案。", List.of());
+        };
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        ByteArrayOutputStream err = new ByteArrayOutputStream();
+        int code = HeadlessCli.run(new String[] {"exec", "修复登录 bug", "--workspace=" + workspace},
+            InputStream.nullInputStream(), new PrintStream(out, true, StandardCharsets.UTF_8),
+            new PrintStream(err, true, StandardCharsets.UTF_8), Map.of(), opts -> directAnswer);
+        assertEquals(HeadlessCli.EXIT_OK, code, err.toString(StandardCharsets.UTF_8));
+        assertEquals(1, calls.get());
+        assertTrue(out.toString(StandardCharsets.UTF_8).contains("已直接给出修复方案。"));
     }
 }

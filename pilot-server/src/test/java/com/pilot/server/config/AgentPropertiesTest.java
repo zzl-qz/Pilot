@@ -5,8 +5,12 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.nio.file.Path;
+import java.util.List;
+
 import org.junit.jupiter.api.Test;
 
+import com.pilot.core.lint.LintGate;
 import com.pilot.core.permission.PermissionMode;
 
 class AgentPropertiesTest {
@@ -35,12 +39,18 @@ class AgentPropertiesTest {
         assertFalse(properties.repositoryBriefDetailed());
         assertEquals(500, properties.directMaxRequests());
         assertEquals(400_000, properties.contextMaxChars());
-        assertTrue(properties.completionChecksEnabled(), "收尾门默认开启");
+        assertFalse(properties.completionChecksEnabled(), "普通对话默认关闭严格收尾门禁");
+        assertFalse(properties.lintGateEnabledValue(), "收尾规范检查默认关闭");
         assertTrue(properties.preflightLocalizationEnabledValue(), "Pre-flight 预定位默认开启");
         assertFalse(properties.selfReviewEnabledValue(), "无条件收尾自审默认关闭，避免撤回流式草稿");
         assertFalse(properties.independentReviewEnabledValue(), "同步阻塞独立代码审查默认关闭");
         assertFalse(properties.shallowLintEnabledValue(), "启发式裸数字/ReuseScan 浅检查默认关闭");
         assertFalse(properties.lintGate().shallowChecksEnabled(), "生产 LintGate 默认不启用浅检查");
+        assertEquals(LintGate.LintAssessment.Kind.DISABLED,
+            properties.lintGate().assess(Path.of("."), List.of("src/A.java")).kind(), "默认关闭时 lintGate() 返回禁用实例");
+        assertEquals(LintGate.LintAssessment.Kind.UNCONFIGURED,
+            properties.lintGate(true).assess(Path.of("."), List.of("src/A.java")).kind(),
+            "显式 lintGate(true) 应启用真实仓库 lint 检查且保持关闭浅检查");
     }
 
     @Test
@@ -67,7 +77,10 @@ class AgentPropertiesTest {
         var defaults = new AgentProperties(".", null, 1500, null, null, 0, 0, null, true);
         assertEquals(1_500, defaults.maxSteps());
         assertEquals(500, defaults.directMaxRequests());
-        assertTrue(defaults.lintGateEnabledValue());
+        assertFalse(defaults.lintGateEnabledValue(), "lintGateEnabled 默认关闭");
+        var lintOn = new AgentProperties(".", null, 1500, null, null, 0, 0, null, true, null, null, null, null, null,
+            null, null, null, true, null);
+        assertTrue(lintOn.lintGateEnabledValue(), "显式设 true 应启用 lintGate");
         var lintOff = new AgentProperties(".", null, 1500, null, null, 0, 0, null, true, null, null, null, null, null,
             null, null, null, false, null);
         assertFalse(lintOff.lintGateEnabledValue());

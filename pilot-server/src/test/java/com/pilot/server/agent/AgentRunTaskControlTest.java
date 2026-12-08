@@ -58,6 +58,7 @@ import com.pilot.core.session.repository.memory.InMemoryConversationRepository;
 import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
@@ -512,6 +513,89 @@ class AgentRunTaskControlTest {
     }
 
     @Test
+    void autoModeGoalClearsStalePlanOnVerificationAndBlocksUnverifiedCodeEvenWhenDefaultGateOff() throws Exception {
+        // 场景 1：PermissionMode.AUTO + completionChecks=false 下，Goal 经独立核验 VERIFIED 后应清理陈旧未勾计划并 COMPLETED（不得被 RunFinisher 反杀）
+        Files.writeString(workspace.resolve("known.txt"), "实际资料");
+        AtomicInteger mainCalls = new AtomicInteger();
+        AtomicReference<TaskControlService> tasks = new AtomicReference<>();
+        AtomicReference<String> session = new AtomicReference<>();
+        ModelClient verifiedGoalModel = (messages, tools) -> {
+            if (tools.size() == 1 && "submit_decision".equals(tools.getFirst().name())) {
+                String evidence = tasks.get().load(session.get()).execution().evidence().stream()
+                    .filter(e -> "read_file".equals(e.tool()) && "SUCCESS".equals(e.status())).findFirst().orElseThrow()
+                    .id();
+                return new ModelResponse("",
+                    List.of(new ToolCall("review", "submit_decision",
+                        Map.of("decision", "COMPLETE", "gap", "", "next_action", "", "expected_observation", "",
+                            "coverage",
+                            List.of(Map.of("criterion", 0, "satisfied", true, "evidence", List.of(evidence)))))));
+            }
+            return switch (mainCalls.getAndIncrement()) {
+                case 0 -> new ModelResponse("", List.of(new ToolCall("goal", "promote_goal",
+                    Map.of("reason", "AUTO 模式核验目标", "completion_conditions", List.of("核对资料")))));
+                case 1 ->
+                    new ModelResponse("", List.of(new ToolCall("read", "read_file", Map.of("path", "known.txt"))));
+                default -> done();
+            };
+        };
+        try (Fixture f = new Fixture(verifiedGoalModel, null, true, PermissionMode.AUTO)) {
+            tasks.set(f.tasks);
+            session.set(f.id);
+            f.plans.save(f.id, List.of(new PlanItem("陈旧未勾步骤", PlanItem.PENDING)));
+            f.start(null);
+            f.finished("COMPLETED");
+            assertEquals("VERIFIED", f.tasks.load(f.id).execution().phase());
+            assertTrue(f.plans.load(f.id).isEmpty(), "AUTO 模式下 VERIFIED Goal 同样应清空陈旧计划");
+        }
+
+        // 场景 2：PermissionMode.AUTO + completionChecks=false 下，Goal 改了代码却不跑测试仍须被严格门禁拦截
+        Tool editTool = new Tool() {
+            @Override
+            public String name() {
+                return "edit_file";
+            }
+
+            @Override
+            public String description() {
+                return "edit";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "ok";
+            }
+
+            @Override
+            public ToolResult executeResult(Map<String, Object> args) {
+                return new ToolResult("ok", List.of("src/Goal.java"), List.of());
+            }
+        };
+        AtomicInteger codeGoalCalls = new AtomicInteger();
+        ModelClient unverifiedCodeGoalModel = (messages, tools) -> switch (codeGoalCalls.getAndIncrement()) {
+            case 0 -> new ModelResponse("", List.of(new ToolCall("goal", "promote_goal",
+                Map.of("reason", "长任务重构", "completion_conditions", List.of("重构并通过测试")))));
+            case 1 ->
+                new ModelResponse("", List.of(new ToolCall("edit", "edit_file", Map.of("path", "src/Goal.java"))));
+            default -> done();
+        };
+        try (Fixture f = new Fixture(unverifiedCodeGoalModel, editTool, true, PermissionMode.AUTO)) {
+            f.start(null);
+            f.finished("TASK_INCOMPLETE");
+            assertEquals("AWAITING_REVIEW", f.tasks.load(f.id).status());
+        }
+    }
+
+    @Test
     void verifierProtocolFailureKeepsDedicatedTaskStatus() throws Exception {
         AtomicInteger mainCalls = new AtomicInteger();
         ModelClient model = (messages, tools) -> {
@@ -758,8 +842,12 @@ class AgentRunTaskControlTest {
         }
 
         Fixture(ModelClient model, Tool additional, boolean goals) {
-            AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.READ_ONLY, 40, 3, 5,
-                300, 1, 60_000, false, goals);
+            this(model, additional, goals, PermissionMode.READ_ONLY);
+        }
+
+        Fixture(ModelClient model, Tool additional, boolean goals, PermissionMode mode) {
+            AgentProperties properties =
+                new AgentProperties(workspace.toString(), mode, 40, 3, 5, 300, 1, 60_000, false, goals);
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir data = new PilotDataDir(dataRoot.toString());
             commandTasks = new com.pilot.core.tool.command.CommandTaskManager(data.file("commands"), mapper);
@@ -790,7 +878,7 @@ class AgentRunTaskControlTest {
             AgentRunPreparation preparation =
                 new AgentRunPreparation(sessions, factory, properties, tasks, commandTasks, snapshots, plans, mapper,
                     new SkillService(new com.pilot.server.config.SkillProperties(true, null), properties, data));
-            service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(PermissionMode.READ_ONLY),
+            service = new AgentRunService(sessions, model, factory, new PolicyPermissionGate(mode),
                 ApprovalBroker.denyAll(), properties,
                 new ModelSettings(new ModelProperties("", "http://localhost", "test", List.of()),
                     new InMemorySettingsStore()),

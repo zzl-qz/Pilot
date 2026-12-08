@@ -16,6 +16,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentLimits;
+import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.model.ModelCatalogService;
 import com.pilot.server.model.ModelCatalogService.LocalModelService;
 import com.pilot.server.model.ModelSettings;
@@ -35,6 +36,7 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class SettingsController {
     private final PermissionSettings permissions;
+    private final CompletionGateSettings completionGate;
     private final ModelSettings models;
     private final ModelCatalogService catalog;
     private final AttachmentLimits attachmentLimits;
@@ -55,6 +57,14 @@ public class SettingsController {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "未知权限档位: " + request.mode() + "，可选: " + Arrays.toString(PermissionMode.values()));
         }
+        return current();
+    }
+
+    @PutMapping("/completion-checks")
+    public SettingsResponse updateCompletionChecks(@RequestBody(required = false) CompletionChecksRequest request) {
+        Boolean enabled = Checks.isNotNull(request == null ? null : request.enabled(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must not be null"));
+        completionGate.update(enabled);
         return current();
     }
 
@@ -111,16 +121,19 @@ public class SettingsController {
             Arrays.stream(PermissionMode.values()).map(Enum::name).toList(), snapshot.model(), snapshot.endpoint(),
             snapshot.hasApiKey(), snapshot.maskedApiKey(), models.options(), attachmentLimits.budget(),
             voiceLimits.budget(), snapshot.contextTokens(), snapshot.maxOutputTokens(),
-            snapshot.childModel() == null ? "" : snapshot.childModel());
+            snapshot.childModel() == null ? "" : snapshot.childModel(), completionGate.enabled());
     }
 
     public record SettingsResponse(String permissionMode, List<String> permissionModes, String model,
         String modelEndpoint, boolean modelApiKeySet, String modelApiKeyMasked, List<String> modelOptions,
         AttachmentLimits.Budget attachmentLimits, VoiceLimits.Budget voiceLimits, Long contextTokens,
-        Integer maxOutputTokens, String childModel) {
+        Integer maxOutputTokens, String childModel, boolean completionChecks) {
     }
 
     public record PermissionRequest(String mode) {
+    }
+
+    public record CompletionChecksRequest(Boolean enabled) {
     }
 
     /**

@@ -73,6 +73,7 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.run.ExecutionMode;
@@ -184,6 +185,7 @@ public class AgentRunService implements RunStarter {
     private final com.pilot.server.validation.ValidationStatusService validationStatus;
     /** 验证策略门禁；测试轻量装配不注入时，保持现有行为。 */
     private volatile com.pilot.server.validation.VerificationPolicyService verificationPolicies;
+    private volatile CompletionGateSettings completionGateSettings;
     @org.springframework.beans.factory.annotation.Autowired
     private org.springframework.beans.factory.ObjectProvider<com.pilot.server.schedule.ScheduleService> scheduleService;
     private volatile com.pilot.server.desktop.DesktopViewportReset viewportReset;
@@ -208,6 +210,21 @@ public class AgentRunService implements RunStarter {
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setVerificationPolicies(com.pilot.server.validation.VerificationPolicyService verificationPolicies) {
         this.verificationPolicies = verificationPolicies;
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setCompletionGateSettings(CompletionGateSettings completionGateSettings) {
+        this.completionGateSettings = completionGateSettings;
+    }
+
+    private boolean effectiveLintGateEnabled() {
+        CompletionGateSettings gateSettings = this.completionGateSettings;
+        return gateSettings == null ? properties.lintGateEnabledValue() : gateSettings.lintGateEnabled();
+    }
+
+    private com.pilot.core.lint.LintGate effectiveLintGate() {
+        CompletionGateSettings gateSettings = this.completionGateSettings;
+        return gateSettings == null ? properties.lintGate() : gateSettings.effectiveLintGate();
     }
 
     @org.springframework.beans.factory.annotation.Autowired
@@ -244,7 +261,8 @@ public class AgentRunService implements RunStarter {
         this.objectMapper = objectMapper;
         this.dataDir = dataDir;
         this.repositoryContext = new RepositoryContext(properties, toolFactory,
-            new RepositoryBriefCache(dataDir == null ? null : dataDir.file("repository-briefs")));
+            new RepositoryBriefCache(dataDir == null ? null : dataDir.file("repository-briefs")),
+            this::effectiveLintGateEnabled);
         this.sessionQueue = new SessionQueue(queuedMessages, id -> registry.activeRun(id).isPresent());
         this.metrics = metrics;
         this.preparation = preparation;
@@ -1480,7 +1498,7 @@ public class AgentRunService implements RunStarter {
             .withCompletionClaim(() -> claimCompletion(sessionId, handle)).withRestoredPaths(snapshots::restoredPaths)
             .withQualityWorkspace(resolvedWorkspace)
             .withQualityTexts(snapshots::originalText, path -> WorkspaceTexts.read(resolvedWorkspace, path))
-            .withLintGate(properties.lintGate())
+            .withLintGate(effectiveLintGate())
             .withScopedRules(paths -> com.pilot.server.agent.ProjectRuleLoader.scoped(resolvedWorkspace, paths,
                 com.pilot.core.prompt.PromptLibrary.standard()))
             .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
