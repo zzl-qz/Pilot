@@ -58,6 +58,7 @@ public class McpTrustController {
         McpManager manager = required();
         Checks.isNotNull(manager.trustStore(),
             () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "MCP 信任记录未启用"));
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         Checks.isTrue(
             request.action() != null && !request.action().isBlank() && request.server() != null
                 && !request.server().isBlank(),
@@ -97,8 +98,8 @@ public class McpTrustController {
                 manager.trustStore().revoke(workspace, server);
                 return new TrustResponse("revoke", server, "UNTRUSTED");
             }
-            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
-                "未知 action：" + request.action() + "（支持 trust / allow-tool / revoke）");
+            default -> throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "未知 action："
+                + McpSecretRedactor.scrubDiagnosticText(request.action()) + "（支持 trust / allow-tool / revoke）");
         }
     }
 
@@ -119,13 +120,14 @@ public class McpTrustController {
         McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(server),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + server + " 的 MCP 服务器"));
         Checks.isTrue(config.usable(), () -> new ResponseStatusException(HttpStatus.CONFLICT,
-            "MCP 服务器 " + server + " 不可用：" + config.unsupported()));
+            "MCP 服务器 " + server + " 不可用：" + McpSecretRedactor.scrubDiagnosticText(config.unsupported(), config.url())));
         return config;
     }
 
     private static TrustedServer trustedServer(McpManager manager, Path workspace, McpServerConfig config) {
+        String note = manager.trustNote(workspace, config.name());
         return new TrustedServer(config.name(), manager.trustState(workspace, config.name()),
-            manager.trustNote(workspace, config.name()));
+            note == null ? null : McpSecretRedactor.scrubDiagnosticText(note));
     }
 
     /**

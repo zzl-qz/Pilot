@@ -1,9 +1,11 @@
 package com.pilot.server.desktop;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
@@ -26,11 +28,15 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.util.Sha256;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.browser.BrowserHome;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.runtime.SourceLayout;
 import com.pilot.server.security.LocalControlGuard;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -51,6 +57,12 @@ public class DesktopWindowLauncher {
     /** 墙钟在两个进程里可能略有偏差，但足够区分系统复用 PID 后的另一个进程。 */
     private static final long START_TOLERANCE_MILLIS = 10_000L;
     private static final Duration WINDOW_TIMEOUT = Duration.ofSeconds(20);
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+
+    @FunctionalInterface
+    interface BrandHostRunner {
+        Path run(Path root, Path electron, Path logFile) throws IOException;
+    }
 
     private final Environment environment;
     private final DesktopShellInstaller installer;
@@ -221,21 +233,150 @@ public class DesktopWindowLauncher {
     }
 
     static Path electronBinary(Path root) {
-        Path dist = root.resolve("pilot-desktop").resolve("node_modules").resolve("electron").resolve("dist");
-        if (HostOs.isMac()) {
+        return electronBinaryFromDesktop(root.resolve("pilot-desktop"), HostOs.name());
+    }
+
+    static Path electronBinaryFromDesktop(Path desktopDir, String osName) {
+        Path dist = desktopDir.resolve("node_modules").resolve("electron").resolve("dist");
+        if (HostOs.isMac(osName)) {
             return dist.resolve("Electron.app").resolve("Contents").resolve("MacOS").resolve("Electron");
         }
-        if (HostOs.isWindows()) {
+        if (HostOs.isWindows(osName)) {
             return dist.resolve("electron.exe");
         }
         return dist.resolve("electron");
     }
 
-    /** 使用 Electron 自带的 Node 准备开发壳，IDEA 不需要额外配置 node 的 PATH。 */
+    /**
+     * 优先执行只读缓存指纹校验（与 {@code pilot-desktop/brand-host.mjs} 完全对齐），
+     * 命中时直接毫秒级复用已有品牌壳、跳过同步 Node 子进程；仅在产物缺失、版本变更或校验失败时
+     * 回退使用 Electron 自带的 Node 运行 {@code brand-host.mjs}。
+     */
     static Path prepareDesktopBinary(Path root, Path electron, Path logFile) throws IOException {
-        if (!HostOs.isMac() && !HostOs.isWindows()) {
+        return prepareDesktopBinary(root, electron, logFile, HostOs.name(), DesktopWindowLauncher::runBrandHost);
+    }
+
+    static Path prepareDesktopBinary(Path root, Path electron, Path logFile, String osName, BrandHostRunner runner)
+        throws IOException {
+        if (!HostOs.isMac(osName) && !HostOs.isWindows(osName)) {
             return electron;
         }
+        Optional<Path> cached = findCachedDesktopBinary(root, osName);
+        if (cached.isPresent()) {
+            log.debug("命中 Pilot 开发壳缓存，跳过 brand-host 子进程：{}", cached.get());
+            return cached.get();
+        }
+        return runner.run(root, electron, logFile);
+    }
+
+    /**
+     * 严格只读核验 {@code brand-host.mjs} 产出的品牌壳缓存：任何文件缺失、不可执行、指纹不符或
+     * 标记损坏均返回空并交由 {@code brand-host.mjs} 唯一写者重建。
+     */
+    static Optional<Path> findCachedDesktopBinary(Path root, String osName) {
+        if (root == null || (!HostOs.isMac(osName) && !HostOs.isWindows(osName))) {
+            return Optional.empty();
+        }
+        Path rawDesktop = root.resolve("pilot-desktop");
+        if (!Files.isRegularFile(rawDesktop.resolve("brand-host.mjs"))) {
+            return Optional.empty();
+        }
+        try {
+            // 对齐 Node ESM import.meta.url 的 realpath 解析（如 macOS /var -> /private/var）
+            Path desktopDir = rawDesktop.toRealPath();
+            Path sourceBinary = electronBinaryFromDesktop(desktopDir, osName);
+            if (!Files.isRegularFile(sourceBinary)) {
+                return Optional.empty();
+            }
+            if (HostOs.isMac(osName)) {
+                return findCachedMacBinary(desktopDir, sourceBinary);
+            }
+            return findCachedWindowsBinary(desktopDir, sourceBinary);
+        } catch (IOException | RuntimeException e) {
+            log.debug("读取 Pilot 开发壳缓存校验未命中，将回退执行 brand-host.mjs：{}", e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    private static Optional<Path> findCachedMacBinary(Path desktopDir, Path sourceBinary) throws IOException {
+        Path script = desktopDir.resolve("brand-host.mjs");
+        Path electronPackage = desktopDir.resolve("node_modules").resolve("electron").resolve("package.json");
+        Path sourceApp = sourceBinary.getParent().getParent().getParent();
+        if (sourceApp == null) {
+            return Optional.empty();
+        }
+        Path infoPlist = sourceApp.resolve("Contents").resolve("Info.plist");
+        Path icon = desktopDir.resolve("assets").resolve("icon.png");
+        if (!Files.isRegularFile(script) || !Files.isRegularFile(electronPackage) || !Files.isRegularFile(infoPlist)
+            || !Files.isRegularFile(icon)) {
+            return Optional.empty();
+        }
+        MessageDigest digest = Sha256.newDigest();
+        Sha256.update(digest, script);
+        Sha256.update(digest, electronPackage);
+        Sha256.update(digest, infoPlist);
+        Sha256.update(digest, icon);
+        digest.update(formatJsNumber(mtimeMs(sourceBinary)).getBytes(StandardCharsets.UTF_8));
+        String fingerprint = Sha256.finishHex(digest).substring(0, 20);
+
+        Path destination = desktopDir.resolve("out").resolve("dev-host").resolve(fingerprint);
+        Path binary = destination.resolve("Pilot.app").resolve("Contents").resolve("MacOS").resolve("Pilot");
+        Path readyFile = destination.resolve("ready.json");
+        if (!Files.isRegularFile(binary) || !Files.isExecutable(binary) || !Files.isRegularFile(readyFile)) {
+            return Optional.empty();
+        }
+        JsonNode ready = JSON.readTree(Files.readString(readyFile, StandardCharsets.UTF_8));
+        if (!ready.isObject() || !fingerprint.equals(ready.path("fingerprint").asString(""))) {
+            return Optional.empty();
+        }
+        return Optional.of(binary);
+    }
+
+    private static Optional<Path> findCachedWindowsBinary(Path desktopDir, Path sourceBinary) throws IOException {
+        Path icon = desktopDir.resolve("assets").resolve("icon.ico");
+        if (!Files.exists(icon)) {
+            return Files.isExecutable(sourceBinary) ? Optional.of(sourceBinary) : Optional.empty();
+        }
+        if (!Files.isRegularFile(icon)) {
+            return Optional.empty();
+        }
+        Path target = sourceBinary.getParent().resolve("Pilot.exe");
+        Path marker = sourceBinary.getParent().resolve("Pilot.exe.icon.json");
+        if (!Files.isRegularFile(target) || !Files.isExecutable(target) || !Files.isRegularFile(marker)) {
+            return Optional.empty();
+        }
+        String iconHash = Sha256.hex(icon);
+        double sourceMtime = mtimeMs(sourceBinary);
+        JsonNode cached = JSON.readTree(Files.readString(marker, StandardCharsets.UTF_8));
+        if (!cached.isObject() || !iconHash.equals(cached.path("iconHash").asString(""))
+            || !cached.path("sourceMtime").isNumber()) {
+            return Optional.empty();
+        }
+        if (Double.compare(cached.path("sourceMtime").asDouble(), sourceMtime) != 0) {
+            return Optional.empty();
+        }
+        return Optional.of(target);
+    }
+
+    /** 与 Node.js {@code fs.statSync(file).mtimeMs} 一致的 IEEE-754 双精度毫秒时间戳。 */
+    static double mtimeMs(Path file) throws IOException {
+        Instant modified = Files.getLastModifiedTime(file).toInstant();
+        return modified.getEpochSecond() * 1000.0 + modified.getNano() / 1_000_000.0;
+    }
+
+    /** 对齐 ECMAScript {@code String(number)} 在时间戳区间内的非科学计数法无尾零十进制格式。 */
+    static String formatJsNumber(double value) {
+        if (!Double.isFinite(value)) {
+            throw new IllegalArgumentException("非有限时间戳数值：" + value);
+        }
+        if (value == 0.0) {
+            return "0";
+        }
+        return BigDecimal.valueOf(value).stripTrailingZeros().toPlainString();
+    }
+
+    /** 使用 Electron 自带的 Node 准备开发壳，IDEA 不需要额外配置 node 的 PATH。 */
+    private static Path runBrandHost(Path root, Path electron, Path logFile) throws IOException {
         ProcessBuilder prepare =
             new ProcessBuilder(electron.toString(), root.resolve("pilot-desktop").resolve("brand-host.mjs").toString());
         prepare.directory(root.resolve("pilot-desktop").toFile());

@@ -1,6 +1,7 @@
 package com.pilot.server.mcp;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.lenient;
@@ -147,5 +148,26 @@ class McpTrustControllerTest {
     void unknownSessionIsFortyFour() {
         assertEquals(HttpStatus.NOT_FOUND, assertThrows(ResponseStatusException.class,
             () -> controller.resolve("missing", trustRequest("trust", "fake", null))).getStatusCode());
+    }
+
+    @Test
+    void rejectsNullBodyAndRedactsSecretsInTrustErrors() throws IOException {
+        assertEquals(HttpStatus.BAD_REQUEST,
+            assertThrows(ResponseStatusException.class, () -> controller.resolve(sessionId, null)).getStatusCode());
+
+        Files.writeString(workspace.resolve(".mcp.json"), mapper.writeValueAsString(Map.of("mcpServers",
+            Map.of("leaky", Map.of("url", "ftp://user:trust-secret-pwd@example.com/mcp?key=trust-key&token=abc")))));
+        ResponseStatusException conflict = assertThrows(ResponseStatusException.class,
+            () -> controller.resolve(sessionId, trustRequest("trust", "leaky", null)));
+        assertEquals(HttpStatus.CONFLICT, conflict.getStatusCode());
+        assertFalse(conflict.getReason().contains("trust-secret-pwd"), conflict.getReason());
+        assertFalse(conflict.getReason().contains("trust-key"), conflict.getReason());
+        assertFalse(conflict.getReason().contains("token=abc"), conflict.getReason());
+
+        ResponseStatusException badAction =
+            assertThrows(ResponseStatusException.class, () -> controller.resolve(sessionId,
+                new McpTrustController.TrustRequest("Bearer sk-action-secret-999", "leaky", null, null, null)));
+        assertEquals(HttpStatus.BAD_REQUEST, badAction.getStatusCode());
+        assertFalse(badAction.getReason().contains("sk-action-secret-999"), badAction.getReason());
     }
 }

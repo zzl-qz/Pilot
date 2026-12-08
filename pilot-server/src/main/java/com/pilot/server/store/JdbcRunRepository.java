@@ -1,9 +1,7 @@
 package com.pilot.server.store;
 
-import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
-import java.sql.SQLException;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -45,10 +43,10 @@ public final class JdbcRunRepository implements RunRepository {
 
     @Override
     public List<InterruptedRun> markInterrupted(Instant at) {
-        // 先查后改：只有拿到 runId/sessionId，调用方才能给对应会话补终态事件
+        // 原子事务内先查后改：防止并发新启动的 RUNNING 记录被误标为 INTERRUPTED 却不在返回清单中
         String select = "SELECT id, session_id FROM runs WHERE status = 'RUNNING'";
         String update = "UPDATE runs SET status = 'INTERRUPTED', finished_at = ? WHERE status = 'RUNNING'";
-        try (Connection connection = store.open()) {
+        return store.inTransaction(connection -> {
             List<InterruptedRun> interrupted = new ArrayList<>();
             try (PreparedStatement statement = connection.prepareStatement(select);
                 ResultSet rows = statement.executeQuery()) {
@@ -59,13 +57,8 @@ public final class JdbcRunRepository implements RunRepository {
             if (interrupted.isEmpty()) {
                 return List.of();
             }
-            try (PreparedStatement statement = connection.prepareStatement(update)) {
-                statement.setString(1, SqliteStore.canonicalInstant(at));
-                statement.executeUpdate();
-            }
-            return interrupted;
-        } catch (SQLException e) {
-            throw new IllegalStateException("标记中断运行失败", e);
-        }
+            store.exec(connection, update, statement -> statement.setString(1, SqliteStore.canonicalInstant(at)));
+            return List.copyOf(interrupted);
+        }, "标记中断运行失败");
     }
 }

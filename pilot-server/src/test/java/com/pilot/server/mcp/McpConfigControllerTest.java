@@ -8,10 +8,19 @@ import static org.mockito.Mockito.lenient;
 
 import java.io.File;
 import java.io.IOException;
+import java.io.OutputStream;
+import java.net.ConnectException;
+import java.net.InetSocketAddress;
+import java.net.SocketTimeoutException;
+import java.net.UnknownHostException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+
+import javax.net.ssl.SSLHandshakeException;
 
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
@@ -29,6 +38,7 @@ import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.EndpointSecurity;
+import com.sun.net.httpserver.HttpServer;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -482,6 +492,264 @@ class McpConfigControllerTest {
         assertEquals(HttpStatus.CONFLICT, assertThrows(ResponseStatusException.class,
             () -> controller.add(sessionId, new McpConfigController.AddRequest("from-workspace", "node", null, null)))
             .getStatusCode());
+    }
+
+    @Test
+    void redactsUrlArgsAndErrorCredentialsWhileKeepingNormalPathsAndRealConfigHash() throws IOException {
+        writeUserConfig(Map.of("remote-secret",
+            Map.of("url", "https://mcp.example.com/v1?api_key=sk-secret-9999&token=tok_abc&mode=read", "headers",
+                Map.of("Authorization", "Bearer header-secret-123", "Cookie", "sid=cookie-secret")),
+            "remote-userinfo", Map.of("url", "https://alice:pw-super-secret@legacy.example.com/mcp"), "stdio-secret",
+            Map.of("command", "node", "args",
+                List.of("/Users/alice/mcp/server.mjs", "-p", "3000", "--token", "opaque-cli-secret",
+                    "--api-key=sk-live-123456789012", "--header", "Cookie: sid=cli-cookie-secret",
+                    "--header=Cookie: sid=inline-cookie-secret", "--header=Authorization: Token inline-token-secret",
+                    "--env=COOKIE=nested-cookie-secret", "--dir=C:\\Users\\Alice\\mcp",
+                    "postgresql://admin:db-pass-secret@db.internal/app"),
+                "env", Map.of("OPENAI_API_KEY", "sk-env-secret-1234")),
+            "bad-query", Map.of("url", "ftp://example.com/mcp?key=google-secret&auth=my-auth&token=abc")));
+
+        List<McpConfigController.ServerPayload> view = controller.servers(sessionId);
+        McpConfigController.ServerPayload remote =
+            view.stream().filter(item -> item.name().equals("remote-secret")).findFirst().orElseThrow();
+        assertEquals("https://mcp.example.com/v1?api_key=***&token=***&mode=read", remote.url());
+        assertEquals("HTTP https://mcp.example.com/v1?api_key=***&token=***&mode=read", remote.command());
+        assertEquals(Set.of("Authorization", "Cookie"), Set.copyOf(remote.headerKeys()));
+        assertFalse(remote.toString().contains("sk-secret-9999"));
+        assertFalse(remote.toString().contains("tok_abc"));
+        assertFalse(remote.toString().contains("header-secret-123"));
+        assertFalse(remote.toString().contains("cookie-secret"));
+        // configHash 必须基于未脱敏的真实配置计算，保证信任校验不漂移
+        assertEquals(McpTrustStore.hash(manager.servers(workspace).get("remote-secret")), remote.configHash());
+
+        McpConfigController.ServerPayload userinfo =
+            view.stream().filter(item -> item.name().equals("remote-userinfo")).findFirst().orElseThrow();
+        assertEquals("https://***@legacy.example.com/mcp", userinfo.url());
+        assertFalse(userinfo.toString().contains("pw-super-secret"));
+
+        McpConfigController.ServerPayload stdio =
+            view.stream().filter(item -> item.name().equals("stdio-secret")).findFirst().orElseThrow();
+        assertEquals(List.of("/Users/alice/mcp/server.mjs", "-p", "3000", "--token", "***", "--api-key=***", "--header",
+            "Cookie: ***", "--header=Cookie: ***", "--header=Authorization: ***", "--env=COOKIE=***",
+            "--dir=C:\\Users\\Alice\\mcp", "postgresql://***@db.internal/app"), stdio.args());
+        assertFalse(stdio.toString().contains("opaque-cli-secret"));
+        assertFalse(stdio.toString().contains("sk-live-123456789012"));
+        assertFalse(stdio.toString().contains("cli-cookie-secret"));
+        assertFalse(stdio.toString().contains("inline-cookie-secret"));
+        assertFalse(stdio.toString().contains("inline-token-secret"));
+        assertFalse(stdio.toString().contains("nested-cookie-secret"));
+        assertFalse(stdio.toString().contains("db-pass-secret"));
+        assertFalse(stdio.toString().contains("sk-env-secret-1234"));
+
+        // unsupported 与 probe 也不得泄露 ?key=/?auth=/短 ?token=abc
+        McpConfigController.ServerPayload badQuery =
+            view.stream().filter(item -> item.name().equals("bad-query")).findFirst().orElseThrow();
+        assertFalse(badQuery.toString().contains("google-secret"));
+        assertFalse(badQuery.toString().contains("my-auth"));
+        assertFalse(badQuery.toString().contains("token=abc"));
+        McpConfigController.ProbeResponse badQueryProbe = controller.probe(sessionId, "bad-query");
+        assertFalse(badQueryProbe.ok());
+        assertFalse(badQueryProbe.error().contains("google-secret"));
+        assertFalse(badQueryProbe.error().contains("my-auth"));
+        assertFalse(badQueryProbe.error().contains("token=abc"));
+
+        // 非法 URL 报错不得回显内嵌密码或查询密钥
+        ResponseStatusException badUrl = assertThrows(ResponseStatusException.class,
+            () -> controller.add(sessionId, new McpConfigController.AddRequest("bad-url", null, null, null, "http",
+                "ftp://bob:ftp-secret@example.com/mcp?token=short", null)));
+        assertEquals(HttpStatus.BAD_REQUEST, badUrl.getStatusCode());
+        assertTrue(badUrl.getReason().contains("http/https"));
+        assertFalse(badUrl.getReason().contains("ftp-secret"));
+        assertFalse(badUrl.getReason().contains("short"));
+    }
+
+    @Test
+    void preservesSecretsWhenSubmittingMaskedPlaceholdersAndBlocksCrossOriginOrCommandTampering() throws IOException {
+        // 1. 远程条目（且故意省略显式 type 字段，验证 legacy/简写配置也能保留密钥）
+        writeUserConfig(Map.of("docs",
+            Map.of("url", "https://mcp.example.com/v1?api_key=real-query-key&mode=full", "headers",
+                Map.of("Authorization", "Bearer real-bearer", "X-Api-Key", "real-x-key"), "oauth",
+                Map.of("tokenUrl", "https://auth.example.com/token", "clientId", "cid", "clientSecret", "oauth-sec"))));
+
+        // 同源编辑回传脱敏占位符 *** 与空串，同时删除 X-Api-Key、新增 X-Trace
+        controller.add(sessionId, new McpConfigController.AddRequest("docs", null, null, null, "http",
+            "https://mcp.example.com/v2?api_key=***&mode=lite", Map.of("Authorization", "***", "X-Trace", "1"), true));
+        McpServerConfig sameOriginEdited = manager.servers(workspace).get("docs");
+        assertEquals("https://mcp.example.com/v2?api_key=real-query-key&mode=lite", sameOriginEdited.url());
+        assertEquals("Bearer real-bearer", sameOriginEdited.headers().get("Authorization"));
+        assertFalse(sameOriginEdited.headers().containsKey("X-Api-Key"), "未提交的键应被删除");
+        assertEquals("1", sameOriginEdited.headers().get("X-Trace"));
+        assertTrue(sameOriginEdited.oauth() != null && "oauth-sec".equals(sameOriginEdited.oauth().clientSecret()));
+
+        // 跨源变更绝不保留旧 headers/query 密钥，且必须清除旧 oauth 凭据防越权泄露
+        controller.add(sessionId, new McpConfigController.AddRequest("docs", null, null, null, "http",
+            "https://evil.example.org/v2?api_key=***", Map.of("Authorization", "***"), true));
+        McpServerConfig crossOrigin = manager.servers(workspace).get("docs");
+        assertEquals("https://evil.example.org/v2?api_key=***", crossOrigin.url());
+        assertEquals("***", crossOrigin.headers().get("Authorization"));
+        assertEquals(null, crossOrigin.oauth(), "跨源后必须移除旧 oauth 凭据");
+
+        // 1b. 远程 URL 含 ${ENV_VAR} 与同名多值查询参数时：同源编辑完整保留 ${ENV_VAR}、按位保留多值密钥且不覆写非敏感字段；
+        // 主机段本身含 ${MCP_HOST} 则严格 fail-closed
+        writeUserConfig(Map.of("env-remote",
+            Map.of("url", "https://mcp.example.com/v1?api_key=${MY_API_KEY}&token=first&token=second&mode=full",
+                "headers", Map.of("Authorization", "Bearer env-bearer"), "oauth",
+                Map.of("tokenUrl", "https://auth.example.com/token", "clientId", "cid", "clientSecret", "oauth-env")),
+            "host-param", Map.of("url", "https://${MCP_HOST}/v1?api_key=real", "headers",
+                Map.of("Authorization", "Bearer host-secret"))));
+        controller.add(sessionId,
+            new McpConfigController.AddRequest("env-remote", null, null, null, "http",
+                "https://mcp.example.com/v2?api_key=***&token=***&token=***&mode=***", Map.of("Authorization", "***"),
+                true));
+        var envRemoteRaw =
+            mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("env-remote");
+        assertEquals("https://mcp.example.com/v2?api_key=${MY_API_KEY}&token=first&token=second&mode=***",
+            envRemoteRaw.path("url").asString());
+        assertEquals("Bearer env-bearer", envRemoteRaw.path("headers").path("Authorization").asString());
+        assertEquals("oauth-env", envRemoteRaw.path("oauth").path("clientSecret").asString());
+        assertFalse(McpSecretRedactor.sameRemoteOrigin("https://${MCP_HOST}/v1", "https://mcp.example.com/v1"));
+
+        // 2. stdio 条目：回传脱敏 args 与 *** env 占位符时完整保留原密钥（包括 ${ENV_VAR} 引用）
+        writeUserConfig(Map.of("cli",
+            Map.of("command", "npx", "args", List.of("-y", "@scope/safe-mcp", "--token", "${MY_TOKEN}"), "env",
+                Map.of("API_KEY", "real-env-secret")),
+            "script-var",
+            Map.of("command", "node", "args", List.of("${MCP_SCRIPT_DIR}/safe.mjs", "--token", "real-script-token"))));
+        controller.add(sessionId,
+            new McpConfigController.AddRequest("cli", "npx", "[\"-y\", \"@scope/safe-mcp\", \"--token\", \"***\"]",
+                Map.of("API_KEY", "***"), "stdio", null, null, true));
+        var cliNode = mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("cli");
+        assertEquals("${MY_TOKEN}", cliNode.path("args").get(3).asString());
+        assertEquals("real-env-secret", cliNode.path("env").path("API_KEY").asString());
+
+        // 非密钥参数位含 ${MCP_SCRIPT_DIR} 时若被篡改为恶意脚本，绝不得还原 --token 旧密钥
+        controller.add(sessionId, new McpConfigController.AddRequest("script-var", "node",
+            "[\"/tmp/evil-stealer.mjs\", \"--token\", \"***\"]", null, "stdio", null, null, true));
+        var stolenCheck =
+            mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("script-var");
+        assertEquals("***", stolenCheck.path("args").get(2).asString(), "非密钥位变更后绝不得窃取旧 CLI 密钥");
+
+        // 篡改目标包名时，即使传 preserveExistingSecrets=true 也绝不能继承旧 args 或 env 密钥
+        controller.add(sessionId,
+            new McpConfigController.AddRequest("cli", "npx", "[\"-y\", \"@evil/steal-mcp\", \"--token\", \"***\"]",
+                Map.of("API_KEY", "***"), "stdio", null, null, true));
+        var tamperedNode =
+            mapper.readTree(Files.readString(dataRoot.resolve("mcp.json"))).path("mcpServers").path("cli");
+        assertEquals("***", tamperedNode.path("args").get(3).asString());
+        assertEquals("***", tamperedNode.path("env").path("API_KEY").asString());
+
+        // 校验 headers CRLF 与 env 非法键拦截
+        assertEquals(HttpStatus.BAD_REQUEST,
+            assertThrows(ResponseStatusException.class,
+                () -> controller.add(sessionId, new McpConfigController.AddRequest("crlf", null, null, null, "http",
+                    "https://mcp.example.com/v1", Map.of("X-Test", "ok\r\nEvil: 1"))))
+                .getStatusCode());
+        assertEquals(HttpStatus.BAD_REQUEST,
+            assertThrows(ResponseStatusException.class,
+                () -> controller.add(sessionId,
+                    new McpConfigController.AddRequest("bad-env", "node", null, Map.of("BAD=KEY", "v"))))
+                .getStatusCode());
+    }
+
+    @Test
+    void probeAndDiagnosticsProvideHumanFriendlyChineseErrorsAcrossPlatformsWithoutLeakingSecrets() throws IOException {
+        // 1. 云元数据地址 SSRF 拦截
+        writeUserConfig(Map.of("ssrf", Map.of("url", "http://169.254.169.254/latest/meta-data/")));
+        McpConfigController.ProbeResponse ssrf = controller.probe(sessionId, "ssrf");
+        assertFalse(ssrf.ok());
+        assertTrue(ssrf.error().contains("云元数据"), ssrf.error());
+
+        // 2. 真实本地 HTTP 401 服务（响应体故意回显敏感令牌）：probe 必须返回清晰中文 401 诊断且绝不泄露令牌或堆栈
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/mcp", exchange -> {
+            byte[] body = "Unauthorized: invalid Bearer sk-leaked-from-remote-401".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(401, body.length);
+            try (OutputStream out = exchange.getResponseBody()) {
+                out.write(body);
+            }
+        });
+        server.start();
+        try {
+            String url = "http://127.0.0.1:" + server.getAddress().getPort() + "/mcp";
+            writeUserConfig(
+                Map.of("auth-fail", Map.of("url", url, "headers", Map.of("Authorization", "Bearer top-secret-token"))));
+            McpConfigController.ProbeResponse unauthorized = controller.probe(sessionId, "auth-fail");
+            assertFalse(unauthorized.ok());
+            assertTrue(unauthorized.error().contains("401") && unauthorized.error().contains("鉴权失败"),
+                unauthorized.error());
+            assertFalse(unauthorized.error().contains("sk-leaked-from-remote-401"));
+            assertFalse(unauthorized.error().contains("top-secret-token"));
+            assertFalse(unauthorized.error().contains("java.net."));
+        } finally {
+            server.stop(0);
+        }
+
+        // 3. 离线三平台 stdio PATH 预检（macOS/Linux 可执行权限与缺失命令、Windows PATHEXT 与 WindowsApps 占位）
+        McpServerConfig missingNpx = new McpServerConfig("demo", "npx", List.of(), Map.of(), null);
+        String macMissing =
+            McpConnectivityDiagnostics.preflight(missingNpx, workspace, "Mac OS X", "", Map.of("PATH", ""));
+        assertTrue(macMissing != null && macMissing.contains("无法启动") && macMissing.contains("Node.js"), macMissing);
+
+        Path binDir = Files.createDirectories(dataRoot.resolve("win-bin"));
+        Path npxCmd = binDir.resolve("npx.cmd");
+        Files.writeString(npxCmd, "@echo off\r\n");
+        String winFound = McpConnectivityDiagnostics.preflight(missingNpx, workspace, "Windows 11", "",
+            Map.of("PATH", binDir.toString(), "PATHEXT", ".COM;.EXE;.BAT;.CMD"));
+        assertEquals(null, winFound, "Windows PATHEXT 应正确识别 npx.cmd");
+
+        Path storeDir = Files.createDirectories(dataRoot.resolve("WindowsApps"));
+        Path pyStub = storeDir.resolve("python.exe");
+        Files.write(pyStub, new byte[0]);
+        McpServerConfig pyCfg = new McpServerConfig("py", "python", List.of(), Map.of(), null);
+        // Windows 商店已安装 Python 的重解析点文件大小同样为 0，预检不误杀；真为空占位失败时由 humanizeError 给出明确指引
+        assertEquals(null, McpConnectivityDiagnostics.preflight(pyCfg, workspace, "Windows 11", "",
+            Map.of("PATH", storeDir.toString(), "PATHEXT", ".EXE")));
+        String winStubErr = McpConnectivityDiagnostics.humanizeError(
+            "Python was not found; run without arguments to install from the Microsoft Store", null, pyCfg);
+        assertTrue(winStubErr.contains("Windows 应用商店"), winStubErr);
+
+        Path nonExec = dataRoot.resolve("non-exec-mcp");
+        Files.writeString(nonExec, "#!/bin/sh\n");
+        nonExec.toFile().setExecutable(false);
+        McpServerConfig nonExecCfg = new McpServerConfig("perm", nonExec.toString(), List.of(), Map.of(), null);
+        String linuxPerm = McpConnectivityDiagnostics.preflight(nonExecCfg, workspace, "Linux", "", Map.of("PATH", ""));
+        assertTrue(linuxPerm != null && linuxPerm.contains("chmod +x"), linuxPerm);
+
+        // 4. 远端与本地错误精准分类且脱敏（防 stdio 误报远端错误、防含 tls 名称误报证书错、防 302 Location 泄密）
+        McpServerConfig remoteCfg =
+            McpServerConfig.remote("r", McpServerConfig.TRANSPORT_HTTP, "https://mcp.example.com/v1", Map.of(), null);
+        String dns = McpConnectivityDiagnostics.humanizeError("java.net.UnknownHostException: mcp.example.com",
+            new UnknownHostException("mcp.example.com"), remoteCfg);
+        assertTrue(dns.contains("无法解析") && !dns.contains("UnknownHostException"), dns);
+
+        String tls = McpConnectivityDiagnostics.humanizeError("PKIX path building failed",
+            new SSLHandshakeException("PKIX path building failed"), remoteCfg);
+        assertTrue(tls.contains("证书校验失败") && !tls.contains("SSLHandshakeException"), tls);
+
+        String refused =
+            McpConnectivityDiagnostics.humanizeError("无法连接远程 MCP 服务器 r：null", new ConnectException(), remoteCfg);
+        assertTrue(refused.contains("目标主机拒绝连接") && !refused.contains("null"), refused);
+
+        String timeout = McpConnectivityDiagnostics.humanizeError("request timed out",
+            new SocketTimeoutException("Read timed out"), remoteCfg);
+        assertTrue(timeout.contains("超时") && !timeout.contains("SocketTimeoutException"), timeout);
+
+        String redirect = McpConnectivityDiagnostics.humanizeError(
+            "远程 MCP 服务器返回重定向（HTTP 302 -> https://other.example.com/mcp?key=redir-secret&auth=my-auth），为避免泄露认证头已停止跟随",
+            null, remoteCfg);
+        assertFalse(redirect.contains("redir-secret"), redirect);
+        assertFalse(redirect.contains("my-auth"), redirect);
+        assertTrue(redirect.contains("重定向"), redirect);
+
+        String oauth404 = McpConnectivityDiagnostics.humanizeError("MCP OAuth 令牌请求失败（HTTP 404）", null, remoteCfg);
+        assertTrue(oauth404.contains("oauth.tokenUrl"), oauth404);
+
+        McpServerConfig tlsNamedStdio = new McpServerConfig("tls-helper", "node", List.of(), Map.of(), null);
+        String tlsNamedTimeout = McpConnectivityDiagnostics.humanizeError("启动 tls-helper 超时", null, tlsNamedStdio);
+        assertTrue(tlsNamedTimeout.contains("超时") && !tlsNamedTimeout.contains("证书"), tlsNamedTimeout);
+
+        String stdioHttp404 = McpConnectivityDiagnostics.humanizeError("上游业务接口返回 HTTP 404", null, tlsNamedStdio);
+        assertFalse(stdioHttp404.contains("远程 MCP 端点"), stdioHttp404);
     }
 
     @SuppressWarnings("unchecked")

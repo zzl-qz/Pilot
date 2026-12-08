@@ -28,7 +28,6 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public final class JdbcSessionRepository implements SessionRepository {
     public static final long MAX_EVENT_PAYLOAD_BYTES = 8L * 1024 * 1024;
-    private static final int WRITE_ATTEMPTS = 4;
     private static final String COLUMNS =
         "id, title, workspace, created_at, status, project_id, is_blank, archived, parent_session_id, updated_at, pinned, unread, title_manual, history_revision";
     private static final String ACTIVITY_ORDER = " ORDER BY pinned DESC, updated_at DESC, id";
@@ -294,73 +293,49 @@ public final class JdbcSessionRepository implements SessionRepository {
         String encoded = codec.encode(event);
         Checks.isTrue(encoded.getBytes(StandardCharsets.UTF_8).length <= MAX_EVENT_PAYLOAD_BYTES,
             () -> new EventTooLargeException());
-        SQLException last = null;
-        for (int attempt = 1; attempt <= WRITE_ATTEMPTS; attempt++) {
-            try {
-                return appendOnce(sessionId, runId, timestamp, event, encoded, status);
-            } catch (SQLException e) {
-                last = e;
-                if (!SqliteStore.isBusy(e)) {
-                    break;
-                }
-                SqliteStore.sleepBeforeRetry(attempt);
-            }
-        }
-        throw new IllegalStateException("写入事件失败: " + sessionId, last);
-    }
-
-    private EventEnvelope appendOnce(String sessionId, String runId, Instant timestamp, SessionEvent event,
-        String encodedPayload, SessionStatus status) throws SQLException {
-        try (Connection connection = store.open()) {
-            connection.setAutoCommit(false);
-            try {
-                // 一条 UPDATE ... RETURNING 同时完成「序号自增」和「读回新序号」，
-                // 比 UPDATE + SELECT 少一次往返，也少一次 BUSY 窗口。
-                String canonicalTime = SqliteStore.canonicalInstant(timestamp);
-                long sequence;
-                try (PreparedStatement bump =
-                    connection.prepareStatement("UPDATE sessions SET sequence = sequence + 1, status = ?, updated_at = "
-                        + "CASE WHEN updated_at > ? THEN updated_at ELSE ? END WHERE id = ? RETURNING sequence")) {
-                    bump.setString(1, status.name());
-                    bump.setString(2, canonicalTime);
-                    bump.setString(3, canonicalTime);
-                    bump.setString(4, sessionId);
-                    try (ResultSet rows = bump.executeQuery()) {
-                        if (!rows.next()) {
-                            connection.rollback();
-                            throw new NoSuchSessionException(sessionId);
-                        }
-                        sequence = rows.getLong(1);
+        // 统一复用 SqliteStore.inTransaction（BEGIN IMMEDIATE + 仅最外层 BUSY 退避重试 + 异常安全回滚）
+        return store.inTransaction(connection -> {
+            // 一条 UPDATE ... RETURNING 同时完成「序号自增」和「读回新序号」，
+            // 比 UPDATE + SELECT 少一次往返，也少一次 BUSY 窗口。
+            String canonicalTime = SqliteStore.canonicalInstant(timestamp);
+            long sequence;
+            try (PreparedStatement bump =
+                connection.prepareStatement("UPDATE sessions SET sequence = sequence + 1, status = ?, updated_at = "
+                    + "CASE WHEN updated_at > ? THEN updated_at ELSE ? END WHERE id = ? RETURNING sequence")) {
+                bump.setString(1, status.name());
+                bump.setString(2, canonicalTime);
+                bump.setString(3, canonicalTime);
+                bump.setString(4, sessionId);
+                try (ResultSet rows = bump.executeQuery()) {
+                    if (!rows.next()) {
+                        throw new NoSuchSessionException(sessionId);
                     }
+                    sequence = rows.getLong(1);
                 }
-
-                try (PreparedStatement insert = connection
-                    .prepareStatement("INSERT INTO events (session_id, sequence, run_id, type, payload, created_at) "
-                        + "VALUES (?, ?, ?, ?, ?, ?)")) {
-                    insert.setString(1, sessionId);
-                    insert.setLong(2, sequence);
-                    insert.setString(3, runId);
-                    insert.setString(4, event.type().wireName());
-                    insert.setString(5, encodedPayload);
-                    insert.setString(6, canonicalTime);
-                    insert.executeUpdate();
-                }
-
-                if (event instanceof AssistantBlockEvent block) {
-                    if (block.isAborted()) {
-                        deleteMaterializedBlock(connection, sessionId, block.blockId());
-                    } else if (block.settled()) {
-                        upsertMaterializedBlock(connection, sessionId, runId, sequence, canonicalTime, block);
-                    }
-                }
-
-                connection.commit();
-                return new EventEnvelope(sequence, timestamp, event.type().wireName(), sessionId, runId, event);
-            } catch (SQLException | RuntimeException e) {
-                connection.rollback();
-                throw e;
             }
-        }
+
+            try (PreparedStatement insert = connection
+                .prepareStatement("INSERT INTO events (session_id, sequence, run_id, type, payload, created_at) "
+                    + "VALUES (?, ?, ?, ?, ?, ?)")) {
+                insert.setString(1, sessionId);
+                insert.setLong(2, sequence);
+                insert.setString(3, runId);
+                insert.setString(4, event.type().wireName());
+                insert.setString(5, encoded);
+                insert.setString(6, canonicalTime);
+                insert.executeUpdate();
+            }
+
+            if (event instanceof AssistantBlockEvent block) {
+                if (block.isAborted()) {
+                    deleteMaterializedBlock(connection, sessionId, block.blockId());
+                } else if (block.settled()) {
+                    upsertMaterializedBlock(connection, sessionId, runId, sequence, canonicalTime, block);
+                }
+            }
+
+            return new EventEnvelope(sequence, timestamp, event.type().wireName(), sessionId, runId, event);
+        }, "写入事件失败: " + sessionId);
     }
 
     private void deleteMaterializedBlock(Connection connection, String sessionId, String blockId) throws SQLException {

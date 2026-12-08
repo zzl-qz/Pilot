@@ -31,6 +31,7 @@ import com.pilot.core.mcp.McpServerConfig;
 import com.pilot.core.mcp.McpToolInfo;
 import com.pilot.core.mcp.McpTrustStore;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.util.SecretScrubber;
 import com.pilot.core.util.Texts;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
@@ -124,15 +125,20 @@ public class McpConfigController {
                 ObjectNode servers = serversNode(root);
                 JsonNode existing = servers.path(name);
                 ObjectNode entry = existing.isObject() ? ((ObjectNode)existing).deepCopy() : mapper.createObjectNode();
-                boolean mayPreserve = preserve && existing.path("type").asString("").equals(normalizedType)
-                    && EndpointSecurity.sameOrigin(existing.path("url").asString(""), url);
-                Map<String, String> mergedHeaders =
-                    mergeSecrets(headers, mayPreserve ? existing.path("headers") : mapper.nullNode(), mayPreserve);
+                String existingUrl = existing.path("url").asString("");
+                boolean mayPreserve =
+                    preserve && isExistingRemote(existing) && McpSecretRedactor.sameRemoteOrigin(existingUrl, url);
+                String effectiveUrl = McpSecretRedactor.restoreUrlSecrets(url, existingUrl, mayPreserve);
+                Map<String, String> mergedHeaders = McpSecretRedactor.mergeSecrets(headers,
+                    mayPreserve ? existing.path("headers") : mapper.nullNode(), mayPreserve);
                 entry.remove("command");
                 entry.remove("args");
                 entry.remove("env");
+                if (!mayPreserve) {
+                    entry.remove("oauth");
+                }
                 entry.put("type", normalizedType);
-                entry.put("url", url);
+                entry.put("url", effectiveUrl);
                 if (mergedHeaders.isEmpty()) {
                     entry.remove("headers");
                 } else {
@@ -149,29 +155,34 @@ public class McpConfigController {
                 args = McpArgsParser.parse(request.args());
             } catch (McpException e) {
                 // 解析错误直接把带示例的文案给用户
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    McpSecretRedactor.scrubDiagnosticText(e.getMessage()));
             }
             updateConfig(manager, root -> {
                 ObjectNode servers = serversNode(root);
                 JsonNode existing = servers.path(name);
                 // 覆盖时保留 pilotPermissions 等手写字段，只替换这次表单管理的 command/args/env；
-                // 旧的 url/headers/非 stdio type 不能和新命令混在一起
+                // 旧的 url/headers/oauth/非 stdio type 不能和新命令混在一起
                 ObjectNode entry = existing.isObject() ? ((ObjectNode)existing).deepCopy() : mapper.createObjectNode();
+                boolean sameCommand = existing.isObject() && !isExistingRemote(existing)
+                    && existing.path("command").asString("").equals(command);
+                List<String> effectiveArgs =
+                    McpSecretRedactor.restoreArgsSecrets(args, existing.path("args"), preserve && sameCommand);
                 boolean mayPreserveEnv =
-                    preserve && existing.isObject() && existing.path("command").asString("").equals(command)
-                        && sameStringList(existing.path("args"), args);
-                Map<String, String> mergedEnv =
-                    mergeSecrets(env, mayPreserveEnv ? existing.path("env") : mapper.nullNode(), mayPreserveEnv);
+                    preserve && sameCommand && sameStringList(existing.path("args"), effectiveArgs);
+                Map<String, String> mergedEnv = McpSecretRedactor.mergeSecrets(env,
+                    mayPreserveEnv ? existing.path("env") : mapper.nullNode(), mayPreserveEnv);
                 entry.remove("url");
                 entry.remove("headers");
+                entry.remove("oauth");
                 if (!entry.path("type").isMissingNode() && !"stdio".equals(entry.path("type").asString())) {
                     entry.remove("type");
                 }
                 entry.put("command", command);
-                if (args.isEmpty()) {
+                if (effectiveArgs.isEmpty()) {
                     entry.remove("args");
                 } else {
-                    entry.set("args", mapper.valueToTree(args));
+                    entry.set("args", mapper.valueToTree(effectiveArgs));
                 }
                 if (mergedEnv.isEmpty()) {
                     entry.remove("env");
@@ -222,10 +233,10 @@ public class McpConfigController {
         try {
             entries = McpConfigImports.parse(request.config());
         } catch (McpException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                McpSecretRedactor.scrubDiagnosticText(e.getMessage()));
         }
         Map<String, ObjectNode> sanitized = new LinkedHashMap<>();
-        List<String> overwritten = new ArrayList<>();
         for (Map.Entry<String, JsonNode> item : entries.entrySet()) {
             String name = item.getKey();
             Checks.isTrue(NAME.matcher(name).matches(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
@@ -234,26 +245,30 @@ public class McpConfigController {
                 () -> new ResponseStatusException(HttpStatus.CONFLICT,
                     "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除；本次导入未写入任何内容"));
             sanitized.put(name, sanitizeImport(name, item.getValue()));
-            if (manager.definedInUserConfig(name)) {
-                overwritten.add(name);
-            }
         }
-        Checks.isTrue(overwritten.isEmpty() || Boolean.TRUE.equals(request.confirmOverwrite()),
-            () -> new ResponseStatusException(HttpStatus.CONFLICT,
-                "导入会覆盖同名用户级配置：" + String.join("、", overwritten) + "；确认后再次导入；本次未写入"));
+        List<String> overwritten = new ArrayList<>();
         updateConfig(manager, root -> {
             ObjectNode servers = serversNode(root);
+            overwritten.clear();
+            for (String name : sanitized.keySet()) {
+                if (servers.has(name)) {
+                    overwritten.add(name);
+                }
+            }
+            Checks.isTrue(overwritten.isEmpty() || Boolean.TRUE.equals(request.confirmOverwrite()),
+                () -> new ResponseStatusException(HttpStatus.CONFLICT,
+                    "导入会覆盖同名用户级配置：" + String.join("、", overwritten) + "；确认后再次导入；本次未写入"));
             sanitized.forEach(servers::set);
         });
         return new ImportResponse(List.copyOf(entries.keySet()), List.copyOf(overwritten));
     }
 
     /**
-     * 测试连接：真正拉起服务器进程（执行配置里的 command）并读取工具清单。
+     * 测试连接：先做跨平台命令/地址预检，再真正拉起服务器进程（或连接远端）并读取工具清单。
      * 用户在管理界面点这个按钮即视为主动授权本次启动（与对话内「批准」同语义）；
      * 但不建立信任——信任仍由「信任此服务器」单独落库，模型调用照常按决策矩阵判定。
      *
-     * <p>启动失败不是异常而是预期内的结果，用 {@code ok=false} 返回原因；npx 首次拉包可能较慢。
+     * <p>启动失败不是异常而是预期内的结果，用 {@code ok=false} 返回脱敏后的中文诊断原因；npx 首次拉包可能较慢。
      */
     @PostMapping("/{name}/probe")
     public ProbeResponse probe(@PathVariable String id, @PathVariable String name) {
@@ -261,16 +276,17 @@ public class McpConfigController {
         Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(name),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + name + " 的 MCP 服务器"));
-        if (!config.usable()) {
-            return new ProbeResponse(false, config.unsupported() == null ? "缺少 command" : config.unsupported(), false,
-                List.of());
+        String preflightError = McpConnectivityDiagnostics.preflight(config, workspace);
+        if (preflightError != null) {
+            return new ProbeResponse(false, preflightError, false, List.of());
         }
         try {
             List<McpToolInfo> tools = manager.tools(workspace, name);
             return new ProbeResponse(true, "", manager.running(workspace, name),
-                tools.stream().limit(80).map(ProbeTool::of).toList());
-        } catch (McpException e) {
-            return new ProbeResponse(false, e.getMessage(), false, List.of());
+                tools.stream().limit(MAX_LISTED_TOOLS).map(ProbeTool::of).toList());
+        } catch (RuntimeException e) {
+            return new ProbeResponse(false, McpConnectivityDiagnostics.humanizeError(e.getMessage(), e, config), false,
+                List.of());
         }
     }
 
@@ -283,9 +299,11 @@ public class McpConfigController {
                 return null;
             });
         } catch (McpException e) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                McpSecretRedactor.scrubDiagnosticText(e.getMessage()));
         } catch (IOException e) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "写入用户级配置失败：" + e.getMessage());
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                "写入用户级配置失败：" + McpSecretRedactor.scrubDiagnosticText(e.getMessage()));
         }
     }
 
@@ -296,29 +314,35 @@ public class McpConfigController {
         if (raw != null) {
             raw.forEach((key, value) -> {
                 if (key != null && !key.isBlank() && value != null) {
-                    clean.put(key.strip(), value);
+                    String trimmedKey = key.strip();
+                    validateMapEntry(fieldName, trimmedKey, value);
+                    clean.put(trimmedKey, value);
                 }
             });
         }
         return clean;
     }
 
-    private static Map<String, String> mergeSecrets(Map<String, String> incoming, JsonNode existingSecrets,
-        boolean preserve) {
-        Map<String, String> merged = new LinkedHashMap<>();
-        incoming.forEach((key, value) -> {
-            if (value.isEmpty() && preserve && existingSecrets.isObject() && existingSecrets.path(key).isTextual()) {
-                merged.put(key, existingSecrets.path(key).asString());
-            } else {
-                merged.put(key, value);
-            }
-        });
-        return merged;
+    private static void validateMapEntry(String fieldName, String key, String value) {
+        if ("headers".equals(fieldName)) {
+            Checks.isTrue(!containsControlChars(key) && !containsControlChars(value),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "headers 的键和值不能包含换行或空字符"));
+            return;
+        }
+        if ("env".equals(fieldName)) {
+            Checks.isTrue(!containsControlChars(key) && key.indexOf('=') < 0,
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "env 的变量名不能包含 '='、换行或空字符"));
+        }
+    }
+
+    private static boolean containsControlChars(String value) {
+        return value.indexOf('\r') >= 0 || value.indexOf('\n') >= 0 || value.indexOf('\0') >= 0;
     }
 
     private static void validateRemoteUrl(String url, String prefix) {
         String urlError = McpServerConfig.validateRemoteUrl(url);
-        Checks.isTrue(urlError == null, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, prefix + urlError));
+        Checks.isTrue(urlError == null, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            McpSecretRedactor.scrubDiagnosticText(prefix + urlError, url)));
         Checks.isTrue(!EndpointSecurity.isCloudMetadataUrl(url),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, prefix + "远程 MCP 地址不能指向云元数据地址"));
     }
@@ -327,8 +351,10 @@ public class McpConfigController {
         Checks.isTrue(node.isObject(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
             "服务器 " + serverName + " 的 " + fieldName + " 必须是字符串映射"));
         for (String key : node.propertyNames()) {
-            Checks.isTrue(node.path(key).isTextual(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+            JsonNode valueNode = node.path(key);
+            Checks.isTrue(valueNode.isTextual(), () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
                 "服务器 " + serverName + " 的 " + fieldName + " 值必须是字符串"));
+            validateMapEntry(fieldName, key, valueNode.asString());
         }
     }
 
@@ -409,6 +435,18 @@ public class McpConfigController {
         return clean;
     }
 
+    private static boolean isExistingRemote(JsonNode existing) {
+        if (existing == null || !existing.isObject()) {
+            return false;
+        }
+        String type = existing.path("type").asString("").strip().toLowerCase(Locale.ROOT);
+        if (REMOTE_TYPES.contains(type)) {
+            return true;
+        }
+        return type.isEmpty() && !existing.path("url").asString("").isBlank()
+            && existing.path("command").asString("").isBlank();
+    }
+
     private static boolean sameStringList(JsonNode node, List<String> expected) {
         if (node == null || node.isMissingNode() || node.isNull()) {
             return expected.isEmpty();
@@ -441,11 +479,19 @@ public class McpConfigController {
 
     private static ServerPayload toPayload(McpServerConfig config, String source, boolean running, String failure,
         List<McpToolInfo> known, String trustState, String trustNote) {
-        return new ServerPayload(config.name(), source, config.displayCommand(), config.command(), config.usable(),
-            running, failure, config.unsupported(), known.size(),
-            known.stream().map(McpToolInfo::name).limit(MAX_LISTED_TOOLS).toList(), trustState, trustNote,
-            McpTrustStore.hash(config), config.transport(), config.args(), Copies.text(config.url()),
-            List.copyOf(config.env().keySet()), List.copyOf(config.headers().keySet()));
+        String safeCommandOnly = McpSecretRedactor.scrubCommand(config.command());
+        List<String> safeArgs = McpSecretRedactor.scrubArgs(config.args());
+        String safeUrl = McpSecretRedactor.scrubUrl(Copies.text(config.url()));
+        String safeDisplay = McpSecretRedactor.displayCommand(config, safeCommandOnly, safeArgs, safeUrl);
+        String safeFailure = McpConnectivityDiagnostics.humanizeOptionalFailure(failure, config);
+        String safeUnsupported = config.unsupported() == null ? null
+            : McpSecretRedactor.scrubDiagnosticText(config.unsupported(), config.url());
+        String safeTrustNote = trustNote == null ? null : McpSecretRedactor.scrubDiagnosticText(trustNote);
+        return new ServerPayload(config.name(), source, safeDisplay, safeCommandOnly, config.usable(), running,
+            safeFailure, safeUnsupported, known.size(),
+            known.stream().map(McpToolInfo::name).limit(MAX_LISTED_TOOLS).toList(), trustState, safeTrustNote,
+            McpTrustStore.hash(config), config.transport(), safeArgs, safeUrl, List.copyOf(config.env().keySet()),
+            List.copyOf(config.headers().keySet()));
     }
 
     public record AddRequest(String name, String command, String args, Map<String, String> env, String transport,
@@ -499,7 +545,8 @@ public class McpConfigController {
     /** 工具条目：名称 + 一行描述 + 是否声明只读。 */
     public record ProbeTool(String name, String description, boolean readOnly) {
         static ProbeTool of(McpToolInfo info) {
-            return new ProbeTool(info.name(), Texts.oneLine(info.description(), 120), info.readOnlyHint());
+            return new ProbeTool(info.name(), Texts.oneLine(SecretScrubber.scrub(info.description()), 120),
+                info.readOnlyHint());
         }
     }
 }

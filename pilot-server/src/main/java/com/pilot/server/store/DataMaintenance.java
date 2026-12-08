@@ -14,7 +14,7 @@ public final class DataMaintenance {
 
     /** 文件恢复冲突时停止后续存储活动，保留现场等待重启恢复。 */
     public void block(String reason) {
-        blocked = reason;
+        blocked = reason == null || reason.isBlank() ? "存储维护锁定中，请重启后重试" : reason;
     }
 
     public void requireHealthy() {
@@ -79,8 +79,9 @@ public final class DataMaintenance {
         requireHealthy();
         Checks.isTrue(lock.getReadHoldCount() <= 0 || lock.isWriteLockedByCurrentThread(),
             () -> new Busy("当前操作尚未结束，请稍后进入维护"));
+        Duration wait = timeout == null || timeout.isNegative() ? Duration.ZERO : timeout;
         try {
-            if (lock.writeLock().tryLock(timeout.toNanos(), TimeUnit.NANOSECONDS)) {
+            if (lock.writeLock().tryLock(wait.toNanos(), TimeUnit.NANOSECONDS)) {
                 return checkedScope(lock.writeLock());
             }
         } catch (InterruptedException e) {

@@ -132,10 +132,16 @@ public final class JdbcToolCallJournal implements ToolCallJournal {
 
     @Override
     public int deleteBySession(String sessionId) {
-        int observations = update("DELETE FROM tool_observations WHERE session_id = ?",
-            statement -> statement.setString(1, sessionId), "删除工具观察记录失败: " + sessionId);
-        return observations + update("DELETE FROM tool_call_journal WHERE session_id = ?",
-            statement -> statement.setString(1, sessionId), "删除工具调用账本失败: " + sessionId);
+        try {
+            return store.inTransaction(connection -> {
+                int observations = store.exec(connection, "DELETE FROM tool_observations WHERE session_id = ?",
+                    statement -> statement.setString(1, sessionId));
+                return observations + store.exec(connection, "DELETE FROM tool_call_journal WHERE session_id = ?",
+                    statement -> statement.setString(1, sessionId));
+            }, "删除工具调用账本失败: " + sessionId);
+        } catch (RuntimeException e) {
+            throw unavailable("删除工具调用账本失败: " + sessionId, e);
+        }
     }
 
     /** 现状指纹：{@code path + 内容哈希}，文件消失记为 DELETED。 */
