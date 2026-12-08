@@ -309,4 +309,109 @@ class EditFileToolTest {
         assertEquals("title=新标题\nbody=正文\n",
             new String(updatedU16, 2, updatedU16.length - 2, StandardCharsets.UTF_16LE));
     }
+
+    @Test
+    void fuzzyAnchorLocatesLeadingModifierDiffWithGenerousContextAndRejectsUnrelatedSearch() throws IOException {
+        StringBuilder lines = new StringBuilder();
+        lines.append("package demo;\n\n");
+        for (int i = 1; i <= 15; i++) {
+            lines.append("    // filler line ").append(i).append("\n");
+        }
+        lines.append("""
+                public void processCheckoutOrder(String orderId, int retries) {
+                    int attempt = 0;
+                    while (attempt < retries) {
+                        attempt++;
+                    }
+                }
+            """);
+        for (int i = 1; i <= 15; i++) {
+            lines.append("    // trailing line ").append(i).append("\n");
+        }
+        Files.writeString(workspace.resolve("Checkout.java"), lines.toString());
+
+        // 首词修饰符不同（private vs public），3-gram 相似度仍必须精准命中并回显前后 6 行真实上下文
+        String modifierDiff = tool.execute(Map.of("path", "Checkout.java", "old_string",
+            "private void processCheckoutOrder(String orderId, int retries) {\n    int attempt = 0;", "new_string",
+            "fixed"));
+        assertTrue(modifierDiff.contains("最接近的文件片段"), modifierDiff);
+        assertTrue(modifierDiff.contains("18:     public void processCheckoutOrder(String orderId, int retries) {"),
+            modifierDiff);
+        assertTrue(modifierDiff.contains("12:     // filler line 10"), "应回显命中前 6 行上下文：" + modifierDiff);
+        assertTrue(modifierDiff.contains("25:     // trailing line 2"), "应回显命中后 6 行上下文：" + modifierDiff);
+
+        // 完全不存在的无关文本不得胡乱推荐第 1 行
+        String unrelated = tool.execute(Map.of("path", "Checkout.java", "old_string",
+            "quantumEntanglementMatrixSolver(alpha, omega)", "new_string", "x"));
+        assertTrue(unrelated.contains("未找到高相似度片段"), unrelated);
+        assertFalse(unrelated.contains("1: package demo;"), "低于相似度阈值时绝不盲目回显第 1 行：" + unrelated);
+    }
+
+    @Test
+    void multiMatchIncludesOneLineDistinguishingContextForEachHit() throws IOException {
+        Files.writeString(workspace.resolve("Handlers.java"), """
+            class Handlers {
+                void first() {
+                    runTask();
+                }
+                void second() {
+                    runTask();
+                }
+            }
+            """);
+
+        String dup = tool.execute(
+            Map.of("path", "Handlers.java", "old_string", "        runTask();", "new_string", "        runFast();"));
+        assertTrue(dup.contains("匹配到多处") && dup.contains("3、6"), dup);
+        assertTrue(dup.contains("[命中 1 @ L3]") && dup.contains("2:     void first() {")
+            && dup.contains("> 3:         runTask();"), dup);
+        assertTrue(dup.contains("[命中 2 @ L6]") && dup.contains("5:     void second() {")
+            && dup.contains("> 6:         runTask();"), dup);
+    }
+
+    @Test
+    void largeFileFuzzyAnchorFinishesQuicklyAndPinpointsDeepTargetLine() throws IOException {
+        StringBuilder huge = new StringBuilder();
+        for (int i = 1; i <= 5_000; i++) {
+            if (i == 4_200) {
+                huge.append("    public InvoiceResult reconcileLedgerBalance(AccountId accountId, Money delta) {\n");
+            } else {
+                huge.append("    int placeholderField").append(i).append(" = ").append(i).append(";\n");
+            }
+        }
+        Files.writeString(workspace.resolve("HugeLedger.java"), huge.toString());
+
+        long started = System.nanoTime();
+        String result = tool.execute(Map.of("path", "HugeLedger.java", "old_string",
+            "private InvoiceResult reconcileLedgerBalance(AccountId accountId, Money delta) {", "new_string", "fixed"));
+        long elapsedMs = (System.nanoTime() - started) / 1_000_000L;
+
+        assertTrue(result.contains("4200:     public InvoiceResult reconcileLedgerBalance"), result);
+        assertTrue(elapsedMs < 1_000L, "5000 行大文件模糊锚点定位应在亚秒内完成，实际 " + elapsedMs + "ms");
+    }
+
+    @Test
+    void commonShortLinesDoNotBypassSimilarityThresholdOnUnrelatedSearch() throws IOException {
+        Files.writeString(workspace.resolve("ShortLines.ts"), """
+            function init() {
+                try {
+                    boot();
+                } catch (e) {
+                    log(e);
+                }
+                register(() => {
+                    noop();
+                });
+            }
+            """);
+
+        String unrelatedTry = tool.execute(Map.of("path", "ShortLines.ts", "old_string",
+            "private void unrelatedQuantumDispatch() { try { solveHyperCube(); } }", "new_string", "x"));
+        assertTrue(unrelatedTry.contains("未找到高相似度片段"), "短行 try { 不得击穿相似度阈值导致胡乱推荐：" + unrelatedTry);
+        assertFalse(unrelatedTry.contains("2:     try {"), unrelatedTry);
+
+        String unrelatedBrace = tool.execute(Map.of("path", "ShortLines.ts", "old_string",
+            "dispatchCompletelyDifferentPipeline(alpha, beta, () => { runOther(); });", "new_string", "y"));
+        assertTrue(unrelatedBrace.contains("未找到高相似度片段"), "短行 }); 不得击穿相似度阈值导致胡乱推荐：" + unrelatedBrace);
+    }
 }

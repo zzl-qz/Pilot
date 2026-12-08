@@ -20,6 +20,7 @@ import java.util.stream.Stream;
 import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.HostOs;
+import com.pilot.core.workspace.RealPaths;
 
 /** 本机已安装的跨语言代码检查器（Maven/Gradle/TypeScript/Go/Python/Rust）。 */
 public final class LocalCodeChecker {
@@ -29,6 +30,7 @@ public final class LocalCodeChecker {
     private static final Pattern MAVEN_ERROR_LINE = Pattern.compile("^\\[ERROR]\\s+(.+?):\\[(\\d+),(\\d+)]\\s*(.+)$");
     private static final Pattern PYRIGHT_LINE =
         Pattern.compile("^(.+?):(\\d+):(\\d+)\\s+-\\s+(error|warning|information):\\s*(.+)$");
+    private static final Pattern RUFF_CODE = Pattern.compile("^([A-Z]{1,4}\\d{3,4})\\b.*");
     private static final Pattern OUTLINE = Pattern.compile(
         "^\\s*(?:public\\s+|private\\s+|protected\\s+)?(?:class|interface|enum|func|function|def|type)\\s+(\\w+)");
     private static final int MAX_LINES = 50;
@@ -36,11 +38,13 @@ public final class LocalCodeChecker {
     private static final int MAX_CAPTURE_BYTES = 512 * 1024;
     private static final long FAST_TIMEOUT_SECONDS = 25;
     private static final long BUILD_TIMEOUT_SECONDS = 60;
+    private static final long TIMEOUT_DRAIN_JOIN_MILLIS = 50;
     private static final String TIMEOUT_SENTINEL = "__PILOT_CHECKER_TIMEOUT__";
     private static final Set<String> SKIPPED_DIRS =
         Set.of(".git", "node_modules", "target", "build", "dist", ".idea", ".gradle", ".venv", "venv");
 
     private final Path workspace;
+    private final Path realWorkspace;
     private final Predicate<String> installed;
     private final BiFunction<Path, List<String>, String> runner;
     private final boolean customRunner;
@@ -48,6 +52,8 @@ public final class LocalCodeChecker {
     public LocalCodeChecker(Path workspace, Predicate<String> installed,
         BiFunction<Path, List<String>, String> runner) {
         this.workspace = workspace.toAbsolutePath().normalize();
+        Path real = RealPaths.directory(this.workspace);
+        this.realWorkspace = real == null ? this.workspace : real;
         this.installed = installed == null ? name -> false : installed;
         this.customRunner = runner != null;
         this.runner = runner == null ? (dir, cmd) -> runProcess(dir, cmd, FAST_TIMEOUT_SECONDS) : runner;
@@ -81,7 +87,7 @@ public final class LocalCodeChecker {
         if (output == null || output.isBlank()) {
             return outcome.exitCode() == 0 ? "" : "ERROR: " + plan.label + " 检查失败（退出码 " + outcome.exitCode() + "）";
         }
-        List<DiagnosticEntry> parsed = parseDiagnostics(output, plan.workingDir);
+        List<DiagnosticEntry> parsed = parseDiagnostics(output, plan.workingDir, plan.kind);
         if (parsed.isEmpty()) {
             if (plan.kind == Kind.MAVEN && output.contains("[ERROR]")) {
                 String fallback = extractMavenSummaryError(output);
@@ -140,15 +146,58 @@ public final class LocalCodeChecker {
         return resolvePlan(target);
     }
 
+    /** 供内联编辑诊断复用：仅为已知后缀的工作区内普通源码文件解析检查计划，非代码文件直接返回 null。 */
+    CheckPlan resolvePlanForFile(Path file) {
+        if (file == null || !Files.isRegularFile(file)) {
+            return null;
+        }
+        Path normalized = mapToWorkspacePath(file);
+        if (normalized == null || !isKnownLanguageFile(normalized)) {
+            return null;
+        }
+        Path startDir = normalized.getParent();
+        if (startDir == null || !startDir.startsWith(workspace)) {
+            startDir = workspace;
+        }
+        return resolveByFileHint(normalized, startDir);
+    }
+
+    /** 仅单文件/单包级快检查器允许走写盘内联子进程，避免在短超时内强杀 Maven/Gradle/Cargo 导致构建产物损坏或锁冲突。 */
+    static boolean isFastInlineKind(Kind kind) {
+        return kind == Kind.PYTHON || kind == Kind.GO || kind == Kind.TYPESCRIPT;
+    }
+
+    /** 按严格毫秒超时执行指定检查计划并返回结构化诊断（保留列号与严重级别）。 */
+    StructuredOutcome executeStructured(CheckPlan plan, long timeoutMillis) {
+        if (plan == null) {
+            return new StructuredOutcome(List.of(), false, 0);
+        }
+        ProcessOutcome outcome = executePlanMillis(plan, timeoutMillis);
+        if (outcome.timedOut()) {
+            return new StructuredOutcome(List.of(), true, outcome.exitCode());
+        }
+        String output = outcome.output();
+        if (output == null || output.isBlank()) {
+            return new StructuredOutcome(List.of(), false, outcome.exitCode());
+        }
+        return new StructuredOutcome(parseDiagnostics(output, plan.workingDir, plan.kind), false, outcome.exitCode());
+    }
+
     private ProcessOutcome executePlan(CheckPlan plan) {
+        return executePlanMillis(plan, TimeUnit.SECONDS.toMillis(plan.timeoutSeconds));
+    }
+
+    private ProcessOutcome executePlanMillis(CheckPlan plan, long timeoutMillis) {
         if (customRunner) {
             String output = runner.apply(plan.workingDir, plan.command);
             if (TIMEOUT_SENTINEL.equals(output)) {
                 return new ProcessOutcome(-1, "", true);
             }
-            return new ProcessOutcome(0, output == null ? "" : output, false);
+            String safe = output == null ? "" : output;
+            int exitCode = safe.stripLeading().startsWith("ERROR:") ? -1 : 0;
+            return new ProcessOutcome(exitCode, safe, false);
         }
-        return runProcessOutcome(plan.workingDir, plan.command, plan.timeoutSeconds, plan.kind);
+        return runProcessOutcomeMillis(plan.workingDir, plan.command, timeoutMillis, plan.kind);
     }
 
     private CheckPlan resolvePlan(Path target) {
@@ -508,13 +557,25 @@ public final class LocalCodeChecker {
     private Path resolveWithinWorkspace(String relative) {
         try {
             Path resolved = workspace.resolve(relative).normalize();
-            return resolved.startsWith(workspace) ? resolved : null;
+            return mapToWorkspacePath(resolved);
         } catch (RuntimeException e) {
             return null;
         }
     }
 
-    private List<DiagnosticEntry> parseDiagnostics(String output, Path workingDir) {
+    /** 同时兼容原始工作区路径与 macOS {@code /var -> /private/var} 等真实路径前缀。 */
+    private Path mapToWorkspacePath(Path candidate) {
+        Path normalized = candidate.toAbsolutePath().normalize();
+        if (normalized.startsWith(workspace)) {
+            return normalized;
+        }
+        if (!realWorkspace.equals(workspace) && normalized.startsWith(realWorkspace)) {
+            return workspace.resolve(realWorkspace.relativize(normalized)).normalize();
+        }
+        return null;
+    }
+
+    private List<DiagnosticEntry> parseDiagnostics(String output, Path workingDir, Kind kind) {
         List<DiagnosticEntry> entries = new ArrayList<>();
         Set<String> seen = new LinkedHashSet<>();
         List<String> rawLines = output.lines().toList();
@@ -523,7 +584,7 @@ public final class LocalCodeChecker {
             if (stripped.isEmpty()) {
                 continue;
             }
-            DiagnosticEntry entry = parseSingleLine(stripped, workingDir);
+            DiagnosticEntry entry = parseSingleLine(stripped, workingDir, kind);
             if (entry == null) {
                 continue;
             }
@@ -531,10 +592,11 @@ public final class LocalCodeChecker {
             if (i + 1 < rawLines.size()) {
                 String next = rawLines.get(i + 1).strip();
                 if (next.startsWith("symbol:") || next.startsWith("符号:")) {
-                    entry = new DiagnosticEntry(entry.path, entry.line, entry.message + " (" + next + ")");
+                    entry = new DiagnosticEntry(entry.path, entry.line, entry.column, entry.severity,
+                        entry.message + " (" + next + ")");
                 }
             }
-            String key = entry.format();
+            String key = entry.formatWithColumn();
             if (seen.add(key)) {
                 entries.add(entry);
             }
@@ -542,21 +604,28 @@ public final class LocalCodeChecker {
         return entries;
     }
 
-    private DiagnosticEntry parseSingleLine(String line, Path workingDir) {
+    private DiagnosticEntry parseSingleLine(String line, Path workingDir, Kind kind) {
         Matcher maven = MAVEN_ERROR_LINE.matcher(line);
         if (maven.matches()) {
             String path = normalizeDiagnosticPath(maven.group(1), workingDir);
-            return new DiagnosticEntry(path, maven.group(2), maven.group(4).strip());
+            return new DiagnosticEntry(path, parsePositiveInt(maven.group(2)), parsePositiveInt(maven.group(3)),
+                Severity.ERROR, maven.group(4).strip());
         }
         Matcher tsc = TSC_PAREN_LINE.matcher(line);
         if (tsc.matches()) {
             String path = normalizeDiagnosticPath(tsc.group(1), workingDir);
-            return new DiagnosticEntry(path, tsc.group(2), tsc.group(4).strip());
+            String message = tsc.group(4).strip();
+            return new DiagnosticEntry(path, parsePositiveInt(tsc.group(2)), parsePositiveInt(tsc.group(3)),
+                classifySeverity(Kind.TYPESCRIPT, message), message);
         }
         Matcher pyright = PYRIGHT_LINE.matcher(line);
         if (pyright.matches()) {
             String path = normalizeDiagnosticPath(pyright.group(1), workingDir);
-            return new DiagnosticEntry(path, pyright.group(2), pyright.group(4) + ": " + pyright.group(5).strip());
+            String level = pyright.group(4);
+            Severity severity =
+                "error".equals(level) ? Severity.ERROR : ("warning".equals(level) ? Severity.WARNING : Severity.INFO);
+            return new DiagnosticEntry(path, parsePositiveInt(pyright.group(2)), parsePositiveInt(pyright.group(3)),
+                severity, level + ": " + pyright.group(5).strip());
         }
         Matcher std = STANDARD_LINE.matcher(line);
         if (std.matches()) {
@@ -565,9 +634,47 @@ public final class LocalCodeChecker {
                 return null;
             }
             String path = normalizeDiagnosticPath(rawPath, workingDir);
-            return new DiagnosticEntry(path, std.group(2), std.group(4).strip());
+            String message = std.group(4).strip();
+            return new DiagnosticEntry(path, parsePositiveInt(std.group(2)), parsePositiveInt(std.group(3)),
+                classifySeverity(kind, message), message);
         }
         return null;
+    }
+
+    private static int parsePositiveInt(String text) {
+        if (text == null || text.isBlank()) {
+            return 0;
+        }
+        try {
+            return Math.max(0, Integer.parseInt(text.strip()));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    private static Severity classifySeverity(Kind kind, String message) {
+        String lower = message == null ? "" : message.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("warning:") || lower.startsWith("warning[") || lower.startsWith("warning ")) {
+            return Severity.WARNING;
+        }
+        if (lower.startsWith("info:") || lower.startsWith("information:") || lower.startsWith("note:")
+            || lower.startsWith("help:")) {
+            return Severity.INFO;
+        }
+        if (kind == Kind.PYTHON) {
+            if (lower.contains("syntaxerror") || lower.startsWith("error:")) {
+                return Severity.ERROR;
+            }
+            Matcher ruff = RUFF_CODE.matcher(message);
+            if (ruff.matches()) {
+                String code = ruff.group(1);
+                boolean blocking = code.startsWith("E9") || code.equals("F821") || code.equals("F822")
+                    || code.equals("F823") || code.equals("F831") || code.startsWith("F63") || code.startsWith("F70")
+                    || code.startsWith("PLE");
+                return blocking ? Severity.ERROR : Severity.WARNING;
+            }
+        }
+        return Severity.ERROR;
     }
 
     private String normalizeDiagnosticPath(String rawPath, Path workingDir) {
@@ -582,8 +689,9 @@ public final class LocalCodeChecker {
         try {
             Path parsed = Path.of(cleaned);
             Path resolved = parsed.isAbsolute() ? parsed.normalize() : workingDir.resolve(parsed).normalize();
-            if (resolved.startsWith(workspace)) {
-                return toRelativeSlash(resolved);
+            Path mapped = mapToWorkspacePath(resolved);
+            if (mapped != null) {
+                return toRelativeSlash(mapped);
             }
         } catch (RuntimeException ignored) {
             // 保持原始规范化文本
@@ -608,11 +716,18 @@ public final class LocalCodeChecker {
         return String.join("\n", lines);
     }
 
-    private String toRelativeSlash(Path path) {
-        return workspace.relativize(path.toAbsolutePath().normalize()).toString().replace('\\', '/');
+    String toRelativeSlash(Path path) {
+        Path normalized = path.toAbsolutePath().normalize();
+        if (normalized.startsWith(workspace)) {
+            return workspace.relativize(normalized).toString().replace('\\', '/');
+        }
+        if (!realWorkspace.equals(workspace) && normalized.startsWith(realWorkspace)) {
+            return realWorkspace.relativize(normalized).toString().replace('\\', '/');
+        }
+        return normalized.toString().replace('\\', '/');
     }
 
-    private static boolean samePath(String a, String b) {
+    static boolean samePath(String a, String b) {
         String normA = a.replace('\\', '/');
         String normB = b.replace('\\', '/');
         return WINDOWS ? normA.equalsIgnoreCase(normB) : normA.equals(normB);
@@ -636,11 +751,12 @@ public final class LocalCodeChecker {
     }
 
     private static String runProcess(Path directory, List<String> command, long timeoutSeconds) {
-        ProcessOutcome outcome = runProcessOutcome(directory, command, timeoutSeconds, null);
+        ProcessOutcome outcome =
+            runProcessOutcomeMillis(directory, command, TimeUnit.SECONDS.toMillis(timeoutSeconds), null);
         return outcome.timedOut() ? TIMEOUT_SENTINEL : outcome.output();
     }
 
-    private static ProcessOutcome runProcessOutcome(Path directory, List<String> command, long timeoutSeconds,
+    private static ProcessOutcome runProcessOutcomeMillis(Path directory, List<String> command, long timeoutMillis,
         Kind kind) {
         Process process = null;
         try {
@@ -655,13 +771,18 @@ public final class LocalCodeChecker {
                 }
             }
             process = builder.start();
+            try {
+                process.getOutputStream().close();
+            } catch (IOException ignored) {
+                // 进程可能已立即退出
+            }
             ByteArrayOutputStream buffer = new ByteArrayOutputStream();
             InputStream stream = process.getInputStream();
             Thread drainer = Thread.ofVirtual().start(() -> drainBounded(stream, buffer));
-            boolean finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS);
+            boolean finished = process.waitFor(Math.max(1L, timeoutMillis), TimeUnit.MILLISECONDS);
             if (!finished) {
-                ProcessSupport.terminate(process);
-                drainer.join(1000);
+                terminateProcessSafely(process);
+                drainer.join(TIMEOUT_DRAIN_JOIN_MILLIS);
                 return new ProcessOutcome(-1, "", true);
             }
             drainer.join(5000);
@@ -670,15 +791,27 @@ public final class LocalCodeChecker {
             return new ProcessOutcome(-1, "ERROR: 无法启动检查器进程: " + e.getMessage(), false);
         } catch (InterruptedException e) {
             if (process != null) {
-                ProcessSupport.terminate(process);
-                try {
-                    process.waitFor(2, TimeUnit.SECONDS);
-                } catch (InterruptedException cleanupInterrupted) {
-                    Thread.currentThread().interrupt();
-                }
+                terminateProcessSafely(process);
             }
             Thread.currentThread().interrupt();
             return new ProcessOutcome(-1, "", false);
+        }
+    }
+
+    /** 清理子进程树前临时清除中断位，避免 Windows taskkill / POSIX ps 清理命令被自身中断导致孤儿进程残留。 */
+    private static void terminateProcessSafely(Process process) {
+        boolean interrupted = Thread.interrupted();
+        try {
+            ProcessSupport.terminate(process);
+            try {
+                process.waitFor(200, TimeUnit.MILLISECONDS);
+            } catch (InterruptedException ignored) {
+                interrupted = true;
+            }
+        } finally {
+            if (interrupted) {
+                Thread.currentThread().interrupt();
+            }
         }
     }
 
@@ -695,15 +828,26 @@ public final class LocalCodeChecker {
         TYPESCRIPT, MAVEN, GRADLE, GO, PYTHON, RUST
     }
 
+    enum Severity {
+        ERROR, WARNING, INFO
+    }
+
     record CheckPlan(Kind kind, String label, Path workingDir, List<String> command, long timeoutSeconds) {
+    }
+
+    record StructuredOutcome(List<DiagnosticEntry> entries, boolean timedOut, int exitCode) {
     }
 
     private record ProcessOutcome(int exitCode, String output, boolean timedOut) {
     }
 
-    private record DiagnosticEntry(String path, String line, String message) {
+    record DiagnosticEntry(String path, int line, int column, Severity severity, String message) {
         String format() {
             return path + ":" + line + ": " + message;
+        }
+
+        String formatWithColumn() {
+            return column > 0 ? path + ":" + line + ":" + column + ": " + message : format();
         }
     }
 }

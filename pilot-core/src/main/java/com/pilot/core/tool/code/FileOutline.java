@@ -38,15 +38,14 @@ public final class FileOutline {
     private static final int MAX_SCAN_FILES = 4000;
     private static final long SEARCH_TIME_BUDGET_NANOS = 3_000_000_000L;
     private static final long MAX_FILE_BYTES = 1024 * 1024;
-    private static final long MAX_SCAN_FILE_BYTES = 512 * 1024;
+    static final long MAX_SCAN_FILE_BYTES = 512 * 1024;
     private static final int MAX_SIGNATURE_CHARS = 120;
 
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case", "catch",
         "try", "finally", "synchronized", "return", "throw", "new", "super", "this", "assert", "yield", "do", "await",
         "typeof", "delete", "void", "constructor", "import", "export", "from", "package");
-    private static final Set<String> CODE_EXTENSIONS =
-        Set.of("java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "go", "rs", "c", "h", "cc", "cpp",
-            "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
+    static final Set<String> CODE_EXTENSIONS = Set.of("java", "kt", "kts", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py",
+        "go", "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "rb", "php", "swift", "scala", "md", "markdown");
 
     private static final Pattern INLINE_ANNOTATION = Pattern.compile("^@[A-Za-z_][\\w$.]*(?:\\([^)]*\\))?\\s+");
     private static final Pattern C_FAMILY_TYPE = Pattern.compile(
@@ -193,7 +192,8 @@ public final class FileOutline {
                             }
                             if (!dir.equals(base)) {
                                 String dirName = dir.getFileName().toString();
-                                if (SearchTool.SKIPPED_DIRECTORIES.contains(dirName) || dirName.startsWith(".")
+                                if (attrs.isSymbolicLink() || attrs.isOther()
+                                    || SearchTool.SKIPPED_DIRECTORIES.contains(dirName) || dirName.startsWith(".")
                                     || !paths.allowsDirectory(dir)) {
                                     return FileVisitResult.SKIP_SUBTREE;
                                 }
@@ -331,7 +331,7 @@ public final class FileOutline {
         return 0;
     }
 
-    private static boolean isTypeKind(String kind) {
+    static boolean isTypeKind(String kind) {
         return "class".equals(kind) || "interface".equals(kind) || "record".equals(kind) || "enum".equals(kind)
             || "struct".equals(kind) || "trait".equals(kind) || "type".equals(kind);
     }
@@ -360,7 +360,7 @@ public final class FileOutline {
         return false;
     }
 
-    private static List<Symbol> extract(String ext, String[] lines) {
+    static List<Symbol> extract(String ext, String[] lines) {
         return switch (ext) {
             case "java" -> extractJava(lines);
             case "kt", "kts" -> extractKotlin(lines);
@@ -722,13 +722,13 @@ public final class FileOutline {
         return Texts.oneLine(text, MAX_SIGNATURE_CHARS);
     }
 
-    private record Symbol(int line, String name, String kind, String label, boolean nested) {
+    record Symbol(int line, String name, String kind, String label, boolean nested) {
     }
 
     private record SearchHit(String path, int line, String kind, String label, int score) {
     }
 
-    private record GlobFilter(PathMatcher fullMatcher, PathMatcher fileNameMatcher) {
+    record GlobFilter(PathMatcher fullMatcher, PathMatcher fileNameMatcher) {
         static GlobFilter compile(String rawGlob) {
             if (rawGlob == null || rawGlob.isBlank()) {
                 return null;

@@ -37,6 +37,7 @@ import com.pilot.core.tool.agent.RememberTool;
 import com.pilot.core.tool.agent.UpdatePlanTool;
 import com.pilot.core.tool.code.CodeDiagnosticsTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
+import com.pilot.core.tool.code.InlineCodeDiagnostics;
 import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.tool.code.LspManager;
 import com.pilot.core.tool.code.LspTool;
@@ -50,6 +51,7 @@ import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.GlobFilesTool;
 import com.pilot.core.tool.file.ListDirTool;
 import com.pilot.core.tool.file.MoveFileTool;
+import com.pilot.core.tool.file.PostEditDiagnostics;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.file.SearchTool;
 import com.pilot.core.tool.git.GitDiffTool;
@@ -104,6 +106,13 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         }
     };
     private final Map<String, LspManager> lspManagers = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<String, InlineCodeDiagnostics.SharedState> inlineDiagnosticStates =
+        java.util.Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, InlineCodeDiagnostics.SharedState> eldest) {
+                return size() > CACHE_LIMIT;
+            }
+        });
     /** 可选能力：测试里手工构造本工厂时不注入，对应工具就不存在。 */
     private BrowserBackend browser;
     private McpManager mcp;
@@ -229,16 +238,42 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         webClient.close();
         lspManagers.values().forEach(LspManager::close);
         lspManagers.clear();
+        inlineDiagnosticStates.clear();
     }
 
     private LspManager lspManagerFor(Path root) {
-        String key = HostOs.isWindows() ? root.toString().toLowerCase(Locale.ROOT) : root.toString();
+        String key = workspaceCacheKey(root);
         return lspManagers.computeIfAbsent(key, ignored -> new LspManager(root));
+    }
+
+    private LspManager existingLspManagerFor(Path root) {
+        return lspManagers.get(workspaceCacheKey(root));
+    }
+
+    private InlineCodeDiagnostics.SharedState inlineDiagnosticStateFor(Path root) {
+        String key = workspaceCacheKey(root);
+        synchronized (inlineDiagnosticStates) {
+            return inlineDiagnosticStates.computeIfAbsent(key, ignored -> new InlineCodeDiagnostics.SharedState());
+        }
+    }
+
+    int cachedLspManagerCount() {
+        return lspManagers.size();
+    }
+
+    int cachedInlineStateCount() {
+        synchronized (inlineDiagnosticStates) {
+            return inlineDiagnosticStates.size();
+        }
+    }
+
+    private static String workspaceCacheKey(Path root) {
+        return HostOs.isWindows() ? root.toString().toLowerCase(Locale.ROOT) : root.toString();
     }
 
     /** 独立非缓存工具集：供子代理临时 worktree 使用，每次分配独立 ReadTracker 且不污染全局缓存。 */
     public ToolRegistry uncachedRegistryFor(String workspace, List<Path> extraRoots) {
-        return create(resolve(workspace), null, extraRoots == null ? List.of() : extraRoots, "");
+        return create(resolve(workspace), null, extraRoots == null ? List.of() : extraRoots, "", null, false);
     }
 
     /**
@@ -382,8 +417,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             registry.register(readFile);
         }
         registerScopedReadTools(registry, validator, view);
-        if (view.allowsTool(CodeDiagnosticsTool.NAME)) {
-            LocalCodeChecker code = LocalCodeChecker.installed(root);
+        LocalCodeChecker code =
+            (view.allowsTool(CodeDiagnosticsTool.NAME) || view.writable()) ? LocalCodeChecker.installed(root) : null;
+        if (view.allowsTool(CodeDiagnosticsTool.NAME) && code != null) {
             registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
         }
         // 只读验证角色（声明了 commands 白名单）或可写子代理均可运行受 AgentScope + CommandPolicy 约束的本地命令
@@ -396,11 +432,16 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             registry.register(cmd);
         }
         if (view.writable()) {
+            // 独立临时 worktree 绝不污染工厂级缓存；共享工作区子代理仅复用已有热 LSP，不新建空 LspManager。
+            LspManager scopedLsp = isolatedSnapshots ? null : existingLspManagerFor(validator.root());
+            InlineCodeDiagnostics.SharedState scopedState = isolatedSnapshots ? new InlineCodeDiagnostics.SharedState()
+                : inlineDiagnosticStateFor(validator.root());
+            PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(validator, code, scopedLsp, scopedState);
             if (view.allowsTool(ToolNames.EDIT_FILE)) {
-                registry.register(new EditFileTool(validator, writeSnapshots, reads));
+                registry.register(new EditFileTool(validator, writeSnapshots, reads, inlineDiagnostics));
             }
             if (view.allowsTool(ToolNames.CREATE_FILE)) {
-                registry.register(new CreateFileTool(validator, writeSnapshots, reads));
+                registry.register(new CreateFileTool(validator, writeSnapshots, reads, inlineDiagnostics));
             }
             if (view.allowsTool(ToolNames.DELETE_FILE)) {
                 registry.register(new DeleteFileTool(validator, writeSnapshots, reads));
@@ -409,7 +450,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
                 registry.register(new MoveFileTool(validator, writeSnapshots, reads));
             }
             if (view.allowsTool(ToolNames.APPLY_PATCH)) {
-                registry.register(new ApplyPatchTool(validator, writeSnapshots, reads));
+                registry.register(new ApplyPatchTool(validator, writeSnapshots, reads, inlineDiagnostics));
             }
         }
         // 受 AgentScope 白名单显式放行的子代理/review 注册表不提供 enable_tools，已注册工具全部直接暴露 schema。
@@ -440,6 +481,11 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
 
     private ToolRegistry create(Path root, PlanSink planSink, List<Path> extraRoots, String sessionId,
         PathValidator.WriteGuard writeGuard) {
+        return create(root, planSink, extraRoots, sessionId, writeGuard, true);
+    }
+
+    private ToolRegistry create(Path root, PlanSink planSink, List<Path> extraRoots, String sessionId,
+        PathValidator.WriteGuard writeGuard, boolean cacheWorkspaceResources) {
         PathValidator validator = new PathValidator(root, extraRoots);
         if (writeGuard != null) {
             validator = validator.withWriteGuard(writeGuard);
@@ -448,10 +494,15 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         // 每次 run 一份「先读后改」记录：read_file 登记过的文件才允许 edit_file
         // （刚创建或刚编辑过的文件同样登记，连续编辑不受影响）
         ReadTracker reads = new ReadTracker();
+        LocalCodeChecker code = LocalCodeChecker.installed(root);
+        LspManager lsp = cacheWorkspaceResources ? lspManagerFor(validator.root()) : new LspManager(validator.root());
+        InlineCodeDiagnostics.SharedState diagState = cacheWorkspaceResources
+            ? inlineDiagnosticStateFor(validator.root()) : new InlineCodeDiagnostics.SharedState();
+        PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(validator, code, lsp, diagState);
         CoreWorkspaceTools.registerReadTools(registry, validator, reads);
         registry.register(searchTool());
         registry.register(fetchTool());
-        CoreWorkspaceTools.registerWriteTools(registry, validator, snapshots, reads);
+        CoreWorkspaceTools.registerWriteTools(registry, validator, snapshots, reads, inlineDiagnostics);
         if (dataDir != null) {
             MemoryStore memoryStore = new MemoryStore(dataDir.file("memory"));
             registry.register(new RememberTool(memoryStore, root));
@@ -465,10 +516,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         if (planSink != null) {
             registry.register(new UpdatePlanTool(planSink, plans.get()));
         }
-        LocalCodeChecker code = LocalCodeChecker.installed(root);
         registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
         registry.register(new CodeSymbolTool(validator));
-        registry.register(new LspTool(validator, lspManagerFor(root)));
+        registry.register(new LspTool(validator, lsp));
         CoreWorkspaceTools.registerGitTools(registry, validator);
         if (questions != null) {
             registry.register(new AskUserTool(questions, sessionId));

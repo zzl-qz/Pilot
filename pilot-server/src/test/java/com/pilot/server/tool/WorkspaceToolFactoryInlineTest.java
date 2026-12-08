@@ -1,0 +1,71 @@
+package com.pilot.server.tool;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.tool.SnapshotSink;
+import com.pilot.core.tool.Tool;
+import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.code.CodeSymbolTool;
+import com.pilot.core.workspace.AgentScope;
+import com.pilot.server.config.AgentProperties;
+import com.pilot.server.config.WebSearchProperties;
+
+import tools.jackson.databind.json.JsonMapper;
+
+/** 验证工具工厂与无界面装配接入内联诊断与 Repo Map 且严守核心工具面约束。 */
+class WorkspaceToolFactoryInlineTest {
+    @TempDir
+    Path workspace;
+
+    @Test
+    void headlessAndFactoryExposeRepoMapViaCodeSymbolWithoutAddingNewCoreToolNames() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(workspace.resolve("src/Alpha.java"), "public class Alpha {\n    public void run() {}\n}\n");
+
+        ToolRegistry headless = CoreWorkspaceTools.headless(workspace);
+        Tool headlessSymbol = headless.find(CodeSymbolTool.NAME).orElseThrow();
+        String headlessMap = headlessSymbol.execute(Map.of("mode", "map"));
+        assertTrue(headlessMap.contains("src/Alpha.java"), headlessMap);
+        assertTrue(headlessMap.contains("public class Alpha"), headlessMap);
+
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory factory = new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""),
+            SnapshotSink.none(), JsonMapper.builder().build());
+        try {
+            ToolRegistry main = factory.registryFor(workspace.toString());
+            assertTrue(main.find("edit_file").isPresent());
+            assertTrue(main.find("create_file").isPresent());
+            assertTrue(main.find("apply_patch").isPresent());
+            String factoryMap = main.find(CodeSymbolTool.NAME).orElseThrow().execute(Map.of("mode", "map"));
+            assertTrue(factoryMap.contains("src/Alpha.java"), factoryMap);
+
+            AgentScope workerScope = AgentScope.readWrite(List.of("src/**"), List.of());
+            ToolRegistry scoped = factory.scopedLocalRegistryFor(workspace.toString(), workerScope, List.of(), true);
+            assertTrue(scoped.find("edit_file").isPresent());
+            assertTrue(scoped.find("apply_patch").isPresent());
+
+            // 模拟多个临时 worktree 子代理：isolatedSnapshots=true 与 uncachedRegistryFor 绝不向工厂缓存泄漏条目
+            int lspBefore = factory.cachedLspManagerCount();
+            int stateBefore = factory.cachedInlineStateCount();
+            for (int i = 0; i < 5; i++) {
+                Path wt = Files.createDirectories(workspace.resolve("wt-" + i));
+                factory.scopedLocalRegistryFor(wt.toString(), workerScope, List.of(), true);
+                factory.uncachedRegistryFor(wt.toString(), List.of());
+            }
+            assertEquals(lspBefore, factory.cachedLspManagerCount(), "临时 worktree 绝不能向 lspManagers 泄漏空实例");
+            assertEquals(stateBefore, factory.cachedInlineStateCount(), "临时 worktree 绝不能向 inlineDiagnosticStates 泄漏状态");
+        } finally {
+            factory.closeWebClient();
+        }
+    }
+}

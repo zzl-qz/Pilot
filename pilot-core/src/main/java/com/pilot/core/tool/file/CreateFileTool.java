@@ -18,6 +18,7 @@ import com.pilot.core.workspace.PathValidator;
 /** 在工作区内创建新文件，父目录自动创建；已存在的文件不覆盖，要求模型改用 edit_file。 */
 public final class CreateFileTool extends CreateFileOperation implements WritesFiles {
     private final SnapshotSink snapshots;
+    private final PostEditDiagnostics diagnostics;
 
     public CreateFileTool(PathValidator paths) {
         this(paths, SnapshotSink.none());
@@ -28,8 +29,14 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
     }
 
     public CreateFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
+        this(paths, snapshots, reads, PostEditDiagnostics.none());
+    }
+
+    public CreateFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads,
+        PostEditDiagnostics diagnostics) {
         super(paths, reads);
         this.snapshots = java.util.Objects.requireNonNull(snapshots, "snapshots must not be null");
+        this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
     }
 
     @Override
@@ -38,7 +45,9 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
             return "ERROR: 非法路径: " + rawPath;
         }
 
+        Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
         boolean created = false;
+        String baseResult;
         try {
             Files.createDirectories(file.getParent());
             snapshots.beforeWrite(file);
@@ -51,7 +60,8 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
             // 刚创建的文件视为已读：后续 edit_file 不会被「先读后改」拦截
             reads.observed(file);
             reads.noteWrite();
-            return "已创建 " + paths.display(file) + "（" + payload.length + " 字节，" + (int)content.lines().count() + " 行）";
+            baseResult =
+                "已创建 " + paths.display(file) + "（" + payload.length + " 字节，" + (int)content.lines().count() + " 行）";
         } catch (IOException e) {
             if (created) {
                 try {
@@ -62,6 +72,7 @@ public final class CreateFileTool extends CreateFileOperation implements WritesF
             }
             return "ERROR: 创建失败: " + e.getMessage();
         }
+        return PostEditDiagnostics.appendDiagnosticsSafe(baseResult, diagnostics, List.of(file), diagBaseline);
     }
 
     @Override

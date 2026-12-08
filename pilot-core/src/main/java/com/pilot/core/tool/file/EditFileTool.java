@@ -21,6 +21,7 @@ import com.pilot.core.workspace.PathValidator;
  */
 public final class EditFileTool extends EditFileOperation implements WritesFiles {
     private final SnapshotSink snapshots;
+    private final PostEditDiagnostics diagnostics;
 
     public EditFileTool(PathValidator paths) {
         this(paths, SnapshotSink.none());
@@ -31,8 +32,13 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
     }
 
     public EditFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
+        this(paths, snapshots, reads, PostEditDiagnostics.none());
+    }
+
+    public EditFileTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads, PostEditDiagnostics diagnostics) {
         super(paths, reads);
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
+        this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
     }
 
     @Override
@@ -49,6 +55,8 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
         if (guardError != null) {
             return guardError;
         }
+        Object diagBaseline;
+        String baseResult;
         try {
             EditableText.DecodedText decoded;
             ExactEditBatch.Applied applied;
@@ -59,6 +67,7 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
                 reads.invalidateDeliveredView(file);
                 return "ERROR: " + e.getMessage();
             }
+            diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, List.of(file));
             snapshots.beforeWrite(file);
             FileTrees.writeAtomic(file, decoded.encode(applied.content()));
             snapshots.afterWrite(file);
@@ -66,11 +75,12 @@ public final class EditFileTool extends EditFileOperation implements WritesFiles
             reads.noteWrite();
             String note = applied.tolerantMatches() > 0 ? "，含 " + applied.tolerantMatches() + " 处缩进/行尾空白自动对齐" : "";
             String rangeNote = applied.lineRanges().isEmpty() ? "" : "，行段 " + String.join(", ", applied.lineRanges());
-            return "已修改 " + paths.display(file) + "：替换 " + applied.count() + " 处（" + applied.oldLines() + " 行 → "
+            baseResult = "已修改 " + paths.display(file) + "：替换 " + applied.count() + " 处（" + applied.oldLines() + " 行 → "
                 + applied.newLines() + " 行" + rangeNote + note + "）";
         } catch (IOException e) {
             return "ERROR: 写入失败: " + e.getMessage();
         }
+        return PostEditDiagnostics.appendDiagnosticsSafe(baseResult, diagnostics, List.of(file), diagBaseline);
     }
 
     @Override

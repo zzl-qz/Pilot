@@ -9,6 +9,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -61,12 +62,19 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private final PathValidator paths;
     private final SnapshotSink snapshots;
     private final ReadGuard reads;
+    private final PostEditDiagnostics diagnostics;
 
     public ApplyPatchTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads) {
+        this(paths, snapshots, reads, PostEditDiagnostics.none());
+    }
+
+    public ApplyPatchTool(PathValidator paths, SnapshotSink snapshots, ReadGuard reads,
+        PostEditDiagnostics diagnostics) {
         super(Args.class);
         this.paths = Objects.requireNonNull(paths, "paths must not be null");
         this.snapshots = Objects.requireNonNull(snapshots, "snapshots must not be null");
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
+        this.diagnostics = diagnostics == null ? PostEditDiagnostics.none() : diagnostics;
     }
 
     @Override
@@ -97,6 +105,16 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             return ToolResult.text("ERROR: 读取失败: " + e.getMessage() + "。补丁未应用，文件均未修改。");
         }
 
+        List<Path> writtenTargets = new ArrayList<>();
+        for (Planned step : plan) {
+            if (step.kind() == Kind.ADD) {
+                writtenTargets.add(step.file());
+            } else if (step.kind() == Kind.UPDATE) {
+                writtenTargets.add(step.target() != null ? step.target() : step.file());
+            }
+        }
+        Object diagBaseline = PostEditDiagnostics.captureBaselineSafe(diagnostics, writtenTargets);
+
         List<String> applied = new ArrayList<>();
         List<AppliedStep> committed = new ArrayList<>();
         Set<String> changed = new LinkedHashSet<>();
@@ -116,7 +134,8 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
             return new ToolResult("ERROR: 写入失败: " + e.getMessage() + "。" + done + "；部分回滚失败（"
                 + String.join("；", rollbackErrors) + "）。请 read_file 核对当前状态后再继续。", List.copyOf(changed), List.of());
         }
-        String text = "已应用补丁（" + plan.size() + " 个文件）：\n" + String.join("\n", applied);
+        String baseText = "已应用补丁（" + plan.size() + " 个文件）：\n" + String.join("\n", applied);
+        String text = PostEditDiagnostics.appendDiagnosticsSafe(baseText, diagnostics, writtenTargets, diagBaseline);
         return new ToolResult(text, List.copyOf(changed), List.of());
     }
 
@@ -219,6 +238,12 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     private record PatchedText(String text, int added, int removed, List<String> lineRanges) {
     }
 
+    private record LocatedHunk(int position, String searchBaseIndent, String fileBaseIndent) {
+        boolean needsReindent() {
+            return searchBaseIndent != null && fileBaseIndent != null && !searchBaseIndent.equals(fileBaseIndent);
+        }
+    }
+
     private static PatchedText applyHunks(String original, List<Hunk> hunks, String shown) {
         String bom = original.startsWith("\uFEFF") ? "\uFEFF" : "";
         String body = bom.isEmpty() ? original : original.substring(1);
@@ -249,20 +274,23 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                         () -> new PatchException(shown + " 的 hunk " + (hunkIndex + 1) + " 找不到定位行 @@ " + hunk.header()));
                 }
             }
-            int position;
+            LocatedHunk located;
             if (hunk.oldLines().isEmpty()) {
                 // 纯新增：有定位行就插在它后面，否则追加到文件末尾
-                position = headerAnchored ? start : lines.size();
+                located = new LocatedHunk(headerAnchored ? start : lines.size(), null, null);
             } else {
-                position = locate(lines, hunk, start, shown, i + 1);
+                located = locate(lines, hunk, start, shown, i + 1);
             }
+            int position = located.position();
             List<String> replacement = new ArrayList<>();
             int oldIndex = 0;
             for (Line line : hunk.ordered()) {
                 switch (line.mark()) {
                     case ' ' -> replacement.add(lines.get(position + oldIndex++));
                     case '-' -> oldIndex++;
-                    default -> replacement.add(line.text());
+                    default -> replacement.add(located.needsReindent()
+                        ? ExactEditBatch.reindentLine(line.text(), located.searchBaseIndent(), located.fileBaseIndent())
+                        : line.text());
                 }
             }
             for (int r = 0; r < hunk.oldLines().size(); r++) {
@@ -280,21 +308,74 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
         return new PatchedText(text.replace("\n", eol), added, removed, List.copyOf(lineRanges));
     }
 
-    /** 唯一命中：先精确，再忽略行尾空白，再忽略首尾空白；同一档位命中多处报错并列出全部命中行号。 */
-    private static int locate(List<String> lines, Hunk hunk, int from, String shown, int number) {
-        List<UnaryOperator<String>> modes = List.of(line -> line, String::stripTrailing, String::strip);
+    /**
+     * 唯一命中：精确 → 忽略行尾空白 → 相对缩进偏移（自动对齐新增行缩进）→ 忽略首尾空白（对缩进敏感语言禁用）；
+     * 同一档位命中多处即刻报错并列出全部命中行号与前后 1 行区分上下文。
+     */
+    private static LocatedHunk locate(List<String> lines, Hunk hunk, int from, String shown, int number) {
         List<String> wanted = hunk.oldLines();
+
+        // 档位 1 & 2：精确、忽略行尾空白（预规范化消除滑窗内重复字符串分配）
+        LocatedHunk exactOrTrailing = locateByNormalizedModes(lines, wanted, hunk.endOfFile(), from, shown, number,
+            List.of(UnaryOperator.identity(), String::stripTrailing));
+        if (exactOrTrailing != null) {
+            return exactOrTrailing;
+        }
+
+        // 档位 3：整体缩进偏移（与 ExactEditBatch 共享逻辑，自动重排 + 新增行缩进）
+        LocatedHunk relativeIndent = locateByRelativeIndent(lines, wanted, hunk.endOfFile(), from, shown, number);
+        if (relativeIndent != null) {
+            return relativeIndent;
+        }
+
+        // 档位 4：兜底忽略首尾空白（对 Python/YAML 等缩进敏感文件禁用，避免破坏缩进语义）
+        if (!isIndentSensitive(shown)) {
+            LocatedHunk stripped =
+                locateByNormalizedModes(lines, wanted, hunk.endOfFile(), from, shown, number, List.of(String::strip));
+            if (stripped != null) {
+                return stripped;
+            }
+        }
+
+        String orderHint = "";
+        if (from > 0) {
+            int earlier = findEarlierMatch(lines, wanted, from);
+            if (earlier >= 0) {
+                orderHint = "\n注意：匹配内容实际出现在第 " + (earlier + 1) + " 行，位于当前 @@ 或上一 hunk 起点之前，请检查 hunk 顺序或 @@ 头。";
+            }
+        }
+        String firstLine = wanted.getFirst();
+        String excerpt = ExactEditBatch.closestExcerpt(lines, wanted);
+        if (excerpt.isEmpty()) {
+            throw new PatchException(shown + " 的 hunk " + number + " 没有找到对应原文（文件内未找到高相似度片段，请先 read_file 核对；首行："
+                + Texts.oneLine(firstLine, 80) + "）" + orderHint);
+        }
+        throw new PatchException(shown + " 的 hunk " + number + " 没有找到对应原文。最接近的文件片段：\n" + excerpt + orderHint
+            + "\n请基于该片段重写 hunk（首行：" + Texts.oneLine(firstLine, 80) + "）");
+    }
+
+    private static LocatedHunk locateByNormalizedModes(List<String> lines, List<String> wanted, boolean endOfFile,
+        int from, String shown, int number, List<UnaryOperator<String>> modes) {
+        int wantedSize = wanted.size();
         for (UnaryOperator<String> mode : modes) {
-            if (hunk.endOfFile()) {
-                int at = lines.size() - wanted.size();
-                if (at >= from && matches(lines, wanted, at, mode)) {
-                    return at;
+            String[] normWanted = new String[wantedSize];
+            for (int i = 0; i < wantedSize; i++) {
+                normWanted[i] = mode.apply(wanted.get(i));
+            }
+            if (endOfFile) {
+                int at = lines.size() - wantedSize;
+                if (at >= from && matchesNormalized(lines, normWanted, at, mode)) {
+                    return new LocatedHunk(at, null, null);
                 }
                 continue;
             }
+            String[] normLines = new String[lines.size()];
+            for (int i = from; i < lines.size(); i++) {
+                normLines[i] = mode.apply(lines.get(i));
+            }
             List<Integer> hits = new ArrayList<>();
-            for (int at = from; at + wanted.size() <= lines.size(); at++) {
-                if (!matches(lines, wanted, at, mode)) {
+            for (int at = from; at + wantedSize <= lines.size(); at++) {
+                if (!matchesPreNormalized(normLines, normWanted, at)) {
                     continue;
                 }
                 hits.add(at);
@@ -302,21 +383,120 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
                     break;
                 }
             }
-            Checks.isTrue(hits.size() <= 1, () -> new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 "
-                + ExactEditBatch.formatZeroBasedLines(hits) + " 行），无法唯一定位。请增加上下文行，或用 @@ 指定所在的函数/类"));
+            if (hits.size() > 1) {
+                throw ambiguousHunk(lines, hits, wantedSize, shown, number);
+            }
             if (hits.size() == 1) {
-                return hits.getFirst();
+                return new LocatedHunk(hits.getFirst(), null, null);
             }
         }
-        String firstLine = wanted.getFirst();
-        throw new PatchException(shown + " 的 hunk " + number + " 没有找到对应原文。最接近的文件片段：\n"
-            + ExactEditBatch.closestExcerpt(String.join("\n", lines), String.join("\n", wanted)) + "\n请基于该片段重写 hunk（首行："
-            + Texts.oneLine(firstLine, 80) + "）");
+        return null;
     }
 
-    private static boolean matches(List<String> lines, List<String> wanted, int at, UnaryOperator<String> mode) {
-        for (int i = 0; i < wanted.size(); i++) {
-            if (!mode.apply(lines.get(at + i)).equals(mode.apply(wanted.get(i)))) {
+    private static LocatedHunk locateByRelativeIndent(List<String> lines, List<String> wanted, boolean endOfFile,
+        int from, String shown, int number) {
+        int wantedSize = wanted.size();
+        if (wantedSize > lines.size() - from) {
+            return null;
+        }
+        String[] wantedArray = wanted.toArray(String[]::new);
+        String searchBaseIndent = ExactEditBatch.commonMinIndent(wantedArray);
+        if (searchBaseIndent == null) {
+            return null;
+        }
+        String[] dedentedNeedle = ExactEditBatch.dedentLines(wantedArray, searchBaseIndent);
+        if (dedentedNeedle == null) {
+            return null;
+        }
+        if (endOfFile) {
+            int at = lines.size() - wantedSize;
+            String fileIndent = at >= from ? matchRelativeIndentAt(lines, at, dedentedNeedle) : null;
+            return fileIndent == null ? null : new LocatedHunk(at, searchBaseIndent, fileIndent);
+        }
+        List<Integer> hits = new ArrayList<>();
+        String matchedFileIndent = null;
+        for (int at = from; at + wantedSize <= lines.size(); at++) {
+            String fileIndent = matchRelativeIndentAt(lines, at, dedentedNeedle);
+            if (fileIndent != null) {
+                hits.add(at);
+                if (matchedFileIndent == null) {
+                    matchedFileIndent = fileIndent;
+                }
+                if (hits.size() >= 8) {
+                    break;
+                }
+            }
+        }
+        if (hits.size() > 1) {
+            throw ambiguousHunk(lines, hits, wantedSize, shown, number);
+        }
+        if (hits.size() == 1) {
+            return new LocatedHunk(hits.getFirst(), searchBaseIndent, matchedFileIndent);
+        }
+        return null;
+    }
+
+    private static String matchRelativeIndentAt(List<String> lines, int start, String[] dedentedNeedle) {
+        String[] window = new String[dedentedNeedle.length];
+        for (int j = 0; j < dedentedNeedle.length; j++) {
+            String line = lines.get(start + j);
+            if (line.isBlank() != dedentedNeedle[j].isEmpty()) {
+                return null;
+            }
+            window[j] = line;
+        }
+        return ExactEditBatch.matchRelativeIndentWindow(window, dedentedNeedle);
+    }
+
+    private static PatchException ambiguousHunk(List<String> lines, List<Integer> hits, int wantedSize, String shown,
+        int number) {
+        return new PatchException(shown + " 的 hunk " + number + " 匹配到多处（第 " + ExactEditBatch.formatZeroBasedLines(hits)
+            + " 行），无法唯一定位。请增加上下文行，或用 @@ 指定所在的函数/类：\n" + ExactEditBatch.formatAmbiguousMatches(lines, hits, wantedSize));
+    }
+
+    private static int findEarlierMatch(List<String> lines, List<String> wanted, int limitExclusive) {
+        int wantedSize = wanted.size();
+        int maxStart = Math.min(limitExclusive - 1, lines.size() - wantedSize);
+        if (maxStart < 0) {
+            return -1;
+        }
+        String[] strippedWanted = new String[wantedSize];
+        for (int i = 0; i < wantedSize; i++) {
+            strippedWanted[i] = wanted.get(i).stripTrailing();
+        }
+        for (int at = 0; at <= maxStart; at++) {
+            boolean ok = true;
+            for (int j = 0; j < wantedSize; j++) {
+                if (!lines.get(at + j).stripTrailing().equals(strippedWanted[j])) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok) {
+                return at;
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isIndentSensitive(String shown) {
+        String lower = shown == null ? "" : shown.toLowerCase(Locale.ROOT);
+        return lower.endsWith(".py") || lower.endsWith(".yaml") || lower.endsWith(".yml");
+    }
+
+    private static boolean matchesPreNormalized(String[] normLines, String[] normWanted, int at) {
+        for (int i = 0; i < normWanted.length; i++) {
+            if (!normLines[at + i].equals(normWanted[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean matchesNormalized(List<String> lines, String[] normWanted, int at,
+        UnaryOperator<String> mode) {
+        for (int i = 0; i < normWanted.length; i++) {
+            if (!mode.apply(lines.get(at + i)).equals(normWanted[i])) {
                 return false;
             }
         }

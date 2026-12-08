@@ -104,6 +104,19 @@ public final class LspManager implements AutoCloseable {
         return status;
     }
 
+    /** 非阻塞返回当前文件对应语言已热启动且存活的 LSP 客户端；未启动时直接返回 {@code null}，绝不触发冷启动。 */
+    public LspClient runningClientFor(Path file) {
+        if (file == null || file.getFileName() == null) {
+            return null;
+        }
+        String langKey = languageKeyForExtension(FileNames.extension(file));
+        if (langKey.isEmpty()) {
+            return null;
+        }
+        LspClient existing = clients.get(langKey);
+        return existing != null && existing.isAlive() ? existing : null;
+    }
+
     public synchronized LspClient clientFor(ServerSpec spec) throws IOException {
         Checks.isTrue(spec != null && !spec.command().isEmpty(),
             () -> new IOException(spec == null ? "未知语言服务器" : spec.installHint()));

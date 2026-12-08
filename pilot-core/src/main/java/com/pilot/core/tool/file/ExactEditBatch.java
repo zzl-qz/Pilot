@@ -1,8 +1,10 @@
 package com.pilot.core.tool.file;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.stream.Collectors;
 
@@ -11,7 +13,7 @@ import com.pilot.kit.util.Checks;
 /**
  * 一次验证并应用同一文件里的多个替换；任何一处失败都不产生部分修改。
  *
- * <p>匹配优先级（每档均要求唯一命中，命中多处一律报错，绝不猜测）：
+ * <p>匹配优先级（每档均要求唯一命中，命中多处一律报错并给出最小区分上下文，绝不猜测）：
  * <ol>
  *   <li>精确逐字符匹配；</li>
  *   <li>整行忽略行尾空白匹配；</li>
@@ -19,6 +21,19 @@ import com.pilot.kit.util.Checks;
  * </ol>
  */
 final class ExactEditBatch {
+    static final double MIN_EXCERPT_SIMILARITY = 0.35;
+    private static final int LARGE_FILE_LINE_THRESHOLD = 2_000;
+    private static final int MAX_FUNNEL_TOKENS = 6;
+    private static final int MAX_FUNNEL_HITS = 120;
+    private static final int MAX_FUNNEL_CANDIDATES = 1_200;
+    private static final int MAX_ANCHORS = 12;
+    private static final int MAX_EXCERPT_LINES = 32;
+    private static final int EXCERPT_CONTEXT_BEFORE = 6;
+    private static final int EXCERPT_CONTEXT_AFTER = 6;
+    private static final int MAX_AMBIGUOUS_PREVIEW = 5;
+    private static final int MAX_PREVIEW_LINE_CHARS = 100;
+    private static final int MAX_TRIGRAM_CHARS = 160;
+
     record Edit(String oldText, String newText) {
     }
 
@@ -37,6 +52,12 @@ final class ExactEditBatch {
     }
 
     private record LineSpan(int start, int end, String text, boolean hasNewline) {
+    }
+
+    private record Anchor(String text, String lowerText, long[] trigrams, int weight) {
+    }
+
+    private record ScoredCandidate(int line, int hits) {
     }
 
     private ExactEditBatch() {
@@ -101,8 +122,16 @@ final class ExactEditBatch {
                 }
                 located = locateTolerant(spans, search, replacement, i);
             }
-            Checks.isNotNull(located, () -> new IllegalArgumentException("edits[" + index
-                + "] 未找到 old_string。最接近的文件片段：\n" + closestExcerpt(normalized, search) + "\n请基于该片段提供更精确的旧内容。"));
+            if (located == null) {
+                List<String> sourceLines = spanTexts(spans != null ? spans : splitLineSpans(normalized));
+                String excerpt = closestExcerpt(sourceLines, List.of(search.split("\n", -1)));
+                if (excerpt.isEmpty()) {
+                    throw new IllegalArgumentException(
+                        "edits[" + index + "] 未找到 old_string（文件内未找到高相似度片段，请确认目标文件或用 search_text / read_file 核对）。");
+                }
+                throw new IllegalArgumentException(
+                    "edits[" + index + "] 未找到 old_string。最接近的文件片段：\n" + excerpt + "\n请基于该片段提供更精确的旧内容。");
+            }
             if (located.tolerant()) {
                 tolerantMatches++;
             }
@@ -181,14 +210,20 @@ final class ExactEditBatch {
         }
         int second = normalized.indexOf(search, start + search.length());
         if (second >= 0) {
-            List<Integer> lines = new ArrayList<>();
+            List<Integer> oneBasedLines = new ArrayList<>();
+            List<Integer> zeroBasedStarts = new ArrayList<>();
             int pos = start;
-            while (pos >= 0 && lines.size() < 8) {
-                lines.add(lineNumberAt(normalized, pos));
+            while (pos >= 0 && oneBasedLines.size() < 8) {
+                int lineNo = lineNumberAt(normalized, pos);
+                oneBasedLines.add(lineNo);
+                zeroBasedStarts.add(lineNo - 1);
                 pos = normalized.indexOf(search, pos + Math.max(1, search.length()));
             }
+            int matchLines = Math.max(1, (int)search.lines().count());
+            List<String> sourceLines = List.of(normalized.split("\n", -1));
             throw new IllegalArgumentException(
-                "edits[" + editIndex + "] 的 old_string 匹配到多处（第 " + formatLineNumbers(lines) + " 行），无法唯一定位。请扩大上下文。");
+                "edits[" + editIndex + "] 的 old_string 匹配到多处（第 " + formatLineNumbers(oneBasedLines)
+                    + " 行），无法唯一定位。请扩大上下文：\n" + formatAmbiguousMatches(sourceLines, zeroBasedStarts, matchLines));
         }
         return new Match(start, start + search.length(), replacement, false);
     }
@@ -218,8 +253,11 @@ final class ExactEditBatch {
                 }
             }
         }
-        Checks.isTrue(trailingMatches.size() <= 1, () -> new IllegalArgumentException("edits[" + editIndex
-            + "] 的 old_string（忽略行尾空白后）匹配到多处（第 " + formatZeroBasedLines(trailingMatches) + " 行），无法唯一定位。请扩大上下文。"));
+        if (trailingMatches.size() > 1) {
+            throw new IllegalArgumentException(
+                "edits[" + editIndex + "] 的 old_string（忽略行尾空白后）匹配到多处（第 " + formatZeroBasedLines(trailingMatches)
+                    + " 行），无法唯一定位。请扩大上下文：\n" + formatAmbiguousMatches(spanTexts(spans), trailingMatches, windowSize));
+        }
         if (trailingMatches.size() == 1) {
             int trailingMatchStart = trailingMatches.getFirst();
             int startOffset = spans.get(trailingMatchStart).start();
@@ -254,8 +292,11 @@ final class ExactEditBatch {
                 }
             }
         }
-        Checks.isTrue(indentMatches.size() <= 1, () -> new IllegalArgumentException("edits[" + editIndex
-            + "] 的 old_string（忽略整体缩进差异后）匹配到多处（第 " + formatZeroBasedLines(indentMatches) + " 行），无法唯一定位。请扩大上下文。"));
+        if (indentMatches.size() > 1) {
+            throw new IllegalArgumentException(
+                "edits[" + editIndex + "] 的 old_string（忽略整体缩进差异后）匹配到多处（第 " + formatZeroBasedLines(indentMatches)
+                    + " 行），无法唯一定位。请扩大上下文：\n" + formatAmbiguousMatches(spanTexts(spans), indentMatches, windowSize));
+        }
         if (indentMatches.size() == 1) {
             int indentMatchStart = indentMatches.getFirst();
             int startOffset = spans.get(indentMatchStart).start();
@@ -285,6 +326,11 @@ final class ExactEditBatch {
             }
             window[j] = line;
         }
+        return matchRelativeIndentWindow(window, dedentedNeedle);
+    }
+
+    /** 校验窗口各行与去缩进模板的相对缩进是否完全一致；一致时返回目标窗口的基础缩进，否则返回 {@code null}。 */
+    static String matchRelativeIndentWindow(String[] window, String[] dedentedNeedle) {
         String fileBaseIndent = commonMinIndent(window);
         if (fileBaseIndent == null) {
             return null;
@@ -302,7 +348,7 @@ final class ExactEditBatch {
     }
 
     /** 计算多行中所有非空行的最短公共前导空白；全为空白行或缩进混用不兼容时返回 null。 */
-    private static String commonMinIndent(String[] lines) {
+    static String commonMinIndent(String[] lines) {
         String min = null;
         for (String line : lines) {
             if (line.isBlank()) {
@@ -324,7 +370,7 @@ final class ExactEditBatch {
         return min;
     }
 
-    private static String[] dedentLines(String[] lines, String baseIndent) {
+    static String[] dedentLines(String[] lines, String baseIndent) {
         String[] result = new String[lines.length];
         int stripLen = baseIndent.length();
         for (int i = 0; i < lines.length; i++) {
@@ -340,7 +386,7 @@ final class ExactEditBatch {
         return result;
     }
 
-    private static String reindentReplacement(String replacement, String searchBaseIndent, String fileBaseIndent) {
+    static String reindentReplacement(String replacement, String searchBaseIndent, String fileBaseIndent) {
         if (replacement.isEmpty() || searchBaseIndent.equals(fileBaseIndent)) {
             return replacement;
         }
@@ -352,21 +398,25 @@ final class ExactEditBatch {
             if (i > 0) {
                 out.append('\n');
             }
-            String line = lines[i];
-            if (line.isBlank()) {
-                out.append(line);
-            } else if (!searchBaseIndent.isEmpty() && line.startsWith(searchBaseIndent)) {
-                out.append(fileBaseIndent).append(line.substring(searchBaseIndent.length()));
-            } else if (searchBaseIndent.isEmpty()) {
-                out.append(fileBaseIndent).append(line);
-            } else {
-                out.append(line);
-            }
+            out.append(reindentLine(lines[i], searchBaseIndent, fileBaseIndent));
         }
         if (trailingNewline) {
             out.append('\n');
         }
         return out.toString();
+    }
+
+    static String reindentLine(String line, String searchBaseIndent, String fileBaseIndent) {
+        if (line.isBlank() || searchBaseIndent.equals(fileBaseIndent)) {
+            return line;
+        }
+        if (!searchBaseIndent.isEmpty() && line.startsWith(searchBaseIndent)) {
+            return fileBaseIndent + line.substring(searchBaseIndent.length());
+        }
+        if (searchBaseIndent.isEmpty()) {
+            return fileBaseIndent + line;
+        }
+        return line;
     }
 
     private static String leadingWhitespace(String line) {
@@ -396,108 +446,438 @@ final class ExactEditBatch {
         return spans;
     }
 
+    private static List<String> spanTexts(List<LineSpan> spans) {
+        List<String> lines = new ArrayList<>(spans.size());
+        for (LineSpan span : spans) {
+            lines.add(span.text());
+        }
+        return lines;
+    }
+
     private static String normalize(String value) {
         return value.replace("\r\n", "\n").replace('\r', '\n');
     }
 
-    /** 多行滑动窗口打分：综合全部非空检索行定位最接近片段，避免仅按首行（如 } / catch / import）误指到文件开头或其他方法。 */
-    static String closestExcerpt(String content, String search) {
-        String[] sourceLines = content.split("\\R", -1);
-        String[] searchLines = search.split("\\R", -1);
-        List<String> anchors = new ArrayList<>();
-        String longestAnchor = "";
-        for (String line : searchLines) {
-            String trimmed = line.strip();
-            if (!trimmed.isEmpty()) {
-                anchors.add(trimmed);
-                if (trimmed.length() > longestAnchor.length()) {
-                    longestAnchor = trimmed;
+    /**
+     * 为多处命中生成前后各 1 行的最小区分上下文（最多展示前 5 处），
+     * 帮助模型无需重读大文件即可一次补足唯一锚点。
+     */
+    static String formatAmbiguousMatches(List<String> sourceLines, List<Integer> zeroBasedStarts, int matchLineCount) {
+        if (sourceLines == null || sourceLines.isEmpty() || zeroBasedStarts == null || zeroBasedStarts.isEmpty()) {
+            return "";
+        }
+        int span = Math.max(1, matchLineCount);
+        int shown = Math.min(zeroBasedStarts.size(), MAX_AMBIGUOUS_PREVIEW);
+        StringBuilder out = new StringBuilder();
+        for (int idx = 0; idx < shown; idx++) {
+            int start = zeroBasedStarts.get(idx);
+            if (start < 0 || start >= sourceLines.size()) {
+                continue;
+            }
+            if (!out.isEmpty()) {
+                out.append('\n');
+            }
+            out.append("[命中 ").append(idx + 1).append(" @ L").append(start + 1).append(']');
+            if (start > 0) {
+                out.append("\n  ").append(start).append(": ").append(clipPreviewLine(sourceLines.get(start - 1)));
+            }
+            out.append("\n> ").append(start + 1).append(": ").append(clipPreviewLine(sourceLines.get(start)));
+            int endIdx = Math.min(sourceLines.size() - 1, start + span - 1);
+            if (endIdx > start) {
+                if (endIdx - start > 1) {
+                    out.append("\n  …（共 ").append(span).append(" 行）");
                 }
-                if (anchors.size() >= 12) {
-                    break;
-                }
+                out.append("\n  ").append(endIdx + 1).append(": ").append(clipPreviewLine(sourceLines.get(endIdx)));
+            }
+            int afterIdx = endIdx + 1;
+            if (afterIdx < sourceLines.size()) {
+                out.append("\n  ").append(afterIdx + 1).append(": ").append(clipPreviewLine(sourceLines.get(afterIdx)));
             }
         }
+        if (zeroBasedStarts.size() > shown) {
+            out.append("\n… 仅展示前 ").append(shown).append(" 处上下文");
+        }
+        return out.toString();
+    }
+
+    private static String clipPreviewLine(String line) {
+        if (line == null) {
+            return "";
+        }
+        if (line.length() <= MAX_PREVIEW_LINE_CHARS) {
+            return line;
+        }
+        return line.substring(0, MAX_PREVIEW_LINE_CHARS) + "…";
+    }
+
+    /** 多行滑动窗口打分：支持基于 3-gram Dice 的抗首词变化模糊锚点定位，低于阈值返回空串防止胡乱推荐。 */
+    static String closestExcerpt(String content, String search) {
+        return closestExcerpt(List.of(content.split("\\R", -1)), List.of(search.split("\\R", -1)));
+    }
+
+    static String closestExcerpt(List<String> sourceLines, List<String> searchLines) {
+        if (sourceLines == null || sourceLines.isEmpty() || searchLines == null || searchLines.isEmpty()) {
+            return "";
+        }
+        List<Anchor> anchors = buildAnchors(searchLines);
         if (anchors.isEmpty()) {
-            anchors.add(search.strip());
+            return "";
         }
-        int windowSpan = Math.max(4, Math.min(24, searchLines.length + 3));
-        String[] strippedSource = new String[sourceLines.length];
-        for (int i = 0; i < sourceLines.length; i++) {
-            strippedSource[i] = sourceLines[i].strip();
+        int totalWeight = 0;
+        for (Anchor anchor : anchors) {
+            totalWeight += anchor.weight();
         }
-        int bestLine = 0;
-        int bestScore = -1;
-        for (int i = 0; i < sourceLines.length; i++) {
-            int end = Math.min(sourceLines.length, i + windowSpan);
-            int score = 0;
-            int searchCursor = i;
-            for (String anchor : anchors) {
-                int lineBest = 0;
+        if (totalWeight <= 0) {
+            return "";
+        }
+
+        int lineCount = sourceLines.size();
+        int windowSpan = Math.max(4, Math.min(24, searchLines.size() + 4));
+        int[] candidateStarts = selectCandidateStarts(sourceLines, anchors, windowSpan);
+        if (candidateStarts.length == 0) {
+            return "";
+        }
+
+        String[] strippedCache = new String[lineCount];
+        String[] lowerCache = new String[lineCount];
+        long[][] trigramCache = new long[lineCount][];
+        int bestLine = -1;
+        double bestRawScore = 0.0;
+        double bestEffectiveScore = 0.0;
+
+        for (int start : candidateStarts) {
+            int end = Math.min(lineCount, start + windowSpan);
+            double weightedSum = 0.0;
+            int searchCursor = start;
+            for (Anchor anchor : anchors) {
+                double lineBest = 0.0;
                 int matchedAt = -1;
                 for (int j = searchCursor; j < end; j++) {
-                    String candidate = strippedSource[j];
+                    String candidate = strippedAt(sourceLines, strippedCache, j);
                     if (candidate.isEmpty()) {
                         continue;
                     }
-                    int s = lineSimilarity(candidate, anchor);
-                    if (s > lineBest) {
-                        lineBest = s;
+                    double sim = lineSimilarity(candidate, lowerCache, trigramCache, j, anchor);
+                    if (sim > lineBest) {
+                        lineBest = sim;
                         matchedAt = j;
-                        if (candidate.equals(anchor)) {
+                        if (sim >= 0.99) {
                             break;
                         }
                     }
                 }
-                if (lineBest > 0) {
-                    score += lineBest;
-                    if (anchor.equals(longestAnchor) && lineBest >= anchor.length()) {
-                        score += anchor.length();
-                    }
-                    if (matchedAt >= 0) {
+                if (lineBest > 0.0) {
+                    weightedSum += lineBest * anchor.weight();
+                    if (matchedAt >= 0 && lineBest >= 0.45) {
                         searchCursor = Math.min(end, matchedAt + 1);
                     }
                 }
             }
-            // 同分时偏爱首行最贴合当前起点的位置
-            if (!anchors.isEmpty()) {
-                score += lineSimilarity(strippedSource[i], anchors.getFirst()) / 2;
+            double rawScore = weightedSum / totalWeight;
+            double effectiveScore = rawScore;
+            if (rawScore >= MIN_EXCERPT_SIMILARITY) {
+                String startCandidate = strippedAt(sourceLines, strippedCache, start);
+                double firstSim = startCandidate.isEmpty() ? 0.0
+                    : lineSimilarity(startCandidate, lowerCache, trigramCache, start, anchors.getFirst());
+                effectiveScore = rawScore + 0.03 * firstSim;
             }
-            if (score > bestScore) {
-                bestScore = score;
-                bestLine = i;
+            if (effectiveScore > bestEffectiveScore) {
+                bestEffectiveScore = effectiveScore;
+                bestRawScore = rawScore;
+                bestLine = start;
             }
         }
-        int from = Math.max(0, bestLine - 2);
-        int to = Math.min(sourceLines.length, bestLine + Math.min(24, Math.max(6, searchLines.length + 3)));
+
+        if (bestLine < 0 || bestRawScore < MIN_EXCERPT_SIMILARITY) {
+            return "";
+        }
+
+        int matchSpan = Math.max(1, Math.min(18, searchLines.size()));
+        int from = Math.max(0, bestLine - EXCERPT_CONTEXT_BEFORE);
+        int to = Math.min(lineCount, bestLine + matchSpan + EXCERPT_CONTEXT_AFTER);
+        if (to - from > MAX_EXCERPT_LINES) {
+            to = Math.min(lineCount, from + MAX_EXCERPT_LINES);
+        }
+
         StringBuilder out = new StringBuilder();
         for (int i = from; i < to; i++) {
             if (!out.isEmpty()) {
                 out.append('\n');
             }
-            out.append(i + 1).append(": ").append(sourceLines[i]);
+            out.append(i + 1).append(": ").append(sourceLines.get(i));
         }
-        String mismatch = firstMismatchHint(sourceLines, bestLine, searchLines);
+        String mismatch = firstMismatchHint(sourceLines, bestLine, searchLines, anchors.getFirst(), strippedCache,
+            lowerCache, trigramCache);
         if (!mismatch.isEmpty()) {
             out.append('\n').append(mismatch);
         }
         return out.toString();
     }
 
-    /** 对比最接近片段与传入 old_string，指出首次字符级不一致的精确行列与局部片段，帮助模型一次修正转义或符号笔误。 */
-    private static String firstMismatchHint(String[] sourceLines, int bestLine, String[] searchLines) {
+    private static List<Anchor> buildAnchors(List<String> searchLines) {
+        List<Anchor> anchors = new ArrayList<>();
+        for (String line : searchLines) {
+            String trimmed = line == null ? "" : line.strip();
+            if (!trimmed.isEmpty()) {
+                anchors.add(new Anchor(trimmed, trimmed.toLowerCase(Locale.ROOT), sortedTrigrams(trimmed),
+                    Math.min(trimmed.length(), 40)));
+                if (anchors.size() >= MAX_ANCHORS) {
+                    break;
+                }
+            }
+        }
+        return anchors;
+    }
+
+    /** 小文件全量评估；超过 2000 行的大文件先单趟 O(N) 特征词预筛候选窗口，确保毫秒级返回。 */
+    private static int[] selectCandidateStarts(List<String> sourceLines, List<Anchor> anchors, int windowSpan) {
+        int n = sourceLines.size();
+        if (n <= LARGE_FILE_LINE_THRESHOLD) {
+            int[] all = new int[n];
+            for (int i = 0; i < n; i++) {
+                all[i] = i;
+            }
+            return all;
+        }
+        List<String> tokens = extractFunnelTokens(anchors);
+        if (tokens.isEmpty()) {
+            int step = Math.max(1, n / MAX_FUNNEL_CANDIDATES);
+            List<Integer> sampled = new ArrayList<>(MAX_FUNNEL_CANDIDATES);
+            for (int i = 0; i < n && sampled.size() < MAX_FUNNEL_CANDIDATES; i += step) {
+                sampled.add(i);
+            }
+            return sampled.stream().mapToInt(Integer::intValue).toArray();
+        }
+        List<ScoredCandidate> hits = new ArrayList<>();
+        for (int i = 0; i < n; i++) {
+            String raw = sourceLines.get(i);
+            if (raw == null || raw.isBlank()) {
+                continue;
+            }
+            int matched = 0;
+            for (String token : tokens) {
+                if (containsIgnoreCase(raw, token)) {
+                    matched++;
+                }
+            }
+            if (matched > 0) {
+                hits.add(new ScoredCandidate(i, matched));
+            }
+        }
+        if (hits.isEmpty()) {
+            return new int[0];
+        }
+        hits.sort(Comparator.comparingInt(ScoredCandidate::hits).reversed().thenComparingInt(ScoredCandidate::line));
+        int topCount = Math.min(hits.size(), MAX_FUNNEL_HITS);
+        boolean[] mark = new boolean[n];
+        int selectedCount = 0;
+        int lookback = Math.max(4, windowSpan - 1);
+        for (int i = 0; i < topCount && selectedCount < MAX_FUNNEL_CANDIDATES; i++) {
+            int line = hits.get(i).line();
+            int lo = Math.max(0, line - lookback);
+            int hi = Math.min(n - 1, line + 1);
+            for (int pos = lo; pos <= hi && selectedCount < MAX_FUNNEL_CANDIDATES; pos++) {
+                if (!mark[pos]) {
+                    mark[pos] = true;
+                    selectedCount++;
+                }
+            }
+        }
+        int[] starts = new int[selectedCount];
+        int idx = 0;
+        for (int i = 0; i < n && idx < selectedCount; i++) {
+            if (mark[i]) {
+                starts[idx++] = i;
+            }
+        }
+        return starts;
+    }
+
+    private static List<String> extractFunnelTokens(List<Anchor> anchors) {
+        List<Anchor> longestFirst = new ArrayList<>(anchors);
+        longestFirst.sort(Comparator.comparingInt((Anchor a) -> a.text().length()).reversed());
+        List<String> tokens = new ArrayList<>(MAX_FUNNEL_TOKENS);
+        int limit = Math.min(3, longestFirst.size());
+        for (int i = 0; i < limit && tokens.size() < MAX_FUNNEL_TOKENS; i++) {
+            String text = longestFirst.get(i).text();
+            List<String> words = new ArrayList<>();
+            int pos = 0;
+            while (pos < text.length()) {
+                while (pos < text.length() && !isTokenChar(text.charAt(pos))) {
+                    pos++;
+                }
+                int start = pos;
+                while (pos < text.length() && isTokenChar(text.charAt(pos))) {
+                    pos++;
+                }
+                if (pos - start >= 4) {
+                    words.add(text.substring(start, pos).toLowerCase(Locale.ROOT));
+                }
+            }
+            words.sort(Comparator.comparingInt(String::length).reversed());
+            int addedForAnchor = 0;
+            for (String w : words) {
+                if (!tokens.contains(w)) {
+                    tokens.add(w);
+                    addedForAnchor++;
+                    if (addedForAnchor >= 2 || tokens.size() >= MAX_FUNNEL_TOKENS) {
+                        break;
+                    }
+                }
+            }
+            if (addedForAnchor == 0 && text.length() >= 4) {
+                String fallback = text.substring(0, Math.min(16, text.length())).toLowerCase(Locale.ROOT);
+                if (!tokens.contains(fallback)) {
+                    tokens.add(fallback);
+                }
+            }
+        }
+        return tokens;
+    }
+
+    private static boolean isTokenChar(char c) {
+        return Character.isLetterOrDigit(c) || c == '_';
+    }
+
+    private static boolean containsIgnoreCase(String text, String lowerNeedle) {
+        int len = lowerNeedle.length();
+        int max = text.length() - len;
+        if (max < 0) {
+            return false;
+        }
+        char first = lowerNeedle.charAt(0);
+        char firstUpper = Character.toUpperCase(first);
+        for (int i = 0; i <= max; i++) {
+            char c = text.charAt(i);
+            if ((c == first || c == firstUpper) && text.regionMatches(true, i, lowerNeedle, 0, len)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String strippedAt(List<String> sourceLines, String[] cache, int index) {
+        String cached = cache[index];
+        if (cached == null) {
+            String raw = sourceLines.get(index);
+            cached = raw == null ? "" : raw.strip();
+            cache[index] = cached;
+        }
+        return cached;
+    }
+
+    private static String lowerAt(String candidate, String[] lowerCache, int index) {
+        String cached = lowerCache[index];
+        if (cached == null) {
+            cached = candidate.toLowerCase(Locale.ROOT);
+            lowerCache[index] = cached;
+        }
+        return cached;
+    }
+
+    /** 归一到 [0.0, 1.0] 的混合行相似度：3-gram Dice + 按长度比例门控的子串包含 + 轻量前缀加成，彻底摆脱首词变化归零与短行误报。 */
+    private static double lineSimilarity(String candidate, String[] lowerCache, long[][] trigramCache, int lineIndex,
+        Anchor anchor) {
+        String needle = anchor.text();
+        if (candidate.isEmpty() || needle.isEmpty()) {
+            return 0.0;
+        }
+        if (candidate.equals(needle)) {
+            return 1.0;
+        }
+        if (candidate.equalsIgnoreCase(needle)) {
+            return 0.97;
+        }
+        int candLen = candidate.length();
+        int needleLen = needle.length();
+        int minLen = Math.min(candLen, needleLen);
+        int maxLen = Math.max(candLen, needleLen);
+        if (minLen < 3 || minLen * 3 < maxLen) {
+            return 0.0;
+        }
+        double containsScore = 0.0;
+        if (minLen >= 4) {
+            boolean contained = candLen > needleLen ? containsIgnoreCase(candidate, anchor.lowerText())
+                : (candLen < needleLen && containsIgnoreCase(needle, lowerAt(candidate, lowerCache, lineIndex)));
+            if (contained) {
+                containsScore = 0.25 + 0.70 * ((double)minLen / maxLen);
+            }
+        }
+        long[] candGrams = trigramCache[lineIndex];
+        if (candGrams == null) {
+            candGrams = sortedTrigrams(candidate);
+            trigramCache[lineIndex] = candGrams;
+        }
+        double dice = sortedTrigramDice(candGrams, anchor.trigrams());
+        double prefixBonus = 0.05 * ((double)commonPrefix(candidate, needle) / maxLen);
+        return Math.min(0.98, Math.max(containsScore, dice + prefixBonus));
+    }
+
+    private static long[] sortedTrigrams(String text) {
+        int len = Math.min(text.length(), MAX_TRIGRAM_CHARS);
+        if (len < 3) {
+            return new long[0];
+        }
+        long[] grams = new long[len - 2];
+        for (int i = 0; i < grams.length; i++) {
+            long c0 = Character.toLowerCase(text.charAt(i));
+            long c1 = Character.toLowerCase(text.charAt(i + 1));
+            long c2 = Character.toLowerCase(text.charAt(i + 2));
+            grams[i] = (c0 << 32) | (c1 << 16) | c2;
+        }
+        Arrays.sort(grams);
+        return grams;
+    }
+
+    private static double sortedTrigramDice(long[] left, long[] right) {
+        if (left.length == 0 || right.length == 0) {
+            return 0.0;
+        }
+        int i = 0;
+        int j = 0;
+        int common = 0;
+        while (i < left.length && j < right.length) {
+            if (left[i] == right[j]) {
+                common++;
+                i++;
+                j++;
+            } else if (left[i] < right[j]) {
+                i++;
+            } else {
+                j++;
+            }
+        }
+        return (2.0 * common) / (left.length + right.length);
+    }
+
+    /** 对比最接近片段与传入 old_string，对齐首行后指出首次字符级不一致的精确行列与局部片段。 */
+    private static String firstMismatchHint(List<String> sourceLines, int bestLine, List<String> searchLines,
+        Anchor firstAnchor, String[] strippedCache, String[] lowerCache, long[][] trigramCache) {
         int startOffset = 0;
-        while (startOffset < searchLines.length && searchLines[startOffset].isBlank()) {
+        while (startOffset < searchLines.size() && searchLines.get(startOffset).isBlank()) {
             startOffset++;
         }
-        int limit = Math.min(searchLines.length - startOffset, sourceLines.length - bestLine);
+        int alignedStart = bestLine;
+        double bestAlign = -1.0;
+        int alignLo = Math.max(0, bestLine - 1);
+        int alignHi = Math.min(sourceLines.size(), bestLine + 3);
+        for (int pos = alignLo; pos < alignHi; pos++) {
+            String candidate = strippedAt(sourceLines, strippedCache, pos);
+            double sim =
+                candidate.isEmpty() ? 0.0 : lineSimilarity(candidate, lowerCache, trigramCache, pos, firstAnchor);
+            if (sim > bestAlign || (sim == bestAlign && pos == bestLine)) {
+                bestAlign = sim;
+                alignedStart = pos;
+            }
+        }
+        int limit = Math.min(searchLines.size() - startOffset, sourceLines.size() - alignedStart);
         for (int k = 0; k < limit; k++) {
-            String actual = sourceLines[bestLine + k];
-            String expected = searchLines[startOffset + k];
+            String actual = sourceLines.get(alignedStart + k);
+            String expected = searchLines.get(startOffset + k);
             if (!actual.equals(expected)) {
                 int col = commonPrefix(actual, expected);
-                return "首次不一致：第 " + (bestLine + k + 1) + " 行第 " + (col + 1) + " 列\n  文件：" + snippetAround(actual, col)
-                    + "\n  传入：" + snippetAround(expected, col);
+                return "首次不一致：第 " + (alignedStart + k + 1) + " 行第 " + (col + 1) + " 列\n  文件："
+                    + snippetAround(actual, col) + "\n  传入：" + snippetAround(expected, col);
             }
         }
         return "";
@@ -509,20 +889,6 @@ final class ExactEditBatch {
         String prefix = start > 0 ? "…" : "";
         String suffix = end < line.length() ? "…" : "";
         return prefix + line.substring(start, end) + suffix;
-    }
-
-    private static int lineSimilarity(String candidate, String needle) {
-        if (needle.isEmpty() || candidate.isEmpty()) {
-            return 0;
-        }
-        if (candidate.equals(needle)) {
-            return 16 + needle.length() * 2;
-        }
-        int score = commonPrefix(candidate, needle);
-        if (candidate.contains(needle) || needle.contains(candidate)) {
-            score += Math.min(candidate.length(), needle.length());
-        }
-        return score;
     }
 
     static String formatLineNumbers(List<Integer> oneBasedLines) {

@@ -437,4 +437,98 @@ class ApplyPatchToolTest {
         assertTrue(afterWrites.containsAll(List.of("gone.txt", "old.txt", "moved.txt")), afterWrites.toString());
         assertEquals(2, writeEvents[0]);
     }
+
+    @Test
+    void ambiguousHunkIncludesDistinguishingContextAndRelativeIndentReindentsAddedLines() throws IOException {
+        write("src/Flow.java", """
+            class Flow {
+                void alpha() {
+                    if (ready) {
+                        runStep();
+                    }
+                }
+                void beta() {
+                    int marker = 1;
+                    runStep();
+                }
+            }
+            """);
+
+        // 多处命中须附带前后 1 行区分上下文
+        ToolResult dup = apply("""
+            *** Begin Patch
+            *** Update File: src/Flow.java
+            -runStep();
+            +runFast();
+            *** End Patch
+            """);
+        assertTrue(dup.text().contains("匹配到多处") && dup.text().contains("4、9"), dup.text());
+        assertTrue(dup.text().contains("if (ready)") && dup.text().contains("int marker = 1;"), dup.text());
+
+        // 整体缩进少 4 格仍能唯一命中并自动按原文件缩进对齐新增行
+        ToolResult reindented = apply("""
+            *** Begin Patch
+            *** Update File: src/Flow.java
+                 if (ready) {
+            -        runStep();
+            +        prepare();
+            +        runStep();
+                 }
+            *** End Patch
+            """);
+        assertTrue(reindented.text().startsWith("已应用补丁"), reindented.text());
+        String updated = Files.readString(workspace.resolve("src/Flow.java"));
+        assertTrue(updated.contains("        if (ready) {\n            prepare();\n            runStep();\n        }"),
+            updated);
+    }
+
+    @Test
+    void reportsEarlierLineOrderHintRejectsPythonStripMismatchAndAvoidsHallucinatedExcerpt() throws IOException {
+        write("src/Order.java", """
+            class Order {
+                void first() {
+                    int a = 1;
+                }
+                void second() {
+                    int b = 2;
+                }
+            }
+            """);
+
+        // @@ 锚点落在目标行之后：明确提示目标其实在前面第 3 行
+        ToolResult wrongOrder = apply("""
+            *** Begin Patch
+            *** Update File: src/Order.java
+            @@ void second()
+            -        int a = 1;
+            +        int a = 9;
+            *** End Patch
+            """);
+        assertTrue(wrongOrder.text().contains("位于当前 @@ 或上一 hunk 起点之前"), wrongOrder.text());
+        assertTrue(wrongOrder.text().contains("第 3 行"), wrongOrder.text());
+
+        // 完全不存在的内容低于相似度阈值，不胡乱回显第 1 行
+        ToolResult unrelated = apply("""
+            *** Begin Patch
+            *** Update File: src/Order.java
+            -nonexistentQuantumSignature(x, y, z)
+            +nope
+            *** End Patch
+            """);
+        assertTrue(unrelated.text().contains("未找到高相似度片段"), unrelated.text());
+        assertFalse(unrelated.text().contains("1: class Order"), unrelated.text());
+
+        // Python 缩进敏感文件禁用粗暴 strip 档位（相对缩进不一致时拒绝误匹配）
+        write("app.py", "def run():\n    if ok:\n        return 1\n    return 2\n");
+        ToolResult badPythonIndent = apply("""
+            *** Begin Patch
+            *** Update File: app.py
+             if ok:
+            -return 1
+            +return 9
+            *** End Patch
+            """);
+        assertTrue(badPythonIndent.text().startsWith("ERROR:"), badPythonIndent.text());
+        assertTrue(Files.readString(workspace.resolve("app.py")).contains("        return 1"));
+    }
 }
