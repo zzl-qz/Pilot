@@ -88,10 +88,35 @@ html[data-theme] .inspector-rail .tab-count {
   font-variant-numeric: tabular-nums;
 }
 
-#panel-preview #preview-refresh.pilot-btn {
+html[data-theme] #panel-preview .panel-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: 6px var(--space-2);
+}
+
+html[data-theme] #panel-preview .panel-toolbar input.preview-path {
+  flex: 1 1 72px;
+  min-width: 72px;
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding: 0 7px;
+  font-size: var(--text-sm);
+}
+
+html[data-theme] #panel-preview .panel-toolbar .pilot-btn {
+  flex: none;
   min-height: var(--control-xs);
   height: var(--control-xs);
-  padding-inline: var(--space-2);
+  padding-inline: 7px;
+  font-size: var(--text-xs);
+}
+
+html[data-theme] #panel-preview .panel-toolbar .preview-more-menu {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
 }
 
 #panel-preview .preview-meta-tag.pilot-status-pill {
@@ -263,16 +288,63 @@ html[data-theme] #panel-capabilities .cap-tag.pilot-status-pill {
   color: var(--pill-ink);
 }
 
-#panel-changes .change-row.pilot-btn > span,
-#panel-changes .change-row.pilot-btn > span > span,
-#panel-changes .change-untracked-toggle.pilot-btn > span,
-#panel-changes .change-untracked-toggle.pilot-btn > span > span {
+#panel-changes .change-row.pilot-btn > span:not([role="status"]),
+#panel-changes .change-untracked-toggle.pilot-btn > span:not([role="status"]) {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+#panel-changes .change-row.pilot-btn > span:not([role="status"]) > span,
+#panel-changes .change-untracked-toggle.pilot-btn > span:not([role="status"]) > span {
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
   min-width: 0;
-  overflow: visible;
+  overflow: hidden;
+}
+
+#panel-changes #change-files .change-status {
+  flex: none;
+  width: 18px;
+}
+
+#panel-changes #change-files .change-row-main {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  flex: 1 1 0;
+  min-width: 0;
+  gap: 1px;
+  overflow: hidden;
+}
+
+#panel-changes #change-files .change-row-name,
+#panel-changes #change-files .change-row-dir {
+  display: block;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#panel-changes #change-files .change-row-stat {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  width: auto;
+  gap: 4px;
+  margin-inline-start: auto;
+  white-space: nowrap;
+}
+
+#panel-changes:not(:has(.change-view)) #change-files {
+  max-height: 62%;
+  padding-bottom: var(--space-2);
 }
 
 #panel-changes .change-row.pilot-btn.is-active {
@@ -465,17 +537,25 @@ html[data-theme] #panel-capabilities .cap-tag.pilot-status-pill {
   color: var(--ink-primary);
 }
 
-#panel-browser .browser-stage-control-overlay {
-  background: var(--surface-tooltip);
-  color: var(--ink-tooltip);
-  border: 1px solid var(--border-tooltip);
-  box-shadow: var(--shadow-pop);
+#panel-browser .browser-bar {
+  flex-wrap: nowrap;
+  gap: var(--space-1);
+  padding: 6px var(--space-2);
 }
 
-#panel-browser .browser-desktop-control-banner {
+#panel-browser .browser-address {
+  flex: 1 1 0;
+  min-width: 0;
+  margin: 0;
+}
+
+#panel-browser .browser-tools-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 5px var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-subtle);
-  color: var(--ink-primary);
-  border-bottom: 1px solid var(--border-default);
 }
 
 #panel-browser .browser-control-dot {

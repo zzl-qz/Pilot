@@ -152,7 +152,9 @@ dialog#review-action-dialog.pilot-dialog {
   outline-offset: 2px;
 }
 
-:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(.astryx-text-input, .astryx-text-area) :is(input, textarea):focus-visible {
+:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(.astryx-text-input, .astryx-text-area) :is(input, textarea):focus-visible,
+:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame > .pilot-dialog-content:focus,
+:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame > .pilot-dialog-content:focus-visible {
   outline: none;
 }
 
@@ -222,10 +224,42 @@ dialog#review-action-dialog.pilot-dialog {
   margin: var(--space-3) 0;
 }
 
-dialog#palette.pilot-command-palette[open] {
+dialog#palette.pilot-command-palette.modal[open] {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+  margin: auto;
+  background: var(--surface-popover);
   border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  overflow: hidden;
+}
+
+dialog#palette.pilot-command-palette.modal[open] > div {
+  width: 100%;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+html[data-theme] dialog#palette.pilot-command-palette #palette-input,
+html[data-theme] dialog#palette.pilot-command-palette #palette-input:focus,
+html[data-theme] dialog#palette.pilot-command-palette #palette-input:focus-visible {
+  border: 0;
+  outline: none;
+  outline-offset: 0;
+  box-shadow: none;
+  background: transparent;
+}
+
+dialog#palette.pilot-command-palette :has(> #palette-input) {
+  transition: box-shadow var(--motion-fast) var(--motion-ease);
+}
+
+dialog#palette.pilot-command-palette :has(> #palette-input:focus) {
+  box-shadow: inset 0 -1px 0 var(--accent-border);
 }
 
 dialog#palette.pilot-command-palette .pilot-palette-row {

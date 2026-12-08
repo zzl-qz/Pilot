@@ -18,6 +18,11 @@ test('常见工具显示中文名，不直接甩协议名', () => {
   assert.equal(toolLabel('run_command'), '命令');
   assert.equal(toolLabel('mcp_tools'), 'MCP 工具');
   assert.equal(toolLabel('mcp_call'), 'MCP 调用');
+  assert.equal(toolLabel('rg_search'), '搜索');
+  assert.equal(toolLabel('grep'), '搜索');
+  assert.equal(toolLabel('find_files'), '找文件');
+  assert.equal(toolLabel('write_file'), '写入');
+  assert.equal(toolLabel('bash'), '命令');
 });
 
 test('command_status 参数收成人话，不露 waitSeconds 原文', () => {
@@ -135,6 +140,14 @@ test('parseToolDisplay 解析文件行号、编辑增减行数与命令非零退
   });
   assert.equal(search.kind, 'search');
   assert.equal(search.primary, 'PreFlightLocator');
+
+  const rg = parseToolDisplay({
+    name: 'rg_search',
+    args: 'pattern=pilot-status-pill',
+    body: '共匹配 6 处'
+  });
+  assert.equal(rg.kind, 'search');
+  assert.equal(rg.primary, 'pilot-status-pill');
 
   const okCmd = parseToolDisplay({
     name: 'run_command',

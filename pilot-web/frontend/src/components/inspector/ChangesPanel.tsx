@@ -379,7 +379,7 @@ export function ChangesPanel() {
           )
           : (!empty && (
             <div className="panel-empty change-empty">
-              <EmptyState borderless title="选择文件查看差异" description="点击左侧改动文件可查看逐行差异与批注。" />
+              <EmptyState borderless title="选择文件查看差异" description="选择改动文件可查看逐行差异与批注。" />
             </div>
           ))}
       </ChangeFilesSection>

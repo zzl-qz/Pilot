@@ -112,6 +112,7 @@ html[data-theme="light"] {
   --accent-primary: #005fcc;
   --accent-ink: #ffffff;
   --accent-surface: color-mix(in srgb, var(--accent-primary) 9%, transparent);
+  --accent-surface-solid: color-mix(in srgb, var(--accent-primary) 8%, var(--surface-canvas));
   --accent-border: color-mix(in srgb, var(--accent-primary) 30%, transparent);
 
   /* Restrained Semantic Status Pairs (tinted surface + >= 4.5:1 foreground) */
@@ -128,8 +129,12 @@ html[data-theme="light"] {
   --status-danger-border: rgba(189, 35, 42, 0.24);
 
   --status-info-ink: var(--accent-primary);
-  --status-info-bg: var(--accent-surface);
+  --status-info-bg: var(--accent-surface-solid);
   --status-info-border: var(--accent-border);
+
+  /* Word-level diff highlights (opaque canvas mix; paired with --ink-primary for >= 10:1 contrast) */
+  --diff-word-add-bg: color-mix(in srgb, var(--status-ok-ink) 16%, var(--surface-canvas));
+  --diff-word-del-bg: color-mix(in srgb, var(--status-danger-ink) 16%, var(--surface-canvas));
 
   --status-violet-ink: #6941c6;
 
@@ -199,6 +204,7 @@ html[data-theme="dark"] {
   --accent-primary: #5caeff;
   --accent-ink: #0e0e10;
   --accent-surface: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  --accent-surface-solid: color-mix(in srgb, var(--accent-primary) 14%, var(--surface-canvas));
   --accent-border: color-mix(in srgb, var(--accent-primary) 36%, transparent);
 
   /* Restrained Semantic Status Pairs (tinted surface + >= 4.5:1 foreground) */
@@ -215,8 +221,12 @@ html[data-theme="dark"] {
   --status-danger-border: rgba(255, 116, 108, 0.28);
 
   --status-info-ink: var(--accent-primary);
-  --status-info-bg: var(--accent-surface);
+  --status-info-bg: var(--accent-surface-solid);
   --status-info-border: var(--accent-border);
+
+  /* Diff Word Highlights (opaque canvas-mixed tints paired with --ink-primary >= 10:1) */
+  --diff-word-add-bg: color-mix(in srgb, var(--status-ok-ink) 22%, var(--surface-canvas));
+  --diff-word-del-bg: color-mix(in srgb, var(--status-danger-ink) 22%, var(--surface-canvas));
 
   --status-violet-ink: #b794ff;
 

@@ -5,7 +5,7 @@ import './dialog-header.css';
 export function DialogCloseButton({ onClose, label = '关闭弹窗', disabled }: { onClose?: () => void; label?: string; disabled?: boolean }) {
   return <IconActionButton
     variant="ghost"
-    size="md"
+    size="sm"
     className="dialog-close"
     label={label}
     title={`${label}（Esc）`}

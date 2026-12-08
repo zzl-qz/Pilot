@@ -200,15 +200,18 @@ async function run(page,name) {
   await page.waitForFunction(()=>document.querySelector('.thread-nav-tick:last-child').getAttribute('aria-current')==='location');
   const tick=await page.locator('.thread-nav-tick').last().boundingBox(), track=await page.locator('.thread-nav-track').boundingBox();
   assert.ok(tick.y>=track.y-1&&tick.y+tick.height<=track.y+track.height+1);
-  for(const width of [1440,768,390]) {
+  for(const width of [1440,768]) {
     await page.setViewportSize({width,height:900});await page.reload();await page.locator('.thread-nav-menu').waitFor();
     await page.getByRole('button',{name:'打开对话导航和书签'}).click();await page.screenshot({path:join(output,`${name}-${width}-list.png`),timeout:20000,animations:'disabled'});
     assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
     const box=await page.locator('.thread-nav-panel').boundingBox();assert.ok(box.x>=0&&box.x+box.width<=width&&box.y>=0&&box.y+box.height<=900);
     await page.keyboard.press('Escape');
   }
+  // 窄屏移动端隐藏左缘悬浮导航按钮避免遮挡正文（移动端书签与搜索由顶栏抽屉入口承接）
+  await page.setViewportSize({width:390,height:900});await page.reload();
+  assert.equal(await page.locator('.thread-navigator').isVisible(),false);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
   await page.evaluate(()=>store.getState().setTheme('light'));
-  await page.getByRole('button',{name:'打开对话导航和书签'}).click();
   await page.screenshot({path:join(output,`${name}-390-light.png`),timeout:20000,animations:'disabled'});
   await checkShell(page,name,output);
   assert.deepEqual(errors,[]);console.log(name+': PASS preview/jump/bookmarks/persistence/history/streaming/keyboard/errors/session/responsive');

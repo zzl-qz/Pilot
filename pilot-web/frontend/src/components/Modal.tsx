@@ -39,10 +39,11 @@ export function Modal({ id, title, onClose, children, wide, width, footer, dismi
   useEffect(() => {
     const node = dialog.current;
     if (!node) return;
-    const target = initialFocus ?? (wide ? '.dialog-close' : 'input:not([disabled]):not([type=radio]):not([type=checkbox]), textarea:not([disabled])');
+    const target = initialFocus ?? (wide ? '.pilot-dialog-content' : 'input:not([disabled]):not([type=radio]):not([type=checkbox]), textarea:not([disabled])');
     const frame = requestAnimationFrame(() => {
       if (node.contains(document.activeElement) && document.activeElement !== node.querySelector('.dialog-close')) return;
-      node.querySelector<HTMLElement>(target)?.focus({ preventScroll: true });
+      const focusTarget = node.querySelector<HTMLElement>(target) ?? node.querySelector<HTMLElement>('.pilot-dialog-content');
+      focusTarget?.focus({ preventScroll: true });
     });
     return () => cancelAnimationFrame(frame);
   }, [initialFocus, wide]);
@@ -54,7 +55,7 @@ export function Modal({ id, title, onClose, children, wide, width, footer, dismi
       <h1 id={titleId}>{title}</h1>
       <DialogCloseButton onClose={() => close.current?.()} disabled={!dismissible} />
     </header>
-    <div className={wide ? 'pilot-dialog-content is-wide' : 'pilot-dialog-content'}>{children}</div>
+    <div className={wide ? 'pilot-dialog-content is-wide' : 'pilot-dialog-content'} tabIndex={-1}>{children}</div>
     {footer && <footer className="pilot-dialog-footer">{footer}</footer>}
   </div>;
 

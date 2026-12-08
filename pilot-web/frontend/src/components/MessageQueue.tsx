@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { QueueEntry } from '../types/runtime.js';
 import type { QueueEditTarget } from '../types/store.js';
 import { useStore } from '../store.js';
@@ -6,7 +6,9 @@ import { splitAttachmentMarkers, joinAttachmentMarkers } from '../lib/attachment
 import { locateQueueTarget, queueEntryBadges, queueEntryKey, queueHeader } from '../lib/queue.js';
 import { shouldReorderQueueOnArrow } from '../lib/interaction.js';
 import { Icon } from './Icon.jsx';
-import { ActionButton, IconActionButton, StatusPill } from './ui/index.js';
+import { ActionButton } from './ui/ActionButton.js';
+import { IconActionButton } from './ui/IconActionButton.js';
+import { StatusPill } from './ui/StatusPill.js';
 import './composer/composer.css';
 
 /** 排队消息紧贴输入框，所有操作跟随消息本身。 */
@@ -16,11 +18,41 @@ export function MessageQueue() {
   const collapsed = useStore((state) => state.ui.queueCollapsed);
   const queueHeld = useStore((state) => state.queueHeld);
   const queueWaitingReason = useStore((state) => state.queueWaitingReason);
+  const hasBlockingDock = useStore((state) => (
+    Object.keys(state.pendingApprovals || {}).length > 0
+    || Object.keys(state.pendingQuestions || {}).length > 0
+  ));
+  const [manualExpanded, setManualExpanded] = useState<boolean | null>(null);
+  useEffect(() => {
+    if (!hasBlockingDock) setManualExpanded(null);
+  }, [hasBlockingDock]);
+
   const header = queueHeader({ count: entries.length, held: queueHeld, waitingReason: queueWaitingReason });
   // 队列被取空时编辑区还要留着，否则用户没保存的文字会一起消失
   if (!header && !queueEdit) return null;
+
+  // 当审批卡或提问卡处于激活态且用户未主动展开队列时，默认以紧凑摘要条展示，避免多 Dock 共存被 460px 上限切出残影
+  const effectiveCollapsed = queueEdit
+    ? false
+    : hasBlockingDock
+      ? (manualExpanded !== null ? !manualExpanded : true)
+      : collapsed;
+
+  const toggleCollapse = () => {
+    const nextCollapsed = !effectiveCollapsed;
+    if (hasBlockingDock) setManualExpanded(!nextCollapsed);
+    useStore.getState().setUi({ queueCollapsed: nextCollapsed });
+  };
+
   return (
-    <QueueList entries={entries} queueEdit={queueEdit} collapsed={collapsed} header={header} held={queueHeld} />
+    <QueueList
+      entries={entries}
+      queueEdit={queueEdit}
+      collapsed={effectiveCollapsed}
+      onToggleCollapse={toggleCollapse}
+      header={header}
+      held={queueHeld}
+    />
   );
 }
 
@@ -28,18 +60,21 @@ function QueueList({
   entries,
   queueEdit,
   collapsed,
+  onToggleCollapse,
   header,
   held
 }: {
   entries: QueueEntry[];
   queueEdit: QueueEditTarget | null;
   collapsed: boolean;
+  onToggleCollapse: () => void;
   header: ReturnType<typeof queueHeader>;
   held: boolean;
 }) {
   const holding = useStore((state) => state.queueHolding);
   const [dragFrom, setDragFrom] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState<number | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
   const headRef = useRef<HTMLButtonElement>(null);
   const closeEditor = () => {
     useStore.getState().setUi({ queueEdit: null });
@@ -48,7 +83,7 @@ function QueueList({
   const editAt = locateQueueTarget(entries, queueEdit);
   const orphan = Boolean(queueEdit) && editAt < 0;
   return (
-    <div id="message-queue" className={`message-queue${held ? ' is-held' : ''}${collapsed ? ' is-collapsed' : ''}`}>
+    <div ref={rootRef} id="message-queue" className={`message-queue${held ? ' is-held' : ''}${collapsed ? ' is-collapsed' : ''}`}>
       {header && (
         <div className="queue-head-row">
           <ActionButton
@@ -59,7 +94,13 @@ function QueueList({
             className="queue-head"
             label={`${header.title} · ${header.meta} · ${collapsed ? '展开' : '收起'}`}
             aria-expanded={!collapsed}
-            onClick={() => useStore.getState().setUi({ queueCollapsed: !collapsed })}
+            onClick={() => {
+              const expanding = collapsed;
+              onToggleCollapse();
+              if (expanding) {
+                requestAnimationFrame(() => rootRef.current?.scrollIntoView({ block: 'nearest' }));
+              }
+            }}
           >
             <span className={`queue-status-dot${held ? ' is-held' : ''}`} aria-hidden="true" />
             <span className="queue-title">{header.title}</span>

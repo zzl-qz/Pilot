@@ -181,9 +181,11 @@ html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flo
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-image {
-  width: var(--space-12);
-  height: var(--space-12);
+  align-self: center;
+  width: var(--space-11);
+  height: var(--space-11);
   padding: 0;
+  box-sizing: border-box;
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-image .chip-thumb {
@@ -199,11 +201,13 @@ html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flo
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-file {
   display: inline-flex;
   align-items: center;
+  align-self: center;
   gap: var(--space-2);
   width: auto;
   max-width: 224px;
-  height: var(--space-10);
+  height: var(--space-8);
   padding: var(--space-1) var(--space-2);
+  box-sizing: border-box;
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-file .chip-name {
@@ -1582,7 +1586,7 @@ html[data-theme] .message-queue.message-queue .queue-actions .pilot-btn:hover:no
 }
 
 html[data-theme] .message-queue.message-queue .queue-actions .queue-steer-action {
-  background: var(--accent-surface);
+  background: var(--accent-surface-solid);
   color: var(--accent-primary);
   font-weight: 500;
 }

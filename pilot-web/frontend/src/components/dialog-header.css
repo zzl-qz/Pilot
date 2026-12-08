@@ -8,8 +8,8 @@
   place-items: center;
   flex: none;
   align-self: flex-start;
-  width: var(--control-lg);
-  height: var(--control-lg);
+  width: var(--control-sm);
+  height: var(--control-sm);
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -22,8 +22,8 @@
 }
 
 .dialog-close .ui-icon {
-  width: 18px;
-  height: 18px;
+  width: 15px;
+  height: 15px;
 }
 
 .dialog-close:hover {
@@ -33,10 +33,10 @@
 
 .dialog-close:focus-visible {
   outline: 2px solid var(--border-focus);
-  outline-offset: 2px;
+  outline-offset: 0;
 }
 
-@media (max-width: 560px) {
+@media (max-width: 640px), (pointer: coarse) {
   .dialog-close {
     width: var(--control-touch);
     height: var(--control-touch);

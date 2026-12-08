@@ -197,11 +197,16 @@
 .thread-nav-error p { margin: 0; overflow-wrap: anywhere; color: var(--status-danger-ink); font-size: var(--text-sm); }
 .is-navigation-target :is(.bubble, .msg-peek) { outline: 1px solid var(--accent-border); outline-offset: 3px; }
 
-@media (max-width: 640px), (pointer: coarse) {
+@media (pointer: coarse) {
   .thread-navigator { width: var(--control-touch); inset-inline-start: 2px; top: 6px; transform: none; max-height: none; }
   .thread-navigator .thread-nav-menu { width: var(--control-touch); min-height: var(--control-touch); }
   .thread-nav-track { display: none; }
   .thread-nav-panel { top: var(--space-12); inset-inline-start: var(--space-2); transform: none; width: min(350px, calc(100vw - 24px)); max-height: min(520px, 60dvh); }
   .thread-nav-panel button { min-height: var(--control-touch); }
   .thread-nav-panel :is(header, .thread-nav-item) > button:last-child { min-width: var(--control-touch); }
+}
+
+/* 窄屏移动端隐藏左缘悬浮导航入口，避免遮挡正文；书签与搜索统一由移动端顶栏抽屉提供。 */
+@media (max-width: 640px) {
+  .thread-navigator { display: none; }
 }

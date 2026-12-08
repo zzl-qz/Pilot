@@ -3,7 +3,6 @@ import type { BrowserRecent } from '../../../types/desktop.js';
 import { useStore } from '../../../store.js';
 import { formatScreenshotFeedback } from '../../../lib/browser-mirror.js';
 import { restoreFocus } from '../../../lib/interaction.js';
-import { ActionButton } from '../../ui/ActionButton.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
 
 export const ACTION_TEXT: Record<string, string> = {
@@ -376,36 +375,6 @@ export function BrowserConsoleDrawer({
         />
       </div>
       <pre className="browser-console-body">{text}</pre>
-    </div>
-  );
-}
-
-export function BrowserControlNotice(props: {
-  className: string;
-  textClassName: string;
-  label: string;
-  status?: string;
-  lane?: string;
-  role?: string;
-  stopPropagation?: boolean;
-}) {
-  const { className, textClassName, label, status, lane, role, stopPropagation = false } = props;
-  return (
-    <div
-      className={className}
-      role={role}
-      onClick={stopPropagation ? (event) => event.stopPropagation() : undefined}
-    >
-      <span className="browser-control-dot" aria-hidden="true" />
-      <span className={textClassName}>{label}{status ? ` · ${status}` : ''}</span>
-      <ActionButton
-        variant="danger"
-        size="xs"
-        className="browser-stop-btn"
-        onClick={() => void useStore.getState().stopBrowserControl(lane || undefined)}
-      >
-        停止控制 (Stop)
-      </ActionButton>
     </div>
   );
 }

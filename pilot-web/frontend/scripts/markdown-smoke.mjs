@@ -36,6 +36,8 @@ async function run(page, name, url) {
   assert.equal(await page.locator('input[type=checkbox]').isDisabled(), true);
   assert.equal(await page.locator('tbody td').last().innerText(), '12');
   assert.equal(await page.locator('.md-callout-label').innerText(), '说明');
+  await page.evaluate(() => render('| 项 | 公式 | 结果 |\n| --- | --- | --- |\n| 暗色纯中性 | `\\|B - R\\| <= 4` | 通过 |'));
+  assert.deepEqual(await page.locator('tbody td').allInnerTexts(), ['暗色纯中性', '|B - R| <= 4', '通过']);
   await page.evaluate(() => render('[源文件](/workspace/pilot/src/a.ts:12) [外部](https://example.invalid/) [拒绝](javascript:alert(1))'));
   await page.locator('.file-ref').click();
   assert.deepEqual(await page.evaluate(() => opens), [{ path: 'src/a.ts', line: 12 }]);

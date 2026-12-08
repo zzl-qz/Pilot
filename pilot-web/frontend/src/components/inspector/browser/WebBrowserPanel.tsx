@@ -10,7 +10,6 @@ import {
   AgentTargetOverlay,
   BrowserAddressForm,
   BrowserConsoleDrawer,
-  BrowserControlNotice,
   BrowserNavBar,
   cleanLaunchNote,
   insertBrowserElementQuote
@@ -228,6 +227,8 @@ export function WebBrowserPanel() {
                   onEditingChange={setEditing}
                   onSubmit={submitAddress}
                 />
+              </div>
+              <div className="browser-tools-row">
                 <ActionButton
                   variant={pickMode ? 'primary' : 'secondary'}
                   size="xs"
@@ -310,16 +311,6 @@ export function WebBrowserPanel() {
                     {externalUrl && <a className="btn" href={externalUrl} target="_blank" rel="noreferrer">在系统浏览器新标签页打开</a>}
                   </div>
                 )}
-              {mirror.agentControlled && (
-                <BrowserControlNotice
-                  className="browser-stage-control-overlay"
-                  textClassName="browser-stage-control-text"
-                  label="Pilot 正在控制"
-                  status={mirror.controlStatus}
-                  lane={activeLane}
-                  stopPropagation
-                />
-              )}
             </div>
             {consoleOpen && (
               <BrowserConsoleDrawer

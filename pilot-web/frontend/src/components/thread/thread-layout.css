@@ -80,9 +80,10 @@ html[data-theme] .conversation-thread > .thread-bottom-dock {
   display: flex;
   align-items: center;
   justify-content: center;
+  gap: var(--space-2);
   height: var(--space-10);
   min-height: var(--space-10);
-  padding-inline: max(48px, var(--conversation-gutter)) var(--conversation-gutter);
+  padding-inline: var(--conversation-gutter);
   padding-block: var(--space-1);
   pointer-events: none;
 }
@@ -98,6 +99,7 @@ html[data-theme] .conversation-thread > .thread-bottom-dock::before {
 }
 html[data-theme] .conversation-thread > .thread-bottom-dock.is-visible { pointer-events: auto; }
 html[data-theme] .conversation-thread .conversation-latest {
+  flex: none;
   width: var(--conversation-control);
   min-width: var(--conversation-control);
   height: var(--conversation-control);
@@ -111,8 +113,8 @@ html[data-theme] .conversation-thread .conversation-latest {
 html[data-theme] .conversation-thread .conversation-latest:hover { background: var(--surface-subtle); border-color: var(--border-strong); }
 html[data-theme] .conversation-thread .conversation-return-latest { border-radius: var(--radius-pill); box-shadow: var(--shadow-composer); }
 .thread-bottom-dock .latest-hint {
-  position: absolute;
-  left: calc(50% + 26px);
+  flex: 0 1 auto;
+  min-width: 0;
   padding: 2px var(--space-2);
   border-radius: var(--radius-pill);
   border: 1px solid var(--border-default);
@@ -121,6 +123,8 @@ html[data-theme] .conversation-thread .conversation-return-latest { border-radiu
   font-size: var(--text-xs);
   font-weight: 500;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   pointer-events: none;
   box-shadow: var(--shadow-composer);
 }
@@ -272,6 +276,9 @@ html[data-theme] .conversation-thread .message-action.pilot-icon-btn.is-done { c
 .attachment-preview-content > p { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-4); }
 .attachment-preview-content > [role="alert"] { color: var(--status-danger-ink); }
 
+@media (max-width: 640px) {
+  html[data-theme] .conversation-thread > .thread { padding-inline: var(--conversation-gutter); }
+}
 @media (max-width: 600px), (pointer: coarse) {
   html[data-theme] .conversation-thread .thread-column { gap: var(--space-4); }
   html[data-theme] .conversation-thread > .thread-bottom-dock { height: var(--space-12); min-height: var(--space-12); }

@@ -259,3 +259,53 @@ test('每一种块类型都产出非零、不重叠的行区间', () => {
   assert.equal(records[0].start, 0);
   assert.equal(records[records.length - 1].end, text.split('\n').length);
 });
+
+test('GFM 表格按规范处理单元格内转义管道符 \\|、双反斜杠 \\\\| 与 Windows 路径', () => {
+  const tableMd = [
+    '| 检查项 | 规则 | 结果 |',
+    '| --- | --- | --- |',
+    '| 暗色纯中性 | `\\|B - R\\| <= 4` | 通过 |',
+    '| 混合转义 | a \\| b \\\\\\| c | C:\\Users\\pilot |',
+    '| 偶反斜杠分列 | left \\\\| right |',
+    '| 末尾转义管道 | end \\|',
+    '',
+    '紧随段落不应被吞进表格：\\|not-a-table\\|'
+  ].join('\n');
+
+  const records = markdownBlockRecords(tableMd.split('\n'));
+  assert.equal(records.length, 2, '表格与后续段落必须拆成 2 个块');
+  const tableEl = records[0].node;
+  assert.equal(tableEl.tag, 'div');
+  const tableNode = tableEl.children[0];
+  assert.equal(tableNode.tag, 'table');
+  const bodyRows = tableNode.children[1].children;
+  assert.equal(bodyRows.length, 4);
+
+  // 第 1 行：`\|B - R\| <= 4` 保留在单个单元格内且去掉转义反斜杠
+  const row0Cells = bodyRows[0].children.map((td) => td.textContent);
+  assert.deepEqual(row0Cells, ['暗色纯中性', '|B - R| <= 4', '通过']);
+
+  // 第 2 行：单个 \| 与三个 \\\| 不分列，Windows 路径反斜杠保持原样
+  const row1Cells = bodyRows[1].children.map((td) => td.textContent);
+  assert.deepEqual(row1Cells, ['混合转义', 'a | b \\\\| c', 'C:\\Users\\pilot']);
+
+  // 第 3 行：偶数个反斜杠后的 | 正常分列
+  const row2Cells = bodyRows[2].children.map((td) => td.textContent);
+  assert.deepEqual(row2Cells, ['偶反斜杠分列', 'left \\\\', 'right']);
+
+  // 第 4 行：行尾转义 \| 不应被当作尾随边框剥除
+  const row3Cells = bodyRows[3].children.map((td) => td.textContent);
+  assert.deepEqual(row3Cells, ['末尾转义管道', 'end |', '']);
+
+  // 流式逐字渲染同样满足严格结构不变量且零兜底重建
+  const { host, renderer } = rendererFor();
+  for (let i = 1; i <= tableMd.length; i += 3) {
+    const prefix = tableMd.slice(0, i);
+    renderer.update(prefix, { streaming: true });
+    assert.equal(renderer.repairs, 0);
+    assert.deepEqual(shape(host), freshShape(markdownBlockRecords, prefix, { streaming: true }));
+  }
+  renderer.update(tableMd, { streaming: false });
+  assert.equal(renderer.repairs, 0);
+  assert.deepEqual(shape(host), freshShape(markdownBlockRecords, tableMd, { streaming: false }));
+});

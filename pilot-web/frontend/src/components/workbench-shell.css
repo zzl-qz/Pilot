@@ -189,7 +189,7 @@ html[data-theme] body .app > .topbar .workbench-review .review-count-badge {
   padding: 0 5px;
   margin-left: 0;
   border-radius: var(--radius-full);
-  background: var(--accent-surface);
+  background: var(--accent-surface-solid);
   color: var(--accent-primary);
   font-family: var(--font-mono);
   font-size: var(--text-xs);
@@ -504,6 +504,8 @@ html[data-theme] body .app .bg-attention-summary {
 }
 
 .workbench-workspace-heading h2 { font-size: var(--text-xl); }
+html[data-theme] .workbench-workspace-heading h2:focus,
+html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; }
 .workbench-workspace-section h3 { font-size: var(--text-base); }
 .workbench-workspace-heading p,
 .workbench-workspace-section p {

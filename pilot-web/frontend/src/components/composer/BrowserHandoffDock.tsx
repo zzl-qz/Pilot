@@ -1,15 +1,17 @@
 import { useState } from 'react';
 import { useStore } from '../../store.js';
 import { HANDOFF_KIND_LABELS } from '../../lib/browser-mirror.js';
-import { ActionButton, StatusPill } from '../ui/index.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { StatusPill } from '../ui/StatusPill.js';
 
 export function BrowserControlDock() {
   const mirror = useStore((state) => state.ui.mirror);
+  const browserPanelActive = useStore((state) => state.ui.inspectorOpen && state.ui.inspectorTab === 'browser');
   const stopBrowserControl = useStore((state) => state.stopBrowserControl);
   const setUi = useStore((state) => state.setUi);
   const [stopping, setStopping] = useState(false);
 
-  if (!mirror.agentControlled || (mirror.handoffs && mirror.handoffs.length > 0)) return null;
+  if (browserPanelActive || !mirror.agentControlled || (mirror.handoffs && mirror.handoffs.length > 0)) return null;
 
   return (
     <section id="browser-control-dock" className="browser-control-dock" role="status" aria-label="浏览器正在被智能体控制">
@@ -47,13 +49,14 @@ export function BrowserControlDock() {
 
 export function BrowserHandoffDock() {
   const handoffs = useStore((state) => state.ui.mirror.handoffs);
+  const browserPanelActive = useStore((state) => state.ui.inspectorOpen && state.ui.inspectorTab === 'browser');
   const resumeHandoff = useStore((state) => state.resumeBrowserHandoff);
   const cancelHandoff = useStore((state) => state.cancelBrowserHandoff);
   const setUi = useStore((state) => state.setUi);
   const [notes, setNotes] = useState<Record<string, string>>({});
   const [busyId, setBusyId] = useState('');
 
-  if (!handoffs || !handoffs.length) return null;
+  if (browserPanelActive || !handoffs || !handoffs.length) return null;
 
   return (
     <section id="browser-handoff-dock" className="browser-handoff-dock" role="region" aria-label="浏览器接管请求">

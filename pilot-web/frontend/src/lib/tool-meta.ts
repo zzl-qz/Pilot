@@ -14,13 +14,20 @@ const TOOL_LABELS: Record<string, string> = {
   read_file: '读取',
   list_dir: '列目录',
   search_text: '搜索',
+  rg_search: '搜索',
+  grep: '搜索',
+  ripgrep: '搜索',
   edit_file: '编辑',
+  write_file: '写入',
   create_file: '新建',
   delete_file: '删除',
   move_file: '移动',
   glob_files: '找文件',
+  find_files: '找文件',
   apply_patch: '补丁',
   run_command: '命令',
+  bash: '命令',
+  shell: '命令',
   command_status: '查命令',
   command_logs: '读日志',
   command_input: '写输入',
@@ -265,7 +272,7 @@ function toolArgsText(name: string, args: unknown) {
     return match ? match[1].trim().replace(/^["']|["']$/g, '') : '';
   };
   const valueField = (key: string) => (obj && obj[key] != null ? String(obj[key]).trim() : extractSimpleArg(raw, key));
-  if (name === 'run_command') return valueField('command') || raw;
+  if (name === 'run_command' || name === 'bash' || name === 'shell') return valueField('command') || raw;
   if (name === 'command_status') {
     const id = shortId(field('taskId'));
     const wait = field('waitSeconds');
@@ -320,8 +327,9 @@ function toolArgsText(name: string, args: unknown) {
     return tags.length ? `${query} · ${tags.join(' · ')}` : query;
   }
   if (name === 'web_fetch') return (valueField('url') || raw).replace(/^https?:\/\//, '');
-  if (name === 'read_file' || name === 'edit_file' || name === 'create_file' || name === 'list_dir' || name === 'search_text' || name === 'glob_files') {
-    return valueField('path') || valueField('query') || raw;
+  if (name === 'read_file' || name === 'edit_file' || name === 'write_file' || name === 'create_file' || name === 'list_dir'
+    || name === 'search_text' || name === 'rg_search' || name === 'grep' || name === 'ripgrep' || name === 'glob_files' || name === 'find_files') {
+    return valueField('path') || valueField('pattern') || valueField('query') || raw;
   }
   return raw.replace(/^\{|\}$/g, '');
 }
@@ -352,11 +360,18 @@ const TOOL_ICONS: Record<string, string> = {
   read_file: 'R',
   list_dir: 'D',
   search_text: 'S',
+  rg_search: 'S',
+  grep: 'S',
+  ripgrep: 'S',
   edit_file: 'E',
+  write_file: 'E',
   create_file: '+',
   glob_files: 'G',
+  find_files: 'G',
   apply_patch: 'P',
   run_command: '$',
+  bash: '$',
+  shell: '$',
   command_status: '?',
   command_logs: 'L',
   command_input: 'I',
@@ -388,7 +403,7 @@ export interface ToolDisplay {
 }
 
 const FILE_TOOLS = new Set([
-  'read_file', 'edit_file', 'create_file', 'code_symbol', 'code_diagnostics'
+  'read_file', 'edit_file', 'write_file', 'create_file', 'code_symbol', 'code_diagnostics'
 ]);
 
 const EXT_KINDS: Record<string, ToolIconKind> = {
@@ -508,9 +523,10 @@ function parseExitCode(body: string): number | null {
 }
 
 function iconKindForTool(name: string): ToolIconKind {
-  if (name === 'run_command' || name === 'command_status' || name === 'command_logs' || name === 'command_input'
-    || name === 'stop_command') return 'terminal';
-  if (name === 'search_text' || name === 'glob_files') return 'search';
+  if (name === 'run_command' || name === 'bash' || name === 'shell'
+    || name === 'command_status' || name === 'command_logs' || name === 'command_input' || name === 'stop_command') return 'terminal';
+  if (name === 'search_text' || name === 'rg_search' || name === 'grep' || name === 'ripgrep'
+    || name === 'glob_files' || name === 'find_files') return 'search';
   if (name === 'list_dir') return 'folder';
   if (name === 'browser' || name === 'browser_agent' || name === 'web_search' || name === 'web_fetch') return 'browser';
   if (name === 'update_plan' || name === 'promote_goal') return 'plan';
@@ -568,9 +584,10 @@ export function parseToolDisplay(tool: { name: string; args: string; body?: stri
   }
 
   let primary = fullTarget;
-  if (tool.name === 'run_command') {
+  if (tool.name === 'run_command' || tool.name === 'bash' || tool.name === 'shell') {
     primary = extractSimpleArg(rawArgs, 'command') || fullTarget;
-  } else if (tool.name === 'search_text' || tool.name === 'glob_files') {
+  } else if (tool.name === 'search_text' || tool.name === 'rg_search' || tool.name === 'grep' || tool.name === 'ripgrep'
+    || tool.name === 'glob_files' || tool.name === 'find_files') {
     primary = extractSimpleArg(rawArgs, 'pattern') || extractSimpleArg(rawArgs, 'query') || fullTarget;
   } else if (tool.name === 'list_dir') {
     primary = extractSimpleArg(rawArgs, 'path') || fullTarget || '.';

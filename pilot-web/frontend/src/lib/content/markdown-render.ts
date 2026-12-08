@@ -741,20 +741,66 @@ function sourcePre(code: string, language: string) {
   return pre;
 }
 
+function hasUnescapedPipe(line: string): boolean {
+  let slashes = 0;
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i];
+    if (ch === '\\') {
+      slashes += 1;
+    } else {
+      if (ch === '|' && slashes % 2 === 0) return true;
+      slashes = 0;
+    }
+  }
+  return false;
+}
+
 function splitRow(line: string) {
   let value = line.trim();
   if (value.startsWith('|')) {
     value = value.slice(1);
   }
   if (value.endsWith('|')) {
-    value = value.slice(0, -1);
+    let slashes = 0;
+    for (let i = value.length - 2; i >= 0 && value[i] === '\\'; i -= 1) slashes += 1;
+    if (slashes % 2 === 0) value = value.slice(0, -1);
   }
-  return value.split('|').map((cell) => cell.trim());
+  const cells: string[] = [];
+  let current = '';
+  for (let i = 0; i < value.length; i += 1) {
+    const ch = value[i];
+    if (ch === '\\') {
+      let end = i;
+      while (end < value.length && value[end] === '\\') end += 1;
+      const count = end - i;
+      if (end < value.length && value[end] === '|') {
+        if (count % 2 === 1) {
+          current += `${'\\'.repeat(count - 1)}|`;
+          i = end;
+        } else {
+          current += '\\'.repeat(count);
+          i = end - 1;
+        }
+      } else {
+        current += value.slice(i, end);
+        i = end - 1;
+      }
+      continue;
+    }
+    if (ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  cells.push(current.trim());
+  return cells;
 }
 
 function isTableStart(lines: string[], index: number) {
   const header = lines[index];
-  if (!header || !header.includes('|')) {
+  if (!header || !hasUnescapedPipe(header)) {
     return false;
   }
   const divider = lines[index + 1];
@@ -795,7 +841,7 @@ function buildTable(lines: string[], start: number) {
 
   const tbody = document.createElement('tbody');
   let i = start + 2;
-  while (i < lines.length && lines[i].trim() && lines[i].includes('|')) {
+  while (i < lines.length && lines[i].trim() && hasUnescapedPipe(lines[i])) {
     if (i - start - 2 >= MAX_TABLE_ROWS) break;
     const cells = splitRow(lines[i]).slice(0, MAX_TABLE_COLUMNS);
     const row = document.createElement('tr');
@@ -810,8 +856,8 @@ function buildTable(lines: string[], start: number) {
     tbody.append(row);
     i++;
   }
-  const truncatedRows = i < lines.length && lines[i].trim() && lines[i].includes('|');
-  if (truncatedRows) while (i < lines.length && lines[i].trim() && lines[i].includes('|')) i++;
+  const truncatedRows = i < lines.length && lines[i].trim() && hasUnescapedPipe(lines[i]);
+  if (truncatedRows) while (i < lines.length && lines[i].trim() && hasUnescapedPipe(lines[i])) i++;
   table.append(tbody);
   const wrap = document.createElement('div');
   wrap.className = 'md-table-wrap';

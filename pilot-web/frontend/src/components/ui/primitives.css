@@ -184,25 +184,25 @@
 
 .pilot-status-pill[data-tone="ok"] {
   --pill-ink: var(--status-ok-ink);
-  --pill-bg: var(--status-ok-bg);
+  --pill-bg: color-mix(in srgb, var(--status-ok-ink) 10%, var(--surface-canvas));
   --pill-border: var(--status-ok-border);
 }
 
 .pilot-status-pill[data-tone="warn"] {
   --pill-ink: var(--status-warn-ink);
-  --pill-bg: var(--status-warn-bg);
+  --pill-bg: color-mix(in srgb, var(--status-warn-ink) 10%, var(--surface-canvas));
   --pill-border: var(--status-warn-border);
 }
 
 .pilot-status-pill[data-tone="danger"] {
   --pill-ink: var(--status-danger-ink);
-  --pill-bg: var(--status-danger-bg);
+  --pill-bg: color-mix(in srgb, var(--status-danger-ink) 10%, var(--surface-canvas));
   --pill-border: var(--status-danger-border);
 }
 
 .pilot-status-pill[data-tone="info"] {
   --pill-ink: var(--status-info-ink);
-  --pill-bg: var(--status-info-bg);
+  --pill-bg: var(--accent-surface-solid);
   --pill-border: var(--status-info-border);
 }
 

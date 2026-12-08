@@ -1,4 +1,5 @@
-import { ActionButton, IconActionButton } from '../ui/index.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { IconActionButton } from '../ui/IconActionButton.js';
 
 export function ThreadLoadingSkeleton() {
   return (
@@ -43,7 +44,6 @@ export function ThreadBottomButton({ visible, hasNewer = false, hint, onJump, on
         />
       ) : visible ? (
         <>
-          {hint && <span className="latest-hint" aria-hidden="true">{hint}</span>}
           <IconActionButton
             variant="secondary"
             size="md"
@@ -56,6 +56,7 @@ export function ThreadBottomButton({ visible, hasNewer = false, hint, onJump, on
               </svg>
             )}
           />
+          {hint && <span className="latest-hint" aria-hidden="true">{hint}</span>}
         </>
       ) : null}
     </div>

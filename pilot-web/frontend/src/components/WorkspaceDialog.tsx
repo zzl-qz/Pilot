@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Button } from '@astryxdesign/core/Button';
 import { Dialog } from '@astryxdesign/core/Dialog';
 import { TextInput } from '@astryxdesign/core/TextInput';
@@ -7,6 +7,7 @@ import { api } from '../api.js';
 import { errorInfo } from '../lib/errors.js';
 import { resolveFolders, samePath } from '../lib/project/sessions.js';
 import { useStore } from '../store.js';
+import { DialogCloseButton } from './DialogHeader.jsx';
 import { Icon } from './Icon.jsx';
 
 export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
@@ -27,6 +28,12 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
   const [verifyAfterHandoff, setVerifyAfterHandoff] = useState(false);
   const [inspectionError, setInspectionError] = useState('');
   const [pruning, setPruning] = useState(false);
+  const titleRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => titleRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(frame);
+  }, []);
 
   const refreshWorktrees = async (target: string, alive: () => boolean) => {
     try {
@@ -65,10 +72,10 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
       aria-labelledby="workbench-workspace-title" onKeyDown={event => event.stopPropagation()}>
       <header className="workbench-workspace-heading">
         <div>
-          <h2 id="workbench-workspace-title">工作区</h2>
+          <h2 ref={titleRef} id="workbench-workspace-title" tabIndex={-1}>工作区</h2>
           <p>为当前对话选择文件夹，或创建独立检出。</p>
         </div>
-        <Button label="关闭工作区" icon={<Icon name="close" />} isIconOnly variant="ghost" onClick={onClose} />
+        <DialogCloseButton label="关闭工作区" onClose={onClose} />
       </header>
       {folders.length > 0 && <div className="workbench-workspace-folders">
         {folders.map(folder => {

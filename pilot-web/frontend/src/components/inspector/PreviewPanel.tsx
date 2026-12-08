@@ -1,6 +1,7 @@
 import { statusLetter } from './diff-format.js';
 import type { ChangeFile } from '../../types/core.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { ApiError, api } from '../../api.js';
 import { useStore } from '../../store.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
@@ -9,11 +10,13 @@ import { detectCodeLanguage, tokenizeCodeLines } from '../../lib/code-highlight.
 import { sortChangeFiles, splitPath, statusKind } from '../../lib/changes.js';
 import { errorInfo } from '../../lib/errors.js';
 import { shortcut } from '../../lib/interaction.js';
+import { supportsAnchoredLayers } from '../../lib/theme.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { SandboxFrame } from '../SandboxFrame.jsx';
 import { StructuredDocumentView } from '../files/StructuredDocumentView.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
+import { IconActionButton } from '../ui/IconActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
@@ -44,6 +47,8 @@ export function PreviewPanel() {
   const [saveError, setSaveError] = useState('');
   const [conflict, setConflict] = useState(false);
   const [htmlView, setHtmlView] = useState<'preview' | 'source'>('preview');
+  const [moreOpen, setMoreOpen] = useState(false);
+  const anchored = supportsAnchoredLayers();
 
   const changed = useMemo(() => sortChangeFiles<ChangeFile>(Array.isArray(report?.files) ? report.files : []).slice(0, 12), [report]);
   const activePath = data?.path || path;
@@ -91,6 +96,16 @@ export function PreviewPanel() {
 
   const rawUrl = activePath && (sessionId || workspace) ? previewRawUrl(sessionId, workspace, activePath, false) : '';
   const downloadUrl = activePath && (sessionId || workspace) ? previewRawUrl(sessionId, workspace, activePath, true) : '';
+
+  const triggerDownload = () => {
+    if (!downloadUrl) return;
+    const anchor = document.createElement('a');
+    anchor.href = downloadUrl;
+    anchor.download = splitPath(activePath || '').name || 'download';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  };
 
   const copy = async () => {
     const textToCopy = editing ? draft : content;
@@ -287,13 +302,13 @@ export function PreviewPanel() {
         />
         <ActionButton id="preview-refresh" size="xs" variant="secondary" label="打开" disabled={!path.trim()} onClick={() => useStore.getState().openPreview(path)} />
         {canEdit && !editing && (
-          <ActionButton id="preview-edit" size="sm" variant="ghost" label="编辑" title="直接微调当前文本文件" onClick={startEdit} />
+          <ActionButton id="preview-edit" size="xs" variant="ghost" label="编辑" title="直接微调当前文本文件" onClick={startEdit} />
         )}
         {editing && (
           <>
             <ActionButton
               id="preview-save"
-              size="sm"
+              size="xs"
               variant="primary"
               label={saving ? '保存中…' : '保存'}
               title={`保存修改 (${shortcut('S')})`}
@@ -301,20 +316,20 @@ export function PreviewPanel() {
               disabled={saving || !dirty}
               onClick={() => void saveEdit()}
             />
-            <ActionButton size="sm" variant="ghost" label="取消" disabled={saving} onClick={cancelEdit} />
+            <ActionButton size="xs" variant="ghost" label="取消" disabled={saving} onClick={cancelEdit} />
           </>
         )}
         {isHtml && content && !editing && (
           <>
             <ActionButton
-              size="sm"
+              size="xs"
               variant={htmlView === 'preview' ? 'secondary' : 'ghost'}
               label={htmlView === 'preview' ? '查看源码' : '交互视图'}
               title="切换安全沙箱交互预览与 HTML 源码"
               onClick={() => setHtmlView((current) => (current === 'preview' ? 'source' : 'preview'))}
             />
             <ActionButton
-              size="sm"
+              size="xs"
               variant="ghost"
               label="全屏"
               title="在全屏弹层中预览当前 HTML"
@@ -327,7 +342,7 @@ export function PreviewPanel() {
         )}
         {kind === 'text' && (!isHtml || htmlView === 'source' || editing) && (
           <ActionButton
-            size="sm"
+            size="xs"
             variant={wrap ? 'secondary' : 'ghost'}
             className={`preview-wrap${wrap ? ' is-on' : ''}`}
             label="换行"
@@ -337,14 +352,41 @@ export function PreviewPanel() {
           />
         )}
         {kind === 'text' && (
-          <ActionButton size="sm" variant="ghost" label="复制" disabled={!content && !draft} onClick={copy} />
+          <ActionButton size="xs" variant="ghost" label="复制" disabled={!content && !draft} onClick={copy} />
         )}
         {activePath && !editing && (
-          <>
-            <ActionButton size="sm" variant="ghost" label="系统打开" title="用系统默认应用打开" disabled={opening} onClick={() => void openNative('open')} />
-            <ActionButton size="sm" variant="ghost" label="定位" title="在系统文件夹中定位" disabled={opening} onClick={() => void openNative('reveal')} />
-            {downloadUrl && <a className="btn" href={downloadUrl} download title="下载原文件">下载</a>}
-          </>
+          <div className="preview-more-menu" data-workbench-menu-open={moreOpen || undefined}>
+            <DropdownMenu
+              placement="below"
+              alignment="end"
+              menuWidth={168}
+              presentation={anchored ? 'popover' : 'bottom-sheet'}
+              isMenuOpen={moreOpen}
+              onOpenChange={setMoreOpen}
+              renderTrigger={(props) => (
+                <IconActionButton
+                  {...props}
+                  size="xs"
+                  variant="ghost"
+                  label="更多预览操作"
+                  title="系统打开、定位或下载"
+                  disabled={opening}
+                  icon={(
+                    <svg viewBox="0 0 16 16" aria-hidden="true">
+                      <circle cx="3.5" cy="8" r="1.2" fill="currentColor" />
+                      <circle cx="8" cy="8" r="1.2" fill="currentColor" />
+                      <circle cx="12.5" cy="8" r="1.2" fill="currentColor" />
+                    </svg>
+                  )}
+                />
+              )}
+              items={[
+                { id: 'open-native', label: '用系统默认应用打开', isDisabled: opening, onClick: () => void openNative('open') },
+                { id: 'reveal-native', label: '在文件夹中显示', isDisabled: opening, onClick: () => void openNative('reveal') },
+                ...(downloadUrl ? [{ id: 'download-file', label: '下载原文件', onClick: triggerDownload }] : [])
+              ]}
+            />
+          </div>
         )}
       </div>
       {data && (

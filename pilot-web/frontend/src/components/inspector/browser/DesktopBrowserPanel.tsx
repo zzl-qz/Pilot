@@ -10,7 +10,6 @@ import { BrowserEvidenceView } from './BrowserEvidenceView.js';
 import {
   BrowserAddressForm,
   BrowserConsoleDrawer,
-  BrowserControlNotice,
   BrowserNavBar,
   insertBrowserElementQuote,
   recentHost,
@@ -240,7 +239,6 @@ export function DesktopBrowserPanel({
   } catch { /* 还不是完整地址 */ }
   const activeDesktopTab = (desktopState?.tabs || []).find((tab) => tab.id === desktopState?.activeId);
   const desktopControlled = Boolean(activeDesktopTab?.agentControlled || mirror.agentControlled);
-  const desktopControlStatus = activeDesktopTab?.controlStatus || mirror.controlStatus || '';
 
   return (
     <div id="panel-browser" className={`panel browser-panel is-desktop${desktopControlled ? ' is-agent-controlled' : ''}`}>
@@ -368,16 +366,6 @@ export function DesktopBrowserPanel({
               )}
             </div>
             {(desktopState?.error || error) && <p className="browser-reason is-error">{desktopState?.error || error}</p>}
-            {desktopControlled && (
-              <BrowserControlNotice
-                className="browser-desktop-control-banner"
-                textClassName="browser-desktop-control-text"
-                label="Pilot 正在控制页面"
-                status={desktopControlStatus}
-                lane={mirror.activeLane}
-                role="status"
-              />
-            )}
             <div
               id="mirror-stage"
               className={`mirror-stage${freshTab ? ' is-fresh' : ''}${desktopControlled ? ' is-agent-controlled' : ''}`}
