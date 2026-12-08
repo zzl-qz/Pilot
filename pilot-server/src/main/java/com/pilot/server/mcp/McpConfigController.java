@@ -484,8 +484,8 @@ public class McpConfigController {
         String safeUrl = McpSecretRedactor.scrubUrl(Copies.text(config.url()));
         String safeDisplay = McpSecretRedactor.displayCommand(config, safeCommandOnly, safeArgs, safeUrl);
         String safeFailure = McpConnectivityDiagnostics.humanizeOptionalFailure(failure, config);
-        String safeUnsupported = config.unsupported() == null ? null
-            : McpSecretRedactor.scrubDiagnosticText(config.unsupported(), config.url());
+        String safeUnsupported =
+            config.unsupported() == null ? null : McpSecretRedactor.scrubDiagnosticText(config.unsupported(), config);
         String safeTrustNote = trustNote == null ? null : McpSecretRedactor.scrubDiagnosticText(trustNote);
         return new ServerPayload(config.name(), source, safeDisplay, safeCommandOnly, config.usable(), running,
             safeFailure, safeUnsupported, known.size(),
