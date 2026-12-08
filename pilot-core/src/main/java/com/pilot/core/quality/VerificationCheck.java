@@ -47,6 +47,14 @@ public final class VerificationCheck {
     private static final Set<String> BUILD_WRAPPER_SCRIPTS = Set.of("mvnw", "gradlew");
     /** 只改这些后缀的文档不算「改了代码」，不强制跑构建或测试。 */
     private static final Set<String> DOC_SUFFIXES = Set.of(".md", ".txt", ".rst", ".adoc");
+    /** 独立文档/展示 HTML 后缀；位于文档或报告目录（或工作区根目录的独立展示页）时不触发仓库工程构建门禁。 */
+    private static final Set<String> HTML_SUFFIXES = Set.of(".html", ".htm");
+    /** 明确属于工程源码或模板视图的目录段；命中时其中的 HTML 仍按可验证代码处理。 */
+    private static final Set<String> SOURCE_CODE_DIRS =
+        Set.of("src", "test", "tests", "e2e", "spec", "specs", "__tests__", "templates", "views");
+    /** 纯文档、报告或交付产物目录段；其中的静态 HTML 不强逼跑工程构建门禁。 */
+    private static final Set<String> DOC_HTML_DIRS =
+        Set.of("docs", "doc", "documentation", "reports", "report", "artifacts", "artifact", "examples", "notes");
     /** 图片/字体/锁文件/纯数据等非代码资源，不触发构建或测试门。 */
     private static final Set<String> ASSET_SUFFIXES =
         Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf",
@@ -58,24 +66,55 @@ public final class VerificationCheck {
     private VerificationCheck() {
     }
 
-    /** 改动里是否包含需要构建/测试验证的代码文件；纯文档、元信息、非代码资源与临时文件不强制校验。 */
+    /** 改动里是否包含需要构建/测试验证的代码文件；纯文档、元信息、非代码资源、独立静态展示 HTML 与临时文件不强制校验。 */
     public static boolean touchesVerifiableCode(Collection<String> changedFiles) {
         if (changedFiles == null || changedFiles.isEmpty()) {
             return false;
         }
-        return changedFiles.stream().anyMatch(path -> {
-            if (path == null || path.isBlank() || scratchToken(path) != null) {
+        return changedFiles.stream().anyMatch(VerificationCheck::isVerifiableFile);
+    }
+
+    private static boolean isVerifiableFile(String path) {
+        if (path == null || path.isBlank() || scratchToken(path) != null) {
+            return false;
+        }
+        String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
+        while (normalized.startsWith("./")) {
+            normalized = normalized.substring(2);
+        }
+        if (normalized.isEmpty()) {
+            return false;
+        }
+        int slash = normalized.lastIndexOf('/');
+        String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+        if (META_FILE_NAMES.contains(leaf)) {
+            return false;
+        }
+        if (DOC_SUFFIXES.stream().anyMatch(normalized::endsWith)
+            || ASSET_SUFFIXES.stream().anyMatch(normalized::endsWith)) {
+            return false;
+        }
+        if (HTML_SUFFIXES.stream().anyMatch(normalized::endsWith)) {
+            return !isStandaloneDocHtml(normalized, slash, leaf);
+        }
+        return true;
+    }
+
+    private static boolean isStandaloneDocHtml(String normalized, int lastSlash, String leaf) {
+        if (lastSlash < 0) {
+            // 根目录下的 index.html / index.htm 常见为前端工程入口；其余根目录独立 *.html 视为展示文档产物。
+            return !"index.html".equals(leaf) && !"index.htm".equals(leaf);
+        }
+        String[] segments = normalized.substring(0, lastSlash).split("/");
+        for (String segment : segments) {
+            if (SOURCE_CODE_DIRS.contains(segment)) {
                 return false;
             }
-            String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
-            int slash = normalized.lastIndexOf('/');
-            String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
-            if (META_FILE_NAMES.contains(leaf)) {
-                return false;
+            if (DOC_HTML_DIRS.contains(segment)) {
+                return true;
             }
-            return DOC_SUFFIXES.stream().noneMatch(normalized::endsWith)
-                && ASSET_SUFFIXES.stream().noneMatch(normalized::endsWith);
-        });
+        }
+        return false;
     }
 
     /** 命中临时目录段（.tmp、.tmp- 前缀或 .tmp_ 前缀）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
@@ -496,7 +535,8 @@ public final class VerificationCheck {
             || script.startsWith("test-")) {
             return Kind.TEST;
         }
-        if (SCRIPT_CHECKS.contains(script) || script.startsWith("verify-") || script.startsWith("lint-")) {
+        if (SCRIPT_CHECKS.contains(script) || script.startsWith("verify-") || script.startsWith("lint-")
+            || script.startsWith("check-")) {
             return Kind.STATIC_ANALYSIS;
         }
         if (SCRIPT_BUILDS.contains(script) || script.startsWith("build-") || script.startsWith("compile-")) {

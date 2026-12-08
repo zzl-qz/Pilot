@@ -2,10 +2,12 @@ package com.pilot.server.observability;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.stream.Collectors;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.event.AssistantBlockEvent;
@@ -21,6 +23,7 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.model.RequestTotals.Summary;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.RunCheckpoint;
 import com.pilot.core.session.model.Session;
@@ -32,6 +35,7 @@ import com.pilot.server.store.StorageHealthService;
 import com.pilot.server.validation.ValidationEvidence;
 import com.pilot.server.validation.ValidationLedger;
 import com.pilot.server.validation.WorkspaceFingerprint;
+import com.pilot.server.workspace.RunSnapshotService;
 
 import lombok.RequiredArgsConstructor;
 
@@ -73,6 +77,23 @@ public class TaskDiagnosticsService {
     private final RecoveryReportService recovery;
     private final ObjectProvider<CommandTaskManager> commandTasks;
     private final StorageHealthService storageHealthService;
+    private RunSnapshotService snapshots;
+
+    @Autowired(required = false)
+    void setSnapshots(RunSnapshotService snapshots) {
+        this.snapshots = snapshots;
+    }
+
+    public DiagnosticsController.ValidationView validationView(Session session) {
+        String sessionId = session.id();
+        List<EventEnvelope> events = sessions.events(sessionId);
+        String latestRunId = latestRunId(events);
+        RunCheckpoint checkpoint = latestRunId == null ? runStates.current(sessionId).orElse(null)
+            : runStates.checkpoint(latestRunId).orElse(null);
+        String runId = latestRunId != null ? latestRunId : checkpoint == null ? null : checkpoint.runId();
+        ValidationLedger.Report report = evaluateValidation(sessionId, session, events, runId, checkpoint);
+        return new DiagnosticsController.ValidationView(report, report.recent());
+    }
 
     public Diagnostics diagnose(String sessionId) {
         Session session = sessions.find(sessionId).orElse(null);
@@ -102,11 +123,8 @@ public class TaskDiagnosticsService {
             .toList();
 
         // 账本按写入顺序保留旧到新的证据，与 ValidationLedger.report 的选取保持一致。
-        List<ValidationEvidence> recentEvidence = validations.recent(sessionId);
-        ValidationEvidence latestEvidence = recentEvidence.isEmpty() ? null : recentEvidence.getLast();
-        String currentCandidate = latestEvidence == null ? ""
-            : WorkspaceFingerprint.of(SessionLookup.workspaceOf(session), latestEvidence.files());
-        ValidationLedger.Report report = validations.report(sessionId, currentCandidate);
+        ValidationLedger.Report report = evaluateValidation(sessionId, session, events, runId, checkpoint);
+        ValidationEvidence latestEvidence = report.latest();
 
         return new Diagnostics(sessionId, session == null ? "MISSING" : session.status().name(),
             runId == null ? null : Redaction.text(runId), Redaction.text(runStates.instanceId()),
@@ -187,6 +205,84 @@ public class TaskDiagnosticsService {
             }
         }
         return null;
+    }
+
+    private ValidationLedger.Report evaluateValidation(String sessionId, Session session, List<EventEnvelope> events,
+        String runId, RunCheckpoint checkpoint) {
+        List<ValidationEvidence> recentEvidence = validations.recent(sessionId);
+        if (!recentEvidence.isEmpty()) {
+            ValidationEvidence latestEvidence = recentEvidence.getLast();
+            String currentCandidate =
+                WorkspaceFingerprint.of(SessionLookup.workspaceOf(session), latestEvidence.files());
+            return validations.report(sessionId, currentCandidate, true);
+        }
+        if (!hasAnyRun(events, checkpoint)) {
+            return validations.report(sessionId, "", true);
+        }
+        String effectiveRunId = runId != null ? runId : lastRunEventId(events);
+        List<String> changedFiles = latestRunChangedFiles(events, effectiveRunId);
+        if (!VerificationCheck.touchesVerifiableCode(changedFiles)) {
+            return validations.report(sessionId, "", false);
+        }
+        String currentCandidate = WorkspaceFingerprint.of(SessionLookup.workspaceOf(session), changedFiles);
+        return validations.report(sessionId, currentCandidate, true);
+    }
+
+    private static boolean hasAnyRun(List<EventEnvelope> events, RunCheckpoint checkpoint) {
+        if (checkpoint != null) {
+            return true;
+        }
+        for (EventEnvelope event : events) {
+            SessionEvent payload = event.payload();
+            if (payload instanceof RunStarted || payload instanceof RunCompleted || payload instanceof RunEnded
+                || payload instanceof RunFailed || payload instanceof RunCancelled) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static String lastRunEventId(List<EventEnvelope> events) {
+        for (int index = events.size() - 1; index >= 0; index--) {
+            EventEnvelope event = events.get(index);
+            SessionEvent payload = event.payload();
+            if ((payload instanceof RunCompleted || payload instanceof RunEnded || payload instanceof RunFailed
+                || payload instanceof RunCancelled || payload instanceof RunStarted) && event.runId() != null
+                && !event.runId().isBlank()) {
+                return event.runId();
+            }
+        }
+        return null;
+    }
+
+    private List<String> latestRunChangedFiles(List<EventEnvelope> events, String effectiveRunId) {
+        LinkedHashSet<String> files = new LinkedHashSet<>();
+        boolean sawTerminalWithChanges = false;
+        for (int index = events.size() - 1; index >= 0; index--) {
+            EventEnvelope event = events.get(index);
+            if (effectiveRunId != null && !effectiveRunId.equals(event.runId())) {
+                continue;
+            }
+            SessionEvent payload = event.payload();
+            if (payload instanceof RunCompleted completed) {
+                files.addAll(completed.changedFiles());
+                sawTerminalWithChanges = true;
+            } else if (payload instanceof RunEnded ended) {
+                files.addAll(ended.changedFiles());
+                sawTerminalWithChanges = true;
+            }
+        }
+        if (!sawTerminalWithChanges && snapshots != null && effectiveRunId != null) {
+            RunSnapshotService.SnapshotMeta meta = snapshots.meta(effectiveRunId);
+            if (meta != null) {
+                for (RunSnapshotService.SnapshotEntry entry : meta.files()) {
+                    if (entry.path() != null && !entry.path().isBlank()) {
+                        files.add(entry.path());
+                    }
+                }
+            }
+        }
+        return List.copyOf(files);
     }
 
     private static String nullToEmpty(String value) {

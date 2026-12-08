@@ -65,7 +65,7 @@ final class RunFinisher {
         RunOutcome outcome =
             nudge.haltKind() == CompletionGate.HaltKind.VERIFICATION_MISSING ? RunOutcome.PARTIAL : RunOutcome.BLOCKED;
         List<String> nextActions = nextActionsFor(nudge.haltKind());
-        String partial = appendHaltSummary(content, outcome, nudge.reason(), changed, checksOut);
+        String partial = appendHaltSummary(content, nudge.haltKind(), outcome, nudge.reason(), changed, checksOut);
         messages.set(messages.size() - 1, Message.assistant(partial, List.of(), reasoning));
         finalBlock.emit(partial, reasoning, events);
         events.accept(RunEnded.of(outcome, RunFailureCode.TASK_INCOMPLETE.name(), partial, changed, checksOut, plan,
@@ -91,7 +91,7 @@ final class RunFinisher {
             if (showLintNote) {
                 content = appendNoteBlock(content, List.of("代码规范检查提示（" + lintSummary + "），已记录并放行，可在后续按需处理。"));
             }
-            String partial = appendPartialSummary(content, planSummary, changed);
+            String partial = appendPartialSummary(content, planSummary);
             messages.set(messages.size() - 1, Message.assistant(partial, List.of(), reasoning));
             finalBlock.emit(partial, reasoning, events);
             events.accept(
@@ -139,40 +139,75 @@ final class RunFinisher {
         };
     }
 
-    private static String appendHaltSummary(String content, RunOutcome outcome, String reason, List<String> changed,
-        List<String> checks) {
-        StringBuilder out = new StringBuilder(content);
+    private static String appendHaltSummary(String content, CompletionGate.HaltKind haltKind, RunOutcome outcome,
+        String reason, List<String> changed, List<String> checks) {
+        if (hasHaltNote(content, outcome)) {
+            return content;
+        }
+        String line;
         if (outcome == RunOutcome.PARTIAL) {
-            out.append("\n\n本轮为部分交付，尚未完成验证：").append(reason);
+            if (!changed.isEmpty() && !checks.isEmpty()) {
+                line = "本轮已改动 " + changed.size() + " 个文件，尚有检查步骤待确认，可展开下方检查记录或继续执行。";
+            } else if (!changed.isEmpty()) {
+                line = "本轮已改动 " + changed.size() + " 个文件，尚未完成全部验证，可在下方查看改动详情或继续执行。";
+            } else if (!checks.isEmpty()) {
+                line = "本轮尚有检查步骤待确认，可展开下方检查记录或继续执行。";
+            } else {
+                line = "本轮尚未完成全部验证，可继续执行或补充验证步骤。";
+            }
+        } else if (haltKind == CompletionGate.HaltKind.VERIFICATION_FAILED) {
+            if (!changed.isEmpty() && !checks.isEmpty()) {
+                line = "本轮已改动 " + changed.size() + " 个文件，但验证尚未通过，可展开下方检查记录查看详情并继续修复。";
+            } else if (!checks.isEmpty()) {
+                line = "本轮验证尚未通过，可展开下方检查记录查看详情并继续修复。";
+            } else {
+                line = "本轮验证尚未通过，请核对失败原因后继续修复。";
+            }
         } else {
-            out.append("\n\n收尾门禁未通过，已停止：").append(reason);
+            String compactReason = singleLineReason(reason);
+            line = compactReason.isEmpty() ? "本轮收尾规范检查未通过，请按提示调整后继续。" : "本轮收尾规范检查未通过（" + compactReason + "），请按提示调整后继续。";
         }
-        if (!changed.isEmpty()) {
-            out.append("\n已完成改动：").append(String.join("、", changed));
-        }
-        if (!checks.isEmpty()) {
-            out.append("\n已有检查记录：").append(String.join("；", checks));
-        }
-        return out.toString();
+        return appendSingleLine(content, line);
     }
 
-    private static String appendPartialSummary(String content, PlanSummary planSummary, List<String> changed) {
-        if (content.contains("本轮为部分交付，尚未完成：")) {
+    private static String appendPartialSummary(String content, PlanSummary planSummary) {
+        if (content != null && content.contains("本轮为部分交付")) {
             return content;
         }
         List<String> openSteps = planSummary.openSteps();
         List<String> blockedSteps = planSummary.blockedSteps();
-        StringBuilder out = new StringBuilder(content);
-        out.append("\n\n本轮为部分交付，尚未完成：").append(String.join("；", openSteps.isEmpty() ? blockedSteps : openSteps));
-        if (planSummary.done() > 0) {
-            out.append("\n已完成计划：").append(planSummary.done()).append('/').append(planSummary.plan().size());
-        }
-        if (!changed.isEmpty()) {
-            out.append("\n已完成改动：").append(String.join("、", changed));
-        }
+        List<String> primary = openSteps.isEmpty() ? blockedSteps : openSteps;
+        StringBuilder note = new StringBuilder("本轮为部分交付，尚未完成：");
+        note.append(String.join("；", primary));
         if (!blockedSteps.isEmpty() && !openSteps.isEmpty()) {
-            out.append("\n\n已阻塞：").append(String.join("；", blockedSteps));
+            note.append("（另有阻塞项：").append(String.join("；", blockedSteps)).append("）");
         }
-        return out.toString();
+        return appendSingleLine(content, note.toString());
+    }
+
+    private static boolean hasHaltNote(String content, RunOutcome outcome) {
+        if (content == null || content.isBlank()) {
+            return false;
+        }
+        if (outcome == RunOutcome.PARTIAL) {
+            return content.contains("部分交付") || content.contains("尚未完成") || content.contains("尚未验证")
+                || content.contains("还没验证") || content.contains("暂未验证") || content.contains("未完成验证")
+                || content.contains("待确认");
+        }
+        return content.contains("尚未通过") || content.contains("未通过") || content.contains("验证失败")
+            || content.contains("测试失败") || content.contains("构建失败") || content.contains("门禁未通过")
+            || content.contains("已停止");
+    }
+
+    private static String appendSingleLine(String content, String line) {
+        String base = content == null ? "" : content;
+        return base.isBlank() ? line : base.stripTrailing() + "\n\n" + line;
+    }
+
+    private static String singleLineReason(String reason) {
+        if (reason == null || reason.isBlank()) {
+            return "";
+        }
+        return reason.replace('\r', ' ').replace('\n', ' ').replaceAll("\\s{2,}", " ").strip();
     }
 }

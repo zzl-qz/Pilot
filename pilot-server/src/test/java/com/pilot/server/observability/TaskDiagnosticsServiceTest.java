@@ -17,6 +17,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.support.DefaultListableBeanFactory;
 
+import com.pilot.core.event.RunCompleted;
+import com.pilot.core.event.RunStarted;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemoryRunCheckpointRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
@@ -26,6 +28,7 @@ import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.store.StorageHealthService;
 import com.pilot.server.validation.ValidationEvidence;
 import com.pilot.server.validation.ValidationLedger;
+import com.pilot.server.validation.ValidationReason;
 import com.pilot.server.validation.WorkspaceFingerprint;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -34,6 +37,7 @@ class TaskDiagnosticsServiceTest {
     @TempDir
     Path root;
 
+    private SessionService sessions;
     private Path workspace;
     private String sessionId;
     private ValidationLedger ledger;
@@ -42,7 +46,7 @@ class TaskDiagnosticsServiceTest {
     @BeforeEach
     void setUp() throws Exception {
         workspace = Files.createDirectories(root.resolve("工作区 with spaces"));
-        SessionService sessions = new SessionService();
+        sessions = new SessionService();
         sessionId = sessions.createSession("校验证据诊断", workspace.toString()).id();
         ledger = new ValidationLedger(new PilotDataDir(root.resolve("data").toString()), JsonMapper.builder().build());
         StorageHealthService storageHealth = new StorageHealthService();
@@ -100,6 +104,38 @@ class TaskDiagnosticsServiceTest {
         assertEquals(List.of(), view.checks());
         assertNull(view.recordedAt());
         assertEquals("", view.runId());
+    }
+
+    @Test
+    void completedReadOnlyAndDocOnlyRunsReportNoChangesInsteadOfNoEvidence() {
+        sessions.publish(sessionId, "run_ro", new RunStarted("分析工作区"));
+        sessions.publish(sessionId, "run_ro", new RunCompleted("分析完成", List.of(), List.of()));
+
+        TaskDiagnosticsService.ValidationView readOnlyView = diagnostics.diagnose(sessionId).validation();
+        assertFalse(readOnlyView.covered());
+        assertEquals(ValidationReason.NO_CHANGES, readOnlyView.code());
+        assertEquals("本轮没有需要校验的代码改动", readOnlyView.reason());
+
+        sessions.publish(sessionId, "run_doc", new RunStarted("生成交互文档"));
+        sessions.publish(sessionId, "run_doc",
+            new RunCompleted("文档已生成", List.of("docs/pilot-overview-interactive.html", "README.md"), List.of()));
+
+        TaskDiagnosticsService.ValidationView docView = diagnostics.diagnose(sessionId).validation();
+        assertEquals(ValidationReason.NO_CHANGES, docView.code());
+    }
+
+    @Test
+    void unverifiedCodeChangeInLatestRunStillReportsNoEvidence() throws Exception {
+        Files.createDirectories(workspace.resolve("src"));
+        Files.writeString(workspace.resolve("src/Order.java"), "class Order {}\n");
+        sessions.publish(sessionId, "run_code", new RunStarted("改代码"));
+        sessions.publish(sessionId, "run_code", new RunCompleted("已修改", List.of("src/Order.java"), List.of()));
+
+        TaskDiagnosticsService.ValidationView view = diagnostics.diagnose(sessionId).validation();
+        assertFalse(view.covered());
+        assertEquals(ValidationReason.NO_EVIDENCE, view.code());
+        assertEquals("还没有任何校验证据", view.reason());
+        assertEquals(WorkspaceFingerprint.of(workspace, List.of("src/Order.java")), view.candidateHash());
     }
 
     private ValidationEvidence record(String id, String file, String status, Instant at) {

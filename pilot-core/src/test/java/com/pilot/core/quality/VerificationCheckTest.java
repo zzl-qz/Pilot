@@ -1,6 +1,8 @@
 package com.pilot.core.quality;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.util.List;
 
@@ -156,5 +158,32 @@ class VerificationCheckTest {
         // 仍拒绝假阳性前缀与探针
         assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand("yarn mocha --version"));
         assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifyCommand("npm run contest"));
+    }
+
+    @Test
+    void classifiesNodeCheckScriptsIncludingHyphenatedCheckMjs() {
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS,
+            VerificationCheck.passingKind("node scripts/check-doc-links.mjs → exit 0"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS,
+            VerificationCheck.passingKind("node ./scripts/check-schema.mjs → exit 0"));
+        assertTrue(VerificationCheck.isFailing("node scripts/check-doc-links.mjs → exit 1"));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.passingKind("node scripts/notcheck.mjs → exit 0"));
+    }
+
+    @Test
+    void distinguishesStandaloneDocHtmlFromProjectSourceHtml() {
+        assertFalse(VerificationCheck.touchesVerifiableCode(List.of("docs/pilot-overview-interactive.html")));
+        assertFalse(VerificationCheck.touchesVerifiableCode(List.of("./docs/guide/index.htm")));
+        assertFalse(VerificationCheck.touchesVerifiableCode(List.of("pilot-web/docs/overview.html")));
+        assertFalse(VerificationCheck.touchesVerifiableCode(List.of("reports/audit.html", "README.md", "arch.svg")));
+        assertFalse(VerificationCheck.touchesVerifiableCode(List.of("overview.html")));
+
+        assertTrue(VerificationCheck.touchesVerifiableCode(List.of("src/index.html")));
+        assertTrue(VerificationCheck.touchesVerifiableCode(List.of("src/main/resources/templates/home.html")));
+        assertTrue(VerificationCheck.touchesVerifiableCode(List.of("src/docs/help.html")));
+        assertTrue(VerificationCheck.touchesVerifiableCode(List.of("pilot-web/frontend/index.html")));
+        assertTrue(VerificationCheck.touchesVerifiableCode(List.of("index.html")));
+        assertTrue(
+            VerificationCheck.touchesVerifiableCode(List.of("docs/pilot-overview-interactive.html", "src/App.java")));
     }
 }

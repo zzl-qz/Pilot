@@ -21,7 +21,6 @@ import com.pilot.server.run.RunStateTracker;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.validation.ValidationEvidence;
 import com.pilot.server.validation.ValidationLedger;
-import com.pilot.server.validation.WorkspaceFingerprint;
 
 import lombok.RequiredArgsConstructor;
 
@@ -64,12 +63,7 @@ public class DiagnosticsController {
     @GetMapping("/sessions/{id}/validation")
     public ValidationView validation(@PathVariable String id) {
         Session session = requireSession(id);
-        List<ValidationEvidence> recent = validations.recent(id);
-        ValidationEvidence latest = recent.isEmpty() ? null : recent.getLast();
-        String current =
-            latest == null ? "" : WorkspaceFingerprint.of(SessionLookup.workspaceOf(session), latest.files());
-        ValidationLedger.Report report = validations.report(id, current);
-        return new ValidationView(report, recent);
+        return diagnostics.validationView(session);
     }
 
     @GetMapping("/recovery")

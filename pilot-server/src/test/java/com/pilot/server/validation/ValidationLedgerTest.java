@@ -55,6 +55,8 @@ class ValidationLedgerTest {
     @Test
     void everyReportCarriesAMachineReadableReasonCode() {
         ValidationLedger ledger = ledger();
+        assertEquals(ValidationReason.NO_CHANGES, ledger.report("ses_1", "").code());
+        assertEquals(ValidationReason.NO_EVIDENCE, ledger.report("ses_1", "", true).code());
         assertEquals(ValidationReason.NO_EVIDENCE, ledger.report("ses_1", "hash-a").code());
         ledger.record(evidence("hash-a", "failed"));
         assertEquals(ValidationReason.FAILED, ledger.report("ses_1", "hash-a").code());

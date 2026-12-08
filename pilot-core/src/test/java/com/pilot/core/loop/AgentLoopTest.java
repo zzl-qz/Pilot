@@ -2509,7 +2509,11 @@ class AgentLoopTest {
         RunEnded ended =
             events.stream().filter(RunEnded.class::isInstance).map(RunEnded.class::cast).findFirst().orElseThrow();
         assertEquals(RunOutcome.BLOCKED, ended.outcome());
+        assertEquals(List.of("src/A.java"), ended.changedFiles());
         assertEquals(List.of("mvn -q test → exit 1"), ended.checks());
+        assertFalse(result.finalText().contains("已有检查记录"), "检查命令墙不得拼接到助手正文：" + result.finalText());
+        assertFalse(result.finalText().contains("mvn -q test → exit 1"), "原始命令行不得泄漏到助手正文：" + result.finalText());
+        assertFalse(result.finalText().contains("src/A.java"), "文件清单由结构化事件下发，不拼入正文：" + result.finalText());
         assertEquals(5, client.requests.size(), "编辑 + 失败测试 + 两次催验证后应阻断完成");
         assertTrue(lastContent(client.requests.get(3)).contains("收尾前验证"));
         assertTrue(lastContent(client.requests.get(4)).contains("收尾前验证"));

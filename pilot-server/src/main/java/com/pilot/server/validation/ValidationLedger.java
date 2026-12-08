@@ -165,6 +165,15 @@ public class ValidationLedger {
 
     /** 当前产物是否有可用的通过证据。 */
     public Report report(String sessionId, String currentCandidateHash) {
+        return report(sessionId, currentCandidateHash, currentCandidateHash != null && !currentCandidateHash.isBlank());
+    }
+
+    /**
+     * 当前产物是否有可用的通过证据。
+     *
+     * @param hasVerifiableChanges 当账本尚无记录时，区分「确实改动了可验证代码但未验证」与「本轮没有需要校验的代码改动」。
+     */
+    public Report report(String sessionId, String currentCandidateHash, boolean hasVerifiableChanges) {
         State state = state(sessionId);
         List<ValidationEvidence> entries = state.entries();
         if (state.issue() != null) {
@@ -172,11 +181,15 @@ public class ValidationLedger {
                 entries.isEmpty() ? null : entries.getLast(), entries);
         }
         if (entries.isEmpty()) {
-            return new Report(false, "还没有任何校验证据", ValidationReason.NO_EVIDENCE, currentCandidateHash, null, List.of());
+            if (!hasVerifiableChanges) {
+                return new Report(false, "本轮没有需要校验的代码改动", ValidationReason.NO_CHANGES, "", null, List.of());
+            }
+            return new Report(false, "还没有任何校验证据", ValidationReason.NO_EVIDENCE, Copies.text(currentCandidateHash), null,
+                List.of());
         }
         ValidationEvidence latest = entries.getLast();
         if (currentCandidateHash == null || currentCandidateHash.isBlank()) {
-            return new Report(false, "本轮没有产物变化，无需校验", ValidationReason.NO_CHANGES, "", latest, entries);
+            return new Report(false, "本轮没有需要校验的代码改动", ValidationReason.NO_CHANGES, "", latest, entries);
         }
         if (!currentCandidateHash.equals(latest.candidateHash())) {
             return new Report(false, "最近一次校验针对的是旧产物，代码已变化", ValidationReason.STALE_CANDIDATE, currentCandidateHash,
