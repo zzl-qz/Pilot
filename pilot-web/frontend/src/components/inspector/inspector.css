@@ -1,0 +1,683 @@
+/* Pilot 检查器统一设计系统样式（Style 1: Antigravity / Linear，100% 语义 Token） */
+
+/* === 1. 面板顶栏与右侧 Rail 导航 === */
+#activity .inspector-panel-head.pilot-panel-header {
+  min-height: var(--control-lg);
+  padding: 6px var(--space-2) 6px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+}
+
+#activity .inspector-panel-head #inspector-title {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+html[data-theme] .inspector-rail .pilot-btn.inspector-rail-tab,
+html[data-theme] .inspector-more-menu > .pilot-btn.rail-button {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: 6px var(--space-1);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-tertiary);
+  overflow: visible;
+}
+
+html[data-theme] .inspector-rail .pilot-btn.inspector-rail-tab > span,
+html[data-theme] .inspector-rail .pilot-btn.inspector-rail-tab > span > span,
+html[data-theme] .inspector-more-menu > .pilot-btn.rail-button > span,
+html[data-theme] .inspector-more-menu > .pilot-btn.rail-button > span > span {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  overflow: visible;
+  white-space: nowrap;
+}
+
+html[data-theme] .inspector-rail .pilot-btn.inspector-rail-tab:hover:not(:disabled),
+html[data-theme] .inspector-more-menu > .pilot-btn.rail-button:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] .inspector-rail .pilot-btn.inspector-rail-tab.is-on,
+html[data-theme] .inspector-more-menu > .pilot-btn.rail-button.is-on {
+  background: var(--surface-active);
+  border-color: var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+html[data-theme] .inspector-rail .tab-count {
+  font-variant-numeric: tabular-nums;
+}
+
+@media (pointer: coarse), (max-width: 960px) {
+  html[data-theme] .inspector-rail .pilot-btn.inspector-rail-tab,
+  html[data-theme] .inspector-more-menu > .pilot-btn.rail-button {
+    min-height: var(--control-touch);
+  }
+}
+
+/* === 2. 统一工具栏、计数与 Tabular Nums === */
+.diff-line .n,
+.changes-totals,
+.change-row-stat,
+.change-view-stat,
+.change-view-index,
+.changes-filter-count,
+.command-row-meta,
+.command-facts,
+.preview-meta-item,
+.activity-search-count,
+.browser-replay-toolbar .mono,
+.browser-evidence-summary,
+#panel-browser .browser-view-tab,
+#panel-capabilities .cap-count {
+  font-variant-numeric: tabular-nums;
+}
+
+#panel-preview #preview-refresh.pilot-btn {
+  min-height: var(--control-xs);
+  height: var(--control-xs);
+  padding-inline: var(--space-2);
+}
+
+#panel-preview .preview-meta-tag.pilot-status-pill {
+  flex: none;
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  color: var(--pill-ink);
+}
+
+#panel-preview .preview-suggest .preview-suggest-btn.pilot-btn {
+  width: 100%;
+  height: auto;
+  min-height: var(--control-md);
+  padding: 6px var(--space-2);
+  justify-content: flex-start;
+  text-align: left;
+  border-radius: var(--radius-sm);
+}
+
+#panel-preview .preview-suggest .preview-suggest-btn.pilot-btn > span,
+#panel-preview .preview-suggest .preview-suggest-btn.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+
+/* === 3. 活动时间线与过滤器 === */
+#filters .filter.pilot-btn {
+  min-height: var(--control-sm);
+  height: var(--control-sm);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-sm);
+  font-size: var(--text-sm);
+}
+
+#filters .filter.pilot-btn > span,
+#filters .filter.pilot-btn > span > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  overflow: visible;
+}
+
+#filters .filter.pilot-btn.is-on {
+  background: var(--surface-active);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+#filters .filter-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] .event-seq,
+html[data-theme] .event-time {
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* === 4. 命令面板 === */
+#commands-list .command-item.pilot-btn {
+  width: 100%;
+  height: auto;
+  min-height: 36px;
+  padding: var(--space-2) 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  justify-content: flex-start;
+  text-align: left;
+  color: var(--ink-primary);
+}
+
+#commands-list .command-item.pilot-btn > span,
+#commands-list .command-item.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+
+#commands-list .command-item.pilot-btn.is-active {
+  background: var(--surface-active);
+  border-color: var(--border-default);
+}
+
+#commands-list .command-name {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+#commands-list .command-exit.pilot-status-pill,
+#commands-list .command-state.pilot-status-pill {
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  color: var(--pill-ink);
+}
+
+/* === 5. 能力清单（覆盖 read-only styles.css:2828 亮色白底） === */
+html[data-theme] #panel-capabilities .cap-tag.pilot-status-pill {
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  color: var(--pill-ink);
+}
+
+/* === 6. 会话看板 === */
+.overview-panel .pilot-panel-header {
+  padding-inline: var(--space-3);
+}
+
+.overview-panel .overview-bar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.overview-panel .overview-feed.pilot-status-pill {
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  color: var(--pill-ink);
+}
+
+/* === 7. 变更面板与 Diff 视图 === */
+#panel-changes .changes-bar {
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+#panel-changes .changes-line-counts .add,
+#panel-changes .change-row-stat .add,
+#panel-changes .change-view-stat .add {
+  color: var(--status-ok-ink);
+}
+
+#panel-changes .changes-line-counts .del,
+#panel-changes .change-row-stat .del,
+#panel-changes .change-view-stat .del {
+  color: var(--status-danger-ink);
+}
+
+#panel-changes .change-row.pilot-btn,
+#panel-changes .change-untracked-toggle.pilot-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100%;
+  height: auto;
+  min-height: 36px;
+  padding: 6px var(--space-2);
+  border-radius: var(--radius-sm);
+  justify-content: flex-start;
+  text-align: left;
+  color: var(--ink-primary);
+}
+
+#panel-changes .change-row-wrap .change-row.pilot-btn {
+  padding-inline-end: 52px;
+}
+
+#panel-changes .change-view-tag.pilot-status-pill {
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  color: var(--pill-ink);
+}
+
+#panel-changes .change-row.pilot-btn > span,
+#panel-changes .change-row.pilot-btn > span > span,
+#panel-changes .change-untracked-toggle.pilot-btn > span,
+#panel-changes .change-untracked-toggle.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+
+#panel-changes .change-row.pilot-btn.is-active {
+  background: var(--surface-active);
+  border-color: var(--border-default);
+}
+
+#panel-changes .change-undo.pilot-btn {
+  flex: none;
+}
+
+#panel-changes .diff-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+#panel-changes .diff-mode-switch .pilot-btn {
+  min-height: var(--control-xs);
+  height: var(--control-xs);
+  padding-inline: var(--space-2);
+  border-radius: var(--radius-xs);
+}
+
+#panel-changes .diff-mode-switch .pilot-btn.is-active {
+  background: var(--surface-canvas);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+#panel-changes .change-diff .diff-line.is-add {
+  background: var(--status-ok-bg);
+}
+
+#panel-changes .change-diff .diff-line.is-del {
+  background: var(--status-danger-bg);
+}
+
+#panel-changes .change-diff .diff-line.is-hunk {
+  background: var(--accent-surface);
+}
+
+#panel-changes .change-diff .diff-hunk-undo.pilot-btn {
+  margin-left: auto;
+  flex: none;
+}
+
+#panel-changes .changes-empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+}
+
+#panel-changes .changes-empty-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+}
+
+#panel-changes .changes-empty-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+#panel-changes .changes-empty-hint {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-tertiary);
+  max-width: 34ch;
+}
+
+/* === 8. 内置浏览器面板（彻底清除 read-only styles.css 中的蓝灰/霓虹硬编码） === */
+#panel-browser .browser-agent-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: 6px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+#panel-browser .browser-agent-actions,
+#panel-browser .browser-lanes,
+#panel-browser .browser-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+#panel-browser .browser-view-switch {
+  padding: 2px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+}
+
+#panel-browser .browser-view-tab.pilot-btn,
+#panel-browser .browser-lane-pill.pilot-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-tertiary);
+  border-radius: var(--radius-xs);
+}
+
+#panel-browser .browser-view-tab.pilot-btn:hover:not(:disabled),
+#panel-browser .browser-lane-pill.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-view-tab.pilot-btn.is-on,
+#panel-browser .browser-lane-pill.pilot-btn.is-on {
+  background: var(--surface-active);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--primary,
+#panel-browser .browser-ctrl-btn.is-primary.pilot-btn--primary {
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-ink);
+  border-radius: var(--radius-sm);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--primary:hover:not(:disabled),
+#panel-browser .browser-ctrl-btn.is-primary.pilot-btn--primary:hover:not(:disabled) {
+  background: var(--action-primary-bg-hover);
+  border-color: var(--action-primary-bg-hover);
+  color: var(--action-primary-ink);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--secondary {
+  background: var(--surface-subtle);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+  border-radius: var(--radius-sm);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--secondary:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--secondary.is-active {
+  background: var(--surface-active);
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--ghost,
+#panel-browser .browser-replay-speed .browser-ctrl-btn.pilot-btn {
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-secondary);
+  border-radius: var(--radius-xs);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--ghost:hover:not(:disabled),
+#panel-browser .browser-replay-speed .browser-ctrl-btn.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-ctrl-btn.pilot-btn--ghost.is-active,
+#panel-browser .browser-replay-speed .browser-ctrl-btn.pilot-btn.is-active {
+  background: var(--surface-active);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-stage-control-overlay {
+  background: var(--surface-tooltip);
+  color: var(--ink-tooltip);
+  border: 1px solid var(--border-tooltip);
+  box-shadow: var(--shadow-pop);
+}
+
+#panel-browser .browser-desktop-control-banner {
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+  border-bottom: 1px solid var(--border-default);
+}
+
+#panel-browser .browser-control-dot {
+  background: var(--accent-primary);
+  box-shadow: none;
+}
+
+#panel-browser .browser-target-box {
+  border: 2px solid var(--accent-primary);
+  background: var(--accent-surface);
+  box-shadow: none;
+}
+
+#panel-browser .browser-agent-cursor-dot {
+  background: var(--accent-primary);
+  border: 2px solid var(--ink-inverse);
+  box-shadow: none;
+}
+
+#panel-browser .browser-handoff-banner {
+  background: var(--status-warn-bg);
+  border-bottom: 1px solid var(--status-warn-border);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-replay-stage {
+  background: var(--surface-ground);
+}
+
+#panel-browser .browser-evidence-modal {
+  background: var(--surface-popover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-modal);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-evidence-thumb.pilot-btn {
+  width: 100%;
+  height: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+}
+
+#panel-browser .browser-evidence-thumb.pilot-btn > span,
+#panel-browser .browser-evidence-thumb.pilot-btn > span > span {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--space-1);
+  width: 100%;
+  color: var(--ink-primary);
+  white-space: normal;
+  overflow: visible;
+}
+
+#panel-browser .browser-replay-action-item.pilot-btn {
+  width: 100%;
+  height: auto;
+  min-height: var(--control-sm);
+  padding: 5px var(--space-2);
+  justify-content: flex-start;
+  text-align: left;
+  border-radius: var(--radius-xs);
+  border-color: transparent;
+  background: transparent;
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-replay-action-item.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  border-color: transparent;
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-replay-action-item.pilot-btn.is-active,
+#panel-browser .browser-replay-action-item.pilot-btn.is-active:hover:not(:disabled) {
+  background: var(--surface-active);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-replay-action-item.pilot-btn > span,
+#panel-browser .browser-replay-action-item.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+}
+
+#panel-browser .browser-tab-label.pilot-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: var(--control-sm);
+  justify-content: flex-start;
+  border-radius: var(--radius-xs);
+}
+
+#panel-browser .browser-tab-label.pilot-btn > span,
+#panel-browser .browser-tab-label.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  width: 100%;
+}
+
+#panel-browser .browser-recent.pilot-btn {
+  width: 100%;
+  height: auto;
+  min-height: 44px;
+  padding: var(--space-2) 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  justify-content: flex-start;
+  text-align: left;
+  background: var(--surface-canvas);
+}
+
+#panel-browser .browser-recent.pilot-btn > span,
+#panel-browser .browser-recent.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+}
+
+/* 实心高对比急停按钮：在亮/暗双主题、工具栏与深色 --surface-tooltip 浮层上均满足 WCAG AA (>= 6.1:1)。 */
+#panel-browser .browser-stop-btn.pilot-btn {
+  background: var(--status-danger-ink);
+  border-color: var(--status-danger-ink);
+  color: var(--ink-inverse);
+  border-radius: var(--radius-pill);
+}
+
+#panel-browser .browser-stop-btn.pilot-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--status-danger-ink) 88%, var(--ink-primary));
+  border-color: transparent;
+  color: var(--ink-inverse);
+}
+
+#panel-browser .browser-tab-control-dot {
+  background: var(--accent-primary);
+  box-shadow: none;
+}
+
+#panel-browser .browser-evidence-replay-btn.pilot-btn {
+  align-self: flex-start;
+  background: var(--surface-subtle);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+#panel-browser .browser-evidence-replay-btn.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+#panel-browser .browser-evidence-thumb.pilot-btn .browser-evidence-thumb-hint {
+  font-size: var(--text-xs);
+  color: var(--accent-primary);
+}
+
+#panel-browser .browser-pause-pill.pilot-status-pill,
+#panel-browser .browser-evidence-status.pilot-status-pill,
+#panel-browser .browser-handoff-kind.pilot-status-pill {
+  background: var(--pill-bg);
+  border-color: var(--pill-border);
+  color: var(--pill-ink);
+}
+
+#panel-browser .browser-tab-close.pilot-btn,
+#panel-browser .browser-tab-add.pilot-btn {
+  width: 22px;
+  min-width: 22px;
+  height: 22px;
+  min-height: 22px;
+  padding: 0;
+  border-radius: var(--radius-xs);
+}
+
+#panel-browser .browser-tab-close.pilot-btn {
+  opacity: 0;
+}
+
+#panel-browser .browser-tab:hover .browser-tab-close.pilot-btn,
+#panel-browser .browser-tab.is-on .browser-tab-close.pilot-btn,
+#panel-browser .browser-tab-close.pilot-btn:focus-visible {
+  opacity: 1;
+}
+
+#panel-browser .browser-find .pilot-btn {
+  flex: none;
+}
+
+#panel-browser .browser-reset.pilot-btn {
+  margin-left: var(--space-1);
+  color: var(--accent-primary);
+}

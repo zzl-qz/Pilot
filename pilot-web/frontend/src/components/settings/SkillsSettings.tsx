@@ -1,12 +1,12 @@
 import type * as S from "../../types/server.js";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { CheckboxInput } from "@astryxdesign/core/CheckboxInput";
 import { errorInfo } from "../../lib/errors.js";
 import { emptySkillsHint, parseInstallSource, summarizeInstallResults, gitUrlProblem } from "../../lib/skills.js";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
+import { ActionButton } from "../ui/ActionButton.js";
 
 export function SkillsSettings() {
   const skills = useStore(state => state.skills);
@@ -25,13 +25,13 @@ export function SkillsSettings() {
   return <section className="settings-group">
     <div className="settings-group-heading settings-inline-actions">
       <h3>已安装技能</h3>
-      <Button id="skills-install-open" label={installing ? '收起安装' : '安装技能…'} aria-expanded={installing}
+      <ActionButton id="skills-install-open" variant="primary" size="sm" label={installing ? '收起安装' : '安装技能…'} aria-expanded={installing}
         aria-controls={installing ? 'skills-install' : undefined} onClick={() => setInstalling(open => !open)} />
     </div>
     {loading && <p className="settings-status" role="status">正在读取技能…</p>}
     {!loading && !meta && <div className="settings-inline-actions">
       <p className="settings-status" role="alert">暂时无法读取技能清单。</p>
-      <Button label="重新加载技能" onClick={() => setRefresh(count => count + 1)} />
+      <ActionButton variant="secondary" size="sm" label="重新加载技能" onClick={() => setRefresh(count => count + 1)} />
     </div>}
     <ul className="skills-list" id="settings-skills-list">
       {skills.map(skill => <li key={skill.name || skill.id}>
@@ -136,10 +136,10 @@ function SkillsInstall({ onDone }: { onDone: () => void }) {
       <TextInput id="skills-install-source" label="来源（技能链接、仓库或本机目录）" size="lg" width="100%" value={source}
         placeholder={'https://github.com/… 或 D:\\skills\\review'} isDisabled={Boolean(busy)} hasSpellCheck={false}
         onChange={changeSource} onEnter={() => void preview()} />
-      <Button label="浏览…" isDisabled={Boolean(busy)} onClick={() => useStore.getState().setUi({
+      <ActionButton variant="secondary" label="浏览…" disabled={Boolean(busy)} onClick={() => useStore.getState().setUi({
         picker: { title: '选择技能目录', onPick: changeSource }
       })} />
-      <Button id="skills-install-preview" label={busy === 'preview' ? '读取中…' : '查看内容'} isDisabled={Boolean(busy)} onClick={preview} />
+      <ActionButton id="skills-install-preview" variant="secondary" label={busy === 'preview' ? '读取中…' : '查看内容'} disabled={Boolean(busy)} onClick={preview} />
     </div>
     {!!candidates.length && <div ref={candidateList} className="skills-install-candidates" id="skills-install-candidates">
       {candidates.map(item => <CheckboxInput key={item.name} label={item.command ? `${item.name} · /${item.command}` : item.name}
@@ -162,10 +162,10 @@ function SkillsInstall({ onDone }: { onDone: () => void }) {
       ))}
     </fieldset>
     <div className="skills-install-actions">
-      <Button id="skills-install-confirm" variant="primary" label={`安装选中的 ${picked.size} 个`}
-        isDisabled={!token || !picked.size || Boolean(busy)} onClick={() => install([...picked])} />
-      {!!conflicts.length && <Button id="skills-install-overwrite" variant="ghost" className="settings-danger" label="覆盖安装冲突项"
-        isDisabled={Boolean(busy)} onClick={() => useStore.getState().askConfirm({
+      <ActionButton id="skills-install-confirm" variant="primary" label={`安装选中的 ${picked.size} 个`}
+        disabled={!token || !picked.size || Boolean(busy)} onClick={() => install([...picked])} />
+      {!!conflicts.length && <ActionButton id="skills-install-overwrite" variant="danger" className="settings-danger" label="覆盖安装冲突项"
+        disabled={Boolean(busy)} onClick={() => useStore.getState().askConfirm({
           title: '覆盖安装冲突技能', message: `覆盖会替换目标目录里的 ${conflicts.join('、')}。`, confirmText: '覆盖安装', danger: true,
           onConfirm: () => install(conflicts, true)
         })} />}

@@ -1,10 +1,14 @@
 import type { CommandTask } from '../../types/store.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import { useStore } from '../../store.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { isCommandActive, commandStatusLabel, stripAnsi } from '../../lib/command-tasks.js';
 import { parseTimestamp } from '../../lib/tool-meta.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import { PanelHeader } from '../ui/PanelHeader.js';
+import { StatusPill } from '../ui/StatusPill.js';
+import './inspector.css';
 
 /* ---------- 命令面板 ---------- */
 
@@ -36,9 +40,7 @@ export function CommandsPanel() {
    * 否则面板要等你点一下才有内容，Codex 那边是直接给最新终端的输出。
    */
   useEffect(() => {
-    if (detail || !tasks.length) {
-      return;
-    }
+    if (detail || !tasks.length) return;
     const target = tasks.find((task) => isCommandActive(task)) || tasks[0];
     useStore.getState().loadCommandLog(target);
   }, [tasks, detail]);
@@ -48,15 +50,11 @@ export function CommandsPanel() {
    * 避免面板开着就双份请求。
    */
   useEffect(() => {
-    if (!sessionId || !active.length) {
-      return undefined;
-    }
+    if (!sessionId || !active.length) return undefined;
     const timer = setInterval(async () => {
       await useStore.getState().loadCommandTasks();
       const current = useStore.getState().commandDetail;
-      if (!current) {
-        return;
-      }
+      if (!current) return;
       const taskId = current.taskId || current.id;
       // 用刷新后的任务对象再去拉日志：否则「停止」按钮和状态会停在旧值
       const fresh = (useStore.getState().commandTasks || NO_TASKS)
@@ -67,9 +65,7 @@ export function CommandsPanel() {
   }, [sessionId, active.length]);
 
   useEffect(() => {
-    if (follow && logRef.current) {
-      logRef.current.scrollTop = logRef.current.scrollHeight;
-    }
+    if (follow && logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
   }, [log, follow]);
 
   // 终端颜色码在 <pre> 里只会变成 `[32m` 这种噪音，展示前统一剥掉
@@ -86,39 +82,56 @@ export function CommandsPanel() {
 
   return (
     <div id="panel-commands" className="panel">
-      <div className="panel-toolbar">
-        <span id="commands-state" className="commands-state">{active.length ? `${active.length} 个命令运行中` : '没有运行中的命令'}</span>
-        <Button size="sm" variant="ghost" label="刷新" onClick={() => useStore.getState().loadCommandTasks()} />
-      </div>
+      <PanelHeader
+        compact
+        headingAs="div"
+        title={<span id="commands-state" className="commands-state">{active.length ? `${active.length} 个命令运行中` : '没有运行中的命令'}</span>}
+        count={tasks.length}
+        actions={<ActionButton size="sm" variant="ghost" label="刷新" onClick={() => useStore.getState().loadCommandTasks()} />}
+      />
       <div id="commands-list" className="commands-list">
-        {tasksError && <p role="alert">{tasksError} <Button size="sm" variant="ghost" label="重试" onClick={() => useStore.getState().loadCommandTasks()} /></p>}
+        {tasksError && (
+          <p role="alert">
+            {tasksError}{' '}
+            <ActionButton size="xs" variant="ghost" label="重试" onClick={() => useStore.getState().loadCommandTasks()} />
+          </p>
+        )}
         {tasks.map((task) => {
           const taskId = task.taskId || task.id;
           const running = isCommandActive(task);
           return (
-            <button
+            <ActionButton
               key={taskId}
-              type="button"
+              variant="ghost"
+              size="sm"
               className={`command-item${selectedId === taskId ? ' is-active' : ''}`}
+              label={task.command || taskId}
               title={task.command || ''}
               onClick={() => useStore.getState().loadCommandLog(task)}
             >
               <span className={`command-status is-${String(task.status || 'run').toLowerCase()}`} />
               <span className="command-name">{task.command || taskId}</span>
               <span className="command-row-meta">
-                {task.exitCode != null && <span className={`command-exit${task.exitCode ? ' is-bad' : ''}`}>退出码 {task.exitCode}</span>}
+                {task.exitCode != null && (
+                  <StatusPill size="sm" mono tone={task.exitCode ? 'danger' : 'ok'} className={`command-exit${task.exitCode ? ' is-bad' : ''}`}>
+                    退出码 {task.exitCode}
+                  </StatusPill>
+                )}
                 <span className="command-duration">{durationLabel(task, running)}</span>
               </span>
-              <span className="command-state">{commandStatusLabel(task)}</span>
-            </button>
+              <StatusPill size="sm" tone={running ? 'info' : task.exitCode ? 'danger' : 'neutral'} pulse={running} className="command-state">
+                {commandStatusLabel(task)}
+              </StatusPill>
+            </ActionButton>
           );
         })}
         {!tasks.length && (
           <div id="commands-empty" className="commands-empty">
-            <p>还没有命令任务</p>
-            <p className="commands-empty-hint">
-              智能体跑构建、测试或脚本时会在这里生成任务；命令在后台继续运行，随时可以回来看输出或停止。
-            </p>
+            <EmptyState
+              borderless
+              title="还没有命令任务"
+              description="智能体跑构建、测试或脚本时会在这里生成任务；命令在后台继续运行，随时可以回来看输出或停止。"
+            />
           </div>
         )}
       </div>
@@ -127,10 +140,15 @@ export function CommandsPanel() {
           <div className="command-detail-head">
             <p id="command-title" className="command-title">{detail.command || detail.taskId}</p>
             {isCommandActive(detail) && (
-              <Button size="sm" variant="ghost" className="btn-danger" label="停止" tooltip="停止这个命令"
-                onClick={() => useStore.getState().stopCommand(detail)} />
+              <ActionButton
+                size="sm"
+                variant="danger"
+                label="停止"
+                title="停止这个命令"
+                onClick={() => useStore.getState().stopCommand(detail)}
+              />
             )}
-            <Button size="sm" variant="ghost" label="复制输出" onClick={copyLog} />
+            <ActionButton size="sm" variant="ghost" label="复制输出" onClick={copyLog} />
           </div>
           <dl className="command-facts">
             <div><dt>状态</dt><dd>{commandStatusLabel(detail)}</dd></div>
@@ -140,13 +158,22 @@ export function CommandsPanel() {
             {detail.pid != null && <div><dt>PID</dt><dd>{detail.pid}</dd></div>}
           </dl>
           {detail.reason && <p className="command-reason">{detail.reason}</p>}
-          {logError && <p role="alert">{logError} <Button size="sm" variant="ghost" label="重试" onClick={() => useStore.getState().loadCommandLog(detail)} /></p>}
+          {logError && (
+            <p role="alert">
+              {logError}{' '}
+              <ActionButton size="xs" variant="ghost" label="重试" onClick={() => useStore.getState().loadCommandLog(detail)} />
+            </p>
+          )}
           {log?.truncated && <p className="command-log-note">输出超过上限，已截断。</p>}
           <div className="command-log-head">
             <span className="command-log-note">{follow ? '自动跟随最新输出' : '已暂停跟随'}</span>
-            <Button size="sm" variant={follow ? 'secondary' : 'ghost'} className={follow ? 'is-on' : undefined}
+            <ActionButton
+              size="sm"
+              variant={follow ? 'secondary' : 'ghost'}
+              className={follow ? 'is-on' : undefined}
               label={follow ? '暂停跟随' : '跟随最新'}
-              onClick={() => setFollow((value) => !value)} />
+              onClick={() => setFollow((value) => !value)}
+            />
           </div>
           <pre
             id="command-log"
@@ -155,9 +182,7 @@ export function CommandsPanel() {
             onScroll={(event) => {
               const el = event.currentTarget;
               const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 24;
-              if (follow && !atBottom) {
-                setFollow(false);
-              }
+              if (follow && !atBottom) setFollow(false);
             }}
           >{logText || '这条命令没有留下输出。'}</pre>
         </div>

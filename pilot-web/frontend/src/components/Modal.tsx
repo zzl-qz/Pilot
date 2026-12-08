@@ -27,7 +27,11 @@ export function Modal({ id, title, onClose, children, wide, width, footer, dismi
     return () => {
       // 原入口可能随窗口缩窄或菜单关闭而移除。保留新弹窗或操作已主动设置的焦点。
       requestAnimationFrame(() => {
-        if (document.activeElement === document.body) restoreFocus(previous === document.body ? null : previous);
+        const active = document.activeElement;
+        const focusLost = !active || active === document.body || !active.isConnected;
+        if (focusLost && !document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')) {
+          restoreFocus(previous === document.body ? null : previous);
+        }
       });
     };
   }, []);

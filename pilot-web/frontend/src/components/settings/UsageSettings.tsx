@@ -1,13 +1,13 @@
 import type * as S from "../../types/server.js";
 import type React from "react";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../../lib/errors.js";
 import { formatCache, totalCost } from "../../lib/request-usage.js";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
 import { formatCompactCount } from "../../thread-utils.js";
+import { ActionButton } from "../ui/ActionButton.js";
 
 export function UsageSettings() {
   const usage = useStore(state => state.usageData);
@@ -55,7 +55,7 @@ export function UsageSettings() {
     </div>
     {error && <div className="settings-inline-actions">
       <p className="settings-status" role="alert">读取近 {requestedDays} 天的用量失败。{error}</p>
-      <Button label="重新加载用量" onClick={() => void load(requestedDays)} />
+      <ActionButton variant="secondary" size="sm" label="重新加载用量" onClick={() => void load(requestedDays)} />
     </div>}
     {usage && totals && <>
       <section className="settings-group" aria-labelledby="usage-summary-heading">

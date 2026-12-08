@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
-import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
-import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { api } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
 import { formatDateTime } from '../../lib/date-format.js';
 import { useStore } from '../../store.js';
 import type { RecurringScheduleServiceSeries } from '../../types/server.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import { StatusPill } from '../ui/StatusPill.js';
 import { AutomationDialog } from './AutomationDialog.jsx';
 import { useAutomationList } from './useAutomationList.js';
 
@@ -69,24 +69,31 @@ function RecurringDialog() {
       <div className="automation-toolbar">
         <h2 id="recurring-list-title">计划列表</h2>
         <div className="automation-actions">
-          <Button label="刷新周期计划" variant="ghost" isDisabled={busy || plans.loading} onClick={() => { void plans.refresh(); }} />
-          <Button label="新建周期计划" variant="primary" isDisabled={busy} onClick={() => openSchedule()} />
+          <ActionButton label="刷新周期计划" variant="ghost" disabled={busy || plans.loading} onClick={() => { void plans.refresh(); }} />
+          <ActionButton label="新建周期计划" variant="primary" disabled={busy} onClick={() => openSchedule()} />
         </div>
       </div>
       <p className="automation-meta automation-section-note">暂停或取消只影响未来轮次。正在执行的任务可以单独控制。</p>
       {plans.loading && <p className="automation-meta" role="status">{plans.rows ? '正在刷新周期计划…' : '正在读取周期计划…'}</p>}
       {plans.error && <Banner className="automation-message" status="error" role="alert" title={`读取周期计划失败：${plans.error}`}
         description={plans.rows ? '当前显示上次成功读取的计划。' : undefined}
-        endContent={<Button label="重新加载" isDisabled={busy || plans.loading} onClick={() => { void plans.refresh(); }} />} />}
+        endContent={<ActionButton variant="secondary" size="sm" label="重新加载" disabled={busy || plans.loading} onClick={() => { void plans.refresh(); }} />} />}
       <section aria-labelledby="recurring-list-title" aria-busy={plans.loading}>
-        {plans.rows?.length === 0 && !plans.loading && !plans.error && <EmptyState title="暂无周期计划" isCompact
-          description="可以将重复的检查与维护安排为每天、工作日或自定义周期。" />}
+        {plans.rows?.length === 0 && !plans.loading && !plans.error && (
+          <EmptyState
+            borderless
+            title="暂无周期计划"
+            description="可以将重复的检查与维护安排为每天、工作日或自定义周期。"
+          />
+        )}
         {plans.rows?.map(row => (
           <article className="automation-record recurring-plan" key={row.id}>
             <div className="automation-record-content">
               <div className="automation-record-heading">
                 <h3 id={`recurring-plan-${row.id}`} tabIndex={-1}>{row.name}</h3>
-                <Badge label={labels[row.state] || row.state} variant={row.state === 'ERROR' ? 'warning' : 'neutral'} />
+                <StatusPill size="sm" tone={row.state === 'ERROR' ? 'warn' : row.state === 'ACTIVE' ? 'ok' : 'neutral'}>
+                  {labels[row.state] || row.state}
+                </StatusPill>
               </div>
               {row.message && <p className="automation-meta">{row.message}</p>}
               <dl className="recurring-facts">
@@ -98,15 +105,15 @@ function RecurringDialog() {
               </dl>
             </div>
             <div className="automation-actions">
-              {row.activeId && <Button label="查看最近轮次" isDisabled={busy} onClick={() => openSchedule(row.activeId)} />}
+              {row.activeId && <ActionButton variant="secondary" label="查看最近轮次" disabled={busy} onClick={() => openSchedule(row.activeId)} />}
               {row.state !== 'CANCELLED' && <>
-                <Button label={row.state === 'ACTIVE' ? '暂停周期' : '恢复周期'} variant="ghost" isDisabled={busy}
+                <ActionButton label={row.state === 'ACTIVE' ? '暂停周期' : '恢复周期'} variant="ghost" disabled={busy}
                   onClick={() => { void control(row, row.state === 'ACTIVE' ? 'pause' : 'resume'); }} />
-                <Button label="取消周期" variant="ghost" isDisabled={busy} onClick={() => setConfirm(row)} />
+                <ActionButton label="取消周期" variant="danger" disabled={busy} onClick={() => setConfirm(row)} />
               </>}
             </div>
             {failure?.id === row.id && <Banner className="automation-record-feedback" status="error" role="alert" title={failure.message}
-              endContent={<Button label="刷新并核对计划" isDisabled={busy || plans.loading} onClick={() => { setFailure(null); void plans.refresh(); }} />} />}
+              endContent={<ActionButton variant="secondary" size="sm" label="刷新并核对计划" disabled={busy || plans.loading} onClick={() => { setFailure(null); void plans.refresh(); }} />} />}
           </article>
         ))}
       </section>

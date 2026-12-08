@@ -1,11 +1,13 @@
 import { useEffect, useRef, useState } from 'react';
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
-import { IconButton } from '@astryxdesign/core/IconButton';
 import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { isCommandActive } from '../lib/command-tasks.js';
 import { supportsAnchoredLayers } from '../lib/theme.js';
+import { ActionButton } from './ui/ActionButton.js';
+import { IconActionButton } from './ui/IconActionButton.js';
+import { PanelHeader } from './ui/PanelHeader.js';
 import { SideChatPanel } from './SideChat.jsx';
 import FileWorkbench from './files/FileWorkbench.js';
 import ResearchPanel from './ResearchPanel.jsx';
@@ -18,6 +20,7 @@ import { CommandsPanel } from './inspector/CommandsPanel.js';
 import { CapabilitiesPanel } from './inspector/CapabilitiesPanel.js';
 import { BrowserPanel } from './inspector/BrowserPanel.js';
 import { WorkspaceOverviewPanel } from './inspector/WorkspaceOverviewPanel.js';
+import './inspector/inspector.css';
 
 const TABS = [
   { id: 'products', label: '成果', title: '交付文件、来源与技能审核' },
@@ -53,79 +56,125 @@ export function Inspector() {
     active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
   }, [tab]);
 
-  if (!open) {
-    return null;
-  }
+  if (!open) return null;
+
+  const panelTitle = tab === 'files' ? '审阅文件' : ALL_TABS.find((item) => item.id === tab)?.label;
+
   return (
     <aside id="activity" className={`activity inspector is-rail is-open${tab === 'products' ? ' products-inspector' : ''}`} aria-label="工作区面板">
       <div className="inspector-main">
-      <header className="inspector-panel-head"><strong id="inspector-title">{tab === 'files' ? '审阅文件' : ALL_TABS.find(item => item.id === tab)?.label}</strong><IconButton size="sm" variant="ghost" className="inspector-close-btn" label="关闭工作区面板" icon={<Icon name="close" />} onClick={() => useStore.getState().setUi({ inspectorOpen: false, reviewExpanded: false })} /></header>
-      {tab === 'activity' && <div className="inspector-head"><Filters /></div>}
-      <div className="inspector-body" id={`inspector-panel-${tab}`} role="tabpanel" aria-labelledby="inspector-title">
-        {/* 每个面板单独兜底：某个页签渲染出错时只废掉这一块，别把整页卸载成白屏 */}
-        <ErrorBoundary key={tab} name={TABS.find((item) => item.id === tab)?.label || '面板'} onReset={() => useStore.getState().setUi({ inspectorTab: 'activity' })}>
-          {tab === 'chat' && <SideChatPanel />}
-          {tab === 'changes' && <ChangesPanel />}
-          {tab === 'preview' && <PreviewPanel />}
-          {tab === 'commands' && <CommandsPanel />}
-          {tab === 'capabilities' && <CapabilitiesPanel />}
-          {tab === 'overview' && <WorkspaceOverviewPanel />}
-          {tab === 'browser' && <BrowserPanel toolsMenuOpen={moreOpen} />}
-          {tab === 'products' && <WorkProductsPanel />}
-          {tab === 'files' && <FileWorkbench key={sessionId} />}
-          {tab === 'research' && <ResearchPanel />}
-          {tab === 'activity' && <ActivityPanel />}
-        </ErrorBoundary>
+        <PanelHeader
+          compact
+          headingAs="div"
+          className="inspector-panel-head"
+          title={<strong id="inspector-title">{panelTitle}</strong>}
+          actions={
+            <IconActionButton
+              size="sm"
+              variant="ghost"
+              className="inspector-close-btn"
+              label="关闭工作区面板"
+              title="关闭工作区面板"
+              icon={<Icon name="close" />}
+              onClick={() => useStore.getState().setUi({ inspectorOpen: false, reviewExpanded: false })}
+            />
+          }
+        />
+        {tab === 'activity' && <div className="inspector-head"><Filters /></div>}
+        <div className="inspector-body" id={`inspector-panel-${tab}`} role="tabpanel" aria-labelledby="inspector-title">
+          {/* 每个面板单独兜底：某个页签渲染出错时只废掉这一块，别把整页卸载成白屏 */}
+          <ErrorBoundary key={tab} name={panelTitle || '面板'} onReset={() => useStore.getState().setUi({ inspectorTab: 'activity' })}>
+            {tab === 'chat' && <SideChatPanel />}
+            {tab === 'changes' && <ChangesPanel />}
+            {tab === 'preview' && <PreviewPanel />}
+            {tab === 'commands' && <CommandsPanel />}
+            {tab === 'capabilities' && <CapabilitiesPanel />}
+            {tab === 'overview' && <WorkspaceOverviewPanel />}
+            {tab === 'browser' && <BrowserPanel toolsMenuOpen={moreOpen} />}
+            {tab === 'products' && <WorkProductsPanel />}
+            {tab === 'files' && <FileWorkbench key={sessionId} />}
+            {tab === 'research' && <ResearchPanel />}
+            {tab === 'activity' && <ActivityPanel />}
+          </ErrorBoundary>
+        </div>
       </div>
-      </div>
-      <nav className="inspector-rail" aria-label="工作区面板导航"><div id="panel-tabs" role="tablist" aria-label="常用面板" aria-orientation="vertical" ref={navRef} onKeyDown={event => {
-        const keys = ['ArrowUp', 'ArrowDown', 'Home', 'End'];
-        if (!keys.includes(event.key)) return;
-        event.preventDefault();
-        const buttons = [...(navRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') || [])];
-        const index = buttons.findIndex(button => button === event.target);
-        const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-        buttons[next].click(); buttons[next].focus();
-      }}>
-        {TABS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={tab === item.id ? 'is-on' : ''}
-            role="tab"
-            id={`inspector-tab-${item.id}`}
-            aria-controls={`inspector-panel-${item.id}`}
-            tabIndex={tab === item.id || (MORE_TABS.some(more => more.id === tab) && item.id === TABS[0].id) ? 0 : -1}
-            title={item.title}
-            aria-label={item.label}
-            aria-selected={tab === item.id}
-            onClick={() => useStore.getState().setUi({ inspectorTab: item.id })}
-          >
-            <RailIcon id={item.id} /><span className="rail-tab-label">{item.label}</span>
-            {item.id === 'changes' && <ChangeBadge />}
-            {item.id === 'commands' && <CommandDot />}
-            {item.id === 'browser' && <BrowserDot />}
-          </button>
-        ))}
-      </div>
-      <div className="inspector-more-menu" data-workbench-menu-open={moreOpen || undefined}>
-        <DropdownMenu placement="start" alignment="end" menuWidth={176}
-          presentation={anchored ? 'popover' : 'bottom-sheet'}
-          isMenuOpen={moreOpen} onOpenChange={setMoreOpen}
-          renderTrigger={props => <button {...props} type="button"
-            className={`rail-button${MORE_TABS.some(item => item.id === tab) ? ' is-on' : ''}`} aria-label="更多工具" title="更多工具"
-            onKeyDown={event => {
-              props.onKeyDown(event);
-              if (!anchored && !moreOpen && event.key === 'ArrowDown' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-                event.preventDefault();
-                setMoreOpen(true);
-              }
-            }}><RailIcon id="more" /><span className="rail-tab-label">更多工具</span></button>}
-          items={MORE_TABS.map(item => ({
-            id: item.id, label: item.label, icon: <RailIcon id={item.id} />,
-            onClick: () => useStore.getState().setUi({ inspectorTab: item.id })
-          }))} />
-      </div>
+      <nav className="inspector-rail" aria-label="工作区面板导航">
+        <div
+          id="panel-tabs"
+          role="tablist"
+          aria-label="常用面板"
+          aria-orientation="vertical"
+          ref={navRef}
+          onKeyDown={(event) => {
+            const keys = ['ArrowUp', 'ArrowDown', 'Home', 'End'];
+            if (!keys.includes(event.key)) return;
+            event.preventDefault();
+            const buttons = [...(navRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') || [])];
+            const index = buttons.findIndex((button) => button === event.target);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+            buttons[next].click();
+            buttons[next].focus();
+          }}
+        >
+          {TABS.map((item) => (
+            <ActionButton
+              key={item.id}
+              variant="ghost"
+              size="sm"
+              className={`inspector-rail-tab${tab === item.id ? ' is-on' : ''}`}
+              role="tab"
+              id={`inspector-tab-${item.id}`}
+              aria-controls={`inspector-panel-${item.id}`}
+              tabIndex={tab === item.id || (!TABS.some((primary) => primary.id === tab) && item.id === TABS[0].id) ? 0 : -1}
+              title={item.title}
+              label={item.label}
+              aria-selected={tab === item.id}
+              onClick={() => useStore.getState().setUi({ inspectorTab: item.id })}
+            >
+              <RailIcon id={item.id} />
+              <span className="rail-tab-label">{item.label}</span>
+              {item.id === 'changes' && <ChangeBadge />}
+              {item.id === 'commands' && <CommandDot />}
+              {item.id === 'browser' && <BrowserDot />}
+            </ActionButton>
+          ))}
+        </div>
+        <div className="inspector-more-menu" data-workbench-menu-open={moreOpen || undefined}>
+          <DropdownMenu
+            placement="start"
+            alignment="end"
+            menuWidth={176}
+            presentation={anchored ? 'popover' : 'bottom-sheet'}
+            isMenuOpen={moreOpen}
+            onOpenChange={setMoreOpen}
+            renderTrigger={(props) => (
+              <ActionButton
+                {...props}
+                variant="ghost"
+                size="sm"
+                className={`rail-button${MORE_TABS.some((item) => item.id === tab) ? ' is-on' : ''}`}
+                label="更多工具"
+                title="更多工具"
+                onKeyDown={(event) => {
+                  props.onKeyDown(event);
+                  if (!anchored && !moreOpen && event.key === 'ArrowDown' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                    event.preventDefault();
+                    setMoreOpen(true);
+                  }
+                }}
+              >
+                <RailIcon id="more" />
+                <span className="rail-tab-label">更多工具</span>
+              </ActionButton>
+            )}
+            items={MORE_TABS.map((item) => ({
+              id: item.id,
+              label: item.label,
+              icon: <RailIcon id={item.id} />,
+              onClick: () => useStore.getState().setUi({ inspectorTab: item.id })
+            }))}
+          />
+        </div>
       </nav>
     </aside>
   );

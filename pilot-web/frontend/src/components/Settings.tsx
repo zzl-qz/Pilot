@@ -1,6 +1,5 @@
 import type { ApiResults, LocalModelService } from "../types/api.js";
 import { useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../lib/errors.js";
@@ -12,6 +11,8 @@ import { useStore } from "../store.js";
 import { api } from "../api.js";
 import { Icon } from "./Icon.jsx";
 import { Modal } from "./Modal.jsx";
+import { ActionButton } from "./ui/ActionButton.js";
+import { IconActionButton } from "./ui/IconActionButton.js";
 import { ModelOptions, useModelDiscovery } from "./model/ModelDiscovery.jsx";
 import { ModelSaveFeedback, useModelForm } from "./model/ModelForm.jsx";
 import { ModelProfiles } from "./model/ModelProfiles.js";
@@ -58,9 +59,19 @@ export function SettingsModal() {
       onClose={() => useStore.getState().setUi({ settingsOpen: false })} wide>
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="设置分类">
-          {SECTIONS.map(item => <Button key={item.id} label={navLabel(item)} icon={<Icon name={item.icon} />} variant="ghost"
-            className="settings-category" aria-current={section.id === item.id ? 'page' : undefined}
-            aria-controls="settings-page" onClick={() => navigate(item.id)} />)}
+          {SECTIONS.map(item => (
+            <ActionButton
+              key={item.id}
+              label={navLabel(item)}
+              icon={<Icon name={item.icon} />}
+              variant="ghost"
+              size="md"
+              className="settings-category"
+              aria-current={section.id === item.id ? 'page' : undefined}
+              aria-controls="settings-page"
+              onClick={() => navigate(item.id)}
+            />
+          ))}
         </nav>
         <label className="settings-section-select">
           分类
@@ -109,9 +120,18 @@ function AppearanceSettings() {
     <section className="settings-group settings-row">
       <div><h3>强调色</h3><p>应用于工作区内的高亮和提示。</p></div>
       <div className="settings-accents" id="accent-options" role="group" aria-label="强调色">
-        {ACCENTS.map(item => <Button key={item.name} label={item.label} isIconOnly variant="ghost" className="settings-swatch"
-          icon={<span className={`settings-color is-${item.name}`} />} aria-pressed={accent === item.name}
-          onClick={() => useStore.getState().setAccent(item.name)} />)}
+        {ACCENTS.map(item => (
+          <IconActionButton
+            key={item.name}
+            label={item.label}
+            variant="ghost"
+            size="md"
+            className="settings-swatch"
+            icon={<span className={`settings-color is-${item.name}`} />}
+            aria-pressed={accent === item.name}
+            onClick={() => useStore.getState().setAccent(item.name)}
+          />
+        ))}
         <p aria-live="polite">当前为 {ACCENTS.find(item => item.name === accent)?.label || '天蓝'}</p>
       </div>
     </section>
@@ -143,9 +163,11 @@ function ModelSettings() {
   const [scanningLocal, setScanningLocal] = useState(false);
   const [profilesRevision, setProfilesRevision] = useState(0);
   const probeStatus = useRef<HTMLParagraphElement>(null);
+
   useEffect(() => {
     if (!discovery.probing && !discovery.models.length) probeStatus.current?.scrollIntoView({ block: 'nearest' });
   }, [discovery.hint, discovery.models.length, discovery.probing]);
+
   function applyLocalTemplate(template: (typeof LOCAL_MODEL_TEMPLATES)[number]) {
     setEndpoint(template.endpoint);
     if (template.model && !name.trim()) setName(template.model);
@@ -153,6 +175,7 @@ function ModelSettings() {
     setTemplateError(false);
     setTemplateHint(`已填入 ${template.label} 端点（${template.endpoint}），点「探测可用模型」可直接拉取本机已加载模型。`);
   }
+
   async function scanLocalServices() {
     setScanningLocal(true);
     setLocalServices(null);
@@ -171,6 +194,7 @@ function ModelSettings() {
       setScanningLocal(false);
     }
   }
+
   return <>
     <section className="settings-group">
       <div className="settings-group-heading">
@@ -179,9 +203,9 @@ function ModelSettings() {
       </div>
       <div className="settings-template-bar" role="group" aria-label="本机免密钥快捷模板">
         <span className="settings-template-label">免密钥本机快捷填入：</span>
-        <Button id="settings-model-scan-local" size="sm" variant="primary" label={scanningLocal ? '扫描中…' : '扫描本机模型服务'} isDisabled={saving || scanningLocal} aria-busy={scanningLocal} onClick={() => void scanLocalServices()} />
+        <ActionButton id="settings-model-scan-local" size="sm" variant="primary" label={scanningLocal ? '扫描中…' : '扫描本机模型服务'} disabled={saving || scanningLocal} aria-busy={scanningLocal} onClick={() => void scanLocalServices()} />
         {LOCAL_MODEL_TEMPLATES.map(template => (
-          <Button key={template.endpoint} size="sm" variant="ghost" label={template.label} isDisabled={saving}
+          <ActionButton key={template.endpoint} size="sm" variant="subtle" label={template.label} disabled={saving}
             onClick={() => applyLocalTemplate(template)} />
         ))}
       </div>
@@ -223,7 +247,7 @@ function ModelSettings() {
             ? `已保存 ${settings.modelApiKeyMasked || ''}（不填沿用）`
             : isLocalEndpoint(endpoint) ? '本机服务可留空（免密钥）' : '尚未保存密钥（本地免密钥服务可留空）'} />
         <div className="settings-form-actions">
-          <Button id="settings-model-clear-key" label="清除 Key" variant="ghost" className="settings-danger" isDisabled={saving || !settings?.modelApiKeySet}
+          <ActionButton id="settings-model-clear-key" label="清除 Key" variant="danger" className="settings-danger" disabled={saving || !settings?.modelApiKeySet}
             onClick={() => useStore.getState().askConfirm({
               title: '清除 API Key',
               message: isLocalEndpoint(endpoint)
@@ -234,10 +258,10 @@ function ModelSettings() {
               onConfirm: clearKey
             })} />
           <div>
-            <Button id="settings-model-fetch" label={discovery.probing ? '探测中…' : '探测可用模型'} isDisabled={saving || discovery.probing}
+            <ActionButton id="settings-model-fetch" variant="secondary" label={discovery.probing ? '探测中…' : '探测可用模型'} disabled={saving || discovery.probing}
               aria-busy={discovery.probing} onClick={discovery.probe} />
-            <Button id="settings-model-save" type="submit" label={saving ? '保存中…' : '保存'} variant="primary"
-              isDisabled={saving || !name.trim()} aria-busy={saving} />
+            <ActionButton id="settings-model-save" type="submit" label={saving ? '保存中…' : '保存'} variant="primary"
+              disabled={saving || !name.trim()} aria-busy={saving} />
           </div>
         </div>
         <ModelSaveFeedback id="settings-model-save-feedback" feedback={feedback} />
@@ -303,7 +327,7 @@ function VoiceSettings() {
       <p className="settings-status">支持免密钥的「浏览器原生语音识别」或「本机 Whisper 服务」（whisper.cpp / faster-whisper），也可沿用 OpenAI 兼容转写端点。</p>
       {loadError && <div className="settings-inline-actions">
         <p className="settings-status" role="alert">读取语音设置失败。{loadError}</p>
-        <Button label="重新加载语音设置" onClick={() => { setLoadError(''); setRefresh(count => count + 1); }} />
+        <ActionButton variant="secondary" label="重新加载语音设置" onClick={() => { setLoadError(''); setRefresh(count => count + 1); }} />
       </div>}
       {!value && !loadError && <p className="settings-status" role="status">正在读取语音设置…</p>}
       {value && <>
@@ -330,9 +354,9 @@ function VoiceSettings() {
             isDisabled={busy} onChange={endpoint => setValue({ ...value, endpoint })} />
         </div>
         <div className="settings-inline-actions">
-          <Button size="sm" variant="ghost" label="填入本机 whisper.cpp（免密钥）" isDisabled={busy}
+          <ActionButton size="sm" variant="subtle" label="填入本机 whisper.cpp（免密钥）" disabled={busy}
             onClick={() => setValue({ ...value, endpoint: 'http://127.0.0.1:8080/inference', model: value.model || 'whisper-1', mode: 'server' })} />
-          <Button size="sm" variant="ghost" label="填入本机 faster-whisper（免密钥）" isDisabled={busy}
+          <ActionButton size="sm" variant="subtle" label="填入本机 faster-whisper（免密钥）" disabled={busy}
             onClick={() => setValue({ ...value, endpoint: 'http://127.0.0.1:8000/v1', model: 'Systran/faster-whisper-small', mode: 'server' })} />
         </div>
         {value.effectiveEndpoint && <p className="settings-status">
@@ -341,12 +365,12 @@ function VoiceSettings() {
         <TextInput label="语音 API Key（可选）" size="lg" width="100%" type="password" value={key} autoComplete="new-password"
           isDisabled={busy} placeholder={value.apiKeySet ? '已保存（不填沿用）' : value.localEndpoint ? '本机 Whisper 端点无需填写 Key' : '独立云端服务请填写对应 Key'} onChange={setKey} />
         <div className="settings-form-actions">
-          {value.apiKeySet && <Button label="清除语音 Key" variant="ghost" className="settings-danger" isDisabled={busy}
+          {value.apiKeySet && <ActionButton label="清除语音 Key" variant="danger" className="settings-danger" disabled={busy}
             onClick={() => useStore.getState().askConfirm({
               title: '清除独立语音 Key', message: '清除后，语音服务会尝试使用聊天服务的 Key。', confirmText: '清除', danger: true,
               onConfirm: () => save(true)
             })} />}
-          <Button label={busy ? '正在处理…' : '保存语音设置'} isDisabled={busy || !value.model?.trim()} onClick={() => void save()} />
+          <ActionButton variant="primary" label={busy ? '正在处理…' : '保存语音设置'} disabled={busy || !value.model?.trim()} onClick={() => void save()} />
         </div>
       </>}
       {status && <p className="settings-status" role={status.error ? 'alert' : 'status'}>{status.message}</p>}
@@ -371,7 +395,7 @@ function AboutSettings() {
       <section className="settings-group">
         <div className="settings-row">
           <div><h3>常用快捷键</h3><p>完整列表（含审批、选择与模式切换）可在工作台按 {shortcut('/')} 打开。</p></div>
-          <Button size="sm" variant="ghost" label="查看全部快捷键"
+          <ActionButton size="sm" variant="secondary" label="查看全部快捷键"
             onClick={() => useStore.getState().setUi({ settingsOpen: false, shortcutsOpen: true })} />
         </div>
         <dl className="shortcut-list">
@@ -388,4 +412,3 @@ function AboutSettings() {
     </div>
   );
 }
-

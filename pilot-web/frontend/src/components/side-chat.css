@@ -1,4 +1,96 @@
-.side-quote-actions { max-width: calc(100vw - 16px); }
+.side-quote-actions {
+  max-width: calc(100vw - var(--space-4));
+}
+
+#panel-side-chat .side-chat-scope.pilot-panel-header {
+  min-height: var(--control-lg);
+  padding: 6px var(--space-2) 6px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+#panel-side-chat .side-chat-select.pilot-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: var(--control-sm);
+  height: var(--control-sm);
+  justify-content: flex-start;
+  padding-inline: var(--space-2);
+}
+
+#panel-side-chat .side-chat-keep.pilot-btn {
+  margin-top: var(--space-1);
+}
+
+#panel-side-chat .side-chat-send.pilot-btn {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: var(--action-primary-bg);
+  border: 1px solid var(--action-primary-bg);
+  color: var(--action-primary-ink);
+}
+
+#panel-side-chat .side-chat-send.pilot-btn:hover:not(:disabled) {
+  background: var(--action-primary-bg-hover);
+  border-color: var(--action-primary-bg-hover);
+}
+
+/* 精准覆写 read-only styles.css:2363-2376，防止 .side-chat-stop span 劫持 Astryx Button 内部 4 层 span。 */
+#panel-side-chat .side-chat-stop.pilot-btn {
+  width: 30px;
+  min-width: 30px;
+  height: 30px;
+  min-height: 30px;
+  padding: 0;
+  border-radius: var(--radius-pill);
+  background: var(--status-danger-bg);
+  border: 1px solid var(--status-danger-border);
+  color: var(--status-danger-ink);
+}
+
+#panel-side-chat .side-chat-stop.pilot-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--status-danger-ink) 14%, transparent);
+  border-color: var(--status-danger-border);
+  color: var(--status-danger-ink);
+}
+
+#panel-side-chat .side-chat-stop.pilot-btn > span:not([role="status"]),
+#panel-side-chat .side-chat-stop.pilot-btn > span > span {
+  width: auto;
+  height: auto;
+  border-radius: 0;
+  background: transparent;
+}
+
+#panel-side-chat .side-chat-stop.pilot-btn > span[role="status"] {
+  width: 1px;
+  height: 1px;
+  border-radius: 0;
+  background: transparent;
+}
+
+#panel-side-chat .side-chat-stop.pilot-btn .side-chat-stop-mark {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 2px;
+  background: currentColor;
+}
+
 @media (max-width: 600px), (pointer: coarse) {
-  .side-quote-actions button { min-height: 44px; }
+  .side-quote-actions button,
+  #panel-side-chat .pilot-btn {
+    min-height: var(--control-touch);
+  }
+
+  #panel-side-chat .side-chat-send.pilot-btn,
+  #panel-side-chat .side-chat-stop.pilot-btn {
+    width: var(--control-touch);
+    min-width: var(--control-touch);
+    height: var(--control-touch);
+    min-height: var(--control-touch);
+  }
 }

@@ -1,11 +1,11 @@
 import type * as S from "../../types/server.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { errorInfo } from "../../lib/errors.js";
 import { PERMISSION_MODES, permissionLabel } from "../../lib/permission.js";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
 import { Icon } from "../Icon.jsx";
+import { ActionButton } from "../ui/ActionButton.js";
 
 export function PermissionSettings() {
   const mode = useStore(state => state.permissionMode);
@@ -28,11 +28,23 @@ export function PermissionSettings() {
         <p>当前为 {permissionLabel(mode)}。切换后即时保存。</p>
       </div>
       <div className="settings-choices" id="permission-options" role="group" aria-label="权限模式" aria-busy={busy}>
-        {PERMISSION_MODES.map(item => <button key={item.mode} type="button" aria-pressed={mode === item.mode}
-          disabled={busy} className="settings-choice" onClick={() => void choose(item.mode)}>
-          <span><strong>{item.label}</strong><span>{item.hint}</span></span>
-          {mode === item.mode && <Icon name="check" />}
-        </button>)}
+        {PERMISSION_MODES.map(item => (
+          <ActionButton
+            key={item.mode}
+            variant="ghost"
+            className="settings-choice"
+            label={item.label}
+            aria-pressed={mode === item.mode}
+            disabled={busy}
+            onClick={() => void choose(item.mode)}
+          >
+            <span className="settings-choice-copy">
+              <strong>{item.label}</strong>
+              <span>{item.hint}</span>
+            </span>
+            {mode === item.mode && <Icon name="check" />}
+          </ActionButton>
+        ))}
       </div>
       <p id="settings-permission-hint" className="settings-status">请仅在可信工作区使用「完全放行」。</p>
       {notice && <p className="settings-status" role={notice.startsWith('保存权限模式失败') ? 'alert' : 'status'}>{notice}</p>}
@@ -124,8 +136,8 @@ function PermissionRuleEditor({ workspace }: { workspace: string }) {
       </label>)}
     </div>}
     <div className="settings-form-actions">
-      <Button label={busy ? '正在保存…' : '保存规则'} isDisabled={busy || !draft} onClick={() => void save()} />
-      <Button label="重新读取" variant="ghost" isDisabled={busy || !workspace} onClick={() => void load()} />
+      <ActionButton variant="ghost" label="重新读取" disabled={busy || !workspace} onClick={() => void load()} />
+      <ActionButton variant="primary" label={busy ? '正在保存…' : '保存规则'} disabled={busy || !draft} onClick={() => void save()} />
     </div>
     {inheritedCount > 0 && inherited && <div className="permission-inherited">
       <p className="mcp-env-label">用户级 ~/.pilot/settings.json 另有 {inheritedCount} 条规则同样生效（只读）</p>

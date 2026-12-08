@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
 import {
   CommandPalette,
   CommandPaletteFooter,
@@ -9,7 +9,7 @@ import type { SearchSource, SearchableItem } from '@astryxdesign/core/Typeahead'
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { useStore } from '../store.js';
 import { buildPaletteEntries, type PaletteEntry } from '../lib/commands.js';
-import { isShortcutModifier } from '../lib/interaction.js';
+import { isShortcutModifier, restoreFocus } from '../lib/interaction.js';
 
 interface PaletteSearchItem extends SearchableItem<{ group: string; entry: PaletteEntry }> {
   id: string;
@@ -103,6 +103,19 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
     useStore.getState().setUi({ paletteOpen: false });
   }, []);
 
+  useLayoutEffect(() => {
+    const previous = document.activeElement;
+    return () => {
+      requestAnimationFrame(() => {
+        const active = document.activeElement;
+        const focusLost = !active || active === document.body || !active.isConnected;
+        if (focusLost && !document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]')) {
+          restoreFocus(previous === document.body ? null : previous);
+        }
+      });
+    };
+  }, []);
+
   const execute = useCallback((id: string) => {
     const entry = entryMapRef.current.get(id);
     if (!entry) return;
@@ -152,12 +165,13 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
       onOpenChange={(open) => { if (!open) close(); }}
       onValueChange={execute}
       onKeyDown={(event) => {
-        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Escape') {
-          // 阻止冒泡至 App 全局 Esc，绝不在关闭面板时误中止正在运行的任务。
+          // 阻止冒泡至 App 全局 Esc（含 IME 拼写阶段），绝不在关闭面板时误中止正在运行的任务。
+          if (event.nativeEvent.isComposing || event.keyCode === 229) event.preventDefault();
           event.stopPropagation();
           return;
         }
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (isShortcutModifier(event.nativeEvent) && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'k') {
           event.preventDefault();
           event.stopPropagation();

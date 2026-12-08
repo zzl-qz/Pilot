@@ -1,10 +1,10 @@
 import type { MemoryEntry, MemoryOverview, MemoryScope, MemoryTypeName } from "../../types/api.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "../../api.js";
 import { errorInfo } from "../../lib/errors.js";
 import { useStore } from "../../store.js";
+import { ActionButton } from "../ui/ActionButton.js";
 
 const TYPE_OPTIONS: ReadonlyArray<{ value: MemoryTypeName; label: string }> = [
   { value: 'feedback', label: '偏好与经验 (feedback)' },
@@ -163,7 +163,7 @@ export function MemorySettings() {
           <p>候选区与正式记忆保存在 Pilot 数据目录，不会改动目标代码仓库；同仓库的多个 worktree 共享同一份项目记忆。</p>
         </div>
         <div className="settings-inline-actions">
-          <Button size="sm" label={editor ? '收起表单' : '新增记忆'} isDisabled={busy || loading}
+          <ActionButton size="sm" variant="primary" label={editor ? '收起表单' : '新增记忆'} disabled={busy || loading}
             onClick={() => setEditor(current => (current ? null : emptyEditor('project')))} />
         </div>
       </div>
@@ -174,7 +174,7 @@ export function MemorySettings() {
       {loading && <p className="settings-status" role="status">正在读取记忆…</p>}
       {error && <div className="settings-inline-actions">
         <p className="settings-status" role="alert">{error}</p>
-        <Button size="sm" variant="ghost" label="重试" onClick={() => void load()} />
+        <ActionButton size="sm" variant="ghost" label="重试" onClick={() => void load()} />
       </div>}
       {notice && <p className="settings-status" role="status">{notice}</p>}
 
@@ -204,9 +204,9 @@ export function MemorySettings() {
         <TextInput label="原因 / 适用条件 Why（可选）" width="100%" value={editor.why} isDisabled={busy}
           onChange={why => setEditor(current => current && ({ ...current, why }))} />
         <div className="settings-form-actions">
-          <Button type="button" variant="ghost" label="取消" isDisabled={busy} onClick={() => setEditor(null)} />
-          <Button type="submit" variant="primary" label={submitLabel}
-            isDisabled={busy || !editor.note.trim()} />
+          <ActionButton type="button" variant="ghost" label="取消" disabled={busy} onClick={() => setEditor(null)} />
+          <ActionButton type="submit" variant="primary" label={submitLabel}
+            disabled={busy || !editor.note.trim()} />
         </div>
       </form>}
     </section>
@@ -226,17 +226,17 @@ export function MemorySettings() {
             <span className="mcp-source-tag">{TYPE_LABELS[draft.type] || draft.type}</span>
             {draft.date && <span className="mcp-source-tag">{draft.date}</span>}
             <div className="mcp-server-actions">
-              <Button size="sm" variant="ghost" label="采纳到项目" isDisabled={busy}
+              <ActionButton size="sm" variant="ghost" label="采纳到项目" disabled={busy}
                 onClick={() => void runAction(
                   () => api.memoryApproveDraft(draft.id, { workspace: activeWorkspace, scope: 'project' }).then(() => {}),
                   '已采纳到项目记忆。'
                 )} />
-              <Button size="sm" variant="ghost" label="采纳到全局" isDisabled={busy}
+              <ActionButton size="sm" variant="ghost" label="采纳到全局" disabled={busy}
                 onClick={() => void runAction(
                   () => api.memoryApproveDraft(draft.id, { workspace: activeWorkspace, scope: 'user' }).then(() => {}),
                   '已采纳到个人全局记忆。'
                 )} />
-              <Button size="sm" variant="ghost" className="settings-danger" label="丢弃" isDisabled={busy}
+              <ActionButton size="sm" variant="danger" className="settings-danger" label="丢弃" disabled={busy}
                 onClick={() => void runAction(
                   () => api.memoryDiscardDraft(draft.id, activeWorkspace).then(() => {}),
                   '已丢弃该候选条目。'
@@ -280,8 +280,8 @@ function EntryListSection({ title, description, entries, loading, busy, onEdit, 
           <span className="mcp-source-tag"><code>{entry.slug}</code></span>
           {entry.updated && <span className="mcp-source-tag">{entry.updated}</span>}
           <div className="mcp-server-actions">
-            <Button size="sm" variant="ghost" label="编辑" isDisabled={busy} onClick={() => onEdit(entry)} />
-            <Button size="sm" variant="ghost" className="settings-danger" label="删除" isDisabled={busy}
+            <ActionButton size="sm" variant="ghost" label="编辑" disabled={busy} onClick={() => onEdit(entry)} />
+            <ActionButton size="sm" variant="danger" className="settings-danger" label="删除" disabled={busy}
               onClick={() => onDelete(entry)} />
           </div>
         </div>

@@ -1,10 +1,10 @@
 import type * as S from "../../types/server.js";
 import { useEffect, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "../../api.js";
 import { errorInfo } from "../../lib/errors.js";
 import { useStore } from "../../store.js";
+import { ActionButton } from "../ui/ActionButton.js";
 import {
   agentSourceLabel,
   createAgentDraft,
@@ -106,7 +106,7 @@ export function AgentProfilesSettings() {
   return <section className="settings-group">
     <div className="settings-group-heading settings-inline-actions">
       <h3>可用子代理角色</h3>
-      <Button id="agent-profile-create" label="新建用户级角色" isDisabled={busy} onClick={() => openDraft(createAgentDraft())} />
+      <ActionButton id="agent-profile-create" variant="primary" size="sm" label="新建用户级角色" disabled={busy} onClick={() => openDraft(createAgentDraft())} />
     </div>
     {loading && !profiles.length && <p className="settings-status" role="status">正在读取子代理角色…</p>}
     <ul className="agent-profile-list" id="settings-agent-profiles-list">
@@ -120,12 +120,12 @@ export function AgentProfilesSettings() {
             <span className={`cap-tag${profile.writable ? "" : " is-readonly"}`}>{profile.writable ? "可写" : "只读"}</span>
             <span className="agent-profile-actions">
               {profile.source === "user" ? <>
-                <Button size="sm" variant="ghost" label="编辑" isDisabled={busy} onClick={() => openDraft(editAgentDraft(profile))} />
-                <Button size="sm" variant="ghost" label="删除" className="settings-danger" isDisabled={busy} onClick={() => requestDelete(profile)} />
+                <ActionButton size="sm" variant="ghost" label="编辑" disabled={busy} onClick={() => openDraft(editAgentDraft(profile))} />
+                <ActionButton size="sm" variant="danger" label="删除" className="settings-danger" disabled={busy} onClick={() => requestDelete(profile)} />
               </> : <>
-                {!!profile.content && <Button size="sm" variant="ghost" label={expanded ? "收起定义" : "查看定义"}
+                {!!profile.content && <ActionButton size="sm" variant="ghost" label={expanded ? "收起定义" : "查看定义"}
                   aria-expanded={expanded} onClick={() => setPreviewName(expanded ? "" : profile.name)} />}
-                <Button size="sm" variant="ghost" label="创建用户级覆写" isDisabled={busy}
+                <ActionButton size="sm" variant="ghost" label="创建用户级覆写" disabled={busy}
                   onClick={() => openDraft(overrideAgentDraft(profile))} />
               </>}
             </span>
@@ -163,9 +163,9 @@ export function AgentProfilesSettings() {
           onChange={event => setDraft(current => current ? { ...current, content: event.target.value } : current)} />
       </label>
       <div className="settings-form-actions">
-        <Button label="取消" isDisabled={busy} onClick={() => { setDraft(null); setStatus(""); setFailure(false); }} />
-        <Button id="agent-profile-save" type="submit" variant="primary" label={busy ? "保存中…" : "保存用户级角色"}
-          isDisabled={busy || !draft.name.trim()} aria-busy={busy} />
+        <ActionButton variant="secondary" label="取消" disabled={busy} onClick={() => { setDraft(null); setStatus(""); setFailure(false); }} />
+        <ActionButton id="agent-profile-save" type="submit" variant="primary" label={busy ? "保存中…" : "保存用户级角色"}
+          disabled={busy || !draft.name.trim()} aria-busy={busy} />
       </div>
     </form>}
   </section>;

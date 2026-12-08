@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
 import './universal-preview.css';
 
 export function ImageFileViewer({ url, name }: { url: string; name: string }) {
@@ -9,16 +11,20 @@ export function ImageFileViewer({ url, name }: { url: string; name: string }) {
   useEffect(() => { setZoom('fit'); setFailed(false); }, [url]);
 
   if (failed) {
-    return <p className="panel-empty">图片加载失败，可点击上方「系统打开」或「下载」查看。</p>;
+    return (
+      <div className="panel-empty">
+        <EmptyState borderless title="图片加载失败" description="可点击上方「系统打开」或「下载」查看。" />
+      </div>
+    );
   }
   return (
     <div className="upv-media-wrap">
       <div className="upv-subbar">
-        <button type="button" className="btn" onClick={() => setZoom(v => Math.max(0.25, (v === 'fit' ? 1 : v) - 0.25))}>缩小</button>
+        <ActionButton size="xs" variant="secondary" label="缩小" onClick={() => setZoom((v) => Math.max(0.25, (v === 'fit' ? 1 : v) - 0.25))} />
         <span className="upv-zoom-label">{zoom === 'fit' ? '适应' : `${Math.round(zoom * 100)}%`}</span>
-        <button type="button" className="btn" onClick={() => setZoom(v => Math.min(3, (v === 'fit' ? 1 : v) + 0.25))}>放大</button>
-        <button type="button" className="btn" onClick={() => setZoom('fit')}>适应窗口</button>
-        <button type="button" className="btn" onClick={() => setZoom(1)}>1:1</button>
+        <ActionButton size="xs" variant="secondary" label="放大" onClick={() => setZoom((v) => Math.min(3, (v === 'fit' ? 1 : v) + 0.25))} />
+        <ActionButton size="xs" variant="ghost" label="适应窗口" onClick={() => setZoom('fit')} />
+        <ActionButton size="xs" variant="ghost" label="1:1" onClick={() => setZoom(1)} />
       </div>
       <div className="upv-image-stage">
         <img

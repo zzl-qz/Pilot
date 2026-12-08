@@ -1,5 +1,4 @@
 import { useEffect, useMemo } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import type * as S from '../../types/server.js';
 import { useStore } from '../../store.js';
 import { MCP_TRUST_LABELS, mcpSourceLabel } from '../../lib/mcp.js';
@@ -7,6 +6,11 @@ import { pluginStatusDetail, pluginStatusLabel, pluginStatusTone, pluginSummary 
 import { toolLabel } from '../../lib/tool-meta.js';
 import { agentSourceLabel } from '../settings/agent-profiles-state.js';
 import { localCapabilitySummary } from '../../lib/local-capability-summary.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import { PanelHeader } from '../ui/PanelHeader.js';
+import { StatusPill, type StatusPillTone } from '../ui/StatusPill.js';
+import './inspector.css';
 
 /* ---------- 能力清单 ---------- */
 
@@ -19,6 +23,13 @@ const PERMISSION_LABELS: Record<string, string> = {
   READ_ONLY: '只读'
 };
 
+function mapPluginTone(tone: string): StatusPillTone {
+  if (tone === 'ok') return 'ok';
+  if (tone === 'warn') return 'warn';
+  if (tone === 'error' || tone === 'danger') return 'danger';
+  return 'neutral';
+}
+
 /** 插件清单里按类型与名字找一项；技能名与目录名一致，MCP 用服务器名。 */
 function pluginFor(plugins: readonly S.PluginCompatServiceItem[] | undefined, kind: string, name: string) {
   return (plugins || []).find((item) => item.kind === kind && item.name === name);
@@ -30,6 +41,7 @@ export function CapabilitiesPanel() {
   const state = useStore((state) => state.capabilitiesState);
   const skills = useStore((state) => state.skills || NO_TASKS);
   const agentProfiles = useStore((state) => state.agentProfiles);
+
   useEffect(() => {
     if (sessionId) useStore.getState().loadAgentProfiles();
   }, [sessionId]);
@@ -49,20 +61,31 @@ export function CapabilitiesPanel() {
   const available = tools.filter((tool) => tool.available).length;
 
   if (!sessionId) {
-    return <p className="panel-empty">开始一个任务后，这里会列出当前可用的工具、技能与 MCP 服务器。</p>;
+    return (
+      <div className="panel-empty">
+        <EmptyState borderless title="尚无会话能力清单" description="开始一个任务后，这里会列出当前可用的工具、技能与 MCP 服务器。" />
+      </div>
+    );
   }
 
   return (
     <div id="panel-capabilities" className="panel">
-      <div className="panel-toolbar">
-        <span className="commands-state">
-          {state === 'loading' ? '读取中…' : `${available} / ${tools.length} 个工具可用`}
-        </span>
-        <Button size="sm" variant="ghost" label="刷新" onClick={() => {
-          void useStore.getState().loadCapabilities();
-          void useStore.getState().loadAgentProfiles();
-        }} />
-      </div>
+      <PanelHeader
+        compact
+        headingAs="div"
+        title={<span className="commands-state">{state === 'loading' ? '读取中…' : `${available} / ${tools.length} 个工具可用`}</span>}
+        actions={
+          <ActionButton
+            size="sm"
+            variant="ghost"
+            label="刷新"
+            onClick={() => {
+              void useStore.getState().loadCapabilities();
+              void useStore.getState().loadAgentProfiles();
+            }}
+          />
+        }
+      />
       <div className="cap-scroll">
         <section className="cap-section">
           <h3>接入总览</h3>
@@ -93,15 +116,17 @@ export function CapabilitiesPanel() {
                 <li key={tool.name} className={`cap-item${tool.available ? '' : ' is-off'}`}>
                   <div className="cap-item-head">
                     <code className="cap-name" title={tool.name}>{toolLabel(tool.name)}</code>
-                    <span className={`cap-tag${tool.readOnly ? ' is-readonly' : ''}`}>{tool.readOnly ? '只读' : '可写'}</span>
-                    {!tool.available && <span className="cap-tag is-off">不可用</span>}
+                    <StatusPill size="sm" tone={tool.readOnly ? 'neutral' : 'info'} className={`cap-tag${tool.readOnly ? ' is-readonly' : ''}`}>
+                      {tool.readOnly ? '只读' : '可写'}
+                    </StatusPill>
+                    {!tool.available && <StatusPill size="sm" tone="danger" className="cap-tag is-off">不可用</StatusPill>}
                   </div>
                   {tool.description && <p className="cap-desc" title={tool.description}>{tool.description}</p>}
                   {!tool.available && tool.reason && <p className="cap-reason">{tool.reason}</p>}
                 </li>
               ))}
             </ul>
-          ) : <p className="panel-empty">没有注册任何工具。</p>}
+          ) : <EmptyState borderless title="没有注册任何工具" />}
         </section>
         <section className="cap-section">
           <h3>本机资源<span className="cap-count">{localSummary.available} / {localCapabilities.length}</span></h3>
@@ -112,7 +137,9 @@ export function CapabilitiesPanel() {
                 <li key={item.id} className={`cap-item${item.available ? '' : ' is-off'}`}>
                   <div className="cap-item-head">
                     <span className="cap-name">{item.name}</span>
-                    <span className={`cap-tag${item.available ? ' is-on' : ' is-off'}`}>{item.available ? '已发现' : '未发现'}</span>
+                    <StatusPill size="sm" tone={item.available ? 'ok' : 'neutral'} className={`cap-tag${item.available ? ' is-on' : ' is-off'}`}>
+                      {item.available ? '已发现' : '未发现'}
+                    </StatusPill>
                   </div>
                   <p className="cap-desc">{item.purpose}</p>
                   {item.available ? (
@@ -123,7 +150,7 @@ export function CapabilitiesPanel() {
                 </li>
               ))}
             </ul>
-          ) : <p className="panel-empty">本机资源清单尚未加载。</p>}
+          ) : <EmptyState borderless title="本机资源清单尚未加载" />}
         </section>
         <section className="cap-section">
           <h3>MCP 服务器<span className="cap-count">{servers.length}</span></h3>
@@ -133,13 +160,15 @@ export function CapabilitiesPanel() {
                 <li key={server.name} className="cap-item">
                   <div className="cap-item-head">
                     <code className="cap-name">{server.name}</code>
-                    <span className="cap-tag">{mcpSourceLabel(server.source)}</span>
-                    <span className={`cap-tag${server.running ? ' is-on' : ''}`}>{server.running ? '运行中' : (server.usable ? '未启动' : '不可用')}</span>
-                    {server.running && <span className="cap-tag is-readonly">{server.tools?.length || 0} 个工具</span>}
+                    <StatusPill size="sm" tone="neutral" className="cap-tag">{mcpSourceLabel(server.source)}</StatusPill>
+                    <StatusPill size="sm" tone={server.running ? 'ok' : server.usable ? 'neutral' : 'danger'} dot={server.running} className={`cap-tag${server.running ? ' is-on' : ''}`}>
+                      {server.running ? '运行中' : (server.usable ? '未启动' : '不可用')}
+                    </StatusPill>
+                    {server.running && <StatusPill size="sm" mono tone="neutral" className="cap-tag is-readonly">{server.tools?.length || 0} 个工具</StatusPill>}
                     {server.usable && server.trustState !== 'UNTRUSTED' && (
-                      <span className={`cap-tag${server.trustState === 'STALE' ? ' is-stale' : ' is-readonly'}`}>
+                      <StatusPill size="sm" tone={server.trustState === 'STALE' ? 'warn' : 'ok'} className={`cap-tag${server.trustState === 'STALE' ? ' is-stale' : ' is-readonly'}`}>
                         {MCP_TRUST_LABELS[server.trustState] || server.trustState}
-                      </span>
+                      </StatusPill>
                     )}
                   </div>
                   {server.command && <p className="cap-desc cap-mono">{server.command}</p>}
@@ -149,55 +178,62 @@ export function CapabilitiesPanel() {
               ))}
             </ul>
           ) : (
-            <p className="panel-empty">没有配置 MCP 服务器。在设置 → MCP 里可以添加，或在项目根放一个 .mcp.json。</p>
+            <EmptyState borderless title="没有配置 MCP 服务器" description="在设置 → MCP 里可以添加，或在项目根放一个 .mcp.json。" />
           )}
         </section>
         <section className="cap-section">
           <h3>技能<span className="cap-count">{skills.length}</span></h3>
           {skills.length ? (
             <ul className="cap-list">
-              {skills.map((skill) => (
-                <li key={skill.name} className="cap-item">
-                  <div className="cap-item-head">
-                    <code className="cap-name">/{skill.command || skill.name}</code>
-                    {skill.source && <span className="cap-tag">{skill.source === 'project' ? '项目级' : skill.source === 'builtin' ? '内置' : '用户级'}</span>}
-                    {pluginFor(plugins, 'skill', skill.name) && (
-                      <span className="cap-tag" data-tone={pluginStatusTone(pluginFor(plugins, 'skill', skill.name)?.status)}>
-                        {pluginStatusLabel(pluginFor(plugins, 'skill', skill.name)?.status)}
-                      </span>
+              {skills.map((skill) => {
+                const plugin = pluginFor(plugins, 'skill', skill.name);
+                return (
+                  <li key={skill.name} className="cap-item">
+                    <div className="cap-item-head">
+                      <code className="cap-name">/{skill.command || skill.name}</code>
+                      {skill.source && <StatusPill size="sm" tone="neutral" className="cap-tag">{skill.source === 'project' ? '项目级' : skill.source === 'builtin' ? '内置' : '用户级'}</StatusPill>}
+                      {plugin && (
+                        <StatusPill size="sm" tone={mapPluginTone(pluginStatusTone(plugin.status))} className="cap-tag">
+                          {pluginStatusLabel(plugin.status)}
+                        </StatusPill>
+                      )}
+                    </div>
+                    {skill.description && <p className="cap-desc" title={skill.description}>{skill.description}</p>}
+                    {plugin?.status !== 'ok' && (
+                      <p className="cap-reason">{pluginStatusDetail(plugin)}</p>
                     )}
-                  </div>
-                  {skill.description && <p className="cap-desc" title={skill.description}>{skill.description}</p>}
-                  {pluginFor(plugins, 'skill', skill.name)?.status !== 'ok' && (
-                    <p className="cap-reason">{pluginStatusDetail(pluginFor(plugins, 'skill', skill.name))}</p>
-                  )}
-                  {!!pluginFor(plugins, 'skill', skill.name)?.contracts?.length && (
-                    <p className="cap-desc cap-mono">契约：{pluginFor(plugins, 'skill', skill.name)?.contracts?.join('、')}</p>
-                  )}
-                </li>
-              ))}
+                    {!!plugin?.contracts?.length && (
+                      <p className="cap-desc cap-mono">契约：{plugin.contracts.join('、')}</p>
+                    )}
+                  </li>
+                );
+              })}
             </ul>
-          ) : <p className="panel-empty">还没有安装技能。在设置 → 技能里可以从 git 仓库安装。</p>}
+          ) : <EmptyState borderless title="还没有安装技能" description="在设置 → 技能里可以从 git 仓库安装。" />}
         </section>
         <section className="cap-section">
           <h3>子代理角色<span className="cap-count">{agentProfiles.length}</span></h3>
-          {agentProfiles.length ? <ul className="cap-list">
-            {agentProfiles.map((profile) => (
-              <li key={profile.name} className="cap-item">
-                <div className="cap-item-head">
-                  <code className="cap-name">{profile.name}</code>
-                  <span className="cap-tag">{agentSourceLabel(profile.source)}</span>
-                  <span className={`cap-tag${profile.writable ? '' : ' is-readonly'}`}>{profile.writable ? '可写' : '只读'}</span>
-                </div>
-                <p className="cap-desc">{profile.description}</p>
-                {!!profile.tools.length && <p className="cap-desc cap-mono">工具：{profile.tools.join('、')}</p>}
-                {!!profile.files.length && <p className="cap-desc cap-mono">文件白名单：{profile.files.join('、')}</p>}
-                {!!profile.denyFiles.length && <p className="cap-desc cap-mono">文件黑名单：{profile.denyFiles.join('、')}</p>}
-                {!!profile.commands.length && <p className="cap-desc cap-mono">命令白名单：{profile.commands.join('、')}</p>}
-                {!!profile.denyCommands.length && <p className="cap-desc cap-mono">命令黑名单：{profile.denyCommands.join('、')}</p>}
-              </li>
-            ))}
-          </ul> : <p className="panel-empty">没有可用子代理角色。</p>}
+          {agentProfiles.length ? (
+            <ul className="cap-list">
+              {agentProfiles.map((profile) => (
+                <li key={profile.name} className="cap-item">
+                  <div className="cap-item-head">
+                    <code className="cap-name">{profile.name}</code>
+                    <StatusPill size="sm" tone="neutral" className="cap-tag">{agentSourceLabel(profile.source)}</StatusPill>
+                    <StatusPill size="sm" tone={profile.writable ? 'info' : 'neutral'} className={`cap-tag${profile.writable ? '' : ' is-readonly'}`}>
+                      {profile.writable ? '可写' : '只读'}
+                    </StatusPill>
+                  </div>
+                  <p className="cap-desc">{profile.description}</p>
+                  {!!profile.tools.length && <p className="cap-desc cap-mono">工具：{profile.tools.join('、')}</p>}
+                  {!!profile.files.length && <p className="cap-desc cap-mono">文件白名单：{profile.files.join('、')}</p>}
+                  {!!profile.denyFiles.length && <p className="cap-desc cap-mono">文件黑名单：{profile.denyFiles.join('、')}</p>}
+                  {!!profile.commands.length && <p className="cap-desc cap-mono">命令白名单：{profile.commands.join('、')}</p>}
+                  {!!profile.denyCommands.length && <p className="cap-desc cap-mono">命令黑名单：{profile.denyCommands.join('、')}</p>}
+                </li>
+              ))}
+            </ul>
+          ) : <EmptyState borderless title="没有可用子代理角色" />}
         </section>
         <section className="cap-section">
           <h3>钩子<span className="cap-count">{hooks.length}</span></h3>
@@ -208,7 +244,9 @@ export function CapabilitiesPanel() {
                 <li key={`hook:${hook.name}`} className="cap-item" data-tone={pluginStatusTone(hook.status)}>
                   <div className="cap-item-head">
                     <code className="cap-name">{hook.name}</code>
-                    <span className="cap-tag" data-tone={pluginStatusTone(hook.status)}>{pluginStatusLabel(hook.status)}</span>
+                    <StatusPill size="sm" tone={mapPluginTone(pluginStatusTone(hook.status))} className="cap-tag">
+                      {pluginStatusLabel(hook.status)}
+                    </StatusPill>
                   </div>
                   <p className="cap-desc">{pluginStatusDetail(hook)}</p>
                   {!!hook.details.length && <p className="cap-reason">{hook.details.join('；')}</p>}
@@ -216,7 +254,7 @@ export function CapabilitiesPanel() {
                 </li>
               ))}
             </ul>
-          ) : <p className="panel-empty">没有配置钩子。需要「编辑后自动格式化」一类确定性动作时再加。</p>}
+          ) : <EmptyState borderless title="没有配置钩子" description="需要「编辑后自动格式化」一类确定性动作时再加。" />}
         </section>
         {state === 'error' && <p className="panel-empty">读取能力清单失败，右上角「刷新」再试一次。</p>}
       </div>

@@ -1,10 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react';
 import { AlertDialog } from '@astryxdesign/core/AlertDialog';
-import { Badge } from '@astryxdesign/core/Badge';
 import { Banner } from '@astryxdesign/core/Banner';
-import { Button } from '@astryxdesign/core/Button';
 import { CheckboxInput } from '@astryxdesign/core/CheckboxInput';
-import { EmptyState } from '@astryxdesign/core/EmptyState';
 import { Field } from '@astryxdesign/core/Field';
 import { SegmentedControl, SegmentedControlItem } from '@astryxdesign/core/SegmentedControl';
 import { TextArea } from '@astryxdesign/core/TextArea';
@@ -14,6 +11,9 @@ import { errorInfo } from '../../lib/errors.js';
 import { useStore } from '../../store.js';
 import type { ScheduleDraft } from '../../types/api.js';
 import type { ScheduledTask, RecurringScheduleServiceTemplate } from '../../types/server.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import { StatusPill } from '../ui/StatusPill.js';
 import { AutomationDialog } from './AutomationDialog.jsx';
 import { useAutomationList } from './useAutomationList.js';
 
@@ -310,15 +310,15 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
     setEditing(true);
   }
 
-  const newTask = <Button label="新建任务" variant="primary" ref={createButton} onClick={startEditing} />;
+  const newTask = <ActionButton label="新建任务" variant="primary" ref={createButton} onClick={startEditing} />;
   const templateWritable = !busy && !!content.trim() && content.length <= 100000 && !!templateName.trim();
 
   return (
     <AutomationDialog titleId="schedule-title" title="定时任务" width={1120} bodyRef={body} onClose={close}
       description={editing ? '设置任务目标、执行时间和工作区。' : '到期自动执行，结果进入任务收件箱。'}
       footer={editing && <>
-        <Button label="返回列表" isDisabled={busy} onClick={() => { returnToCreate.current = true; setEditing(false); setError(null); }} />
-        <Button label="创建计划" variant="primary" type="submit" form="schedule-create-form" isDisabled={busy} />
+        <ActionButton variant="secondary" label="返回列表" disabled={busy} onClick={() => { returnToCreate.current = true; setEditing(false); setError(null); }} />
+        <ActionButton label="创建计划" variant="primary" type="submit" form="schedule-create-form" disabled={busy} />
       </>}>
       {editing ? (
         <form id="schedule-create-form" className="schedule-editor" onSubmit={save} aria-busy={busy}>
@@ -337,17 +337,17 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
                 {feedback('template')}
                 {templates.loading && <p className="automation-meta" role="status">正在读取任务模板…</p>}
                 {templates.error && <Banner status="error" role="alert" title={`读取模板失败：${templates.error}`}
-                  endContent={<Button label="重新加载模板" isDisabled={templates.loading || busy} onClick={() => { void templates.refresh(); }} />} />}
+                  endContent={<ActionButton variant="secondary" size="sm" label="重新加载模板" disabled={templates.loading || busy} onClick={() => { void templates.refresh(); }} />} />}
                 <ScheduleSelect label="使用模板" value={template?.id ?? ''} onChange={applyTemplate} disabled={busy || templates.loading}
                   options={[[ '', '选择模板' ], ...(templates.rows ?? []).map(row => [row.id, `${row.name} · v${row.version}`] as const)]} />
                 <TextInput controlClassName="automation-input" label="模板名称" size="lg" width="100%" value={templateName}
                   onChange={value => setTemplateName(value.slice(0, 120))} isDisabled={busy} />
                 <div className="automation-actions">
-                  <Button label="另存为模板" isDisabled={!templateWritable} onClick={() => saveTemplate()} />
+                  <ActionButton variant="secondary" label="另存为模板" disabled={!templateWritable} onClick={() => saveTemplate()} />
                   {template && <>
-                    <Button label="更新所选模板" isDisabled={!templateWritable} onClick={() => saveTemplate(template)} />
-                    <Button label="删除模板" variant="ghost" isDisabled={busy} onClick={() => askToDeleteTemplate(template)} />
-                    <Button label="刷新模板" variant="ghost" isDisabled={busy || templates.loading} onClick={() => {
+                    <ActionButton variant="secondary" label="更新所选模板" disabled={!templateWritable} onClick={() => saveTemplate(template)} />
+                    <ActionButton label="删除模板" variant="danger" disabled={busy} onClick={() => askToDeleteTemplate(template)} />
+                    <ActionButton label="刷新模板" variant="ghost" disabled={busy || templates.loading} onClick={() => {
                       setError(null);
                       void templates.refresh();
                     }} />
@@ -373,7 +373,7 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
                 isDisabled={busy} placeholder="Asia/Shanghai" hasSpellCheck={false} autoCapitalize="none" />
             </div>
             <div className="automation-actions schedule-presets">
-              {presets.map(([minutes, label]) => <Button key={minutes} label={label} variant="ghost" isDisabled={busy} onClick={() => {
+              {presets.map(([minutes, label]) => <ActionButton key={minutes} size="sm" label={label} variant="subtle" disabled={busy} onClick={() => {
                 try {
                   if (!zone.trim()) throw new Error('请选择时区');
                   changeTiming(() => setWhen(localTime(Date.now() + minutes * 60000, zone.trim())));
@@ -389,7 +389,7 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
               <p className="automation-meta">每轮新建对话，同一计划的轮次互不重叠。跳过策略允许 60 秒调度延迟。</p>
             </>}
             <div className="schedule-preview">
-              <Button label="预览执行时间" isDisabled={busy} onClick={previewTimes} />
+              <ActionButton variant="secondary" label="预览执行时间" disabled={busy} onClick={previewTimes} />
               <div aria-live="polite">{times.length > 0 && <ol className="schedule-times">
                 {times.map(at => <li key={at}><time dateTime={at}>{stamp(at, zone.trim())}</time> <span>{zone.trim()}</span></li>)}
               </ol>}</div>
@@ -421,8 +421,8 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
               {filters.map(([key, label]) => <SegmentedControlItem key={key} value={key} label={label} />)}
             </SegmentedControl>
             <div className="automation-actions">
-              <Button label="刷新" variant="ghost" isDisabled={busy || jobs.loading} onClick={() => { void jobs.refresh(); }} />
-              <Button label="周期计划" isDisabled={busy} onClick={() => useStore.getState().setUi({ ...closeState, recurringOpen: true })} />
+              <ActionButton label="刷新" variant="ghost" disabled={busy || jobs.loading} onClick={() => { void jobs.refresh(); }} />
+              <ActionButton variant="secondary" label="周期计划" disabled={busy} onClick={() => useStore.getState().setUi({ ...closeState, recurringOpen: true })} />
               {!firstRun && newTask}
             </div>
           </div>
@@ -432,31 +432,47 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
           </p>
           {jobs.error && <Banner status="error" role="alert" className="automation-message" title={`读取任务失败：${jobs.error}`}
             description={jobs.rows ? '当前显示上次成功读取的任务。' : '连接恢复后可以重新加载。'}
-            endContent={<Button label="重新加载" isDisabled={busy || jobs.loading} onClick={() => { void jobs.refresh(); }} />} />}
+            endContent={<ActionButton variant="secondary" size="sm" label="重新加载" disabled={busy || jobs.loading} onClick={() => { void jobs.refresh(); }} />} />}
           {missingTask && <Banner status="warning" role="status" className="automation-message" title="未找到这轮任务"
             description="可以刷新列表，或选择其他任务查看。" />}
           <div className={`schedule-layout${visible.length ? ' has-rows' : ''}`}>
             <section className="schedule-list" aria-label="定时任务列表" aria-busy={jobs.loading}>
-              {!jobs.loading && !jobs.error && visible.length === 0 && <EmptyState isCompact
-                title={firstRun ? '安排下一件事' : '当前筛选下没有任务'}
-                description={firstRun ? '写好目标与验收条件，再选择执行时间。' : '任务状态会自动更新，也可以切换筛选。'}
-                actions={firstRun ? newTask : undefined} />}
-              {visible.map(row => <button type="button" className="automation-task-row" key={row.id} disabled={busy}
-                aria-pressed={row.id === selected} onClick={event => {
-                  lastRow.current = event.currentTarget;
-                  listScroll.current = body.current?.scrollTop || 0;
-                  setSelected(row.id);
-                  setChangedTime('');
-                  setError(null);
-                }}>
-                <span className="schedule-row-name"><strong>{row.name}</strong><small className="automation-meta">{row.message}</small></span>
-                <span className="schedule-row-date"><time dateTime={row.runAt}>{stamp(row.runAt, row.timezone)}</time><small className="automation-meta">{row.timezone || 'UTC'}</small></span>
-                <Badge variant={row.state === 'NEEDS_ATTENTION' ? 'warning' : 'neutral'} label={labels[row.state] || row.state || '待执行'} />
-              </button>)}
+              {!jobs.loading && !jobs.error && visible.length === 0 && (
+                <EmptyState
+                  borderless
+                  title={firstRun ? '安排下一件事' : '当前筛选下没有任务'}
+                  description={firstRun ? '写好目标与验收条件，再选择执行时间。' : '任务状态会自动更新，也可以切换筛选。'}
+                  action={firstRun ? newTask : undefined}
+                />
+              )}
+              {visible.map(row => {
+                const stateLabel = labels[row.state] || row.state || '待执行';
+                return (
+                  <ActionButton
+                    key={row.id}
+                    variant="ghost"
+                    className="automation-task-row"
+                    label={`${row.name} ${row.message || ''} ${stateLabel}`.trim()}
+                    disabled={busy}
+                    aria-pressed={row.id === selected}
+                    onClick={event => {
+                      lastRow.current = event.currentTarget;
+                      listScroll.current = body.current?.scrollTop || 0;
+                      setSelected(row.id);
+                      setChangedTime('');
+                      setError(null);
+                    }}
+                  >
+                    <span className="schedule-row-name"><strong>{row.name}</strong><small className="automation-meta">{row.message}</small></span>
+                    <span className="schedule-row-date"><time dateTime={row.runAt}>{stamp(row.runAt, row.timezone)}</time><small className="automation-meta">{row.timezone || 'UTC'}</small></span>
+                    <StatusPill size="sm" tone={row.state === 'NEEDS_ATTENTION' ? 'warn' : row.state === 'COMPLETED' ? 'ok' : 'neutral'}>{stateLabel}</StatusPill>
+                  </ActionButton>
+                );
+              })}
             </section>
             {job ? (
               <section className="schedule-task-detail" aria-label="任务详情">
-                <Button className="schedule-back-to-list" label="返回任务列表" variant="ghost" isDisabled={busy} onClick={() => {
+                <ActionButton className="schedule-back-to-list" label="返回任务列表" variant="ghost" disabled={busy} onClick={() => {
                   setSelected(null);
                   setError(null);
                   if (!lastRow.current) requestAnimationFrame(() => filtersRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus());
@@ -474,16 +490,16 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
                   </>}
                 </dl>
                 <div className="automation-actions">
-                  {['COMPLETED', 'NEEDS_ATTENTION'].includes(job.state) && <Button label="查看结果" isDisabled={busy}
+                  {['COMPLETED', 'NEEDS_ATTENTION'].includes(job.state) && <ActionButton variant="primary" label="查看结果" disabled={busy}
                     onClick={() => useStore.getState().setUi({ ...closeState, resultsOpen: true, resultTarget: job.id })} />}
-                  <Button label="打开执行对话" variant="ghost" isDisabled={busy} onClick={() => void act(async () => {
+                  <ActionButton label="打开执行对话" variant="secondary" disabled={busy} onClick={() => void act(async () => {
                     if (await useStore.getState().activate(job.sessionId) === false) throw new Error('无法打开执行对话，请重试');
                     if (alive.current) close();
                   })} />
                   {!ended(job) && <>
-                    <Button label={job.state === 'PAUSED' ? '恢复计划' : '暂停任务'} variant="ghost" isDisabled={busy}
+                    <ActionButton label={job.state === 'PAUSED' ? '恢复计划' : '暂停任务'} variant="ghost" disabled={busy}
                       onClick={() => void act(() => control(job, job.state === 'PAUSED' ? 'resume' : 'pause'))} />
-                    <Button label="取消任务" variant="ghost" isDisabled={busy} onClick={() => setConfirm({
+                    <ActionButton label="取消任务" variant="danger" disabled={busy} onClick={() => setConfirm({
                       title: `取消“${job.name}”？`, description: '已启动的步骤会在安全边界停止，执行记录将保留。',
                       label: '确认取消任务', action: () => void act(() => control(job, 'cancel'))
                     })} />
@@ -494,7 +510,7 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
                   void act(() => control(job, 'reschedule', changedTime));
                 }}>
                   <ScheduleTimeField label="修改执行时间" description={`时区 ${job.timezone || 'UTC'}`} value={changedTime} onChange={setChangedTime} disabled={busy} />
-                  <Button label="保存时间" type="submit" isDisabled={busy || !changedTime} />
+                  <ActionButton variant="secondary" label="保存时间" type="submit" disabled={busy || !changedTime} />
                 </form>}
                 <h3>执行记录</h3>
                 {job.history?.length ? <ol className="schedule-history-log">
@@ -503,7 +519,7 @@ function ScheduleDialog({ seed }: { seed?: string | null }) {
               </section>
             ) : visible.length > 0 && (
               <section className="schedule-detail-placeholder">
-                <EmptyState title="选择任务查看执行详情" description="可查看执行时间、工作区和运行记录。" isCompact />
+                <EmptyState borderless title="选择任务查看执行详情" description="可查看执行时间、工作区和运行记录。" />
               </section>
             )}
           </div>

@@ -7,9 +7,29 @@ import {
   requestStatusLabel, sessionStatusLabel
 } from '../../lib/coordination/board.js';
 import type { CoordinationBoard, CoordinationSessionView } from '../../types/coordination.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import { PanelHeader } from '../ui/PanelHeader.js';
+import { StatusPill, type StatusPillTone } from '../ui/StatusPill.js';
+import './inspector.css';
 
 /** 一批事件合成一次重读：短时间内的多次改动不该每次都整块拉取看板。 */
 const EVENT_REFRESH_MS = 200;
+
+function feedPillTone(status: string): StatusPillTone {
+  if (status === 'live') return 'ok';
+  if (status === 'reconnecting' || status === 'connecting') return 'warn';
+  if (status === 'error' || status === 'closed') return 'danger';
+  return 'neutral';
+}
+
+function sessionPillTone(status?: string): StatusPillTone {
+  const s = String(status || '').toUpperCase();
+  if (s === 'RUNNING' || s === 'ACTIVE') return 'info';
+  if (s === 'COMPLETED') return 'ok';
+  if (s === 'FAILED' || s === 'BLOCKED') return 'danger';
+  return 'neutral';
+}
 
 /**
  * 工作区看板：同一协调范围内所有会话在做什么、谁占着文件、谁还在等回应或仲裁。
@@ -50,10 +70,10 @@ export function WorkspaceOverviewPanel() {
       const next = readBoard(result);
       setBoard(next);
       setError(next ? '' : '看板响应无法识别');
-    }).catch((reason: unknown) => {
+    }).catch((failure: unknown) => {
       if (!alive) return;
       setBoard(null);
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(failure instanceof Error ? failure.message : String(failure));
     }).finally(() => {
       if (alive) setLoading(false);
     });
@@ -104,7 +124,11 @@ export function WorkspaceOverviewPanel() {
   };
 
   if (!workspace) {
-    return <p className="overview-empty">先选定一个工作区目录。</p>;
+    return (
+      <div className="overview-empty">
+        <EmptyState borderless title="尚未选定工作区" description="先选定一个工作区目录以查看并发会话与协作状态。" />
+      </div>
+    );
   }
 
   const snapshot = board?.snapshot ?? null;
@@ -135,19 +159,32 @@ export function WorkspaceOverviewPanel() {
 
   return (
     <div className="overview-panel" data-testid="workspace-overview">
-      <div className="overview-bar">
-        <span className="overview-count">{loading ? '读取中…' : `${sessions.length} 个会话`}</span>
-        <span className={`overview-feed is-${feedStatus}`} data-testid="overview-feed">
-          <span className="overview-feed-dot" aria-hidden="true" />
-          {connectionLabel(feedStatus, feed?.cursor || 0, feed?.attempts || 0)}
-        </span>
-        <span className="overview-bar-actions">
-          {feed && feed.status !== 'live' && feed.status !== 'idle' && (
-            <button type="button" className="overview-refresh" onClick={() => feedRef.current?.retry()} disabled={busy}>重连</button>
-          )}
-          <button type="button" className="overview-refresh" onClick={() => setEpoch((value) => value + 1)} disabled={loading}>刷新</button>
-        </span>
-      </div>
+      <PanelHeader
+        compact
+        headingAs="div"
+        title={<span className="overview-count">{loading ? '读取中…' : `${sessions.length} 个会话`}</span>}
+        meta={
+          <StatusPill
+            size="sm"
+            mono
+            dot
+            pulse={feedStatus === 'live'}
+            tone={feedPillTone(feedStatus)}
+            className={`overview-feed is-${feedStatus}`}
+            data-testid="overview-feed"
+          >
+            {connectionLabel(feedStatus, feed?.cursor || 0, feed?.attempts || 0)}
+          </StatusPill>
+        }
+        actions={
+          <span className="overview-bar-actions">
+            {feed && feed.status !== 'live' && feed.status !== 'idle' && (
+              <ActionButton size="xs" variant="secondary" label="重连" disabled={busy} onClick={() => feedRef.current?.retry()} />
+            )}
+            <ActionButton size="xs" variant="ghost" label="刷新" disabled={loading} onClick={() => setEpoch((value) => value + 1)} />
+          </span>
+        }
+      />
       {feed?.lastError && <p className="overview-line is-warn" role="status">{feed.lastError}</p>}
       {error && <p className="overview-error" role="alert">看板读取失败：{error}</p>}
       {actionError && <p className="overview-error" role="alert">协调失败：{actionError}</p>}
@@ -159,9 +196,9 @@ export function WorkspaceOverviewPanel() {
               <li key={`${alert.kind}-${alert.sessionIds.join('-')}-${idx}`}
                 className={alert.kind === 'DEADLOCK' ? 'is-deadlock' : 'is-stalled'}>
                 <div className="overview-alert-head">
-                  <span className={`overview-tag ${alert.kind === 'DEADLOCK' ? 'is-deadlock' : 'is-stalled'}`}>
+                  <StatusPill size="sm" tone={alert.kind === 'DEADLOCK' ? 'danger' : 'warn'}>
                     {alertKindLabel(alert.kind)}
-                  </span>
+                  </StatusPill>
                   <span className="overview-alert-chain">
                     {alert.sessionIds.map((id) => sessionNameOf(id)).join(alert.kind === 'DEADLOCK' ? ' ↔ ' : ' → ')}
                   </span>
@@ -196,10 +233,13 @@ export function WorkspaceOverviewPanel() {
           <div className="overview-head">
             <h4>并行 Worktree 分支（{worktrees.length}）</h4>
             {orphanWorktrees.length > 0 && (
-              <button type="button" className="overview-refresh" disabled={busy}
-                onClick={() => void run(() => api.worktreePrune(true))}>
-                清理 {orphanWorktrees.length} 个孤儿
-              </button>
+              <ActionButton
+                size="xs"
+                variant="secondary"
+                disabled={busy}
+                label={`清理 ${orphanWorktrees.length} 个孤儿`}
+                onClick={() => void run(() => api.worktreePrune(true))}
+              />
             )}
           </div>
           <ul className="overview-coord-list">
@@ -213,15 +253,18 @@ export function WorkspaceOverviewPanel() {
                   </span>
                 </div>
                 {wt.sessionId && wt.sessionId !== sessionId && (
-                  <button type="button" className="overview-refresh"
-                    onClick={() => void useStore.getState().activate(wt.sessionId)}>跳转</button>
+                  <ActionButton size="xs" variant="secondary" label="跳转" onClick={() => void useStore.getState().activate(wt.sessionId)} />
                 )}
               </li>
             ))}
           </ul>
         </section>
       )}
-      {!error && !loading && sessions.length === 0 && <p className="overview-empty">这个目录下还没有会话。</p>}
+      {!error && !loading && sessions.length === 0 && (
+        <div className="overview-empty">
+          <EmptyState borderless title="还没有会话" description="这个目录下还没有会话记录。" />
+        </div>
+      )}
       <ul className="overview-sessions">
         {sessions.map((session) => {
           const detail = detailOf(session.sessionId);
@@ -231,37 +274,52 @@ export function WorkspaceOverviewPanel() {
               <div className="overview-head">
                 <strong title={session.title || session.sessionId}>{session.title || session.sessionId}</strong>
                 <span className="overview-tags">
-                  <span className={`overview-tag is-${String(session.status || '').toLowerCase()}`}>{sessionStatusLabel(session.status)}</span>
+                  <StatusPill size="sm" tone={sessionPillTone(session.status)}>{sessionStatusLabel(session.status)}</StatusPill>
                   {session.stalled && (
-                    <span className="overview-tag is-stalled"
-                      title={session.lastActivityAt ? `最近活动：${session.lastActivityAt}` : '长时间无新活动'}>疑似停滞</span>
+                    <StatusPill size="sm" tone="warn" title={session.lastActivityAt ? `最近活动：${session.lastActivityAt}` : '长时间无新活动'}>
+                      疑似停滞
+                    </StatusPill>
                   )}
-                  {session.online && <span className="overview-tag is-online">在线</span>}
+                  {session.online && <StatusPill size="sm" tone="ok" dot>在线</StatusPill>}
                   {detail?.worktree && (
-                    <span className="overview-tag" title={detail.worktreeBranch || '独立 worktree'}>
+                    <StatusPill size="sm" mono tone="neutral" title={detail.worktreeBranch || '独立 worktree'}>
                       {detail.worktreeBranch || 'worktree'}
-                    </span>
+                    </StatusPill>
                   )}
                   {detail?.running && detail.runMode && (
-                    <span className="overview-tag">{detail.runMode === 'plan' ? '只读' : '写入中'}</span>
+                    <StatusPill size="sm" tone={detail.runMode === 'plan' ? 'neutral' : 'info'}>
+                      {detail.runMode === 'plan' ? '只读' : '写入中'}
+                    </StatusPill>
                   )}
-                  {isCurrent && <span className="overview-tag is-current">当前</span>}
+                  {isCurrent && <StatusPill size="sm" tone="info">当前</StatusPill>}
                 </span>
               </div>
               {detail && detail.runningCommands?.length > 0 && (
                 <p className="overview-line">后台命令：{detail.runningCommands.map((item) => item.command).join('、')}</p>
               )}
               <div className="overview-actions">
-                <button type="button" className="overview-refresh"
-                  onClick={() => setExpanded(expanded === session.sessionId ? '' : session.sessionId)}>
-                  {expanded === session.sessionId ? '收起' : '查看'}
-                </button>
+                <ActionButton
+                  size="xs"
+                  variant="ghost"
+                  label={expanded === session.sessionId ? '收起' : '查看'}
+                  onClick={() => setExpanded(expanded === session.sessionId ? '' : session.sessionId)}
+                />
                 {!isCurrent && (
                   <>
-                    <button type="button" className="overview-refresh" disabled={busy}
-                      onClick={() => { setTarget(session.sessionId); setHandoffTarget(''); }}>请求协作</button>
-                    <button type="button" className="overview-refresh" disabled={busy}
-                      onClick={() => { setHandoffTarget(session.sessionId); setTarget(''); }}>请求交接</button>
+                    <ActionButton
+                      size="xs"
+                      variant="secondary"
+                      label="请求协作"
+                      disabled={busy}
+                      onClick={() => { setTarget(session.sessionId); setHandoffTarget(''); }}
+                    />
+                    <ActionButton
+                      size="xs"
+                      variant="secondary"
+                      label="请求交接"
+                      disabled={busy}
+                      onClick={() => { setHandoffTarget(session.sessionId); setTarget(''); }}
+                    />
                   </>
                 )}
               </div>
@@ -273,38 +331,66 @@ export function WorkspaceOverviewPanel() {
         })}
       </ul>
       {target && (
-        <section className="overview-form" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setTarget(''); } }}>
+        <section
+          className="overview-form"
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            setTarget('');
+          }}
+        >
           <h4 title={target}>请求协作 · {sessionNameOf(target)}</h4>
-          <input className="overview-input" value={reason} onChange={(event) => setReason(event.target.value)}
+          <input className="overview-input" aria-label="协作请求说明" value={reason} onChange={(event) => setReason(event.target.value)}
             placeholder="说明为什么需要对方配合" autoFocus />
           <div className="overview-form-actions">
-            <button type="button" className="overview-refresh" onClick={() => setTarget('')}>取消</button>
-            <button type="button" className="overview-refresh is-primary" disabled={busy || !reason.trim()}
+            <ActionButton size="xs" variant="ghost" label="取消" onClick={() => setTarget('')} />
+            <ActionButton
+              size="xs"
+              variant="primary"
+              label="发送请求"
+              disabled={busy || !reason.trim()}
               onClick={async () => {
                 if (!sessionId) return;
                 const sent = await run(() => api.coordinationRequest(sessionId, { toSessionId: target, reason: reason.trim() }));
                 if (sent) { setTarget(''); setReason(''); }
-              }}>发送请求</button>
+              }}
+            />
           </div>
         </section>
       )}
       {handoffTarget && (
-        <section className="overview-form" onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setHandoffTarget(''); } }}>
+        <section
+          className="overview-form"
+          onKeyDown={(e) => {
+            if (e.key !== 'Escape') return;
+            e.stopPropagation();
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            setHandoffTarget('');
+          }}
+        >
           <h4 title={handoffTarget}>请求交接 · {sessionNameOf(handoffTarget)}</h4>
-          <input className="overview-input" value={handoffTask} onChange={(event) => setHandoffTask(event.target.value)}
+          <input className="overview-input" aria-label="交接任务标识" value={handoffTask} onChange={(event) => setHandoffTask(event.target.value)}
             placeholder="任务标识（可留空）" autoFocus />
-          <input className="overview-input" value={handoffSummary} onChange={(event) => setHandoffSummary(event.target.value)}
+          <input className="overview-input" aria-label="交接内容与现状" value={handoffSummary} onChange={(event) => setHandoffSummary(event.target.value)}
             placeholder="说明需要交接的任务内容与现状" />
           <div className="overview-form-actions">
-            <button type="button" className="overview-refresh" onClick={() => setHandoffTarget('')}>取消</button>
-            <button type="button" className="overview-refresh is-primary" disabled={busy || !handoffSummary.trim()}
+            <ActionButton size="xs" variant="ghost" label="取消" onClick={() => setHandoffTarget('')} />
+            <ActionButton
+              size="xs"
+              variant="primary"
+              label="发送交接"
+              disabled={busy || !handoffSummary.trim()}
               onClick={async () => {
                 if (!sessionId) return;
                 const sent = await run(() => api.coordinationHandoff(sessionId, {
                   toSessionId: handoffTarget, taskId: handoffTask.trim(), summary: handoffSummary.trim()
                 }));
                 if (sent) { setHandoffTarget(''); setHandoffTask(''); setHandoffSummary(''); }
-              }}>发送交接</button>
+              }}
+            />
           </div>
         </section>
       )}
@@ -322,8 +408,8 @@ export function WorkspaceOverviewPanel() {
                       <span title={claim.sessionId}>{sessionNameOf(claim.sessionId)} · {claim.kind === 'DIRECTORY' ? '目录' : '文件'}</span>
                     </div>
                     {claim.sessionId === sessionId && (
-                      <button type="button" className="overview-refresh" disabled={busy}
-                        onClick={() => sessionId && run(() => api.coordinationReleaseClaim(sessionId, claim.id))}>释放</button>
+                      <ActionButton size="xs" variant="secondary" label="释放" disabled={busy}
+                        onClick={() => sessionId && void run(() => api.coordinationReleaseClaim(sessionId, claim.id))} />
                     )}
                   </li>
                 ))}
@@ -341,10 +427,10 @@ export function WorkspaceOverviewPanel() {
                       <span>{item.reason}</span>
                     </div>
                     <div className="overview-coord-btns">
-                      <button type="button" className="overview-refresh is-primary" disabled={busy}
-                        onClick={() => sessionId && run(() => api.coordinationResolveRequest(sessionId, item.id, 'accept'))}>接受</button>
-                      <button type="button" className="overview-refresh" disabled={busy}
-                        onClick={() => sessionId && run(() => api.coordinationResolveRequest(sessionId, item.id, 'decline'))}>拒绝</button>
+                      <ActionButton size="xs" variant="primary" label="接受" disabled={busy}
+                        onClick={() => sessionId && void run(() => api.coordinationResolveRequest(sessionId, item.id, 'accept'))} />
+                      <ActionButton size="xs" variant="ghost" label="拒绝" disabled={busy}
+                        onClick={() => sessionId && void run(() => api.coordinationResolveRequest(sessionId, item.id, 'decline'))} />
                     </div>
                   </li>
                 ))}
@@ -361,8 +447,8 @@ export function WorkspaceOverviewPanel() {
                       <strong title={item.toSessionId}>{sessionNameOf(item.toSessionId)}</strong>
                       <span>{item.reason}（{requestStatusLabel(item.status)}）</span>
                     </div>
-                    <button type="button" className="overview-refresh" disabled={busy}
-                      onClick={() => sessionId && run(() => api.coordinationResolveRequest(sessionId, item.id, 'withdraw'))}>撤销</button>
+                    <ActionButton size="xs" variant="ghost" label="撤销" disabled={busy}
+                      onClick={() => sessionId && void run(() => api.coordinationResolveRequest(sessionId, item.id, 'withdraw'))} />
                   </li>
                 ))}
               </ul>
@@ -379,10 +465,10 @@ export function WorkspaceOverviewPanel() {
                       <span>{item.summary}（{handoffStatusLabel(item.status)}）</span>
                     </div>
                     <div className="overview-coord-btns">
-                      <button type="button" className="overview-refresh is-primary" disabled={busy}
-                        onClick={() => sessionId && run(() => api.coordinationResolveHandoff(sessionId, item.id, 'accept'))}>接受</button>
-                      <button type="button" className="overview-refresh" disabled={busy}
-                        onClick={() => sessionId && run(() => api.coordinationResolveHandoff(sessionId, item.id, 'decline'))}>拒绝</button>
+                      <ActionButton size="xs" variant="primary" label="接受" disabled={busy}
+                        onClick={() => sessionId && void run(() => api.coordinationResolveHandoff(sessionId, item.id, 'accept'))} />
+                      <ActionButton size="xs" variant="ghost" label="拒绝" disabled={busy}
+                        onClick={() => sessionId && void run(() => api.coordinationResolveHandoff(sessionId, item.id, 'decline'))} />
                     </div>
                   </li>
                 ))}

@@ -1,12 +1,13 @@
 import type { WebSearchSettingsView, WebSearchTestResponse } from "../../types/api.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../../lib/errors.js";
 import { api } from "../../api.js";
 import { useStore } from "../../store.js";
 import { Icon } from "../Icon.jsx";
+import { ActionButton } from "../ui/ActionButton.js";
+import { StatusPill } from "../ui/StatusPill.js";
 
 export function WebSearchSettings() {
   const [view, setView] = useState<WebSearchSettingsView | null>(null);
@@ -72,6 +73,7 @@ export function WebSearchSettings() {
   const selectedKeySet = selectedProvider ? selectedProvider.apiKeySet : Boolean(view?.apiKeySet);
   const selectedKeyMasked = selectedProvider ? selectedProvider.apiKeyMasked : (view?.apiKeyMasked || '');
   const anyApiKeySet = providers.some(item => item.requiresApiKey && item.apiKeySet);
+  const localHealthy = Boolean(view?.localPortOpen && view.localSettingsUpToDate !== false);
   const localBadge = view?.localPortOpen
     ? (view.localSettingsUpToDate === false ? '配置可升级' : (view.localRunning ? '运行中' : '外部进程'))
     : '未运行';
@@ -202,7 +204,7 @@ export function WebSearchSettings() {
       <section className="settings-group">
         <p className="settings-status" role="alert">{error}</p>
         <div className="settings-inline-actions">
-          <Button label="重试" onClick={() => void load()} />
+          <ActionButton variant="secondary" label="重试" onClick={() => void load()} />
         </div>
       </section>
     );
@@ -227,17 +229,24 @@ export function WebSearchSettings() {
       </div>
       <div className="settings-choices" id="web-search-providers" role="group" aria-label="搜索提供商">
         {providers.map(item => (
-          <button key={item.id} type="button" aria-pressed={provider === item.id} disabled={saving}
-            className="settings-choice" onClick={() => selectProvider(item.id)}>
-            <span>
+          <ActionButton
+            key={item.id}
+            variant="ghost"
+            className="settings-choice"
+            label={item.label}
+            aria-pressed={provider === item.id}
+            disabled={saving}
+            onClick={() => selectProvider(item.id)}
+          >
+            <span className="settings-choice-copy">
               <strong>
                 {item.label}
-                {item.requiresApiKey && item.apiKeySet && <span className="web-search-badge">已配密钥</span>}
+                {item.requiresApiKey && item.apiKeySet && <StatusPill tone="info" size="sm">已配密钥</StatusPill>}
               </strong>
               <span>{item.description}</span>
             </span>
             {provider === item.id && <Icon name="check" />}
-          </button>
+          </ActionButton>
         ))}
       </div>
       {provider === 'auto' && !anyApiKeySet && (
@@ -302,8 +311,8 @@ export function WebSearchSettings() {
         </div>
         <div className="settings-form-actions">
           {needsKey && selectedKeySet && (
-            <Button label="清除密钥" variant="ghost" className="settings-danger"
-              isDisabled={saving} onClick={() => useStore.getState().askConfirm({
+            <ActionButton label="清除密钥" variant="danger" className="settings-danger"
+              disabled={saving} onClick={() => useStore.getState().askConfirm({
                 title: '清除搜索 API Key',
                 message: '确定清除当前提供商的搜索 API Key？清除后需要鉴权的商业搜索源将不可用。',
                 confirmText: '清除',
@@ -312,7 +321,7 @@ export function WebSearchSettings() {
               })} />
           )}
           {isDirty && <span className="settings-status">有未保存修改</span>}
-          <Button type="submit" variant="primary" label={saving ? '保存中…' : '保存设置'} isDisabled={saving} />
+          <ActionButton type="submit" variant="primary" label={saving ? '保存中…' : '保存设置'} disabled={saving} />
         </div>
         {feedback && (
           <p className="settings-status" role={feedback.isError ? 'alert' : 'status'}>{feedback.text}</p>
@@ -322,12 +331,12 @@ export function WebSearchSettings() {
 
     <section className="settings-group">
       <div className="settings-group-heading">
-        <h3>
-          本机 SearXNG 运行状态
-          <span className={`web-search-badge${view?.localPortOpen && view.localSettingsUpToDate !== false ? ' is-ok' : ''}`}>
+        <div className="web-search-heading-row">
+          <h3>本机 SearXNG 运行状态</h3>
+          <StatusPill tone={localHealthy ? 'ok' : view?.localPortOpen ? 'warn' : 'neutral'} size="sm" dot={localHealthy}>
             {localBadge}
-          </span>
-        </h3>
+          </StatusPill>
+        </div>
         <p>{view?.localMessage || '未获取状态'}</p>
       </div>
       <div className="web-search-meta">
@@ -335,9 +344,9 @@ export function WebSearchSettings() {
         {view?.localLogPath && <p className="settings-status">运行日志：{view.localLogPath}</p>}
       </div>
       <div className="settings-inline-actions">
-        <Button label={restarting ? '正在重启…' : '同步配置并重启本机 SearXNG'}
-          isDisabled={restarting || !view?.localManaged} onClick={() => void restartLocal()} />
-        <Button label="刷新状态" isDisabled={loading || restarting} onClick={() => void load()} />
+        <ActionButton variant="secondary" label={restarting ? '正在重启…' : '同步配置并重启本机 SearXNG'}
+          disabled={restarting || !view?.localManaged} onClick={() => void restartLocal()} />
+        <ActionButton variant="ghost" label="刷新状态" disabled={loading || restarting} onClick={() => void load()} />
       </div>
     </section>
 
@@ -359,8 +368,7 @@ export function WebSearchSettings() {
             <option value="science">学术</option>
           </select>
         </label>
-        <Button type="submit" variant="primary" label={testing ? '测试中…' : '测试搜索'}
-          isDisabled={testing} />
+        <ActionButton type="submit" variant="primary" label={testing ? '测试中…' : '测试搜索'} disabled={testing} />
       </form>
       {testError && <p className="settings-status" role="alert">{testError}</p>}
       {testResult && (

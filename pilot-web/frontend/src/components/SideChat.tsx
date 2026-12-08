@@ -7,6 +7,11 @@ import { useStore } from '../store.js';
 import { api } from '../api.js';
 import { submissions } from '../lib/submissions.js';
 import { SubmissionNotice } from './SubmissionNotice.jsx';
+import { Icon } from './Icon.jsx';
+import { ActionButton } from './ui/ActionButton.js';
+import { EmptyState } from './ui/EmptyState.js';
+import { IconActionButton } from './ui/IconActionButton.js';
+import { PanelHeader } from './ui/PanelHeader.js';
 import {
   lastEventSequence, quoteMarkdown, reduceSideChat, sideChatsFor, simplifyTranscript
 } from '../lib/side-chat.js';
@@ -44,63 +49,71 @@ export function SideChatPanel({ active = true }: { active?: boolean } = {}) {
    * 只在这一页刚打开时尝试一次——用户手动关掉后留在空态，反复重建会很吵。
    */
   useEffect(() => {
-    if (!active) {
-      return;
-    }
+    if (!active) return;
     const owner = JSON.stringify([sessionId, workspace]);
-    if (openedFor.current === owner) {
-      return;
-    }
-    if (!sessionId) {
-      return;
-    }
+    if (openedFor.current === owner || !sessionId) return;
     openedFor.current = owner;
-    if (!items.length) {
-      void create();
-    }
+    if (!items.length) void create();
   }, [active, sessionId, workspace, items.length, create]);
 
   return (
     <div id="panel-side-chat" className="panel side-chat-panel">
-      <div className="side-chat-scope">
-        <span className="side-chat-scope-text" title={workspace || ''}>
-          {sessionId ? `从「${parentTitle || '当前任务'}」分叉` : '还没有可以分叉的任务'}
-        </span>
-        <button
-          type="button"
-          className="side-chat-new"
-          title="在当前任务旁再开一条侧边对话"
-          disabled={creating || !sessionId}
-          onClick={() => create({ force: true })}
-        >＋ 新开</button>
-        <button
-          type="button"
-          className="side-chat-discard"
-          title="关闭并丢弃这条侧边对话（主任务不受影响）"
-          aria-label="关闭并丢弃这条侧边对话"
-          disabled={!activeId}
-          onClick={() => useStore.getState().closeSideChat(activeId!)}
-        >×</button>
-      </div>
+      <PanelHeader
+        compact
+        headingAs="div"
+        className="side-chat-scope"
+        title={
+          <span className="side-chat-scope-text" title={workspace || ''}>
+            {sessionId ? `从「${parentTitle || '当前任务'}」分叉` : '还没有可以分叉的任务'}
+          </span>
+        }
+        actions={
+          <>
+            <ActionButton
+              size="xs"
+              variant="secondary"
+              className="side-chat-new"
+              label="＋ 新开"
+              title="在当前任务旁再开一条侧边对话"
+              disabled={creating || !sessionId}
+              onClick={() => void create({ force: true })}
+            />
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              className="side-chat-discard"
+              title="关闭并丢弃这条侧边对话（主任务不受影响）"
+              label="关闭并丢弃这条侧边对话"
+              icon={<Icon name="close" />}
+              disabled={!activeId}
+              onClick={() => activeId && useStore.getState().closeSideChat(activeId)}
+            />
+          </>
+        }
+      />
       {items.length > 1 && (
         <div className="side-chat-tabs" role="tablist" aria-label="侧边对话">
           {items.map((item) => (
             <div key={item.id} className={`side-chat-tab${item.id === activeId ? ' is-on' : ''}`} role="presentation">
-              <button
-                type="button"
+              <ActionButton
+                size="xs"
+                variant="ghost"
                 role="tab"
                 aria-selected={item.id === activeId}
                 className="side-chat-select"
+                label={item.title || '侧边对话'}
                 title={item.workspace ? `${item.title}\n${item.workspace}` : item.title}
                 onClick={() => useStore.getState().selectSideChat(item.id)}
-              >{item.title || '侧边对话'}</button>
-              <button
-                type="button"
+              />
+              <IconActionButton
+                size="xs"
+                variant="ghost"
                 className="side-chat-close"
-                aria-label={`关闭 ${item.title}`}
+                label={`关闭 ${item.title}`}
                 title="关闭并丢弃这条侧边对话"
+                icon={<Icon name="close" />}
                 onClick={() => useStore.getState().closeSideChat(item.id)}
-              >×</button>
+              />
             </div>
           ))}
         </div>
@@ -110,16 +123,16 @@ export function SideChatPanel({ active = true }: { active?: boolean } = {}) {
           ? <SimpleSideChat key={activeId} sessionId={activeId} />
           : (
             <div className="side-chat-empty">
-              <p>
-                {sessionId
+              <EmptyState
+                borderless
+                title={sessionId ? '尚未开启侧边对话' : '请先开始主任务'}
+                description={sessionId
                   ? '这条任务还没有侧边对话。可以在这里问一句，主线照常跑。'
                   : '先发一条消息开始任务，再开侧边对话。'}
-              </p>
-              {sessionId && (
-                <button type="button" className="btn" disabled={creating} onClick={() => create()}>
-                  {creating ? '正在打开…' : '开一条侧边对话'}
-                </button>
-              )}
+                action={sessionId ? (
+                  <ActionButton size="sm" variant="secondary" disabled={creating} label={creating ? '正在打开…' : '开一条侧边对话'} onClick={() => void create()} />
+                ) : undefined}
+              />
             </div>
           )}
       </div>
@@ -130,7 +143,7 @@ export function SideChatPanel({ active = true }: { active?: boolean } = {}) {
 function SimpleSideChat({ sessionId }: { sessionId: string }) {
   const quote = useStore((state) => state.sideQuote);
   const [thread, setThread] = useState<SideTranscript>({ messages: [], live: '' });
-  const draft = useStore(state => state.sideDrafts?.[sessionId] || '');
+  const draft = useStore((state) => state.sideDrafts?.[sessionId] || '');
   const setDraft = useCallback((value: string | ((current: string) => string)) => useStore.getState().setSideDraft(sessionId, value), [sessionId]);
   const alive = useRef(true);
   const pending = useRef(false);
@@ -177,11 +190,12 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
           eventEpoch += 1;
           setBusy(true);
           runRef.current = event.runId || '';
-          if (stopRequested.current) stop();
+          if (stopRequested.current) void stop();
         }
         if (isRunEnd(event.type)) {
           eventEpoch += 1;
-          setBusy(false); runRef.current = '';
+          setBusy(false);
+          runRef.current = '';
           if (event.type === 'run.failed') setError(event.payload?.message || event.payload?.reason || '侧边任务失败，请重试。');
         }
       };
@@ -197,7 +211,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
           if (activeRun?.runId) { runRef.current = activeRun.runId; setBusy(true); return; }
           runRef.current = '';
           setBusy(false);
-          setThread(current => ({ ...current, live: '' }));
+          setThread((current) => ({ ...current, live: '' }));
           const latest = await api.history(sessionId, { limit: 80 });
           if (cancelled || eventEpoch !== epochAtStart || runRef.current) return;
           const latestEvents = latest?.events || [];
@@ -218,7 +232,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
       };
       source.onopen = () => {
         if (!cancelled) {
-          setError(current => current === '侧边对话连接中断，正在重连…' ? '' : current);
+          setError((current) => current === '侧边对话连接中断，正在重连…' ? '' : current);
           if (disconnected) {
             disconnected = false;
             void reconcileRun(false);
@@ -228,8 +242,6 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
     }).catch((failure) => {
       if (!cancelled) {
         setLoading(false);
-        // 侧边对话是临时分支，主任务被删或历史被清理后会话可能已经不在。
-        // 这时直接摊出「Not Found」等于把服务端状态码丢给用户，得说清还能做什么。
         const info = errorInfo(failure);
         setError(info.status === 404
           ? '这条侧边对话已经不在了（原来的任务被删除或清理过）。点上方「＋ 新开」重建一条。'
@@ -253,7 +265,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
       if (!current.trim()) return block;
       return quoted ? `${current.replace(/\s+$/, '')}\n\n${block}\n\n` : `${current.replace(/\s+$/, '')}\n${block}`;
     });
-  }, [quote, sessionId]);
+  }, [quote, sessionId, setDraft]);
 
   useEffect(() => {
     const node = listRef.current;
@@ -279,7 +291,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
         if (stopRequested.current) await stop();
       }
     } catch (failure) {
-      setDraft(current => current ? `${text}\n\n${current}` : text);
+      setDraft((current) => current ? `${text}\n\n${current}` : text);
       if (alive.current) { setError(errorInfo(failure).message || '发送失败'); setBusy(false); }
     } finally {
       pending.current = false;
@@ -289,8 +301,7 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
 
   async function stop() {
     stopRequested.current = true;
-    if (!runRef.current) return;
-    if (stopping.current) return;
+    if (!runRef.current || stopping.current) return;
     stopping.current = true;
     stopRequested.current = false;
     try { await api.cancelRun(runRef.current); }
@@ -318,9 +329,15 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
                 <div className="bubble"><MarkdownBody text={item.text} /></div>
                 {/* 侧边对话关掉即丢：值得留下的那句要能捞进想法，否则只能靠人再抄一遍。 */}
                 {item.text?.trim() && (
-                  <button type="button" className="side-chat-keep" onClick={() => {
-                    useStore.getState().setUi({ ideasOpen: true, ideaSeed: { text: item.text } });
-                  }}>存为想法</button>
+                  <ActionButton
+                    size="xs"
+                    variant="ghost"
+                    className="side-chat-keep"
+                    label="存为想法"
+                    onClick={() => {
+                      useStore.getState().setUi({ ideasOpen: true, ideaSeed: { text: item.text } });
+                    }}
+                  />
                 )}
               </div>
             )
@@ -349,14 +366,31 @@ function SimpleSideChat({ sessionId }: { sessionId: string }) {
         />
         {busy
           ? (
-            <button type="button" className="side-chat-stop" aria-label="停止" title="停止" onClick={stop}>
-              <span />
-            </button>
+            <IconActionButton
+              size="sm"
+              variant="danger"
+              className="side-chat-stop"
+              label="停止"
+              title="停止"
+              icon={<span className="side-chat-stop-mark" aria-hidden="true" />}
+              onClick={() => void stop()}
+            />
           )
           : (
-            <button type="submit" className="side-chat-send" aria-label="发送" title="发送" disabled={loading || sending || !draft.trim()}>
-              <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M8 12.5V3.5M4.8 6.4 8 3.2l3.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
-            </button>
+            <IconActionButton
+              type="submit"
+              size="sm"
+              variant="primary"
+              className="side-chat-send"
+              label="发送"
+              title="发送"
+              disabled={loading || sending || !draft.trim()}
+              icon={
+                <svg viewBox="0 0 16 16" aria-hidden="true">
+                  <path d="M8 12.5V3.5M4.8 6.4 8 3.2l3.2 3.2" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              }
+            />
           )}
       </form>
     </div>

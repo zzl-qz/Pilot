@@ -1,6 +1,5 @@
 import type { ApiResults } from "../../types/api.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { errorInfo } from "../../lib/errors.js";
 import { statusFromCode, verificationStatusLabel } from "../../lib/verification/products.js";
 import { commandStatusLabel } from "../../lib/command-tasks.js";
@@ -11,6 +10,7 @@ import { sessionStatusLabel } from "../../lib/coordination/board.js";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
 import { formatCompactCount } from "../../thread-utils.js";
+import { ActionButton } from "../ui/ActionButton.js";
 
 type DiagnosticsSnapshot = {
   maintenance: ApiResults['maintenanceStatus'] | null;
@@ -127,7 +127,7 @@ export function DiagnosticsSettings() {
       <div className="settings-inline-actions">
         {loading && <p className="settings-status" role="status">正在读取诊断信息…</p>}
         {error && <p className="settings-status" role="alert">读取诊断失败。{error}{data && ' 当前显示上次读取的信息。'}</p>}
-        <Button label={error ? '重新加载诊断' : '刷新诊断'} isDisabled={loading || Boolean(busy)} onClick={() => void load()} />
+        <ActionButton variant="secondary" size="sm" label={error ? '重新加载诊断' : '刷新诊断'} disabled={loading || Boolean(busy)} onClick={() => void load()} />
       </div>
       <section className="settings-group">
         <h3>脱敏诊断包</h3>
@@ -136,9 +136,9 @@ export function DiagnosticsSettings() {
           {sessionId && includeSession ? '以及当前对话最近 200 条脱敏事件与失败记录' : ''}，用于排障反馈。
         </p>
         <div className="settings-inline-actions">
-          <Button id="export-diagnostics-btn" variant="primary"
+          <ActionButton id="export-diagnostics-btn" variant="primary"
             label={busy === 'export' ? '正在导出…' : '导出脱敏诊断包'}
-            isDisabled={Boolean(busy)} onClick={() => void exportBundle()} />
+            disabled={Boolean(busy)} onClick={() => void exportBundle()} />
           {sessionId && (
             <label className="settings-check">
               <input type="checkbox" checked={includeSession} disabled={Boolean(busy)}
@@ -185,10 +185,16 @@ export function DiagnosticsSettings() {
                 <p className="chip-hint">隔离降级原因：{maintenance.degradedReason}</p>
               )}
               <div className="settings-inline-actions">
-                <Button label={busy === 'backup' ? '备份中…' : '立即备份'} isDisabled={Boolean(busy)} onClick={() => void run('backup')} />
-                <Button label={busy === 'verify' ? '校验中…' : '校验最近备份'} variant="ghost" isDisabled={Boolean(busy)} onClick={() => void run('verify')} />
-                <Button label={busy === 'purge' ? '清理中…' : '清理过期数据'} variant="ghost" className="settings-danger"
-                  isDisabled={Boolean(busy)} onClick={() => useStore.getState().askConfirm({
+                <ActionButton variant="secondary" label={busy === 'backup' ? '备份中…' : '立即备份'} disabled={Boolean(busy)} onClick={() => void run('backup')} />
+                <ActionButton variant="ghost" label={busy === 'verify' ? '校验中…' : '校验最近备份'} disabled={Boolean(busy)} onClick={() => void run('verify')} />
+              </div>
+              <div className="settings-danger-zone">
+                <div className="settings-danger-zone-copy">
+                  <strong>数据清理</strong>
+                  <span>按保留策略永久删除过期事件、快照、调用记录与旧备份。</span>
+                </div>
+                <ActionButton label={busy === 'purge' ? '清理中…' : '清理过期数据'} variant="danger" className="settings-danger"
+                  disabled={Boolean(busy)} onClick={() => useStore.getState().askConfirm({
                     title: '清理过期数据',
                     message: '按保留策略删除过期事件、快照、调用记录、备份和校验文件。',
                     confirmText: '确认清理',
@@ -327,8 +333,8 @@ function PluginCompatSection({ sessionId }: { sessionId: string | null }) {
         在升级之前检查当前工作区的 MCP 服务器、技能与钩子。只读：不会启动服务器，也不会执行钩子。
       </p>
       <div className="diag-actions">
-        <Button label={loading ? '正在检查…' : '检查兼容性'} isDisabled={loading} onClick={() => void inspect()} />
-        {report?.markdown && <Button variant="ghost" label={copied ? '已复制' : '复制报告'} onClick={() => void copy()} />}
+        <ActionButton variant="secondary" label={loading ? '正在检查…' : '检查兼容性'} disabled={loading} onClick={() => void inspect()} />
+        {report?.markdown && <ActionButton variant="ghost" label={copied ? '已复制' : '复制报告'} onClick={() => void copy()} />}
       </div>
       {error && <p className="settings-status" role="alert">{error}</p>}
       {report && (

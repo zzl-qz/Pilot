@@ -1,8 +1,8 @@
 import { useLayoutEffect, type ReactNode, type Ref } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import { Dialog } from '@astryxdesign/core/Dialog';
 import { restoreFocus } from '../../lib/interaction.js';
 import { Icon } from '../Icon.jsx';
+import { IconActionButton } from '../ui/IconActionButton.js';
 import './automation.css';
 
 export function AutomationDialog({ titleId, title, description, onClose, bodyRef, footer, children, width = 960 }: {
@@ -31,7 +31,7 @@ export function AutomationDialog({ titleId, title, description, onClose, bodyRef
       aria-labelledby={titleId} onKeyDown={event => event.stopPropagation()}>
       <header className="automation-header">
         <div><h1 id={titleId}>{title}</h1><p>{description}</p></div>
-        <Button className="automation-close" label={`关闭${title}`} icon={<Icon name="close" />} isIconOnly variant="ghost" onClick={onClose} />
+        <IconActionButton className="automation-close" label={`关闭${title}`} icon={<Icon name="close" />} size="md" variant="ghost" onClick={onClose} />
       </header>
       <div className="automation-body" ref={bodyRef}>{children}</div>
       {footer && <footer className="automation-footer">{footer}</footer>}

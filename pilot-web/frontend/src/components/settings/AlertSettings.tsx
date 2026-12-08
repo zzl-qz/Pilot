@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { useStore } from "../../store.js";
 import { isDndActive, playAlertSound, type AlertSoundKind } from "../../lib/sound.js";
 import { platformModifier } from "../../lib/interaction.js";
 import { resolveTheme } from "../../lib/theme.js";
+import { ActionButton } from "../ui/ActionButton.js";
 import type { ComposerSendKey, FloatingAlertMode, SoundVolumeLevel } from "../../types/store.js";
 
 const SOUND_VOLUMES: ReadonlyArray<{ value: SoundVolumeLevel; label: string }> = [
@@ -169,13 +169,13 @@ export function AlertSettings() {
             <p>状态栏与系统托盘会保留真实待办数量，关闭勿扰后恢复实时提示。</p>
           </div>
           <div className="alert-sound-actions">
-            <Button size="sm" variant={!dndActive ? 'primary' : 'ghost'} label="正常提醒"
+            <ActionButton size="sm" variant={!dndActive ? 'primary' : 'secondary'} label="正常提醒"
               onClick={() => updateAlertPrefs({ dndUntil: null })} />
-            <Button size="sm" variant="ghost" label="30 分钟"
+            <ActionButton size="sm" variant="secondary" label="30 分钟"
               onClick={() => updateAlertPrefs({ dndUntil: Date.now() + 30 * 60_000 })} />
-            <Button size="sm" variant="ghost" label="2 小时"
+            <ActionButton size="sm" variant="secondary" label="2 小时"
               onClick={() => updateAlertPrefs({ dndUntil: Date.now() + 120 * 60_000 })} />
-            <Button size="sm" variant={prefs.dndUntil === -1 ? 'primary' : 'ghost'} label="一直勿扰"
+            <ActionButton size="sm" variant={prefs.dndUntil === -1 ? 'primary' : 'secondary'} label="一直勿扰"
               onClick={() => updateAlertPrefs({ dndUntil: -1 })} />
           </div>
         </div>
@@ -191,9 +191,9 @@ export function AlertSettings() {
             <h4>启用任务提示音</h4>
             <p>任务完成、等待选择、等待授权或出错时发出轻微音频提示。</p>
           </div>
-          <Button
+          <ActionButton
             size="sm"
-            variant={prefs.soundEnabled ? 'primary' : 'ghost'}
+            variant={prefs.soundEnabled ? 'primary' : 'secondary'}
             label={prefs.soundEnabled ? '已开启' : '已关闭'}
             aria-pressed={prefs.soundEnabled}
             onClick={() => updateAlertPrefs({ soundEnabled: !prefs.soundEnabled })}
@@ -220,9 +220,9 @@ export function AlertSettings() {
             <h4>仅在后台窗口播放</h4>
             <p>开启后，当前正停留在 Pilot 窗口内时不响铃，只在切到其他应用或后台标签时提示。</p>
           </div>
-          <Button
+          <ActionButton
             size="sm"
-            variant={prefs.soundBackgroundOnly ? 'primary' : 'ghost'}
+            variant={prefs.soundBackgroundOnly ? 'primary' : 'secondary'}
             label={prefs.soundBackgroundOnly ? '仅后台响铃' : '前后台都提示'}
             aria-pressed={prefs.soundBackgroundOnly}
             onClick={() => updateAlertPrefs({ soundBackgroundOnly: !prefs.soundBackgroundOnly })}
@@ -238,10 +238,10 @@ export function AlertSettings() {
                   <span>{item.desc}</span>
                 </div>
                 <div className="alert-sound-actions">
-                  <Button size="sm" variant="ghost" label="试听" onClick={() => void previewSound(item.kind)} />
-                  <Button
+                  <ActionButton size="sm" variant="ghost" label="试听" onClick={() => void previewSound(item.kind)} />
+                  <ActionButton
                     size="sm"
-                    variant={enabled ? 'primary' : 'ghost'}
+                    variant={enabled ? 'primary' : 'secondary'}
                     label={enabled ? '开启' : '关闭'}
                     aria-pressed={enabled}
                     onClick={() => updateAlertPrefs({ [item.key]: !enabled })}
@@ -281,16 +281,16 @@ export function AlertSettings() {
                 <h4>测试桌面悬浮窗</h4>
                 <p>检查 macOS 右上角或 Windows / Linux 右下角浮窗显示效果，弹出不抢占当前输入焦点。</p>
               </div>
-              <Button size="sm" variant="ghost" label="预览悬浮窗" onClick={() => void previewFloating()} />
+              <ActionButton size="sm" variant="secondary" label="预览悬浮窗" onClick={() => void previewFloating()} />
             </div>
             <div className="settings-row">
               <div>
                 <h4>任务栏 / 程序坞徽标闪烁</h4>
                 <p>存在待处理事项时更新 macOS Dock 数量角标，或在 Windows / Linux 闪烁任务栏图标。</p>
               </div>
-              <Button
+              <ActionButton
                 size="sm"
-                variant={prefs.taskbarAttention ? 'primary' : 'ghost'}
+                variant={prefs.taskbarAttention ? 'primary' : 'secondary'}
                 label={prefs.taskbarAttention ? '已开启' : '已关闭'}
                 aria-pressed={prefs.taskbarAttention}
                 onClick={() => updateAlertPrefs({ taskbarAttention: !prefs.taskbarAttention })}
@@ -301,9 +301,9 @@ export function AlertSettings() {
                 <h4>关闭窗口时隐藏到系统托盘</h4>
                 <p>开启后点窗口关闭按钮会收进托盘继续运行，彻底退出请通过托盘菜单选择。</p>
               </div>
-              <Button
+              <ActionButton
                 size="sm"
-                variant={prefs.minimizeToTray ? 'primary' : 'ghost'}
+                variant={prefs.minimizeToTray ? 'primary' : 'secondary'}
                 label={prefs.minimizeToTray ? '已开启' : '已关闭'}
                 aria-pressed={prefs.minimizeToTray}
                 onClick={() => updateAlertPrefs({ minimizeToTray: !prefs.minimizeToTray })}
@@ -314,9 +314,9 @@ export function AlertSettings() {
                 <h4>运行期间防止系统休眠</h4>
                 <p>有任务在执行时阻止电脑休眠（允许熄屏），全部完成后自动释放锁。</p>
               </div>
-              <Button
+              <ActionButton
                 size="sm"
-                variant={prefs.keepAwake ? 'primary' : 'ghost'}
+                variant={prefs.keepAwake ? 'primary' : 'secondary'}
                 label={prefs.keepAwake ? '已开启' : '已关闭'}
                 aria-pressed={prefs.keepAwake}
                 onClick={() => updateAlertPrefs({ keepAwake: !prefs.keepAwake })}
@@ -336,9 +336,9 @@ export function AlertSettings() {
                   value={shortcutDraft}
                   onChange={setShortcutDraft}
                 />
-                <Button size="sm" variant="primary" label="应用" onClick={() => void applyGlobalShortcut(shortcutDraft)} />
+                <ActionButton size="sm" variant="primary" label="应用" onClick={() => void applyGlobalShortcut(shortcutDraft)} />
                 {prefs.globalShortcut && (
-                  <Button size="sm" variant="ghost" label="清除" onClick={() => void applyGlobalShortcut('')} />
+                  <ActionButton size="sm" variant="ghost" label="清除" onClick={() => void applyGlobalShortcut('')} />
                 )}
               </div>
             </div>
@@ -369,23 +369,23 @@ export function AlertSettings() {
           </div>
           <div className="alert-sound-actions">
             {hasDesktopAlerts ? (
-              <Button
+              <ActionButton
                 size="sm"
-                variant={prefs.desktopNotifyOnBackground ? 'primary' : 'ghost'}
+                variant={prefs.desktopNotifyOnBackground ? 'primary' : 'secondary'}
                 label={prefs.desktopNotifyOnBackground ? '已开启' : '已关闭'}
                 aria-pressed={prefs.desktopNotifyOnBackground}
                 onClick={() => updateAlertPrefs({ desktopNotifyOnBackground: !prefs.desktopNotifyOnBackground })}
               />
             ) : (
-              <Button
+              <ActionButton
                 size="sm"
-                variant={notifyEnabled ? 'primary' : 'ghost'}
+                variant={notifyEnabled ? 'primary' : 'secondary'}
                 label={notifyEnabled ? '已开启' : '已关闭'}
                 aria-pressed={notifyEnabled}
                 onClick={() => void toggleNotify()}
               />
             )}
-            <Button size="sm" variant="ghost" label="发送测试通知" onClick={() => void testNativeNotification()} />
+            <ActionButton size="sm" variant="secondary" label="发送测试通知" onClick={() => void testNativeNotification()} />
           </div>
         </div>
         <div className="settings-row">
@@ -393,9 +393,9 @@ export function AlertSettings() {
             <h4>收件箱与 Webhook 投递</h4>
             <p>配置断线后补发桌面通知，或推送到飞书 / 钉钉 / 自定义 Webhook。</p>
           </div>
-          <Button
+          <ActionButton
             size="sm"
-            variant="ghost"
+            variant="secondary"
             label="打开投递与收件箱设置"
             onClick={() => useStore.getState().setUi({ settingsOpen: false, notificationsOpen: true })}
           />

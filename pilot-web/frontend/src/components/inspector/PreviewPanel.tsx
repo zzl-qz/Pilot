@@ -1,7 +1,6 @@
 import { statusLetter } from './diff-format.js';
 import type { ChangeFile } from '../../types/core.js';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import { ApiError, api } from '../../api.js';
 import { useStore } from '../../store.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
@@ -13,8 +12,12 @@ import { shortcut } from '../../lib/interaction.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { SandboxFrame } from '../SandboxFrame.jsx';
 import { StructuredDocumentView } from '../files/StructuredDocumentView.jsx';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import { StatusPill } from '../ui/StatusPill.js';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
+import './inspector.css';
 
 /* ---------- 通用文件预览与轻编辑面板 ---------- */
 
@@ -105,11 +108,8 @@ export function PreviewPanel() {
     setOpening(true);
     try {
       const result = await api.openFileNative(sessionId, workspace, activePath, mode);
-      if (!result) {
-        useStore.getState().showNotice('服务端未返回打开结果');
-      } else {
-        useStore.getState().showNotice(result.ok ? result.message : [result.message, result.alternative].filter(Boolean).join(' '));
-      }
+      if (!result) useStore.getState().showNotice('服务端未返回打开结果');
+      else useStore.getState().showNotice(result.ok ? result.message : [result.message, result.alternative].filter(Boolean).join(' '));
     } catch (failure) {
       useStore.getState().showNotice(errorInfo(failure).message || '调用系统应用失败');
     } finally {
@@ -189,13 +189,17 @@ export function PreviewPanel() {
             <div className="preview-editor-alert" role="alert">
               <span>{saveError}</span>
               {conflict && (
-                <Button size="sm" variant="ghost" label="重新加载最新"
+                <ActionButton
+                  size="sm"
+                  variant="ghost"
+                  label="重新加载最新"
                   onClick={() => {
                     setEditing(false);
                     setConflict(false);
                     setSaveError('');
                     void useStore.getState().openPreview(activePath);
-                  }} />
+                  }}
+                />
               )}
             </div>
           )}
@@ -223,19 +227,19 @@ export function PreviewPanel() {
     }
     if (kind === 'image' && rawUrl) return <ImageFileViewer url={rawUrl} name={activePath} />;
     if (kind === 'pdf' && rawUrl) return <PdfPreview url={rawUrl} name={activePath} />;
-    if ((kind === 'audio' || kind === 'video') && rawUrl) {
-      return <MediaFileViewer kind={kind} url={rawUrl} mimeType={data.mimeType} />;
-    }
-    if ((kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'archive') && data.structured) {
-      return <OfficePreview structured={data.structured} />;
-    }
+    if ((kind === 'audio' || kind === 'video') && rawUrl) return <MediaFileViewer kind={kind} url={rawUrl} mimeType={data.mimeType} />;
+    if ((kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'archive') && data.structured) return <OfficePreview structured={data.structured} />;
     if (data.binary || kind === 'binary') {
       return (
         <div className="upv-binary-card">
-          <p>该文件为通用二进制格式（{formatBytes(data.size, '0 B')}），可直接交给本机默认软件打开或下载查看。</p>
+          <EmptyState
+            borderless
+            title="通用二进制文件"
+            description={`该文件为通用二进制格式（${formatBytes(data.size, '0 B')}），可直接交给本机默认软件打开或下载查看。`}
+          />
           <div className="upv-binary-actions">
-            <Button size="sm" variant="secondary" label="系统默认应用打开" isDisabled={opening} onClick={() => void openNative('open')} />
-            <Button size="sm" variant="ghost" label="在文件夹中显示" isDisabled={opening} onClick={() => void openNative('reveal')} />
+            <ActionButton size="sm" variant="secondary" label="系统默认应用打开" disabled={opening} onClick={() => void openNative('open')} />
+            <ActionButton size="sm" variant="ghost" label="在文件夹中显示" disabled={opening} onClick={() => void openNative('reveal')} />
             {downloadUrl && <a className="btn" href={downloadUrl} download>下载文件</a>}
           </div>
         </div>
@@ -273,33 +277,47 @@ export function PreviewPanel() {
           placeholder="文件路径"
           aria-label="预览文件路径"
           onChange={(event) => useStore.getState().setUi({ previewPath: event.target.value })}
-          onKeyDown={(event) => { if (event.nativeEvent?.isComposing || event.keyCode === 229) return; if (event.key === 'Enter') { event.preventDefault(); useStore.getState().openPreview(path); } }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              useStore.getState().openPreview(path);
+            }
+          }}
         />
-        <Button id="preview-refresh" size="sm" variant="secondary" label="打开" isDisabled={!path.trim()} onClick={() => useStore.getState().openPreview(path)} />
+        <ActionButton id="preview-refresh" size="xs" variant="secondary" label="打开" disabled={!path.trim()} onClick={() => useStore.getState().openPreview(path)} />
         {canEdit && !editing && (
-          <Button id="preview-edit" size="sm" variant="ghost" label="编辑" tooltip="直接微调当前文本文件" onClick={startEdit} />
+          <ActionButton id="preview-edit" size="sm" variant="ghost" label="编辑" title="直接微调当前文本文件" onClick={startEdit} />
         )}
         {editing && (
           <>
-            <Button id="preview-save" size="sm" variant="primary" label={saving ? '保存中…' : '保存'}
-              tooltip={`保存修改 (${shortcut('S')})`} isLoading={saving} isDisabled={saving || !dirty} onClick={() => void saveEdit()} />
-            <Button size="sm" variant="ghost" label="取消" isDisabled={saving} onClick={cancelEdit} />
+            <ActionButton
+              id="preview-save"
+              size="sm"
+              variant="primary"
+              label={saving ? '保存中…' : '保存'}
+              title={`保存修改 (${shortcut('S')})`}
+              isLoading={saving}
+              disabled={saving || !dirty}
+              onClick={() => void saveEdit()}
+            />
+            <ActionButton size="sm" variant="ghost" label="取消" disabled={saving} onClick={cancelEdit} />
           </>
         )}
         {isHtml && content && !editing && (
           <>
-            <Button
+            <ActionButton
               size="sm"
               variant={htmlView === 'preview' ? 'secondary' : 'ghost'}
               label={htmlView === 'preview' ? '查看源码' : '交互视图'}
-              tooltip="切换安全沙箱交互预览与 HTML 源码"
+              title="切换安全沙箱交互预览与 HTML 源码"
               onClick={() => setHtmlView((current) => (current === 'preview' ? 'source' : 'preview'))}
             />
-            <Button
+            <ActionButton
               size="sm"
               variant="ghost"
               label="全屏"
-              tooltip="在全屏弹层中预览当前 HTML"
+              title="在全屏弹层中预览当前 HTML"
               onClick={() => {
                 const fileName = splitPath(activePath).name || 'preview.html';
                 useStore.getState().setUi({ sandboxModal: { source: content, title: fileName, fileName } });
@@ -308,15 +326,23 @@ export function PreviewPanel() {
           </>
         )}
         {kind === 'text' && (!isHtml || htmlView === 'source' || editing) && (
-          <Button size="sm" variant={wrap ? 'secondary' : 'ghost'} className={`preview-wrap${wrap ? ' is-on' : ''}`} label="换行" tooltip="长行是否自动换行" aria-pressed={wrap} onClick={() => setWrap((value) => !value)} />
+          <ActionButton
+            size="sm"
+            variant={wrap ? 'secondary' : 'ghost'}
+            className={`preview-wrap${wrap ? ' is-on' : ''}`}
+            label="换行"
+            title="长行是否自动换行"
+            aria-pressed={wrap}
+            onClick={() => setWrap((value) => !value)}
+          />
         )}
         {kind === 'text' && (
-          <Button size="sm" variant="ghost" label="复制" isDisabled={!content && !draft} onClick={copy} />
+          <ActionButton size="sm" variant="ghost" label="复制" disabled={!content && !draft} onClick={copy} />
         )}
         {activePath && !editing && (
           <>
-            <Button size="sm" variant="ghost" label="系统打开" tooltip="用系统默认应用打开" isDisabled={opening} onClick={() => void openNative('open')} />
-            <Button size="sm" variant="ghost" label="定位" tooltip="在系统文件夹中定位" isDisabled={opening} onClick={() => void openNative('reveal')} />
+            <ActionButton size="sm" variant="ghost" label="系统打开" title="用系统默认应用打开" disabled={opening} onClick={() => void openNative('open')} />
+            <ActionButton size="sm" variant="ghost" label="定位" title="在系统文件夹中定位" disabled={opening} onClick={() => void openNative('reveal')} />
             {downloadUrl && <a className="btn" href={downloadUrl} download title="下载原文件">下载</a>}
           </>
         )}
@@ -326,31 +352,44 @@ export function PreviewPanel() {
           <span className="preview-meta-path" title={activePath}>{activePath}</span>
           {kind === 'text' && <span className="preview-meta-item">{lines.length} 行</span>}
           <span className="preview-meta-item">{formatBytes(data.size, '0 B')}</span>
-          {KIND_LABELS[kind] && <span className="preview-meta-tag">{KIND_LABELS[kind]}</span>}
-          {codeLang && !isHtml && <span className="preview-meta-tag">{codeLang.toUpperCase()}</span>}
-          {isHtml && <span className="preview-meta-tag">HTML 沙箱</span>}
-          {isMarkdown && <span className="preview-meta-tag">Markdown</span>}
-          {editing && <span className={`preview-meta-tag${dirty ? ' is-warn' : ''}`}>{dirty ? '编辑中 · 未保存' : '编辑模式'}</span>}
-          {data.truncated && <span className="preview-meta-tag is-warn">已截断</span>}
-          {line && kind === 'text' && !editing && <span className={`preview-meta-tag${target ? '' : ' is-warn'}`}>
-            {target ? `第 ${target} 行` : `第 ${line} 行不在预览范围内`}
-          </span>}
+          {KIND_LABELS[kind] && <StatusPill size="sm" className="preview-meta-tag">{KIND_LABELS[kind]}</StatusPill>}
+          {codeLang && !isHtml && <StatusPill size="sm" mono className="preview-meta-tag">{codeLang.toUpperCase()}</StatusPill>}
+          {isHtml && <StatusPill size="sm" tone="info" className="preview-meta-tag">HTML 沙箱</StatusPill>}
+          {isMarkdown && <StatusPill size="sm" className="preview-meta-tag">Markdown</StatusPill>}
+          {editing && <StatusPill size="sm" tone={dirty ? 'warn' : 'info'} className="preview-meta-tag">{dirty ? '编辑中 · 未保存' : '编辑模式'}</StatusPill>}
+          {data.truncated && <StatusPill size="sm" tone="warn" className="preview-meta-tag">已截断</StatusPill>}
+          {line && kind === 'text' && !editing && (
+            <StatusPill size="sm" mono tone={target ? 'info' : 'warn'} className="preview-meta-tag">
+              {target ? `第 ${target} 行` : `第 ${line} 行不在预览范围内`}
+            </StatusPill>
+          )}
         </div>
       )}
       {loading && <p className="panel-empty">读取中…</p>}
       {renderContent()}
       {!loading && !data && (
         <div className="preview-empty">
-          <p>支持直接预览代码、Markdown、图片、PDF、音视频、Word/Excel/PPT 与压缩包；选一个文件或输入路径即可查看。</p>
+          <EmptyState
+            borderless
+            title="选择文件预览"
+            description="支持直接预览代码、Markdown、图片、PDF、音视频、Word/Excel/PPT 与压缩包；选一个文件或输入路径即可查看。"
+          />
           {changed.length > 0 && (
             <ul className="preview-suggest">
               {changed.map((file) => (
                 <li key={file.path}>
-                  <button type="button" title={file.path} onClick={() => useStore.getState().openPreview(file.path)}>
+                  <ActionButton
+                    variant="ghost"
+                    size="sm"
+                    className="preview-suggest-btn"
+                    label={file.path}
+                    title={file.path}
+                    onClick={() => useStore.getState().openPreview(file.path)}
+                  >
                     <span className={`change-status is-${statusKind(file.status)}`}>{statusLetter(file.status)}</span>
                     <span className="preview-suggest-name">{splitPath(file.path).name}</span>
                     <span className="preview-suggest-dir">{splitPath(file.path).dir}</span>
-                  </button>
+                  </ActionButton>
                 </li>
               ))}
             </ul>

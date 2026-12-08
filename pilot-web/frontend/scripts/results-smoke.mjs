@@ -157,19 +157,37 @@ async function run(page, name, url) {
   await page.evaluate(()=>window.finishSlowList());
   await page.waitForFunction(()=>document.querySelector('.results-count')?.textContent==='2 条结果');
 
-  // 显式模式、系统变化以及多次开关弹窗共用同一个颜色状态。
-  for (const mode of ['light','dark','system']) {
-    await page.emulateMedia({colorScheme:'dark'});
-    await page.evaluate(mode=>store.getState().setTheme(mode),mode);
-    const expected=mode==='light'?'light':'dark';
-    await page.waitForFunction(expected=>document.documentElement.dataset.theme===expected,expected);
-    await page.waitForFunction(expected=>getComputedStyle(document.querySelector('.results-dialog')).backgroundColor===(expected==='light'?'rgb(255, 255, 255)':'rgb(38, 38, 38)'),expected);
-    if(mode==='system'){
-      await page.emulateMedia({colorScheme:'light'});
-      await page.waitForFunction(()=>document.documentElement.dataset.theme==='light');
-      assert.equal(await page.evaluate(()=>document.documentElement.dataset.themeMode),'system');
+  // 显式模式、系统变化以及多次开关弹窗共用同一个颜色状态（基于语义 Token 验证，不硬编码旧色值）。
+  const surfaceLuminance = {};
+  for (const mode of ['light', 'dark', 'system']) {
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.evaluate(mode => store.getState().setTheme(mode), mode);
+    const expected = mode === 'light' ? 'light' : 'dark';
+    await page.waitForFunction(expected => document.documentElement.dataset.theme === expected, expected);
+    await page.waitForFunction(expected => {
+      const dialog = document.querySelector('.results-dialog');
+      if (!dialog || document.documentElement.dataset.theme !== expected) return false;
+      const probe = document.createElement('div');
+      probe.style.backgroundColor = 'var(--surface-popover)';
+      document.body.append(probe);
+      const expectedBg = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return getComputedStyle(dialog).backgroundColor === expectedBg;
+    }, expected);
+    surfaceLuminance[expected] = await page.evaluate(() => {
+      const ctx = document.createElement('canvas').getContext('2d');
+      ctx.fillStyle = getComputedStyle(document.querySelector('.results-dialog')).backgroundColor;
+      ctx.fillRect(0, 0, 1, 1);
+      const [r, g, b] = ctx.getImageData(0, 0, 1, 1).data;
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    });
+    if (mode === 'system') {
+      await page.emulateMedia({ colorScheme: 'light' });
+      await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
+      assert.equal(await page.evaluate(() => document.documentElement.dataset.themeMode), 'system');
     }
   }
+  assert.ok(surfaceLuminance.light > surfaceLuminance.dark + 150, '浅色与深色收件箱底色必须明显区分');
   await page.evaluate(()=>store.getState().setTheme('dark'));
 
   // 锚点定位不支持时，同一业务动作仍然可直接调用。
@@ -263,12 +281,35 @@ async function run(page, name, url) {
   assert.equal(await page.getByRole('radio',{name:'未读',exact:true}).evaluate(el=>el===document.activeElement),true);
   await page.getByRole('radio',{name:'待处理',exact:true}).click();
   await page.evaluate(()=>store.getState().setTheme('light'));
-  // 主题背景与分段控件的选中动画独立完成；确认最终文字和底色都可读再留图。
-  await page.waitForFunction(()=>{
-    const selected=document.querySelector('.results-dialog [role="radio"][aria-checked="true"]');
-    const style=getComputedStyle(selected);
-    return getComputedStyle(document.querySelector('.results-dialog')).backgroundColor==='rgb(255, 255, 255)'
-      && style.backgroundColor==='rgb(255, 255, 255)' && style.color==='rgb(0, 0, 0)';
+  // 主题背景与分段控件的选中动画独立完成；确认语义 Token 对齐且文字/底色满足 WCAG AA (>= 4.5:1) 再留图。
+  await page.waitForFunction(() => {
+    const dialog = document.querySelector('.results-dialog');
+    const selected = document.querySelector('.results-dialog [role="radio"][aria-checked="true"]');
+    if (!dialog || !selected) return false;
+    if ([dialog, selected].some(el => el.getAnimations().some(a => a.playState === 'running'))) return false;
+    const probe = document.createElement('div');
+    probe.style.backgroundColor = 'var(--surface-popover)';
+    probe.style.color = 'var(--ink-primary)';
+    document.body.append(probe);
+    const expectedSurface = getComputedStyle(probe).backgroundColor;
+    const expectedInk = getComputedStyle(probe).color;
+    probe.remove();
+    const dialogBg = getComputedStyle(dialog).backgroundColor;
+    const style = getComputedStyle(selected);
+    const ctx = document.createElement('canvas').getContext('2d');
+    const lum = (bg, fg) => {
+      ctx.clearRect(0, 0, 1, 1);
+      ctx.fillStyle = bg; ctx.fillRect(0, 0, 1, 1);
+      if (fg) { ctx.fillStyle = fg; ctx.fillRect(0, 0, 1, 1); }
+      return [...ctx.getImageData(0, 0, 1, 1).data].slice(0, 3)
+        .map(v => v / 255)
+        .map(v => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4))
+        .reduce((sum, v, i) => sum + v * [0.2126, 0.7152, 0.0722][i], 0);
+    };
+    const bgL = lum(dialogBg, style.backgroundColor);
+    const fgL = lum(dialogBg, style.color);
+    const ratio = (Math.max(bgL, fgL) + 0.05) / (Math.min(bgL, fgL) + 0.05);
+    return dialogBg === expectedSurface && style.color === expectedInk && ratio >= 4.5;
   });
   if(name==='chromium') await page.screenshot({path:join(output,`${name}-390-light.png`),animations:'disabled',timeout:20000});
   assert.deepEqual(errors,[]); console.log(`${name}: PASS verification-states/receipts/filter/research/handoff/conflict/stale-preview/stale-response/error/responsive`);

@@ -1,9 +1,11 @@
 import type { TimelineItem } from '../../types/thread.js';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import { useStore } from '../../store.js';
 import { formatTime } from '../../thread-utils.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import './inspector.css';
 
 export function Filters() {
   const current = useStore((state) => state.ui.filters);
@@ -14,9 +16,7 @@ export function Filters() {
   const counts = useMemo(() => {
     const map: Record<string, number> = { all: timeline.length, tool: 0, approval: 0, run: 0 };
     timeline.forEach((item) => {
-      if (map[item.kind] != null) {
-        map[item.kind] += 1;
-      }
+      if (map[item.kind] != null) map[item.kind] += 1;
     });
     return map;
   }, [timeline]);
@@ -24,18 +24,20 @@ export function Filters() {
   return (
     <div id="filters" className="filters" role="tablist" aria-label="事件过滤">
       {options.map(([value, label]) => (
-        <button
+        <ActionButton
           key={value}
-          type="button"
+          size="sm"
+          variant="ghost"
           className={`filter${current === value ? ' is-on' : ''}`}
           role="tab"
           aria-selected={current === value}
+          label={label}
           title={`只看${label}`}
           onClick={() => useStore.getState().setFilters(value)}
         >
           {label}
           <span className="filter-count">{counts[value]}</span>
-        </button>
+        </ActionButton>
       ))}
     </div>
   );
@@ -57,11 +59,8 @@ export function ActivityPanel() {
 
   const toggle = useCallback((key: string) => setOpenKeys((current) => {
     const next = new Set(current);
-    if (next.has(key)) {
-      next.delete(key);
-    } else {
-      next.add(key);
-    }
+    if (next.has(key)) next.delete(key);
+    else next.add(key);
     return next;
   }), []);
 
@@ -69,13 +68,15 @@ export function ActivityPanel() {
   const itemCount = items.length;
   useEffect(() => {
     const list = listRef.current;
-    if (list && stickRef.current) {
-      list.scrollTop = list.scrollHeight;
-    }
+    if (list && stickRef.current) list.scrollTop = list.scrollHeight;
   }, [itemCount]);
 
   if (!timeline.length) {
-    return <p id="timeline-empty" className="panel-empty">还没有活动。发一条消息试试。</p>;
+    return (
+      <div id="timeline-empty" className="panel-empty">
+        <EmptyState borderless title="还没有活动" description="发一条消息后，工具调用、审批与运行记录会实时汇集在这里。" />
+      </div>
+    );
   }
 
   /*
@@ -107,7 +108,11 @@ export function ActivityPanel() {
           {keyword ? `${items.length} / ${byKind.length}` : `${byKind.length} 条`}
         </span>
       </div>
-      {!items.length && <p className="panel-empty">没有匹配的活动。</p>}
+      {!items.length && (
+        <div className="panel-empty">
+          <EmptyState borderless title="没有匹配的活动" description="可调整过滤标签或清空搜索关键词。" />
+        </div>
+      )}
       <ol
         id="timeline"
         className="timeline"
@@ -181,13 +186,11 @@ const ActivityItem = memo(function ActivityItem({ item, open, onToggle }: { item
 
 function ApprovalInline({ callId }: { callId: string }) {
   const pending = useStore((state) => state.pendingApprovals[callId]);
-  if (!pending) {
-    return null;
-  }
+  if (!pending) return null;
   return (
     <div className="approval-actions" onClick={(event) => event.stopPropagation()}>
-      <Button size="sm" variant="primary" label="批准" onClick={() => useStore.getState().resolveApproval(callId, true)} />
-      <Button size="sm" variant="ghost" label="拒绝" onClick={() => useStore.getState().resolveApproval(callId, false)} />
+      <ActionButton size="sm" variant="primary" label="批准" onClick={() => useStore.getState().resolveApproval(callId, true)} />
+      <ActionButton size="sm" variant="ghost" label="拒绝" onClick={() => useStore.getState().resolveApproval(callId, false)} />
     </div>
   );
 }

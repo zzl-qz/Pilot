@@ -1,12 +1,12 @@
 import type * as S from "../../types/server.js";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Button } from "@astryxdesign/core/Button";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../../lib/errors.js";
 import { MCP_TRUST_LABELS, mcpSourceLabel } from "../../lib/mcp.js";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
+import { ActionButton } from "../ui/ActionButton.js";
 
 /* ---------- MCP 服务器与信任管理 ---------- */
 
@@ -136,14 +136,14 @@ export function McpSettings() {
     </div>
     {!sessionId && <p className="settings-status" role="status">开始一个对话后即可管理当前工作区的 MCP 服务器。</p>}
     {sessionId && <div className="settings-inline-actions">
-      <Button id="mcp-add-open" variant="primary" label={adding ? '收起表单' : '添加服务器…'} aria-expanded={adding}
+      <ActionButton id="mcp-add-open" variant="primary" size="sm" label={adding ? '收起表单' : '添加服务器…'} aria-expanded={adding}
         aria-controls={adding ? 'mcp-add-form' : undefined} onClick={() => { setEditing(null); setAdding(open => !open); }} />
-      <Button label="刷新" isDisabled={loading || Boolean(busy)} onClick={() => void load()} />
+      <ActionButton variant="secondary" size="sm" label="刷新" disabled={loading || Boolean(busy)} onClick={() => void load()} />
     </div>}
     {sessionId && loading && <p className="settings-status" role="status">正在读取 MCP 服务器…</p>}
     {sessionId && !loading && error && <div className="settings-inline-actions">
       <p className="settings-status" role="alert">读取失败。{error}</p>
-      <Button label="重新加载" onClick={() => void load()} />
+      <ActionButton variant="secondary" size="sm" label="重新加载" onClick={() => void load()} />
     </div>}
     {sessionId && !loading && servers && <ul className="mcp-server-list" id="settings-mcp-list" aria-busy={loading}>
       {servers.map(server => {
@@ -159,23 +159,23 @@ export function McpSettings() {
               {MCP_TRUST_LABELS[server.trustState] || server.trustState}
             </span>}
             <span className="mcp-server-actions">
-              {server.usable && <Button
+              {server.usable && <ActionButton
                 label={probeState?.loading || busy === server.name ? '测试中…' : '测试连接'} size="sm" variant="ghost"
-                isDisabled={Boolean(busy)} onClick={() => void probe(server.name)} />}
-              {server.usable && (server.trustState === 'UNTRUSTED' || server.trustState === 'STALE') && <Button
+                disabled={Boolean(busy)} onClick={() => void probe(server.name)} />}
+              {server.usable && (server.trustState === 'UNTRUSTED' || server.trustState === 'STALE') && <ActionButton
                 label={busy === server.name ? '处理中…' : server.trustState === 'STALE' ? '重新信任' : '信任此服务器'}
                 size="sm" variant="ghost"
-                isDisabled={Boolean(busy)} onClick={() => void trust(server)} />}
-              {server.trustState !== 'UNTRUSTED' && <Button
-                label={busy === server.name ? '处理中…' : '撤销信任'} size="sm" variant="ghost" className="settings-danger"
-                isDisabled={Boolean(busy)} onClick={() => void revoke(server.name)} />}
-              {server.source === 'user' && <Button
+                disabled={Boolean(busy)} onClick={() => void trust(server)} />}
+              {server.trustState !== 'UNTRUSTED' && <ActionButton
+                label={busy === server.name ? '处理中…' : '撤销信任'} size="sm" variant="danger" className="settings-danger"
+                disabled={Boolean(busy)} onClick={() => void revoke(server.name)} />}
+              {server.source === 'user' && <ActionButton
                 label="编辑" size="sm" variant="ghost"
-                isDisabled={Boolean(busy)}
+                disabled={Boolean(busy)}
                 onClick={() => { setAdding(false); setEditing(server); }} />}
-              {server.source === 'user' && <Button
-                label={busy === server.name ? '处理中…' : '删除'} size="sm" variant="ghost"
-                isDisabled={Boolean(busy)}
+              {server.source === 'user' && <ActionButton
+                label={busy === server.name ? '处理中…' : '删除'} size="sm" variant="danger" className="settings-danger"
+                disabled={Boolean(busy)}
                 onClick={() => useStore.getState().askConfirm({
                   title: '删除 MCP 服务器', message: `从用户级配置删除 ${server.name}，并撤销它的信任记录；已启动的连接会在下次启动时停用。`, confirmText: '删除', danger: true,
                   onConfirm: () => void remove(server.name)
@@ -351,8 +351,8 @@ function McpAddForm({ initial, onCancel, onDone }: {
     {!isEdit && <div className="settings-template-bar" role="group" aria-label="免密钥常用 MCP 模板">
       <span className="settings-template-label">免 Key 常用模板：</span>
       {ZERO_KEY_MCP_TEMPLATES.map(template => (
-        <Button key={template.name} type="button" size="sm" variant="ghost"
-          label={`${template.label} · ${template.desc}`} isDisabled={busy}
+        <ActionButton key={template.name} type="button" size="sm" variant="subtle"
+          label={`${template.label} · ${template.desc}`} disabled={busy}
           onClick={() => applyTemplate(template)} />
       ))}
     </div>}
@@ -379,10 +379,10 @@ function McpAddForm({ initial, onCancel, onDone }: {
           <TextInput label={`值（变量 ${index + 1}）`} value={row.value} isDisabled={busy}
             placeholder={row.existing ? '已保存（留空保留原值）' : ''}
             onChange={value => setEnvRows(rows => rows.map((item, i) => i === index ? { ...item, value } : item))} />
-          <Button type="button" label={`移除变量 ${index + 1}`} variant="ghost" isDisabled={busy}
+          <ActionButton type="button" size="sm" label={`移除变量 ${index + 1}`} variant="ghost" disabled={busy}
             onClick={() => setEnvRows(rows => rows.filter((_, i) => i !== index))} />
         </div>)}
-        <Button type="button" label="添加变量" variant="ghost" isDisabled={busy}
+        <ActionButton type="button" size="sm" label="添加变量" variant="ghost" disabled={busy}
           onClick={() => setEnvRows(rows => [...rows, { key: '', value: '' }])} />
       </div>
     </> : <>
@@ -401,17 +401,17 @@ function McpAddForm({ initial, onCancel, onDone }: {
           <TextInput label={`Header 值（${index + 1}）`} value={row.value} type="password" isDisabled={busy}
             placeholder={row.existing ? '已保存（留空保留原值）' : ''}
             onChange={value => setHeaderRows(rows => rows.map((item, i) => i === index ? { ...item, value } : item))} />
-          <Button type="button" label={`移除请求头 ${index + 1}`} variant="ghost" isDisabled={busy}
+          <ActionButton type="button" size="sm" label={`移除请求头 ${index + 1}`} variant="ghost" disabled={busy}
             onClick={() => setHeaderRows(rows => rows.filter((_, i) => i !== index))} />
         </div>)}
-        <Button type="button" label="添加请求头" variant="ghost" isDisabled={busy}
+        <ActionButton type="button" size="sm" label="添加请求头" variant="ghost" disabled={busy}
           onClick={() => setHeaderRows(rows => [...rows, { key: '', value: '' }])} />
       </div>
     </>}
     <div className="settings-inline-actions">
-      <Button id="mcp-add-submit" variant="primary" label={busy ? '保存中…' : (isEdit ? '保存修改' : '保存服务器')}
-        isDisabled={!canSubmit} onClick={() => void submit()} />
-      {onCancel && <Button type="button" variant="ghost" label="取消" isDisabled={busy} onClick={onCancel} />}
+      <ActionButton id="mcp-add-submit" variant="primary" label={busy ? '保存中…' : (isEdit ? '保存修改' : '保存服务器')}
+        disabled={!canSubmit} onClick={() => void submit()} />
+      {onCancel && <ActionButton type="button" variant="ghost" label="取消" disabled={busy} onClick={onCancel} />}
     </div>
     <p className="settings-status" role={hasError ? 'alert' : 'status'}>{hint}</p>
   </form>;
@@ -469,8 +469,8 @@ function McpImportForm({ onDone }: { onDone: (message?: string) => void }) {
       onChange={event => setConfig(event.target.value)} />
     <p className="mcp-import-hint">支持直接粘贴 {"{"}"服务器名": {"{"}…{"}"}{"}"} 或 {"{"}"mcpServers": {"{"}"服务器名": {"{"}…{"}"}{"}"}{"}"}；支持本地 stdio（command/args/env）与远程 HTTP / SSE（url/headers/type），pilotPermissions 等本地授权字段会被拒绝。</p>
     <div className="settings-inline-actions">
-      <Button id="mcp-import-submit" variant="primary" label={busy ? '导入中…' : '导入'}
-        isDisabled={busy || !config.trim()} onClick={() => void submit()} />
+      <ActionButton id="mcp-import-submit" variant="primary" label={busy ? '导入中…' : '导入'}
+        disabled={busy || !config.trim()} onClick={() => void submit()} />
     </div>
     <p className="settings-status" role={hasError ? 'alert' : 'status'}>{hint}</p>
   </form>;

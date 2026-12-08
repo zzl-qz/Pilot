@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react';
+import { ActionButton } from '../ui/ActionButton.js';
 import './structured-document.css';
 
 const NUMERIC_CELL = /^[+-]?[$¥€£]?\d[\d,]*(?:\.\d+)?%?$/;
@@ -165,11 +166,19 @@ export function StructuredDocumentView({ text, filename }: { text: string; filen
         {sheets.length > 1 && (
           <div className="sdoc-tabs" role="tablist" aria-label="工作表切换">
             {sheets.map((s, idx) => (
-              <button key={s.name + idx} type="button" role="tab" aria-selected={idx === sheetIdx}
-                className={`sdoc-tab${idx === sheetIdx ? ' is-active' : ''}`} onClick={() => setSheetIdx(idx)}>
+              <ActionButton
+                key={s.name + idx}
+                size="sm"
+                variant="ghost"
+                role="tab"
+                aria-selected={idx === sheetIdx}
+                label={s.name}
+                className={`sdoc-tab${idx === sheetIdx ? ' is-active' : ''}`}
+                onClick={() => setSheetIdx(idx)}
+              >
                 {s.name}
                 <span className="sdoc-tab-count">{Math.max(0, s.rows.length - 1)}</span>
-              </button>
+              </ActionButton>
             ))}
           </div>
         )}

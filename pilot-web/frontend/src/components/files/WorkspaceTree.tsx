@@ -7,7 +7,9 @@ import { statusLetter } from '../inspector/diff-format.js';
 import React, { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api.js';
 import { useStore } from '../../store.js';
-import { FileIcon, Icon } from '.././Icon.jsx';
+import { FileIcon, Icon } from '../Icon.jsx';
+import { ActionButton } from '../ui/ActionButton.js';
+import { IconActionButton } from '../ui/IconActionButton.js';
 import './workspace-tree.css';
 
 type TreeEntry = SessionFilesControllerEntry & { type?: string };
@@ -31,13 +33,13 @@ function useDirectory(sessionId: string | null, workspace: string, path: string,
   useEffect(() => {
     if (!enabled) return;
     let current = true;
-    setData(previous => ({ ...previous, status: 'loading', error: '' }));
+    setData((previous) => ({ ...previous, status: 'loading', error: '' }));
     const request = sessionId ? api.files(sessionId, path) : api.workspaceTree(workspace, path);
-    request.then(result => {
+    request.then((result) => {
       if (!result) throw new Error('服务端未返回目录内容');
       if (current) setData({ entries: result.entries || [], truncated: result.truncated, status: 'ready' });
-    }).catch(error => {
-      if (current) setData(previous => ({ ...previous, status: 'error', error: errorInfo(error).message }));
+    }).catch((error) => {
+      if (current) setData((previous) => ({ ...previous, status: 'error', error: errorInfo(error).message }));
     });
     return () => { current = false; };
   }, [sessionId, workspace, path, enabled, revision]);
@@ -45,8 +47,8 @@ function useDirectory(sessionId: string | null, workspace: string, path: string,
 }
 
 export function WorkspaceTree({ defaultOpen = false }: { defaultOpen?: boolean } = {}) {
-  const sessionId = useStore(state => state.sessionId);
-  const workspace = useStore(state => state.workspace);
+  const sessionId = useStore((state) => state.sessionId);
+  const workspace = useStore((state) => state.workspace);
   const [open, setOpen] = useState(defaultOpen);
   const setOpenPreference = useCallback((next: boolean) => setOpen(next), []);
   return <WorkspaceFiles key={`${sessionId || ''}:${workspace}`} sessionId={sessionId} workspace={workspace} open={open} setOpen={setOpenPreference} />;
@@ -58,15 +60,15 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
   const [flatFiles, setFlatFiles] = useState<string[] | null>(null);
   const [flatLoading, setFlatLoading] = useState(false);
   const [menu, setMenu] = useState<ContextMenuState | null>(null);
-  const syncRevision = useStore(state => state.ui.filesRevision || 0);
-  const changeReport = useStore(state => state.changeReport);
+  const syncRevision = useStore((state) => state.ui.filesRevision || 0);
+  const changeReport = useStore((state) => state.changeReport);
   const revision = localRevision + syncRevision;
   const focused = useRef<string | null>(null);
-  const previewPath = useStore(state => state.ui.previewPath);
+  const previewPath = useStore((state) => state.ui.previewPath);
   const root = useRef<HTMLDivElement>(null);
   const typeahead = useRef({ text: '', time: 0 });
   const data = useDirectory(sessionId, workspace, '', open && !!workspace, revision);
-  const refresh = () => { setFlatFiles(null); setRevision(value => value + 1); };
+  const refresh = () => { setFlatFiles(null); setRevision((value) => value + 1); };
 
   const gitStatuses = useMemo(() => {
     const map = new Map<string, string>();
@@ -82,7 +84,7 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
     let active = true;
     setFlatLoading(true);
     const req = sessionId ? api.filesFlat(sessionId) : api.workspaceFiles(workspace);
-    req.then(result => {
+    req.then((result) => {
       if (active) setFlatFiles(Array.isArray(result?.files) ? result.files : []);
     }).catch(() => {
       if (active) setFlatFiles([]);
@@ -97,7 +99,8 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
     const close = () => setMenu(null);
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault(); event.stopPropagation();
+      event.preventDefault();
+      event.stopPropagation();
       setMenu(null);
     };
     window.addEventListener('click', close);
@@ -112,15 +115,15 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
     const needle = query.trim().toLowerCase();
     if (!needle || !flatFiles) return [];
     const tokens = needle.split(/\s+/).filter(Boolean);
-    return flatFiles.filter(item => {
+    return flatFiles.filter((item) => {
       const lower = item.toLowerCase();
-      return tokens.every(tok => lower.includes(tok));
+      return tokens.every((tok) => lower.includes(tok));
     }).slice(0, 80);
   }, [query, flatFiles]);
 
   const ensureFocus = useCallback(() => {
     const rows = [...(root.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') || [])];
-    const active = rows.find(row => row.dataset.path === focused.current) || rows[0];
+    const active = rows.find((row) => row.dataset.path === focused.current) || rows[0];
     focused.current = active?.dataset.path || null;
     for (const row of rows) row.tabIndex = row === active ? 0 : -1;
   }, []);
@@ -147,7 +150,7 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
     if (!(event.target instanceof Element) || !root.current) return;
     const row = event.target.closest<HTMLElement>('[role="treeitem"]');
     if (!row) return;
-    const rows = [...root.current.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter(item => item.getClientRects().length);
+    const rows = [...root.current.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter((item) => item.getClientRects().length);
     const index = rows.indexOf(row);
     let next;
     if (event.key === 'ArrowDown') next = rows[Math.min(index + 1, rows.length - 1)];
@@ -159,11 +162,11 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
       else if (row.getAttribute('aria-expanded') === 'true' && rows[index + 1]?.dataset.parent === row.dataset.path) next = rows[index + 1];
     } else if (event.key === 'ArrowLeft') {
       if (row.getAttribute('aria-expanded') === 'true') row.click();
-      else next = rows.find(item => item.dataset.path === row.dataset.parent);
+      else next = rows.find((item) => item.dataset.path === row.dataset.parent);
     } else if (event.key.length === 1 && event.key !== ' ' && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const now = Date.now();
       typeahead.current = { text: (now - typeahead.current.time < 650 ? typeahead.current.text : '') + event.key.toLowerCase(), time: now };
-      next = [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find(item => (item.dataset.name || '').toLowerCase().startsWith(typeahead.current.text));
+      next = [...rows.slice(index + 1), ...rows.slice(0, index + 1)].find((item) => (item.dataset.name || '').toLowerCase().startsWith(typeahead.current.text));
     } else return;
     event.preventDefault();
     next?.focus();
@@ -171,85 +174,124 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
 
   const context: TreeContext = { sessionId, workspace, revision, focused, previewPath, gitStatuses, refresh, ensureFocus, openMenu: setMenu };
   const searching = query.trim().length > 0;
-  return <section className={`workspace-files ${open ? 'is-open' : ''}`} aria-label="工作区文件">
-    <header className="workspace-files-head">
-      <button type="button" className="workspace-files-toggle" aria-expanded={open} aria-controls="file-tree" onClick={() => setOpen(!open)}><Icon name="chevron" /><span>工作区文件</span></button>
-      {open && workspace && <button id="tree-refresh" type="button" className="icon-btn" title="刷新文件树" aria-label="刷新文件树" disabled={data.status === 'loading'} onClick={refresh}><Icon name="refresh" /></button>}
-    </header>
-    {open && <div className="workspace-files-body">
-      {workspace && <div className="workspace-root" title={workspace}><FileIcon directory /><span>{workspace.split(/[\\/]/).filter(Boolean).pop()}</span></div>}
-      {workspace && (
-        <div className="tree-filter">
-          <input
-            type="search"
-            className="tree-filter-input"
-            value={query}
-            placeholder="快速筛选文件名…"
-            aria-label="筛选工作区文件"
-            onChange={event => setQuery(event.target.value)}
+
+  return (
+    <section className={`workspace-files ${open ? 'is-open' : ''}`} aria-label="工作区文件">
+      <header className="workspace-files-head">
+        <ActionButton
+          size="sm"
+          variant="ghost"
+          className="workspace-files-toggle"
+          label="工作区文件"
+          aria-expanded={open}
+          aria-controls="file-tree"
+          onClick={() => setOpen(!open)}
+        >
+          <Icon name="chevron" />
+          <span>工作区文件</span>
+        </ActionButton>
+        {open && workspace && (
+          <IconActionButton
+            id="tree-refresh"
+            size="xs"
+            variant="ghost"
+            title="刷新文件树"
+            label="刷新文件树"
+            icon={<Icon name="refresh" />}
+            disabled={data.status === 'loading'}
+            onClick={refresh}
           />
-          {searching && <button type="button" className="tree-filter-clear" onClick={() => setQuery('')}>清空</button>}
-        </div>
-      )}
-      {!workspace ? <p className="tree-message">选择工作区后浏览文件。</p> : searching ? (
-        <div id="file-tree" className="file-tree" role="tree" aria-label="工作区文件搜索结果">
-          {flatLoading && <p className="tree-message" role="status">正在索引工作区文件…</p>}
-          {!flatLoading && !filteredFiles.length && <p className="tree-message">没有匹配的文件。</p>}
-          {!!filteredFiles.length && (
-            <ul className="file-tree-list" role="none">
-              {filteredFiles.map(filePath => {
-                const { name, dir } = splitPath(filePath);
-                const selected = previewPath === filePath;
-                const gitStatus = gitStatuses.get(filePath);
-                return (
-                  <li key={filePath} role="none">
-                    <button
-                      type="button"
-                      role="treeitem"
-                      className={`tree-row${selected ? ' is-active' : ''}`}
-                      style={{ paddingInlineStart: 10 }}
-                      title={filePath}
-                      onClick={() => useStore.getState().openPreview(filePath)}
-                      onContextMenu={event => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, path: filePath, directory: false }); }}
-                    >
-                      <FileIcon name={name} directory={false} />
-                      <span className="tree-label">{name}</span>
-                      {dir && <span className="tree-search-dir">{dir}</span>}
-                      {gitStatus && <span className={`tree-git-badge is-${statusKind(gitStatus)}`}>{statusLetter(gitStatus)}</span>}
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
+        )}
+      </header>
+      {open && (
+        <div className="workspace-files-body">
+          {workspace && <div className="workspace-root" title={workspace}><FileIcon directory /><span>{workspace.split(/[\\/]/).filter(Boolean).pop()}</span></div>}
+          {workspace && (
+            <div className="tree-filter">
+              <input
+                type="search"
+                className="tree-filter-input"
+                value={query}
+                placeholder="快速筛选文件名…"
+                aria-label="筛选工作区文件"
+                onChange={(event) => setQuery(event.target.value)}
+              />
+              {searching && <ActionButton size="xs" variant="ghost" className="tree-filter-clear" label="清空" onClick={() => setQuery('')} />}
+            </div>
+          )}
+          {!workspace ? <p className="tree-message">选择工作区后浏览文件。</p> : searching ? (
+            <div id="file-tree" className="file-tree" role="tree" aria-label="工作区文件搜索结果">
+              {flatLoading && <p className="tree-message" role="status">正在索引工作区文件…</p>}
+              {!flatLoading && !filteredFiles.length && <p className="tree-message">没有匹配的文件。</p>}
+              {!!filteredFiles.length && (
+                <ul className="file-tree-list" role="none">
+                  {filteredFiles.map((filePath) => {
+                    const { name, dir } = splitPath(filePath);
+                    const selected = previewPath === filePath;
+                    const gitStatus = gitStatuses.get(filePath);
+                    return (
+                      <li key={filePath} role="none">
+                        <ActionButton
+                          size="sm"
+                          variant="ghost"
+                          role="treeitem"
+                          aria-selected={selected}
+                          className={`tree-row${selected ? ' is-active' : ''}`}
+                          style={{ paddingInlineStart: 10 }}
+                          label={name}
+                          title={filePath}
+                          onClick={() => useStore.getState().openPreview(filePath)}
+                          onContextMenu={(event) => { event.preventDefault(); setMenu({ x: event.clientX, y: event.clientY, path: filePath, directory: false }); }}
+                        >
+                          <FileIcon name={name} directory={false} />
+                          <span className="tree-label">{name}</span>
+                          {dir && <span className="tree-search-dir">{dir}</span>}
+                          {gitStatus && <span className={`tree-git-badge is-${statusKind(gitStatus)}`}>{statusLetter(gitStatus)}</span>}
+                        </ActionButton>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          ) : (
+            <div id="file-tree" className="file-tree" role="tree" aria-label="工作区文件" ref={root} onKeyDown={onKeyDown}>
+              <TreeEntries data={data} context={context} parent="" depth={1} />
+            </div>
           )}
         </div>
-      ) : (
-        <div id="file-tree" className="file-tree" role="tree" aria-label="工作区文件" ref={root} onKeyDown={onKeyDown}>
-          <TreeEntries data={data} context={context} parent="" depth={1} />
+      )}
+      {menu && (
+        <div className="tree-ctx-menu" role="menu" style={{ left: Math.min(menu.x, window.innerWidth - 180), top: Math.min(menu.y, window.innerHeight - 130) }}>
+          {!menu.directory && <ActionButton size="sm" variant="ghost" role="menuitem" label="用系统默认应用打开" onClick={() => void runMenuAction('open')} />}
+          <ActionButton size="sm" variant="ghost" role="menuitem" label="在文件夹中显示" onClick={() => void runMenuAction('reveal')} />
+          <ActionButton size="sm" variant="ghost" role="menuitem" label="复制相对路径" onClick={() => void runMenuAction('copy')} />
         </div>
       )}
-    </div>}
-    {menu && (
-      <div className="tree-ctx-menu" role="menu" style={{ left: Math.min(menu.x, window.innerWidth - 180), top: Math.min(menu.y, window.innerHeight - 130) }}>
-        {!menu.directory && <button type="button" role="menuitem" onClick={() => void runMenuAction('open')}>用系统默认应用打开</button>}
-        <button type="button" role="menuitem" onClick={() => void runMenuAction('reveal')}>在文件夹中显示</button>
-        <button type="button" role="menuitem" onClick={() => void runMenuAction('copy')}>复制相对路径</button>
-      </div>
-    )}
-  </section>;
+    </section>
+  );
 }
 
 function TreeEntries({ data, context, parent, depth, groupId }: { data: DirectoryData; context: TreeContext; parent: string; depth: number; groupId?: string }) {
   useLayoutEffect(() => { context.ensureFocus(); }, [data, context.ensureFocus]);
-  return <>
-    {!!data.entries.length && <ul id={groupId} className="file-tree-list" role={depth === 1 ? 'none' : 'group'}>
-      {data.entries.map((entry, index) => <TreeNode key={entry.path} entry={entry} context={context} parent={parent} depth={depth} first={depth === 1 && index === 0} />)}
-    </ul>}
-    {data.status === 'loading' && <p className="tree-message" role="status">正在读取…</p>}
-    {data.status === 'error' && <div className="tree-message is-error" role="alert"><span>无法读取目录：{data.error}</span><button type="button" className="text-action" onClick={context.refresh}>重试</button></div>}
-    {data.status === 'ready' && !data.entries.length && <p className="tree-message">空目录</p>}
-    {data.truncated && <p className="tree-message">此目录文件较多，仅显示部分条目。</p>}
-  </>;
+  return (
+    <>
+      {!!data.entries.length && (
+        <ul id={groupId} className="file-tree-list" role={depth === 1 ? 'none' : 'group'}>
+          {data.entries.map((entry, index) => <TreeNode key={entry.path} entry={entry} context={context} parent={parent} depth={depth} first={depth === 1 && index === 0} />)}
+        </ul>
+      )}
+      {data.status === 'loading' && <p className="tree-message" role="status">正在读取…</p>}
+      {data.status === 'error' && (
+        <div className="tree-message is-error" role="alert">
+          <span>无法读取目录：{data.error}</span>
+          <ActionButton size="xs" variant="ghost" className="text-action" label="重试" onClick={context.refresh} />
+        </div>
+      )}
+      {data.status === 'ready' && !data.entries.length && <p className="tree-message">空目录</p>}
+      {data.truncated && <p className="tree-message">此目录文件较多，仅显示部分条目。</p>}
+    </>
+  );
 }
 
 function TreeNode({ entry, context, parent, depth, first }: { entry: TreeEntry; context: TreeContext; parent: string; depth: number; first: boolean }) {
@@ -259,17 +301,35 @@ function TreeNode({ entry, context, parent, depth, first }: { entry: TreeEntry; 
   const data = useDirectory(context.sessionId, context.workspace, entry.path, directory && open, context.revision);
   const selected = !directory && context.previewPath === entry.path;
   const gitStatus = !directory ? context.gitStatuses.get(entry.path.replace(/\\/g, '/')) : undefined;
-  return <li role="none">
-    <button type="button" role="treeitem" className={`tree-row${selected ? ' is-active' : ''}`} style={{ paddingInlineStart: 8 + (depth - 1) * 16 }}
-      data-path={entry.path} data-parent={parent} data-name={entry.name} aria-level={depth} aria-expanded={directory ? open : undefined} aria-selected={selected} aria-owns={directory && open && data.entries.length ? groupId : undefined}
-      tabIndex={first ? 0 : -1} title={entry.path}
-      onFocus={() => { context.focused.current = entry.path; context.ensureFocus(); }}
-      onContextMenu={event => { event.preventDefault(); context.openMenu({ x: event.clientX, y: event.clientY, path: entry.path, directory }); }}
-      onClick={() => directory ? setOpen(!open) : useStore.getState().openPreview(entry.path)}>
-      <span className={`tree-chevron${open ? ' is-open' : ''}`}>{directory && <Icon name="chevron" />}</span>
-      <FileIcon name={entry.name} directory={directory} open={open} /><span className="tree-label">{entry.name}</span>
-      {gitStatus && <span className={`tree-git-badge is-${statusKind(gitStatus)}`}>{statusLetter(gitStatus)}</span>}
-    </button>
-    {directory && open && <TreeEntries groupId={groupId} data={data} context={context} parent={entry.path} depth={depth + 1} />}
-  </li>;
+
+  return (
+    <li role="none">
+      <ActionButton
+        size="sm"
+        variant="ghost"
+        role="treeitem"
+        className={`tree-row${selected ? ' is-active' : ''}`}
+        style={{ paddingInlineStart: 8 + (depth - 1) * 16 }}
+        data-path={entry.path}
+        data-parent={parent}
+        data-name={entry.name}
+        aria-level={depth}
+        aria-expanded={directory ? open : undefined}
+        aria-selected={selected}
+        aria-owns={directory && open && data.entries.length ? groupId : undefined}
+        tabIndex={first ? 0 : -1}
+        label={entry.name}
+        title={entry.path}
+        onFocus={() => { context.focused.current = entry.path; context.ensureFocus(); }}
+        onContextMenu={(event) => { event.preventDefault(); context.openMenu({ x: event.clientX, y: event.clientY, path: entry.path, directory }); }}
+        onClick={() => directory ? setOpen(!open) : useStore.getState().openPreview(entry.path)}
+      >
+        <span className={`tree-chevron${open ? ' is-open' : ''}`}>{directory && <Icon name="chevron" />}</span>
+        <FileIcon name={entry.name} directory={directory} open={open} />
+        <span className="tree-label">{entry.name}</span>
+        {gitStatus && <span className={`tree-git-badge is-${statusKind(gitStatus)}`}>{statusLetter(gitStatus)}</span>}
+      </ActionButton>
+      {directory && open && <TreeEntries groupId={groupId} data={data} context={context} parent={entry.path} depth={depth + 1} />}
+    </li>
+  );
 }
