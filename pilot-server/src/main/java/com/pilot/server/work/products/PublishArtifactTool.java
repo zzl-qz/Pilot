@@ -1,5 +1,6 @@
 package com.pilot.server.work.products;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -35,8 +36,17 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
     public String execute(Args args) {
         try {
             var product = products.publish(sessionId, runId, args.path(), args.title(), args.summary(), args.sources());
-            return mapper.writeValueAsString(Map.of("id", product.id(), "title", product.title(), "status", "saved",
-                "verification", verdict(product)));
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("id", product.id());
+            payload.put("path", product.sourcePath());
+            payload.put("filename", product.filename());
+            payload.put("mediaType", product.mediaType());
+            payload.put("bytes", product.bytes());
+            payload.put("status", "saved");
+            payload.put("title", product.title());
+            payload.put("summary", product.summary());
+            payload.put("verification", verdict(product));
+            return mapper.writeValueAsString(payload);
         } catch (RuntimeException e) {
             return "ERROR: 保存成果失败：" + e.getMessage();
         }
@@ -50,8 +60,12 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
      */
     private static Map<String, Object> verdict(WorkProductService.Product product) {
         var verification = product.verification();
-        return Map.of("status", verification.status(), "reason", verification.reason(), "candidateHash",
-            verification.candidateHash(), "message", message(verification));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("status", verification.status());
+        result.put("reason", verification.reason());
+        result.put("candidateHash", verification.candidateHash());
+        result.put("message", message(verification));
+        return result;
     }
 
     private static String message(com.pilot.server.validation.ValidationSnapshot verification) {

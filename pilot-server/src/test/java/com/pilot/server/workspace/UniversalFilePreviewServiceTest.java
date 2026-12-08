@@ -137,6 +137,31 @@ class UniversalFilePreviewServiceTest {
         assertEquals("image", pngMeta.kind());
         assertEquals("image/png", pngMeta.mimeType());
 
+        String largeHtml = "<!doctype html><html><body>" + "<div>node</div>".repeat(10_000) + "</body></html>";
+        Files.createDirectories(workspace.resolve("docs"));
+        Files.writeString(workspace.resolve("docs/demo.html"), largeHtml);
+        Files.writeString(workspace.resolve("docs/legacy.htm"), "<html><body>legacy</body></html>");
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("text", "text/html"),
+            UniversalFilePreviewService.classify(workspace.resolve("docs/demo.html")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("text", "text/html"),
+            UniversalFilePreviewService.classify(workspace.resolve("docs/legacy.htm")));
+        assertEquals(new UniversalFilePreviewService.PreviewMeta("text", "image/svg+xml"),
+            UniversalFilePreviewService.classify(svg));
+
+        SessionFilesController.FileResponse htmlMeta =
+            SessionFilesController.fileWorkspace(workspace, "docs/demo.html");
+        assertEquals("text", htmlMeta.kind());
+        assertEquals("text/html", htmlMeta.mimeType());
+        assertFalse(htmlMeta.truncated());
+        assertEquals(largeHtml, htmlMeta.content());
+        assertNotNull(htmlMeta.sha256());
+
+        SessionFilesController.FileResponse svgMeta = SessionFilesController.fileWorkspace(workspace, "icon.svg");
+        assertEquals("text", svgMeta.kind());
+        assertEquals("image/svg+xml", svgMeta.mimeType());
+        assertEquals("<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>", svgMeta.content());
+        assertNotNull(svgMeta.sha256());
+
         ResponseEntity<Resource> rawPng = SessionFilesController.rawWorkspace(workspace, "shot.png", false);
         assertEquals("image/png", rawPng.getHeaders().getContentType().toString());
         assertEquals("nosniff", rawPng.getHeaders().getFirst("X-Content-Type-Options"));

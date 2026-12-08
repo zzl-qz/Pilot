@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.atomic.AtomicReference;
@@ -274,7 +275,17 @@ class SkillCatalogTest {
         assertTrue(builtins.find("frontend-craft").orElseThrow().body().contains("layout=true"));
         assertTrue(builtins.find("document-studio").orElseThrow().body().contains("render_pdf"));
         assertTrue(builtins.find("deep-research").orElseThrow().body().contains("提示词注入"));
-        assertTrue(builtins.find("interactive-canvas").orElseThrow().body().contains("prefers-color-scheme"));
+        Skill interactiveCanvas = builtins.find("interactive-canvas").orElseThrow();
+        assertTrue(interactiveCanvas.body().contains("prefers-color-scheme"));
+        assertTrue(interactiveCanvas.manifest().allowedTools().contains("publish_artifact"));
+        assertFalse(interactiveCanvas.manifest().allowedTools().contains("browser"));
+        assertFalse(interactiveCanvas.body().toLowerCase(Locale.ROOT).contains("http.server"),
+            "interactive-canvas 不得诱导启动阻塞式静态文件服务");
+        assertFalse(interactiveCanvas.body().toLowerCase(Locale.ROOT).contains("simplehttpserver"),
+            "interactive-canvas 不得诱导启动阻塞式静态文件服务");
+        assertFalse(interactiveCanvas.body().contains("起本机预览"), "interactive-canvas 不得要求起本机预览服务");
+        assertTrue(interactiveCanvas.body().contains("publish_artifact"),
+            "interactive-canvas 应引导用 publish_artifact 交付");
     }
 
     @Test

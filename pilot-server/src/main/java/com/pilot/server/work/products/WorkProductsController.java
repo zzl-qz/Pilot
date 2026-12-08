@@ -23,6 +23,8 @@ import lombok.RequiredArgsConstructor;
 @RequestMapping("/api/sessions/{sessionId}")
 @RequiredArgsConstructor
 public class WorkProductsController {
+    private static final String SANDBOX_CSP = "default-src 'none'; sandbox";
+
     private final WorkProductService products;
     private final SkillDraftService drafts;
 
@@ -43,7 +45,24 @@ public class WorkProductsController {
             .header(HttpHeaders.CONTENT_DISPOSITION,
                 ContentDisposition.attachment().filename(product.filename(), StandardCharsets.UTF_8).build().toString())
             .header(HttpHeaders.CACHE_CONTROL, "no-store").header("X-Content-Type-Options", "nosniff")
-            .body(products.content(product));
+            .header("Content-Security-Policy", SANDBOX_CSP).body(products.content(product));
+    }
+
+    /** 仅光栅图片允许内联返回；HTML 与 SVG 一律强制附件下载与沙箱隔离，防同源脚本执行。 */
+    @GetMapping("/products/{id}/raw")
+    public ResponseEntity<byte[]> raw(@PathVariable String sessionId, @PathVariable String id) {
+        var product = products.get(sessionId, id);
+        byte[] bytes = products.content(product);
+        boolean inlineImage = WorkProductService.isSafeInlineImage(product.mediaType());
+        String contentType = inlineImage ? product.mediaType() : MediaType.APPLICATION_OCTET_STREAM_VALUE;
+        var builder = ResponseEntity.ok().contentType(MediaType.parseMediaType(contentType))
+            .header(HttpHeaders.CACHE_CONTROL, "no-store").header("X-Content-Type-Options", "nosniff")
+            .header("Content-Security-Policy", SANDBOX_CSP);
+        if (!inlineImage) {
+            builder.header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
+                .filename(product.filename(), StandardCharsets.UTF_8).build().toString());
+        }
+        return builder.body(bytes);
     }
 
     @GetMapping("/skill-drafts")

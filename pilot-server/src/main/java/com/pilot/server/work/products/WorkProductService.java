@@ -16,6 +16,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Objects;
+import java.util.Set;
 
 import org.apache.pdfbox.Loader;
 import org.apache.pdfbox.text.PDFTextStripper;
@@ -46,11 +47,18 @@ public class WorkProductService {
     private static final String KIND = "work-product";
     private static final int MAX_BYTES = 8 * 1024 * 1024;
     private static final int PREVIEW_CHARS = 60_000;
-    private static final Map<String, String> TYPES =
-        Map.of("md", "text/markdown", "txt", "text/plain", "csv", "text/csv", "json", "application/json", "pdf",
-            "application/pdf", "docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            "xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "pptx",
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation");
+    private static final int INTERACTIVE_PREVIEW_CHARS = 256_000;
+    private static final Map<String,
+        String> TYPES = Map.ofEntries(Map.entry("md", "text/markdown"), Map.entry("txt", "text/plain"),
+            Map.entry("csv", "text/csv"), Map.entry("json", "application/json"), Map.entry("html", "text/html"),
+            Map.entry("htm", "text/html"), Map.entry("svg", "image/svg+xml"), Map.entry("png", "image/png"),
+            Map.entry("jpg", "image/jpeg"), Map.entry("jpeg", "image/jpeg"), Map.entry("webp", "image/webp"),
+            Map.entry("pdf", "application/pdf"),
+            Map.entry("docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            Map.entry("xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
+            Map.entry("pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation"));
+    private static final Set<String> RASTER_IMAGE_EXTENSIONS = Set.of("png", "jpg", "jpeg", "webp");
+    private static final Set<String> SAFE_INLINE_IMAGES = Set.of("image/png", "image/jpeg", "image/webp");
 
     public record Source(String url, boolean observedRead, String callId) {
     }
@@ -157,7 +165,7 @@ public class WorkProductService {
         Checks.isTrue(filename.chars().noneMatch(Character::isISOControl),
             () -> new IllegalArgumentException("文件名包含控制字符"));
         String mediaType = Checks.isNotNull(TYPES.get(FileNames.extension(filename)),
-            () -> new IllegalArgumentException("支持 Markdown、TXT、CSV、JSON、PDF、DOCX、XLSX、PPTX 成果"));
+            () -> new IllegalArgumentException("支持 HTML、SVG、PNG、JPG、WebP、Markdown、TXT、CSV、JSON、PDF、DOCX、XLSX、PPTX 成果"));
         try {
             byte[] bytes = readBounded(source);
             List<Source> sources = sources(sessionId, urls);
@@ -205,29 +213,49 @@ public class WorkProductService {
         }
     }
 
+    /** 仅允许光栅图片内联返回；HTML 与 SVG 一律走安全沙箱文本预览或附件下载，防同源脚本执行。 */
+    static boolean isSafeInlineImage(String mediaType) {
+        return mediaType != null && SAFE_INLINE_IMAGES.contains(mediaType.toLowerCase(Locale.ROOT));
+    }
+
     public Preview preview(Product product) {
         byte[] bytes = content(product);
         String extension = FileNames.extension(product.filename());
         if (List.of("docx", "xlsx", "pptx").contains(extension)) {
             return new Preview("download", "", false, "此格式请下载后查看；下载内容与保存时的快照一致。");
         }
+        if (RASTER_IMAGE_EXTENSIONS.contains(extension)) {
+            return new Preview("image", "", false, "图片预览内容与保存时的快照一致；可点击下载原图。");
+        }
         if ("pdf".equals(extension)) {
             try (var document = Loader.loadPDF(bytes)) {
                 PDFTextStripper reader = new PDFTextStripper();
                 reader.setEndPage(Math.min(document.getNumberOfPages(), 5));
                 String text = reader.getText(document);
-                return textPreview("text", text, document.getNumberOfPages() > 5, "PDF 文本预览，最多显示前 5 页；扫描件或版式请下载原文件查看。");
+                return textPreview("text", text, document.getNumberOfPages() > 5, "PDF 文本预览，最多显示前 5 页；扫描件或版式请下载原文件查看。",
+                    PREVIEW_CHARS);
             } catch (IOException e) {
                 return new Preview("download", "", false, "PDF 无法提取文本，可能已加密或格式损坏，请下载核对。");
             }
         }
+        if ("html".equals(extension) || "htm".equals(extension)) {
+            return textPreview("html", new String(bytes, StandardCharsets.UTF_8), false,
+                "交互 HTML 成果在受限沙箱内预览，预览内容与保存时的快照一致。", INTERACTIVE_PREVIEW_CHARS);
+        }
+        if ("svg".equals(extension)) {
+            return textPreview("svg", new String(bytes, StandardCharsets.UTF_8), false, "矢量图成果在受限沙箱内预览，预览内容与保存时的快照一致。",
+                INTERACTIVE_PREVIEW_CHARS);
+        }
         return textPreview("md".equals(extension) ? "markdown" : "text", new String(bytes, StandardCharsets.UTF_8),
-            false, "预览保存时的内容；引用已读取不代表结论已验证。");
+            false, "预览保存时的内容；引用已读取不代表结论已验证。", PREVIEW_CHARS);
     }
 
-    private Preview textPreview(String format, String text, boolean truncated, String notice) {
-        return new Preview(format, text.substring(0, Math.min(text.length(), PREVIEW_CHARS)),
-            truncated || text.length() > PREVIEW_CHARS, notice);
+    private Preview textPreview(String format, String text, boolean truncated, String notice, int maxChars) {
+        int end = Math.min(text.length(), maxChars);
+        if (end < text.length() && end > 0 && Character.isHighSurrogate(text.charAt(end - 1))) {
+            end--;
+        }
+        return new Preview(format, text.substring(0, end), truncated || text.length() > end, notice);
     }
 
     private List<Source> sources(String sessionId, List<String> urls) {

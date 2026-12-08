@@ -324,8 +324,9 @@ public class SessionFilesController {
                 || "video".equals(meta.kind())) {
                 return new FileResponse(path, size, false, false, null, meta.kind(), meta.mimeType(), null, null);
             }
+            String textMime = "text".equals(meta.kind()) ? meta.mimeType() : "text/plain";
             if (size > MAX_PREVIEW_BYTES) {
-                return new FileResponse(path, size, false, true, null, "text", "text/plain", null, null);
+                return new FileResponse(path, size, false, true, null, "text", textMime, null, null);
             }
             byte[] bytes = Files.readAllBytes(file);
             if (Texts.isBinary(bytes)) {
@@ -333,7 +334,7 @@ public class SessionFilesController {
                     null);
             }
             return new FileResponse(path, size, false, false, new String(bytes, StandardCharsets.UTF_8), "text",
-                "text/plain", null, sha256Hex(bytes));
+                textMime, null, sha256Hex(bytes));
         } catch (IOException e) {
             throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取文件: " + path, e);
         }

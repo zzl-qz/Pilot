@@ -90,7 +90,8 @@ public final class UniversalFilePreviewService {
             case "bmp" -> new PreviewMeta("image", "image/bmp");
             case "ico" -> new PreviewMeta("image", "image/x-icon");
             case "avif" -> new PreviewMeta("image", "image/avif");
-            case "svg" -> new PreviewMeta("image", "image/svg+xml");
+            case "html", "htm" -> new PreviewMeta("text", "text/html");
+            case "svg" -> new PreviewMeta("text", "image/svg+xml");
             case "pdf" -> new PreviewMeta("pdf", "application/pdf");
             case "mp3" -> new PreviewMeta("audio", "audio/mpeg");
             case "wav" -> new PreviewMeta("audio", "audio/wav");

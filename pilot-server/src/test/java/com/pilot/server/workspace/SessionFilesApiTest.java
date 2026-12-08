@@ -1,5 +1,6 @@
 package com.pilot.server.workspace;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
@@ -186,6 +187,35 @@ class SessionFilesApiTest {
         mvc.perform(get("/api/sessions/{id}/file", sessionId).param("path", "a.txt")).andExpect(status().isOk())
             .andExpect(jsonPath("$.path").value("a.txt")).andExpect(jsonPath("$.binary").value(false))
             .andExpect(jsonPath("$.content").value("第一行\n第二行\n"));
+    }
+
+    @Test
+    void previewsLargeInteractiveHtmlAndSvgWithExactMimeTypesAndSafeRawDownloads() throws Exception {
+        String html = "<!doctype html><html><body>" + "<section>pilot</section>".repeat(4_000) + "</body></html>";
+        String svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><rect width=\"100\" height=\"100\"/></svg>";
+        Files.createDirectories(workspace.resolve("docs"));
+        Files.writeString(workspace.resolve("docs/overview.html"), html);
+        Files.writeString(workspace.resolve("docs/diagram.svg"), svg);
+        String sessionId = createSession();
+
+        mvc.perform(get("/api/sessions/{id}/file", sessionId).param("path", "docs/overview.html"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.kind").value("text"))
+            .andExpect(jsonPath("$.mimeType").value("text/html")).andExpect(jsonPath("$.truncated").value(false))
+            .andExpect(jsonPath("$.content").value(html)).andExpect(jsonPath("$.sha256").isNotEmpty());
+
+        mvc.perform(get("/api/sessions/{id}/file", sessionId).param("path", "docs/diagram.svg"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.kind").value("text"))
+            .andExpect(jsonPath("$.mimeType").value("image/svg+xml")).andExpect(jsonPath("$.truncated").value(false))
+            .andExpect(jsonPath("$.content").value(svg)).andExpect(jsonPath("$.sha256").isNotEmpty());
+
+        for (String path : List.of("docs/overview.html", "docs/diagram.svg")) {
+            mvc.perform(get("/api/sessions/{id}/file/raw", sessionId).param("path", path)).andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "application/octet-stream"))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
+                .andExpect(header().string("Content-Disposition", containsString("attachment")));
+        }
     }
 
     @Test

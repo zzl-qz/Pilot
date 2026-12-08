@@ -10,6 +10,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -185,10 +186,14 @@ class PromptLibraryTest {
 
         for (String tool : List.of("read_file", "list_dir", "search_text", "edit_file", "create_file", "run_command",
             "command_status", "command_logs", "command_input", "stop_command", "update_plan", "spawn_agent",
-            "use_skill", "glob_files", "apply_patch", "browser", "mcp_tools", "mcp_call")) {
+            "use_skill", "glob_files", "apply_patch", "browser", "mcp_tools", "mcp_call", "publish_artifact")) {
             String text = prompts.render("tools/" + tool, variables);
             assertFalse(text.isBlank(), tool);
             assertFalse(text.contains("{{"), tool + " 仍有未替换的变量");
+        }
+        String publishPrompt = prompts.get("tools/publish_artifact").toLowerCase(Locale.ROOT);
+        for (String ext : List.of("html", "htm", "svg", "png", "jpg", "jpeg", "webp")) {
+            assertTrue(publishPrompt.contains(ext), "publish_artifact 提示词应说明支持 " + ext);
         }
     }
 

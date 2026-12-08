@@ -1,5 +1,6 @@
 package com.pilot.server.work.products;
 
+import static org.hamcrest.Matchers.containsString;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -84,6 +85,7 @@ class WorkProductsApiTest {
             .andExpect(jsonPath("$.format").value("markdown"));
         mvc.perform(get(base + "/" + product.id() + "/download")).andExpect(status().isOk())
             .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
             .andExpect(header().string("Cache-Control", "no-store"))
             .andExpect(content().bytes("# 内容\n已核对".getBytes(StandardCharsets.UTF_8)));
         String other = sessions.createSession("其他会话", workspace.toString()).id();
@@ -91,6 +93,76 @@ class WorkProductsApiTest {
             .andExpect(status().isNotFound());
         Files.delete(DATA.resolve("work-products").resolve(product.id() + ".bin"));
         mvc.perform(get(base + "/" + product.id() + "/download")).andExpect(status().isServiceUnavailable());
+    }
+
+    @Test
+    void publishesPreviewsAndServesInteractiveHtmlSvgAndRasterImagesSafely() throws Exception {
+        String session = sessions.createSession("交互成果交付", workspace.toString()).id();
+        String base = "/api/sessions/" + session + "/products";
+        Files.createDirectories(workspace.resolve("docs"));
+
+        String interactiveHtml = "<!doctype html><html><body>" + "<span>node</span>".repeat(8_000) + "</body></html>";
+        Files.writeString(workspace.resolve("docs/interactive.html"), interactiveHtml);
+        var htmlProduct = products.publish(session, "run", "docs/interactive.html", "交互网页", "超过 60KB 完整预览", List.of());
+
+        String svg =
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>";
+        Files.writeString(workspace.resolve("docs/diagram.svg"), svg);
+        var svgProduct = products.publish(session, "run", "docs/diagram.svg", "架构图", "", List.of());
+
+        byte[] pngBytes = new byte[] {(byte)0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
+        Files.write(workspace.resolve("docs/shot.png"), pngBytes);
+        var pngProduct = products.publish(session, "run", "docs/shot.png", "截图", "", List.of());
+
+        byte[] webpBytes = new byte[] {0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00};
+        Files.write(workspace.resolve("docs/hero.webp"), webpBytes);
+        var webpProduct = products.publish(session, "run", "docs/hero.webp", "封面", "", List.of());
+
+        mvc.perform(get(base + "/" + htmlProduct.id() + "/preview")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.format").value("html")).andExpect(jsonPath("$.truncated").value(false))
+            .andExpect(jsonPath("$.text").value(interactiveHtml));
+
+        mvc.perform(get(base + "/" + svgProduct.id() + "/preview")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.format").value("svg")).andExpect(jsonPath("$.truncated").value(false))
+            .andExpect(jsonPath("$.text").value(svg));
+
+        mvc.perform(get(base + "/" + pngProduct.id() + "/preview")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.format").value("image")).andExpect(jsonPath("$.text").value(""))
+            .andExpect(jsonPath("$.truncated").value(false));
+
+        // /download 统一强制 attachment + CSP sandbox + nosniff
+        mvc.perform(get(base + "/" + htmlProduct.id() + "/download")).andExpect(status().isOk())
+            .andExpect(header().string("Content-Type", "text/html"))
+            .andExpect(header().string("Content-Disposition", containsString("attachment")))
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
+            .andExpect(content().bytes(interactiveHtml.getBytes(StandardCharsets.UTF_8)));
+
+        // /raw 仅对光栅图片内联返回，HTML/SVG 仍强制降级为附件下载
+        mvc.perform(get(base + "/" + pngProduct.id() + "/raw")).andExpect(status().isOk())
+            .andExpect(header().string("Content-Type", "image/png"))
+            .andExpect(header().doesNotExist("Content-Disposition"))
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
+            .andExpect(content().bytes(pngBytes));
+
+        mvc.perform(get(base + "/" + webpProduct.id() + "/raw")).andExpect(status().isOk())
+            .andExpect(header().string("Content-Type", "image/webp"))
+            .andExpect(header().doesNotExist("Content-Disposition"))
+            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
+            .andExpect(content().bytes(webpBytes));
+
+        for (String safeAttachmentId : List.of(htmlProduct.id(), svgProduct.id())) {
+            mvc.perform(get(base + "/" + safeAttachmentId + "/raw")).andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", "application/octet-stream"))
+                .andExpect(header().string("Content-Disposition", containsString("attachment")))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"));
+        }
+
+        String other = sessions.createSession("跨会话隔离", workspace.toString()).id();
+        mvc.perform(get("/api/sessions/" + other + "/products/" + pngProduct.id() + "/raw"))
+            .andExpect(status().isNotFound());
     }
 
     @Test

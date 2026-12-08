@@ -5429,6 +5429,37 @@
         ]
       }
     },
+    "/api/sessions/{sessionId}/products/{id}/raw": {
+      "get": {
+        "operationId": "WorkProductsController.raw",
+        "tags": [
+          "WorkProducts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{sessionId}/skill-drafts": {
       "get": {
         "operationId": "WorkProductsController.drafts",

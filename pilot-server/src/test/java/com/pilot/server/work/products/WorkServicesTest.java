@@ -200,6 +200,89 @@ class WorkServicesTest {
     }
 
     @Test
+    void publishesAndPreviewsInteractiveHtmlSvgAndRasterImagesWithExpandedCharBudget() throws Exception {
+        Files.createDirectories(workspace.resolve("docs"));
+        String largeHtml = "<!doctype html><html><body>" + "<div>canvas</div>".repeat(12_000) + "</body></html>";
+        assertTrue(largeHtml.length() > 60_000 && largeHtml.length() < 256_000);
+        Files.writeString(workspace.resolve("docs/demo.html"), largeHtml);
+        var htmlProduct = products.publish(session, "run", "docs/demo.html", "交互图解", "自包含页面", List.of());
+        assertEquals("text/html", htmlProduct.mediaType());
+        var htmlPreview = products.preview(htmlProduct);
+        assertEquals("html", htmlPreview.format());
+        assertFalse(htmlPreview.truncated());
+        assertEquals(largeHtml, htmlPreview.text());
+
+        String htm = "<html><body>legacy htm</body></html>";
+        Files.writeString(workspace.resolve("docs/legacy.htm"), htm);
+        var htmProduct = products.publish(session, "run", "docs/legacy.htm", "HTM 报告", "", List.of());
+        assertEquals("text/html", htmProduct.mediaType());
+        assertEquals("html", products.preview(htmProduct).format());
+        assertEquals(htm, products.preview(htmProduct).text());
+
+        String overflowHtml = "a".repeat(255_999) + "😀tail";
+        Files.writeString(workspace.resolve("docs/huge.html"), overflowHtml);
+        var hugePreview = products.preview(products.publish(session, "run", "docs/huge.html", "超大页面", "", List.of()));
+        assertEquals("html", hugePreview.format());
+        assertTrue(hugePreview.truncated());
+        assertEquals(255_999, hugePreview.text().length());
+        assertFalse(Character.isHighSurrogate(hugePreview.text().charAt(hugePreview.text().length() - 1)));
+
+        String largeSvg = "<svg xmlns=\"http://www.w3.org/2000/svg\">" + "<rect/>".repeat(15_000) + "</svg>";
+        assertTrue(largeSvg.length() > 60_000 && largeSvg.length() < 256_000);
+        Files.writeString(workspace.resolve("docs/arch.svg"), largeSvg);
+        var svgProduct = products.publish(session, "run", "docs/arch.svg", "架构矢量图", "", List.of());
+        assertEquals("image/svg+xml", svgProduct.mediaType());
+        var svgPreview = products.preview(svgProduct);
+        assertEquals("svg", svgPreview.format());
+        assertFalse(svgPreview.truncated());
+        assertEquals(largeSvg, svgPreview.text());
+
+        Map<String, String> rasterCases = Map.of("shot.png", "image/png", "photo.jpg", "image/jpeg", "pic.jpeg",
+            "image/jpeg", "hero.webp", "image/webp");
+        for (var entry : rasterCases.entrySet()) {
+            Files.write(workspace.resolve(entry.getKey()), new byte[] {1, 2, 3, 4});
+            var imgProduct = products.publish(session, "run", entry.getKey(), "图片", "", List.of());
+            assertEquals(entry.getValue(), imgProduct.mediaType());
+            var imgPreview = products.preview(imgProduct);
+            assertEquals("image", imgPreview.format());
+            assertEquals("", imgPreview.text());
+            assertFalse(imgPreview.truncated());
+            assertFalse(imgPreview.notice().isBlank());
+        }
+    }
+
+    @Test
+    void publishArtifactToolReturnsInlineMetadataFieldsWithCompactPrefix() throws Exception {
+        Files.createDirectories(workspace.resolve("docs"));
+        String html = "<!doctype html><html><body>Hello</body></html>";
+        Files.writeString(workspace.resolve("docs/overview.html"), html);
+        var publish = new PublishArtifactTool(products, mapper, session, "r");
+
+        String rawWithSummary =
+            publish.execute(Map.of("path", "docs/overview.html", "title", "全景架构图", "summary", "展示四模块职责边界"));
+        var node = mapper.readTree(rawWithSummary);
+        assertTrue(node.get("id").asString().startsWith("art_"));
+        assertEquals("docs/overview.html", node.get("path").asString());
+        assertEquals("overview.html", node.get("filename").asString());
+        assertEquals("text/html", node.get("mediaType").asString());
+        assertEquals(html.getBytes(StandardCharsets.UTF_8).length, node.get("bytes").asLong());
+        assertEquals("saved", node.get("status").asString());
+        assertEquals("全景架构图", node.get("title").asString());
+        assertEquals("展示四模块职责边界", node.get("summary").asString());
+        assertEquals(ValidationSnapshot.UNVERIFIED, node.get("verification").get("status").asString());
+
+        // 确保短标识字段位于前 120 字符内，兼容 ToolCompleted 摘要截断。
+        int pathIdx = rawWithSummary.indexOf("\"path\":\"docs/overview.html\"");
+        int mediaIdx = rawWithSummary.indexOf("\"mediaType\":\"text/html\"");
+        assertTrue(pathIdx > 0 && mediaIdx > pathIdx && mediaIdx < 120, rawWithSummary);
+
+        String rawWithoutSummary = publish.execute(Map.of("path", "docs/overview.html", "title", "无摘要版本"));
+        var noSummaryNode = mapper.readTree(rawWithoutSummary);
+        assertEquals("", noSummaryNode.get("summary").asString());
+        assertEquals("docs/overview.html", noSummaryNode.get("path").asString());
+    }
+
+    @Test
     void draftIsInactiveUntilApprovalAndRollbackRestoresPriorBytes() throws Exception {
         Files.createDirectories(skillFile().getParent());
         String original = "---\r\ndescription: 旧版\r\n---\r\n原始步骤\r\n";
