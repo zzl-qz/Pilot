@@ -1,0 +1,53 @@
+import { memo, useState } from 'react';
+import type { Thinking } from '../../types/thread.js';
+import { ProcessChevron, elapsedSeconds, useSecondTick } from './process-helpers.js';
+import { ProcessScrollViewport } from './ProcessScrollViewport.js';
+
+/** 思考块：实时思考时附带 2 行轻预览与克制流光；完成后自动收起为单行耗时摘要，展开呈柔和左竖线正文。 */
+export const ThinkingBlock = memo(function ThinkingBlock({ thinking }: { thinking: Thinking }) {
+  const [open, setOpen] = useState(false);
+  const live = Boolean(thinking.live);
+  useSecondTick(live);
+  const seconds = elapsedSeconds(thinking.startedAt, thinking.finishedAt);
+  const duration = thinking.startedAt == null || (!live && thinking.finishedAt == null) ? '' : ` ${seconds}s`;
+  const action = thinking.action ? ` · ${thinking.action}` : '';
+  const liveSnippet = live && !open && thinking.text.trim()
+    ? thinking.text.trim().split(/\r?\n/).filter(Boolean).slice(-2).join(' ')
+    : '';
+  return (
+    <div className="process-live-shell">
+      <details
+        className={`think-block${live ? ' is-live' : ''}`}
+        open={open}
+        onToggle={(event) => setOpen(event.currentTarget.open)}
+      >
+        <summary>
+          <span className={`think-summary-text tabular-nums${live ? ' pilot-shimmer process-live-shimmer' : ''}`}>
+            {live ? `思考中${duration}${action}` : `已思考${duration}`}
+          </span>
+          <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
+        </summary>
+        {/* 思考正文只在展开后挂载，收起的历史回合不留正文节点。 */}
+        {open && (
+          <ProcessScrollViewport
+            active
+            className="think-body"
+            autoFollow={live}
+            followKey={thinking.text.length}
+            tabIndex={0}
+          >
+            {thinking.text}
+          </ProcessScrollViewport>
+        )}
+      </details>
+      {liveSnippet && (
+        <p className="think-live-snippet" aria-hidden="true">{liveSnippet}</p>
+      )}
+    </div>
+  );
+}, (prev, next) => prev.thinking === next.thinking
+  || (prev.thinking.text === next.thinking.text
+    && Boolean(prev.thinking.live) === Boolean(next.thinking.live)
+    && prev.thinking.action === next.thinking.action
+    && prev.thinking.startedAt === next.thinking.startedAt
+    && prev.thinking.finishedAt === next.thinking.finishedAt));

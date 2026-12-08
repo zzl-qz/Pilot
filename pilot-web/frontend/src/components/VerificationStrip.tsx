@@ -1,27 +1,28 @@
 import { useEffect, useState } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import { useStore } from '../store.js';
 import { REVERIFY_TEXT, rerunFailedText, stripView } from '../lib/verification/strip.js';
 import { latestRunResult } from '../lib/events.js';
+import { ActionButton, StatusPill, type StatusPillTone } from './ui/index.js';
 import './verification-strip.css';
 
+const STRIP_PILL_TONE: Record<string, StatusPillTone> = {
+  ok: 'ok',
+  stale: 'warn',
+  error: 'danger',
+  muted: 'neutral'
+};
+
 /**
- * 输入框上方的验证结论条。
- *
- * <p>产品的核心主张是「AI 说完成不算数，要有证据」。这句话如果只写在任务契约的折叠区里，
- * 用户永远看不到；放在这里，每轮结束都能一眼看到当前结论、依据和下一步动作。
- *
- * <p>没有会话、或还没跑过任何一轮时不显示——空会话上摆一条「未验证」只会变成噪音。
- * 这一轮还在跑时整条都不显示：顶栏的运行状态已经报了当前动作和耗时，这里再摆一条只重复一遍。
- * 结论要等这一轮停下来才有。
+ * 输入框上方的验证结论条：每轮结束后以单一清晰真值展示当前验证结论、依据与重验动作，
+ * 运行中及与 ResumeBar / 硬失败结果卡互斥隐藏，严守零叠条纪律。
  */
 export function VerificationStrip() {
-  const sessionId = useStore(state => state.sessionId);
-  const validation = useStore(state => state.validation);
-  const hasRun = useStore(state => state.hasRun);
-  const running = useStore(state => state.running);
+  const sessionId = useStore((state) => state.sessionId);
+  const validation = useStore((state) => state.validation);
+  const hasRun = useStore((state) => state.hasRun);
+  const running = useStore((state) => state.running);
   // 运行中短路避免 60fps 扫描 rows；且与 ResumeBar（可续跑/待补充）和硬失败结果卡严格互斥，不叠条。
-  const suppressedByOutcome = useStore(state => {
+  const suppressedByOutcome = useStore((state) => {
     if (state.running) return true;
     if (state.lastOutcome === 'NEED_INPUT') return true;
     const latest = latestRunResult(state.thread?.rows);
@@ -33,42 +34,54 @@ export function VerificationStrip() {
   // 换会话时收起：展开状态跟内容走，不跟着组件实例走。
   useEffect(() => { setOpen(false); }, [sessionId]);
 
-  if (!sessionId) return null;
-  // 跑的过程中不给验证结论，也不另起一条运行提示条：顶栏已经在报状态。
-  if (running) return null;
-  // 任务中断待续跑、等待补充信息或本轮硬失败时，已有对应的主状态卡或继续条，不再叠放验证条造成口径冲突。
-  if (suppressedByOutcome) return null;
+  if (!sessionId || running || suppressedByOutcome) return null;
 
   const view = stripView(validation, hasRun, running);
   if (!view.visible) return null;
   const failedCommands = view.failedCommands ?? [];
+  const pillTone: StatusPillTone = STRIP_PILL_TONE[view.tone] ?? 'neutral';
 
   return (
     <section id="verification-strip" className="verification-strip" data-tone={view.tone} aria-label="验证结论">
       <div className="verification-strip-row">
-        <span className="verification-strip-badge">{view.label}</span>
+        <StatusPill className="verification-strip-badge" tone={pillTone} size="sm" dot={view.tone !== 'muted'}>
+          {view.label}
+        </StatusPill>
         <span className="verification-strip-detail" title={view.detail}>{view.detail}</span>
         <div className="verification-strip-actions">
           {view.facts.length > 0 && (
-            <Button size="sm" variant="ghost" className="verification-strip-link" aria-expanded={open}
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              className="verification-strip-link"
+              aria-expanded={open}
               label={open ? '收起依据' : '看依据'}
-              onClick={() => setOpen(value => !value)} />
+              onClick={() => setOpen((value) => !value)}
+            />
           )}
           {failedCommands.length > 0 ? (
-            <Button size="sm" variant="secondary" className="verification-strip-button"
+            <ActionButton
+              size="xs"
+              variant="secondary"
+              className="verification-strip-button"
               label="重跑失败的检查"
               tooltip={failedCommands.join('\n')}
-              onClick={() => { void useStore.getState().submitInput(rerunFailedText(failedCommands)); }} />
+              onClick={() => { void useStore.getState().submitInput(rerunFailedText(failedCommands)); }}
+            />
           ) : view.needsRerun && (
-            <Button size="sm" variant="secondary" className="verification-strip-button"
+            <ActionButton
+              size="xs"
+              variant="secondary"
+              className="verification-strip-button"
               label="重新验证"
-              onClick={() => { void useStore.getState().submitInput(REVERIFY_TEXT); }} />
+              onClick={() => { void useStore.getState().submitInput(REVERIFY_TEXT); }}
+            />
           )}
         </div>
       </div>
       {open && view.facts.length > 0 && (
         <ul className="verification-strip-facts">
-          {view.facts.map(fact => <li key={fact}>{fact}</li>)}
+          {view.facts.map((fact) => <li key={fact}>{fact}</li>)}
         </ul>
       )}
     </section>

@@ -1,5 +1,4 @@
 import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
-import { IconButton } from '@astryxdesign/core/IconButton';
 import { api } from '../../api.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { bookmarksChanged } from '../../lib/bookmark-sync.js';
@@ -12,6 +11,7 @@ import type { AssistantBlock, TurnRow } from '../../types/thread.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
+import { IconActionButton, StatusPill } from '../ui/index.js';
 import { AgentGroup, ThinkingBlock, ToolGroup } from './ProcessDetails.jsx';
 
 const PlanReplyReview = lazy(() => import('./PlanReview.jsx').then((m) => ({ default: m.PlanReplyReview })));
@@ -32,7 +32,7 @@ export const BlockCopyButton = memo(function BlockCopyButton({ text, label = '�
     timer.current = setTimeout(() => setDone(false), 1400);
   }
   return (
-    <IconButton
+    <IconActionButton
       className={`copy-control message-action${done ? ' is-done' : ''}`}
       label={done ? '已复制' : label}
       size="sm"
@@ -54,7 +54,7 @@ const BlockQuoteButton = memo(function BlockQuoteButton({ text, label = '引用�
     composer.focus();
   }
   return (
-    <IconButton
+    <IconActionButton
       className="message-action block-quote-action"
       label={label}
       size="sm"
@@ -69,7 +69,7 @@ const BlockBookmarkButton = memo(function BlockBookmarkButton({ blockId, sequenc
   blockId?: string;
   sequence?: number;
 }) {
-  const sessionId = useStore(state => state.sessionId);
+  const sessionId = useStore((state) => state.sessionId);
   const [saved, setSaved] = useState(false);
   const [busy, setBusy] = useState(false);
   useEffect(() => { setSaved(false); }, [sessionId, blockId, sequence]);
@@ -110,12 +110,12 @@ const BlockBookmarkButton = memo(function BlockBookmarkButton({ blockId, sequenc
   }
 
   return (
-    <IconButton
+    <IconActionButton
       className={`message-action block-bookmark-action${saved ? ' is-done' : ''}`}
       label={saved ? '已收藏到书签' : '收藏这个消息块'}
       size="sm"
       variant="ghost"
-      isDisabled={busy}
+      disabled={busy}
       icon={<Icon name={saved ? 'check' : 'bookmark'} />}
       onClick={toggleBookmark}
     />
@@ -173,9 +173,9 @@ const FinalReplySegment = memo(function FinalReplySegment({
       <header className="conversation-reply-head">
         <span className="who">Pilot</span>
         {segment.live && (
-          <span className="conversation-streaming" role="status">
-            <span className="conversation-streaming-dot" aria-hidden="true" />正在输出
-          </span>
+          <StatusPill className="conversation-streaming" tone="info" size="sm" pulse role="status">
+            正在输出
+          </StatusPill>
         )}
       </header>
       {segment.text && single && (
@@ -185,7 +185,7 @@ const FinalReplySegment = memo(function FinalReplySegment({
       )}
       {segment.text && !single && (
         <div className="bubble">
-          {segment.blocks.map(block => (
+          {segment.blocks.map((block) => (
             <div
               key={block.blockId}
               className="assistant-text-block"
@@ -207,7 +207,7 @@ const FinalReplySegment = memo(function FinalReplySegment({
               <BlockQuoteButton text={segment.text} label="引用到输入框" />
               <BlockBookmarkButton blockId={segment.primaryBlockId} sequence={segment.primarySequence} />
               {canRegenerate && (
-                <IconButton
+                <IconActionButton
                   className="message-action"
                   size="sm"
                   variant="ghost"
@@ -216,7 +216,7 @@ const FinalReplySegment = memo(function FinalReplySegment({
                   onClick={() => useStore.getState().regenerate()}
                 />
               )}
-              {replyTime && <span className="conversation-reply-time">{replyTime}</span>}
+              {replyTime && <span className="conversation-reply-time tabular-nums">{replyTime}</span>}
             </>
           )}
         </footer>
@@ -256,7 +256,7 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
   const replyTime = formatTime(replyAt);
 
   // 把子智能体卡片放在最后一组过程块之后、最终答复之前；若没有最终答复则跟在末尾。
-  const finalIndex = segments.findIndex(seg => seg.kind === 'final');
+  const finalIndex = segments.findIndex((seg) => seg.kind === 'final');
   const beforeFinal = finalIndex >= 0 ? segments.slice(0, finalIndex) : segments;
   const afterFinal = finalIndex >= 0 ? segments.slice(finalIndex) : [];
 
@@ -264,7 +264,7 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
     if (segment.kind === 'commentary') {
       return (
         <div key={segment.key} className="turn-commentaries">
-          {segment.blocks.map(block => (
+          {segment.blocks.map((block) => (
             <CommentaryBlockItem key={block.blockId} block={block} />
           ))}
         </div>

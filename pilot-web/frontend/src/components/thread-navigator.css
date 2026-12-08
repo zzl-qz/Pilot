@@ -2,95 +2,121 @@
 .thread-navigator {
   position: absolute;
   z-index: 8;
-  inset-inline-start: 4px;
+  inset-inline-start: var(--space-1);
   top: 50%;
   transform: translateY(-50%);
-  width: 32px;
+  width: var(--control-md);
   max-height: 75%;
   display: flex;
   flex-direction: column;
   align-items: center;
-  color: var(--ink-2);
-  opacity: 0.42;
-  transition: opacity 0.16s ease;
+  color: var(--ink-secondary);
+  opacity: 0.44;
+  transition: opacity var(--motion-base) var(--motion-ease);
 }
 .thread-navigator:hover,
 .thread-navigator:focus-within {
   opacity: 1;
 }
-.thread-navigator :is(.thread-nav-menu, .thread-nav-tick) { width: 32px; }
-.thread-nav-menu[aria-expanded="true"] { background: var(--ui-selected); }
+.thread-navigator :is(.thread-nav-menu, .thread-nav-tick) { width: var(--control-md); }
+.thread-nav-menu[aria-expanded="true"] { background: var(--surface-active); }
 .thread-navigator svg, .thread-nav-preview svg { width: 16px; height: 16px; flex: none; }
+
 .thread-nav-track {
-  width: 32px;
+  width: var(--control-md);
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: none;
-  padding-block: 4px;
+  padding-block: var(--space-1);
 }
 .thread-nav-track::-webkit-scrollbar { display: none; }
-.thread-nav-tick, .thread-nav-jump, .thread-nav-preview-title {
+
+.thread-nav-tick.pilot-btn {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: var(--control-md);
+  height: 12px;
+  min-height: 12px;
+  padding: 0 var(--space-2);
   border: 0;
+  border-radius: var(--radius-xs);
   background: transparent;
-  color: inherit;
-  font: inherit;
-  cursor: pointer;
 }
-.thread-nav-tick { display: flex; align-items: center; justify-content: flex-start; height: 12px; padding: 0 8px; }
-.thread-nav-tick span {
+.thread-nav-tick.pilot-btn:hover {
+  background: transparent;
+}
+.thread-nav-tick.pilot-btn > span:not([role="status"]),
+.thread-nav-tick.pilot-btn > span:not([role="status"]) > span {
+  display: flex;
+  align-items: center;
+  overflow: visible;
+}
+.thread-nav-tick .thread-nav-tick-bar {
   display: block;
   width: calc(5px + var(--reach, 0) * 13px);
   height: 1.5px;
-  border-radius: 99px;
-  background: color-mix(in srgb, var(--ink) calc(24% + var(--reach, 0) * 68%), transparent);
-  transition: width 150ms cubic-bezier(.22, .8, .3, 1), background-color 150ms ease;
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--ink-primary) calc(24% + var(--reach, 0) * 68%), transparent);
+  transition: width var(--motion-base) var(--motion-ease), background-color var(--motion-base) var(--motion-ease);
 }
-.thread-nav-tick.is-saved span { width: calc(8px + var(--reach, 0) * 10px); }
-.thread-nav-tick.is-current span { background: var(--ink); }
-.thread-nav-tick:focus-visible span { width: calc(14px + var(--reach, 0) * 4px); background: var(--ink); }
-.thread-nav-tick:focus-visible, .thread-nav-jump:focus-visible, .thread-nav-preview :focus-visible {
-  outline: 2px solid var(--ink);
+.thread-nav-tick.is-saved .thread-nav-tick-bar { width: calc(8px + var(--reach, 0) * 10px); }
+.thread-nav-tick.is-current .thread-nav-tick-bar { background: var(--ink-primary); }
+.thread-nav-tick:focus-visible .thread-nav-tick-bar { width: calc(14px + var(--reach, 0) * 4px); background: var(--ink-primary); }
+.thread-nav-tick:focus-visible,
+.thread-nav-jump:focus-visible,
+.thread-nav-preview :focus-visible {
+  outline: 2px solid var(--border-focus);
   outline-offset: -2px;
-  border-radius: 4px;
+  border-radius: var(--radius-xs);
 }
-.thread-nav-preview, .thread-nav-panel {
-  color: var(--ink);
-  background: var(--panel);
-  border: 1px solid var(--line);
-  border-radius: 8px;
+
+.thread-nav-preview,
+.thread-nav-panel {
+  color: var(--ink-primary);
+  background: var(--surface-popover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
   box-shadow: var(--shadow-pop);
-  font-size: 13px;
+  font-size: var(--text-md);
   text-align: start;
 }
 .thread-nav-preview {
   position: fixed;
   z-index: 70;
-  padding: 12px;
+  padding: var(--space-3);
   max-height: min(190px, calc(100vh - 24px));
   overflow: auto;
-  animation: thread-nav-preview-in 140ms cubic-bezier(.22, .8, .3, 1);
+  animation: thread-nav-preview-in var(--motion-fast) var(--motion-ease);
 }
 @keyframes thread-nav-preview-in {
   from { opacity: 0; transform: translateX(-4px); }
   to { opacity: 1; transform: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .thread-nav-tick span, .thread-nav-preview { transition: none; animation: none; }
+  .thread-nav-tick .thread-nav-tick-bar,
+  .thread-nav-preview { transition: none; animation: none; }
 }
-.thread-nav-preview > div { display: flex; gap: 8px; align-items: start; }
-.thread-nav-preview-title {
-  flex: 1;
+.thread-nav-preview > div { display: flex; gap: var(--space-2); align-items: start; }
+.thread-nav-preview-title.pilot-btn {
+  flex: 1 1 auto;
   min-width: 0;
-  padding: 4px;
-  font-weight: 600;
+  height: auto;
+  min-height: var(--control-xs);
+  padding: var(--space-1);
+  justify-content: flex-start;
   text-align: start;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.thread-nav-preview-title.pilot-btn > span:not([role="status"]) {
+  width: 100%;
+  min-width: 0;
 }
 .thread-nav-preview p {
-  margin: 5px 0 8px;
-  color: var(--ink-2);
+  margin: 5px 0 var(--space-2);
+  color: var(--ink-secondary);
   line-height: 1.55;
   white-space: pre-line;
   overflow-wrap: anywhere;
@@ -99,39 +125,83 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.thread-nav-preview small, .thread-nav-panel small { color: var(--muted); font-size: 12px; line-height: 1.5; }
+.thread-nav-preview small,
+.thread-nav-panel small {
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
 .thread-nav-panel {
   position: absolute;
-  inset-inline-start: 36px;
+  inset-inline-start: var(--control-lg);
   top: 50%;
   transform: translateY(-50%);
   width: min(350px, calc(100vw - 60px));
   max-height: min(520px, 65dvh);
   display: flex;
   flex-direction: column;
-  padding: 12px;
+  padding: var(--space-3);
 }
-.thread-nav-panel header { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.thread-nav-panel header h2 { margin: 0; font-size: 15px; font-weight: 600; }
-.thread-nav-filters { display: flex; gap: 4px; margin-block: 8px; }
+.thread-nav-panel header { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.thread-nav-panel header h2 { margin: 0; font-size: 15px; font-weight: 600; color: var(--ink-primary); }
+.thread-nav-filters { display: flex; gap: var(--space-1); margin-block: var(--space-2); }
 .thread-nav-list { overflow: auto; overscroll-behavior: contain; min-height: 0; }
-.thread-nav-list > p { margin: 8px 0; color: var(--muted); }
-.thread-nav-item { display: flex; align-items: center; border-bottom: 1px solid var(--line-soft); }
-.thread-nav-jump { flex: 1; min-width: 0; text-align: start; padding: 10px 6px; overflow-wrap: anywhere; }
-.thread-nav-jump:disabled { opacity: .65; cursor: default; }
-.thread-nav-item small { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; margin-top: 2px; }
-.thread-nav-item:hover { background: var(--bg-soft); }
+.thread-nav-list > p { margin: var(--space-2) 0; color: var(--ink-tertiary); }
+.thread-nav-item { display: flex; align-items: center; border-bottom: 1px solid var(--border-subtle); }
+.thread-nav-jump.pilot-btn {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: auto;
+  min-height: var(--control-lg);
+  padding: 10px 6px;
+  border-radius: var(--radius-xs);
+  justify-content: flex-start;
+  text-align: start;
+  font-weight: 400;
+  color: var(--ink-primary);
+  white-space: normal;
+}
+.thread-nav-jump.pilot-btn:hover { background: transparent; }
+.thread-nav-jump.pilot-btn > span:not([role="status"]),
+.thread-nav-jump.pilot-btn > span:not([role="status"]) > span {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  overflow: visible;
+  white-space: normal;
+}
+.thread-nav-jump-inner {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.thread-nav-jump-title {
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  line-height: 1.4;
+}
+.thread-nav-jump:disabled { opacity: 0.65; cursor: default; }
+.thread-nav-item small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+.thread-nav-item:hover { background: var(--surface-hover); }
 .thread-nav-panel footer { display: flex; flex-direction: column; gap: 6px; padding-top: 10px; }
 .thread-nav-retry { align-self: flex-start; }
-.thread-nav-error { display: flex; gap: 8px; align-items: center; }
-.thread-nav-error p { margin: 0; overflow-wrap: anywhere; color: var(--err); font-size: 12px; }
-.is-navigation-target :is(.bubble, .msg-peek) { outline: 1px solid var(--ink-2); outline-offset: 3px; }
+.thread-nav-error { display: flex; gap: var(--space-2); align-items: center; }
+.thread-nav-error p { margin: 0; overflow-wrap: anywhere; color: var(--status-danger-ink); font-size: var(--text-sm); }
+.is-navigation-target :is(.bubble, .msg-peek) { outline: 1px solid var(--accent-border); outline-offset: 3px; }
 
 @media (max-width: 640px), (pointer: coarse) {
-  .thread-navigator { width: 44px; inset-inline-start: 2px; top: 6px; transform: none; max-height: none; }
-  .thread-navigator .thread-nav-menu { width: 44px; min-height: 44px; }
+  .thread-navigator { width: var(--control-touch); inset-inline-start: 2px; top: 6px; transform: none; max-height: none; }
+  .thread-navigator .thread-nav-menu { width: var(--control-touch); min-height: var(--control-touch); }
   .thread-nav-track { display: none; }
-  .thread-nav-panel { top: 48px; inset-inline-start: 8px; transform: none; width: min(350px, calc(100vw - 24px)); max-height: min(520px, 60dvh); }
-  .thread-nav-panel button { min-height: 44px; }
-  .thread-nav-panel :is(header, .thread-nav-item) > button:last-child { min-width: 44px; }
+  .thread-nav-panel { top: var(--space-12); inset-inline-start: var(--space-2); transform: none; width: min(350px, calc(100vw - 24px)); max-height: min(520px, 60dvh); }
+  .thread-nav-panel button { min-height: var(--control-touch); }
+  .thread-nav-panel :is(header, .thread-nav-item) > button:last-child { min-width: var(--control-touch); }
 }

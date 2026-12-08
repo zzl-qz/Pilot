@@ -1,19 +1,19 @@
-import type { ResultRow } from "../../types/thread.js";
-import type React from "react";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { createPortal } from "react-dom";
-import { Button } from "@astryxdesign/core/Button";
-import { useStore } from "../../store.js";
-import { api } from "../../api.js";
-import { parseDiff } from "../../lib/diff.js";
-import { sumChangeLines } from "../../lib/changes.js";
-import { extractFileMeta } from "../../lib/tool-meta.js";
-import { planProgressLabel } from "../../lib/events.js";
-import { humanizeError } from "../../lib/errors.js";
-import { writeClipboard } from "../../lib/clipboard.js";
-import { stripView } from "../../lib/verification/strip.js";
-import { MarkdownBody } from "../MarkdownBody.jsx";
-import { ProcessChevron, ProcessKindIcon } from "./ProcessDetails.js";
+import type { ResultRow } from '../../types/thread.js';
+import type React from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useStore } from '../../store.js';
+import { api } from '../../api.js';
+import { parseDiff } from '../../lib/diff.js';
+import { sumChangeLines } from '../../lib/changes.js';
+import { extractFileMeta } from '../../lib/tool-meta.js';
+import { planProgressLabel } from '../../lib/events.js';
+import { humanizeError } from '../../lib/errors.js';
+import { writeClipboard } from '../../lib/clipboard.js';
+import { stripView } from '../../lib/verification/strip.js';
+import { MarkdownBody } from '../MarkdownBody.jsx';
+import { ActionButton, StatusPill } from '../ui/index.js';
+import { ProcessChevron, ProcessKindIcon } from './ProcessDetails.js';
 
 const CHANGED_COLLAPSED_ROWS = 3;
 const CHANGED_COUNT = new Intl.NumberFormat('en-US');
@@ -26,9 +26,7 @@ function changedCount(value: number) {
 
 /**
  * 改动卡的增删行。
- *
- * <p>后端算不出逐行差异时（文件太大、二进制、完成态副本对不上）给的是「未知」，
- * 界面标注行数未知，悬停时显示原因。
+ * 后端算不出逐行差异时（文件太大、二进制、完成态副本对不上）给的是「未知」，界面标注行数未知。
  */
 function ChangedCounts({ added, removed, known = true, note }: {
   added: number;
@@ -44,7 +42,7 @@ function ChangedCounts({ added, removed, known = true, note }: {
     );
   }
   return (
-    <span className="changed-counts">
+    <span className="changed-counts tabular-nums">
       <span className="changed-added">+{changedCount(added)}</span>
       <span className="changed-deleted">-{changedCount(removed)}</span>
     </span>
@@ -91,8 +89,8 @@ function ChangedFilePreview({ file, runId }: { file: ChangedFile; runId?: string
   useEffect(() => {
     if (!deferred || !runId) return;
     let active = true;
-    api.runChanges(runId).then(report => {
-      const diff = report?.files?.find(item => item.path === file.path)?.diff;
+    api.runChanges(runId).then((report) => {
+      const diff = report?.files?.find((item) => item.path === file.path)?.diff;
       if (active) setPatch(diff ?? '');
     }).catch(() => { if (active) setFailed(true); });
     return () => { active = false; };
@@ -105,19 +103,19 @@ function ChangedFilePreview({ file, runId }: { file: ChangedFile; runId?: string
       {deferred && patch === undefined
         ? <p className="changed-hover-empty" role="status">{failed ? '预览加载失败，可点击文件查看变更。' : '正在加载差异…'}</p>
         : lines.length === 0
-        ? <p className="changed-hover-empty" data-diff-note="empty">{file.note || '暂无逐行差异'}</p>
-        : (
-          <div className="changed-hover-body" data-review-view="unified">
-            {lines.map((line, index) => (
-              <div key={index} className={`changed-hover-line is-${line.kind}`} data-diff-line={line.kind}>
-                <span className="changed-hover-no">{line.old === '' ? '' : line.old}</span>
-                <span className="changed-hover-no">{line.next === '' ? '' : line.next}</span>
-                <span className="changed-hover-sign">{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ''}</span>
-                <span className="changed-hover-text">{line.text}</span>
-              </div>
-            ))}
-          </div>
-        )}
+          ? <p className="changed-hover-empty" data-diff-note="empty">{file.note || '暂无逐行差异'}</p>
+          : (
+            <div className="changed-hover-body" data-review-view="unified">
+              {lines.map((line, index) => (
+                <div key={index} className={`changed-hover-line is-${line.kind}`} data-diff-line={line.kind}>
+                  <span className="changed-hover-no tabular-nums">{line.old === '' ? '' : line.old}</span>
+                  <span className="changed-hover-no tabular-nums">{line.next === '' ? '' : line.next}</span>
+                  <span className="changed-hover-sign">{line.kind === 'add' ? '+' : line.kind === 'del' ? '-' : ''}</span>
+                  <span className="changed-hover-text">{line.text}</span>
+                </div>
+              ))}
+            </div>
+          )}
     </div>
   );
 }
@@ -195,7 +193,8 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
     if (preview == null) return undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
-      event.preventDefault(); event.stopPropagation();
+      event.preventDefault();
+      event.stopPropagation();
       dismissPreview();
     };
     window.addEventListener('keydown', onKey, true);
@@ -250,56 +249,69 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
         </span>
         <span className="changed-actions">
           {canRollback && (
-            <button type="button" className="changed-undo" title="撤回这一轮写进工作区的文件" onClick={onRollback}>
-              撤销
-              <UndoGlyph />
-            </button>
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              className="changed-undo"
+              title="撤回这一轮写进工作区的文件"
+              label="撤销"
+              endContent={<UndoGlyph />}
+              onClick={onRollback}
+            />
           )}
-          <button
-            type="button"
+          <ActionButton
+            variant="secondary"
+            size="sm"
             className="changed-review"
+            label="查看变更"
             onClick={() => { dismissPreview(true); onOpen(files[0]); }}
-          >
-            查看变更
-          </button>
+          />
         </span>
       </div>
       <ul className="changed-list">
         {rows.map((file, index) => (
           <li key={file.path}>
-            <button
-              type="button"
+            <ActionButton
+              variant="ghost"
+              size="sm"
+              width="100%"
               className="changed-row"
               aria-label={`查看 ${file.path} 的改动`}
               onClick={() => { dismissPreview(true); onOpen(file); }}
               onPointerEnter={(event) => schedulePreview(index, event.currentTarget, event)}
               onPointerLeave={() => armClose()}
             >
-              <span className="changed-file-label">
-                <ProcessKindIcon kind={extractFileMeta(file.path).kind} />
-                <span className="changed-path">{file.path}</span>
+              <span className="changed-row-inner">
+                <span className="changed-file-label">
+                  <ProcessKindIcon kind={extractFileMeta(file.path).kind} />
+                  <span className="changed-path">{file.path}</span>
+                </span>
+                <ChangedCounts
+                  added={Number(file.added || 0)}
+                  removed={Number(file.removed || 0)}
+                  known={file.countsKnown !== false}
+                  note={file.note}
+                />
               </span>
-              <ChangedCounts
-                added={Number(file.added || 0)}
-                removed={Number(file.removed || 0)}
-                known={file.countsKnown !== false}
-                note={file.note}
-              />
-            </button>
+            </ActionButton>
           </li>
         ))}
       </ul>
       {foldable && (
-        <button
-          type="button"
+        <ActionButton
+          variant="ghost"
+          size="sm"
+          width="100%"
           className="changed-toggle"
           aria-expanded={expanded}
           aria-label={expanded ? '收起改动文件列表' : `再显示 ${hiddenCount} 个改动文件`}
           onClick={() => setExpanded((value) => !value)}
         >
-          <span>{expanded ? '收起' : `再显示 ${hiddenCount} 个文件`}</span>
-          <svg viewBox="0 0 16 16" aria-hidden="true"><path d={expanded ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'} /></svg>
-        </button>
+          <span className="changed-toggle-inner">
+            <span>{expanded ? '收起' : `再显示 ${hiddenCount} 个文件`}</span>
+            <svg viewBox="0 0 16 16" aria-hidden="true"><path d={expanded ? 'M4 10l4-4 4 4' : 'M4 6l4 4 4-4'} /></svg>
+          </span>
+        </ActionButton>
       )}
       {preview != null && files[preview] && place && createPortal(
         <div
@@ -319,7 +331,10 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
 }
 
 export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastResult = false }: {
-  row: ResultRow; duplicate: boolean; hasPrecedingReply?: boolean; isLastResult?: boolean;
+  row: ResultRow;
+  duplicate: boolean;
+  hasPrecedingReply?: boolean;
+  isLastResult?: boolean;
 }) {
   const rollbackRun = useStore((state) => state.rollbackRun);
   const running = useStore((state) => isLastResult && state.running);
@@ -345,10 +360,10 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
 
   const errorView = isError
     ? humanizeError(row.detail || row.title, {
-        context: row.errorCode === 'MODEL_ERROR' ? 'model' : 'api',
-        code: row.errorCode,
-        fallback: '本轮未能完成，可展开技术详情核对原因后重试。'
-      })
+      context: row.errorCode === 'MODEL_ERROR' ? 'model' : 'api',
+      code: row.errorCode,
+      fallback: '本轮未能完成，可展开技术详情核对原因后重试。'
+    })
     : null;
   const visibleDetail = isError ? errorView?.message || null : row.detail;
   const techDetail = isError && errorView?.detail && errorView.detail !== visibleDetail ? errorView.detail : null;
@@ -368,9 +383,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
     };
   }, [row.key, techDetail]);
 
-  // hasBody 已对重复正文去重；若仍有事实/步骤/技术详情则保持完整语义卡，避免被压成单行胶囊导致排版破损。
   const compact = !hasBody || Boolean(row.continued);
-  // 正常完成且没有未完步骤、已有回复正文时，保持界面干净不重复挂「执行结束」。改过的文件卡仍独立保留。
   const hideStatus = settled && hasPrecedingReply && !row.continued && !row.resumable && !steps.length && (!row.detail || duplicate);
 
   const fillPrompt = (prompt: string, mode?: 'act' | 'plan') => {
@@ -401,34 +414,68 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
       <div className="result-next-steps" aria-label="推荐下一步">
         {errorView?.action === 'model-settings' ? (
           <>
-            <Button size="sm" variant="primary" label="去模型设置"
-              onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' })} />
-            <Button size="sm" variant="ghost" label="重试"
-              onClick={() => fillPrompt('请重新尝试上一轮未完成的任务。', 'act')} />
+            <ActionButton
+              size="sm"
+              variant="primary"
+              label="去模型设置"
+              onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' })}
+            />
+            <ActionButton
+              size="sm"
+              variant="subtle"
+              label="重试"
+              onClick={() => fillPrompt('请重新尝试上一轮未完成的任务。', 'act')}
+            />
           </>
         ) : errorView?.action === 'compact' ? (
-          <Button size="sm" variant="primary" label="压缩上下文"
-            onClick={() => { void useStore.getState().compactContext(); }} />
+          <ActionButton
+            size="sm"
+            variant="primary"
+            label="压缩上下文"
+            onClick={() => { void useStore.getState().compactContext(); }}
+          />
         ) : errorView?.action === 'reconnect' ? (
-          <Button size="sm" variant="primary" label="重新连接"
-            onClick={() => { void useStore.getState().refreshWorkbench({ full: true, reconnect: true }); }} />
+          <ActionButton
+            size="sm"
+            variant="primary"
+            label="重新连接"
+            onClick={() => { void useStore.getState().refreshWorkbench({ full: true, reconnect: true }); }}
+          />
         ) : (
           <>
-            <Button size="sm" variant="secondary" label="带错误上下文重试"
-              onClick={() => fillPrompt('请结合刚才的失败信息继续排查并完成修复。', 'act')} />
-            <Button size="sm" variant="ghost" label="切到分析模式排查"
-              onClick={() => fillPrompt('请以只读分析模式排查上一轮运行失败的根因，先定位问题再给出修复方案。', 'plan')} />
+            <ActionButton
+              size="sm"
+              variant="secondary"
+              label="带错误上下文重试"
+              onClick={() => fillPrompt('请结合刚才的失败信息继续排查并完成修复。', 'act')}
+            />
+            <ActionButton
+              size="sm"
+              variant="subtle"
+              label="切到分析模式排查"
+              onClick={() => fillPrompt('请以只读分析模式排查上一轮运行失败的根因，先定位问题再给出修复方案。', 'plan')}
+            />
           </>
         )}
       </div>
     ) : settled && files.length > 0 ? (
       <div className="result-next-steps" aria-label="快捷下一步">
         {!validationShown && (
-          <Button size="sm" variant="ghost" label="运行验证测试"
-            onClick={() => fillPrompt('请运行本仓库相关测试并核对改动结果，确认没有回归。')} />
+          <ActionButton
+            size="sm"
+            variant="subtle"
+            className="result-next-step-btn"
+            label="运行验证测试"
+            onClick={() => fillPrompt('请运行本仓库相关测试并核对改动结果，确认没有回归。')}
+          />
         )}
-        <Button size="sm" variant="ghost" label="生成中文提交说明"
-          onClick={() => fillPrompt('请基于本次实际修改生成简洁准确的中文 Git 提交标题与正文。', 'plan')} />
+        <ActionButton
+          size="sm"
+          variant="subtle"
+          className="result-next-step-btn"
+          label="生成中文提交说明"
+          onClick={() => fillPrompt('请基于本次实际修改生成简洁准确的中文 Git 提交标题与正文。', 'plan')}
+        />
       </div>
     ) : null
   ) : null;
@@ -457,10 +504,10 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
       <article className={`turn-card is-${row.tone}${compact ? ' is-compact' : ''}${row.continued ? ' is-continued' : ''}`} data-row-key={row.key}>
         <div className="turn-card-head">
           <span className="turn-card-title">{row.title}</span>
-          {row.continued && <span className="turn-resolved">已继续执行</span>}
+          {row.continued && <StatusPill className="turn-resolved" tone="neutral" size="sm">已继续执行</StatusPill>}
           {!row.continued && facts.length > 0 && (
             <span className="turn-card-facts" aria-label="本轮已完成事实">
-              {facts.map((fact) => <span key={fact} className="turn-card-fact">{fact}</span>)}
+              {facts.map((fact) => <StatusPill key={fact} className="turn-card-fact" tone="neutral" size="sm">{fact}</StatusPill>)}
             </span>
           )}
         </div>
@@ -476,16 +523,16 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
               </details>
             )
             : String(visibleDetail).length > 280
-            ? (
-              <details className="turn-card-more">
-                <summary>
-                  <span>查看完整说明</span>
-                  <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
-                </summary>
-                <div className="turn-card-detail"><MarkdownBody text={visibleDetail} /></div>
-              </details>
-            )
-            : <div className="turn-card-detail"><MarkdownBody text={visibleDetail} /></div>
+              ? (
+                <details className="turn-card-more">
+                  <summary>
+                    <span>查看完整说明</span>
+                    <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
+                  </summary>
+                  <div className="turn-card-detail"><MarkdownBody text={visibleDetail} /></div>
+                </details>
+              )
+              : <div className="turn-card-detail"><MarkdownBody text={visibleDetail} /></div>
         )}
         {!row.continued && steps.length > 0 && (
           <div className="turn-card-steps">
@@ -504,9 +551,12 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
             </summary>
             <pre className="turn-card-tech-body">{techDetail}</pre>
             <div className="turn-card-tech-actions">
-              <Button size="sm" variant="ghost"
+              <ActionButton
+                size="xs"
+                variant="ghost"
                 label={copiedError === 'ok' ? '已复制详情' : '复制错误详情'}
-                onClick={() => { void copyTechDetail(); }} />
+                onClick={() => { void copyTechDetail(); }}
+              />
               {copiedError === 'fail' && <span className="turn-card-copy-hint" role="status">当前浏览器不允许自动复制，请手动选中上方详情复制。</span>}
             </div>
           </details>
@@ -517,6 +567,3 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, isLastRe
     </>
   );
 }
-
-
-

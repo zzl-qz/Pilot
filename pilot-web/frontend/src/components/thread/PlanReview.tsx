@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Button } from '@astryxdesign/core/Button';
 import type { PlanRow } from '../../types/thread.js';
 import { useStore } from '../../store.js';
 import { errorInfo } from '../../lib/errors.js';
@@ -13,6 +12,7 @@ import {
   type PlanStepAnnotation
 } from '../../lib/plan-review.js';
 import { Icon } from '../Icon.jsx';
+import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
 import { ProcessChevron, isSummaryClick } from './process-helpers.js';
 
 export interface PlanAnnotationsController {
@@ -62,10 +62,7 @@ export function usePlanAnnotations(scopeKey: string, validKeys?: readonly string
 
   const openEditor = useCallback((stepIndex: number, stepText: string) => {
     const key = planStepKey(stepIndex, stepText);
-    setEditingKey((current) => {
-      if (current === key) return null;
-      return key;
-    });
+    setEditingKey((current) => (current === key ? null : key));
     const existing = annotations[key];
     setDraftAction(existing?.action ?? 'revise');
     setDraftComment(existing?.comment ?? '');
@@ -178,24 +175,24 @@ export function PlanStepAnnotationEditor({
       }}
     >
       <div className="plan-annotate-modes" role="radiogroup" aria-label="批注类型">
-        <button
-          type="button"
+        <ActionButton
+          variant="subtle"
+          size="xs"
           role="radio"
           aria-checked={action === 'revise'}
           className={`plan-annotate-chip${action === 'revise' ? ' is-active' : ''}`}
+          label="需调整"
           onClick={() => onActionChange('revise')}
-        >
-          需调整
-        </button>
-        <button
-          type="button"
+        />
+        <ActionButton
+          variant="subtle"
+          size="xs"
           role="radio"
           aria-checked={action === 'skip'}
           className={`plan-annotate-chip${action === 'skip' ? ' is-active' : ''}`}
+          label="跳过此步"
           onClick={() => onActionChange('skip')}
-        >
-          跳过此步
-        </button>
+        />
       </div>
       <input
         ref={inputRef}
@@ -219,9 +216,9 @@ export function PlanStepAnnotationEditor({
         }}
       />
       <div className="plan-annotate-editor-actions">
-        <Button size="sm" variant="primary" label="保存批注" isDisabled={!canSave} onClick={onSave} />
-        {hasExisting && <Button size="sm" variant="ghost" label="移除" onClick={onRemove} />}
-        <Button size="sm" variant="ghost" label="取消" onClick={onCancel} />
+        <ActionButton size="sm" variant="primary" label="保存批注" disabled={!canSave} onClick={onSave} />
+        {hasExisting && <ActionButton size="sm" variant="ghost" label="移除" onClick={onRemove} />}
+        <ActionButton size="sm" variant="ghost" label="取消" onClick={onCancel} />
       </div>
     </div>
   );
@@ -315,10 +312,8 @@ export function PlanReviewBar({
       <div className="plan-review-summary">
         {count > 0 ? (
           <>
-            <span className="plan-review-badge">已收集 {count} 条批注</span>
-            <button type="button" className="plan-review-clear" disabled={busy || disabled} onClick={onClear}>
-              清空
-            </button>
+            <StatusPill className="plan-review-badge" tone="info" size="sm">已收集 {count} 条批注</StatusPill>
+            <ActionButton variant="ghost" size="xs" className="plan-review-clear" disabled={busy || disabled} label="清空" onClick={onClear} />
           </>
         ) : (
           <span className="plan-review-hint">方案待确认 · 可点步骤批注或直接批准执行</span>
@@ -327,32 +322,32 @@ export function PlanReviewBar({
       <div className="plan-review-actions">
         {count > 0 ? (
           <>
-            <Button size="sm" variant="ghost" label="填入草稿" isDisabled={busy || disabled} onClick={fillDraft} />
+            <ActionButton size="sm" variant="ghost" label="填入草稿" disabled={busy || disabled} onClick={fillDraft} />
             {canApprove && (
-              <Button
+              <ActionButton
                 size="sm"
                 variant="secondary"
                 label="带批注执行"
-                isDisabled={busy || disabled}
+                disabled={busy || disabled}
                 onClick={() => void sendAnnotations(true)}
               />
             )}
-            <Button
+            <ActionButton
               size="sm"
               variant="primary"
               label={busy ? '发送中…' : '发送批注修订'}
-              isDisabled={busy || disabled}
+              disabled={busy || disabled}
               onClick={() => void sendAnnotations(false)}
             />
           </>
         ) : (
           <>
-            <Button size="sm" variant="ghost" label="补充修订意见" isDisabled={busy || disabled} onClick={fillDraft} />
-            <Button
+            <ActionButton size="sm" variant="ghost" label="补充修订意见" disabled={busy || disabled} onClick={fillDraft} />
+            <ActionButton
               size="sm"
               variant="primary"
               label={busy ? '启动执行…' : '批准并按此执行'}
-              isDisabled={busy || disabled}
+              disabled={busy || disabled}
               onClick={() => void approveAndExecute()}
             />
           </>
@@ -385,17 +380,20 @@ export const PlanReplyReview = memo(function PlanReplyReview({
     <section className="plan-reply-review" aria-label="方案评审">
       {steps.length > 0 && (
         <div className="plan-reply-steps-wrap">
-          <button
-            type="button"
+          <ActionButton
+            variant="ghost"
+            size="sm"
             className="plan-reply-steps-toggle"
             aria-expanded={stepsExpanded}
             onClick={() => setStepsExpanded((open) => !open)}
           >
-            <Icon name="edit" />
-            <span>按步骤批注修订（{steps.length} 步）</span>
-            {ctrl.ordered.length > 0 && <span className="plan-review-badge">{ctrl.ordered.length} 条</span>}
-            <Icon name="chevron" className={`plan-reply-chevron${stepsExpanded ? ' is-open' : ''}`} />
-          </button>
+            <span className="plan-reply-steps-inner">
+              <Icon name="edit" />
+              <span>按步骤批注修订（{steps.length} 步）</span>
+              {ctrl.ordered.length > 0 && <StatusPill className="plan-review-badge" tone="info" size="sm">{ctrl.ordered.length} 条</StatusPill>}
+              <Icon name="chevron" className={`plan-reply-chevron${stepsExpanded ? ' is-open' : ''}`} />
+            </span>
+          </ActionButton>
           {stepsExpanded && (
             <ol className="plan-reply-steps-list">
               {steps.map((step, index) => {
@@ -405,23 +403,29 @@ export const PlanReplyReview = memo(function PlanReplyReview({
                 return (
                   <li key={key} className={`plan-reply-step${annotation ? ' is-annotated' : ''}`}>
                     <div className="plan-reply-step-row">
-                      <span className="plan-index">{index + 1}</span>
+                      <span className="plan-index tabular-nums">{index + 1}</span>
                       <span className="plan-reply-step-text">{step}</span>
-                      <button
-                        type="button"
+                      <ActionButton
+                        variant="ghost"
+                        size="xs"
                         className={`plan-annotate-trigger${annotation ? ' is-annotated' : ''}`}
                         aria-expanded={editing}
+                        label={annotation ? (annotation.action === 'skip' ? '已标跳过' : '已批注') : '批注修订'}
                         onClick={() => ctrl.openEditor(index, step)}
-                      >
-                        {annotation ? (annotation.action === 'skip' ? '已标跳过' : '已批注') : '批注修订'}
-                      </button>
+                      />
                     </div>
                     {annotation && !editing && (
                       <div className="plan-annotation-pill">
                         <span className="plan-annotation-tag">{annotation.action === 'skip' ? '跳过' : '修订'}</span>
                         <span className="plan-annotation-body">{annotation.comment || '跳过此步骤'}</span>
-                        <button type="button" className="plan-annotation-del" aria-label={`移除第 ${index + 1} 步批注`}
-                          onClick={() => ctrl.removeAnnotation(key)}>×</button>
+                        <IconActionButton
+                          variant="ghost"
+                          size="xs"
+                          className="plan-annotation-del"
+                          label={`移除第 ${index + 1} 步批注`}
+                          icon={<Icon name="close" />}
+                          onClick={() => ctrl.removeAnnotation(key)}
+                        />
                       </div>
                     )}
                     {editing && (
@@ -466,10 +470,15 @@ function planStatusTone(status?: string) {
 
 function planStatusLabel(status?: string) {
   const labels: Record<string, string> = {
-    completed: '已完成', done: '已完成',
-    in_progress: '进行中', doing: '进行中', running: '进行中',
-    blocked: '已阻塞', skipped: '已跳过',
-    failed: '受阻', pending: '未开始'
+    completed: '已完成',
+    done: '已完成',
+    in_progress: '进行中',
+    doing: '进行中',
+    running: '进行中',
+    blocked: '已阻塞',
+    skipped: '已跳过',
+    failed: '受阻',
+    pending: '未开始'
   };
   return (status && labels[status]) || '未开始';
 }
@@ -502,7 +511,6 @@ export const PlanCard = memo(function PlanCard({ row }: { row: PlanRow }) {
     : null;
   const activeStep = activeItem ? (activeItem.step || activeItem.text || '').trim() : '';
   const canReview = !running && (executionMode === 'plan' || !finished);
-  // 已完成计划默认收成单行进度胶囊；Plan 模式下未完成方案默认展开以便逐项批注与确认；运行中短计划默认展开。
   const defaultOpen = !finished && ((executionMode === 'plan' && !running) || (running && items.length <= 4));
   const open = userOpen ?? defaultOpen;
   return (
@@ -511,8 +519,8 @@ export const PlanCard = memo(function PlanCard({ row }: { row: PlanRow }) {
         <summary className="plan-head">
           <span className="plan-title">{executionMode === 'plan' && !finished ? '待确认方案' : '执行计划'}</span>
           <span className="plan-mini-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} /></span>
-          <span className="plan-progress">{items.length ? `${done}/${items.length}` : ''}</span>
-          {ctrl.ordered.length > 0 && <span className="plan-review-badge">{ctrl.ordered.length} 条批注</span>}
+          <span className="plan-progress tabular-nums">{items.length ? `${done}/${items.length}` : ''}</span>
+          {ctrl.ordered.length > 0 && <StatusPill className="plan-review-badge" tone="info" size="sm">{ctrl.ordered.length} 条批注</StatusPill>}
           {activeStep && <span className="plan-current" title={activeStep}>{activeStep}</span>}
           <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
         </summary>
@@ -528,12 +536,13 @@ export const PlanCard = memo(function PlanCard({ row }: { row: PlanRow }) {
                 const editing = ctrl.editingKey === key;
                 return (
                   <li key={index} className={`plan-item is-${tone}${annotation ? ' is-annotated' : ''}`}>
-                    <span className="plan-index">{index + 1}</span>
+                    <span className="plan-index tabular-nums">{index + 1}</span>
                     <span className="plan-text" title={item.note || undefined}>{stepText}</span>
                     <span className={`plan-status is-${tone}`}>{planStatusLabel(item.status)}</span>
                     {canReview && (
-                      <button
-                        type="button"
+                      <ActionButton
+                        variant="ghost"
+                        size="xs"
                         className={`plan-annotate-trigger${annotation ? ' is-annotated' : ''}`}
                         aria-expanded={editing}
                         aria-label={`批注第 ${index + 1} 步`}
@@ -543,21 +552,21 @@ export const PlanCard = memo(function PlanCard({ row }: { row: PlanRow }) {
                         }}
                       >
                         {annotation ? (annotation.action === 'skip' ? '已标跳过' : '已批注') : '批注'}
-                      </button>
+                      </ActionButton>
                     )}
                     {item.note && <span className="plan-note">{item.note}</span>}
                     {annotation && !editing && (
                       <div className="plan-annotation-pill">
                         <span className="plan-annotation-tag">{annotation.action === 'skip' ? '跳过' : '修订'}</span>
                         <span className="plan-annotation-body">{annotation.comment || '跳过此步骤'}</span>
-                        <button
-                          type="button"
+                        <IconActionButton
+                          variant="ghost"
+                          size="xs"
                           className="plan-annotation-del"
-                          aria-label={`移除第 ${index + 1} 步批注`}
+                          label={`移除第 ${index + 1} 步批注`}
+                          icon={<Icon name="close" />}
                           onClick={() => ctrl.removeAnnotation(key)}
-                        >
-                          ×
-                        </button>
+                        />
                       </div>
                     )}
                     {editing && (
