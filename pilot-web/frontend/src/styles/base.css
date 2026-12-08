@@ -1,0 +1,165 @@
+/*
+ * Pilot Design System — Base Layer
+ * Fonts, minimal reset, neutral hairline scrollbars, focus rings,
+ * tabular numerals, file-type palette, shimmer & reduced-motion guard.
+ */
+
+/* === 1. Local Fonts === */
+@font-face { font-family: "IBM Plex Sans"; font-weight: 400; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 500; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Sans"; font-weight: 600; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 400; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-mono-latin-400-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 500; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-mono-latin-500-normal.woff2") format("woff2"); }
+@font-face { font-family: "IBM Plex Mono"; font-weight: 600; font-style: normal; font-display: swap; src: url("/fonts/ibm-plex-mono-latin-600-normal.woff2") format("woff2"); }
+
+/* === 2. Base Reset & Typography === */
+* {
+  box-sizing: border-box;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+  scrollbar-width: thin;
+}
+
+*::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+*::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  border-radius: var(--radius-full);
+  background: var(--scrollbar-thumb);
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+
+[hidden] { display: none !important; }
+
+html {
+  height: 100%;
+  text-rendering: optimizeLegibility;
+}
+
+body {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+  background: var(--surface-canvas);
+  color: var(--ink-secondary);
+  font-family: var(--font-sans);
+  font-size: 13.5px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+p {
+  margin: 0;
+}
+
+svg { display: block; }
+
+button,
+input,
+textarea,
+select {
+  font-family: var(--font-sans);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--accent-primary) 26%, transparent);
+  color: var(--ink-primary);
+}
+
+kbd {
+  display: inline-block;
+  min-width: 18px;
+  padding: 1px 5px;
+  border: 1px solid var(--border-default);
+  border-bottom-width: 2px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-elevated);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  text-align: center;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* === 3. Unified Keyboard Focus Ring === */
+:where(button, a, input, textarea, select, summary, [contenteditable], [tabindex]:not([tabindex="-1"])):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+/* === 4. Unified File-Type Badge Palette === */
+:is(.chip-badge, .file-card-badge).ft-code { --ft: var(--ft-code); }
+:is(.chip-badge, .file-card-badge).ft-data { --ft: var(--ft-data); }
+:is(.chip-badge, .file-card-badge).ft-doc { --ft: var(--ft-doc); }
+:is(.chip-badge, .file-card-badge).ft-image { --ft: var(--ft-image); }
+:is(.chip-badge, .file-card-badge).ft-archive { --ft: var(--ft-archive); }
+
+/* === 5. Core Keyframes & Restrained Live Shimmer === */
+@keyframes pilot-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+
+.pilot-shimmer {
+  background-image: linear-gradient(
+    90deg,
+    var(--shimmer-base) 0%,
+    var(--shimmer-highlight) 50%,
+    var(--shimmer-base) 100%
+  );
+  background-size: 200% 100%;
+  animation: pilot-shimmer 1.8s var(--ease-standard) infinite;
+}
+
+@keyframes rise {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes pulse { 50% { opacity: 0.35; } }
+@keyframes spin { to { transform: rotate(360deg); } }
+@keyframes icon-pop { 0% { transform: scale(0.4); opacity: 0; } 100% { transform: scale(1); opacity: 1; } }
+@keyframes msg-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes agent-flash { 0%, 60% { border-color: var(--status-violet-ink); background: color-mix(in srgb, var(--status-violet-ink) 12%, var(--surface-canvas)); } }
+@keyframes browser-progress {
+  0% { transform: translateX(-100%); }
+  100% { transform: translateX(320%); }
+}
+@keyframes status-spin { to { transform: rotate(360deg); } }
+
+/* === 6. Reduced Motion Accessibility Contract === */
+@media (prefers-reduced-motion: reduce) {
+  .pilot-shimmer {
+    animation: none !important;
+    background-image: none;
+    background-color: var(--shimmer-base);
+  }
+  * {
+    animation: none !important;
+    transition: none !important;
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+  *::before,
+  *::after {
+    animation: none !important;
+    scroll-behavior: auto !important;
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

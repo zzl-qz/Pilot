@@ -1,0 +1,343 @@
+/*
+ * Pilot Design System — UI Primitives Stylesheet
+ * Pure semantic tokens only (zero hardcoded hex/rgba values).
+ * Covers: ActionButton, IconActionButton, StatusPill, PanelHeader, EmptyState.
+ */
+
+/* === 1. ActionButton & IconActionButton === */
+.pilot-btn {
+  padding-block: 0;
+  border-radius: var(--radius-sm);
+  background-image: none;
+  font-family: var(--font-sans);
+  font-weight: 500;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+
+.pilot-btn:is(:hover, :active):not(:disabled, [aria-disabled="true"]) {
+  background-image: none;
+}
+
+.pilot-btn--xs {
+  min-height: var(--control-xs);
+  height: var(--control-xs);
+  padding-inline: var(--space-2);
+  font-size: var(--text-xs);
+  line-height: 1;
+  border-radius: var(--radius-xs);
+}
+
+.pilot-btn--sm {
+  min-height: var(--control-sm);
+  height: var(--control-sm);
+  padding-inline: 10px;
+  font-size: var(--text-sm);
+}
+
+.pilot-btn--md {
+  min-height: var(--control-md);
+  height: var(--control-md);
+  padding-inline: var(--space-3);
+  font-size: var(--text-md);
+}
+
+.pilot-btn--lg {
+  min-height: var(--control-lg);
+  height: var(--control-lg);
+  padding-inline: var(--space-4);
+  font-size: var(--text-base);
+}
+
+.pilot-btn--primary {
+  background-color: var(--action-primary-bg);
+  color: var(--action-primary-ink);
+  border: 1px solid transparent;
+}
+
+.pilot-btn--primary:hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--action-primary-bg-hover);
+}
+
+.pilot-btn--secondary {
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  border: 1px solid var(--border-default);
+}
+
+.pilot-btn--secondary:hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--surface-hover);
+  border-color: var(--border-strong);
+}
+
+.pilot-btn--subtle {
+  background-color: var(--surface-subtle);
+  color: var(--ink-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.pilot-btn--subtle:hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--surface-elevated);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+.pilot-btn--ghost {
+  background-color: transparent;
+  color: var(--ink-secondary);
+  border: 1px solid transparent;
+}
+
+.pilot-btn--ghost:hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+.pilot-btn--danger {
+  background-color: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  border: 1px solid var(--status-danger-border);
+}
+
+.pilot-btn--danger:hover:not(:disabled, [aria-disabled="true"]) {
+  background-color: color-mix(in srgb, var(--status-danger-ink) 18%, transparent);
+  border-color: var(--status-danger-ink);
+}
+
+.pilot-btn.is-active {
+  background-color: var(--surface-active);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+}
+
+.pilot-icon-btn {
+  padding: 0;
+  flex: none;
+}
+
+.pilot-icon-btn.pilot-btn--xs {
+  width: var(--control-xs);
+  min-width: var(--control-xs);
+  height: var(--control-xs);
+}
+
+.pilot-icon-btn.pilot-btn--sm {
+  width: var(--control-sm);
+  min-width: var(--control-sm);
+  height: var(--control-sm);
+}
+
+.pilot-icon-btn.pilot-btn--md {
+  width: var(--control-md);
+  min-width: var(--control-md);
+  height: var(--control-md);
+}
+
+@media (pointer: coarse) {
+  .pilot-icon-btn.pilot-btn--xs,
+  .pilot-icon-btn.pilot-btn--sm {
+    min-width: var(--control-lg);
+    min-height: var(--control-lg);
+  }
+}
+
+/* === 2. StatusPill === */
+.pilot-status-pill {
+  --pill-ink: var(--ink-secondary);
+  --pill-bg: var(--surface-subtle);
+  --pill-border: var(--border-subtle);
+
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  white-space: nowrap;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--pill-border);
+  background: var(--pill-bg);
+  color: var(--pill-ink);
+  font-family: var(--font-sans);
+  font-weight: 500;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+.pilot-status-pill--sm {
+  min-height: 20px;
+  padding: 0 var(--space-2);
+  font-size: var(--text-xs);
+}
+
+.pilot-status-pill--md {
+  min-height: var(--control-xs);
+  padding: 0 10px;
+  font-size: var(--text-sm);
+}
+
+.pilot-status-pill--mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.pilot-status-pill[data-tone="ok"] {
+  --pill-ink: var(--status-ok-ink);
+  --pill-bg: var(--status-ok-bg);
+  --pill-border: var(--status-ok-border);
+}
+
+.pilot-status-pill[data-tone="warn"] {
+  --pill-ink: var(--status-warn-ink);
+  --pill-bg: var(--status-warn-bg);
+  --pill-border: var(--status-warn-border);
+}
+
+.pilot-status-pill[data-tone="danger"] {
+  --pill-ink: var(--status-danger-ink);
+  --pill-bg: var(--status-danger-bg);
+  --pill-border: var(--status-danger-border);
+}
+
+.pilot-status-pill[data-tone="info"] {
+  --pill-ink: var(--status-info-ink);
+  --pill-bg: var(--status-info-bg);
+  --pill-border: var(--status-info-border);
+}
+
+.pilot-status-pill__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-full);
+  background: currentColor;
+}
+
+.pilot-status-pill__dot.is-pulsing {
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.pilot-status-pill__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* === 3. PanelHeader === */
+.pilot-panel-header {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-height: var(--control-touch);
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: transparent;
+}
+
+.pilot-panel-header--compact {
+  min-height: var(--control-lg);
+  padding: 6px var(--space-3);
+}
+
+.pilot-panel-header--borderless {
+  border-bottom: 0;
+}
+
+.pilot-panel-header__main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pilot-panel-header__title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.pilot-panel-header__title {
+  margin: 0;
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.35;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pilot-panel-header__count {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: var(--radius-full);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.pilot-panel-header__meta {
+  flex: none;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+.pilot-panel-header__subtitle {
+  margin: 0;
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pilot-panel-header__actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+/* === 4. EmptyState (thin Antigravity/Linear refinement over @astryxdesign/core/EmptyState) === */
+.pilot-empty-state {
+  padding: var(--space-6) var(--space-4);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-canvas);
+  text-align: center;
+}
+
+.pilot-empty-state--borderless {
+  border: 0;
+  background: transparent;
+}
+
+.pilot-empty-state__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--control-md);
+  height: var(--control-md);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+}
+
+.pilot-empty-state__icon svg {
+  width: 16px;
+  height: 16px;
+}

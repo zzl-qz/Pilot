@@ -1,0 +1,418 @@
+/*
+ * Pilot Design System — Single Source of Truth Tokens (Style 1: Antigravity / Linear)
+ *
+ * Hierarchy:
+ * 1. Scale tokens (typography, 4px spacing, architectural radii, control heights, motion, layout)
+ * 2. Authoritative semantic tokens — Light (:root, html[data-theme="light"]) & Dark (html[data-theme="dark"])
+ * 3. Accent presets (6 high-contrast presets x light/dark, including unset data-theme default)
+ * 4. Single-source legacy & orphan compatibility aliases (100% var(--...), zero hardcoded values)
+ * 5. Single-source @astryxdesign/core token bridge ([data-astryx-theme="neutral"], zero self-cycles)
+ */
+
+/* === 1. Scale & Layout Tokens === */
+:root {
+  /* Typography (<= 160 chars to satisfy sandbox-widget.ts SAFE_TOKEN_VALUE sanitizer) */
+  --font-sans: "IBM Plex Sans", -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", "Microsoft YaHei", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Type Scale (strict floor >= 11px) */
+  --text-xs: 11px;
+  --text-sm: 12px;
+  --text-md: 13px;
+  --text-base: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+
+  /* 4px Spacing Grid */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-9: 36px;
+  --space-10: 40px;
+  --space-11: 44px;
+  --space-12: 48px;
+
+  /* Architectural Border Radii (--radius-pill avoids self-cycle when bridging Astryx --radius-full) */
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-pill: 9999px;
+  --radius-full: var(--radius-pill);
+
+  /* Unified Control Heights */
+  --control-xs: 24px;
+  --control-sm: 28px;
+  --control-row: 30px;
+  --control-md: 32px;
+  --control-lg: 36px;
+  --control-touch: 44px;
+
+  /* Micro-Motion (--motion-* avoids self-cycle & Astryx 700ms --duration-slow collision) */
+  --motion-fast: 120ms;
+  --motion-base: 160ms;
+  --motion-slow: 220ms;
+  --motion-ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --duration-fast: var(--motion-fast);
+  --duration-base: var(--motion-base);
+  --duration-slow: var(--motion-slow);
+  --ease-standard: var(--motion-ease);
+
+  /* Core Workbench Geometry (4px aligned; --navigation-w: 52px locked by shell tests) */
+  --sidebar-w: 248px;
+  --activity-w: 356px;
+  --navigation-w: 52px;
+  --toolbar-h: 44px;
+  --composer-max: 760px;
+}
+
+/* === 2. Authoritative Semantic Tokens — Light Theme (Default, matches store.ts default 'light') === */
+:root,
+html[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surface Ladder */
+  --surface-ground: #f6f6f8;
+  --surface-sidebar: #f6f6f8;
+  --surface-canvas: #ffffff;
+  --surface-subtle: #f2f2f5;
+  --surface-elevated: #e8e8ec;
+  --surface-popover: #ffffff;
+  --surface-tooltip: #161618;
+  --surface-hover: rgba(0, 0, 0, 0.045);
+  --surface-active: rgba(0, 0, 0, 0.08);
+  --surface-scrim: rgba(0, 0, 0, 0.36);
+
+  /* Hairline Borders (7% / 12% / 16%) */
+  --border-subtle: rgba(0, 0, 0, 0.07);
+  --border-default: rgba(0, 0, 0, 0.12);
+  --border-strong: rgba(0, 0, 0, 0.16);
+  --border-focus: var(--accent-primary);
+  --border-tooltip: rgba(255, 255, 255, 0.1);
+
+  /* Neutral Text Hierarchy (all >= 4.5:1 WCAG AA on canvas & elevated surfaces) */
+  --ink-primary: #141417;
+  --ink-secondary: #3c3c40;
+  --ink-tertiary: #5d5d62;
+  --ink-inverse: #ffffff;
+  --ink-tooltip: #f4f4f5;
+
+  /* Primary Monochrome Action (Linear / Antigravity high-contrast CTA) */
+  --action-primary-bg: #141417;
+  --action-primary-bg-hover: #27272b;
+  --action-primary-ink: #ffffff;
+
+  /* Accent (default: sky) */
+  --accent-primary: #005fcc;
+  --accent-ink: #ffffff;
+  --accent-surface: color-mix(in srgb, var(--accent-primary) 9%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent-primary) 30%, transparent);
+
+  /* Restrained Semantic Status Pairs (tinted surface + >= 4.5:1 foreground) */
+  --status-ok-ink: #146c3a;
+  --status-ok-bg: rgba(20, 108, 58, 0.08);
+  --status-ok-border: rgba(20, 108, 58, 0.24);
+
+  --status-warn-ink: #8f4e00;
+  --status-warn-bg: rgba(143, 78, 0, 0.08);
+  --status-warn-border: rgba(143, 78, 0, 0.24);
+
+  --status-danger-ink: #bd232a;
+  --status-danger-bg: rgba(189, 35, 42, 0.08);
+  --status-danger-border: rgba(189, 35, 42, 0.24);
+
+  --status-info-ink: var(--accent-primary);
+  --status-info-bg: var(--accent-surface);
+  --status-info-border: var(--accent-border);
+
+  --status-violet-ink: #6941c6;
+
+  /* File-Type Badges (AA >= 4.5:1 on light canvas) */
+  --ft-code: #005fcc;
+  --ft-data: #8f4e00;
+  --ft-doc: #146c3a;
+  --ft-image: #6941c6;
+  --ft-archive: #6b5a3c;
+
+  /* Floating-Layer Elevation Only (cards stay flat) */
+  --shadow-card: none;
+  --shadow-composer: 0 3px 14px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.03);
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.09), 0 2px 6px rgba(0, 0, 0, 0.04), 0 0 0 1px rgba(0, 0, 0, 0.06);
+  --shadow-modal: 0 16px 40px rgba(0, 0, 0, 0.12), 0 4px 12px rgba(0, 0, 0, 0.05), 0 0 0 1px rgba(0, 0, 0, 0.07);
+  --shadow-tooltip: 0 6px 18px rgba(0, 0, 0, 0.16);
+
+  /* Focus Ring */
+  --focus-ring: color-mix(in srgb, var(--accent-primary) 26%, transparent);
+  --focus-shadow: 0 0 0 2px var(--focus-ring);
+
+  /* Live Shimmer Sweep */
+  --shimmer-base: rgba(20, 20, 23, 0.05);
+  --shimmer-highlight: rgba(20, 20, 23, 0.11);
+
+  /* Neutral Hairline Scrollbar */
+  --scrollbar-thumb: rgba(0, 0, 0, 0.16);
+  --scrollbar-thumb-hover: rgba(0, 0, 0, 0.28);
+}
+
+/* === 3. Authoritative Semantic Tokens — Dark Theme (Pure Neutral Charcoal, |B - R| <= 4) === */
+html[data-theme="dark"] {
+  color-scheme: dark;
+
+  /* Surface Ladder (strictly neutral charcoal, zero blue-gray/navy slate tint) */
+  --surface-ground: #0e0e10;
+  --surface-sidebar: #121214;
+  --surface-canvas: #161618;
+  --surface-subtle: #1c1c1e;
+  --surface-elevated: #232326;
+  --surface-popover: #1c1c1e;
+  --surface-tooltip: #262629;
+  --surface-hover: rgba(255, 255, 255, 0.055);
+  --surface-active: rgba(255, 255, 255, 0.095);
+  --surface-scrim: rgba(0, 0, 0, 0.62);
+
+  /* Hairline Borders (7% / 12% / 16%) */
+  --border-subtle: rgba(255, 255, 255, 0.07);
+  --border-default: rgba(255, 255, 255, 0.12);
+  --border-strong: rgba(255, 255, 255, 0.16);
+  --border-focus: var(--accent-primary);
+  --border-tooltip: rgba(255, 255, 255, 0.12);
+
+  /* Neutral Text Hierarchy (all >= 4.5:1 WCAG AA on canvas & elevated surfaces) */
+  --ink-primary: #f4f4f5;
+  --ink-secondary: #c8c8cc;
+  --ink-tertiary: #9a9a9e;
+  --ink-inverse: #111113;
+  --ink-tooltip: #f4f4f5;
+
+  /* Primary Monochrome Action (inverted crisp white pill/button) */
+  --action-primary-bg: #f4f4f5;
+  --action-primary-bg-hover: #e2e2e6;
+  --action-primary-ink: #111113;
+
+  /* Accent (default: sky) */
+  --accent-primary: #5caeff;
+  --accent-ink: #0e0e10;
+  --accent-surface: color-mix(in srgb, var(--accent-primary) 14%, transparent);
+  --accent-border: color-mix(in srgb, var(--accent-primary) 36%, transparent);
+
+  /* Restrained Semantic Status Pairs (tinted surface + >= 4.5:1 foreground) */
+  --status-ok-ink: #3dd68c;
+  --status-ok-bg: rgba(61, 214, 140, 0.12);
+  --status-ok-border: rgba(61, 214, 140, 0.28);
+
+  --status-warn-ink: #f0b44c;
+  --status-warn-bg: rgba(240, 180, 76, 0.12);
+  --status-warn-border: rgba(240, 180, 76, 0.28);
+
+  --status-danger-ink: #ff746c;
+  --status-danger-bg: rgba(255, 116, 108, 0.12);
+  --status-danger-border: rgba(255, 116, 108, 0.28);
+
+  --status-info-ink: var(--accent-primary);
+  --status-info-bg: var(--accent-surface);
+  --status-info-border: var(--accent-border);
+
+  --status-violet-ink: #b794ff;
+
+  /* File-Type Badges (AA >= 4.5:1 on dark canvas) */
+  --ft-code: #5caeff;
+  --ft-data: #f0b44c;
+  --ft-doc: #3dd68c;
+  --ft-image: #c78bff;
+  --ft-archive: #b5aa92;
+
+  /* Floating-Layer Elevation Only (cards stay flat) */
+  --shadow-card: none;
+  --shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.28), 0 1px 2px rgba(0, 0, 0, 0.2);
+  --shadow-pop: 0 10px 28px rgba(0, 0, 0, 0.44), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --shadow-modal: 0 18px 48px rgba(0, 0, 0, 0.54), 0 0 0 1px rgba(255, 255, 255, 0.1);
+  --shadow-tooltip: 0 8px 20px rgba(0, 0, 0, 0.42);
+
+  /* Focus Ring */
+  --focus-ring: color-mix(in srgb, var(--accent-primary) 28%, transparent);
+  --focus-shadow: 0 0 0 2px var(--focus-ring);
+
+  /* Live Shimmer Sweep */
+  --shimmer-base: rgba(255, 255, 255, 0.05);
+  --shimmer-highlight: rgba(255, 255, 255, 0.12);
+
+  /* Neutral Hairline Scrollbar */
+  --scrollbar-thumb: rgba(255, 255, 255, 0.16);
+  --scrollbar-thumb-hover: rgba(255, 255, 255, 0.28);
+}
+
+/* === 4. Accent Presets (6 Presets x Light/Dark, all WCAG AA >= 4.5:1) === */
+:root[data-accent="sky"], html[data-theme="light"][data-accent="sky"] { --accent-primary: #005fcc; }
+:root[data-accent="blue"], html[data-theme="light"][data-accent="blue"] { --accent-primary: #344fd4; }
+:root[data-accent="violet"], html[data-theme="light"][data-accent="violet"] { --accent-primary: #6941c6; }
+:root[data-accent="green"], html[data-theme="light"][data-accent="green"] { --accent-primary: #146c3a; }
+:root[data-accent="amber"], html[data-theme="light"][data-accent="amber"] { --accent-primary: #8f4e00; }
+:root[data-accent="rose"], html[data-theme="light"][data-accent="rose"] { --accent-primary: #bd235a; }
+
+html[data-theme="dark"][data-accent="sky"] { --accent-primary: #5caeff; }
+html[data-theme="dark"][data-accent="blue"] { --accent-primary: #8498ff; }
+html[data-theme="dark"][data-accent="violet"] { --accent-primary: #b794ff; }
+html[data-theme="dark"][data-accent="green"] { --accent-primary: #3dd68c; }
+html[data-theme="dark"][data-accent="amber"] { --accent-primary: #f0b44c; }
+html[data-theme="dark"][data-accent="rose"] { --accent-primary: #ff82ad; }
+
+/* === 5. Single-Source Legacy & Orphan Variable Bridge (100% var(--...), zero hardcoded values) === */
+:root,
+html[data-theme] {
+  /* Fonts */
+  --sans: var(--font-sans);
+  --mono: var(--font-mono);
+
+  /* Surfaces */
+  --bg: var(--surface-canvas);
+  --bg-soft: var(--surface-subtle);
+  --side-bg: var(--surface-sidebar);
+  --toolbar-bg: var(--surface-sidebar);
+  --panel: var(--surface-canvas);
+  --panel-2: var(--surface-subtle);
+  --panel-3: var(--surface-elevated);
+  --surface-2: var(--surface-subtle);
+  --ui-surface-2: var(--surface-subtle);
+
+  /* Borders */
+  --line: var(--border-default);
+  --border: var(--border-default);
+  --line-2: var(--border-default);
+  --line-soft: var(--border-subtle);
+  --line-strong: var(--border-strong);
+  --composer-edge: var(--border-strong);
+
+  /* Ink / Text */
+  --ink: var(--ink-primary);
+  --text: var(--ink-primary);
+  --ink-2: var(--ink-secondary);
+  --muted: var(--ink-tertiary);
+  --ink-soft: var(--ink-tertiary);
+  --dim: var(--ink-tertiary);
+  --ink-faint: var(--ink-tertiary);
+
+  /* Accent & Status */
+  --accent: var(--accent-primary);
+  --accent-soft: var(--accent-surface);
+  --accent-line: var(--accent-border);
+  --on-accent: var(--accent-ink);
+  --ok: var(--status-ok-ink);
+  --warn: var(--status-warn-ink);
+  --err: var(--status-danger-ink);
+  --danger: var(--status-danger-ink);
+  --violet: var(--status-violet-ink);
+
+  /* Radii */
+  --r-sm: var(--radius-sm);
+  --r-md: var(--radius-md);
+  --r-lg: var(--radius-lg);
+  --sheet-radius: var(--radius-lg);
+
+  /* UI Control Shorthands */
+  --ui-control: var(--control-md);
+  --ui-row: var(--control-row);
+  --ui-radius: var(--radius-sm);
+  --ui-hover: var(--surface-hover);
+  --ui-selected: var(--surface-active);
+  --ui-field: var(--surface-canvas);
+}
+
+/* === 6. Single-Source @astryxdesign/core Token Bridge (zero self-cycles) === */
+[data-astryx-theme="neutral"] {
+  /* Fonts */
+  --font-family-body: var(--font-sans);
+  --font-family-heading: var(--font-sans);
+  --font-family-code: var(--font-mono);
+  --font-family-mono: var(--font-mono);
+
+  /* Surfaces */
+  --color-background-surface: var(--surface-canvas);
+  --color-background-body: var(--surface-sidebar);
+  --color-background-card: var(--surface-canvas);
+  --color-background-popover: var(--surface-popover);
+  --color-background-muted: var(--surface-subtle);
+  --color-skeleton: var(--surface-elevated);
+
+  /* Primary Monochrome Action & Focus */
+  --color-accent: var(--action-primary-bg);
+  --color-on-accent: var(--action-primary-ink);
+  --color-accent-muted: var(--surface-elevated);
+  --color-text-accent: var(--accent-primary);
+  --color-icon-accent: var(--accent-primary);
+  --focus-outline-color: var(--border-focus);
+
+  /* Interactive Overlays */
+  --color-neutral: var(--surface-hover);
+  --color-overlay: var(--surface-scrim);
+  --color-overlay-hover: var(--surface-hover);
+  --color-overlay-pressed: var(--surface-active);
+
+  /* Text & Icons */
+  --color-text-primary: var(--ink-primary);
+  --color-text-secondary: var(--ink-tertiary);
+  --color-text-disabled: var(--ink-tertiary);
+  --color-icon-primary: var(--ink-primary);
+  --color-icon-secondary: var(--ink-tertiary);
+  --color-icon-disabled: var(--ink-tertiary);
+
+  /* Borders */
+  --color-border: var(--border-subtle);
+  --color-border-emphasized: var(--border-default);
+
+  /* Semantic Statuses (solid fills + AA >= 4.5:1 foregrounds + muted pills) */
+  --color-success: var(--status-ok-ink);
+  --color-warning: var(--status-warn-ink);
+  --color-error: var(--status-danger-ink);
+  --color-info: var(--status-info-ink);
+  --color-on-success: var(--ink-inverse);
+  --color-on-warning: var(--ink-inverse);
+  --color-on-error: var(--ink-inverse);
+  --color-on-info: var(--accent-ink);
+  --color-text-success: var(--status-ok-ink);
+  --color-text-warning: var(--status-warn-ink);
+  --color-text-error: var(--status-danger-ink);
+  --color-text-info: var(--status-info-ink);
+  --color-success-muted: var(--status-ok-bg);
+  --color-warning-muted: var(--status-warn-bg);
+  --color-error-muted: var(--status-danger-bg);
+  --color-info-muted: var(--status-info-bg);
+  --color-on-success-muted: var(--status-ok-ink);
+  --color-on-warning-muted: var(--status-warn-ink);
+  --color-on-error-muted: var(--status-danger-ink);
+  --color-on-info-muted: var(--status-info-ink);
+
+  /* Radii, Spacing, Element Heights & Motion (distinct source tokens prevent self-cycles) */
+  --radius-inner: var(--radius-xs);
+  --radius-element: var(--radius-sm);
+  --radius-container: var(--radius-lg);
+  --radius-full: var(--radius-pill);
+  --spacing-1: var(--space-1);
+  --spacing-2: var(--space-2);
+  --spacing-3: var(--space-3);
+  --spacing-4: var(--space-4);
+  --spacing-5: var(--space-5);
+  --spacing-6: var(--space-6);
+  --spacing-7: var(--space-7);
+  --spacing-8: var(--space-8);
+  --spacing-9: var(--space-9);
+  --spacing-10: var(--space-10);
+  --spacing-11: var(--space-11);
+  --spacing-12: var(--space-12);
+  --size-element-sm: var(--control-sm);
+  --size-element-md: var(--control-md);
+  --size-element-lg: var(--control-lg);
+  --duration-fast: var(--motion-fast);
+  --duration-medium: var(--motion-base);
+  --duration-slow: var(--motion-slow);
+
+  /* Elevation */
+  --shadow-low: var(--shadow-composer);
+  --shadow-med: var(--shadow-pop);
+  --shadow-high: var(--shadow-modal);
+}

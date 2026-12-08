@@ -2,6 +2,8 @@ import { createRoot } from 'react-dom/client';
 import App from './components/App.jsx';
 import { useStore } from './store.js';
 import { setMarkdownNotifier, setMarkdownContext } from './lib/content/markdown-render.js';
+// Single CSS entry preserving strict cascade (tokens.css -> base.css -> primitives.css -> styles.css)
+// without duplicating @font-face / rules across Playwright smoke fixtures that import /src/styles.css directly.
 import './styles.css';
 
 setMarkdownNotifier((text) => {
