@@ -13,6 +13,8 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 
+import com.pilot.kit.wire.CanonicalJson;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
@@ -53,15 +55,20 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
             model = model.substring("models/".length());
         }
         URI target = URI.create(normalizedBase + "/models/" + model + action);
-        Map<String, Object> body = encodeBody(request);
+        String jsonBody = encodeRequestJson(request);
         HttpRequest.Builder builder =
             HttpRequest.newBuilder(target).timeout(request.timeout()).header("Content-Type", "application/json")
                 .header("Accept", stream ? "text/event-stream" : "application/json")
-                .POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body), StandardCharsets.UTF_8));
+                .POST(HttpRequest.BodyPublishers.ofString(jsonBody, StandardCharsets.UTF_8));
         if (apiKey != null && !apiKey.isBlank()) {
             builder.header("x-goog-api-key", apiKey.strip());
         }
         return builder.build();
+    }
+
+    /** 确定性序列化请求体 JSON：按键排序防止 Map 迭代序漂移击穿 Gemini 隐式前缀缓存。 */
+    public String encodeRequestJson(WireRequest request) {
+        return mapper.writeValueAsString(CanonicalJson.ordered(encodeBody(request)));
     }
 
     @Override
@@ -122,24 +129,33 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
         return raw;
     }
 
-    private Map<String, Object> encodeBody(WireRequest request) {
+    public Map<String, Object> encodeBody(WireRequest request) {
         Map<String, Object> payload = new LinkedHashMap<>();
         List<Map<String, Object>> contents = new ArrayList<>();
         StringBuilder system = new StringBuilder();
         Map<String, String> toolNamesByCallId = new HashMap<>();
         List<Map<String, Object>> pendingToolResponses = new ArrayList<>();
+        boolean inLeadingSystem = true;
 
         for (WireRequest.WireMessage msg : request.messages()) {
             String role = msg.role() == null ? "user" : msg.role();
             if ("system".equals(role)) {
                 if (msg.content() != null && !msg.content().isBlank()) {
-                    if (!system.isEmpty()) {
-                        system.append("\n\n");
+                    // 仅头部 system 进顶层 systemInstruction；运行中途遗留的 system 降级为尾部 user part，
+                    // 防止任何动态引导改写顶层 systemInstruction 导致 Gemini 隐式前缀缓存全量失效。
+                    if (inLeadingSystem) {
+                        if (!system.isEmpty()) {
+                            system.append("\n\n");
+                        }
+                        system.append(msg.content());
+                    } else {
+                        flushPendingToolResponses(contents, pendingToolResponses);
+                        appendContent(contents, "user", List.of(Map.of("text", msg.content())));
                     }
-                    system.append(msg.content());
                 }
                 continue;
             }
+            inLeadingSystem = false;
             if ("tool".equals(role)) {
                 String name = toolNamesByCallId.getOrDefault(msg.toolCallId(),
                     msg.toolCallId() == null || msg.toolCallId().isBlank() ? "tool" : msg.toolCallId());
@@ -149,10 +165,7 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
                 pendingToolResponses.add(Map.of("functionResponse", fnResp));
                 continue;
             }
-            if (!pendingToolResponses.isEmpty()) {
-                contents.add(Map.of("role", "user", "parts", List.copyOf(pendingToolResponses)));
-                pendingToolResponses.clear();
-            }
+            flushPendingToolResponses(contents, pendingToolResponses);
             if ("assistant".equals(role)) {
                 List<Map<String, Object>> parts = new ArrayList<>();
                 if (msg.content() != null && !msg.content().isEmpty()) {
@@ -175,7 +188,7 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
                     }
                 }
                 if (!parts.isEmpty()) {
-                    contents.add(Map.of("role", "model", "parts", parts));
+                    appendContent(contents, "model", parts);
                 }
             } else {
                 List<Map<String, Object>> parts = new ArrayList<>();
@@ -189,12 +202,10 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
                         parts.add(Map.of("inlineData", Map.of("mimeType", mime, "data", att.base64Data())));
                     }
                 }
-                contents.add(Map.of("role", "user", "parts", parts));
+                appendContent(contents, "user", parts);
             }
         }
-        if (!pendingToolResponses.isEmpty()) {
-            contents.add(Map.of("role", "user", "parts", List.copyOf(pendingToolResponses)));
-        }
+        flushPendingToolResponses(contents, pendingToolResponses);
         if (!system.isEmpty()) {
             payload.put("systemInstruction", Map.of("parts", List.of(Map.of("text", system.toString()))));
         }
@@ -211,8 +222,43 @@ public final class GeminiGenerateContentAdapter implements WireAdapter {
                         t.parameters() == null ? Map.of("type", "object", "properties", Map.of()) : t.parameters())))
                 .toList();
             payload.put("tools", List.of(Map.of("functionDeclarations", decls)));
+            if (Boolean.TRUE.equals(request.attributes().get("toolsDisabled"))) {
+                payload.put("toolConfig", Map.of("functionCallingConfig", Map.of("mode", "NONE")));
+            }
         }
         return payload;
+    }
+
+    private static void flushPendingToolResponses(List<Map<String, Object>> contents,
+        List<Map<String, Object>> pendingToolResponses) {
+        if (pendingToolResponses.isEmpty()) {
+            return;
+        }
+        appendContent(contents, "user", List.copyOf(pendingToolResponses));
+        pendingToolResponses.clear();
+    }
+
+    /** 合并连续同角色内容块，严格遵守 Gemini user/model 交替协议同时保持已有 parts 前缀字节不变。 */
+    @SuppressWarnings("unchecked")
+    private static void appendContent(List<Map<String, Object>> contents, String role,
+        List<Map<String, Object>> parts) {
+        if (parts.isEmpty()) {
+            return;
+        }
+        if (!contents.isEmpty() && role.equals(contents.getLast().get("role"))) {
+            Map<String, Object> previous = contents.removeLast();
+            List<Map<String, Object>> merged = new ArrayList<>((List<Map<String, Object>>)previous.get("parts"));
+            merged.addAll(parts);
+            Map<String, Object> entry = new LinkedHashMap<>();
+            entry.put("role", role);
+            entry.put("parts", merged);
+            contents.add(entry);
+            return;
+        }
+        Map<String, Object> entry = new LinkedHashMap<>();
+        entry.put("role", role);
+        entry.put("parts", new ArrayList<>(parts));
+        contents.add(entry);
     }
 
     private static Map<String, Object> buildGenerationConfig(WireRequest request) {

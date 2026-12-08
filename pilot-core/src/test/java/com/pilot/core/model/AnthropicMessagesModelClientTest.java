@@ -160,7 +160,8 @@ class AnthropicMessagesModelClientTest {
         assertTrue(tools.get(2).path("cache_control").isMissingNode(), "服务端 native tool 不打缓存断点");
 
         JsonNode messages = root.path("messages");
-        assertTrue(messages.get(0).path("content").isTextual());
+        assertTrue(messages.get(0).path("content").isArray());
+        assertEquals("读 pom", messages.get(0).path("content").get(0).path("text").asString());
         JsonNode lastResult = messages.get(2).path("content").get(0);
         assertEquals("tool_result", lastResult.path("type").asString());
         assertEquals("ephemeral", lastResult.path("cache_control").path("type").asString());
@@ -433,7 +434,7 @@ class AnthropicMessagesModelClientTest {
         JsonNode msgs = root.path("messages");
         assertEquals("ephemeral", msgs.get(1).path("content").get(0).path("cache_control").path("type").asString(),
             "压缩断点必须落在主对话最后一条历史消息上，而不是末尾一次性压缩指令");
-        assertEquals("一次性压缩整理指令", msgs.get(2).path("content").asString());
+        assertEquals("一次性压缩整理指令", msgs.get(2).path("content").get(0).path("text").asString());
 
         AnthropicMessagesModelClient withNative = new AnthropicMessagesModelClient(HttpClient.newHttpClient(), mapper,
             URI.create("https://api.anthropic.com/v1/messages"), "key", "claude-sonnet-4-6", Duration.ofSeconds(10),

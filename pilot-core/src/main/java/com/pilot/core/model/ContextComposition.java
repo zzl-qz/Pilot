@@ -62,10 +62,11 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
                 }
                 add(totals, remaining.stripLeading().startsWith("[Runtime") ? "runtime" : "system", remaining);
             } else {
-                String category = remaining.startsWith("[上下文交接摘要") ? "summary"
-                    : remaining.startsWith("[已激活技能") || remaining.startsWith("（用户为本任务指定了技能 ")
-                        || ToolNames.USE_SKILL.equals(calledTools.get(message.toolCallId())) ? "skills"
-                            : "conversation";
+                String category = message.isEphemeralRuntimeContext() ? "runtime"
+                    : remaining.startsWith("[上下文交接摘要") ? "summary"
+                        : remaining.startsWith("[已激活技能") || remaining.startsWith("（用户为本任务指定了技能 ")
+                            || ToolNames.USE_SKILL.equals(calledTools.get(message.toolCallId())) ? "skills"
+                                : "conversation";
                 add(totals, category, remaining);
             }
             if (i > lastRealUser) {

@@ -84,10 +84,11 @@ public final class PromptLibrary {
     private static final List<SystemSection> SYSTEM_SECTIONS = List.of(new SystemSection("system/base", 0),
         new SystemSection("system/workflow", 100), new SystemSection("system/operations", 120),
         new SystemSection("system/deliverables", 150, Set.of("publish_artifact")),
-        new SystemSection("system/tools", 200), new SystemSection("system/skills", 250, Set.of(ToolNames.USE_SKILL)),
+        new SystemSection("system/tools", 200),
         new SystemSection("system/tools-spawn", 300, Set.of(ToolNames.SPAWN_AGENT)),
         new SystemSection("system/browser", 350, Set.of(ToolNames.BROWSER)),
-        new SystemSection("system/orchestration", 400), new SystemSection("system/output", 9000));
+        new SystemSection("system/orchestration", 400), new SystemSection("system/output", 9000),
+        new SystemSection("system/skills", 9100, Set.of(ToolNames.USE_SKILL)));
 
     /** frontmatter 解析结果：声明的依赖工具 + 去掉声明头之后的正文。 */
     private record Parsed(Set<String> requires, String body) {

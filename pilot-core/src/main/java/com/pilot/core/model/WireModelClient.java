@@ -13,6 +13,7 @@ import java.util.function.Consumer;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
+import com.pilot.core.model.diagnostics.ModelRequestScope;
 import com.pilot.kit.provider.GeminiGenerateContentAdapter;
 import com.pilot.kit.provider.SseReader;
 import com.pilot.kit.provider.WireAdapter;
@@ -138,13 +139,17 @@ public final class WireModelClient implements ModelClient {
         }
     }
 
-    private WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
-        List<WireRequest.WireMessage> wireMessages =
-            messages == null ? List.of() : messages.stream().map(this::toWireMessage).toList();
+    WireRequest toWireRequest(List<Message> messages, List<ToolDefinition> tools) {
+        List<Message> guarded =
+            messages == null || messages.isEmpty() ? List.of() : RequestBudget.enforce(messages, tools, capacity());
+        List<WireRequest.WireMessage> wireMessages = guarded.stream().map(this::toWireMessage).toList();
         List<WireRequest.WireTool> wireTools = tools == null ? List.of()
             : tools.stream().map(t -> new WireRequest.WireTool(t.name(), t.description(), t.parameters())).toList();
         Map<String, Object> attrs = new LinkedHashMap<>();
         attrs.put("maxOutputTokens", capacity().outputTokens());
+        if (ModelRequestScope.current().toolsDisabled()) {
+            attrs.put("toolsDisabled", true);
+        }
         if (thinkingParametersDisabled) {
             attrs.put("thinkingMode", "off");
         } else {

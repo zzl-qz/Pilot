@@ -70,6 +70,7 @@ import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
+import com.pilot.core.tool.ToolResult;
 import com.pilot.core.tool.agent.UpdatePlanTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
 import com.pilot.core.tool.file.ReadFileTool;
@@ -898,15 +899,18 @@ class AgentRunServiceTest {
     void installsAndLoadsSkillInOneAgentRunFromAnInitiallyEmptyCatalog() throws Exception {
         AtomicInteger calls = new AtomicInteger();
         ModelClient model = (messages, tools) -> {
-            assertTrue(tools.stream().anyMatch(tool -> tool.name().equals("install_skill")));
             assertTrue(tools.stream().anyMatch(tool -> tool.name().equals("use_skill")));
             int step = calls.getAndIncrement();
             if (step == 0) {
+                assertFalse(tools.stream().anyMatch(tool -> tool.name().equals("install_skill")),
+                    "install_skill 首轮应延迟加载，不占首轮工具底噪");
                 return new ModelResponse(null,
                     List.of(new ToolCall("install", "install_skill",
                         Map.of("action", "install", "source", "https://github.com/team/repo/tree/main/skills/demo"))),
                     null);
             }
+            assertTrue(tools.stream().anyMatch(tool -> tool.name().equals("install_skill")),
+                "直接点名调用 install_skill 后应自动激活并出现在后续轮次 schema");
             if (step == 1) {
                 assertTrue(messages.stream().anyMatch(
                     message -> message.content() != null && message.content().contains("\"available\":true")));
@@ -1323,9 +1327,14 @@ class AgentRunServiceTest {
 
         Fixture(ModelClient model, int maxSteps, boolean goals, int runThreads, PermissionMode mode,
             Integer directMaxRequests, String repositoryBrief, boolean builtinSkills) {
-            AgentProperties properties =
-                new AgentProperties(workspace.toString(), mode, maxSteps, 3, 5, 300, runThreads, 60_000, false, goals,
-                    directMaxRequests, null, null, null, null, null, null, null, null, repositoryBrief);
+            this(model, maxSteps, goals, runThreads, mode, directMaxRequests, repositoryBrief, builtinSkills, false);
+        }
+
+        Fixture(ModelClient model, int maxSteps, boolean goals, int runThreads, PermissionMode mode,
+            Integer directMaxRequests, String repositoryBrief, boolean builtinSkills, boolean completionChecks) {
+            AgentProperties properties = new AgentProperties(workspace.toString(), mode, maxSteps, 3, 5, 300,
+                runThreads, 60_000, completionChecks, goals, directMaxRequests, null, null, null, null, null, null,
+                null, null, repositoryBrief);
             JsonMapper mapper = JsonMapper.builder().build();
             PilotDataDir dataDir = new PilotDataDir(dataRoot.toString());
             commandTasks = new com.pilot.core.tool.command.CommandTaskManager(dataDir.file("commands"), mapper);
@@ -1439,9 +1448,8 @@ class AgentRunServiceTest {
 
     /** 用户输入序列：过滤会话首条自动注入的仓库快照（以「## 仓库现状」开头的 user 消息）。 */
     private static List<String> userInputs(List<Message> messages) {
-        return messages.stream().filter(message -> "user".equals(message.role())).map(Message::content)
-            .filter(content -> !content.startsWith("## 仓库现状"))
-            .filter(content -> !content.contains("[Runtime task context]")).toList();
+        return messages.stream().filter(Message::isRealUserTurn).map(Message::content)
+            .filter(content -> !content.startsWith("## 仓库现状")).toList();
     }
 
     private static ModelResponse readFile() {
@@ -1476,16 +1484,18 @@ class AgentRunServiceTest {
                 runAndWait(runService, fixture, doneStatuses, task2);
 
                 assertTrue(
-                    seenRequests.get(1).stream()
-                        .anyMatch(m -> "system".equals(m.role()) && m.content().contains("AlphaCheckoutService.java")),
+                    seenRequests.get(1).stream().anyMatch(
+                        m -> m.isEphemeralRuntimeContext() && m.content().contains("AlphaCheckoutService.java")),
                     "同会话第 2 条任务首步应获得预定位");
+                assertEquals(1, seenRequests.get(1).stream().filter(m -> "system".equals(m.role())).count(),
+                    "预定位必须作为尾部瞬态 user 上下文注入，不得追加 system 破坏前缀缓存");
                 assertTrue(
-                    seenRequests.get(2).stream()
-                        .anyMatch(m -> "system".equals(m.role()) && m.content().contains("AlphaCheckoutService.java")),
+                    seenRequests.get(2).stream().anyMatch(
+                        m -> m.isEphemeralRuntimeContext() && m.content().contains("AlphaCheckoutService.java")),
                     "首轮调 update_plan 后第 2 步仍应能看到初始候选");
                 assertTrue(
                     seenRequests.get(3).stream()
-                        .anyMatch(m -> "system".equals(m.role()) && m.content().contains("BetaLedgerEngine.java")),
+                        .anyMatch(m -> m.isEphemeralRuntimeContext() && m.content().contains("BetaLedgerEngine.java")),
                     "计划推进到高置信新步骤应刷新阶段锚点");
                 List<Message> saved = fixture.conversations.load(fixture.sessionId);
                 assertFalse(saved.stream().anyMatch(m -> m.content().contains("<candidate-targets")));
@@ -1767,6 +1777,185 @@ class AgentRunServiceTest {
             assertEquals(1, capturedRequests.size());
             assertEquals(2, capturedRequests.getFirst().size(), "冷会话或未命中缓存时安全走 2 条短摘录");
             assertTrue(capturedTools.getFirst().isEmpty());
+        }
+    }
+
+    @Test
+    void firstTurnExposesLeanCoreToolSurfaceAndActivatesDeferredToolsOnDirectCall() throws Exception {
+        List<List<String>> seenToolNames = new CopyOnWriteArrayList<>();
+        AtomicInteger calls = new AtomicInteger();
+        ModelClient model = (messages, tools) -> {
+            seenToolNames.add(tools.stream().map(ToolDefinition::name).toList());
+            if (calls.getAndIncrement() == 0) {
+                return new ModelResponse("", List.of(new ToolCall("c1", "command_tasks", Map.of())));
+            }
+            return done();
+        };
+        try (Fixture fixture = new Fixture(model, 8, false, 1, PermissionMode.AUTO)) {
+            fixture.start();
+            fixture.awaitFinished("COMPLETED");
+            assertEquals(2, seenToolNames.size());
+            List<String> firstTurn = seenToolNames.get(0);
+            assertFalse(firstTurn.contains("command_tasks"), "低频工具 command_tasks 首轮应延迟加载");
+            assertFalse(firstTurn.contains("delete_file"), "delete_file 首轮应延迟加载");
+            assertFalse(firstTurn.contains("command_status"), "command_status 首轮应延迟加载");
+            List<String> secondTurn = seenToolNames.get(1);
+            assertEquals(firstTurn, secondTurn.subList(0, firstTurn.size()), "直调延迟工具激活后，原有核心工具前缀顺序必须保持完全不变");
+            assertEquals("command_tasks", secondTurn.getLast(), "直调 command_tasks 后应追加到工具定义末尾");
+        }
+    }
+
+    @Test
+    void completionChecksRetainsQueueOnTaskIncompleteAndDrainsOnVerifiedCompletion() throws Exception {
+        // 场景 1：completionChecks=true，改了代码却始终未验证导致 TASK_INCOMPLETE，排队消息绝不可抢跑
+        AtomicInteger incompleteCalls = new AtomicInteger();
+        CountDownLatch inFirstRun = new CountDownLatch(1);
+        CountDownLatch releaseFirstRun = new CountDownLatch(1);
+        ModelClient unverifiedModel = (messages, tools) -> {
+            int turn = incompleteCalls.getAndIncrement();
+            if (turn == 0) {
+                inFirstRun.countDown();
+                try {
+                    releaseFirstRun.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java"))));
+            }
+            return new ModelResponse("已完成修改。", List.of());
+        };
+        try (
+            Fixture fixture = new Fixture(unverifiedModel, 8, false, 1, PermissionMode.AUTO, null, null, false, true)) {
+            fixture.sessionExtras = List.of(new Tool() {
+                @Override
+                public String name() {
+                    return "edit_file";
+                }
+
+                @Override
+                public String description() {
+                    return "edit";
+                }
+
+                @Override
+                public Map<String, Object> parameters() {
+                    return Map.of("type", "object");
+                }
+
+                @Override
+                public boolean readOnly() {
+                    return true;
+                }
+
+                @Override
+                public String execute(Map<String, Object> args) {
+                    return "ok";
+                }
+
+                @Override
+                public ToolResult executeResult(Map<String, Object> args) {
+                    return new ToolResult("ok", List.of("src/A.java"), List.of());
+                }
+            });
+            fixture.start();
+            assertTrue(inFirstRun.await(5, TimeUnit.SECONDS));
+            assertTrue(fixture.service.followup(fixture.sessionId, "排队第二条任务"));
+            releaseFirstRun.countDown();
+            fixture.awaitFinished("TASK_INCOMPLETE");
+            assertEquals(List.of("排队第二条任务"), fixture.queue(), "TASK_INCOMPLETE 不得抢跑消费排队消息");
+            assertEquals("等待验收", fixture.service.queueWaitingReason(fixture.sessionId));
+        }
+
+        // 场景 2：completionChecks=true，代码改动已通过验证（即便计划含未勾选步骤）进入 COMPLETED，应正常出队执行下一条
+        AtomicInteger verifiedCalls = new AtomicInteger();
+        CountDownLatch verifiedInRun = new CountDownLatch(1);
+        CountDownLatch releaseVerified = new CountDownLatch(1);
+        ModelClient verifiedModel = (messages, tools) -> {
+            int turn = verifiedCalls.getAndIncrement();
+            if (turn == 0) {
+                verifiedInRun.countDown();
+                try {
+                    releaseVerified.await(5, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+                return new ModelResponse("", List.of(new ToolCall("e1", "edit_file", Map.of("path", "src/A.java"))));
+            }
+            if (turn == 1) {
+                return new ModelResponse("", List.of(new ToolCall("v1", "verify_cmd", Map.of())));
+            }
+            return new ModelResponse("全部已完成并验证通过。", List.of());
+        };
+        try (Fixture fixture = new Fixture(verifiedModel, 10, false, 1, PermissionMode.AUTO, null, null, false, true)) {
+            fixture.sessionExtras = List.of(new Tool() {
+                @Override
+                public String name() {
+                    return "edit_file";
+                }
+
+                @Override
+                public String description() {
+                    return "edit";
+                }
+
+                @Override
+                public Map<String, Object> parameters() {
+                    return Map.of("type", "object");
+                }
+
+                @Override
+                public boolean readOnly() {
+                    return true;
+                }
+
+                @Override
+                public String execute(Map<String, Object> args) {
+                    return "ok";
+                }
+
+                @Override
+                public ToolResult executeResult(Map<String, Object> args) {
+                    return new ToolResult("ok", List.of("src/A.java"), List.of());
+                }
+            }, new Tool() {
+                @Override
+                public String name() {
+                    return "verify_cmd";
+                }
+
+                @Override
+                public String description() {
+                    return "verify";
+                }
+
+                @Override
+                public Map<String, Object> parameters() {
+                    return Map.of("type", "object");
+                }
+
+                @Override
+                public boolean readOnly() {
+                    return true;
+                }
+
+                @Override
+                public String execute(Map<String, Object> args) {
+                    return "ok";
+                }
+
+                @Override
+                public ToolResult executeResult(Map<String, Object> args) {
+                    return new ToolResult("ok", List.of(), List.of("mvnw test → exit 0"));
+                }
+            });
+            fixture.plans.save(fixture.sessionId,
+                List.of(new PlanItem("改 A.java", PlanItem.COMPLETED), new PlanItem("收尾同步", PlanItem.IN_PROGRESS)));
+            fixture.start();
+            assertTrue(verifiedInRun.await(5, TimeUnit.SECONDS));
+            assertTrue(fixture.service.followup(fixture.sessionId, "排队第二条任务"));
+            releaseVerified.countDown();
+            fixture.awaitFinished("COMPLETED", "COMPLETED");
+            assertTrue(fixture.queue().isEmpty(), "已验证交付进入 COMPLETED 后应自动消费排队消息");
         }
     }
 }

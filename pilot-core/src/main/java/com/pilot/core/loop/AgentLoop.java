@@ -183,8 +183,8 @@ public final class AgentLoop {
     private static final long NANOS_PER_MS = 1_000_000L;
     /** 阶段尾部候选提示默认存活的模型请求次数；进入探索或首次编辑后立即清退以保持前缀 append_only。 */
     static final int DEFAULT_PHASE_HINT_TURNS = 2;
-    private static final Set<String> PHASE_HINT_EXPLORE_TOOLS =
-        Set.of(ToolNames.READ_FILE, ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline");
+    private static final Set<String> PHASE_HINT_EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
+        ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline");
     private static final String REPEAT_GUIDANCE = "上一次回复陷入逐行重复（同一行连续出现多次），已中止。" + "请重新组织答案：不要重复相同句子或列表项，直接推进未完成的部分。";
     private static final String MALFORMED_TOOL_GUIDANCE =
         "上一次响应的工具调用参数不是合法 JSON，本次调用未执行。请重新输出严格合法的 JSON 对象参数（注意转义双引号与换行），或将较大补丁拆小后分次提交。";
@@ -832,10 +832,11 @@ public final class AgentLoop {
             executionPolicy != null && executionPolicy.independentCompletionReview(context.changedFiles()),
             qualityChanges(context.changedFiles()), qualityWorkspace, independentCodeReviewer, content);
         if (nudge != null && !nudge.halt() && shouldSkipNudgeUnderPressure(context)) {
-            content = content + "\n\n上下文接近上限，已跳过非阻断收尾催办。";
-            messages.set(messages.size() - 1, Message.assistant(content, List.of(), reasoning));
-            events.accept(new RunContinued(1, 1, "上下文接近上限，已跳过非阻断收尾催办"));
-            nudge = null;
+            nudge = completionGate.evaluateUnderPressure(context.changedFiles(), context.checks(), qualityWorkspace,
+                independentCodeReviewer);
+            if (nudge == null) {
+                events.accept(new RunContinued(1, 1, "上下文接近上限，已跳过非阻断收尾催办"));
+            }
         }
         if (nudge != null) {
             return finisher(context).nudge(nudge, content, reasoning, planSummary.plan(), context);
@@ -878,11 +879,13 @@ public final class AgentLoop {
                 return null;
             }
         }
-        return finisher(context).finish(content, reasoning, summary, planSummary, context);
+        return finisher(context).finish(content, reasoning, summary, planSummary, context,
+            completionGate.isReadOnlySession(),
+            completionGate.isVerifiedDelivery(context.changedFiles(), context.checks()));
     }
 
     private RunFinisher finisher(LoopContext context) {
-        return new RunFinisher(lintGate::releaseNote, lintGate::stopsOnFailure, config::completionChecks,
+        return new RunFinisher(lintGate::releaseSummary, lintGate::stopsOnFailure, config::completionChecks,
             this::emitFinalTextBlock, AgentLoop::conversation, this::rejectDraftForContinuation,
             messages -> safeCheckpoint(context.checkpoint(), messages));
     }
@@ -1355,8 +1358,8 @@ public final class AgentLoop {
             && message.content().contains("[Runtime task context]");
     }
 
+    /** 构造单次请求的只读消息快照：不修改底层历史列表，确保临时上下文仅作用于本次调用。 */
     private List<Message> requestMessages(List<Message> messages, String guidance) {
-        refreshTaskContext(messages);
         List<String> touched;
         synchronized (touchedPaths) {
             touched = List.copyOf(touchedPaths);
@@ -1518,8 +1521,6 @@ public final class AgentLoop {
                 connectionFailures = 0;
                 runtimeGuidance.clear();
                 consumePhaseHintTurn();
-                // client 已拿到请求快照；立即还原基础 system，避免当前内存历史也携带一次性提示。
-                refreshTaskContext(messages);
                 return new ModelTurn(response, null);
             } catch (ExecutionPolicy.Stop stop) {
                 usage.abort();
@@ -1553,9 +1554,10 @@ public final class AgentLoop {
             runtimeGuidance.add(planReminder);
         }
         state.retainedGuidance = RuntimeGuidance.merge(state.retainedGuidance, runtimeGuidance.render(policyGuidance));
-        // 阶段性纠偏属于运行时上下文，只进入当前请求的 system 消息；下一次请求会
-        // 重新构造 system，checkpoint/conversation 也从不保存它。
+        // 阶段性纠偏与临时运行上下文只通过 RuntimePromptAssembler 追加到单次请求的尾部 user 提醒中，
+        // 绝不修改顶层 system，checkpoint/conversation 也从不保存它们。
         RequestBudget.closeDanglingToolCalls(messages);
+        refreshTaskContext(messages);
         List<Message> request = requestMessages(messages, state.retainedGuidance);
         RequestBudget.Assessment admission = assessBudget(request);
         if (!admission.fits()) {

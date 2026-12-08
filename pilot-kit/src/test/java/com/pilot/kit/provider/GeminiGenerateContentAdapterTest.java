@@ -1,0 +1,117 @@
+package com.pilot.kit.provider;
+
+import static org.junit.jupiter.api.Assertions.assertArrayEquals;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+class GeminiGenerateContentAdapterTest {
+    private final JsonMapper mapper = JsonMapper.builder().build();
+    private final GeminiGenerateContentAdapter adapter =
+        new GeminiGenerateContentAdapter(mapper, URI.create("https://generativelanguage.googleapis.com/v1beta"), "k");
+
+    @Test
+    void keepsSystemInstructionImmutableAndMergesConsecutiveUserTurns() {
+        List<WireRequest.WireTool> tools = List.of(new WireRequest.WireTool("read_file", "读取文件",
+            Map.of("type", "object", "properties", Map.of("path", Map.of("type", "string")))));
+        WireRequest turn1 = new WireRequest("gemini-2.5-pro",
+            List.of(new WireRequest.WireMessage("system", "主系统指令", List.of(), null, "", List.of()),
+                new WireRequest.WireMessage("user", "请检查配置", List.of(), null, "", List.of()),
+                new WireRequest.WireMessage("user",
+                    "<system-reminder>\n[Runtime ephemeral context]\n阶段提示 A\n</system-reminder>", List.of(), null, "",
+                    List.of())),
+            tools, Duration.ofSeconds(10), Duration.ofSeconds(10), Map.of("maxOutputTokens", 4096));
+
+        WireRequest turn2 = new WireRequest("gemini-2.5-pro",
+            List.of(new WireRequest.WireMessage("system", "主系统指令", List.of(), null, "", List.of()),
+                new WireRequest.WireMessage("user", "请检查配置", List.of(), null, "", List.of()),
+                new WireRequest.WireMessage("assistant", "",
+                    List.of(new WireRequest.WireToolCall("c1", "read_file", Map.of("path", "app.yml"), "")), null, "",
+                    List.of()),
+                new WireRequest.WireMessage("tool", "port: 8080", List.of(), "c1", "", List.of()),
+                new WireRequest.WireMessage("system", "遗留中间 system 不得污染顶层", List.of(), null, "", List.of()),
+                new WireRequest.WireMessage("user",
+                    "<system-reminder>\n[Runtime ephemeral context]\n阶段提示 B\n</system-reminder>", List.of(), null, "",
+                    List.of())),
+            tools, Duration.ofSeconds(10), Duration.ofSeconds(10), Map.of("maxOutputTokens", 4096));
+
+        JsonNode body1 = mapper.readTree(adapter.encodeRequestJson(turn1));
+        JsonNode body2 = mapper.readTree(adapter.encodeRequestJson(turn2));
+
+        assertEquals("主系统指令", body1.path("systemInstruction").path("parts").get(0).path("text").asString());
+        assertArrayEquals(body1.path("systemInstruction").toString().getBytes(StandardCharsets.UTF_8),
+            body2.path("systemInstruction").toString().getBytes(StandardCharsets.UTF_8),
+            "运行中途任何临时上下文或遗留 system 均不得改写顶层 systemInstruction");
+
+        assertAlternates(body1.path("contents"));
+        assertAlternates(body2.path("contents"));
+        // turn1 的 user 首条被合并为 2 个 parts，前 1 个 part 与 turn2 的首条唯一 part 字节完全一致
+        assertArrayEquals(
+            body1.path("contents").get(0).path("parts").get(0).toString().getBytes(StandardCharsets.UTF_8),
+            body2.path("contents").get(0).path("parts").get(0).toString().getBytes(StandardCharsets.UTF_8));
+        // turn2 尾部 tool response 与后续瞬态 user 合并为同一条 user，且 functionResponse 在前
+        JsonNode lastTurn2 = body2.path("contents").get(body2.path("contents").size() - 1);
+        assertEquals("user", lastTurn2.path("role").asString());
+        assertTrue(lastTurn2.path("parts").get(0).has("functionResponse"));
+        assertEquals(3, lastTurn2.path("parts").size());
+    }
+
+    @Test
+    void serializesDeterministicallyRegardlessOfMapInsertionOrderAndSupportsToolsDisabled() {
+        Map<String, Object> schemaA = new LinkedHashMap<>();
+        schemaA.put("type", "object");
+        Map<String, Object> propsA = new LinkedHashMap<>();
+        propsA.put("zeta", Map.of("type", "string"));
+        propsA.put("alpha", Map.of("type", "integer"));
+        schemaA.put("properties", propsA);
+
+        Map<String, Object> schemaB = new HashMap<>();
+        Map<String, Object> propsB = new LinkedHashMap<>();
+        propsB.put("alpha", Map.of("type", "integer"));
+        propsB.put("zeta", Map.of("type", "string"));
+        schemaB.put("properties", propsB);
+        schemaB.put("type", "object");
+
+        WireRequest reqA = new WireRequest("gemini-2.5-pro",
+            List.of(new WireRequest.WireMessage("system", "sys", List.of(), null, "", List.of()),
+                new WireRequest.WireMessage("user", "hi", List.of(), null, "", List.of())),
+            List.of(new WireRequest.WireTool("tool_a", "desc", schemaA)), Duration.ofSeconds(10),
+            Duration.ofSeconds(10), Map.of("maxOutputTokens", 1024, "toolsDisabled", true));
+        WireRequest reqB = new WireRequest("gemini-2.5-pro",
+            List.of(new WireRequest.WireMessage("system", "sys", List.of(), null, "", List.of()),
+                new WireRequest.WireMessage("user", "hi", List.of(), null, "", List.of())),
+            List.of(new WireRequest.WireTool("tool_a", "desc", schemaB)), Duration.ofSeconds(10),
+            Duration.ofSeconds(10), Map.of("toolsDisabled", true, "maxOutputTokens", 1024));
+
+        String jsonA = adapter.encodeRequestJson(reqA);
+        String jsonB = adapter.encodeRequestJson(reqB);
+        assertArrayEquals(jsonA.getBytes(StandardCharsets.UTF_8), jsonB.getBytes(StandardCharsets.UTF_8),
+            "不同键插入顺序必须产出逐字节一致的 JSON");
+        JsonNode parsed = mapper.readTree(jsonA);
+        assertEquals("NONE", parsed.path("toolConfig").path("functionCallingConfig").path("mode").asString());
+        assertEquals(1, parsed.path("tools").size(), "toolsDisabled=true 时必须保留 tools 定义维持前缀缓存");
+    }
+
+    private static void assertAlternates(JsonNode contents) {
+        assertTrue(contents.isArray() && !contents.isEmpty());
+        String prev = "";
+        for (JsonNode item : contents) {
+            String role = item.path("role").asString();
+            assertTrue("user".equals(role) || "model".equals(role), "非法角色：" + role);
+            assertTrue(!role.equals(prev), "Gemini contents 出现连续同角色：" + contents);
+            prev = role;
+        }
+    }
+}

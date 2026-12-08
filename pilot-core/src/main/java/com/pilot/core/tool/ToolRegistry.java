@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -28,13 +29,23 @@ import com.pilot.kit.util.Checks;
  */
 public final class ToolRegistry {
     /**
-     * 低频工具不进每次请求的 schema。模型需要时调用 enable_tools，或直接点名，执行层会当场打开。
-     * 名字放在这里，复制到新注册表后仍然生效。
-     * install_skill 和 propose_skill 不放进来：目录为空时模型只能靠它们在同一轮里安装并加载。
+     * 低频与按需工具不进首轮请求的 schema，收敛主会话首轮核心工具面到 ~12-15 个高信噪比原语。
+     * 模型需要时可调用 enable_tools，或直接点名调用，执行层通过 {@link #enableIfDeferred} 当场激活并照常执行。
+     * 名字放在这里作为静态单一真源，复制到新注册表后仍然生效。
      */
-    private static final Set<String> DEFERRED =
-        Set.of(ToolNames.OFFICE, "browser", "browser_agent", ToolNames.PREPARE_RUNTIME, "local_resources",
-            "publish_artifact", "mcp_tools", "mcp_call", "remember", "read_memory", "lsp");
+    private static final Set<String> DEFERRED = Set.of(ToolNames.OFFICE, ToolNames.BROWSER, ToolNames.BROWSER_AGENT,
+        ToolNames.PREPARE_RUNTIME, "local_resources", "publish_artifact", "mcp_tools", "mcp_call", "remember",
+        "read_memory", "lsp", ToolNames.COMMAND_STATUS, "command_tasks", ToolNames.COMMAND_LOGS,
+        ToolNames.COMMAND_INPUT, ToolNames.STOP_COMMAND, "propose_skill", "install_skill", ToolNames.SEND_AGENT_MESSAGE,
+        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
+        "read_task_history", "workspace_overview", "process_list", ToolNames.READ_TOOL_OUTPUT, "read_attachment");
+
+    /**
+     * 主会话首轮延迟、但受 {@code AgentScope} 显式白名单约束的子代理与 review 模式仍可直接使用的低频工作区/搜索工具。
+     * 由主会话装配层通过 {@link #registerDeferred(Tool)} 登记，避免影响无 {@code enable_tools} 的窄白名单子代理。
+     */
+    public static final Set<String> SESSION_DEFERRED =
+        Set.of("git_status", "git_diff", "git_log", ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.WEB_SEARCH);
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     /**
@@ -163,7 +174,7 @@ public final class ToolRegistry {
 
     /** 按关键词搜索已注册的延迟工具（留空返回全部延迟工具）。 */
     public List<Tool> searchDeferred(String query) {
-        String needle = query == null ? "" : query.strip().toLowerCase();
+        String needle = query == null ? "" : query.strip().toLowerCase(Locale.ROOT);
         List<Tool> allDeferred = tools().stream().filter(tool -> deferredNames.contains(tool.name())).toList();
         if (needle.isEmpty() || "*".equals(needle)) {
             return allDeferred;
@@ -171,7 +182,7 @@ public final class ToolRegistry {
         String[] terms = needle.split("[\\s,，、/]+");
         ArrayList<Tool> matched = new ArrayList<>();
         for (Tool tool : allDeferred) {
-            String hay = (tool.name() + " " + Objects.toString(tool.description(), "")).toLowerCase();
+            String hay = (tool.name() + " " + Objects.toString(tool.description(), "")).toLowerCase(Locale.ROOT);
             boolean hit = hay.contains(needle);
             if (!hit) {
                 for (String term : terms) {

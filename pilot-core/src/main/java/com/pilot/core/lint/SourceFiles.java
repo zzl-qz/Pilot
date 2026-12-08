@@ -22,7 +22,7 @@ public final class SourceFiles {
     }
 
     public static boolean isProductionSource(String path) {
-        if (path == null || path.isBlank()) {
+        if (path == null || path.isBlank() || FileNames.scratchToken(path) != null) {
             return false;
         }
         String norm = path.replace('\\', '/');

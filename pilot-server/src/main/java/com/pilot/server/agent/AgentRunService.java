@@ -799,7 +799,8 @@ public class AgentRunService implements RunStarter {
         boolean resultCaptured = false;
         try {
             BudgetProgress before = BudgetProgress.from(plans.load(sessionId), taskControls.load(sessionId));
-            PreparedRunContext runContext = prepareExecutionContext(sessionId, runId, input, handle, continuation);
+            PreparedRunContext runContext = prepareExecutionContext(sessionId, runId, input,
+                attachments != null && !attachments.isEmpty(), handle, continuation);
             ExecutionRunContext execution =
                 configureExecutionContext(sessionId, runId, runContext, handle.cancelled::get);
             status = execute(sessionId, runId, input, attachments, imagePositions, handle, continuation, execution);
@@ -853,10 +854,7 @@ public class AgentRunService implements RunStarter {
                         .map(lock -> lock.workspaces().stream().map(Path::of).toList()).orElse(List.of());
                     // 释放槽位和启动排队消息必须连在一起，HTTP 新请求不能抢进交接窗口。
                     registry.unregister(runId);
-                    if (!continued
-                        && (TaskControlStatus.COMPLETED.is(status) || RunFailureCode.TASK_INCOMPLETE.is(status))
-                        && !handle.cancelled.get() && (RunFailureCode.TASK_INCOMPLETE.is(status)
-                            || plans.load(sessionId).stream().noneMatch(com.pilot.core.plan.PlanItem::open))) {
+                    if (!continued && TaskControlStatus.COMPLETED.is(status) && !handle.cancelled.get()) {
                         drainQueue(sessionId, queue);
                     }
                 }
@@ -1096,8 +1094,7 @@ public class AgentRunService implements RunStarter {
             return;
         }
         TaskControlService.TaskContract task = taskControls.load(sessionId);
-        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())
-            || plans.load(sessionId).stream().anyMatch(PlanItem::open)) {
+        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())) {
             return;
         }
         try {
@@ -1121,8 +1118,7 @@ public class AgentRunService implements RunStarter {
             return owner.isBlank() ? "等待工作区空闲" : "等待工作区空闲（当前被「" + owner + "」占用）";
         }
         TaskControlService.TaskContract task = taskControls.load(sessionId);
-        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())
-            || plans.load(sessionId).stream().anyMatch(com.pilot.core.plan.PlanItem::open)) {
+        if (task == null || !TaskControlStatus.COMPLETED.is(task.status())) {
             return "等待验收";
         }
         return "";
@@ -1342,8 +1338,8 @@ public class AgentRunService implements RunStarter {
         return true;
     }
 
-    private PreparedRunContext prepareExecutionContext(String sessionId, String runId, String input, RunHandle handle,
-        boolean continuation) {
+    private PreparedRunContext prepareExecutionContext(String sessionId, String runId, String input,
+        boolean hasCurrentAttachments, RunHandle handle, boolean continuation) {
         List<Message> history = conversations.load(sessionId);
         Set<com.pilot.core.model.NativeCapability> nativeCapabilities = modelClient.nativeCapabilities();
         TaskControlService.TaskContract executionTask = taskControls.load(sessionId);
@@ -1366,7 +1362,7 @@ public class AgentRunService implements RunStarter {
             new AgentRunPreparation.PreparationInput(sessionId, runId, input, handle.skill, continuation, history,
                 unattended, executionTask == null ? null : executionTask.originalGoal(),
                 executionTask != null && executionTask.automation() != null && executionTask.automation().fullAccess(),
-                nativeCapabilities, deferredTools.snapshot(sessionId));
+                nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments);
         AgentRunPreparation.PreparedRun prepared = preparation.prepare(preparationInput, planSink, tools -> {
             if (unattended && scheduleService != null && !handle.planMode) {
                 tools.register(scheduleService.getObject().wakeTool(sessionId));
@@ -1758,7 +1754,7 @@ public class AgentRunService implements RunStarter {
                     completed.planTotal(), completed.planTotal(), List.of());
             }
         }
-        // 显式未完成的计划保留为待复核，不能直接把任务置为已完成。
+        // 显式未完成的计划保留为待复核；当完成门已判定只读或已验证交付时，RunCompleted.openSteps() 已清空，这里统一以它为单一真源。
         TaskControlService.TaskContract task = effective.openSteps().isEmpty() ? taskControls.finish(sessionId)
             : taskControls.status(sessionId, TaskControlStatus.AWAITING_REVIEW);
         RunCompleted delivered = effective;
@@ -1816,14 +1812,28 @@ public class AgentRunService implements RunStarter {
                 return;
             }
             List<String> effectiveChecks = checks == null ? List.of() : checks;
+            boolean hasQualifying = effectiveChecks.stream()
+                .anyMatch(check -> com.pilot.core.quality.VerificationCheck.passingKind(check).qualifies());
+            boolean hasFailing = effectiveChecks.stream().anyMatch(com.pilot.core.quality.VerificationCheck::isFailing);
+            // 纯文档/元信息/资源改动且未执行有效构建或测试命令时（即便跑过只读命令），不记为 SKIPPED 误导界面显示「未经校验」。
+            if (!com.pilot.core.quality.VerificationCheck.touchesVerifiableCode(files) && !hasQualifying
+                && !hasFailing) {
+                revokeAcceptanceIfEvidenceStale(sessionId, workspace);
+                if (enforcePolicy) {
+                    enforceVerificationPolicy(sessionId, workspace, files, effectiveChecks);
+                }
+                return;
+            }
             TaskControlService.TaskContract task = taskControls.load(sessionId);
             String phase =
                 task == null || task.execution() == null ? ExecutionPhase.UNVERIFIED.name() : task.execution().phase();
-            // 使用已绑定当前源码版本的账本判断，不能把旧检查或普通 exit 0 重新包装成通过。
-            boolean qualifying = effectiveChecks.stream()
-                .anyMatch(check -> com.pilot.core.quality.VerificationCheck.passingKind(check).qualifies());
-            String status = ExecutionPhase.CHECKS_FAILED.is(phase) ? ValidationEvidence.FAILED
-                : qualifying ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
+            // 使用已绑定当前源码版本的账本判断，不能把旧检查、普通 exit 0 或未通过收尾门禁的残留 exit 0 重新包装成通过。
+            boolean failed = ExecutionPhase.CHECKS_FAILED.is(phase) || ExecutionPhase.VERIFICATION_FAILED.is(phase)
+                || (!enforcePolicy && hasFailing);
+            boolean staleOrIncomplete = ExecutionPhase.CHECKS_STALE.is(phase)
+                || (!enforcePolicy && (ExecutionPhase.UNVERIFIED.is(phase) || ExecutionPhase.BLOCKED.is(phase)));
+            String status = failed ? ValidationEvidence.FAILED
+                : hasQualifying && !staleOrIncomplete ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
             validations
                 .record(new ValidationEvidence("val_" + java.util.UUID.randomUUID(), sessionId, runId, candidate, files,
                     effectiveChecks, status, com.pilot.server.validation.WorkspaceFingerprint.environmentFingerprint(),

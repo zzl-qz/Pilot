@@ -2,11 +2,14 @@ package com.pilot.core.quality;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+
+import com.pilot.core.util.FileNames;
 
 /**
  * Classifies command summaries that can actually verify a code change.
@@ -42,8 +45,42 @@ public final class VerificationCheck {
         Set.of("-v", "--version", "-version", "version", "-h", "--help", "help");
     private static final Set<String> SHELL_WRAPPERS = Set.of("bash", "sh", "zsh");
     private static final Set<String> BUILD_WRAPPER_SCRIPTS = Set.of("mvnw", "gradlew");
+    /** 只改这些后缀的文档不算「改了代码」，不强制跑构建或测试。 */
+    private static final Set<String> DOC_SUFFIXES = Set.of(".md", ".txt", ".rst", ".adoc");
+    /** 图片/字体/锁文件/纯数据等非代码资源，不触发构建或测试门。 */
+    private static final Set<String> ASSET_SUFFIXES =
+        Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf",
+            ".map", ".lock", ".snap", ".csv", ".tsv", ".log", ".example", ".sample");
+    /** 纯仓库元信息文件（非可执行代码），改动不强制跑构建或测试。 */
+    private static final Set<String> META_FILE_NAMES = Set.of(".gitignore", ".gitattributes", ".editorconfig",
+        ".dockerignore", ".npmignore", "license", "license.txt", "notice", "authors", "changelog");
 
     private VerificationCheck() {
+    }
+
+    /** 改动里是否包含需要构建/测试验证的代码文件；纯文档、元信息、非代码资源与临时文件不强制校验。 */
+    public static boolean touchesVerifiableCode(Collection<String> changedFiles) {
+        if (changedFiles == null || changedFiles.isEmpty()) {
+            return false;
+        }
+        return changedFiles.stream().anyMatch(path -> {
+            if (path == null || path.isBlank() || scratchToken(path) != null) {
+                return false;
+            }
+            String normalized = path.strip().replace('\\', '/').toLowerCase(Locale.ROOT);
+            int slash = normalized.lastIndexOf('/');
+            String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
+            if (META_FILE_NAMES.contains(leaf)) {
+                return false;
+            }
+            return DOC_SUFFIXES.stream().noneMatch(normalized::endsWith)
+                && ASSET_SUFFIXES.stream().noneMatch(normalized::endsWith);
+        });
+    }
+
+    /** 命中临时目录段（.tmp、.tmp- 前缀或 .tmp_ 前缀）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
+    public static String scratchToken(String rawPath) {
+        return FileNames.scratchToken(rawPath);
     }
 
     /** Returns the command kind only when the summary has a final successful exit code. */
@@ -56,6 +93,18 @@ public final class VerificationCheck {
             return Kind.OTHER;
         }
         return classifyCommand(matcher.group(1));
+    }
+
+    /** Returns true when the summary records a qualifying verification command that exited non-zero. */
+    public static boolean isFailing(String summary) {
+        if (summary == null || summary.isBlank()) {
+            return false;
+        }
+        Matcher matcher = SUMMARY.matcher(summary.strip());
+        if (!matcher.matches() || "0".equals(matcher.group(2))) {
+            return false;
+        }
+        return classifyCommand(matcher.group(1)).qualifies();
     }
 
     /** Classifies the command portion of a check summary, without considering its exit code. */

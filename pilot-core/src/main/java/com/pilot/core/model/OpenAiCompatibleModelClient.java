@@ -276,25 +276,29 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
 
     private static void markConversationBreakpoint(List<Map<String, Object>> items, List<Message> messages,
         Map<String, Object> marker, boolean compaction) {
-        int tailNonSystem = items.size() - 1;
-        while (tailNonSystem > 0 && "system".equals(messages.get(tailNonSystem).role())) {
-            tailNonSystem--;
+        int tailStable = items.size() - 1;
+        while (tailStable > 0 && isTrailingEphemeral(messages.get(tailStable))) {
+            tailStable--;
         }
         int firstConversation = !messages.isEmpty() && "system".equals(messages.getFirst().role()) ? 1 : 0;
-        if (tailNonSystem < firstConversation) {
+        if (tailStable < firstConversation) {
             return;
         }
-        int preferred = compaction && tailNonSystem > firstConversation ? tailNonSystem - 1 : tailNonSystem;
+        int preferred = compaction && tailStable > firstConversation ? tailStable - 1 : tailStable;
         for (int index = preferred; index >= firstConversation; index--) {
-            if (!"system".equals(messages.get(index).role()) && markMessage(items.get(index), marker, false)) {
+            if (!isTrailingEphemeral(messages.get(index)) && markMessage(items.get(index), marker, false)) {
                 return;
             }
         }
-        for (int index = tailNonSystem; index > preferred; index--) {
-            if (!"system".equals(messages.get(index).role()) && markMessage(items.get(index), marker, false)) {
+        for (int index = tailStable; index > preferred; index--) {
+            if (!isTrailingEphemeral(messages.get(index)) && markMessage(items.get(index), marker, false)) {
                 return;
             }
         }
+    }
+
+    private static boolean isTrailingEphemeral(Message message) {
+        return "system".equals(message.role()) || message.isEphemeralRuntimeContext();
     }
 
     private static boolean requiresEarlierReasoningReplay(int statusCode, String errorBody) {

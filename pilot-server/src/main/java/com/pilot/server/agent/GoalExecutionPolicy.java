@@ -1217,7 +1217,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private static boolean isCodePath(String path) {
-        return path != null && !path.isBlank() && !path.matches("(?i).*\\.(md|txt|rst|adoc)$");
+        return path != null && !path.isBlank()
+            && com.pilot.core.quality.VerificationCheck.touchesVerifiableCode(List.of(path));
     }
 
     private static boolean isProgressEvidence(TaskControlService.Evidence evidence, boolean researchOnly) {

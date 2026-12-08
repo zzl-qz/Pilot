@@ -72,10 +72,11 @@ class BackgroundCommandRunTest {
                             Map.of("mode", "DIRECT", "reason", "启动一个后台服务", "unknowns", List.of(), "criteria",
                                 List.of(Map.of("outcome", "服务已启动", "verification", "托管进程为 RUNNING"))))));
                 }
-                // Runtime guidance is an ephemeral system message and may follow the user message.
                 // The first execution turn is the one that has not observed a tool result yet.
                 if (messages.stream().noneMatch(message -> "tool".equals(message.role()))) {
-                    assertTrue(tools.stream().anyMatch(tool -> tool.name().equals("command_status")));
+                    assertTrue(tools.stream().anyMatch(tool -> tool.name().equals("run_command")));
+                    assertTrue(tools.stream().noneMatch(tool -> tool.name().equals("command_status")),
+                        "command_status 首轮应延迟加载，首轮仅暴露核心原语");
                     return new ModelResponse("启动后台命令", List.of(new ToolCall("background-start", "run_command",
                         Map.of("command", command, "background", true))));
                 }

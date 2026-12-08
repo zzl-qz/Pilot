@@ -88,11 +88,33 @@ public record Message(String role, String content, List<ToolCall> toolCalls, Str
     public static final String MODEL_SWITCH_MARKER = "[模型切换]";
     /** 运行时行为检查点提醒前缀；以 user 角色临时追加但不算新一轮真实用户输入。 */
     public static final String RUNTIME_CHECKPOINT_MARKER = "[运行时检查点]";
+    /** 单次请求尾部的临时运行上下文标记（phaseHint / runtimeGuidance / pathRules）；不入历史、不置缓存断点。 */
+    public static final String EPHEMERAL_CONTEXT_MARKER = "[Runtime ephemeral context]";
     /** 显式激活技能时注入的指引文本前缀；属于技能正文而非用户输入，不能被 ContextPins 整篇钉入 user_requests。 */
     public static final String SKILL_ACTIVATION_PREFIX = "（用户为本任务指定了技能 ";
     /** 显式指定不可用技能时的系统提示前缀。 */
     public static final String SKILL_UNAVAILABLE_PREFIX = "（用户指定了技能 ";
     private static final String RUNTIME_CONTEXT_MARKER = "[Runtime task context]";
+
+    /**
+     * 构造仅作用于当前模型请求的尾部临时上下文（Cache-Safe user 提醒，绝不使用 system 角色破坏前缀缓存）。
+     */
+    public static Message ephemeralRuntime(String text) {
+        String body = text == null ? "" : text.strip();
+        return Message
+            .user(SYSTEM_REMINDER_PREFIX + "\n" + EPHEMERAL_CONTEXT_MARKER + "\n" + body + "\n</system-reminder>");
+    }
+
+    /** 是否为仅作用于当前请求的尾部瞬态运行上下文（不应被写入缓存断点或视为历史变长）。 */
+    public boolean isEphemeralRuntimeContext() {
+        return "user".equals(role) && isEphemeralRuntimeText(content);
+    }
+
+    public static boolean isEphemeralRuntimeText(String text) {
+        String trimmed = text == null ? "" : text.stripLeading();
+        return trimmed.startsWith(RUNTIME_CHECKPOINT_MARKER)
+            || (trimmed.startsWith(SYSTEM_REMINDER_PREFIX) && trimmed.contains(EPHEMERAL_CONTEXT_MARKER));
+    }
 
     /**
      * 工具产出的图片。OpenAI 兼容协议的 tool 消息只能承载文本，所以图片放在本批 tool 结果之后的

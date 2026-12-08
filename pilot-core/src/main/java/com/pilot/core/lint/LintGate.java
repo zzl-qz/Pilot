@@ -16,6 +16,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
 import com.pilot.core.util.FileNames;
+import com.pilot.core.util.Texts;
 
 /**
  * 收尾时的规范检查。开关关掉就什么都不跑。
@@ -42,6 +43,7 @@ public final class LintGate {
     private final FailurePolicy policy;
     private volatile boolean shallowChecks = true;
     private String releaseNote = "";
+    private String releaseSummary = "";
     private int findingRounds;
     private int sameCount;
     private String fingerprint = "";
@@ -101,9 +103,14 @@ public final class LintGate {
         return policy == FailurePolicy.RETRY;
     }
 
-    /** 最近一次没通过的规范检查。通过或没配 lint 时为空。 */
+    /** 最近一次没通过的规范检查原始记录（含模型指令）。通过或没配 lint 时为空。 */
     public String releaseNote() {
         return releaseNote;
+    }
+
+    /** 面向用户的简洁规范检查提示摘要，不含写给模型的内部修正指令。 */
+    public String releaseSummary() {
+        return releaseSummary;
     }
 
     public LintAssessment assess(Path workspace, Collection<String> changedFiles) {
@@ -231,13 +238,32 @@ public final class LintGate {
         if (assessment.kind() == LintAssessment.Kind.CLEAN || assessment.kind() == LintAssessment.Kind.DISABLED
             || assessment.kind() == LintAssessment.Kind.UNCONFIGURED) {
             releaseNote = "";
+            releaseSummary = "";
             return assessment;
         }
         if (assessment.kind() == LintAssessment.Kind.FINDINGS || assessment.kind() == LintAssessment.Kind.FAILED
             || assessment.kind() == LintAssessment.Kind.BLOCKED) {
             releaseNote = assessment.prompt();
+            releaseSummary = summarizeForUser(assessment);
         }
         return assessment;
+    }
+
+    private static String summarizeForUser(LintAssessment assessment) {
+        if (assessment.kind() == LintAssessment.Kind.FAILED) {
+            return assessment.reason().isBlank() ? "仓库规范检查命令未能执行" : assessment.reason();
+        }
+        String raw = assessment.fingerprint() == null ? "" : assessment.fingerprint().strip();
+        if (raw.isEmpty()) {
+            return assessment.reason();
+        }
+        List<String> lines = raw.lines().map(line -> Texts.oneLine(line, 240)).filter(line -> !line.isEmpty()).toList();
+        if (lines.isEmpty()) {
+            return assessment.reason();
+        }
+        int shown = Math.min(2, lines.size());
+        String joined = String.join("；", lines.subList(0, shown));
+        return lines.size() > shown ? joined + "（共 " + lines.size() + " 项）" : joined;
     }
 
     private LintAssessment builtin(Path workspace, List<String> sources) {
@@ -381,7 +407,8 @@ public final class LintGate {
             if (policy == FailurePolicy.RETRY) {
                 String prompt = raw.prompt() + "\n同一类问题已经到上限（相同 " + sameCount + " 次，累计 " + findingRounds
                     + " 次）。测试或构建通过就记下并放行；没通过就不能当完成。不要改 lint 规则，也不要加抑制注释。";
-                return new LintAssessment(LintAssessment.Kind.FINDINGS, prompt, "规范问题已到次数上限", raw.fingerprint(), true);
+                return new LintAssessment(LintAssessment.Kind.FINDINGS, prompt, "规范问题已到次数上限", raw.fingerprint(), true,
+                    false);
             }
             return LintAssessment.blocked(sameCount, findingRounds, raw.fingerprint());
         }
@@ -527,17 +554,22 @@ public final class LintGate {
         return stripped.length() <= 500 ? stripped : stripped.substring(0, 500);
     }
 
-    public record LintAssessment(Kind kind, String prompt, String reason, String fingerprint, boolean exhausted) {
+    public record LintAssessment(Kind kind, String prompt, String reason, String fingerprint, boolean exhausted,
+        boolean integrityViolation) {
         public enum Kind {
             DISABLED, UNCONFIGURED, CLEAN, FINDINGS, FAILED, BLOCKED
         }
 
+        public LintAssessment(Kind kind, String prompt, String reason, String fingerprint, boolean exhausted) {
+            this(kind, prompt, reason, fingerprint, exhausted, false);
+        }
+
         public LintAssessment(Kind kind, String prompt, String reason, String fingerprint) {
-            this(kind, prompt, reason, fingerprint, false);
+            this(kind, prompt, reason, fingerprint, false, false);
         }
 
         public LintAssessment(Kind kind, String prompt, String reason) {
-            this(kind, prompt, reason, "", false);
+            this(kind, prompt, reason, "", false, false);
         }
 
         public boolean needsFix() {
@@ -571,7 +603,7 @@ public final class LintGate {
         static LintAssessment findings(String source, String command, String output) {
             String prompt = "[lint 修正指令] 这次写入没有通过仓库 lint（" + source + "，命令：" + command + "）。\n"
                 + "下一步只改下面点名的位置。不要改 lint 配置，不要处理没有出现在下面的旧文件。\n" + output + "\n改完会立刻再跑同一条命令。";
-            return new LintAssessment(Kind.FINDINGS, prompt, "仓库 lint 未通过，已把修正指令附在写入结果上", output);
+            return new LintAssessment(Kind.FINDINGS, prompt, "仓库规范检查未通过", output);
         }
 
         static LintAssessment failed(String command, String detail) {
@@ -583,18 +615,18 @@ public final class LintGate {
         static LintAssessment suppressed(String lines) {
             String prompt = "[lint 停止] 这次改动新增了抑制注释，用来让 lint 对这段代码闭嘴：\n" + lines
                 + "\n删掉这些注释，按 lint 的诊断改代码。不能靠 eslint-disable、@ts-ignore、noqa、nolint 这类注释通过检查。这次不标成完成。";
-            return new LintAssessment(Kind.BLOCKED, prompt, "新增抑制注释，已停止并标记为未完成");
+            return new LintAssessment(Kind.BLOCKED, prompt, "新增抑制注释，已停止并标记为未完成", "", false, true);
         }
 
         static LintAssessment tampered() {
             String prompt = "[lint 停止] 仓库的 lint 命令或规则文件在这次运行中被改过。" + "不能靠关掉检查、把命令换成 exit 0、或改规则文件来通过。这次不标成完成。";
-            return new LintAssessment(Kind.BLOCKED, prompt, "lint 配置被改过，已停止并标记为未完成");
+            return new LintAssessment(Kind.BLOCKED, prompt, "lint 配置被改过，已停止并标记为未完成", "", false, true);
         }
 
         static LintAssessment blocked(int sameCount, int findingRounds, String output) {
             String prompt = "[lint 停止] 同一类 lint 问题已经重复 " + sameCount + " 次，累计未通过 " + findingRounds
                 + " 次。停止在这个结果上继续打补丁。最后一次诊断：\n" + output + "\n这次不标成完成，需要人看。不要宣称 lint 已通过，也不要删掉规则来换通过。";
-            return new LintAssessment(Kind.BLOCKED, prompt, "同一 lint 问题重复出现，已停止并标记为未完成", output);
+            return new LintAssessment(Kind.BLOCKED, prompt, "同一 lint 问题重复出现，已停止并标记为未完成", output, true, false);
         }
     }
 }

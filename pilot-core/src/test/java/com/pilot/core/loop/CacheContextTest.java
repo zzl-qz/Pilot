@@ -98,9 +98,14 @@ class CacheContextTest {
         assertNull(result.failureCode());
         assertEquals(2, requests.size());
         assertEquals("stable", requests.get(1).getFirst().content());
-        assertEquals("stable", requests.get(1).getFirst().content());
-        assertEquals("system", requests.get(1).getLast().role());
-        assertTrue(requests.get(1).getLast().content().contains("Runtime guidance"));
+        assertEquals(1, requests.get(1).stream().filter(m -> "system".equals(m.role())).count(),
+            "运行时引导不得追加 system 消息破坏顶层前缀缓存");
+        Message tail = requests.get(1).getLast();
+        assertEquals("user", tail.role());
+        assertTrue(tail.isEphemeralRuntimeContext());
+        assertTrue(tail.isInternalUserMessage());
+        assertFalse(tail.isRealUserTurn());
+        assertTrue(tail.content().contains("Runtime guidance"));
         assertFalse(result.conversation().stream().anyMatch(m -> m.content().contains("Runtime guidance")));
     }
 
@@ -144,8 +149,10 @@ class CacheContextTest {
         assertEquals("stable", requests.get(1).getFirst().content());
         Message tail = requests.get(1).getLast();
         assertEquals("user", tail.role(), "运行时检查点必须以临时 user 角色投递，避免被模型当作尾部 system 忽略");
+        assertTrue(tail.isEphemeralRuntimeContext(), "临时检查点必须标记为尾部瞬态上下文避免错打缓存断点");
         assertTrue(tail.isInternalUserMessage(), "临时检查点仍属于内部注入消息，不得推进真实用户轮次");
-        assertTrue(tail.content().startsWith(Message.RUNTIME_CHECKPOINT_MARKER));
+        assertFalse(tail.isRealUserTurn());
+        assertTrue(tail.content().contains(Message.RUNTIME_CHECKPOINT_MARKER));
         assertFalse(
             result.conversation().stream().anyMatch(m -> m.content().contains(Message.RUNTIME_CHECKPOINT_MARKER)),
             "临时检查点不得落盘到持久化对话历史");
@@ -490,6 +497,42 @@ class CacheContextTest {
         assertTrue(requests.get(0).getLast().content().contains("<candidate-targets>"));
         assertFalse(requests.get(1).stream().anyMatch(m -> m.content().contains("<candidate-targets>")),
             "首轮执行 search_text 后应立即清退未命中的候选尾部提示，避免后续多轮连续移位破缓存");
+        assertEquals(requests.get(1), requests.get(2).subList(0, requests.get(1).size()));
+    }
+
+    @Test
+    void phaseHintClearsAfterListDirExplorationSoNextTurnsStayAppendOnly() {
+        var requests = new ArrayList<List<Message>>();
+        ModelClient model = new ModelClient() {
+            public ModelProfile profile() {
+                return ModelProfile.resolve(null, "test", "generic", "auto", "", true, null, "short", null);
+            }
+
+            public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+                requests.add(List.copyOf(messages));
+                return switch (requests.size()) {
+                    case 1 -> new ModelResponse("", List.of(new ToolCall("l1", ToolNames.LIST_DIR, Map.of())));
+                    case 2 -> new ModelResponse("",
+                        List.of(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "index.js"))));
+                    default -> new ModelResponse("done", List.of());
+                };
+            }
+        };
+        var tools = new ToolRegistry();
+        tools.register(stubTool(ToolNames.LIST_DIR, true, "index.js\npackage.json", List.of()));
+        tools.register(stubTool(ToolNames.READ_FILE, true, "console.log('ok')", List.of()));
+        var config = new AgentLoop.Config(6, 0, 5, "stable-system", List::of, 100_000, false);
+        var loop = new AgentLoop(model, tools, new PolicyPermissionGate(PermissionMode.AUTO), config)
+            .withInitialPhaseHint("<candidate-targets>\n- index.js\n</candidate-targets>", Set.of("index.js"));
+
+        var result = loop.run("inspect project", List.of(), ignored -> {
+        });
+
+        assertNull(result.failureCode());
+        assertEquals(3, requests.size());
+        assertTrue(requests.get(0).getLast().content().contains("<candidate-targets>"));
+        assertFalse(requests.get(1).stream().anyMatch(m -> m.content().contains("<candidate-targets>")),
+            "首轮执行 list_dir 后应立即清退候选尾部提示，避免连续多轮破缓存");
         assertEquals(requests.get(1), requests.get(2).subList(0, requests.get(1).size()));
     }
 

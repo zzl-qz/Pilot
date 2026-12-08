@@ -412,6 +412,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
                 registry.register(new ApplyPatchTool(validator, writeSnapshots, reads));
             }
         }
+        // 受 AgentScope 白名单显式放行的子代理/review 注册表不提供 enable_tools，已注册工具全部直接暴露 schema。
+        registry.enable(registry.tools().stream().map(com.pilot.core.tool.Tool::name).toList());
         return registry;
     }
 
@@ -466,7 +468,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         LocalCodeChecker code = LocalCodeChecker.installed(root);
         registry.register(new CodeDiagnosticsTool(() -> code.available() ? "ready" : "", code::diagnose));
         registry.register(new CodeSymbolTool(validator));
-        registry.registerDeferred(new LspTool(validator, lspManagerFor(root)));
+        registry.register(new LspTool(validator, lspManagerFor(root)));
         CoreWorkspaceTools.registerGitTools(registry, validator);
         if (questions != null) {
             registry.register(new AskUserTool(questions, sessionId));

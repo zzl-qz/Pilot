@@ -20,7 +20,7 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
 
     public record Args(@Param(desc = "相对路径：单文件时输出结构大纲；与 query 同传时限定搜索目录或文件", required = false) String path,
         @Param(desc = "可选，跨文件搜索符号定义名（支持精确、前缀与子串匹配）", required = false) String query,
-        @Param(desc = "可选，与 query 配合过滤文件，如 *.java 或 **/*.tsx", required = false) String glob,
+        @Param(desc = "可选，与 query 配合过滤文件，如 *.ts、*.py 或 **/*.tsx", required = false) String glob,
         @Param(desc = "可选，与 query 配合按类型过滤：class / interface / method / function / type",
             required = false) String kind) {
     }

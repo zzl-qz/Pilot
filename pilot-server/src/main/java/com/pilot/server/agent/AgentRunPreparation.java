@@ -306,6 +306,13 @@ public final class AgentRunPreparation {
             }
             inheritedDeferred = List.copyOf(combined);
         }
+        if (hasAttachmentContext(input, rawInput)) {
+            ArrayList<String> combined = new ArrayList<>(inheritedDeferred);
+            if (!combined.contains("read_attachment")) {
+                combined.add("read_attachment");
+            }
+            inheritedDeferred = List.copyOf(combined);
+        }
         tools.enable(inheritedDeferred);
 
         SkillCatalog catalog = skills.catalogFor(workspace);
@@ -322,8 +329,11 @@ public final class AgentRunPreparation {
         Set<String> availableTools =
             new LinkedHashSet<>(review.active() ? tools.names() : sessionTools(tools, planMode, browserModeActive));
         addNativeToolNames(availableTools, input.nativeCapabilities());
-        List<ContextComposition.Source> promptSources = systemPromptParts(input.sessionId(), workspace, availableTools,
-            catalog, review, planMode, browserModeActive);
+        // 顶层系统提示词只按会话稳定核心能力裁剪，避免中途激活延迟工具导致后续 run 改写 systemPrompt 击穿前缀缓存。
+        Set<String> promptTools =
+            review.active() ? availableTools : stablePromptTools(tools, planMode, browserModeActive);
+        List<ContextComposition.Source> promptSources =
+            systemPromptParts(input.sessionId(), workspace, promptTools, catalog, review, planMode, browserModeActive);
         String systemPrompt =
             promptSources.stream().map(ContextComposition.Source::text).collect(Collectors.joining("\n\n"));
         return new PreparedRun(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools,
@@ -454,8 +464,10 @@ public final class AgentRunPreparation {
     }
 
     public String currentTaskContext(String sessionId) {
+        String workspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
+        String workspaceName = PromptLibrary.environment(workspace).get("workspace");
         StringBuilder out = new StringBuilder();
-        out.append(taskControls.stablePrompt(sessionId))
+        out.append("当前工作区：").append(workspaceName).append("\n\n").append(taskControls.stablePrompt(sessionId))
             .append("\n历史目标或验收范围不明时，先 read_task_history 恢复用户原文，不能按摘要自行缩小范围。\n\n")
             .append(PROMPTS.render("system/today", Map.of("today", LocalDate.now().toString())).strip()).append("\n\n")
             .append(planBrief(sessionId));
@@ -836,6 +848,28 @@ public final class AgentRunPreparation {
         return toolFactory.scopedLocalRegistryFor(workspace, scope, extraRoots, true);
     }
 
+    /**
+     * 用于渲染稳定顶层 systemPrompt 的能力集合：只保留核心能力与显式模式能力，
+     * 防止跨 run 继承已激活的延迟工具（如 browser、publish_artifact）时中途插入新系统段落击穿前缀缓存。
+     */
+    private Set<String> stablePromptTools(ToolRegistry base, boolean planMode, boolean browserMode) {
+        Set<String> names = new LinkedHashSet<>();
+        for (Tool tool : base.availableTools()) {
+            if (!base.isDeferred(tool.name())) {
+                names.add(tool.name());
+            }
+        }
+        names.add(ToolNames.SPAWN_AGENT);
+        if (!planMode && base.find("publish_artifact").isPresent()) {
+            names.add("publish_artifact");
+        }
+        if (browserMode && !planMode) {
+            names.add(ToolNames.BROWSER);
+            names.add(ToolNames.BROWSER_AGENT);
+        }
+        return Set.copyOf(names);
+    }
+
     private Set<String> sessionTools(ToolRegistry base, boolean planMode, boolean browserMode) {
         Set<String> names = new LinkedHashSet<>(base.names());
         names.add(ToolNames.SPAWN_AGENT);
@@ -889,9 +923,16 @@ public final class AgentRunPreparation {
         toolFactory.useSession(sessionId);
         toolFactory.useWriteGuard(writeGuard);
         try {
-            toolFactory.registryFor(workspace, extraRoots, planSink).tools().stream()
+            ToolRegistry source = toolFactory.registryFor(workspace, extraRoots, planSink);
+            source.tools().stream()
                 .filter(tool -> !ToolNames.RUN_COMMAND.equals(tool.name()) && !EnableToolsTool.NAME.equals(tool.name()))
-                .forEach(tools::register);
+                .forEach(tool -> {
+                    if (source.isDeferred(tool.name()) || ToolRegistry.SESSION_DEFERRED.contains(tool.name())) {
+                        tools.registerDeferred(tool);
+                    } else {
+                        tools.register(tool);
+                    }
+                });
         } finally {
             toolFactory.useWriteGuard(null);
             toolFactory.useSession(null);
@@ -965,13 +1006,30 @@ public final class AgentRunPreparation {
         return raw == null || raw.toString().isBlank() ? List.of() : List.of(raw.toString().strip());
     }
 
+    private static boolean hasAttachmentContext(PreparationInput input, String rawInput) {
+        return input.hasCurrentAttachments() || mentionsSavedAttachment(rawInput)
+            || input.history().stream().anyMatch(m -> m.hasAttachments() || mentionsSavedAttachment(m.content()));
+    }
+
+    /** 匹配 AttachmentService 为非图片落盘附件写入的正文提示，首轮即预激活 read_attachment 避免次轮 tools_changed 击穿缓存。 */
+    private static boolean mentionsSavedAttachment(String text) {
+        return text != null && text.contains("，可用 read_attachment 读取]");
+    }
+
     public record PreparationInput(String sessionId, String runId, String input, String requestedSkill,
         boolean continuation, List<Message> history, boolean unattended, String automationGoal, boolean fullAccess,
-        Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot) {
+        Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot, boolean hasCurrentAttachments) {
         public PreparationInput {
             history = List.copyOf(history);
             nativeCapabilities = Set.copyOf(nativeCapabilities);
             deferredToolSnapshot = deferredToolSnapshot == null ? null : List.copyOf(deferredToolSnapshot);
+        }
+
+        public PreparationInput(String sessionId, String runId, String input, String requestedSkill,
+            boolean continuation, List<Message> history, boolean unattended, String automationGoal, boolean fullAccess,
+            Set<NativeCapability> nativeCapabilities, List<String> deferredToolSnapshot) {
+            this(sessionId, runId, input, requestedSkill, continuation, history, unattended, automationGoal, fullAccess,
+                nativeCapabilities, deferredToolSnapshot, false);
         }
     }
 

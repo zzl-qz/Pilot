@@ -7,6 +7,8 @@ import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
@@ -37,6 +39,9 @@ import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
+import com.pilot.core.lint.LintGate;
+import com.pilot.core.lint.LintRunner;
+import com.pilot.core.lint.LintRunner.LintResult;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelCapacity;
@@ -538,12 +543,14 @@ class AgentLoopTest {
         assertNull(result.failureCode());
         assertTrue(
             client.requests.getFirst().stream()
-                .anyMatch(message -> "system".equals(message.role()) && message.content().contains("执行效率检查")),
-            client.requests.getFirst().getFirst().content());
+                .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("执行效率检查")),
+            client.requests.getFirst().getLast().content());
         assertFalse(
             client.requests.getFirst().stream()
-                .anyMatch(message -> "user".equals(message.role()) && message.content().contains("执行效率检查")),
-            "运行时 guidance 不能伪装成用户请求");
+                .anyMatch(message -> message.isRealUserTurn() && message.content().contains("执行效率检查")),
+            "运行时 guidance 不能伪装成真实用户请求");
+        assertEquals(1, client.requests.getFirst().stream().filter(m -> "system".equals(m.role())).count(),
+            "运行时 guidance 不得追加 system 消息击穿前缀缓存");
         assertFalse(result.conversation().stream().anyMatch(message -> message.content().contains("执行效率检查")),
             "运行时 guidance 不能进入持久会话");
     }
@@ -569,9 +576,10 @@ class AgentLoopTest {
 
         assertNull(result.failureCode());
         assertTrue(client.requests.get(1).stream()
-            .anyMatch(message -> "system".equals(message.role()) && message.content().contains("补充针对性验证")));
+            .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("补充针对性验证")));
         assertFalse(client.requests.get(1).stream()
-            .anyMatch(message -> "user".equals(message.role()) && message.content().contains("补充针对性验证")));
+            .anyMatch(message -> message.isRealUserTurn() && message.content().contains("补充针对性验证")));
+        assertEquals(1, client.requests.get(1).stream().filter(m -> "system".equals(m.role())).count());
         assertFalse(result.conversation().stream().anyMatch(message -> message.content().contains("补充针对性验证")));
     }
 
@@ -717,13 +725,12 @@ class AgentLoopTest {
         assertNull(result.failureCode(), "重复调用不再中断运行");
         assertEquals(7, tool.executions.get(), "停滞判断必须依据实际返回结果");
         assertEquals(8, client.requests.size());
-        // 第 4 次请求通过一次性 system 上下文收到提醒；不能伪装成用户消息或写入会话。
+        // 第 4 次请求通过尾部临时运行上下文收到提醒；不能伪装成真实用户消息或写入会话，也不得追加 system 消息。
         assertTrue(client.requests.get(3).stream()
-            .anyMatch(message -> "system".equals(message.role()) && message.content().contains("连续第 3 次")));
+            .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("连续第 3 次")));
         assertFalse(client.requests.get(3).stream()
-            .anyMatch(message -> "user".equals(message.role()) && message.content().contains("连续第 3 次")));
-        assertFalse(result.conversation().stream()
-            .anyMatch(message -> "user".equals(message.role()) && message.content().contains("连续第 3 次")));
+            .anyMatch(message -> message.isRealUserTurn() && message.content().contains("连续第 3 次")));
+        assertFalse(result.conversation().stream().anyMatch(message -> message.content().contains("连续第 3 次")));
         assertTrue(events.stream().anyMatch(
             event -> event instanceof RunContinued continued && continued.reason().contains("重复调用提醒")), "提醒应有对应事件");
         assertFalse(events.stream().anyMatch(event -> event instanceof RunFailed), "重复调用不应产生失败事件");
@@ -862,7 +869,7 @@ class AgentLoopTest {
 
         for (int index = 0; index < 8; index++) {
             assertEquals(index >= 6, client.requests.get(index).stream()
-                .anyMatch(message -> "system".equals(message.role()) && message.content().contains("执行额度提醒")));
+                .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("执行额度提醒")));
         }
         assertEquals("MAX_STEPS", result.failureCode());
         assertEquals(8, tool.executions.get());
@@ -1314,7 +1321,7 @@ class AgentLoopTest {
         assertTrue(
             requests.stream()
                 .allMatch(request -> request.stream()
-                    .anyMatch(message -> "system".equals(message.role()) && message.content().contains("运行定向验证"))),
+                    .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("运行定向验证"))),
             "瞬时重试必须保留同一份一次性 guidance");
         assertFalse(result.conversation().stream().anyMatch(message -> message.content().contains("运行定向验证")));
     }
@@ -1538,7 +1545,7 @@ class AgentLoopTest {
         assertNull(result.failureCode());
         long reminded = client.requests.stream()
             .filter(request -> request.stream()
-                .anyMatch(message -> "system".equals(message.role()) && message.content().contains("update_plan")))
+                .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("update_plan")))
             .count();
         assertEquals(1, reminded, "无计划的多步任务只提醒一次");
     }
@@ -1586,9 +1593,9 @@ class AgentLoopTest {
         assertEquals(3, client.requests.size());
         assertEquals(2, events.stream().filter(RunContinued.class::isInstance).count());
         assertTrue(client.requests.get(1).stream()
-            .anyMatch(message -> "system".equals(message.role()) && message.content().contains("输出长度上限")));
+            .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("输出长度上限")));
         assertTrue(client.requests.get(2).stream()
-            .anyMatch(message -> "system".equals(message.role()) && message.content().contains("输出长度上限")));
+            .anyMatch(message -> message.isEphemeralRuntimeContext() && message.content().contains("输出长度上限")));
         assertFalse(result.conversation().stream()
             .anyMatch(message -> "user".equals(message.role()) && message.content().contains("输出长度上限")));
         assertFalse(events.stream()
@@ -2027,8 +2034,81 @@ class AgentLoopTest {
         assertTrue(lastContent(client.requests.get(3)).contains("收尾前验证"));
         assertEquals(0, reviews.get());
         assertFalse(events.stream().anyMatch(RunCompleted.class::isInstance));
-        assertTrue(events.stream().anyMatch(event -> event instanceof RunEnded ended
-            && ended.outcome() == RunOutcome.BLOCKED && "TASK_INCOMPLETE".equals(ended.code())));
+        RunEnded ended =
+            events.stream().filter(RunEnded.class::isInstance).map(RunEnded.class::cast).findFirst().orElseThrow();
+        assertEquals(RunOutcome.PARTIAL, ended.outcome(), "无失败测试、仅缺通过验证时应标 PARTIAL 而非误标 BLOCKED");
+        assertEquals("TASK_INCOMPLETE", ended.code());
+        assertTrue(ended.nextActions().stream().anyMatch(a -> a.contains("验证")), ended.nextActions().toString());
+    }
+
+    /** 改完代码且已验证通过，但模型忘了手动把 update_plan 全部勾成 done：应正常 COMPLETED 并附温和提醒，绝不假阴性报失败。 */
+    @Test
+    void verifiedDeliveryWithUncheckedPlanEmitsCompletedWithNonBlockingNote() {
+        WritingTool write = new WritingTool("edit_file", "src/A.java", null);
+        WritingTool run = new WritingTool("run_command", null, "mvn -q test → exit 0");
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("c1", "edit_file", Map.of("path", "src/A.java")))),
+            new ModelResponse("", List.of(new ToolCall("c2", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("已完成修改并跑通测试。", List.of()), new ModelResponse("再次确认已全部完成。", List.of()),
+            new ModelResponse("确实已交付完成。", List.of()));
+        List<PlanItem> plan =
+            List.of(new PlanItem("修复 A.java", PlanItem.COMPLETED), new PlanItem("核对并收尾", PlanItem.IN_PROGRESS));
+        AgentLoop loop = new AgentLoop(client, registry(write, run), new PolicyPermissionGate(PermissionMode.AUTO),
+            new AgentLoop.Config(12, 3, "你是测试代理", () -> plan)).withSelfReview(false);
+
+        AgentLoop.Result result = loop.run("修复 A.java", List.of(), events::add);
+
+        assertNull(result.failureCode(), "核心改动已验证通过，不得因漏勾计划误判 TASK_INCOMPLETE");
+        assertTrue(events.stream().anyMatch(RunCompleted.class::isInstance));
+        assertFalse(events.stream().anyMatch(RunEnded.class::isInstance));
+        assertTrue(result.finalText().contains("> [!NOTE]"), result.finalText());
+        assertFalse(result.finalText().contains("本轮为部分交付"), result.finalText());
+    }
+
+    /** 只读会话哪怕挂着历史未完成计划，也必须干净 COMPLETED。 */
+    @Test
+    void readOnlySessionWithStaleOpenPlanStillEmitsCompleted() {
+        ScriptedModelClient client = new ScriptedModelClient(new ModelResponse("已分析完毕。", List.of()));
+        List<PlanItem> stalePlan =
+            List.of(new PlanItem("历史未完步骤", PlanItem.PENDING), new PlanItem("历史阻塞步骤", PlanItem.BLOCKED, "旧环境限制"));
+        AgentLoop loop =
+            new AgentLoop(client, registry(), readOnlyGate(), new AgentLoop.Config(8, 3, "你是测试代理", () -> stalePlan))
+                .withReadOnlySession(true);
+
+        AgentLoop.Result result = loop.run("解释一下架构设计", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertTrue(events.stream().anyMatch(RunCompleted.class::isInstance));
+        assertFalse(events.stream().anyMatch(RunEnded.class::isInstance));
+        assertFalse(result.finalText().contains("部分交付"), result.finalText());
+    }
+
+    /** 软 lint 放行时使用面向用户的温和提示，绝不把 [lint 修正指令] 内部 prompt 或刺眼失败文案拼入最终答复。 */
+    @Test
+    void softLintReleaseNoteDoesNotLeakInternalPromptOrClaimFailure(@org.junit.jupiter.api.io.TempDir Path dir)
+        throws Exception {
+        Files.writeString(dir.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js\"}}");
+        LintRunner runner =
+            (workspace, command, timeout) -> new LintResult(1, "src/main/Order.java:2 error 魔法值 86400\n", false, true);
+        WritingTool write = new WritingTool("edit_file", "src/main/Order.java", null);
+        WritingTool run = new WritingTool("run_command", null, "mvn -q test → exit 0");
+        ScriptedModelClient client = new ScriptedModelClient(
+            new ModelResponse("", List.of(new ToolCall("c1", "edit_file", Map.of("path", "src/main/Order.java")))),
+            new ModelResponse("", List.of(new ToolCall("c2", "run_command", Map.of("command", "mvn -q test")))),
+            new ModelResponse("修改已完成并验证通过。", List.of()));
+        AgentLoop loop =
+            new AgentLoop(client, registry(write, run), new PolicyPermissionGate(PermissionMode.AUTO), config(12, 3))
+                .withSelfReview(false).withQualityWorkspace(dir)
+                .withLintGate(new LintGate(true, runner, LintGate.FailurePolicy.PASS));
+
+        AgentLoop.Result result = loop.run("修复订单逻辑", List.of(), events::add);
+
+        assertNull(result.failureCode());
+        assertTrue(events.stream().anyMatch(RunCompleted.class::isInstance));
+        assertTrue(result.finalText().contains("> [!NOTE]"), result.finalText());
+        assertTrue(result.finalText().contains("86400"), result.finalText());
+        assertFalse(result.finalText().contains("[lint 修正指令]"), "内部模型指令不得泄漏到用户答复");
+        assertFalse(result.finalText().contains("规范检查未通过"), "放行级提醒不应使用刺眼失败措辞");
     }
 
     /** 计划没做完也直接收尾，未完成项如实交回界面。 */
@@ -2215,8 +2295,9 @@ class AgentLoopTest {
     }
 
     private static String lastContent(List<Message> messages) {
-        return messages.stream().filter(message -> "system".equals(message.role())).map(Message::content)
-            .reduce((first, second) -> second).orElse("");
+        return messages.stream()
+            .filter(message -> message.isEphemeralRuntimeContext() || "system".equals(message.role()))
+            .map(Message::content).reduce((first, second) -> second).orElse("");
     }
 
     private static ToolRegistry registry(Tool... tools) {

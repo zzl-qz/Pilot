@@ -18,12 +18,14 @@ import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.model.NativeCapability;
 import com.pilot.core.plan.PlanSink;
@@ -31,20 +33,24 @@ import com.pilot.core.project.InMemoryProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
 import com.pilot.core.session.repository.memory.InMemorySessionRepository;
+import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.WritesFiles;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
+import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
+import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.skill.SkillService;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.tool.WorkspaceToolFactory;
+import com.pilot.server.work.products.WorkProductService;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.json.JsonMapper;
@@ -154,7 +160,101 @@ class AgentRunPreparationTest {
             AgentRunPreparation.PreparedRun prepared = preparation.prepare(input, (items, explanation) -> {
             }, ignored -> {
             });
-            assertTrue(prepared.availableTools().contains("workspace_overview"));
+            assertTrue(prepared.tools().find("workspace_overview").isPresent(), "workspace_overview 应已注册");
+            assertTrue(prepared.tools().isDeferred("workspace_overview"), "workspace_overview 首轮应延迟加载");
+            assertFalse(prepared.tools().names().contains("workspace_overview"), "未启用前不进入首轮 schema");
+            assertEquals(List.of("workspace_overview"), prepared.tools().enable(List.of("workspace_overview")));
+            assertTrue(prepared.tools().names().contains("workspace_overview"));
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void keepsSystemPromptByteIdenticalAcrossRunsWhenDeferredToolsAreActivated() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("cache-stable", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            PathValidator validator = new PathValidator(workspace);
+            reg.register(new ReadFileTool(validator));
+            reg.register(new EditFileTool(validator));
+            return reg;
+        });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        TaskControlService taskControls = new TaskControlService(mapper, new PilotDataDir(workspace.toString()));
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, new PilotDataDir(workspace.toString())),
+            new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, new PilotDataDir(workspace.toString())));
+
+        try {
+            var run1 = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run1", "分析代码", null,
+                false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                });
+            var run2 =
+                preparation.prepare(
+                    new AgentRunPreparation.PreparationInput(sessionId, "run2", "继续分析", null, true, List.of(), false,
+                        null, false, Set.of(), List.of("browser", "publish_artifact", "git_status")),
+                    (items, explanation) -> {
+                    }, ignored -> {
+                    });
+
+            assertEquals(run1.systemPrompt(), run2.systemPrompt(), "跨 run 继承已启用延迟工具不得改写顶层 systemPrompt");
+            assertTrue(preparation.currentTaskContext(sessionId).contains(workspace.getFileName().toString()),
+                "工作区名应随动态任务上下文下发，而非硬编码在静态系统前缀开头");
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void fullWorkspacePreparationConvergesFirstTurnCoreToolSurfaceTo12To15Primitives() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("lean-tools", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        RunSnapshotService snapshots = new RunSnapshotService(mapper, dataDir);
+        WorkspaceToolFactory realFactory =
+            new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""), snapshots, mapper);
+        realFactory.setDataDir(dataDir);
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, realFactory, properties, taskControls,
+            commandTasks, snapshots, new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+        preparation.setWorkspaceOverview(new WorkspaceOverviewService(new InMemorySessionRepository(),
+            new RunRegistry(), commandTasks, new InMemoryProjectRepository()));
+
+        try {
+            var prepared = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_lean", "排查接口逻辑",
+                null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                });
+            List<String> coreNames = prepared.tools().definitions().stream().map(d -> d.name()).toList();
+            assertTrue(coreNames.size() >= 12 && coreNames.size() <= 15,
+                "全量真实工作区装配的首轮核心工具应收敛至 12~15 个，实际 " + coreNames.size() + " 个：" + coreNames);
+            // 延迟工具依然完整注册在 ToolRegistry 中，可随时按需激活
+            for (String deferred : List.of("git_status", "git_diff", "git_log", "move_file", "delete_file",
+                "command_status", "command_tasks", "command_logs", "command_input", "stop_command", "read_task_history",
+                "workspace_overview", "process_list")) {
+                assertTrue(prepared.tools().find(deferred).isPresent(), "延迟工具必须保持已注册：" + deferred);
+                assertFalse(coreNames.contains(deferred), "延迟工具首轮不应暴露：" + deferred);
+            }
+            // 直调延迟工具自动激活且不改变前段核心工具顺序
+            prepared.tools().enableIfDeferred("delete_file");
+            List<String> afterActivate = prepared.tools().definitions().stream().map(d -> d.name()).toList();
+            assertEquals(coreNames, afterActivate.subList(0, coreNames.size()));
+            assertEquals("delete_file", afterActivate.getLast());
         } finally {
             commandTasks.close();
         }
@@ -226,6 +326,173 @@ class AgentRunPreparationTest {
                 }, true);
             assertFalse(browserPlanPrepared.browserMode());
             assertFalse(browserPlanPrepared.availableTools().contains("browser_agent"));
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void deliverablesSectionStaysEnabledAndByteStableWhenWorkProductsConfigured() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("deliverables-stable", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            reg.register(new ReadFileTool(new PathValidator(workspace)));
+            return reg;
+        });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+        preparation.setWorkProducts(mock(WorkProductService.class), null);
+
+        try {
+            var run1 = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r1", "生成季度报告", null,
+                false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                });
+            var run2 = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r2", "补充表格", null, true,
+                List.of(), false, null, false, Set.of(), List.of("publish_artifact")), (items, explanation) -> {
+                }, ignored -> {
+                });
+            var planRun = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r3", "只规划", null,
+                false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                }, true);
+
+            assertTrue(run1.systemPrompt().contains("publish_artifact"), "配置 workProducts 时主会话应包含 deliverables 交付规范");
+            assertTrue(run1.systemPrompt().contains("propose_skill"), "deliverables 中的技能审批安全边界不得丢失");
+            assertEquals(run1.systemPrompt(), run2.systemPrompt(), "跨 run 激活 publish_artifact 不得造成 systemPrompt 漂移");
+            assertFalse(planRun.systemPrompt().contains("## 调研与文档任务"), "plan 模式剥离 publish_artifact 后不应注入交付写段");
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void reviewModeAndScopedSubagentExposeWhitelistedWebSearchWithoutEnableTools() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("review-search", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        RunSnapshotService snapshots = new RunSnapshotService(mapper, dataDir);
+        WorkspaceToolFactory realFactory =
+            new WorkspaceToolFactory(properties, new WebSearchProperties(false, "", "", ""), snapshots, mapper);
+        realFactory.setDataDir(dataDir);
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, realFactory, properties, taskControls,
+            commandTasks, snapshots, new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+
+        try {
+            var review =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_rev", "/review 核对改动", null,
+                    false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    });
+            assertTrue(review.review().active());
+            assertTrue(review.tools().definitions().stream().anyMatch(d -> "web_search".equals(d.name())),
+                "review 模式白名单放行 web_search 时必须直接暴露 schema");
+
+            var scope =
+                AgentScope.readOnly(List.of(), List.of()).withTools(List.of("read_file", "web_search"), List.of());
+            ToolRegistry scoped = realFactory.scopedLocalRegistryFor(workspace.toString(), scope, List.of(), true);
+            assertTrue(scoped.definitions().stream().anyMatch(d -> "web_search".equals(d.name())),
+                "显式白名单包含 web_search 的窄白名单子代理必须直接暴露 web_search");
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void attachmentContextPreEnablesReadAttachmentOnFirstTurnForImagesAndSavedFiles() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("attach-preenable", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            reg.register(new ReadFileTool(new PathValidator(workspace)));
+            return reg;
+        });
+        Tool stubReadAttachment = new Tool() {
+            @Override
+            public String name() {
+                return "read_attachment";
+            }
+
+            @Override
+            public String description() {
+                return "读取附件";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return true;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "ok";
+            }
+        };
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of(stubReadAttachment));
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+
+        try {
+            // 1. 首轮携带图片附件即刻预激活 read_attachment，次轮工具定义零漂移
+            var imgTurn1 = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_img1", "看这张截图",
+                null, false, List.of(), false, null, false, Set.of(), List.of(), true), (items, explanation) -> {
+                }, ignored -> {
+                });
+            List<String> turn1Tools = imgTurn1.tools().definitions().stream().map(d -> d.name()).toList();
+            assertTrue(turn1Tools.contains("read_attachment"), "首轮带图片附件必须立即可见 read_attachment");
+
+            List<Message> turn2History = List.of(new Message("user", "看这张截图", List.of(), null,
+                List.of(new Attachment("a.png", "image/png", "/tmp/a.png"))));
+            var imgTurn2 =
+                preparation.prepare(
+                    new AgentRunPreparation.PreparationInput(sessionId, "r_img2", "继续分析", null, false, turn2History,
+                        false, null, false, Set.of(), imgTurn1.tools().enabledDeferredTools(), false),
+                    (items, explanation) -> {
+                    }, ignored -> {
+                    });
+            List<String> turn2Tools = imgTurn2.tools().definitions().stream().map(d -> d.name()).toList();
+            assertEquals(turn1Tools, turn2Tools, "首轮预激活后次轮工具定义不得发生 tools_changed 漂移");
+
+            // 2. 首轮非图片落盘附件（PDF/大文本）通过正文落盘提示即刻预激活 read_attachment
+            String savedPrompt =
+                "请总结文档\n\n[附件 report.pdf (application/pdf) 已保存到 /tmp/report.pdf，可用 read_attachment 读取]";
+            var pdfTurn1 =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_pdf1", savedPrompt, null,
+                    false, List.of(), false, null, false, Set.of(), List.of(), false), (items, explanation) -> {
+                    }, ignored -> {
+                    });
+            assertTrue(pdfTurn1.tools().names().contains("read_attachment"), "非图片落盘附件首轮必须预激活 read_attachment");
         } finally {
             commandTasks.close();
         }

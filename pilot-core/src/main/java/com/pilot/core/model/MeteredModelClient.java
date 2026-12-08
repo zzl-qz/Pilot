@@ -184,9 +184,15 @@ public final class MeteredModelClient extends DelegatingModelClient {
                         "result", message.toolCallId() == null ? "" : message.toolCallId(), "attachments",
                         message.attachments(), "positions", message.imagePositions())))))
                     .toList();
-        // 子代理并发不互相比较；每个线程/用途只保留摘要，生命周期限于一个 run。
+        int stableEnd = messages.size();
+        while (stableEnd > 0 && isTrailingEphemeral(messages.get(stableEnd - 1))) {
+            stableEnd--;
+        }
+        List<String> stableHashes = hashes.subList(0, stableEnd);
+        // 子代理并发不互相比较；每个线程/用途只保留稳定历史前缀摘要，避免尾部瞬态提示退场被误报为 history_changed。
         String key = purpose + ":" + Thread.currentThread().threadId();
-        Baseline old = previous.put(key, new Baseline(profile.provider() + ":" + profile.model(), toolHash, hashes));
+        Baseline old = previous.put(key,
+            new Baseline(profile.provider() + ":" + profile.model(), toolHash, List.copyOf(stableHashes)));
         String reason = "initial";
         int common = 0;
         if (old != null) {
@@ -195,8 +201,8 @@ public final class MeteredModelClient extends DelegatingModelClient {
             } else if (!old.tools().equals(toolHash)) {
                 reason = "tools_changed";
             } else {
-                while (common < hashes.size() && common < old.messages().size()
-                    && hashes.get(common).equals(old.messages().get(common))) {
+                while (common < stableHashes.size() && common < old.messages().size()
+                    && stableHashes.get(common).equals(old.messages().get(common))) {
                     common++;
                 }
                 reason = common == old.messages().size() ? "append_only"
@@ -204,6 +210,14 @@ public final class MeteredModelClient extends DelegatingModelClient {
             }
         }
         return new RequestReport.Prefix(profile.cacheMode(), hash(toolHash + String.join("", hashes)), common, reason);
+    }
+
+    private static boolean isTrailingEphemeral(Message message) {
+        if (message.isEphemeralRuntimeContext()) {
+            return true;
+        }
+        return "user".equals(message.role()) && message.content() != null
+            && message.content().stripLeading().startsWith(Message.MODEL_SWITCH_MARKER);
     }
 
     public static String hash(String value) {

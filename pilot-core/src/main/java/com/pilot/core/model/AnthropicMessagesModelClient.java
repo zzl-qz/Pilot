@@ -319,12 +319,18 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         boolean allowToolBlocks) {
         List<Map<String, Object>> conversation = new ArrayList<>();
         int lastUser = Message.lastRealUserTurnIndex(messages);
+        int ephemeralTailStart = trailingEphemeralStart(messages);
         for (int index = 0; index < messages.size(); index++) {
             Message message = messages.get(index);
             if ("system".equals(message.role())) {
-                // 只把主 system 写进顶层字段：尾部临时引导（phaseHint、运行时引导、路径规则）进 messages，
-                // 否则它一出现/消失就会改写顶层 system 的字节，打断供应商的 prompt cache 前缀。
+                // 只把主 system 写进顶层字段：非首位 system 移至尾部 user 块，防止改写顶层 system 打断 prompt cache 前缀。
                 if (index > 0 && !message.content().isBlank()) {
+                    tailGuidance.add(message.content());
+                }
+            } else if (index >= ephemeralTailStart) {
+                // 尾部瞬态运行上下文（phaseHint / runtimeGuidance / pathRules / 运行时检查点）跨轮易变，
+                // 在对话缓存断点落位后再附着，绝不把 cache_control 标在瞬态文本上。
+                if (!message.content().isBlank()) {
                     tailGuidance.add(message.content());
                 }
             } else if ("tool".equals(message.role())) {
@@ -360,10 +366,6 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 Object encoded = content(message);
                 if (encoded instanceof String text) {
                     if (!text.isBlank()) {
-                        if (blocks.isEmpty()) {
-                            appendOrMergeMessage(conversation, "assistant", text);
-                            continue;
-                        }
                         blocks.add(textBlock(text));
                     }
                 } else if (encoded instanceof List<?> list) {
@@ -380,10 +382,18 @@ public final class AnthropicMessagesModelClient implements ModelClient {
                 }
                 appendOrMergeMessage(conversation, "assistant", blocks);
             } else {
-                appendOrMergeMessage(conversation, message.role(), content(message));
+                appendOrMergeMessage(conversation, message.role(), userContent(message));
             }
         }
         return conversation;
+    }
+
+    private static int trailingEphemeralStart(List<Message> messages) {
+        int start = messages.size();
+        while (start > 0 && messages.get(start - 1).isEphemeralRuntimeContext()) {
+            start--;
+        }
+        return start;
     }
 
     /** 合并连续同角色消息，满足 Anthropic 严格的 user/assistant 交替约束。 */
@@ -434,7 +444,8 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         }
         for (ToolCall call : message.toolCalls()) {
             out.append("[tool_use:").append(call.name()).append(" ").append(call.callId()).append("] ")
-                .append(mapper.writeValueAsString(call.args() == null ? Map.of() : call.args())).append('\n');
+                .append(mapper.writeValueAsString(CanonicalJson.ordered(call.args() == null ? Map.of() : call.args())))
+                .append('\n');
         }
         blocks.add(textBlock(out.toString().strip()));
         return blocks;
@@ -578,6 +589,19 @@ public final class AnthropicMessagesModelClient implements ModelClient {
             return new ArrayList<>();
         }
         return new ArrayList<>(List.of(textBlock(content.toString())));
+    }
+
+    /** user 消息统一使用 content 块数组，消除尾部临时引导出现/退场引起的 String ↔ Array 字节形态漂移。 */
+    private static List<Map<String, Object>> userContent(Message message) {
+        List<ModelHttp.ContentPart> parts = ModelHttp.contentParts(message);
+        if (parts.isEmpty()) {
+            return List.of(textBlock(message.content().isEmpty() ? " " : message.content()));
+        }
+        return parts.stream().map(part -> switch (part) {
+            case ModelHttp.TextPart text -> textBlock(text.text());
+            case ModelHttp.ImagePart image -> Map.<String, Object>of("type", "image", "source",
+                Map.of("type", "base64", "media_type", image.mimeType(), "data", image.base64()));
+        }).toList();
     }
 
     private static Object content(Message message) {

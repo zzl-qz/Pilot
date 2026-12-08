@@ -16,6 +16,7 @@ import org.junit.jupiter.api.Test;
 
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.LintRunner;
+import com.pilot.core.lint.SourceFiles;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.model.ModelResponse;
@@ -23,6 +24,7 @@ import com.pilot.core.plan.PlanItem;
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.TextChange;
+import com.pilot.core.quality.VerificationCheck;
 
 class CompletionGateTest {
     @Test
@@ -46,18 +48,17 @@ class CompletionGateTest {
     }
 
     @Test
-    void actionGoalWithoutAnyChangeStopsAfterOnePromptInsteadOfClaimingCompletion() {
+    void actionGoalWithoutAnyChangePromptsOnceThenAllowsConfirmedNonEditReply() {
         CompletionGate gate = new CompletionGate(true, "修复登录接口的空指针");
 
         CompletionGate.Nudge nudge = gate.evaluate(Set.of(), List.of(), List.of(), List.of());
 
         assertNotNull(nudge);
+        assertFalse(nudge.halt());
         assertTrue(nudge.reason().contains("动手"), nudge.reason());
         assertTrue(nudge.prompt().contains("修复登录接口的空指针"), nudge.prompt());
-        CompletionGate.Nudge stopped = gate.evaluate(Set.of(), List.of(), List.of(), List.of());
-        assertNotNull(stopped);
-        assertTrue(stopped.halt());
-        assertTrue(stopped.reason().contains("仍无改动"), stopped.reason());
+        assertNull(gate.evaluate(Set.of(), List.of(), List.of(), List.of()),
+            "与 completion/act.md 保持一致：温和提醒一次后模型确认无需改动直接收尾应放行，而非硬标 BLOCKED");
     }
 
     /** 征求意见的目标不该被当成「该动手却没动手」：Codex 也不会要求把简历改成文件。 */
@@ -449,29 +450,189 @@ class CompletionGateTest {
     }
 
     @Test
-    void exhaustedVerificationRemindersStopInsteadOfAllowingUnverifiedCompletion() {
-        CompletionGate gate = new CompletionGate(true, "修复解析器");
+    void exhaustedVerificationRemindersDistinguishMissingVerificationFromFailedVerification() {
+        CompletionGate missingGate = new CompletionGate(true, "修复解析器");
         Set<String> changed = Set.of("src/main/Parser.java");
 
-        assertFalse(gate.evaluate(changed, List.of(), List.of(), List.of()).halt());
-        assertFalse(gate.evaluate(changed, List.of(), List.of(), List.of()).halt());
-        CompletionGate.Nudge stopped = gate.evaluate(changed, List.of(), List.of(), List.of());
+        assertFalse(missingGate.evaluate(changed, List.of(), List.of(), List.of()).halt());
+        assertFalse(missingGate.evaluate(changed, List.of(), List.of(), List.of()).halt());
+        CompletionGate.Nudge missingStop = missingGate.evaluate(changed, List.of(), List.of(), List.of());
 
-        assertNotNull(stopped);
-        assertTrue(stopped.halt());
-        assertTrue(stopped.reason().contains("提醒上限"), stopped.reason());
+        assertNotNull(missingStop);
+        assertTrue(missingStop.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_MISSING, missingStop.haltKind());
+        assertTrue(missingStop.reason().contains("提醒上限"), missingStop.reason());
+
+        CompletionGate failedGate = new CompletionGate(true, "修复解析器");
+        List<String> failedChecks = List.of("mvn -q test → exit 1");
+        assertFalse(failedGate.evaluate(changed, failedChecks, List.of(), List.of()).halt());
+        assertFalse(failedGate.evaluate(changed, failedChecks, List.of(), List.of()).halt());
+        CompletionGate.Nudge failedStop = failedGate.evaluate(changed, failedChecks, List.of(), List.of());
+
+        assertNotNull(failedStop);
+        assertTrue(failedStop.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, failedStop.haltKind());
     }
 
     @Test
-    void exhaustedActionReminderStopsInsteadOfAllowingNoChangeCompletion() {
+    void missingLintBinaryDoesNotHardBlockDeliveryUnderRetryPolicy(@org.junit.jupiter.api.io.TempDir Path root)
+        throws Exception {
+        Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"eslint .\"}}");
+        LintRunner missingRunner = (workspace, command, timeout) -> new LintRunner.LintResult(127,
+            "sh: eslint: command not found", false, true);
+        LintGate lint = new LintGate(true, missingRunner, LintGate.FailurePolicy.RETRY);
+        CompletionGate gate = new CompletionGate(true, "修复解析器", lint);
+        Set<String> changed = Set.of("src/main/Parser.java");
+        List<String> checks = List.of("mvnw test → exit 0");
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), checks);
+
+        CompletionGate.Nudge nudge = gate.evaluate(changed, checks, List.of(), List.of(), true, Map.of(), root, null);
+        assertNull(nudge, "本机缺 lint 二进制不属于用户代码出错，不应硬阻断已验证交付");
+        assertFalse(lint.releaseSummary().isBlank());
+        assertFalse(lint.releaseSummary().contains("[lint 修正指令]"), "面向用户的摘要不得泄漏内部模型指令");
+    }
+
+    @Test
+    void evaluateUnderPressureStillHaltsWhenCodeChangedAfterBaselineFailure() {
+        CompletionGate gate = new CompletionGate(true, "修复解析器", LintGate.disabled());
+        List<String> baselineChecks = List.of("mvnw test → exit 1");
+        gate.baseline(baselineChecks);
+        Set<String> changed = Set.of("src/main/Parser.java");
+        gate.recordOutcome(changed, List.of());
+
+        CompletionGate.Nudge nudge = gate.evaluateUnderPressure(changed, baselineChecks, null, null);
+
+        assertNotNull(nudge, "存在基线失败记录但本轮改过代码未重跑验证时，高压兜底不得误放行");
+        assertTrue(nudge.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_MISSING, nudge.haltKind());
+    }
+
+    @Test
+    void passingBuildFollowedByFailingTestInvalidatesCurrentVersionAndHaltsAsFailed() {
+        CompletionGate gate = new CompletionGate(true, "修复解析器", LintGate.disabled());
+        Set<String> changed = Set.of("src/main/Parser.java");
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), List.of("mvn compile → exit 0"));
+        gate.recordOutcome(List.of(), List.of("mvn test → exit 1"));
+
+        List<String> checks = List.of("mvn compile → exit 0", "mvn test → exit 1");
+        assertFalse(gate.isVerifiedDelivery(changed, checks), "先编译通过后单测失败不得视为已验证交付");
+
+        CompletionGate.Nudge pressure = gate.evaluateUnderPressure(changed, checks, null, null);
+        assertNotNull(pressure, "高压兜底不得放行当前版本单测失败的改动");
+        assertTrue(pressure.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, pressure.haltKind());
+
+        assertFalse(gate.evaluate(changed, checks, List.of(), List.of()).halt());
+        assertFalse(gate.evaluate(changed, checks, List.of(), List.of()).halt());
+        CompletionGate.Nudge stopped = gate.evaluate(changed, checks, List.of(), List.of());
+        assertNotNull(stopped);
+        assertTrue(stopped.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, stopped.haltKind());
+    }
+
+    @Test
+    void mixedBatchOutcomeDoesNotSwallowFailureAndRecoversAfterCleanPass() {
+        CompletionGate gate = new CompletionGate(true, "修复解析器", LintGate.disabled(), false, false);
+        Set<String> changed = Set.of("src/main/Parser.java");
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), List.of("mvn compile → exit 0", "mvn test → exit 1"));
+
+        List<String> mixed = List.of("mvn compile → exit 0", "mvn test → exit 1");
+        assertFalse(gate.isVerifiedDelivery(changed, mixed), "同批混合通过与失败时绝不能静默吞掉失败");
+        CompletionGate.Nudge nudge = gate.evaluate(changed, mixed, List.of(), List.of());
+        assertNotNull(nudge);
+
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), List.of("mvn test → exit 0"));
+        List<String> recovered = List.of("mvn compile → exit 0", "mvn test → exit 1", "mvn test → exit 0");
+        assertTrue(gate.isVerifiedDelivery(changed, recovered));
+        assertNull(gate.evaluate(changed, recovered, List.of(), List.of()));
+    }
+
+    @Test
+    void baselineFailureWithoutCodeEditStillHaltsAsVerificationFailed() {
+        CompletionGate gate = new CompletionGate(true, "修复解析器", LintGate.disabled());
+        List<String> priorFailed = List.of("mvnw test → exit 1");
+        gate.baseline(priorFailed);
+        // 即使续跑期间执行了只读/无关工具触发过空 outcome，也不得丢失基线失败状态
+        gate.recordOutcome(List.of(), List.of());
+
+        Set<String> changed = Set.of("src/main/Parser.java");
+        CompletionGate.Nudge nudge = gate.evaluate(changed, priorFailed, List.of(), List.of());
+        assertNotNull(nudge, "续跑继承失败检查且未修复时绝不可放行为已完成");
+        assertTrue(nudge.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, nudge.haltKind());
+
+        CompletionGate.Nudge pressure = gate.evaluateUnderPressure(changed, priorFailed, null, null);
+        assertNotNull(pressure);
+        assertTrue(pressure.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, pressure.haltKind());
+    }
+
+    @Test
+    void scratchOnlyOrDocOnlyChangesDoNotCountAsVerifiedDelivery() {
+        CompletionGate gate = new CompletionGate(true, "更新模块", LintGate.disabled());
+        assertFalse(gate.isVerifiedDelivery(Set.of(".tmp-verify/a.java", "config.bak"), List.of()),
+            "仅改动临时/备份文件不得被认定为已验证交付");
+        assertFalse(gate.isVerifiedDelivery(Set.of("README.md"), List.of()), "仅改文档无验证检查不得绕过未完成计划");
+        assertNull(VerificationCheck.scratchToken("/"), "纯分隔符路径不得触发数组越界");
+        assertFalse(SourceFiles.isProductionSource(".tmp-verify/Foo.java"), "临时目录中的源码不应作为生产源码进入 LintGate");
+    }
+
+    @Test
+    void lintPassPolicyNeverEscalatesToBlockedAndDistinguishesTamperingFromRepeatStop(
+        @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/app.js"), "export const x = 86400;\n");
+        Files.writeString(root.resolve("package.json"), "{\"scripts\":{\"lint\":\"node lint.js\"}}");
+        LintRunner failingRunner = (workspace, command, timeout) -> new LintRunner.LintResult(1,
+            "src/app.js:1 error 魔法值 86400\n", false, true);
+
+        LintGate passLint = new LintGate(true, failingRunner, LintGate.FailurePolicy.PASS);
+        CompletionGate passGate = new CompletionGate(true, "修复功能", passLint, false, false);
+        Set<String> changed = Set.of("src/app.js");
+        List<String> checks = List.of("npm test → exit 0");
+        passGate.recordOutcome(changed, List.of());
+        passGate.recordOutcome(List.of(), checks);
+        // 连续多次评估后 FailurePolicy.PASS 仍不得升级为 BLOCKED
+        for (int i = 0; i < 4; i++) {
+            assertNull(passGate.evaluate(changed, checks, List.of(), List.of(), false, Map.of(), root, null));
+        }
+
+        // FailurePolicy.STOP 重复超限时映射为 LINT_STOP，而非配置篡改对应的 LINT_BLOCKED
+        LintGate stopLint = new LintGate(true, failingRunner, LintGate.FailurePolicy.STOP);
+        CompletionGate stopGate = new CompletionGate(true, "修复功能", stopLint, false, false);
+        stopGate.recordOutcome(changed, List.of());
+        stopGate.recordOutcome(List.of(), checks);
+        stopLint.feedbackAfterEdit(root, changed);
+        stopLint.feedbackAfterEdit(root, changed);
+        CompletionGate.Nudge repeatStop =
+            stopGate.evaluate(changed, checks, List.of(), List.of(), false, Map.of(), root, null);
+        assertNotNull(repeatStop);
+        assertEquals(CompletionGate.HaltKind.LINT_STOP, repeatStop.haltKind(),
+            "普通 lint 重复超限应映射为 LINT_STOP 而非 LINT_BLOCKED");
+
+        // 新增抑制注释属于完整性违规，映射为 LINT_BLOCKED
+        LintGate tamperLint = new LintGate(true, failingRunner, LintGate.FailurePolicy.RETRY);
+        tamperLint.setOriginalText(path -> "export const x = 1;\n");
+        Files.writeString(root.resolve("src/app.js"), "export const x = 86400; // eslint-disable-next-line\n");
+        CompletionGate tamperGate = new CompletionGate(true, "修复功能", tamperLint, false, false);
+        tamperGate.recordOutcome(changed, List.of());
+        tamperGate.recordOutcome(List.of(), checks);
+        CompletionGate.Nudge tamperStop =
+            tamperGate.evaluate(changed, checks, List.of(), List.of(), false, Map.of(), root, null);
+        assertNotNull(tamperStop);
+        assertEquals(CompletionGate.HaltKind.LINT_BLOCKED, tamperStop.haltKind());
+    }
+
+    @Test
+    void exhaustedActionReminderAllowsConfirmedReplyInsteadOfBlocking() {
         CompletionGate gate = new CompletionGate(true, "修复解析器中的空输入错误");
 
         assertFalse(gate.evaluate(Set.of(), List.of(), List.of(), List.of()).halt());
-        CompletionGate.Nudge stopped = gate.evaluate(Set.of(), List.of(), List.of(), List.of());
-
-        assertNotNull(stopped);
-        assertTrue(stopped.halt());
-        assertTrue(stopped.reason().contains("仍无改动"), stopped.reason());
+        assertNull(gate.evaluate(Set.of(), List.of(), List.of(), List.of()));
     }
 
     @Test

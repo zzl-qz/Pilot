@@ -1,11 +1,39 @@
 package com.pilot.core.util;
 
 import java.nio.file.Path;
+import java.util.List;
 import java.util.Locale;
 
-/** 从文件名或路径里提取扩展名与主干名。扩展名统一小写，没有扩展名时返回空串。 */
+/** 从文件名或路径里提取扩展名、主干名与临时文件标识。扩展名统一小写，没有扩展名时返回空串。 */
 public final class FileNames {
+    private static final List<String> SCRATCH_SUFFIXES = List.of(".tmp", ".bak", ".orig", ".rej");
+
     private FileNames() {
+    }
+
+    /** 命中临时目录段（.tmp、.tmp- 前缀或 .tmp_ 前缀）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
+    public static String scratchToken(String rawPath) {
+        if (rawPath == null || rawPath.isBlank()) {
+            return null;
+        }
+        String normalized = rawPath.strip().replace('\\', '/');
+        String[] segments = normalized.split("/");
+        if (segments.length == 0) {
+            return null;
+        }
+        for (String segment : segments) {
+            String lower = segment.toLowerCase(Locale.ROOT);
+            if (lower.equals(".tmp") || lower.startsWith(".tmp-") || lower.startsWith(".tmp_")) {
+                return lower;
+            }
+        }
+        String lowerLeaf = segments[segments.length - 1].toLowerCase(Locale.ROOT);
+        for (String suffix : SCRATCH_SUFFIXES) {
+            if (lowerLeaf.endsWith(suffix)) {
+                return suffix;
+            }
+        }
+        return null;
     }
 
     /** 不带点的扩展名，例如 {@code report.PDF} 得到 {@code pdf}；忽略目录名里的点。 */

@@ -45,25 +45,28 @@ final class CompletionGate {
     private static final int MAX_EVIDENCE_PROMPTS = 1;
     /** 本轮产生的临时/备份文件残留最多提醒清理一次，避免误拦用户明确要求的产物。 */
     private static final int MAX_SCRATCH_PROMPTS = 1;
-    private static final List<String> SCRATCH_SUFFIXES = List.of(".tmp", ".bak", ".orig", ".rej");
-    /** 只改这些后缀的文档不算「改了代码」，不强制跑构建。 */
-    private static final Set<String> DOC_SUFFIXES = Set.of(".md", ".txt", ".rst", ".adoc");
-    /** 这些后缀是图片/字体/锁文件/纯数据等非代码资源，不触发构建或测试门。 */
-    private static final Set<String> ASSET_SUFFIXES =
-        Set.of(".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".ico", ".svg", ".woff", ".woff2", ".ttf", ".otf",
-            ".map", ".lock", ".snap", ".csv", ".tsv", ".log", ".example", ".sample");
-    /** 纯仓库元信息文件（非可执行代码），改动不强制跑构建或测试。 */
-    private static final Set<String> META_FILE_NAMES = Set.of(".gitignore", ".gitattributes", ".editorconfig",
-        ".dockerignore", ".npmignore", "license", "license.txt", "notice", "authors", "changelog");
+
+    /** 收尾门禁硬停止的具体原因分类，供 {@link RunFinisher} 精准区分 PARTIAL 与 BLOCKED 及下一步建议。 */
+    enum HaltKind {
+        NONE, LINT_BLOCKED, LINT_STOP, VERIFICATION_FAILED, VERIFICATION_MISSING
+    }
 
     /**
-     * @param attempt 第几次提醒
-     * @param max     这类提醒的上限
-     * @param halt    为 true 时不再把问题交回模型打补丁，运行标成未完成
+     * @param attempt  第几次提醒
+     * @param max      这类提醒的上限
+     * @param haltKind 非 {@link HaltKind#NONE} 时不再交回模型打补丁，直接按对应终态收口
      */
-    record Nudge(String prompt, String reason, int attempt, int max, boolean halt) {
+    record Nudge(String prompt, String reason, int attempt, int max, HaltKind haltKind) {
         Nudge(String prompt, String reason, int attempt, int max) {
-            this(prompt, reason, attempt, max, false);
+            this(prompt, reason, attempt, max, HaltKind.NONE);
+        }
+
+        Nudge(String prompt, String reason, int attempt, int max, boolean halt) {
+            this(prompt, reason, attempt, max, halt ? HaltKind.LINT_STOP : HaltKind.NONE);
+        }
+
+        boolean halt() {
+            return haltKind != HaltKind.NONE;
         }
     }
 
@@ -84,6 +87,9 @@ final class CompletionGate {
     private boolean independentCodeReviewed;
     /** 记录最近一次通过的构建/测试之后是否又改了代码，防止收尾重构改坏原有功能却漏跑验证。 */
     private boolean codeDirtySincePassingCheck;
+    /** 记录最近一次代码修改之后是否出现过失败的构建/测试，避免旧版本已修复的失败记录污染最新版本的分类。 */
+    private boolean failingCheckSinceLastCodeChange;
+    private boolean observedAnyOutcome;
     private int toolCalls;
     private final Set<String> inspected = new LinkedHashSet<>();
 
@@ -117,16 +123,40 @@ final class CompletionGate {
         toolCalls++;
     }
 
-    /** 追踪代码改动与验证的先后顺序：重构或修整代码后，此前旧版本的测试通过记录不能继续放行。 */
+    boolean isReadOnlySession() {
+        return readOnlySession || GoalIntent.isExplicitReadOnly(goal);
+    }
+
+    /** 本轮是否已产生经当前版本验证通过的实质代码交付（过滤临时文件；纯文档/未验证改动不得绕过未完成计划）。 */
+    boolean isVerifiedDelivery(Set<String> changedFiles, List<String> checks) {
+        if (changedFiles == null || changedFiles.isEmpty()) {
+            return false;
+        }
+        List<String> substantive = changedFiles.stream()
+            .filter(path -> path != null && !path.isBlank() && scratchToken(path) == null).toList();
+        if (substantive.isEmpty() || !touchesCode(substantive)) {
+            return false;
+        }
+        return isCurrentVersionVerified(checks);
+    }
+
+    /** 追踪代码改动与验证的先后顺序：重构或修整代码后，此前旧版本的测试通过/失败记录都不能继续代表当前版本。 */
     void recordOutcome(Collection<String> changedPaths, List<String> outcomeChecks) {
+        observedAnyOutcome = true;
         boolean codeChanged = changedPaths != null && touchesCode(changedPaths);
         if (codeChanged) {
             codeDirtySincePassingCheck = true;
+            failingCheckSinceLastCodeChange = false;
         }
         boolean passedNow = outcomeChecks != null && hasPassingCheck(outcomeChecks);
-        // 同一工具结果无法证明检查发生在变更之后；要求下一次独立检查再清除 dirty。
-        if (passedNow && !codeChanged) {
+        boolean failedNow = outcomeChecks != null && hasFailingCheck(outcomeChecks);
+        // 只要出现失败即令当前版本失效（即便同批混合通过与失败，也绝不静默吞掉失败）；
+        // 同一工具结果无法证明检查发生在变更之后；仅在无失败且未同时改代码时清除 dirty 与失败标记。
+        if (failedNow) {
+            failingCheckSinceLastCodeChange = true;
+        } else if (passedNow && !codeChanged) {
             codeDirtySincePassingCheck = false;
+            failingCheckSinceLastCodeChange = false;
         }
     }
 
@@ -229,8 +259,44 @@ final class CompletionGate {
             new ReviewScope(independentReview, qualityChanges, codeReviewer, candidateAnswer)));
     }
 
+    /**
+     * 上下文接近上限无法再追加普通催办轮次时的硬门禁兜底评估：
+     * 允许跳过计划补勾、自审、临时文件等非阻断软催办，但绝不放过篡改 lint 配置/抑制注释、显式 STOP lint、
+     * 或当前版本尚未通过验证（含测试失败）的代码改动。
+     */
+    Nudge evaluateUnderPressure(Set<String> changedFiles, List<String> checks, Path workspaceRoot,
+        IndependentCodeReviewer codeReviewer) {
+        if (!enabled || changedFiles == null || changedFiles.isEmpty()) {
+            return null;
+        }
+        Path workspace =
+            workspaceRoot != null ? workspaceRoot : codeReviewer == null ? null : codeReviewer.workspaceRoot();
+        LintGate.LintAssessment lint = lintGate.assess(workspace, changedFiles, false);
+        if (lint.kind() == LintGate.LintAssessment.Kind.BLOCKED) {
+            if (lint.integrityViolation()) {
+                return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_BLOCKED);
+            }
+            if (lintGate.stopsOnFailure()) {
+                return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
+            }
+        }
+        if ((lint.kind() == LintGate.LintAssessment.Kind.FINDINGS || lint.kind() == LintGate.LintAssessment.Kind.FAILED)
+            && lintGate.stopsOnFailure()) {
+            return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
+        }
+        if (touchesCode(changedFiles) && needsVerification(checks)) {
+            if (hasCurrentVersionFailure(checks)) {
+                return new Nudge("当前版本的构建或测试验证失败。停止并如实报告已完成项与验证失败原因。", "上下文接近上限且构建或测试验证仍失败，已停止", MAX_VERIFY_PROMPTS,
+                    MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+            }
+            return new Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "上下文接近上限且改动尚未验证，已停止", MAX_VERIFY_PROMPTS,
+                MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
+        }
+        return null;
+    }
+
     private Nudge evaluate(GateContext ctx) {
-        boolean readOnlyTask = readOnlySession || GoalIntent.isExplicitReadOnly(goal);
+        boolean readOnlyTask = isReadOnlySession();
         Nudge openPlan = checkOpenPlan(ctx, readOnlyTask);
         if (openPlan != null) {
             return openPlan;
@@ -244,8 +310,7 @@ final class CompletionGate {
         if (!ctx.changed() && !researching) {
             return null;
         }
-        boolean needsVerify =
-            codeDirtySincePassingCheck || (!hasPassingCheck(ctx.checks()) && !sameAsBaseline(ctx.checks()));
+        boolean needsVerify = needsVerification(ctx.checks());
         return firstNudge(List.of(() -> checkScratchFiles(ctx), () -> checkLint(ctx),
             () -> checkVerification(ctx, needsVerify), () -> checkEvidence(ctx, readOnlyTask, needsVerify),
             () -> checkIndependentReview(ctx, needsVerify), () -> checkSelfReview(ctx)));
@@ -268,14 +333,13 @@ final class CompletionGate {
         planPrompts++;
         return new Nudge("原始用户目标：" + (goal == null ? "见持久任务上下文" : goal) + "\n计划进度："
             + ctx.plan().stream().filter(PlanItem::done).count() + "/" + ctx.plan().size() + "\n仍未完成的计划：\n"
-            + bullets(ctx.openSteps())
-            + "\n若上述步骤已实际完成且具备验证证据，请直接调用 update_plan 将对应项标记为 completed（切勿仅在正文中口头总结，否则系统仍判定为 TASK_INCOMPLETE）；"
+            + bullets(ctx.openSteps()) + "\n若上述步骤已实际完成且具备验证证据，请直接调用 update_plan 将对应项标记为 completed（同步计划状态，避免面板与实际进度脱节）；"
             + "若尚有可执行工作，请继续完成后再调用 update_plan 更新。不要删除或缩小要求来通过完成检查；"
             + "确实无法执行的步骤标 blocked 并写明原因，用户同意跳过的标 skipped；不要假装完成。", "计划仍有未完成项，继续执行并核对原始目标", planPrompts, 2);
     }
 
     private Nudge checkNoAction(GateContext ctx, boolean readOnlyTask, boolean researching) {
-        // 实现类目标却一个文件都没改就想收尾，多半是只给了方案或反问了一句，而不是真的做完
+        // 实现类目标却一个文件都没改就想收尾，先温和提醒一次；若模型确认用户意在提问或无需改动而再次收尾，则尊重结论放行。
         if (readOnlyTask || ctx.changed() || researching || !GoalIntent.looksLikeAction(goal)
             || GoalIntent.looksLikeResearch(goal)) {
             return null;
@@ -286,8 +350,7 @@ final class CompletionGate {
                 LoopPromptCatalog.render("completion/act", Map.of("goal", Texts.oneLine(goal, 500))).strip();
             return new Nudge(prompt, "实现类目标尚无任何改动，已要求直接动手", actionPrompts, MAX_ACTION_PROMPTS);
         }
-        return new Nudge("目标要求实际改动，但本轮仍没有文件改动。停止并如实报告未完成原因。", "实现类目标提醒后仍无改动，已停止", MAX_ACTION_PROMPTS,
-            MAX_ACTION_PROMPTS, true);
+        return null;
     }
 
     private Nudge checkScratchFiles(GateContext ctx) {
@@ -308,30 +371,37 @@ final class CompletionGate {
         if (!ctx.changed()) {
             return null;
         }
-        boolean verified = hasPassingCheck(ctx.checks()) && !codeDirtySincePassingCheck;
+        boolean verified = isCurrentVersionVerified(ctx.checks());
         boolean countStyleRound = !lintGate.retriesOnFailure() || verified;
         LintGate.LintAssessment lint = lintGate.assess(ctx.workspace(), ctx.changedFiles(), countStyleRound);
         LintGate.LintAssessment.Kind kind = lint.kind();
         if (kind == LintGate.LintAssessment.Kind.BLOCKED) {
-            return new Nudge(lint.prompt(), lint.reason(), 1, 1, true);
+            if (lint.integrityViolation()) {
+                return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_BLOCKED);
+            }
+            return lintGate.stopsOnFailure() ? new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP) : null;
         }
-        if (kind != LintGate.LintAssessment.Kind.FAILED && kind != LintGate.LintAssessment.Kind.FINDINGS) {
+        if (kind == LintGate.LintAssessment.Kind.FAILED) {
+            // 本机缺少 lint 工具或命令异常不属于代码规范错误；仅显式 STOP 策略才停止，默认不硬阻断交付。
+            return lintGate.stopsOnFailure() ? new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP) : null;
+        }
+        if (kind != LintGate.LintAssessment.Kind.FINDINGS) {
             return null;
         }
         if (lintGate.stopsOnFailure()) {
-            return new Nudge(lint.prompt(), lint.reason(), 1, 1, true);
+            return new Nudge(lint.prompt(), lint.reason(), 1, 1, HaltKind.LINT_STOP);
         }
         if (!lintGate.retriesOnFailure()) {
             return null;
         }
         if (verified) {
-            if (kind == LintGate.LintAssessment.Kind.FINDINGS && !lint.exhausted()) {
-                return new Nudge(lint.prompt(), lint.reason(), 1, LintGate.SAME_FAILURE_LIMIT, false);
+            if (!lint.exhausted()) {
+                return new Nudge(lint.prompt(), lint.reason(), 1, LintGate.SAME_FAILURE_LIMIT);
             }
             return null;
         }
         if (!touchesCode(ctx.changedFiles()) || verifyPrompts >= MAX_VERIFY_PROMPTS) {
-            return new Nudge(lint.prompt() + "\n功能还没验证通过，不能放行。", "规范未过且功能未验证，不能放行", 1, 1, true);
+            return new Nudge(lint.prompt() + "\n功能还没验证通过，不能放行。", "规范未过且功能未验证，不能放行", 1, 1, HaltKind.LINT_STOP);
         }
         return null;
     }
@@ -340,18 +410,28 @@ final class CompletionGate {
         if (!ctx.changed() || !touchesCode(ctx.changedFiles()) || !needsVerify) {
             return null;
         }
+        // 续跑继承上一执行段的失败检查且本轮未修改代码：不再反复催促重跑，但绝不能将失败基线放行为已完成。
+        if (!codeDirtySincePassingCheck && sameAsBaseline(ctx.checks()) && hasCurrentVersionFailure(ctx.checks())) {
+            return new Nudge("上一轮的构建或测试验证仍处于失败状态。停止并如实报告已完成改动与验证失败原因。", "构建或测试验证仍失败，已停止", MAX_VERIFY_PROMPTS,
+                MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+        }
         if (verifyPrompts < MAX_VERIFY_PROMPTS) {
             verifyPrompts++;
             String checkDesc = describeChecksForVerify(ctx.checks());
             String prompt = LoopPromptCatalog
                 .render("completion/verify", Map.of("changedFiles", bullets(ctx.changedFiles()), "checks", checkDesc))
                 .strip();
-            String reason = codeDirtySincePassingCheck && hasPassingCheck(ctx.checks()) ? "最近一次代码整理后尚未重新验证，已要求重跑测试"
-                : "改动未验证，已要求先跑构建或测试";
+            String reason = hasCurrentVersionFailure(ctx.checks()) ? "构建或测试验证失败，已要求修复并重跑"
+                : codeDirtySincePassingCheck && hasPassingCheck(ctx.checks()) ? "最近一次代码整理后尚未重新验证，已要求重跑测试"
+                    : "改动未验证，已要求先跑构建或测试";
             return new Nudge(prompt, reason, verifyPrompts, MAX_VERIFY_PROMPTS);
         }
-        return new Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告未完成项及验证阻碍。", "达到验证提醒上限仍未验证，已停止", MAX_VERIFY_PROMPTS,
-            MAX_VERIFY_PROMPTS, true);
+        if (hasCurrentVersionFailure(ctx.checks())) {
+            return new Nudge("当前版本的构建或测试验证失败。停止并如实报告已完成项与验证失败原因。", "达到验证提醒上限，构建或测试验证仍失败，已停止", MAX_VERIFY_PROMPTS,
+                MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_FAILED);
+        }
+        return new Nudge("代码改动仍没有当前版本的通过验证。停止并如实报告已完成改动及验证阻碍。", "达到验证提醒上限仍未验证，已停止", MAX_VERIFY_PROMPTS,
+            MAX_VERIFY_PROMPTS, HaltKind.VERIFICATION_MISSING);
     }
 
     private String describeChecksForVerify(List<String> checks) {
@@ -424,19 +504,7 @@ final class CompletionGate {
 
     /** 改动里是否包含代码文件；纯文档、元信息、非代码资源与临时暂存文件不强制跑构建。 */
     private static boolean touchesCode(Collection<String> changedFiles) {
-        return changedFiles.stream().anyMatch(path -> {
-            if (scratchToken(path) != null) {
-                return false;
-            }
-            String normalized = path.replace('\\', '/').toLowerCase(Locale.ROOT);
-            int slash = normalized.lastIndexOf('/');
-            String leaf = slash >= 0 ? normalized.substring(slash + 1) : normalized;
-            if (META_FILE_NAMES.contains(leaf)) {
-                return false;
-            }
-            return DOC_SUFFIXES.stream().noneMatch(normalized::endsWith)
-                && ASSET_SUFFIXES.stream().noneMatch(normalized::endsWith);
-        });
+        return VerificationCheck.touchesVerifiableCode(changedFiles);
     }
 
     private List<String> remainingScratchFiles(Set<String> changedFiles, Path workspace) {
@@ -460,35 +528,38 @@ final class CompletionGate {
 
     /** 命中临时目录段（.tmp、.tmp- 前缀或 .tmp_ 前缀）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
     static String scratchToken(String rawPath) {
-        if (rawPath == null || rawPath.isBlank()) {
-            return null;
-        }
-        String normalized = rawPath.strip().replace('\\', '/');
-        String[] segments = normalized.split("/");
-        for (String segment : segments) {
-            String lower = segment.toLowerCase(Locale.ROOT);
-            if (lower.equals(".tmp") || lower.startsWith(".tmp-") || lower.startsWith(".tmp_")) {
-                return lower;
-            }
-        }
-        String lowerLeaf = segments[segments.length - 1].toLowerCase(Locale.ROOT);
-        for (String suffix : SCRATCH_SUFFIXES) {
-            if (lowerLeaf.endsWith(suffix)) {
-                return suffix;
-            }
-        }
-        return null;
+        return VerificationCheck.scratchToken(rawPath);
     }
 
     void baseline(List<String> checks) {
         baselineChecks = Set.copyOf(checks == null ? List.of() : checks);
+        if (!observedAnyOutcome && hasFailingCheck(baselineChecks)) {
+            failingCheckSinceLastCodeChange = true;
+        }
     }
 
     private boolean sameAsBaseline(List<String> checks) {
         return !baselineChecks.isEmpty() && baselineChecks.equals(Set.copyOf(checks));
     }
 
+    private boolean isCurrentVersionVerified(List<String> checks) {
+        return hasPassingCheck(checks) && !codeDirtySincePassingCheck && !failingCheckSinceLastCodeChange;
+    }
+
+    private boolean needsVerification(List<String> checks) {
+        return !isCurrentVersionVerified(checks);
+    }
+
     private static boolean hasPassingCheck(List<String> checks) {
         return checks.stream().map(VerificationCheck::passingKind).anyMatch(VerificationCheck.Kind::qualifies);
+    }
+
+    private boolean hasCurrentVersionFailure(List<String> checks) {
+        return observedAnyOutcome ? failingCheckSinceLastCodeChange
+            : (failingCheckSinceLastCodeChange || hasFailingCheck(checks));
+    }
+
+    private static boolean hasFailingCheck(Collection<String> checks) {
+        return checks.stream().anyMatch(VerificationCheck::isFailing);
     }
 }
