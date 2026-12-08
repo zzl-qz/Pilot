@@ -127,3 +127,7 @@ html[data-theme="dark"] .tok-attr { color: #a5d6ff; }
   white-space: pre;
   overflow: auto;
 }
+#panel-preview .pilot-sandbox-card.is-fill {
+  flex: 1 1 auto;
+  min-height: 280px;
+}

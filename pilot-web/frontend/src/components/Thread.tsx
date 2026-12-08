@@ -1,4 +1,4 @@
-import type { ThreadRow, TurnRow, PlanRow, RunUsage } from "../types/thread.js";
+import type { ThreadRow, TurnRow, RunUsage } from "../types/thread.js";
 import type { RequestReport } from "../types/runtime.js";
 import type { ApiResults } from "../types/api.js";
 import { cacheRatio, formatCache, totalCost } from "../lib/request-usage.js";
@@ -25,6 +25,7 @@ import "./conversation.css";
 
 const RequestList = lazy(() => import("./RequestUsage.jsx").then(m => ({ default: m.RequestList })));
 const ThreadNavigator = lazy(() => import("./ThreadNavigator.jsx"));
+const PlanCard = lazy(() => import("./thread/PlanReview.jsx").then(m => ({ default: m.PlanCard })));
 
 /* 回到底部的弹簧参数：库的默认值在长距离上要 1s 以上，这里压到 ~200ms 收敛。 */
 const BACK_TO_LATEST = { stiffness: 0.2, damping: 0.9, mass: 1 };
@@ -395,6 +396,9 @@ export function Thread() {
   const bottomHint = hasPendingApprovals ? '等待批准' : hasPendingQuestions ? '等待选择' : running ? '有新输出' : '';
   const lastResultRow = display.rows.findLast((row) => row.type === 'result');
   const lastInteractionIndex = display.rows.findLastIndex((row) => row.type === 'turn' || row.type === 'user');
+  const hasActivePinnedPlan = Boolean(
+    display.pinnedPlan && (display.pinnedPlan.items || []).some((item) => item.status !== 'completed' && item.status !== 'done')
+  );
 
   if (sessionLoading && !rows.length && !eventCount) {
     return <ThreadLoadingSkeleton />;
@@ -426,6 +430,7 @@ export function Thread() {
               hasPrecedingReply={index > 0 && display.rows[index - 1]?.type === 'turn' && Boolean((display.rows[index - 1] as TurnRow).reply?.text)}
               isLast={index >= lastInteractionIndex}
               isLastResult={Boolean(lastResultRow && row.key === lastResultRow.key)}
+              hasPinnedPlan={hasActivePinnedPlan}
             />
           ))}
           {history.hasNewer && history.forwardError && (
@@ -445,7 +450,9 @@ export function Thread() {
       />
       {display.pinnedPlan && (
         <div className="thread-pinned-plan">
-          <PlanCard row={display.pinnedPlan} />
+          <ErrorBoundary name="执行计划"><Suspense fallback={null}>
+            <PlanCard row={display.pinnedPlan} />
+          </Suspense></ErrorBoundary>
         </div>
       )}
       {rows.length > 0 && (
@@ -650,25 +657,25 @@ function EmptyState() {
   );
 }
 
-const RowView = memo(function RowView({ row, isLast, duplicate, hasPrecedingReply = false, isLastResult = false }: {
-  row: DisplayThreadRow; isLast: boolean; duplicate: boolean; hasPrecedingReply?: boolean; isLastResult?: boolean;
+const RowView = memo(function RowView({ row, isLast, duplicate, hasPrecedingReply = false, isLastResult = false, hasPinnedPlan = false }: {
+  row: DisplayThreadRow; isLast: boolean; duplicate: boolean; hasPrecedingReply?: boolean; isLastResult?: boolean; hasPinnedPlan?: boolean;
 }) {
   switch (row.type) {
     case 'user': return <UserMessage row={row} />;
-    case 'turn': return <Turn row={row} isLast={isLast} />;
+    case 'turn': return <Turn row={row} isLast={isLast} hasPinnedPlan={hasPinnedPlan} />;
     case 'compaction-group': return <CompactionGroupCard row={row} />;
     case 'result': return <ErrorBoundary name="运行结果"><ResultCard row={row} duplicate={duplicate} hasPrecedingReply={hasPrecedingReply} isLastResult={isLastResult} /></ErrorBoundary>;
     default: return null;
   }
 });
 
-const Turn = memo(function Turn({ row, isLast }: { row: TurnRow; isLast: boolean }) {
+const Turn = memo(function Turn({ row, isLast, hasPinnedPlan = false }: { row: TurnRow; isLast: boolean; hasPinnedPlan?: boolean }) {
   // 历史回合不订阅全局 running，避免每次启停新任务都重绘整页历史消息。
   const activeRunning = useStore((state) => isLast && state.running);
   const agentCount = Object.keys(row.agents || {}).length;
   return (
     <div className={`turn-shell${row.reply.live || (isLast && activeRunning) ? ' is-live' : ''}`} data-row-key={row.key} data-run={row.runIds?.join(',') || undefined}>
-      <AssistantTurnBlocks row={row} isLast={isLast} activeRunning={activeRunning} />
+      <AssistantTurnBlocks row={row} isLast={isLast} activeRunning={activeRunning} hasPinnedPlan={hasPinnedPlan} />
       <TurnStats stats={row.stats} reports={row.requests} agentCount={agentCount} />
     </div>
   );
@@ -738,76 +745,6 @@ const TurnStats = memo(function TurnStats({ stats, reports, agentCount }: { stat
 });
 
 /* ---------- 卡片 ---------- */
-
-function planStatusTone(status?: string) {
-  if (status === 'completed' || status === 'done') return 'completed';
-  if (status === 'in_progress' || status === 'doing' || status === 'running') return 'in_progress';
-  if (status === 'blocked' || status === 'failed') return 'blocked';
-  if (status === 'skipped') return 'skipped';
-  return 'pending';
-}
-
-const PlanCard = memo(function PlanCard({ row }: { row: PlanRow }) {
-  const running = useStore((state) => state.running);
-  const items = (row.items || []).filter(item => (item.step || item.text || '').trim());
-  if (!items.length) return null;
-  const done = items.filter((item) => item.status === 'completed' || item.status === 'done').length;
-  const finished = items.length > 0 && done === items.length;
-  const pct = Math.round((done / items.length) * 100);
-  const activeItem = !finished
-    ? (items.find(item => planStatusTone(item.status) === 'in_progress')
-      || items.find(item => planStatusTone(item.status) === 'blocked')
-      || items.find(item => planStatusTone(item.status) === 'pending'))
-    : null;
-  const activeStep = activeItem ? (activeItem.step || activeItem.text || '').trim() : '';
-  // 已完成、已结束或长计划（>4 步）默认收成单行进度胶囊，避免霸占半屏；点开仍可看全部步骤。
-  const defaultOpen = running && !finished && items.length <= 4;
-  // 用户没亲自点过就跟随默认值（进行中自动展开、结束自动收起）；步骤列表只在展开时挂载。
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen ?? defaultOpen;
-  return (
-    <aside className={`plan-card${finished ? ' is-complete' : ''}`}>
-      <details open={open} onClick={event => { if (isSummaryClick(event)) setUserOpen(!open); }}>
-      <summary className="plan-head">
-        <span className="plan-title">执行计划</span>
-        <span className="plan-mini-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} /></span>
-        <span className="plan-progress">{items.length ? `${done}/${items.length}` : ''}</span>
-        {activeStep && <span className="plan-current" title={activeStep}>{activeStep}</span>}
-        <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
-      </summary>
-      {/* 收起时不留步骤节点：计划条数多时这里就是上滑成本的主项之一。 */}
-      {open && (<>
-      {!finished && <div className="plan-bar" aria-hidden="true"><i style={{ width: `${pct}%` }} /></div>}
-      <ol className="plan-list">
-        {items.map((item, index) => {
-          const tone = planStatusTone(item.status);
-          return (
-          <li key={index} className={`plan-item is-${tone}`}>
-            <span className="plan-index">{index + 1}</span>
-            <span className="plan-text" title={item.note || undefined}>{item.step || item.text || ''}</span>
-            <span className={`plan-status is-${tone}`}>{planStatusLabel(item.status)}</span>
-            {item.note && (
-              <span className="plan-note">{item.note}</span>
-            )}
-          </li>
-          );
-        })}
-      </ol>
-      </>)}
-      </details>
-    </aside>
-  );
-});
-
-function planStatusLabel(status: string) {
-  const labels: Record<string, string> = {
-    completed: '已完成', done: '已完成',
-    in_progress: '进行中', doing: '进行中', running: '进行中',
-    blocked: '已阻塞', skipped: '已跳过',
-    failed: '受阻', pending: '未开始'
-  };
-  return labels[status] || '未开始';
-}
 
 function CompactionGroupCard({ row }: { row: CompactionGroupRow }) {
   const count = row.items.length;

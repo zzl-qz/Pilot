@@ -61,7 +61,8 @@ async function run(page, name, url) {
   assert.equal(await page.locator('.md-preview svg').count(), 0);
   assert.equal(await page.locator('#target pre').isVisible(), true);
   await page.evaluate(() => render('```html\n<html><body><script>parent.__escaped = true</script>预览</body></html>\n```'));
-  assert.equal(await page.locator('iframe').getAttribute('sandbox'), '');
+  assert.equal(await page.locator('iframe').getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await page.locator('iframe').getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(await page.evaluate(() => window.__escaped), undefined);
   await page.getByRole('button', { name: '代码', exact: true }).click();
   assert.equal(await page.locator('#target pre').isVisible(), true);

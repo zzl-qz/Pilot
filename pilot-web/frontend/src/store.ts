@@ -79,6 +79,7 @@ export const initialUi = (): UiState => ({
   checkpointDialog: null,
   /** 通用二次确认：{ title, message, confirmText, danger, onConfirm }。 */
   confirm: null,
+  sandboxModal: null,
   agentsDockOpen: false,
   queueCollapsed: false,
   queueEdit: null,

@@ -7,7 +7,18 @@ import DOMPurify from 'dompurify';
 
 import { writeClipboard as tryWriteClipboard } from '../clipboard.js';
 import { tokenizeCodeLine } from '../code-highlight.js';
-import { parseCallout, resolveFileReference, languageLabel, outputKind, safeImageSource } from './content-format.js';
+import {
+  extractWidgetTitle,
+  isPreviewableHtmlSnippet,
+  isStreamingRichCandidate,
+  languageLabel,
+  outputKind,
+  parseCallout,
+  resolveFileReference,
+  safeImageSource,
+  sandboxDownloadFileName
+} from './content-format.js';
+import type { SandboxMountHandle } from './sandbox-widget.js';
 
 const CODE_HIGHLIGHT_MAX_CHARS = 60_000;
 const FENCE_HIGHLIGHT_LANG: Record<string, string> = {
@@ -19,12 +30,38 @@ const FENCE_HIGHLIGHT_LANG: Record<string, string> = {
   c: 'c', h: 'c', cpp: 'c', 'c++': 'c', cc: 'c', hpp: 'c',
   json: 'json', jsonc: 'json',
   yml: 'yaml', yaml: 'yaml',
-  xml: 'xml', html: 'xml', htm: 'xml', svg: 'xml',
+  xml: 'xml', html: 'xml', htm: 'xml', xhtml: 'xml', svg: 'xml',
+  'html-widget': 'xml', 'live-html': 'xml', interactive: 'xml', widget: 'xml', 'svg-widget': 'xml',
   css: 'css', scss: 'css', less: 'css',
   sql: 'sql',
   sh: 'sh', bash: 'sh', zsh: 'sh', shell: 'sh', ps1: 'sh', powershell: 'sh', cmd: 'sh', bat: 'sh'
 };
 const codeBlockTextStore = new WeakMap<Node, string>();
+const sandboxHandleStore = new WeakMap<Element, SandboxMountHandle>();
+
+/** 释放指定 Markdown 容器内所有已挂载的沙箱 iframe 与宿主监听器（不静态引入 sandbox-widget，保持懒加载拆包）。 */
+export function cleanupMarkdownSandboxes(root: ParentNode | null | undefined) {
+  if (!root || typeof root.querySelectorAll !== 'function') return;
+  for (const host of root.querySelectorAll('.md-preview.is-sandbox')) {
+    const handle = sandboxHandleStore.get(host);
+    if (handle) {
+      sandboxHandleStore.delete(host);
+      handle.destroy();
+    }
+  }
+}
+
+/** 块级增量替换后，及时回收已被移出文档树的旧沙箱句柄，杜绝监听器泄漏。 */
+export function destroyDetachedSandboxes(hosts: Iterable<Element>) {
+  for (const host of hosts) {
+    if (host.isConnected) continue;
+    const handle = sandboxHandleStore.get(host);
+    if (handle) {
+      sandboxHandleStore.delete(host);
+      handle.destroy();
+    }
+  }
+}
 
 function normalizeHighlightLang(language: string): string | null {
   const key = (language || '').trim().toLowerCase();
@@ -69,12 +106,25 @@ let notify: (text: string) => void = () => {};
 /** React 侧把 showNotice 注入进来，渲染引擎不依赖框架。 */
 export function setMarkdownNotifier(fn: (text: string) => void) { notify = fn; }
 
+export interface SandboxModalPayload {
+  source: string;
+  title: string;
+  fileName?: string;
+  centerSvg?: boolean;
+}
+
 let getWorkspace = () => '';
 let openFile: (path: string, line?: number | null) => void = () => {};
-/** 注入工作区与打开文件的回调，避免渲染引擎直接依赖 store。 */
-export function setMarkdownContext(ctx: { getWorkspace?: () => string; openFile?: (path: string, line?: number | null) => void }) {
+let openSandboxModal: ((payload: SandboxModalPayload) => void) | null = null;
+/** 注入工作区、打开文件与全屏沙箱预览的回调，避免渲染引擎直接依赖 store。 */
+export function setMarkdownContext(ctx: {
+  getWorkspace?: () => string;
+  openFile?: (path: string, line?: number | null) => void;
+  openSandboxModal?: ((payload: SandboxModalPayload) => void) | null;
+}) {
   if (ctx?.getWorkspace) getWorkspace = ctx.getWorkspace;
   if (ctx?.openFile) openFile = ctx.openFile;
+  if (ctx && 'openSandboxModal' in ctx) openSandboxModal = ctx.openSandboxModal ?? null;
 }
 
 /**
@@ -107,7 +157,7 @@ function copyControl(label: string, getText: () => string, options: { tip?: bool
 }
 
 
-const FENCE_PATTERN = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)(?:\s+.*)?$/;
+const FENCE_PATTERN = /^\s{0,3}(`{3,}|~{3,})\s*([\w+#.-]*)(?:\s+(.*))?$/;
 const HEADING_PATTERN = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
 const RULE_PATTERN = /^\s{0,3}([-*_])(\s*\1){2,}\s*$/;
 const QUOTE_PATTERN = /^\s{0,3}>\s?/;
@@ -215,6 +265,7 @@ function markdownBlockRecords(
       const marker = fence[1][0];
       const length = fence[1].length;
       const language = fence[2] || '';
+      const meta = fence[3] || '';
       i++;
       const code = [];
       let closed = false;
@@ -229,10 +280,9 @@ function markdownBlockRecords(
         i++;
       }
       const joined = code.join('\n');
-      const kind = outputKind(language, joined);
-      const isRich = kind !== 'code' && kind !== 'diff';
-      const deferRichPreview = streaming && !closed && isRich;
-      push(codeBlock(joined, language, { deferRichPreview }), start, i, {
+      const kind = outputKind(language, joined, meta);
+      const deferRichPreview = streaming && !closed && isStreamingRichCandidate(language, joined, meta);
+      push(codeBlock(joined, language, { deferRichPreview, meta }), start, i, {
         settled: !deferRichPreview, kind: deferRichPreview ? `${kind}-streaming` : kind, language, code: joined
       });
       continue;
@@ -371,27 +421,186 @@ function codeLineCountLabel(text: string): string {
   return count >= 2 ? `${count} 行` : '';
 }
 
-function codeBlock(code: string, language: string, options: { deferRichPreview?: boolean } = {}) {
+let sandboxModulePromise: Promise<typeof import('./sandbox-widget.js')> | null = null;
+function loadSandboxModule() {
+  sandboxModulePromise ??= import('./sandbox-widget.js');
+  return sandboxModulePromise;
+}
+
+function downloadHtmlControl(getText: () => string, title: string) {
+  const node = document.createElement('button');
+  node.type = 'button';
+  node.className = 'md-code-toggle';
+  node.textContent = '下载 .html';
+  node.addEventListener('click', async () => {
+    const content = getText();
+    const fileName = sandboxDownloadFileName(title);
+    const { saveTextFile } = await import('../transcript.js');
+    if (saveTextFile(content, fileName, document, 'text/html;charset=utf-8')) {
+      notify(`已下载 ${fileName}`);
+      return;
+    }
+    if (await tryWriteClipboard(content)) {
+      notify('当前环境不支持直接下载，已复制 HTML 源码');
+    } else {
+      notify('下载不可用，请手动复制源码');
+    }
+  });
+  return node;
+}
+
+function appendSandboxActions(head: HTMLElement, getText: () => string, title: string, centerSvg: boolean) {
+  if (openSandboxModal) {
+    const full = document.createElement('button');
+    full.type = 'button';
+    full.className = 'md-code-toggle';
+    full.textContent = '全屏';
+    full.addEventListener('click', () => {
+      openSandboxModal?.({
+        source: getText(),
+        title,
+        fileName: sandboxDownloadFileName(title),
+        centerSvg
+      });
+    });
+    head.append(full);
+  }
+  head.append(copyControl('复制代码', getText, { tip: false }), downloadHtmlControl(getText, title));
+}
+
+function codeBlock(code: string, language: string, options: { deferRichPreview?: boolean; meta?: string } = {}) {
   const text = code.replace(/\n+$/, '');
-  const kind = outputKind(language, text);
+  const meta = options.meta || '';
+  const kind = outputKind(language, text, meta);
   const defer = Boolean(options.deferRichPreview);
+  const isSandboxKind = kind === 'widget' || kind === 'html';
+  const snippetPreviewable = !defer && !isSandboxKind && isPreviewableHtmlSnippet(language, text, meta);
+  const centerSvg = language.trim().toLowerCase() === 'svg-widget'
+    || (isSandboxKind && /^<svg\b/i.test(text.trim()));
+  const widgetTitle = (isSandboxKind || snippetPreviewable) ? extractWidgetTitle(meta, text) : '';
+
   const figure = document.createElement('figure');
-  figure.className = 'md-code' + (!defer && kind !== 'code' && kind !== 'diff' ? ' is-rich' : '') + (defer ? ' is-streaming-rich' : '');
+  figure.className = 'md-code'
+    + (!defer && kind !== 'code' && kind !== 'diff' ? ' is-rich' : '')
+    + (!defer && isSandboxKind ? ' is-sandbox' : '')
+    + (defer ? ' is-streaming-rich' : '');
   figure.dataset.codeLang = language;
-  figure.dataset.codeKind = defer ? `${kind}-streaming` : kind;
+  figure.dataset.codeKind = defer ? `${kind}-streaming` : (snippetPreviewable ? 'html-snippet' : kind);
   codeBlockTextStore.set(figure, text);
+
   const head = document.createElement('figcaption');
   head.className = 'md-code-head';
   const label = document.createElement('span');
   label.className = 'md-code-language';
-  const baseLabel = languageLabel(kind === 'code' ? language : kind);
+  const labelKey = kind === 'code'
+    ? language
+    : kind === 'widget'
+      ? (language.trim().toLowerCase() === 'svg-widget' ? 'svg-widget' : 'widget')
+      : kind;
+  const baseLabel = languageLabel(labelKey);
   label.textContent = defer ? `${baseLabel} · 生成中` : baseLabel;
   const lineBadge = document.createElement('span');
   lineBadge.className = 'md-code-lines';
   lineBadge.textContent = codeLineCountLabel(text);
   const source = sourcePre(text, language);
+  if (widgetTitle) {
+    const titleEl = document.createElement('span');
+    titleEl.className = 'md-code-title';
+    titleEl.textContent = widgetTitle;
+    head.append(titleEl);
+  }
   head.append(label, lineBadge);
   const getText = () => codeBlockTextStore.get(figure) ?? text;
+  const cardTitle = widgetTitle || baseLabel;
+
+  if (!defer && isSandboxKind) {
+    source.hidden = true;
+    const preview = document.createElement('div');
+    preview.className = 'md-preview is-sandbox';
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'md-code-toggle';
+    toggle.textContent = '代码';
+    const setView = (showCode: boolean) => {
+      source.hidden = !showCode;
+      preview.hidden = showCode;
+      toggle.textContent = showCode ? '交互视图' : '代码';
+    };
+    toggle.addEventListener('click', () => setView(Boolean(source.hidden)));
+    paintWhenAttached(preview, () => {
+      void loadSandboxModule().then(({ mountSandboxFrame }) => {
+        if (!preview.isConnected) return;
+        sandboxHandleStore.get(preview)?.destroy();
+        const mounted = mountSandboxFrame(preview, {
+          source: text,
+          title: cardTitle,
+          mode: 'inline',
+          centerSvg,
+          onShowSource: () => setView(true)
+        });
+        sandboxHandleStore.set(preview, mounted);
+      }).catch(() => {
+        setView(true);
+      });
+    });
+    head.append(toggle);
+    appendSandboxActions(head, getText, cardTitle, centerSvg);
+    figure.append(head, preview, source);
+    return figure;
+  }
+
+  if (snippetPreviewable) {
+    let preview: HTMLDivElement | null = null;
+    let handle: SandboxMountHandle | null = null;
+    let mounting = false;
+    const toggle = document.createElement('button');
+    toggle.type = 'button';
+    toggle.className = 'md-code-toggle';
+    toggle.textContent = '交互视图';
+    const setView = (showPreview: boolean) => {
+      if (showPreview && !preview && !mounting) {
+        mounting = true;
+        preview = document.createElement('div');
+        preview.className = 'md-preview is-sandbox';
+        source.parentNode?.insertBefore(preview, source);
+        const target = preview;
+        void loadSandboxModule().then(({ mountSandboxFrame }) => {
+          mounting = false;
+          if (!target.isConnected) {
+            if (preview === target) preview = null;
+            return;
+          }
+          sandboxHandleStore.get(target)?.destroy();
+          handle = mountSandboxFrame(target, {
+            source: getText(),
+            title: cardTitle,
+            mode: 'inline',
+            centerSvg: /^<svg\b/i.test(getText().trim()),
+            onShowSource: () => setView(false)
+          });
+          sandboxHandleStore.set(target, handle);
+        }).catch(() => {
+          mounting = false;
+          target.remove();
+          if (preview === target) preview = null;
+          handle = null;
+          setView(false);
+        });
+      } else if (showPreview && handle) {
+        handle.updateTheme();
+      }
+      source.hidden = showPreview;
+      if (preview) preview.hidden = !showPreview;
+      figure.classList.toggle('is-sandbox', showPreview);
+      toggle.textContent = showPreview ? '代码' : '交互视图';
+    };
+    toggle.addEventListener('click', () => setView(!source.hidden));
+    head.append(toggle);
+    appendSandboxActions(head, getText, cardTitle, /^<svg\b/i.test(text.trim()));
+    figure.append(head, source);
+    return figure;
+  }
+
   const preview = defer ? null : buildPreview(kind, text, source);
   if (preview) {
     source.hidden = true;
@@ -423,17 +632,6 @@ function buildPreview(kind: string, text: string, source: HTMLElement) {
     const preview = document.createElement('div');
     preview.className = 'md-preview';
     preview.append(svg);
-    return preview;
-  }
-  if (kind === 'html') {
-    const preview = document.createElement('div');
-    preview.className = 'md-preview';
-    const frame = document.createElement('iframe');
-    frame.className = 'md-preview-frame';
-    frame.setAttribute('sandbox', '');
-    frame.srcdoc = text;
-    frame.title = 'HTML 预览';
-    preview.append(frame);
     return preview;
   }
   if (kind === 'mermaid') {
@@ -813,8 +1011,10 @@ function patchMarkdownBlock(existing: Node, next: MarkdownBlock, _previous?: Mar
   if (existing.tagName === 'FIGURE' && next.node.tagName === 'FIGURE'
       && existing.classList.contains('md-code') && next.node.classList.contains('md-code')
       && !existing.classList.contains('is-rich') && !next.node.classList.contains('is-rich')
+      && !existing.classList.contains('is-sandbox') && !next.node.classList.contains('is-sandbox')
       && existing.dataset.codeKind === next.node.dataset.codeKind
-      && existing.dataset.codeLang === next.node.dataset.codeLang) {
+      && existing.dataset.codeLang === next.node.dataset.codeLang
+      && (existing.querySelector('.md-code-title')?.textContent ?? '') === (next.node.querySelector('.md-code-title')?.textContent ?? '')) {
     const nextCode = codeBlockTextStore.get(next.node);
     const existingPre = existing.querySelector('pre');
     if (nextCode == null || !existingPre) return false;

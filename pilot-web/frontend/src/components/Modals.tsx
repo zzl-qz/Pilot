@@ -14,13 +14,14 @@ import { downloadSessionExport, exportFailureMessage, saveSessionMarkdown } from
 import { buildThreadTranscript } from '../lib/transcript.js';
 import { SessionActionDialog } from './SessionActionDialog.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
-import { shortcut } from '../lib/interaction.js';
+import { altShortcut, shortcut } from '../lib/interaction.js';
 import { verificationLabel, verificationHint, verificationTone, verificationNeedsRerun } from '../lib/verification/run.js';
 
 const ProjectEditor = lazy(() => import('./ProjectEditor.jsx').then(m => ({ default: m.ProjectEditor })));
 const SettingsModal = lazy(() => import('./Settings.jsx').then(m => ({ default: m.SettingsModal })));
 const MobileConnectionContent = lazy(() => import('./MobileConnection.jsx').then(m => ({ default: m.MobileConnectionContent })));
 const CommandPaletteModal = lazy(() => import('./CommandPaletteModal.jsx').then(m => ({ default: m.CommandPaletteModal })));
+const SandboxFrame = lazy(() => import('./SandboxFrame.jsx').then(m => ({ default: m.SandboxFrame })));
 import { reverifyPrompt } from '../lib/verification/products.js';
 import { splitAttachmentMarkers } from '../lib/attachments/attachments.js';
 
@@ -197,9 +198,11 @@ export function Modals() {
   const workspaceConflict = useStore((state) => state.ui.workspaceConflict);
   const mobileConnectionOpen = useStore((state) => state.ui.mobileConnectionOpen);
   const shortcutsOpen = useStore((state) => state.ui.shortcutsOpen);
+  const sandboxModal = useStore((state) => state.ui.sandboxModal);
   const closePicker = () => useStore.getState().setUi({ picker: null });
   const closeProject = () => useStore.getState().setUi({ projectEditor: null });
   const closeSettings = () => useStore.getState().setUi({ settingsOpen: false });
+  const closeSandbox = () => useStore.getState().setUi({ sandboxModal: null });
   return (
     <>
       {picker && <ErrorBoundary name="工作区选择" onReset={closePicker} fallback={<ModalLoadError name="工作区选择" close={closePicker} />}><WorkspacePicker /></ErrorBoundary>}
@@ -217,6 +220,23 @@ export function Modals() {
       {confirm && <ConfirmDialog />}
       {workspaceConflict && <WorkspaceConflictModal />}
       {shortcutsOpen && <ShortcutsModal />}
+      {sandboxModal && (
+        <Modal id="sandbox-preview-modal" title={sandboxModal.title || '交互组件全屏预览'} wide width={1160} onClose={closeSandbox}>
+          <div className="pilot-sandbox-modal-body">
+            <ErrorBoundary name="交互预览" onReset={closeSandbox} fallback={<ModalLoadError name="交互预览" close={closeSandbox} />}>
+              <Suspense fallback={<p className="panel-empty" role="status">正在加载交互视图…</p>}>
+                <SandboxFrame
+                  source={sandboxModal.source}
+                  title={sandboxModal.title}
+                  fileName={sandboxModal.fileName}
+                  centerSvg={sandboxModal.centerSvg}
+                  mode="fill"
+                />
+              </Suspense>
+            </ErrorBoundary>
+          </div>
+        </Modal>
+      )}
       {mobileConnectionOpen && <Modal id="mobile-connection" title="连接手机" width={760} onClose={() => useStore.getState().setUi({ mobileConnectionOpen: false })}>
         <ErrorBoundary name="手机连接" onReset={() => useStore.getState().setUi({ mobileConnectionOpen: false })}><Suspense fallback={null}>
           <MobileConnectionContent onDone={() => useStore.getState().setUi({ mobileConnectionOpen: false })} />
@@ -309,10 +329,12 @@ function ShortcutsModal() {
     {
       title: '等待审批与用户选择',
       items: [
-        ['批准第一条待审批操作', 'Alt+Y'],
-        ['拒绝第一条待审批操作', 'Alt+N'],
-        ['快速选择第 1-9 个提问选项', 'Alt+1 .. 9'],
-        ['在选项卡片内移动焦点', '↑ / ↓']
+        ['批准第一条待审批操作', altShortcut('Y')],
+        ['拒绝第一条待审批操作', altShortcut('N')],
+        ['快速勾选第 1-9 个提问选项', '1 .. 9'],
+        ['确认提交当前已勾选选项', 'Enter'],
+        ['一键直选第 1-9 个提问选项', altShortcut('1 .. 9')],
+        ['在选项卡片内切换焦点', '↑ / ↓']
       ]
     },
     {

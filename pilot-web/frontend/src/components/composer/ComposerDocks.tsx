@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type React from "react";
 import type { PendingApproval, PendingQuestion } from "../../types/thread.js";
 import { Button } from "@astryxdesign/core/Button";
@@ -7,9 +7,16 @@ import { useStore } from "../../store.js";
 import { resumeBar } from "../../lib/queue.js";
 import { latestRunResult } from "../../lib/events.js";
 import { classifyApprovalRisk, formatCountdown, suggestAllowRule } from "../../lib/attention.js";
-import { questionChoice, toolArgsText, toolLabel } from "../../lib/tool-meta.js";
+import {
+  defaultQuestionOptionIndex,
+  parseQuestionOption,
+  questionChoice,
+  resolveQuestionKeyAction,
+  toolArgsText,
+  toolLabel
+} from "../../lib/tool-meta.js";
 import { agentStatusLabel, agentStatusDotVariant, summarizeAgents } from "../../lib/agents.js";
-import { isModalBlockingShortcuts } from "../../lib/interaction.js";
+import { altShortcut, isModalBlockingShortcuts } from "../../lib/interaction.js";
 import { HANDOFF_KIND_LABELS } from "../../lib/browser-mirror.js";
 import { detectCodeLanguage, tokenizeCodeLine } from "../../lib/code-highlight.js";
 import { Icon } from "../Icon.jsx";
@@ -129,10 +136,19 @@ function previewDiffLineClass(line: string): string {
   return '';
 }
 
-function digitShortcut(event: KeyboardEvent): number {
-  if (/^[1-9]$/.test(event.key)) return Number(event.key);
-  if (/^Digit([1-9])$/.test(event.code)) return Number(event.code.slice(5));
-  return 0;
+function isInteractiveControlElement(target: EventTarget | null): boolean {
+  const el = target instanceof HTMLElement ? target : null;
+  if (!el) return false;
+  return Boolean(el.closest('button, a[href], summary, [role="button"], [role="menuitem"], [role="menuitemradio"], [role="option"], [role="tab"]'));
+}
+
+function isMenuBlockingShortcuts(): boolean {
+  return Array.from(document.querySelectorAll<HTMLElement>('[data-workbench-menu-open], [role="menu"]'))
+    .some((el) => {
+      if (el.getClientRects().length === 0 || el.closest('details:not([open])')) return false;
+      const style = getComputedStyle(el);
+      return style.visibility !== 'hidden' && style.display !== 'none' && style.pointerEvents !== 'none';
+    });
 }
 
 export function ApprovalDock() {
@@ -312,7 +328,7 @@ function ApprovalCard({
             size="sm"
             variant="ghost"
             isDisabled={item.busy}
-            tooltip={index === 0 ? '拒绝 (Alt+N)' : undefined}
+            tooltip={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
             aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
             onClick={() => resolve(item.callId, false)}
           />
@@ -321,7 +337,7 @@ function ApprovalCard({
             size="sm"
             variant="primary"
             isDisabled={item.busy}
-            tooltip={index === 0 ? '批准 (Alt+Y)' : undefined}
+            tooltip={index === 0 ? `批准 (${altShortcut('Y')})` : undefined}
             aria-keyshortcuts={index === 0 ? 'Alt+Y' : undefined}
             onClick={() => resolve(item.callId, true)}
           />
@@ -364,24 +380,47 @@ export function QuestionDock() {
   const pending = useStore((state) => state.pendingQuestions);
   const answerQuestion = useStore((state) => state.answerQuestion);
   const entries = Object.values(pending || {});
+  const [activeIndex, setActiveIndex] = useState(0);
   useExpiryTick(entries.some((item) => item.expiresAt != null));
+
+  useEffect(() => {
+    if (activeIndex >= entries.length && entries.length > 0) {
+      setActiveIndex(entries.length - 1);
+    } else if (entries.length === 0 && activeIndex !== 0) {
+      setActiveIndex(0);
+    }
+  }, [activeIndex, entries.length]);
+
+  const submitAnswer = useCallback(
+    (callId: string, choice: string) => answerQuestion(callId, choice),
+    [answerQuestion]
+  );
 
   if (!entries.length) {
     return null;
   }
+  const safeIndex = Math.min(activeIndex, entries.length - 1);
+  const activeItem = entries[safeIndex];
   const now = Date.now();
   return (
     <section id="question-dock" className="question-dock" aria-label="等待你的选择">
-      {entries.map((item, index) => (
-        <QuestionCard
-          key={item.callId}
-          item={item}
-          index={index}
-          total={entries.length}
-          now={now}
-          onSubmit={(choice) => answerQuestion(item.callId, choice)}
-        />
-      ))}
+      {entries.length > 1 && (
+        <div className="question-pager" role="navigation" aria-label="切换待回答问题">
+          <span className="question-pager-label">共 {entries.length} 个问题 · 当前第 {safeIndex + 1} 题</span>
+          <div className="question-pager-actions">
+            <Button size="sm" variant="ghost" label="上一题" isDisabled={safeIndex <= 0} onClick={() => setActiveIndex((i) => Math.max(0, i - 1))} />
+            <Button size="sm" variant="ghost" label="下一题" isDisabled={safeIndex >= entries.length - 1} onClick={() => setActiveIndex((i) => Math.min(entries.length - 1, i + 1))} />
+          </div>
+        </div>
+      )}
+      <QuestionCard
+        key={activeItem.callId}
+        item={activeItem}
+        index={safeIndex}
+        total={entries.length}
+        now={now}
+        onSubmit={submitAnswer}
+      />
     </section>
   );
 }
@@ -397,43 +436,69 @@ function QuestionCard({
   index: number;
   total: number;
   now: number;
-  onSubmit: (choice: string) => Promise<boolean>;
+  onSubmit: (callId: string, choice: string) => Promise<boolean>;
 }) {
   const [custom, setCustom] = useState('');
   const ime = useImeEnterGuard();
+  const cardRef = useRef<HTMLElement>(null);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const customInputRef = useRef<HTMLInputElement>(null);
   const options = item.options || [];
+  const parsedOptions = useMemo(() => options.map((opt) => parseQuestionOption(opt)), [options]);
+  const [selectedIndex, setSelectedIndex] = useState(() => defaultQuestionOptionIndex(options));
+  const selectedIndexRef = useRef(selectedIndex);
+  selectedIndexRef.current = selectedIndex;
 
   useEffect(() => {
-    if (index !== 0 || item.busy) return;
+    setSelectedIndex(defaultQuestionOptionIndex(options));
+  }, [item.callId, options.length]);
+
+  useEffect(() => {
+    if (item.busy) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (!isAltDockShortcut(event)) return;
-      const digit = digitShortcut(event);
-      if (digit > 0) {
-        const optionIndex = digit - 1;
-        if (optionIndex < options.length) {
-          event.preventDefault();
-          void onSubmit(options[optionIndex]);
-        }
+      if (event.defaultPrevented || ime.composingRef.current) return;
+      const target = event.target;
+      const inCard = Boolean(target instanceof Node && cardRef.current?.contains(target));
+      const action = resolveQuestionKeyAction(event, {
+        optionCount: options.length,
+        selectedIndex: selectedIndexRef.current,
+        inTypingTarget: isTypingElement(target),
+        inQuestionCard: inCard,
+        onInteractiveControl: isInteractiveControlElement(target),
+        modalBlocked: isModalBlockingShortcuts() || isMenuBlockingShortcuts(),
+        busy: Boolean(item.busy)
+      });
+      if (!action) return;
+      if (action.type === 'blur-card') {
+        event.preventDefault();
+        event.stopPropagation();
+        if (target instanceof HTMLElement) target.blur();
+        return;
+      }
+      if (action.type === 'submit-index') {
+        event.preventDefault();
+        void onSubmit(item.callId, options[action.index]);
+        return;
+      }
+      if (action.type === 'select-index' || action.type === 'move-index') {
+        event.preventDefault();
+        setSelectedIndex(action.index);
+        optionRefs.current[action.index]?.focus();
+        return;
+      }
+      if (action.type === 'confirm-selected') {
+        event.preventDefault();
+        void onSubmit(item.callId, options[action.index]);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [index, item.busy, onSubmit, options]);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [item.busy, item.callId, onSubmit, options]);
 
-  const onListKeyDown = (event: React.KeyboardEvent<HTMLUListElement>) => {
-    if (!options.length) return;
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
-    const currentIndex = optionRefs.current.findIndex((btn) => btn === document.activeElement);
-    if (currentIndex < 0) return;
-    event.preventDefault();
-    const step = event.key === 'ArrowDown' ? 1 : -1;
-    const nextIndex = (currentIndex + step + options.length) % options.length;
-    optionRefs.current[nextIndex]?.focus();
-  };
+  const quickAltHint = altShortcut('1-9');
 
   return (
-    <article className="question-card" data-call-id={item.callId} aria-busy={Boolean(item.busy)}>
+    <article ref={cardRef} className="question-card" data-call-id={item.callId} aria-busy={Boolean(item.busy)}>
       <header className="question-head">
         <span className="question-badge"><Icon name="info" /> 需要你的选择</span>
         <div className="question-meta">
@@ -441,24 +506,42 @@ function QuestionCard({
         </div>
       </header>
       <p className="question-title">{item.question}</p>
-      {options.length > 0 && (
-        <ul className="question-options" onKeyDown={onListKeyDown}>
-          {options.map((option, optIndex) => (
-            <li key={`${optIndex}:${option}`}>
-              <button
-                ref={(el) => { optionRefs.current[optIndex] = el; }}
-                type="button"
-                className="question-option"
-                disabled={Boolean(item.busy)}
-                title={index === 0 && optIndex < 9 ? `快捷选择 (Alt+${optIndex + 1})` : undefined}
-                aria-keyshortcuts={index === 0 && optIndex < 9 ? `Alt+${optIndex + 1}` : undefined}
-                onClick={() => void onSubmit(option)}
-              >
-                <span className="ask-option-index" aria-hidden="true">{optIndex + 1}</span>
-                <span className="ask-option-text">{option}</span>
-              </button>
-            </li>
-          ))}
+      {parsedOptions.length > 0 && (
+        <ul className="question-options" aria-label="候选选项">
+          {parsedOptions.map((option, optIndex) => {
+            const selected = optIndex === selectedIndex;
+            const altAttr = optIndex < 9 ? `Alt+${optIndex + 1}` : undefined;
+            const keyTip = optIndex < 9 ? `按 ${optIndex + 1} 勾选并按 Enter 确认，或 ${altShortcut(String(optIndex + 1))} 直选` : undefined;
+            return (
+              <li key={`${optIndex}:${option.raw}`}>
+                <button
+                  ref={(el) => { optionRefs.current[optIndex] = el; }}
+                  type="button"
+                  aria-pressed={selected}
+                  className={`question-option${selected ? ' is-selected' : ''}${option.recommended ? ' is-recommended' : ''}`}
+                  data-selected={selected ? 'true' : undefined}
+                  data-recommended={option.recommended ? 'true' : undefined}
+                  disabled={Boolean(item.busy)}
+                  title={keyTip}
+                  aria-keyshortcuts={altAttr}
+                  onFocus={() => setSelectedIndex(optIndex)}
+                  onClick={() => void onSubmit(item.callId, option.raw)}
+                >
+                  <span className="ask-option-index" aria-hidden="true">{optIndex + 1}</span>
+                  <span className="ask-option-body">
+                    <span className="ask-option-text">{option.label}</span>
+                    {option.recommended && <span className="ask-option-recommended">推荐</span>}
+                  </span>
+                  {selected && (
+                    <span className="ask-option-confirm-hint" aria-hidden="true">
+                      <Icon name="check" />
+                      <span>Enter</span>
+                    </span>
+                  )}
+                </button>
+              </li>
+            );
+          })}
         </ul>
       )}
       <form
@@ -468,17 +551,29 @@ function QuestionCard({
           if (ime.composingRef.current || item.busy) return;
           const choice = questionChoice('', custom);
           if (!choice) return;
-          void onSubmit(choice);
+          void onSubmit(item.callId, choice);
         }}
       >
         <input
+          ref={customInputRef}
           className="question-custom"
           value={custom}
           placeholder="都不是，自己填写…"
           aria-label="自己填写答案"
           disabled={Boolean(item.busy)}
           onChange={(event) => setCustom(event.target.value)}
-          {...ime.inputProps}
+          onCompositionStart={ime.inputProps.onCompositionStart}
+          onCompositionEnd={ime.inputProps.onCompositionEnd}
+          onKeyDown={(event) => {
+            ime.inputProps.onKeyDown(event);
+            if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229 || ime.composingRef.current) return;
+            if (event.key === 'ArrowUp' && !custom && parsedOptions.length > 0) {
+              event.preventDefault();
+              const last = parsedOptions.length - 1;
+              setSelectedIndex(last);
+              optionRefs.current[last]?.focus();
+            }
+          }}
         />
         <Button
           type="submit"
@@ -488,6 +583,14 @@ function QuestionCard({
           isDisabled={!custom.trim() || Boolean(item.busy)}
         />
       </form>
+      {parsedOptions.length > 0 && (
+        <p className="question-shortcuts-hint" aria-hidden="true">
+          <span>{parsedOptions.length > 1 ? <><kbd>1</kbd>–<kbd>{Math.min(9, parsedOptions.length)}</kbd> 勾选</> : <><kbd>1</kbd> 勾选</>}</span>
+          <span><kbd>↑</kbd><kbd>↓</kbd> 切换</span>
+          <span><kbd>Enter</kbd> 确认提交</span>
+          <span><kbd>{quickAltHint}</kbd> 一键直选</span>
+        </p>
+      )}
       {item.busy && <p className="question-status" role="status">正在提交选择…</p>}
       {item.error && <p className="question-error" role="alert">{item.error}</p>}
     </article>

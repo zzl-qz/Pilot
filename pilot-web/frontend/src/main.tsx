@@ -10,7 +10,8 @@ setMarkdownNotifier((text) => {
 
 setMarkdownContext({
   getWorkspace: () => useStore.getState().workspace,
-  openFile: (path, line) => useStore.getState().openPreview(path, line)
+  openFile: (path, line) => useStore.getState().openPreview(path, line),
+  openSandboxModal: (payload) => useStore.getState().setUi({ sandboxModal: payload })
 });
 
 const root = document.getElementById('root');

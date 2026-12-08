@@ -86,6 +86,117 @@ export function questionChoice(option: string, custom: string) {
   return typed || String(option || '').trim();
 }
 
+export interface ParsedQuestionOption {
+  raw: string;
+  label: string;
+  recommended: boolean;
+}
+
+const RECOMMENDED_TRAIL_RE = /\s*(?:[（(【\[]\s*(?:recommended|推荐)\s*[）)】\]]|(?:—|--|-)\s*(?:recommended|推荐))\s*$/i;
+const RECOMMENDED_LEAD_RE = /^\s*[（(【\[]\s*(?:recommended|推荐)\s*[）)】\]]\s*/i;
+
+/** 识别 AskUser 选项里的推荐标记用于高亮层次，同时保留原始文本回传服务端。 */
+export function parseQuestionOption(raw: string): ParsedQuestionOption {
+  const value = String(raw || '');
+  const trimmed = value.trim();
+  if (RECOMMENDED_TRAIL_RE.test(trimmed)) {
+    const stripped = trimmed.replace(RECOMMENDED_TRAIL_RE, '').trim();
+    return { raw: value, label: stripped || trimmed, recommended: true };
+  }
+  if (RECOMMENDED_LEAD_RE.test(trimmed)) {
+    const stripped = trimmed.replace(RECOMMENDED_LEAD_RE, '').trim();
+    return { raw: value, label: stripped || trimmed, recommended: true };
+  }
+  return { raw: value, label: trimmed, recommended: false };
+}
+
+export function defaultQuestionOptionIndex(options: readonly string[]): number {
+  if (!options.length) return -1;
+  const recommendedIndex = options.findIndex((option) => parseQuestionOption(option).recommended);
+  return recommendedIndex >= 0 ? recommendedIndex : 0;
+}
+
+export type QuestionKeyAction =
+  | { type: 'submit-index'; index: number }
+  | { type: 'select-index'; index: number }
+  | { type: 'move-index'; index: number }
+  | { type: 'confirm-selected'; index: number }
+  | { type: 'blur-card' }
+  | null;
+
+export function digitKeyFromEvent(event: Pick<KeyboardEvent, 'key' | 'code'>): number {
+  if (/^[1-9]$/.test(event.key)) return Number(event.key);
+  if (/^Digit([1-9])$/.test(event.code)) return Number(event.code.slice(5));
+  return 0;
+}
+
+/**
+ * AskUser 决策卡纯键盘分发器（跨平台兼容 + IME/AltGr/模态/输入框防误触）：
+ * - Alt/Option+1..9：沿用原有一键直选提交；
+ * - 裸数字 1..9（非输入区、无修饰键）：快速勾选并聚焦对应选项；
+ * - ↑/↓/Home/End：在选项间切换勾选；
+ * - Enter（非输入区且焦点不在其他无关控件）：确认提交当前已勾选选项；
+ * - Escape（焦点在卡片内）：安全退出焦点，阻止冒泡误杀运行中任务。
+ */
+export function resolveQuestionKeyAction(
+  event: Partial<Pick<KeyboardEvent, 'key' | 'code' | 'altKey' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'isComposing' | 'keyCode' | 'getModifierState'>>,
+  context: {
+    optionCount: number;
+    selectedIndex: number;
+    inTypingTarget: boolean;
+    inQuestionCard: boolean;
+    onInteractiveControl: boolean;
+    modalBlocked: boolean;
+    busy: boolean;
+  }
+): QuestionKeyAction {
+  if (context.busy || context.modalBlocked) return null;
+  if (event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return null;
+
+  if (event.key === 'Escape' && context.inQuestionCard) {
+    return { type: 'blur-card' };
+  }
+
+  const count = context.optionCount;
+  if (count <= 0) return null;
+
+  const digit = digitKeyFromEvent({ key: event.key || '', code: event.code || '' });
+
+  // 既有契约：Alt+1..9 / macOS Option+1..9 直接提交对应选项
+  if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && !context.inTypingTarget) {
+    if (digit >= 1 && digit <= count) {
+      return { type: 'submit-index', index: digit - 1 };
+    }
+    return null;
+  }
+
+  // 以下仅在无任何修饰键且焦点不在输入框/文本域时触发
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey || context.inTypingTarget) {
+    return null;
+  }
+
+  if (digit >= 1 && digit <= count) {
+    return { type: 'select-index', index: digit - 1 };
+  }
+
+  const current = context.selectedIndex >= 0 && context.selectedIndex < count ? context.selectedIndex : 0;
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
+    if (!context.inQuestionCard && context.onInteractiveControl) return null;
+    const next = event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? count - 1
+        : (current + (event.key === 'ArrowDown' ? 1 : -1) + count) % count;
+    return { type: 'move-index', index: next };
+  }
+
+  if (event.key === 'Enter' && !context.onInteractiveControl && current >= 0 && current < count) {
+    return { type: 'confirm-selected', index: current };
+  }
+
+  return null;
+}
+
 const BROWSER_ACTIONS: Record<string, string> = {
   navigate: '打开',
   new_tab: '新建标签',

@@ -57,6 +57,12 @@ export interface ComposerBridge {
 }
 export interface ConfirmDialog { title: string; message: string; confirmText?: string; danger?: boolean; onConfirm?: () => unknown; onCancel?: () => unknown }
 export interface CheckpointDialog { sequence?: number; loading?: boolean; applying?: boolean; error?: string; info?: S.CheckpointControllerPreview | null }
+export interface SandboxModalState {
+  source: string;
+  title: string;
+  fileName?: string;
+  centerSvg?: boolean;
+}
 export interface WorkspaceConflictDialog {
   conflict: WorkspaceConflictInfo;
   text: string;
@@ -75,6 +81,7 @@ export interface UiState {
   projectEditor: { id: string | null; name?: string; folders?: string[] } | null; skillsInstall: object | null;
   checkpointDialog: CheckpointDialog | null; confirm: ConfirmDialog | null;
   workspaceConflict?: WorkspaceConflictDialog | null;
+  sandboxModal?: SandboxModalState | null;
   agentsDockOpen: boolean; queueCollapsed: boolean; queueEdit: QueueEditTarget | null; draftFiles: DraftAttachment[];
   connection: { status: string; text: string }; bottomSignal: number; attentionKind: string; browserDot: boolean;
   mirror: MirrorState; changeView: string | null; reviewRunId: string | null; previewPath: string; previewEdit?: boolean; browserStatus: BrowserStatus | null; usageDays: number;

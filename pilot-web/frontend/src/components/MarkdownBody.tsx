@@ -1,6 +1,6 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react';
 import { createBlockStreamRenderer } from '../lib/content/markdown-stream.js';
-import { markdownBlockRecords, patchMarkdownBlock } from '../lib/content/markdown-render.js';
+import { cleanupMarkdownSandboxes, destroyDetachedSandboxes, markdownBlockRecords, patchMarkdownBlock } from '../lib/content/markdown-render.js';
 import { nextSmoothLength, safeSliceLength } from '../lib/content/stream-smoother.js';
 
 let reducedMotionQuery: MediaQueryList | null | undefined;
@@ -60,10 +60,16 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
       || fullText.length <= shownLenRef.current
       || fullText.length - shownLenRef.current <= 6;
 
+    const updateDom = (value: string, live: boolean) => {
+      const prevHosts = Array.from(element.querySelectorAll('.md-preview.is-sandbox'));
+      renderer.current?.update(value, { streaming: live });
+      if (prevHosts.length) destroyDetachedSandboxes(prevHosts);
+    };
+
     if (immediate) {
       cancelPending();
       shownLenRef.current = fullText.length;
-      renderer.current.update(fullText, { streaming });
+      updateDom(fullText, streaming);
       return;
     }
 
@@ -77,12 +83,12 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
       const hiddenNow = typeof document !== 'undefined' && document.hidden;
       if (!live || hiddenNow || prefersReducedMotion() || target.length <= shownLenRef.current) {
         shownLenRef.current = target.length;
-        renderer.current?.update(target, { streaming: live });
+        updateDom(target, live);
         return;
       }
       const nextLen = safeSliceLength(target, nextSmoothLength(shownLenRef.current, target.length, false));
       shownLenRef.current = nextLen;
-      renderer.current?.update(target.slice(0, nextLen), { streaming: live });
+      updateDom(target.slice(0, nextLen), live);
       if (nextLen < target.length) {
         timerRef.current = setTimeout(step, 40);
         if (typeof requestAnimationFrame === 'function') {
@@ -101,6 +107,8 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
     clearTimeout(timerRef.current);
     rafRef.current = undefined;
     timerRef.current = undefined;
+    cleanupMarkdownSandboxes(ref.current);
+    renderer.current?.reset();
   }, []);
 
   return <div ref={ref} className={`bubble-md${streaming ? ' is-streaming' : ''}`} />;

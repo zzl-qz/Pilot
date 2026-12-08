@@ -1,4 +1,4 @@
-import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { IconButton } from '@astryxdesign/core/IconButton';
 import { api } from '../../api.js';
 import { writeClipboard } from '../../lib/clipboard.js';
@@ -13,6 +13,8 @@ import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { AgentGroup, ThinkingBlock, ToolGroup } from './ProcessDetails.jsx';
+
+const PlanReplyReview = lazy(() => import('./PlanReview.jsx').then((m) => ({ default: m.PlanReplyReview })));
 
 /** 复制按钮：图标点一下变对勾、1.4 秒后复原，走跨平台双通道剪贴板。 */
 export const BlockCopyButton = memo(function BlockCopyButton({ text, label = '复制这条回复' }: { text: string; label?: string }) {
@@ -146,14 +148,19 @@ const FinalReplySegment = memo(function FinalReplySegment({
   segment,
   isLast,
   activeRunning,
-  replyTime
+  replyTime,
+  hasPinnedPlan = false
 }: {
   segment: Extract<TurnDisplaySegment, { kind: 'final' }>;
   isLast: boolean;
   activeRunning: boolean;
   replyTime: string;
+  hasPinnedPlan?: boolean;
 }) {
+  const sessionId = useStore((state) => (isLast ? state.sessionId : null));
+  const isPlanMode = useStore((state) => isLast && state.ui.executionMode === 'plan');
   const canRegenerate = isLast && !activeRunning && !segment.live && Boolean(segment.text);
+  const showPlanReview = isPlanMode && !activeRunning && !segment.live && !hasPinnedPlan && Boolean(segment.text.trim());
   const single = segment.blocks.length === 1;
   return (
     <article
@@ -214,6 +221,15 @@ const FinalReplySegment = memo(function FinalReplySegment({
           )}
         </footer>
       )}
+      {showPlanReview && (
+        <Suspense fallback={null}>
+          <PlanReplyReview
+            scopeKey={`${sessionId || 'draft'}:${segment.primaryBlockId || segment.key}`}
+            text={segment.text}
+            disabled={activeRunning}
+          />
+        </Suspense>
+      )}
     </article>
   );
 });
@@ -225,11 +241,13 @@ const FinalReplySegment = memo(function FinalReplySegment({
 export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
   row,
   isLast,
-  activeRunning
+  activeRunning,
+  hasPinnedPlan = false
 }: {
   row: TurnRow;
   isLast: boolean;
   activeRunning: boolean;
+  hasPinnedPlan?: boolean;
 }) {
   const blocks = useMemo(() => resolveTurnBlocks(row), [row]);
   const segments = useMemo(() => groupBlocksForDisplay(blocks, row), [blocks, row]);
@@ -285,6 +303,7 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
         isLast={isLast}
         activeRunning={activeRunning}
         replyTime={replyTime}
+        hasPinnedPlan={hasPinnedPlan}
       />
     );
   };

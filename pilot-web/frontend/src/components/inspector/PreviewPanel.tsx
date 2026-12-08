@@ -11,6 +11,7 @@ import { sortChangeFiles, splitPath, statusKind } from '../../lib/changes.js';
 import { errorInfo } from '../../lib/errors.js';
 import { shortcut } from '../../lib/interaction.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
+import { SandboxFrame } from '../SandboxFrame.jsx';
 import { StructuredDocumentView } from '../files/StructuredDocumentView.jsx';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
@@ -39,12 +40,14 @@ export function PreviewPanel() {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [conflict, setConflict] = useState(false);
+  const [htmlView, setHtmlView] = useState<'preview' | 'source'>('preview');
 
   const changed = useMemo(() => sortChangeFiles<ChangeFile>(Array.isArray(report?.files) ? report.files : []).slice(0, 12), [report]);
   const activePath = data?.path || path;
   const kind = data?.kind || (data?.binary ? 'binary' : 'text');
   const isMarkdown = kind === 'text' && /\.(md|markdown|mdx)$/i.test(activePath || '');
   const isTabular = kind === 'text' && /\.(csv|tsv)$/i.test(activePath || '');
+  const isHtml = kind === 'text' && /\.(html?|xhtml)$/i.test(activePath || '');
   const codeLang = useMemo(() => (kind === 'text' && !isMarkdown && !isTabular ? detectCodeLanguage(activePath || '') : null), [kind, isMarkdown, isTabular, activePath]);
   const content = data?.content || '';
   const canEdit = Boolean(data && kind === 'text' && !data.binary && !data.truncated && activePath && (sessionId || workspace));
@@ -56,12 +59,13 @@ export function PreviewPanel() {
   const source = useRef<HTMLPreElement>(null);
   const highlighted = useRef<HTMLSpanElement>(null);
 
-  // 切换文件或刷新预览时退出编辑态。
+  // 切换文件或刷新预览时退出编辑态；带行号跳转的 HTML 默认先落源码定位。
   useEffect(() => {
     setEditing(false);
     setSaveError('');
     setConflict(false);
-  }, [activePath, request]);
+    setHtmlView(line ? 'source' : 'preview');
+  }, [activePath, request, line]);
 
   // 支持从变更面板一键跳入编辑：文件加载完成后进入编辑并清除一次性标记。
   useEffect(() => {
@@ -237,6 +241,19 @@ export function PreviewPanel() {
         </div>
       );
     }
+    if (isHtml && content && htmlView === 'preview') {
+      const fileName = splitPath(activePath).name || 'preview.html';
+      return (
+        <SandboxFrame
+          source={content}
+          title={fileName}
+          fileName={fileName}
+          mode="fill"
+          showToolbar={false}
+          onShowSource={() => setHtmlView('source')}
+        />
+      );
+    }
     if (line && content) return renderCodeLines(true);
     const text = data.truncated ? `${content}\n\n…（内容过长，已截断）` : (content || '（空文件）');
     if (isMarkdown) return <div className="bubble preview-markdown"><MarkdownBody text={text} /></div>;
@@ -269,7 +286,28 @@ export function PreviewPanel() {
             <Button size="sm" variant="ghost" label="取消" isDisabled={saving} onClick={cancelEdit} />
           </>
         )}
-        {kind === 'text' && (
+        {isHtml && content && !editing && (
+          <>
+            <Button
+              size="sm"
+              variant={htmlView === 'preview' ? 'secondary' : 'ghost'}
+              label={htmlView === 'preview' ? '查看源码' : '交互视图'}
+              tooltip="切换安全沙箱交互预览与 HTML 源码"
+              onClick={() => setHtmlView((current) => (current === 'preview' ? 'source' : 'preview'))}
+            />
+            <Button
+              size="sm"
+              variant="ghost"
+              label="全屏"
+              tooltip="在全屏弹层中预览当前 HTML"
+              onClick={() => {
+                const fileName = splitPath(activePath).name || 'preview.html';
+                useStore.getState().setUi({ sandboxModal: { source: content, title: fileName, fileName } });
+              }}
+            />
+          </>
+        )}
+        {kind === 'text' && (!isHtml || htmlView === 'source' || editing) && (
           <Button size="sm" variant={wrap ? 'secondary' : 'ghost'} className={`preview-wrap${wrap ? ' is-on' : ''}`} label="换行" tooltip="长行是否自动换行" aria-pressed={wrap} onClick={() => setWrap((value) => !value)} />
         )}
         {kind === 'text' && (
@@ -289,7 +327,8 @@ export function PreviewPanel() {
           {kind === 'text' && <span className="preview-meta-item">{lines.length} 行</span>}
           <span className="preview-meta-item">{formatBytes(data.size, '0 B')}</span>
           {KIND_LABELS[kind] && <span className="preview-meta-tag">{KIND_LABELS[kind]}</span>}
-          {codeLang && <span className="preview-meta-tag">{codeLang.toUpperCase()}</span>}
+          {codeLang && !isHtml && <span className="preview-meta-tag">{codeLang.toUpperCase()}</span>}
+          {isHtml && <span className="preview-meta-tag">HTML 沙箱</span>}
           {isMarkdown && <span className="preview-meta-tag">Markdown</span>}
           {editing && <span className={`preview-meta-tag${dirty ? ' is-warn' : ''}`}>{dirty ? '编辑中 · 未保存' : '编辑模式'}</span>}
           {data.truncated && <span className="preview-meta-tag is-warn">已截断</span>}

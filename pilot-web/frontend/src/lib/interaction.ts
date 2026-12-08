@@ -6,8 +6,16 @@ import { resolveRunOutcome } from './events.js';
 export function platformModifier(nav: { platform?: string; userAgentData?: { platform?: string } } | undefined = globalThis.navigator) {
   return /Mac|iPhone|iPad/i.test(nav?.userAgentData?.platform || nav?.platform || '') ? '⌘' : 'Ctrl';
 }
+export function platformAltKey(nav: { platform?: string; userAgentData?: { platform?: string } } | undefined = globalThis.navigator) {
+  return /Mac|iPhone|iPad/i.test(nav?.userAgentData?.platform || nav?.platform || '') ? '⌥' : 'Alt';
+}
 export const modifierKey = platformModifier();
+export const altKeyLabel = platformAltKey();
 export function shortcut(key: string) { return `${modifierKey} ${key}`; }
+export function altShortcut(key: string, nav?: { platform?: string; userAgentData?: { platform?: string } }) {
+  const prefix = nav ? platformAltKey(nav) : altKeyLabel;
+  return prefix === '⌥' ? `${prefix}${key}` : `${prefix}+${key}`;
+}
 
 /** 弹窗期间窗口可能变窄，使原入口折进导航抽屉；此时返回可见的侧栏开关。 */
 export function restoreFocus(previous: Element | null | undefined) {

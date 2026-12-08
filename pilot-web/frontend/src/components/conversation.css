@@ -687,16 +687,30 @@ html[data-theme="light"] .conversation-thread .bubble .md-code {
 }
 html[data-theme] .conversation-thread .bubble .md-code-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   min-height: 34px;
-  padding: 0 10px 0 14px;
+  padding: 4px 10px 4px 14px;
   border-bottom: 1px solid var(--line-soft);
   background: color-mix(in srgb, var(--ink) 2.5%, transparent);
 }
 html[data-theme="light"] .conversation-thread .bubble .md-code-head {
   border-bottom-color: var(--line-soft);
   background: #ededf0;
+}
+html[data-theme] .conversation-thread .bubble .md-code-title {
+  color: var(--ink);
+  font-size: 12px;
+  font-weight: 560;
+  max-width: 28ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+html[data-theme] .conversation-thread .bubble .md-code.is-sandbox {
+  border-color: color-mix(in srgb, var(--accent) 24%, var(--line-soft));
+  background: var(--bg);
 }
 html[data-theme] .conversation-thread .bubble .md-code-language {
   color: var(--ink-2);
@@ -3907,4 +3921,350 @@ html[data-theme] .conversation-thread .result-next-steps button:hover {
   border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
   background: color-mix(in srgb, var(--accent) 8%, var(--bg));
   color: var(--ink);
+}
+
+/* Plan 评审闭环：行内逐项批注与确认执行条（零弹窗，适配 390px 窄屏与深/浅双主题） */
+html .conversation-thread .plan-card.is-plan-review {
+  border-color: color-mix(in srgb, var(--accent) 34%, var(--line-soft));
+  background: color-mix(in srgb, var(--accent) 4%, var(--panel));
+}
+.plan-annotate-trigger {
+  flex: none;
+  margin-inline-start: auto;
+  padding: 2px 8px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 11px/1.4 var(--sans);
+  cursor: pointer;
+  transition: background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.plan-annotate-trigger:hover {
+  border-color: var(--line);
+  background: color-mix(in srgb, var(--ink) 5%, transparent);
+  color: var(--ink);
+}
+.plan-annotate-trigger.is-annotated {
+  border-color: color-mix(in srgb, var(--accent) 36%, transparent);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.plan-annotation-pill {
+  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  margin-inline-start: 24px;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, var(--line-soft));
+  background: color-mix(in srgb, var(--accent) 7%, var(--bg));
+  font-size: 11.5px;
+  line-height: 1.45;
+  min-width: 0;
+}
+.plan-annotation-tag {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+.plan-annotation-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink-2);
+  overflow-wrap: anywhere;
+}
+.plan-annotation-del {
+  flex: none;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  padding: 0 4px;
+  cursor: pointer;
+}
+.plan-annotation-del:hover { color: var(--err); }
+
+.plan-annotate-editor {
+  flex: 1 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  margin-inline-start: 24px;
+  padding: 7px 8px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  border-radius: 8px;
+  background: var(--bg);
+  min-width: 0;
+}
+.plan-annotate-modes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+.plan-annotate-chip {
+  padding: 3px 8px;
+  border: 1px solid var(--line-soft);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: 500 11px/1.3 var(--sans);
+  cursor: pointer;
+}
+.plan-annotate-chip.is-active {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.plan-annotate-input {
+  flex: 1 1 180px;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel);
+  color: var(--ink);
+  font: 12px/1.45 var(--sans);
+}
+.plan-annotate-input:focus {
+  outline: none;
+  border-color: var(--accent-line);
+}
+.plan-annotate-editor-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+.plan-review-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 10px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.plan-review-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.plan-review-hint {
+  color: var(--muted);
+  font-size: 12px;
+}
+.plan-review-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.plan-review-clear {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+.plan-review-clear:hover { color: var(--ink); }
+.plan-review-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.plan-reply-review {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line-soft));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--accent) 4%, var(--bg-soft));
+}
+.plan-reply-review .plan-review-bar {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: 0;
+}
+.plan-reply-steps-wrap + .plan-review-bar {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line-soft);
+}
+.plan-reply-steps-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--ink-2);
+  font: 520 12px/1.4 var(--sans);
+  cursor: pointer;
+}
+.plan-reply-steps-toggle:hover { color: var(--ink); }
+.plan-reply-steps-toggle .ui-icon { width: 13px; height: 13px; color: var(--accent); }
+.plan-reply-chevron { transition: transform 0.14s ease; }
+.plan-reply-chevron.is-open { transform: rotate(90deg); }
+.plan-reply-steps-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.plan-reply-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: 7px;
+}
+.plan-reply-step:hover { background: color-mix(in srgb, var(--ink) 4%, transparent); }
+.plan-reply-step-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.plan-reply-step-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--ink-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* AskUser 决策卡键盘体验与推荐项视觉层次 */
+.conversation-composer .question-pager {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12px;
+  color: var(--muted);
+}
+.conversation-composer .question-pager-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.conversation-composer .question-option.is-recommended {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--panel));
+}
+.conversation-composer .question-option.is-selected {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, var(--panel));
+  color: var(--ink);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 26%, transparent);
+}
+.conversation-composer .ask-option-index {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--bg);
+  color: var(--muted);
+  font: 600 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+}
+.conversation-composer .question-option.is-selected .ask-option-index {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
+.conversation-composer .ask-option-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+}
+.conversation-composer .ask-option-text {
+  overflow-wrap: anywhere;
+}
+.conversation-composer .ask-option-recommended {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, transparent);
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--accent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.conversation-composer .ask-option-confirm-hint {
+  flex: none;
+  margin-inline-start: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--accent);
+  font: 550 11px/1 var(--mono);
+}
+.conversation-composer .ask-option-confirm-hint .ui-icon {
+  width: 12px;
+  height: 12px;
+}
+.conversation-composer .question-shortcuts-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  margin: 8px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  line-height: 1.4;
+}
+.conversation-composer .question-shortcuts-hint kbd {
+  display: inline-block;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--panel-2);
+  color: var(--ink-2);
+  font: 500 10.5px/1.45 var(--mono);
+}
+@media (max-width: 480px) {
+  .plan-annotation-pill,
+  .plan-annotate-editor {
+    margin-inline-start: 0;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .plan-reply-chevron { transition: none; }
 }

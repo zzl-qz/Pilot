@@ -38,7 +38,7 @@ const clearDialogState = () => useStore.getState().setUi({
   settingsOpen: false, schedulesOpen: false, scheduleDraft: null, scheduleTarget: null, scheduleRepeat: false,
   searchOpen: false, resultsOpen: false, resultTarget: null, recurringOpen: false,
   ideasOpen: false, ideaSeed: null, notificationsOpen: false, projectEditor: null, picker: null,
-  exportCopy: null, paletteOpen: false, checkpointDialog: null, confirm: null, workspaceConflict: null, shortcutsOpen: false, mobileConnectionOpen: false
+  exportCopy: null, paletteOpen: false, checkpointDialog: null, confirm: null, workspaceConflict: null, sandboxModal: null, shortcutsOpen: false, mobileConnectionOpen: false
 });
 
 /** 应用外壳：左栏 + 主区（topbar / 通知 / 对话 / 输入） + 右侧工作区 + 弹层。 */
@@ -361,7 +361,7 @@ function Workbench() {
       const state = useStore.getState();
       const overlayOpen = Boolean(state.ui.picker || state.ui.projectEditor || state.ui.settingsOpen
         || state.ui.searchOpen || state.ui.resultsOpen || state.ui.schedulesOpen || state.ui.recurringOpen || state.ui.ideasOpen
-        || state.ui.paletteOpen || state.ui.checkpointDialog || state.ui.skillsInstall || state.ui.confirm
+        || state.ui.paletteOpen || state.ui.checkpointDialog || state.ui.skillsInstall || state.ui.confirm || state.ui.sandboxModal
         || state.ui.mobileConnectionOpen || state.ui.notificationsOpen || state.ui.shortcutsOpen || document.querySelector('dialog[open], [aria-modal="true"], [data-workbench-menu-open]'));
       if (overlayOpen || isModalBlockingShortcuts()) {
         return;
@@ -761,6 +761,7 @@ function DeferredModals() {
     || state.ui.checkpointDialog
     || state.ui.confirm
     || state.ui.workspaceConflict
+    || state.ui.sandboxModal
     || state.ui.shortcutsOpen
     || state.ui.mobileConnectionOpen
   ));

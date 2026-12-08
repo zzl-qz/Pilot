@@ -101,11 +101,16 @@ function redact(text: string) {
 }
 
 /** 触发浏览器保存。没有下载能力时返回 false，调用方改走复制。 */
-export function saveTextFile(text: string, fileName: string, doc: Document | null | undefined) {
+export function saveTextFile(
+  text: string,
+  fileName: string,
+  doc: Document | null | undefined,
+  mimeType = 'text/markdown;charset=utf-8'
+) {
   if (!doc || typeof doc.createElement !== 'function' || !doc.body) return false;
   const link = doc.createElement('a');
   if (typeof link.download !== 'string' || typeof URL.createObjectURL !== 'function') return false;
-  const url = URL.createObjectURL(new Blob([text], { type: 'text/markdown;charset=utf-8' }));
+  const url = URL.createObjectURL(new Blob([text], { type: mimeType }));
   try {
     link.href = url;
     link.download = fileName;

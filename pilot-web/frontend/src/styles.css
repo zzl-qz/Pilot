@@ -1462,7 +1462,132 @@ html[data-theme] .diff-line { display: block; min-width: max-content; white-spac
 html[data-theme] .diff-line.is-add { background: color-mix(in srgb, var(--ok) 16%, transparent); }
 html[data-theme] .diff-line.is-del { background: color-mix(in srgb, var(--err) 16%, transparent); }
 html[data-theme] .diff-line.is-hunk { color: var(--accent); }
-html[data-theme] .md-preview-frame { display: block; width: 100%; height: 420px; border: 0; background: #fff; }
+html[data-theme] .md-preview-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: var(--bg);
+}
+html[data-theme] .md-preview.is-sandbox {
+  padding: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.pilot-sandbox-stage {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+  background: var(--bg);
+}
+.pilot-sandbox-stage.is-fill {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+.pilot-sandbox-iframe {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: var(--bg);
+}
+.pilot-sandbox-iframe.is-fill {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+}
+.pilot-sandbox-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 12px;
+  border-bottom: 1px solid color-mix(in srgb, var(--warn) 34%, var(--line-soft));
+  background: color-mix(in srgb, var(--warn) 10%, var(--bg));
+  color: var(--warn);
+  font-size: 12px;
+}
+.pilot-sandbox-error-text {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pilot-sandbox-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg);
+}
+.pilot-sandbox-card.is-fill {
+  flex: 1 1 auto;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+  border-radius: 0;
+}
+.pilot-sandbox-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 10px;
+  padding: 6px 10px 6px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--panel-2);
+}
+.pilot-sandbox-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-2);
+  font-size: 12px;
+  font-weight: 560;
+}
+.pilot-sandbox-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+.pilot-sandbox-host {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+.pilot-sandbox-host.is-fill {
+  flex: 1 1 auto;
+  min-height: 0;
+}
+.pilot-sandbox-source {
+  margin: 0;
+  padding: 12px 14px;
+  flex: 1 1 auto;
+  min-height: 140px;
+  max-height: 60vh;
+  overflow: auto;
+  background: var(--bg-soft);
+  color: var(--ink);
+  font: 12.5px/1.6 var(--mono);
+  white-space: pre;
+}
+.pilot-sandbox-card.is-fill .pilot-sandbox-source {
+  max-height: none;
+}
+.pilot-sandbox-modal-body {
+  display: flex;
+  flex-direction: column;
+  height: min(74dvh, 760px);
+  min-height: 360px;
+  border: 1px solid var(--line-soft);
+  border-radius: 10px;
+  overflow: hidden;
+}
 html[data-theme] .md-callout.is-tip { --callout-color: var(--ok); }
 html[data-theme] .md-callout.is-important { --callout-color: var(--accent); }
 html[data-theme] .md-callout.is-warning { --callout-color: var(--warn); }

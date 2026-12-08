@@ -82,6 +82,12 @@ export function languageLabel(language: unknown) {
     yaml: 'YAML',
     yml: 'YAML',
     html: 'HTML',
+    htm: 'HTML',
+    'html-widget': '交互组件',
+    'live-html': '交互组件',
+    interactive: '交互组件',
+    widget: '交互组件',
+    'svg-widget': '交互 SVG',
     svg: 'SVG',
     css: 'CSS',
     sql: 'SQL',
@@ -105,17 +111,27 @@ export function languageLabel(language: unknown) {
   return labels[value] || (value ? value.toUpperCase() : '代码');
 }
 
+const WIDGET_LANGUAGES = new Set(['html-widget', 'interactive', 'widget', 'svg-widget', 'live-html']);
+const HTML_LANGUAGES = new Set(['html', 'htm', 'xhtml']);
+
 /**
  * 模型输出按类型分流，和常见编码产品一致：
- * 能画出来的（SVG、完整 HTML）默认预览；Diff 按行着色；其余保持源码。
+ * 能画出来的（交互组件、SVG、完整 HTML、含脚本的 Canvas/SVG HTML）默认预览；Diff 按行着色；其余保持源码。
  */
-export function outputKind(language: unknown, code: unknown) {
+export function outputKind(language: unknown, code: unknown, meta?: unknown) {
   const lang = String(language || '').trim().toLowerCase();
   const body = String(code || '').trim();
+  const info = String(meta || '').trim().toLowerCase();
+  if (WIDGET_LANGUAGES.has(lang) || ((HTML_LANGUAGES.has(lang) || lang === 'svg') && /\b(?:interactive|widget|live)\b/.test(info))) {
+    return 'widget';
+  }
+  if (HTML_LANGUAGES.has(lang) && /<(?:svg|canvas)\b/i.test(body) && /<script\b/i.test(body)) {
+    return 'widget';
+  }
   if ((lang === 'svg' || /^<svg\b/i.test(body)) && /<\/svg>/i.test(body)) {
     return 'svg';
   }
-  if ((lang === 'html' || lang === 'xhtml' || /^<!doctype\s+html/i.test(body)) && /<\/html>/i.test(body)) {
+  if ((HTML_LANGUAGES.has(lang) || /^<!doctype\s+html/i.test(body)) && /<\/html>/i.test(body)) {
     return 'html';
   }
   if (lang === 'diff' || lang === 'patch') {
@@ -128,6 +144,48 @@ export function outputKind(language: unknown, code: unknown) {
     return 'math';
   }
   return 'code';
+}
+
+/** 局部 HTML 片段带脚本或画布/样式结构时，默认保源码可读，同时提供一键交互渲染。 */
+export function isPreviewableHtmlSnippet(language: unknown, code: unknown, meta?: unknown): boolean {
+  const lang = String(language || '').trim().toLowerCase();
+  if (!HTML_LANGUAGES.has(lang)) return false;
+  if (outputKind(lang, code, meta) !== 'code') return false;
+  const body = String(code || '').trim();
+  if (!body) return false;
+  if (/<script\b/i.test(body)) return true;
+  if (/<(?:canvas|svg)\b/i.test(body)) return true;
+  if (/<style\b/i.test(body) && (body.match(/<[a-z][\w:-]*\b/gi)?.length ?? 0) >= 3) return true;
+  return false;
+}
+
+/** 流式未闭合围栏的富内容候选判断，避免闭合前提前创建 iframe 引起反复刷新。 */
+export function isStreamingRichCandidate(language: unknown, code: unknown, meta?: unknown): boolean {
+  const kind = outputKind(language, code, meta);
+  if (kind !== 'code' && kind !== 'diff') return true;
+  const lang = String(language || '').trim().toLowerCase();
+  const body = String(code || '').trim();
+  if (lang === 'svg' || lang === 'mermaid' || lang === 'math' || lang === 'latex' || lang === 'tex') return true;
+  if (HTML_LANGUAGES.has(lang) && (/^<!doctype\s+html/i.test(body) || /^<html\b/i.test(body) || /<(?:svg|canvas|script)\b/i.test(body))) {
+    return true;
+  }
+  return false;
+}
+
+export function extractWidgetTitle(meta: unknown, code: unknown): string {
+  const info = String(meta || '');
+  const metaMatch = info.match(/\btitle\s*=\s*(?:"([^"\n]+)"|'([^'\n]+)')/i);
+  const fromMeta = (metaMatch?.[1] || metaMatch?.[2] || '').trim();
+  if (fromMeta) return fromMeta.slice(0, 48);
+  const titleMatch = String(code || '').match(/<title\b[^>]*>([^<]{1,80})<\/title>/i);
+  const fromHtml = (titleMatch?.[1] || '').replace(/\s+/g, ' ').trim();
+  return fromHtml ? fromHtml.slice(0, 48) : '';
+}
+
+export function sandboxDownloadFileName(title: unknown, fallback = 'interactive-widget'): string {
+  const safe = String(title || '').replace(/[\\/:*?"<>|\p{Cc}\s]+/gu, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+  const base = safe || fallback;
+  return /\.html?$/i.test(base) ? base : `${base}.html`;
 }
 
 /** 聊天里的图片只接受网页地址和图片 data URL，避免 javascript: 一类源。 */

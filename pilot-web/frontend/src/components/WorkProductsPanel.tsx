@@ -6,6 +6,7 @@ import { Button } from '@astryxdesign/core/Button';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
 import { MarkdownBody } from './MarkdownBody.jsx';
+import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
 import { formatDateTime } from '../lib/date-format.js';
 import './work-products.css';
@@ -125,9 +126,27 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
     {!preview && !error && <p role="status">正在读取预览…</p>}
     {preview && <><p className="work-hint">{preview.notice}{preview.truncated ? ' 预览已截断，完整内容请下载。' : ''}</p>
       <div className="work-preview">{preview.format === 'markdown' ? <MarkdownBody text={preview.text} />
-        : preview.text ? (isStructuredDocumentFormat(product.filename)
-          ? <StructuredDocumentView text={preview.text} filename={product.filename} />
-          : <pre>{preview.text}</pre>) : null}</div></>}
+        : preview.text ? (
+          (preview.format === 'html' || /\.(html?|xhtml|svg)$/i.test(product.filename))
+            ? <SandboxFrame
+                source={preview.text}
+                title={product.title || product.filename}
+                fileName={product.filename}
+                mode="inline"
+                centerSvg={/\.svg$/i.test(product.filename)}
+                onFullscreen={() => useStore.getState().setUi({
+                  sandboxModal: {
+                    source: preview.text,
+                    title: product.title || product.filename,
+                    fileName: product.filename,
+                    centerSvg: /\.svg$/i.test(product.filename)
+                  }
+                })}
+              />
+            : isStructuredDocumentFormat(product.filename)
+              ? <StructuredDocumentView text={preview.text} filename={product.filename} />
+              : <pre>{preview.text}</pre>
+        ) : null}</div></>}
     <h3>引用来源</h3>
     {product.sources?.length ? <ul className="work-sources">{product.sources.map(source => <li key={source.url}>
       {sourceHref(source.url) ? <a href={sourceHref(source.url) || undefined} target="_blank" rel="noreferrer">{source.url}</a> : <span>{source.url}</span>}

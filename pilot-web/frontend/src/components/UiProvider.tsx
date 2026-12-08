@@ -15,8 +15,12 @@ const messages = { 'zh-CN': zhCN };
 export function UiProvider({ children }: { children: ReactNode }) {
   const mode = useStore(state => state.ui.themeMode);
   const dark = useSyncExternalStore(subscribeSystemTheme, systemPrefersDark, () => false);
-  useLayoutEffect(() => { document.documentElement.dataset.themeMode = mode; }, [mode]);
-  return <Theme theme={neutralTheme} mode={resolveTheme(mode, dark)}>
+  const resolved = resolveTheme(mode, dark);
+  useLayoutEffect(() => {
+    document.documentElement.dataset.themeMode = mode;
+    document.documentElement.dataset.theme = resolved;
+  }, [mode, resolved]);
+  return <Theme theme={neutralTheme} mode={resolved}>
     <InternationalizationProvider locale="zh-CN" messages={messages}>{children}</InternationalizationProvider>
   </Theme>;
 }
