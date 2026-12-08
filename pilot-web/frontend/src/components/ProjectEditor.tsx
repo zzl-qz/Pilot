@@ -4,6 +4,7 @@ import { IconButton } from '@astryxdesign/core/IconButton';
 import { TextInput } from '@astryxdesign/core/TextInput';
 import { Modal } from './Modal.jsx';
 import { Icon, FileIcon } from './Icon.jsx';
+import { ActionButton } from './ui/ActionButton.js';
 import { useStore } from '../store.js';
 import { api } from '../api.js';
 import { errorInfo } from '../lib/errors.js';
@@ -263,9 +264,16 @@ function ProjectDirectoryBrowser({ disabled, selected, onAdd, onClose }: {
         isDisabled={unavailable || path !== directory.path || added(directory.path)} onClick={() => onAdd([directory.path])} />
       <ul className="project-browser-list" aria-label="服务端子目录" aria-busy={busy}>
         {(directory.directories || directory.entries || []).map(entry => <li key={entry.path}>
-          <button type="button" className="picker-item" disabled={unavailable} onClick={() => browse(entry.path)}>
-            <FileIcon directory /><span>{entry.name || entry.path}</span>
-          </button>
+          <ActionButton
+            variant="ghost"
+            size="sm"
+            className="picker-item"
+            label={entry.name || entry.path}
+            disabled={unavailable}
+            onClick={() => browse(entry.path)}
+          >
+            <FileIcon directory /><span className="project-browser-item-name">{entry.name || entry.path}</span>
+          </ActionButton>
           <IconButton label={added(entry.path) ? `已添加 ${entry.name || entry.path}` : `添加 ${entry.name || entry.path}`}
             icon={<Icon name={added(entry.path) ? 'check' : 'plus'} />} variant="ghost" isDisabled={unavailable || added(entry.path)}
             onClick={() => onAdd([entry.path])} />

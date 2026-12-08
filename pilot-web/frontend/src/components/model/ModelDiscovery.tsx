@@ -4,6 +4,7 @@ import { TextInput } from '@astryxdesign/core/TextInput';
 import { useStore } from '../../store.js';
 import { buildModelProbe, describeModelsFetched, normalizeModelNames } from '../../lib/model-settings.js';
 import { Icon } from '../Icon.jsx';
+import { ActionButton } from '../ui/ActionButton.js';
 
 const EMPTY: string[] = [];
 interface DiscoveryResult { endpoint: string; apiKey: string; models: string[]; probing?: boolean; hint: string; error?: boolean }
@@ -72,11 +73,24 @@ export function ModelOptions({ models, value, onSelect, disabled = false, discov
       options[next]?.focus();
       onSelect(shown[next]);
     }}>
-      {shown.map((model, index) => <button ref={index === 0 ? firstOption : undefined} key={model} type="button" role="option" disabled={disabled} aria-selected={model === value} tabIndex={model === focused ? 0 : -1}
-        className={`model-option${model === value ? ' is-on' : ''}`} title={model} onClick={() => onSelect(model)}>
+      {shown.map((model, index) => <ActionButton
+        ref={index === 0 ? firstOption : undefined}
+        key={model}
+        variant="ghost"
+        size="sm"
+        width="100%"
+        role="option"
+        label={model}
+        disabled={disabled}
+        aria-selected={model === value}
+        tabIndex={model === focused ? 0 : -1}
+        className={`model-option${model === value ? ' is-on' : ''}`}
+        title={model}
+        onClick={() => onSelect(model)}
+      >
         <span className="model-option-name">{model}</span>
         {model === value && <Icon name="check" className="model-option-check" />}
-      </button>)}
+      </ActionButton>)}
     </div>
     {!shown.length && <p className="chip-hint" role="status">没有匹配的模型，请更换搜索内容；也可以直接填写模型名称。</p>}
     <p className="model-options-help">选择后填入模型名称，点击“保存”后生效。</p>

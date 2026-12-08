@@ -8,6 +8,8 @@ import { deleteIdea, listIdeas, saveIdea, type Idea } from '../lib/idea-library.
 import { Icon } from './Icon.jsx';
 import { ImagePreview } from './ImagePreview.jsx';
 import { Modal } from './Modal.jsx';
+import { ActionButton } from './ui/ActionButton.js';
+import { IconActionButton } from './ui/IconActionButton.js';
 import './idea-library.css';
 
 const MAX_FILES = 10;
@@ -176,8 +178,15 @@ function IdeaFile({ file, saved = false, disabled = false, onOpen, onRemove }: {
   return <div className="idea-file">
     {image && url
       // 缩略图就是查看入口：点一下在弹层里看原图，和输入框附件的行为一致
-      ? <button type="button" className="idea-file-thumb" title={`查看 ${file.name}`} aria-label={`查看 ${file.name}`}
-        onClick={() => onOpen?.(url)}><img src={url} alt={file.name} loading="lazy" /></button>
+      ? <ActionButton
+        variant="ghost"
+        size="sm"
+        width="100%"
+        className="idea-file-thumb"
+        title={`查看 ${file.name}`}
+        label={`查看 ${file.name}`}
+        onClick={() => onOpen?.(url)}
+      ><img src={url} alt={file.name} loading="lazy" /></ActionButton>
       : <span className="idea-file-placeholder"><span className={`chip-badge ft-${badge.tone}`}>{badge.label}</span></span>}
     <span className="idea-file-detail">
       {/* 已保存的附件可以下载，文件名做成链接；大小只在有值时占位，避免空标签撑高卡片 */}
@@ -186,7 +195,15 @@ function IdeaFile({ file, saved = false, disabled = false, onOpen, onRemove }: {
         : <span className="idea-file-name" title={file.name}>{file.name}</span>}
       {file.size > 0 && <span className="idea-file-meta">{formatBytes(file.size)}</span>}
     </span>
-    {onRemove && <button type="button" className="idea-file-remove" title="移除" aria-label={`移除 ${file.name}`}
-      disabled={disabled} onClick={onRemove}><Icon name="close" /></button>}
+    {onRemove && <IconActionButton
+      variant="ghost"
+      size="xs"
+      className="idea-file-remove"
+      title="移除"
+      label={`移除 ${file.name}`}
+      icon={<Icon name="close" />}
+      disabled={disabled}
+      onClick={onRemove}
+    />}
   </div>;
 }

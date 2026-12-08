@@ -6,6 +6,7 @@ import { writeClipboard } from '../lib/clipboard.js';
 import { supportsAnchoredLayers } from '../lib/theme.js';
 import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
+import { IconActionButton } from './ui/IconActionButton.js';
 import type { SessionAction } from './SessionActionDialog.jsx';
 
 export type { SessionAction };
@@ -111,15 +112,22 @@ export function SessionMenu({ session, children, onAction }: {
     </ContextMenu>
     <DropdownMenu aria-label={label} menuWidth={244} placement="end" presentation={presentation}
       isMenuOpen={dropdownOpen} onOpenChange={setDropdownOpen} items={items(() => more.current)}
-      renderTrigger={props => <button {...props} type="button" className="session-more icon-btn"
+      renderTrigger={props => <IconActionButton
+        {...props}
+        variant="ghost"
+        size="sm"
+        className="session-more icon-btn"
         ref={element => { more.current = element; props.ref(element); }}
-        title="更多操作" aria-label={label}
+        title="更多操作"
+        label={label}
+        icon={<Icon name="more" />}
         onKeyDown={event => {
           props.onKeyDown(event);
           if (!anchored && !dropdownOpen && event.key === 'ArrowDown' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
             event.preventDefault();
             setDropdownOpen(true);
           }
-        }}><Icon name="more" /></button>} />
+        }}
+      />} />
   </div>;
 }

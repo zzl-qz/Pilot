@@ -5,6 +5,8 @@ import { createPortal } from 'react-dom';
 import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
 import { Modal } from './Modal.jsx';
+import { ActionButton } from './ui/ActionButton.js';
+import { IconActionButton } from './ui/IconActionButton.js';
 import { errorInfo } from '../lib/errors.js';
 
 /** 审阅时只露出常用操作；Git 操作按需打开，不挤占文件统计。 */
@@ -85,11 +87,55 @@ export function ReviewActions({ files, isGit, canUndo, loading, restoring, onRef
   };
   const untracked = dialog?.files.filter(file => file.status === '??').length || 0;
   return <div className="changes-actions" ref={root}>
-    <button type="button" className="icon-btn" id="changes-refresh" title="刷新变更" aria-label="刷新变更" disabled={restoring || loading || busy} onClick={onRefresh}><Icon name="refresh" /></button>
-    <button type="button" className="icon-btn" id="changes-more" ref={trigger} title="更多变更操作" aria-label="更多变更操作" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? 'changes-menu' : undefined} disabled={!isGit || restoring || busy} onClick={() => setOpen(value => !value)}><Icon name="more" /></button>
+    <IconActionButton
+      id="changes-refresh"
+      variant="ghost"
+      size="sm"
+      className="icon-btn"
+      label="刷新变更"
+      title="刷新变更"
+      icon={<Icon name="refresh" />}
+      disabled={restoring || loading || busy}
+      onClick={onRefresh}
+    />
+    <IconActionButton
+      id="changes-more"
+      ref={trigger}
+      variant="ghost"
+      size="sm"
+      className="icon-btn"
+      label="更多变更操作"
+      title="更多变更操作"
+      icon={<Icon name="more" />}
+      aria-haspopup="menu"
+      aria-expanded={open}
+      aria-controls={open ? 'changes-menu' : undefined}
+      disabled={!isGit || restoring || busy}
+      onClick={() => setOpen(value => !value)}
+    />
     {open && <div id="changes-menu" className="review-menu" role="menu" aria-label="变更操作">
-      <button type="button" role="menuitem" disabled={running} onClick={() => show('branch')}><Icon name="branch" />创建并切换分支…</button>
-      {canUndo && <button type="button" role="menuitem" id="changes-undo-all" className="is-danger" disabled={running || loading} onClick={() => show('undo')}><Icon name="trash" />撤销全部改动…</button>}
+      <ActionButton
+        variant="ghost"
+        size="sm"
+        width="100%"
+        role="menuitem"
+        icon={<Icon name="branch" />}
+        label="创建并切换分支…"
+        disabled={running}
+        onClick={() => show('branch')}
+      />
+      {canUndo && <ActionButton
+        id="changes-undo-all"
+        variant="ghost"
+        size="sm"
+        width="100%"
+        role="menuitem"
+        className="is-danger"
+        icon={<Icon name="trash" />}
+        label="撤销全部改动…"
+        disabled={running || loading}
+        onClick={() => show('undo')}
+      />}
       {running && <p className="review-menu-hint">任务结束后可操作 Git 改动</p>}
     </div>}
     {dialog && createPortal(<Modal id="review-action-dialog" title={dialog.type === 'branch' ? '创建并切换分支' : '撤销全部改动？'} onClose={close} dismissible={!busy} purpose="form">
@@ -101,8 +147,21 @@ export function ReviewActions({ files, isGit, canUndo, loading, restoring, onRef
         {error && <p className="review-dialog-error" role="alert">{error}</p>}
         {running && <p role="status" className="review-dialog-note">当前任务正在运行，请等待结束后再操作。</p>}
         <footer className="modal-foot">
-          <button type="button" className="btn" disabled={busy} onClick={close}>{dialog.partial ? '关闭' : '取消'}</button>
-          <button type="submit" id={dialog.type === 'branch' ? 'branch-create' : 'review-undo-confirm'} className={`btn ${dialog.type === 'branch' ? 'btn-primary' : 'btn-danger'}`} disabled={busy || restoring || running || !isGit || (dialog.type === 'branch' ? !branch.trim() : !canUndo || loading || dialog.partial)}>{busy ? (dialog.type === 'branch' ? '创建中…' : '撤销中…') : dialog.type === 'branch' ? '创建并切换' : `撤销 ${dialog.files.length} 个文件的改动`}</button>
+          <ActionButton
+            size="sm"
+            variant="secondary"
+            label={dialog.partial ? '关闭' : '取消'}
+            disabled={busy}
+            onClick={close}
+          />
+          <ActionButton
+            type="submit"
+            id={dialog.type === 'branch' ? 'branch-create' : 'review-undo-confirm'}
+            size="sm"
+            variant={dialog.type === 'branch' ? 'primary' : 'danger'}
+            label={busy ? (dialog.type === 'branch' ? '创建中…' : '撤销中…') : dialog.type === 'branch' ? '创建并切换' : `撤销 ${dialog.files.length} 个文件的改动`}
+            disabled={busy || restoring || running || !isGit || (dialog.type === 'branch' ? !branch.trim() : !canUndo || loading || dialog.partial)}
+          />
         </footer>
       </form>
     </Modal>, document.body)}

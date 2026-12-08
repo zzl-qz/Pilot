@@ -173,24 +173,30 @@ test('CSS cascade specificity, reduced-motion shimmer legibility, and navigator 
   assert.doesNotMatch(navCss, /\.pilot-btn\s*>\s*span[,{]/, 'Navigator Astryx Button span rules must exclude role="status" VisuallyHidden');
 });
 
-test('conversation.css preserves Squad D & Inspector boundaries while removing extracted Thread rules', () => {
+test('conversation.css preserves shared & Inspector boundaries while Squad D owns extracted Composer rules', () => {
   const convCss = readFileSync(resolve(componentsDir, 'conversation.css'), 'utf8');
+  const composerCss = readFileSync(resolve(componentsDir, 'composer/composer.css'), 'utf8');
   const lines = convCss.split('\n').length;
-  assert.ok(lines < 1300, `conversation.css should be trimmed far below 4270 lines, got ${lines}`);
+  assert.ok(lines <= 460, `conversation.css should stay trimmed below 460 lines after Stage 2.5 sweep, got ${lines}`);
 
   for (const preserved of [
     ':is(.conversation-thread, .conversation-composer)',
-    '.conversation-composer',
-    '.composer-plan-banner',
-    '.composer-changes-strip',
     '.approval-actions',
     '.message-queue',
-    '.question-pager',
     '.composer-voice-panel',
     '.changes-reviewed-progress',
     '.change-review-toggle',
   ]) {
-    assert.ok(convCss.includes(preserved), `conversation.css must preserve ${preserved} for Squad D / Inspector`);
+    assert.ok(convCss.includes(preserved), `conversation.css must preserve ${preserved} for shared / Inspector / standalone fixtures`);
+  }
+
+  for (const ownedByComposer of [
+    '.conversation-composer',
+    '.composer-plan-banner',
+    '.composer-changes-strip',
+    '.question-pager',
+  ]) {
+    assert.ok(composerCss.includes(ownedByComposer), `composer/composer.css must own ${ownedByComposer}`);
   }
 
   for (const removed of [

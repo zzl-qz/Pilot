@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve, dirname } from 'node:path';
+import { readFileSync, readdirSync } from 'node:fs';
+import { resolve, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
@@ -399,4 +399,83 @@ test('src/components/ui primitives render semantic markup and forward DOM/ARIA/d
   assert.match(emptyHtml, /pilot-empty-state/);
   assert.match(emptyHtml, /pilot-empty-state__icon/);
   assert.match(emptyHtml, /暂无产出物/);
+});
+
+const ALLOWED_BARE_BUTTONS = {
+  // Zero-dependency crash fallback (must survive theme/Astryx failure)
+  'src/components/ErrorBoundary.tsx': 3,
+  // High-density virtualized diff gutter (4k-8k cells, preserves button.n contract)
+  'src/components/inspector/changes/DiffView.tsx': 1
+};
+
+function walkJsxFiles(dir, out = []) {
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const full = resolve(dir, ent.name);
+    if (ent.isDirectory()) walkJsxFiles(full, out);
+    else if (/\.(tsx|jsx)$/.test(ent.name)) out.push(full);
+  }
+  return out;
+}
+
+function stripJsComments(src) {
+  return src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+}
+
+function extractOpeningTags(src, tagNames) {
+  const tags = [];
+  const startRe = new RegExp(`<(?:${tagNames.join('|')})(?=[\\s/>])`, 'g');
+  let m;
+  while ((m = startRe.exec(src)) !== null) {
+    let i = m.index;
+    let braceDepth = 0;
+    let quote = '';
+    while (i < src.length) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === '\\') i += 2;
+        else {
+          if (ch === quote) quote = '';
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === '`') quote = ch;
+      else if (ch === '{') braceDepth += 1;
+      else if (ch === '}' && braceDepth > 0) braceDepth -= 1;
+      else if (ch === '>' && braceDepth === 0) {
+        tags.push(src.slice(m.index, i + 1));
+        break;
+      }
+      i += 1;
+    }
+  }
+  return tags;
+}
+
+test('Full-site bare <button> whitelist guard (strictly ErrorBoundary:3 + DiffView:1 = 4) and ARIA/barrel hygiene', () => {
+  const files = walkJsxFiles(resolve(root, 'src')).sort();
+  const actual = {};
+  const rootBarrels = [];
+  const badRoleActive = [];
+
+  for (const full of files) {
+    const rel = relative(root, full).replace(/\\/g, '/');
+    const clean = stripJsComments(readFileSync(full, 'utf8'));
+
+    const hits = clean.match(/<button\b/g);
+    if (hits?.length) actual[rel] = hits.length;
+
+    if (/from\s+['"]@astryxdesign\/core['"]/.test(clean)) rootBarrels.push(rel);
+
+    for (const tag of extractOpeningTags(clean, ['ActionButton', 'IconActionButton'])) {
+      if (/\brole=['"](?:option|menuitem|tab|treeitem|radio)['"]/.test(tag) && /(?<![-\w])active=/.test(tag)) {
+        badRoleActive.push(rel);
+      }
+    }
+  }
+
+  assert.deepEqual(actual, ALLOWED_BARE_BUTTONS, `Bare <button> drift detected: ${JSON.stringify(actual)}`);
+  assert.equal(Object.values(actual).reduce((a, b) => a + b, 0), 4, 'Total bare <button> count must stay strictly at 4');
+  assert.deepEqual(rootBarrels, [], `Root @astryxdesign/core barrel forbidden: ${rootBarrels.join(', ')}`);
+  assert.deepEqual(badRoleActive, [], `Do not pass active on role=option/menuitem/tab/treeitem/radio: ${badRoleActive.join(', ')}`);
 });

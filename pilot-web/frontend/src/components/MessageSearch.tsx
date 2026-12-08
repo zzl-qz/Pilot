@@ -11,6 +11,7 @@ import { useStore } from '../store.js';
 import { api } from '../api.js';
 import { bookmarksChanged } from '../lib/bookmark-sync.js';
 import { Icon } from './Icon.jsx';
+import { ActionButton } from './ui/ActionButton.js';
 import './message-search.css';
 
 const emptyPage: MessageLibraryPage = { items: [], hasMore: false, nextOffset: 0 };
@@ -280,16 +281,16 @@ function MessageSearchDialog() {
             </select>
             <div className="message-search-roles" role="group" aria-label="按发言角色筛选">
               {([['', '全部'], ['user', '提问'], ['assistant', '回复']] as const).map(([value, label]) => (
-                <button
+                <ActionButton
                   key={label}
-                  type="button"
-                  className={`message-search-role-btn${role === value ? ' is-active' : ''}`}
-                  aria-pressed={role === value}
+                  variant="ghost"
+                  size="xs"
+                  active={role === value}
+                  className="message-search-role-btn"
+                  label={label}
                   disabled={Boolean(action)}
                   onClick={() => changeFilters(() => setRole(value))}
-                >
-                  {label}
-                </button>
+                />
               ))}
             </div>
             <CheckboxInput label="仅书签" value={onlySaved} size="sm" className="message-search-bookmarks-only" isReadOnly={Boolean(action)}
@@ -318,8 +319,15 @@ function MessageSearchDialog() {
                   data-hit-index={index}
                   onMouseEnter={() => setActiveIndex(index)}
                 >
-                  <button type="button" className="search-hit" aria-disabled={busy}
-                    onClick={() => openResult(hit)}>
+                  <ActionButton
+                    variant="ghost"
+                    size="sm"
+                    width="100%"
+                    className="search-hit"
+                    aria-disabled={busy}
+                    label={`${hit.title || '未命名对话'} ${hit.role === 'assistant' ? '助手' : '你'} #${hit.sequence} ${hit.text}`}
+                    onClick={() => openResult(hit)}
+                  >
                     <span className="message-search-row-top">
                       <strong>{hit.title || '未命名对话'}</strong>
                       <span className={`message-search-role is-${hit.role === 'assistant' ? 'assistant' : 'user'}`}>
@@ -331,7 +339,7 @@ function MessageSearchDialog() {
                       <HighlightedExcerpt text={hit.text} term={term} />
                     </span>
                     <span className="message-search-meta">{hit.role === 'assistant' ? '助手' : '你'} · 消息 #{hit.sequence}</span>
-                  </button>
+                  </ActionButton>
                   <Button label={saved ? '已收藏' : '收藏所在轮次'} variant="ghost" size="sm"
                     className="message-search-bookmark" aria-disabled={saved || busy}
                     icon={<BookmarkIcon saved={saved} />} onClick={() => { if (!saved) bookmark(hit); }} />

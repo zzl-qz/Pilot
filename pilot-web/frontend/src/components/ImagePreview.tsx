@@ -1,4 +1,6 @@
 import { useEffect } from 'react';
+import { Icon } from './Icon.jsx';
+import { IconActionButton } from './ui/IconActionButton.js';
 
 /**
  * 点缩略图看大图：铺满视口的遮罩，点图片外的任何地方或右上角 × 关闭。
@@ -22,6 +24,13 @@ export function ImagePreview({ name, src, onClose }: { name: string; src: string
     onClick={onClose}>
     <img src={src} alt={name} onClick={(event) => event.stopPropagation()} />
     <span className="composer-preview-name">{name}</span>
-    <button type="button" className="composer-preview-close" aria-label="关闭预览" onClick={onClose}>×</button>
+    <IconActionButton
+      variant="secondary"
+      size="md"
+      className="composer-preview-close"
+      label="关闭预览"
+      icon={<Icon name="close" />}
+      onClick={onClose}
+    />
   </div>;
 }

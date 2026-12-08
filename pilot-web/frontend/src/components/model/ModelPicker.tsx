@@ -7,6 +7,7 @@ import { useStore } from '../../store.js';
 import { buildModelUpdate, normalizeModelNames } from '../../lib/model-settings.js';
 import { useModelDiscovery } from './ModelDiscovery.jsx';
 import { Icon } from '../Icon.jsx';
+import { ActionButton } from '../ui/ActionButton.js';
 import { modelProfileChipLabels } from './model-picker-state.js';
 import './model-picker.css';
 
@@ -157,17 +158,28 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
       <div className="model-picker-profile-chips">
         {profiles.map(profile => {
           const labels = modelProfileChipLabels(profile);
-          return <button key={profile.id} type="button"
-            className={`model-picker-profile-chip${profile.active ? ' is-active' : ''}`}
-            aria-pressed={profile.active}
+          const chipLabel = [
+            profile.name,
+            labels.fallback,
+            labels.keyless,
+            activatingProfile === profile.id ? '切换中…' : ''
+          ].filter(Boolean).join(' ');
+          return <ActionButton
+            key={profile.id}
+            variant="subtle"
+            size="sm"
+            active={profile.active}
+            className="model-picker-profile-chip"
+            label={chipLabel}
             disabled={feedback.busy || Boolean(activatingProfile)}
             title={labels.title}
-            onClick={() => void selectProfile(profile)}>
-          <span>{profile.name}</span>
-          {labels.fallback && <small className="is-fallback">{labels.fallback}</small>}
-          {labels.keyless && <small className="is-keyless">{labels.keyless}</small>}
-          {activatingProfile === profile.id ? <small>切换中…</small> : profile.active && <Icon name="check" />}
-          </button>;
+            onClick={() => void selectProfile(profile)}
+          >
+            <span className="model-picker-profile-name">{profile.name}</span>
+            {labels.fallback && <small className="is-fallback">{labels.fallback}</small>}
+            {labels.keyless && <small className="is-keyless">{labels.keyless}</small>}
+            {activatingProfile === profile.id ? <small>切换中…</small> : profile.active && <Icon name="check" />}
+          </ActionButton>;
         })}
       </div>
       {profileError && <p className="model-picker-message" role="alert">{profileError}</p>}
@@ -183,12 +195,27 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
       <span>{query.trim() ? `${shown.length} / ${available.length}` : available.length}</span>
     </div>
     <div className="model-picker-list" id={listId} role="listbox" aria-label="模型列表" aria-busy={discovery.probing}>
-      {shown.map((model, index) => <button key={model} id={`${listId}-${index}`} type="button" role="option" aria-label={model}
-        aria-selected={model === initialModel} disabled={feedback.busy} tabIndex={-1} data-active={model === focused}
-        className="model-picker-option" title={model} onMouseDown={event => event.preventDefault()} onClick={() => select(model)} onKeyDown={navigate}>
+      {shown.map((model, index) => <ActionButton
+        key={model}
+        id={`${listId}-${index}`}
+        variant="ghost"
+        size="sm"
+        width="100%"
+        role="option"
+        label={model}
+        aria-selected={model === initialModel}
+        disabled={feedback.busy}
+        tabIndex={-1}
+        data-active={model === focused ? 'true' : 'false'}
+        className="model-picker-option"
+        title={model}
+        onMouseDown={event => event.preventDefault()}
+        onClick={() => select(model)}
+        onKeyDown={navigate}
+      >
         <span className="model-picker-name">{model}</span>
         {pending === model ? <span className="model-picker-current">切换中…</span> : model === initialModel && <span className="model-picker-current">当前 <Icon name="check" /></span>}
-      </button>)}
+      </ActionButton>)}
       {!shown.length && <p className="model-picker-empty">{query.trim() ? '没有匹配的模型，试试其他关键词。' : discovery.probing ? '正在加载模型列表…' : '暂无可选模型，可在模型设置中手动填写。'}</p>}
     </div>
     {discovery.error && <p className="model-picker-message" role="alert">{discovery.hint}。可重试刷新，或打开模型设置。</p>}

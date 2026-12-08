@@ -39,32 +39,36 @@ function readRel(rel) {
   return readFileSync(resolve(root, rel), 'utf8');
 }
 
+function relPosix(full) {
+  return relative(root, full).replace(/\\/g, '/');
+}
+
 const squadETsx = [
   'src/components/Inspector.tsx',
-  ...walk(resolve(root, 'src/components/inspector')).filter((f) => f.endsWith('.tsx')).map((f) => relative(root, f)),
+  ...walk(resolve(root, 'src/components/inspector')).filter((f) => f.endsWith('.tsx')).map(relPosix),
   'src/components/WorkProductsPanel.tsx',
   'src/components/SideChat.tsx',
   'src/components/Modals.tsx',
   'src/components/Modal.tsx',
   'src/components/CommandPaletteModal.tsx',
-  ...walk(resolve(root, 'src/components/modals')).filter((f) => f.endsWith('.tsx')).map((f) => relative(root, f)),
+  ...walk(resolve(root, 'src/components/modals')).filter((f) => f.endsWith('.tsx')).map(relPosix),
   'src/components/Settings.tsx',
-  ...walk(resolve(root, 'src/components/settings')).filter((f) => f.endsWith('.tsx')).map((f) => relative(root, f)),
+  ...walk(resolve(root, 'src/components/settings')).filter((f) => f.endsWith('.tsx')).map(relPosix),
   'src/components/ResultInbox.tsx',
-  ...walk(resolve(root, 'src/components/automation')).filter((f) => f.endsWith('.tsx')).map((f) => relative(root, f)),
-  ...walk(resolve(root, 'src/components/files')).filter((f) => f.endsWith('.tsx')).map((f) => relative(root, f))
+  ...walk(resolve(root, 'src/components/automation')).filter((f) => f.endsWith('.tsx')).map(relPosix),
+  ...walk(resolve(root, 'src/components/files')).filter((f) => f.endsWith('.tsx')).map(relPosix)
 ];
 
 const squadECss = [
-  ...walk(resolve(root, 'src/components/inspector')).filter((f) => f.endsWith('.css')).map((f) => relative(root, f)),
+  ...walk(resolve(root, 'src/components/inspector')).filter((f) => f.endsWith('.css')).map(relPosix),
   'src/components/work-products.css',
   'src/components/side-chat.css',
   'src/components/modals.css',
   'src/components/dialog-header.css',
   'src/components/settings.css',
   'src/components/results.css',
-  ...walk(resolve(root, 'src/components/automation')).filter((f) => f.endsWith('.css')).map((f) => relative(root, f)),
-  ...walk(resolve(root, 'src/components/files')).filter((f) => f.endsWith('.css')).map((f) => relative(root, f)),
+  ...walk(resolve(root, 'src/components/automation')).filter((f) => f.endsWith('.css')).map(relPosix),
+  ...walk(resolve(root, 'src/components/files')).filter((f) => f.endsWith('.css')).map(relPosix),
   'src/components/message-search.css',
   'src/components/mobile-connection.css',
   'src/components/project-editor.css',

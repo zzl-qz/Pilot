@@ -4,6 +4,7 @@ import { formatDateTime } from '../lib/date-format.js';
 import { useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
+import { ActionButton } from './ui/ActionButton.js';
 import './results.css';
 
 function sourceUrl(value: string) {
@@ -31,7 +32,7 @@ export default function ResearchPanel() {
       .catch(e => { if (alive) setError(errorInfo(e).message || '操作失败'); }).finally(() => { if (alive) setLoading(false); });
     return () => { alive = false; };
   }, [sessionId, version]);
-  return <section className="research-panel" aria-label="开源参考"><div className="research-toolbar"><span>当前任务的调研依据</span><button className="btn" disabled={loading || !sessionId} onClick={() => setVersion(v => v + 1)}>刷新</button></div>
+  return <section className="research-panel" aria-label="开源参考"><div className="research-toolbar"><span>当前任务的调研依据</span><ActionButton size="sm" variant="secondary" label="刷新" disabled={loading || !sessionId} onClick={() => setVersion(v => v + 1)} /></div>
     {error && <p role="alert">读取失败：{error}</p>}{loading ? <p role="status">正在读取调研记录…</p> : !error && <ResearchRecords records={records} />}
   </section>;
 }
