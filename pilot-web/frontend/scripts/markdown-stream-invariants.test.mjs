@@ -16,8 +16,53 @@ import { loadMarkdownModules, freshShape, shape } from './markdown-test-dom.mjs'
 
 const { FakeNode, markdownBlockRecords, patchMarkdownBlock, createBlockStreamRenderer } = await loadMarkdownModules();
 const here = path.dirname(fileURLToPath(import.meta.url));
-const primaryDocsDir = path.resolve(here, '../../../docs');
-const docsDir = existsSync(primaryDocsDir) ? primaryDocsDir : path.resolve(here, '../../../docs-public');
+const repoRoot = path.resolve(here, '../../..');
+const MAX_CORPUS_FILES = 25;
+
+function compareAscii(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function collectMarkdownFiles(dir, out = []) {
+  if (!existsSync(dir)) return out;
+  const entries = readdirSync(dir, { withFileTypes: true }).sort((a, b) => compareAscii(a.name, b.name));
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) collectMarkdownFiles(full, out);
+    else if (entry.isFile() && entry.name.endsWith('.md')) out.push(full);
+  }
+  return out;
+}
+
+/** 从仓库真实文档、技能与提示词中均衡抽样，覆盖表格、列表、代码围栏、frontmatter 与中英文正文。 */
+function discoverCorpusFiles(limit = MAX_CORPUS_FILES) {
+  const docsDir = existsSync(path.join(repoRoot, 'docs'))
+    ? path.join(repoRoot, 'docs')
+    : path.join(repoRoot, 'docs-public');
+  const buckets = [
+    ['README.md', 'AGENTS.md'].map((name) => path.join(repoRoot, name)).filter((file) => existsSync(file)),
+    collectMarkdownFiles(docsDir),
+    collectMarkdownFiles(path.join(repoRoot, 'pilot-core', 'src', 'main', 'resources', 'skills')),
+    collectMarkdownFiles(path.join(repoRoot, 'pilot-core', 'src', 'main', 'resources', 'prompts')),
+  ];
+  const seen = new Set();
+  const picked = [];
+  for (let index = 0; picked.length < limit; index += 1) {
+    let added = false;
+    for (const bucket of buckets) {
+      if (index >= bucket.length) continue;
+      added = true;
+      const file = bucket[index];
+      if (!seen.has(file)) {
+        seen.add(file);
+        picked.push(file);
+        if (picked.length >= limit) break;
+      }
+    }
+    if (!added) break;
+  }
+  return picked;
+}
 
 function rendererFor(parse = (lines, offset, options) => markdownBlockRecords(lines, offset, options)) {
   const host = new FakeNode('div');
@@ -161,11 +206,12 @@ test('整段文本被整体替换（重放历史、同一实例换消息）时�
   }
 });
 
-test('docs 语料：分片流式从不触发兜底，块区间与最终渲染都和整篇解析一致', () => {
-  const files = readdirSync(docsDir).filter((name) => name.endsWith('.md')).sort();
-  assert.ok(files.length >= 10, 'docs 语料过少，覆盖不到真实构造');
-  for (const name of files) {
-    const text = readFileSync(path.join(docsDir, name), 'utf8').replace(/\r\n/g, '\n');
+test('仓库真实 Markdown 语料：分片流式从不触发兜底，块区间与最终渲染都和整篇解析一致', () => {
+  const files = discoverCorpusFiles();
+  assert.ok(files.length >= 10, '仓库 Markdown 语料过少，覆盖不到真实构造');
+  for (const file of files) {
+    const label = path.relative(repoRoot, file).replace(/\\/g, '/');
+    const text = readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
     const expectedRanges = markdownBlockRecords(text.split('\n')).map(({ start, end }) => [start, end]);
     for (const chunk of [29, 211]) {
       const { host, renderer } = rendererFor();
@@ -173,11 +219,11 @@ test('docs 语料：分片流式从不触发兜底，块区间与最终渲染都
         renderer.update(text.slice(0, end), { streaming: true });
       }
       renderer.update(text, { streaming: false });
-      assert.equal(renderer.repairs, 0, `${name} chunk=${chunk} 触发了兜底重建`);
+      assert.equal(renderer.repairs, 0, `${label} chunk=${chunk} 触发了兜底重建`);
       assert.deepEqual(renderer.blocks.map(({ start, end }) => [start, end]), expectedRanges,
-        `${name} chunk=${chunk} 块区间与整篇解析不一致`);
+        `${label} chunk=${chunk} 块区间与整篇解析不一致`);
       assert.deepEqual(shape(host), freshShape(markdownBlockRecords, text),
-        `${name} chunk=${chunk} 最终渲染与整篇解析不一致`);
+        `${label} chunk=${chunk} 最终渲染与整篇解析不一致`);
     }
   }
 });

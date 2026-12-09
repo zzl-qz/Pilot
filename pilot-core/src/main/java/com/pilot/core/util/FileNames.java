@@ -11,7 +11,10 @@ public final class FileNames {
     private FileNames() {
     }
 
-    /** 命中临时目录段（.tmp、.tmp- 前缀或 .tmp_ 前缀）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
+    /**
+     * 命中隐藏临时/暂存目录段（如 {@code .tmp}、{@code .tmp-*}、{@code .tmp_*}、{@code .*-tmp}、{@code .*_tmp}、
+     * {@code .scratch}、{@code .scratch-*}、{@code .scratch_*}）或备份后缀（{@code .tmp/.bak/.orig/.rej}）时返回对应标识词。
+     */
     public static String scratchToken(String rawPath) {
         if (rawPath == null || rawPath.isBlank()) {
             return null;
@@ -23,7 +26,7 @@ public final class FileNames {
         }
         for (String segment : segments) {
             String lower = segment.toLowerCase(Locale.ROOT);
-            if (lower.equals(".tmp") || lower.startsWith(".tmp-") || lower.startsWith(".tmp_")) {
+            if (isScratchDirSegment(lower)) {
                 return lower;
             }
         }
@@ -34,6 +37,15 @@ public final class FileNames {
             }
         }
         return null;
+    }
+
+    private static boolean isScratchDirSegment(String lower) {
+        if (!lower.startsWith(".")) {
+            return false;
+        }
+        return lower.equals(".tmp") || lower.startsWith(".tmp-") || lower.startsWith(".tmp_") || lower.endsWith("-tmp")
+            || lower.endsWith("_tmp") || lower.equals(".scratch") || lower.startsWith(".scratch-")
+            || lower.startsWith(".scratch_");
     }
 
     /** 不带点的扩展名，例如 {@code report.PDF} 得到 {@code pdf}；忽略目录名里的点。 */

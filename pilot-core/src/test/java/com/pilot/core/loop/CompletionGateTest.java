@@ -808,8 +808,59 @@ class CompletionGateTest {
 
         // 3. Windows 分隔符路径同样识别临时目录段与备份后缀
         assertEquals(".tmp-verify", CompletionGate.scratchToken(".tmp-verify\\AgentLoop.java"));
+        assertEquals(".pilot-tmp", CompletionGate.scratchToken(".pilot-tmp\\scan-style.py"));
+        assertEquals(".scratch", CompletionGate.scratchToken(".scratch\\probe.py"));
         assertEquals(".bak", CompletionGate.scratchToken("src\\main\\App.java.bak"));
         assertNull(CompletionGate.scratchToken("src/main/Template.java"));
+    }
+
+    @Test
+    void pilotTmpCreationAndDeletionAfterPassingTestsDoNotInvalidateVerification(
+        @org.junit.jupiter.api.io.TempDir Path root) throws Exception {
+        Files.createDirectories(root.resolve("src"));
+        Files.writeString(root.resolve("src/Service.java"), "class Service {}\n");
+
+        CompletionGate gate = new CompletionGate(true, "修复 Service.java 的校验逻辑", LintGate.disabled(), false, false);
+        gate.recordOutcome(List.of("src/Service.java"), List.of());
+        gate.recordOutcome(List.of(), List.of("mvn test → exit 0"));
+
+        // 跑通测试后创建并删除 .pilot-tmp 临时脚本，不得把当前版本标脏或触发 VERIFICATION_MISSING
+        Files.createDirectories(root.resolve(".pilot-tmp"));
+        Path scanScript = root.resolve(".pilot-tmp/scan-style.py");
+        Files.writeString(scanScript, "print('ok')\n");
+        gate.recordOutcome(List.of(".pilot-tmp/scan-style.py"), List.of());
+        Files.delete(scanScript);
+        gate.recordOutcome(List.of(".pilot-tmp/scan-style.py"), List.of());
+
+        Set<String> changed = Set.of("src/Service.java", ".pilot-tmp/scan-style.py");
+        List<String> checks = List.of("mvn test → exit 0");
+        assertTrue(gate.isVerifiedDelivery(changed, checks), "删除 .pilot-tmp 临时脚本不应使已通过的测试失效");
+        assertNull(gate.evaluateUnderPressure(changed, checks, root, null),
+            "高压门禁不应因 .pilot-tmp 误触发 VERIFICATION_MISSING");
+        assertNull(gate.evaluate(changed, checks, List.of(), List.of(), false, Map.of(), root, null));
+        assertFalse(SourceFiles.isProductionSource(".pilot-tmp/scan-style.py"));
+        assertFalse(VerificationCheck.touchesVerifiableCode(List.of(".pilot-tmp/scan-style.py", ".scratch/probe.py")));
+
+        // 若 .pilot-tmp 下仍有残留文件留在磁盘，应恰好提醒清理一次，且不误判为未验证
+        Path leftover = root.resolve(".pilot-tmp/leftover.py");
+        Files.writeString(leftover, "print('leftover')\n");
+        gate.recordOutcome(List.of(".pilot-tmp/leftover.py"), List.of());
+        Set<String> withLeftover = Set.of("src/Service.java", ".pilot-tmp/leftover.py");
+        assertTrue(gate.isVerifiedDelivery(withLeftover, checks), "残留 .pilot-tmp 文件不应标脏已通过的测试");
+        assertNull(gate.evaluateUnderPressure(withLeftover, checks, root, null));
+
+        CompletionGate.Nudge cleanup =
+            gate.evaluate(withLeftover, checks, List.of(), List.of(), false, Map.of(), root, null);
+        assertNotNull(cleanup, "遗留 .pilot-tmp/leftover.py 应提醒清理一次");
+        assertFalse(cleanup.halt());
+        assertEquals(CompletionGate.HaltKind.NONE, cleanup.haltKind());
+        assertEquals(1, cleanup.attempt());
+        assertEquals(1, cleanup.max());
+        assertTrue(cleanup.reason().contains("临时文件"), cleanup.reason());
+        assertTrue(cleanup.prompt().contains(".pilot-tmp/leftover.py"), cleanup.prompt());
+
+        // 提醒上限为一次，再次收尾放行且不会退化为 VERIFICATION_MISSING
+        assertNull(gate.evaluate(withLeftover, checks, List.of(), List.of(), false, Map.of(), root, null));
     }
 
     @Test

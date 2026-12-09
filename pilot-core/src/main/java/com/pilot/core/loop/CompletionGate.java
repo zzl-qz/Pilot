@@ -533,7 +533,7 @@ final class CompletionGate {
         }).sorted().toList();
     }
 
-    /** 命中临时目录段（.tmp、.tmp- 前缀或 .tmp_ 前缀）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
+    /** 命中隐藏临时/草稿目录段（.tmp/.scratch 及其前后缀变体，如 .pilot-tmp）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
     static String scratchToken(String rawPath) {
         return VerificationCheck.scratchToken(rawPath);
     }

@@ -141,7 +141,10 @@ public final class VerificationCheck {
         return false;
     }
 
-    /** 命中临时目录段（.tmp、.tmp- 前缀或 .tmp_ 前缀）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
+    /**
+     * 命中隐藏临时/暂存目录段（如 {@code .tmp}、{@code .tmp-*}、{@code .tmp_*}、{@code .*-tmp}、{@code .*_tmp}、
+     * {@code .scratch}、{@code .scratch-*}、{@code .scratch_*}）或备份后缀（{@code .tmp/.bak/.orig/.rej}）时返回对应标识词。
+     */
     public static String scratchToken(String rawPath) {
         return FileNames.scratchToken(rawPath);
     }

@@ -1,12 +1,47 @@
 package com.pilot.core.util;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 
 import java.nio.file.Path;
 
 import org.junit.jupiter.api.Test;
 
 class FileNamesTest {
+
+    @Test
+    void scratchTokenRecognizesHiddenTempAndScratchDirectories() {
+        assertEquals(".pilot-tmp", FileNames.scratchToken(".pilot-tmp/scan-style.py"));
+        assertEquals(".pilot-tmp", FileNames.scratchToken(".pilot-tmp\\scan-style.py"));
+        assertEquals(".pilot-tmp", FileNames.scratchToken("sub/.PILOT-TMP/Scan.py"));
+        assertEquals(".codex-tmp", FileNames.scratchToken(".codex-tmp/a.js"));
+        assertEquals(".agent_tmp", FileNames.scratchToken(".agent_tmp/probe.py"));
+        assertEquals(".tmp", FileNames.scratchToken(".tmp/a.java"));
+        assertEquals(".tmp-verify", FileNames.scratchToken(".tmp-verify/a.java"));
+        assertEquals(".tmp_run", FileNames.scratchToken(".tmp_run/a.java"));
+        assertEquals(".scratch", FileNames.scratchToken(".scratch/test.py"));
+        assertEquals(".scratch-work", FileNames.scratchToken(".scratch-work/check.mjs"));
+        assertEquals(".scratch_1", FileNames.scratchToken(".scratch_1/a.ts"));
+    }
+
+    @Test
+    void scratchTokenPreservesBackupSuffixesAndIgnoresLegitimatePaths() {
+        assertEquals(".tmp", FileNames.scratchToken("report.tmp"));
+        assertEquals(".bak", FileNames.scratchToken("src\\main\\App.java.bak"));
+        assertEquals(".orig", FileNames.scratchToken("patch.orig"));
+        assertEquals(".rej", FileNames.scratchToken("merge.rej"));
+
+        assertNull(FileNames.scratchToken("src/main/java/TmpHelper.java"));
+        assertNull(FileNames.scratchToken("src/main/java/tmp/Helper.java"));
+        assertNull(FileNames.scratchToken("pilot-core/src/Foo.java"));
+        assertNull(FileNames.scratchToken("pilot-tmp/script.py"));
+        assertNull(FileNames.scratchToken("scratch/notes.py"));
+        assertNull(FileNames.scratchToken(".pilot/settings.json"));
+        assertNull(FileNames.scratchToken(".gitignore"));
+        assertNull(FileNames.scratchToken("/"));
+        assertNull(FileNames.scratchToken("   "));
+        assertNull(FileNames.scratchToken(null));
+    }
 
     @Test
     void extensionIsLowerCaseWithoutDot() {
