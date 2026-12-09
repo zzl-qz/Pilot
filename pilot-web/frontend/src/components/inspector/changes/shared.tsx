@@ -54,13 +54,14 @@ export function lineStat(file: Pick<ChangeFile, 'countsKnown' | 'note' | 'added'
   );
 }
 
-/** 审阅面板键盘导航：焦点在 #panel-changes 内时上下键切换文件、Esc 收起撤销确认或关闭差异，不抢输入框按键。 */
+/** 审阅面板键盘导航：焦点在 #panel-changes 内时上下键切换文件、Esc 依次收起撤销确认/行批注/差异视图，不抢输入框按键。 */
 export function useChangesKeyboard(
   view: string | null | undefined,
   viewIndex: number,
   trackedPaths: string[],
   hasConfirm: boolean,
-  onClearConfirm: () => void
+  onClearConfirm: () => void,
+  onCloseView?: () => void
 ) {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -71,11 +72,19 @@ export function useChangesKeyboard(
       if (!panel || !active || !panel.contains(active) || active.closest('[role="menu"], [role="dialog"]') || active.closest('.changes-actions')?.querySelector('[aria-expanded="true"]')) return;
       if (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable) return;
       if (event.key === 'Escape') {
-        if (!hasConfirm && !view) return;
+        if (hasConfirm) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          onClearConfirm();
+          return;
+        }
+        // 有行批注浮层时交给 DiffView 自身先取消选行，不直接关掉整份差异
+        if (panel.querySelector('.review-feedback')) return;
+        if (!view) return;
         event.preventDefault();
         event.stopImmediatePropagation();
-        if (hasConfirm) onClearConfirm();
-        else if (view) useStore.getState().setUi({ changeView: '' });
+        if (onCloseView) onCloseView();
+        else useStore.getState().setUi({ changeView: '' });
         return;
       }
       if (!view || !trackedPaths.length || (event.key !== 'ArrowDown' && event.key !== 'ArrowUp')) return;
@@ -88,5 +97,5 @@ export function useChangesKeyboard(
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [view, viewIndex, trackedPaths, hasConfirm, onClearConfirm]);
+  }, [view, viewIndex, trackedPaths, hasConfirm, onClearConfirm, onCloseView]);
 }

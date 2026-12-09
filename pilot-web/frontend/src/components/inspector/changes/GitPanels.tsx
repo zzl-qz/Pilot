@@ -1,7 +1,8 @@
-import { memo, useCallback, useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState } from 'react';
 import type { GitBranchReport, GitCommitLogReport, GitStashReport } from '../../../types/api.js';
 import { api } from '../../../api.js';
 import { errorInfo } from '../../../lib/errors.js';
+import { shortcut } from '../../../lib/interaction.js';
 import { useStore } from '../../../store.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 
@@ -86,7 +87,7 @@ export function useGitTools(sessionId: string | null, workspace: string) {
   };
 }
 
-/** 独立持有 commitMessage 状态，键入提交说明时绝不触发 4,000 行 diff 重渲染。 */
+/** 独立持有 commitMessage 与折叠状态，默认单行收折（32–36px），键入提交说明时不触发 4,000 行 diff 重渲染。 */
 export const GitCommitBar = memo(function GitCommitBar({
   sessionId,
   fileCount,
@@ -106,12 +107,15 @@ export const GitCommitBar = memo(function GitCommitBar({
   onCommitted: () => void;
   onBusyChange: (committing: boolean) => void;
 }) {
+  const [open, setOpen] = useState(false);
   const [commitMessage, setCommitMessage] = useState('');
   const [committing, setCommitting] = useState(false);
   const [drafting, setDrafting] = useState(false);
   const [commitFeedback, setCommitFeedback] = useState<{ text: string; error?: boolean } | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
 
   useEffect(() => {
+    setOpen(false);
     setCommitMessage('');
     setCommitFeedback(null);
   }, [sessionId]);
@@ -155,6 +159,7 @@ export const GitCommitBar = memo(function GitCommitBar({
         return;
       }
       setCommitMessage('');
+      setOpen(false);
       setCommitFeedback({ text: `已提交 ${res.shortHash || ''}：${res.subject || message.split('\n')[0]}` });
       useStore.getState().showNotice(`Git 提交成功（${res.shortHash || 'HEAD'}）`);
       await useStore.getState().loadChanges();
@@ -167,45 +172,80 @@ export const GitCommitBar = memo(function GitCommitBar({
   };
 
   return (
-    <div className="git-commit-bar" id="git-commit-panel">
+    <div className={`git-commit-bar${open ? ' is-open' : ''}`} id="git-commit-panel">
       <div className="git-commit-head">
-        <span>已选 {selectedPaths.length} / {fileCount} 个文件</span>
-        <div className="git-commit-select-actions">
-          <ActionButton size="xs" variant="ghost" label="全选" disabled={committing} onClick={() => onSelectAll(allPaths)} />
-          <ActionButton size="xs" variant="ghost" label="清空" disabled={committing} onClick={onClearSelection} />
-          <ActionButton size="xs" variant="ghost" label={drafting ? '生成中…' : '生成草稿'} disabled={committing || drafting || !selectedPaths.length} onClick={() => void generateDraft()} />
+        <div className="git-commit-summary">
+          <span className="git-commit-count">已选 {selectedPaths.length}/{fileCount} 个改动文件</span>
+          {!open && commitFeedback && (
+            <span className={`git-commit-feedback${commitFeedback.error ? ' is-error' : ' is-ok'}`} role={commitFeedback.error ? 'alert' : 'status'}>
+              {commitFeedback.text}
+            </span>
+          )}
         </div>
-      </div>
-      <textarea
-        className="git-commit-input"
-        rows={2}
-        aria-label="Git 提交说明"
-        placeholder="输入提交说明（Ctrl/Cmd+Enter 提交选中文件）"
-        disabled={committing}
-        value={commitMessage}
-        onChange={(event) => setCommitMessage(event.target.value)}
-        onKeyDown={(event) => {
-          if (!event.nativeEvent.isComposing && event.keyCode !== 229 && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
-            event.preventDefault();
-            void submitCommit();
-          }
-        }}
-      />
-      <div className="git-commit-foot">
-        {commitFeedback && (
-          <span className={`git-commit-feedback${commitFeedback.error ? ' is-error' : ''}`} role={commitFeedback.error ? 'alert' : 'status'}>
-            {commitFeedback.text}
-          </span>
-        )}
         <ActionButton
-          size="sm"
-          variant="primary"
-          label={committing ? '提交中…' : `提交选中 (${selectedPaths.length})`}
-          isLoading={committing}
-          disabled={committing || !selectedPaths.length || !commitMessage.trim()}
-          onClick={() => void submitCommit()}
+          size="xs"
+          variant={open ? 'ghost' : 'subtle'}
+          className="git-commit-toggle"
+          aria-expanded={open}
+          aria-controls="git-commit-drawer"
+          label={open ? '收起' : '准备提交'}
+          onClick={() => {
+            setOpen((prev) => {
+              const next = !prev;
+              if (next) requestAnimationFrame(() => inputRef.current?.focus());
+              return next;
+            });
+          }}
         />
       </div>
+      {open && (
+        <div id="git-commit-drawer" className="git-commit-drawer">
+          <textarea
+            ref={inputRef}
+            className="git-commit-input"
+            rows={2}
+            aria-label="Git 提交说明"
+            placeholder={`输入提交说明（${shortcut('Enter')} 提交选中文件）`}
+            disabled={committing}
+            value={commitMessage}
+            onChange={(event) => setCommitMessage(event.target.value)}
+            onKeyDown={(event) => {
+              if (!event.nativeEvent.isComposing && event.keyCode !== 229 && event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                setOpen(false);
+                return;
+              }
+              if (!event.nativeEvent.isComposing && event.keyCode !== 229 && (event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+                event.preventDefault();
+                void submitCommit();
+              }
+            }}
+          />
+          <div className="git-commit-foot">
+            <div className="git-commit-select-actions">
+              <ActionButton size="xs" variant="ghost" label="全选" disabled={committing} onClick={() => onSelectAll(allPaths)} />
+              <ActionButton size="xs" variant="ghost" label="清空" disabled={committing} onClick={onClearSelection} />
+              <ActionButton size="xs" variant="ghost" label={drafting ? '生成中…' : '生成草稿'} title="根据选中改动自动生成提交说明" disabled={committing || drafting || !selectedPaths.length} onClick={() => void generateDraft()} />
+            </div>
+            <div className="git-commit-submit-actions">
+              {commitFeedback && (
+                <span className={`git-commit-feedback${commitFeedback.error ? ' is-error' : ' is-ok'}`} role={commitFeedback.error ? 'alert' : 'status'}>
+                  {commitFeedback.text}
+                </span>
+              )}
+              <ActionButton
+                size="xs"
+                variant="primary"
+                label={committing ? '提交中…' : `提交 (${selectedPaths.length})`}
+                isLoading={committing}
+                disabled={committing || !selectedPaths.length || !commitMessage.trim()}
+                onClick={() => void submitCommit()}
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 });

@@ -216,11 +216,9 @@ export const ChangeFilesSection = memo(function ChangeFilesSection({
               </svg>
             </span>
             <p className="changes-empty-title">{emptyMessage}</p>
-            <p className="changes-empty-hint">
-              {scoped && runActive
-                ? '当前轮次仍在执行，完成后将展示逐行差异。'
-                : 'AI 修改文件后，这里会自动展示文件列表、逐行差异与单文件撤销。'}
-            </p>
+            {scoped && runActive && (
+              <p className="changes-empty-hint">当前轮次仍在执行，完成后将展示逐行差异。</p>
+            )}
           </div>
         )}
         {!empty && (

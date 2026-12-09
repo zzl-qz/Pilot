@@ -5,6 +5,7 @@ import { api } from '../../api.js';
 import { ReviewActions } from '../ReviewActions.jsx';
 import { hasDiffTruncation, normalizePath, parseDiff } from '../../lib/diff.js';
 import { sortChangeFiles, sumChangeLines } from '../../lib/changes.js';
+import { safeLocalStorage } from '../../lib/safe-storage.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
 import { StatusPill } from '../ui/StatusPill.js';
@@ -48,6 +49,9 @@ export function ChangesPanel() {
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [selectionTouched, setSelectionTouched] = useState(false);
   const [committing, setCommitting] = useState(false);
+  const [diffMode, setDiffMode] = useState<'unified' | 'split'>(() => (safeLocalStorage().getItem('pilot.diffMode') === 'split' ? 'split' : 'unified'));
+  const contextKey = `${sessionId || ''}:${sessionEpoch}:${scope}:${runId || ''}`;
+  const [dismissedContext, setDismissedContext] = useState<string | null>(null);
   const {
     branches,
     stashes,
@@ -76,6 +80,11 @@ export function ChangesPanel() {
     });
   }, [sessionId]);
 
+  const toggleDiffMode = useCallback((next: 'unified' | 'split') => {
+    setDiffMode(next);
+    safeLocalStorage().setItem('pilot.diffMode', next);
+  }, []);
+
   /*
    * 后端 /diff 的 files 是数组、没有顶层 totals：增删行要从每个文件累加；
    * 未跟踪文件（git status 的 ??）单列，不混入总计。
@@ -88,11 +97,14 @@ export function ChangesPanel() {
   const restoring = state === 'restoring';
   const canUndo = !scoped && isGit && !empty && state !== 'error';
 
-  let emptyMessage = scoped && runReport?.snapshot ? '本轮没有改动' : '没有改动记录';
+  let emptyMessage = scoped && runReport?.snapshot ? '本轮没有改动' : '暂无未提交改动';
   if (scoped && !runId) emptyMessage = '还没有运行记录';
   if (scoped && runActive) emptyMessage = '本轮结束后显示逐行差异';
   if (loading) emptyMessage = '读取中…';
   if (scoped ? runError : state === 'error') emptyMessage = '变更读取失败';
+  const totalSummary = loading || (scoped && (runActive || !runId || runError)) || (!scoped && state === 'error')
+    ? emptyMessage
+    : '0 个文件';
 
   const trackedPaths = useMemo(() => tracked.map((file) => file.path), [tracked]);
   const allPaths = useMemo(() => files.map((file) => file.path), [files]);
@@ -132,6 +144,7 @@ export function ChangesPanel() {
     setRunReview(null);
     setConfirm(null);
     setSelectionTouched(false);
+    setDismissedContext(null);
   }, [sessionId]);
 
   useEffect(() => {
@@ -147,13 +160,39 @@ export function ChangesPanel() {
     return () => { alive = false; };
   }, [scoped, runId, runActive, sessionEpoch, refresh]);
 
+  // 自动选中首个有实质差异的文件；若用户主动点击 × 关闭当前文件，记住意图直至切换会话/范围或手动打开其他文件
+  useEffect(() => {
+    if (empty) {
+      if (dismissedContext) setDismissedContext(null);
+      return;
+    }
+    if (view && dismissedContext === contextKey) {
+      setDismissedContext(null);
+      return;
+    }
+    if (loading) return;
+    if (view && files.some((file) => file.path === view)) return;
+    if (view) {
+      useStore.getState().setUi({ changeView: null });
+      return;
+    }
+    if (dismissedContext === contextKey) return;
+    const first = tracked[0]?.path ?? files[0]?.path;
+    if (first) useStore.getState().setUi({ changeView: first });
+  }, [empty, loading, view, files, tracked, dismissedContext, contextKey]);
+
   // 换了文件就把上一行的「确认撤销」收起来，免得确认框停在一个已经不显示的文件上
   useEffect(() => {
     setConfirm((current) => (current?.type === 'one' && current.path !== view ? null : current));
   }, [view]);
 
+  const handleCloseView = useCallback(() => {
+    setDismissedContext(contextKey);
+    useStore.getState().setUi({ changeView: '' });
+  }, [contextKey]);
+
   const handleCancelUndo = useCallback(() => setConfirm(null), []);
-  useChangesKeyboard(view, viewIndex, trackedPaths, Boolean(confirm), handleCancelUndo);
+  useChangesKeyboard(view, viewIndex, trackedPaths, Boolean(confirm), handleCancelUndo, handleCloseView);
 
   const handleUndoFile = useCallback(async (path: string, isUntracked: boolean) => {
     if (isUntracked) {
@@ -211,14 +250,19 @@ export function ChangesPanel() {
 
   const preParsed = view && !scoped ? workspaceDiffIndex.byPath.get(normalizePath(view)) : undefined;
   const preParsedTruncated = Boolean(view && !scoped && workspaceDiffIndex.truncated && preParsed !== undefined && preParsed === workspaceDiffIndex.lastFile);
+  const scopeHint = scope === 'workspace'
+    ? '包含你和其他任务的未提交改动'
+    : '仅显示所选任务轮次范围内的改动';
 
   return (
     <div id="panel-changes" className={`panel${expanded ? ' is-expanded' : ''}`}>
-      <div className="review-toolbar">
-        <label>
-          审阅范围{' '}
+      <div className="changes-bar">
+        <div className="changes-meta">
           <select
+            className="changes-scope-select"
             aria-label="审阅范围"
+            aria-description="工作区范围包含你和其他任务的未提交改动"
+            title={scopeHint}
             value={scope}
             onChange={(event) => {
               setPreferredScope(event.target.value);
@@ -226,165 +270,117 @@ export function ChangesPanel() {
               useStore.getState().setUi({ changeView: null, reviewRunId: null });
             }}
           >
-            <option value="workspace" disabled={!isGit}>工作区全部改动</option>
-            <option value="run" disabled={isGit && !lastRunId}>最近一轮改动</option>
-            {scope === 'selected' && <option value="selected">所选轮次改动</option>}
+            <option value="workspace" disabled={!isGit}>工作区改动</option>
+            <option value="run" disabled={isGit && !lastRunId}>最近一轮</option>
+            {scope === 'selected' && <option value="selected">所选轮次</option>}
           </select>
-        </label>
-        <ActionButton
-          size="sm"
-          variant={expanded ? 'secondary' : 'ghost'}
-          aria-pressed={expanded}
-          label={expanded ? '退出全屏审阅' : '全屏审阅'}
-          onClick={() => useStore.getState().setUi({ reviewExpanded: !expanded })}
-        />
+          {empty ? (
+            <span id="changes-totals" className="changes-totals">
+              <span className="changes-count" role={loading ? 'status' : undefined}>{totalSummary}</span>
+            </span>
+          ) : (
+            <span id="changes-totals" className="changes-totals">
+              <StatusPill size="sm" mono className="changes-count">{files.length} 个文件</StatusPill>
+              {reviewedCount > 0 && (
+                <StatusPill size="sm" mono tone="ok" className="changes-reviewed-progress" title="当前会话已标记审阅的改动文件">
+                  已审阅 {reviewedCount}/{files.length}
+                </StatusPill>
+              )}
+              {tracked.length > 0 && (totals.known ? (
+                <span className="changes-line-counts" title="已跟踪文件的增删行数">
+                  <span className="add">+{totals.added}</span>
+                  <span className="del">−{totals.removed}</span>
+                </span>
+              ) : (
+                <span className="changes-line-counts" title={totals.note || '部分文件没算出逐行差异'}>
+                  <span className="changes-unknown">行数未知</span>
+                </span>
+              ))}
+            </span>
+          )}
+        </div>
+        <div className="changes-bar-right">
+          {!empty && (
+            <div className="diff-mode-switch" role="group" aria-label="差异展示模式">
+              <ActionButton size="xs" variant="ghost" label="统一" active={diffMode === 'unified'} onClick={() => toggleDiffMode('unified')} />
+              <ActionButton size="xs" variant="ghost" label="分栏" active={diffMode === 'split'} onClick={() => toggleDiffMode('split')} />
+            </div>
+          )}
+          <ActionButton
+            size="xs"
+            variant={expanded ? 'secondary' : 'ghost'}
+            className="changes-expand-btn"
+            aria-pressed={expanded}
+            label={expanded ? '退出全屏审阅' : '全屏审阅'}
+            title={expanded ? '退出全屏审阅' : '全屏审阅'}
+            onClick={() => useStore.getState().setUi({ reviewExpanded: !expanded })}
+          >
+            {expanded ? '退出' : '全屏'}
+          </ActionButton>
+          <ReviewActions
+            key={`${sessionId}:${sessionEpoch}:${workspace}:${scope}`}
+            files={files}
+            isGit={isGit}
+            canUndo={canUndo}
+            loading={loading}
+            restoring={restoring}
+            onRefresh={() => {
+              useStore.getState().loadChanges();
+              setRefresh((value) => value + 1);
+              void loadGitTools();
+            }}
+          />
+        </div>
       </div>
-      {!scoped && <p className="review-scope-note">包含你和其他任务的未提交改动。</p>}
       {scoped && runReport && !runReport.snapshot && files.length > 0 && (
-        <p className="review-scope-note">
+        <p className="review-scope-note" role="status">
           {runReport.gitRepository ? '这轮没有保存逐行快照，差异仍相对 HEAD，可能包含本轮之外的修改。' : '这轮只有文件记录，无法查看逐行差异。'}
         </p>
       )}
-      {scoped && runError && <p role="alert">{runError}</p>}
+      {scoped && runError && <p className="changes-progress changes-alert" role="alert">{runError}</p>}
       {scoped && runReport?.truncated && <p className="changes-progress" role="status">本轮改动超过展示上限，部分文件或补丁已截断。</p>}
-      <div className="changes-bar">
-        <div className="changes-meta">
-          {empty ? (
-            <span id="changes-totals" className="changes-totals">
-              <span className="changes-count" role={loading ? 'status' : undefined}>{emptyMessage}</span>
-            </span>
-          ) : (
-            <>
-              <span id="changes-totals" className="changes-totals">
-                <span className="changes-count">{files.length} 个文件</span>
-                {reviewedCount > 0 && (
-                  <StatusPill size="sm" mono tone="ok" className="changes-reviewed-progress" title="当前会话已标记审阅的改动文件">
-                    已审阅 {reviewedCount}/{files.length}
-                  </StatusPill>
-                )}
-                {tracked.length > 0 && (totals.known ? (
-                  <span className="changes-line-counts" title="已跟踪文件的增删行数">
-                    <span className="add">+{totals.added}</span>
-                    <span className="del">−{totals.removed}</span>
-                  </span>
-                ) : (
-                  <span className="changes-line-counts" title={totals.note || '部分文件没算出逐行差异'}>
-                    <span className="changes-unknown">行数未知</span>
-                  </span>
-                ))}
-              </span>
-              {untracked.length > 0 && (
-                <ActionButton
-                  size="xs"
-                  variant={showUntracked ? 'secondary' : 'ghost'}
-                  className={`changes-untracked${showUntracked ? ' is-on' : ''}`}
-                  title="未纳入 Git 版本管理的文件，不计入增删行"
-                  aria-expanded={showUntracked}
-                  label={`未跟踪 ${untracked.length}`}
-                  onClick={() => setShowUntracked((open) => !open)}
-                />
-              )}
-            </>
-          )}
-        </div>
-        <ReviewActions
-          key={`${sessionId}:${sessionEpoch}:${workspace}:${scope}`}
-          files={files}
-          isGit={isGit}
-          canUndo={canUndo}
-          loading={loading}
-          restoring={restoring}
-          onRefresh={() => {
-            useStore.getState().loadChanges();
-            setRefresh((value) => value + 1);
-            void loadGitTools();
-          }}
-        />
-      </div>
-      {!scoped && isGit && (
-        <GitToolsDrawer
-          sessionId={sessionId}
-          workspace={workspace}
-          branches={branches}
-          stashes={stashes}
-          gitBusy={gitBusy}
-          running={running}
-          onLoadTools={loadGitTools}
-          onRunGitAction={runGitAction}
-        />
-      )}
       {gitError && <p role="alert" className="changes-progress git-tools-error">{gitError}</p>}
       {!gitError && gitFeedback && <p role="status" className="changes-progress">{gitFeedback}</p>}
       {restoring && <p className="changes-progress">撤销中…</p>}
       {state === 'error' && scope === 'workspace' && (
-        <p className="changes-progress" role="alert">读取失败，请刷新重试。{!empty && '当前显示上次读取的改动。'}</p>
+        <p className="changes-progress changes-alert" role="alert">读取失败，请刷新重试。{!empty && '当前显示上次读取的改动。'}</p>
       )}
       {canCommit && (
         <GitCommitBar
-          sessionId={sessionId}
-          fileCount={files.length}
-          selectedPaths={selectedPaths}
-          allPaths={allPaths}
-          onSelectAll={handleSelectAll}
-          onClearSelection={handleClearSelection}
-          onCommitted={handleCommitted}
-          onBusyChange={setCommitting}
+          sessionId={sessionId} fileCount={files.length} selectedPaths={selectedPaths} allPaths={allPaths}
+          onSelectAll={handleSelectAll} onClearSelection={handleClearSelection} onCommitted={handleCommitted} onBusyChange={setCommitting}
         />
       )}
       <ChangeFilesSection
-        sessionId={sessionId}
-        tracked={tracked}
-        untracked={untracked}
-        empty={empty}
-        loading={loading}
-        hasError={Boolean(scoped ? runError : state === 'error')}
-        scoped={scoped}
-        runActive={runActive}
-        changesState={state}
-        emptyMessage={emptyMessage}
-        view={view}
-        reviewedPaths={reviewedPaths}
-        canCommit={canCommit}
-        selectedSet={selectedSet}
-        onToggleSelect={toggleSelected}
-        confirmPath={confirm?.type === 'one' ? confirm.path : null}
-        canUndo={canUndo}
-        busy={restoring || committing || gitBusy}
-        showUntracked={showUntracked}
-        onToggleUntracked={toggleUntracked}
-        onAskUndo={handleAskUndo}
-        onCancelUndo={handleCancelUndo}
-        onUndo={handleUndoFile}
+        sessionId={sessionId} tracked={tracked} untracked={untracked} empty={empty} loading={loading}
+        hasError={Boolean(scoped ? runError : state === 'error')} scoped={scoped} runActive={runActive}
+        changesState={state} emptyMessage={emptyMessage} view={view} reviewedPaths={reviewedPaths}
+        canCommit={canCommit} selectedSet={selectedSet} onToggleSelect={toggleSelected}
+        confirmPath={confirm?.type === 'one' ? confirm.path : null} canUndo={canUndo}
+        busy={restoring || committing || gitBusy} showUntracked={showUntracked} onToggleUntracked={toggleUntracked}
+        onAskUndo={handleAskUndo} onCancelUndo={handleCancelUndo} onUndo={handleUndoFile}
       >
-        {view
-          ? (
-            <DiffView
-              key={`${sessionId}:${scope}:${runId}:${view}`}
-              report={report}
-              scoped={scoped}
-              path={view}
-              change={activeChange}
-              preParsedFile={preParsed}
-              preParsedTruncated={preParsedTruncated}
-              prevPath={viewIndex > 0 ? trackedPaths[viewIndex - 1] : null}
-              nextPath={viewIndex >= 0 && viewIndex < trackedPaths.length - 1 ? trackedPaths[viewIndex + 1] : null}
-              index={viewIndex >= 0 ? viewIndex + 1 : 0}
-              total={trackedPaths.length}
-              reviewed={reviewedPaths.has(view)}
-              onToggleReviewed={toggleReviewed}
-              canUndo={canUndo}
-              busy={restoring || gitBusy}
-              onUndo={handleUndoFile}
-            />
-          )
-          : (!empty && (
-            <div className="panel-empty change-empty">
-              <EmptyState borderless title="选择文件查看差异" description="选择改动文件可查看逐行差异与批注。" />
-            </div>
-          ))}
+        {view ? (
+          <DiffView
+            key={`${sessionId}:${scope}:${runId}:${view}`}
+            report={report} scoped={scoped} path={view} change={activeChange}
+            preParsedFile={preParsed} preParsedTruncated={preParsedTruncated}
+            prevPath={viewIndex > 0 ? trackedPaths[viewIndex - 1] : null}
+            nextPath={viewIndex >= 0 && viewIndex < trackedPaths.length - 1 ? trackedPaths[viewIndex + 1] : null}
+            index={viewIndex >= 0 ? viewIndex + 1 : 0} total={trackedPaths.length}
+            diffMode={diffMode} reviewed={reviewedPaths.has(view)} onToggleReviewed={toggleReviewed}
+            canUndo={canUndo} busy={restoring || gitBusy} onUndo={handleUndoFile} onClose={handleCloseView}
+          />
+        ) : null}
       </ChangeFilesSection>
       {!scoped && isGit && (
-        <GitHistoryDrawer sessionId={sessionId} isGit={isGit} refreshRevision={historyRevision} />
+        <div className="git-drawers-footer">
+          <GitToolsDrawer
+            sessionId={sessionId} workspace={workspace} branches={branches} stashes={stashes}
+            gitBusy={gitBusy} running={running} onLoadTools={loadGitTools} onRunGitAction={runGitAction}
+          />
+          <GitHistoryDrawer sessionId={sessionId} isGit={isGit} refreshRevision={historyRevision} />
+        </div>
       )}
     </div>
   );

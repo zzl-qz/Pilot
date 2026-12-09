@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { hasDiffTruncation, normalizePath, parseDiff } from '../../../frontend/src/lib/diff.js';
 import { sumChangeLines } from '../../../frontend/src/lib/changes.js';
+import { formatSelectedRangeLabel, statusLetter } from '../../../frontend/src/components/inspector/diff-format.ts';
 
 test('把补丁拆成文件与行，并统计增删', () => {
   const diff = [
@@ -154,4 +155,36 @@ test('normalizePath 统一分隔符并去掉 ./', () => {
   assert.equal(normalizePath('src\\main\\App.java'), 'src/main/App.java');
   assert.equal(normalizePath('./a.txt'), 'a.txt');
   assert.equal(normalizePath(null), '');
+});
+
+test('statusLetter 与 formatSelectedRangeLabel 格式化单行与多行选区标签', () => {
+  assert.equal(statusLetter('??'), 'U');
+  assert.equal(statusLetter(' M'), 'M');
+  assert.equal(statusLetter('A'), 'A');
+  assert.equal(statusLetter(undefined), 'M');
+
+  assert.equal(formatSelectedRangeLabel([]), '已选中代码');
+  assert.equal(
+    formatSelectedRangeLabel([{ kind: 'add', text: 'x', old: '', next: 42 }]),
+    '已选中第 42 行'
+  );
+  assert.equal(
+    formatSelectedRangeLabel([{ kind: 'del', text: 'y', old: 18, next: '' }]),
+    '已选中原文件第 18 行'
+  );
+  assert.equal(
+    formatSelectedRangeLabel([
+      { kind: 'ctx', text: 'a', old: 10, next: 10 },
+      { kind: 'add', text: 'b', old: '', next: 11 },
+      { kind: 'add', text: 'c', old: '', next: 12 }
+    ]),
+    '已选中第 10–12 行（3 行）'
+  );
+  assert.equal(
+    formatSelectedRangeLabel([
+      { kind: 'del', text: 'a', old: 5, next: '' },
+      { kind: 'add', text: 'b', old: '', next: 5 }
+    ]),
+    '已选中 2 行（原文件第 5 行 → 第 5 行）'
+  );
 });

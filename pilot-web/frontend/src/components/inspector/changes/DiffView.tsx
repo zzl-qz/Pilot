@@ -1,10 +1,12 @@
 import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
 import type { ChangeFile, DiffFile, DiffLine } from '../../../types/core.js';
 import { api } from '../../../api.js';
 import { useStore } from '../../../store.js';
 import { errorInfo } from '../../../lib/errors.js';
 import { reviewQuote } from '../../../lib/interaction.js';
 import { hasDiffTruncation, parseDiff } from '../../../lib/diff.js';
+import { supportsAnchoredLayers } from '../../../lib/theme.js';
 import { buildSplitDiffRows, buildWordDiffMap, extractHunkPatch, type SplitDiffRow, type WordSegment } from '../../../lib/word-diff.js';
 import { detectCodeLanguage, mergeTokensWithWordDiff, tokenizeCodeLines } from '../../../lib/code-highlight.js';
 import { safeLocalStorage } from '../../../lib/safe-storage.js';
@@ -13,6 +15,7 @@ import { ActionButton } from '../../ui/ActionButton.js';
 import { EmptyState } from '../../ui/EmptyState.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
 import { StatusPill } from '../../ui/StatusPill.js';
+import { formatSelectedRangeLabel } from '../diff-format.js';
 import { DiffReviewFeedback } from './DiffReviewFeedback.jsx';
 import { DIFF_LINE_LIMIT, lineStat, type ReviewReport } from './shared.jsx';
 
@@ -39,7 +42,9 @@ function DiffLineGutterButton({
       type="button"
       className={className}
       aria-label={label}
+      aria-description="点击行号添加批注，按住 Shift 多选"
       aria-pressed={selected}
+      title="点击行号添加批注 · Shift + 点击多选"
       onClick={(event) => onClick(event.shiftKey)}
     >
       {lineNumber}
@@ -93,8 +98,8 @@ const DiffLinesBody = memo(function DiffLinesBody({
           if (row.kind === 'hunk') {
             return (
               <div key={rowIdx} className="diff-line is-hunk diff-split-hunk">
-                <span className="n" />
-                <code>{row.text}</code>
+                <span className="n" aria-hidden="true" />
+                <code className="diff-code" title={row.text}>{row.text}</code>
                 {renderHunkUndo(row.index)}
               </div>
             );
@@ -113,9 +118,10 @@ const DiffLinesBody = memo(function DiffLinesBody({
                       lineNumber={row.left.old}
                       onClick={(shiftKey) => onSelectLine(row.leftIndex!, shiftKey)}
                     />
-                    <code>{renderedCodeLines[row.leftIndex] ?? row.left.text}</code>
+                    <span className="diff-sign" aria-hidden="true">{row.left.kind === 'del' ? '−' : ''}</span>
+                    <code className="diff-code">{renderedCodeLines[row.leftIndex] ?? row.left.text}</code>
                   </>
-                ) : <><span className="n" /><code /></>}
+                ) : <><span className="n" /><span className="diff-sign" aria-hidden="true" /><code className="diff-code" /></>}
               </div>
               <div className={`diff-line diff-split-cell ${row.right ? `is-${row.right.kind}` : 'is-empty'}${rightSelected ? ' is-selected' : ''}`}>
                 {row.right && row.rightIndex != null ? (
@@ -127,9 +133,10 @@ const DiffLinesBody = memo(function DiffLinesBody({
                       lineNumber={row.right.next}
                       onClick={(shiftKey) => onSelectLine(row.rightIndex!, shiftKey)}
                     />
-                    <code>{renderedCodeLines[row.rightIndex] ?? row.right.text}</code>
+                    <span className="diff-sign" aria-hidden="true">{row.right.kind === 'add' ? '+' : ''}</span>
+                    <code className="diff-code">{renderedCodeLines[row.rightIndex] ?? row.right.text}</code>
                   </>
-                ) : <><span className="n" /><code /></>}
+                ) : <><span className="n" /><span className="diff-sign" aria-hidden="true" /><code className="diff-code" /></>}
               </div>
             </div>
           );
@@ -139,13 +146,14 @@ const DiffLinesBody = memo(function DiffLinesBody({
   }
 
   return (
-    <>
+    <div className="diff-unified-table" role="region" aria-label="统一差异">
       {lines.map((line, index) => {
         const lineSelected = isLineSelected(index);
+        const sign = line.kind === 'add' ? '+' : line.kind === 'del' ? '−' : '';
         return (
           <div key={index} className={`diff-line is-${line.kind}${lineSelected ? ' is-selected' : ''}`}>
             {line.kind === 'hunk' ? (
-              <span className="n" />
+              <span className="n" aria-hidden="true" />
             ) : (
               <DiffLineGutterButton
                 className={`n${line.kind === 'del' ? ' is-old' : ''}`}
@@ -155,12 +163,13 @@ const DiffLinesBody = memo(function DiffLinesBody({
                 onClick={(shiftKey) => onSelectLine(index, shiftKey)}
               />
             )}
-            <code>{renderedCodeLines[index] ?? line.text}</code>
+            {line.kind !== 'hunk' && <span className="diff-sign" aria-hidden="true">{sign}</span>}
+            <code className="diff-code" title={line.kind === 'hunk' ? line.text : undefined}>{renderedCodeLines[index] ?? line.text}</code>
             {line.kind === 'hunk' && renderHunkUndo(index)}
           </div>
         );
       })}
-    </>
+    </div>
   );
 });
 
@@ -175,11 +184,13 @@ export interface DiffViewProps {
   nextPath: string | null;
   index: number;
   total: number;
+  diffMode: 'unified' | 'split';
   reviewed: boolean;
   onToggleReviewed: (path: string) => void;
   canUndo: boolean;
   busy: boolean;
   onUndo: (path: string, isUntracked: boolean) => void | Promise<boolean>;
+  onClose: () => void;
 }
 
 export const DiffView = memo(function DiffView({
@@ -193,14 +204,17 @@ export const DiffView = memo(function DiffView({
   nextPath,
   index,
   total,
+  diffMode,
   reviewed,
   onToggleReviewed,
   canUndo,
   busy,
-  onUndo
+  onUndo,
+  onClose
 }: DiffViewProps) {
   const sessionId = useStore((state) => state.sessionId);
   const untracked = change?.status === '??';
+  const anchored = supportsAnchoredLayers();
 
   /*
    * 后端把整份补丁放在 report.diff 里，files 每项只有状态与增删行。
@@ -215,6 +229,8 @@ export const DiffView = memo(function DiffView({
   }, [scoped, change?.diff, preParsedFile, preParsedTruncated]);
 
   const [confirming, setConfirming] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(false);
+  const [diffWrap, setDiffWrap] = useState<boolean>(() => safeLocalStorage().getItem('pilot.diffWrap') !== 'false');
   /** 按需取回的单文件补丁：{ file, truncated }。 */
   const [patch, setPatch] = useState<{ file: DiffFile | null; truncated: boolean } | null>(null);
   const [patchState, setPatchState] = useState('');
@@ -271,7 +287,6 @@ export const DiffView = memo(function DiffView({
     return tokenizeCodeLines(rawLines, codeLang);
   }, [untracked, content, codeLang]);
   const wordDiffMap = useMemo(() => buildWordDiffMap(lines), [lines]);
-  const [diffMode, setDiffMode] = useState<'unified' | 'split'>(() => (safeLocalStorage().getItem('pilot.diffMode') === 'split' ? 'split' : 'unified'));
   const [discardingHunk, setDiscardingHunk] = useState<number | null>(null);
   const splitRows = useMemo(() => (diffMode === 'split' ? buildSplitDiffRows(lines) : []), [diffMode, lines]);
   const canDiscardHunk = Boolean(canUndo && !scoped && !untracked && sessionId && !truncated);
@@ -298,12 +313,18 @@ export const DiffView = memo(function DiffView({
     }
   }, [sessionId, file, discardingHunk, displayableLines, path]);
 
-  const toggleDiffMode = (next: 'unified' | 'split') => {
-    setDiffMode(next);
-    safeLocalStorage().setItem('pilot.diffMode', next);
-  };
+  const toggleDiffWrap = useCallback(() => {
+    setDiffWrap((prev) => {
+      const next = !prev;
+      safeLocalStorage().setItem('pilot.diffWrap', String(next));
+      return next;
+    });
+  }, []);
 
-  useEffect(() => { setSelection(null); }, [path, report]);
+  useEffect(() => {
+    setSelection(null);
+    setMoreOpen(false);
+  }, [path, report]);
 
   const selStart = selection ? Math.min(selection.anchor, selection.end) : -1;
   const selEnd = selection ? Math.max(selection.anchor, selection.end) : -1;
@@ -312,7 +333,8 @@ export const DiffView = memo(function DiffView({
     setSelection((current) => ({ anchor: shiftKey && current ? current.anchor : lineIndex, end: lineIndex }));
   }, []);
 
-  const selected = selection ? lines.slice(selStart, selEnd + 1) : [];
+  const selected = useMemo(() => (selection ? lines.slice(selStart, selEnd + 1) : []), [selection, lines, selStart, selEnd]);
+  const selectionLabel = useMemo(() => formatSelectedRangeLabel(selected), [selected]);
 
   const renderNoDiffFallback = () => {
     if (truncated || change?.note) return null;
@@ -367,6 +389,7 @@ export const DiffView = memo(function DiffView({
 
   // 预计算每行词级 diff 与语法高亮片段，点击选行时零重复运行 mergeTokensWithWordDiff。
   const renderedCodeLines = useMemo<ReactNode[]>(() => lines.map((line, lineIndex) => {
+    if (line.kind === 'hunk') return line.text;
     const segments: WordSegment[] | undefined = wordDiffMap.get(lineIndex);
     const tokens = diffTokens?.[lineIndex];
     const cls = line.kind === 'del' ? 'diff-word-del' : 'diff-word-add';
@@ -381,18 +404,46 @@ export const DiffView = memo(function DiffView({
     return segments.map((seg, idx) => (seg.changed ? <mark key={idx} className={cls}>{seg.text}</mark> : <span key={idx}>{seg.text}</span>));
   }), [lines, diffTokens, wordDiffMap]);
 
-  const openEditor = () => {
+  const openEditor = useCallback(() => {
     const state = useStore.getState();
     state.setUi({ reviewExpanded: false, previewEdit: true });
     void state.openPreview(path);
-  };
-
-  const close = () => useStore.getState().setUi({ changeView: '' });
+  }, [path]);
 
   const select = (target: string | null) => {
     setConfirming(false);
     useStore.getState().setUi({ changeView: target });
   };
+
+  const overflowItems = useMemo<DropdownMenuItemData[]>(() => {
+    const items: DropdownMenuItemData[] = [
+      {
+        id: 'toggle-wrap',
+        label: diffWrap ? '切换为横向滚动' : '开启自动换行',
+        icon: <Icon name="code" />,
+        onClick: toggleDiffWrap
+      }
+    ];
+    if (!scoped && change?.status !== 'D') {
+      items.push({
+        id: 'edit',
+        label: '在预览中编辑',
+        icon: <Icon name="edit" />,
+        onClick: openEditor
+      });
+    }
+    if (canUndo) {
+      items.push({
+        id: 'discard',
+        label: untracked ? '删除未跟踪文件…' : '放弃改动…',
+        icon: <Icon name="trash" />,
+        variant: 'destructive',
+        isDisabled: busy,
+        onClick: () => setConfirming(true)
+      });
+    }
+    return items;
+  }, [diffWrap, toggleDiffWrap, scoped, change?.status, openEditor, canUndo, untracked, busy]);
 
   // 能解析出这个文件的补丁时，行数来自补丁本身，一定可信；否则用报告里的结论
   const viewFile = change?.countsKnown === false && (!file?.lines.some((line) => line.kind === 'hunk') || truncated)
@@ -401,102 +452,102 @@ export const DiffView = memo(function DiffView({
   const viewStat = viewFile ? lineStat(viewFile, 'change-view-stat') : null;
 
   return (
-    <div className="change-view">
+    <div
+      className="change-view"
+      onKeyDown={(event) => {
+        if (selection && !event.nativeEvent?.isComposing && event.keyCode !== 229 && event.key === 'Escape') {
+          event.preventDefault();
+          event.stopPropagation();
+          setSelection(null);
+        }
+      }}
+    >
       <div className="change-view-bar">
-        <span className="change-view-path" title={path}>{path}</span>
-        {viewStat ?? (untracked ? <StatusPill size="sm" tone="neutral" className="change-view-tag">未跟踪</StatusPill> : null)}
-        {total > 0 && index > 0 && <span className="change-view-index">{index} / {total}</span>}
-        {file && (
-          <div className="diff-mode-switch" role="group" aria-label="差异展示模式">
-            <ActionButton
-              size="xs"
-              variant="ghost"
-              label="统一"
-              active={diffMode === 'unified'}
-              onClick={() => toggleDiffMode('unified')}
-            />
-            <ActionButton
-              size="xs"
-              variant="ghost"
-              label="分栏"
-              active={diffMode === 'split'}
-              onClick={() => toggleDiffMode('split')}
-            />
-          </div>
-        )}
-        <IconActionButton
-          size="xs"
-          variant="ghost"
-          className="diff-nav"
-          title="上一个改动文件"
-          label="上一个改动文件"
-          disabled={!prevPath}
-          icon={<span aria-hidden="true">‹</span>}
-          onClick={() => select(prevPath)}
-        />
-        <IconActionButton
-          size="xs"
-          variant="ghost"
-          className="diff-nav"
-          title="下一个改动文件"
-          label="下一个改动文件"
-          disabled={!nextPath}
-          icon={<span aria-hidden="true">›</span>}
-          onClick={() => select(nextPath)}
-        />
-        <ActionButton
-          size="sm"
-          variant={reviewed ? 'secondary' : 'ghost'}
-          className={`change-review-toggle${reviewed ? ' is-reviewed' : ''}`}
-          aria-pressed={reviewed}
-          label={reviewed ? '已审阅 ✓' : '标为已审阅'}
-          onClick={() => onToggleReviewed(path)}
-        />
-        {!scoped && change?.status !== 'D' && (
-          <ActionButton size="sm" variant="ghost" label="编辑" title="在预览面板直接微调此文件" onClick={openEditor} />
-        )}
-        {canUndo && (confirming ? (
-          <>
+        <div className="change-view-file">
+          <span className="change-view-path" title={path}>{path}</span>
+          {viewStat ?? (untracked ? <StatusPill size="sm" tone="neutral" className="change-view-tag">未跟踪</StatusPill> : null)}
+          {total > 0 && index > 0 && <span className="change-view-index">{index}/{total}</span>}
+        </div>
+        {canUndo && confirming ? (
+          <div className="change-view-actions">
             <span className="change-view-confirm">{untracked ? '删除这个未跟踪文件？' : '放弃未暂存改动？'}</span>
             <ActionButton
-              size="sm"
+              size="xs"
               variant="danger"
               label="确认"
               disabled={busy}
               onClick={() => void Promise.resolve(onUndo(path, untracked)).then((ok) => { if (ok) setConfirming(false); })}
             />
-            <ActionButton size="sm" variant="ghost" label="取消" onClick={() => setConfirming(false)} />
-          </>
+            <ActionButton size="xs" variant="ghost" label="取消" onClick={() => setConfirming(false)} />
+          </div>
         ) : (
-          <ActionButton
-            size="sm"
-            variant="danger"
-            className="change-view-undo"
-            label="撤销"
-            title="撤销这个文件的改动"
-            disabled={busy}
-            onClick={() => setConfirming(true)}
-          />
-        ))}
-        <IconActionButton
-          size="xs"
-          variant="ghost"
-          className="change-view-close"
-          title="关闭差异"
-          label="关闭差异"
-          icon={<Icon name="close" />}
-          onClick={close}
-        />
+          <div className="change-view-actions">
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              className="diff-nav"
+              title="上一个改动文件"
+              label="上一个改动文件"
+              disabled={!prevPath}
+              icon={<Icon name="chevron" className="diff-nav-prev" />}
+              onClick={() => select(prevPath)}
+            />
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              className="diff-nav"
+              title="下一个改动文件"
+              label="下一个改动文件"
+              disabled={!nextPath}
+              icon={<Icon name="chevron" className="diff-nav-next" />}
+              onClick={() => select(nextPath)}
+            />
+            <ActionButton
+              size="xs"
+              variant={reviewed ? 'secondary' : 'ghost'}
+              className={`change-review-toggle${reviewed ? ' is-reviewed' : ''}`}
+              aria-pressed={reviewed}
+              label={reviewed ? '已审阅 ✓' : '标为已审阅'}
+              onClick={() => onToggleReviewed(path)}
+            >
+              {reviewed ? '已审阅 ✓' : '已审阅'}
+            </ActionButton>
+            <div className="change-view-more" data-workbench-menu-open={moreOpen || undefined}>
+              <DropdownMenu
+                aria-label="文件差异操作"
+                menuWidth={180}
+                placement="below"
+                alignment="end"
+                presentation={anchored ? 'popover' : 'bottom-sheet'}
+                isMenuOpen={moreOpen}
+                onOpenChange={setMoreOpen}
+                renderTrigger={(props) => (
+                  <IconActionButton
+                    {...props}
+                    size="xs"
+                    variant="ghost"
+                    className="change-view-more-btn"
+                    label="文件差异操作"
+                    title="更多操作（换行 / 编辑 / 放弃改动）"
+                    icon={<Icon name="more" />}
+                  />
+                )}
+                items={overflowItems}
+              />
+            </div>
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              className="change-view-close"
+              title="关闭差异"
+              label="关闭差异"
+              icon={<Icon name="close" />}
+              onClick={onClose}
+            />
+          </div>
+        )}
       </div>
-      <p className="review-line-hint">点击行号选择，Shift + 点击选择多行，再添加审阅意见。</p>
-      {selection && (
-        <DiffReviewFeedback
-          onAdd={addFeedback}
-          onSend={sendFeedbackNow}
-          onCancel={() => setSelection(null)}
-        />
-      )}
-      <div id="change-diff" className={`change-diff${diffMode === 'split' ? ' is-split' : ''}`}>
+      <div id="change-diff" className={`change-diff${diffMode === 'split' ? ' is-split' : ''}${diffWrap ? '' : ' is-nowrap'}`}>
         {change?.note && <p className="diff-empty">{change.note}</p>}
         {truncated && (
           <p className="diff-truncated" role="status">
@@ -531,6 +582,14 @@ export const DiffView = memo(function DiffView({
           )
           : renderNoDiffFallback()}
       </div>
+      {selection && (
+        <DiffReviewFeedback
+          selectionLabel={selectionLabel}
+          onAdd={addFeedback}
+          onSend={sendFeedbackNow}
+          onCancel={() => setSelection(null)}
+        />
+      )}
     </div>
   );
 });
