@@ -109,8 +109,8 @@ export function TaskContractView({
   const displayGoal = goalParts.body || (goalParts.files.length
     ? `查看附件：${goalParts.files.map((file) => file.name).join('、')}`
     : goal);
-  // 顶栏单行摘要去掉裸 Markdown 反引号与多余空白，避免把原始源码符号直接铺在标题栏。
-  const summaryGoal = displayGoal.replace(/`+/g, '').replace(/\s+/g, ' ').trim();
+  // 顶栏单行摘要去掉前导 /goal 标记、裸 Markdown 反引号与多余空白，避免标题栏重复或露出源码符号。
+  const summaryGoal = displayGoal.replace(/^\/goal(?:[:：]|\s+)/i, '').replace(/`+/g, '').replace(/\s+/g, ' ').trim();
   const items = Array.isArray(task.acceptance) ? task.acceptance : [];
   const checked = items.filter((item) => item.checked).length;
   const status = String(task.status || '').toUpperCase();
