@@ -1,5 +1,5 @@
 import type { ApiResults, LocalModelService } from "../types/api.js";
-import { useEffect, useRef, useState, type ComponentType } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../lib/errors.js";
@@ -43,7 +43,7 @@ interface SettingsGroup {
   items: readonly SettingsSection[];
 }
 
-const SECTION_GROUPS: readonly SettingsGroup[] = [
+export const SECTION_GROUPS: readonly SettingsGroup[] = [
   {
     id: 'general',
     label: '常规',
@@ -59,7 +59,7 @@ const SECTION_GROUPS: readonly SettingsGroup[] = [
     label: '工作流',
     items: [
       { id: 'permission', label: '权限', icon: 'shield', description: '决定 Pilot 写入文件和执行命令前何时需要批准，以及是否启用严格收尾门禁。', Content: PermissionSettings },
-      { id: 'skills', label: '技能', icon: 'skill', description: '管理项目级和用户级技能。', Content: SkillsSettings },
+      { id: 'skills', label: '技能', icon: 'skill', description: '管理常驻技能、按需内置技能库与外部技能安装。', Content: SkillsSettings },
       { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', Content: AgentProfilesSettings },
       { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', Content: MemorySettings },
       { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', Content: McpSettings }
@@ -78,10 +78,27 @@ const SECTION_GROUPS: readonly SettingsGroup[] = [
 
 const SECTIONS: readonly SettingsSection[] = SECTION_GROUPS.flatMap((group) => group.items);
 
+export function filterSettingsGroups(groups: readonly SettingsGroup[], query: string): SettingsGroup[] {
+  const needle = query.trim().toLowerCase();
+  if (!needle) return [...groups];
+  return groups
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) =>
+        item.label.toLowerCase().includes(needle)
+        || item.description.toLowerCase().includes(needle)
+        || item.id.toLowerCase().includes(needle)
+      )
+    }))
+    .filter((group) => group.items.length > 0);
+}
+
 export function SettingsModal() {
   const selected = useStore(state => state.ui.settingsSection);
   const pendingMemoryDrafts = useStore(state => state.pendingMemoryDrafts);
   const navRef = useRef<HTMLElement>(null);
+  const [navQuery, setNavQuery] = useState('');
+  const filteredGroups = useMemo(() => filterSettingsGroups(SECTION_GROUPS, navQuery), [navQuery]);
   const section = SECTIONS.find(item => item.id === selected) ?? SECTIONS[0];
   const { Content } = section;
   const navigate = (id: string) => useStore.getState().setUi({ settingsSection: id });
@@ -91,7 +108,10 @@ export function SettingsModal() {
   };
   return (
     <Modal id="settings" title={<><span className="settings-product" aria-hidden="true">Pilot</span>设置</>}
-      onClose={() => useStore.getState().setUi({ settingsOpen: false })} wide>
+      onClose={() => {
+        setNavQuery('');
+        useStore.getState().setUi({ settingsOpen: false });
+      }} wide>
       <div className="settings-layout">
         <nav
           ref={navRef}
@@ -112,7 +132,46 @@ export function SettingsModal() {
             buttons[next].focus();
           }}
         >
-          {SECTION_GROUPS.map((group) => (
+          <TextInput
+            id="settings-nav-search"
+            type="search"
+            size="sm"
+            width="100%"
+            label="查找设置"
+            isLabelHidden
+            placeholder="查找设置…"
+            autoComplete="off"
+            hasSpellCheck={false}
+            hasClear
+            startIcon={<Icon name="search" />}
+            value={navQuery}
+            onChange={setNavQuery}
+            onKeyDown={(event) => {
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === 'Escape' && navQuery) {
+                event.preventDefault();
+                event.stopPropagation();
+                setNavQuery('');
+                return;
+              }
+              if (event.key === 'ArrowDown') {
+                const first = navRef.current?.querySelector<HTMLButtonElement>('.settings-category');
+                if (first) {
+                  event.preventDefault();
+                  first.focus();
+                }
+                return;
+              }
+              if (event.key === 'Enter' && navQuery.trim()) {
+                const firstItem = filteredGroups[0]?.items[0];
+                if (firstItem) {
+                  event.preventDefault();
+                  navigate(firstItem.id);
+                }
+              }
+            }}
+          />
+          {filteredGroups.map((group) => (
             <div key={group.id} className="settings-nav-group" role="group" aria-labelledby={`settings-group-${group.id}`}>
               <div id={`settings-group-${group.id}`} className="settings-nav-heading">{group.label}</div>
               {group.items.map(item => (
@@ -130,6 +189,9 @@ export function SettingsModal() {
               ))}
             </div>
           ))}
+          {!filteredGroups.length && (
+            <p className="settings-status" role="status">没有匹配的设置项。</p>
+          )}
         </nav>
         <label className="settings-section-select">
           分类

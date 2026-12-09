@@ -429,7 +429,10 @@ export interface ApiResults {
   clearWebSearchApiKey: WebSearchSettingsView;
   testWebSearch: WebSearchTestResponse;
   restartLocalWebSearch: WebSearchSettingsView;
-  skills: S.SkillsControllerSkillsResponse;
+  skills: SkillsResponseWithState;
+  skillDetail: SkillDetailResponse;
+  skillSetState: SkillsResponseWithState;
+  skillUninstall: SkillDeleteResponse;
   skillsPreview: S.SkillsControllerPreviewResponse;
   skillsInstall: S.SkillsControllerInstallResponse;
   memoryOverview: MemoryOverview;
@@ -578,4 +581,39 @@ export interface WebSearchTestResponse {
   warnings: string[];
   error?: string | null;
   elapsedMs: number;
+}
+
+/** 技能清单扩展状态：兼容 schema 刷新前后，统一提供 enabled/eager 字段。 */
+export type SkillPayloadWithState = S.SkillsControllerSkillPayload & {
+  enabled?: boolean;
+  eager?: boolean;
+};
+
+export interface SkillsResponseWithState extends Omit<S.SkillsControllerSkillsResponse, 'available'> {
+  available: SkillPayloadWithState[];
+}
+
+export interface SkillDetailResponse {
+  name: string;
+  description: string;
+  command: string | null;
+  source: string;
+  directory: string;
+  enabled: boolean;
+  eager: boolean;
+  body: string;
+  files: string[];
+}
+
+export interface SkillStateRequest {
+  name: string;
+  enabled?: boolean;
+  eager?: boolean;
+  sessionId?: string;
+}
+
+export interface SkillDeleteResponse {
+  name: string;
+  source: string;
+  deleted: boolean;
 }

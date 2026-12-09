@@ -92,12 +92,17 @@ export function CapabilitiesPanel() {
           <p className="cap-desc" data-plugin-summary={data?.pluginCounts?.broken ? 'broken' : 'ok'}>
             {pluginSummary(data?.pluginCounts)}
           </p>
-          <p className="cap-desc">升级前可以先看清哪些会失效，见设置 → 诊断 → 升级前体检。</p>
-          {!!data?.pluginReport && (
-            <details>
-              <summary>查看可粘贴的兼容报告</summary>
-              <pre className="cap-mono cap-report">{data.pluginReport}</pre>
-            </details>
+          {(data?.pluginCounts?.broken ?? 0) > 0 && (
+            <p className="cap-desc">
+              <ActionButton
+                size="xs"
+                variant="ghost"
+                label="发现异常项，可在设置 → 诊断查看详情"
+                onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'diagnostics' })}
+              >
+                发现异常项，可在设置 → 诊断查看详情
+              </ActionButton>
+            </p>
           )}
         </section>
         <section className="cap-section">

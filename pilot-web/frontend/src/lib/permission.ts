@@ -29,7 +29,7 @@ export const PERMISSION_MODES: PermissionOption[] = [
     mode: 'READ_ONLY',
     label: '只读',
     code: 'READ_ONLY',
-    hint: '会话级硬限制：禁止所有文件写入与命令执行'
+    hint: '执行模式下也禁止改文件与跑写命令'
   }
 ];
 

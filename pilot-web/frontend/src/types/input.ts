@@ -34,7 +34,7 @@ export interface BuiltinCommand extends CommandFields {
   prompt: (args: string) => string;
   skill?: never;
 }
-export interface SkillCommand extends CommandFields { kind: 'skill'; prompt: null; skill: string }
+export interface SkillCommand extends CommandFields { kind: 'skill'; prompt: null; skill: string; eager?: boolean; source?: string }
 export type QuickCommand = BuiltinCommand | SkillCommand;
 export type VoicePhase = 'idle' | 'loading' | 'requesting' | 'recording' | 'finishing' | 'transcribing' | 'error';
 export type VoiceMode = 'auto' | 'browser' | 'server';

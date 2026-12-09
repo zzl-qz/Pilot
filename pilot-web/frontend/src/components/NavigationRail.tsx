@@ -62,6 +62,7 @@ export function NavigationRail() {
           id="nav-message-search"
           icon="search"
           label="搜索消息与书签"
+          tooltip="全文搜索消息与书签"
           active={searchOpen}
           onClick={() => open({ searchOpen: true })}
         />
@@ -168,10 +169,10 @@ function MenuButton({ id, icon, label, onClick }: { id?: string; icon: string; l
   );
 }
 
-function RailButton({ id, icon, label, hint, active, count = 0, onClick }: {
-  id?: string; icon: string; label: string; hint?: string; active?: boolean; count?: number; onClick: () => void;
+function RailButton({ id, icon, label, tooltip, hint, active, count = 0, onClick }: {
+  id?: string; icon: string; label: string; tooltip?: string; hint?: string; active?: boolean; count?: number; onClick: () => void;
 }) {
-  const description = `${label}${count > 0 ? ` · ${count} 条未读` : ''}${hint ? ` (${hint})` : ''}`;
+  const description = `${tooltip || label}${count > 0 ? ` · ${count} 条未读` : ''}${hint ? ` (${hint})` : ''}`;
   return (
     <IconActionButton
       id={id}

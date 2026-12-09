@@ -1,31 +1,87 @@
-import type { SkillsControllerSkillPayload as SkillPayload, SkillsControllerOutcomePayload as OutcomePayload } from '../types/server.js';
+import type { SkillsControllerOutcomePayload as OutcomePayload } from '../types/server.js';
+import type { SkillPayloadWithState } from '../types/api.js';
 import type { QuickCommand, SkillCommand } from '../types/input.js';
 // 技能命令的纯逻辑：把 /api/skills 的清单映射成快捷指令、与内置指令合并、发送时解析技能调用。
-// 纯函数模块，不碰 DOM 与网络；app.js 负责拉取与渲染。
+// 纯函数模块，不碰 DOM 与网络；界面层负责拉取与渲染。
 
 export const DEFAULT_SKILL_CONTENT = '（用户未提供额外要求，按技能指引执行）';
+
+export type SkillLike = Partial<Omit<SkillPayloadWithState, 'enabled' | 'eager'>> & {
+  enabled?: boolean;
+  eager?: boolean;
+  id?: string;
+};
+
+/** 技能是否启用：缺省（兼容旧后端）视为启用，仅显式 false 为禁用。 */
+export function isSkillEnabled(skill: SkillLike | null | undefined): boolean {
+  return skill?.enabled !== false;
+}
+
+/** 技能是否常驻系统提示词与默认 `/` 菜单：项目/用户技能默认常驻，内置技能默认按需。 */
+export function isSkillEager(skill: SkillLike | null | undefined): boolean {
+  return isSkillEnabled(skill) && (typeof skill?.eager === 'boolean' ? skill.eager : skill?.source !== 'builtin');
+}
 
 /**
  * 把技能清单（/api/skills 的 available 项）映射成快捷指令形状。
  *
- * <p>技能命令与内置 QUICK_COMMANDS 同构（name/label/hint/aliases），多出：
- * skill（技能名，发送时作为 skill 字段）、kind: 'skill'（菜单打徽标）、prompt: null
- * （技能没有本地展开模板，发送时由后端注入指引）。
+ * <p>仅保留已启用的技能，并携带 eager / source 供渐进式 `/` 菜单区分常驻与按需内置技能。
  */
-export function toSkillCommands(available: readonly SkillPayload[] | null | undefined): SkillCommand[] {
+export function toSkillCommands(available: readonly SkillLike[] | null | undefined): SkillCommand[] {
   return (available || [])
-    .filter((skill) => skill && skill.command)
-    .map((skill) => ({
-      name: skill.command,
-      label: skill.name,
-      hint: String(skill.description || '')
-        + (skill.argumentHint ? ` · 参数 ${skill.argumentHint}` : '')
-        + '（技能）',
-      aliases: [skill.name],
-      kind: 'skill',
-      skill: skill.name,
-      prompt: null
-    }));
+    .filter((skill): skill is SkillLike & { command: string } => Boolean(skill && skill.command && isSkillEnabled(skill)))
+    .map((skill) => {
+      const skillName = skill.name || '';
+      return {
+        name: skill.command,
+        label: skillName,
+        hint: String(skill.description || '')
+          + (skill.argumentHint ? ` · 参数 ${skill.argumentHint}` : '')
+          + '（技能）',
+        aliases: skillName ? [skillName] : [],
+        kind: 'skill',
+        skill: skillName,
+        prompt: null,
+        eager: isSkillEager(skill),
+        source: skill.source
+      };
+    });
+}
+
+function matchesSkillQuery(skill: SkillLike, needle: string): boolean {
+  if (!needle) return true;
+  const rawCommand = String(skill.command || '').trim();
+  const normalizedCommand = rawCommand ? `/${rawCommand.replace(/^\/+/, '')}` : '';
+  const fields = [skill.name, rawCommand, normalizedCommand, skill.description];
+  return fields.some((field) => typeof field === 'string' && field.toLowerCase().includes(needle));
+}
+
+/**
+ * 拆分设置页技能视图并按关键词过滤：
+ * - active：项目/用户技能（含已禁用项以便重新启用）+ 已设为常驻的内置技能；
+ * - builtinLibrary：全部内置技能。
+ */
+export function partitionSkills<T extends SkillLike>(
+  skills: readonly T[] | null | undefined,
+  query = ''
+): { active: T[]; builtinLibrary: T[] } {
+  const needle = String(query || '').trim().toLowerCase();
+  const personal: T[] = [];
+  const pinnedBuiltins: T[] = [];
+  const builtinLibrary: T[] = [];
+  for (const skill of skills || []) {
+    if (!skill || !matchesSkillQuery(skill, needle)) continue;
+    if (skill.source === 'builtin') {
+      builtinLibrary.push(skill);
+      if (isSkillEager(skill)) pinnedBuiltins.push(skill);
+    } else {
+      personal.push(skill);
+    }
+  }
+  return {
+    active: [...personal, ...pinnedBuiltins],
+    builtinLibrary
+  };
 }
 
 /**
@@ -60,7 +116,7 @@ export function resolveSkillCommand(text: unknown, skillCommands: readonly Skill
 }
 
 /** 将服务端保存的技能名（如 code-review）映射回输入框可再次触发的斜杠命令（如 /review-code）。 */
-export function formatSkillPrefix(skill: string | null | undefined, available?: readonly SkillPayload[] | null): string {
+export function formatSkillPrefix(skill: string | null | undefined, available?: readonly SkillLike[] | null): string {
   const raw = String(skill || '').trim();
   if (!raw) return '';
   const bare = raw.startsWith('/') ? raw.slice(1) : raw;
@@ -72,7 +128,7 @@ export function formatSkillPrefix(skill: string | null | undefined, available?: 
 }
 
 /** 设置页单条技能的展示：{ name, meta, description }，meta 含来源与快捷命令。 */
-export function skillEntry(skill: Partial<SkillPayload> | null | undefined) {
+export function skillEntry(skill: SkillLike | null | undefined) {
   const source = skill?.source === 'project' ? '项目级' : skill?.source === 'builtin' ? '内置' : skill?.source === 'user' ? '用户级' : '';
   const command = skill?.command ? `快捷命令 ${skill.command}` : '';
   const meta = [source, command].filter(Boolean).join(' · ');

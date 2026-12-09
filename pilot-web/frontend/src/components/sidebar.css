@@ -579,7 +579,80 @@ html[data-theme] body .sidebar .workspace-files.is-open .workspace-files-toggle 
   transform: rotate(90deg);
 }
 
-/* === 7. Sidebar Footer (Connection Status & Workspace Chip) === */
+/* === 7. Pending Memory Draft Banner & Sidebar Footer === */
+html[data-theme] body .sidebar .sidebar-memory-banner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1) var(--space-2);
+  margin: var(--space-1) 0 2px;
+  padding: 6px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+html[data-theme] body .sidebar .sidebar-memory-banner-text {
+  flex: 1 1 132px;
+  min-width: 0;
+  color: var(--ink-secondary);
+}
+
+html[data-theme] body .sidebar .sidebar-memory-banner-text strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme] body .sidebar .sidebar-memory-banner-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+html[data-theme] body .sidebar .sidebar-memory-review.pilot-btn {
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding-inline: 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: var(--accent-surface);
+  color: var(--accent-primary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+}
+
+html[data-theme] body .sidebar .sidebar-memory-review.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--accent-primary);
+}
+
+html[data-theme] body .sidebar .sidebar-memory-dismiss.pilot-icon-btn {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] body .sidebar .sidebar-memory-dismiss.pilot-icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .sidebar .sidebar-memory-dismiss svg {
+  width: 12px;
+  height: 12px;
+}
+
 html[data-theme] body .sidebar .sidebar-foot.rail-foot {
   min-height: 34px;
   padding: 2px 6px var(--space-2);

@@ -1,7 +1,7 @@
 import type { SessionSummary } from '../types/core.js';
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { lazy, memo, Suspense, useCallback, useMemo, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store.js';
 import { groupSessionsByProject } from '../lib/project/sessions.js';
 import { sideChatsFor } from '../lib/side-chat.js';
@@ -111,12 +111,20 @@ export function Sidebar() {
   const sideChats = useStore((state) => state.sideChats);
   const globalApprovals = useStore((state) => state.globalPendingApprovals);
   const globalQuestions = useStore((state) => state.globalPendingQuestions);
+  const pendingMemoryDrafts = useStore((state) => state.pendingMemoryDrafts);
 
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<SessionFilter>('all');
   const [action, setAction] = useState<SessionAction | null>(null);
   const [collapsed, setCollapsed] = useState(() => new Set<string>());
   const [searchCollapsed, setSearchCollapsed] = useState(() => new Set<string>());
+  const [dismissedDraftCount, setDismissedDraftCount] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (pendingMemoryDrafts <= 0) setDismissedDraftCount(null);
+  }, [pendingMemoryDrafts]);
+
+  const showMemoryDraftBanner = pendingMemoryDrafts > 0 && dismissedDraftCount !== pendingMemoryDrafts;
 
   const filtering = Boolean(query.trim()) || statusFilter !== 'all';
   const showAction = useCallback((next: SessionAction) => setAction((current) => current ?? next), []);
@@ -197,7 +205,7 @@ export function Sidebar() {
         type="search"
         label="搜索对话"
         isLabelHidden
-        placeholder="搜索对话"
+        placeholder="筛选对话列表"
         autoComplete="off"
         hasSpellCheck={false}
         hasClear
@@ -308,6 +316,33 @@ export function Sidebar() {
       </div>
 
       <DeferredWorkspaceTree />
+      {showMemoryDraftBanner && (
+        <div id="sidebar-memory-banner" className="sidebar-memory-banner" role="status">
+          <span className="sidebar-memory-banner-text">
+            有 <strong className="tabular-nums">{pendingMemoryDrafts}</strong> 条新沉淀的规范记忆待审阅
+          </span>
+          <div className="sidebar-memory-banner-actions">
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              className="sidebar-memory-review"
+              label="去审阅"
+              onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'memory' })}
+            >
+              去审阅
+            </ActionButton>
+            <IconActionButton
+              variant="ghost"
+              size="xs"
+              className="sidebar-memory-dismiss"
+              label="暂不提醒"
+              title="暂不提醒"
+              icon={<Icon name="close" />}
+              onClick={() => setDismissedDraftCount(pendingMemoryDrafts)}
+            />
+          </div>
+        </div>
+      )}
       <div className="sidebar-foot rail-foot">
         <div id="connection" className={`conn is-${connectionStatus}`} role="status" title={syncError || connectionText}>
           <span className="dot" aria-hidden="true" />

@@ -485,6 +485,13 @@ html[data-theme] .composer-wrap.conversation-composer .voice-button:hover:not(:d
   color: var(--ink-primary);
 }
 
+html[data-theme] .composer-wrap.conversation-composer .composer-slash-glyph {
+  font-family: var(--font-mono);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1;
+}
+
 html[data-theme] .composer-wrap.conversation-composer .composer-choice {
   height: var(--composer-btn-size);
   min-height: var(--composer-btn-size);
@@ -546,6 +553,19 @@ html[data-theme] .composer-wrap.conversation-composer .composer #model-chip[aria
   background: var(--surface-active);
   border-color: var(--border-strong);
   color: var(--ink-primary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer #model-chip.is-unconfigured {
+  background: var(--accent-surface-solid);
+  border-color: var(--accent-border);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer #model-chip.is-unconfigured:hover:not(:disabled, [aria-disabled="true"]) {
+  background: color-mix(in srgb, var(--accent-primary) 16%, var(--surface-canvas));
+  border-color: var(--accent-primary);
+  color: var(--accent-primary);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer #model-chip:focus-visible {
@@ -745,6 +765,15 @@ html[data-theme] .composer-wrap.conversation-composer .composer-permission-optio
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions [aria-selected="true"] {
   background: var(--surface-active);
   color: var(--ink-primary);
+}
+
+/* 规划模式下权限档位处于预选态：视觉淡化但仍保持可点击与 >= 4.5:1 对比度 */
+html[data-theme] .composer-wrap.conversation-composer .composer-permission-option.is-deferred .composer-permission-text > strong {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-permission-option.is-deferred:is(:hover, :focus-visible, [aria-checked="true"]) .composer-permission-text > strong {
+  color: var(--ink-secondary);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions {

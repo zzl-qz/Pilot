@@ -72,6 +72,13 @@ function countSteeredRows(rows?: readonly ThreadRow[]): number {
   return count;
 }
 
+/** 计算点击 `/` 快捷入口时应追加到输入框末尾的前缀，避免重复插入 `//`。 */
+export function computeSlashInsertion(currentText: string): string {
+  if (/(^|\s)\/$/.test(currentText)) return '';
+  if (!currentText || /\s$/.test(currentText)) return '/';
+  return ' /';
+}
+
 const INITIAL_SEND_ACTION: ComposerAction = {
   mode: 'send',
   stop: false,
@@ -173,6 +180,15 @@ export function Composer() {
     }
     input.replaceText(stripSlashCommandPrefix(input.getText()));
     input.focusEnd();
+  }
+
+  function triggerSlashMenu() {
+    const input = inputRef.current;
+    if (!input) return;
+    const insertion = computeSlashInsertion(input.getText());
+    if (insertion) input.appendText(insertion);
+    input.focusEnd();
+    suggestions.onInput({ nativeEvent: { isComposing: false } } as unknown as React.FormEvent<HTMLDivElement>);
   }
 
   const { clearSessionDraft, clearPersistedDraft } = useComposerDrafts({
@@ -457,6 +473,7 @@ export function Composer() {
           openContextRef={openContextRef}
           onAddFiles={addFiles}
           onClearSuggestions={suggestions.clearSuggestions}
+          onTriggerSlash={triggerSlashMenu}
           onSteer={steerCurrent}
           onVoiceBusy={(value) => {
             voiceBusyRef.current = value;

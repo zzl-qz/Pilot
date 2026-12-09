@@ -1,7 +1,9 @@
 import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import type { SettingsControllerSettingsResponse } from '../../types/server.js';
 import { useStore } from '../../store.js';
 import { formatCache, requestContext } from '../../lib/request-usage.js';
-import { PERMISSION_MODES, normalizePermission, permissionLabel } from '../../lib/permission.js';
+import { isLocalEndpoint, isModelConfigured } from '../../lib/model-settings.js';
+import { PERMISSION_MODES, normalizePermission, permissionLabel, type PermissionMode } from '../../lib/permission.js';
 import { usageBudgetTitle, usageLevel } from '../../lib/context-usage.js';
 import { resolveComposerAction, resolveSteerEntry } from '../../lib/composer-state.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
@@ -18,8 +20,35 @@ type ToolbarPanel = 'perm' | 'model' | 'context' | null;
 
 const EXECUTION_MODE_ITEMS = [
   { mode: 'act' as const, label: '执行模式', hint: '按下方权限档位修改文件与运行命令' },
-  { mode: 'plan' as const, label: '只读规划', hint: '仅分析排查与拟定方案，不修改文件' }
+  { mode: 'plan' as const, label: '只读规划', hint: '先梳理方案再动手，确认后切回执行模式' }
 ];
+
+export function formatPermissionChipLabel(executionMode: 'act' | 'plan', permissionMode: PermissionMode): string {
+  const tier = permissionLabel(permissionMode);
+  return executionMode === 'plan' ? `规划 · ${tier}` : tier;
+}
+
+export function formatPermissionChipTitle(executionMode: 'act' | 'plan', permissionMode: PermissionMode): string {
+  const tier = permissionLabel(permissionMode);
+  if (executionMode === 'plan') {
+    return `当前为只读规划模式（不改文件）；切回执行模式后将按「${tier}」生效`;
+  }
+  return `执行模式 · 当前权限档位：${tier}`;
+}
+
+/** 仅当设置已明确返回模型字段且既无可用连接又无候选模型时，直接引导进入模型设置。 */
+export function shouldPromptModelSetup(
+  settingsData: Pick<SettingsControllerSettingsResponse, 'model' | 'modelEndpoint' | 'modelApiKeySet'> | null | undefined,
+  modelOptions: readonly string[] = []
+): boolean {
+  if (!settingsData) return false;
+  if (settingsData.model === undefined && settingsData.modelApiKeySet === undefined) return false;
+  if (modelOptions.length > 0) return false;
+  if (isModelConfigured(settingsData)) return false;
+  const endpoint = String(settingsData.modelEndpoint ?? '').trim();
+  const hasUsableConnection = Boolean(settingsData.modelApiKeySet || (endpoint && isLocalEndpoint(endpoint)));
+  return !hasUsableConnection;
+}
 
 function contextPercent(value: number | null) {
   return value == null ? '—' : `${value}%`;
@@ -43,6 +72,7 @@ export interface ComposerToolbarProps {
   openContextRef: RefObject<(() => void) | null>;
   onAddFiles: (files: FileList | null) => void;
   onClearSuggestions: () => void;
+  onTriggerSlash: () => void;
   onSteer: () => Promise<void>;
   onVoiceBusy: (busy: boolean) => void;
   onVoiceText: (text: string) => void;
@@ -66,6 +96,7 @@ export function ComposerToolbar({
   openContextRef,
   onAddFiles,
   onClearSuggestions,
+  onTriggerSlash,
   onSteer,
   onVoiceBusy,
   onVoiceText
@@ -80,12 +111,12 @@ export function ComposerToolbar({
   // /api/settings 的字段是 model（字符串）+ modelEndpoint，不是嵌套对象
   const currentModel = typeof settingsData?.model === 'string' ? settingsData.model : '';
   const currentEndpoint = settingsData?.modelEndpoint || '';
+  const needsModelSetup = shouldPromptModelSetup(settingsData, modelOptions);
   const contextStatus = useStore((state) => state.contextStatus);
   const compacting = useStore((state) => state.compactingContext);
   const requestReports = useStore((state) => state.requestReports);
   const latestContextReport = useStore((state) => state.latestContextReport);
   const runUsage = useStore((state) => state.runUsage);
-  const notesOpen = useStore((state) => Boolean(state.ui.ideasOpen));
 
   const context = requestContext(contextStatus, latestContextReport);
   const contextUsagePercent = context.percent == null ? null : Math.round(context.percent);
@@ -210,24 +241,21 @@ export function ComposerToolbar({
             }
           />
         </span>
-        <div className="perm-picker composer-notes-picker">
-          <span title="打开跨项目的想法库">
-            <IconActionButton
-              id="notes-chip"
-              className={`composer-icon${notesOpen ? ' is-active' : ''}`}
-              variant="ghost"
-              size="sm"
-              label="想法库"
-              icon={<Icon name="note" />}
-              aria-haspopup="dialog"
-              aria-expanded={notesOpen}
-              onClick={() => {
-                setToolbarPanel(null);
-                useStore.getState().setUi({ ideasOpen: true });
-              }}
-            />
-          </span>
-        </div>
+        <span title="插入 / 调出模式与技能菜单">
+          <IconActionButton
+            id="slash-chip"
+            className="composer-icon composer-slash-trigger"
+            variant="ghost"
+            size="sm"
+            label="快捷指令与技能"
+            disabled={submitting}
+            onClick={() => {
+              setToolbarPanel(null);
+              onTriggerSlash();
+            }}
+            icon={<span className="composer-slash-glyph" aria-hidden="true">/</span>}
+          />
+        </span>
         <div className="perm-picker">
           <ActionButton
             id="perm-chip"
@@ -235,7 +263,8 @@ export function ComposerToolbar({
             className={`composer-choice${executionMode === 'plan' ? ' composer-mode-pill is-plan' : ''}`}
             size="sm"
             variant="ghost"
-            label={executionMode === 'plan' ? '规划' : permissionLabel(permissionMode)}
+            label={formatPermissionChipLabel(executionMode, permissionMode)}
+            title={formatPermissionChipTitle(executionMode, permissionMode)}
             icon={<Icon name="shield" />}
             aria-haspopup="menu"
             aria-expanded={permOpen}
@@ -279,11 +308,13 @@ export function ComposerToolbar({
                   </span>
                 </ActionButton>
               ))}
-              <p className="composer-popover-label composer-popover-section" aria-hidden="true">权限档位</p>
+              <p className="composer-popover-label composer-popover-section" aria-hidden="true">
+                {executionMode === 'plan' ? '权限档位（切回执行模式后生效）' : '权限档位'}
+              </p>
               {PERMISSION_MODES.map((item) => (
                 <ActionButton
                   key={item.mode}
-                  className="composer-permission-option"
+                  className={`composer-permission-option${executionMode === 'plan' ? ' is-deferred' : ''}`}
                   variant="ghost"
                   size="sm"
                   width="100%"
@@ -313,19 +344,29 @@ export function ComposerToolbar({
           <ActionButton
             id="model-chip"
             ref={modelTriggerRef}
-            className="composer-choice composer-model"
+            className={`composer-choice composer-model${needsModelSetup ? ' is-unconfigured' : ''}`}
             size="sm"
             variant="ghost"
-            label={currentModel ? `切换模型，当前 ${currentModel}` : '选择模型'}
+            label={needsModelSetup ? '配置模型' : (currentModel ? `切换模型，当前 ${currentModel}` : '选择模型')}
+            title={needsModelSetup ? '尚未配置可用模型，点击前往模型设置' : undefined}
             aria-haspopup="dialog"
-            aria-expanded={modelOpen}
-            aria-controls={modelOpen ? 'model-menu' : undefined}
-            endContent={<Icon name="chevron" className="composer-chevron" />}
-            onClick={() => toggleToolbarPanel('model')}
+            aria-expanded={needsModelSetup ? undefined : modelOpen}
+            aria-controls={needsModelSetup ? undefined : (modelOpen ? 'model-menu' : undefined)}
+            endContent={needsModelSetup ? undefined : <Icon name="chevron" className="composer-chevron" />}
+            onClick={() => {
+              if (needsModelSetup) {
+                setToolbarPanel(null);
+                useStore.getState().setUi({ settingsOpen: true, settingsSection: 'model' });
+                return;
+              }
+              toggleToolbarPanel('model');
+            }}
           >
-            <span className="model-chip-name" title={currentModel || undefined}>{currentModel || '选择模型'}</span>
+            <span className="model-chip-name" title={needsModelSetup ? undefined : (currentModel || undefined)}>
+              {needsModelSetup ? '配置模型 →' : (currentModel || '选择模型')}
+            </span>
           </ActionButton>
-          {modelOpen && (
+          {!needsModelSetup && modelOpen && (
             <ErrorBoundary name="模型选择" onReset={() => setToolbarPanel(null)}>
               <Suspense fallback={null}>
                 <ModelPicker

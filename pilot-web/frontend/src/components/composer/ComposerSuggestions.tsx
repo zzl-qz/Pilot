@@ -45,8 +45,20 @@ export interface SlashCommandGroup {
   entries: { command: QuickCommand; index: number }[];
 }
 
+export interface SlashCommandSelection {
+  ordered: QuickCommand[];
+  groups: SlashCommandGroup[];
+  hiddenOnDemandCount: number;
+}
+
+const slashHiddenCounts = new WeakMap<readonly SuggestionItem[], number>();
+
 function commandDisplayName(command: QuickCommand): string {
   return command.name.startsWith('/') ? command.name : '/' + command.name;
+}
+
+function isOnDemandSkill(command: QuickCommand): boolean {
+  return command.kind === 'skill' && command.eager === false;
 }
 
 export function getSlashCommandCategory(command: QuickCommand): SlashCategoryMeta {
@@ -59,7 +71,7 @@ export function getSlashCommandCategory(command: QuickCommand): SlashCategoryMet
   return SLASH_CATEGORIES.command;
 }
 
-/** 按「模式 → 技能 → 快捷」分桶并产出与键盘索引一致的扁平序列。 */
+/** 按「模式 → 技能（常驻优先于按需） → 快捷」分桶并产出与键盘索引一致的扁平序列。 */
 export function groupSlashCommands(commands: readonly QuickCommand[]): {
   ordered: QuickCommand[];
   groups: SlashCommandGroup[];
@@ -69,8 +81,17 @@ export function groupSlashCommands(commands: readonly QuickCommand[]): {
     skill: [],
     command: []
   };
+  const onDemandSkills: QuickCommand[] = [];
   for (const command of commands) {
-    buckets[getSlashCommandCategory(command).key].push(command);
+    const key = getSlashCommandCategory(command).key;
+    if (key === 'skill' && isOnDemandSkill(command)) {
+      onDemandSkills.push(command);
+    } else {
+      buckets[key].push(command);
+    }
+  }
+  if (onDemandSkills.length) {
+    buckets.skill.push(...onDemandSkills);
   }
   const ordered: QuickCommand[] = [];
   const groups: SlashCommandGroup[] = [];
@@ -85,6 +106,35 @@ export function groupSlashCommands(commands: readonly QuickCommand[]): {
     groups.push({ meta: SLASH_CATEGORIES[key], entries });
   }
   return { ordered, groups };
+}
+
+/**
+ * 渐进式 `/` 菜单裁剪：
+ * - 裸 `/`（空查询）仅展示模式、常驻技能和快捷指令，并统计折叠的按需内置技能数；
+ * - 输入关键词后检索全部已启用技能（含按需内置），常驻/项目/用户技能仍排在按需内置之前。
+ */
+export function selectVisibleSlashCommands(
+  allCommands: readonly QuickCommand[],
+  query: string
+): SlashCommandSelection {
+  const needle = String(query || '').trim();
+  if (!needle) {
+    let hiddenOnDemandCount = 0;
+    const visible: QuickCommand[] = [];
+    for (const command of allCommands || []) {
+      if (isOnDemandSkill(command)) {
+        hiddenOnDemandCount += 1;
+        continue;
+      }
+      visible.push(command);
+    }
+    const { ordered, groups } = groupSlashCommands(visible);
+    return { ordered, groups, hiddenOnDemandCount };
+  }
+  // 签名是 filterQuickCommands(query, commands)：参数写反会让命令菜单永远是空的
+  const matched = filterQuickCommands(needle, allCommands || []);
+  const { ordered, groups } = groupSlashCommands(matched);
+  return { ordered, groups, hiddenOnDemandCount: 0 };
 }
 
 /** 计算选中某条斜杠指令时插入输入框的文本。 */
@@ -128,7 +178,7 @@ export function useComposerSuggestions({
 }: UseComposerSuggestionsOptions) {
   const referenceRequest = useRef(0);
   const [refMenu, setRefMenu] = useState<ReferenceMenu | null>(null);
-  const [slashMenu, setSlashMenu] = useState<{ items: QuickCommand[]; query: string } | null>(null);
+  const [slashMenu, setSlashMenu] = useState<{ items: QuickCommand[]; query: string; hiddenOnDemandCount: number } | null>(null);
   const [menuIndex, setMenuIndex] = useState(0);
 
   async function openRefMenu(query: string) {
@@ -169,10 +219,15 @@ export function useComposerSuggestions({
     }
     const slashMatch = textBefore.match(/(^|\s)\/([^\s/\uFFFC]*)$/);
     if (slashMatch) {
-      // 签名是 filterQuickCommands(query, commands)：参数写反会让命令菜单永远是空的
-      const commands = filterQuickCommands(slashMatch[2], useStore.getState().quickCommands || []);
-      const { ordered } = groupSlashCommands(commands);
-      setSlashMenu(ordered.length ? { items: ordered, query: slashMatch[2] } : null);
+      const selection = selectVisibleSlashCommands(useStore.getState().quickCommands || [], slashMatch[2]);
+      if (selection.hiddenOnDemandCount > 0) {
+        slashHiddenCounts.set(selection.ordered, selection.hiddenOnDemandCount);
+      }
+      setSlashMenu(
+        selection.ordered.length || selection.hiddenOnDemandCount > 0
+          ? { items: selection.ordered, query: slashMatch[2], hiddenOnDemandCount: selection.hiddenOnDemandCount }
+          : null
+      );
       setRefMenu(null);
       setMenuIndex(0);
       return;
@@ -240,6 +295,7 @@ export function useComposerSuggestions({
     open,
     refMenu,
     items,
+    hiddenOnDemandCount: slashMenu?.hiddenOnDemandCount ?? 0,
     menuIndex,
     setMenuIndex,
     onInput,
@@ -254,6 +310,7 @@ export interface ComposerSuggestionsProps {
   open: boolean;
   refMenu: ReferenceMenu | null;
   items: readonly SuggestionItem[];
+  hiddenOnDemandCount?: number;
   menuIndex: number;
   onHoverIndex: (index: number) => void;
   onPickRef: (path: string) => void;
@@ -264,6 +321,7 @@ export function ComposerSuggestions({
   open,
   refMenu,
   items,
+  hiddenOnDemandCount,
   menuIndex,
   onHoverIndex,
   onPickRef,
@@ -328,6 +386,7 @@ export function ComposerSuggestions({
 
   const slashItems = items.filter((item): item is QuickCommand => typeof item !== 'string');
   const groups = groupSlashCommands(slashItems).groups;
+  const foldedOnDemandCount = hiddenOnDemandCount ?? slashHiddenCounts.get(items) ?? 0;
 
   return (
     <div className="composer-suggestions composer-flyout is-slash-menu" ref={menuRef}>
@@ -341,6 +400,7 @@ export function ComposerSuggestions({
               </div>
               {group.entries.map(({ command, index }) => {
                 const desc = commandDescription(command);
+                const onDemand = isOnDemandSkill(command);
                 return (
                   <ActionButton
                     key={command.name}
@@ -360,7 +420,12 @@ export function ComposerSuggestions({
                     <span className="composer-slash-option">
                       <span className="composer-slash-head">
                         <span className="composer-slash-cmd">{commandDisplayName(command)}</span>
-                        <span className={`composer-slash-tag is-${group.meta.key}`}>{group.meta.badge}</span>
+                        <span
+                          className={`composer-slash-tag is-${group.meta.key}${onDemand ? ' is-ondemand' : ''}`}
+                          style={onDemand ? { color: 'var(--ink-secondary)', borderColor: 'var(--border-subtle)' } : undefined}
+                        >
+                          {onDemand ? '按需' : group.meta.badge}
+                        </span>
                         {command.argumentHint && (
                           <span className="composer-slash-args">{command.argumentHint}</span>
                         )}
@@ -380,6 +445,25 @@ export function ComposerSuggestions({
           );
         })}
       </div>
+      {foldedOnDemandCount > 0 && (
+        <div
+          className="composer-slash-footer"
+          role="note"
+          style={{
+            position: 'sticky',
+            bottom: 'calc(-1 * var(--space-1))',
+            margin: 'var(--space-1) calc(-1 * var(--space-1)) calc(-1 * var(--space-1))',
+            padding: 'var(--space-2) var(--space-3)',
+            borderTop: '1px solid var(--border-subtle)',
+            background: 'var(--surface-popover)',
+            color: 'var(--ink-tertiary)',
+            fontSize: 'var(--text-xs)',
+            lineHeight: 1.45
+          }}
+        >
+          内置技能库另有 {foldedOnDemandCount} 个按需技能未预加载 · 继续输入关键词即可检索（如 /craft、/perf、/mentor）
+        </div>
+      )}
     </div>
   );
 }

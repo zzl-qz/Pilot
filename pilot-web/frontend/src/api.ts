@@ -1,4 +1,4 @@
-import type { ActionResponse, ApiResults, BrowserRecordingReplay, InputMessage, ModelProfileSaveRequest, SubmissionResult, Update, ScheduleDraft, ScheduleInput, WebSearchSettingsUpdate, WebSearchTestRequest } from './types/api.js';
+import type { ActionResponse, ApiResults, BrowserRecordingReplay, InputMessage, ModelProfileSaveRequest, SkillStateRequest, SubmissionResult, Update, ScheduleDraft, ScheduleInput, WebSearchSettingsUpdate, WebSearchTestRequest } from './types/api.js';
 import type * as S from './types/server.js';
 import { errorInfo } from './lib/errors.js';
 import { voiceFilename } from './lib/voice-input.js';
@@ -405,6 +405,18 @@ export const api = {
   testWebSearch: (body: WebSearchTestRequest) => apiJson<ApiResults['testWebSearch']>('/api/settings/web-search/test', jsonBody('POST', body), 35000),
   restartLocalWebSearch: () => apiJson<ApiResults['restartLocalWebSearch']>('/api/settings/web-search/restart-local', { method: 'POST' }, 70000),
   skills: (sessionId?: string) => apiJson<ApiResults['skills']>(`/api/skills${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
+  skillDetail: (name: string, sessionId?: string, signal?: AbortSignal) => {
+    const params = new URLSearchParams({ name });
+    if (sessionId) params.set('sessionId', sessionId);
+    return apiJson<ApiResults['skillDetail']>(`/api/skills/detail?${params.toString()}`, { signal });
+  },
+  skillSetState: (body: SkillStateRequest) =>
+    apiJson<ApiResults['skillSetState']>('/api/skills/state', jsonBody('PUT', body)),
+  skillUninstall: (name: string, source: 'project' | 'user', sessionId?: string) => {
+    const params = new URLSearchParams({ name, source });
+    if (sessionId) params.set('sessionId', sessionId);
+    return apiJson<ApiResults['skillUninstall']>(`/api/skills?${params.toString()}`, { method: 'DELETE' });
+  },
   agentProfiles: (sessionId?: string) => apiJson<ApiResults['agentProfiles']>(`/api/agents${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
   saveAgentProfile: (name: string, content: string) => apiJson<S.AgentProfilesControllerProfilePayload>(`/api/agents/${encodeURIComponent(name)}`, jsonBody('PUT', { content })),
   deleteAgentProfile: (name: string) => apiJson<null>(`/api/agents/${encodeURIComponent(name)}`, { method: 'DELETE' }),

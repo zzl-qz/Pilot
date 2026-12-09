@@ -73,7 +73,7 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
       <header className="workbench-workspace-heading">
         <div>
           <h2 ref={titleRef} id="workbench-workspace-title" tabIndex={-1}>工作区</h2>
-          <p>为当前对话选择文件夹，或创建独立检出。</p>
+          <p>为当前对话切换文件夹，或创建并行副本。</p>
         </div>
         <DialogCloseButton label="关闭工作区" onClose={onClose} />
       </header>
@@ -92,49 +92,41 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
       <Button label={folders.length ? '选择其他文件夹' : '选择文件夹'} icon={<Icon name="folder" />}
         onClick={() => { onClose(); useStore.getState().setUi({ picker: { title: '切换工作区' } }); }} />
       <section className="workbench-workspace-section" aria-labelledby="workbench-worktree-title">
-        <h3 id="workbench-worktree-title">独立检出（并行 Worktree）</h3>
-        {inspectionError && <p role="alert">读取检出状态失败：{inspectionError}</p>}
+        <div>
+          <h3 id="workbench-worktree-title">并行副本（Git Worktree）</h3>
+          <p>在不影响当前工作区的前提下开一条独立分支并行开发</p>
+        </div>
+        {inspectionError && <p role="alert">读取工作区状态失败：{inspectionError}</p>}
         <form className="workbench-worktree-form" onSubmit={event => {
           event.preventDefault();
           if (!workspace) return;
           onClose();
           void useStore.getState().openWorktree(worktreeBranch.trim(), includeUncommitted);
         }}>
-          <TextInput label="基线分支" placeholder="留空基于当前分支新建 pilot/wt_* 分支" value={worktreeBranch}
+          <TextInput label="基线分支" placeholder="留空基于当前分支新建分支" value={worktreeBranch}
             isDisabled={!workspace} onChange={setWorktreeBranch} onKeyDown={event => {
               if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
                 event.preventDefault();
               }
             }} />
-          <Button type="submit" label="创建 worktree" variant="primary" isDisabled={!workspace} />
+          <Button type="submit" label="创建并行副本" variant="primary" isDisabled={!workspace} />
         </form>
-        <label className="workbench-worktree-option">
-          <input type="checkbox" checked={includeUncommitted} onChange={(e) => setIncludeUncommitted(e.target.checked)} />
-          <span>带入当前未提交改动作为起点（仅基线为当前分支时生效）</span>
-        </label>
+        <details className="workbench-worktree-advanced">
+          <summary>高级选项</summary>
+          <div className="workbench-worktree-options">
+            <label className="workbench-worktree-option">
+              <input type="checkbox" checked={includeUncommitted} onChange={(e) => setIncludeUncommitted(e.target.checked)} />
+              <span>带入当前未提交改动作为起点（仅基线为当前分支时生效）</span>
+            </label>
+          </div>
+        </details>
         {worktree && (
           <>
             <p title={worktree.path}>
-              当前检出：{worktree.worktreeBranch || worktree.branch}（基线 {worktree.branch} · {(worktree.commit || '').slice(0, 7)}）
+              当前副本：{worktree.worktreeBranch || worktree.branch}（基线 {worktree.branch} · {(worktree.commit || '').slice(0, 7)}）
             </p>
-            <div className="workbench-worktree-options">
-              <label className="workbench-worktree-option">
-                <input type="checkbox" checked={cleanupAfterHandoff} onChange={(e) => setCleanupAfterHandoff(e.target.checked)} />
-                <span>无冲突交回后自动清理 worktree 目录</span>
-              </label>
-              {cleanupAfterHandoff && (
-                <label className="workbench-worktree-option">
-                  <input type="checkbox" checked={deleteBranchAfterHandoff} onChange={(e) => setDeleteBranchAfterHandoff(e.target.checked)} />
-                  <span>同时删除临时分支（推荐默认勾选，保持本地分支干净；有冲突时会自动保留作备份）</span>
-                </label>
-              )}
-              <label className="workbench-worktree-option">
-                <input type="checkbox" checked={verifyAfterHandoff} onChange={(e) => setVerifyAfterHandoff(e.target.checked)} />
-                <span>无冲突交回后自动在主工作区运行联调测试</span>
-              </label>
-            </div>
             <div className="workbench-worktree-actions">
-              <Button label="三方合并交回本地" variant="primary" isDisabled={!sessionId}
+              <Button label="合并回主工作区" variant="primary" isDisabled={!sessionId}
                 onClick={() => {
                   onClose();
                   void useStore.getState().handoffWorktree({
@@ -144,45 +136,64 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
                     verifyAfterHandoff
                   });
                 }} />
-              <Button label="删除这个 worktree" variant="destructive"
+              <Button label="删除副本" variant="destructive"
                 onClick={() => {
                   onClose();
                   const branchLabel = worktree.worktreeBranch || worktree.branch;
                   useStore.getState().askConfirm({
-                    title: '删除 worktree',
-                    message: `会删除 ${worktree.path} 这个检出目录并清理临时分支 ${branchLabel}。未交回的改动会丢失，确定吗？`,
+                    title: '删除并行副本',
+                    message: `会删除 ${worktree.path} 这个副本目录并清理临时分支 ${branchLabel}。未合并的改动会丢失，确定吗？`,
                     confirmText: '删除',
                     danger: true,
                     onConfirm: async () => {
                       try {
                         await api.worktreeRemove(worktree.path, true);
-                        useStore.getState().showNotice('已删除 worktree 及临时分支');
+                        useStore.getState().showNotice('已删除并行副本及临时分支');
                         if (worktree.base) await useStore.getState().switchWorkspace(worktree.base);
                       } catch (error) {
-                        useStore.getState().showNotice('删除 worktree 失败：' + errorInfo(error).message);
+                        useStore.getState().showNotice('删除并行副本失败：' + errorInfo(error).message);
                       }
                     }
                   });
                 }}
               />
             </div>
+            <details className="workbench-worktree-advanced">
+              <summary>高级选项</summary>
+              <div className="workbench-worktree-options">
+                <label className="workbench-worktree-option">
+                  <input type="checkbox" checked={cleanupAfterHandoff} onChange={(e) => setCleanupAfterHandoff(e.target.checked)} />
+                  <span>无冲突合并后自动清理副本目录</span>
+                </label>
+                {cleanupAfterHandoff && (
+                  <label className="workbench-worktree-option">
+                    <input type="checkbox" checked={deleteBranchAfterHandoff} onChange={(e) => setDeleteBranchAfterHandoff(e.target.checked)} />
+                    <span>同时删除临时分支（有冲突时会自动保留作备份）</span>
+                  </label>
+                )}
+                <label className="workbench-worktree-option">
+                  <input type="checkbox" checked={verifyAfterHandoff} onChange={(e) => setVerifyAfterHandoff(e.target.checked)} />
+                  <span>无冲突合并后自动在主工作区运行联调测试</span>
+                </label>
+              </div>
+            </details>
           </>
         )}
         {worktreeList.length > 0 && (
           <div className="workbench-worktree-list">
             <div className="workbench-worktree-list-head">
-              <span>已登记 worktree（{worktreeList.length}）</span>
+              <span>已登记的并行副本（{worktreeList.length}）</span>
               {orphanCount > 0 && (
-                <Button size="sm" variant="ghost" label={pruning ? '清理中…' : `清理 ${orphanCount} 个孤儿`}
+                <Button size="sm" variant="ghost" label={pruning ? '清理中…' : `清理 ${orphanCount} 个闲置副本`}
                   isDisabled={pruning}
                   onClick={async () => {
                     setPruning(true);
                     try {
                       const res = await api.worktreePrune(true);
-                      useStore.getState().showNotice(`已清理 ${res?.removed?.length || 0} 个孤儿 worktree`);
+                      useStore.getState().showNotice(`已清理 ${res?.removed?.length || 0} 个闲置副本`);
                       if (workspace) await refreshWorktrees(workspace, () => true);
                     } catch (error) {
-                      useStore.getState().showNotice('清理孤儿失败：' + errorInfo(error).message);
+                      useStore.getState().showNotice('清理闲置副本失败：' + errorInfo(error).message);
                     } finally {
                       setPruning(false);
                     }
@@ -195,7 +206,7 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
                   <span title={item.path}>
                     <strong>{item.worktreeBranch || item.id}</strong>
                     {' · '}
-                    {item.orphan ? '孤儿（无关联会话）' : (item.sessionTitle || item.sessionId)}
+                    {item.orphan ? '闲置（无关联会话）' : (item.sessionTitle || item.sessionId)}
                     {item.changedFiles.length > 0 ? ` · ${item.changedFiles.length} 个改动` : ''}
                   </span>
                 </li>
