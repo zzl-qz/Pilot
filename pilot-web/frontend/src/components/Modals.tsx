@@ -81,6 +81,7 @@ export function Modals() {
                   fileName={sandboxModal.fileName}
                   centerSvg={sandboxModal.centerSvg}
                   mode="fill"
+                  hideTitle
                 />
               </Suspense>
             </ErrorBoundary>

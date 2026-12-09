@@ -280,7 +280,23 @@ try {
   await codeCard.getByRole('button', { name: '全屏', exact: true }).click();
   const fullModal = page.locator('#sandbox-preview-modal');
   await fullModal.waitFor();
-  assert.equal(await fullModal.locator('iframe.pilot-sandbox-iframe').getAttribute('sandbox'), 'allow-scripts');
+  const fullIframe = fullModal.locator('iframe.pilot-sandbox-iframe');
+  await fullModal.locator('iframe.pilot-sandbox-iframe[data-sandbox-ready="true"]').waitFor();
+  assert.equal(await fullIframe.getAttribute('sandbox'), 'allow-scripts');
+  const fullTitleText = (await fullModal.locator('.pilot-dialog-header h1').innerText()).trim();
+  const fullBarTitleText = (await fullModal.locator('.pilot-sandbox-bar .pilot-sandbox-title').innerText()).trim();
+  assert.equal(fullBarTitleText, '', `全屏弹窗工具栏不应重复显示标题 (${fullTitleText})`);
+  const [dialogContentBox, modalIframeBox] = await Promise.all([
+    fullModal.locator('.pilot-dialog-content').boundingBox(),
+    fullIframe.boundingBox()
+  ]);
+  assert.ok(dialogContentBox && modalIframeBox, '全屏弹窗与沙箱 iframe 几何尺寸应可读');
+  assert.ok(
+    modalIframeBox.width >= dialogContentBox.width * 0.92,
+    `全屏沙箱 iframe 宽度必须占满弹窗 >= 92%，实测 ${modalIframeBox.width} / ${dialogContentBox.width}`
+  );
+  assert.ok(modalIframeBox.height >= 360, `全屏沙箱 iframe 高度应充足，实测 ${modalIframeBox.height}`);
+  console.log(`fullscreen modal geometry: iframe=${Math.round(modalIframeBox.width)}x${Math.round(modalIframeBox.height)} / content=${Math.round(dialogContentBox.width)}x${Math.round(dialogContentBox.height)} (${((modalIframeBox.width / dialogContentBox.width) * 100).toFixed(1)}%)`);
   await page.keyboard.press('Escape');
   await fullModal.waitFor({ state: 'hidden' });
 

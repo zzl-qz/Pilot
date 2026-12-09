@@ -113,6 +113,44 @@ dialog#review-action-dialog.pilot-dialog {
   scrollbar-gutter: auto;
 }
 
+#sandbox-preview-modal .modal-box.pilot-dialog-frame {
+  max-height: calc(100vh - var(--space-6));
+  max-height: calc(100dvh - var(--space-6));
+}
+
+#sandbox-preview-modal .pilot-sandbox-modal-body {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  height: min(82vh, 840px);
+  height: min(82dvh, 840px);
+  max-height: 100%;
+  min-height: 360px;
+  border: 0;
+  border-radius: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+#sandbox-preview-modal .pilot-sandbox-card.is-fill,
+#sandbox-preview-modal .pilot-sandbox-host.is-fill,
+#sandbox-preview-modal .pilot-sandbox-stage.is-fill {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+}
+
+#sandbox-preview-modal .pilot-sandbox-iframe.is-fill {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  border: 0;
+}
+
 .pilot-dialog-footer {
   display: flex;
   flex: none;
@@ -147,15 +185,22 @@ dialog#review-action-dialog.pilot-dialog {
   line-height: 1.6;
 }
 
-:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(button, input, textarea, select, summary, [tabindex]):focus-visible {
+:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(button, a, summary, [tabindex]:not([tabindex="-1"])):focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 2px;
+}
+
+:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(input, textarea, select):focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
 }
 
 :is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(.astryx-text-input, .astryx-text-area) :is(input, textarea):focus-visible,
 :is(dialog.pilot-dialog, .modal) .pilot-dialog-frame > .pilot-dialog-content:focus,
 :is(dialog.pilot-dialog, .modal) .pilot-dialog-frame > .pilot-dialog-content:focus-visible {
   outline: none;
+  box-shadow: none;
 }
 
 .pilot-dialog-content .picker-toolbar {

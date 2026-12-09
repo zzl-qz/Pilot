@@ -14,6 +14,7 @@ export interface SandboxFrameProps {
   mode?: SandboxMode;
   centerSvg?: boolean;
   showToolbar?: boolean;
+  hideTitle?: boolean;
   initialView?: 'preview' | 'source';
   onFullscreen?: () => void;
   onShowSource?: () => void;
@@ -32,6 +33,7 @@ export function SandboxFrame({
   mode = 'inline',
   centerSvg = false,
   showToolbar = true,
+  hideTitle = false,
   initialView = 'preview',
   onFullscreen,
   onShowSource,
@@ -115,7 +117,11 @@ export function SandboxFrame({
     <div className={`pilot-sandbox-card is-${mode}${className ? ` ${className}` : ''}`}>
       {showToolbar && (
         <div className="pilot-sandbox-bar">
-          <span className="pilot-sandbox-title" title={title}>{title}</span>
+          {hideTitle ? (
+            <span className="pilot-sandbox-title" aria-hidden="true" />
+          ) : (
+            <span className="pilot-sandbox-title" title={title}>{title}</span>
+          )}
           <div className="pilot-sandbox-actions">
             <Button
               size="sm"
