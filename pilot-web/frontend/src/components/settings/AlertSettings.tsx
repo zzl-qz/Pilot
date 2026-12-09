@@ -37,6 +37,45 @@ const SOUND_SCENARIOS: ReadonlyArray<{
   { key: 'soundOnError', kind: 'error', title: '运行失败提示音', desc: '任务中止、网络或工具异常时提示检查结果。' }
 ];
 
+export type NotificationPermissionState = NotificationPermission | 'unsupported';
+
+function readNotificationPermission(): NotificationPermissionState {
+  if (typeof Notification === 'undefined') return 'unsupported';
+  return Notification.permission;
+}
+
+export function formatNotificationPermissionStatus(
+  hasDesktopAlerts: boolean,
+  permission: NotificationPermissionState
+): string {
+  if (hasDesktopAlerts) return '桌面客户端已接管原生系统通知（权限由系统通知设置管理）。';
+  if (permission === 'granted') return '当前浏览器通知权限：已授权';
+  if (permission === 'denied') return '当前浏览器通知权限：已被拒绝（请在浏览器地址栏权限设置中开启）';
+  if (permission === 'default') return '当前浏览器通知权限：待授权';
+  return '当前浏览器不支持系统通知，可使用页面提示音或收件箱 Webhook。';
+}
+
+export function globalShortcutExample(
+  nav?: { platform?: string; userAgentData?: { platform?: string } }
+): { primary: string; secondary: string } {
+  const isMac = platformModifier(nav) === '⌘';
+  return isMac
+    ? { primary: '⌘⇧P', secondary: '⌥Space' }
+    : { primary: 'Ctrl+Shift+P', secondary: 'Alt+Space' };
+}
+
+export function normalizeGlobalShortcutInput(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  return trimmed
+    .replace(/⌘\s*\+?\s*/g, 'Command+')
+    .replace(/⌃\s*\+?\s*/g, 'Control+')
+    .replace(/⌥\s*\+?\s*/g, 'Alt+')
+    .replace(/⇧\s*\+?\s*/g, 'Shift+')
+    .replace(/\+\+/g, '+')
+    .replace(/\+$/, '');
+}
+
 export function AlertSettings() {
   const prefs = useStore((state) => state.alertPrefs);
   const updateAlertPrefs = useStore((state) => state.updateAlertPrefs);
@@ -47,15 +86,35 @@ export function AlertSettings() {
   const sessionTitle = useStore((state) => state.sessionTitle);
   const [feedback, setFeedback] = useState('');
   const [shortcutDraft, setShortcutDraft] = useState(() => prefs.globalShortcut || '');
+  const [permission, setPermission] = useState<NotificationPermissionState>(readNotificationPermission);
 
   useEffect(() => {
     setShortcutDraft(prefs.globalShortcut || '');
   }, [prefs.globalShortcut]);
 
+  useEffect(() => {
+    const sync = () => setPermission(readNotificationPermission());
+    sync();
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', sync);
+    }
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', sync);
+    }
+    return () => {
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', sync);
+      }
+      if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+        document.removeEventListener('visibilitychange', sync);
+      }
+    };
+  }, []);
+
   const desktop = typeof window !== 'undefined' ? window.pilotDesktop : undefined;
   const hasDesktopAlerts = Boolean(desktop?.showFloatingAlert);
   const notificationSupported = typeof Notification !== 'undefined';
-  const permission = notificationSupported ? Notification.permission : 'unsupported';
+  const shortcutExample = globalShortcutExample();
   const dndActive = isDndActive(prefs);
   const dndStatus = !dndActive
     ? '未开启'
@@ -90,7 +149,7 @@ export function AlertSettings() {
   };
 
   const applyGlobalShortcut = async (nextAccelerator: string) => {
-    const value = nextAccelerator.trim();
+    const value = normalizeGlobalShortcutInput(nextAccelerator);
     if (!desktop?.setGlobalShortcut) {
       setFeedback('全局呼出快捷键仅在桌面客户端中可用；网页端可使用标签页快捷键。');
       return;
@@ -117,11 +176,13 @@ export function AlertSettings() {
       return;
     }
     if (!notificationSupported) {
+      setPermission('unsupported');
       setFeedback('当前浏览器不支持 Notification 接口，可使用页面提示音或收件箱 Webhook。');
       return;
     }
     try {
       const granted = permission === 'granted' ? 'granted' : await Notification.requestPermission();
+      setPermission(granted);
       if (granted !== 'granted') {
         setFeedback('浏览器未授予通知权限，请在地址栏权限设置中开启。');
         return;
@@ -129,6 +190,7 @@ export function AlertSettings() {
       new Notification('Pilot 测试通知', { body: '网页版提醒与标签页状态已就绪。', silent: true });
       setFeedback('已触发浏览器系统通知。');
     } catch {
+      setPermission(readNotificationPermission());
       setFeedback('触发浏览器通知失败，请检查系统专注模式或权限设置。');
     }
   };
@@ -325,22 +387,31 @@ export function AlertSettings() {
             <div className="settings-row">
               <div>
                 <h4>全局呼出快捷键</h4>
-                <p>如 Alt+Space 或 CommandOrControl+Shift+P，从任何应用一键唤起主窗并聚焦输入框。</p>
+                <p>如 {shortcutExample.secondary} 或 {shortcutExample.primary}，从任何应用一键唤起主窗并聚焦输入框。</p>
               </div>
-              <div className="alert-sound-actions">
+              <form
+                className="alert-sound-actions"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void applyGlobalShortcut(shortcutDraft);
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+                }}
+              >
                 <TextInput
                   label="全局呼出快捷键"
                   isLabelHidden
                   size="sm"
-                  placeholder="例如 CommandOrControl+Shift+P"
+                  placeholder={`例如 ${shortcutExample.primary}`}
                   value={shortcutDraft}
                   onChange={setShortcutDraft}
                 />
-                <ActionButton size="sm" variant="primary" label="应用" onClick={() => void applyGlobalShortcut(shortcutDraft)} />
+                <ActionButton type="submit" size="sm" variant="primary" label="应用" />
                 {prefs.globalShortcut && (
-                  <ActionButton size="sm" variant="ghost" label="清除" onClick={() => void applyGlobalShortcut('')} />
+                  <ActionButton type="button" size="sm" variant="ghost" label="清除" onClick={() => void applyGlobalShortcut('')} />
                 )}
-              </div>
+              </form>
             </div>
           </>
         ) : (
@@ -357,10 +428,7 @@ export function AlertSettings() {
       <section className="settings-group">
         <div className="settings-group-heading">
           <h3>系统通知与多端投递</h3>
-          <p>
-            当前系统通知权限：
-            {permission === 'granted' ? '已授权' : permission === 'denied' ? '已被拒绝' : permission === 'default' ? '待授权' : '桌面桥/受限环境'}
-          </p>
+          <p>{formatNotificationPermissionStatus(hasDesktopAlerts, permission)}</p>
         </div>
         <div className="settings-row">
           <div>
@@ -382,7 +450,7 @@ export function AlertSettings() {
                 variant={notifyEnabled ? 'primary' : 'secondary'}
                 label={notifyEnabled ? '已开启' : '已关闭'}
                 aria-pressed={notifyEnabled}
-                onClick={() => void toggleNotify()}
+                onClick={() => void toggleNotify().finally(() => setPermission(readNotificationPermission()))}
               />
             )}
             <ActionButton size="sm" variant="secondary" label="发送测试通知" onClick={() => void testNativeNotification()} />

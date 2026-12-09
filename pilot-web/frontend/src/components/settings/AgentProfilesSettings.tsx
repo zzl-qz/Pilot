@@ -1,5 +1,5 @@
 import type * as S from "../../types/server.js";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { api } from "../../api.js";
 import { errorInfo } from "../../lib/errors.js";
@@ -22,12 +22,14 @@ export function AgentProfilesSettings() {
   const profiles = Array.isArray(storedProfiles) ? storedProfiles : [];
   const invalid = Array.isArray(meta?.invalid) ? meta.invalid : [];
   const [draft, setDraft] = useState<AgentDraftState | null>(null);
+  const [draftFocusSeq, setDraftFocusSeq] = useState(0);
   const [previewName, setPreviewName] = useState("");
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [failure, setFailure] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  const formRef = useRef<HTMLFormElement>(null);
 
   useEffect(() => {
     let live = true;
@@ -38,8 +40,23 @@ export function AgentProfilesSettings() {
     return () => { live = false; };
   }, [sessionId, refresh]);
 
+  useEffect(() => {
+    if (!draft || draftFocusSeq === 0) return;
+    const raf = requestAnimationFrame(() => {
+      const form = formRef.current;
+      if (!form) return;
+      form.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      const target = draft.nameLocked
+        ? form.querySelector<HTMLElement>('#agent-profile-content')
+        : form.querySelector<HTMLElement>('#agent-profile-name');
+      target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [draft, draftFocusSeq]);
+
   function openDraft(next: AgentDraftState) {
     setDraft(next);
+    setDraftFocusSeq(n => n + 1);
     setPreviewName("");
     setStatus("");
     setFailure(false);
@@ -148,7 +165,10 @@ export function AgentProfilesSettings() {
     {meta?.projectRoot && <p className="settings-status">项目级目录（只读展示，优先于用户级）：{meta.projectRoot}</p>}
     {meta?.userRoot && <p className="settings-status">用户级目录（可在本页直接增删改）：{meta.userRoot}</p>}
     {!!status && <p id="agent-profile-status" className="settings-status" role={failure ? "alert" : "status"}>{status}</p>}
-    {draft && <form id="agent-profile-form" className="settings-form agent-profile-form" onSubmit={event => void save(event)}>
+    {draft && <form ref={formRef} id="agent-profile-form" className="settings-form agent-profile-form" onSubmit={event => void save(event)}
+      onKeyDown={event => {
+        if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+      }}>
       <TextInput id="agent-profile-name" label="角色名称（小写字母、数字与连字符）" size="lg" width="100%"
         value={draft.name} isDisabled={busy || draft.nameLocked} hasSpellCheck={false} autoComplete="off"
         placeholder="例如 qa-bot 或 docs-reviewer"
@@ -157,7 +177,7 @@ export function AgentProfilesSettings() {
         <p className="settings-status">提示：当前工作区存在同名项目级角色；保存后会写入用户目录，项目级定义在本工作区仍优先。</p>
       )}
       <label className="settings-native-field" htmlFor="agent-profile-content">
-        <span>角色定义（Markdown frontmatter 与提示词）</span>
+        <span>角色定义（顶部配置段（说明信息）与提示词）</span>
         <textarea id="agent-profile-content" className="agent-profile-editor" rows={14} value={draft.content}
           disabled={busy} spellCheck={false}
           onChange={event => setDraft(current => current ? { ...current, content: event.target.value } : current)} />

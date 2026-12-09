@@ -500,6 +500,12 @@ export function SkillsSettings() {
   </section>;
 }
 
+export function skillLocalPathExample(platform?: string): string {
+  const nav = globalThis.navigator as (Navigator & { userAgentData?: { platform?: string } }) | undefined;
+  const target = platform ?? nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? '';
+  return /windows|\bwin(?:32|64)\b/i.test(target) ? 'D:\\skills\\review' : '/path/to/skills/review';
+}
+
 /** 预览生成的令牌只用于当时的来源；编辑地址后须重新预览。 */
 function SkillsInstall({ onDone }: { onDone: () => void }) {
   const sessionId = useStore(state => state.sessionId);
@@ -535,7 +541,7 @@ function SkillsInstall({ onDone }: { onDone: () => void }) {
     const problem = parsed?.type === "git" ? gitUrlProblem(parsed.value) : "";
     if (!parsed || problem) {
       setHasError(true);
-      setHint(problem || "请输入 http(s):// 开头的 git 地址，或本机技能目录的绝对路径（如 D:\\skills\\review）。");
+      setHint(problem || `请输入 http(s):// 开头的 git 地址，或本机技能目录的绝对路径（如 ${skillLocalPathExample()}）。`);
       return;
     }
     setBusy("preview");
@@ -587,7 +593,7 @@ function SkillsInstall({ onDone }: { onDone: () => void }) {
   return <div className="skills-install settings-form" id="skills-install">
     <div className="settings-source-row">
       <TextInput id="skills-install-source" label="来源（技能链接、仓库或本机目录）" size="lg" width="100%" value={source}
-        placeholder={"https://github.com/… 或 D:\\skills\\review"} isDisabled={Boolean(busy)} hasSpellCheck={false}
+        placeholder={`https://github.com/… 或 ${skillLocalPathExample()}`} isDisabled={Boolean(busy)} hasSpellCheck={false}
         onChange={changeSource} onEnter={() => void preview()} />
       <ActionButton variant="secondary" label="浏览…" disabled={Boolean(busy)} onClick={() => useStore.getState().setUi({
         picker: { title: "选择技能目录", onPick: changeSource }

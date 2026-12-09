@@ -1,5 +1,5 @@
 import type { ApiResults, LocalModelService } from "../types/api.js";
-import { useEffect, useMemo, useRef, useState, type ComponentType } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../lib/errors.js";
@@ -34,6 +34,7 @@ interface SettingsSection {
   label: string;
   icon: string;
   description: string;
+  keywords?: readonly string[];
   Content: ComponentType;
 }
 
@@ -48,30 +49,30 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     id: 'general',
     label: '常规',
     items: [
-      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', Content: AppearanceSettings },
-      { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', Content: ModelSettings },
-      { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', Content: WebSearchSettings },
-      { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', Content: AlertSettings }
+      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '检查记录'], Content: AppearanceSettings },
+      { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', keywords: ['API', 'Key', 'Ollama', 'LM Studio', '语音', 'Whisper', '端点', '预设', '缓存', '计价', '推理'], Content: ModelSettings },
+      { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', keywords: ['联网', 'SearXNG', '代理', 'Tavily', '博查', 'Brave', 'Exa', 'Serper', '回退'], Content: WebSearchSettings },
+      { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', keywords: ['勿扰', '声音', '提示音', '通知', '快捷键', '托盘', '悬浮窗', '休眠', 'Webhook'], Content: AlertSettings }
     ]
   },
   {
     id: 'workflow',
     label: '工作流',
     items: [
-      { id: 'permission', label: '权限', icon: 'shield', description: '决定 Pilot 写入文件和执行命令前何时需要批准，以及是否启用严格收尾门禁。', Content: PermissionSettings },
-      { id: 'skills', label: '技能', icon: 'skill', description: '管理常驻技能、按需内置技能库与外部技能安装。', Content: SkillsSettings },
-      { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', Content: AgentProfilesSettings },
-      { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', Content: MemorySettings },
-      { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', Content: McpSettings }
+      { id: 'permission', label: '权限', icon: 'shield', description: '决定 Pilot 写入文件和执行命令前何时需要批准，以及是否启用严格收尾门禁。', keywords: ['自动', '只读', '审批', '门禁', '放行', '规则', '收尾'], Content: PermissionSettings },
+      { id: 'skills', label: '技能', icon: 'skill', description: '管理常驻技能、按需内置技能库与外部技能安装。', keywords: ['斜杠', '按需', '内置', '安装', '常驻', 'SKILL'], Content: SkillsSettings },
+      { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', keywords: ['角色', '覆写', '隔离', '白名单', '黑名单'], Content: AgentProfilesSettings },
+      { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', keywords: ['偏好', '规范', '审阅', '候选', '全局', '习惯'], Content: MemorySettings },
+      { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', keywords: ['服务器', '信任', 'stdio', 'HTTP', '外部工具', 'JSON'], Content: McpSettings }
     ]
   },
   {
     id: 'system',
     label: '系统',
     items: [
-      { id: 'usage', label: '用量', icon: 'chart', description: '查看模型请求、Token 和可估算的费用。', Content: UsageSettings },
-      { id: 'diagnostics', label: '诊断', icon: 'pulse', description: '检查存储、启动恢复和当前对话的运行记录。', Content: DiagnosticsSettings },
-      { id: 'about', label: '关于', icon: 'info', description: '查看本地工作环境和常用快捷键。', Content: AboutSettings }
+      { id: 'usage', label: '用量', icon: 'chart', description: '查看模型请求、Token 和可估算的费用。', keywords: ['Token', '费用', '成本', '缓存命中', '统计'], Content: UsageSettings },
+      { id: 'diagnostics', label: '诊断', icon: 'pulse', description: '检查存储、启动恢复和当前对话的运行记录。', keywords: ['备份', '清理', '恢复', '日志', '脱敏', '兼容', '体检', '存储'], Content: DiagnosticsSettings },
+      { id: 'about', label: '关于', icon: 'info', description: '查看本地工作环境和常用快捷键。', keywords: ['快捷键', '工作区', '连接', '环境'], Content: AboutSettings }
     ]
   }
 ];
@@ -88,6 +89,7 @@ export function filterSettingsGroups(groups: readonly SettingsGroup[], query: st
         item.label.toLowerCase().includes(needle)
         || item.description.toLowerCase().includes(needle)
         || item.id.toLowerCase().includes(needle)
+        || (item.keywords?.some((keyword) => keyword.toLowerCase().includes(needle)) ?? false)
       )
     }))
     .filter((group) => group.items.length > 0);
@@ -105,6 +107,28 @@ export function SettingsModal() {
   const navLabel = (item: (typeof SECTIONS)[number]) => {
     if (item.id !== 'memory' || pendingMemoryDrafts <= 0) return item.label;
     return `${item.label} (${pendingMemoryDrafts > 99 ? '99+' : pendingMemoryDrafts})`;
+  };
+  const filteredItems = useMemo(() => filteredGroups.flatMap((group) => group.items), [filteredGroups]);
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>, focusFirstNav = false) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'Escape' && navQuery) {
+      event.preventDefault();
+      event.stopPropagation();
+      setNavQuery('');
+      return;
+    }
+    if (focusFirstNav && event.key === 'ArrowDown') {
+      const first = navRef.current?.querySelector<HTMLButtonElement>('.settings-category');
+      if (first) {
+        event.preventDefault();
+        first.focus();
+      }
+      return;
+    }
+    if (event.key === 'Enter' && navQuery.trim() && filteredItems[0]) {
+      event.preventDefault();
+      navigate(filteredItems[0].id);
+    }
   };
   return (
     <Modal id="settings" title={<><span className="settings-product" aria-hidden="true">Pilot</span>设置</>}
@@ -146,30 +170,7 @@ export function SettingsModal() {
             startIcon={<Icon name="search" />}
             value={navQuery}
             onChange={setNavQuery}
-            onKeyDown={(event) => {
-              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-              if (event.key === 'Escape' && navQuery) {
-                event.preventDefault();
-                event.stopPropagation();
-                setNavQuery('');
-                return;
-              }
-              if (event.key === 'ArrowDown') {
-                const first = navRef.current?.querySelector<HTMLButtonElement>('.settings-category');
-                if (first) {
-                  event.preventDefault();
-                  first.focus();
-                }
-                return;
-              }
-              if (event.key === 'Enter' && navQuery.trim()) {
-                const firstItem = filteredGroups[0]?.items[0];
-                if (firstItem) {
-                  event.preventDefault();
-                  navigate(firstItem.id);
-                }
-              }
-            }}
+            onKeyDown={(event) => handleSearchKeyDown(event, true)}
           />
           {filteredGroups.map((group) => (
             <div key={group.id} className="settings-nav-group" role="group" aria-labelledby={`settings-group-${group.id}`}>
@@ -193,16 +194,54 @@ export function SettingsModal() {
             <p className="settings-status" role="status">没有匹配的设置项。</p>
           )}
         </nav>
-        <label className="settings-section-select">
-          分类
-          <select value={section.id} aria-label="设置分类" aria-controls="settings-page" onChange={event => navigate(event.target.value)}>
-            {SECTION_GROUPS.map((group) => (
-              <optgroup key={group.id} label={group.label}>
-                {group.items.map(item => <option key={item.id} value={item.id}>{navLabel(item)}</option>)}
-              </optgroup>
-            ))}
-          </select>
-        </label>
+        <div className="settings-mobile-bar">
+          <div className="settings-mobile-bar-row">
+            <TextInput
+              id="settings-mobile-search"
+              type="search"
+              size="sm"
+              width="100%"
+              label="查找设置"
+              isLabelHidden
+              placeholder="查找设置…"
+              autoComplete="off"
+              hasSpellCheck={false}
+              hasClear
+              startIcon={<Icon name="search" />}
+              value={navQuery}
+              onChange={setNavQuery}
+              onKeyDown={(event) => handleSearchKeyDown(event)}
+            />
+            <label className="settings-section-select">
+              分类
+              <select value={section.id} aria-label="设置分类" aria-controls="settings-page" onChange={event => navigate(event.target.value)}>
+                {SECTION_GROUPS.map((group) => (
+                  <optgroup key={group.id} label={group.label}>
+                    {group.items.map(item => <option key={item.id} value={item.id}>{navLabel(item)}</option>)}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+          </div>
+          {navQuery.trim() && (
+            filteredItems.length > 0 ? (
+              <div className="settings-mobile-matches" role="region" aria-label="匹配的设置分类">
+                {filteredItems.map((item) => (
+                  <ActionButton
+                    key={item.id}
+                    size="xs"
+                    variant={section.id === item.id ? 'primary' : 'subtle'}
+                    label={navLabel(item)}
+                    aria-current={section.id === item.id ? 'page' : undefined}
+                    onClick={() => navigate(item.id)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="settings-status" role="status">没有匹配的设置项。</p>
+            )
+          )}
+        </div>
         <section className="settings-body" id="settings-page" key={section.id} aria-labelledby="settings-page-title" tabIndex={0}>
           <header className="settings-page-heading">
             <h2 id="settings-page-title">{section.label}</h2>

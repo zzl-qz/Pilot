@@ -63,12 +63,12 @@ export function validateAgentProfileDraft(rawName: string, rawContent: string): 
   if (!name) return '请先填写角色名称。';
   if (!AGENT_NAME_PATTERN.test(name)) return '角色名称须以小写字母开头，仅含小写字母、数字和连字符（最多 64 位）。';
   const lines = (rawContent || '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n');
-  if (lines[0]?.trim() !== '---') return '角色定义必须以 --- 开头声明 frontmatter。';
+  if (lines[0]?.trim() !== '---') return '角色定义必须以 --- 开头声明顶部配置段（说明信息）。';
   const endIndex = lines.findIndex((line, index) => index > 0 && line.trim() === '---');
   if (endIndex < 0) return '角色定义缺少结束分隔符 ---。';
   const header = lines.slice(1, endIndex);
   const hasDescription = header.some(line => /^description\s*:\s*\S/.test(line.trim()));
-  if (!hasDescription) return 'frontmatter 中必须填写非空的 description 说明。';
+  if (!hasDescription) return '顶部配置段（说明信息）中必须填写非空的 description 字段。';
   const bodyLines = lines.slice(endIndex + 1);
   const body = bodyLines.join('\n').trim();
   if (!body) return '角色提示词正文不能为空。';

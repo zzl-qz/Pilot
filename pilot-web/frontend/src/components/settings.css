@@ -1,4 +1,4 @@
-/* Pilot 设置工作台 — Antigravity / Linear 极简分层规范（100% 语义 Token） */
+/* Pilot 设置工作台 — 极简分层规范（100% 语义 Token） */
 
 #settings .settings-product {
   margin-right: var(--space-3);
@@ -78,7 +78,7 @@
   outline-offset: -2px;
 }
 
-#settings .settings-section-select {
+#settings .settings-mobile-bar {
   display: none;
 }
 
@@ -222,6 +222,11 @@
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: var(--space-2);
   align-items: end;
+}
+
+.model-profile-create {
+  grid-template-columns: minmax(0, 1fr) auto;
+  margin-bottom: var(--space-3);
 }
 
 .settings-inline-actions,
@@ -637,6 +642,16 @@
   min-width: 0;
 }
 
+#settings .skills-search > :first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+#settings .skills-search > button {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
 #settings .skills-library-note {
   margin: 0 0 var(--space-3);
   padding: var(--space-2) var(--space-3);
@@ -1011,6 +1026,13 @@
   align-items: end;
 }
 
+#settings .mcp-env-row-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-wrap: wrap;
+}
+
 #settings .mcp-add-wrap {
   margin-top: var(--space-3);
   display: grid;
@@ -1315,25 +1337,40 @@
   #settings .settings-nav {
     display: none;
   }
-  #settings .settings-section-select {
+  #settings .settings-mobile-bar {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    gap: var(--space-3);
-    align-items: center;
+    gap: var(--space-2);
     padding: var(--space-2) var(--space-6);
     border-bottom: 1px solid var(--border-subtle);
     background: var(--surface-subtle);
+  }
+  #settings .settings-mobile-bar-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: var(--space-2) var(--space-3);
+    align-items: center;
+  }
+  #settings .settings-section-select {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: var(--space-2);
+    align-items: center;
     color: var(--ink-tertiary);
     font-size: var(--text-md);
   }
   #settings .settings-section-select select {
-    max-width: 260px;
+    max-width: 240px;
     min-height: var(--control-lg);
+  }
+  #settings .settings-mobile-matches {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-1);
   }
 }
 
 @media (max-width: 640px), (pointer: coarse) {
-  #settings .settings-section-select select,
+  #settings .settings-mobile-bar :is(.astryx-text-input, select),
   #settings .settings-body :is(.astryx-text-input, .settings-native-field input, .settings-native-field select, .astryx-button, .pilot-btn, [role="radio"], .model-option) {
     min-height: var(--control-touch);
     height: auto;
@@ -1343,7 +1380,7 @@
     align-content: center;
   }
   #settings .settings-body :is(input, select),
-  #settings .settings-section-select select {
+  #settings .settings-mobile-bar :is(input, select) {
     font-size: var(--text-lg);
   }
   #settings .settings-swatch {
@@ -1357,8 +1394,11 @@
     height: calc(100dvh - 82px);
   }
   #settings .settings-body,
-  #settings .settings-section-select {
+  #settings .settings-mobile-bar {
     padding-inline: var(--space-4);
+  }
+  #settings .settings-mobile-bar-row {
+    grid-template-columns: minmax(0, 1fr);
   }
   #settings .settings-section-select select {
     max-width: none;
@@ -1415,7 +1455,8 @@
     width: 100%;
     justify-content: center;
   }
-  #settings .skill-item-actions {
+  #settings .skill-item-actions,
+  #settings .model-profile-actions {
     margin-left: 0;
     justify-content: flex-start;
     width: 100%;
@@ -1428,6 +1469,9 @@
   }
   .settings-source-row > :first-child {
     grid-column: 1 / -1;
+  }
+  .model-profile-create {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 
@@ -1577,11 +1621,6 @@
 }
 
 /* ---------- 模型预设与本机扫描 ---------- */
-.model-profile-create {
-  grid-template-columns: minmax(0, 1fr) auto;
-  margin-bottom: var(--space-3);
-}
-
 .model-profile-list {
   display: grid;
   gap: var(--space-2);
@@ -1594,6 +1633,7 @@
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--space-3);
   padding: 10px var(--space-3);
   border: 1px solid var(--border-subtle);
@@ -1607,6 +1647,7 @@
 }
 
 .model-profile-meta {
+  flex: 1 1 220px;
   min-width: 0;
   display: grid;
   gap: 3px;
@@ -1751,8 +1792,9 @@
 .model-profile-actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--space-1);
-  flex-shrink: 0;
+  margin-left: auto;
 }
 
 /* ---------- 子代理角色页签 ---------- */

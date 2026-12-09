@@ -11,7 +11,7 @@ const COMPLETION_GATE_OPTIONS = [
   {
     enabled: false,
     label: '关闭（默认 · 主流对话模式）',
-    hint: '模型完成后直接交付，不撤回回复；编辑文件仍保留实时内联诊断，Goal 模式与自定义 Stop Hook 始终生效。'
+    hint: '模型完成后直接交付，不撤回回复；编辑文件仍保留实时内联诊断，目标推进模式与自定义收尾规则始终生效。'
   },
   {
     enabled: true,

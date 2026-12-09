@@ -13,6 +13,28 @@ import { ActionButton } from "../ui/ActionButton.js";
 type McpProbeState = { loading: boolean; ok: boolean; error: string; running: boolean;
   tools: S.McpConfigControllerProbeTool[] };
 
+interface KeyValueRow {
+  id: string;
+  key: string;
+  value: string;
+  existing?: boolean;
+  revealed?: boolean;
+}
+
+let kvRowCounter = 0;
+function nextKvRowId(): string {
+  kvRowCounter += 1;
+  return `mcp-kv-${kvRowCounter}`;
+}
+
+export function mcpArgsPlaceholder(platform?: string): string {
+  const nav = globalThis.navigator as (Navigator & { userAgentData?: { platform?: string } }) | undefined;
+  const target = platform ?? nav?.userAgentData?.platform ?? nav?.platform ?? nav?.userAgent ?? '';
+  return /windows|\bwin(?:32|64)\b/i.test(target)
+    ? '-y @modelcontextprotocol/server-filesystem "D:\\my dir"'
+    : '-y @modelcontextprotocol/server-filesystem "/path/to/dir"';
+}
+
 export function McpSettings() {
   const sessionId = useStore(state => state.sessionId);
   const [servers, setServers] = useState<S.McpConfigControllerServerPayload[] | null>(null);
@@ -22,9 +44,25 @@ export function McpSettings() {
   const [hasError, setHasError] = useState(false);
   const [adding, setAdding] = useState(false);
   const [editing, setEditing] = useState<S.McpConfigControllerServerPayload | null>(null);
+  const [editFocusSeq, setEditFocusSeq] = useState(0);
   const [busy, setBusy] = useState('');
   const [probes, setProbes] = useState<Record<string, McpProbeState>>({});
   const sequence = useRef(0);
+  const editWrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!editing || editFocusSeq === 0) return;
+    const raf = requestAnimationFrame(() => {
+      const container = editWrapRef.current;
+      if (!container) return;
+      container.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' });
+      const firstInput = container.querySelector<HTMLElement>(
+        'input:not([disabled]):not([aria-disabled="true"]), textarea:not([disabled])'
+      );
+      firstInput?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [editing, editFocusSeq]);
 
   const load = useCallback(async () => {
     if (!sessionId) return;
@@ -172,7 +210,7 @@ export function McpSettings() {
               {server.source === 'user' && <ActionButton
                 label="编辑" size="sm" variant="ghost"
                 disabled={Boolean(busy)}
-                onClick={() => { setAdding(false); setEditing(server); }} />}
+                onClick={() => { setAdding(false); setEditing(server); setEditFocusSeq(n => n + 1); }} />}
               {server.source === 'user' && <ActionButton
                 label={busy === server.name ? '处理中…' : '删除'} size="sm" variant="danger" className="settings-danger"
                 disabled={Boolean(busy)}
@@ -202,7 +240,7 @@ export function McpSettings() {
       {!servers.length && <li className="panel-empty">还没有配置 MCP 服务器。点「添加服务器」接入外部工具，或在项目根放一个 .mcp.json。</li>}
     </ul>}
     {sessionId && adding && <McpAddServer onDone={(message) => { setAdding(false); if (message) { setHint(message); setHasError(false); } void load(); }} />}
-    {sessionId && editing && <div className="mcp-add-wrap" id="mcp-edit-form">
+    {sessionId && editing && <div ref={editWrapRef} className="mcp-add-wrap" id="mcp-edit-form">
       <p className="mcp-env-label">编辑用户级 MCP 服务器：<code>{editing.name}</code></p>
       <McpAddForm key={editing.name} initial={editing} onCancel={() => setEditing(null)}
         onDone={(message) => { setEditing(null); if (message) { setHint(message); setHasError(false); } void load(); }} />
@@ -272,10 +310,10 @@ function McpAddForm({ initial, onCancel, onDone }: {
   const [command, setCommand] = useState(initial?.commandOnly || '');
   const [args, setArgs] = useState(() => formatArgsForInput(initial?.args));
   const [url, setUrl] = useState(initial?.url || '');
-  const [envRows, setEnvRows] = useState<Array<{ key: string; value: string; existing?: boolean }>>(() =>
-    (initial?.envKeys || []).map(key => ({ key, value: '', existing: true })));
-  const [headerRows, setHeaderRows] = useState<Array<{ key: string; value: string; existing?: boolean }>>(() =>
-    (initial?.headerKeys || []).map(key => ({ key, value: '', existing: true })));
+  const [envRows, setEnvRows] = useState<KeyValueRow[]>(() =>
+    (initial?.envKeys || []).map(key => ({ id: nextKvRowId(), key, value: '', existing: true })));
+  const [headerRows, setHeaderRows] = useState<KeyValueRow[]>(() =>
+    (initial?.headerKeys || []).map(key => ({ id: nextKvRowId(), key, value: '', existing: true })));
   const [busy, setBusy] = useState(false);
   const [hint, setHint] = useState(isEdit
     ? '修改后保存将覆盖原用户级配置；已保存的密钥/环境变量留空即保留原值。'
@@ -369,21 +407,30 @@ function McpAddForm({ initial, onCancel, onDone }: {
           hasSpellCheck={false} onChange={setCommand} />
       </div>
       <TextInput id="mcp-add-args" label="参数（空格分隔，含空格的用引号包住；也可以填 JSON 数组）" width="100%"
-        value={args} placeholder={'-y @modelcontextprotocol/server-filesystem "D:\\my dir"'} isDisabled={busy}
+        value={args} placeholder={mcpArgsPlaceholder()} isDisabled={busy}
         hasSpellCheck={false} onChange={setArgs} />
       <div className="mcp-env-editor">
         <p className="mcp-env-label">环境变量（可选）</p>
-        {envRows.map((row, index) => <div key={index} className="mcp-env-row">
+        {envRows.map((row, index) => <div key={row.id} className="mcp-env-row">
           <TextInput label={`名称（变量 ${index + 1}）`} value={row.key} isDisabled={busy} hasSpellCheck={false}
-            onChange={value => setEnvRows(rows => rows.map((item, i) => i === index ? { ...item, key: value } : item))} />
-          <TextInput label={`值（变量 ${index + 1}）`} value={row.value} isDisabled={busy}
+            onChange={value => setEnvRows(rows => rows.map(item => item.id === row.id ? { ...item, key: value } : item))} />
+          <TextInput label={`值（变量 ${index + 1}）`} value={row.value} type={row.revealed ? 'text' : 'password'}
+            autoComplete="new-password" isDisabled={busy}
             placeholder={row.existing ? '已保存（留空保留原值）' : ''}
-            onChange={value => setEnvRows(rows => rows.map((item, i) => i === index ? { ...item, value } : item))} />
-          <ActionButton type="button" size="sm" label={`移除变量 ${index + 1}`} variant="ghost" disabled={busy}
-            onClick={() => setEnvRows(rows => rows.filter((_, i) => i !== index))} />
+            onChange={value => setEnvRows(rows => rows.map(item => item.id === row.id ? { ...item, value } : item))} />
+          <div className="mcp-env-row-actions">
+            <ActionButton type="button" size="sm" variant="ghost"
+              label={row.revealed ? '隐藏' : '显示'}
+              aria-label={`${row.revealed ? '隐藏' : '显示'}变量 ${index + 1} 的值`}
+              aria-pressed={Boolean(row.revealed)}
+              disabled={busy}
+              onClick={() => setEnvRows(rows => rows.map(item => item.id === row.id ? { ...item, revealed: !item.revealed } : item))} />
+            <ActionButton type="button" size="sm" label="移除" aria-label={`移除变量 ${index + 1}`} variant="ghost" disabled={busy}
+              onClick={() => setEnvRows(rows => rows.filter(item => item.id !== row.id))} />
+          </div>
         </div>)}
         <ActionButton type="button" size="sm" label="添加变量" variant="ghost" disabled={busy}
-          onClick={() => setEnvRows(rows => [...rows, { key: '', value: '' }])} />
+          onClick={() => setEnvRows(rows => [...rows, { id: nextKvRowId(), key: '', value: '' }])} />
       </div>
     </> : <>
       <div className="mcp-add-fields">
@@ -395,22 +442,31 @@ function McpAddForm({ initial, onCancel, onDone }: {
       </div>
       <div className="mcp-env-editor">
         <p className="mcp-env-label">自定义请求头（可选，公开或免鉴权服务可留空）</p>
-        {headerRows.map((row, index) => <div key={index} className="mcp-env-row">
+        {headerRows.map((row, index) => <div key={row.id} className="mcp-env-row">
           <TextInput label={`Header 名（${index + 1}）`} value={row.key} placeholder="Authorization" isDisabled={busy} hasSpellCheck={false}
-            onChange={value => setHeaderRows(rows => rows.map((item, i) => i === index ? { ...item, key: value } : item))} />
-          <TextInput label={`Header 值（${index + 1}）`} value={row.value} type="password" isDisabled={busy}
+            onChange={value => setHeaderRows(rows => rows.map(item => item.id === row.id ? { ...item, key: value } : item))} />
+          <TextInput label={`Header 值（${index + 1}）`} value={row.value} type={row.revealed ? 'text' : 'password'}
+            autoComplete="new-password" isDisabled={busy}
             placeholder={row.existing ? '已保存（留空保留原值）' : ''}
-            onChange={value => setHeaderRows(rows => rows.map((item, i) => i === index ? { ...item, value } : item))} />
-          <ActionButton type="button" size="sm" label={`移除请求头 ${index + 1}`} variant="ghost" disabled={busy}
-            onClick={() => setHeaderRows(rows => rows.filter((_, i) => i !== index))} />
+            onChange={value => setHeaderRows(rows => rows.map(item => item.id === row.id ? { ...item, value } : item))} />
+          <div className="mcp-env-row-actions">
+            <ActionButton type="button" size="sm" variant="ghost"
+              label={row.revealed ? '隐藏' : '显示'}
+              aria-label={`${row.revealed ? '隐藏' : '显示'}请求头 ${index + 1} 的值`}
+              aria-pressed={Boolean(row.revealed)}
+              disabled={busy}
+              onClick={() => setHeaderRows(rows => rows.map(item => item.id === row.id ? { ...item, revealed: !item.revealed } : item))} />
+            <ActionButton type="button" size="sm" label="移除" aria-label={`移除请求头 ${index + 1}`} variant="ghost" disabled={busy}
+              onClick={() => setHeaderRows(rows => rows.filter(item => item.id !== row.id))} />
+          </div>
         </div>)}
         <ActionButton type="button" size="sm" label="添加请求头" variant="ghost" disabled={busy}
-          onClick={() => setHeaderRows(rows => [...rows, { key: '', value: '' }])} />
+          onClick={() => setHeaderRows(rows => [...rows, { id: nextKvRowId(), key: '', value: '' }])} />
       </div>
     </>}
     <div className="settings-inline-actions">
-      <ActionButton id="mcp-add-submit" variant="primary" label={busy ? '保存中…' : (isEdit ? '保存修改' : '保存服务器')}
-        disabled={!canSubmit} onClick={() => void submit()} />
+      <ActionButton id="mcp-add-submit" type="submit" variant="primary" label={busy ? '保存中…' : (isEdit ? '保存修改' : '保存服务器')}
+        disabled={!canSubmit} />
       {onCancel && <ActionButton type="button" variant="ghost" label="取消" disabled={busy} onClick={onCancel} />}
     </div>
     <p className="settings-status" role={hasError ? 'alert' : 'status'}>{hint}</p>
@@ -448,7 +504,11 @@ function McpImportForm({ onDone }: { onDone: (message?: string) => void }) {
           message,
           confirmText: '覆盖并导入',
           danger: true,
-          onConfirm: () => void submit(true)
+          onConfirm: () => void submit(true),
+          onCancel: () => {
+            setHasError(false);
+            setHint('已取消覆盖导入，现有配置未修改。');
+          }
         });
         return;
       }
@@ -462,15 +522,17 @@ function McpImportForm({ onDone }: { onDone: (message?: string) => void }) {
   return <form className="settings-form mcp-add-form" id="mcp-import-form" onSubmit={event => {
     event.preventDefault();
     if (config.trim() && !busy) void submit();
+  }} onKeyDown={event => {
+    if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
   }}>
     <label className="mcp-env-label" htmlFor="mcp-import-config">完整配置</label>
     <textarea id="mcp-import-config" className="mcp-json-input" value={config} placeholder={MCP_IMPORT_PLACEHOLDER}
       spellCheck={false} aria-label="MCP 完整配置 JSON" disabled={busy} rows={8}
       onChange={event => setConfig(event.target.value)} />
-    <p className="mcp-import-hint">支持直接粘贴 {"{"}"服务器名": {"{"}…{"}"}{"}"} 或 {"{"}"mcpServers": {"{"}"服务器名": {"{"}…{"}"}{"}"}{"}"}；支持本地 stdio（command/args/env）与远程 HTTP / SSE（url/headers/type），pilotPermissions 等本地授权字段会被拒绝。</p>
+    <p className="mcp-import-hint">支持直接粘贴 {"{"}"服务器名": {"{"}…{"}"}{"}"} 或 {"{"}"mcpServers": {"{"}"服务器名": {"{"}…{"}"}{"}"}{"}"}；支持本地 stdio（command/args/env）与远程 HTTP / SSE（url/headers/type），工具权限声明字段会被拒绝，需在导入后手动确认信任。</p>
     <div className="settings-inline-actions">
-      <ActionButton id="mcp-import-submit" variant="primary" label={busy ? '导入中…' : '导入'}
-        disabled={busy || !config.trim()} onClick={() => void submit()} />
+      <ActionButton id="mcp-import-submit" type="submit" variant="primary" label={busy ? '导入中…' : '导入'}
+        disabled={busy || !config.trim()} />
     </div>
     <p className="settings-status" role={hasError ? 'alert' : 'status'}>{hint}</p>
   </form>;

@@ -184,7 +184,16 @@ export function ModelProfiles({ draft, onActivated, refreshKey = 0 }: {
         <h3>模型预设</h3>
         <p>将常用的本地 Ollama、免费兼容接口或主力云端配置存为预设，可随时一键切换、编辑或指定为自动故障转移备用。</p>
       </div>
-      <div className="settings-source-row model-profile-create">
+      <form
+        className="settings-source-row model-profile-create"
+        onSubmit={event => {
+          event.preventDefault();
+          if (canSave) void saveCurrentAsProfile();
+        }}
+        onKeyDown={event => {
+          if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) event.preventDefault();
+        }}
+      >
         <TextInput
           id="settings-model-profile-name"
           label="将当前表单另存为预设"
@@ -197,11 +206,11 @@ export function ModelProfiles({ draft, onActivated, refreshKey = 0 }: {
         />
         <Button
           id="settings-model-profile-save"
+          type="submit"
           label={busy ? '保存中…' : '存为预设'}
           isDisabled={!canSave}
-          onClick={() => void saveCurrentAsProfile()}
         />
-      </div>
+      </form>
       {profiles.length > 0 ? (
         <ul className="model-profile-list" aria-label="已保存的模型预设">
           {profiles.map(profile => {

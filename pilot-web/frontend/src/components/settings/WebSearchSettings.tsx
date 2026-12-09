@@ -9,6 +9,28 @@ import { Icon } from "../Icon.jsx";
 import { ActionButton } from "../ui/ActionButton.js";
 import { StatusPill } from "../ui/StatusPill.js";
 
+const EFFECTIVE_PROVIDER_LABELS: Record<string, string> = {
+  auto: '自动选择',
+  bocha: '博查 Bocha',
+  tavily: 'Tavily',
+  brave: 'Brave Search',
+  serper: 'Serper (Google)',
+  exa: 'Exa',
+  searxng: '本机 / 自建 SearXNG',
+  public: '公开只读知识源'
+};
+
+export function webSearchProviderLabel(
+  providerId: string | null | undefined,
+  providers?: ReadonlyArray<{ id: string; label: string }>
+): string {
+  const key = (providerId || '').trim();
+  if (!key) return '';
+  const matched = providers?.find(item => item.id === key);
+  if (matched?.label) return matched.label;
+  return EFFECTIVE_PROVIDER_LABELS[key.toLowerCase()] || key;
+}
+
 export function WebSearchSettings() {
   const [view, setView] = useState<WebSearchSettingsView | null>(null);
   const [loading, setLoading] = useState(true);
@@ -222,8 +244,10 @@ export function WebSearchSettings() {
       <div className="settings-group-heading">
         <h3>搜索提供商</h3>
         <p>
-          当前策略：<strong>{selectedProvider?.label || provider}</strong>
-          {view?.effectiveProvider && provider === 'auto' ? `（当前优先命中：${view.effectiveProvider}）` : ''}。
+          当前策略：<strong>{selectedProvider?.label || webSearchProviderLabel(provider, providers)}</strong>
+          {view?.effectiveProvider && provider === 'auto'
+            ? `（当前优先命中：${webSearchProviderLabel(view.effectiveProvider, providers)}）`
+            : ''}。
           支持按提供商分别保存密钥与自定义端点；自动模式下若配置了多个商用 API 密钥将依次故障转移。
         </p>
       </div>
@@ -353,7 +377,7 @@ export function WebSearchSettings() {
     <section className="settings-group">
       <div className="settings-group-heading">
         <h3>实时搜索测试</h3>
-        <p>使用当前表单中的设置发起一次只读测试查询（不会自动保存，绕过短时熔断冷却），可用于核验密钥、代理与回退链路。</p>
+        <p>使用当前表单中的设置发起一次只读测试查询：不会自动保存，并强制重试（忽略临时冷却），可用于核验密钥、代理与回退链路。</p>
       </div>
       <form className="settings-source-row" onSubmit={event => { event.preventDefault(); void runTest(); }}>
         <TextInput id="web-search-test-query" label="测试关键词" size="lg" width="100%"
@@ -379,7 +403,7 @@ export function WebSearchSettings() {
             {` · 耗时 ${testResult.elapsedMs} ms · 命中 ${testResult.hits.length} 条`}
           </p>
           {testResult.triedSources.length > 0 && (
-            <p className="settings-status">尝试顺序：{testResult.triedSources.join(' → ')}</p>
+            <p className="settings-status">尝试顺序：{testResult.triedSources.map(source => webSearchProviderLabel(source, providers)).join(' → ')}</p>
           )}
           {testResult.error && <p className="settings-status" role="alert">{testResult.error}</p>}
           {testResult.warnings.length > 0 && (

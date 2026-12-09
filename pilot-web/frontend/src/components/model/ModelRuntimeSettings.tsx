@@ -160,7 +160,7 @@ export function ModelRuntimeSettings({ model, endpoint }: { model: string; endpo
         <details className="settings-disclosure">
           <summary>兼容与压缩选项</summary>
           <div className="settings-field-grid">
-            {([['instructionMessages', '支持对话中的 system 指令更新'], ['streamUsage', '流式请求允许 include_usage']] as const).map(([key, label]) =>
+            {([['instructionMessages', '支持对话中的系统提示词更新'], ['streamUsage', '流式请求启用精确用量统计']] as const).map(([key, label]) =>
               <label className="settings-native-field" key={key}>{label}<select value={value.options[key] == null ? 'auto' : String(value.options[key])}
                 onChange={e => update(key, e.target.value === 'auto' ? null : e.target.value === 'true')}>
                 <option value="auto">按端点能力</option><option value="true">已确认支持</option><option value="false">不支持</option>

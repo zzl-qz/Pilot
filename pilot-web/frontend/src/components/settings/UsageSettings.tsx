@@ -13,13 +13,19 @@ export function UsageSettings() {
   const usage = useStore(state => state.usageData);
   const days = useStore(state => state.ui.usageDays);
   const [requestedDays, setRequestedDays] = useState(days);
+  const [failedDays, setFailedDays] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const sequence = useRef(0);
 
+  useEffect(() => {
+    setRequestedDays(days);
+  }, [days]);
+
   const load = useCallback(async (target: number) => {
     const request = ++sequence.current;
     setRequestedDays(target);
+    setFailedDays(null);
     setLoading(true);
     setError('');
     try {
@@ -28,7 +34,11 @@ export function UsageSettings() {
       if (request !== sequence.current) return;
       useStore.setState(draft => { draft.usageData = data; draft.ui.usageDays = target; });
     } catch (failure) {
-      if (request === sequence.current) setError(errorInfo(failure).message || '无法读取用量。');
+      if (request === sequence.current) {
+        setFailedDays(target);
+        setRequestedDays(useStore.getState().ui.usageDays);
+        setError(errorInfo(failure).message || '无法读取用量。');
+      }
     } finally {
       if (request === sequence.current) setLoading(false);
     }
@@ -45,6 +55,7 @@ export function UsageSettings() {
     ['缓存命中', formatCache(usage.details)],
     ['费用估算', totalCost(usage.details)]
   ];
+  const retryDays = failedDays ?? days;
 
   return <div className="settings-usage">
     <div className="settings-inline-actions">
@@ -54,8 +65,8 @@ export function UsageSettings() {
       {loading && <p className="settings-status" role="status">正在读取近 {requestedDays} 天的用量…</p>}
     </div>
     {error && <div className="settings-inline-actions">
-      <p className="settings-status" role="alert">读取近 {requestedDays} 天的用量失败。{error}</p>
-      <ActionButton variant="secondary" size="sm" label="重新加载用量" onClick={() => void load(requestedDays)} />
+      <p className="settings-status" role="alert">读取近 {retryDays} 天的用量失败。{error}</p>
+      <ActionButton variant="secondary" size="sm" label="重新加载用量" onClick={() => void load(retryDays)} />
     </div>}
     {usage && totals && <>
       <section className="settings-group" aria-labelledby="usage-summary-heading">

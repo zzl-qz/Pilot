@@ -93,7 +93,7 @@ export function DiagnosticsSettings() {
       const targetSession = sessionId && includeSession ? sessionId : null;
       const { blob, filename } = await api.exportDiagnostics(targetSession);
       if (typeof URL === 'undefined' || typeof URL.createObjectURL !== 'function') {
-        throw new Error('当前环境不支持浏览器文件下载，请改用桌面客户端或直接请求 /api/diagnostics/export。');
+        throw new Error('当前环境不支持浏览器文件下载，请改用桌面客户端导出诊断包，或通过服务端诊断导出接口下载。');
       }
       const objectUrl = URL.createObjectURL(blob);
       try {
@@ -230,11 +230,14 @@ export function DiagnosticsSettings() {
         <section className="settings-group">
           <h3>恢复快照</h3>
           {recovery ? (
-            <p className="chip-hint">
-              {recovery.recoveredAt ? `上次启动：${recovery.recoveredAt}` : '本进程还没有执行过启动恢复'} ·
-              {' '}接管 {recovery.entries?.length ?? 0} 条 · {recovery.instanceId || '—'}
-              {recovery.note ? ` · ${recovery.note}` : ''}
-            </p>
+            <>
+              <dl className="diag-grid">
+                <div><dt>上次启动恢复</dt><dd>{recovery.recoveredAt || '本进程尚未触发恢复'}</dd></div>
+                <div><dt>接管记录</dt><dd>{recovery.entries?.length ?? 0} 条</dd></div>
+                <div><dt>实例标识</dt><dd className="diag-path" title={recovery.instanceId || undefined}>{recovery.instanceId || '—'}</dd></div>
+              </dl>
+              {recovery.note && <p className="chip-hint">恢复说明：{recovery.note}</p>}
+            </>
           ) : <p className="chip-hint">没有恢复记录。</p>}
         </section>
 

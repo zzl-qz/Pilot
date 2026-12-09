@@ -40,6 +40,8 @@ export function useModelForm({ model = '', endpoint: savedEndpoint = '', context
       dirty.current = false;
       updateName(settings.model);
       updateEndpoint(settings.modelEndpoint);
+      updateContext(settings.contextTokens == null ? '' : String(settings.contextTokens));
+      updateOutput(settings.maxOutputTokens == null ? '' : String(settings.maxOutputTokens));
       updateChild(settings.childModel || '');
     }
     updateKey('');
