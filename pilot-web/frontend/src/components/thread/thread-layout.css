@@ -346,7 +346,7 @@ html[data-theme] .conversation-thread .message-action.pilot-icon-btn.is-done { c
   html[data-theme] .conversation-thread .message-action.pilot-icon-btn { width: var(--control-touch); height: var(--control-touch); min-width: var(--control-touch); min-height: var(--control-touch); }
   html[data-theme] .conversation-thread .msg-user .msg-actions { margin-top: 0; }
   html[data-theme] .conversation-empty .conversation-prompt { min-height: 56px; }
-  html[data-theme] .conversation-empty .empty-slash-chip { min-height: var(--control-md); }
+  html[data-theme] .conversation-empty .empty-slash-chip { min-height: var(--control-touch); }
   html[data-theme] #task-contract-summary .task-contract-label.is-goal-badge { padding: 1px 7px 1px 16px; }
   html[data-theme] #task-contract-summary .task-contract-label.is-goal-badge::before { left: 6px; }
   .conversation-scope button { min-height: var(--control-touch); }

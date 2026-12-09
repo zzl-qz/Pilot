@@ -15,7 +15,7 @@ import {
   outputKind,
   parseCallout,
   resolveFileReference,
-  sandboxDownloadFileName
+  sandboxDownloadFileName as formatHtmlDownloadFileName
 } from './content-format.js';
 import {
   buildSafeAnchorElement,
@@ -454,21 +454,30 @@ function loadSandboxModule() {
   return sandboxModulePromise;
 }
 
-function downloadHtmlControl(getText: () => string, title: string, label = '下载') {
+/** 根据标题与是否居中 SVG 推导下载文件名，SVG 块直接输出 .svg，避免 .html.svg 双后缀。 */
+export function sandboxDownloadFileName(title: unknown, centerSvg = false): string {
+  const htmlName = formatHtmlDownloadFileName(title);
+  if (!centerSvg) return htmlName;
+  const stripped = htmlName.replace(/\.html?$/i, '');
+  return /\.svg$/i.test(stripped) ? stripped : `${stripped}.svg`;
+}
+
+function downloadHtmlControl(getText: () => string, title: string, centerSvg = false, label = '下载') {
   const node = document.createElement('button');
   node.type = 'button';
   node.className = 'md-code-toggle';
   node.textContent = label;
   node.addEventListener('click', async () => {
     const content = getText();
-    const fileName = sandboxDownloadFileName(title);
+    const fileName = sandboxDownloadFileName(title, centerSvg);
+    const mimeType = centerSvg ? 'image/svg+xml;charset=utf-8' : 'text/html;charset=utf-8';
     const { saveTextFile } = await import('../transcript.js');
-    if (saveTextFile(content, fileName, document, 'text/html;charset=utf-8')) {
+    if (saveTextFile(content, fileName, document, mimeType)) {
       notify(`已下载 ${fileName}`);
       return;
     }
     if (await tryWriteClipboard(content)) {
-      notify('当前环境不支持直接下载，已复制 HTML 源码');
+      notify(centerSvg ? '当前环境不支持直接下载，已复制 SVG 源码' : '当前环境不支持直接下载，已复制 HTML 源码');
     } else {
       notify('下载不可用，请手动复制源码');
     }
@@ -485,7 +494,7 @@ function openPanelControl(getText: () => string, title: string, centerSvg: boole
     openSandboxPanel?.({
       source: getText(),
       title,
-      fileName: sandboxDownloadFileName(title),
+      fileName: sandboxDownloadFileName(title, centerSvg),
       centerSvg
     });
   });
@@ -508,7 +517,7 @@ function appendSandboxActions(
       openSandboxModal?.({
         source: getText(),
         title,
-        fileName: sandboxDownloadFileName(title),
+        fileName: sandboxDownloadFileName(title, centerSvg),
         centerSvg
       });
     });
@@ -517,7 +526,7 @@ function appendSandboxActions(
   if (options.includeCopy) {
     head.append(copyControl('复制代码', getText, { tip: false }));
   }
-  head.append(downloadHtmlControl(getText, title));
+  head.append(downloadHtmlControl(getText, title, centerSvg));
 }
 
 function streamingCanvasLineLabel(text: string): string {
@@ -648,7 +657,7 @@ function codeBlock(code: string, language: string, options: { deferRichPreview?:
       head.append(openPanelControl(getText, cardTitle, centerSvg));
     }
     head.append(toggle);
-    appendSandboxActions(head, getText, cardTitle, centerSvg);
+    appendSandboxActions(head, getText, cardTitle, centerSvg, { includeCopy: true });
     figure.append(head, preview, source);
     return figure;
   }

@@ -4,8 +4,8 @@ import type { ComposerInputHandle } from './useComposerAttachments.js';
 import { api } from '../../api.js';
 import { useStore } from '../../store.js';
 import { rankFileMatches } from '../../lib/mention.js';
-import { filterQuickCommands, expandQuickCommand } from '../../lib/commands.js';
-import { ActionButton } from '../ui/index.js';
+import { filterQuickCommands, expandQuickCommand, stripSlashCommandPrefix } from '../../lib/commands.js';
+import { ActionButton } from '../ui/ActionButton.js';
 
 export interface ReferenceMenu {
   items: string[];
@@ -208,6 +208,21 @@ export function useComposerSuggestions({
     }
   }
 
+  function openSlashMenu(query = '') {
+    referenceRequest.current += 1;
+    const selection = selectVisibleSlashCommands(useStore.getState().quickCommands || [], query);
+    if (selection.hiddenOnDemandCount > 0) {
+      slashHiddenCounts.set(selection.ordered, selection.hiddenOnDemandCount);
+    }
+    setRefMenu(null);
+    setSlashMenu(
+      selection.ordered.length || selection.hiddenOnDemandCount > 0
+        ? { items: selection.ordered, query, hiddenOnDemandCount: selection.hiddenOnDemandCount }
+        : null
+    );
+    setMenuIndex(0);
+  }
+
   function onInput(event: React.FormEvent<HTMLDivElement>) {
     if ((event.nativeEvent as InputEvent).isComposing) return;
     const textBefore = inputRef.current?.textBeforeCaret?.() || '';
@@ -219,17 +234,7 @@ export function useComposerSuggestions({
     }
     const slashMatch = textBefore.match(/(^|\s)\/([^\s/\uFFFC]*)$/);
     if (slashMatch) {
-      const selection = selectVisibleSlashCommands(useStore.getState().quickCommands || [], slashMatch[2]);
-      if (selection.hiddenOnDemandCount > 0) {
-        slashHiddenCounts.set(selection.ordered, selection.hiddenOnDemandCount);
-      }
-      setSlashMenu(
-        selection.ordered.length || selection.hiddenOnDemandCount > 0
-          ? { items: selection.ordered, query: slashMatch[2], hiddenOnDemandCount: selection.hiddenOnDemandCount }
-          : null
-      );
-      setRefMenu(null);
-      setMenuIndex(0);
+      openSlashMenu(slashMatch[2]);
       return;
     }
     setRefMenu(null);
@@ -245,9 +250,31 @@ export function useComposerSuggestions({
 
   function pickSlash(command: QuickCommand) {
     const expansion = resolveSlashSelection(command);
-    if (expansion) inputRef.current?.replaceCommand(expansion);
+    const input = inputRef.current;
+    if (expansion && input) {
+      if (!input.replaceCommand(expansion)) {
+        // 通过 `/` 按钮在已有斜杠命令草稿上打开菜单时，替换首段斜杠命令并保留 @mention 节点
+        const root = input.root;
+        if (root?.querySelector('[data-chip="mention"]')) {
+          const first = root.firstChild;
+          if (first && first.nodeType === 3) {
+            const value = first.nodeValue || '';
+            const rest = stripSlashCommandPrefix(value).trimStart();
+            first.nodeValue = rest ? `${expansion.trimEnd()} ${rest}` : expansion;
+          } else {
+            root.insertBefore(root.ownerDocument.createTextNode(expansion), first);
+          }
+          input.notifyChange();
+        } else {
+          const rest = stripSlashCommandPrefix(input.getText()).trimStart();
+          input.replaceText(rest ? `${expansion.trimEnd()} ${rest}` : expansion);
+        }
+        input.focusEnd();
+      } else {
+        input.focus();
+      }
+    }
     setSlashMenu(null);
-    inputRef.current?.focus();
   }
 
   function clearSuggestions() {
@@ -293,11 +320,13 @@ export function useComposerSuggestions({
 
   return {
     open,
+    slashOpen: Boolean(slashMenu),
     refMenu,
     items,
     hiddenOnDemandCount: slashMenu?.hiddenOnDemandCount ?? 0,
     menuIndex,
     setMenuIndex,
+    openSlashMenu,
     onInput,
     clearSuggestions,
     handleKeyDown,
@@ -350,7 +379,7 @@ export function ComposerSuggestions({
 
   if (refMenu && !refMenu.items.length) {
     return (
-      <div className="composer-suggestions composer-flyout" ref={menuRef}>
+      <div className="composer-suggestions composer-flyout" onMouseDown={(event) => event.preventDefault()}>
         <div className="ref-empty" role="status">{referenceEmptyText(refMenu)}</div>
       </div>
     );
@@ -358,8 +387,8 @@ export function ComposerSuggestions({
 
   if (refMenu) {
     return (
-      <div className="composer-suggestions composer-flyout" ref={menuRef}>
-        <div id="composer-suggestions" role="listbox" aria-label="文件引用">
+      <div className="composer-suggestions composer-flyout" onMouseDown={(event) => event.preventDefault()}>
+        <div id="composer-suggestions" role="listbox" aria-label="文件引用" ref={menuRef}>
           {items.map((item, index) => (
             <ActionButton
               key={typeof item === 'string' ? item : item.name}
@@ -389,8 +418,11 @@ export function ComposerSuggestions({
   const foldedOnDemandCount = hiddenOnDemandCount ?? slashHiddenCounts.get(items) ?? 0;
 
   return (
-    <div className="composer-suggestions composer-flyout is-slash-menu" ref={menuRef}>
-      <div id="composer-suggestions" role="listbox" aria-label="快捷指令">
+    <div
+      className="composer-suggestions composer-flyout is-slash-menu"
+      onMouseDown={(event) => event.preventDefault()}
+    >
+      <div id="composer-suggestions" role="listbox" aria-label="快捷指令" ref={menuRef}>
         {groups.map((group) => {
           const groupLabelId = `composer-suggestions-group-${group.meta.key}`;
           return (
@@ -420,10 +452,7 @@ export function ComposerSuggestions({
                     <span className="composer-slash-option">
                       <span className="composer-slash-head">
                         <span className="composer-slash-cmd">{commandDisplayName(command)}</span>
-                        <span
-                          className={`composer-slash-tag is-${group.meta.key}${onDemand ? ' is-ondemand' : ''}`}
-                          style={onDemand ? { color: 'var(--ink-secondary)', borderColor: 'var(--border-subtle)' } : undefined}
-                        >
+                        <span className={`composer-slash-tag is-${group.meta.key}${onDemand ? ' is-ondemand' : ''}`}>
                           {onDemand ? '按需' : group.meta.badge}
                         </span>
                         {command.argumentHint && (
@@ -446,21 +475,7 @@ export function ComposerSuggestions({
         })}
       </div>
       {foldedOnDemandCount > 0 && (
-        <div
-          className="composer-slash-footer"
-          role="note"
-          style={{
-            position: 'sticky',
-            bottom: 'calc(-1 * var(--space-1))',
-            margin: 'var(--space-1) calc(-1 * var(--space-1)) calc(-1 * var(--space-1))',
-            padding: 'var(--space-2) var(--space-3)',
-            borderTop: '1px solid var(--border-subtle)',
-            background: 'var(--surface-popover)',
-            color: 'var(--ink-tertiary)',
-            fontSize: 'var(--text-xs)',
-            lineHeight: 1.45
-          }}
-        >
+        <div className="composer-slash-footer" role="note">
           内置技能库另有 {foldedOnDemandCount} 个按需技能未预加载 · 继续输入关键词即可检索（如 /craft、/perf、/mentor）
         </div>
       )}

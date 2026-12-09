@@ -24,18 +24,41 @@ const SLASH_SHORTCUTS = [
   { command: '/browser', label: '浏览器任务', title: '启用浏览器完成网页验收或操作' }
 ] as const;
 
-function applySlashShortcut(command: string) {
+/** 在保留已有 @mention DOM 节点的前提下，替换或前置输入框首段的斜杠命令前缀。 */
+export function applyLeadingSlashToFlow(flow: HTMLElement, command: string): boolean {
+  if (!flow.querySelector('[data-chip="mention"]')) return false;
+  const doc = flow.ownerDocument || document;
+  const first = flow.firstChild;
+  if (first && first.nodeType === 3) {
+    const value = first.nodeValue || '';
+    const rest = resolveActiveSlashMode(value)
+      ? stripSlashCommandPrefix(value).trimStart()
+      : value.trimStart();
+    first.nodeValue = rest ? `${command} ${rest}` : `${command} `;
+  } else {
+    flow.insertBefore(doc.createTextNode(`${command} `), first);
+  }
+  if (typeof Event === 'function' && typeof flow.dispatchEvent === 'function') {
+    flow.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+  return true;
+}
+
+export function applySlashShortcut(command: string) {
   const state = useStore.getState();
   if (!state.sessionId && !state.draftSession) state.startNewSession();
   const composer = state.composerApi;
-  const raw = composer?.getText() || '';
-  const body = resolveActiveSlashMode(raw) ? stripSlashCommandPrefix(raw).trimStart() : raw.trimStart();
-  const nextText = body ? `${command} ${body}` : `${command} `;
-  if (composer?.replaceText) composer.replaceText(nextText);
-  else if (composer?.setText) composer.setText(nextText);
-  else writeDraft(DRAFT_STORAGE, state.sessionId, nextText);
-  composer?.focus();
   const flow = typeof document !== 'undefined' ? document.getElementById('input-flow') : null;
+  const preservedMentions = Boolean(flow && applyLeadingSlashToFlow(flow, command));
+  if (!preservedMentions) {
+    const raw = composer?.getText() || '';
+    const body = resolveActiveSlashMode(raw) ? stripSlashCommandPrefix(raw).trimStart() : raw.trimStart();
+    const nextText = body ? `${command} ${body}` : `${command} `;
+    if (composer?.replaceText) composer.replaceText(nextText);
+    else if (composer?.setText) composer.setText(nextText);
+    else writeDraft(DRAFT_STORAGE, state.sessionId, nextText);
+  }
+  composer?.focus();
   if (flow && typeof window !== 'undefined' && typeof window.getSelection === 'function') {
     const range = document.createRange();
     range.selectNodeContents(flow);

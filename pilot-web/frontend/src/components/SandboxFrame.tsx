@@ -9,7 +9,7 @@ import {
   type SandboxMode,
   type SandboxMountHandle
 } from '../lib/content/sandbox-widget.js';
-import { resolveTheme } from '../lib/theme.js';
+import { resolveTheme, subscribeSystemTheme, systemPrefersDark } from '../lib/theme.js';
 import { saveTextFile } from '../lib/transcript.js';
 import { ActionButton } from './ui/ActionButton.js';
 
@@ -61,7 +61,8 @@ export function resolveSandboxDownloadMeta(options: {
     const htmlName = sandboxDownloadFileName(options.title);
     resolvedName = isSvg ? htmlName.replace(/\.html?$/i, '.svg') : htmlName;
   } else if (isSvg && !/\.svg$/i.test(resolvedName)) {
-    resolvedName = `${resolvedName}.svg`;
+    const stem = resolvedName.replace(/\.html?$/i, '');
+    resolvedName = `${stem || 'diagram'}.svg`;
   } else if (!isSvg && !/\.(?:html?|xhtml)$/i.test(resolvedName)) {
     resolvedName = `${resolvedName}.html`;
   }
@@ -127,7 +128,15 @@ export function SandboxFrame({
 }: SandboxFrameProps) {
   const themeMode = useStore((state) => state.ui.themeMode);
   const accent = useStore((state) => state.ui.accent);
-  const resolvedTheme = resolveTheme(themeMode);
+  const [systemDark, setSystemDark] = useState(() => systemPrefersDark());
+
+  useEffect(() => {
+    if (themeMode !== 'system') return;
+    setSystemDark(systemPrefersDark());
+    return subscribeSystemTheme(() => setSystemDark(systemPrefersDark()));
+  }, [themeMode]);
+
+  const resolvedTheme = resolveTheme(themeMode, systemDark);
 
   const [view, setView] = useState<'preview' | 'source'>(initialView);
   const [copied, setCopied] = useState(false);

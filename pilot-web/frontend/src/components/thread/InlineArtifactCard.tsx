@@ -388,13 +388,35 @@ function useSessionWorkProducts(sessionId: string | null | undefined, cacheRevis
   return products;
 }
 
-async function loadArtifactSource(item: TurnArtifactItem): Promise<
-  { source: string; mimeType: string } | { error: string }
-> {
+export function computeArtifactSourceFingerprint(options: {
+  path?: string;
+  productId?: string;
+  bytes?: number;
+  filesRevision?: number;
+  changesRequest?: number;
+  changeToken?: string;
+  previewSha?: string;
+}): string {
+  return [
+    options.path || '',
+    options.productId || '',
+    options.bytes ?? '',
+    options.filesRevision ?? 0,
+    options.changesRequest ?? 0,
+    options.changeToken || '',
+    options.previewSha || ''
+  ].join(':');
+}
+
+async function loadArtifactSource(
+  item: TurnArtifactItem,
+  options: { bypassPreviewCache?: boolean } = {}
+): Promise<{ source: string; mimeType: string } | { error: string }> {
   const state = useStore.getState();
   const cachedPreview = state._previewData;
   if (
-    item.path
+    !options.bypassPreviewCache
+    && item.path
     && cachedPreview
     && samePath(state.ui.previewPath, item.path)
     && !cachedPreview.binary
@@ -445,6 +467,18 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
     && s.ui.inspectorTab === 'preview'
     && samePath(s.ui.previewPath, item.path)
   ));
+  const filesRevision = useStore((s) => s.ui.filesRevision || 0);
+  const changesRequest = useStore((s) => s._changesRequest || 0);
+  const changeToken = useStore((s) => {
+    if (!item.path) return '';
+    const match = s.changeReport?.files?.find((file) => samePath(file?.path, item.path));
+    return match ? `${match.status || ''}:${match.added ?? ''}:${match.removed ?? ''}` : '';
+  });
+  const previewSha = useStore((s) => (
+    item.path && s._previewData && samePath(s.ui.previewPath, item.path)
+      ? `${s._previewData.sha256 || ''}:${s._previewData.size ?? ''}`
+      : ''
+  ));
   const [openingFullscreen, setOpeningFullscreen] = useState(false);
   const [inlineOpen, setInlineOpen] = useState(false);
   const [inlineSource, setInlineSource] = useState('');
@@ -469,14 +503,22 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
   const fixedMeta = bytesText ? `· ${item.kindLabel} · ${bytesText}` : `· ${item.kindLabel}`;
   const displayPath = item.path || item.filename;
   const interactiveAllowed = Boolean((item.path || item.productId) && canFullscreenArtifact(item));
-  const sourceFingerprint = `${item.path || ''}:${item.productId || ''}:${item.bytes ?? ''}`;
+  const sourceFingerprint = computeArtifactSourceFingerprint({
+    path: item.path,
+    productId: item.productId,
+    bytes: item.bytes,
+    filesRevision,
+    changesRequest,
+    changeToken,
+    previewSha
+  });
 
-  const fetchInlineSource = useCallback(async () => {
+  const fetchInlineSource = useCallback(async (bypassPreviewCache = false) => {
     const seq = ++loadSeqRef.current;
     setInlineLoading(true);
     setInlineError('');
     try {
-      const loaded = await loadArtifactSource(item);
+      const loaded = await loadArtifactSource(item, { bypassPreviewCache });
       if (!aliveRef.current || seq !== loadSeqRef.current) return;
       if ('error' in loaded) {
         setInlineError(loaded.error);
@@ -495,11 +537,11 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
     }
   }, [item, sourceFingerprint]);
 
-  // 路径或字节数更新时：若内联画布正展开则自动刷新，未展开则失效缓存以便下次拉取最新源码。
+  // 路径、字节数或工作区变更版本更新时：若内联画布正展开则绕过旧预览缓存自动刷新，未展开则失效缓存以便下次拉取最新源码。
   useEffect(() => {
     if (!loadedKeyRef.current || loadedKeyRef.current === sourceFingerprint) return;
     if (inlineOpen && !item.running) {
-      void fetchInlineSource();
+      void fetchInlineSource(true);
     } else if (!inlineOpen) {
       loadedKeyRef.current = '';
       setInlineSource('');
@@ -524,7 +566,7 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
     }
     setInlineOpen(true);
     if (!inlineSource || inlineError || loadedKeyRef.current !== sourceFingerprint) {
-      void fetchInlineSource();
+      void fetchInlineSource(Boolean(loadedKeyRef.current));
     }
   };
 
@@ -544,8 +586,9 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
     }
     setOpeningFullscreen(true);
     try {
-      const loaded = await loadArtifactSource(item);
+      const loaded = await loadArtifactSource(item, { bypassPreviewCache: Boolean(loadedKeyRef.current) });
       if ('error' in loaded) {
+        useStore.getState().showNotice(`${loaded.error}，已切换至右侧预览面板`);
         openInPreview();
         return;
       }
@@ -562,7 +605,9 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
           centerSvg: isSvgArtifactPath(item.path || item.filename, loaded.mimeType)
         }
       });
-    } catch {
+    } catch (err) {
+      const reason = errorInfo(err).message || '读取画布源码失败';
+      useStore.getState().showNotice(`无法全屏打开（${reason}），已切换至右侧预览面板`);
       openInPreview();
     } finally {
       if (aliveRef.current) setOpeningFullscreen(false);
@@ -633,7 +678,7 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
             <div className="inline-artifact-error" role="alert">
               <span className="inline-artifact-error-text">{inlineError}</span>
               <div className="inline-artifact-error-actions">
-                <ActionButton size="xs" variant="ghost" label="重试" onClick={() => { void fetchInlineSource(); }} />
+                <ActionButton size="xs" variant="ghost" label="重试" onClick={() => { void fetchInlineSource(true); }} />
                 <ActionButton size="xs" variant="secondary" label="在右侧打开" onClick={openInPreview} />
               </div>
             </div>

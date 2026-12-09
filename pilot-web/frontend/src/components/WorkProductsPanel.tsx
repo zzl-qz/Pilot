@@ -1,4 +1,5 @@
 import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
+import type { UniversalFileResponse } from '../types/api.js';
 import type * as S from '../types/server.js';
 import { errorInfo } from '../lib/errors.js';
 import { supportsAnchoredLayers } from '../lib/theme.js';
@@ -52,6 +53,27 @@ function sourceHref(value: string) {
   } catch {
     return null;
   }
+}
+
+/** 无工作区落盘路径的成果按虚拟预览文件注入，置空 sha256 并显式标记 virtual，避免 PreviewPanel 触发磁盘接口 404。 */
+export function buildVirtualProductPreviewData(
+  product: Pick<S.WorkProductServiceProduct, 'filename' | 'bytes'>,
+  preview: Pick<S.WorkProductServicePreview, 'text' | 'truncated' | 'format'>
+): UniversalFileResponse & { virtual: true } {
+  const isHtml = Boolean(preview.format === 'html' || /\.(html?|xhtml)$/i.test(product.filename));
+  const isSvg = Boolean(preview.format === 'svg' || /\.svg$/i.test(product.filename));
+  return {
+    path: product.filename,
+    size: product.bytes || preview.text.length,
+    binary: false,
+    truncated: Boolean(preview.truncated),
+    content: preview.text,
+    kind: 'text',
+    mimeType: isSvg ? 'image/svg+xml' : isHtml ? 'text/html' : 'text/markdown',
+    structured: null,
+    sha256: '',
+    virtual: true
+  };
 }
 
 export default function WorkProductsPanel() {
@@ -320,8 +342,9 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
   const canOpenPreviewCanvas = Boolean(product.sourcePath || ((isHtmlProduct || isSvgProduct || isMarkdownProduct) && preview?.text));
 
   const openInPreviewCanvas = () => {
-    if (product.sourcePath) {
-      void useStore.getState().openPreview(product.sourcePath);
+    const sourcePath = String(product.sourcePath || '').trim();
+    if (sourcePath) {
+      void useStore.getState().openPreview(sourcePath);
       return;
     }
     if (!preview?.text) return;
@@ -334,17 +357,7 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
       draftState.ui.inspectorTab = 'preview';
       draftState.ui.inspectorOpen = true;
       draftState.ui.reviewExpanded = false;
-      draftState._previewData = {
-        path: product.filename,
-        size: product.bytes || preview.text.length,
-        binary: false,
-        truncated: Boolean(preview.truncated),
-        content: preview.text,
-        kind: 'text',
-        mimeType: isSvgProduct ? 'image/svg+xml' : isHtmlProduct ? 'text/html' : 'text/markdown',
-        structured: null,
-        sha256: product.sha256 || ''
-      };
+      draftState._previewData = buildVirtualProductPreviewData(product, preview);
     });
   };
 

@@ -4,6 +4,7 @@ import { useStore } from '../store.js';
 import { Icon } from './Icon.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { isCommandActive } from '../lib/command-tasks.js';
+import { countChangeFiles } from '../lib/changes.js';
 import { supportsAnchoredLayers } from '../lib/theme.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { IconActionButton } from './ui/IconActionButton.js';
@@ -257,10 +258,7 @@ function RailIcon({ id }: { id: string }) {
 }
 
 function ChangeBadge() {
-  const report = useStore((state) => state.changeReport);
-  // 未跟踪文件动辄几百个，页签上只显示真正的改动数，否则和面板里的「N 个文件」对不上
-  const files = Array.isArray(report?.files) ? report.files : [];
-  const count = files.filter((file) => file.status !== '??').length;
+  const count = useStore((state) => countChangeFiles(state.changeReport).display);
   return count ? <span className="tab-count">{count > 99 ? '99+' : count}</span> : null;
 }
 

@@ -777,11 +777,41 @@ html[data-theme] .composer-wrap.conversation-composer .composer-permission-optio
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions {
+  display: flex;
+  flex-direction: column;
   width: min(460px, 100%);
   max-width: 100%;
   box-sizing: border-box;
   padding: var(--space-1);
+  overflow: hidden;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions.is-slash-menu {
+  padding: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions > #composer-suggestions {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   overflow-x: hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions.is-slash-menu > #composer-suggestions {
+  padding: var(--space-1);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-slash-footer {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-popover);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions-group + .composer-suggestions-group {
@@ -877,6 +907,11 @@ html[data-theme] .composer-wrap.conversation-composer .composer-slash-tag.is-ski
   border-color: var(--border-default);
   background: var(--surface-subtle);
   color: var(--status-violet-ink);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-slash-tag.is-skill.is-ondemand {
+  border-color: var(--border-subtle);
+  color: var(--ink-secondary);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-slash-args {

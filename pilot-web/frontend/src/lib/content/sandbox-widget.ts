@@ -373,13 +373,19 @@ export function buildSandboxDocument(source: string, options: SandboxBuildOption
     .replace(META_HTTP_EQUIV_RE, '')
     .replace(BASE_TAG_RE, '');
 
+  const svgCss = options.centerSvg
+    ? (mode === 'fill'
+      ? `body{display:flex;align-items:center;justify-content:center;}body>svg{max-width:100%;max-height:100%;height:auto;display:block;}body>svg[viewBox]:not([width]):not([height]){width:100%;height:100%;}`
+      : `body{display:flex;align-items:center;justify-content:center;}body>svg{max-width:100%;height:auto;display:block;}body>svg[viewBox]:not([width]):not([height]){width:100%;max-width:100%;height:auto;}`)
+    : '';
   const baseCss = `@layer pilot-base{`
     + `:root{color-scheme:${theme};${tokenCssLines(tokens)}}`
-    + `html{${mode === 'fill' ? 'height:100%;' : 'height:auto;'}max-width:100%;}`
+    + (mode === 'fill' ? `html,body{height:100%;}` : `html{height:auto;}`)
+    + `html{max-width:100%;}`
     + `body{margin:0;padding:${mode === 'fill' ? '16px 18px' : '14px 16px'};${mode === 'fill' ? 'min-height:100%;' : 'height:auto;min-height:0;'}max-width:100%;box-sizing:border-box;background:var(--pilot-bg);color:var(--pilot-ink);font:14px/1.55 var(--pilot-sans);-webkit-font-smoothing:antialiased;}`
     + `*,*::before,*::after{box-sizing:border-box;}`
     + `button,input,select,textarea{font:inherit;color:inherit;}`
-    + (options.centerSvg ? `body{display:flex;align-items:center;justify-content:center;}body>svg{max-width:100%;max-height:100%;height:auto;display:block;}` : '')
+    + svgCss
     + `}`;
 
   const headInject = `<meta charset="utf-8">`

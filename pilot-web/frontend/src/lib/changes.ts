@@ -8,6 +8,41 @@ import type { ChangeFile, ChangeReport } from '../types/core.js';
 
 import { normalizePath } from './diff.js';
 
+export interface ChangeFileCounts {
+  tracked: number;
+  untracked: number;
+  total: number;
+  /** 主徽标统一口径：有已跟踪改动时取 tracked，仅剩未跟踪文件时取 untracked。 */
+  display: number;
+}
+
+/**
+ * 统一统计变更文件数量：顶栏「审阅 N」、检查器「变更 N」、面板标题、底栏摘要与 store 共用同一口径。
+ */
+export function countChangeFiles(
+  report: Pick<ChangeReport, 'files'> | readonly (ChangeFile | null | undefined)[] | null | undefined
+): ChangeFileCounts {
+  const raw = Array.isArray(report)
+    ? report
+    : (report && 'files' in report ? report.files : null);
+  if (!Array.isArray(raw) || raw.length === 0) {
+    return { tracked: 0, untracked: 0, total: 0, display: 0 };
+  }
+  let tracked = 0;
+  let untracked = 0;
+  for (const file of raw) {
+    if (!file) continue;
+    if (file.status === '??') untracked += 1;
+    else tracked += 1;
+  }
+  return {
+    tracked,
+    untracked,
+    total: tracked + untracked,
+    display: tracked > 0 ? tracked : untracked
+  };
+}
+
 /**
  * 合计增删行。
  *

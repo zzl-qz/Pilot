@@ -59,6 +59,7 @@ export interface ComposerToolbarProps {
   sessionEpoch: number;
   workspace: string;
   executionMode: 'act' | 'plan';
+  slashOpen?: boolean;
   submitting: boolean;
   pendingFiles: number;
   voiceBusy: boolean;
@@ -83,6 +84,7 @@ export function ComposerToolbar({
   sessionEpoch,
   workspace,
   executionMode,
+  slashOpen = false,
   submitting,
   pendingFiles,
   voiceBusy,
@@ -248,7 +250,10 @@ export function ComposerToolbar({
             variant="ghost"
             size="sm"
             label="快捷指令与技能"
+            aria-expanded={slashOpen}
+            aria-controls={slashOpen ? 'composer-suggestions' : undefined}
             disabled={submitting}
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               setToolbarPanel(null);
               onTriggerSlash();

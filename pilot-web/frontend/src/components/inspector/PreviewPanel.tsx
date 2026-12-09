@@ -1,5 +1,6 @@
 import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import type { UniversalFileResponse } from '../../types/api.js';
 import { ApiError, api } from '../../api.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
 import { writeClipboard } from '../../lib/clipboard.js';
@@ -29,6 +30,20 @@ import {
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import './inspector.css';
+
+type PreviewDataWithVirtual = UniversalFileResponse & { virtual?: boolean };
+
+/** 识别未落盘的虚拟预览数据（显式 virtual 标记或空 sha256），禁用依赖磁盘路径的编辑/刷新/本机打开与 raw 下载。 */
+export function isVirtualPreviewData(data: PreviewDataWithVirtual | null | undefined): boolean {
+  return Boolean(data && (data.virtual === true || data.sha256 === ''));
+}
+
+/** 虚拟文件客户端下载时按实际类型给出准确 MIME，避免 Markdown 误按 text/html 下载。 */
+export function resolveVirtualDownloadMime(options: { isSvg: boolean; isMarkdown: boolean }): string {
+  if (options.isSvg) return 'image/svg+xml;charset=utf-8';
+  if (options.isMarkdown) return 'text/markdown;charset=utf-8';
+  return 'text/html;charset=utf-8';
+}
 
 export function PreviewPanel() {
   const inspectorOpen = useStore((s) => s.ui.inspectorOpen);
@@ -72,7 +87,7 @@ export function PreviewPanel() {
   const isSvg = Boolean(activePath && (/\.svg$/i.test(activePath) || mimeLower === 'image/svg+xml'));
   const isHtml = Boolean(activePath && (/\.html?$|\.xhtml$/i.test(activePath) || mimeLower === 'text/html'));
   const isSandboxable = Boolean((isHtml || isSvg) && kind === 'text' && !data?.binary && data?.content);
-  const isMarkdown = kind === 'text' && /\.(md|markdown|mdx)$/i.test(activePath || '');
+  const isMarkdown = kind === 'text' && (/\.(md|markdown|mdx)$/i.test(activePath || '') || mimeLower === 'text/markdown');
   const isTabular = kind === 'text' && /\.(csv|tsv)$/i.test(activePath || '');
   const hasPreviewSourceSwitch = Boolean((isSandboxable || isMarkdown) && data?.content);
   const codeLang = useMemo(
@@ -80,8 +95,8 @@ export function PreviewPanel() {
     [kind, isMarkdown, isTabular, activePath]
   );
   const content = data?.content || '';
-  const canEdit = Boolean(data && kind === 'text' && !data.binary && !data.truncated && activePath && (sessionId || workspace));
-  const virtualFile = Boolean(data && data.sha256 === '');
+  const virtualFile = isVirtualPreviewData(data as PreviewDataWithVirtual | null | undefined);
+  const canEdit = Boolean(data && !virtualFile && kind === 'text' && !data.binary && !data.truncated && activePath && (sessionId || workspace));
   const dirty = editing && draft !== content;
   const lines = useMemo(() => (content ? content.split(/\r\n|\r|\n/) : []), [content]);
   const highlightLang = lines.length <= 2500 ? codeLang : null;
@@ -349,8 +364,8 @@ export function PreviewPanel() {
   const triggerDownload = () => {
     if (!activePath) return;
     if (virtualFile || !rawUrl) {
-      const name = activePath.split(/[\\/]/).pop() || 'preview.html';
-      const fallbackMime = isSvg ? 'image/svg+xml;charset=utf-8' : 'text/html;charset=utf-8';
+      const name = activePath.split(/[\\/]/).pop() || (isSvg ? 'preview.svg' : isMarkdown ? 'preview.md' : 'preview.html');
+      const fallbackMime = resolveVirtualDownloadMime({ isSvg, isMarkdown });
       if (!saveTextFile(content, name, document, fallbackMime)) {
         useStore.getState().showNotice('当前环境不支持直接下载，请点击复制源码');
       }
@@ -372,7 +387,7 @@ export function PreviewPanel() {
       sandboxModal: {
         source: content,
         title: activePath || '交互预览',
-        fileName: activePath || 'preview.html',
+        fileName: activePath || (isSvg ? 'preview.svg' : 'preview.html'),
         centerSvg: isSvg
       }
     });
@@ -566,10 +581,11 @@ export function PreviewPanel() {
             <SandboxFrame
               source={content}
               title={activePath || '交互画布'}
-              fileName={activePath || sandboxDownloadFileName(activePath)}
+              fileName={activePath || (isSvg ? 'canvas.svg' : sandboxDownloadFileName(activePath))}
               mode="fill"
               showToolbar={false}
               centerSvg={isSvg}
+              onShowSource={() => setViewMode('source')}
             />
           </div>
         </div>

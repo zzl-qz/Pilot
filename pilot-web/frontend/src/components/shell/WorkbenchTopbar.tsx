@@ -1,5 +1,6 @@
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { useStore } from '../../store.js';
+import { countChangeFiles } from '../../lib/changes.js';
 import { shortcut } from '../../lib/interaction.js';
 import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
@@ -34,11 +35,19 @@ export function WorkbenchTopbar({
   const refreshing = useStore((state) => state.ui.refreshing);
   const syncError = useStore((state) => state.ui.syncError);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
-  const changeCount = useStore((state) => state.changeReport?.files?.length || 0);
+  const trackedCount = useStore((state) => countChangeFiles(state.changeReport).tracked);
+  const untrackedCount = useStore((state) => countChangeFiles(state.changeReport).untracked);
+  const changeCount = trackedCount > 0 ? trackedCount : untrackedCount;
 
   const workspaceShort = workspace ? workspace.split(/[\\/]/).filter(Boolean).pop() || workspace : '选择工作区';
+  const badgeAriaLabel = trackedCount > 0
+    ? `${trackedCount} 个文件改动${untrackedCount > 0 ? `，另有 ${untrackedCount} 个未跟踪` : ''}`
+    : `${untrackedCount} 个未跟踪文件`;
+  const reviewTooltip = changeCount > 0
+    ? `审阅面板 · ${badgeAriaLabel} (${shortcut('J')})`
+    : `审阅面板 (${shortcut('J')})`;
   const reviewBadge = changeCount > 0 ? (
-    <span className="review-count-badge tabular-nums" aria-label={`${changeCount} 个文件改动`}>
+    <span className="review-count-badge tabular-nums" aria-label={badgeAriaLabel}>
       {changeCount > 99 ? '99+' : changeCount}
     </span>
   ) : null;
@@ -134,7 +143,7 @@ export function WorkbenchTopbar({
           endContent={!narrowViewport ? reviewBadge : undefined}
           isIconOnly={narrowViewport}
           aria-pressed={inspectorOpen}
-          tooltip={changeCount > 0 ? `审阅面板 · ${changeCount} 个文件改动 (${shortcut('J')})` : `审阅面板 (${shortcut('J')})`}
+          tooltip={reviewTooltip}
           onClick={() => useStore.getState().setUi((ui) => {
             if (!ui.inspectorOpen && changeCount > 0) return { inspectorOpen: true, inspectorTab: 'changes' };
             return { inspectorOpen: !ui.inspectorOpen };

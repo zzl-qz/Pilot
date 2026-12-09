@@ -97,7 +97,8 @@ async function run(page, name, url) {
   assert.deepEqual(officeCalls,[{version:1}]);
   assert.equal(await fileWorkbench.getByRole('list',{name:'工作区文件'}).isVisible(),true);
   assert.match(await fileWorkbench.locator('.fw-file.is-active').innerText(),/部署记录\.pdf/);
-  await page.getByRole('tab',{name:'成果',exact:true}).click();
+  await page.getByRole('button',{name:'返回成果',exact:true}).click();
+  await page.getByRole('tab',{name:'成果',exact:true}).waitFor();
   await page.getByRole('button',{name:/技术选型调研报告/}).click();
   await page.getByRole('heading',{name:'调研结论',exact:true}).waitFor();
   assert.equal(await page.evaluate(()=>document.activeElement?.textContent),'技术选型调研报告');

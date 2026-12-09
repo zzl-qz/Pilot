@@ -1,10 +1,10 @@
 import type { ChangeFile, DiffFile } from '../../types/core.js';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../store.js';
 import { api } from '../../api.js';
 import { ReviewActions } from '../ReviewActions.jsx';
 import { hasDiffTruncation, normalizePath, parseDiff } from '../../lib/diff.js';
-import { sortChangeFiles, sumChangeLines } from '../../lib/changes.js';
+import { countChangeFiles, sortChangeFiles, sumChangeLines } from '../../lib/changes.js';
 import { safeLocalStorage } from '../../lib/safe-storage.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
@@ -43,7 +43,10 @@ export function ChangesPanel() {
   const runError = currentReview?.error;
   const report = scoped ? runReport ?? null : workspaceReport;
   const loading = scoped ? Boolean(runId && !runActive && !currentReview) : state === 'loading';
-  const [showUntracked, setShowUntracked] = useState(false);
+  const [showUntracked, setShowUntracked] = useState(() => {
+    const initial = countChangeFiles(report);
+    return initial.tracked === 0 && initial.untracked > 0;
+  });
   /** 单文件撤销的行内确认。 */
   const [confirm, setConfirm] = useState<{ type: 'one'; path: string } | null>(null);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
@@ -90,10 +93,11 @@ export function ChangesPanel() {
    * 未跟踪文件（git status 的 ??）单列，不混入总计。
    */
   const files = useMemo(() => sortChangeFiles<ChangeFile>(Array.isArray(report?.files) ? report.files : []), [report]);
+  const counts = useMemo(() => countChangeFiles(files), [files]);
   const tracked = useMemo(() => files.filter((file) => file.status !== '??'), [files]);
   const untracked = useMemo(() => files.filter((file) => file.status === '??'), [files]);
   const totals = useMemo(() => sumChangeLines(tracked), [tracked]);
-  const empty = !files.length;
+  const empty = counts.total === 0;
   const restoring = state === 'restoring';
   const canUndo = !scoped && isGit && !empty && state !== 'error';
 
@@ -107,7 +111,12 @@ export function ChangesPanel() {
     : '0 个文件';
 
   const trackedPaths = useMemo(() => tracked.map((file) => file.path), [tracked]);
+  const untrackedPaths = useMemo(() => untracked.map((file) => file.path), [untracked]);
   const allPaths = useMemo(() => files.map((file) => file.path), [files]);
+  const navPaths = useMemo(
+    () => (showUntracked || trackedPaths.length === 0 ? [...trackedPaths, ...untrackedPaths] : trackedPaths),
+    [showUntracked, trackedPaths, untrackedPaths]
+  );
   const selectedSet = useMemo(() => new Set(selectedPaths), [selectedPaths]);
   // 整份工作区 diff 最高 200KB：在面板层只解析一次并建路径索引，切换文件不再重复全量 parseDiff。
   const workspaceDiffIndex = useMemo(() => {
@@ -118,8 +127,9 @@ export function ChangesPanel() {
     for (const item of parsed) byPath.set(normalizePath(item.path), item);
     return { byPath, lastFile: parsed.at(-1), truncated: hasDiffTruncation(raw) };
   }, [scoped, report?.diff]);
-  const viewIndex = trackedPaths.indexOf(view || '');
+  const viewIndex = navPaths.indexOf(view || '');
   const canCommit = !scoped && isGit && !empty && state !== 'error';
+  const autoExpandedUntrackedRef = useRef<string | null>(showUntracked ? contextKey : null);
 
   // 同步待提交文件勾选集合：首次自动全选已跟踪改动，文件列表刷新时自动剔除已消失的文件
   useEffect(() => {
@@ -145,7 +155,21 @@ export function ChangesPanel() {
     setConfirm(null);
     setSelectionTouched(false);
     setDismissedContext(null);
+    setShowUntracked(false);
+    autoExpandedUntrackedRef.current = null;
   }, [sessionId]);
+
+  // 仅剩未跟踪文件时自动展开列表，避免自动选中的文件被藏在折叠抽屉里
+  useEffect(() => {
+    if (counts.tracked === 0 && counts.untracked > 0) {
+      if (autoExpandedUntrackedRef.current !== contextKey) {
+        autoExpandedUntrackedRef.current = contextKey;
+        setShowUntracked(true);
+      }
+    } else if (autoExpandedUntrackedRef.current === contextKey) {
+      autoExpandedUntrackedRef.current = null;
+    }
+  }, [counts.tracked, counts.untracked, contextKey]);
 
   useEffect(() => {
     if (!scoped || !runId || runActive) return;
@@ -192,7 +216,7 @@ export function ChangesPanel() {
   }, [contextKey]);
 
   const handleCancelUndo = useCallback(() => setConfirm(null), []);
-  useChangesKeyboard(view, viewIndex, trackedPaths, Boolean(confirm), handleCancelUndo, handleCloseView);
+  useChangesKeyboard(view, viewIndex, navPaths, Boolean(confirm), handleCancelUndo, handleCloseView);
 
   const handleUndoFile = useCallback(async (path: string, isUntracked: boolean) => {
     if (isUntracked) {
@@ -236,7 +260,8 @@ export function ChangesPanel() {
   const handleAskUndo = useCallback((path: string) => setConfirm({ type: 'one', path }), []);
   const toggleUntracked = useCallback(() => setShowUntracked((open) => !open), []);
 
-  const reviewedCount = useMemo(() => files.filter((file) => reviewedPaths.has(file.path)).length, [files, reviewedPaths]);
+  const primaryFiles = counts.tracked > 0 ? tracked : untracked;
+  const reviewedCount = useMemo(() => primaryFiles.filter((file) => reviewedPaths.has(file.path)).length, [primaryFiles, reviewedPaths]);
   const activeChange = useMemo(() => (view ? files.find((file) => file.path === view) : undefined), [files, view]);
 
   // 还没开始任务时没有会话，也就没有工作区可读；给一句明确的话，别显示「没有改动」
@@ -280,10 +305,17 @@ export function ChangesPanel() {
             </span>
           ) : (
             <span id="changes-totals" className="changes-totals">
-              <StatusPill size="sm" mono className="changes-count">{files.length} 个文件</StatusPill>
+              <StatusPill size="sm" mono className="changes-count">
+                {counts.tracked > 0 ? `${counts.display} 个文件` : `未跟踪 ${counts.display}`}
+              </StatusPill>
+              {counts.tracked > 0 && counts.untracked > 0 && (
+                <StatusPill size="sm" mono className="changes-untracked-count" title="未纳入 Git 版本管理的新增文件，可展开下方列表查看">
+                  未跟踪 {counts.untracked}
+                </StatusPill>
+              )}
               {reviewedCount > 0 && (
                 <StatusPill size="sm" mono tone="ok" className="changes-reviewed-progress" title="当前会话已标记审阅的改动文件">
-                  已审阅 {reviewedCount}/{files.length}
+                  已审阅 {reviewedCount}/{counts.display}
                 </StatusPill>
               )}
               {tracked.length > 0 && (totals.known ? (
@@ -365,9 +397,9 @@ export function ChangesPanel() {
             key={`${sessionId}:${scope}:${runId}:${view}`}
             report={report} scoped={scoped} path={view} change={activeChange}
             preParsedFile={preParsed} preParsedTruncated={preParsedTruncated}
-            prevPath={viewIndex > 0 ? trackedPaths[viewIndex - 1] : null}
-            nextPath={viewIndex >= 0 && viewIndex < trackedPaths.length - 1 ? trackedPaths[viewIndex + 1] : null}
-            index={viewIndex >= 0 ? viewIndex + 1 : 0} total={trackedPaths.length}
+            prevPath={viewIndex > 0 ? navPaths[viewIndex - 1] : null}
+            nextPath={viewIndex >= 0 && viewIndex < navPaths.length - 1 ? navPaths[viewIndex + 1] : null}
+            index={viewIndex >= 0 ? viewIndex + 1 : 0} total={navPaths.length}
             diffMode={diffMode} reviewed={reviewedPaths.has(view)} onToggleReviewed={toggleReviewed}
             canUndo={canUndo} busy={restoring || gitBusy} onUndo={handleUndoFile} onClose={handleCloseView}
           />

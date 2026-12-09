@@ -137,7 +137,8 @@ export async function checkReview(page, name, temp) {
   const dialog = page.getByRole('dialog', { name: '创建并切换分支', exact: true });
   const openBranch = async () => { await more.click(); await menu.getByRole('menuitem', { name: '创建并切换分支…' }).click(); };
   const openUndo = async () => { await more.click(); await menu.getByRole('menuitem', { name: '撤销全部改动…' }).click(); };
-  assert.match(await page.locator('#changes-totals').innerText(), /2 个文件/);
+  assert.match(await page.locator('#changes-totals').innerText(), /1 个文件/);
+  assert.match(await page.locator('#changes-totals').innerText(), /未跟踪 1/);
   assert.match(await page.locator('#changes-totals').innerText(), /\+215/);
   await checkDiffTruncation(page);
   assert.equal(await page.getByLabel('新 Git 分支名').count(), 0);

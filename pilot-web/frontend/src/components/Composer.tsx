@@ -2,6 +2,7 @@ import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import type { DraftAttachment } from '../types/input.js';
 import type { ThreadRow } from '../types/thread.js';
 import { useStore } from '../store.js';
+import { countChangeFiles } from '../lib/changes.js';
 import { resolveComposerAction } from '../lib/composer-state.js';
 import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode } from '../lib/commands.js';
 import { stepHistory } from '../lib/input-history.js';
@@ -58,7 +59,7 @@ function DeferredAgentDock() {
 }
 
 function DeferredChangesStrip() {
-  const active = useStore((state) => Boolean(!state.ui.inspectorOpen && state.changeReport?.files?.length));
+  const active = useStore((state) => Boolean(!state.ui.inspectorOpen && countChangeFiles(state.changeReport).display > 0));
   if (!active) return null;
   return <ErrorBoundary name="变更摘要"><Suspense fallback={null}><ComposerChangesStrip /></Suspense></ErrorBoundary>;
 }
@@ -72,9 +73,10 @@ function countSteeredRows(rows?: readonly ThreadRow[]): number {
   return count;
 }
 
-/** 计算点击 `/` 快捷入口时应追加到输入框末尾的前缀，避免重复插入 `//`。 */
+/** 计算点击 `/` 快捷入口时应追加到输入框末尾的前缀，避免重复插入 `//` 或在已有斜杠命令后重复追加 `/`。 */
 export function computeSlashInsertion(currentText: string): string {
   if (/(^|\s)\/$/.test(currentText)) return '';
+  if (/^\s*\/[a-zA-Z0-9_-]+(?:\s|$)/.test(currentText)) return '';
   if (!currentText || /\s$/.test(currentText)) return '/';
   return ' /';
 }
@@ -185,10 +187,20 @@ export function Composer() {
   function triggerSlashMenu() {
     const input = inputRef.current;
     if (!input) return;
+    if (suggestions.slashOpen) {
+      suggestions.clearSuggestions();
+      input.focus();
+      return;
+    }
     const insertion = computeSlashInsertion(input.getText());
     if (insertion) input.appendText(insertion);
     input.focusEnd();
-    suggestions.onInput({ nativeEvent: { isComposing: false } } as unknown as React.FormEvent<HTMLDivElement>);
+    const before = input.textBeforeCaret?.() || '';
+    if (/(^|\s)\/([^\s/\uFFFC]*)$/.test(before)) {
+      suggestions.onInput({ nativeEvent: { isComposing: false } } as unknown as React.FormEvent<HTMLDivElement>);
+    } else {
+      suggestions.openSlashMenu('');
+    }
   }
 
   const { clearSessionDraft, clearPersistedDraft } = useComposerDrafts({
@@ -450,6 +462,7 @@ export function Composer() {
           open={suggestions.open}
           refMenu={suggestions.refMenu}
           items={suggestions.items}
+          hiddenOnDemandCount={suggestions.hiddenOnDemandCount}
           menuIndex={suggestions.menuIndex}
           onHoverIndex={suggestions.setMenuIndex}
           onPickRef={suggestions.pickRef}
@@ -460,6 +473,7 @@ export function Composer() {
           sessionEpoch={sessionEpoch}
           workspace={workspace}
           executionMode={executionMode}
+          slashOpen={suggestions.slashOpen}
           submitting={submitting}
           pendingFiles={pendingFiles}
           voiceBusy={voiceBusy}

@@ -5,6 +5,7 @@ import type * as S from '../types/server.js';
 import { errorInfo } from '../lib/errors.js';
 import { api, apiJson } from '../api.js';
 import { samePath } from '../lib/project/sessions.js';
+import { countChangeFiles } from '../lib/changes.js';
 import { mergeCommandLog } from '../lib/command-tasks.js';
 
 export const COMMAND_LOG_LIMIT = 65536;
@@ -24,7 +25,7 @@ export function createPanelActions({ set, get }: StoreContext): StoreSlice<'load
         set((draft) => {
           draft.changeReport = report;
           draft.changesState = '';
-          draft.ui.changeCount = (report.files || []).length;
+          draft.ui.changeCount = countChangeFiles(report).display;
         });
       } catch (error) {
         if (!current()) return;

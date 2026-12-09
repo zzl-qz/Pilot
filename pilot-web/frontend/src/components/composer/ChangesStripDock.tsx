@@ -1,5 +1,6 @@
 import { useStore } from '../../store.js';
-import { ActionButton } from '../ui/index.js';
+import { countChangeFiles, sumChangeLines } from '../../lib/changes.js';
+import { ActionButton } from '../ui/ActionButton.js';
 
 /** 改动文件汇总条：审阅面板收起且工作区有变更时显示，点击文件名或操作按钮直达 diff。 */
 export function ComposerChangesStrip() {
@@ -11,34 +12,40 @@ export function ComposerChangesStrip() {
     const lastRow = rows?.[rows.length - 1];
     return lastRow?.type === 'result' ? lastRow.changedFiles : null;
   });
-  if (inspectorOpen || !files || !files.length) return null;
+  const counts = countChangeFiles(files);
+  if (inspectorOpen || !files || counts.display === 0) return null;
+  const trackedFiles = files.filter((file) => file && file.status !== '??');
+  const untrackedFiles = files.filter((file) => file && file.status === '??');
+  const primaryFiles = counts.tracked > 0 ? trackedFiles : untrackedFiles;
   // 若消息流末尾的运行结果卡已经紧贴输入框展示同一批改动文件，则不重复叠放第二条改动列表。
   if (lastResultFiles?.length) {
     const shown = new Set(lastResultFiles.map((item) => item.path));
-    if (files.every((file) => shown.has(file.path))) return null;
+    if (primaryFiles.every((file) => shown.has(file.path))) return null;
   }
-  // 这条汇总读的是工作区 git diff，行数都由补丁算出来，不存在「未知」的情况
-  let added = 0;
-  let removed = 0;
-  for (const file of files) {
-    added += Number(file.added) || 0;
-    removed += Number(file.removed) || 0;
-  }
+  const lineTotals = counts.tracked > 0 ? sumChangeLines(trackedFiles) : null;
   const openReview = (filePath?: string) => {
-    const target = filePath || files[0]?.path || '';
+    const target = filePath || primaryFiles[0]?.path || '';
     useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes', changeView: target });
   };
-  const visibleFiles = files.slice(0, 3);
-  const extraCount = files.length - visibleFiles.length;
+  const visibleFiles = primaryFiles.slice(0, 3);
+  const extraCount = primaryFiles.length - visibleFiles.length;
   return (
     <div id="composer-changes-strip" className="composer-changes-strip" role="region" aria-label="本次工作区改动汇总">
       <div className="composer-changes-summary">
         <span className="composer-changes-dot" aria-hidden="true" />
-        <span className="composer-changes-count">{files.length} 个文件改动</span>
-        {(added > 0 || removed > 0) && (
-          <span className="composer-changes-diff tabular-nums" aria-label={`新增 ${added} 行，删除 ${removed} 行`}>
-            {added > 0 && <span className="diff-add">+{added}</span>}
-            {removed > 0 && <span className="diff-del">-{removed}</span>}
+        <span className="composer-changes-count">
+          {counts.tracked > 0 ? `${counts.display} 个文件改动` : `${counts.display} 个未跟踪文件`}
+          {counts.tracked > 0 && counts.untracked > 0 ? ` · 未跟踪 ${counts.untracked}` : ''}
+        </span>
+        {lineTotals && !lineTotals.known && (
+          <span className="composer-changes-diff" title={lineTotals.note || '部分文件未算出逐行差异'}>
+            行数未知
+          </span>
+        )}
+        {lineTotals && lineTotals.known && (lineTotals.added > 0 || lineTotals.removed > 0) && (
+          <span className="composer-changes-diff tabular-nums" aria-label={`新增 ${lineTotals.added} 行，删除 ${lineTotals.removed} 行`}>
+            {lineTotals.added > 0 && <span className="diff-add">+{lineTotals.added}</span>}
+            {lineTotals.removed > 0 && <span className="diff-del">-{lineTotals.removed}</span>}
           </span>
         )}
       </div>
