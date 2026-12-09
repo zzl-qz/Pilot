@@ -250,10 +250,24 @@ class SkillCatalogTest {
         SkillCatalog builtins = SkillCatalog.scan(List.of(), true);
         assertTrue(builtins.invalid().isEmpty(), "内置技能不应有解析或校验错误：" + builtins.invalid());
 
-        List<String> expected =
-            List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design", "frontend-craft",
-                "data-analysis", "document-studio", "deep-research", "repo-architect", "interactive-canvas");
-        assertEquals(expected.size(), builtins.list().size(), "应加载全部 11 个内置技能");
+        List<String> expected = List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design",
+            "frontend-craft", "data-analysis", "document-studio", "deep-research", "repo-architect",
+            "interactive-canvas", "architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork",
+            "lesson-learn", "git-workflow", "api-design", "perf-profile", "a11y-polish", "release-readiness");
+        assertEquals(21, expected.size());
+        assertEquals(expected.size(), builtins.list().size(), "应加载全部 21 个内置技能");
+
+        Set<String> reservedCommands = Set.of("/test", "/fix", "/run", "/review", "/browser", "/explain", "/goal",
+            "/plan", "/compact", "/schedule");
+        Set<String> validTools = Set.of("read_file", "list_dir", "glob_files", "search_text", "edit_file",
+            "create_file", "delete_file", "move_file", "apply_patch", "code_symbol", "code_diagnostics", "lsp",
+            "git_status", "git_diff", "git_log", "run_command", "command_status", "command_logs", "command_input",
+            "stop_command", "command_tasks", "prepare_runtime", "web_search", "web_fetch", "browser", "browser_agent",
+            "office", "publish_artifact", "update_plan", "ask_user", "use_skill", "enable_tools", "remember",
+            "read_memory", "propose_skill", "install_skill", "spawn_agent", "send_agent_message", "wait_agents",
+            "close_agent", "merge_agent_worktree", "coordinate_session");
+        Set<String> expandedSkills = Set.of("architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork",
+            "lesson-learn", "git-workflow", "api-design", "perf-profile", "a11y-polish", "release-readiness");
 
         Set<String> commands = new HashSet<>();
         for (String name : expected) {
@@ -266,9 +280,19 @@ class SkillCatalogTest {
                 name + " description 超过 80 字（" + manifest.description().length() + "）：" + manifest.description());
             assertTrue(manifest.command() != null && manifest.command().startsWith("/"), name + " 应声明合法快捷命令");
             assertTrue(commands.add(manifest.command()), "内置技能快捷命令重复：" + manifest.command());
+            assertFalse(reservedCommands.contains(manifest.command()), name + " 快捷命令与内置系统命令冲突：" + manifest.command());
+            assertTrue(manifest.argumentHint() != null && !manifest.argumentHint().isBlank(),
+                name + " 应声明 argument-hint");
             assertFalse(manifest.allowedTools().isEmpty(), name + " 应声明真实 allowed-tools");
+            for (String tool : manifest.allowedTools()) {
+                assertTrue(validTools.contains(tool), name + " 声明了未知工具：" + tool);
+            }
             assertFalse(skill.body().isBlank(), name + " 正文不能为空");
-            assertTrue(skill.body().lines().count() <= 200, name + " 正文应保持高密度精炼");
+            long bodyLines = skill.body().lines().count();
+            assertTrue(bodyLines <= 200, name + " 正文应保持高密度精炼");
+            if (expandedSkills.contains(name)) {
+                assertTrue(bodyLines >= 30 && bodyLines <= 55, name + " 正文行数应在 30-55 行范围内（当前 " + bodyLines + " 行）");
+            }
         }
 
         // 核心实战闭环约束抽检，防止内置指南退化为空洞套话
@@ -286,6 +310,28 @@ class SkillCatalogTest {
         assertFalse(interactiveCanvas.body().contains("起本机预览"), "interactive-canvas 不得要求起本机预览服务");
         assertTrue(interactiveCanvas.body().contains("publish_artifact"),
             "interactive-canvas 应引导用 publish_artifact 交付");
+
+        // 新增高频实战技能的关键动作与护栏抽检
+        assertEquals("/mentor", builtins.find("architect-mentor").orElseThrow().manifest().command());
+        assertTrue(builtins.find("architect-mentor").orElseThrow().body().contains("remember"));
+        assertEquals("/grill-me", builtins.find("plan-interview").orElseThrow().manifest().command());
+        assertTrue(builtins.find("plan-interview").orElseThrow().body().contains("ask_user"));
+        assertEquals("/boost", builtins.find("deep-boost").orElseThrow().manifest().command());
+        assertTrue(builtins.find("deep-boost").orElseThrow().body().contains("对抗"));
+        assertEquals("/teamwork", builtins.find("parallel-teamwork").orElseThrow().manifest().command());
+        assertTrue(builtins.find("parallel-teamwork").orElseThrow().body().contains("merge_agent_worktree"));
+        assertEquals("/learn", builtins.find("lesson-learn").orElseThrow().manifest().command());
+        assertTrue(builtins.find("lesson-learn").orElseThrow().body().contains("propose_skill"));
+        assertEquals("/git", builtins.find("git-workflow").orElseThrow().manifest().command());
+        assertTrue(builtins.find("git-workflow").orElseThrow().body().contains("git_diff"));
+        assertEquals("/api", builtins.find("api-design").orElseThrow().manifest().command());
+        assertTrue(builtins.find("api-design").orElseThrow().body().contains("SSE"));
+        assertEquals("/perf", builtins.find("perf-profile").orElseThrow().manifest().command());
+        assertTrue(builtins.find("perf-profile").orElseThrow().body().contains("基线"));
+        assertEquals("/a11y", builtins.find("a11y-polish").orElseThrow().manifest().command());
+        assertTrue(builtins.find("a11y-polish").orElseThrow().body().contains("isComposing"));
+        assertEquals("/ship", builtins.find("release-readiness").orElseThrow().manifest().command());
+        assertTrue(builtins.find("release-readiness").orElseThrow().body().contains("Windows"));
     }
 
     @Test

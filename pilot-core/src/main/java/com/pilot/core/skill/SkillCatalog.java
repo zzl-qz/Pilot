@@ -33,7 +33,7 @@ import com.pilot.kit.util.Checks;
 public final class SkillCatalog {
 
     /** 目录段的 token 上限保护：超过后其余技能跳过并亮牌。 */
-    public static final int MAX_SKILLS = 32;
+    public static final int MAX_SKILLS = 48;
     /** SKILL.md 正文上限：激活一次最多注入这么多行。 */
     public static final int MAX_BODY_LINES = 2000;
     public static final long MAX_BODY_BYTES = 128L * 1024;

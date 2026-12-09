@@ -9,3 +9,13 @@ document-studio
 deep-research
 repo-architect
 interactive-canvas
+architect-mentor
+plan-interview
+deep-boost
+parallel-teamwork
+lesson-learn
+git-workflow
+api-design
+perf-profile
+a11y-polish
+release-readiness
