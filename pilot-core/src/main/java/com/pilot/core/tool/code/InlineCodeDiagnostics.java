@@ -98,9 +98,9 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
                 baselines.put(key, List.of());
                 continue;
             }
-            List<BlockingError> lspBaseline = warmLspBaseline(file);
-            if (lspBaseline != null) {
-                baselines.put(key, lspBaseline);
+            Optional<List<BlockingError>> lspBaseline = warmLspBaseline(file);
+            if (lspBaseline.isPresent()) {
+                baselines.put(key, lspBaseline.get());
                 continue;
             }
             List<BlockingError> cached = state.baseline(key);
@@ -245,19 +245,20 @@ public final class InlineCodeDiagnostics implements PostEditDiagnostics {
         return targets;
     }
 
-    private List<BlockingError> warmLspBaseline(Path file) {
+    /** LSP 未启动或尚未推送该文件诊断时返回空，调用方需继续走本地检查器兜底。 */
+    private Optional<List<BlockingError>> warmLspBaseline(Path file) {
         if (lspManager == null) {
-            return null;
+            return Optional.empty();
         }
         LspClient client = lspManager.runningClientFor(file);
         if (client == null) {
-            return null;
+            return Optional.empty();
         }
         List<JsonNode> cached = client.cachedDiagnostics(file);
         if (cached == null) {
-            return null;
+            return Optional.empty();
         }
-        return extractLspErrors(paths.display(file), cached);
+        return Optional.of(extractLspErrors(paths.display(file), cached));
     }
 
     private Optional<List<BlockingError>> queryWarmLsp(LspClient client, TargetFile target, long budgetMs) {

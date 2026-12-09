@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -109,9 +110,13 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
     }
 
     private String executeFilesOnly(Path base, String patternText, Pattern pattern, String glob) {
-        Map<String, Integer> counts = allowRipgrep ? runRipgrepCounts(base, patternText, glob) : null;
+        Optional<Map<String, Integer>> ripgrep =
+            allowRipgrep ? runRipgrepCounts(base, patternText, glob) : Optional.empty();
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
-        if (counts == null) {
+        Map<String, Integer> counts;
+        if (ripgrep.isPresent()) {
+            counts = ripgrep.get();
+        } else {
             FallbackCountsResult fallback = fallbackCounts(base, pattern, glob);
             counts = fallback.counts();
             fallbackStatus = fallback.status();
@@ -144,9 +149,13 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
 
     private String executeContent(Path base, String patternText, Pattern pattern, String glob, int contextLines) {
         int limit = contextLines > 0 ? MAX_CONTEXT_OUTPUT_LINES : MAX_MATCHES;
-        List<String> matches = allowRipgrep ? runRipgrep(base, patternText, glob, contextLines, limit) : null;
+        Optional<List<String>> ripgrep =
+            allowRipgrep ? runRipgrep(base, patternText, glob, contextLines, limit) : Optional.empty();
         WalkStatus fallbackStatus = WalkStatus.COMPLETE;
-        if (matches == null) {
+        List<String> matches;
+        if (ripgrep.isPresent()) {
+            matches = ripgrep.get();
+        } else {
             FallbackMatchesResult fallback = fallback(base, pattern, glob, contextLines, limit);
             matches = fallback.matches();
             fallbackStatus = fallback.status();
@@ -172,13 +181,14 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         return body.toString();
     }
 
-    private Map<String, Integer> runRipgrepCounts(Path base, String regex, String glob) {
+    /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */
+    private Optional<Map<String, Integer>> runRipgrepCounts(Path base, String regex, String glob) {
         ArrayList<String> command = new ArrayList<>(
             List.of("rg", "--count", "--no-heading", "--color", "never", "--no-messages", "--with-filename"));
         appendRipgrepFilters(command, glob, regex, base);
         String text = execRipgrep(base, command);
         if (text == null) {
-            return null;
+            return Optional.empty();
         }
         Map<String, Integer> counts = new LinkedHashMap<>();
         for (String line : text.lines().toList()) {
@@ -202,10 +212,11 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
             }
             counts.merge(paths.display(matched), count, Integer::sum);
         }
-        return counts;
+        return Optional.of(counts);
     }
 
-    private List<String> runRipgrep(Path base, String regex, String glob, int contextLines, int limit) {
+    /** rg 不可用或执行失败时返回空 Optional，由调用方回退到 Java 遍历。 */
+    private Optional<List<String>> runRipgrep(Path base, String regex, String glob, int contextLines, int limit) {
         ArrayList<String> command = new ArrayList<>(
             List.of("rg", "--line-number", "--no-heading", "--color", "never", "--no-messages", "--with-filename"));
         if (contextLines > 0) {
@@ -215,7 +226,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
         appendRipgrepFilters(command, glob, regex, base);
         String text = execRipgrep(base, command);
         if (text == null) {
-            return null;
+            return Optional.empty();
         }
         ArrayList<String> matches = new ArrayList<>();
         Map<String, Boolean> existingFiles = new HashMap<>();
@@ -251,7 +262,7 @@ public final class SearchTool extends BoundTool.ParallelReadOnly<SearchTool.Args
                 break;
             }
         }
-        return matches;
+        return Optional.of(matches);
     }
 
     private static void appendRipgrepFilters(List<String> command, String glob, String regex, Path base) {

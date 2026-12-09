@@ -1221,7 +1221,10 @@ public class SubagentService {
     private static void awaitQuietly(LiveAgent live, long millis) {
         try {
             live.completion.get(millis, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         } catch (Exception ignored) {
+            // 超时或子 Agent 以异常收尾时结果由调用方统一汇总，这里只做有界等待。
         }
     }
 

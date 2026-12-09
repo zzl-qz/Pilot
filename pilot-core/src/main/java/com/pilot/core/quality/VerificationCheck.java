@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -237,8 +238,8 @@ public final class VerificationCheck {
             header = header.strip();
             heredocBody = String.join("\n", Arrays.asList(lines).subList(0, closing));
         }
-        List<String> rawSegments = splitAndChain(header);
-        if (rawSegments == null || rawSegments.isEmpty()) {
+        List<String> rawSegments = splitAndChain(header).orElse(List.of());
+        if (rawSegments.isEmpty()) {
             return false;
         }
         if (heredocBody.isEmpty() && classifyCommand(header).qualifies()
@@ -511,8 +512,8 @@ public final class VerificationCheck {
         }
         // 仅允许 && 串行链：任何一步失败都会让整条命令返回非 0；
         // 管道 |、分号 ;、回退 || 或后台 & 可能掩盖上游测试失败退出码，一律保守判 OTHER。
-        List<String> segments = splitAndChain(normalized);
-        if (segments == null || segments.isEmpty()) {
+        List<String> segments = splitAndChain(normalized).orElse(List.of());
+        if (segments.isEmpty()) {
             return Kind.OTHER;
         }
         Kind best = Kind.OTHER;
@@ -537,8 +538,8 @@ public final class VerificationCheck {
         };
     }
 
-    /** 按未加引号的 {@code &&} 拆分子命令；若出现未加引号的 {@code |}、{@code ||}、{@code ;} 或单个 {@code &} 则返回 null。 */
-    private static List<String> splitAndChain(String command) {
+    /** 按未加引号的 {@code &&} 拆分子命令；若出现未加引号的 {@code |}、{@code ||}、{@code ;} 或单个 {@code &} 则返回空。 */
+    private static Optional<List<String>> splitAndChain(String command) {
         List<String> segments = new ArrayList<>();
         StringBuilder current = new StringBuilder();
         char quote = 0;
@@ -568,29 +569,29 @@ public final class VerificationCheck {
                 continue;
             }
             if (ch == '|' || ch == ';') {
-                return null;
+                return Optional.empty();
             }
             if (ch == '&') {
                 if (i + 1 < command.length() && command.charAt(i + 1) == '&') {
                     String part = current.toString().strip();
                     if (part.isEmpty()) {
-                        return null;
+                        return Optional.empty();
                     }
                     segments.add(part);
                     current.setLength(0);
                     i++;
                     continue;
                 }
-                return null;
+                return Optional.empty();
             }
             current.append(ch);
         }
         String tail = current.toString().strip();
         if (tail.isEmpty()) {
-            return null;
+            return Optional.empty();
         }
         segments.add(tail);
-        return segments;
+        return Optional.of(segments);
     }
 
     private static Kind classifyTokens(List<String> tokens) {

@@ -465,7 +465,8 @@ public class RunSnapshotService
         if (Files.isDirectory(commands)) {
             try {
                 FileTrees.delete(commands);
-            } catch (IOException ignored) {
+            } catch (IOException e) {
+                log.warn("收敛崩溃恢复快照时清理命令目录失败 {}", commands, e);
             }
         }
         log.info("已收敛崩溃中断运行的快照 {}（{} 个文件，ShadowGit={}）", runId, finalized.size(), hasBeforeTree);
@@ -580,7 +581,8 @@ public class RunSnapshotService
         } catch (IOException | RuntimeException e) {
             try {
                 FileTrees.delete(directory);
-            } catch (IOException ignored) {
+            } catch (IOException cleanupFailure) {
+                log.warn("建立命令前文件基线失败后清理目录失败 {}", directory, cleanupFailure);
             }
             if (e instanceof RuntimeException runtime) {
                 throw runtime;
@@ -702,7 +704,8 @@ public class RunSnapshotService
                 e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage());
             try {
                 Files.writeString(resultFile, mapper.writeValueAsString(result));
-            } catch (IOException ignored) {
+            } catch (IOException writeFailure) {
+                log.warn("写入命令差异结果文件失败 {}", resultFile, writeFailure);
             }
             return result;
         } finally {
@@ -1296,7 +1299,8 @@ public class RunSnapshotService
         }
         try {
             Files.deleteIfExists(undoFile(sessionId));
-        } catch (IOException ignored) {
+        } catch (IOException e) {
+            log.warn("清理回退撤销点失败 {}", sessionId, e);
         }
     }
 
