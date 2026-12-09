@@ -82,9 +82,10 @@ export function SideChatPanel({ active = true }: { active?: boolean } = {}) {
               size="xs"
               variant="ghost"
               className="side-chat-discard"
-              title="关闭并丢弃这条侧边对话（主任务不受影响）"
-              label="关闭并丢弃这条侧边对话"
-              icon={<Icon name="close" />}
+              title="丢弃侧边对话"
+              label="丢弃侧边对话"
+              aria-label="丢弃侧边对话"
+              icon={<Icon name="trash" />}
               disabled={!activeId}
               onClick={() => activeId && useStore.getState().closeSideChat(activeId)}
             />
@@ -110,7 +111,7 @@ export function SideChatPanel({ active = true }: { active?: boolean } = {}) {
                 variant="ghost"
                 className="side-chat-close"
                 label={`关闭 ${item.title}`}
-                title="关闭并丢弃这条侧边对话"
+                title="丢弃这条侧边对话"
                 icon={<Icon name="close" />}
                 onClick={() => useStore.getState().closeSideChat(item.id)}
               />

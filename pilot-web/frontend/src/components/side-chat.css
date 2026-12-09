@@ -2,23 +2,161 @@
   max-width: calc(100vw - var(--space-4));
 }
 
+html[data-theme] #panel-side-chat.side-chat-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  background: var(--surface-canvas);
+}
+
 #panel-side-chat .side-chat-scope.pilot-panel-header {
   min-height: var(--control-lg);
   padding: 6px var(--space-2) 6px var(--space-3);
   border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+}
+
+#panel-side-chat .side-chat-scope-text {
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink-secondary);
+}
+
+html[data-theme] #panel-side-chat .side-chat-new.pilot-btn {
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding-inline: var(--space-2);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] #panel-side-chat .side-chat-discard.pilot-icon-btn {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-side-chat .side-chat-discard.pilot-icon-btn:hover:not(:disabled, [aria-disabled="true"]),
+html[data-theme] #panel-side-chat .side-chat-discard.pilot-icon-btn:focus-visible:not(:disabled, [aria-disabled="true"]) {
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger-border);
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] #panel-side-chat .side-chat-tabs {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: var(--space-1) var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-sidebar);
+  scrollbar-width: none;
+}
+
+html[data-theme] #panel-side-chat .side-chat-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-theme] #panel-side-chat .side-chat-tab {
+  display: inline-flex;
+  flex: 0 1 180px;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  max-width: 180px;
+  padding: 2px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+}
+
+html[data-theme] #panel-side-chat .side-chat-tab.is-on {
+  background: var(--surface-canvas);
+  border-color: var(--border-subtle);
 }
 
 #panel-side-chat .side-chat-select.pilot-btn {
   flex: 1 1 auto;
   min-width: 0;
-  min-height: var(--control-sm);
-  height: var(--control-sm);
+  min-height: var(--control-xs);
+  height: var(--control-xs);
   justify-content: flex-start;
-  padding-inline: var(--space-2);
+  padding-inline: 6px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+  color: var(--ink-tertiary);
+}
+
+#panel-side-chat .side-chat-tab.is-on .side-chat-select.pilot-btn {
+  color: var(--ink-primary);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-side-chat .side-chat-close.pilot-icon-btn {
+  width: 20px;
+  min-width: 20px;
+  height: 20px;
+  min-height: 20px;
+  border-radius: var(--radius-xs);
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-side-chat .side-chat-close.pilot-icon-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-side-chat .side-chat-log {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--space-3);
+}
+
+html[data-theme] #panel-side-chat .side-chat-line {
+  margin: 0 0 var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] #panel-side-chat .side-chat-line.is-user {
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
 }
 
 #panel-side-chat .side-chat-keep.pilot-btn {
   margin-top: var(--space-1);
+}
+
+html[data-theme] #panel-side-chat .side-chat-compose {
+  margin: 0 var(--space-3) var(--space-3);
+  padding: var(--space-2) var(--space-2) var(--space-2) var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  background: var(--surface-canvas);
+  box-shadow: var(--shadow-composer);
+}
+
+html[data-theme] #panel-side-chat .side-chat-compose:focus-within {
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
+}
+
+html[data-theme] #panel-side-chat .side-chat-compose textarea:focus-visible {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
 }
 
 #panel-side-chat .side-chat-send.pilot-btn {

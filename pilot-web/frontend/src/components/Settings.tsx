@@ -1,5 +1,5 @@
 import type { ApiResults, LocalModelService } from "../types/api.js";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../lib/errors.js";
@@ -29,24 +29,59 @@ import { UsageSettings } from "./settings/UsageSettings.js";
 import { DiagnosticsSettings } from "./settings/DiagnosticsSettings.js";
 import "./settings.css";
 
-const SECTIONS = [
-  { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', Content: AppearanceSettings },
-  { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', Content: ModelSettings },
-  { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', Content: WebSearchSettings },
-  { id: 'permission', label: '权限', icon: 'shield', description: '决定 Pilot 写入文件和执行命令前何时需要批准，以及是否启用严格收尾门禁。', Content: PermissionSettings },
-  { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', Content: AlertSettings },
-  { id: 'skills', label: '技能', icon: 'skill', description: '管理项目级和用户级技能。', Content: SkillsSettings },
-  { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', Content: AgentProfilesSettings },
-  { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', Content: MemorySettings },
-  { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', Content: McpSettings },
-  { id: 'usage', label: '用量', icon: 'chart', description: '查看模型请求、Token 和可估算的费用。', Content: UsageSettings },
-  { id: 'diagnostics', label: '诊断', icon: 'pulse', description: '检查存储、启动恢复和当前对话的运行记录。', Content: DiagnosticsSettings },
-  { id: 'about', label: '关于', icon: 'info', description: '查看本地工作环境和常用快捷键。', Content: AboutSettings }
-] as const;
+interface SettingsSection {
+  id: string;
+  label: string;
+  icon: string;
+  description: string;
+  Content: ComponentType;
+}
+
+interface SettingsGroup {
+  id: string;
+  label: string;
+  items: readonly SettingsSection[];
+}
+
+const SECTION_GROUPS: readonly SettingsGroup[] = [
+  {
+    id: 'general',
+    label: '常规',
+    items: [
+      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', Content: AppearanceSettings },
+      { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', Content: ModelSettings },
+      { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', Content: WebSearchSettings },
+      { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', Content: AlertSettings }
+    ]
+  },
+  {
+    id: 'workflow',
+    label: '工作流',
+    items: [
+      { id: 'permission', label: '权限', icon: 'shield', description: '决定 Pilot 写入文件和执行命令前何时需要批准，以及是否启用严格收尾门禁。', Content: PermissionSettings },
+      { id: 'skills', label: '技能', icon: 'skill', description: '管理项目级和用户级技能。', Content: SkillsSettings },
+      { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', Content: AgentProfilesSettings },
+      { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', Content: MemorySettings },
+      { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', Content: McpSettings }
+    ]
+  },
+  {
+    id: 'system',
+    label: '系统',
+    items: [
+      { id: 'usage', label: '用量', icon: 'chart', description: '查看模型请求、Token 和可估算的费用。', Content: UsageSettings },
+      { id: 'diagnostics', label: '诊断', icon: 'pulse', description: '检查存储、启动恢复和当前对话的运行记录。', Content: DiagnosticsSettings },
+      { id: 'about', label: '关于', icon: 'info', description: '查看本地工作环境和常用快捷键。', Content: AboutSettings }
+    ]
+  }
+];
+
+const SECTIONS: readonly SettingsSection[] = SECTION_GROUPS.flatMap((group) => group.items);
 
 export function SettingsModal() {
   const selected = useStore(state => state.ui.settingsSection);
   const pendingMemoryDrafts = useStore(state => state.pendingMemoryDrafts);
+  const navRef = useRef<HTMLElement>(null);
   const section = SECTIONS.find(item => item.id === selected) ?? SECTIONS[0];
   const { Content } = section;
   const navigate = (id: string) => useStore.getState().setUi({ settingsSection: id });
@@ -58,25 +93,52 @@ export function SettingsModal() {
     <Modal id="settings" title={<><span className="settings-product" aria-hidden="true">Pilot</span>设置</>}
       onClose={() => useStore.getState().setUi({ settingsOpen: false })} wide>
       <div className="settings-layout">
-        <nav className="settings-nav" aria-label="设置分类">
-          {SECTIONS.map(item => (
-            <ActionButton
-              key={item.id}
-              label={navLabel(item)}
-              icon={<Icon name={item.icon} />}
-              variant="ghost"
-              size="md"
-              className="settings-category"
-              aria-current={section.id === item.id ? 'page' : undefined}
-              aria-controls="settings-page"
-              onClick={() => navigate(item.id)}
-            />
+        <nav
+          ref={navRef}
+          className="settings-nav"
+          aria-label="设置分类"
+          onKeyDown={(event) => {
+            if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+            const buttons = [...(navRef.current?.querySelectorAll<HTMLButtonElement>('.settings-category') || [])];
+            if (!buttons.length) return;
+            const index = buttons.findIndex((button) => button === event.target);
+            if (index === -1) return;
+            event.preventDefault();
+            const next = event.key === 'Home'
+              ? 0
+              : event.key === 'End'
+                ? buttons.length - 1
+                : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+            buttons[next].focus();
+          }}
+        >
+          {SECTION_GROUPS.map((group) => (
+            <div key={group.id} className="settings-nav-group" role="group" aria-labelledby={`settings-group-${group.id}`}>
+              <div id={`settings-group-${group.id}`} className="settings-nav-heading">{group.label}</div>
+              {group.items.map(item => (
+                <ActionButton
+                  key={item.id}
+                  label={navLabel(item)}
+                  icon={<Icon name={item.icon} />}
+                  variant="ghost"
+                  size="md"
+                  className="settings-category"
+                  aria-current={section.id === item.id ? 'page' : undefined}
+                  aria-controls="settings-page"
+                  onClick={() => navigate(item.id)}
+                />
+              ))}
+            </div>
           ))}
         </nav>
         <label className="settings-section-select">
           分类
           <select value={section.id} aria-label="设置分类" aria-controls="settings-page" onChange={event => navigate(event.target.value)}>
-            {SECTIONS.map(item => <option key={item.id} value={item.id}>{navLabel(item)}</option>)}
+            {SECTION_GROUPS.map((group) => (
+              <optgroup key={group.id} label={group.label}>
+                {group.items.map(item => <option key={item.id} value={item.id}>{navLabel(item)}</option>)}
+              </optgroup>
+            ))}
           </select>
         </label>
         <section className="settings-body" id="settings-page" key={section.id} aria-labelledby="settings-page-title" tabIndex={0}>

@@ -1,0 +1,708 @@
+/* Pilot Commands 现代终端检查器样式（Style 1: Antigravity / Linear，100% 语义 Token · 零硬编码色） */
+
+html[data-theme] #panel-commands.commands-panel {
+  --cmd-ansi-cyan: color-mix(in srgb, var(--ft-code) 48%, var(--ft-doc));
+
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+  background: var(--surface-canvas);
+}
+
+/* === 1. 顶部紧凑单行筛选条 (height: 34px) === */
+html[data-theme] #panel-commands .commands-toolbar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: 34px;
+  min-height: 34px;
+  padding: 0 var(--space-2);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-sidebar);
+}
+
+html[data-theme] #panel-commands .commands-filter-tabs {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+
+html[data-theme] #panel-commands .commands-filter-tabs::-webkit-scrollbar {
+  display: none;
+}
+
+html[data-theme] #panel-commands .commands-filter-tab.pilot-btn {
+  flex: none;
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding-inline: var(--space-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-commands .commands-filter-tab.pilot-btn > span,
+html[data-theme] #panel-commands .commands-filter-tab.pilot-btn > span > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+}
+
+html[data-theme] #panel-commands .commands-filter-tab.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme="light"] #panel-commands .commands-filter-tab.pilot-btn[aria-selected="true"] {
+  background: var(--surface-canvas);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme="dark"] #panel-commands .commands-filter-tab.pilot-btn[aria-selected="true"] {
+  background: var(--surface-elevated);
+  border-color: var(--border-default);
+  color: var(--ink-primary);
+  font-weight: 600;
+}
+
+html[data-theme] #panel-commands .commands-filter-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands .commands-filter-tab.pilot-btn[aria-selected="true"] .commands-filter-count {
+  color: var(--ink-secondary);
+}
+
+html[data-theme] #panel-commands .commands-refresh-btn.pilot-icon-btn {
+  flex: none;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands .commands-refresh-btn.pilot-icon-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+/* === 2. 极简任务列表（30%-36% 上部可滚动区，每行严格 3 元素） === */
+html[data-theme] #panel-commands #commands-list.commands-list {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 35%;
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  list-style: none;
+  overflow-y: auto;
+  overflow-x: hidden;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  background: var(--surface-canvas);
+}
+
+html[data-theme] #panel-commands #commands-list.commands-list.is-full {
+  flex: 1 1 0%;
+  max-height: none;
+}
+
+html[data-theme] #panel-commands .commands-inline-alert {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: var(--space-1) 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] #panel-commands .command-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  min-width: 0;
+  border-radius: var(--radius-sm);
+}
+
+html[data-theme] #panel-commands #commands-list .command-item.pilot-btn {
+  width: 100%;
+  height: var(--control-md);
+  min-height: var(--control-md);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--ink-secondary);
+  justify-content: flex-start;
+  text-align: left;
+}
+
+html[data-theme] #panel-commands #commands-list .command-item.pilot-btn > span,
+html[data-theme] #panel-commands #commands-list .command-item.pilot-btn > span > span {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+html[data-theme] #panel-commands #commands-list .command-item.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands #commands-list .command-item.pilot-btn.is-active {
+  background: var(--surface-active);
+  border-color: var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands .command-status-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+}
+
+html[data-theme] #panel-commands .command-status-icon.is-ok {
+  color: var(--status-ok-ink);
+}
+
+html[data-theme] #panel-commands .command-status-icon.is-danger {
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] #panel-commands .command-status-icon.is-cancelled {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands .command-status-icon.is-running {
+  color: var(--accent-primary);
+}
+
+html[data-theme] #panel-commands .command-status-pulse {
+  transform-origin: center;
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+html[data-theme] #panel-commands #commands-list .command-name {
+  flex: 1 1 0%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 400;
+  color: inherit;
+}
+
+html[data-theme] #panel-commands #commands-list .command-item.is-active .command-name {
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands .command-row-meta {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-inline-start: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+}
+
+html[data-theme] #panel-commands .command-exit-code {
+  color: var(--status-danger-ink);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-commands .command-meta-muted {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands .command-meta-sep {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands .command-duration.is-live {
+  color: var(--accent-primary);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-commands .command-row-stop.pilot-icon-btn {
+  position: absolute;
+  inset-inline-end: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: var(--control-xs);
+  min-width: var(--control-xs);
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--status-danger-ink);
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity var(--motion-fast) var(--ease-standard),
+    background-color var(--motion-fast) var(--ease-standard),
+    border-color var(--motion-fast) var(--ease-standard);
+}
+
+html[data-theme] #panel-commands .command-row-wrap.is-running:hover .command-item.pilot-btn,
+html[data-theme] #panel-commands .command-row-wrap.is-running:focus-within .command-item.pilot-btn {
+  padding-inline-end: 34px;
+}
+
+html[data-theme] #panel-commands .command-row-wrap.is-running:hover .command-row-stop.pilot-icon-btn,
+html[data-theme] #panel-commands .command-row-wrap.is-running:focus-within .command-row-stop.pilot-icon-btn {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+html[data-theme] #panel-commands .command-row-stop.pilot-icon-btn:hover:not(:disabled) {
+  background: var(--status-danger-bg);
+  border-color: var(--status-danger-border);
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] #panel-commands .commands-empty {
+  flex: 1 1 0%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4) var(--space-3);
+}
+
+/* === 3. 宽敞现代终端输出视口（64%+ 剩余高度） === */
+html[data-theme] #panel-commands #command-detail.command-detail {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  border-top: 1px solid var(--border-default);
+  background: var(--surface-canvas);
+  overflow: hidden;
+}
+
+html[data-theme] #panel-commands .command-detail-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  height: var(--control-lg);
+  min-height: var(--control-lg);
+  padding: 0 var(--space-2) 0 var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-sidebar);
+}
+
+html[data-theme] #panel-commands .command-prompt-title {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+}
+
+html[data-theme] #panel-commands .command-prompt-sigil {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-tertiary);
+  user-select: none;
+}
+
+html[data-theme] #panel-commands #command-title.command-title {
+  flex: 1 1 0%;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  max-height: none;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands .command-terminal-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+html[data-theme] #panel-commands .command-ctrl-btn.pilot-btn,
+html[data-theme] #panel-commands .command-stop-btn.pilot-btn {
+  flex: none;
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding-inline: 7px;
+  border-radius: var(--radius-xs);
+  font-size: var(--text-xs);
+}
+
+html[data-theme] #panel-commands .command-ctrl-btn.pilot-btn {
+  color: var(--ink-secondary);
+}
+
+html[data-theme] #panel-commands .command-ctrl-btn.pilot-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands .command-ctrl-btn.pilot-btn.is-active,
+html[data-theme] #panel-commands .command-ctrl-icon.pilot-icon-btn.is-active {
+  background: var(--surface-active);
+  border-color: var(--border-subtle);
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands .command-ctrl-btn.pilot-btn.is-copied {
+  color: var(--status-ok-ink);
+}
+
+html[data-theme] #panel-commands .command-ctrl-icon.pilot-icon-btn {
+  color: var(--ink-secondary);
+}
+
+html[data-theme] #panel-commands .command-ctrl-icon.pilot-icon-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
+
+/* 紧凑输出内搜索条 */
+html[data-theme] #panel-commands .command-search-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 5px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+html[data-theme] #panel-commands input.command-search-input {
+  flex: 1 1 0%;
+  min-width: 0;
+  height: var(--control-xs);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  outline: none;
+}
+
+html[data-theme] #panel-commands input.command-search-input::placeholder {
+  color: var(--ink-tertiary);
+  font-family: var(--font-sans);
+}
+
+html[data-theme] #panel-commands input.command-search-input:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
+}
+
+html[data-theme] #panel-commands .command-search-count {
+  flex: none;
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+  white-space: nowrap;
+}
+
+/* 防硬裁切元数据条 */
+html[data-theme] #panel-commands .command-facts {
+  flex: none;
+  min-height: 26px;
+  height: auto;
+  margin: 0;
+  padding: 5px var(--space-3);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme] #panel-commands .command-fact-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+html[data-theme] #panel-commands .command-facts dt {
+  flex: none;
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands .command-facts dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink-secondary);
+  font-family: var(--font-mono);
+}
+
+html[data-theme] #panel-commands .command-fact-status[data-tone="ok"] {
+  color: var(--status-ok-ink);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-commands .command-fact-status[data-tone="danger"] {
+  color: var(--status-danger-ink);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-commands .command-fact-status[data-tone="cancelled"] {
+  color: var(--status-warn-ink);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-commands .command-fact-status[data-tone="running"] {
+  color: var(--accent-primary);
+  font-weight: 500;
+}
+
+html[data-theme] #panel-commands .command-fact-path {
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme] #panel-commands .command-reason {
+  flex: none;
+  margin: 0;
+  padding: 5px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-xs);
+  line-height: 1.45;
+  max-height: 54px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] #panel-commands .command-log-banner {
+  flex: none;
+  margin: 0;
+  padding: 4px var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+
+/* 终端日志视口（双主题高可读性 + 行号分离 + ANSI SGR） */
+html[data-theme] #panel-commands #command-log.command-log {
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  line-height: 1.6;
+  tab-size: 4;
+  color: var(--ink-secondary);
+}
+
+html[data-theme="dark"] #panel-commands #command-log.command-log {
+  background: var(--surface-ground);
+}
+
+html[data-theme="light"] #panel-commands #command-log.command-log {
+  background: var(--surface-ground);
+}
+
+html[data-theme] #panel-commands #command-log.command-log.is-wrap {
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+html[data-theme] #panel-commands #command-log.command-log.is-nowrap {
+  white-space: pre;
+  overflow-wrap: normal;
+  word-break: normal;
+}
+
+html[data-theme] #panel-commands #command-log.command-log.is-empty {
+  flex: 1 1 0%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-4);
+  font-family: var(--font-sans);
+  font-size: var(--text-sm);
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands #command-log.command-log:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: -2px;
+}
+
+html[data-theme] #panel-commands .command-log-lines {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+html[data-theme] #panel-commands #command-log.command-log.is-nowrap .command-log-lines {
+  width: max-content;
+  min-width: 100%;
+}
+
+html[data-theme] #panel-commands .command-log-line {
+  display: grid;
+  grid-template-columns: var(--cmd-gutter-w, 2ch) minmax(0, 1fr);
+  gap: 12px;
+  align-items: baseline;
+  padding: 1px 0;
+}
+
+html[data-theme] #panel-commands .command-log-line.is-match-line {
+  background: color-mix(in srgb, var(--status-warn-ink) 7%, transparent);
+  border-radius: var(--radius-xs);
+}
+
+html[data-theme] #panel-commands .command-log-ln {
+  user-select: none;
+  text-align: right;
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme] #panel-commands .command-log-text {
+  min-width: 0;
+  min-height: 1.6em;
+}
+
+html[data-theme] #panel-commands .command-log-hit {
+  background: color-mix(in srgb, var(--status-warn-ink) 26%, transparent);
+  color: var(--ink-primary);
+  border-radius: 2px;
+  padding: 0 1px;
+}
+
+/* ANSI SGR 语义高亮（双主题 WCAG AA >= 4.5:1） */
+html[data-theme] #panel-commands .ansi-bold {
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands .ansi-dim {
+  opacity: 0.8;
+}
+
+html[data-theme] #panel-commands .ansi-italic {
+  font-style: italic;
+}
+
+html[data-theme] #panel-commands .ansi-underline {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+html[data-theme] #panel-commands .ansi-gray {
+  color: var(--ink-tertiary);
+}
+
+html[data-theme] #panel-commands .ansi-white {
+  color: var(--ink-primary);
+}
+
+html[data-theme] #panel-commands .ansi-red {
+  color: var(--status-danger-ink);
+}
+
+html[data-theme] #panel-commands .ansi-green {
+  color: var(--status-ok-ink);
+}
+
+html[data-theme] #panel-commands .ansi-yellow {
+  color: var(--status-warn-ink);
+}
+
+html[data-theme] #panel-commands .ansi-blue {
+  color: var(--ft-code);
+}
+
+html[data-theme] #panel-commands .ansi-magenta {
+  color: var(--status-violet-ink);
+}
+
+html[data-theme] #panel-commands .ansi-cyan {
+  color: var(--cmd-ansi-cyan);
+}
+
+@media (hover: none), (pointer: coarse) {
+  html[data-theme] #panel-commands .command-row-wrap.is-running .command-item.pilot-btn {
+    padding-inline-end: 36px;
+  }
+
+  html[data-theme] #panel-commands .command-row-wrap.is-running .command-row-stop.pilot-icon-btn {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html[data-theme] #panel-commands .command-status-pulse {
+    animation: none;
+  }
+}
