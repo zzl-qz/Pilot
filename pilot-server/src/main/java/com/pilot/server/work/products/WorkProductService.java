@@ -218,6 +218,20 @@ public class WorkProductService {
         return mediaType != null && SAFE_INLINE_IMAGES.contains(mediaType.toLowerCase(Locale.ROOT));
     }
 
+    /** 优先按产物文件扩展名归一化规范 MIME，避免历史记录缺失或被写成 octet-stream。 */
+    static String rawMediaType(Product product) {
+        String fromExt = product == null ? null : TYPES.get(FileNames.extension(product.filename()));
+        if (fromExt != null) {
+            return fromExt;
+        }
+        String declared =
+            product == null || product.mediaType() == null ? "" : product.mediaType().strip().toLowerCase(Locale.ROOT);
+        if ("image/jpg".equals(declared)) {
+            return "image/jpeg";
+        }
+        return declared.isEmpty() ? "application/octet-stream" : declared;
+    }
+
     public Preview preview(Product product) {
         byte[] bytes = content(product);
         String extension = FileNames.extension(product.filename());

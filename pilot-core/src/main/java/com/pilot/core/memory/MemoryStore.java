@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
+import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -90,9 +91,19 @@ public final class MemoryStore {
     }
 
     private final Path root;
+    private final Clock clock;
 
     public MemoryStore(Path root) {
+        this(root, Clock.systemUTC());
+    }
+
+    public MemoryStore(Path root, Clock clock) {
         this.root = Objects.requireNonNull(root, "root must not be null").toAbsolutePath().normalize();
+        this.clock = Objects.requireNonNull(clock, "clock must not be null");
+    }
+
+    public Clock clock() {
+        return clock;
     }
 
     private Object lock() {
@@ -183,9 +194,10 @@ public final class MemoryStore {
                     return existing;
                 }
             }
-            String today = LocalDate.now().toString();
+            Instant now = clock.instant();
+            String today = LocalDate.now(clock).toString();
             Draft created = new Draft("mem_" + UUID.randomUUID().toString().replace("-", "").substring(0, 12),
-                actualType.wire(), cleanTitle, cleanNote, cleanWhy, today, Instant.now().toString(), actualScope);
+                actualType.wire(), cleanTitle, cleanNote, cleanWhy, today, now.toString(), actualScope);
             drafts.add(created);
             writeJson(file, drafts);
             return created;
@@ -283,7 +295,7 @@ public final class MemoryStore {
                 slug = allocateUniqueSlug(topicsDir, cleanTitle, cleanNote);
             }
 
-            String updated = LocalDate.now().toString();
+            String updated = LocalDate.now(clock).toString();
             String description = oneLine(cleanNote, 120);
             String body = cleanWhy.isEmpty() ? cleanNote : cleanNote + "\n\nWhy: " + cleanWhy;
             Entry entry = new Entry(slug, actualScope, actualType.wire(), cleanTitle, description, body, updated);

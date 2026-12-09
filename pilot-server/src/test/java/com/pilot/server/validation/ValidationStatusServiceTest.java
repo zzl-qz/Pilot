@@ -69,4 +69,25 @@ class ValidationStatusServiceTest {
         assertTrue(stale.stale());
         assertEquals(ValidationReason.STALE_CANDIDATE, stale.code());
     }
+
+    @Test
+    void tracksMultipleArtifactsIndependentlyWithoutCrossInvalidation() throws Exception {
+        Files.createDirectories(workspace.resolve("docs"));
+        Files.writeString(workspace.resolve("docs/a.html"), "<html>a</html>");
+        Files.writeString(workspace.resolve("docs/b.html"), "<html>b</html>");
+        Files.writeString(workspace.resolve("docs/c.html"), "<html>c</html>");
+
+        ledger.record(new ValidationEvidence("val_a", "ses_multi", "run_1",
+            WorkspaceFingerprint.of(workspace, List.of("docs/a.html")), List.of("docs/a.html"),
+            List.of("node -e check a → exit 0"), ValidationEvidence.PASSED, "env", "run", Instant.now()));
+        ledger.record(new ValidationEvidence("val_b", "ses_multi", "run_1",
+            WorkspaceFingerprint.of(workspace, List.of("docs/b.html")), List.of("docs/b.html"),
+            List.of("node -e check b → exit 0"), ValidationEvidence.PASSED, "env", "run", Instant.now()));
+
+        assertTrue(statusService.snapshot("ses_multi", workspace, "docs/a.html").verified());
+        assertTrue(statusService.snapshot("ses_multi", workspace, "docs/b.html").verified());
+        ValidationSnapshot uncovered = statusService.snapshot("ses_multi", workspace, "docs/c.html");
+        assertFalse(uncovered.verified());
+        assertEquals(ValidationReason.NOT_COVERED, uncovered.code());
+    }
 }

@@ -41,28 +41,34 @@ public class WorkProductsController {
     @GetMapping("/products/{id}/download")
     public ResponseEntity<byte[]> download(@PathVariable String sessionId, @PathVariable String id) {
         var product = products.get(sessionId, id);
-        return ResponseEntity.ok().contentType(MediaType.parseMediaType(product.mediaType()))
+        return ResponseEntity.ok().contentType(MediaType.parseMediaType(WorkProductService.rawMediaType(product)))
             .header(HttpHeaders.CONTENT_DISPOSITION,
                 ContentDisposition.attachment().filename(product.filename(), StandardCharsets.UTF_8).build().toString())
             .header(HttpHeaders.CACHE_CONTROL, "no-store").header("X-Content-Type-Options", "nosniff")
             .header("Content-Security-Policy", SANDBOX_CSP).body(products.content(product));
     }
 
-    /** 仅光栅图片允许内联返回；HTML 与 SVG 一律强制附件下载与沙箱隔离，防同源脚本执行。 */
+    /** 仅光栅图片允许内联返回；HTML/SVG 等其余产物透传规范 MIME，但强制附件下载与沙箱隔离，防同源脚本执行。 */
     @GetMapping("/products/{id}/raw")
     public ResponseEntity<byte[]> raw(@PathVariable String sessionId, @PathVariable String id) {
         var product = products.get(sessionId, id);
         byte[] bytes = products.content(product);
-        boolean inlineImage = WorkProductService.isSafeInlineImage(product.mediaType());
-        String contentType = inlineImage ? product.mediaType() : MediaType.APPLICATION_OCTET_STREAM_VALUE;
-        var builder = ResponseEntity.ok().contentType(MediaType.parseMediaType(contentType))
+        String resolvedType = WorkProductService.rawMediaType(product);
+        boolean inlineImage = WorkProductService.isSafeInlineImage(resolvedType);
+        ContentDisposition disposition = (inlineImage ? ContentDisposition.inline() : ContentDisposition.attachment())
+            .filename(product.filename(), StandardCharsets.UTF_8).build();
+        return ResponseEntity.ok().contentType(rawContentType(resolvedType))
             .header(HttpHeaders.CACHE_CONTROL, "no-store").header("X-Content-Type-Options", "nosniff")
-            .header("Content-Security-Policy", SANDBOX_CSP);
-        if (!inlineImage) {
-            builder.header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment()
-                .filename(product.filename(), StandardCharsets.UTF_8).build().toString());
+            .header("Content-Security-Policy", SANDBOX_CSP)
+            .header(HttpHeaders.CONTENT_DISPOSITION, disposition.toString()).body(bytes);
+    }
+
+    private static MediaType rawContentType(String mediaType) {
+        MediaType parsed = MediaType.parseMediaType(mediaType);
+        if ("text".equalsIgnoreCase(parsed.getType()) || MediaType.APPLICATION_JSON.isCompatibleWith(parsed)) {
+            return new MediaType(parsed.getType(), parsed.getSubtype(), StandardCharsets.UTF_8);
         }
-        return builder.body(bytes);
+        return parsed;
     }
 
     @GetMapping("/skill-drafts")

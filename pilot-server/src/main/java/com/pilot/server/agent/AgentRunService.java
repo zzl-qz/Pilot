@@ -1527,6 +1527,12 @@ public class AgentRunService implements RunStarter {
         if (goalPolicy != null) {
             loop.withExecutionPolicy(goalPolicy);
         }
+        RunArtifactValidationTracker artifactTracker =
+            validations == null ? null : new RunArtifactValidationTracker(sessionId, runId, resolvedWorkspace,
+                validations, snapshots, commandTasks);
+        if (artifactTracker != null) {
+            loop.withOutcomeListener(artifactTracker::onToolOutcome);
+        }
         List<Path> extraRoots =
             prepared.workspaceValidator() == null || prepared.workspaceValidator().roots().size() <= 1 ? List.of()
                 : prepared.workspaceValidator().roots().subList(1, prepared.workspaceValidator().roots().size());
@@ -1547,7 +1553,7 @@ public class AgentRunService implements RunStarter {
             if (!WireEnum.in(result.failureCode(), RunFailureCode.CANCELLED, RunFailureCode.START_FAILED)) {
                 RunCompleted completed = lastCompleted.get();
                 List<String> checks = completed == null ? result.checks() : completed.checks();
-                recordValidation(sessionId, runId, workspace, checks, result.failureCode() == null);
+                recordValidation(sessionId, runId, workspace, checks, result.failureCode() == null, artifactTracker);
             }
             if (result.failureCode() == null) {
                 TaskControlService.TaskContract task = taskControls.load(sessionId);
@@ -1816,7 +1822,7 @@ public class AgentRunService implements RunStarter {
      * 只有真正成功的终态才执行策略门禁，避免把「部分交付、还没验证」再改写成 VERIFICATION_FAILED。
      */
     private void recordValidation(String sessionId, String runId, String workspace, List<String> checks,
-        boolean enforcePolicy) {
+        boolean enforcePolicy, RunArtifactValidationTracker artifactTracker) {
         if (validations == null) {
             return;
         }
@@ -1824,8 +1830,8 @@ public class AgentRunService implements RunStarter {
             RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
             List<String> files =
                 meta == null ? List.of() : meta.files().stream().map(RunSnapshotService.SnapshotEntry::path).toList();
-            String candidate =
-                com.pilot.server.validation.WorkspaceFingerprint.of(toolFactory.resolve(workspace), files);
+            Path resolvedWorkspace = toolFactory.resolve(workspace);
+            String candidate = com.pilot.server.validation.WorkspaceFingerprint.of(resolvedWorkspace, files);
             if (candidate.isBlank()) {
                 return;
             }
@@ -1833,9 +1839,11 @@ public class AgentRunService implements RunStarter {
             boolean hasQualifying = effectiveChecks.stream()
                 .anyMatch(check -> com.pilot.core.quality.VerificationCheck.passingKind(check).qualifies());
             boolean hasFailing = effectiveChecks.stream().anyMatch(com.pilot.core.quality.VerificationCheck::isFailing);
-            // 纯文档/元信息/资源改动且未执行有效构建或测试命令时（即便跑过只读命令），不记为 SKIPPED 误导界面显示「未经校验」。
-            if (!com.pilot.core.quality.VerificationCheck.touchesVerifiableCode(files) && !hasQualifying
-                && !hasFailing) {
+            boolean touchesCode = com.pilot.core.quality.VerificationCheck.touchesVerifiableCode(files);
+            // 纯文档/元信息/资源改动：若未执行构建/测试，或运行中实时追踪器已把每份成果的真实检查与过期顺序落账，则不重复覆盖。
+            if (!touchesCode
+                && ((!hasQualifying && !hasFailing) || (artifactTracker != null && hasQualifying && !hasFailing
+                    && (artifactTracker.recordedAllCleanly(files) || artifactTracker.hasDirtySinceCheck(files))))) {
                 revokeAcceptanceIfEvidenceStale(sessionId, workspace);
                 if (enforcePolicy) {
                     enforceVerificationPolicy(sessionId, workspace, files, effectiveChecks);
@@ -1848,14 +1856,28 @@ public class AgentRunService implements RunStarter {
             // 使用已绑定当前源码版本的账本判断，不能把旧检查、普通 exit 0 或未通过收尾门禁的残留 exit 0 重新包装成通过。
             boolean failed = ExecutionPhase.CHECKS_FAILED.is(phase) || ExecutionPhase.VERIFICATION_FAILED.is(phase)
                 || (!enforcePolicy && hasFailing);
-            boolean staleOrIncomplete = ExecutionPhase.CHECKS_STALE.is(phase)
+            boolean dirtyCode = artifactTracker != null && artifactTracker.isCodeDirtySincePassingCheck();
+            boolean staleOrIncomplete = ExecutionPhase.CHECKS_STALE.is(phase) || dirtyCode
                 || (!enforcePolicy && (ExecutionPhase.UNVERIFIED.is(phase) || ExecutionPhase.BLOCKED.is(phase)));
             String status = failed ? ValidationEvidence.FAILED
                 : hasQualifying && !staleOrIncomplete ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
-            validations
-                .record(new ValidationEvidence("val_" + java.util.UUID.randomUUID(), sessionId, runId, candidate, files,
-                    effectiveChecks, status, com.pilot.server.validation.WorkspaceFingerprint.environmentFingerprint(),
-                    "run", java.time.Instant.now()));
+            List<String> recordedFiles = files;
+            String recordedCandidate = candidate;
+            if (!ValidationEvidence.PASSED.equals(status) && artifactTracker != null) {
+                List<String> unverifiedFiles =
+                    files.stream().filter(path -> !artifactTracker.isArtifactCleanlyVerified(path)).toList();
+                if (!unverifiedFiles.isEmpty() && unverifiedFiles.size() < files.size()) {
+                    recordedFiles = unverifiedFiles;
+                    recordedCandidate =
+                        com.pilot.server.validation.WorkspaceFingerprint.of(resolvedWorkspace, recordedFiles);
+                }
+            }
+            if (!recordedCandidate.isBlank()) {
+                validations.record(new ValidationEvidence("val_" + java.util.UUID.randomUUID(), sessionId, runId,
+                    recordedCandidate, recordedFiles, effectiveChecks, status,
+                    com.pilot.server.validation.WorkspaceFingerprint.environmentFingerprint(), "run",
+                    java.time.Instant.now()));
+            }
             revokeAcceptanceIfEvidenceStale(sessionId, workspace);
             if (enforcePolicy) {
                 enforceVerificationPolicy(sessionId, workspace, files, effectiveChecks);

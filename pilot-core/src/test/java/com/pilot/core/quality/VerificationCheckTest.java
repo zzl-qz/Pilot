@@ -186,4 +186,43 @@ class VerificationCheckTest {
         assertTrue(
             VerificationCheck.touchesVerifiableCode(List.of("docs/pilot-overview-interactive.html", "src/App.java")));
     }
+
+    @Test
+    void validatesStandaloneDeliverableChecksStrictlyWithoutWeakeningCodeGate() {
+        String htmlCheck = "node -e \"const fs=require('fs'); const html=fs.readFileSync('docs/canvas.html','utf8'); "
+            + "if(!html.includes('</html>')) process.exit(1); new Function(html.match(/<script>([\\\\s\\\\S]*)<\\\\/script>/)[1]);\" → exit 0";
+        assertTrue(VerificationCheck.isPassingArtifactCheck(htmlCheck, "docs/canvas.html"));
+        // 绝不放宽工程代码完成门禁：node -e 对 src/App.java 依然不计入 passingKind
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.passingKind(htmlCheck));
+
+        // 含 help 字样变量名或注释的内联脚本不得被误判为 --help 探针
+        String helpWordCheck =
+            "node -e \"const fs=require('fs'); const helpText=fs.readFileSync('docs/canvas.html','utf8'); "
+                + "if (!helpText.includes('<canvas')) process.exit(1);\" → exit 0";
+        assertTrue(VerificationCheck.isPassingArtifactCheck(helpWordCheck, "docs/canvas.html"));
+
+        // SVG Python XML 校验与专用静态校验器
+        assertTrue(VerificationCheck.isPassingArtifactCheck(
+            "python3 -c \"import xml.etree.ElementTree as ET; ET.parse('docs/arch.svg')\" → exit 0", "docs/arch.svg"));
+        assertTrue(VerificationCheck.isPassingArtifactCheck("xmllint --noout docs/arch.svg → exit 0", "docs/arch.svg"));
+
+        // 非 0 退出码、掩盖退出码管道、不同目标文件、无检查意图的探测与纯打印均不得算通过
+        assertFalse(VerificationCheck.isPassingArtifactCheck(
+            "node -e \"const fs=require('fs'); if(!fs.readFileSync('docs/canvas.html','utf8').includes('</html>')) process.exit(1);\" → exit 1",
+            "docs/canvas.html"));
+        assertTrue(VerificationCheck.isFailingArtifactCheck(
+            "node -e \"const fs=require('fs'); if(!fs.readFileSync('docs/canvas.html','utf8').includes('</html>')) process.exit(1);\"",
+            1, "docs/canvas.html"));
+        assertFalse(VerificationCheck.isPassingArtifactCheck(htmlCheck, "docs/other.html"));
+        assertFalse(VerificationCheck.isPassingArtifactCheck("node --version → exit 0", "docs/canvas.html"));
+        assertFalse(VerificationCheck.isPassingArtifactCheck("cat docs/canvas.html → exit 0", "docs/canvas.html"));
+        assertFalse(
+            VerificationCheck.isPassingArtifactCheck("node -e \"console.log(1)\" → exit 0", "docs/canvas.html"));
+        assertFalse(VerificationCheck.isPassingArtifactCheck(
+            "node -e \"console.log(require('fs').readFileSync('docs/canvas.html','utf8'))\" → exit 0",
+            "docs/canvas.html"));
+        assertFalse(VerificationCheck.isPassingArtifactCheck(
+            "node -e \"require('fs').readFileSync('docs/canvas.html','utf8')\" | tail -1 → exit 0",
+            "docs/canvas.html"));
+    }
 }

@@ -1,5 +1,6 @@
 package com.pilot.server.work.products;
 
+import java.time.Instant;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -64,6 +65,12 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
         result.put("status", verification.status());
         result.put("reason", verification.reason());
         result.put("candidateHash", verification.candidateHash());
+        if (!verification.evidenceId().isBlank()) {
+            result.put("evidenceId", verification.evidenceId());
+        }
+        if (!Instant.EPOCH.equals(verification.recordedAt())) {
+            result.put("recordedAt", verification.recordedAt().toString());
+        }
         result.put("message", message(verification));
         return result;
     }

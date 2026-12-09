@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
@@ -217,11 +218,18 @@ public final class AgentLoop {
     private int contextCeiling;
     private Function<List<String>, String> scopedRules = paths -> "";
     private ExecutionPolicy executionPolicy;
+    private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
     private Hooks hooks = Hooks.none();
     private Runnable contextShrinkListener = () -> {
     };
     private volatile PhaseHint phaseHint;
     private Function<String, String> steeringHintProvider;
+
+    /** 工具调用产生结果时通知宿主机追踪器（用于实时绑定验证证据，不改变循环语义）。 */
+    public AgentLoop withOutcomeListener(BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener) {
+        this.outcomeListener = outcomeListener;
+        return this;
+    }
 
     /** 上下文发生裁剪或摘要压缩时回调（用于失效已交付读取视图，防止重读被「文件未变化」卡死）。 */
     public AgentLoop withContextShrinkListener(Runnable listener) {
@@ -1088,6 +1096,9 @@ public final class AgentLoop {
         }
         if (executionPolicy != null) {
             executionPolicy.observed(call, outcome);
+        }
+        if (outcomeListener != null) {
+            outcomeListener.accept(call, outcome);
         }
     }
 

@@ -993,7 +993,7 @@ async function syncControlOverlay(session, page, cursorInfo = null) {
       const stopBtn = document.createElement('button');
       stopBtn.type = 'button';
       stopBtn.dataset.pilotStopBtn = 'true';
-      stopBtn.textContent = '停止控制 (Stop)';
+      stopBtn.textContent = '停止控制';
       stopBtn.style.cssText = [
         'border:none', 'border-radius:999px', 'padding:4px 12px', 'cursor:pointer',
         'background:#dc2626', 'color:#fff', 'font:600 12px/1.2 system-ui,-apple-system,sans-serif',
@@ -1021,7 +1021,7 @@ async function syncControlOverlay(session, page, cursorInfo = null) {
     const stopBtn = overlay.querySelector('[data-pilot-stop-btn]');
     if (stopBtn && stopBtn.disabled) {
       stopBtn.disabled = false;
-      stopBtn.textContent = '停止控制 (Stop)';
+      stopBtn.textContent = '停止控制';
     }
 
     const bar = overlay.querySelector('[data-pilot-control-bar]');
@@ -2546,7 +2546,7 @@ async function captureAriaTree(page) {
             if (secret) masked = masked.split(secret).join('[已遮挡]');
           }
           masked = masked.split('\n')
-            .filter((line) => !line.includes('停止控制 (Stop)') && !line.includes('Pilot 正在操作'))
+            .filter((line) => !line.includes('停止控制') && !line.includes('Pilot 正在控制') && !line.includes('Pilot 正在操作'))
             .join('\n');
           const clean = sanitizeDiagnosticText(masked);
           return clean.length > 8000 ? clean.slice(0, 8000) + '\n…（ARIA 树已截断）' : clean;

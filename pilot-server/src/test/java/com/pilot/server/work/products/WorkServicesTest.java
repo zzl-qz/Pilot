@@ -406,6 +406,12 @@ class WorkServicesTest {
         assertFalse(verified.verification().candidateHash().isBlank());
         assertFalse(verified.verification().evidenceId().isBlank());
 
+        var tool = new PublishArtifactTool(products, mapper, session, "run");
+        var toolNode = mapper.readTree(tool.execute(Map.of("path", "结论.md", "title", "调研结论")));
+        assertEquals(ValidationSnapshot.VERIFIED, toolNode.get("verification").get("status").asString());
+        assertEquals(verified.verification().evidenceId(), toolNode.get("verification").get("evidenceId").asString());
+        assertFalse(toolNode.get("verification").get("recordedAt").asString().isBlank());
+
         // 文件被改动后，同一份成果读出来是「证据已过期」，而不是继续显示已验证。
         Files.writeString(workspace.resolve("结论.md"), "原始报告（已修改）");
         var stale = products.get(session, verified.id());

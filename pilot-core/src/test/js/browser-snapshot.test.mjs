@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import { SNAPSHOT_SCRIPT } from '../../main/resources/browser/browser-sidecar.mjs';
@@ -129,7 +130,7 @@ test('支持开放 Shadow DOM、常见表单属性扩展，并忽略覆盖层内
   roInput.readOnly = true;
   roInput.required = true;
 
-  const stopBtn = node('button', { text: '停止控制 (Stop)', rect: { width: 90, height: 28 }, attrs: { 'data-pilot-stop-btn': 'true' } });
+  const stopBtn = node('button', { text: '停止控制', rect: { width: 90, height: 28 }, attrs: { 'data-pilot-stop-btn': 'true' } });
   const overlay = node('div', { children: [stopBtn], attrs: { 'data-pilot-agent-overlay': 'true' } });
   stopBtn.closest = (sel) => (sel === '[data-pilot-agent-overlay]' ? overlay : null);
   overlay.closest = (sel) => (sel === '[data-pilot-agent-overlay]' ? overlay : null);
@@ -175,4 +176,10 @@ test('快照深入可访问同源 iframe 并标记 frame 链路，跨域 iframe 
   assert.match(text, /iframe "内嵌表单" \[frame=f1\]/);
   assert.match(text, /button "帧内保存" \[ref=e1\]/);
   assert.match(text, /iframe（跨域或未加载，内容不在快照内） "外部支付页"/);
+});
+
+test('browser-sidecar 页内受控悬浮胶囊按钮文案统一为「停止控制」', () => {
+  const sidecarSource = readFileSync(new URL('../../main/resources/browser/browser-sidecar.mjs', import.meta.url), 'utf8');
+  assert.match(sidecarSource, /stopBtn\.textContent\s*=\s*'停止控制'/);
+  assert.doesNotMatch(sidecarSource, /停止控制\s*\(Stop\)/);
 });

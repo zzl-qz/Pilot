@@ -16,7 +16,7 @@
 - `resize`（width / height）：设置验证视口，宽 280–1920、高 220–1600；桌面 1440×840、平板 768×840、手机 390×840。设置后重新 `snapshot` 和截图，用户接管时不可调整。
 - `click`、`dblclick`、`right_click`、`hover`、`fill`（原生表单与富文本均支持清空后整体填写并回读校验，可加 submit）、`type`（支持 `clear=true` 先清空，中英文/符号混合逐字输入）、`press`（key）、`select`（values）、`check` / `uncheck`（精准切换复选框/开关）、`scroll`（支持 `direction`/`amount` 滚动视口/容器、传 `ref` 居中滚入或传 `(x,y)` 滚动）、`drag`（支持 DOM 目标 `targetRef`/`targetSelector` 或坐标 `targetX`/`targetY` 拖拽排序/滑块）、`dialog`（预设下一次原生 `confirm`/`prompt`/`alert` 确认或取消并传入 `promptText`）、`batch`（`steps` 数组一次批量串行执行最多 50 步表单/勾选动作）、`upload`（支持 `<input type=file>` 与点击动态按钮弹出 `filechooser` 上传，单文件 ≤25 MiB、总计 ≤50 MiB）、`download`（带危险扩展名 / MIME / 魔数与大小限制审查，违规文件立即取消并删除）。当元素位于 `<canvas>` 或无 DOM ref 时，可传 `(x, y)` 视觉坐标兜底操作。所有目标定位动作会自动居中滚动、穿透同源 `iframe` / 开放 Shadow DOM 并校验未遮挡命中点。
 - `record`（mode="start"|"stop"|"status"）：录制可回放的浏览器动作帧与时间轴作为证据交付（敏感页自动跳过画面采集）。
-- `handoff`（kind, reason）：遇到登录、验证码、MFA 或支付结账时释放控制锁定，等待用户在浏览器中完成后交回控制权。智能体自动操作期间页面会常驻蓝色「正在控制」锁框与「停止控制 (Stop)」按钮，仅当用户点击 Stop、触发 `handoff` 或 `close` 时解除。
+- `handoff`（kind, reason）：遇到登录、验证码、MFA 或支付结账时释放控制锁定，等待用户在浏览器中完成后交回控制权。智能体自动操作期间页面会常驻蓝色「正在控制」锁框与「停止控制」按钮，仅当用户点击「停止控制」、触发 `handoff` 或 `close` 时解除。
 - `wait`（text / selector / url / state="visible"|"hidden" / ms）：等待异步内容、路由或遮罩消失，优先等文本、URL 或元素，不要盲目长等。
 - `console`、`network`：读取记录（可 `clear`；敏感查询串与凭证字段会自动脱敏）。
 - `evaluate`（expression）：在页面内执行 JS 并返回结果（浏览器子代理禁用，主代理仅在 `snapshot` 与 `inspect` 看不到所需信息时使用，始终触发审批；敏感页禁止执行）。

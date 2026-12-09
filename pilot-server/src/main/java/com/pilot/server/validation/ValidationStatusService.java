@@ -36,19 +36,32 @@ public class ValidationStatusService {
     public ValidationSnapshot snapshot(String sessionId, Path workspace, String artifactPath,
         List<String> recentChangedFiles, boolean hasRun) {
         List<ValidationEvidence> recent = ledger.recent(sessionId);
+        boolean scopedArtifact = artifactPath != null && !artifactPath.isBlank();
         if (recent.isEmpty()) {
-            if ((artifactPath == null || artifactPath.isBlank()) && hasRun
-                && !VerificationCheck.touchesVerifiableCode(recentChangedFiles)) {
+            ValidationLedger.Report degraded = ledger.report(sessionId, "", true);
+            if (ValidationReason.STORAGE_DEGRADED.equals(degraded.code())) {
+                return ValidationSnapshot.unverified(degraded.reason(), degraded.code(), "");
+            }
+            if (!scopedArtifact && hasRun && !VerificationCheck.touchesVerifiableCode(recentChangedFiles)) {
                 return ValidationSnapshot.unverified("本轮没有需要校验的代码改动", ValidationReason.NO_CHANGES);
             }
             return ValidationSnapshot.unverified("还没有任何校验证据", ValidationReason.NO_EVIDENCE);
         }
-        ValidationEvidence latest = recent.getLast();
         if (workspace == null) {
             return ValidationSnapshot.unverified("没有可校验的工作区", ValidationReason.NO_WORKSPACE);
         }
-        String current = WorkspaceFingerprint.of(workspace.toAbsolutePath().normalize(), latest.files());
-        ValidationLedger.Report report = ledger.report(sessionId, current, true);
+        Path normalizedWorkspace = workspace.toAbsolutePath().normalize();
+        ValidationEvidence target = scopedArtifact ? latestCovering(recent, artifactPath) : recent.getLast();
+        if (target == null) {
+            ValidationLedger.Report degraded = ledger.report(sessionId, "", true);
+            if (ValidationReason.STORAGE_DEGRADED.equals(degraded.code())) {
+                return ValidationSnapshot.unverified(degraded.reason(), degraded.code(), "");
+            }
+            String currentArtifactHash = WorkspaceFingerprint.of(normalizedWorkspace, List.of(artifactPath));
+            return ValidationSnapshot.unverified("最近一次校验没有覆盖这个文件", ValidationReason.NOT_COVERED, currentArtifactHash);
+        }
+        String current = WorkspaceFingerprint.of(normalizedWorkspace, target.files());
+        ValidationLedger.Report report = ledger.report(sessionId, target, current);
         if (ValidationReason.STORAGE_DEGRADED.equals(report.code())) {
             return ValidationSnapshot.unverified(report.reason(), report.code(), current);
         }
@@ -57,7 +70,7 @@ public class ValidationStatusService {
         }
         if (ValidationReason.STALE_CANDIDATE.equals(report.code())) {
             return new ValidationSnapshot(ValidationSnapshot.STALE, "证据针对的是旧产物，文件已经变化",
-                ValidationReason.STALE_CANDIDATE, current, latest.id(), latest.recordedAt());
+                ValidationReason.STALE_CANDIDATE, current, target.id(), target.recordedAt());
         }
         if (ValidationReason.SKIPPED.equals(report.code())) {
             return ValidationSnapshot.unverified(report.reason(), ValidationReason.SKIPPED, current);
@@ -65,11 +78,18 @@ public class ValidationStatusService {
         if (ValidationReason.FAILED.equals(report.code())) {
             return ValidationSnapshot.unverified(report.reason(), ValidationReason.FAILED, current);
         }
-        if (artifactPath != null && !artifactPath.isBlank() && !covers(latest.files(), artifactPath)) {
-            return ValidationSnapshot.unverified("最近一次校验没有覆盖这个文件", ValidationReason.NOT_COVERED, current);
+        return new ValidationSnapshot(ValidationSnapshot.VERIFIED, "", ValidationReason.OK, current, target.id(),
+            target.recordedAt());
+    }
+
+    private static ValidationEvidence latestCovering(List<ValidationEvidence> recent, String artifactPath) {
+        for (int index = recent.size() - 1; index >= 0; index--) {
+            ValidationEvidence candidate = recent.get(index);
+            if (covers(candidate.files(), artifactPath)) {
+                return candidate;
+            }
         }
-        return new ValidationSnapshot(ValidationSnapshot.VERIFIED, "", ValidationReason.OK, current, latest.id(),
-            latest.recordedAt());
+        return null;
     }
 
     /** 比较路径时忽略分隔符差异：账本里存的是工具写过的相对路径，调用方可能传入平台风格的写法。 */

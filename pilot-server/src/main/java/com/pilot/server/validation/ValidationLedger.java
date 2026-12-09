@@ -187,22 +187,40 @@ public class ValidationLedger {
             return new Report(false, "还没有任何校验证据", ValidationReason.NO_EVIDENCE, Copies.text(currentCandidateHash), null,
                 List.of());
         }
-        ValidationEvidence latest = entries.getLast();
+        return evaluateEntry(entries.getLast(), currentCandidateHash, entries);
+    }
+
+    /** 核对指定的历史证据（如按单份交付成果匹配到的证据）是否仍覆盖当前产物。 */
+    public Report report(String sessionId, ValidationEvidence target, String currentCandidateHash) {
+        State state = state(sessionId);
+        List<ValidationEvidence> entries = state.entries();
+        if (state.issue() != null) {
+            return new Report(false, state.issue(), ValidationReason.STORAGE_DEGRADED, currentCandidateHash,
+                target != null ? target : (entries.isEmpty() ? null : entries.getLast()), entries);
+        }
+        if (entries.isEmpty() || target == null) {
+            return report(sessionId, currentCandidateHash, true);
+        }
+        return evaluateEntry(target, currentCandidateHash, entries);
+    }
+
+    private static Report evaluateEntry(ValidationEvidence target, String currentCandidateHash,
+        List<ValidationEvidence> entries) {
         if (currentCandidateHash == null || currentCandidateHash.isBlank()) {
-            return new Report(false, "本轮没有需要校验的代码改动", ValidationReason.NO_CHANGES, "", latest, entries);
+            return new Report(false, "本轮没有需要校验的代码改动", ValidationReason.NO_CHANGES, "", target, entries);
         }
-        if (!currentCandidateHash.equals(latest.candidateHash())) {
+        if (!currentCandidateHash.equals(target.candidateHash())) {
             return new Report(false, "最近一次校验针对的是旧产物，代码已变化", ValidationReason.STALE_CANDIDATE, currentCandidateHash,
-                latest, entries);
+                target, entries);
         }
-        if (ValidationEvidence.SKIPPED.equals(latest.status())) {
-            return new Report(false, "这一轮没有跑完校验", ValidationReason.SKIPPED, currentCandidateHash, latest, entries);
+        if (ValidationEvidence.SKIPPED.equals(target.status())) {
+            return new Report(false, "这一轮没有跑完校验", ValidationReason.SKIPPED, currentCandidateHash, target, entries);
         }
-        if (!latest.passed()) {
+        if (!target.passed()) {
             // 状态码留给 reason code，用户文案不要夹英文 raw status。
-            return new Report(false, "最近一次校验没有通过", ValidationReason.FAILED, currentCandidateHash, latest, entries);
+            return new Report(false, "最近一次校验没有通过", ValidationReason.FAILED, currentCandidateHash, target, entries);
         }
-        return new Report(true, "", ValidationReason.OK, currentCandidateHash, latest, entries);
+        return new Report(true, "", ValidationReason.OK, currentCandidateHash, target, entries);
     }
 
     public synchronized int deleteBySession(String sessionId) {

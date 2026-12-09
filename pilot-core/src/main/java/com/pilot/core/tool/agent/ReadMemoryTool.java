@@ -39,7 +39,7 @@ public final class ReadMemoryTool extends BoundTool.ParallelReadOnly<ReadMemoryT
     private final Clock clock;
 
     public ReadMemoryTool(MemoryStore store, Path workspace) {
-        this(store, workspace, Clock.systemDefaultZone());
+        this(store, workspace, Objects.requireNonNull(store, "store must not be null").clock());
     }
 
     public ReadMemoryTool(MemoryStore store, Path workspace, Clock clock) {

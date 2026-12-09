@@ -1,6 +1,7 @@
 package com.pilot.server.work.products;
 
 import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.not;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
@@ -14,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.junit.jupiter.api.Test;
@@ -105,6 +107,10 @@ class WorkProductsApiTest {
         Files.writeString(workspace.resolve("docs/interactive.html"), interactiveHtml);
         var htmlProduct = products.publish(session, "run", "docs/interactive.html", "交互网页", "超过 60KB 完整预览", List.of());
 
+        String htm = "<!doctype html><html><body>legacy</body></html>";
+        Files.writeString(workspace.resolve("docs/legacy.htm"), htm);
+        var htmProduct = products.publish(session, "run", "docs/legacy.htm", "HTM 网页", "", List.of());
+
         String svg =
             "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 100 100\"><circle cx=\"50\" cy=\"50\" r=\"40\"/></svg>";
         Files.writeString(workspace.resolve("docs/diagram.svg"), svg);
@@ -113,6 +119,10 @@ class WorkProductsApiTest {
         byte[] pngBytes = new byte[] {(byte)0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A};
         Files.write(workspace.resolve("docs/shot.png"), pngBytes);
         var pngProduct = products.publish(session, "run", "docs/shot.png", "截图", "", List.of());
+
+        byte[] jpgBytes = new byte[] {(byte)0xFF, (byte)0xD8, (byte)0xFF, (byte)0xE0};
+        Files.write(workspace.resolve("docs/photo.jpg"), jpgBytes);
+        var jpgProduct = products.publish(session, "run", "docs/photo.jpg", "照片", "", List.of());
 
         byte[] webpBytes = new byte[] {0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00};
         Files.write(workspace.resolve("docs/hero.webp"), webpBytes);
@@ -138,27 +148,34 @@ class WorkProductsApiTest {
             .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
             .andExpect(content().bytes(interactiveHtml.getBytes(StandardCharsets.UTF_8)));
 
-        // /raw 仅对光栅图片内联返回，HTML/SVG 仍强制降级为附件下载
-        mvc.perform(get(base + "/" + pngProduct.id() + "/raw")).andExpect(status().isOk())
-            .andExpect(header().string("Content-Type", "image/png"))
-            .andExpect(header().doesNotExist("Content-Disposition"))
-            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
-            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
-            .andExpect(content().bytes(pngBytes));
+        // /raw 对光栅图片内联返回规范 MIME + inline；对 HTML/HTM/SVG 透传规范 MIME 并保留 attachment + sandbox CSP 防护
+        for (var imageCase : List.of(Map.entry(pngProduct.id(), Map.entry("image/png", pngBytes)),
+            Map.entry(jpgProduct.id(), Map.entry("image/jpeg", jpgBytes)),
+            Map.entry(webpProduct.id(), Map.entry("image/webp", webpBytes)))) {
+            mvc.perform(get(base + "/" + imageCase.getKey() + "/raw")).andExpect(status().isOk())
+                .andExpect(header().string("Content-Type", imageCase.getValue().getKey()))
+                .andExpect(header().string("Content-Disposition", containsString("inline")))
+                .andExpect(header().string("Content-Disposition", not(containsString("attachment"))))
+                .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+                .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
+                .andExpect(content().bytes(imageCase.getValue().getValue()));
+        }
 
-        mvc.perform(get(base + "/" + webpProduct.id() + "/raw")).andExpect(status().isOk())
-            .andExpect(header().string("Content-Type", "image/webp"))
-            .andExpect(header().doesNotExist("Content-Disposition"))
-            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"))
-            .andExpect(content().bytes(webpBytes));
-
-        for (String safeAttachmentId : List.of(htmlProduct.id(), svgProduct.id())) {
-            mvc.perform(get(base + "/" + safeAttachmentId + "/raw")).andExpect(status().isOk())
-                .andExpect(header().string("Content-Type", "application/octet-stream"))
+        for (String htmlId : List.of(htmlProduct.id(), htmProduct.id())) {
+            mvc.perform(get(base + "/" + htmlId + "/raw")).andExpect(status().isOk())
+                .andExpect(content().contentTypeCompatibleWith("text/html; charset=utf-8"))
+                .andExpect(header().string("Content-Type", containsString("text/html")))
+                .andExpect(header().string("Content-Type", containsString("UTF-8")))
                 .andExpect(header().string("Content-Disposition", containsString("attachment")))
                 .andExpect(header().string("X-Content-Type-Options", "nosniff"))
                 .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"));
         }
+
+        mvc.perform(get(base + "/" + svgProduct.id() + "/raw")).andExpect(status().isOk())
+            .andExpect(header().string("Content-Type", "image/svg+xml"))
+            .andExpect(header().string("Content-Disposition", containsString("attachment")))
+            .andExpect(header().string("X-Content-Type-Options", "nosniff"))
+            .andExpect(header().string("Content-Security-Policy", "default-src 'none'; sandbox"));
 
         String other = sessions.createSession("跨会话隔离", workspace.toString()).id();
         mvc.perform(get("/api/sessions/" + other + "/products/" + pngProduct.id() + "/raw"))
