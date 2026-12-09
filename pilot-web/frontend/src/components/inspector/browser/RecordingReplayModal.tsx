@@ -143,9 +143,20 @@ export function RecordingReplayModal({
       }}
     >
       <div className="browser-evidence-modal-head">
-        <span>
+        <span className="browser-evidence-modal-title">
           操作过程录像回放
-          {replay && curFrame ? ` · ${(curFrame.offsetMs / 1000).toFixed(1)}s / ${(replay.durationMs / 1000).toFixed(1)}s` : ''}
+          {replay && curFrame && (
+            <span className="mono tabular-nums">
+              {` · ${(curFrame.offsetMs / 1000).toFixed(1)}s / ${(replay.durationMs / 1000).toFixed(1)}s`}
+            </span>
+          )}
+          {dragBox && (
+            <span className="browser-coord-badge mono tabular-nums">
+              {dragBox.w > 4 && dragBox.h > 4
+                ? `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)}) · ${Math.round(dragBox.w)}×${Math.round(dragBox.h)}`
+                : `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)})`}
+            </span>
+          )}
         </span>
         <ActionButton variant="ghost" size="xs" className="browser-ctrl-btn" onClick={onClose}>
           关闭
@@ -201,7 +212,7 @@ export function RecordingReplayModal({
                 setFrameIdx(Number(event.target.value));
               }}
             />
-            <span className="mono">{safeIdx + 1}/{frames.length}</span>
+            <span className="mono tabular-nums">{safeIdx + 1}/{frames.length}</span>
           </div>
           <div className="browser-replay-body">
             <div className="browser-replay-stage">
@@ -209,6 +220,8 @@ export function RecordingReplayModal({
                 src={`data:image/jpeg;base64,${curFrame.data}`}
                 alt={`录像第 ${safeIdx + 1} 帧`}
                 dragBox={dragBox}
+                fallbackWidth={stageW}
+                fallbackHeight={stageH}
                 onDragStart={() => setPlaying(false)}
                 onDragBoxChange={setDragBox}
               >
@@ -237,8 +250,10 @@ export function RecordingReplayModal({
                     label={`${timeText} ${actionLabel}${action.status ? ` ${action.status}` : ''}`}
                     onClick={() => jumpToAction(action)}
                   >
-                    <span className="mono">{timeText}</span>
-                    <span>{actionLabel}</span>
+                    <span className="browser-replay-action-head">
+                      <span className="mono tabular-nums">{timeText}</span>
+                      <span>{actionLabel}</span>
+                    </span>
                     {action.status && <span className="browser-replay-action-status">{action.status}</span>}
                   </ActionButton>
                 );

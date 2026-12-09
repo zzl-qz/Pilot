@@ -6,20 +6,19 @@ import { ActionButton } from '../../ui/ActionButton.js';
 import { StatusPill } from '../../ui/StatusPill.js';
 import { ACTION_TEXT } from './shared.js';
 
-export function AgentControlBar({
-  viewMode,
-  onViewModeChange
-}: {
-  viewMode: 'stage' | 'evidence';
-  onViewModeChange: (mode: 'stage' | 'evidence') => void;
-}) {
+export function AgentControlBar() {
   const sessionId = useStore((state) => state.sessionId);
   const mirror = useStore((state) => state.ui.mirror);
   const [toggling, setToggling] = useState(false);
   const [stopping, setStopping] = useState(false);
+
+  const lanes = mirror.lanes || [];
+  if (!mirror.agentControlled && !mirror.paused && lanes.length <= 1) {
+    return null;
+  }
+
   const lastAction = mirror.lastAction;
   const actionLabel = lastAction?.action ? ACTION_TEXT[lastAction.action] || lastAction.action : '';
-  const lanes = mirror.lanes || [];
   const activeLane = mirror.activeLane || sessionId || '';
 
   async function togglePause() {
@@ -43,23 +42,27 @@ export function AgentControlBar({
     }
   }
 
-  const pillTone = mirror.paused ? 'warn' : mirror.agentControlled ? 'info' : 'neutral';
-  const pillClass = `browser-pause-pill${mirror.paused ? ' is-paused' : mirror.agentControlled ? ' is-controlled' : ''}`;
+  const summaryDetail = mirror.controlStatus
+    || (lastAction ? [actionLabel, lastAction.summary].filter(Boolean).join(' · ') : '');
+  const barTone = mirror.paused ? 'is-paused' : mirror.agentControlled ? 'is-controlled' : 'is-lanes';
 
   return (
-    <div className="browser-agent-bar">
+    <div className={`browser-agent-bar ${barTone}`} role="status">
       <div className="browser-agent-status">
-        <StatusPill tone={pillTone} className={pillClass}>
+        <span
+          className={`browser-control-dot${mirror.agentControlled && !mirror.paused ? ' is-pulsing' : ''}`}
+          aria-hidden="true"
+        />
+        <span className="browser-agent-title">
           {mirror.paused
             ? '已接管（暂停自动化）'
             : mirror.agentControlled
-              ? `控制中${mirror.controlStatus ? ` · ${mirror.controlStatus.slice(0, 28)}` : ''}`
-              : '实时受控'}
-        </StatusPill>
-        {lastAction && (
-          <span className="browser-action-badge" title={lastAction.summary || actionLabel}>
-            <strong>{actionLabel}</strong>
-            {lastAction.summary ? ` · ${lastAction.summary.slice(0, 42)}` : ''}
+              ? '智能体控制中'
+              : `执行泳道 (${lanes.length})`}
+        </span>
+        {summaryDetail && (
+          <span className="browser-action-badge" title={summaryDetail}>
+            {`· ${summaryDetail}`}
           </span>
         )}
       </div>
@@ -94,10 +97,10 @@ export function AgentControlBar({
             disabled={!sessionId || stopping}
             onClick={stopControl}
           >
-            {stopping ? '正在停止…' : '停止控制 (Stop)'}
+            {stopping ? '正在停止…' : '停止控制'}
           </ActionButton>
         )}
-        {(!mirror.agentControlled || mirror.paused) && (
+        {(mirror.paused || !mirror.agentControlled) && (
           <ActionButton
             variant={mirror.paused ? 'primary' : 'secondary'}
             size="xs"
@@ -108,28 +111,6 @@ export function AgentControlBar({
             {mirror.paused ? '交回控制权' : '人工接管'}
           </ActionButton>
         )}
-        <div className="browser-view-switch" role="tablist" aria-label="视图切换">
-          <ActionButton
-            variant="ghost"
-            size="xs"
-            role="tab"
-            aria-selected={viewMode === 'stage'}
-            className={`browser-view-tab${viewMode === 'stage' ? ' is-on' : ''}`}
-            onClick={() => onViewModeChange('stage')}
-          >
-            实时画面
-          </ActionButton>
-          <ActionButton
-            variant="ghost"
-            size="xs"
-            role="tab"
-            aria-selected={viewMode === 'evidence'}
-            className={`browser-view-tab${viewMode === 'evidence' ? ' is-on' : ''}`}
-            onClick={() => onViewModeChange('evidence')}
-          >
-            {`证据${mirror.evidenceCount > 0 ? ` (${mirror.evidenceCount})` : ''}`}
-          </ActionButton>
-        </div>
       </div>
     </div>
   );
@@ -149,8 +130,8 @@ export function HandoffBanner() {
   return (
     <div className="browser-handoff-banner" role="alert">
       <div className="browser-handoff-banner-head">
-        <StatusPill tone="warn" className="browser-handoff-kind">{label}</StatusPill>
-        {active.url && <span className="browser-handoff-url mono">{active.url}</span>}
+        <StatusPill tone="warn" size="sm" className="browser-handoff-kind">{label}</StatusPill>
+        {active.url && <span className="browser-handoff-url mono" title={active.url}>{active.url}</span>}
       </div>
       <p className="browser-handoff-reason">{active.reason}</p>
       <div className="browser-handoff-banner-controls">
@@ -170,8 +151,11 @@ export function HandoffBanner() {
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            await cancelHandoff(active.browserSessionId, '用户在浏览器面板取消接管');
-            setBusy(false);
+            try {
+              await cancelHandoff(active.browserSessionId, '用户在浏览器面板取消接管');
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           取消
@@ -183,9 +167,12 @@ export function HandoffBanner() {
           disabled={busy}
           onClick={async () => {
             setBusy(true);
-            await resumeHandoff(active.browserSessionId, note);
-            setNote('');
-            setBusy(false);
+            try {
+              await resumeHandoff(active.browserSessionId, note);
+              setNote('');
+            } finally {
+              setBusy(false);
+            }
           }}
         >
           {busy ? '恢复中…' : '我已完成，交回智能体'}

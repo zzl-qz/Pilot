@@ -89,6 +89,8 @@ export interface DesktopBridge {
   onQuote(callback: (text: string) => void): () => void;
   onDownload(callback: (info: { state: string; name: string; path?: string }) => void): () => void;
   pick(): Promise<DesktopAction>; resetEmulation(): Promise<DesktopBrowserState>;
+  removeRecent?: (url: string) => Promise<void> | void;
+  clearRecents?: () => Promise<void> | void;
   setBounds(bounds: { x: number; y: number; width: number; height: number; visible: boolean }): void;
   setWorkspace(workspace: string): void;
   onState(callback: (state: DesktopBrowserState) => void): () => void;

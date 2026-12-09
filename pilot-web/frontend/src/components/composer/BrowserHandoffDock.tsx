@@ -31,7 +31,7 @@ export function BrowserControlDock() {
           size="xs"
           variant="danger"
           className="browser-stop-btn"
-          label={stopping ? '正在停止…' : '停止控制 (Stop)'}
+          label={stopping ? '正在停止…' : '停止控制'}
           disabled={stopping}
           onClick={async () => {
             setStopping(true);
@@ -75,6 +75,7 @@ export function BrowserHandoffDock() {
               <input
                 type="text"
                 className="browser-handoff-note"
+                aria-label="接管完成备注"
                 placeholder="可选备注（例如：已登录完成，请继续验证首页）"
                 value={notes[item.handoffId] || ''}
                 disabled={busy}
@@ -96,8 +97,11 @@ export function BrowserHandoffDock() {
                 disabled={busy}
                 onClick={async () => {
                   setBusyId(item.handoffId);
-                  await cancelHandoff(item.browserSessionId, '用户在输入框快捷取消接管');
-                  setBusyId('');
+                  try {
+                    await cancelHandoff(item.browserSessionId, '用户在输入框快捷取消接管');
+                  } finally {
+                    setBusyId('');
+                  }
                 }}
               />
               <ActionButton
@@ -107,8 +111,11 @@ export function BrowserHandoffDock() {
                 disabled={busy}
                 onClick={async () => {
                   setBusyId(item.handoffId);
-                  await resumeHandoff(item.browserSessionId, notes[item.handoffId] || '');
-                  setBusyId('');
+                  try {
+                    await resumeHandoff(item.browserSessionId, notes[item.handoffId] || '');
+                  } finally {
+                    setBusyId('');
+                  }
                 }}
               />
             </div>

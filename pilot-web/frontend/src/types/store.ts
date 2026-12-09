@@ -43,6 +43,10 @@ export interface MirrorState {
   lastAction: BrowserActionEvent | null;
   evidenceCount: number;
   evidenceVersion: number;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
+  loading?: boolean;
+  title?: string;
 }
 /** 正在编辑的排队消息：用内容指纹而不是下标定位，刷新/重排后不会改到别的消息。 */
 export interface QueueEditTarget { index: number; key: string }

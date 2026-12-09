@@ -297,11 +297,11 @@ export const api = {
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/reload`, jsonBody('POST', browserSessionId ? { browserSessionId } : {})),
   browserStop: (id: string, browserSessionId?: string) =>
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/stop`, jsonBody('POST', browserSessionId ? { browserSessionId } : {})),
-  browserPointer: (id: string, body: { action: string; x: number; y: number; deltaX?: number; deltaY?: number; browserSessionId?: string }) =>
+  browserPointer: (id: string, body: { action: string; x: number; y: number; button?: 'left' | 'right' | 'middle'; deltaX?: number; deltaY?: number; browserSessionId?: string }) =>
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/pointer`, jsonBody('POST', body)),
   browserPick: (id: string, body: { x: number; y: number; browserSessionId?: string }) =>
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/pick`, jsonBody('POST', body)),
-  browserKeys: (id: string, body: { key?: string; text?: string; browserSessionId?: string }) =>
+  browserKeys: (id: string, body: { key?: string; text?: string; keys?: string[]; browserSessionId?: string }) =>
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/keys`, jsonBody('POST', body)),
   browserResize: (id: string, body: { width: number; height: number; browserSessionId?: string }) =>
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/resize`, jsonBody('POST', body)),

@@ -97,7 +97,7 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
             <article key={item.id} className={`browser-evidence-card status-${item.status}`}>
               <div className="browser-evidence-head">
                 <span className="browser-evidence-action">{ACTION_TEXT[item.action] || item.action}</span>
-                <StatusPill tone={statusTone} className={`browser-evidence-status is-${item.status}`}>
+                <StatusPill tone={statusTone} size="sm" className={`browser-evidence-status is-${item.status}`}>
                   {item.status}
                 </StatusPill>
                 {item.agentId && <span className="browser-evidence-agent mono">{item.agentId}</span>}
@@ -119,7 +119,10 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
                     setReplaying(item);
                   }}
                 >
-                  ▶ 回放操作录像
+                  <svg className="browser-replay-icon" viewBox="0 0 16 16" aria-hidden="true">
+                    <path d="M5 3.5v9l7-4.5Z" fill="currentColor" />
+                  </svg>
+                  <span>回放操作录像</span>
                 </ActionButton>
               )}
               {item.screenshotPath && (
@@ -163,7 +166,16 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
           }}
         >
           <div className="browser-evidence-modal-head">
-            <span>在截图上点击或拖拽框选问题位置</span>
+            <span className="browser-evidence-modal-title">
+              在截图上点击或拖拽框选问题位置
+              {dragBox && (
+                <span className="browser-coord-badge mono tabular-nums">
+                  {dragBox.w > 4 && dragBox.h > 4
+                    ? `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)}) · ${Math.round(dragBox.w)}×${Math.round(dragBox.h)}`
+                    : `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)})`}
+                </span>
+              )}
+            </span>
             <ActionButton variant="ghost" size="xs" className="browser-ctrl-btn" onClick={() => setSelected(null)}>
               关闭
             </ActionButton>

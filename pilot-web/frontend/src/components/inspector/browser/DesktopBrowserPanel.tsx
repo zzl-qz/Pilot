@@ -1,20 +1,25 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopBridge, DesktopBrowserState } from '../../../types/desktop.js';
 import { useStore } from '../../../store.js';
-import { isModalBlockingShortcuts, isShortcutModifier } from '../../../lib/interaction.js';
-import { userPageUrl } from '../../../lib/browser-mirror.js';
+import { isModalBlockingShortcuts, isShortcutModifier, platformModifier } from '../../../lib/interaction.js';
+import { extractWorkspaceBrowserEntries, filterDisplayRecents, userPageUrl } from '../../../lib/browser-mirror.js';
 import { ActionButton } from '../../ui/ActionButton.js';
+import { EmptyState } from '../../ui/EmptyState.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
+import { Icon } from '../../Icon.jsx';
 import { AgentControlBar, HandoffBanner } from './AgentControlBar.js';
 import { BrowserEvidenceView } from './BrowserEvidenceView.js';
 import {
   BrowserAddressForm,
   BrowserConsoleDrawer,
   BrowserNavBar,
+  BrowserViewSwitch,
   insertBrowserElementQuote,
+  QuickLocalPortChips,
   recentHost,
   RecentMark,
-  visibleStageRect
+  visibleStageRect,
+  WorkspaceEntryCards
 } from './shared.js';
 
 export function DesktopBrowserPanel({
@@ -27,6 +32,8 @@ export function DesktopBrowserPanel({
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
   const mirror = useStore((state) => state.ui.mirror);
+  const commandTasks = useStore((state) => state.commandTasks);
+  const changedFiles = useStore((state) => state.changedFiles);
   const [viewMode, setViewMode] = useState<'stage' | 'evidence'>('stage');
   const stageRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
@@ -40,9 +47,15 @@ export function DesktopBrowserPanel({
   const [findOpen, setFindOpen] = useState(false);
   const [findText, setFindText] = useState('');
   const [desktopState, setDesktopState] = useState<DesktopBrowserState | null>(null);
+  const [dismissedRecents, setDismissedRecents] = useState<string[]>([]);
+  const [recentsCleared, setRecentsCleared] = useState(false);
   const freshTab = !desktopState?.url || desktopState.url.includes('/marker/');
   freshTabRef.current = freshTab;
   const pageLoading = Boolean(desktopState?.loading);
+
+  const modLabel = platformModifier();
+  const omniboxShortcut = modLabel === '⌘' ? '⌘L' : `${modLabel}+L`;
+  const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
   useEffect(() => {
     desktopBridge.setWorkspace(workspace || '');
@@ -51,7 +64,12 @@ export function DesktopBrowserPanel({
       useStore.getState().ensureMirror();
       void useStore.getState().loadBrowserStatus();
     }
-    const stopState = desktopBridge.onState(setDesktopState);
+    const stopState = desktopBridge.onState((nextState) => {
+      setDesktopState(nextState);
+      if (Array.isArray(nextState?.recents) && nextState.recents.length > 0) {
+        setRecentsCleared(false);
+      }
+    });
     const stopFocus = desktopBridge.focusAddress(() => addressRef.current?.focus());
     const stopDownload = desktopBridge.onDownload?.((info) => {
       if (info?.state === 'blocked') {
@@ -182,19 +200,34 @@ export function DesktopBrowserPanel({
     };
   }, [desktopBridge, toolsMenuOpen, desktopState?.url, viewMode]);
 
+  function navigateTo(rawUrl: string) {
+    const page = userPageUrl(rawUrl);
+    setEditing(false);
+    if (!page) {
+      setError('地址无效');
+      return;
+    }
+    setError('');
+    setAddress(page);
+    setDismissedRecents((prev) => prev.filter((item) => item !== page));
+    void desktopBridge.navigate(page);
+  }
+
   function submitAddress(event: React.FormEvent) {
     event.preventDefault();
     const value = address.trim();
-    if (!value) { addressRef.current?.focus(); return; }
-    const page = userPageUrl(value);
-    setEditing(false);
-    if (!page) { setError('地址无效'); return; }
-    setError('');
-    desktopBridge.navigate(page);
+    if (!value) {
+      addressRef.current?.focus();
+      return;
+    }
+    navigateTo(value);
   }
 
   async function toggleConsole(network = false) {
-    if (consoleOpen && networkLog === network) { setConsoleOpen(false); return; }
+    if (consoleOpen && networkLog === network) {
+      setConsoleOpen(false);
+      return;
+    }
     const data = await desktopBridge.logs(network);
     setNetworkLog(network);
     setConsoleText(data?.text || (network ? '没有网络记录' : '没有控制台记录'));
@@ -213,22 +246,37 @@ export function DesktopBrowserPanel({
     const onKey = (event: KeyboardEvent) => {
       if (isModalBlockingShortcuts() || !isShortcutModifier(event) || event.key.toLowerCase() !== 'l') return;
       event.preventDefault();
+      if (viewMode !== 'stage') setViewMode('stage');
       addressRef.current?.focus();
       addressRef.current?.select();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [desktopBridge]);
+  }, [desktopBridge, viewMode]);
 
   async function openDesktopMenu() {
     const action = await desktopBridge.openMenu();
     if (action === 'find') setFindOpen(true);
-    if (action === 'console') toggleConsole(false);
-    if (action === 'network') toggleConsole(true);
+    if (action === 'console') void toggleConsole(false);
+    if (action === 'network') void toggleConsole(true);
     if (action === 'pick') {
       const result = await desktopBridge.pick();
       if (result?.text) insertBrowserElementQuote(result.text);
     }
+  }
+
+  async function handleRemoveRecent(url: string) {
+    setDismissedRecents((prev) => (prev.includes(url) ? prev : [...prev, url]));
+    try {
+      await desktopBridge.removeRecent?.(url);
+    } catch { /* 本地降级隐藏 */ }
+  }
+
+  async function handleClearRecents() {
+    setRecentsCleared(true);
+    try {
+      await desktopBridge.clearRecents?.();
+    } catch { /* 本地降级清空 */ }
   }
 
   const shownUrl = !editing ? (desktopState?.url || '') : address;
@@ -237,135 +285,166 @@ export function DesktopBrowserPanel({
     const host = new URL(shownUrl).hostname.replace(/^\[|\]$/g, '');
     localPage = host === 'localhost' || host === '127.0.0.1' || host === '::1';
   } catch { /* 还不是完整地址 */ }
+
   const activeDesktopTab = (desktopState?.tabs || []).find((tab) => tab.id === desktopState?.activeId);
   const desktopControlled = Boolean(activeDesktopTab?.agentControlled || mirror.agentControlled);
 
+  const workspaceEntries = useMemo(
+    () => extractWorkspaceBrowserEntries({
+      commandTasks,
+      changedFiles,
+      mirrorUrl: mirror.url,
+      mirrorTitle: mirror.title,
+      currentOrigin
+    }),
+    [commandTasks, changedFiles, mirror.url, mirror.title, currentOrigin]
+  );
+
+  const displayRecents = useMemo(() => {
+    if (recentsCleared && typeof desktopBridge.clearRecents !== 'function') return [];
+    const safeRecents = filterDisplayRecents(desktopState?.recents, currentOrigin);
+    if (!dismissedRecents.length) return safeRecents;
+    return safeRecents.filter((item) => !dismissedRecents.includes(item.url));
+  }, [desktopState?.recents, currentOrigin, dismissedRecents, recentsCleared, desktopBridge.clearRecents]);
+
   return (
     <div id="panel-browser" className={`panel browser-panel is-desktop${desktopControlled ? ' is-agent-controlled' : ''}`}>
-      <AgentControlBar viewMode={viewMode} onViewModeChange={setViewMode} />
+      <div className="browser-topbar">
+        <div className="browser-tabs" role="tablist" aria-label="浏览器标签">
+          {(desktopState?.tabs || []).map((tab) => {
+            const tabTitle = tab.label || tab.title || '新标签';
+            const isSelected = tab.id === desktopState?.activeId;
+            return (
+              <div key={tab.id} className={`browser-tab${isSelected ? ' is-on' : ''}`}>
+                <ActionButton
+                  variant="ghost"
+                  size="xs"
+                  role="tab"
+                  aria-selected={isSelected}
+                  className="browser-tab-label"
+                  label={tabTitle}
+                  title={!tab.url || tab.url.includes('/marker/') ? tabTitle : tab.url}
+                  onClick={() => {
+                    if (viewMode !== 'stage') setViewMode('stage');
+                    void desktopBridge.selectTab(tab.id);
+                  }}
+                >
+                  {tab.loading
+                    ? <span className="browser-tab-spin" aria-hidden="true" />
+                    : (tab.favicon ? <img className="browser-tab-icon" src={tab.favicon} alt="" /> : null)}
+                  {tab.agentControlled && <span className="browser-tab-control-dot" title="智能体正在控制此标签" />}
+                  {tab.agentId && <span className="browser-tab-agent">子代理</span>}
+                  <span className="browser-tab-label-text">{tabTitle}</span>
+                </ActionButton>
+                <IconActionButton
+                  size="xs"
+                  className="browser-tab-close"
+                  label={`关闭 ${tab.label || tab.title || '标签'}`}
+                  title="关闭标签"
+                  onClick={() => desktopBridge.closeTab(tab.id)}
+                  icon={<span aria-hidden="true">×</span>}
+                />
+              </div>
+            );
+          })}
+          <IconActionButton
+            size="xs"
+            className="browser-tab-add"
+            label="新标签"
+            title="新标签"
+            onClick={() => {
+              if (viewMode !== 'stage') setViewMode('stage');
+              void desktopBridge.newTab();
+            }}
+            icon={<span aria-hidden="true">+</span>}
+          />
+        </div>
+        <BrowserViewSwitch viewMode={viewMode} evidenceCount={mirror.evidenceCount} onChange={setViewMode} />
+      </div>
+
+      {viewMode === 'stage' && (
+        <div className="browser-chrome">
+          <div className="browser-bar">
+            <BrowserNavBar
+              canGoBack={Boolean(desktopState?.canGoBack)}
+              canGoForward={Boolean(desktopState?.canGoForward)}
+              canReload={Boolean(desktopState?.activeId)}
+              loading={pageLoading}
+              backTitle={desktopState?.canGoBack ? '后退' : '没有可后退的页面'}
+              forwardTitle={desktopState?.canGoForward ? '前进' : '没有可前进的页面'}
+              reloadTitle="刷新当前页面"
+              onBack={() => desktopBridge.back()}
+              onForward={() => desktopBridge.forward()}
+              onReload={() => desktopBridge.reload()}
+              onStop={() => desktopBridge.stop()}
+            />
+            <BrowserAddressForm
+              inputRef={addressRef}
+              value={address}
+              placeholder="搜索或输入网址"
+              loading={pageLoading}
+              badge={localPage && !editing && !freshTab ? <span className="browser-address-lock">本机</span> : null}
+              shortcutHint={omniboxShortcut}
+              onChange={setAddress}
+              onEditingChange={setEditing}
+              onSubmit={submitAddress}
+            />
+            <div className="browser-menu">
+              <IconActionButton
+                size="sm"
+                className="icon-btn"
+                label="浏览器菜单"
+                title="更多"
+                onClick={openDesktopMenu}
+                icon={<Icon name="more" />}
+              />
+            </div>
+          </div>
+          {pageLoading && <div className="browser-loading-bar" aria-hidden="true" />}
+          {findOpen && (
+            <form
+              className="browser-find"
+              onSubmit={(event) => { event.preventDefault(); desktopBridge.find(findText); }}
+              onKeyDown={(event) => {
+                if (event.key !== 'Escape' || event.nativeEvent?.isComposing || event.keyCode === 229) return;
+                event.preventDefault();
+                event.stopPropagation();
+                setFindOpen(false);
+                setFindText('');
+                desktopBridge.find('');
+                document.querySelector<HTMLButtonElement>('.browser-menu button')?.focus();
+              }}
+            >
+              <input
+                autoFocus
+                aria-label="页内查找"
+                placeholder="在页面中查找"
+                value={findText}
+                onChange={(event) => setFindText(event.target.value)}
+              />
+              <ActionButton type="submit" variant="secondary" size="xs">查找</ActionButton>
+              <ActionButton
+                variant="ghost"
+                size="xs"
+                onClick={() => { setFindOpen(false); setFindText(''); desktopBridge.find(''); }}
+              >
+                关闭
+              </ActionButton>
+            </form>
+          )}
+        </div>
+      )}
+
+      <AgentControlBar />
       <HandoffBanner />
+
       {viewMode === 'evidence'
         ? <BrowserEvidenceView sessionId={sessionId} />
         : (
           <>
-            <div className="browser-tabs" role="tablist" aria-label="浏览器标签">
-              {(desktopState?.tabs || []).map((tab) => {
-                const tabTitle = tab.label || tab.title || '新标签';
-                const isSelected = tab.id === desktopState?.activeId;
-                return (
-                  <div key={tab.id} className={`browser-tab${isSelected ? ' is-on' : ''}`}>
-                    <ActionButton
-                      variant="ghost"
-                      size="xs"
-                      role="tab"
-                      aria-selected={isSelected}
-                      className="browser-tab-label"
-                      label={tabTitle}
-                      title={!tab.url || tab.url.includes('/marker/') ? tabTitle : tab.url}
-                      onClick={() => desktopBridge.selectTab(tab.id)}
-                    >
-                      {tab.loading
-                        ? <span className="browser-tab-spin" aria-hidden="true" />
-                        : (tab.favicon ? <img className="browser-tab-icon" src={tab.favicon} alt="" /> : null)}
-                      {tab.agentControlled && <span className="browser-tab-control-dot" title="智能体正在控制此标签" />}
-                      {tab.agentId && <span className="browser-tab-agent">子代理</span>}
-                      <span className="browser-tab-label-text">{tabTitle}</span>
-                    </ActionButton>
-                    <IconActionButton
-                      size="xs"
-                      className="browser-tab-close"
-                      label={`关闭 ${tab.label || tab.title || '标签'}`}
-                      title="关闭标签"
-                      onClick={() => desktopBridge.closeTab(tab.id)}
-                      icon={<span aria-hidden="true">×</span>}
-                    />
-                  </div>
-                );
-              })}
-              <IconActionButton
-                size="xs"
-                className="browser-tab-add"
-                label="新标签"
-                title="新标签"
-                onClick={() => desktopBridge.newTab()}
-                icon={<span aria-hidden="true">+</span>}
-              />
-            </div>
-            <div className="browser-chrome">
-              <div className="browser-bar">
-                <BrowserNavBar
-                  canGoBack={Boolean(desktopState?.canGoBack)}
-                  canGoForward={Boolean(desktopState?.canGoForward)}
-                  canReload={Boolean(desktopState?.activeId)}
-                  loading={pageLoading}
-                  backTitle={desktopState?.canGoBack ? '后退' : '没有可后退的页面'}
-                  forwardTitle={desktopState?.canGoForward ? '前进' : '没有可前进的页面'}
-                  reloadTitle="刷新当前页面"
-                  onBack={() => desktopBridge.back()}
-                  onForward={() => desktopBridge.forward()}
-                  onReload={() => desktopBridge.reload()}
-                  onStop={() => desktopBridge.stop()}
-                />
-                <BrowserAddressForm
-                  inputRef={addressRef}
-                  value={address}
-                  placeholder="搜索或输入网址"
-                  loading={pageLoading}
-                  badge={localPage && !editing && !freshTab ? <span className="browser-address-lock">本机</span> : null}
-                  onChange={setAddress}
-                  onEditingChange={setEditing}
-                  onSubmit={submitAddress}
-                />
-                <div className="browser-menu">
-                  <IconActionButton
-                    size="sm"
-                    className="icon-btn"
-                    label="浏览器菜单"
-                    title="更多"
-                    onClick={openDesktopMenu}
-                    icon={(
-                      <svg viewBox="0 0 16 16" aria-hidden="true">
-                        <circle cx="3.5" cy="8" r="1.15" fill="currentColor" />
-                        <circle cx="8" cy="8" r="1.15" fill="currentColor" />
-                        <circle cx="12.5" cy="8" r="1.15" fill="currentColor" />
-                      </svg>
-                    )}
-                  />
-                </div>
-              </div>
-              {findOpen && (
-                <form
-                  className="browser-find"
-                  onSubmit={(event) => { event.preventDefault(); desktopBridge.find(findText); }}
-                  onKeyDown={(event) => {
-                    if (event.key !== 'Escape' || event.nativeEvent?.isComposing || event.keyCode === 229) return;
-                    event.preventDefault();
-                    event.stopPropagation();
-                    setFindOpen(false);
-                    setFindText('');
-                    desktopBridge.find('');
-                    document.querySelector<HTMLButtonElement>('.browser-menu button')?.focus();
-                  }}
-                >
-                  <input
-                    autoFocus
-                    aria-label="页内查找"
-                    placeholder="在页面中查找"
-                    value={findText}
-                    onChange={(event) => setFindText(event.target.value)}
-                  />
-                  <ActionButton type="submit" variant="secondary" size="xs">查找</ActionButton>
-                  <ActionButton
-                    variant="ghost"
-                    size="xs"
-                    onClick={() => { setFindOpen(false); setFindText(''); desktopBridge.find(''); }}
-                  >
-                    关闭
-                  </ActionButton>
-                </form>
-              )}
-            </div>
-            {(desktopState?.error || error) && <p className="browser-reason is-error">{desktopState?.error || error}</p>}
+            {(desktopState?.error || error) && (
+              <p className="browser-reason is-error" role="alert">{desktopState?.error || error}</p>
+            )}
             <div
               id="mirror-stage"
               className={`mirror-stage${freshTab ? ' is-fresh' : ''}${desktopControlled ? ' is-agent-controlled' : ''}`}
@@ -376,41 +455,72 @@ export function DesktopBrowserPanel({
               {freshTab
                 ? (
                   <div className="browser-newt">
-                    <form onSubmit={submitAddress}>
-                      <input
-                        aria-label="搜索或输入网址"
-                        placeholder="搜索或输入网址"
-                        spellCheck={false}
-                        autoComplete="off"
-                        value={address}
-                        onChange={(event) => setAddress(event.target.value)}
-                        onFocus={(event) => { setEditing(true); event.target.select(); }}
-                        onBlur={() => setEditing(false)}
-                      />
-                    </form>
-                    {(desktopState?.recents || []).length > 0 && (
-                      <div className="browser-recents">
-                        <p>最近访问</p>
-                        {(desktopState?.recents || []).map((item) => {
-                          const title = item.title || recentHost(item.url);
-                          const host = recentHost(item.url);
-                          return (
-                            <ActionButton
-                              key={item.url}
-                              variant="ghost"
-                              size="sm"
-                              className="browser-recent"
-                              label={`${title} ${host}`}
-                              onClick={() => desktopBridge.navigate(item.url)}
-                            >
-                              <RecentMark item={item} />
-                              <span className="browser-recent-copy">
-                                <strong>{title}</strong>
-                                <em>{host}</em>
-                              </span>
-                            </ActionButton>
-                          );
-                        })}
+                    <WorkspaceEntryCards
+                      entries={workspaceEntries}
+                      onNavigateUrl={navigateTo}
+                      onOpenPreview={(path) => {
+                        void useStore.getState().openPreview(path);
+                        useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'preview' });
+                      }}
+                    />
+                    {displayRecents.length > 0 && (
+                      <section className="browser-recents" aria-label="最近访问">
+                        <div className="browser-section-head">
+                          <span>最近访问</span>
+                          <ActionButton
+                            variant="ghost"
+                            size="xs"
+                            className="browser-recents-clear"
+                            label="清空"
+                            onClick={handleClearRecents}
+                          >
+                            清空
+                          </ActionButton>
+                        </div>
+                        <div className="browser-recents-list">
+                          {displayRecents.map((item) => {
+                            const title = item.title || recentHost(item.url);
+                            const host = recentHost(item.url);
+                            return (
+                              <div key={item.url} className="browser-recent-item">
+                                <ActionButton
+                                  variant="ghost"
+                                  size="sm"
+                                  className="browser-recent"
+                                  label={`${title} ${host}`}
+                                  onClick={() => navigateTo(item.url)}
+                                >
+                                  <RecentMark item={item} />
+                                  <span className="browser-recent-copy">
+                                    <strong>{title}</strong>
+                                    <em className="mono">{host}</em>
+                                  </span>
+                                </ActionButton>
+                                <IconActionButton
+                                  size="xs"
+                                  variant="ghost"
+                                  className="browser-recent-remove"
+                                  label={`移除 ${title}`}
+                                  title="移除此记录"
+                                  onClick={() => void handleRemoveRecent(item.url)}
+                                  icon={<Icon name="close" />}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </section>
+                    )}
+                    {workspaceEntries.length === 0 && displayRecents.length === 0 && (
+                      <div className="browser-startup-empty">
+                        <EmptyState
+                          borderless
+                          compact
+                          icon={<Icon name="search" />}
+                          title="准备浏览网页"
+                          description="在上方地址栏输入网址，或点击常用本机端口立即访问。"
+                        />
+                        <QuickLocalPortChips onSelectUrl={navigateTo} />
                       </div>
                     )}
                   </div>
