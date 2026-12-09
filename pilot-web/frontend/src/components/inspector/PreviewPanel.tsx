@@ -1,5 +1,5 @@
 import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from 'react';
 import type { UniversalFileResponse } from '../../types/api.js';
 import { ApiError, api } from '../../api.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
@@ -8,7 +8,7 @@ import { detectCodeLanguage, tokenizeCodeLines } from '../../lib/code-highlight.
 import { sandboxDownloadFileName } from '../../lib/content/content-format.js';
 import { resolveMarkdownRelativePath } from '../../lib/content/gfm-html.js';
 import { errorInfo } from '../../lib/errors.js';
-import { shortcut } from '../../lib/interaction.js';
+import { isModalBlockingShortcuts, shortcut } from '../../lib/interaction.js';
 import { samePath } from '../../lib/project/sessions.js';
 import { supportsAnchoredLayers } from '../../lib/theme.js';
 import { saveTextFile } from '../../lib/transcript.js';
@@ -27,6 +27,17 @@ import {
   formatCandidateLocation,
   pickAutoPreviewTarget
 } from './preview-candidates.js';
+import {
+  buildPreviewComposerQuote,
+  buildPreviewPairPrompt,
+  extractSelectedCodeSnippet,
+  formatLineSelectionLabel,
+  formatPathLineReference,
+  nextLineSelection,
+  normalizeLineSelection,
+  type LineSelectionState,
+  type PreviewPairPromptKind
+} from './preview-pair.js';
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import './inspector.css';
@@ -43,6 +54,144 @@ export function resolveVirtualDownloadMime(options: { isSvg: boolean; isMarkdown
   if (options.isSvg) return 'image/svg+xml;charset=utf-8';
   if (options.isMarkdown) return 'text/markdown;charset=utf-8';
   return 'text/html;charset=utf-8';
+}
+
+export interface PreviewPairBarProps {
+  path: string;
+  start: number;
+  end: number;
+  sending?: boolean;
+  onExplain: () => void;
+  onReview: () => void;
+  onQuote: () => void;
+  onAsk: (question: string) => Promise<boolean> | boolean;
+  onClear: () => void;
+}
+
+/** 独立持有行内提问输入状态，避免键入文字时触发整份源码行重渲染。 */
+export function PreviewPairBar({
+  path,
+  start,
+  end,
+  sending = false,
+  onExplain,
+  onReview,
+  onQuote,
+  onAsk,
+  onClear
+}: PreviewPairBarProps) {
+  const [question, setQuestion] = useState('');
+  const composingRef = useRef(false);
+  const compositionEndedAtRef = useRef(0);
+
+  const locationLabel = formatLineSelectionLabel(path, start, end);
+  const fullRef = formatPathLineReference(path, start, end);
+  const canSendQuestion = !sending && question.trim().length > 0;
+
+  const submitQuestion = async () => {
+    const trimmed = question.trim();
+    if (!trimmed || sending) return;
+    const done = await onAsk(trimmed);
+    if (done) setQuestion('');
+  };
+
+  return (
+    <section
+      id="preview-pair-bar"
+      className="preview-pair-bar"
+      aria-label="代码选行结对操作"
+    >
+      <div className="preview-pair-head">
+        <span className="preview-pair-location" title={fullRef}>
+          {locationLabel}
+        </span>
+        <div className="preview-pair-actions">
+          <ActionButton
+            id="preview-pair-explain"
+            size="xs"
+            variant="secondary"
+            label="架构师讲解"
+            title="以高级架构师视角讲解选中代码的设计意图、数据流转与边界踩坑点"
+            disabled={sending}
+            onClick={onExplain}
+          />
+          <ActionButton
+            id="preview-pair-review"
+            size="xs"
+            variant="secondary"
+            label="审阅这段"
+            title="发起 /pair 结对代码审阅，按 P0/P1/P2 指出隐患与改进建议"
+            disabled={sending}
+            onClick={onReview}
+          />
+          <ActionButton
+            id="preview-pair-quote"
+            size="xs"
+            variant="ghost"
+            label="引用到输入框"
+            title="将选中代码与精准行号引用插入主对话输入框"
+            disabled={sending}
+            onClick={onQuote}
+          />
+          <ActionButton
+            id="preview-pair-clear"
+            size="xs"
+            variant="ghost"
+            label="取消"
+            title="取消选行 (Esc)"
+            disabled={sending}
+            onClick={onClear}
+          />
+        </div>
+      </div>
+      <div className="preview-pair-ask">
+        <input
+          id="preview-pair-input"
+          type="text"
+          className="preview-pair-input"
+          value={question}
+          disabled={sending}
+          aria-label="围绕选中代码向 Pilot 提问或要求修改"
+          placeholder={`围绕选中代码提问或要求修改（${shortcut('Enter')} 直接发送）…`}
+          onChange={(event) => setQuestion(event.target.value)}
+          onCompositionStart={() => { composingRef.current = true; }}
+          onCompositionEnd={() => {
+            composingRef.current = false;
+            compositionEndedAtRef.current = Date.now();
+          }}
+          onKeyDown={(event) => {
+            if (event.nativeEvent?.isComposing || event.keyCode === 229 || composingRef.current) return;
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              onClear();
+              return;
+            }
+            if ((event.metaKey || event.ctrlKey) && event.key === 'Enter') {
+              event.preventDefault();
+              void submitQuestion();
+              return;
+            }
+            // 防止 WebKit/Safari 在中文输入法确认回车后瞬间触发误发
+            if (event.key === 'Enter' && !event.shiftKey && !event.altKey && Date.now() - compositionEndedAtRef.current > 80) {
+              event.preventDefault();
+              void submitQuestion();
+            }
+          }}
+        />
+        <ActionButton
+          id="preview-pair-send"
+          size="xs"
+          variant="primary"
+          className="preview-pair-send"
+          label={sending ? '发送中…' : '发送给 Pilot'}
+          disabled={!canSendQuestion}
+          title={`发送给 Pilot (${shortcut('Enter')})`}
+          onClick={() => { void submitQuestion(); }}
+        />
+      </div>
+    </section>
+  );
 }
 
 export function PreviewPanel() {
@@ -73,6 +222,8 @@ export function PreviewPanel() {
   const [conflict, setConflict] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
   const [products, setProducts] = useState<import('../../types/generated/server.generated.js').WorkProductServiceProduct[]>([]);
+  const [lineSelection, setLineSelection] = useState<LineSelectionState | null>(null);
+  const [pairSending, setPairSending] = useState(false);
 
   const switcherRef = useRef<HTMLDivElement>(null);
   const pathInputRef = useRef<HTMLInputElement>(null);
@@ -105,6 +256,24 @@ export function PreviewPanel() {
     [lines, highlightLang]
   );
   const target = line && line > 0 && line <= lines.length ? line : null;
+  const isShowingCodeSource = Boolean(
+    !loading
+    && data
+    && !editing
+    && kind === 'text'
+    && !data.binary
+    && content
+    && (
+      isSandboxable
+        ? viewMode === 'source'
+        : Boolean(line) || (isMarkdown ? viewMode === 'source' : !isTabular)
+    )
+  );
+  const selectedRange = useMemo(() => {
+    if (!lineSelection || !isShowingCodeSource || lines.length === 0) return null;
+    const range = normalizeLineSelection(lineSelection.anchor, lineSelection.focus, lines.length);
+    return range.count > 0 ? range : null;
+  }, [lineSelection, isShowingCodeSource, lines.length]);
 
   // 拉取当前会话产品列表以支持智能候选与自动打开
   useEffect(() => {
@@ -149,6 +318,25 @@ export function PreviewPanel() {
   useEffect(() => () => {
     if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
   }, []);
+
+  // 切换文件、进入编辑态或切回富预览时自动清空源码选行
+  useEffect(() => {
+    setLineSelection(null);
+  }, [activePath, line, content, editing, isShowingCodeSource]);
+
+  // 选中源码行后按 Esc 直接清空选区，不干扰弹窗、下拉菜单与中文输入法组词
+  useEffect(() => {
+    if (!selectedRange || dropdownOpen || moreOpen) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.isComposing || event.keyCode === 229 || event.key !== 'Escape') return;
+      if (isModalBlockingShortcuts()) return;
+      event.preventDefault();
+      event.stopPropagation();
+      setLineSelection(null);
+    };
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => document.removeEventListener('keydown', onKeyDown, true);
+  }, [selectedRange, dropdownOpen, moreOpen]);
 
   // 行号高亮自动滚入可视区
   useLayoutEffect(() => {
@@ -448,27 +636,132 @@ export function PreviewPanel() {
     return items;
   }, [activePath, line, isSandboxable, content, canEdit, virtualFile, hasPreviewSourceSwitch, openingNative]);
 
+  const clearLineSelection = useCallback(() => {
+    setLineSelection(null);
+  }, []);
+
+  const handleLineMouseDown = useCallback((event: ReactMouseEvent<HTMLSpanElement>) => {
+    // 已有锚点时按住 Shift 点击行区间，阻止浏览器原生划词涂抹大片文本，同时完全保留普通拖选复制
+    if (event.shiftKey && lineSelection) {
+      event.preventDefault();
+      window.getSelection?.()?.removeAllRanges?.();
+    }
+  }, [lineSelection]);
+
+  const handleLineClick = useCallback((lineNo: number, shiftKey: boolean) => {
+    const hasTextSelection = !shiftKey && Boolean(window.getSelection?.()?.toString());
+    setLineSelection((current) => nextLineSelection(current, lineNo, {
+      shiftKey,
+      totalLines: lines.length,
+      hasTextSelection
+    }));
+  }, [lines.length]);
+
+  const insertIntoComposer = useCallback((text: string, notice?: string): boolean => {
+    const state = useStore.getState();
+    const composer = state.composerApi;
+    if (!composer) {
+      state.showNotice('当前输入框不可用，请切换到对话视图后重试');
+      return false;
+    }
+    const existing = typeof composer.getText === 'function' ? composer.getText() : '';
+    composer.appendText(existing.trim() ? `\n\n${text}` : text);
+    requestAnimationFrame(() => composer.focus());
+    if (notice) state.showNotice(notice);
+    return true;
+  }, []);
+
+  const dispatchPairPrompt = useCallback(async (kind: PreviewPairPromptKind, question?: string): Promise<boolean> => {
+    if (!activePath || !selectedRange || pairSending) return false;
+    const snippet = extractSelectedCodeSnippet(lines, selectedRange.start, selectedRange.end);
+    const prompt = buildPreviewPairPrompt(kind, {
+      path: activePath,
+      start: selectedRange.start,
+      end: selectedRange.end,
+      snippet,
+      question
+    });
+    const state = useStore.getState();
+    const kindLabel = kind === 'explain' ? '架构师讲解请求' : kind === 'review' ? '结对审阅请求' : '代码提问';
+
+    // 运行中无法直接开启新一轮回复时，自动填入输入框并清晰提示，避免丢失提问或静默覆盖
+    if (state.running || state.cancelling || state.pausing) {
+      const filled = insertIntoComposer(prompt, `当前任务运行中，已将${kindLabel}填入输入框，可随时发送或排队`);
+      if (filled) setLineSelection(null);
+      return filled;
+    }
+
+    const prevNoticeAt = state.ui.notice?.at ?? 0;
+    setPairSending(true);
+    try {
+      const sent = Boolean(await state.submitInput(prompt));
+      if (sent) {
+        setLineSelection(null);
+        return true;
+      }
+      const latest = useStore.getState();
+      if (latest.ui.workspaceConflict) return false;
+      const submitNoticed = (latest.ui.notice?.at ?? 0) !== prevNoticeAt;
+      const filled = insertIntoComposer(
+        prompt,
+        submitNoticed ? undefined : `暂时无法直接发送，已将${kindLabel}填入输入框`
+      );
+      if (filled) setLineSelection(null);
+      return filled;
+    } catch (error) {
+      const message = errorInfo(error).message;
+      const filled = insertIntoComposer(
+        prompt,
+        `直接发送失败${message ? `（${message}）` : ''}，已将${kindLabel}填入输入框`
+      );
+      if (filled) setLineSelection(null);
+      return filled;
+    } finally {
+      setPairSending(false);
+    }
+  }, [activePath, selectedRange, pairSending, lines, insertIntoComposer]);
+
+  const quoteSelectionToComposer = useCallback(() => {
+    if (!activePath || !selectedRange) return;
+    const snippet = extractSelectedCodeSnippet(lines, selectedRange.start, selectedRange.end);
+    const quote = buildPreviewComposerQuote({
+      path: activePath,
+      start: selectedRange.start,
+      end: selectedRange.end,
+      snippet
+    });
+    if (insertIntoComposer(quote)) {
+      setLineSelection(null);
+    }
+  }, [activePath, selectedRange, lines, insertIntoComposer]);
+
   function renderCodeLines(withSourceClass: boolean) {
     const preClass = `preview-body${wrap ? '' : ' is-nowrap'}${withSourceClass ? ' preview-source' : ''}`;
     return (
       <pre ref={sourceRef} id="preview-body" className={preClass}>
-        {lines.map((lineText, index) => {
-          const lineNo = index + 1;
-          const selected = Boolean(target && lineNo === target);
-          const lineTokens = highlightedLines?.[index];
-          return (
-            <span
-              key={lineNo}
-              data-line={lineNo}
-              aria-current={selected ? 'location' : undefined}
-              className="preview-source-line"
-            >
-              {lineTokens
-                ? lineTokens.map((tok, idx) => (tok.kind === 'plain' ? tok.text : <span key={idx} className={`tok-${tok.kind}`}>{tok.text}</span>))
-                : (lineText || '\u200b')}
-            </span>
-          );
-        })}
+        <span className="preview-code-lines">
+          {lines.map((lineText, index) => {
+            const lineNo = index + 1;
+            const isTarget = Boolean(target && lineNo === target);
+            const isSelected = Boolean(selectedRange && lineNo >= selectedRange.start && lineNo <= selectedRange.end);
+            const lineTokens = highlightedLines?.[index];
+            return (
+              <span
+                key={lineNo}
+                data-line={lineNo}
+                aria-current={isTarget ? 'location' : undefined}
+                data-selected={isSelected ? 'true' : undefined}
+                className={`preview-source-line${isSelected ? ' is-selected' : ''}`}
+                onMouseDown={handleLineMouseDown}
+                onClick={(event) => handleLineClick(lineNo, event.shiftKey)}
+              >
+                {lineTokens && lineTokens.length > 0
+                  ? lineTokens.map((tok, idx) => (tok.kind === 'plain' ? tok.text : <span key={idx} className={`tok-${tok.kind}`}>{tok.text}</span>))
+                  : (lineText || '\u200b')}
+              </span>
+            );
+          })}
+        </span>
       </pre>
     );
   }
@@ -882,6 +1175,20 @@ export function PreviewPanel() {
       )}
 
       {renderContent()}
+
+      {isShowingCodeSource && selectedRange && activePath && (
+        <PreviewPairBar
+          path={activePath}
+          start={selectedRange.start}
+          end={selectedRange.end}
+          sending={pairSending}
+          onExplain={() => { void dispatchPairPrompt('explain'); }}
+          onReview={() => { void dispatchPairPrompt('review'); }}
+          onQuote={quoteSelectionToComposer}
+          onAsk={(question) => dispatchPairPrompt('ask', question)}
+          onClear={clearLineSelection}
+        />
+      )}
     </div>
   );
 }
