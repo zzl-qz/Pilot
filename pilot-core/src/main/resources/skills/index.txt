@@ -20,3 +20,4 @@ perf-profile
 a11y-polish
 release-readiness
 human-craft
+pair-mentor

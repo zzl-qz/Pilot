@@ -241,4 +241,156 @@ class FileOutlineTest {
         assertTrue(cppOut.contains("L3: class Router"), cppOut);
         assertTrue(cppOut.contains("L4: int dispatch"), cppOut);
     }
+
+    @Test
+    void analyzesReferencesAcrossFilesFilteringCommentsWordBoundariesAndIgnoredDirs() throws Exception {
+        Files.createDirectories(workspace.resolve("src/service"));
+        Files.createDirectories(workspace.resolve("src/api"));
+        Files.createDirectories(workspace.resolve("scripts"));
+        Files.createDirectories(workspace.resolve("node_modules/pkg"));
+        Files.createDirectories(workspace.resolve("target/classes"));
+        Files.createDirectories(workspace.resolve(".pilot/cache"));
+
+        Files.writeString(workspace.resolve("src/service/OrderService.java"), """
+            package service;
+
+            public class OrderService {
+                // createOrder 注释不应计入引用
+                /* 单行块注释 createOrder() */
+                /*
+                 * 多行 Javadoc 提及 createOrder
+                 */
+                public void createOrder(String id) {
+                    createOrderHelper(id);
+                }
+
+                public void createOrderHelper(String id) {}
+
+                public void retry(String id) {
+                    /* inline note */ createOrder(id);
+                }
+            }
+            """);
+        Files.writeString(workspace.resolve("src/api/OrderController.java"), """
+            package api;
+
+            import service.OrderService;
+
+            public class OrderController {
+                private final OrderService svc;
+                void handle() {
+                    svc.createOrder("A");
+                    svc.createOrder("B");
+                    mycreateOrder();
+                    createOrder_v2();
+                }
+            }
+            """);
+        Files.writeString(workspace.resolve("scripts/runner.py"), """
+            \"\"\"
+            Calls createOrder in docstring
+            \"\"\"
+            # createOrder() in python comment
+            def dispatch(svc):
+                return svc.createOrder("py")
+            """);
+        // 以下构建/依赖/内部目录及二进制与超大文件必须被跳过
+        Files.writeString(workspace.resolve("node_modules/pkg/dep.ts"), "createOrder();\n");
+        Files.writeString(workspace.resolve("target/classes/Gen.java"), "class Gen { void x() { createOrder(); } }\n");
+        Files.writeString(workspace.resolve(".pilot/cache/tmp.java"), "class Tmp { void x() { createOrder(); } }\n");
+        Files.write(workspace.resolve("src/service/blob.java"), new byte[] {0, 1, 'c', 'r'});
+        Files.writeString(workspace.resolve("src/service/Huge.java"),
+            "class Huge { void x() { createOrder(); } }\n" + "// ".repeat(200_000));
+
+        CodeSymbolTool tool = new CodeSymbolTool(new PathValidator(workspace));
+        assertTrue(tool.parallelSafe(), "references 模式仍须保持只读并行安全");
+
+        String out = tool.execute(Map.of("mode", "references", "query", "createOrder"));
+        assertTrue(out.startsWith("符号 createOrder 影响面：发现 1 处定义，4 处引用（跨 3 个文件）"), out);
+        assertTrue(out.contains("src/service/OrderService.java:9 [method] public void createOrder(String id)"), out);
+        // 确认定义行本身不会重复计入引用，仅 retry 里的调用算作 OrderService.java 的 1 处引用
+        assertTrue(out.contains("src/service/OrderService.java（1 处）："), out);
+        assertTrue(out.contains("L16: /* inline note */ createOrder(id);"), out);
+        assertFalse(out.contains("L9: public void createOrder"), out);
+        // 确认多处引用文件排在前列，且注释行与非词边界符号均被过滤
+        assertTrue(out.contains("src/api/OrderController.java（2 处）："), out);
+        assertTrue(out.contains("L8: svc.createOrder(\"A\");"), out);
+        assertTrue(out.contains("L9: svc.createOrder(\"B\");"), out);
+        assertTrue(out.contains("scripts/runner.py（1 处）："), out);
+        assertTrue(out.contains("L6: return svc.createOrder(\"py\")"), out);
+        assertFalse(out.contains("注释不应计入"), out);
+        assertFalse(out.contains("单行块注释"), out);
+        assertFalse(out.contains("多行 Javadoc"), out);
+        assertFalse(out.contains("in docstring"), out);
+        assertFalse(out.contains("python comment"), out);
+        assertFalse(out.contains("createOrderHelper"), out);
+        assertFalse(out.contains("mycreateOrder"), out);
+        assertFalse(out.contains("createOrder_v2"), out);
+        assertFalse(out.contains("node_modules"), out);
+        assertFalse(out.contains("target/"), out);
+        assertFalse(out.contains(".pilot/"), out);
+        assertFalse(out.contains("Huge.java"), out);
+        assertFalse(out.contains("\\"), "跨平台输出路径必须统一使用 / 分隔符");
+
+        // 子目录与 glob 过滤
+        String apiOnly = tool.execute(Map.of("mode", "references", "query", "createOrder", "path", "src/api"));
+        assertTrue(apiOnly.startsWith("符号 createOrder 影响面：发现 0 处定义，2 处引用（跨 1 个文件）"), apiOnly);
+        assertFalse(apiOnly.contains("OrderService.java"), apiOnly);
+
+        String pyOnly = tool.execute(Map.of("mode", "references", "query", "createOrder", "glob", "*.py"));
+        assertTrue(pyOnly.startsWith("符号 createOrder 影响面：发现 0 处定义，1 处引用（跨 1 个文件）"), pyOnly);
+        assertTrue(pyOnly.contains("scripts/runner.py"), pyOnly);
+        assertFalse(pyOnly.contains("OrderController.java"), pyOnly);
+    }
+
+    @Test
+    void referencesHandlesNoMatchesTruncationAndInvalidInputs() throws Exception {
+        Files.createDirectories(workspace.resolve("many"));
+        Files.writeString(workspace.resolve("many/Target.java"),
+            "public class Target {\n    public void ping() {}\n}\n");
+        // 构造 20 个调用文件、每文件 8 处引用（共 160 处）验证单文件上限与 80 条总上限截断
+        StringBuilder calls = new StringBuilder("class Caller {\n    void run(Target t) {\n");
+        for (int j = 0; j < 8; j++) {
+            calls.append("        t.ping();\n");
+        }
+        calls.append("    }\n}\n");
+        for (int i = 0; i < 20; i++) {
+            Files.writeString(workspace.resolve(String.format("many/Caller%02d.java", i)), calls.toString());
+        }
+
+        CodeSymbolTool tool = new CodeSymbolTool(new PathValidator(workspace));
+
+        String capped = tool.execute(Map.of("mode", "references", "query", "ping"));
+        assertTrue(capped.startsWith("符号 ping 影响面：发现 1 处定义，160 处引用（跨 20 个文件）"), capped);
+        assertTrue(capped.contains("本文件其余 2 处引用已省略"), capped);
+        assertTrue(capped.contains("已达展示上限（80 条）"), capped);
+        long displayedRefLines = capped.lines().filter(line -> line.startsWith("  L")).count();
+        assertTrue(displayedRefLines <= 80, "展示的引用行数绝不能超过 80 条，实际=" + displayedRefLines);
+
+        // 无匹配
+        String empty = tool.execute(Map.of("mode", "references", "query", "nonExistentSymbol"));
+        assertTrue(empty.startsWith("符号 nonExistentSymbol 影响面：发现 0 处定义，0 处引用（跨 0 个文件）"), empty);
+
+        // 仅定义无引用
+        Files.writeString(workspace.resolve("many/Orphan.java"), "public class Orphan {\n    void lonelyFn() {}\n}\n");
+        String defOnly = tool.execute(Map.of("mode", "references", "query", "lonelyFn"));
+        assertTrue(defOnly.startsWith("符号 lonelyFn 影响面：发现 1 处定义，0 处引用（跨 0 个文件）"), defOnly);
+        assertTrue(defOnly.contains("未在扫描范围内发现其他引用"), defOnly);
+
+        // 边界与非法入参校验
+        assertTrue(tool.execute(Map.of("mode", "references")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("mode", "references", "query", "   ")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("mode", "references", "query", "x")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("mode", "references", "query", "foo()")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("mode", "references", "query", "foo bar")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("mode", "references", "query", "123abc")).startsWith("ERROR:"));
+        assertTrue(
+            tool.execute(Map.of("mode", "references", "query", "ping", "path", "../outside")).startsWith("ERROR:"));
+        assertTrue(
+            tool.execute(Map.of("mode", "references", "query", "ping", "glob", "[unclosed")).startsWith("ERROR:"));
+        assertTrue(tool.execute(Map.of("mode", "invalid")).contains("references"));
+
+        CodeSymbolTool fallbackOnly = new CodeSymbolTool(() -> true, p -> "L1: stub");
+        assertTrue(fallbackOnly.execute(Map.of("mode", "references", "query", "ping")).startsWith("ERROR:"));
+    }
 }

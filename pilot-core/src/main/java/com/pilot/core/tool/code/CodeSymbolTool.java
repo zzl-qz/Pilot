@@ -12,21 +12,24 @@ import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.schema.Param;
 import com.pilot.kit.tool.ToolMeta;
 
-/** 文件结构大纲、跨文件符号定义搜索与轻量全仓代码骨架（Repo Map）工具。 */
-@ToolMeta(name = CodeSymbolTool.NAME,
-    description = "代码结构与符号导航：支持单文件大纲（传 path）、跨文件定义搜索（传 query，可配 path/glob/kind），"
-        + "或生成按跨文件引用热度排序的轻量全仓/目录代码骨架（mode=\"map\"，可配 path/glob/max_chars）。" + "读大文件、摸清陌生模块或找符号定义时优先调用，可与其它只读工具并行。",
+/** 文件结构大纲、跨文件符号定义搜索、引用影响面分析与轻量全仓代码骨架（Repo Map）工具。 */
+@ToolMeta(name = CodeSymbolTool.NAME, description = "代码结构与符号导航：支持单文件大纲（传 path）、跨文件定义搜索（传 query，可配 path/glob/kind）、"
+    + "跨文件引用与影响面分析（mode=\"references\" 配 query，可在缺少外部 LSP 时秒级查出全仓/指定目录中某符号的定义位置、所有调用/引用文件与行号以及影响面统计），"
+    + "或生成按跨文件引用热度排序的轻量全仓/目录代码骨架（mode=\"map\"，可配 path/glob/max_chars）。" + "读大文件、摸清陌生模块、找符号定义或评估改动影响面时优先调用，可与其它只读工具并行。",
     readOnly = true, parallelSafe = true)
 public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolTool.Args> {
     public static final String NAME = "code_symbol";
 
-    public record Args(@Param(desc = "相对路径：单文件时输出结构大纲；目录或配合 query/mode=map 时限定扫描范围", required = false) String path,
-        @Param(desc = "可选，跨文件搜索符号定义名（支持精确、前缀与子串匹配）", required = false) String query,
-        @Param(desc = "可选，配合 query 或 mode=map 过滤文件，如 *.ts、*.py 或 **/*.tsx", required = false) String glob,
-        @Param(desc = "可选，与 query 配合按类型过滤：class / interface / method / function / type", required = false) String kind,
-        @Param(desc = "可选模式：outline（单文件大纲）/ search（跨文件定义搜索）/ map（全仓或目录代码骨架）；省略时按参数自动推断", required = false,
-            enumValues = {
-                "outline", "search", "map"}) String mode,
+    public record Args(
+        @Param(desc = "相对路径：单文件时输出结构大纲；目录或配合 query/mode=references/mode=map 时限定扫描范围", required = false) String path,
+        @Param(desc = "可选，跨文件搜索符号定义名（支持精确、前缀与子串匹配），或配合 mode=references 指定要分析影响面的符号名", required = false) String query,
+        @Param(desc = "可选，配合 query、mode=references 或 mode=map 过滤文件，如 *.ts、*.py 或 **/*.tsx",
+            required = false) String glob,
+        @Param(desc = "可选，与 query 定义搜索配合按类型过滤：class / interface / method / function / type",
+            required = false) String kind,
+        @Param(desc = "可选模式：outline（单文件大纲）/ search（跨文件定义搜索）/ references（跨文件引用与影响面分析）/ map（全仓或目录代码骨架）；省略时按参数自动推断",
+            required = false, enumValues = {
+                "outline", "search", "references", "map"}) String mode,
         @Param(desc = "可选，仅 mode=map 生效，代码骨架字符预算（500–16000，默认 3600）", required = false, min = 500,
             max = 16000) Integer max_chars){
     }
@@ -87,6 +90,12 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             }
             return repoMap.build(path, glob, maxChars);
         }
+        if ("references".equals(mode)) {
+            if (extractor == null) {
+                return "ERROR: 当前符号提取器不支持跨文件引用影响面分析，请传入 path";
+            }
+            return extractor.references(query, path, glob);
+        }
         if ("search".equals(mode) || (mode.isEmpty() && !query.isEmpty())) {
             if (extractor == null) {
                 return "ERROR: 当前符号提取器不支持跨文件 query 搜索，请传入 path";
@@ -94,10 +103,10 @@ public final class CodeSymbolTool extends BoundTool.ParallelReadOnly<CodeSymbolT
             return extractor.search(query, path, glob, kind);
         }
         if (!mode.isEmpty() && !"outline".equals(mode)) {
-            return "ERROR: 不支持的 mode：" + mode + "（可选 outline / search / map）";
+            return "ERROR: 不支持的 mode：" + mode + "（可选 outline / search / references / map）";
         }
         if (path.isEmpty()) {
-            return "ERROR: 请传入 path（查看文件大纲或目录骨架）、query（跨文件搜索符号定义）或 mode=\"map\"（生成仓库代码骨架）";
+            return "ERROR: 请传入 path（查看文件大纲或目录骨架）、query（跨文件搜索符号定义）、mode=\"references\"（跨文件引用影响面分析）或 mode=\"map\"（生成仓库代码骨架）";
         }
         if (mode.isEmpty() && repoMap != null && isExistingDirectory(path)) {
             return repoMap.build(path, glob, maxChars);

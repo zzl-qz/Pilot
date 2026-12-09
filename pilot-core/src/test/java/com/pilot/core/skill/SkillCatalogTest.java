@@ -254,9 +254,9 @@ class SkillCatalogTest {
             List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design", "frontend-craft",
                 "data-analysis", "document-studio", "deep-research", "repo-architect", "interactive-canvas",
                 "architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork", "lesson-learn", "git-workflow",
-                "api-design", "perf-profile", "a11y-polish", "release-readiness", "human-craft");
-        assertEquals(22, expected.size());
-        assertEquals(expected.size(), builtins.list().size(), "应加载全部 22 个内置技能");
+                "api-design", "perf-profile", "a11y-polish", "release-readiness", "human-craft", "pair-mentor");
+        assertEquals(23, expected.size());
+        assertEquals(expected.size(), builtins.list().size(), "应加载全部 23 个内置技能");
 
         Set<String> reservedCommands = Set.of("/test", "/fix", "/run", "/review", "/browser", "/explain", "/goal",
             "/plan", "/compact", "/schedule");
@@ -341,6 +341,18 @@ class SkillCatalogTest {
         assertTrue(humanCraft.body().contains("InterruptedException"));
         assertTrue(humanCraft.body().contains("AutoCloseable"));
         assertTrue(humanCraft.body().contains("Review 导读"));
+
+        Skill pairMentor = builtins.find("pair-mentor").orElseThrow();
+        assertEquals("/pair", pairMentor.manifest().command());
+        assertTrue(pairMentor.manifest().allowedTools().contains("code_symbol"));
+        assertTrue(pairMentor.manifest().allowedTools().contains("git_diff"));
+        assertTrue(pairMentor.manifest().allowedTools().contains("read_memory"));
+        assertTrue(pairMentor.manifest().allowedTools().contains("remember"));
+        assertTrue(pairMentor.body().contains("mode=\"references\""));
+        assertTrue(pairMentor.body().contains("P0"));
+        assertTrue(pairMentor.body().contains("P1"));
+        assertTrue(pairMentor.body().contains("P2"));
+        assertTrue(pairMentor.body().contains("让我自己改（你来把关）"));
     }
 
     @Test

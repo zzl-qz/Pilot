@@ -13,6 +13,7 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.EnumSet;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
@@ -20,6 +21,7 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -35,11 +37,16 @@ import com.pilot.core.workspace.PathValidator;
 public final class FileOutline {
     public static final int MAX_SYMBOLS = 120;
     private static final int MAX_SEARCH_RESULTS = 50;
+    private static final int MAX_REF_DEFINITIONS = 30;
+    private static final int MAX_REF_TOTAL_LINES = 80;
+    private static final int MAX_REF_LINES_PER_FILE = 6;
+    private static final int MAX_REF_LINE_CHARS = 140;
     private static final int MAX_SCAN_FILES = 4000;
     private static final long SEARCH_TIME_BUDGET_NANOS = 3_000_000_000L;
     private static final long MAX_FILE_BYTES = 1024 * 1024;
     static final long MAX_SCAN_FILE_BYTES = 512 * 1024;
     private static final int MAX_SIGNATURE_CHARS = 120;
+    private static final Pattern VALID_SYMBOL_NAME = Pattern.compile("^[A-Za-z_$][A-Za-z0-9_$]{1,127}$");
 
     private static final Set<String> CONTROL_KEYWORDS = Set.of("if", "else", "for", "while", "switch", "case", "catch",
         "try", "finally", "synchronized", "return", "throw", "new", "super", "this", "assert", "yield", "do", "await",
@@ -146,21 +153,10 @@ public final class FileOutline {
         String normalizedKind = normalizeKindFilter(kindFilter);
 
         List<Path> rootsToScan = new ArrayList<>();
-        if (scopePath != null && !scopePath.isBlank()) {
-            Path resolved;
-            try {
-                resolved = paths.resolve(scopePath);
-            } catch (RuntimeException e) {
-                return "ERROR: " + e.getMessage();
-            }
-            if (!Files.exists(resolved)) {
-                return "ERROR: 路径不存在: " + scopePath;
-            }
-            rootsToScan.add(resolved);
-        } else {
-            rootsToScan.addAll(paths.roots());
+        String rootError = resolveScanRoots(scopePath, rootsToScan);
+        if (rootError != null) {
+            return rootError;
         }
-
         GlobFilter globFilter;
         try {
             globFilter = GlobFilter.compile(glob);
@@ -173,12 +169,106 @@ public final class FileOutline {
         AtomicBoolean capped = new AtomicBoolean();
         long deadline = System.nanoTime() + SEARCH_TIME_BUDGET_NANOS;
 
+        walkFiles(rootsToScan, scannedFiles, capped, deadline,
+            file -> scanSingleFile(file, needle, needleLower, normalizedKind, globFilter, hits, scannedFiles));
+
+        if (hits.isEmpty()) {
+            return "未找到匹配符号「" + needle + "」（已扫描 " + scannedFiles.get() + " 个文件"
+                + (capped.get() ? "，已达扫描上限，建议指定 path 或 glob 缩小范围" : "") + "）。";
+        }
+        hits.sort(Comparator.comparingInt(SearchHit::score).reversed().thenComparing(SearchHit::path)
+            .thenComparingInt(SearchHit::line));
+        boolean truncated = hits.size() > MAX_SEARCH_RESULTS;
+        List<SearchHit> shown = truncated ? hits.subList(0, MAX_SEARCH_RESULTS) : hits;
+        StringBuilder out = new StringBuilder();
+        out.append("符号搜索「").append(needle).append("」（共命中 ").append(hits.size()).append(" 处，已扫描 ")
+            .append(scannedFiles.get()).append(" 个文件");
+        if (capped.get()) {
+            out.append("，已达扫描上限");
+        }
+        out.append("）：");
+        for (SearchHit hit : shown) {
+            out.append('\n').append(hit.path()).append(':').append(hit.line()).append(": [").append(hit.kind())
+                .append("] ").append(hit.label());
+        }
+        if (truncated) {
+            out.append("\n… 仅显示前 ").append(MAX_SEARCH_RESULTS).append(" 处最相关定义（其余 ")
+                .append(hits.size() - MAX_SEARCH_RESULTS).append(" 处已省略，可用 path/glob/kind 进一步过滤）");
+        }
+        return out.toString();
+    }
+
+    /** 跨文件符号引用与影响面分析：无外部 LSP 时列出符号的精确定义位置、全部引用文件与行号以及影响面统计。 */
+    public String references(String symbolName, String scopePath, String glob) {
+        if (symbolName == null || symbolName.isBlank()) {
+            return "ERROR: 缺少参数 query（请提供要分析引用影响面的符号名）";
+        }
+        String symbol = symbolName.strip();
+        if (symbol.length() < 2) {
+            return "ERROR: 符号名至少需要 2 个字符，避免单字符噪声匹配: " + symbol;
+        }
+        if (!VALID_SYMBOL_NAME.matcher(symbol).matches()) {
+            return "ERROR: 非法符号名「" + symbol + "」：请传入不含空格或标点的合法标识符（如 OrderService、createOrder）";
+        }
+
+        List<Path> rootsToScan = new ArrayList<>();
+        String rootError = resolveScanRoots(scopePath, rootsToScan);
+        if (rootError != null) {
+            return rootError;
+        }
+        GlobFilter globFilter;
+        try {
+            globFilter = GlobFilter.compile(glob);
+        } catch (IllegalArgumentException e) {
+            return "ERROR: 无效的 glob 表达式: " + glob;
+        }
+
+        Pattern wordPattern = Pattern.compile("(?<![A-Za-z0-9_$])" + Pattern.quote(symbol) + "(?![A-Za-z0-9_$])");
+        List<DefinitionHit> definitions = new ArrayList<>();
+        List<FileReferences> refFiles = new ArrayList<>();
+        AtomicInteger scannedFiles = new AtomicInteger();
+        AtomicBoolean capped = new AtomicBoolean();
+        long deadline = System.nanoTime() + SEARCH_TIME_BUDGET_NANOS;
+
+        walkFiles(rootsToScan, scannedFiles, capped, deadline,
+            file -> scanReferencesInFile(file, symbol, wordPattern, globFilter, definitions, refFiles, scannedFiles));
+
+        return formatReferences(symbol, definitions, refFiles, scannedFiles.get(), capped.get());
+    }
+
+    private String resolveScanRoots(String scopePath, List<Path> rootsOut) {
+        if (scopePath != null && !scopePath.isBlank()) {
+            Path resolved;
+            try {
+                resolved = paths.resolve(scopePath);
+            } catch (RuntimeException e) {
+                return "ERROR: " + e.getMessage();
+            }
+            if (!Files.exists(resolved)) {
+                return "ERROR: 路径不存在: " + scopePath;
+            }
+            rootsOut.add(resolved);
+            return null;
+        }
+        if (paths.scope() != null) {
+            // 带 AgentScope 隔离时仅扫描主工作区根，避免穿透 extraRoots
+            rootsOut.add(paths.root());
+        } else {
+            rootsOut.addAll(paths.roots());
+        }
+        return null;
+    }
+
+    private void walkFiles(List<Path> rootsToScan, AtomicInteger scannedFiles, AtomicBoolean capped, long deadline,
+        Consumer<Path> fileConsumer) {
         for (Path base : rootsToScan) {
             if (capped.get()) {
                 break;
             }
             if (Files.isRegularFile(base)) {
-                scanSingleFile(base, needle, needleLower, normalizedKind, globFilter, hits, scannedFiles);
+                if (paths.allows(base)) {
+                    fileConsumer.accept(base);
+                }
                 continue;
             }
             try {
@@ -211,7 +301,7 @@ public final class FileOutline {
                                 || !paths.allows(file)) {
                                 return FileVisitResult.CONTINUE;
                             }
-                            scanSingleFile(file, needle, needleLower, normalizedKind, globFilter, hits, scannedFiles);
+                            fileConsumer.accept(file);
                             return FileVisitResult.CONTINUE;
                         }
 
@@ -224,36 +314,11 @@ public final class FileOutline {
                 // 忽略个别不可访问目录
             }
         }
-
-        if (hits.isEmpty()) {
-            return "未找到匹配符号「" + needle + "」（已扫描 " + scannedFiles.get() + " 个文件"
-                + (capped.get() ? "，已达扫描上限，建议指定 path 或 glob 缩小范围" : "") + "）。";
-        }
-        hits.sort(Comparator.comparingInt(SearchHit::score).reversed().thenComparing(SearchHit::path)
-            .thenComparingInt(SearchHit::line));
-        boolean truncated = hits.size() > MAX_SEARCH_RESULTS;
-        List<SearchHit> shown = truncated ? hits.subList(0, MAX_SEARCH_RESULTS) : hits;
-        StringBuilder out = new StringBuilder();
-        out.append("符号搜索「").append(needle).append("」（共命中 ").append(hits.size()).append(" 处，已扫描 ")
-            .append(scannedFiles.get()).append(" 个文件");
-        if (capped.get()) {
-            out.append("，已达扫描上限");
-        }
-        out.append("）：");
-        for (SearchHit hit : shown) {
-            out.append('\n').append(hit.path()).append(':').append(hit.line()).append(": [").append(hit.kind())
-                .append("] ").append(hit.label());
-        }
-        if (truncated) {
-            out.append("\n… 仅显示前 ").append(MAX_SEARCH_RESULTS).append(" 处最相关定义（其余 ")
-                .append(hits.size() - MAX_SEARCH_RESULTS).append(" 处已省略，可用 path/glob/kind 进一步过滤）");
-        }
-        return out.toString();
     }
 
     private void scanSingleFile(Path file, String needle, String needleLower, String kindFilter, GlobFilter globFilter,
         List<SearchHit> hits, AtomicInteger scannedFiles) {
-        String display = paths.display(file);
+        String display = paths.display(file).replace('\\', '/');
         String ext = FileNames.extension(display);
         if (globFilter != null) {
             if (!globFilter.matches(display, file.getFileName().toString())) {
@@ -263,21 +328,9 @@ public final class FileOutline {
             return;
         }
         scannedFiles.incrementAndGet();
-        byte[] bytes;
-        try {
-            if (Files.size(file) > MAX_SCAN_FILE_BYTES) {
-                return;
-            }
-            bytes = Files.readAllBytes(file);
-        } catch (IOException e) {
-            return;
-        }
-        if (Texts.isBinary(bytes)) {
-            return;
-        }
-        String content = new String(bytes, StandardCharsets.UTF_8);
+        String content = readUtf8TextFile(file);
         // 大小写不敏感快速预过滤：文件内容完全不含查询子串时跳过正则提取
-        if (!containsIgnoreCase(content, needleLower)) {
+        if (content == null || !containsIgnoreCase(content, needleLower)) {
             return;
         }
         String[] lines = content.split("\\R", -1);
@@ -290,6 +343,216 @@ public final class FileOutline {
                 hits.add(new SearchHit(display, symbol.line(), symbol.kind(), symbol.label(), score));
             }
         }
+    }
+
+    private void scanReferencesInFile(Path file, String symbol, Pattern wordPattern, GlobFilter globFilter,
+        List<DefinitionHit> definitions, List<FileReferences> refFiles, AtomicInteger scannedFiles) {
+        String fileName = file.getFileName().toString();
+        if (globFilter == null
+            && (fileName.startsWith(".") || fileName.endsWith(".min.js") || fileName.endsWith(".min.css"))) {
+            return;
+        }
+        String display = paths.display(file).replace('\\', '/');
+        String ext = FileNames.extension(display);
+        if (globFilter != null) {
+            if (!globFilter.matches(display, fileName)) {
+                return;
+            }
+        } else if (!CODE_EXTENSIONS.contains(ext) || "md".equals(ext) || "markdown".equals(ext)) {
+            return;
+        }
+        scannedFiles.incrementAndGet();
+        String content = readUtf8TextFile(file);
+        if (content == null || !content.contains(symbol)) {
+            return;
+        }
+        String[] lines = content.split("\\R", -1);
+        Set<Integer> defLines = new HashSet<>();
+        for (Symbol extracted : extract(ext, lines)) {
+            if (matchesExactSymbolName(extracted.name(), symbol)) {
+                definitions.add(new DefinitionHit(display, extracted.line(), extracted.kind(), extracted.label()));
+                defLines.add(extracted.line());
+            }
+        }
+        List<ReferenceLine> refs = collectReferenceLines(ext, lines, wordPattern, defLines);
+        if (!refs.isEmpty()) {
+            refFiles.add(new FileReferences(display, refs));
+        }
+    }
+
+    private static String readUtf8TextFile(Path file) {
+        byte[] bytes;
+        try {
+            if (Files.size(file) > MAX_SCAN_FILE_BYTES) {
+                return null;
+            }
+            bytes = Files.readAllBytes(file);
+        } catch (IOException e) {
+            return null;
+        }
+        if (Texts.isBinary(bytes)) {
+            return null;
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    private static boolean matchesExactSymbolName(String declName, String target) {
+        if (declName == null || declName.isEmpty()) {
+            return false;
+        }
+        if (declName.equals(target)) {
+            return true;
+        }
+        int generic = declName.indexOf('<');
+        String bare = generic >= 0 ? declName.substring(0, generic) : declName;
+        return bare.equals(target) || bare.endsWith("::" + target) || bare.endsWith("." + target);
+    }
+
+    private static List<ReferenceLine> collectReferenceLines(String ext, String[] lines, Pattern wordPattern,
+        Set<Integer> defLines) {
+        List<ReferenceLine> hits = new ArrayList<>();
+        boolean python = "py".equals(ext);
+        boolean inBlockComment = false;
+        String tripleQuote = null;
+        for (int i = 0; i < lines.length; i++) {
+            String trimmed = lines[i].strip();
+            String candidate = trimmed;
+            if (python) {
+                if (tripleQuote != null) {
+                    if (countTripleQuotes(trimmed, tripleQuote) % 2 == 1) {
+                        tripleQuote = null;
+                    }
+                    continue;
+                }
+                if (trimmed.isEmpty() || trimmed.startsWith("#")) {
+                    continue;
+                }
+                String opened = openingTripleQuote(trimmed);
+                if (opened != null) {
+                    if (countTripleQuotes(trimmed, opened) % 2 == 1) {
+                        tripleQuote = opened;
+                    }
+                    continue;
+                }
+            } else {
+                if (inBlockComment) {
+                    int close = trimmed.indexOf("*/");
+                    if (close < 0) {
+                        continue;
+                    }
+                    inBlockComment = false;
+                    candidate = trimmed.substring(close + 2).strip();
+                }
+                while (candidate.startsWith("/*")) {
+                    int close = candidate.indexOf("*/", 2);
+                    if (close < 0) {
+                        inBlockComment = true;
+                        candidate = "";
+                        break;
+                    }
+                    candidate = candidate.substring(close + 2).strip();
+                }
+                if (isPureCommentLine(ext, candidate)) {
+                    continue;
+                }
+            }
+            int lineNumber = i + 1;
+            if (defLines.contains(lineNumber)) {
+                continue;
+            }
+            if (wordPattern.matcher(candidate).find()) {
+                hits.add(new ReferenceLine(lineNumber, Texts.oneLine(trimmed, MAX_REF_LINE_CHARS)));
+            }
+        }
+        return hits;
+    }
+
+    private static boolean isPureCommentLine(String ext, String trimmed) {
+        if (trimmed.isEmpty() || trimmed.startsWith("//") || trimmed.startsWith("/*") || trimmed.equals("*")
+            || trimmed.startsWith("* ") || trimmed.startsWith("*\t")) {
+            return true;
+        }
+        if ("rb".equals(ext) || "php".equals(ext) || "sh".equals(ext) || "bash".equals(ext) || "yml".equals(ext)
+            || "yaml".equals(ext) || "toml".equals(ext)) {
+            return trimmed.startsWith("#");
+        }
+        return trimmed.equals("#") || trimmed.startsWith("# ") || trimmed.startsWith("#\t");
+    }
+
+    private static String formatReferences(String symbol, List<DefinitionHit> definitions,
+        List<FileReferences> refFiles, int scannedFiles, boolean capped) {
+        definitions.sort(Comparator.comparing(DefinitionHit::path).thenComparingInt(DefinitionHit::line));
+        refFiles.sort(Comparator.comparingInt((FileReferences f) -> f.lines().size()).reversed()
+            .thenComparing(FileReferences::path));
+
+        int totalDefs = definitions.size();
+        int totalRefs = 0;
+        for (FileReferences fileRef : refFiles) {
+            totalRefs += fileRef.lines().size();
+        }
+        int refFileCount = refFiles.size();
+
+        StringBuilder out = new StringBuilder();
+        out.append("符号 ").append(symbol).append(" 影响面：发现 ").append(totalDefs).append(" 处定义，").append(totalRefs)
+            .append(" 处引用（跨 ").append(refFileCount).append(" 个文件），已扫描 ").append(scannedFiles).append(" 个文件");
+        if (capped) {
+            out.append("，已达扫描上限");
+        }
+
+        if (totalDefs == 0 && totalRefs == 0) {
+            out.append(capped ? "，建议指定 path 或 glob 缩小范围。" : "。");
+            return out.toString();
+        }
+
+        out.append("\n\n定义（").append(totalDefs).append(" 处）：");
+        if (definitions.isEmpty()) {
+            out.append("\n（未在扫描范围内提取到同名类型或函数定义）");
+        } else {
+            int defLimit = Math.min(totalDefs, MAX_REF_DEFINITIONS);
+            for (int i = 0; i < defLimit; i++) {
+                DefinitionHit def = definitions.get(i);
+                out.append('\n').append(def.path()).append(':').append(def.line()).append(" [").append(def.kind())
+                    .append("] ").append(def.label());
+            }
+            if (totalDefs > defLimit) {
+                out.append("\n… 仅显示前 ").append(defLimit).append(" 处定义（其余 ").append(totalDefs - defLimit)
+                    .append(" 处已省略）");
+            }
+        }
+
+        out.append("\n\n引用分布（").append(totalRefs).append(" 处，跨 ").append(refFileCount).append(" 个文件）：");
+        if (refFiles.isEmpty()) {
+            out.append("\n（未在扫描范围内发现其他引用）");
+            return out.toString();
+        }
+
+        int shownLines = 0;
+        int omittedFiles = 0;
+        int omittedLinesFromSkippedFiles = 0;
+        for (FileReferences fileRef : refFiles) {
+            int remaining = MAX_REF_TOTAL_LINES - shownLines;
+            if (remaining <= 0) {
+                omittedFiles++;
+                omittedLinesFromSkippedFiles += fileRef.lines().size();
+                continue;
+            }
+            List<ReferenceLine> lines = fileRef.lines();
+            int showCount = Math.min(lines.size(), Math.min(MAX_REF_LINES_PER_FILE, remaining));
+            out.append('\n').append(fileRef.path()).append("（").append(lines.size()).append(" 处）：");
+            for (int i = 0; i < showCount; i++) {
+                ReferenceLine ref = lines.get(i);
+                out.append("\n  L").append(ref.line()).append(": ").append(ref.text());
+            }
+            shownLines += showCount;
+            if (lines.size() > showCount) {
+                out.append("\n  … 本文件其余 ").append(lines.size() - showCount).append(" 处引用已省略");
+            }
+        }
+        if (omittedFiles > 0) {
+            out.append("\n… 已达展示上限（").append(MAX_REF_TOTAL_LINES).append(" 条），其余 ").append(omittedFiles)
+                .append(" 个文件共 ").append(omittedLinesFromSkippedFiles).append(" 处引用已省略（可传 path 或 glob 缩小范围）");
+        }
+        return out.toString();
     }
 
     private static boolean containsIgnoreCase(String text, String lowerNeedle) {
@@ -726,6 +989,15 @@ public final class FileOutline {
     }
 
     private record SearchHit(String path, int line, String kind, String label, int score) {
+    }
+
+    private record DefinitionHit(String path, int line, String kind, String label) {
+    }
+
+    private record ReferenceLine(int line, String text) {
+    }
+
+    private record FileReferences(String path, List<ReferenceLine> lines) {
     }
 
     record GlobFilter(PathMatcher fullMatcher, PathMatcher fileNameMatcher) {
