@@ -31,15 +31,30 @@ import {
   useContainedStageBox,
   WorkspaceEntryCards
 } from './shared.js';
+import './browser-panel.css';
 
 const WHEEL_BATCH_MS = 60;
 
+export function browserCdpBadgeInfo(status: { externalCdp?: boolean; cdpEndpoint?: string } | null | undefined) {
+  if (!status?.externalCdp) return null;
+  const endpoint = (status.cdpEndpoint || '').trim();
+  return {
+    label: '本机 Chrome',
+    endpoint,
+    title: endpoint
+      ? `已接管本机 Chrome (${endpoint})，点击打开浏览器 CDP 设置`
+      : '已接管本机 Chrome (CDP)，点击打开浏览器 CDP 设置'
+  };
+}
+
 export function WebBrowserPanel() {
   const sessionId = useStore((state) => state.sessionId);
+  const settingsOpen = useStore((state) => state.ui.settingsOpen);
   const mirror = useStore((state) => state.ui.mirror);
   const browserStatus = useStore((state) => state.ui.browserStatus);
   const commandTasks = useStore((state) => state.commandTasks);
   const changedFiles = useStore((state) => state.changedFiles);
+  const [globalCdp, setGlobalCdp] = useState<{ externalCdp: boolean; cdpEndpoint: string } | null>(null);
   const [viewMode, setViewMode] = useState<'stage' | 'evidence'>('stage');
   const [address, setAddress] = useState(mirror.url || '');
   const [editing, setEditing] = useState(false);
@@ -85,7 +100,15 @@ export function WebBrowserPanel() {
     canGoForward?: boolean;
     loading?: boolean;
     title?: string;
+    externalCdp?: boolean;
+    cdpEndpoint?: string;
   }) | null;
+
+  const cdpBadge = browserCdpBadgeInfo(statusMeta?.externalCdp !== undefined ? statusMeta : globalCdp);
+  const externalCdp = Boolean(cdpBadge);
+  const openBrowserSettings = useCallback(() => {
+    useStore.getState().setUi({ settingsOpen: true, settingsSection: 'browser' });
+  }, []);
 
   const hasValidUrl = Boolean(mirror.url && mirror.url !== 'about:blank');
   const hasActivePage = Boolean(sessionId && (frameSrc || hasValidUrl || mirror.mode === 'live'));
@@ -125,9 +148,51 @@ export function WebBrowserPanel() {
   useEffect(() => {
     if (sessionId) {
       useStore.getState().ensureMirror();
-      void useStore.getState().loadBrowserStatus();
+      if (!settingsOpen) void useStore.getState().loadBrowserStatus();
+      return undefined;
     }
-  }, [sessionId]);
+    if (settingsOpen) return undefined;
+    const controller = new AbortController();
+    void api.browserSettings(controller.signal).then((info) => {
+      if (!controller.signal.aborted && info) {
+        setGlobalCdp({ externalCdp: info.activeMode === 'cdp', cdpEndpoint: info.cdpEndpoint || '' });
+      }
+    }).catch(() => {});
+    return () => controller.abort();
+  }, [sessionId, settingsOpen]);
+
+  const runtimeTransitioning = Boolean(
+    browserStatus
+    && (!browserStatus.available || browserStatus.capable === false)
+    && /正在|准备|连接中|切换/.test(browserStatus.reason || '')
+  );
+
+  useEffect(() => {
+    if (!sessionId || !runtimeTransitioning) return undefined;
+    let active = true;
+    let attempts = 0;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const poll = async () => {
+      if (!active || attempts >= 24) return;
+      attempts += 1;
+      await useStore.getState().loadBrowserStatus();
+      if (!active) return;
+      const latest = useStore.getState().ui.browserStatus;
+      const stillPending = Boolean(
+        latest
+        && (!latest.available || latest.capable === false)
+        && /正在|准备|连接中|切换/.test(latest.reason || '')
+      );
+      if (stillPending && active) {
+        timer = setTimeout(() => void poll(), 700);
+      }
+    };
+    timer = setTimeout(() => void poll(), 600);
+    return () => {
+      active = false;
+      if (timer !== null) clearTimeout(timer);
+    };
+  }, [sessionId, runtimeTransitioning]);
 
   useEffect(() => {
     if (!editing) {
@@ -528,7 +593,7 @@ export function WebBrowserPanel() {
 
   const pageTitle = (mirror.title ?? statusMeta?.title ?? '').trim()
     || (hasValidUrl ? recentHost(mirror.url) : '')
-    || '内置浏览器';
+    || (externalCdp ? '浏览器' : '内置浏览器');
 
   const workspaceEntries = useMemo(
     () => extractWorkspaceBrowserEntries({
@@ -606,6 +671,12 @@ export function WebBrowserPanel() {
       });
     }
     items.push({
+      id: 'browser-cdp-settings',
+      label: '配置本机 Chrome (CDP)',
+      icon: <Icon name="settings" />,
+      onClick: openBrowserSettings
+    });
+    items.push({
       id: 'refresh-status',
       label: '刷新运行时状态',
       icon: <Icon name="refresh" />,
@@ -613,7 +684,7 @@ export function WebBrowserPanel() {
       onClick: () => { void useStore.getState().loadBrowserStatus(); }
     });
     return items;
-  }, [sessionId, hasActivePage, mirror.agentControlled, consoleOpen, networkLog, launching, externalUrl, resizeViewport, toggleLogs, openDesktopWindow]);
+  }, [sessionId, hasActivePage, mirror.agentControlled, consoleOpen, networkLog, launching, externalUrl, resizeViewport, toggleLogs, openDesktopWindow, openBrowserSettings]);
 
   return (
     <div id="panel-browser" className={`panel browser-panel is-web${mirror.agentControlled ? ' is-agent-controlled' : ''}`}>
@@ -625,6 +696,20 @@ export function WebBrowserPanel() {
           <span className="browser-web-title" title={hasValidUrl ? `${pageTitle} · ${mirror.url}` : pageTitle}>
             {pageTitle}
           </span>
+          {cdpBadge && (
+            <ActionButton
+              id="browser-cdp-badge"
+              variant="ghost"
+              size="xs"
+              className="browser-cdp-badge"
+              label={cdpBadge.label}
+              title={cdpBadge.title}
+              onClick={openBrowserSettings}
+            >
+              <span className="browser-cdp-badge-dot" aria-hidden="true" />
+              <span>{cdpBadge.label}</span>
+            </ActionButton>
+          )}
           {pickMode && (
             <StatusPill tone="info" size="sm" className="browser-pick-pill">
               点击页面拾取元素
@@ -744,8 +829,17 @@ export function WebBrowserPanel() {
             {launchNote && <p className="browser-reason browser-web-note" role="status">{launchNote}</p>}
             {unavailable && (
               <div className="browser-unavailable" role="status">
-                <p><strong>内置浏览器当前不可用：</strong>{browserStatus.reason || '运行时未就绪'}</p>
-                <p>可刷新浏览器状态，或在系统浏览器中打开目标网址（兼容 Windows / macOS / Linux）。</p>
+                <p>
+                  <strong>
+                    {runtimeTransitioning
+                      ? '浏览器运行时切换中：'
+                      : externalCdp
+                        ? '本机 Chrome (CDP) 当前不可用：'
+                        : '内置浏览器当前不可用：'}
+                  </strong>
+                  {browserStatus.reason || '运行时未就绪'}
+                </p>
+                <p>可刷新浏览器状态、配置本机 Chrome (CDP) 接入，或在系统浏览器中打开目标网址（兼容 Windows / macOS / Linux）。</p>
                 <div className="browser-unavailable-actions">
                   <ActionButton
                     variant="secondary"
@@ -755,6 +849,13 @@ export function WebBrowserPanel() {
                   >
                     重新检测运行时
                   </ActionButton>
+                  <ActionButton
+                    variant="secondary"
+                    size="xs"
+                    className="browser-ctrl-btn"
+                    label="配置本机 Chrome (CDP)"
+                    onClick={openBrowserSettings}
+                  />
                   {externalUrl && (
                     <a className="browser-ctrl-btn" href={externalUrl} target="_blank" rel="noreferrer">
                       在系统浏览器打开
@@ -813,7 +914,7 @@ export function WebBrowserPanel() {
                       borderless
                       compact
                       icon={<Icon name="search" />}
-                      title={streamError ? '实时画面连接中断' : hasValidUrl ? '正在等待实时画面' : '内置浏览器就绪'}
+                      title={streamError ? '实时画面连接中断' : hasValidUrl ? '正在等待实时画面' : (externalCdp ? '本机 Chrome 已就绪' : '内置浏览器就绪')}
                       description={streamError
                         ? '实时画面流连接已断开，请点击重连或刷新页面。'
                         : hasValidUrl
@@ -841,6 +942,17 @@ export function WebBrowserPanel() {
                       }}
                     />
                     <QuickLocalPortChips onSelectUrl={(target) => { void navigateTo(target); }} />
+                    <div className="browser-cdp-entry">
+                      <ActionButton
+                        id="browser-cdp-empty-config"
+                        variant="ghost"
+                        size="xs"
+                        className="browser-cdp-entry-btn"
+                        icon={<Icon name="settings" />}
+                        label="配置本机 Chrome (CDP)"
+                        onClick={openBrowserSettings}
+                      />
+                    </div>
                   </div>
                 )}
             </div>

@@ -80,8 +80,8 @@ public class LocalControlGuard {
             || path.startsWith("/api/permission-rules/"))) {
             return true;
         }
-        return "PUT".equals(upper)
-            && ("/api/settings/permission-mode".equals(path) || "/api/permission-rules".equals(path));
+        return "PUT".equals(upper) && ("/api/settings/permission-mode".equals(path)
+            || "/api/permission-rules".equals(path) || "/api/settings/browser".equals(path));
     }
 
     @EventListener(WebServerInitializedEvent.class)

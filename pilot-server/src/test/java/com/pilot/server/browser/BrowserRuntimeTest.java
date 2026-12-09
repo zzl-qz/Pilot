@@ -4,7 +4,13 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 
+import java.net.InetSocketAddress;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -13,6 +19,10 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Assumptions;
@@ -24,6 +34,8 @@ import org.springframework.core.env.StandardEnvironment;
 import org.springframework.core.env.SystemEnvironmentPropertySource;
 
 import com.pilot.core.browser.BrowserBackend;
+import com.pilot.core.browser.BrowserEventListener;
+import com.pilot.core.browser.PlaywrightBackend;
 import com.pilot.core.mcp.McpManager;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.tool.Availability;
@@ -33,8 +45,10 @@ import com.pilot.core.tool.ToolRegistry;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.runtime.RuntimeMirrors;
+import com.pilot.server.store.InMemorySettingsStore;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.tool.WorkspaceToolFactory;
+import com.sun.net.httpserver.HttpServer;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -258,6 +272,253 @@ class BrowserRuntimeTest {
         } finally {
             explicitRuntime.stop();
         }
+    }
+
+    @Test
+    void browserSettingsInjectionDrivesInitialCdpEndpointAndSidecarEnvironment() {
+        InMemorySettingsStore store = new InMemorySettingsStore();
+        store.save(BrowserSettings.KEY_CDP_ENDPOINT, "http://localhost:9222/json/version");
+        BrowserSettings settings = new BrowserSettings(store, "");
+
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(""), new ObjectMapper(), RuntimeMirrors.defaults(),
+            true, false, false, true, true, "", -1, "", "", "");
+        assertEquals("", runtime.activeCdpEndpoint());
+        assertFalse(runtime.usingExternalCdp());
+
+        runtime.setBrowserSettings(settings);
+        assertEquals("http://localhost:9222", runtime.activeCdpEndpoint());
+        assertTrue(runtime.usingExternalCdp());
+        assertEquals("http://localhost:9222", runtime.sidecarEnvironment(data, false).get("PILOT_BROWSER_CDP"));
+    }
+
+    @Test
+    void hotSwitchingCdpEndpointClosesOldBackendClearsSessionStateAndReattachesListener() throws Exception {
+        Path home = Files.createDirectories(data.resolve("hot-switch-home"));
+        Files.createDirectories(home.resolve("node_modules").resolve("playwright-core"));
+        Path fakeNode = Files.createFile(data.resolve("fake-node"));
+
+        List<PlaywrightBackend> created = new CopyOnWriteArrayList<>();
+        List<Map<String, String>> capturedEnvs = new CopyOnWriteArrayList<>();
+        CountDownLatch firstReady = new CountDownLatch(1);
+        CountDownLatch secondReady = new CountDownLatch(1);
+        CountDownLatch thirdReady = new CountDownLatch(1);
+        AtomicInteger seq = new AtomicInteger();
+
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(home.toString()), new ObjectMapper(),
+            RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "") {
+            @Override
+            Path resolveNodeExecutable() {
+                return fakeNode;
+            }
+
+            @Override
+            PlaywrightBackend createBackend(Path node, Path script, Path dir, long idleMillis,
+                Map<String, String> environment) {
+                capturedEnvs.add(Map.copyOf(environment));
+                PlaywrightBackend backend = mock(PlaywrightBackend.class);
+                int index = seq.incrementAndGet();
+                when(backend.availability()).thenReturn(Availability.ready());
+                when(backend.probe()).thenAnswer(invocation -> {
+                    if (index == 1) {
+                        firstReady.countDown();
+                    } else if (index == 2) {
+                        secondReady.countDown();
+                    } else if (index == 3) {
+                        thirdReady.countDown();
+                    }
+                    return Availability.ready();
+                });
+                created.add(backend);
+                return backend;
+            }
+        };
+
+        BrowserEventListener listener = mock(BrowserEventListener.class);
+        runtime.setEventListener(listener);
+        try {
+            runtime.start();
+            assertTrue(firstReady.await(5, TimeUnit.SECONDS));
+            waitUntilReady(runtime);
+            assertEquals(1, created.size());
+            assertFalse(capturedEnvs.get(0).containsKey("PILOT_BROWSER_CDP"));
+            assertFalse(runtime.usingExternalCdp());
+            verify(created.get(0), atLeastOnce()).setEventListener(listener);
+
+            // 填充会话级瞬态状态，验证热切换后会被清空
+            runtime.setInteractionsPaused("s1", true);
+            runtime.registerChildSession("s1", "s1::browser::c1", "agent-1", "子代理");
+            runtime.recordControlState("s1", true, "操作中");
+            assertTrue(runtime.interactionsPaused("s1"));
+            assertTrue(runtime.agentControlled("s1"));
+            assertEquals(2, runtime.activeLanes("s1").size());
+
+            // 热切到本机外部 Chrome CDP
+            runtime.updateCdpEndpoint("http://127.0.0.1:9222/json/version");
+            verify(created.get(0)).close();
+            assertFalse(runtime.interactionsPaused("s1"));
+            assertFalse(runtime.agentControlled("s1"));
+            assertEquals(1, runtime.activeLanes("s1").size());
+            assertTrue(secondReady.await(5, TimeUnit.SECONDS));
+            waitUntilReady(runtime);
+
+            assertEquals("http://127.0.0.1:9222", runtime.activeCdpEndpoint());
+            assertTrue(runtime.usingExternalCdp());
+            assertFalse(runtime.headless());
+            assertEquals("http://127.0.0.1:9222", capturedEnvs.get(1).get("PILOT_BROWSER_CDP"));
+            assertEquals("false", capturedEnvs.get(1).get("PILOT_BROWSER_HEADLESS"));
+            verify(created.get(1), atLeastOnce()).setEventListener(listener);
+
+            // 热切回内置 Chromium
+            runtime.updateCdpEndpoint("");
+            verify(created.get(1)).close();
+            assertTrue(thirdReady.await(5, TimeUnit.SECONDS));
+            waitUntilReady(runtime);
+            assertEquals("", runtime.activeCdpEndpoint());
+            assertFalse(runtime.usingExternalCdp());
+            assertFalse(capturedEnvs.get(2).containsKey("PILOT_BROWSER_CDP"));
+            verify(created.get(2), atLeastOnce()).setEventListener(listener);
+        } finally {
+            runtime.stop();
+        }
+    }
+
+    @Test
+    void concurrentCdpUpdatesDiscardStalePreparationWithoutRace() throws Exception {
+        Path home = Files.createDirectories(data.resolve("concurrent-switch-home"));
+        Files.createDirectories(home.resolve("node_modules").resolve("playwright-core"));
+        Path fakeNode = Files.createFile(data.resolve("fake-node-race"));
+
+        CountDownLatch firstProbing = new CountDownLatch(1);
+        CountDownLatch releaseFirst = new CountDownLatch(1);
+        CountDownLatch secondDone = new CountDownLatch(1);
+        List<PlaywrightBackend> created = new CopyOnWriteArrayList<>();
+        AtomicInteger seq = new AtomicInteger();
+
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(home.toString()), new ObjectMapper(),
+            RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "") {
+            @Override
+            Path resolveNodeExecutable() {
+                return fakeNode;
+            }
+
+            @Override
+            PlaywrightBackend createBackend(Path node, Path script, Path dir, long idleMillis,
+                Map<String, String> environment) {
+                PlaywrightBackend backend = mock(PlaywrightBackend.class);
+                int index = seq.incrementAndGet();
+                when(backend.availability())
+                    .thenReturn(index == 1 ? Availability.unavailable("旧后端") : Availability.ready());
+                when(backend.probe()).thenAnswer(invocation -> {
+                    if (index == 1) {
+                        firstProbing.countDown();
+                        try {
+                            releaseFirst.await(5, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return Availability.unavailable("旧后端");
+                    }
+                    secondDone.countDown();
+                    return Availability.ready();
+                });
+                created.add(backend);
+                return backend;
+            }
+        };
+
+        try {
+            runtime.start();
+            assertTrue(firstProbing.await(5, TimeUnit.SECONDS));
+
+            // 首个 backend 仍在探测时发起热切换，旧探测结果必须被丢弃并关闭
+            runtime.updateCdpEndpoint("http://127.0.0.1:9333");
+            releaseFirst.countDown();
+
+            assertTrue(secondDone.await(5, TimeUnit.SECONDS));
+            waitUntilReady(runtime);
+            assertEquals("http://127.0.0.1:9333", runtime.activeCdpEndpoint());
+            assertTrue(runtime.availability().available());
+            verify(created.get(0)).close();
+        } finally {
+            runtime.stop();
+        }
+    }
+
+    @Test
+    void probeCdpEndpointParsesVersionAndHandlesFailureCases() throws Exception {
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(""), new ObjectMapper(), RuntimeMirrors.defaults(),
+            false, false, false, true, true, "", -1, "", "", "");
+
+        // 空白与非法端点直接返回失败
+        BrowserRuntime.CdpProbeResult empty = runtime.probeCdpEndpoint("   ");
+        assertFalse(empty.ok());
+        assertFalse(empty.error().isBlank());
+
+        BrowserRuntime.CdpProbeResult ssrf = runtime.probeCdpEndpoint("http://10.0.0.5:9222");
+        assertFalse(ssrf.ok());
+        assertTrue(ssrf.error().contains("回环"));
+
+        BrowserRuntime.CdpProbeResult badScheme = runtime.probeCdpEndpoint("ws://127.0.0.1:9222");
+        assertFalse(badScheme.ok());
+        assertTrue(badScheme.error().contains("http"));
+
+        // 模拟正常 Chrome /json/version 与异常响应
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        AtomicInteger mode = new AtomicInteger(0);
+        server.createContext("/json/version", exchange -> {
+            int current = mode.get();
+            if (current == 0) {
+                byte[] body = """
+                    {"Browser":"Chrome/132.0.0.0","Protocol-Version":"1.3"}
+                    """.getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } else if (current == 1) {
+                byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
+                exchange.getResponseHeaders().set("Content-Type", "application/json");
+                exchange.sendResponseHeaders(200, body.length);
+                exchange.getResponseBody().write(body);
+            } else {
+                exchange.sendResponseHeaders(404, -1);
+            }
+            exchange.close();
+        });
+        server.start();
+        String endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
+        try {
+            BrowserRuntime.CdpProbeResult ok = runtime.probeCdpEndpoint(endpoint + "/devtools");
+            assertTrue(ok.ok(), ok.error());
+            assertEquals(endpoint, ok.endpoint());
+            assertEquals("Chrome/132.0.0.0", ok.browser());
+            assertEquals("1.3", ok.protocolVersion());
+            assertEquals("", ok.error());
+
+            mode.set(1);
+            BrowserRuntime.CdpProbeResult missingFields = runtime.probeCdpEndpoint(endpoint);
+            assertFalse(missingFields.ok());
+            assertTrue(missingFields.error().contains("Browser"));
+
+            mode.set(2);
+            BrowserRuntime.CdpProbeResult notFound = runtime.probeCdpEndpoint(endpoint);
+            assertFalse(notFound.ok());
+            assertTrue(notFound.error().contains("404"));
+        } finally {
+            server.stop(0);
+        }
+
+        // 端口关闭后连接被拒，返回明确中文排查提示
+        BrowserRuntime.CdpProbeResult refused = runtime.probeCdpEndpoint(endpoint);
+        assertFalse(refused.ok());
+        assertTrue(refused.error().contains("--remote-debugging-port=9222"), refused.error());
+    }
+
+    private static void waitUntilReady(BrowserRuntime runtime) throws InterruptedException {
+        long deadline = System.currentTimeMillis() + 5_000;
+        while (!runtime.availability().available() && System.currentTimeMillis() < deadline) {
+            Thread.sleep(20);
+        }
+        assertTrue(runtime.availability().available(), "等待运行时就绪超时：" + runtime.availability().reason());
     }
 
     private BrowserHome browserHome(String configured) {

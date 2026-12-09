@@ -44,10 +44,13 @@ test('filterSettingsGroups 支持按功能关键词检索并在所有分组中�
   const { SECTION_GROUPS, filterSettingsGroups } = await import('../src/components/Settings.tsx');
 
   const allItems = SECTION_GROUPS.flatMap((group) => group.items);
-  assert.equal(allItems.length, 12, '应包含 12 个设置分组项');
+  assert.equal(allItems.length, 13, '应包含 13 个设置分组项');
   for (const item of allItems) {
     assert.ok(Array.isArray(item.keywords) && item.keywords.length > 0, `设置项 ${item.id} 应定义搜索关键词`);
   }
+
+  const workflowGroup = SECTION_GROUPS.find((group) => group.id === 'workflow');
+  assert.ok(workflowGroup?.items.some((item) => item.id === 'browser'), '浏览器设置应挂载在工作流分组中');
 
   const pickIds = (query) => filterSettingsGroups(SECTION_GROUPS, query).flatMap((g) => g.items.map((item) => item.id));
   assert.deepEqual(pickIds('勿扰'), ['alerts']);
@@ -60,6 +63,9 @@ test('filterSettingsGroups 支持按功能关键词检索并在所有分组中�
   assert.deepEqual(pickIds('门禁'), ['permission']);
   assert.deepEqual(pickIds('审阅'), ['memory']);
   assert.deepEqual(pickIds('脱敏'), ['diagnostics']);
+  assert.deepEqual(pickIds('CDP'), ['browser']);
+  assert.deepEqual(pickIds('Chrome'), ['browser']);
+  assert.deepEqual(pickIds('9222'), ['browser']);
 });
 
 test('跨平台路径占位符与全局快捷键示例按操作系统区分且避免 Darwin 误判 Windows', async () => {
@@ -277,4 +283,139 @@ test('Settings 各子面板 SSR 渲染无异常且桌面端提醒页不误报待
   assert.match(renderToStaticMarkup(React.createElement(McpSettings)), /MCP 服务器/);
   assert.match(renderToStaticMarkup(React.createElement(DiagnosticsSettings)), /脱敏诊断包/);
   assert.match(renderToStaticMarkup(React.createElement(WebSearchSettings)), /正在读取联网搜索设置/);
+});
+
+test('BrowserSettings 跨平台启动命令、回环地址校验与 SSR 契约完整', async () => {
+  ensureNodeBrowserGlobals();
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const {
+    BrowserSettings,
+    CDP_LAUNCH_COMMANDS,
+    DEFAULT_CDP_ENDPOINT,
+    detectBrowserGuidePlatform,
+    isBrowserRuntimeTransitioning,
+    isLoopbackCdpEndpoint
+  } = await import('../src/components/settings/BrowserSettings.tsx');
+
+  // 1. 跨平台自动检测（含避免 Darwin 误判 Windows）
+  assert.equal(detectBrowserGuidePlatform({ platform: 'MacIntel' }), 'macos');
+  assert.equal(detectBrowserGuidePlatform({ userAgentData: { platform: 'macOS' } }), 'macos');
+  assert.equal(detectBrowserGuidePlatform({ platform: 'Darwin' }), 'macos');
+  assert.equal(detectBrowserGuidePlatform({ platform: 'Win32' }), 'windows');
+  assert.equal(detectBrowserGuidePlatform({ userAgentData: { platform: 'Windows' } }), 'windows');
+  assert.equal(detectBrowserGuidePlatform({ userAgent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64)' }), 'windows');
+  assert.equal(detectBrowserGuidePlatform({ platform: 'Linux x86_64' }), 'linux');
+  assert.equal(detectBrowserGuidePlatform({ userAgent: 'Mozilla/5.0 (X11; Linux x86_64)' }), 'linux');
+
+  // 2. 三平台启动命令完整且包含独立 user-data-dir
+  assert.equal(DEFAULT_CDP_ENDPOINT, 'http://127.0.0.1:9222');
+  assert.equal(
+    CDP_LAUNCH_COMMANDS.macos.command,
+    'open -na "Google Chrome" --args --remote-debugging-port=9222 --user-data-dir="$HOME/.pilot-chrome-debug"'
+  );
+  assert.equal(
+    CDP_LAUNCH_COMMANDS.windows.command,
+    '& "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" --remote-debugging-port=9222 --user-data-dir="$env:TEMP\\pilot-chrome-debug"'
+  );
+  assert.equal(
+    CDP_LAUNCH_COMMANDS.linux.command,
+    'google-chrome --remote-debugging-port=9222 --user-data-dir="$HOME/.pilot-chrome-debug"'
+  );
+
+  // 3. 回环地址白名单校验（与后端 BrowserSettings / browser-policy.mjs 保持一致：仅允许 HTTP(S) 回环）
+  assert.equal(isLoopbackCdpEndpoint(''), true);
+  assert.equal(isLoopbackCdpEndpoint('   '), true);
+  assert.equal(isLoopbackCdpEndpoint('http://127.0.0.1:9222'), true);
+  assert.equal(isLoopbackCdpEndpoint('http://localhost:9222'), true);
+  assert.equal(isLoopbackCdpEndpoint('http://[::1]:9222'), true);
+  assert.equal(isLoopbackCdpEndpoint('ws://127.0.0.1:9222/devtools/browser/demo'), false);
+  assert.equal(isLoopbackCdpEndpoint('http://192.168.1.8:9222'), false);
+  assert.equal(isLoopbackCdpEndpoint('https://example.com:9222'), false);
+  assert.equal(isLoopbackCdpEndpoint('ftp://127.0.0.1:9222'), false);
+  assert.equal(isLoopbackCdpEndpoint('not-a-valid-url'), false);
+
+  // 3b. 连接过渡态识别（避免保存后短暂异步连接期误报为「运行时不可用」）
+  assert.equal(isBrowserRuntimeTransitioning({ available: false, reason: '正在连接外部 Chrome (http://127.0.0.1:9222)，请稍候...' }), true);
+  assert.equal(isBrowserRuntimeTransitioning({ available: true, reason: '' }), false);
+  assert.equal(isBrowserRuntimeTransitioning({ available: false, reason: '浏览器运行时已在配置中关闭' }), false);
+
+  // 4. SSR 渲染与静态源码契约
+  const browserSettingsSrc = await readFile(new URL('src/components/settings/BrowserSettings.tsx', ROOT), 'utf8');
+  const apiSrc = await readFile(new URL('src/api.ts', ROOT), 'utf8');
+  assert.match(browserSettingsSrc, /event\.nativeEvent\.isComposing \|\| event\.keyCode === 229/);
+  assert.match(browserSettingsSrc, /navigator\?\.clipboard\?\.writeText/);
+  assert.match(browserSettingsSrc, /切回内置浏览器/);
+  assert.match(browserSettingsSrc, /已接管本机 Chrome \(CDP\)/);
+  assert.match(browserSettingsSrc, /内置 Chromium/);
+  assert.match(apiSrc, /\/api\/settings\/browser/);
+  assert.match(apiSrc, /\/api\/settings\/browser\/probe-cdp/);
+
+  const html = renderToStaticMarkup(React.createElement(BrowserSettings));
+  assert.match(html, /id="browser-cdp-endpoint"/);
+  assert.match(html, /id="browser-cdp-probe"/);
+  assert.match(html, /id="browser-cdp-save"/);
+  assert.match(html, /id="browser-cdp-platform"/);
+  assert.match(html, /id="browser-cdp-copy-cmd"/);
+  assert.match(html, /--user-data-dir/);
+  assert.match(html, /复制命令/);
+});
+
+test('WebBrowserPanel 展示本机 Chrome CDP 徽标与快捷跳转入口，McpSettings 补齐免 Key 模板', async () => {
+  ensureNodeBrowserGlobals();
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { WebBrowserPanel, browserCdpBadgeInfo } = await import('../src/components/inspector/browser/WebBrowserPanel.tsx');
+  const { ZERO_KEY_MCP_TEMPLATES, mcpTemplateRuntimeHint } = await import('../src/components/settings/McpSettings.tsx');
+
+  // 1. WebBrowserPanel CDP 徽标逻辑（开启带端点 / 无端点 / 关闭）与空态快捷入口 SSR
+  assert.deepEqual(browserCdpBadgeInfo({ externalCdp: true, cdpEndpoint: 'http://127.0.0.1:9222' }), {
+    label: '本机 Chrome',
+    endpoint: 'http://127.0.0.1:9222',
+    title: '已接管本机 Chrome (http://127.0.0.1:9222)，点击打开浏览器 CDP 设置'
+  });
+  assert.deepEqual(browserCdpBadgeInfo({ externalCdp: true, cdpEndpoint: '   ' }), {
+    label: '本机 Chrome',
+    endpoint: '',
+    title: '已接管本机 Chrome (CDP)，点击打开浏览器 CDP 设置'
+  });
+  assert.equal(browserCdpBadgeInfo({ externalCdp: false, cdpEndpoint: 'http://127.0.0.1:9222' }), null);
+  assert.equal(browserCdpBadgeInfo(null), null);
+
+  const builtinHtml = renderToStaticMarkup(React.createElement(WebBrowserPanel));
+  assert.doesNotMatch(builtinHtml, /id="browser-cdp-badge"/);
+  assert.match(builtinHtml, /id="browser-cdp-empty-config"/);
+  assert.match(builtinHtml, /配置本机 Chrome \(CDP\)/);
+
+  const webBrowserSrc = await readFile(new URL('src/components/inspector/browser/WebBrowserPanel.tsx', ROOT), 'utf8');
+  assert.match(webBrowserSrc, /id="browser-cdp-badge"/);
+  assert.match(webBrowserSrc, /settingsOpen:\s*true,\s*settingsSection:\s*'browser'/);
+  assert.match(webBrowserSrc, /id:\s*'browser-cdp-settings'/);
+
+  // 2. McpSettings 新增 Playwright / SQLite 免 Key 模板与运行时提示
+  const playwright = ZERO_KEY_MCP_TEMPLATES.find((item) => item.name === 'playwright');
+  const sqlite = ZERO_KEY_MCP_TEMPLATES.find((item) => item.name === 'sqlite');
+  assert.deepEqual(playwright, {
+    label: 'Playwright',
+    desc: '浏览器自动化',
+    name: 'playwright',
+    transport: 'stdio',
+    command: 'npx',
+    args: '-y @playwright/mcp@latest'
+  });
+  assert.deepEqual(sqlite, {
+    label: 'SQLite',
+    desc: '本地 SQLite 查询',
+    name: 'sqlite',
+    transport: 'stdio',
+    command: 'uvx',
+    args: 'mcp-server-sqlite --db-path ./data.db'
+  });
+  assert.match(mcpTemplateRuntimeHint('npx'), /Node\.js/);
+  assert.match(mcpTemplateRuntimeHint('uvx'), /uv \/ Python/);
+  assert.equal(mcpTemplateRuntimeHint('node'), '');
+
+  const mcpSrc = await readFile(new URL('src/components/settings/McpSettings.tsx', ROOT), 'utf8');
+  assert.match(mcpSrc, /selectedTemplate === template\.name/);
+  assert.match(mcpSrc, /setCommand\(value\);\s*setSelectedTemplate\(null\);/);
 });

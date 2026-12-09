@@ -3,6 +3,13 @@ package com.pilot.server.browser;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
+import java.net.ConnectException;
+import java.net.ProxySelector;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -38,7 +45,9 @@ import com.pilot.server.runtime.NpmInstall;
 import com.pilot.server.runtime.RuntimeMirrors;
 import com.pilot.server.runtime.SourceLayout;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import lombok.extern.slf4j.Slf4j;
 
@@ -71,6 +80,12 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private static final Duration NPM_INSTALL_TIMEOUT = Duration.ofMinutes(5);
     /** 下载 Chromium，体积大，官方源和镜像各试一次。 */
     private static final Duration CHROMIUM_INSTALL_TIMEOUT = Duration.ofMinutes(15);
+    /** 探测本机外部 Chrome CDP 端点的连接与请求超时。 */
+    private static final Duration CDP_PROBE_TIMEOUT = Duration.ofSeconds(2);
+    /** 直连本机回环调试端口：显式绕过外部代理且不跟随重定向，防止代理干扰或 SSRF。 */
+    private static final HttpClient CDP_PROBE_CLIENT =
+        HttpClient.newBuilder().proxy(ProxySelector.of(null)).followRedirects(HttpClient.Redirect.NEVER)
+            .version(HttpClient.Version.HTTP_1_1).connectTimeout(CDP_PROBE_TIMEOUT).build();
     /** 固定版本：sidecar 协议与快照脚本只针对这个版本验证过。 */
     static final String PLAYWRIGHT_VERSION = "1.64.1";
     private static final String SCRIPT_RESOURCE = "browser/browser-sidecar.mjs";
@@ -92,7 +107,12 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private final String allowHosts;
     private final String denyHosts;
     /** 外部 CDP 端点（用户自己开着的 Chrome）；留空表示只用内置浏览器。 */
-    private final String cdpEndpoint;
+    private volatile String cdpEndpoint;
+    private volatile BrowserSettings browserSettings;
+    private volatile boolean endpointUpdated;
+    /** 串行化后台准备流程，避免连续热切换并发读写目录或同时拉起多个 sidecar。 */
+    private final Object prepareLock = new Object();
+    private long prepareGeneration;
 
     private volatile PlaywrightBackend backend;
     private volatile String pendingReason = "浏览器运行时尚未启动";
@@ -117,6 +137,16 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private record ControlState(boolean active, String status) {
     }
 
+    /** 外部 Chrome CDP 端点探测结果。 */
+    public record CdpProbeResult(boolean ok, String endpoint, String browser, String protocolVersion, String error) {
+        public CdpProbeResult {
+            endpoint = endpoint == null ? "" : endpoint;
+            browser = browser == null ? "" : browser;
+            protocolVersion = protocolVersion == null ? "" : protocolVersion;
+            error = error == null ? "" : error;
+        }
+    }
+
     public record LaneInfo(String browserSessionId, String parentSessionId, String agentId, String label,
         Instant createdAt) {
         public LaneInfo {
@@ -125,6 +155,14 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             agentId = agentId == null ? "" : agentId.strip();
             label = label == null ? "" : label.strip();
             createdAt = createdAt == null ? Instant.now() : createdAt;
+        }
+    }
+
+    @Autowired(required = false)
+    public void setBrowserSettings(BrowserSettings browserSettings) {
+        this.browserSettings = browserSettings;
+        if (browserSettings != null && !endpointUpdated) {
+            this.cdpEndpoint = safeNormalizeCdpEndpoint(browserSettings.cdpEndpoint());
         }
     }
 
@@ -160,7 +198,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.idleShutdownSeconds = idleShutdownSeconds;
         this.allowHosts = allowHosts == null ? "" : allowHosts.strip();
         this.denyHosts = denyHosts == null ? "" : denyHosts.strip();
-        this.cdpEndpoint = cdpEndpoint == null ? "" : cdpEndpoint.strip();
+        this.cdpEndpoint = safeNormalizeCdpEndpoint(cdpEndpoint);
     }
 
     @Override
@@ -370,10 +408,12 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     @Override
     public void setEventListener(BrowserEventListener listener) {
-        this.eventListener = listener;
-        PlaywrightBackend current = backend;
-        if (current != null) {
-            current.setEventListener(listener);
+        synchronized (this) {
+            this.eventListener = listener;
+            PlaywrightBackend current = backend;
+            if (current != null) {
+                current.setEventListener(listener);
+            }
         }
     }
 
@@ -401,9 +441,94 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
     }
 
-    /** 最近一次装配实际生效的 headless（含无桌面降级）：前端据此判断有没有窗口可置前。 */
+    /** 最近一次装配实际生效的 headless（含无桌面降级）；外部 Chrome 接管模式固定返回 false。 */
     public boolean headless() {
-        return lastHeadless;
+        return !usingExternalCdp() && lastHeadless;
+    }
+
+    /** 当前生效的已归一化外部 CDP 端点；空字符串表示使用内置 Chromium。 */
+    public String activeCdpEndpoint() {
+        String current = !endpointUpdated && browserSettings != null ? browserSettings.cdpEndpoint() : this.cdpEndpoint;
+        return current == null ? "" : current;
+    }
+
+    /** 是否已配置外部本机 Chrome CDP 接管模式。 */
+    public boolean usingExternalCdp() {
+        return !activeCdpEndpoint().isEmpty();
+    }
+
+    /**
+     * 热切换外部 CDP 端点（留空切回内置 Chromium）。
+     *
+     * <p>运行时已启动时会平稳关闭旧 backend、清理失效会话态，并在后台线程重建连接，无需重启服务。
+     */
+    public synchronized void updateCdpEndpoint(String normalizedEndpoint) {
+        String next = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
+        this.cdpEndpoint = next;
+        this.endpointUpdated = true;
+        this.lastHeadless = next.isEmpty() && resolveHeadless();
+        if (!running || !enabled) {
+            return;
+        }
+        PlaywrightBackend previous = backend;
+        backend = null;
+        clearRuntimeSessionState();
+        pendingReason = next.isEmpty() ? "正在切回内置浏览器，请稍候…" : "正在连接外部 Chrome（" + next + "），请稍候…";
+        closeBackendQuietly(previous);
+        long generation = launchPrepareLocked(next, true);
+        log.info("浏览器运行时已触发热切换（generation={}，mode={}）", generation, next.isEmpty() ? "builtin" : "cdp");
+    }
+
+    /** 探测本机 Chrome/Edge CDP 调试端口是否可达，返回浏览器版本与协议版本。 */
+    public CdpProbeResult probeCdpEndpoint(String rawEndpoint) {
+        String normalized;
+        try {
+            normalized = BrowserSettings.normalizeCdpEndpoint(rawEndpoint);
+        } catch (IllegalArgumentException e) {
+            return new CdpProbeResult(false, "", "", "", e.getMessage());
+        }
+        if (normalized.isEmpty()) {
+            return new CdpProbeResult(false, "", "", "", "请先填写本机 Chrome CDP 端点地址（例如 http://127.0.0.1:9222）");
+        }
+        URI target = URI.create(normalized + "/json/version");
+        HttpRequest request = HttpRequest.newBuilder(target).timeout(CDP_PROBE_TIMEOUT)
+            .header("Accept", "application/json").GET().build();
+        try {
+            HttpResponse<String> response =
+                CDP_PROBE_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                return new CdpProbeResult(false, normalized, "", "", "端点返回 HTTP " + response.statusCode()
+                    + "，请确认填写的是 Chrome/Edge 远程调试端口（如 --remote-debugging-port=9222）");
+            }
+            JsonNode root = mapper.readTree(response.body());
+            if (root == null || !root.isObject()) {
+                return new CdpProbeResult(false, normalized, "", "", "端点响应不是有效的 CDP JSON，请确认该端口为 Chrome/Edge 调试服务");
+            }
+            String browser = root.path("Browser").asString("").strip();
+            String protocolVersion = root.path("Protocol-Version").asString("").strip();
+            if (browser.isEmpty() && protocolVersion.isEmpty()) {
+                return new CdpProbeResult(false, normalized, "", "",
+                    "端点响应缺少 Browser / Protocol-Version 字段，该端口可能不是 Chrome/Edge CDP 调试服务");
+            }
+            return new CdpProbeResult(true, normalized, browser, protocolVersion, "");
+        } catch (HttpTimeoutException e) {
+            return new CdpProbeResult(false, normalized, "", "",
+                "连接 " + normalized + " 超时，请确认本机 Chrome/Edge 已使用 --remote-debugging-port=9222 启动且端口畅通");
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new CdpProbeResult(false, normalized, "", "", "探测本机 CDP 端点被中断");
+        } catch (IOException e) {
+            if (hasCause(e, ConnectException.class)) {
+                return new CdpProbeResult(false, normalized, "", "",
+                    "无法连接到 " + normalized + "（连接被拒绝）。请先用 --remote-debugging-port=9222 启动本机 Chrome 或 Edge 后重试");
+            }
+            String detail =
+                e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage();
+            return new CdpProbeResult(false, normalized, "", "",
+                "探测 " + normalized + " 失败：" + detail + "。请确认已用 --remote-debugging-port=9222 启动 Chrome/Edge");
+        } catch (RuntimeException e) {
+            return new CdpProbeResult(false, normalized, "", "", "端点响应解析失败，请确认该端口为 Chrome/Edge CDP 调试服务");
+        }
     }
 
     /** sidecar 是否声明了镜像事件能力（握手协商结果；未就绪时为 false）。 */
@@ -413,26 +538,34 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     }
 
     @Override
-    public void start() {
+    public synchronized void start() {
         running = true;
         if (!enabled) {
             return;
         }
+        String effectiveCdp = activeCdpEndpoint();
+        this.cdpEndpoint = effectiveCdp;
         pendingReason = "浏览器运行时正在准备（首次使用需要安装依赖，请稍后再试）";
-        Thread thread = new Thread(this::prepare, "pilot-browser-provision");
-        thread.setDaemon(true);
-        worker = thread;
-        thread.start();
+        launchPrepareLocked(effectiveCdp, false);
     }
 
     @Override
     public void stop() {
-        running = false;
-        PlaywrightBackend current = backend;
-        backend = null;
-        if (current != null) {
-            current.close();
+        PlaywrightBackend current;
+        Thread currentWorker;
+        synchronized (this) {
+            running = false;
+            prepareGeneration++;
+            current = backend;
+            backend = null;
+            currentWorker = worker;
+            worker = null;
+            clearRuntimeSessionState();
         }
+        if (currentWorker != null && currentWorker != Thread.currentThread()) {
+            currentWorker.interrupt();
+        }
+        closeBackendQuietly(current);
     }
 
     @Override
@@ -440,64 +573,172 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return running;
     }
 
-    private void prepare() {
-        try {
-            Path home = browserHome.directory();
-            Files.createDirectories(home);
-            Path script = home.resolve(SCRIPT_NAME);
-            writeIfChanged(script);
-            writePackageJson(home);
-            Path node = findNode();
-            if (node == null) {
-                pendingReason = "没有找到 Node.js（浏览器验证需要 Node 22）。安装 Node，或让内置运行时下载完成后重启服务。";
-                log.warn(pendingReason);
+    private long launchPrepareLocked(String targetCdp, boolean switched) {
+        long generation = ++prepareGeneration;
+        Thread previousWorker = worker;
+        if (previousWorker != null && previousWorker != Thread.currentThread() && previousWorker.isAlive()) {
+            previousWorker.interrupt();
+        }
+        Thread thread = new Thread(() -> prepare(generation, targetCdp, switched), "pilot-browser-provision");
+        thread.setDaemon(true);
+        worker = thread;
+        thread.start();
+        return generation;
+    }
+
+    private void prepare(long targetGeneration, String targetCdp, boolean switched) {
+        if (switched) {
+            notifyBrowserSwitched();
+        }
+        synchronized (prepareLock) {
+            if (!isCurrentGeneration(targetGeneration)) {
                 return;
             }
-            Path playwright = home.resolve("node_modules").resolve("playwright-core");
-            Path sharedNodeModules = null;
-            Path sharedBrowsers = null;
-            if (!Files.isDirectory(playwright)) {
-                Path sharedRuntime = sharedRepositoryRuntime(home, SourceLayout.workingDirectory());
-                if (sharedRuntime != null) {
-                    sharedNodeModules = sharedRuntime.resolve("node_modules");
-                    if (browsersDir.isEmpty() && !hasChromium(home.resolve("browsers"))
-                        && hasChromium(sharedRuntime.resolve("browsers"))) {
-                        sharedBrowsers = sharedRuntime.resolve("browsers");
-                    }
-                    log.info("隔离目录 {} 未安装 playwright-core，只读复用主仓库共享运行时 {}（日志与会话端点仍保持隔离）", home, sharedRuntime);
-                } else {
-                    if (!provision) {
-                        pendingReason = "浏览器依赖 playwright-core 尚未安装（目录：" + home
-                            + "），且自动安装已关闭（pilot.browser.provision=false）。可开启自动安装，或通过 --pilot.browser.home 指向已准备的浏览器运行时目录。";
-                        return;
-                    }
-                    if (!install(home, node)) {
-                        pendingReason =
-                            "安装 playwright-core 失败（目录：" + home + "，需要能访问 npm 源）。日志：" + home.resolve("install.log");
-                        return;
+            try {
+                Path home = browserHome.directory();
+                Files.createDirectories(home);
+                Path script = home.resolve(SCRIPT_NAME);
+                writeIfChanged(script);
+                writePackageJson(home);
+                Path node = resolveNodeExecutable();
+                if (node == null) {
+                    String reason = "没有找到 Node.js（浏览器验证需要 Node 22）。安装 Node，或让内置运行时下载完成后重启服务。";
+                    updatePendingReason(targetGeneration, reason);
+                    log.warn(reason);
+                    return;
+                }
+                Path playwright = home.resolve("node_modules").resolve("playwright-core");
+                Path sharedNodeModules = null;
+                Path sharedBrowsers = null;
+                if (!Files.isDirectory(playwright)) {
+                    Path sharedRuntime = sharedRepositoryRuntime(home, SourceLayout.workingDirectory());
+                    if (sharedRuntime != null) {
+                        sharedNodeModules = sharedRuntime.resolve("node_modules");
+                        if (browsersDir.isEmpty() && !hasChromium(home.resolve("browsers"))
+                            && hasChromium(sharedRuntime.resolve("browsers"))) {
+                            sharedBrowsers = sharedRuntime.resolve("browsers");
+                        }
+                        log.info("隔离目录 {} 未安装 playwright-core，只读复用主仓库共享运行时 {}（日志与会话端点仍保持隔离）", home, sharedRuntime);
+                    } else {
+                        if (!provision) {
+                            updatePendingReason(targetGeneration, "浏览器依赖 playwright-core 尚未安装（目录：" + home
+                                + "），且自动安装已关闭（pilot.browser.provision=false）。可开启自动安装，或通过 --pilot.browser.home 指向已准备的浏览器运行时目录。");
+                            return;
+                        }
+                        if (!install(home, node)) {
+                            updatePendingReason(targetGeneration,
+                                "安装 playwright-core 失败（目录：" + home + "，需要能访问 npm 源）。日志：" + home.resolve("install.log"));
+                            return;
+                        }
                     }
                 }
+                if (!isCurrentGeneration(targetGeneration)) {
+                    return;
+                }
+                boolean headless = targetCdp.isEmpty() && resolveHeadless();
+                Map<String, String> environment =
+                    sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers, targetCdp);
+                PlaywrightBackend candidate = createBackend(node, script, home, idleMillis(headless), environment);
+                candidate.setEventListener(eventListener);
+                Availability result = candidate.probe();
+                if (!result.available() && targetCdp.isEmpty() && provision && downloadChromium
+                    && sharedBrowsers == null && result.reason().contains("没有找到可用的")
+                    && isCurrentGeneration(targetGeneration) && installChromium(home, node)) {
+                    result = candidate.probe();
+                }
+                // 即使探测失败也保留 backend：之后用户装好浏览器或启动 Chrome 调试端口，availability() 会自动重测。
+                boolean accepted;
+                synchronized (this) {
+                    accepted = running && targetGeneration == prepareGeneration;
+                    if (accepted) {
+                        lastHeadless = headless;
+                        candidate.setEventListener(eventListener);
+                        backend = candidate;
+                    }
+                }
+                if (!accepted) {
+                    closeBackendQuietly(candidate);
+                }
+            } catch (IOException | RuntimeException e) {
+                String reason = "浏览器运行时准备失败：" + e.getMessage();
+                updatePendingReason(targetGeneration, reason);
+                log.warn(reason, e);
             }
-            boolean headless = resolveHeadless();
-            lastHeadless = headless;
-            PlaywrightBackend candidate = new PlaywrightBackend(node, script, home, mapper, idleMillis(headless),
-                sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers));
-            candidate.setEventListener(eventListener);
-            Availability result = candidate.probe();
-            if (!result.available() && provision && downloadChromium && sharedBrowsers == null
-                && result.reason().contains("没有找到可用的") && installChromium(home, node)) {
-                result = candidate.probe();
-            }
-            // 即使探测失败也保留 backend：之后用户装好浏览器，availability() 会自动重测。
-            backend = candidate;
-            if (!running) {
-                candidate.close();
-                backend = null;
-            }
-        } catch (IOException | RuntimeException e) {
-            pendingReason = "浏览器运行时准备失败：" + e.getMessage();
-            log.warn(pendingReason, e);
         }
+    }
+
+    PlaywrightBackend createBackend(Path node, Path script, Path home, long idleMillis,
+        Map<String, String> environment) {
+        return new PlaywrightBackend(node, script, home, mapper, idleMillis, environment);
+    }
+
+    Path resolveNodeExecutable() {
+        return findNode();
+    }
+
+    private synchronized boolean isCurrentGeneration(long targetGeneration) {
+        return running && targetGeneration == prepareGeneration;
+    }
+
+    private synchronized void updatePendingReason(long targetGeneration, String reason) {
+        if (targetGeneration == prepareGeneration) {
+            this.pendingReason = reason;
+        }
+    }
+
+    private void clearRuntimeSessionState() {
+        interactionsPaused.clear();
+        childLanes.clear();
+        agentControls.clear();
+    }
+
+    private void notifyBrowserSwitched() {
+        BrowserEventListener listener = eventListener;
+        if (listener == null) {
+            return;
+        }
+        try {
+            ObjectNode payload = mapper.createObjectNode();
+            payload.put("event", "browser-closed");
+            payload.put("reason", "cdp-switched");
+            listener.onEvent("", "browser-closed", payload);
+        } catch (RuntimeException e) {
+            log.debug("通知浏览器热切换事件失败：{}", e.getMessage());
+        }
+    }
+
+    private static void closeBackendQuietly(PlaywrightBackend target) {
+        if (target == null) {
+            return;
+        }
+        try {
+            target.close();
+        } catch (RuntimeException e) {
+            log.warn("关闭旧浏览器后端时发生异常：{}", e.getMessage());
+        }
+    }
+
+    private static String safeNormalizeCdpEndpoint(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        try {
+            return BrowserSettings.normalizeCdpEndpoint(raw);
+        } catch (IllegalArgumentException e) {
+            log.warn("忽略无效的外部 CDP 端点配置（{}）：{}", raw, e.getMessage());
+            return "";
+        }
+    }
+
+    private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
+        Throwable current = error;
+        while (current != null) {
+            if (type.isInstance(current)) {
+                return true;
+            }
+            current = current.getCause();
+        }
+        return false;
     }
 
     boolean install(Path home, Path node) {
@@ -614,10 +855,15 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     /** sidecar 进程的注入环境：浏览器选型与有头/无头全部由 Java 配置驱动。 */
     Map<String, String> sidecarEnvironment(Path home, boolean headless) {
-        return sidecarEnvironment(home, headless, null, null);
+        return sidecarEnvironment(home, headless, null, null, activeCdpEndpoint());
     }
 
     Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers) {
+        return sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers, activeCdpEndpoint());
+    }
+
+    Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers,
+        String targetCdpEndpoint) {
         Map<String, String> env = new LinkedHashMap<>();
         Path effectiveBrowsers = sharedBrowsers != null ? sharedBrowsers : browsersPath(home);
         env.put("PLAYWRIGHT_BROWSERS_PATH", effectiveBrowsers.toString());
@@ -632,7 +878,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         Map<String, String> passthrough = new LinkedHashMap<>();
         passthrough.put("PILOT_BROWSER_ALLOW_HOSTS", allowHosts);
         passthrough.put("PILOT_BROWSER_DENY_HOSTS", denyHosts);
-        passthrough.put("PILOT_BROWSER_CDP", cdpEndpoint);
+        passthrough.put("PILOT_BROWSER_CDP", targetCdpEndpoint == null ? "" : targetCdpEndpoint);
         passthrough.put("PILOT_BROWSER_SENSITIVE_HOSTS", sensitiveHosts);
         passthrough.put("PILOT_BROWSER_SENSITIVE_ALLOW_HOSTS", sensitiveAllowHosts);
         if (maxDownloadBytes > 0) {

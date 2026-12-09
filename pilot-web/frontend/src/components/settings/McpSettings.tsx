@@ -272,7 +272,7 @@ function McpAddServer({ onDone }: { onDone: (message?: string) => void }) {
   </div>;
 }
 
-const ZERO_KEY_MCP_TEMPLATES: ReadonlyArray<{
+export const ZERO_KEY_MCP_TEMPLATES: ReadonlyArray<{
   label: string;
   desc: string;
   name: string;
@@ -285,8 +285,17 @@ const ZERO_KEY_MCP_TEMPLATES: ReadonlyArray<{
   { label: 'Git', desc: 'Git 仓库分析', name: 'git', transport: 'stdio', command: 'uvx', args: 'mcp-server-git --repository .' },
   { label: 'Memory', desc: '本地知识图谱记忆', name: 'memory', transport: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-memory' },
   { label: 'Thinking', desc: '分步结构化推理', name: 'sequential-thinking', transport: 'stdio', command: 'npx', args: '-y @modelcontextprotocol/server-sequential-thinking' },
-  { label: 'Context7', desc: '开源库最新文档', name: 'context7', transport: 'stdio', command: 'npx', args: '-y @upstash/context7-mcp' }
+  { label: 'Context7', desc: '开源库最新文档', name: 'context7', transport: 'stdio', command: 'npx', args: '-y @upstash/context7-mcp' },
+  { label: 'Playwright', desc: '浏览器自动化', name: 'playwright', transport: 'stdio', command: 'npx', args: '-y @playwright/mcp@latest' },
+  { label: 'SQLite', desc: '本地 SQLite 查询', name: 'sqlite', transport: 'stdio', command: 'uvx', args: 'mcp-server-sqlite --db-path ./data.db' }
 ];
+
+export function mcpTemplateRuntimeHint(command: string): string {
+  const normalized = command.trim().toLowerCase();
+  if (normalized === 'npx') return '需要本机已安装 Node.js（含 npx）';
+  if (normalized === 'uvx') return '需要本机已安装 uv / Python（含 uvx）';
+  return '';
+}
 
 function formatArgsForInput(args?: string[]): string {
   if (!Array.isArray(args) || !args.length) return '';
@@ -315,6 +324,7 @@ function McpAddForm({ initial, onCancel, onDone }: {
   const [headerRows, setHeaderRows] = useState<KeyValueRow[]>(() =>
     (initial?.headerKeys || []).map(key => ({ id: nextKvRowId(), key, value: '', existing: true })));
   const [busy, setBusy] = useState(false);
+  const [selectedTemplate, setSelectedTemplate] = useState<string | null>(null);
   const [hint, setHint] = useState(isEdit
     ? '修改后保存将覆盖原用户级配置；已保存的密钥/环境变量留空即保留原值。'
     : '可点上方免 Key 模板快速填入，或自行填写本地命令（stdio）/ 远程 Streamable HTTP 地址后保存。');
@@ -329,8 +339,10 @@ function McpAddForm({ initial, onCancel, onDone }: {
     setUrl('');
     setEnvRows([]);
     setHeaderRows([]);
+    setSelectedTemplate(template.name);
     setHasError(false);
-    setHint(`已填入免 Key 模板「${template.label}」（${template.desc}），可按需微调参数后点「保存服务器」。`);
+    const runtimeNote = mcpTemplateRuntimeHint(template.command);
+    setHint(`已填入免 Key 模板「${template.label}」（${template.desc}）${runtimeNote ? `，${runtimeNote}` : ''}；可按需微调参数后点「保存服务器」。`);
   }
 
   async function submit() {
@@ -367,7 +379,7 @@ function McpAddForm({ initial, onCancel, onDone }: {
         });
       }
       if (!isEdit) {
-        setName(''); setCommand(''); setArgs(''); setUrl(''); setEnvRows([]); setHeaderRows([]);
+        setName(''); setCommand(''); setArgs(''); setUrl(''); setEnvRows([]); setHeaderRows([]); setSelectedTemplate(null);
       }
       onDone(`已保存 ${created?.name || name.trim()}；先点「测试连接」验证，或在对话中首次使用时批准。`);
     } catch (failure) {
@@ -388,14 +400,28 @@ function McpAddForm({ initial, onCancel, onDone }: {
   }}>
     {!isEdit && <div className="settings-template-bar" role="group" aria-label="免密钥常用 MCP 模板">
       <span className="settings-template-label">免 Key 常用模板：</span>
-      {ZERO_KEY_MCP_TEMPLATES.map(template => (
-        <ActionButton key={template.name} type="button" size="sm" variant="subtle"
-          label={`${template.label} · ${template.desc}`} disabled={busy}
-          onClick={() => applyTemplate(template)} />
-      ))}
+      {ZERO_KEY_MCP_TEMPLATES.map(template => {
+        const active = selectedTemplate === template.name;
+        return (
+          <ActionButton
+            key={template.name}
+            type="button"
+            size="sm"
+            variant={active ? 'secondary' : 'subtle'}
+            active={active}
+            className="mcp-template-btn"
+            label={`${template.label} · ${template.desc}`}
+            disabled={busy}
+            onClick={() => applyTemplate(template)}
+          />
+        );
+      })}
     </div>}
     <SegmentedControl id="mcp-add-transport" label="传输方式" value={transport}
-      onChange={value => setTransport(value as 'stdio' | 'http')}>
+      onChange={value => {
+        setTransport(value as 'stdio' | 'http');
+        if (value !== 'stdio') setSelectedTemplate(null);
+      }}>
       <SegmentedControlItem value="stdio" label="本地命令 (stdio)" />
       <SegmentedControlItem value="http" label="远程 Streamable HTTP" />
     </SegmentedControl>
@@ -404,7 +430,7 @@ function McpAddForm({ initial, onCancel, onDone }: {
         <TextInput id="mcp-add-name" label="名称" value={name} placeholder="filesystem" isDisabled={busy || isEdit}
           hasSpellCheck={false} onChange={setName} />
         <TextInput id="mcp-add-command" label="命令" value={command} placeholder="npx / node / uvx" isDisabled={busy}
-          hasSpellCheck={false} onChange={setCommand} />
+          hasSpellCheck={false} onChange={value => { setCommand(value); setSelectedTemplate(null); }} />
       </div>
       <TextInput id="mcp-add-args" label="参数（空格分隔，含空格的用引号包住；也可以填 JSON 数组）" width="100%"
         value={args} placeholder={mcpArgsPlaceholder()} isDisabled={busy}

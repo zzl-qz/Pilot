@@ -6424,6 +6424,63 @@
         }
       }
     },
+    "/api/settings/browser": {
+      "get": {
+        "operationId": "BrowserSettingsController.get",
+        "tags": [
+          "BrowserSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "put": {
+        "operationId": "BrowserSettingsController.update",
+        "tags": [
+          "BrowserSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/browser/probe-cdp": {
+      "post": {
+        "operationId": "BrowserSettingsController.probeCdp",
+        "tags": [
+          "BrowserSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/completion-checks": {
       "put": {
         "operationId": "SettingsController.updateCompletionChecks",

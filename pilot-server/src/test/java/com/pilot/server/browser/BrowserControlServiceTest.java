@@ -210,6 +210,8 @@ class BrowserControlServiceTest {
         when(runtime.mirrorCapable()).thenReturn(true);
         when(runtime.interactionsPaused("s1")).thenReturn(true);
         when(runtime.headless()).thenReturn(true);
+        when(runtime.usingExternalCdp()).thenReturn(false);
+        when(runtime.activeCdpEndpoint()).thenReturn("");
 
         var status = service.status("s1");
 
@@ -219,6 +221,17 @@ class BrowserControlServiceTest {
         Assertions.assertEquals(true, status.get("paused"));
         // 后台模式标记：前端据此隐藏「置前窗口」（没有窗口可置前）
         Assertions.assertEquals(true, status.get("headless"));
+        Assertions.assertEquals(false, status.get("externalCdp"));
+        Assertions.assertEquals("", status.get("cdpEndpoint"));
+
+        // 切入外部 Chrome CDP 接管模式后，状态同步暴露 externalCdp 与 cdpEndpoint
+        when(runtime.usingExternalCdp()).thenReturn(true);
+        when(runtime.activeCdpEndpoint()).thenReturn("http://127.0.0.1:9222");
+        when(runtime.headless()).thenReturn(false);
+        var cdpStatus = service.status("s1");
+        Assertions.assertEquals(true, cdpStatus.get("externalCdp"));
+        Assertions.assertEquals("http://127.0.0.1:9222", cdpStatus.get("cdpEndpoint"));
+        Assertions.assertEquals(false, cdpStatus.get("headless"));
     }
 
     @Test

@@ -41,6 +41,7 @@ const paths: Record<string, string> = {
   plug: 'M5 1v4 M11 1v4 M3 5h10v2a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4Z M8 11v4',
   bookmark: 'M4 2.5h8v11l-4-2.6-4 2.6Z',
   quote: 'M3 5h10 M3 8h10 M3 11h6',
+  globe: 'M14 8A6 6 0 1 1 2 8a6 6 0 0 1 12 0 M2 8h12 M8 2c1.8 1.6 2.7 3.7 2.7 6S9.8 12.4 8 14C6.2 12.4 5.3 10.3 5.3 8S6.2 3.6 8 2Z',
 };
 export function Icon({ name, className = '' }: { name: string; className?: string }) {
   if (name === 'more') {

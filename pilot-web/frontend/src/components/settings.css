@@ -1907,3 +1907,119 @@
   font-size: var(--text-sm);
   color: var(--status-danger-ink);
 }
+
+/* ---------- MCP 模板激活态 ---------- */
+#settings .mcp-template-btn.pilot-btn.is-active,
+#settings .mcp-template-btn.pilot-btn.is-active:hover:not(:disabled) {
+  background: var(--accent-surface);
+  border-color: var(--accent-border);
+  color: var(--accent-primary);
+  font-weight: 600;
+}
+
+/* ---------- 浏览器 (CDP) 设置 ---------- */
+#settings .browser-settings-heading-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+#settings .browser-settings-status-card {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+#settings .browser-settings-meta {
+  display: grid;
+  gap: var(--space-1);
+}
+
+#settings .browser-settings-endpoint-code {
+  font: var(--text-sm)/1.4 var(--font-mono);
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+#settings .settings-form-actions > .browser-cdp-reset-btn {
+  margin-right: auto;
+}
+
+#settings .browser-settings-probe {
+  display: grid;
+  gap: var(--space-1);
+  padding: 10px var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  font-size: var(--text-sm);
+}
+
+#settings .browser-settings-probe strong {
+  color: var(--ink-primary);
+}
+
+#settings .browser-settings-probe.is-ok {
+  border-color: var(--status-ok-border);
+  background: var(--status-ok-bg);
+}
+
+#settings .browser-settings-probe.is-ok strong {
+  color: var(--status-ok-ink);
+}
+
+#settings .browser-settings-probe.is-error {
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-bg);
+}
+
+#settings .browser-settings-probe.is-error strong {
+  color: var(--status-danger-ink);
+}
+
+#settings .browser-settings-guide {
+  display: grid;
+  gap: var(--space-2);
+}
+
+#settings .browser-settings-guide-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+#settings .browser-settings-cmd-box {
+  margin: 0;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font: var(--text-sm)/1.55 var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+#settings .browser-settings-cmd-box:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
+}
+
+#settings .browser-settings-note {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}

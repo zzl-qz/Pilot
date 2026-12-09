@@ -2,6 +2,29 @@ import type { ActionResponse, ApiResults, BrowserRecordingReplay, InputMessage, 
 import type * as S from './types/server.js';
 import { errorInfo } from './lib/errors.js';
 import { voiceFilename } from './lib/voice-input.js';
+
+export interface BrowserSettingsPayload {
+  cdpEndpoint: string;
+  activeMode: 'cdp' | 'builtin';
+  available: boolean;
+  reason: string;
+  headless: boolean;
+}
+
+export interface BrowserCdpProbePayload {
+  ok: boolean;
+  endpoint: string;
+  browser: string;
+  protocolVersion: string;
+  error: string;
+}
+
+declare module './types/api.js' {
+  interface BrowserStatus {
+    externalCdp?: boolean;
+    cdpEndpoint?: string;
+  }
+}
 /**
  * 非流式请求入口：超时与取消覆盖响应头和完整正文（包括下载）。
  * 后端卡住或网络断开时抛可读错误，界面据此提示。
@@ -404,6 +427,9 @@ export const api = {
     apiJson<ApiResults['clearWebSearchApiKey']>(`/api/settings/web-search/api-key${provider ? `?provider=${encodeURIComponent(provider)}` : ''}`, { method: 'DELETE' }),
   testWebSearch: (body: WebSearchTestRequest) => apiJson<ApiResults['testWebSearch']>('/api/settings/web-search/test', jsonBody('POST', body), 35000),
   restartLocalWebSearch: () => apiJson<ApiResults['restartLocalWebSearch']>('/api/settings/web-search/restart-local', { method: 'POST' }, 70000),
+  browserSettings: (signal?: AbortSignal) => apiJson<BrowserSettingsPayload>('/api/settings/browser', { signal }),
+  saveBrowserSettings: (body: { cdpEndpoint: string }) => apiJson<BrowserSettingsPayload>('/api/settings/browser', jsonBody('PUT', body)),
+  probeBrowserCdp: (body: { cdpEndpoint: string }) => apiJson<BrowserCdpProbePayload>('/api/settings/browser/probe-cdp', jsonBody('POST', body)),
   skills: (sessionId?: string) => apiJson<ApiResults['skills']>(`/api/skills${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
   skillDetail: (name: string, sessionId?: string, signal?: AbortSignal) => {
     const params = new URLSearchParams({ name });

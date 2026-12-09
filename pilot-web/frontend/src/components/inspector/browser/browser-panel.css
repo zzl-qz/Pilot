@@ -1,0 +1,49 @@
+/* 浏览器面板 CDP 接入状态徽标与设置快捷入口（100% 语义 Token） */
+
+#panel-browser .browser-cdp-badge.pilot-btn {
+  flex: none;
+  height: 22px;
+  min-height: 22px;
+  padding-inline: 8px;
+  border: 1px solid var(--status-ok-border);
+  border-radius: var(--radius-pill);
+  background: var(--status-ok-bg);
+  color: var(--status-ok-ink);
+  font-size: var(--text-xs);
+  font-weight: 500;
+}
+
+#panel-browser .browser-cdp-badge.pilot-btn:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--status-ok-ink) 16%, var(--surface-canvas));
+  border-color: var(--status-ok-ink);
+  color: var(--status-ok-ink);
+}
+
+#panel-browser .browser-cdp-badge.pilot-btn > span,
+#panel-browser .browser-cdp-badge.pilot-btn > span > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#panel-browser .browser-cdp-badge-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: var(--radius-full);
+  background: var(--status-ok-ink);
+}
+
+#panel-browser .browser-cdp-entry {
+  display: flex;
+  justify-content: center;
+}
+
+#panel-browser .browser-cdp-entry-btn.pilot-btn {
+  color: var(--ink-secondary);
+  font-size: var(--text-xs);
+}
+
+#panel-browser .browser-cdp-entry-btn.pilot-btn:hover:not(:disabled) {
+  color: var(--ink-primary);
+}
