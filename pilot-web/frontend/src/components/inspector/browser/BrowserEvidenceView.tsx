@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { BrowserEvidenceItem, BrowserEvidenceSummary } from '../../../types/api.js';
 import { useStore } from '../../../store.js';
 import { api } from '../../../api.js';
+import { humanizeError } from '../../../lib/errors.js';
+import { browserStatusTone, formatBrowserStatusLabel } from '../../../lib/browser-mirror.js';
 import { formatBytes } from '../../../lib/attachments/attachments.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { EmptyState } from '../../ui/EmptyState.js';
@@ -14,30 +16,48 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
   const [items, setItems] = useState<BrowserEvidenceItem[]>([]);
   const [summary, setSummary] = useState<BrowserEvidenceSummary | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState('');
+  const [reloadNonce, setReloadNonce] = useState(0);
   const [selected, setSelected] = useState<BrowserEvidenceItem | null>(null);
   const [replaying, setReplaying] = useState<BrowserEvidenceItem | null>(null);
   const [feedbackNote, setFeedbackNote] = useState('');
   const [dragBox, setDragBox] = useState<DragRect | null>(null);
+  const pointerStartedInsideRef = useRef(false);
+  const prevSessionRef = useRef<string | null>(sessionId);
   const annotateDialogRef = useBrowserOverlayDialog(Boolean(selected), () => setSelected(null));
 
   useEffect(() => {
-    if (!sessionId) return;
+    if (prevSessionRef.current !== sessionId) {
+      prevSessionRef.current = sessionId;
+      setItems([]);
+      setSummary(null);
+      setSelected(null);
+      setReplaying(null);
+    }
+    if (!sessionId) {
+      setLoadError('');
+      setLoading(false);
+      return;
+    }
     let alive = true;
     setLoading(true);
+    setLoadError('');
     api.browserEvidence(sessionId, '', 80)
       .then((res) => {
         if (!alive) return;
         setItems(Array.isArray(res?.items) ? res.items : []);
         setSummary(res?.summary || null);
+        setLoadError('');
       })
-      .catch(() => {
-        if (alive) setItems([]);
+      .catch((failure) => {
+        if (!alive) return;
+        setLoadError(humanizeError(failure, { fallback: '加载操作留证失败，请重试' }).message);
       })
       .finally(() => {
         if (alive) setLoading(false);
       });
     return () => { alive = false; };
-  }, [sessionId, evidenceVersion]);
+  }, [sessionId, evidenceVersion, reloadNonce]);
 
   function insertFeedback() {
     if (!selected || !dragBox) return;
@@ -58,7 +78,7 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
         compact
         className="browser-evidence-empty"
         title="未选择会话"
-        description="请先新建或选择一个会话以查看浏览器证据。"
+        description="请先新建或选择一个会话以查看操作留证。"
       />
     );
   }
@@ -75,30 +95,40 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
           {(summary.handoffs ?? 0) > 0 && <span>接管 {summary.handoffs}</span>}
         </div>
       )}
-      {loading && !items.length && (
-        <EmptyState compact className="browser-evidence-empty" title="正在加载宿主机证据…" />
+      {loadError && (
+        <div className="browser-evidence-error" role="alert">
+          <span>{loadError}</span>
+          <ActionButton
+            variant="secondary"
+            size="xs"
+            className="browser-ctrl-btn"
+            onClick={() => setReloadNonce((count) => count + 1)}
+          >
+            重试
+          </ActionButton>
+        </div>
       )}
-      {!loading && !items.length && (
+      {loading && !items.length && (
+        <EmptyState compact className="browser-evidence-empty" title="正在加载操作留证…" />
+      )}
+      {!loading && !loadError && !items.length && (
         <EmptyState
           compact
           className="browser-evidence-empty"
-          title="暂无宿主机记录"
+          title="暂无操作记录"
           description="运行浏览器或 `/browser` 任务后，真实操作、截图与下载会自动记入此处。"
         />
       )}
       <div className="browser-evidence-list">
         {items.map((item) => {
-          const statusTone = item.status === 'error' || item.status === 'blocked'
-            ? 'danger'
-            : item.status === 'ok'
-              ? 'ok'
-              : 'neutral';
+          const statusTone = browserStatusTone(item.status);
+          const statusLabel = formatBrowserStatusLabel(item.status) || '记录';
           return (
             <article key={item.id} className={`browser-evidence-card status-${item.status}`}>
               <div className="browser-evidence-head">
                 <span className="browser-evidence-action">{ACTION_TEXT[item.action] || item.action}</span>
                 <StatusPill tone={statusTone} size="sm" className={`browser-evidence-status is-${item.status}`}>
-                  {item.status}
+                  {statusLabel}
                 </StatusPill>
                 {item.agentId && <span className="browser-evidence-agent mono">{item.agentId}</span>}
               </div>
@@ -151,58 +181,81 @@ export function BrowserEvidenceView({ sessionId }: { sessionId: string | null })
       )}
       {selected && (
         <div
-          ref={annotateDialogRef}
-          tabIndex={-1}
-          className="browser-evidence-modal"
-          role="dialog"
-          aria-modal="true"
-          aria-label="截图标注与坐标反馈"
-          onKeyDown={(event) => {
-            if (event.key !== 'Escape') return;
-            event.stopPropagation();
-            if (event.nativeEvent.isComposing || event.keyCode === 229) return;
-            event.preventDefault();
-            setSelected(null);
+          className="browser-evidence-scrim"
+          onMouseDown={(event) => {
+            pointerStartedInsideRef.current = event.target !== event.currentTarget;
+          }}
+          onClick={(event) => {
+            const startedInside = pointerStartedInsideRef.current;
+            pointerStartedInsideRef.current = false;
+            if (!startedInside && event.target === event.currentTarget) setSelected(null);
           }}
         >
-          <div className="browser-evidence-modal-head">
-            <span className="browser-evidence-modal-title">
-              在截图上点击或拖拽框选问题位置
-              {dragBox && (
-                <span className="browser-coord-badge mono tabular-nums">
-                  {dragBox.w > 4 && dragBox.h > 4
-                    ? `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)}) · ${Math.round(dragBox.w)}×${Math.round(dragBox.h)}`
-                    : `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)})`}
-                </span>
-              )}
-            </span>
-            <ActionButton variant="ghost" size="xs" className="browser-ctrl-btn" onClick={() => setSelected(null)}>
-              关闭
-            </ActionButton>
-          </div>
-          <EvidenceCanvas
-            src={api.browserEvidenceImageUrl(sessionId, selected.id)}
-            alt={selected.title || '证据截图'}
-            dragBox={dragBox}
-            onDragBoxChange={setDragBox}
-          />
-          <div className="browser-evidence-modal-foot">
-            <input
-              type="text"
-              aria-label="补充修改说明"
-              placeholder="补充修改说明（可选）…"
-              value={feedbackNote}
-              onChange={(event) => setFeedbackNote(event.target.value)}
+          <div
+            ref={annotateDialogRef}
+            tabIndex={-1}
+            className="browser-evidence-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="截图标注与坐标反馈"
+            onKeyDown={(event) => {
+              if (event.key !== 'Escape') return;
+              event.stopPropagation();
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              setSelected(null);
+            }}
+          >
+            <div className="browser-evidence-modal-head">
+              <span className="browser-evidence-modal-title">
+                在截图上点击或拖拽框选问题位置
+                {dragBox && (
+                  <span className="browser-coord-badge mono tabular-nums">
+                    {dragBox.w > 4 && dragBox.h > 4
+                      ? `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)}) · ${Math.round(dragBox.w)}×${Math.round(dragBox.h)}`
+                      : `(${Math.round(dragBox.x)}, ${Math.round(dragBox.y)})`}
+                  </span>
+                )}
+              </span>
+              <ActionButton variant="ghost" size="xs" className="browser-ctrl-btn" onClick={() => setSelected(null)}>
+                关闭
+              </ActionButton>
+            </div>
+            <EvidenceCanvas
+              src={api.browserEvidenceImageUrl(sessionId, selected.id)}
+              alt={selected.title || '操作留证截图'}
+              dragBox={dragBox}
+              onDragBoxChange={setDragBox}
             />
-            <ActionButton
-              variant="primary"
-              size="sm"
-              className="browser-ctrl-btn is-primary"
-              disabled={!dragBox}
-              onClick={insertFeedback}
+            <form
+              className="browser-evidence-modal-foot"
+              onSubmit={(event) => {
+                event.preventDefault();
+                insertFeedback();
+              }}
             >
-              插入坐标反馈到对话
-            </ActionButton>
+              <input
+                type="text"
+                aria-label="补充修改说明"
+                placeholder="补充修改说明（可选）…"
+                value={feedbackNote}
+                onChange={(event) => setFeedbackNote(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+                    event.preventDefault();
+                  }
+                }}
+              />
+              <ActionButton
+                type="submit"
+                variant="primary"
+                size="sm"
+                className="browser-ctrl-btn is-primary"
+                disabled={!dragBox}
+              >
+                插入坐标反馈到对话
+              </ActionButton>
+            </form>
           </div>
         </div>
       )}

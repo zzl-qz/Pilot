@@ -1,6 +1,8 @@
 import type { BrowserActionEvent, BrowserHandoff, BrowserLane } from '../types/api.js';
 import type { ChangeFile } from '../types/core.js';
-import type { CommandTask, MirrorState } from '../types/store.js';
+import type { CommandTask, MirrorState, UiState } from '../types/store.js';
+
+export type BrowserOverlayUiState = Partial<UiState> & { workspaceDialogOpen?: boolean };
 
 export const HANDOFF_KIND_LABELS: Record<string, string> = {
   auth: '登录 / MFA',
@@ -8,6 +10,37 @@ export const HANDOFF_KIND_LABELS: Record<string, string> = {
   payment: '支付确认',
   manual: '人工协助'
 };
+
+const BROWSER_STATUS_LABELS: Record<string, string> = {
+  ok: '成功',
+  success: '成功',
+  succeeded: '成功',
+  passed: '已通过',
+  pass: '已通过',
+  completed: '已完成',
+  done: '已完成',
+  failed: '失败',
+  fail: '失败',
+  error: '异常',
+  blocked: '已拦截',
+  denied: '已拒绝',
+  rejected: '已拒绝',
+  canceled: '已取消',
+  cancelled: '已取消',
+  timeout: '已超时',
+  timed_out: '已超时',
+  running: '执行中',
+  in_progress: '执行中',
+  pending: '等待中',
+  waiting: '等待中',
+  paused: '已暂停',
+  handoff: '待人工接管',
+  skipped: '已跳过',
+  warning: '告警',
+  warn: '告警'
+};
+
+const INTERNAL_MARKER_PATH_RE = /^\/marker\/[a-z0-9_-]+$/i;
 
 export interface RectBox {
   left: number;
@@ -161,6 +194,75 @@ function normalizedOrigin(raw: string | null | undefined): string {
   }
 }
 
+/** 仅识别本地桌面壳体使用的回环 HTTP 占位标记页，绝不误伤外部站点的 `/marker/...` 路径。 */
+export function isInternalMarkerUrl(rawUrl: unknown): boolean {
+  const urlText = String(rawUrl || '').trim();
+  if (!urlText) return false;
+  let parsed: URL;
+  try {
+    parsed = new URL(urlText);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'http:') return false;
+  const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  if (!SELF_LOOP_HOSTS.has(host)) return false;
+  return INTERNAL_MARKER_PATH_RE.test(parsed.pathname);
+}
+
+/** 任意模态框、全屏/独立浮层或展开审阅视图打开时返回 true，供桌面端及时隐藏原生 WebContentsView。 */
+export function hasActiveBrowserOverlay(ui: BrowserOverlayUiState | null | undefined): boolean {
+  if (!ui) return false;
+  return Boolean(
+    ui.settingsOpen
+    || ui.paletteOpen
+    || ui.picker
+    || ui.projectEditor
+    || ui.skillsInstall
+    || ui.checkpointDialog
+    || ui.confirm
+    || ui.workspaceConflict
+    || ui.sandboxModal
+    || ui.exportCopy != null
+    || ui.shortcutsOpen
+    || ui.mobileConnectionOpen
+    || ui.notificationsOpen
+    || ui.schedulesOpen
+    || ui.recurringOpen
+    || ui.ideasOpen
+    || ui.resultsOpen
+    || ui.searchOpen
+    || ui.reviewExpanded
+    || ui.workspaceDialogOpen
+  );
+}
+
+/** 将浏览器操作留证与录像回放中的原始英文状态映射为可读中文标签。 */
+export function formatBrowserStatusLabel(status: string | null | undefined): string {
+  const raw = String(status || '').trim();
+  if (!raw) return '';
+  const key = raw.toLowerCase().replace(/[\s-]+/g, '_');
+  return BROWSER_STATUS_LABELS[key] || raw;
+}
+
+/** 为浏览器操作留证状态匹配语义 StatusPill 色调。 */
+export function browserStatusTone(status: string | null | undefined): 'ok' | 'danger' | 'warn' | 'info' | 'neutral' {
+  const key = String(status || '').trim().toLowerCase().replace(/[\s-]+/g, '_');
+  if (key === 'ok' || key === 'success' || key === 'succeeded' || key === 'passed' || key === 'pass' || key === 'completed' || key === 'done') {
+    return 'ok';
+  }
+  if (key === 'error' || key === 'failed' || key === 'fail' || key === 'blocked' || key === 'denied' || key === 'rejected' || key === 'timeout' || key === 'timed_out') {
+    return 'danger';
+  }
+  if (key === 'warning' || key === 'warn' || key === 'paused' || key === 'handoff' || key === 'pending' || key === 'waiting') {
+    return 'warn';
+  }
+  if (key === 'running' || key === 'in_progress') {
+    return 'info';
+  }
+  return 'neutral';
+}
+
 export function isSelfOrInternalBrowserUrl(
   rawUrl: unknown,
   rawTitle?: unknown,
@@ -170,7 +272,7 @@ export function isSelfOrInternalBrowserUrl(
   if (!urlText) return true;
   const lower = urlText.toLowerCase();
   if (
-    lower.includes('/marker/')
+    isInternalMarkerUrl(urlText)
     || lower.startsWith('about:')
     || lower.startsWith('data:')
     || lower.startsWith('javascript:')

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
-import { errorInfo } from '../../../lib/errors.js';
+import { humanizeError } from '../../../lib/errors.js';
 import { useStore } from '../../../store.js';
 import { api } from '../../../api.js';
 import { isModalBlockingShortcuts, isShortcutModifier, platformModifier } from '../../../lib/interaction.js';
@@ -54,11 +54,14 @@ export function WebBrowserPanel() {
   const [launchNote, setLaunchNote] = useState('');
   const [navPending, setNavPending] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [streamError, setStreamError] = useState(false);
+  const [streamNonce, setStreamNonce] = useState(0);
   const [menuOpen, setMenuOpen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
   const wheelTimerRef = useRef<number | null>(null);
@@ -103,6 +106,11 @@ export function WebBrowserPanel() {
     wheelBatchRef.current = null;
   }, []);
 
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
   useEffect(() => clearWheelBatch, [clearWheelBatch, sessionId, activeLane]);
 
   useEffect(() => {
@@ -111,6 +119,7 @@ export function WebBrowserPanel() {
     setNaturalSize({ width: 0, height: 0 });
     setPickMode(false);
     setActionError('');
+    setStreamError(false);
   }, [sessionId]);
 
   useEffect(() => {
@@ -130,10 +139,18 @@ export function WebBrowserPanel() {
 
   useEffect(() => {
     if (!sessionId || viewMode !== 'stage' || browserStatus?.capable === false) {
+      setStreamError(false);
       return undefined;
     }
     let source: EventSource | null = null;
+    const onOpen = () => {
+      setStreamError(false);
+    };
+    const onError = () => {
+      setStreamError(true);
+    };
     const onFrame = (message: MessageEvent<string>) => {
+      setStreamError(false);
       try {
         const data = JSON.parse(message.data) as {
           frame?: string;
@@ -156,11 +173,16 @@ export function WebBrowserPanel() {
     };
     const openStream = () => {
       if (source || document.hidden) return;
+      setStreamError(false);
       source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/browser/stream`);
+      source.onopen = onOpen;
+      source.onerror = onError;
       source.addEventListener('frame', onFrame as EventListener);
     };
     const closeStream = () => {
       if (!source) return;
+      source.onopen = null;
+      source.onerror = null;
       source.removeEventListener('frame', onFrame as EventListener);
       source.close();
       source = null;
@@ -175,7 +197,13 @@ export function WebBrowserPanel() {
       document.removeEventListener('visibilitychange', onVisibility);
       closeStream();
     };
-  }, [sessionId, viewMode, mirrorIncapable]);
+  }, [sessionId, viewMode, mirrorIncapable, streamNonce]);
+
+  const reconnectStream = useCallback(() => {
+    setStreamError(false);
+    setStreamNonce((count) => count + 1);
+    void useStore.getState().loadBrowserStatus();
+  }, []);
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -204,11 +232,24 @@ export function WebBrowserPanel() {
       const res = await api.browserNavigate(sessionId, page, activeLane);
       if (!res?.ok) setActionError(res?.error || '导航失败');
     } catch (failure) {
-      setActionError(errorInfo(failure).message || '导航失败');
+      setActionError(humanizeError(failure, { fallback: '导航失败，请重试' }).message);
     } finally {
       setNavPending(false);
     }
   }, [sessionId, activeLane]);
+
+  async function runNavAction(
+    action: () => Promise<{ ok?: boolean; error?: string } | null>,
+    fallback: string
+  ) {
+    setActionError('');
+    try {
+      const res = await action();
+      if (res && res.ok === false) setActionError(res.error || fallback);
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback }).message);
+    }
+  }
 
   async function submitAddress(event: React.FormEvent) {
     event.preventDefault();
@@ -234,17 +275,41 @@ export function WebBrowserPanel() {
     });
   }
 
+  function releaseDragCapture(event: React.PointerEvent<HTMLImageElement>) {
+    try {
+      if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+        event.currentTarget.releasePointerCapture?.(event.pointerId);
+      }
+    } catch {
+      // 指针捕获已失效或节点已卸载
+    }
+  }
+
   function handleStagePointerDown(event: React.PointerEvent<HTMLImageElement>) {
     if (event.button !== 0 || !sessionId || !frameSrc || mirror.agentControlled || pickMode) {
       dragStartRef.current = null;
       return;
     }
-    dragStartRef.current = pointerCoords(event.clientX, event.clientY);
+    const coords = pointerCoords(event.clientX, event.clientY);
+    dragStartRef.current = coords;
+    if (coords) {
+      try {
+        event.currentTarget.setPointerCapture?.(event.pointerId);
+      } catch {
+        // 模拟鼠标事件或非活动指针不支持捕获
+      }
+    }
+  }
+
+  function handleStagePointerCancel(event: React.PointerEvent<HTMLImageElement>) {
+    dragStartRef.current = null;
+    releaseDragCapture(event);
   }
 
   async function handleStagePointerUp(event: React.PointerEvent<HTMLImageElement>) {
     const start = dragStartRef.current;
     dragStartRef.current = null;
+    releaseDragCapture(event);
     if (!start || event.button !== 0 || !sessionId || !frameSrc || mirror.agentControlled || pickMode) return;
     const end = pointerCoords(event.clientX, event.clientY);
     if (!end) return;
@@ -253,15 +318,19 @@ export function WebBrowserPanel() {
     suppressClickRef.current = true;
     stageRef.current?.focus({ preventScroll: true });
     setActionError('');
-    const res = await api.browserPointer(sessionId, {
-      action: 'drag',
-      x: start.x,
-      y: start.y,
-      targetX: end.x,
-      targetY: end.y,
-      browserSessionId: activeLane
-    });
-    if (!res?.ok) setActionError(res?.error || '拖拽未生效');
+    try {
+      const res = await api.browserPointer(sessionId, {
+        action: 'drag',
+        x: start.x,
+        y: start.y,
+        targetX: end.x,
+        targetY: end.y,
+        browserSessionId: activeLane
+      });
+      if (!res?.ok) setActionError(res?.error || '拖拽未生效');
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback: '拖拽操作失败，请重试' }).message);
+    }
   }
 
   async function handleStageClick(event: React.MouseEvent<HTMLImageElement>) {
@@ -276,16 +345,24 @@ export function WebBrowserPanel() {
     setActionError('');
     if (pickMode) {
       setPickMode(false);
-      const res = await api.browserPick(sessionId, { ...coords, browserSessionId: activeLane });
-      if (res?.ok && res.text) {
-        insertBrowserElementQuote(res.text, '已将元素引用插入输入框');
-      } else {
-        setActionError(res?.error || '未能拾取到元素');
+      try {
+        const res = await api.browserPick(sessionId, { ...coords, browserSessionId: activeLane });
+        if (res?.ok && res.text) {
+          insertBrowserElementQuote(res.text, '已将元素引用插入输入框');
+        } else {
+          setActionError(res?.error || '未能拾取到元素');
+        }
+      } catch (failure) {
+        setActionError(humanizeError(failure, { fallback: '拾取页面元素失败，请重试' }).message);
       }
       return;
     }
-    const res = await api.browserPointer(sessionId, { action: 'click', ...coords, browserSessionId: activeLane });
-    if (!res?.ok) setActionError(res?.error || '点击未生效');
+    try {
+      const res = await api.browserPointer(sessionId, { action: 'click', ...coords, browserSessionId: activeLane });
+      if (!res?.ok) setActionError(res?.error || '点击未生效');
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback: '点击操作失败，请重试' }).message);
+    }
   }
 
   async function handleStageDoubleClick(event: React.MouseEvent<HTMLImageElement>) {
@@ -293,8 +370,12 @@ export function WebBrowserPanel() {
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
     setActionError('');
-    const res = await api.browserPointer(sessionId, { action: 'dblclick', ...coords, browserSessionId: activeLane });
-    if (!res?.ok) setActionError(res?.error || '双击未生效');
+    try {
+      const res = await api.browserPointer(sessionId, { action: 'dblclick', ...coords, browserSessionId: activeLane });
+      if (!res?.ok) setActionError(res?.error || '双击未生效');
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback: '双击操作失败，请重试' }).message);
+    }
   }
 
   async function handleStageContextMenu(event: React.MouseEvent<HTMLImageElement>) {
@@ -304,12 +385,16 @@ export function WebBrowserPanel() {
     event.preventDefault();
     stageRef.current?.focus({ preventScroll: true });
     setActionError('');
-    const res = await api.browserPointer(sessionId, {
-      action: 'contextmenu',
-      ...coords,
-      browserSessionId: activeLane
-    });
-    if (!res?.ok) setActionError(res?.error || '右键操作未生效');
+    try {
+      const res = await api.browserPointer(sessionId, {
+        action: 'contextmenu',
+        ...coords,
+        browserSessionId: activeLane
+      });
+      if (!res?.ok) setActionError(res?.error || '右键操作未生效');
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback: '右键操作失败，请重试' }).message);
+    }
   }
 
   function flushWheelBatch() {
@@ -324,6 +409,14 @@ export function WebBrowserPanel() {
       deltaX: Math.round(batch.deltaX),
       deltaY: Math.round(batch.deltaY),
       browserSessionId: batch.lane
+    }).then((res) => {
+      if (mountedRef.current && res && res.ok === false) {
+        setActionError(res.error || '滚动未生效');
+      }
+    }).catch((failure) => {
+      if (mountedRef.current) {
+        setActionError(humanizeError(failure, { fallback: '滚动操作失败，请重试' }).message);
+      }
     });
   }
 
@@ -378,7 +471,12 @@ export function WebBrowserPanel() {
     if (!cmd) return;
     event.preventDefault();
     event.stopPropagation();
-    await api.browserKeys(sessionId, { ...cmd, browserSessionId: activeLane });
+    try {
+      const res = await api.browserKeys(sessionId, { ...cmd, browserSessionId: activeLane });
+      if (res && res.ok === false) setActionError(res.error || '按键未生效');
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback: '发送按键失败，请重试' }).message);
+    }
   }
 
   const toggleLogs = useCallback(async (network: boolean) => {
@@ -387,10 +485,23 @@ export function WebBrowserPanel() {
       setConsoleOpen(false);
       return;
     }
+    setActionError('');
     setNetworkLog(network);
     setConsoleOpen(true);
-    const res = await api.browserLogs(sessionId, { network, browserSessionId: activeLane });
-    setConsoleText(res?.text || (network ? '没有网络记录' : '没有控制台记录'));
+    try {
+      const res = await api.browserLogs(sessionId, { network, browserSessionId: activeLane });
+      if (res && res.ok === false) {
+        const msg = res.error || (network ? '读取网络记录失败' : '读取控制台日志失败');
+        setActionError(msg);
+        setConsoleText(msg);
+        return;
+      }
+      setConsoleText(res?.text || (network ? '没有网络记录' : '没有控制台记录'));
+    } catch (failure) {
+      const msg = humanizeError(failure, { fallback: network ? '读取网络记录失败' : '读取控制台日志失败' }).message;
+      setActionError(msg);
+      setConsoleText(msg);
+    }
   }, [sessionId, consoleOpen, networkLog, activeLane]);
 
   const openDesktopWindow = useCallback(async () => {
@@ -401,7 +512,7 @@ export function WebBrowserPanel() {
       const message = cleanLaunchNote(data?.message);
       setLaunchNote(data?.ok === false ? (message || '未能打开内置窗口') : (message || '窗口已打开'));
     } catch (failure) {
-      setLaunchNote(errorInfo(failure).message || '未能打开内置窗口，可继续使用实时画面或系统浏览器');
+      setLaunchNote(humanizeError(failure, { fallback: '未能打开内置窗口，可继续使用实时画面或系统浏览器' }).message);
     } finally {
       setLaunching(false);
     }
@@ -433,8 +544,12 @@ export function WebBrowserPanel() {
   const resizeViewport = useCallback(async (width: number, height: number) => {
     if (!sessionId || mirror.agentControlled) return;
     setActionError('');
-    const res = await api.browserResize(sessionId, { width, height, browserSessionId: activeLane });
-    if (!res?.ok) setActionError(res?.error || '视口切换失败');
+    try {
+      const res = await api.browserResize(sessionId, { width, height, browserSessionId: activeLane });
+      if (!res?.ok) setActionError(res?.error || '视口切换失败');
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback: '视口切换失败，请重试' }).message);
+    }
   }, [sessionId, activeLane, mirror.agentControlled]);
 
   const overflowItems: DropdownMenuItemData[] = useMemo(() => {
@@ -530,13 +645,19 @@ export function WebBrowserPanel() {
               backTitle={canGoBack ? '后退' : '没有可后退的页面'}
               forwardTitle={canGoForward ? '前进' : '没有可前进的页面'}
               reloadTitle={isLoading ? '停止加载' : canReload ? '刷新页面' : '打开页面后可刷新'}
-              onBack={() => { if (sessionId) void api.browserBack(sessionId, activeLane); }}
-              onForward={() => { if (sessionId) void api.browserForward(sessionId, activeLane); }}
-              onReload={() => { if (sessionId) void api.browserReload(sessionId, activeLane); }}
+              onBack={() => {
+                if (sessionId) void runNavAction(() => api.browserBack(sessionId, activeLane), '页面后退失败');
+              }}
+              onForward={() => {
+                if (sessionId) void runNavAction(() => api.browserForward(sessionId, activeLane), '页面前进失败');
+              }}
+              onReload={() => {
+                if (sessionId) void runNavAction(() => api.browserReload(sessionId, activeLane), '刷新页面失败');
+              }}
               onStop={() => {
                 if (!sessionId) return;
                 setNavPending(false);
-                void api.browserStop(sessionId, activeLane);
+                void runNavAction(() => api.browserStop(sessionId, activeLane), '停止加载失败');
               }}
             />
             <BrowserAddressForm
@@ -550,6 +671,11 @@ export function WebBrowserPanel() {
               shortcutHint={omniboxShortcut}
               onChange={setAddress}
               onEditingChange={setEditing}
+              onCancel={() => {
+                setAddress(mirror.url && mirror.url !== 'about:blank' ? mirror.url : '');
+                setEditing(false);
+                setActionError('');
+              }}
               onSubmit={submitAddress}
             />
             <IconActionButton
@@ -602,6 +728,19 @@ export function WebBrowserPanel() {
         : (
           <>
             {actionError && <p className="browser-reason is-error" role="alert">{actionError}</p>}
+            {streamError && frameSrc && (
+              <div className="browser-stream-banner" role="alert">
+                <span>实时画面连接中断</span>
+                <ActionButton
+                  variant="secondary"
+                  size="xs"
+                  className="browser-ctrl-btn"
+                  onClick={reconnectStream}
+                >
+                  重连
+                </ActionButton>
+              </div>
+            )}
             {launchNote && <p className="browser-reason browser-web-note" role="status">{launchNote}</p>}
             {unavailable && (
               <div className="browser-unavailable" role="status">
@@ -656,6 +795,7 @@ export function WebBrowserPanel() {
                         }}
                         onPointerDown={handleStagePointerDown}
                         onPointerUp={handleStagePointerUp}
+                        onPointerCancel={handleStagePointerCancel}
                         onClick={handleStageClick}
                         onDoubleClick={handleStageDoubleClick}
                         onContextMenu={handleStageContextMenu}
@@ -673,10 +813,24 @@ export function WebBrowserPanel() {
                       borderless
                       compact
                       icon={<Icon name="search" />}
-                      title={hasValidUrl ? '正在等待实时画面' : '内置浏览器就绪'}
-                      description={hasValidUrl
-                        ? `当前地址：${mirror.url}`
-                        : '输入网址即可远程浏览与交互；也可点击常用本机端口快速打开。'}
+                      title={streamError ? '实时画面连接中断' : hasValidUrl ? '正在等待实时画面' : '内置浏览器就绪'}
+                      description={streamError
+                        ? '实时画面流连接已断开，请点击重连或刷新页面。'
+                        : hasValidUrl
+                          ? `当前地址：${mirror.url}`
+                          : '输入网址即可远程浏览与交互；也可点击常用本机端口快速打开。'}
+                      action={streamError
+                        ? (
+                          <ActionButton
+                            variant="secondary"
+                            size="xs"
+                            className="browser-ctrl-btn"
+                            onClick={reconnectStream}
+                          >
+                            重连
+                          </ActionButton>
+                        )
+                        : undefined}
                     />
                     <WorkspaceEntryCards
                       entries={workspaceEntries}

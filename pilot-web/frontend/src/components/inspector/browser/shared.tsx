@@ -417,8 +417,18 @@ export function EvidenceCanvas(props: {
             nh: pt.nh
           });
         }}
-        onPointerUp={() => { dragStartRef.current = null; }}
-        onPointerCancel={() => { dragStartRef.current = null; }}
+        onPointerUp={(event) => {
+          dragStartRef.current = null;
+          if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+            event.currentTarget.releasePointerCapture?.(event.pointerId);
+          }
+        }}
+        onPointerCancel={(event) => {
+          dragStartRef.current = null;
+          if (event.currentTarget.hasPointerCapture?.(event.pointerId)) {
+            event.currentTarget.releasePointerCapture?.(event.pointerId);
+          }
+        }}
       >
         <img
           ref={imgRef}
@@ -535,6 +545,7 @@ export function BrowserAddressForm(props: {
   shortcutHint?: string;
   onChange: (value: string) => void;
   onEditingChange: (editing: boolean) => void;
+  onCancel?: () => void;
   onSubmit: (event: React.FormEvent) => void;
 }) {
   const {
@@ -546,6 +557,7 @@ export function BrowserAddressForm(props: {
     shortcutHint,
     onChange,
     onEditingChange,
+    onCancel,
     onSubmit
   } = props;
   const [focused, setFocused] = useState(false);
@@ -568,6 +580,14 @@ export function BrowserAddressForm(props: {
         placeholder={placeholder}
         value={value}
         onChange={(event) => onChange(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape') return;
+          if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onCancel?.();
+          event.currentTarget.blur();
+        }}
         onFocus={(event) => {
           setFocused(true);
           onEditingChange(true);

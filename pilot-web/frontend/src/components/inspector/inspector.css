@@ -2226,6 +2226,8 @@ html[data-theme] #panel-browser.browser-panel {
   border-radius: var(--radius-sm);
   background: var(--surface-subtle);
   overflow: hidden;
+  container-type: inline-size;
+  container-name: browser-address;
   transition:
     border-color var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard);
@@ -2289,6 +2291,16 @@ html[data-theme] #panel-browser input.browser-address-input:focus-visible {
   color: var(--ink-tertiary);
   font-size: var(--text-xs);
   line-height: 1;
+}
+
+#panel-browser .browser-address:focus-within .browser-address-kbd {
+  display: none;
+}
+
+@container browser-address (max-width: 260px) {
+  #panel-browser .browser-address-kbd {
+    display: none;
+  }
 }
 
 #panel-browser .browser-loading-bar {
@@ -2543,6 +2555,7 @@ html[data-theme] #panel-browser .browser-find input:focus-visible {
   align-items: center;
   flex-wrap: wrap;
   gap: var(--space-2);
+  margin: 0;
 }
 
 html[data-theme] #panel-browser .browser-handoff-note {
@@ -2570,6 +2583,19 @@ html[data-theme] #panel-browser .browser-handoff-note {
 
 #panel-browser .browser-reason.is-error {
   color: var(--status-danger-ink);
+}
+
+#panel-browser .browser-stream-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  flex: none;
+  padding: 6px var(--space-3);
+  border-bottom: 1px solid var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-sm);
 }
 
 #panel-browser .browser-web-note {
@@ -3020,6 +3046,19 @@ html[data-theme] #panel-browser .browser-handoff-note {
   font-weight: 500;
 }
 
+#panel-browser .browser-evidence-error {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-sm);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-sm);
+}
+
 #panel-browser .browser-evidence-list {
   display: flex;
   flex-direction: column;
@@ -3145,10 +3184,23 @@ html[data-theme] #panel-browser .browser-handoff-note {
   color: var(--pill-ink);
 }
 
-#panel-browser .browser-evidence-modal {
+#panel-browser .browser-evidence-scrim {
   position: fixed;
-  inset: clamp(10px, 2.5vw, 24px);
+  inset: 0;
   z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: clamp(10px, 2.5vw, 24px);
+  background: var(--surface-scrim);
+}
+
+#panel-browser .browser-evidence-modal {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  max-width: 1120px;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
@@ -3169,6 +3221,7 @@ html[data-theme] #panel-browser .browser-handoff-note {
   flex-wrap: wrap;
   gap: var(--space-2);
   flex: none;
+  margin: 0;
 }
 
 #panel-browser .browser-evidence-modal-title {

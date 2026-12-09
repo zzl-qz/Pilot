@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useStore } from '../../store.js';
+import { humanizeError } from '../../lib/errors.js';
 import { HANDOFF_KIND_LABELS } from '../../lib/browser-mirror.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
@@ -37,6 +38,8 @@ export function BrowserControlDock() {
             setStopping(true);
             try {
               await stopBrowserControl(mirror.activeLane || undefined);
+            } catch (failure) {
+              useStore.getState().showNotice(humanizeError(failure, { fallback: '停止浏览器控制失败，请重试' }).message);
             } finally {
               setStopping(false);
             }
@@ -64,6 +67,38 @@ export function BrowserHandoffDock() {
         const busy = busyId === item.handoffId;
         const baseLabel = HANDOFF_KIND_LABELS[item.kind];
         const label = baseLabel ? `需要${baseLabel}` : '请求接管浏览器';
+
+        const handleCancel = async () => {
+          if (busy) return;
+          setBusyId(item.handoffId);
+          try {
+            await cancelHandoff(item.browserSessionId, '用户在输入框快捷取消接管');
+          } catch (failure) {
+            useStore.getState().showNotice(humanizeError(failure, { fallback: '取消浏览器接管失败，请重试' }).message);
+          } finally {
+            setBusyId('');
+          }
+        };
+
+        const handleResume = async () => {
+          if (busy) return;
+          setBusyId(item.handoffId);
+          try {
+            const ok = await resumeHandoff(item.browserSessionId, notes[item.handoffId] || '');
+            if (ok !== false) {
+              setNotes((prev) => {
+                const next = { ...prev };
+                delete next[item.handoffId];
+                return next;
+              });
+            }
+          } catch (failure) {
+            useStore.getState().showNotice(humanizeError(failure, { fallback: '交回浏览器控制权失败，请重试' }).message);
+          } finally {
+            setBusyId('');
+          }
+        };
+
         return (
           <article key={item.handoffId} className="browser-handoff-card">
             <div className="browser-handoff-head">
@@ -71,7 +106,13 @@ export function BrowserHandoffDock() {
               {item.url && <span className="browser-handoff-url mono" title={item.url}>{item.url}</span>}
             </div>
             <p className="browser-handoff-reason">{item.reason}</p>
-            <div className="browser-handoff-actions">
+            <form
+              className="browser-handoff-actions"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleResume();
+              }}
+            >
               <input
                 type="text"
                 className="browser-handoff-note"
@@ -83,42 +124,35 @@ export function BrowserHandoffDock() {
                   const val = event.target.value;
                   setNotes((prev) => ({ ...prev, [item.handoffId]: val }));
                 }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+                    event.preventDefault();
+                  }
+                }}
               />
               <ActionButton
+                type="button"
                 size="sm"
                 variant="ghost"
                 label="打开浏览器"
                 onClick={() => setUi({ inspectorOpen: true, inspectorTab: 'browser' })}
               />
               <ActionButton
+                type="button"
                 size="sm"
                 variant="ghost"
                 label="取消"
                 disabled={busy}
-                onClick={async () => {
-                  setBusyId(item.handoffId);
-                  try {
-                    await cancelHandoff(item.browserSessionId, '用户在输入框快捷取消接管');
-                  } finally {
-                    setBusyId('');
-                  }
-                }}
+                onClick={() => { void handleCancel(); }}
               />
               <ActionButton
+                type="submit"
                 size="sm"
                 variant="primary"
                 label={busy ? '交回中…' : '我已完成，交回智能体'}
                 disabled={busy}
-                onClick={async () => {
-                  setBusyId(item.handoffId);
-                  try {
-                    await resumeHandoff(item.browserSessionId, notes[item.handoffId] || '');
-                  } finally {
-                    setBusyId('');
-                  }
-                }}
               />
-            </div>
+            </form>
           </article>
         );
       })}

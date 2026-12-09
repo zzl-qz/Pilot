@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useStore } from '../../../store.js';
 import { api } from '../../../api.js';
+import { humanizeError } from '../../../lib/errors.js';
 import { HANDOFF_KIND_LABELS } from '../../../lib/browser-mirror.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { StatusPill } from '../../ui/StatusPill.js';
@@ -23,10 +24,17 @@ export function AgentControlBar() {
 
   async function togglePause() {
     if (!sessionId || toggling) return;
+    const fallback = mirror.paused ? '交回控制权失败，请重试' : '人工接管失败，请重试';
     setToggling(true);
     try {
-      await api.browserToggle(sessionId, Boolean(mirror.paused));
+      const res = await api.browserToggle(sessionId, Boolean(mirror.paused));
+      if (!res.ok) {
+        useStore.getState().showNotice(fallback);
+        return;
+      }
       await useStore.getState().loadBrowserStatus();
+    } catch (failure) {
+      useStore.getState().showNotice(humanizeError(failure, { fallback }).message);
     } finally {
       setToggling(false);
     }
@@ -37,8 +45,18 @@ export function AgentControlBar() {
     setStopping(true);
     try {
       await useStore.getState().stopBrowserControl(activeLane);
+    } catch (failure) {
+      useStore.getState().showNotice(humanizeError(failure, { fallback: '停止浏览器控制失败，请重试' }).message);
     } finally {
       setStopping(false);
+    }
+  }
+
+  async function selectLane(browserSessionId: string) {
+    try {
+      await useStore.getState().selectBrowserLane(browserSessionId);
+    } catch (failure) {
+      useStore.getState().showNotice(humanizeError(failure, { fallback: '切换浏览器泳道失败，请重试' }).message);
     }
   }
 
@@ -80,7 +98,7 @@ export function AgentControlBar() {
                 aria-selected={isSelected}
                 className={`browser-lane-pill${isSelected ? ' is-on' : ''}`}
                 title={lane.agentId ? `子代理 ${lane.agentId}` : '主会话浏览器'}
-                onClick={() => useStore.getState().selectBrowserLane(lane.browserSessionId)}
+                onClick={() => { void selectLane(lane.browserSessionId); }}
               >
                 {label}
               </ActionButton>
@@ -127,6 +145,31 @@ export function HandoffBanner() {
   const active = handoffs[0];
   const label = HANDOFF_KIND_LABELS[active.kind] || '请求接管';
 
+  async function submitCancel() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await cancelHandoff(active.browserSessionId, '用户在浏览器面板取消接管');
+    } catch (failure) {
+      useStore.getState().showNotice(humanizeError(failure, { fallback: '取消浏览器接管失败，请重试' }).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitResume() {
+    if (busy) return;
+    setBusy(true);
+    try {
+      const ok = await resumeHandoff(active.browserSessionId, note);
+      if (ok !== false) setNote('');
+    } catch (failure) {
+      useStore.getState().showNotice(humanizeError(failure, { fallback: '交回浏览器控制权失败，请重试' }).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <div className="browser-handoff-banner" role="alert">
       <div className="browser-handoff-banner-head">
@@ -134,7 +177,13 @@ export function HandoffBanner() {
         {active.url && <span className="browser-handoff-url mono" title={active.url}>{active.url}</span>}
       </div>
       <p className="browser-handoff-reason">{active.reason}</p>
-      <div className="browser-handoff-banner-controls">
+      <form
+        className="browser-handoff-banner-controls"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submitResume();
+        }}
+      >
         <input
           type="text"
           className="browser-handoff-note"
@@ -143,41 +192,32 @@ export function HandoffBanner() {
           value={note}
           disabled={busy}
           onChange={(event) => setNote(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
+              event.preventDefault();
+            }
+          }}
         />
         <ActionButton
+          type="button"
           variant="secondary"
           size="xs"
           className="browser-ctrl-btn"
           disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await cancelHandoff(active.browserSessionId, '用户在浏览器面板取消接管');
-            } finally {
-              setBusy(false);
-            }
-          }}
+          onClick={() => { void submitCancel(); }}
         >
           取消
         </ActionButton>
         <ActionButton
+          type="submit"
           variant="primary"
           size="xs"
           className="browser-ctrl-btn is-primary"
           disabled={busy}
-          onClick={async () => {
-            setBusy(true);
-            try {
-              await resumeHandoff(active.browserSessionId, note);
-              setNote('');
-            } finally {
-              setBusy(false);
-            }
-          }}
         >
           {busy ? '恢复中…' : '我已完成，交回智能体'}
         </ActionButton>
-      </div>
+      </form>
     </div>
   );
 }

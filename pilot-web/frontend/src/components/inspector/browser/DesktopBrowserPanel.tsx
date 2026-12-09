@@ -1,8 +1,15 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import type { DesktopBridge, DesktopBrowserState } from '../../../types/desktop.js';
 import { useStore } from '../../../store.js';
+import { humanizeError } from '../../../lib/errors.js';
 import { isModalBlockingShortcuts, isShortcutModifier, platformModifier } from '../../../lib/interaction.js';
-import { extractWorkspaceBrowserEntries, filterDisplayRecents, userPageUrl } from '../../../lib/browser-mirror.js';
+import {
+  extractWorkspaceBrowserEntries,
+  filterDisplayRecents,
+  hasActiveBrowserOverlay,
+  isInternalMarkerUrl,
+  userPageUrl
+} from '../../../lib/browser-mirror.js';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { EmptyState } from '../../ui/EmptyState.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
@@ -21,6 +28,8 @@ import {
   visibleStageRect,
   WorkspaceEntryCards
 } from './shared.js';
+
+export { hasActiveBrowserOverlay };
 
 export function DesktopBrowserPanel({
   desktopBridge,
@@ -50,7 +59,8 @@ export function DesktopBrowserPanel({
   const [desktopState, setDesktopState] = useState<DesktopBrowserState | null>(null);
   const [dismissedRecents, setDismissedRecents] = useState<string[]>([]);
   const [recentsCleared, setRecentsCleared] = useState(false);
-  const freshTab = !desktopState?.url || desktopState.url.includes('/marker/');
+  const mountedRef = useRef(true);
+  const freshTab = !desktopState?.url || isInternalMarkerUrl(desktopState.url);
   freshTabRef.current = freshTab;
   const pageLoading = Boolean(desktopState?.loading);
 
@@ -59,9 +69,39 @@ export function DesktopBrowserPanel({
   const currentOrigin = typeof window !== 'undefined' ? window.location.origin : '';
 
   useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  function reportDesktopError(failure: unknown, fallback: string) {
+    const msg = humanizeError(failure, { fallback }).message;
+    if (mountedRef.current) setError(msg);
+    else useStore.getState().showNotice(msg);
+  }
+
+  function runDesktopAction(action: () => unknown, fallback: string) {
+    try {
+      void Promise.resolve(action())
+        .then((res) => {
+          const result = res as { ok?: boolean; error?: string } | undefined;
+          if (result && result.ok === false && mountedRef.current) {
+            setError(result.error || fallback);
+          }
+        })
+        .catch((failure) => reportDesktopError(failure, fallback));
+    } catch (failure) {
+      reportDesktopError(failure, fallback);
+    }
+  }
+
+  useEffect(() => {
     desktopBridge.setWorkspace(workspace || '');
     if (sessionId) {
-      desktopBridge.ensureTab(sessionId);
+      void Promise.resolve(desktopBridge.ensureTab(sessionId)).catch((failure) => {
+        const msg = humanizeError(failure, { fallback: '初始化内置浏览器标签失败，请重试' }).message;
+        if (mountedRef.current) setError(msg);
+        else useStore.getState().showNotice(msg);
+      });
       useStore.getState().ensureMirror();
       void useStore.getState().loadBrowserStatus();
     }
@@ -109,7 +149,7 @@ export function DesktopBrowserPanel({
       if (raw === submittedUrlRef.current.prev) return;
       submittedUrlRef.current = null;
     }
-    setAddress(!raw || raw.includes('/marker/') ? '' : raw);
+    setAddress(!raw || isInternalMarkerUrl(raw) ? '' : raw);
   }, [desktopState?.url, desktopState?.activeId, editing]);
 
   useEffect(() => {
@@ -125,7 +165,7 @@ export function DesktopBrowserPanel({
       desktopBridge.setBounds(next);
     };
     const push = () => {
-      if (viewMode !== 'stage' || draggingGutter) {
+      if (viewMode !== 'stage' || draggingGutter || hasActiveBrowserOverlay(useStore.getState().ui)) {
         sendBounds({ visible: false, x: 0, y: 0, width: 0, height: 0 });
         return;
       }
@@ -176,15 +216,18 @@ export function DesktopBrowserPanel({
       schedulePush();
     };
     const onKeyInteraction = () => schedulePush();
-    // 仅观察 document.body 直接子节点增删（弹窗/浮层 Portal）及 store 弹层状态，移除 400ms 轮询与全树 MutationObserver。
+    // 仅观察 document.body 直接子节点增删（弹窗/浮层 Portal）及全部 store 弹层状态，移除轮询与全树 MutationObserver。
     const bodyPortalObserver = new MutationObserver(schedulePush);
     bodyPortalObserver.observe(document.body, { childList: true });
     const unsubscribeStore = useStore.subscribe((state, previous) => {
-      if (state.ui.settingsOpen !== previous.ui.settingsOpen
-        || state.ui.paletteOpen !== previous.ui.paletteOpen
-        || state.ui.picker !== previous.ui.picker
-        || state.ui.confirm !== previous.ui.confirm
-        || state.ui.inspectorOpen !== previous.ui.inspectorOpen
+      const overlayNow = hasActiveBrowserOverlay(state.ui);
+      const overlayPrev = hasActiveBrowserOverlay(previous.ui);
+      if (overlayNow !== overlayPrev) {
+        if (overlayNow) sendBounds({ visible: false, x: 0, y: 0, width: 0, height: 0 });
+        schedulePush();
+        return;
+      }
+      if (state.ui.inspectorOpen !== previous.ui.inspectorOpen
         || state.ui.inspectorTab !== previous.ui.inspectorTab
         || state.ui.sidebarOpen !== previous.ui.sidebarOpen) {
         schedulePush();
@@ -224,7 +267,7 @@ export function DesktopBrowserPanel({
     setError('');
     setAddress(page);
     setDismissedRecents((prev) => prev.filter((item) => item !== page));
-    void desktopBridge.navigate(page);
+    runDesktopAction(() => desktopBridge.navigate(page), '页面导航失败，请重试');
   }
 
   function submitAddress(event: React.FormEvent) {
@@ -242,10 +285,19 @@ export function DesktopBrowserPanel({
       setConsoleOpen(false);
       return;
     }
-    const data = await desktopBridge.logs(network);
-    setNetworkLog(network);
-    setConsoleText(data?.text || (network ? '没有网络记录' : '没有控制台记录'));
-    setConsoleOpen(true);
+    setError('');
+    try {
+      const data = await desktopBridge.logs(network);
+      if (data && data.ok === false) {
+        setError(data.error || (network ? '读取网络记录失败' : '读取控制台日志失败'));
+        return;
+      }
+      setNetworkLog(network);
+      setConsoleText(data?.text || (network ? '没有网络记录' : '没有控制台记录'));
+      setConsoleOpen(true);
+    } catch (failure) {
+      reportDesktopError(failure, network ? '读取网络记录失败，请重试' : '读取控制台日志失败，请重试');
+    }
   }
 
   useEffect(() => {
@@ -269,13 +321,19 @@ export function DesktopBrowserPanel({
   }, [desktopBridge, viewMode]);
 
   async function openDesktopMenu() {
-    const action = await desktopBridge.openMenu();
-    if (action === 'find') setFindOpen(true);
-    if (action === 'console') void toggleConsole(false);
-    if (action === 'network') void toggleConsole(true);
-    if (action === 'pick') {
-      const result = await desktopBridge.pick();
-      if (result?.text) insertBrowserElementQuote(result.text);
+    setError('');
+    try {
+      const action = await desktopBridge.openMenu();
+      if (action === 'find') setFindOpen(true);
+      if (action === 'console') void toggleConsole(false);
+      if (action === 'network') void toggleConsole(true);
+      if (action === 'pick') {
+        const result = await desktopBridge.pick();
+        if (result?.text) insertBrowserElementQuote(result.text);
+        else if (result && result.ok === false) setError(result.error || '未能拾取到页面元素');
+      }
+    } catch (failure) {
+      reportDesktopError(failure, '执行浏览器菜单操作失败，请重试');
     }
   }
 
@@ -283,14 +341,18 @@ export function DesktopBrowserPanel({
     setDismissedRecents((prev) => (prev.includes(url) ? prev : [...prev, url]));
     try {
       await desktopBridge.removeRecent?.(url);
-    } catch { /* 本地降级隐藏 */ }
+    } catch (failure) {
+      useStore.getState().showNotice(humanizeError(failure, { fallback: '移除最近访问记录失败' }).message);
+    }
   }
 
   async function handleClearRecents() {
     setRecentsCleared(true);
     try {
       await desktopBridge.clearRecents?.();
-    } catch { /* 本地降级清空 */ }
+    } catch (failure) {
+      useStore.getState().showNotice(humanizeError(failure, { fallback: '清空最近访问记录失败' }).message);
+    }
   }
 
   const shownUrl = !editing ? (desktopState?.url || '') : address;
@@ -337,13 +399,13 @@ export function DesktopBrowserPanel({
                   aria-selected={isSelected}
                   className="browser-tab-label"
                   label={tabTitle}
-                  title={!tab.url || tab.url.includes('/marker/') ? tabTitle : tab.url}
+                  title={!tab.url || isInternalMarkerUrl(tab.url) ? tabTitle : tab.url}
                   onClick={() => {
                     submittedUrlRef.current = null;
                     setEditing(false);
                     setError('');
                     if (viewMode !== 'stage') setViewMode('stage');
-                    void desktopBridge.selectTab(tab.id);
+                    runDesktopAction(() => desktopBridge.selectTab(tab.id), '切换标签页失败');
                   }}
                 >
                   {tab.loading
@@ -358,7 +420,7 @@ export function DesktopBrowserPanel({
                   className="browser-tab-close"
                   label={`关闭 ${tab.label || tab.title || '标签'}`}
                   title="关闭标签"
-                  onClick={() => desktopBridge.closeTab(tab.id)}
+                  onClick={() => runDesktopAction(() => desktopBridge.closeTab(tab.id), '关闭标签页失败')}
                   icon={<span aria-hidden="true">×</span>}
                 />
               </div>
@@ -375,7 +437,7 @@ export function DesktopBrowserPanel({
               setError('');
               setAddress('');
               if (viewMode !== 'stage') setViewMode('stage');
-              void desktopBridge.newTab();
+              runDesktopAction(() => desktopBridge.newTab(), '新建标签页失败');
             }}
             icon={<span aria-hidden="true">+</span>}
           />
@@ -394,10 +456,10 @@ export function DesktopBrowserPanel({
               backTitle={desktopState?.canGoBack ? '后退' : '没有可后退的页面'}
               forwardTitle={desktopState?.canGoForward ? '前进' : '没有可前进的页面'}
               reloadTitle="刷新当前页面"
-              onBack={() => desktopBridge.back()}
-              onForward={() => desktopBridge.forward()}
-              onReload={() => desktopBridge.reload()}
-              onStop={() => desktopBridge.stop()}
+              onBack={() => runDesktopAction(() => desktopBridge.back(), '页面后退失败')}
+              onForward={() => runDesktopAction(() => desktopBridge.forward(), '页面前进失败')}
+              onReload={() => runDesktopAction(() => desktopBridge.reload(), '刷新页面失败')}
+              onStop={() => runDesktopAction(() => desktopBridge.stop(), '停止加载失败')}
             />
             <BrowserAddressForm
               inputRef={addressRef}
@@ -408,6 +470,12 @@ export function DesktopBrowserPanel({
               shortcutHint={omniboxShortcut}
               onChange={setAddress}
               onEditingChange={setEditing}
+              onCancel={() => {
+                const raw = desktopState?.url || '';
+                setAddress(!raw || isInternalMarkerUrl(raw) ? '' : raw);
+                setEditing(false);
+                setError('');
+              }}
               onSubmit={submitAddress}
             />
             <div className="browser-menu">
@@ -425,14 +493,17 @@ export function DesktopBrowserPanel({
           {findOpen && (
             <form
               className="browser-find"
-              onSubmit={(event) => { event.preventDefault(); desktopBridge.find(findText); }}
+              onSubmit={(event) => {
+                event.preventDefault();
+                runDesktopAction(() => desktopBridge.find(findText), '页内查找失败');
+              }}
               onKeyDown={(event) => {
                 if (event.key !== 'Escape' || event.nativeEvent?.isComposing || event.keyCode === 229) return;
                 event.preventDefault();
                 event.stopPropagation();
                 setFindOpen(false);
                 setFindText('');
-                desktopBridge.find('');
+                runDesktopAction(() => desktopBridge.find(''), '关闭页内查找失败');
                 document.querySelector<HTMLButtonElement>('.browser-menu button')?.focus();
               }}
             >
@@ -445,9 +516,14 @@ export function DesktopBrowserPanel({
               />
               <ActionButton type="submit" variant="secondary" size="xs">查找</ActionButton>
               <ActionButton
+                type="button"
                 variant="ghost"
                 size="xs"
-                onClick={() => { setFindOpen(false); setFindText(''); desktopBridge.find(''); }}
+                onClick={() => {
+                  setFindOpen(false);
+                  setFindText('');
+                  runDesktopAction(() => desktopBridge.find(''), '关闭页内查找失败');
+                }}
               >
                 关闭
               </ActionButton>
@@ -568,7 +644,7 @@ export function DesktopBrowserPanel({
                     variant="ghost"
                     size="xs"
                     className="browser-reset"
-                    onClick={() => desktopBridge.resetEmulation()}
+                    onClick={() => runDesktopAction(() => desktopBridge.resetEmulation(), '还原设备模拟失败')}
                   >
                     还原
                   </ActionButton>
