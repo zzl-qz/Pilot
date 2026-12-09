@@ -239,6 +239,23 @@ html[data-theme] .composer-wrap.conversation-composer .input-flow .flow-chip.is-
   border-color: var(--border-default);
 }
 
+html[data-theme] .composer-wrap.conversation-composer .input-flow .flow-chip.is-mention.is-context-mention {
+  border-color: var(--accent-border);
+  background: var(--accent-surface-solid);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .input-flow .flow-chip.is-mention.is-context-mention .chip-badge.is-context {
+  padding: 0 5px;
+  border-color: var(--accent-border);
+  background: var(--surface-canvas);
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
 /* === 3. Attachment Rail & Preview Overlay === */
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments {
   display: flex;
@@ -956,6 +973,119 @@ html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref
   padding: var(--space-2) var(--space-3);
   color: var(--ink-tertiary);
   font-size: var(--text-sm);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions.is-ref-grouped {
+  padding: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions.is-ref-grouped > #composer-suggestions {
+  padding: var(--space-1);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-context {
+  padding: 6px var(--space-2);
+  white-space: normal;
+  text-align: start;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-context > span:not([role="status"]),
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-context > span:not([role="status"]) > span {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  white-space: normal;
+  overflow: visible;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-option {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  min-width: 0;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-token {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 6px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-xs);
+  background: var(--accent-surface-solid);
+  color: var(--accent-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  line-height: 1.5;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-context.is-empty .composer-context-token {
+  border-color: var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-title {
+  flex: none;
+  color: var(--ink-primary);
+  font-size: var(--text-sm);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-status {
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: end;
+  color: var(--ink-tertiary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-status.is-live {
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-context-desc {
+  min-width: 0;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-context[aria-selected="true"] .composer-context-desc,
+html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-context[aria-selected="true"] .composer-context-status {
+  color: var(--ink-secondary);
+}
+
+html[data-theme] .composer-wrap.conversation-composer .composer-ref-footer {
+  flex: none;
+  padding: var(--space-2) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-popover);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.45;
 }
 
 /* === 6. Unified Dock Stack (Single Subtle Tray + 1px Hairline Dividers) === */
@@ -2323,7 +2453,8 @@ html[data-theme] .message-queue.message-queue .queue-edit-field {
     min-height: var(--control-touch);
     height: var(--control-touch);
   }
-  html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-slash {
+  html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-slash,
+  html[data-theme] .composer-wrap.conversation-composer .composer-suggestions .ref-item.is-context {
     height: auto;
     min-height: var(--control-touch);
   }

@@ -1148,11 +1148,25 @@ function inlineToken(token: string, options?: MarkdownRenderOptions) {
     const name = document.createElement('span');
     name.className = 'file-ref-name';
     const rawLabel = link[1];
-    name.textContent = rawLabel.length > 2 && rawLabel.startsWith('`') && rawLabel.endsWith('`') && !rawLabel.slice(1, -1).includes('`')
+    let displayLabel = rawLabel.length > 2 && rawLabel.startsWith('`') && rawLabel.endsWith('`') && !rawLabel.slice(1, -1).includes('`')
       ? rawLabel.slice(1, -1)
       : rawLabel;
-    control.append(name);
+    let showLineBadge = Boolean(file.line);
     if (file.line) {
+      const exactLine = String(file.line);
+      // 避免 `[file.ts:12](...)` 出现 `file.ts:12 L12`，也避免 `[L15](file.ts:15)` 出现 `L15 L15`。
+      if (new RegExp(`(?:#?L|第\\s*)${exactLine}\\s*行?$`, 'i').test(displayLabel.trim())) {
+        showLineBadge = false;
+      } else {
+        const colonSuffix = new RegExp(`:${exactLine}(?::\\d+)?$`);
+        if (colonSuffix.test(displayLabel)) {
+          displayLabel = displayLabel.replace(colonSuffix, '');
+        }
+      }
+    }
+    name.textContent = displayLabel;
+    control.append(name);
+    if (showLineBadge && file.line) {
       const line = document.createElement('span');
       line.className = 'file-ref-line';
       line.textContent = `L${file.line}`;

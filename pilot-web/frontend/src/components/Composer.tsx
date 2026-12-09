@@ -5,6 +5,7 @@ import { useStore } from '../store.js';
 import { countChangeFiles } from '../lib/changes.js';
 import { resolveComposerAction } from '../lib/composer-state.js';
 import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode } from '../lib/commands.js';
+import { expandSmartContextMentions } from '../lib/mention.js';
 import { stepHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, dropDraftSnapshot, writeDraft } from '../lib/drafts.js';
 import { modifierKey } from '../lib/interaction.js';
@@ -232,16 +233,17 @@ export function Composer() {
     const attachments = currentDraftFiles(input);
     const state = useStore.getState();
     if (!text.trim() && !attachments.length) return;
+    const outgoingText = expandSmartContextMentions(text, state);
     submittingRef.current = true;
     submittingEpochRef.current = state.sessionEpoch;
     setSubmitting(true);
     let sent;
     try {
       if (state._editTarget != null) {
-        sent = await state.resendMessage(state._editTarget, text, attachments);
+        sent = await state.resendMessage(state._editTarget, outgoingText, attachments);
         if (sent) useStore.setState({ _editTarget: null });
       } else {
-        sent = await state.submitInput(text, attachments, imagePositions);
+        sent = await state.submitInput(outgoingText, attachments, imagePositions);
       }
       if (sent !== true) return;
       const latest = useStore.getState();
@@ -265,10 +267,11 @@ export function Composer() {
     const text = input.getText();
     if (!text.trim()) return;
     const state = useStore.getState();
+    const outgoingText = expandSmartContextMentions(text, state);
     const baseline = countSteeredRows(state.thread?.rows);
     const ownerSession = state.sessionId;
     const ownerEpoch = state.sessionEpoch;
-    const sent = await state.steer(text, []);
+    const sent = await state.steer(outgoingText, []);
     const current = useStore.getState();
     if (current.sessionId !== ownerSession || current.sessionEpoch !== ownerEpoch) return;
     if (!sent || !inputRef.current) return;
