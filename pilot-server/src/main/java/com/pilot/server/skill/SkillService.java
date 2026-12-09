@@ -1,39 +1,60 @@
 package com.pilot.server.skill;
 
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.file.Files;
+import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
-import java.util.stream.Collectors;
+import java.util.regex.Pattern;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.skill.Skill;
 import com.pilot.core.skill.SkillCatalog;
+import com.pilot.core.skill.SkillManifest;
 import com.pilot.core.skill.SkillSource;
+import com.pilot.core.util.FileTrees;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
 import com.pilot.server.store.PilotDataDir;
-
-import lombok.RequiredArgsConstructor;
 
 /**
  * 会话与技能目录的装配点。
  *
  * <p>技能是提示词不是代码：激活的全部效果是注入指引文本，动作仍走既有工具与权限模型。
- * 两级目录——项目级 {@code <workspace>/.pilot/skills}（随仓库走、可提交进项目 git）、
- * 用户级 {@code <pilot.data.dir>/skills}（本机个人库）——同名时项目级遮蔽用户级；
- * 每次 run 和 use_skill 重新扫描，安装和修改无需重开会话（与 {@code PromptLibrary} 外部目录同款热更新）。
+ * 三级来源——项目级 {@code <workspace>/.pilot/skills}（及 .agents/.claude/.cursor 兼容目录）、
+ * 用户级 {@code <pilot.data.dir>/skills}（本机个人库）、内置技能包——同名时靠前来源遮蔽靠后来源；
+ * 项目/用户技能默认常驻目录，内置技能默认按需发现（{@code use_skill(query=...)}），可由用户置顶或禁用。
  */
 @Component
-@RequiredArgsConstructor
 public class SkillService {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
+    private static final Pattern VALID_NAME = Pattern.compile("^[a-z][a-z0-9_-]{0,63}$");
 
     private final SkillProperties properties;
     private final AgentProperties agentProperties;
     private final PilotDataDir dataDir;
+    private final SkillPreferencesStore preferences;
+
+    @Autowired
+    public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir,
+        SkillPreferencesStore preferences) {
+        this.properties = properties;
+        this.agentProperties = agentProperties;
+        this.dataDir = dataDir;
+        this.preferences = preferences;
+    }
+
+    public SkillService(SkillProperties properties, AgentProperties agentProperties, PilotDataDir dataDir) {
+        this(properties, agentProperties, dataDir, new SkillPreferencesStore(dataDir));
+    }
 
     /** 技能体系总开关（安装器同样受它约束）。 */
     public boolean enabled() {
@@ -45,24 +66,38 @@ public class SkillService {
         return resolve(workspace).resolve(".pilot").resolve("skills");
     }
 
+    private List<Path> projectRootsFor(String workspace) {
+        Path root = resolve(workspace);
+        return List.of(root.resolve(".pilot").resolve("skills"), root.resolve(".agents").resolve("skills"),
+            root.resolve(".claude").resolve("skills"), root.resolve(".cursor").resolve("skills"));
+    }
+
     private Path resolve(String workspace) {
         String target = workspace == null || workspace.isBlank() ? agentProperties.workspace() : workspace;
         return Path.of(target).toAbsolutePath().normalize();
     }
 
-    /** 按工作区扫描三级技能来源（项目级 .pilot/.agents/.claude/.cursor &gt; 用户级 &gt; 内置）；关闭技能时返回 {@link SkillCatalog#EMPTY}。 */
-    public SkillCatalog catalogFor(String workspace) {
+    /** 按工作区扫描完整三级技能来源（含已禁用技能，供设置页与详情预览展示）；关闭技能时返回 {@link SkillCatalog#EMPTY}。 */
+    public SkillCatalog rawCatalogFor(String workspace) {
         if (!properties.enabled()) {
             return SkillCatalog.EMPTY;
         }
-        Path root = resolve(workspace);
         List<SkillCatalog.Root> roots = new ArrayList<>();
-        roots.add(new SkillCatalog.Root(projectRootFor(workspace), SkillSource.PROJECT));
-        roots.add(new SkillCatalog.Root(root.resolve(".agents").resolve("skills"), SkillSource.PROJECT));
-        roots.add(new SkillCatalog.Root(root.resolve(".claude").resolve("skills"), SkillSource.PROJECT));
-        roots.add(new SkillCatalog.Root(root.resolve(".cursor").resolve("skills"), SkillSource.PROJECT));
+        for (Path projectDir : projectRootsFor(workspace)) {
+            roots.add(new SkillCatalog.Root(projectDir, SkillSource.PROJECT));
+        }
         roots.add(new SkillCatalog.Root(userRootOf(), SkillSource.USER));
         return SkillCatalog.scan(roots, Boolean.TRUE.equals(properties.builtin()));
+    }
+
+    /** 按工作区返回已启用技能目录（过滤掉用户禁用的技能，供运行装配、{@code use_skill} 与快捷指令激活使用）。 */
+    public SkillCatalog catalogFor(String workspace) {
+        SkillCatalog raw = rawCatalogFor(workspace);
+        SkillPreferencesStore.SkillPreferences prefs = preferences.load();
+        if (prefs.disabledSkills().isEmpty()) {
+            return raw;
+        }
+        return raw.filter(manifest -> isEnabled(manifest, prefs));
     }
 
     /** 用户级技能目录：配置 > 环境变量 {@code PILOT_SKILLS_DIR} > {@code <dataDir>/skills}。 */
@@ -77,15 +112,118 @@ public class SkillService {
         return dataDir.file("skills");
     }
 
+    /** 读取当前持久化技能偏好快照，供同批次状态判定复用。 */
+    public SkillPreferencesStore.SkillPreferences preferences() {
+        return preferences.load();
+    }
+
+    /** 指定技能名是否处于启用状态。 */
+    public boolean isEnabled(String name) {
+        return isEnabled(name, preferences.load());
+    }
+
+    /** 指定技能清单是否处于启用状态。 */
+    public boolean isEnabled(SkillManifest manifest) {
+        return manifest != null && isEnabled(manifest, preferences.load());
+    }
+
+    boolean isEnabled(SkillManifest manifest, SkillPreferencesStore.SkillPreferences prefs) {
+        return manifest != null && isEnabled(manifest.name(), prefs);
+    }
+
+    private static boolean isEnabled(String name, SkillPreferencesStore.SkillPreferences prefs) {
+        if (name == null || name.isBlank()) {
+            return false;
+        }
+        return !prefs.disabledSkills().contains(name.strip().toLowerCase(Locale.ROOT));
+    }
+
+    /**
+     * 判断技能是否常驻系统提示词目录：项目/用户技能默认常驻，内置技能默认按需发现，
+     * 仅在用户置顶（{@code pinnedBuiltins}）且未禁用时常驻。
+     */
+    public boolean isEager(SkillManifest manifest) {
+        return manifest != null && isEager(manifest, preferences.load());
+    }
+
+    boolean isEager(SkillManifest manifest, SkillPreferencesStore.SkillPreferences prefs) {
+        if (!isEnabled(manifest, prefs)) {
+            return false;
+        }
+        return manifest.source() != SkillSource.BUILTIN
+            || prefs.pinnedBuiltins().contains(manifest.name().toLowerCase(Locale.ROOT));
+    }
+
+    /** 更新技能的启用/常驻偏好并持久化。 */
+    public SkillPreferencesStore.SkillPreferences skillState(String name, Boolean enabled, Boolean eager) {
+        return preferences.update(name, enabled, eager);
+    }
+
+    /**
+     * 安全卸载 {@code project} 或 {@code user} 来源的技能目录，并清理残留偏好。
+     * 拒绝内置技能与非法路径；符号链接仅删链接本身，绝不穿透删除外部目标。
+     *
+     * @return 实际删除返回 {@code true}；目录不存在返回 {@code false}
+     */
+    public boolean uninstall(String workspace, String name, String source) {
+        String normalizedSource = source == null ? "" : source.strip().toLowerCase(Locale.ROOT);
+        Checks.isTrue("project".equals(normalizedSource) || "user".equals(normalizedSource),
+            () -> new IllegalArgumentException("仅允许卸载 project 或 user 来源的技能（内置技能不可卸载，可改为禁用）"));
+        String normalizedName = name == null ? "" : name.strip();
+        Checks.isTrue(VALID_NAME.matcher(normalizedName).matches(),
+            () -> new IllegalArgumentException("非法的技能名：" + name));
+        List<Path> roots = "project".equals(normalizedSource) ? projectRootsFor(workspace)
+            : List.of(userRootOf().toAbsolutePath().normalize());
+        for (Path root : roots) {
+            Path normalizedRoot = root.toAbsolutePath().normalize();
+            Path target = normalizedRoot.resolve(normalizedName).toAbsolutePath().normalize();
+            Checks.isTrue(target.startsWith(normalizedRoot) && normalizedRoot.equals(target.getParent()),
+                () -> new IllegalArgumentException("非法的技能目录路径：" + name));
+            if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            if (!Files.isSymbolicLink(target) && !Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS)) {
+                continue;
+            }
+            try {
+                if (Files.isSymbolicLink(target)) {
+                    Files.delete(target);
+                } else {
+                    FileTrees.delete(target);
+                }
+            } catch (IOException e) {
+                throw new UncheckedIOException("卸载技能失败：" + normalizedName, e);
+            }
+            preferences.remove(normalizedName);
+            return true;
+        }
+        return false;
+    }
+
     /**
      * 目录段数据（{@code system/skills.md} 的 {@code {{skills}}} 变量）：
-     * 每技能一行，只放模型跨技能决策需要的信息；目录是 system 里唯一的技能出处（单一出处原则）。
+     * 仅常驻技能逐行展开，其余已启用的内置按需技能压缩为单行检索提示以节省提示词预算。
      */
     public String catalogText(SkillCatalog catalog) {
-        return catalog.list().stream()
-            .map(manifest -> "- " + manifest.name() + "：" + manifest.description()
-                + (manifest.command() == null ? "" : "（快捷命令 " + manifest.command() + "）"))
-            .collect(Collectors.joining("\n"));
+        SkillPreferencesStore.SkillPreferences prefs = preferences.load();
+        List<String> lines = new ArrayList<>();
+        int onDemandCount = 0;
+        for (SkillManifest manifest : catalog.list()) {
+            if (!isEnabled(manifest, prefs)) {
+                continue;
+            }
+            if (isEager(manifest, prefs)) {
+                lines.add("- " + manifest.name() + "：" + manifest.description()
+                    + (manifest.command() == null ? "" : "（快捷命令 " + manifest.command() + "）"));
+            } else {
+                onDemandCount++;
+            }
+        }
+        if (onDemandCount > 0) {
+            lines.add("- （内置技能库另有 " + onDemandCount
+                + " 个按需技能未预加载；遇专项工程任务时可用 use_skill(query=\"关键词\") 检索或 use_skill(query=\"*\") 浏览，用户也可直接用 /快捷命令 触发）");
+        }
+        return String.join("\n", lines);
     }
 
     /**

@@ -11,8 +11,10 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.regex.Pattern;
 import java.util.stream.Stream;
 
@@ -310,6 +312,18 @@ public final class SkillCatalog {
     /** 校验失败清单：名称、路径、原因，供 API 展示与日志。 */
     public List<SkillProblem> invalid() {
         return invalid;
+    }
+
+    /** 按清单条件过滤可用技能，保留既有排序与 {@link #invalid()} 列表。 */
+    public SkillCatalog filter(Predicate<SkillManifest> predicate) {
+        Objects.requireNonNull(predicate, "predicate");
+        Map<String, Skill> kept = new LinkedHashMap<>();
+        for (Map.Entry<String, Skill> entry : skills.entrySet()) {
+            if (predicate.test(entry.getValue().manifest())) {
+                kept.put(entry.getKey(), entry.getValue());
+            }
+        }
+        return new SkillCatalog(kept, invalid);
     }
 
     /**

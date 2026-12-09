@@ -1226,6 +1226,8 @@ export interface SkillsControllerSkillPayload {
   allowedTools: (string)[];
   source: string;
   directory: string;
+  enabled: boolean;
+  eager: boolean;
 }
 
 /** SkillsController.java / SkillsResponse */

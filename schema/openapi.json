@@ -6834,6 +6834,30 @@
             "description": "OK"
           }
         }
+      },
+      "delete": {
+        "operationId": "SkillsController.delete",
+        "tags": [
+          "Skills"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/skills/detail": {
+      "get": {
+        "operationId": "SkillsController.detail",
+        "tags": [
+          "Skills"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
       }
     },
     "/api/skills/install": {
@@ -6862,6 +6886,29 @@
     "/api/skills/preview": {
       "post": {
         "operationId": "SkillsController.preview",
+        "tags": [
+          "Skills"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/skills/state": {
+      "put": {
+        "operationId": "SkillsController.updateState",
         "tags": [
           "Skills"
         ],
