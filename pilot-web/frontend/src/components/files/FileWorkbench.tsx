@@ -1,9 +1,11 @@
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '../../store.js';
 import { api } from '../../api.js';
 import { submissions } from '../../lib/submissions.js';
 import { errorInfo } from '../../lib/errors.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
+import { supportsAnchoredLayers } from '../../lib/theme.js';
 import type {
   WorkbenchAnnotation, WorkbenchFile, WorkbenchPreview, WorkbenchVersion
 } from '../../types/api.js';
@@ -11,8 +13,10 @@ import {
   changeHint, emptyPdfForm, formatLabel, formatMoment, pdfOperations, type PdfForm
 } from './file-workbench.js';
 import { StructuredDocumentView } from './StructuredDocumentView.jsx';
+import { Icon } from '../Icon.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.js';
+import { IconActionButton } from '../ui/IconActionButton.js';
 import { PanelHeader } from '../ui/PanelHeader.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import './file-workbench.css';
@@ -51,6 +55,8 @@ export default function FileWorkbench() {
   const [listError, setListError] = useState('');
   const [notice, setNotice] = useState('');
   const [showText, setShowText] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const anchored = supportsAnchoredLayers();
   const hashes = useRef<Record<string, string>>({});
   const currentUrlRef = useRef<string | null>(null);
   const alive = useRef(true);
@@ -299,11 +305,50 @@ export default function FileWorkbench() {
               subtitle={`${active.path} · ${changeHint(active.changedExternally)}`}
             />
             <div className="fw-toolbar">
-              <ActionButton size="sm" variant="secondary" label="用本机应用打开" disabled={!!busy} onClick={openNative} />
-              <ActionButton size="sm" variant="secondary" label="下载文件" disabled={!!busy} onClick={download} />
-              <ActionButton size="sm" variant="secondary" label="发布为成果" disabled={!!busy} onClick={publish} />
-              <ActionButton size="sm" variant="ghost" label="保存快照" disabled={!!busy} onClick={snapshot} />
-              <ActionButton size="sm" variant="ghost" label="查看工作区改动" onClick={() => useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes' })} />
+              <ActionButton size="sm" variant="secondary" label="系统打开" disabled={!!busy} onClick={openNative} />
+              <ActionButton size="sm" variant="secondary" label="下载" disabled={!!busy} onClick={download} />
+              <div className="fw-more-menu" data-workbench-menu-open={menuOpen || undefined}>
+                <DropdownMenu
+                  aria-label="更多文件操作"
+                  menuWidth={184}
+                  placement="below"
+                  alignment="end"
+                  presentation={anchored ? 'popover' : 'bottom-sheet'}
+                  isMenuOpen={menuOpen}
+                  onOpenChange={setMenuOpen}
+                  renderTrigger={(props) => (
+                    <IconActionButton
+                      {...props}
+                      size="sm"
+                      variant="ghost"
+                      label="更多操作"
+                      icon={<Icon name="more" />}
+                    />
+                  )}
+                  items={[
+                    {
+                      id: 'publish',
+                      label: '发布为成果',
+                      icon: <Icon name="bookmark" />,
+                      isDisabled: !!busy,
+                      onClick: publish
+                    },
+                    {
+                      id: 'snapshot',
+                      label: '保存快照',
+                      icon: <Icon name="copy" />,
+                      isDisabled: !!busy,
+                      onClick: snapshot
+                    },
+                    {
+                      id: 'changes',
+                      label: '查看工作区改动',
+                      icon: <Icon name="branch" />,
+                      onClick: () => useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes' })
+                    }
+                  ]}
+                />
+              </div>
               {busy && <small className="fw-busy">{busy}中…</small>}
             </div>
 

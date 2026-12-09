@@ -277,3 +277,164 @@ html[data-theme] .changed-hover-empty { margin: 0; padding: var(--space-4); colo
   .plan-annotation-pill,
   .plan-annotate-editor { flex-basis: 100%; max-width: 100%; margin-inline-start: 0; }
 }
+
+/* === V5 内联 Artifact 卡片与流式画布过渡态 === */
+html[data-theme] .conversation-thread .turn-artifacts {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  margin-top: var(--space-3);
+}
+
+html[data-theme] .conversation-thread .artifact-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+  min-width: 0;
+  transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+
+html[data-theme] .conversation-thread .artifact-card:hover {
+  border-color: var(--border-default);
+}
+
+html[data-theme] .conversation-thread .artifact-card.is-previewing {
+  border-color: var(--accent-border);
+  background: var(--accent-surface-solid);
+}
+
+html[data-theme] .conversation-thread .artifact-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-elevated);
+  color: var(--ft-code);
+}
+
+html[data-theme] .conversation-thread .artifact-body {
+  flex: 1 1 0%;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+html[data-theme] .conversation-thread .artifact-title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+html[data-theme] .conversation-thread .artifact-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.3;
+  color: var(--ink-primary);
+}
+
+html[data-theme] .conversation-thread .artifact-badge {
+  flex: none;
+  white-space: nowrap;
+}
+
+html[data-theme] .conversation-thread .artifact-sub-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  line-height: 1.35;
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme] .conversation-thread .artifact-path {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+html[data-theme] .conversation-thread .artifact-meta-fixed {
+  flex: none;
+  white-space: nowrap;
+  font-size: var(--text-xs);
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+html[data-theme] .conversation-thread .artifact-actions {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-inline-start: var(--space-1);
+}
+
+html[data-theme] .conversation-thread .artifact-preview-btn,
+html[data-theme] .conversation-thread .artifact-fullscreen-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+html[data-theme] .conversation-thread .md-code.is-streaming-canvas .md-sandbox-streaming {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 92px;
+  padding: var(--space-4) var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  text-align: center;
+}
+
+html[data-theme] .conversation-thread .md-sandbox-streaming-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--text-sm);
+  font-weight: 500;
+  color: var(--ink-primary);
+}
+
+html[data-theme] .conversation-thread .md-sandbox-streaming-title::before {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+}
+
+html[data-theme] .conversation-thread .md-sandbox-streaming-meta {
+  font-size: var(--text-xs);
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-width: 400px) {
+  html[data-theme] .conversation-thread .artifact-card {
+    flex-wrap: wrap;
+  }
+  html[data-theme] .conversation-thread .artifact-actions {
+    width: 100%;
+    justify-content: flex-end;
+    margin-inline-start: 0;
+  }
+}

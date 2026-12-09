@@ -108,7 +108,31 @@ setMarkdownNotifier((text) => useStore.getState().showNotice(text));
 setMarkdownContext({
   getWorkspace: () => useStore.getState().workspace,
   openFile: (path, line) => useStore.getState().openPreview(path, line),
-  openSandboxModal: (payload) => useStore.getState().setUi({ sandboxModal: payload })
+  openSandboxModal: (payload) => useStore.getState().setUi({ sandboxModal: payload }),
+  openSandboxPanel: ({ source, title, fileName, centerSvg }) => {
+    const virtualPath = String(fileName || ((title || 'canvas') + '.' + (centerSvg ? 'svg' : 'html'))).trim();
+    useStore.setState((draft) => {
+      draft._previewRequest = (draft._previewRequest || 0) + 1;
+      draft._previewLoading = false;
+      draft._previewLine = null;
+      draft.ui.previewPath = virtualPath;
+      draft.ui.previewEdit = false;
+      draft.ui.inspectorTab = 'preview';
+      draft.ui.inspectorOpen = true;
+      draft.ui.reviewExpanded = false;
+      draft._previewData = {
+        path: virtualPath,
+        size: source.length,
+        binary: false,
+        truncated: false,
+        content: source,
+        kind: 'text',
+        mimeType: centerSvg ? 'image/svg+xml' : 'text/html',
+        structured: null,
+        sha256: ''
+      };
+    });
+  }
 });
 
 const mkBlock = (id, runId, text) => ({ blockId: id, runId, ordinal: 0, kind: 'text', phase: 'final', revision: 1, settled: true, text });
@@ -248,9 +272,9 @@ try {
 
   // 验证工具栏：源码切换与全屏预览弹层
   const codeCard = page.locator('.md-code.is-sandbox').first();
-  await codeCard.getByRole('button', { name: '代码', exact: true }).click();
+  await codeCard.getByRole('button', { name: '源码', exact: true }).click();
   assert.equal(await codeCard.locator('pre').isVisible(), true);
-  await codeCard.getByRole('button', { name: '交互视图', exact: true }).click();
+  await codeCard.getByRole('button', { name: '预览', exact: true }).click();
   assert.equal(await iframe.isVisible(), true);
 
   await codeCard.getByRole('button', { name: '全屏', exact: true }).click();
@@ -259,6 +283,12 @@ try {
   assert.equal(await fullModal.locator('iframe.pilot-sandbox-iframe').getAttribute('sandbox'), 'allow-scripts');
   await page.keyboard.press('Escape');
   await fullModal.waitFor({ state: 'hidden' });
+
+  // 验证对话内联「在右侧画布打开」无需工作区落盘直接加载交互预览画布
+  await codeCard.getByRole('button', { name: '在右侧画布打开', exact: true }).click();
+  const sideCanvasFrame = page.frameLocator('#panel-preview iframe.pilot-sandbox-iframe');
+  await sideCanvasFrame.locator('#inc').waitFor();
+  await page.evaluate(() => window.store.getState().setUi({ inspectorOpen: false }));
 
   // 1B. 真实浏览器验证注释包裹 <html><head> 的 CSP 绕过攻击仍被严格阻断
   await page.evaluate(() => {
@@ -301,12 +331,98 @@ try {
     });
   });
   const previewFrame = page.frameLocator('#panel-preview iframe.pilot-sandbox-iframe');
+  await page.locator('#panel-preview iframe.pilot-sandbox-iframe[data-sandbox-ready="true"]').waitFor();
   await previewFrame.locator('#pbtn').waitFor();
   assert.equal(await page.locator('#panel-preview iframe.pilot-sandbox-iframe').getAttribute('sandbox'), 'allow-scripts');
+  assert.equal(await page.locator('#panel-preview .panel-toolbar #preview-path').count(), 0, 'Preview 顶栏默认态不暴露裸文件路径输入框');
   await previewFrame.locator('#pbtn').click();
   assert.equal(await previewFrame.locator('#pbtn').innerText(), '已点击');
-  await page.locator('#panel-preview').getByRole('button', { name: '查看源码', exact: true }).click();
+  await page.locator('#panel-preview').getByRole('button', { name: '360px', exact: true }).click();
+  await page.locator('#panel-preview .preview-stage.is-mobile-viewport').waitFor();
+  await page.locator('#panel-preview').getByRole('button', { name: '自适应', exact: true }).click();
+  await page.locator('#panel-preview .preview-switcher-btn').click();
+  await page.locator('#panel-preview .preview-dropdown #preview-path').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('#panel-preview .preview-dropdown').waitFor({ state: 'hidden' });
+  await page.locator('#panel-preview').getByRole('tab', { name: '源码', exact: true }).click();
   await page.locator('#preview-body').waitFor();
+
+  // 2A-V5. 验证流式未闭合交互画布占位卡片 & 对话流 InlineArtifactCard 点击联动
+  await page.evaluate(() => {
+    const prevFileApi = window.api.file;
+    window.__restoreRichUiFileApi = prevFileApi;
+    window.api.file = async (_session, path) => ({
+      path: path || 'reports/q4-demo.html',
+      kind: 'text',
+      mimeType: 'text/html',
+      size: 240,
+      binary: false,
+      truncated: false,
+      sha256: 'sha-demo',
+      content: '<!doctype html><html><body><h1 id="art-title">Q4 Demo</h1></body></html>'
+    });
+    window.store.setState((s) => ({
+      running: true,
+      sessionId: s.sessionId || 's-rich-ui',
+      thread: {
+        ...s.thread,
+        rows: [
+          ...s.thread.rows,
+          {
+            type: 'turn',
+            key: 't-v5-art',
+            runIds: ['r-v5'],
+            tools: [
+              {
+                callId: 'pub-v5',
+                name: 'publish_artifact',
+                args: '{"path":"reports/q4-demo.html"}',
+                status: 'ok',
+                meta: '',
+                body: JSON.stringify({
+                  id: 'art_v5',
+                  path: 'reports/q4-demo.html',
+                  filename: 'q4-demo.html',
+                  mediaType: 'text/html',
+                  bytes: 43827,
+                  status: 'saved',
+                  title: 'Q4 Demo 看板',
+                  verification: { status: 'verified' }
+                }),
+                agentId: null
+              }
+            ],
+            toolIndex: {},
+            blocks: [
+              {
+                blockId: 'r-v5:0:0',
+                runId: 'r-v5',
+                ordinal: 0,
+                kind: 'text',
+                phase: 'final',
+                revision: 1,
+                settled: false,
+                text: '```html title="Streaming Canvas"\n<!doctype html>\n<html><body><div id="streaming-only">WIP'
+              }
+            ],
+            reply: { text: '```html title="Streaming Canvas"\n<!doctype html>\n<html><body><div id="streaming-only">WIP', live: true },
+            stats: null,
+            agents: {}
+          }
+        ]
+      }
+    }));
+  });
+  await page.locator('.md-code.is-streaming-canvas').getByText('正在生成交互画布…').waitFor();
+  const artifactCard = page.locator('.artifact-card[data-artifact-path="reports/q4-demo.html"]');
+  await artifactCard.waitFor();
+  await artifactCard.getByRole('button', { name: '预览', exact: true }).click();
+  await page.frameLocator('#panel-preview iframe.pilot-sandbox-iframe').locator('#art-title').waitFor();
+  await artifactCard.locator('.artifact-preview-btn', { hasText: '预览中' }).waitFor();
+  await page.evaluate(() => {
+    window.store.setState({ running: false });
+    if (window.__restoreRichUiFileApi) window.api.file = window.__restoreRichUiFileApi;
+  });
 
   // 2B. WorkProductsPanel HTML 交付产物同样复用统一安全沙箱
   await page.evaluate(() => window.store.getState().setUi({ inspectorOpen: true, inspectorTab: 'products' }));

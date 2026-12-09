@@ -1,15 +1,19 @@
+import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import type * as S from '../types/server.js';
 import { errorInfo } from '../lib/errors.js';
+import { supportsAnchoredLayers } from '../lib/theme.js';
 import { verificationNeedsAttention, verificationStatusDetail, verificationStatusLabel, verificationStatusTone, reverifyPrompt, shortFingerprint } from '../lib/verification/products.js';
 import { useEffect, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useStore } from '../store.js';
+import { Icon } from './Icon.jsx';
 import { MarkdownBody } from './MarkdownBody.jsx';
 import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
 import { formatDateTime } from '../lib/date-format.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { EmptyState } from './ui/EmptyState.js';
+import { IconActionButton } from './ui/IconActionButton.js';
 import { PanelHeader } from './ui/PanelHeader.js';
 import { StatusPill, type StatusPillTone } from './ui/StatusPill.js';
 import './work-products.css';
@@ -66,7 +70,14 @@ function SessionProducts({ session }: { session: string }) {
   const panel = useRef<HTMLElement>(null), lastSelection = useRef<string | null>(null);
   const [products, setProducts] = useState<S.WorkProductServiceProduct[]>([]), [drafts, setDrafts] = useState<S.SkillDraftServiceDraft[]>([]);
   const [selected, setSelected] = useState<{ kind: 'product' | 'draft'; id: string } | null>(null), [loading, setLoading] = useState(true);
+  const [section, setSection] = useState<'products' | 'drafts'>('products');
+  const [moreOpen, setMoreOpen] = useState(false);
   const [error, setError] = useState(''), [revision, setRevision] = useState(0);
+  const anchored = supportsAnchoredLayers();
+
+  useEffect(() => {
+    if (drafts.length === 0 && section === 'drafts') setSection('products');
+  }, [drafts.length, section]);
 
   useEffect(() => {
     if (selected) {
@@ -105,6 +116,20 @@ function SessionProducts({ session }: { session: string }) {
   const draft = selected?.kind === 'draft' ? drafts.find((item) => item.id === selected.id) : null;
   const pendingDrafts = drafts.filter((d) => d.status === 'PENDING').length;
 
+  const openCompletionDoc = () => {
+    window.open(`/api/sessions/${encodeURIComponent(session)}/completion/markdown`, '_blank', 'noopener,noreferrer');
+  };
+
+  const exportCapsule = () => {
+    const anchor = document.createElement('a');
+    anchor.href = `/api/sessions/${encodeURIComponent(session)}/capsule`;
+    anchor.download = `capsule-${session}.json`;
+    anchor.style.display = 'none';
+    document.body.append(anchor);
+    anchor.click();
+    anchor.remove();
+  };
+
   return (
     <section ref={panel} className="work-products" aria-label="任务成果">
       <PanelHeader
@@ -114,14 +139,43 @@ function SessionProducts({ session }: { session: string }) {
         title={
           selected
             ? <ActionButton size="sm" variant="ghost" label="返回成果列表" onClick={() => setSelected(null)} />
-            : <span>{products.length} 份成果 · {pendingDrafts} 项待审核</span>
+            : <span>{products.length} 份成果{drafts.length > 0 ? ` · ${pendingDrafts} 项待审核` : ''}</span>
         }
         actions={
-          <>
-            <a className="btn" href={`/api/sessions/${encodeURIComponent(session)}/completion/markdown`} target="_blank" rel="noreferrer">完成凭证</a>
-            <a className="btn" href={`/api/sessions/${encodeURIComponent(session)}/capsule`} target="_blank" rel="noreferrer" download={`capsule-${session}.json`}>导出胶囊</a>
-            <ActionButton size="sm" variant="ghost" label="刷新成果" disabled={loading} onClick={refresh}>刷新</ActionButton>
-          </>
+          <div className="work-toolbar-actions">
+            <IconActionButton
+              size="sm"
+              variant="ghost"
+              label="刷新成果"
+              disabled={loading}
+              icon={<Icon name="refresh" />}
+              onClick={refresh}
+            />
+            <div className="work-more-menu" data-workbench-menu-open={moreOpen || undefined}>
+              <DropdownMenu
+                aria-label="更多成果操作"
+                menuWidth={184}
+                placement="below"
+                alignment="end"
+                presentation={anchored ? 'popover' : 'bottom-sheet'}
+                isMenuOpen={moreOpen}
+                onOpenChange={setMoreOpen}
+                renderTrigger={(props) => (
+                  <IconActionButton
+                    {...props}
+                    size="sm"
+                    variant="ghost"
+                    label="更多操作"
+                    icon={<Icon name="more" />}
+                  />
+                )}
+                items={[
+                  { id: 'completion', label: '查看完成凭证', icon: <Icon name="note" />, onClick: openCompletionDoc },
+                  { id: 'capsule', label: '导出任务胶囊', icon: <Icon name="inbox" />, onClick: exportCapsule }
+                ]}
+              />
+            </div>
+          </div>
         }
       />
       {error && <p className="work-error" role="alert">加载失败：{error}。可刷新重试。</p>}
@@ -130,64 +184,85 @@ function SessionProducts({ session }: { session: string }) {
         : draft ? <DraftDetail key={draft.id} session={session} draft={draft} onChange={(updated) => { setDrafts((items) => items.map((item) => item.id === updated.id ? updated : item)); }} onRefresh={refresh} />
           : (
             <>
-              <h3>交付文件</h3>
-              {!products.length && !loading && !error && (
-                <div className="work-empty">
-                  <EmptyState
-                    borderless
-                    title="暂无交付文件"
-                    description="还没有交付文件。可以让 Pilot 调研一个问题，或把资料整理成报告、表格，完成后会出现在这里。"
+              {drafts.length > 0 && (
+                <div className="work-seg-group" role="tablist" aria-label="成果与草稿分类">
+                  <ActionButton
+                    role="tab"
+                    aria-selected={section === 'products'}
+                    size="xs"
+                    variant="subtle"
+                    className={`work-seg-btn${section === 'products' ? ' is-active' : ''}`}
+                    label={`交付文件 (${products.length})`}
+                    onClick={() => setSection('products')}
+                  />
+                  <ActionButton
+                    role="tab"
+                    aria-selected={section === 'drafts'}
+                    size="xs"
+                    variant="subtle"
+                    className={`work-seg-btn${section === 'drafts' ? ' is-active' : ''}`}
+                    label={`技能草稿 (${drafts.length})`}
+                    onClick={() => setSection('drafts')}
                   />
                 </div>
               )}
-              <ul className="work-list">
-                {products.map((item) => (
-                  <li key={item.id}>
-                    <ActionButton
-                      variant="ghost"
-                      className="work-list-btn"
-                      data-work-key={`product:${item.id}`}
-                      label={`${item.title} ${item.filename}`.trim()}
-                      onClick={() => setSelected({ kind: 'product', id: item.id })}
-                    >
-                      <strong><span>{item.title}</span><VerificationBadge status={item.verification?.status} /></strong>
-                      <span>{item.summary || item.filename}</span>
-                      <small>{item.filename} · {Math.max(1, Math.round(item.bytes / 1024))} KB · {dateText(item.createdAt)}</small>
-                    </ActionButton>
-                  </li>
-                ))}
-              </ul>
-              <h3>可复用的经验</h3>
-              <p className="work-hint">先核对步骤与依据，接受后才会加入当前项目的技能。</p>
-              <ul className="work-list">
-                {drafts.map((item) => (
-                  <li key={item.id}>
-                    <ActionButton
-                      variant="ghost"
-                      className="work-list-btn"
-                      data-work-key={`draft:${item.id}`}
-                      label={`${item.name} ${STATUS[item.status] || item.status}`.trim()}
-                      onClick={() => setSelected({ kind: 'draft', id: item.id })}
-                    >
-                      <strong>
-                        {item.name}
-                        <StatusPill size="sm" tone={item.status === 'APPROVED' ? 'ok' : item.status === 'CONFLICT' ? 'warn' : 'neutral'} className="work-state">
-                          {STATUS[item.status] || item.status}
-                        </StatusPill>
-                      </strong>
-                      <span>{item.description}</span>
-                    </ActionButton>
-                  </li>
-                ))}
-              </ul>
-              {!drafts.length && !loading && !error && (
-                <div className="work-empty">
-                  <EmptyState
-                    borderless
-                    title="暂无技能草稿"
-                    description="任务完成后，可以让 Pilot 将验证过的方法整理为技能草稿。"
-                  />
-                </div>
+
+              {(section === 'products' || drafts.length === 0) && (
+                <>
+                  {!products.length && !loading && !error && (
+                    <div className="work-empty">
+                      <EmptyState
+                        borderless
+                        title="暂无交付文件"
+                        description="还没有交付文件。可以让 Pilot 调研一个问题，或把资料整理成报告、表格，完成后会出现在这里。"
+                      />
+                    </div>
+                  )}
+                  <ul className="work-list">
+                    {products.map((item) => (
+                      <li key={item.id}>
+                        <ActionButton
+                          variant="ghost"
+                          className="work-list-btn"
+                          data-work-key={`product:${item.id}`}
+                          label={`${item.title} ${item.filename}`.trim()}
+                          onClick={() => setSelected({ kind: 'product', id: item.id })}
+                        >
+                          <strong><span>{item.title}</span><VerificationBadge status={item.verification?.status} /></strong>
+                          <span>{item.summary || item.filename}</span>
+                          <small>{item.filename} · {Math.max(1, Math.round(item.bytes / 1024))} KB · {dateText(item.createdAt)}</small>
+                        </ActionButton>
+                      </li>
+                    ))}
+                  </ul>
+                </>
+              )}
+
+              {drafts.length > 0 && section === 'drafts' && (
+                <>
+                  <p className="work-hint">先核对步骤与依据，接受后才会加入当前项目的技能。</p>
+                  <ul className="work-list">
+                    {drafts.map((item) => (
+                      <li key={item.id}>
+                        <ActionButton
+                          variant="ghost"
+                          className="work-list-btn"
+                          data-work-key={`draft:${item.id}`}
+                          label={`${item.name} ${STATUS[item.status] || item.status}`.trim()}
+                          onClick={() => setSelected({ kind: 'draft', id: item.id })}
+                        >
+                          <strong>
+                            {item.name}
+                            <StatusPill size="sm" tone={item.status === 'APPROVED' ? 'ok' : item.status === 'CONFLICT' ? 'warn' : 'neutral'} className="work-state">
+                              {STATUS[item.status] || item.status}
+                            </StatusPill>
+                          </strong>
+                          <span>{item.description}</span>
+                        </ActionButton>
+                      </li>
+                    ))}
+                  </ul>
+                </>
               )}
             </>
           )}
@@ -238,6 +313,41 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
     useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'files', workbenchFileId: null });
   };
 
+  const isHtmlProduct = Boolean(preview?.format === 'html' || /\.(html?|xhtml)$/i.test(product.filename));
+  const isSvgProduct = Boolean(preview?.format === 'svg' || /\.svg$/i.test(product.filename));
+  const isImageProduct = Boolean(preview?.format === 'image' || /\.(png|jpe?g|webp)$/i.test(product.filename));
+  const isMarkdownProduct = Boolean(preview?.format === 'markdown' || /\.(md|markdown|mdx)$/i.test(product.filename));
+  const canOpenPreviewCanvas = Boolean(product.sourcePath || ((isHtmlProduct || isSvgProduct || isMarkdownProduct) && preview?.text));
+
+  const openInPreviewCanvas = () => {
+    if (product.sourcePath) {
+      void useStore.getState().openPreview(product.sourcePath);
+      return;
+    }
+    if (!preview?.text) return;
+    useStore.setState((draftState) => {
+      draftState._previewRequest = (draftState._previewRequest || 0) + 1;
+      draftState._previewLoading = false;
+      draftState._previewLine = null;
+      draftState.ui.previewPath = product.filename;
+      draftState.ui.previewEdit = false;
+      draftState.ui.inspectorTab = 'preview';
+      draftState.ui.inspectorOpen = true;
+      draftState.ui.reviewExpanded = false;
+      draftState._previewData = {
+        path: product.filename,
+        size: product.bytes || preview.text.length,
+        binary: false,
+        truncated: Boolean(preview.truncated),
+        content: preview.text,
+        kind: 'text',
+        mimeType: isSvgProduct ? 'image/svg+xml' : isHtmlProduct ? 'text/html' : 'text/markdown',
+        structured: null,
+        sha256: product.sha256 || ''
+      };
+    });
+  };
+
   return (
     <article className="work-detail">
       <h2 tabIndex={-1}>{product.title}</h2>
@@ -245,8 +355,13 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
       <VerificationBlock verification={product.verification} />
       <div className="work-toolbar">
         <small>{product.filename} · {dateText(product.createdAt)}</small>
-        <ActionButton size="sm" variant="ghost" label="审阅工作区文件" onClick={openInWorkbench} />
-        <ActionButton size="sm" variant="secondary" label={downloading ? '正在下载…' : '下载文件'} disabled={downloading} onClick={download} />
+        <div className="work-toolbar-actions">
+          {canOpenPreviewCanvas && (
+            <ActionButton size="sm" variant="secondary" label="在预览画布打开" onClick={openInPreviewCanvas} />
+          )}
+          <ActionButton size="sm" variant="ghost" label="审阅工作区文件" onClick={openInWorkbench} />
+          <ActionButton size="sm" variant="secondary" label={downloading ? '正在下载…' : '下载文件'} disabled={downloading} onClick={download} />
+        </div>
       </div>
       {error && (
         <div role="alert" className="work-error">
@@ -259,22 +374,29 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
         <>
           <p className="work-hint">{preview.notice}{preview.truncated ? ' 预览已截断，完整内容请下载。' : ''}</p>
           <div className="work-preview">
-            {preview.format === 'markdown' ? <MarkdownBody text={preview.text} />
+            {isImageProduct ? (
+              <img
+                className="work-preview-image"
+                src={`/api/sessions/${encodeURIComponent(session)}/products/${encodeURIComponent(product.id)}/raw`}
+                alt={product.title || product.filename}
+                loading="lazy"
+              />
+            ) : preview.format === 'markdown' ? <MarkdownBody text={preview.text} />
               : preview.text ? (
-                (preview.format === 'html' || /\.(html?|xhtml|svg)$/i.test(product.filename))
+                (isHtmlProduct || isSvgProduct)
                   ? (
                     <SandboxFrame
                       source={preview.text}
                       title={product.title || product.filename}
                       fileName={product.filename}
                       mode="inline"
-                      centerSvg={/\.svg$/i.test(product.filename)}
+                      centerSvg={isSvgProduct}
                       onFullscreen={() => useStore.getState().setUi({
                         sandboxModal: {
                           source: preview.text,
                           title: product.title || product.filename,
                           fileName: product.filename,
-                          centerSvg: /\.svg$/i.test(product.filename)
+                          centerSvg: isSvgProduct
                         }
                       })}
                     />

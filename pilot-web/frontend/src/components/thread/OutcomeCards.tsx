@@ -14,6 +14,7 @@ import { stripView } from '../../lib/verification/strip.js';
 import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../../lib/assistant-blocks.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ActionButton, StatusPill } from '../ui/index.js';
+import { TurnArtifactList } from './InlineArtifactCard.js';
 import { ProcessChevron, ProcessKindIcon } from './ProcessDetails.js';
 
 const CHANGED_COLLAPSED_ROWS = 3;
@@ -367,6 +368,10 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
 }) {
   const rollbackRun = useStore((state) => state.rollbackRun);
   const running = useStore((state) => isLastResult && state.running);
+  const hasMatchingTurn = useStore((state) => (
+    row.runIds.length > 0
+    && state.thread.rows.some((r) => r.type === 'turn' && r.runIds.some((id) => row.runIds.includes(id)))
+  ));
   const validationShown = useStore((state) => {
     if (!isLastResult || state.running || !state.hasRun) return false;
     return stripView(state.validation, state.hasRun, state.running).visible;
@@ -515,6 +520,9 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
   ) : null;
 
   const checksCard = !row.continued && !hasFollowingResultChecks && resolvedChecks.length > 0 && <ChecksSummaryCard checks={resolvedChecks} />;
+  const orphanArtifacts = !hasMatchingTurn && !hasPrecedingReply && files.length > 0
+    ? <TurnArtifactList changedFiles={files} />
+    : null;
   if (hideStatus && !files.length && !checksCard && !nextSteps) return null;
   const filesCard = files.length > 0 && (
     <ChangedFilesCard
@@ -533,7 +541,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
       }}
     />
   );
-  if (hideStatus) return <>{filesCard}{checksCard}{nextSteps}</>;
+  if (hideStatus) return <>{orphanArtifacts}{filesCard}{checksCard}{nextSteps}</>;
   return (
     <>
       <article className={`turn-card is-${row.tone}${compact ? ' is-compact' : ''}${row.continued ? ' is-continued' : ''}`} data-row-key={row.key}>
@@ -597,6 +605,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
           </details>
         )}
       </article>
+      {orphanArtifacts}
       {filesCard}
       {checksCard}
       {nextSteps}

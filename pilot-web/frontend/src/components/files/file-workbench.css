@@ -318,3 +318,8 @@
   padding: var(--space-1) 2px;
   line-height: 1.5;
 }
+
+.fw-more-menu {
+  display: inline-flex;
+  align-items: center;
+}

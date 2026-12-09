@@ -69,7 +69,13 @@ export function SandboxFrame({
       handleRef.current = null;
       lastSourceRef.current = null;
     };
-  }, [title, mode, centerSvg]);
+  }, [mode, centerSvg]);
+
+  useEffect(() => {
+    if (handleRef.current) {
+      handleRef.current.iframe.title = title || '交互组件预览';
+    }
+  }, [title]);
 
   useEffect(() => {
     if (handleRef.current && lastSourceRef.current !== source) {

@@ -5,7 +5,7 @@ export const SANDBOX_IFRAME_ATTR = 'allow-scripts';
 export const SANDBOX_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none';";
 export const SANDBOX_MIN_HEIGHT = 120;
 export const SANDBOX_DEFAULT_HEIGHT = 180;
-export const SANDBOX_MAX_HEIGHT = 640;
+export const SANDBOX_MAX_HEIGHT = 1200;
 
 export type SandboxTheme = 'light' | 'dark';
 export type SandboxMode = 'inline' | 'fill';
@@ -121,7 +121,7 @@ export function clampSandboxHeight(
 
 export function resolveInlineMaxHeight(viewportHeight?: number): number {
   if (typeof viewportHeight === 'number' && Number.isFinite(viewportHeight) && viewportHeight > 0) {
-    return Math.max(240, Math.min(SANDBOX_MAX_HEIGHT, Math.round(viewportHeight * 0.72)));
+    return Math.max(320, Math.min(SANDBOX_MAX_HEIGHT, Math.round(viewportHeight * 0.82)));
   }
   return SANDBOX_MAX_HEIGHT;
 }
@@ -334,8 +334,9 @@ function flush(){
   }
 }
 function schedule(){
-  if(timer||raf)return;
-  timer=setTimeout(function(){timer=0;raf=requestAnimationFrame(flush);},60);
+  if(timer){clearTimeout(timer);timer=0;}
+  if(raf){cancelAnimationFrame(raf);raf=0;}
+  timer=setTimeout(function(){timer=0;raf=requestAnimationFrame(flush);},80);
 }
 function boot(){
   post({type:'ready'});
@@ -374,11 +375,11 @@ export function buildSandboxDocument(source: string, options: SandboxBuildOption
 
   const baseCss = `@layer pilot-base{`
     + `:root{color-scheme:${theme};${tokenCssLines(tokens)}}`
-    + `html{${mode === 'fill' ? 'height:100%;' : 'height:auto;'}}`
-    + `body{margin:0;padding:${mode === 'fill' ? '16px 18px' : '14px 16px'};${mode === 'fill' ? 'min-height:100%;' : 'height:auto;min-height:0;'}box-sizing:border-box;background:var(--pilot-bg);color:var(--pilot-ink);font:14px/1.55 var(--pilot-sans);-webkit-font-smoothing:antialiased;}`
+    + `html{${mode === 'fill' ? 'height:100%;' : 'height:auto;'}max-width:100%;}`
+    + `body{margin:0;padding:${mode === 'fill' ? '16px 18px' : '14px 16px'};${mode === 'fill' ? 'min-height:100%;' : 'height:auto;min-height:0;'}max-width:100%;box-sizing:border-box;background:var(--pilot-bg);color:var(--pilot-ink);font:14px/1.55 var(--pilot-sans);-webkit-font-smoothing:antialiased;}`
     + `*,*::before,*::after{box-sizing:border-box;}`
     + `button,input,select,textarea{font:inherit;color:inherit;}`
-    + (options.centerSvg ? `body{display:flex;align-items:center;justify-content:center;}body>svg{max-width:100%;height:auto;display:block;}` : '')
+    + (options.centerSvg ? `body{display:flex;align-items:center;justify-content:center;}body>svg{max-width:100%;max-height:100%;height:auto;display:block;}` : '')
     + `}`;
 
   const headInject = `<meta charset="utf-8">`
@@ -589,11 +590,20 @@ export function mountSandboxFrame(container: HTMLElement, options: SandboxMountO
     showError
   };
 
+  let initialized = false;
+  let currentSource = '';
   const applySource = (nextSource: string) => {
+    const normalized = String(nextSource || '');
+    if (initialized && normalized === currentSource) {
+      sendThemeToEntry(entry, readHostThemeSnapshot());
+      return;
+    }
+    initialized = true;
+    currentSource = normalized;
     errorBanner.hidden = true;
     heightGuard.reset();
     const snapshot = readHostThemeSnapshot();
-    iframe.srcdoc = buildSandboxDocument(nextSource, {
+    iframe.srcdoc = buildSandboxDocument(normalized, {
       widgetId,
       theme: snapshot.theme,
       tokens: snapshot.tokens,

@@ -78,7 +78,7 @@ async function run(page, name, url) {
   assert.equal(await page.locator('iframe').getAttribute('sandbox'), 'allow-scripts');
   assert.equal(await page.locator('iframe').getAttribute('referrerpolicy'), 'no-referrer');
   assert.equal(await page.evaluate(() => window.__escaped), undefined);
-  await page.getByRole('button', { name: '代码', exact: true }).click();
+  await page.getByRole('button', { name: '源码', exact: true }).click();
   assert.equal(await page.locator('#target pre').isVisible(), true);
   await page.evaluate(() => { window.mermaid = { initialize() {}, async render() { return { svg: '<svg><text>图表成功</text></svg>' }; } }; window.katex = { render(text, host) { host.textContent = '公式成功:' + text; } }; render('```mermaid\ngraph TD; A-->B\n```\n\n$$\nx^2\n$$'); });
   await page.getByText('图表成功', { exact: true }).waitFor();

@@ -1,81 +1,124 @@
-import { statusLetter } from './diff-format.js';
-import type { ChangeFile } from '../../types/core.js';
+import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { DropdownMenu } from '@astryxdesign/core/DropdownMenu';
 import { ApiError, api } from '../../api.js';
-import { useStore } from '../../store.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { detectCodeLanguage, tokenizeCodeLines } from '../../lib/code-highlight.js';
-import { sortChangeFiles, splitPath, statusKind } from '../../lib/changes.js';
+import { sandboxDownloadFileName } from '../../lib/content/content-format.js';
 import { errorInfo } from '../../lib/errors.js';
 import { shortcut } from '../../lib/interaction.js';
+import { samePath } from '../../lib/project/sessions.js';
 import { supportsAnchoredLayers } from '../../lib/theme.js';
+import { saveTextFile } from '../../lib/transcript.js';
+import { useStore } from '../../store.js';
+import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
-import { SandboxFrame } from '../SandboxFrame.jsx';
+import { SandboxFrame } from '../SandboxFrame.js';
 import { StructuredDocumentView } from '../files/StructuredDocumentView.jsx';
 import { ActionButton } from '../ui/ActionButton.js';
-import { EmptyState } from '../ui/EmptyState.js';
+import { EmptyState } from '../ui/EmptyState.jsx';
 import { IconActionButton } from '../ui/IconActionButton.js';
 import { StatusPill } from '../ui/StatusPill.js';
-import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
+import {
+  collectPreviewCandidates,
+  filterPreviewSwitcherItems,
+  formatCandidateLocation,
+  pickAutoPreviewTarget
+} from './preview-candidates.js';
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
+import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import './inspector.css';
 
-/* ---------- 通用文件预览与轻编辑面板 ---------- */
-
-const KIND_LABELS: Record<string, string> = {
-  image: '图片', pdf: 'PDF', audio: '音频', video: '视频',
-  docx: 'Word', xlsx: 'Excel', pptx: 'PPT', archive: '压缩包'
-};
-
 export function PreviewPanel() {
-  const sessionId = useStore((state) => state.sessionId);
-  const workspace = useStore((state) => state.workspace);
-  const path = useStore((state) => state.ui.previewPath);
-  const wantEdit = useStore((state) => Boolean(state.ui.previewEdit));
-  const data = useStore((state) => state._previewData);
-  const loading = useStore((state) => state._previewLoading);
-  const line = useStore((state) => state._previewLine);
-  const request = useStore((state) => state._previewRequest);
-  const report = useStore((state) => state.changeReport);
+  const inspectorOpen = useStore((s) => s.ui.inspectorOpen);
+  const inspectorTab = useStore((s) => s.ui.inspectorTab);
+  const activePath = useStore((s) => s.ui.previewPath);
+  const wantEdit = useStore((s) => Boolean(s.ui.previewEdit));
+  const data = useStore((s) => s._previewData);
+  const loading = useStore((s) => s._previewLoading);
+  const line = useStore((s) => s._previewLine);
+  const sessionId = useStore((s) => s.sessionId);
+  const workspace = useStore((s) => s.workspace);
+  const changedFiles = useStore((s) => s.changedFiles);
+  const turnRows = useStore((s) => s.thread.rows);
+  const fileIndex = useStore((s) => s.fileIndex);
+
+  const [dropdownOpen, setDropdownOpen] = useState(false);
+  const [pathQuery, setPathQuery] = useState('');
+  const [viewMode, setViewMode] = useState<'preview' | 'source'>('preview');
+  const [viewport, setViewport] = useState<'fluid' | 'mobile'>('fluid');
   const [wrap, setWrap] = useState(false);
-  const [opening, setOpening] = useState(false);
+  const [openingNative, setOpeningNative] = useState(false);
+  const [copied, setCopied] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState('');
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState('');
   const [conflict, setConflict] = useState(false);
-  const [htmlView, setHtmlView] = useState<'preview' | 'source'>('preview');
   const [moreOpen, setMoreOpen] = useState(false);
-  const anchored = supportsAnchoredLayers();
+  const [products, setProducts] = useState<import('../../types/generated/server.generated.js').WorkProductServiceProduct[]>([]);
 
-  const changed = useMemo(() => sortChangeFiles<ChangeFile>(Array.isArray(report?.files) ? report.files : []).slice(0, 12), [report]);
-  const activePath = data?.path || path;
+  const switcherRef = useRef<HTMLDivElement>(null);
+  const pathInputRef = useRef<HTMLInputElement>(null);
+  const sourceRef = useRef<HTMLPreElement>(null);
+  const editorRef = useRef<HTMLTextAreaElement>(null);
+  const copyTimerRef = useRef<number | null>(null);
+  const autoOpenedKeyRef = useRef<string>('');
+
+  const anchored = supportsAnchoredLayers();
   const kind = data?.kind || (data?.binary ? 'binary' : 'text');
+  const mimeLower = String(data?.mimeType || '').toLowerCase();
+  const isSvg = Boolean(activePath && (/\.svg$/i.test(activePath) || mimeLower === 'image/svg+xml'));
+  const isHtml = Boolean(activePath && (/\.html?$|\.xhtml$/i.test(activePath) || mimeLower === 'text/html'));
+  const isSandboxable = Boolean((isHtml || isSvg) && kind === 'text' && !data?.binary && data?.content);
   const isMarkdown = kind === 'text' && /\.(md|markdown|mdx)$/i.test(activePath || '');
   const isTabular = kind === 'text' && /\.(csv|tsv)$/i.test(activePath || '');
-  const isHtml = kind === 'text' && /\.(html?|xhtml)$/i.test(activePath || '');
-  const codeLang = useMemo(() => (kind === 'text' && !isMarkdown && !isTabular ? detectCodeLanguage(activePath || '') : null), [kind, isMarkdown, isTabular, activePath]);
+  const hasPreviewSourceSwitch = Boolean((isSandboxable || isMarkdown) && data?.content);
+  const codeLang = useMemo(
+    () => (kind === 'text' && !isMarkdown && !isTabular ? detectCodeLanguage(activePath || '') : null),
+    [kind, isMarkdown, isTabular, activePath]
+  );
   const content = data?.content || '';
   const canEdit = Boolean(data && kind === 'text' && !data.binary && !data.truncated && activePath && (sessionId || workspace));
+  const virtualFile = Boolean(data && data.sha256 === '');
   const dirty = editing && draft !== content;
   const lines = useMemo(() => (content ? content.split(/\r\n|\r|\n/) : []), [content]);
   const highlightLang = lines.length <= 2500 ? codeLang : null;
-  const tokenizedLines = useMemo(() => (highlightLang ? tokenizeCodeLines(lines, highlightLang) : null), [lines, highlightLang]);
-  const target = line && line <= lines.length ? line : null;
-  const source = useRef<HTMLPreElement>(null);
-  const highlighted = useRef<HTMLSpanElement>(null);
+  const highlightedLines = useMemo(
+    () => (highlightLang && lines.length > 0 ? tokenizeCodeLines(lines, highlightLang) : null),
+    [lines, highlightLang]
+  );
+  const target = line && line > 0 && line <= lines.length ? line : null;
 
-  // 切换文件或刷新预览时退出编辑态；带行号跳转的 HTML 默认先落源码定位。
+  // 拉取当前会话产品列表以支持智能候选与自动打开
   useEffect(() => {
+    if (!sessionId) {
+      setProducts([]);
+      return;
+    }
+    if (!inspectorOpen || inspectorTab !== 'preview') return;
+    const controller = new AbortController();
+    api.workProducts(sessionId, controller.signal)
+      .then((res) => {
+        setProducts(Array.isArray(res) ? res : []);
+      })
+      .catch(() => {
+        if (!controller.signal.aborted) setProducts([]);
+      });
+    return () => controller.abort();
+  }, [sessionId, inspectorOpen, inspectorTab]);
+
+  // 切换到新路径或内容重置状态
+  useEffect(() => {
+    setViewMode(line ? 'source' : 'preview');
+    setViewport('fluid');
     setEditing(false);
+    setDraft(content);
     setSaveError('');
     setConflict(false);
-    setHtmlView(line ? 'source' : 'preview');
-  }, [activePath, request, line]);
+    setCopied(false);
+  }, [activePath, line, content]);
 
-  // 支持从变更面板一键跳入编辑：文件加载完成后进入编辑并清除一次性标记。
   useEffect(() => {
     if (wantEdit && canEdit && !loading) {
       setDraft(content);
@@ -83,53 +126,140 @@ export function PreviewPanel() {
       setConflict(false);
       setEditing(true);
       useStore.getState().setUi({ previewEdit: false });
+      requestAnimationFrame(() => editorRef.current?.focus());
     }
   }, [wantEdit, canEdit, loading, content]);
 
+  useEffect(() => () => {
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+  }, []);
+
+  // 行号高亮自动滚入可视区
   useLayoutEffect(() => {
-    const row = highlighted.current;
-    const pane = source.current;
-    if (!row || !pane) return;
-    const rowOffset = row.getBoundingClientRect().top - pane.getBoundingClientRect().top;
-    pane.scrollTop += rowOffset - pane.clientHeight / 3;
-  }, [loading, request, target, wrap]);
+    if (!target || editing || (hasPreviewSourceSwitch && viewMode !== 'source')) return;
+    const pre = sourceRef.current;
+    if (!pre) return;
+    const row = pre.querySelector<HTMLElement>(`[data-line="${target}"]`);
+    if (row) row.scrollIntoView({ block: 'center', inline: 'nearest' });
+  }, [target, activePath, content, editing, hasPreviewSourceSwitch, viewMode]);
 
-  const rawUrl = activePath && (sessionId || workspace) ? previewRawUrl(sessionId, workspace, activePath, false) : '';
-  const downloadUrl = activePath && (sessionId || workspace) ? previewRawUrl(sessionId, workspace, activePath, true) : '';
+  const loadWorkspaceIndex = useCallback(() => {
+    const key = sessionId ? `s:${sessionId}` : workspace ? `w:${workspace}` : '';
+    if (!key) return;
+    const current = useStore.getState().fileIndex;
+    if (current.loading || (current.key === key && current.items.length > 0)) return;
+    useStore.setState((draft) => {
+      draft.fileIndex = { key, items: [], sessionId, loading: true };
+    });
+    const req = sessionId ? api.filesFlat(sessionId) : api.workspaceFiles(workspace);
+    req
+      .then((res) => {
+        const items = Array.isArray(res?.files) ? res.files : [];
+        useStore.setState((draft) => {
+          draft.fileIndex = { key, items, sessionId, loading: false };
+        });
+      })
+      .catch(() => {
+        useStore.setState((draft) => {
+          draft.fileIndex = { key, items: [], sessionId, loading: false };
+        });
+      });
+  }, [sessionId, workspace]);
 
-  const triggerDownload = () => {
-    if (!downloadUrl) return;
-    const anchor = document.createElement('a');
-    anchor.href = downloadUrl;
-    anchor.download = splitPath(activePath || '').name || 'download';
-    document.body.append(anchor);
-    anchor.click();
-    anchor.remove();
-  };
+  const candidates = useMemo(
+    () => collectPreviewCandidates({
+      products,
+      turnRows,
+      changedFiles,
+      workspaceFiles: fileIndex?.items
+    }),
+    [products, turnRows, changedFiles, fileIndex?.items]
+  );
 
-  const copy = async () => {
-    const textToCopy = editing ? draft : content;
-    if (!textToCopy) return;
-    try {
-      if (!await writeClipboard(textToCopy)) throw new Error('clipboard unavailable');
-      useStore.getState().showNotice('已复制文件内容');
-    } catch {
-      useStore.getState().showNotice('复制失败，请手动选择内容');
+  // 智能自动打开：无选中路径且未加载时，按 成果 -> 富交付 -> 首个改动文件 自动打开
+  useEffect(() => {
+    if (!inspectorOpen || inspectorTab !== 'preview') return;
+    if (activePath || data || loading) return;
+    if (!sessionId && !workspace) return;
+    const scopeKey = `${sessionId || ''}|${workspace || ''}`;
+    const autoTarget = pickAutoPreviewTarget(candidates);
+    if (!autoTarget) return;
+    const attemptKey = `${scopeKey}:${autoTarget}`;
+    if (autoOpenedKeyRef.current === attemptKey) return;
+    autoOpenedKeyRef.current = attemptKey;
+    void useStore.getState().openPreview(autoTarget);
+  }, [inspectorOpen, inspectorTab, activePath, data, loading, sessionId, workspace, candidates]);
+
+  // 会话切换时重置自动打开记忆
+  useEffect(() => {
+    autoOpenedKeyRef.current = '';
+  }, [sessionId, workspace]);
+
+  // 切换 Popover 打开/关闭及外部点击收起
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    loadWorkspaceIndex();
+    const timer = requestAnimationFrame(() => pathInputRef.current?.focus());
+    const onPointerDown = (event: MouseEvent) => {
+      const targetEl = event.target as Node | null;
+      if (switcherRef.current && targetEl && !switcherRef.current.contains(targetEl)) {
+        setDropdownOpen(false);
+      }
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        setDropdownOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      cancelAnimationFrame(timer);
+      document.removeEventListener('mousedown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [dropdownOpen, loadWorkspaceIndex]);
+
+  const openSwitcher = (focusInput = true) => {
+    setPathQuery('');
+    setDropdownOpen(true);
+    if (focusInput) {
+      requestAnimationFrame(() => pathInputRef.current?.focus());
     }
   };
 
-  const openNative = async (mode: 'open' | 'reveal') => {
-    if (!activePath || opening || (!sessionId && !workspace)) return;
-    setOpening(true);
-    try {
-      const result = await api.openFileNative(sessionId, workspace, activePath, mode);
-      if (!result) useStore.getState().showNotice('服务端未返回打开结果');
-      else useStore.getState().showNotice(result.ok ? result.message : [result.message, result.alternative].filter(Boolean).join(' '));
-    } catch (failure) {
-      useStore.getState().showNotice(errorInfo(failure).message || '调用系统应用失败');
-    } finally {
-      setOpening(false);
+  const openSelectedPath = (rawPath: string) => {
+    const clean = rawPath.trim();
+    if (!clean) return;
+    setDropdownOpen(false);
+    setPathQuery('');
+    void useStore.getState().openPreview(clean);
+  };
+
+  const filteredItems = useMemo(
+    () => filterPreviewSwitcherItems({
+      candidates,
+      workspaceFiles: fileIndex?.items,
+      query: pathQuery,
+      limit: 24
+    }),
+    [candidates, fileIndex?.items, pathQuery]
+  );
+
+  const rawUrl = activePath && data && !virtualFile ? previewRawUrl(sessionId, workspace, activePath) : '';
+
+  const copySource = async () => {
+    const text = editing ? draft : content;
+    if (!text) return;
+    const ok = await writeClipboard(text);
+    if (!ok) {
+      useStore.getState().showNotice('复制失败，请手动选中内容复制');
+      return;
     }
+    setCopied(true);
+    if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current);
+    copyTimerRef.current = window.setTimeout(() => setCopied(false), 1400);
   };
 
   const startEdit = () => {
@@ -138,6 +268,8 @@ export function PreviewPanel() {
     setSaveError('');
     setConflict(false);
     setEditing(true);
+    if (hasPreviewSourceSwitch) setViewMode('source');
+    requestAnimationFrame(() => editorRef.current?.focus());
   };
 
   const cancelEdit = () => {
@@ -154,49 +286,218 @@ export function PreviewPanel() {
     setConflict(false);
     try {
       const res = await api.saveFile(sessionId, workspace, activePath, draft, data?.sha256);
-      if (!res) throw new Error('服务端未返回保存结果');
-      useStore.setState((state) => {
-        if (state._previewData && state._previewData.path === activePath) {
-          state._previewData = { ...state._previewData, content: draft, size: res.size, sha256: res.sha256 };
-        }
+      useStore.setState((draftState) => {
+        if (!draftState._previewData) return;
+        draftState._previewData = {
+          ...draftState._previewData,
+          content: draft,
+          size: res?.size ?? draft.length,
+          sha256: res?.sha256 ?? draftState._previewData.sha256
+        };
       });
       setEditing(false);
       useStore.getState().showNotice(`已保存 ${activePath}`);
-      if (sessionId) void useStore.getState().loadChanges();
-    } catch (failure) {
-      const isConflict = failure instanceof ApiError && failure.status === 409;
-      setConflict(isConflict);
-      setSaveError(errorInfo(failure).message || '保存失败，请稍后重试');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setConflict(true);
+        setSaveError('文件在磁盘上已被外部修改，请先刷新后再合并改动。');
+      } else {
+        setSaveError(errorInfo(error).message || '保存失败');
+      }
     } finally {
       setSaving(false);
     }
   }, [canEdit, activePath, saving, sessionId, workspace, draft, data?.sha256]);
 
+  const openNative = async (mode: 'open' | 'reveal') => {
+    if (!activePath || openingNative || virtualFile) {
+      if (virtualFile) useStore.getState().showNotice('内联生成画布尚未写入工作区文件，请先下载或保存到工作区');
+      return;
+    }
+    setOpeningNative(true);
+    try {
+      const res = await api.openFileNative(sessionId, workspace, activePath, mode);
+      if (res && !res.ok) {
+        useStore.getState().showNotice(res.message || res.alternative || '当前环境无法直接打开本机应用');
+      }
+    } catch (error) {
+      useStore.getState().showNotice(errorInfo(error).message || '打开失败');
+    } finally {
+      setOpeningNative(false);
+    }
+  };
+
+  const triggerDownload = () => {
+    if (!activePath) return;
+    if (virtualFile || !rawUrl) {
+      const name = activePath.split(/[\\/]/).pop() || 'preview.html';
+      const fallbackMime = isSvg ? 'image/svg+xml;charset=utf-8' : 'text/html;charset=utf-8';
+      if (!saveTextFile(content, name, document, fallbackMime)) {
+        useStore.getState().showNotice('当前环境不支持直接下载，请点击复制源码');
+      }
+      return;
+    }
+    const href = previewRawUrl(sessionId, workspace, activePath, true);
+    const link = document.createElement('a');
+    link.href = href;
+    link.download = activePath.split(/[\\/]/).pop() || '';
+    link.style.display = 'none';
+    document.body.append(link);
+    link.click();
+    link.remove();
+  };
+
+  const openFullscreen = () => {
+    if (!isSandboxable || !content) return;
+    useStore.getState().setUi({
+      sandboxModal: {
+        source: content,
+        title: activePath || '交互预览',
+        fileName: activePath || 'preview.html',
+        centerSvg: isSvg
+      }
+    });
+  };
+
+  const overflowItems: DropdownMenuItemData[] = useMemo(() => {
+    const items: DropdownMenuItemData[] = [];
+    if (!virtualFile && activePath) {
+      items.push({
+        id: 'refresh',
+        label: '刷新文件',
+        icon: <Icon name="refresh" />,
+        onClick: () => { void useStore.getState().openPreview(activePath, line); }
+      });
+    }
+    if (isSandboxable && content) {
+      items.push({
+        id: 'fullscreen',
+        label: '全屏交互视图',
+        icon: <Icon name="image" />,
+        onClick: openFullscreen
+      });
+    }
+    if (canEdit && !virtualFile && hasPreviewSourceSwitch) {
+      items.push({
+        id: 'edit',
+        label: '编辑源码',
+        icon: <Icon name="edit" />,
+        onClick: startEdit
+      });
+    }
+    if (!virtualFile && activePath) {
+      items.push(
+        {
+          id: 'open-native',
+          label: '用本机应用打开',
+          icon: <Icon name="file" />,
+          isDisabled: openingNative,
+          onClick: () => { void openNative('open'); }
+        },
+        {
+          id: 'reveal-folder',
+          label: '在文件夹中显示',
+          icon: <Icon name="folderOpen" />,
+          isDisabled: openingNative,
+          onClick: () => { void openNative('reveal'); }
+        }
+      );
+    }
+    if (activePath) {
+      items.push({
+        id: 'download',
+        label: '下载文件',
+        icon: <Icon name="inbox" />,
+        onClick: triggerDownload
+      });
+    }
+    return items;
+  }, [activePath, line, isSandboxable, content, canEdit, virtualFile, hasPreviewSourceSwitch, openingNative]);
+
   function renderCodeLines(withSourceClass: boolean) {
     const preClass = `preview-body${wrap ? '' : ' is-nowrap'}${withSourceClass ? ' preview-source' : ''}`;
     return (
-      <pre ref={source} id="preview-body" className={preClass}>
-        {lines.map((text, index) => {
-          const number = index + 1;
-          const selected = number === target;
-          const tokens = tokenizedLines ? tokenizedLines[index] : null;
+      <pre ref={sourceRef} id="preview-body" className={preClass}>
+        {lines.map((lineText, index) => {
+          const lineNo = index + 1;
+          const selected = Boolean(target && lineNo === target);
+          const lineTokens = highlightedLines?.[index];
           return (
-            <span key={number} ref={selected ? highlighted : undefined} data-line={number}
-              aria-current={selected ? 'location' : undefined} className="preview-source-line">
-              {tokens
-                ? tokens.map((tok, i) => tok.kind === 'plain' ? tok.text : <span key={i} className={`tok-${tok.kind}`}>{tok.text}</span>)
-                : (text || '\u200b')}
-              {tokens && !text ? '\u200b' : null}
+            <span
+              key={lineNo}
+              data-line={lineNo}
+              aria-current={selected ? 'location' : undefined}
+              className="preview-source-line"
+            >
+              {lineTokens
+                ? lineTokens.map((tok, idx) => (tok.kind === 'plain' ? tok.text : <span key={idx} className={`tok-${tok.kind}`}>{tok.text}</span>))
+                : (lineText || '\u200b')}
             </span>
           );
         })}
-        {data?.truncated && '\n…（内容过长，已截断）'}
       </pre>
     );
   }
 
+  function renderEmptyState() {
+    const topCandidates = candidates.slice(0, 6);
+    return (
+      <div className="preview-empty-wrap">
+        <EmptyState
+          className="preview-empty-card"
+          icon={<Icon name="file" />}
+          title="尚未打开预览文件"
+          description="从本轮成果或近期工作区文件打开，支持交互 HTML/SVG 画布、Markdown、代码与 Office 文档。"
+          action={(
+            <ActionButton
+              size="sm"
+              variant="secondary"
+              label="选择文件…"
+              onClick={() => openSwitcher(true)}
+            />
+          )}
+        />
+        {topCandidates.length > 0 && (
+          <section className="recent-files-card" aria-label="近期与候选文件">
+            <div className="recent-files-head">
+              <span className="recent-files-heading">候选与近期文件</span>
+              <span className="recent-files-count tabular-nums">{candidates.length}</span>
+            </div>
+            <div className="recent-files-list">
+              {topCandidates.map((item) => (
+                <ActionButton
+                  key={item.path}
+                  size="sm"
+                  variant="subtle"
+                  className="recent-file-row"
+                  label={item.path}
+                  onClick={() => openSelectedPath(item.path)}
+                >
+                  <span className="recent-file-main">
+                    <span className="recent-file-name" title={item.path}>{item.name}</span>
+                    <span className="recent-file-meta">{item.subtitle}</span>
+                  </span>
+                  <StatusPill size="sm" className="recent-file-badge">{item.badge}</StatusPill>
+                </ActionButton>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+    );
+  }
+
   function renderContent() {
-    if (!data || loading) return null;
+    if (loading) {
+      return (
+        <div className="preview-loading-wrap" role="status">
+          <span className="preview-loading-text">正在读取文件…</span>
+        </div>
+      );
+    }
+    if (!data) {
+      return renderEmptyState();
+    }
     if (editing && canEdit) {
       return (
         <div className="preview-editor-wrap">
@@ -205,24 +506,18 @@ export function PreviewPanel() {
               <span>{saveError}</span>
               {conflict && (
                 <ActionButton
-                  size="sm"
+                  size="xs"
                   variant="ghost"
-                  label="重新加载最新"
-                  onClick={() => {
-                    setEditing(false);
-                    setConflict(false);
-                    setSaveError('');
-                    void useStore.getState().openPreview(activePath);
-                  }}
+                  label="重新读取"
+                  onClick={() => activePath && void useStore.getState().openPreview(activePath)}
                 />
               )}
             </div>
           )}
           <textarea
+            ref={editorRef}
             id="preview-editor"
             className={`preview-editor${wrap ? '' : ' is-nowrap'}`}
-            aria-label={`编辑 ${activePath}`}
-            spellCheck={false}
             disabled={saving}
             value={draft}
             onChange={(event) => setDraft(event.target.value)}
@@ -236,208 +531,317 @@ export function PreviewPanel() {
                 cancelEdit();
               }
             }}
+            aria-label={`编辑 ${activePath}`}
+            spellCheck={false}
           />
+        </div>
+      );
+    }
+    if (isSandboxable) {
+      if (viewMode === 'source') {
+        return renderCodeLines(Boolean(target) || true);
+      }
+      return (
+        <div className={`preview-stage${viewport === 'mobile' ? ' is-mobile-viewport' : ''}`}>
+          <div className="preview-stage-frame">
+            <SandboxFrame
+              source={content}
+              title={activePath || '交互画布'}
+              fileName={activePath || sandboxDownloadFileName(activePath)}
+              mode="fill"
+              showToolbar={false}
+              centerSvg={isSvg}
+            />
+          </div>
         </div>
       );
     }
     if (kind === 'image' && rawUrl) return <ImageFileViewer url={rawUrl} name={activePath} />;
     if (kind === 'pdf' && rawUrl) return <PdfPreview url={rawUrl} name={activePath} />;
     if ((kind === 'audio' || kind === 'video') && rawUrl) return <MediaFileViewer kind={kind} url={rawUrl} mimeType={data.mimeType} />;
-    if ((kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'archive') && data.structured) return <OfficePreview structured={data.structured} />;
+    if ((kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'archive') && data.structured) {
+      return <OfficePreview structured={data.structured} />;
+    }
     if (data.binary || kind === 'binary') {
       return (
-        <div className="upv-binary-card">
-          <EmptyState
-            borderless
-            title="通用二进制文件"
-            description={`该文件为通用二进制格式（${formatBytes(data.size, '0 B')}），可直接交给本机默认软件打开或下载查看。`}
-          />
-          <div className="upv-binary-actions">
-            <ActionButton size="sm" variant="secondary" label="系统默认应用打开" disabled={opening} onClick={() => void openNative('open')} />
-            <ActionButton size="sm" variant="ghost" label="在文件夹中显示" disabled={opening} onClick={() => void openNative('reveal')} />
-            {downloadUrl && <a className="btn" href={downloadUrl} download>下载文件</a>}
-          </div>
-        </div>
-      );
-    }
-    if (isHtml && content && htmlView === 'preview') {
-      const fileName = splitPath(activePath).name || 'preview.html';
-      return (
-        <SandboxFrame
-          source={content}
-          title={fileName}
-          fileName={fileName}
-          mode="fill"
-          showToolbar={false}
-          onShowSource={() => setHtmlView('source')}
+        <EmptyState
+          className="preview-empty-card"
+          icon={<Icon name="file" />}
+          title="二进制文件不支持直接文本预览"
+          description={activePath ? `${activePath} (${formatBytes(data.size, '0 B')})` : undefined}
+          action={rawUrl ? (
+            <ActionButton size="sm" variant="secondary" label="下载文件" onClick={triggerDownload} />
+          ) : undefined}
         />
       );
     }
+
     if (line && content) return renderCodeLines(true);
     const text = data.truncated ? `${content}\n\n…（内容过长，已截断）` : (content || '（空文件）');
-    if (isMarkdown) return <div className="bubble preview-markdown"><MarkdownBody text={text} /></div>;
+    if (isMarkdown) {
+      if (viewMode === 'source') return renderCodeLines(Boolean(target));
+      return (
+        <div id="preview-body" className="preview-body preview-markdown">
+          <MarkdownBody text={text} />
+        </div>
+      );
+    }
     if (isTabular) return <StructuredDocumentView text={content} filename={activePath} />;
     if (content) return renderCodeLines(false);
     return <pre id="preview-body" className={`preview-body${wrap ? '' : ' is-nowrap'}`}>{text}</pre>;
   }
 
+  const location = activePath ? formatCandidateLocation(activePath) : null;
+  const switcherLabel = location?.name || '选择文件…';
+  const switcherDir = location?.dir ? `${location.dir}/` : '';
+
+  const showSourceToolbar = Boolean(data && kind === 'text' && (!hasPreviewSourceSwitch || viewMode === 'source' || editing));
   const canRichPreview = Boolean(data && (!data.binary || kind !== 'binary'));
+
   return (
     <div id="panel-preview" className={`panel${canRichPreview ? ' has-content' : ''}`}>
-      <div className="panel-toolbar">
-        <input
-          id="preview-path"
-          className="preview-path"
-          value={path}
-          placeholder="文件路径"
-          aria-label="预览文件路径"
-          onChange={(event) => useStore.getState().setUi({ previewPath: event.target.value })}
-          onKeyDown={(event) => {
-            if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
-            if (event.key === 'Enter') {
-              event.preventDefault();
-              useStore.getState().openPreview(path);
-            }
-          }}
-        />
-        <ActionButton id="preview-refresh" size="xs" variant="secondary" label="打开" disabled={!path.trim()} onClick={() => useStore.getState().openPreview(path)} />
-        {canEdit && !editing && (
-          <ActionButton id="preview-edit" size="xs" variant="ghost" label="编辑" title="直接微调当前文本文件" onClick={startEdit} />
-        )}
-        {editing && (
-          <>
+      <div className="panel-toolbar preview-toolbar">
+        <div ref={switcherRef} className="preview-switcher-wrap">
+          <ActionButton
+            size="sm"
+            variant="subtle"
+            className={`preview-switcher-btn${dropdownOpen ? ' is-open' : ''}`}
+            aria-expanded={dropdownOpen}
+            aria-haspopup="dialog"
+            label={activePath ? `切换预览文件 (${activePath})` : '选择预览文件'}
+            title={activePath || '点击选择或输入工作区路径'}
+            onClick={() => setDropdownOpen((open) => !open)}
+          >
+            <Icon name="file" />
+            {switcherDir && <span className="preview-switcher-dir">{switcherDir}</span>}
+            <span className="preview-switcher-name">{switcherLabel}</span>
+            <Icon name="chevron" className="preview-switcher-caret" />
+          </ActionButton>
+          {dropdownOpen && (
+            <div className="preview-dropdown" role="dialog" aria-label="切换预览文件">
+              <div className="preview-dropdown-search">
+                <input
+                  ref={pathInputRef}
+                  id="preview-path"
+                  className="preview-dropdown-input"
+                  value={pathQuery}
+                  placeholder="输入文件路径按回车打开，或模糊筛选…"
+                  aria-label="预览文件路径"
+                  onChange={(event) => setPathQuery(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setDropdownOpen(false);
+                      return;
+                    }
+                    if (event.nativeEvent?.isComposing || event.keyCode === 229) return;
+                    if (event.key === 'Enter') {
+                      event.preventDefault();
+                      const trimmed = pathQuery.trim();
+                      if (trimmed) openSelectedPath(trimmed);
+                      else if (filteredItems[0]) openSelectedPath(filteredItems[0].path);
+                    }
+                  }}
+                />
+                <ActionButton
+                  id="preview-refresh"
+                  size="xs"
+                  variant="secondary"
+                  label="打开"
+                  disabled={!pathQuery.trim()}
+                  onClick={() => openSelectedPath(pathQuery)}
+                />
+              </div>
+              <div className="preview-dropdown-list">
+                {filteredItems.length > 0 ? filteredItems.map((item) => {
+                  const current = Boolean(activePath && samePath(activePath, item.path));
+                  return (
+                    <ActionButton
+                      key={item.path}
+                      size="sm"
+                      variant="subtle"
+                      className={`preview-dd-item${current ? ' is-current' : ''}`}
+                      label={item.path}
+                      onClick={() => openSelectedPath(item.path)}
+                    >
+                      <span className="preview-dd-item-main">
+                        <span className="preview-dd-item-name">{item.name}</span>
+                        <span className="preview-dd-item-meta">{item.subtitle}</span>
+                      </span>
+                      <StatusPill size="sm" className="preview-dd-item-badge">{item.badge}</StatusPill>
+                    </ActionButton>
+                  );
+                }) : (
+                  <div className="preview-dropdown-empty">未找到匹配的工作区文件，可直接输入完整相对路径并回车打开。</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div className="preview-toolbar-actions">
+          {hasPreviewSourceSwitch && !editing && (
+            <div className="preview-seg-group" role="tablist" aria-label="视图模式">
+              <ActionButton
+                role="tab"
+                aria-selected={viewMode === 'preview'}
+                size="xs"
+                variant="subtle"
+                className={`preview-seg-btn${viewMode === 'preview' ? ' is-active' : ''}`}
+                label="预览"
+                onClick={() => setViewMode('preview')}
+              />
+              <ActionButton
+                role="tab"
+                aria-selected={viewMode === 'source'}
+                size="xs"
+                variant="subtle"
+                className={`preview-seg-btn${viewMode === 'source' ? ' is-active' : ''}`}
+                label="源码"
+                onClick={() => setViewMode('source')}
+              />
+            </div>
+          )}
+
+          {canEdit && !editing && (!hasPreviewSourceSwitch || viewMode === 'source') && !virtualFile && (
             <ActionButton
-              id="preview-save"
+              id="preview-edit"
               size="xs"
-              variant="primary"
-              label={saving ? '保存中…' : '保存'}
-              title={`保存修改 (${shortcut('S')})`}
-              isLoading={saving}
-              disabled={saving || !dirty}
-              onClick={() => void saveEdit()}
+              variant="ghost"
+              label="编辑"
+              title="直接微调当前文本文件"
+              onClick={startEdit}
             />
-            <ActionButton size="xs" variant="ghost" label="取消" disabled={saving} onClick={cancelEdit} />
-          </>
-        )}
-        {isHtml && content && !editing && (
-          <>
-            <ActionButton
-              size="xs"
-              variant={htmlView === 'preview' ? 'secondary' : 'ghost'}
-              label={htmlView === 'preview' ? '查看源码' : '交互视图'}
-              title="切换安全沙箱交互预览与 HTML 源码"
-              onClick={() => setHtmlView((current) => (current === 'preview' ? 'source' : 'preview'))}
-            />
+          )}
+
+          {editing && (
+            <>
+              <ActionButton
+                size="xs"
+                variant="primary"
+                label={saving ? '保存中…' : '保存'}
+                disabled={saving || !dirty}
+                title={`保存 (${shortcut('S')})`}
+                onClick={() => { void saveEdit(); }}
+              />
+              <ActionButton
+                size="xs"
+                variant="ghost"
+                label="取消"
+                disabled={saving}
+                onClick={cancelEdit}
+              />
+            </>
+          )}
+
+          {showSourceToolbar && (
             <ActionButton
               size="xs"
               variant="ghost"
-              label="全屏"
-              title="在全屏弹层中预览当前 HTML"
-              onClick={() => {
-                const fileName = splitPath(activePath).name || 'preview.html';
-                useStore.getState().setUi({ sandboxModal: { source: content, title: fileName, fileName } });
-              }}
+              className={`preview-wrap${wrap ? ' is-on' : ''}`}
+              aria-pressed={wrap}
+              label="换行"
+              title={wrap ? '切换为横向滚动' : '切换为自动换行'}
+              onClick={() => setWrap((current) => !current)}
             />
-          </>
-        )}
-        {kind === 'text' && (!isHtml || htmlView === 'source' || editing) && (
-          <ActionButton
-            size="xs"
-            variant={wrap ? 'secondary' : 'ghost'}
-            className={`preview-wrap${wrap ? ' is-on' : ''}`}
-            label="换行"
-            title="长行是否自动换行"
-            aria-pressed={wrap}
-            onClick={() => setWrap((value) => !value)}
-          />
-        )}
-        {kind === 'text' && (
-          <ActionButton size="xs" variant="ghost" label="复制" disabled={!content && !draft} onClick={copy} />
-        )}
-        {activePath && !editing && (
-          <div className="preview-more-menu" data-workbench-menu-open={moreOpen || undefined}>
-            <DropdownMenu
-              placement="below"
-              alignment="end"
-              menuWidth={168}
-              presentation={anchored ? 'popover' : 'bottom-sheet'}
-              isMenuOpen={moreOpen}
-              onOpenChange={setMoreOpen}
-              renderTrigger={(props) => (
-                <IconActionButton
-                  {...props}
-                  size="xs"
-                  variant="ghost"
-                  label="更多预览操作"
-                  title="系统打开、定位或下载"
-                  disabled={opening}
-                  icon={(
-                    <svg viewBox="0 0 16 16" aria-hidden="true">
-                      <circle cx="3.5" cy="8" r="1.2" fill="currentColor" />
-                      <circle cx="8" cy="8" r="1.2" fill="currentColor" />
-                      <circle cx="12.5" cy="8" r="1.2" fill="currentColor" />
-                    </svg>
-                  )}
-                />
-              )}
-              items={[
-                { id: 'open-native', label: '用系统默认应用打开', isDisabled: opening, onClick: () => void openNative('open') },
-                { id: 'reveal-native', label: '在文件夹中显示', isDisabled: opening, onClick: () => void openNative('reveal') },
-                ...(downloadUrl ? [{ id: 'download-file', label: '下载原文件', onClick: triggerDownload }] : [])
-              ]}
-            />
-          </div>
-        )}
-      </div>
-      {data && (
-        <div className="preview-meta">
-          <span className="preview-meta-path" title={activePath}>{activePath}</span>
-          {kind === 'text' && <span className="preview-meta-item">{lines.length} 行</span>}
-          <span className="preview-meta-item">{formatBytes(data.size, '0 B')}</span>
-          {KIND_LABELS[kind] && <StatusPill size="sm" className="preview-meta-tag">{KIND_LABELS[kind]}</StatusPill>}
-          {codeLang && !isHtml && <StatusPill size="sm" mono className="preview-meta-tag">{codeLang.toUpperCase()}</StatusPill>}
-          {isHtml && <StatusPill size="sm" tone="info" className="preview-meta-tag">HTML 沙箱</StatusPill>}
-          {isMarkdown && <StatusPill size="sm" className="preview-meta-tag">Markdown</StatusPill>}
-          {editing && <StatusPill size="sm" tone={dirty ? 'warn' : 'info'} className="preview-meta-tag">{dirty ? '编辑中 · 未保存' : '编辑模式'}</StatusPill>}
-          {data.truncated && <StatusPill size="sm" tone="warn" className="preview-meta-tag">已截断</StatusPill>}
-          {line && kind === 'text' && !editing && (
-            <StatusPill size="sm" mono tone={target ? 'info' : 'warn'} className="preview-meta-tag">
-              {target ? `第 ${target} 行` : `第 ${line} 行不在预览范围内`}
-            </StatusPill>
           )}
-        </div>
-      )}
-      {loading && <p className="panel-empty">读取中…</p>}
-      {renderContent()}
-      {!loading && !data && (
-        <div className="preview-empty">
-          <EmptyState
-            borderless
-            title="选择文件预览"
-            description="支持直接预览代码、Markdown、图片、PDF、音视频、Word/Excel/PPT 与压缩包；选一个文件或输入路径即可查看。"
-          />
-          {changed.length > 0 && (
-            <ul className="preview-suggest">
-              {changed.map((file) => (
-                <li key={file.path}>
-                  <ActionButton
+
+          {data && kind === 'text' && (
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              label={copied ? '已复制' : '复制内容'}
+              disabled={!content && !draft}
+              icon={<Icon name={copied ? 'check' : 'copy'} />}
+              onClick={() => { void copySource(); }}
+            />
+          )}
+
+          {activePath && !editing && overflowItems.length > 0 && (
+            <div className="preview-more-menu" data-workbench-menu-open={moreOpen || undefined}>
+              <DropdownMenu
+                aria-label="更多预览操作"
+                menuWidth={184}
+                placement="below"
+                alignment="end"
+                presentation={anchored ? 'popover' : 'bottom-sheet'}
+                isMenuOpen={moreOpen}
+                onOpenChange={setMoreOpen}
+                renderTrigger={(props) => (
+                  <IconActionButton
+                    {...props}
+                    size="xs"
                     variant="ghost"
-                    size="sm"
-                    className="preview-suggest-btn"
-                    label={file.path}
-                    title={file.path}
-                    onClick={() => useStore.getState().openPreview(file.path)}
-                  >
-                    <span className={`change-status is-${statusKind(file.status)}`}>{statusLetter(file.status)}</span>
-                    <span className="preview-suggest-name">{splitPath(file.path).name}</span>
-                    <span className="preview-suggest-dir">{splitPath(file.path).dir}</span>
-                  </ActionButton>
-                </li>
-              ))}
-            </ul>
+                    label="更多操作"
+                    icon={<Icon name="more" />}
+                  />
+                )}
+                items={overflowItems}
+              />
+            </div>
+          )}
+        </div>
+      </div>
+
+      {data && activePath && (
+        <div className="preview-meta">
+          <div className="preview-meta-summary">
+            <span className="preview-meta-path" title={activePath}>{activePath}</span>
+            {kind === 'text' && (
+              <>
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
+                <span className="preview-meta-item">{lines.length} 行</span>
+              </>
+            )}
+            <span className="preview-meta-sep" aria-hidden="true">·</span>
+            <span className="preview-meta-item">{formatBytes(data.size, '0 B')}</span>
+            {data.truncated && (
+              <>
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
+                <span className="preview-meta-warn">已截断</span>
+              </>
+            )}
+            {editing && (
+              <>
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
+                <span className="preview-meta-item">{dirty ? '未保存' : '编辑中'}</span>
+              </>
+            )}
+            {line && kind === 'text' && !editing && (
+              <>
+                <span className="preview-meta-sep" aria-hidden="true">·</span>
+                <span className={target ? 'preview-meta-line' : 'preview-meta-warn'}>
+                  {target ? `第 ${target} 行` : `第 ${line} 行不在预览范围内`}
+                </span>
+              </>
+            )}
+          </div>
+          {isSandboxable && !editing && viewMode === 'preview' && (
+            <div className="preview-vp-group" role="group" aria-label="画布视口">
+              <ActionButton
+                size="xs"
+                variant="subtle"
+                className={`preview-vp-btn${viewport === 'fluid' ? ' is-active' : ''}`}
+                aria-pressed={viewport === 'fluid'}
+                label="自适应"
+                onClick={() => setViewport('fluid')}
+              />
+              <ActionButton
+                size="xs"
+                variant="subtle"
+                className={`preview-vp-btn${viewport === 'mobile' ? ' is-active' : ''}`}
+                aria-pressed={viewport === 'mobile'}
+                label="360px"
+                title="移动视口 (360px)"
+                onClick={() => setViewport('mobile')}
+              />
+            </div>
           )}
         </div>
       )}
+
+      {renderContent()}
     </div>
   );
 }

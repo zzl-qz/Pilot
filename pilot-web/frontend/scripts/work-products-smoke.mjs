@@ -41,7 +41,7 @@ async function run(page, name, url) {
     if (path.includes('/workbench/files')) {
       if (path.endsWith('/files')) return route.fulfill({json:officeFiles});
       if (path.endsWith('/preview/1')) return imageFailure
-        ? route.fulfill({status:503,json:{error:'预览生成失败'}})
+        ? route.fulfill({status:503,json:{message:'预览生成失败'}})
         : route.fulfill({contentType:'image/png',body:pixel});
       if (path.endsWith('/preview')) return route.fulfill({json:{fileId:'document',pages:1,notice:'当前文件的页面预览'}});
       if (path.endsWith('/text')) return route.fulfill({json:{text:'验收记录'}});
@@ -81,9 +81,12 @@ async function run(page, name, url) {
   await page.waitForFunction(()=>document.querySelector('.fw-preview-image')?.naturalWidth>0);
   await page.waitForResponse(response=>new URL(response.url()).pathname.endsWith('/workbench/files'));
   await fileWorkbench.getByRole('heading',{name:'部署记录.pdf',exact:true}).waitFor();
-  await fileWorkbench.getByRole('button',{name:'用本机应用打开'}).click();
+  await fileWorkbench.getByRole('button',{name:'更多操作',exact:true}).click();
+  await page.getByRole('menuitem',{name:'发布为成果'}).waitFor();
+  await page.keyboard.press('Escape');
+  await fileWorkbench.getByRole('button',{name:'系统打开',exact:true}).click();
   await fileWorkbench.getByRole('alert').filter({hasText:'请下载文件后打开'}).waitFor();
-  await fileWorkbench.getByRole('button',{name:'下载文件'}).click();
+  await fileWorkbench.getByRole('button',{name:'下载',exact:true}).click();
   await fileWorkbench.getByRole('alert').filter({hasText:'下载失败（503）'}).waitFor();
   await fileWorkbench.getByRole('button',{name:'回退',exact:true}).click();
   await page.getByRole('dialog',{name:'回退文件版本？'}).getByRole('button',{name:'取消',exact:true}).click();
@@ -122,6 +125,7 @@ async function run(page, name, url) {
   await page.evaluate(()=>store.getState().setTheme('dark'));
   await page.getByRole('button',{name:'返回成果列表',exact:true}).click();
   assert.equal(await page.evaluate(()=>document.activeElement?.dataset.workKey),'product:p1');
+  await page.getByRole('tab',{name:/技能草稿/}).click();
   await page.getByRole('button',{name:/research-report/}).click();
   if(capture)await page.screenshot({animations:'disabled',path:join(output,`${name}-draft-390.png`)});
   failure='技能文件已被其他操作修改'; await page.getByRole('button',{name:'接受技能',exact:true}).click();
@@ -141,11 +145,12 @@ async function run(page, name, url) {
   await page.getByRole('button',{name:'返回成果列表'}).click(); listFailure=true;
   await page.getByRole('button',{name:'刷新成果'}).click(); await page.getByRole('alert').filter({hasText:'成果暂时不可用'}).waitFor();
   listFailure=false; await page.getByRole('button',{name:'刷新成果'}).click();
+  await page.getByRole('tab',{name:/交付文件/}).click();
   previewFailure=true; await page.getByRole('button',{name:/技术选型调研报告/}).click(); await page.getByRole('alert').filter({hasText:'快照读取失败'}).waitFor();
   previewFailure=false; await page.getByRole('button',{name:'重试预览'}).click(); await page.getByRole('heading',{name:'调研结论',exact:true}).waitFor();
   await page.evaluate(()=>window.store.setState({sessionId:'s2'}));
   await page.getByText(/^还没有交付文件。/).waitFor(); assert.equal(await page.getByText('技术选型调研报告',{exact:true}).count(),0);
-  await page.route('**/api/access/login',route=>route.fulfill({status:401,json:{error:'访问令牌错误'}}));
+  await page.route('**/api/access/login',route=>route.fulfill({status:401,json:{message:'访问令牌错误'}}));
   await page.goto(new URL('/connect',url).href);
   await page.getByLabel('访问令牌').fill('wrong-token'); await page.getByRole('button',{name:'连接',exact:true}).click();
   await page.getByRole('alert').filter({hasText:'访问令牌错误'}).waitFor(); assert.equal(new URL(page.url()).search,'');

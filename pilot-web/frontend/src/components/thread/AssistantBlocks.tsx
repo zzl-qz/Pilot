@@ -7,8 +7,9 @@ import { appendQuote } from '../../lib/side-chat.js';
 import { formatTime } from '../../thread-utils.js';
 import { extractLegacyHaltChecks, groupBlocksForDisplay, resolveTurnBlocks, type TurnDisplaySegment } from '../../lib/assistant-blocks.js';
 import { ChecksSummaryCard } from './OutcomeCards.js';
+import { TurnArtifactList } from './InlineArtifactCard.js';
 import { useStore } from '../../store.js';
-import type { AssistantBlock, TurnRow } from '../../types/thread.js';
+import type { AssistantBlock, ToolRow, TurnRow } from '../../types/thread.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
@@ -151,7 +152,10 @@ const FinalReplySegment = memo(function FinalReplySegment({
   activeRunning,
   replyTime,
   hasPinnedPlan = false,
-  hasFollowingResultChecks = false
+  hasFollowingResultChecks = false,
+  showArtifacts = false,
+  turnTools,
+  turnRunIds
 }: {
   segment: Extract<TurnDisplaySegment, { kind: 'final' }>;
   isLast: boolean;
@@ -159,6 +163,9 @@ const FinalReplySegment = memo(function FinalReplySegment({
   replyTime: string;
   hasPinnedPlan?: boolean;
   hasFollowingResultChecks?: boolean;
+  showArtifacts?: boolean;
+  turnTools?: readonly ToolRow[];
+  turnRunIds?: readonly string[];
 }) {
   const sessionId = useStore((state) => (isLast ? state.sessionId : null));
   const isPlanMode = useStore((state) => isLast && state.ui.executionMode === 'plan');
@@ -217,6 +224,9 @@ const FinalReplySegment = memo(function FinalReplySegment({
       )}
       {!hasFollowingResultChecks && legacyChecks.length > 0 && (
         <ChecksSummaryCard checks={legacyChecks} />
+      )}
+      {showArtifacts && (
+        <TurnArtifactList tools={turnTools} runIds={turnRunIds} />
       )}
       {segment.text && (
         <footer className={`conversation-reply-foot${segment.live ? ' is-placeholder' : ''}`} aria-hidden={segment.live || undefined}>
@@ -332,6 +342,9 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
         replyTime={replyTime}
         hasPinnedPlan={hasPinnedPlan}
         hasFollowingResultChecks={hasFollowingResultChecks || segment.key !== lastFinalKey}
+        showArtifacts={segment.key === lastFinalKey}
+        turnTools={row.tools}
+        turnRunIds={row.runIds}
       />
     );
   };
@@ -347,6 +360,7 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
         </ErrorBoundary>
       )}
       {afterFinal.map(renderSegment)}
+      {!lastFinalKey && <TurnArtifactList tools={row.tools} runIds={row.runIds} />}
     </>
   );
 });
