@@ -225,4 +225,24 @@ class VerificationCheckTest {
             "node -e \"require('fs').readFileSync('docs/canvas.html','utf8')\" | tail -1 → exit 0",
             "docs/canvas.html"));
     }
+
+    @Test
+    void classifiesCheckSummaryRegardlessOfExitCodeOrStatus() {
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifySummary("mvn test → exit 0"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifySummary("mvn test → exit 1"));
+        assertEquals(VerificationCheck.Kind.BUILD, VerificationCheck.classifySummary("mvn compile → exit 1"));
+        assertEquals(VerificationCheck.Kind.STATIC_ANALYSIS,
+            VerificationCheck.classifySummary("mvn spotless:check → exit 1"));
+        assertEquals(VerificationCheck.Kind.FORMAT_CHECK,
+            VerificationCheck.classifySummary("git diff --check → exit 1"));
+        assertEquals(VerificationCheck.Kind.TEST, VerificationCheck.classifySummary("mvn test → TIMED_OUT（进程退出码 0）"));
+        assertEquals(VerificationCheck.Kind.BUILD,
+            VerificationCheck.classifySummary("mvn compile → CHANGE_TRACKING_INCOMPLETE"));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary("git status → exit 0"));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary("git diff → exit 0"));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary("grep -rn foo src/ → exit 1"));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary("ls -la → exit 0"));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary(null));
+        assertEquals(VerificationCheck.Kind.OTHER, VerificationCheck.classifySummary("   "));
+    }
 }

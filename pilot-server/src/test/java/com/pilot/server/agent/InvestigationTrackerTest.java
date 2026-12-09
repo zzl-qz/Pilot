@@ -193,4 +193,114 @@ class InvestigationTrackerTest {
         assertTrue(nudge.action().contains("收束结论"), nudge.action());
         assertFalse(nudge.action().contains("最小可执行改动"), nudge.action());
     }
+
+    @Test
+    void tracksReadOnlyShellCommandsWithCheckSummariesAndTriggersLowGainNudge() {
+        InvestigationTracker tracker = new InvestigationTracker();
+        // 真实 RunCommandTool 会为每条已结束命令写入 "<cmd> → exit N" 并在结果中附带每次不同的任务ID/PID
+        tracker.observe(new ToolCall("c1", ToolNames.RUN_COMMAND, Map.of("command", "git status")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND,
+                "隔离：macOS Seatbelt\n任务ID: cmd_1\n状态: COMPLETED\n命令: git status\nPID: 1001\n退出码: 0\n"
+                    + "日志: command_logs(taskId=\"cmd_1\", offset=0)\n输出:\n M src/App.java",
+                List.of(), List.of("git status → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        tracker.observe(new ToolCall("c2", ToolNames.RUN_COMMAND, Map.of("command", "git diff")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND,
+                "隔离：macOS Seatbelt\n任务ID: cmd_2\n状态: COMPLETED\n命令: git diff\nPID: 1002\n退出码: 0\n"
+                    + "日志: command_logs(taskId=\"cmd_2\", offset=0)\n输出:\ndiff --git a/src/App.java b/src/App.java",
+                List.of(), List.of("git diff → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        assertEquals(2, tracker.phaseObservations(), "带 exit 摘要的只读 shell 命令必须计入观察次数");
+        assertNull(tracker.nextNudge(false));
+
+        // 连续 4 次零增益：2 次重复同输出（但任务ID/PID不同）+ 2 次 grep 未命中失败
+        tracker.observe(new ToolCall("c3", ToolNames.RUN_COMMAND, Map.of("command", "git status")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND,
+                "隔离：macOS Seatbelt\n任务ID: cmd_3\n状态: COMPLETED\n命令: git status\nPID: 1003\n退出码: 0\n"
+                    + "日志: command_logs(taskId=\"cmd_3\", offset=0)\n输出:\n M src/App.java",
+                List.of(), List.of("git status → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        tracker.observe(new ToolCall("c4", ToolNames.RUN_COMMAND, Map.of("command", "git diff")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND,
+                "隔离：macOS Seatbelt\n任务ID: cmd_4\n状态: COMPLETED\n命令: git diff\nPID: 1004\n退出码: 0\n"
+                    + "日志: command_logs(taskId=\"cmd_4\", offset=0)\n输出:\ndiff --git a/src/App.java b/src/App.java",
+                List.of(), List.of("git diff → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        tracker.observe(new ToolCall("c5", ToolNames.RUN_COMMAND, Map.of("command", "grep -rn missing1 src/")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "ERROR: 命令未成功完成（FAILED）\n任务ID: cmd_5\n状态: FAILED\n退出码: 1",
+                List.of(), List.of("grep -rn missing1 src/ → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+        tracker.observe(new ToolCall("c6", ToolNames.RUN_COMMAND, Map.of("command", "grep -rn missing2 src/")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "ERROR: 命令未成功完成（FAILED）\n任务ID: cmd_6\n状态: FAILED\n退出码: 1",
+                List.of(), List.of("grep -rn missing2 src/ → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+
+        assertEquals(6, tracker.phaseObservations());
+        InvestigationTracker.Nudge nudge = tracker.nextNudge(false);
+        assertNotNull(nudge, "反复运行只读 shell 探查且连续零增益时必须触发低收益收敛提醒");
+        assertTrue(nudge.lowGain());
+        assertTrue(nudge.diagnostics().contains("仅命中已知位置 2 次"), nudge.diagnostics());
+        assertTrue(nudge.diagnostics().contains("查询失败 2 次"), nudge.diagnostics());
+    }
+
+    @Test
+    void prolongedReadOnlyShellCommandsWithoutEditsTriggerEditCheckpoint() {
+        InvestigationTracker tracker = new InvestigationTracker();
+        for (int i = 1; i <= InvestigationTracker.PROLONGED_NO_EDIT_AT; i++) {
+            String cmd = "grep -rn symbol" + i + " src/";
+            tracker.observe(new ToolCall("sh" + i, ToolNames.RUN_COMMAND, Map.of("command", cmd)),
+                new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "输出:\nsrc/File" + i + ".java:10: symbol" + i, List.of(),
+                    List.of(cmd + " → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        }
+
+        assertEquals(InvestigationTracker.PROLONGED_NO_EDIT_AT, tracker.phaseObservations());
+        assertNull(tracker.nextNudge(true), "只读调研任务不应催促改代码");
+
+        InvestigationTracker.Nudge nudge = tracker.nextNudge(false);
+        assertNotNull(nudge, "持续只读 shell 探查达上限且零编辑时必须发出收敛提醒");
+        assertFalse(nudge.lowGain());
+        assertTrue(nudge.summary().contains(InvestigationTracker.PROLONGED_NO_EDIT_AT + " 次只读查询"), nudge.summary());
+        assertFalse(nudge.summary().contains("跨 0 个文件"), nudge.summary());
+        assertTrue(nudge.action().contains("直接调用 apply_patch"), nudge.action());
+    }
+
+    @Test
+    void doesNotMisclassifyFormatArtifactOrWriteCommandsAsReadOnlyProbes() {
+        InvestigationTracker tracker = new InvestigationTracker();
+
+        // 格式检查与交付产物校验命令不得误算作只读 shell 探查
+        tracker.observe(new ToolCall("fmt", ToolNames.RUN_COMMAND, Map.of("command", "git diff --check")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "输出:\n", List.of(), List.of("git diff --check → exit 0"),
+                ToolExecutor.OutcomeStatus.SUCCESS));
+        tracker.observe(new ToolCall("xml", ToolNames.RUN_COMMAND, Map.of("command", "xmllint --noout docs/arch.svg")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "输出:\n", List.of(),
+                List.of("xmllint --noout docs/arch.svg → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        String htmlCheck = "node -e \"const fs=require('fs'); const html=fs.readFileSync('docs/canvas.html','utf8'); "
+            + "if(!html.includes('</html>')) process.exit(1);\"";
+        tracker.observe(new ToolCall("html", ToolNames.RUN_COMMAND, Map.of("command", htmlCheck)),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "输出:\n", List.of(), List.of(htmlCheck + " → exit 0"),
+                ToolExecutor.OutcomeStatus.SUCCESS));
+        tracker.observe(new ToolCall("bg", ToolNames.RUN_COMMAND, Map.of("command", "git status")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "任务ID: bg1\n状态: RUNNING", List.of(), List.of(),
+                ToolExecutor.OutcomeStatus.RUNNING));
+        tracker.observe(new ToolCall("tmpwrite", ToolNames.RUN_COMMAND, Map.of("command", "python3 gen.py")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "输出:\nok", List.of(".pilot-tmp/out.txt"),
+                List.of("python3 gen.py → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        assertEquals(0, tracker.phaseObservations(), "格式检查、产物校验、后台运行及写文件命令不应计入只读观察");
+
+        // 纯读产物的 cat 仍应计为只读探查
+        tracker.observe(new ToolCall("cat", ToolNames.RUN_COMMAND, Map.of("command", "cat docs/canvas.html")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND, "输出:\n<html></html>", List.of(),
+                List.of("cat docs/canvas.html → exit 0"), ToolExecutor.OutcomeStatus.SUCCESS));
+        assertEquals(1, tracker.phaseObservations());
+
+        // 首次测试失败重置窗口；随后重复同内容的测试失败（即使任务ID/PID不同）既不再重复重置也不误算只读探查
+        tracker.observe(new ToolCall("t1", ToolNames.RUN_COMMAND, Map.of("command", "mvn test")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND,
+                "ERROR: 命令未成功完成（FAILED）\n任务ID: cmd_t1\nPID: 2001\n输出:\nAssertionError at AppTest:15", List.of(),
+                List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+        assertEquals(0, tracker.phaseObservations(), "首次失败复现应重置观察窗口");
+
+        tracker.observe(new ToolCall("r1", ToolNames.READ_FILE, Map.of("path", "A.java")),
+            new ToolExecutor.Outcome(ToolNames.READ_FILE, "1 | a\n… 显示第 1 到第 10 行，文件共 10 行 …", null, null));
+        tracker.observe(new ToolCall("t2", ToolNames.RUN_COMMAND, Map.of("command", "mvn test")),
+            new ToolExecutor.Outcome(ToolNames.RUN_COMMAND,
+                "ERROR: 命令未成功完成（FAILED）\n任务ID: cmd_t2\nPID: 2002\n输出:\nAssertionError at AppTest:15", List.of(),
+                List.of("mvn test → exit 1"), ToolExecutor.OutcomeStatus.PERMANENT_FAILURE));
+        assertEquals(1, tracker.phaseObservations(), "相同失败复现（仅任务ID/PID不同）不应再次清空窗口，也不应被误判为只读命令");
+    }
 }

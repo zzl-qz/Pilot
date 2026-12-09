@@ -1068,7 +1068,8 @@ public final class AgentLoop {
         if (!ToolResults.isSkipped(outcome.result())) {
             completionGate.recordTarget(call);
             completionGate.countToolCall();
-            completionGate.recordOutcome(outcome.changedPaths(), outcome.checks());
+            completionGate.recordOutcome(outcome.changedPaths(), outcome.checks(),
+                ToolResults.isNestedSandboxFailure(outcome.result()));
         }
         changedFiles.addAll(outcome.changedPaths());
         planGate.observeChangedFiles(changedFiles.size());

@@ -148,14 +148,25 @@ final class CompletionGate {
 
     /** 追踪代码改动与验证的先后顺序：重构或修整代码后，此前旧版本的测试通过/失败记录都不能继续代表当前版本。 */
     void recordOutcome(Collection<String> changedPaths, List<String> outcomeChecks) {
+        recordOutcome(changedPaths, outcomeChecks, false);
+    }
+
+    /**
+     * 追踪代码改动与验证的先后顺序。
+     *
+     * @param nestedSandboxFailure 为 {@code true} 时表示本次失败由外层 OS 沙箱禁止嵌套子沙箱引起，
+     *                             属于环境受限而非代码失败：不污染 {@code failingCheckSinceLastCodeChange}，
+     *                             也绝不满足通过验证或清零 {@code codeDirtySincePassingCheck}。
+     */
+    void recordOutcome(Collection<String> changedPaths, List<String> outcomeChecks, boolean nestedSandboxFailure) {
         observedAnyOutcome = true;
         boolean codeChanged = changedPaths != null && touchesCode(changedPaths);
         if (codeChanged) {
             codeDirtySincePassingCheck = true;
             failingCheckSinceLastCodeChange = false;
         }
-        boolean passedNow = outcomeChecks != null && hasPassingCheck(outcomeChecks);
-        boolean failedNow = outcomeChecks != null && hasFailingCheck(outcomeChecks);
+        boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
+        boolean failedNow = !nestedSandboxFailure && outcomeChecks != null && hasFailingCheck(outcomeChecks);
         // 只要出现失败即令当前版本失效（即便同批混合通过与失败，也绝不静默吞掉失败）；
         // 同一工具结果无法证明检查发生在变更之后；仅在无失败且未同时改代码时清除 dirty 与失败标记。
         if (failedNow) {
@@ -445,7 +456,7 @@ final class CompletionGate {
         if (checks.isEmpty()) {
             return "（本轮没有跑过构建或测试）";
         }
-        if (codeDirtySincePassingCheck) {
+        if (codeDirtySincePassingCheck && hasPassingCheck(checks)) {
             return bullets(checks) + "\n（注意：上述验证早于最近一次代码修改，请对最新代码重跑验证）";
         }
         return bullets(checks);

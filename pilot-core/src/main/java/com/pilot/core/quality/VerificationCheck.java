@@ -504,6 +504,20 @@ public final class VerificationCheck {
         return classifyCommand(matcher.group(1)).qualifies();
     }
 
+    /** 从验证摘要（如 {@code cmd → exit 0} 或 {@code cmd → TIMED_OUT...}）提取命令部分并分类，不看退出码。 */
+    public static Kind classifySummary(String summary) {
+        if (summary == null || summary.isBlank()) {
+            return Kind.OTHER;
+        }
+        String trimmed = summary.strip();
+        Matcher matcher = SUMMARY.matcher(trimmed);
+        if (matcher.matches()) {
+            return classifyCommand(matcher.group(1));
+        }
+        int arrow = trimmed.lastIndexOf(" → ");
+        return classifyCommand(arrow > 0 ? trimmed.substring(0, arrow) : trimmed);
+    }
+
     /** Classifies the command portion of a check summary, without considering its exit code. */
     public static Kind classifyCommand(String command) {
         if (command == null || command.isBlank()) {

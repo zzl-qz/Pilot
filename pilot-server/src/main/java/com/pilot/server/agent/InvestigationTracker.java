@@ -56,6 +56,7 @@ final class InvestigationTracker {
     private static final Pattern READ_FOOTER = Pattern.compile("显示第\\s+(\\d+)\\s+到第\\s+(\\d+)\\s+行");
     private static final Pattern SEARCH_FILES_ONLY = Pattern.compile("^(.+?)\\s+\\(\\d+\\s*处匹配\\)$");
     private static final Pattern SEARCH_CONTENT_LINE = Pattern.compile("^(.+?)[:-]\\d+[:-]\\s.*$");
+    private static final Pattern TRUNCATED_COMMAND_OUTPUT = Pattern.compile("(?m)^输出（[^\\n]*）:\\n");
 
     enum ZeroKind {
         DEDUP, EMPTY_SEARCH, OVERLAP_READ, REDUNDANT_HIT, ERROR
@@ -120,8 +121,7 @@ final class InvestigationTracker {
             reset();
             return;
         }
-        boolean readOnlyCommand = ToolNames.RUN_COMMAND.equals(call.name()) && outcome.checks().isEmpty()
-            && outcome.status() != ToolExecutor.OutcomeStatus.RUNNING;
+        boolean readOnlyCommand = isReadOnlyCommand(call, outcome);
         if (!PURE_OBSERVATION_TOOLS.contains(call.name()) && !readOnlyCommand) {
             return;
         }
@@ -174,14 +174,21 @@ final class InvestigationTracker {
 
     private Nudge implementationEditCheckpoint(boolean lowGain, String breakdown, String hotspots) {
         String readList = formatReadFiles();
-        StringBuilder scope = new StringBuilder("跨 ").append(readFiles.size()).append(" 个文件");
-        if (!readList.isEmpty()) {
-            scope.append("，已读完 ").append(readList);
+        StringBuilder scope = new StringBuilder();
+        if (!readFiles.isEmpty()) {
+            scope.append("跨 ").append(readFiles.size()).append(" 个文件");
+            if (!readList.isEmpty()) {
+                scope.append("，已读完 ").append(readList);
+            }
         }
         if (!hotspots.isEmpty()) {
-            scope.append("；高频反复查看：").append(hotspots);
+            if (!scope.isEmpty()) {
+                scope.append("；");
+            }
+            scope.append("高频反复查看：").append(hotspots);
         }
-        String summary = "你已经连续做了 " + phaseObservations + " 次只读查询（" + scope + "），但还没有改过一行代码。";
+        String scopeClause = scope.isEmpty() ? "" : "（" + scope + "）";
+        String summary = "你已经连续做了 " + phaseObservations + " 次只读查询" + scopeClause + "，但还没有改过一行代码。";
         String action =
             "现在必须停止只读查询：下一步直接调用 apply_patch、edit_file 或 create_file 开始修改目标文件，改完后再通过跑单测验证边界和调用方（不要先猜完所有次要文件再动手）。";
         return new Nudge(summary, action, lowGain, breakdown);
@@ -200,10 +207,62 @@ final class InvestigationTracker {
     }
 
     private static boolean isTemporaryPath(String raw) {
+        if (VerificationCheck.scratchToken(raw) != null) {
+            return true;
+        }
         String path = normalizePath(raw);
         for (String part : path.split("/")) {
             String name = part.toLowerCase(Locale.ROOT);
             if (name.equals(".analysis") || name.equals(".pilot") || name.startsWith("tmp-") || name.endsWith(".tmp")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isReadOnlyCommand(ToolCall call, ToolExecutor.Outcome outcome) {
+        if (!ToolNames.RUN_COMMAND.equals(call.name()) || outcome.status() == ToolExecutor.OutcomeStatus.RUNNING
+            || !outcome.changedPaths().isEmpty()) {
+            return false;
+        }
+        if (hasVerificationOrArtifactCheck(outcome.checks())) {
+            return false;
+        }
+        if (outcome.checks().isEmpty()) {
+            String rawCommand = arg(call, "command");
+            VerificationCheck.Kind kind = VerificationCheck.classifyCommand(rawCommand);
+            if (kind.qualifies() || kind == VerificationCheck.Kind.FORMAT_CHECK
+                || isArtifactVerificationCommand(rawCommand)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private static boolean hasVerificationOrArtifactCheck(List<String> checks) {
+        for (String check : checks) {
+            VerificationCheck.Kind kind = VerificationCheck.classifySummary(check);
+            if (kind.qualifies() || kind == VerificationCheck.Kind.FORMAT_CHECK
+                || isArtifactVerificationSummary(check)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isArtifactVerificationSummary(String check) {
+        for (String ref : VerificationCheck.extractReferencedPaths(check)) {
+            if (VerificationCheck.isPassingArtifactCheck(check, ref)
+                || VerificationCheck.isFailingArtifactCheck(check, ref)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isArtifactVerificationCommand(String command) {
+        for (String ref : VerificationCheck.extractReferencedPaths(command)) {
+            if (VerificationCheck.isPassingArtifactCheck(command, 0, ref)) {
                 return true;
             }
         }
@@ -219,16 +278,15 @@ final class InvestigationTracker {
             if (VerificationCheck.passingKind(check).qualifies()) {
                 return true;
             }
-            String command = stripExitCode(check);
-            if (VerificationCheck.classifyCommand(command.toLowerCase()).qualifies()) {
+            if (VerificationCheck.classifySummary(check).qualifies()) {
                 anyVerification = true;
             }
         }
         if (!anyVerification) {
             return false;
         }
-        String signature =
-            Sha256.hex(String.join("\n", outcome.checks()) + "\n" + Objects.toString(outcome.result(), ""));
+        String normalizedResult = normalizeCommandOutput(Objects.toString(outcome.result(), "").strip());
+        String signature = Sha256.hex(String.join("\n", outcome.checks()) + "\n" + normalizedResult);
         return verificationHashes.add(signature);
     }
 
@@ -275,8 +333,48 @@ final class InvestigationTracker {
     }
 
     private Entry classifyReadOnlyCommand(String result) {
-        return commandOutputHashes.add(Sha256.hex(result)) ? new Entry(true, null)
+        return commandOutputHashes.add(Sha256.hex(normalizeCommandOutput(result))) ? new Entry(true, null)
             : new Entry(false, ZeroKind.REDUNDANT_HIT);
+    }
+
+    /** 剥离 RunCommandTool 每次运行都会变化的任务ID、PID、耗时与日志指针，只保留稳定正文或头字段用于重复判定。 */
+    private static String normalizeCommandOutput(String result) {
+        if (result.isEmpty()) {
+            return "";
+        }
+        int outputMarker = result.indexOf("\n输出:\n");
+        if (outputMarker >= 0) {
+            String body = result.substring(outputMarker + "\n输出:\n".length()).strip();
+            if (!body.isEmpty()) {
+                return body;
+            }
+        } else if (result.startsWith("输出:\n")) {
+            String body = result.substring("输出:\n".length()).strip();
+            if (!body.isEmpty()) {
+                return body;
+            }
+        } else {
+            Matcher truncatedHeader = TRUNCATED_COMMAND_OUTPUT.matcher(result);
+            if (truncatedHeader.find()) {
+                String body = result.substring(truncatedHeader.end()).strip();
+                if (!body.isEmpty()) {
+                    return body;
+                }
+            }
+        }
+        StringBuilder stable = new StringBuilder();
+        for (String line : result.lines().toList()) {
+            String trimmed = line.strip();
+            if (trimmed.startsWith("任务ID:") || trimmed.startsWith("PID:") || trimmed.startsWith("耗时:")
+                || trimmed.startsWith("日志: command_logs(")) {
+                continue;
+            }
+            if (!stable.isEmpty()) {
+                stable.append('\n');
+            }
+            stable.append(trimmed);
+        }
+        return stable.toString();
     }
 
     private Entry classifyRead(ToolCall call, String result) {
@@ -441,11 +539,5 @@ final class InvestigationTracker {
             normalized = normalized.substring(2);
         }
         return normalized;
-    }
-
-    private static String stripExitCode(String check) {
-        String value = Objects.toString(check, "");
-        int arrow = value.lastIndexOf(" → exit ");
-        return (arrow < 0 ? value : value.substring(0, arrow)).strip();
     }
 }

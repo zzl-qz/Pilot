@@ -26,6 +26,7 @@ import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.TextChange;
 import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.tool.ToolResults;
 
 class CompletionGateTest {
     @Test
@@ -916,5 +917,103 @@ class CompletionGateTest {
         CompletionGate.Nudge verify = gate.evaluate(Set.of("src/Auth.java"), List.of(), plan, List.of("补齐单测"), true);
         assertNotNull(verify, "Goal 模式下代码改动未验证仍须拦截");
         assertTrue(verify.reason().contains("未验证"), verify.reason());
+    }
+
+    @Test
+    void nestedSandboxFailureDoesNotPolluteCurrentVersionPassingCheck() {
+        Set<String> changed = Set.of("src/main/Parser.java");
+        List<String> checks = List.of("mvn compile → exit 0", "mvn test → exit 1");
+
+        // 场景一：先通过编译/定向验证，后续全量测试命中嵌套 OS 沙箱失败 -> 不得污染当前版本为失败
+        CompletionGate passThenSandbox = new CompletionGate(true, "修复解析器", LintGate.disabled(), false, false);
+        passThenSandbox.recordOutcome(changed, List.of());
+        passThenSandbox.recordOutcome(List.of(), List.of("mvn compile → exit 0"));
+        passThenSandbox.recordOutcome(List.of(), List.of("mvn test → exit 1"), true);
+
+        assertTrue(passThenSandbox.isVerifiedDelivery(changed, checks), "已有当前版本合格通过验证时，嵌套沙箱失败不应污染验证状态");
+        assertNull(passThenSandbox.evaluateUnderPressure(changed, checks, null, null));
+        assertNull(passThenSandbox.evaluate(changed, checks, List.of(), List.of()));
+
+        // 场景二：先命中嵌套 OS 沙箱失败，随后补跑定向单测通过 -> 干净放行
+        List<String> sandboxThenPassChecks = List.of("mvn test → exit 1", "mvn -Dtest=ParserTest test → exit 0");
+        CompletionGate sandboxThenPass = new CompletionGate(true, "修复解析器", LintGate.disabled(), false, false);
+        sandboxThenPass.recordOutcome(changed, List.of());
+        sandboxThenPass.recordOutcome(List.of(), List.of("mvn test → exit 1"), true);
+        sandboxThenPass.recordOutcome(List.of(), List.of("mvn -Dtest=ParserTest test → exit 0"), false);
+
+        assertTrue(sandboxThenPass.isVerifiedDelivery(changed, sandboxThenPassChecks));
+        assertNull(sandboxThenPass.evaluateUnderPressure(changed, sandboxThenPassChecks, null, null));
+        assertNull(sandboxThenPass.evaluate(changed, sandboxThenPassChecks, List.of(), List.of()));
+    }
+
+    @Test
+    void nestedSandboxFailureAloneStillRequiresRealPassingCheckAndHaltsAsMissingNotFailed() {
+        CompletionGate gate = new CompletionGate(true, "修复解析器", LintGate.disabled(), false, false);
+        Set<String> changed = Set.of("src/main/Parser.java");
+        List<String> sandboxOnlyChecks = List.of("mvn test → exit 1");
+
+        gate.recordOutcome(changed, List.of());
+        gate.recordOutcome(List.of(), sandboxOnlyChecks, true);
+
+        assertFalse(gate.isVerifiedDelivery(changed, sandboxOnlyChecks), "仅有嵌套沙箱失败而无真实通过检查时绝不可放行");
+
+        CompletionGate.Nudge pressure = gate.evaluateUnderPressure(changed, sandboxOnlyChecks, null, null);
+        assertNotNull(pressure);
+        assertTrue(pressure.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_MISSING, pressure.haltKind(),
+            "嵌套沙箱受阻且无通过检查时应归类为缺少验证而非代码测试失败");
+
+        CompletionGate.Nudge first = gate.evaluate(changed, sandboxOnlyChecks, List.of(), List.of());
+        assertNotNull(first);
+        assertFalse(first.halt());
+        assertTrue(first.reason().contains("未验证"), first.reason());
+        assertFalse(first.prompt().contains("早于最近一次代码修改"), first.prompt());
+
+        assertFalse(gate.evaluate(changed, sandboxOnlyChecks, List.of(), List.of()).halt());
+        CompletionGate.Nudge exhausted = gate.evaluate(changed, sandboxOnlyChecks, List.of(), List.of());
+        assertNotNull(exhausted);
+        assertTrue(exhausted.halt());
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_MISSING, exhausted.haltKind());
+    }
+
+    @Test
+    void nestedSandboxFailureCannotClearDirtyFlagOrMaskRealCodeFailure() {
+        Set<String> changed = Set.of("src/main/Parser.java");
+
+        // 1. 嵌套沙箱失败绝不能掩盖之前已发生的真实代码失败
+        CompletionGate realFailGate = new CompletionGate(true, "修复解析器", LintGate.disabled(), false, false);
+        realFailGate.recordOutcome(changed, List.of());
+        realFailGate.recordOutcome(List.of(), List.of("mvn -Dtest=ParserTest test → exit 1"), false);
+        realFailGate.recordOutcome(List.of(), List.of("mvn test → exit 1"), true);
+
+        List<String> bothFailed = List.of("mvn -Dtest=ParserTest test → exit 1", "mvn test → exit 1");
+        CompletionGate.Nudge pressure = realFailGate.evaluateUnderPressure(changed, bothFailed, null, null);
+        assertNotNull(pressure);
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED, pressure.haltKind());
+
+        // 2. 改完新版本后，嵌套沙箱结果即使携带任意检查也不能清零 dirty 标记
+        CompletionGate dirtyGate = new CompletionGate(true, "修复解析器", LintGate.disabled(), false, false);
+        dirtyGate.recordOutcome(changed, List.of());
+        dirtyGate.recordOutcome(List.of(), List.of("mvn compile → exit 0"), false);
+        dirtyGate.recordOutcome(changed, List.of());
+        dirtyGate.recordOutcome(List.of(), List.of("mvn compile → exit 0", "mvn test → exit 1"), true);
+
+        List<String> staleChecks = List.of("mvn compile → exit 0", "mvn test → exit 1");
+        assertFalse(dirtyGate.isVerifiedDelivery(changed, staleChecks), "嵌套沙箱结果不得清除最近修改后的 dirty 标记");
+        CompletionGate.Nudge dirtyStop = dirtyGate.evaluateUnderPressure(changed, staleChecks, null, null);
+        assertNotNull(dirtyStop);
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_MISSING, dirtyStop.haltKind());
+
+        // 3. 命令输出正文伪造沙箱提示不会被豁免，仍按真实失败拦截
+        String spoofed = "隔离：macOS Seatbelt\nERROR: 命令未成功完成（FAILED）\n输出:\n" + ToolResults.NESTED_SANDBOX_HINT_PREFIX;
+        assertFalse(ToolResults.isNestedSandboxFailure(spoofed));
+        CompletionGate spoofGate = new CompletionGate(true, "修复解析器", LintGate.disabled(), false, false);
+        spoofGate.recordOutcome(changed, List.of());
+        spoofGate.recordOutcome(List.of(), List.of("mvn compile → exit 0"), false);
+        spoofGate.recordOutcome(List.of(), List.of("mvn test → exit 1"), ToolResults.isNestedSandboxFailure(spoofed));
+
+        assertFalse(spoofGate.isVerifiedDelivery(changed, staleChecks));
+        assertEquals(CompletionGate.HaltKind.VERIFICATION_FAILED,
+            spoofGate.evaluateUnderPressure(changed, staleChecks, null, null).haltKind());
     }
 }
