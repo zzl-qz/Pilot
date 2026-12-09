@@ -48,6 +48,7 @@ import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.run.EvidenceStatus;
 import com.pilot.server.run.ExecutionMode;
 import com.pilot.server.run.ExecutionPhase;
+import com.pilot.server.run.GoalMode;
 import com.pilot.server.run.ReviewDecision;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.TaskControlStatus;
@@ -85,6 +86,8 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private final BooleanSupplier cancelled;
     private final InvestigationTracker investigation = new InvestigationTracker();
     private boolean readOnlySession;
+    private boolean explicitGoal;
+    private String explicitGoalText = "";
     private final int requestBudget;
     private final int directMaxRequests;
     private final long directMaxInputTokens;
@@ -183,6 +186,17 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         return this;
     }
 
+    /** 用户通过 {@code /goal} 显式开启持续目标模式：首轮即进入 GOAL 并启用独立完成核验门禁。 */
+    GoalExecutionPolicy withExplicitGoal(boolean active, String goalText) {
+        this.explicitGoal = active;
+        this.explicitGoalText = active && goalText != null ? goalText.strip() : "";
+        return this;
+    }
+
+    GoalExecutionPolicy withExplicitGoal(GoalMode mode) {
+        return mode == null ? withExplicitGoal(false, "") : withExplicitGoal(mode.active(), mode.prompt());
+    }
+
     private TaskControlService.TaskContract task() {
         return tasks.load(session);
     }
@@ -190,15 +204,36 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private TaskControlService.Execution initial() {
         TaskControlService.TaskContract current = task();
         boolean automated = current != null && current.automation() != null;
-        List<TaskControlService.Criterion> criteria = automated ? java.util.stream.Stream
-            .concat(java.util.stream.Stream.of(current.originalGoal()),
-                java.util.stream.Stream.concat(current.acceptance().stream().map(TaskControlService.Acceptance::text),
-                    current.constraints().stream()))
-            .map(c -> new TaskControlService.Criterion(c, "引用真实工具结果与当前版本验证证据", true)).toList() : List.of();
-        return new TaskControlService.Execution((automated ? ExecutionMode.GOAL : ExecutionMode.DIRECT).name(),
-            automated ? "无人值守目标须独立核验" : "普通任务直接执行；需要跨轮追踪时由执行模型升级 Goal", criteria, List.of(), 0, 0, List.of(),
-            ExecutionPhase.EXECUTING.name(), "", 0, "", 0, 0L, POLICY_VERSION, TaskControlService.Usage.empty(),
-            List.of(), "", "", 0);
+        boolean goalMode = automated || explicitGoal;
+        List<TaskControlService.Criterion> criteria = automated
+            ? java.util.stream.Stream
+                .concat(java.util.stream.Stream.of(current.originalGoal()),
+                    java.util.stream.Stream.concat(
+                        current.acceptance().stream().map(TaskControlService.Acceptance::text),
+                        current.constraints().stream()))
+                .map(c -> new TaskControlService.Criterion(c, "引用真实工具结果与当前版本验证证据", true)).toList()
+            : explicitGoal ? explicitGoalCriteria(current) : List.of();
+        String reason =
+            automated ? "无人值守目标须独立核验" : explicitGoal ? "用户通过 /goal 显式开启持续目标模式" : "普通任务直接执行；需要跨轮追踪时由执行模型升级 Goal";
+        return new TaskControlService.Execution((goalMode ? ExecutionMode.GOAL : ExecutionMode.DIRECT).name(), reason,
+            criteria, List.of(), 0, 0, List.of(), ExecutionPhase.EXECUTING.name(), "", 0, "", 0, 0L, POLICY_VERSION,
+            TaskControlService.Usage.empty(), List.of(), "", "", 0);
+    }
+
+    private List<TaskControlService.Criterion> explicitGoalCriteria(TaskControlService.TaskContract current) {
+        String target = !explicitGoalText.isBlank() ? explicitGoalText
+            : current != null && !current.originalGoal().isBlank() ? current.originalGoal().strip() : "完成本轮显式目标";
+        List<TaskControlService.Criterion> result = new ArrayList<>();
+        result.add(new TaskControlService.Criterion(target, "用与该目标直接相关的工具输出、当前版本验证或实查证据核验", true));
+        if (current != null) {
+            for (TaskControlService.Acceptance item : current.acceptance()) {
+                String text = item.text().strip();
+                if (!text.isBlank() && !text.equals(target)) {
+                    result.add(new TaskControlService.Criterion(text, "用用户验收条件要求的实际结果核验", true));
+                }
+            }
+        }
+        return List.copyOf(result);
     }
 
     private TaskControlService.Execution state() {
@@ -287,12 +322,15 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             }
             return;
         }
-        if (task.automation() != null && !ExecutionMode.GOAL.is(old.mode())) {
+        if ((task.automation() != null || explicitGoal) && !ExecutionMode.GOAL.is(old.mode())) {
             var fresh = initial();
-            tasks.execution(session, task,
+            TaskControlService.Execution upgraded =
                 old.withMode(ExecutionMode.GOAL.name(), fresh.reason(), fresh.criteria(), List.of())
                     .withPhase(ExecutionPhase.EXECUTING.name(), "").withReview(0, "", "", "")
-                    .withTracking(POLICY_VERSION, old.changedPaths()));
+                    .withTracking(POLICY_VERSION, old.changedPaths());
+            if (tasks.execution(session, task, upgraded)) {
+                updates.accept(state());
+            }
         }
     }
 

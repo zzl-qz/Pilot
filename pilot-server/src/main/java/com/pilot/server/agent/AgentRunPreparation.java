@@ -101,6 +101,8 @@ import com.pilot.server.multi.SubagentService;
 import com.pilot.server.multi.WaitAgentsTool;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.BrowserMode;
+import com.pilot.server.run.GoalMode;
+import com.pilot.server.run.PlanSlashMode;
 import com.pilot.server.run.ReviewMode;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.TaskControlService;
@@ -296,9 +298,14 @@ public final class AgentRunPreparation {
         PathValidator workspaceValidator = new PathValidator(resolvedWorkspace, extraRoots);
         String rawInput = input.unattended() ? input.automationGoal() : input.input();
         ReviewMode review = ReviewMode.parse(rawInput);
+        PlanSlashMode planSlash = PlanSlashMode.parse(rawInput);
         BrowserMode browserMode = BrowserMode.parse(rawInput);
-        boolean planMode = requestedPlanMode && !review.active();
+        String goalSource = rawInput != null ? rawInput : (input.continuation() ? input.automationGoal() : null);
+        GoalMode parsedGoal = GoalMode.parse(goalSource);
+        boolean planMode = (requestedPlanMode || planSlash.active()) && !review.active();
         boolean browserModeActive = browserMode.active() && !review.active() && !planMode;
+        boolean goalModeActive = parsedGoal.active() && !review.active() && !planMode;
+        GoalMode goalMode = goalModeActive ? parsedGoal : new GoalMode(false, "");
         ToolRegistry tools = review.active() ? reviewTools(workspace, extraRoots)
             : sessionTools(input.sessionId(), input.runId(), workspace, planSink, extraRoots);
         List<String> baseDeferred =
@@ -340,12 +347,12 @@ public final class AgentRunPreparation {
         // 顶层系统提示词只按会话稳定核心能力裁剪，避免中途激活延迟工具导致后续 run 改写 systemPrompt 击穿前缀缓存。
         Set<String> promptTools =
             review.active() ? availableTools : stablePromptTools(tools, planMode, browserModeActive);
-        List<ContextComposition.Source> promptSources =
-            systemPromptParts(input.sessionId(), workspace, promptTools, catalog, review, planMode, browserModeActive);
+        List<ContextComposition.Source> promptSources = systemPromptParts(input.sessionId(), workspace, promptTools,
+            catalog, review, planMode, browserModeActive, goalModeActive);
         String systemPrompt =
             promptSources.stream().map(ContextComposition.Source::text).collect(Collectors.joining("\n\n"));
         return new PreparedRun(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools,
-            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive);
+            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, goalMode);
     }
 
     record ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
@@ -784,7 +791,8 @@ public final class AgentRunPreparation {
     }
 
     private List<ContextComposition.Source> systemPromptParts(String sessionId, String workspace,
-        Set<String> availableTools, SkillCatalog catalog, ReviewMode review, boolean planMode, boolean browserMode) {
+        Set<String> availableTools, SkillCatalog catalog, ReviewMode review, boolean planMode, boolean browserMode,
+        boolean goalMode) {
         Map<String, String> variables = new LinkedHashMap<>(PromptLibrary.environment(workspace));
         variables.put("skills", skills.catalogText(catalog));
         List<ContextComposition.Source> parts = new ArrayList<>(PROMPTS.systemParts(variables, availableTools));
@@ -803,8 +811,14 @@ public final class AgentRunPreparation {
         } else if (planMode) {
             parts.add(new ContextComposition.Source("system",
                 "当前处于只读分析与规划模式（plan）：只读代码、分析问题与制定可执行方案或计划；写工具已剥离，不得修改工作区文件或运行写命令。"));
-        } else if (browserMode) {
-            parts.add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
+        } else {
+            if (browserMode) {
+                parts
+                    .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
+            }
+            if (goalMode) {
+                parts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
+            }
         }
         return List.copyOf(parts);
     }
@@ -1044,11 +1058,12 @@ public final class AgentRunPreparation {
     public record PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
         ReviewMode review, ToolRegistry tools, Set<String> availableTools,
         List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
-        boolean planMode, boolean browserMode) {
+        boolean planMode, boolean browserMode, GoalMode goalMode) {
         public PreparedRun {
             availableTools = Set.copyOf(availableTools);
             promptSources = List.copyOf(promptSources);
             inheritedDeferredTools = List.copyOf(inheritedDeferredTools);
+            goalMode = goalMode == null ? new GoalMode(false, "") : goalMode;
         }
 
         public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
@@ -1056,7 +1071,15 @@ public final class AgentRunPreparation {
             List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
             boolean planMode) {
             this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
-                systemPrompt, inheritedDeferredTools, planMode, false);
+                systemPrompt, inheritedDeferredTools, planMode, false, new GoalMode(false, ""));
+        }
+
+        public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
+            ReviewMode review, ToolRegistry tools, Set<String> availableTools,
+            List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
+            boolean planMode, boolean browserMode) {
+            this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
+                systemPrompt, inheritedDeferredTools, planMode, browserMode, new GoalMode(false, ""));
         }
     }
 }

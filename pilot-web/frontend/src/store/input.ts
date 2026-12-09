@@ -9,6 +9,7 @@ import { appendUserRow } from '../thread-reducer.js';
 import { rememberInput } from '../lib/input-history.js';
 import { dropDraft, readDraft } from '../lib/drafts.js';
 import { DEFAULT_SKILL_CONTENT, resolveSkillCommand, toSkillCommands } from '../lib/skills.js';
+import { parseSlashCommand } from '../lib/commands.js';
 import { sameUserInput } from '../thread-utils.js';
 import { DRAFT_STORAGE } from '../lib/drafts.js';
 
@@ -40,9 +41,44 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
     },
 
     async submitInput(text, attachments, imagePositions, options) {
-      if (!text?.trim() && !attachments?.length) {
+      const trimmed = String(text || '').trim();
+      const hasAttachments = Boolean(attachments?.length);
+      if (!trimmed && !hasAttachments) {
         return false;
       }
+      // 技能指令遮蔽同名内置指令：先检查是否命中用户/项目技能
+      const skillCall = resolveSkillCommand(text, toSkillCommands(get().skills || []));
+      const slashCall = skillCall ? null : parseSlashCommand(trimmed);
+
+      if (slashCall?.command === '/compact') {
+        if (hasAttachments) {
+          get().showNotice('压缩上下文不支持附带附件，请先移除附件后再执行 /compact。');
+          return false;
+        }
+        if (!get().sessionId) {
+          get().showNotice('当前尚无会话内容可压缩');
+          return true;
+        }
+        if (get().compactingContext) {
+          get().showNotice('上下文正在压缩中，请稍候。');
+          return true;
+        }
+        const compacted = await get().compactContext(slashCall.args || undefined);
+        if (compacted) {
+          get().showNotice(slashCall.args ? '已按保留重点完成上下文压缩' : '已完成上下文压缩');
+        }
+        return true;
+      }
+      if (slashCall?.command === '/schedule' && !slashCall.args && !hasAttachments) {
+        get().setUi({ schedulesOpen: true, scheduleDraft: null });
+        return true;
+      }
+      if (slashCall?.command === '/plan' && !slashCall.args && !hasAttachments) {
+        get().setUi({ executionMode: 'plan' });
+        get().showNotice('已切换至只读规划模式，可继续描述要规划的任务');
+        return true;
+      }
+
       if (!get().modelReady()) return false;
       const ownerEpoch = get().sessionEpoch;
       let attachmentBudget = get().settingsData?.attachmentLimits;
@@ -73,12 +109,23 @@ export function createInputActions({ set, get }: StoreContext): StoreSlice<'regi
       }
       // 创建会话是异步的，期间可能开始切换模型；发送前再次确认配置已保存。
       if (!get().modelReady()) return false;
-      // /技能名 参数 → 服务端期望 content=参数 + skill=技能名（旧版 resolveSkillCommand 同语义）
-      const skillCall = resolveSkillCommand(text, toSkillCommands(get().skills || []));
-      const payloadContent = skillCall
-        ? (skillCall.args || DEFAULT_SKILL_CONTENT)
-        : text;
-      const mode = options?.mode ?? (get().ui.executionMode === 'plan' ? 'plan' : 'act');
+      // /技能名 参数 → 服务端期望 content=参数 + skill=技能名；内置模式命令走对应路由
+      let payloadContent: string;
+      let mode = options?.mode ?? (get().ui.executionMode === 'plan' ? 'plan' : 'act');
+      if (skillCall) {
+        payloadContent = skillCall.args || DEFAULT_SKILL_CONTENT;
+      } else if (slashCall?.command === '/plan') {
+        get().setUi({ executionMode: 'plan' });
+        mode = options?.mode ?? 'plan';
+        payloadContent = slashCall.args;
+      } else if (slashCall?.command === '/schedule' && slashCall.args) {
+        payloadContent = `请帮我创建或规划以下定时任务，并在确认时间表达式、工作区与执行要求后完成配置：${slashCall.args}`;
+      } else if (slashCall?.command === '/goal' || slashCall?.command === '/browser') {
+        mode = options?.mode ?? 'act';
+        payloadContent = text;
+      } else {
+        payloadContent = text;
+      }
       const body: InputMessage = { content: payloadContent, attachments: attachments || [], imagePositions: imagePositions || [], mode };
       if (skillCall) {
         body.skill = skillCall.skill;

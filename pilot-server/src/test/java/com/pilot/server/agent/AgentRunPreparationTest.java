@@ -503,4 +503,114 @@ class AgentRunPreparationTest {
             commandTasks.close();
         }
     }
+
+    @Test
+    void explicitGoalAndSlashPlanWireProtocolAndRespectPrecedence() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("goal-and-slash-plan", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), null, 8, 3, 5, 300, 1, 60_000, false,
+            false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(invocation -> {
+            ToolRegistry registry = new ToolRegistry();
+            PathValidator validator = new PathValidator(workspace);
+            registry.register(new ReadFileTool(validator));
+            registry.register(new EditFileTool(validator));
+            return registry;
+        });
+        when(toolFactory.scopedLocalRegistryFor(anyString(), any(AgentScope.class), anyList(), eq(true)))
+            .thenAnswer(invocation -> {
+                ToolRegistry registry = new ToolRegistry();
+                registry.register(new ReadFileTool(new PathValidator(workspace)));
+                return registry;
+            });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        var commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+
+        try {
+            // 1. /goal 首轮激活并注入 goal/protocol，且跨轮续跑保持 systemPrompt 逐字节一致
+            var goalTurn1 =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_goal_1", "/goal 重构调度器并补齐单测",
+                    null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    }, false);
+            assertTrue(goalTurn1.goalMode().active());
+            assertEquals("重构调度器并补齐单测", goalTurn1.goalMode().prompt());
+            assertFalse(goalTurn1.planMode());
+            assertTrue(goalTurn1.systemPrompt().contains("/goal` 持续目标模式协议"));
+            assertTrue(goalTurn1.systemPrompt().contains("update_plan"));
+            assertTrue(goalTurn1.systemPrompt().contains("spawn_agent"));
+
+            var goalContinue = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_goal_2", null,
+                null, true, List.of(), false, "/goal 重构调度器并补齐单测", false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                }, false);
+            assertTrue(goalContinue.goalMode().active());
+            assertEquals("重构调度器并补齐单测", goalContinue.goalMode().prompt());
+            assertEquals(goalTurn1.systemPrompt(), goalContinue.systemPrompt(), "显式 /goal 续跑必须保持系统提示词逐字节一致，不击穿前缀缓存");
+
+            // 2. /plan 斜杠命令即使 requestedPlanMode=false 也进入只读规划模式并剥离全部写工具
+            var slashPlan =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_splan", "/plan 梳理认证与权限改造方案",
+                    null, false, List.of(), false, null, false, Set.of(), List.of("browser")), (items, explanation) -> {
+                    }, ignored -> {
+                    }, false);
+            assertTrue(slashPlan.planMode());
+            assertFalse(slashPlan.goalMode().active());
+            assertTrue(slashPlan.tools().tools().stream().noneMatch(t -> t instanceof WritesFiles),
+                "/plan 必须从源头剥离写文件工具");
+            assertFalse(slashPlan.tools().find("edit_file").isPresent());
+            assertTrue(slashPlan.tools().enable(List.of("edit_file", "browser")).isEmpty());
+            assertTrue(slashPlan.systemPrompt().contains("只读分析与规划模式（plan）"));
+            assertFalse(slashPlan.systemPrompt().contains("/goal` 持续目标模式协议"));
+
+            // 3. /planx 不是 /plan 命令，保持普通写模式
+            var planCollision =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_planx", "/planx 梳理认证模块",
+                    null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    }, false);
+            assertFalse(planCollision.planMode());
+            assertTrue(planCollision.tools().find("edit_file").isPresent());
+
+            // 4. requestedPlanMode=true 时 /goal 不覆盖只读规划模式
+            var goalInPlan = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_goal_plan",
+                "/goal 尝试在只读模式激活目标", null, false, List.of(), false, null, false, Set.of(), List.of()),
+                (items, explanation) -> {
+                }, ignored -> {
+                }, true);
+            assertTrue(goalInPlan.planMode());
+            assertFalse(goalInPlan.goalMode().active());
+            assertFalse(goalInPlan.systemPrompt().contains("/goal` 持续目标模式协议"));
+
+            // 5. /review 保持独立审查优先级，不受 requestedPlanMode 或 goal 干扰
+            var reviewRun =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_rev_plan", "/review 核对改动",
+                    null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    }, true);
+            assertTrue(reviewRun.review().active());
+            assertFalse(reviewRun.planMode());
+            assertFalse(reviewRun.goalMode().active());
+            assertFalse(reviewRun.systemPrompt().contains("/goal` 持续目标模式协议"));
+
+            // 6. 普通消息保持非 goal、非 plan
+            var normal = preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "r_normal", "普通修复请求",
+                null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                }, ignored -> {
+                }, false);
+            assertFalse(normal.planMode());
+            assertFalse(normal.goalMode().active());
+            assertFalse(normal.systemPrompt().contains("/goal` 持续目标模式协议"));
+        } finally {
+            commandTasks.close();
+        }
+    }
 }

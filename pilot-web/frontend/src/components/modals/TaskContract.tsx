@@ -76,6 +76,20 @@ export function TaskContract() {
   const dirty = useStore((state) => state.taskDirty);
   const busy = useStore((state) => state.taskBusy);
   const running = useStore((state) => state.running);
+  return <TaskContractView task={task} dirty={dirty} busy={busy} running={running} />;
+}
+
+export function TaskContractView({
+  task,
+  dirty = false,
+  busy = false,
+  running = false
+}: {
+  task?: (Partial<S.TaskControlServiceTaskContract> & { goal?: string }) | null;
+  dirty?: boolean;
+  busy?: boolean;
+  running?: boolean;
+}) {
   const [constraints, setConstraints] = useState('');
   const [criteria, setCriteria] = useState('');
   const [open, setOpen] = useState(false);
@@ -106,12 +120,20 @@ export function TaskContract() {
     : (TASK_STATUS_LABELS[status] || status || '已保存');
   const execution = task.execution || null;
   if (!hasExplicitTaskContract(task)) return null;
+  const isGoalMode = String(execution?.mode || '').toUpperCase() === 'GOAL';
   const phaseTone = execution ? verificationTone(execution.phase) : 'muted';
 
   return (
-    <details id="task-contract" className="task-contract" open={open} onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details
+      id="task-contract"
+      className={`task-contract${isGoalMode ? ' is-goal-mode' : ''}`}
+      open={open}
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
       <summary id="task-contract-summary">
-        <span className="task-contract-label">任务目标</span>
+        <span className={`task-contract-label${isGoalMode ? ' is-goal-badge' : ''}`}>
+          {isGoalMode ? '目标推进' : '任务目标'}
+        </span>
         <span className="task-contract-goal" title={displayGoal}>{summaryGoal || '未设定目标'}</span>
         <span className="task-contract-status">{lifecycle}{items.length ? ` · 验收 ${checked}/${items.length}` : ''}</span>
       </summary>

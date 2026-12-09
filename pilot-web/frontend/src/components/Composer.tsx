@@ -3,6 +3,7 @@ import type { DraftAttachment } from '../types/input.js';
 import type { ThreadRow } from '../types/thread.js';
 import { useStore } from '../store.js';
 import { resolveComposerAction } from '../lib/composer-state.js';
+import { resolveActiveSlashMode, stripSlashCommandPrefix, type ActiveSlashMode } from '../lib/commands.js';
 import { stepHistory } from '../lib/input-history.js';
 import { DRAFT_STORAGE as localStore, dropDraftSnapshot, writeDraft } from '../lib/drafts.js';
 import { modifierKey } from '../lib/interaction.js';
@@ -115,6 +116,7 @@ export function Composer() {
 
   const [preview, setPreview] = useState<{ name: string; src: string } | null>(null);
   const [sendAction, setSendAction] = useState<ComposerAction>(INITIAL_SEND_ACTION);
+  const [activeSlashMode, setActiveSlashMode] = useState<ActiveSlashMode | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [voiceBusy, setVoiceBusy] = useState(false);
   const [steerPending, setSteerPending] = useState<{ runId: string; text: string; baseline: number } | null>(null);
@@ -148,6 +150,31 @@ export function Composer() {
     });
   }
 
+  function syncDraftState() {
+    setSendAction(sendState());
+    const nextMode = resolveActiveSlashMode(inputRef.current?.getText() || '');
+    setActiveSlashMode((current) => (current?.command === nextMode?.command ? current : nextMode));
+  }
+
+  function clearActiveSlashPrefix() {
+    const input = inputRef.current;
+    if (!input) return;
+    const root = flowRef.current;
+    const firstNode = root?.firstChild;
+    if (root?.querySelector('[data-chip="mention"]') && firstNode && firstNode.nodeType === Node.TEXT_NODE) {
+      const value = firstNode.nodeValue || '';
+      const nextValue = stripSlashCommandPrefix(value);
+      if (nextValue !== value) {
+        firstNode.nodeValue = nextValue;
+        input.notifyChange();
+        input.focusEnd();
+        return;
+      }
+    }
+    input.replaceText(stripSlashCommandPrefix(input.getText()));
+    input.focusEnd();
+  }
+
   const { clearSessionDraft, clearPersistedDraft } = useComposerDrafts({
     sessionId,
     flowRef,
@@ -162,7 +189,7 @@ export function Composer() {
     openContextRef,
     currentDraftFiles,
     onPreview: setPreview,
-    onDraftChange: () => setSendAction(sendState())
+    onDraftChange: syncDraftState
   });
 
   useEffect(() => {
@@ -265,7 +292,7 @@ export function Composer() {
     });
     if (next.text != null) {
       input.setText(next.text);
-      setSendAction(sendState());
+      syncDraftState();
     }
     input.focusEnd?.();
     return true;
@@ -335,7 +362,7 @@ export function Composer() {
       <div className="composer-attachments" ref={railRef} hidden aria-label="待发送的附件" />
       <form
         id="composer"
-        className={`composer${dragging ? ' is-dragging' : ''}${executionMode === 'plan' ? ' is-plan-mode' : ''}`}
+        className={`composer${dragging ? ' is-dragging' : ''}${executionMode === 'plan' ? ' is-plan-mode' : ''}${activeSlashMode?.command === '/goal' ? ' is-goal-mode' : ''}`}
         onSubmit={(event) => { event.preventDefault(); void submit(); }}
         onPaste={(event) => void receiveFiles(event, event.clipboardData, 'paste')}
       >
@@ -358,6 +385,29 @@ export function Composer() {
                 inputRef.current?.focus();
               }}
             />
+          </div>
+        )}
+        {activeSlashMode && (
+          <div
+            className={`composer-slash-indicator is-${activeSlashMode.tone}`}
+            role="status"
+            data-slash-mode={activeSlashMode.command}
+          >
+            <span className="composer-slash-indicator-main">
+              <span className="composer-slash-indicator-cmd">{activeSlashMode.command}</span>
+              <span className="composer-slash-indicator-pill">{activeSlashMode.badge}</span>
+              <span className="composer-slash-indicator-sep" aria-hidden="true">·</span>
+              <span className="composer-slash-indicator-text">{activeSlashMode.summary}</span>
+            </span>
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              className="composer-slash-indicator-clear"
+              label={`清除 ${activeSlashMode.command} 前缀`}
+              onClick={clearActiveSlashPrefix}
+            >
+              清除
+            </ActionButton>
           </div>
         )}
         <div

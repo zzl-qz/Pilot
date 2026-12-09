@@ -105,3 +105,222 @@ test('ComposerToolbar avoids Astryx tooltip on #send and #steer-current to prese
   assert.equal(/\btooltip=/.test(toolbarSrc), false, 'ComposerToolbar must use native title rather than Astryx tooltip prop');
   assert.equal(/\bactive=/.test(toolbarSrc), false, 'ComposerToolbar popup/menu triggers must not pass active prop (avoids aria-pressed conflict)');
 });
+
+function ensureNodeBrowserGlobals() {
+  if (typeof globalThis.window !== 'undefined') return;
+  const storage = new Map();
+  const mockStorage = {
+    get length() { return storage.size; },
+    key: (index) => [...storage.keys()][index] ?? null,
+    getItem: (key) => (storage.has(key) ? storage.get(key) : null),
+    setItem: (key, value) => storage.set(key, String(value)),
+    removeItem: (key) => storage.delete(key),
+    clear: () => storage.clear()
+  };
+  globalThis.localStorage = mockStorage;
+  globalThis.sessionStorage = mockStorage;
+  globalThis.window = {
+    fetch: async () => new Response('{}', { status: 200 }),
+    localStorage: mockStorage,
+    sessionStorage: mockStorage,
+    location: { origin: 'http://127.0.0.1:8080', pathname: '/', search: '', hash: '', href: 'http://127.0.0.1:8080/' },
+    addEventListener: () => {},
+    removeEventListener: () => {},
+    matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })
+  };
+  globalThis.document ??= { title: '', hidden: false, querySelector: () => null };
+  globalThis.requestAnimationFrame ??= () => 1;
+  globalThis.cancelAnimationFrame ??= () => {};
+}
+
+test('ComposerSuggestions groups slash commands, preserves prefixes for mode/skill commands, and renders accessible markup', async () => {
+  ensureNodeBrowserGlobals();
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { QUICK_COMMANDS } = await import('../src/lib/commands.js');
+  const { toSkillCommands, mergeCommands } = await import('../src/lib/skills.js');
+  const {
+    ComposerSuggestions,
+    groupSlashCommands,
+    resolveSlashSelection
+  } = await import('../src/components/composer/ComposerSuggestions.tsx');
+
+  const merged = mergeCommands(QUICK_COMMANDS, toSkillCommands([
+    { name: 'release-notes', description: '生成版本发布说明', command: '/release', argumentHint: '[版本范围]' }
+  ]));
+
+  const { ordered, groups } = groupSlashCommands(merged);
+  assert.deepEqual(groups.map((g) => g.meta.key), ['mode', 'skill', 'command']);
+  assert.equal(ordered.length, merged.length);
+  const flatIndices = groups.flatMap((g) => g.entries.map((entry) => entry.index));
+  assert.deepEqual(flatIndices, ordered.map((_, i) => i), '分组后键盘索引必须与渲染顺序严格一致');
+
+  for (const name of ['/goal', '/plan', '/review', '/browser', '/compact', '/schedule', '/release']) {
+    const cmd = ordered.find((item) => item.name === name);
+    assert.equal(resolveSlashSelection(cmd), `${name} `, `${name} 选中后应保留前缀并附带尾部空格`);
+  }
+  const testCmd = ordered.find((item) => item.name === '/test');
+  assert.match(resolveSlashSelection(testCmd), /运行项目测试/, '展开型指令应调用 expandQuickCommand');
+
+  const html = renderToStaticMarkup(
+    React.createElement(ComposerSuggestions, {
+      open: true,
+      refMenu: null,
+      items: ordered,
+      menuIndex: 0,
+      onHoverIndex: () => {},
+      onPickRef: () => {},
+      onPickSlash: () => {}
+    })
+  );
+  assert.match(html, /composer-suggestions-group-label[^>]*>模式与控制</);
+  assert.match(html, /composer-suggestions-group-label[^>]*>已安装技能</);
+  assert.match(html, /composer-suggestions-group-label[^>]*>快捷指令</);
+  assert.match(html, /composer-slash-cmd[^>]*>\/goal</);
+  assert.match(html, /composer-slash-tag is-mode[^>]*>模式</);
+  assert.match(html, /composer-slash-tag is-skill[^>]*>技能</);
+  assert.match(html, /composer-slash-tag is-command[^>]*>快捷</);
+  assert.match(html, /\[长期目标或完整交付要求\]/);
+  assert.match(html, /id="composer-option-0"[^>]*aria-selected="true"/);
+});
+
+test('submitInput routes /compact, /schedule, /plan, /goal, and /browser with strict word boundaries', async () => {
+  ensureNodeBrowserGlobals();
+  const { useStore } = await import('../src/store.js');
+  const { api } = await import('../src/api.js');
+  const { initialThread } = await import('../src/thread-reducer.js');
+
+  const savedStore = useStore.getState();
+  const originalApi = { ...api };
+  const sent = [];
+  const notices = [];
+  const compactCalls = [];
+  let seq = 0;
+
+  api.submissionToken = async () => ({ requestId: `slash-req-${++seq}` });
+  api.acknowledgeSubmission = async () => ({ acknowledged: true });
+  api.sendMessage = async (sessionId, body) => {
+    sent.push({ sessionId, body });
+    return { sessionId, runId: `run-${seq}` };
+  };
+
+  try {
+    useStore.setState({
+      sessionId: null,
+      sessionEpoch: 1,
+      running: false,
+      compactingContext: false,
+      skills: [],
+      thread: initialThread(),
+      modelReady: () => true,
+      loadSessions: async () => [],
+      loadQueue: async () => {},
+      compactContext: async (focus) => {
+        compactCalls.push(focus);
+        return true;
+      },
+      showNotice: (message) => notices.push(message)
+    });
+
+    // 1. /compact 无会话：提示并返回 true，不发消息
+    assert.equal(await useStore.getState().submitInput('/compact'), true);
+    assert.equal(sent.length, 0);
+    assert.equal(compactCalls.length, 0);
+    assert.match(notices.at(-1), /当前尚无会话内容可压缩/);
+
+    // 2. /compact 有会话 + 保留焦点（忽略大小写）
+    useStore.setState({ sessionId: 'session-1' });
+    assert.equal(await useStore.getState().submitInput('/COMPACT 保留接口契约'), true);
+    assert.equal(sent.length, 0);
+    assert.deepEqual(compactCalls, ['保留接口契约']);
+
+    // 3. /schedule 无参数：打开定时管理面板
+    useStore.getState().setUi({ schedulesOpen: false });
+    assert.equal(await useStore.getState().submitInput('/schedule'), true);
+    assert.equal(useStore.getState().ui.schedulesOpen, true);
+    assert.equal(sent.length, 0);
+
+    // 4. /schedule 带参数：转为明确中文定时提示发给后端
+    assert.equal(await useStore.getState().submitInput('/schedule 每天早上9点检查构建'), true);
+    assert.equal(sent.length, 1);
+    assert.match(sent.at(-1).body.content, /定时任务.*每天早上9点检查构建/);
+
+    // 5. /plan 无参数：切到 plan 模式并提示，不发消息
+    useStore.getState().setUi({ executionMode: 'act' });
+    assert.equal(await useStore.getState().submitInput('/PLAN'), true);
+    assert.equal(useStore.getState().ui.executionMode, 'plan');
+    assert.match(notices.at(-1), /已切换至只读规划模式，可继续描述要规划的任务/);
+    assert.equal(sent.length, 1);
+
+    // 6. /plan 带参数：切到 plan 模式并以 mode='plan' 发送剩余需求正文
+    useStore.getState().setUi({ executionMode: 'act' });
+    assert.equal(await useStore.getState().submitInput('/plan 分析登录流程改造'), true);
+    assert.equal(useStore.getState().ui.executionMode, 'plan');
+    assert.equal(sent.length, 2);
+    assert.equal(sent.at(-1).body.mode, 'plan');
+    assert.equal(sent.at(-1).body.content, '分析登录流程改造');
+
+    // 7. /goal 与 /browser 在 plan 模式下仍强制本轮 mode='act' 并透传原文
+    useStore.getState().setUi({ executionMode: 'plan' });
+    assert.equal(await useStore.getState().submitInput('/goal 端到端交付前端改版'), true);
+    assert.equal(sent.at(-1).body.mode, 'act');
+    assert.equal(sent.at(-1).body.content, '/goal 端到端交付前端改版');
+
+    assert.equal(await useStore.getState().submitInput('/BROWSER 打开 https://example.com 验收'), true);
+    assert.equal(sent.at(-1).body.mode, 'act');
+    assert.equal(sent.at(-1).body.content, '/BROWSER 打开 https://example.com 验收');
+
+    // 8. 词边界护栏：/planner 不应误命中 /plan
+    useStore.getState().setUi({ executionMode: 'act' });
+    assert.equal(await useStore.getState().submitInput('/planner 说明'), true);
+    assert.equal(useStore.getState().ui.executionMode, 'act');
+    assert.equal(sent.at(-1).body.mode, 'act');
+    assert.equal(sent.at(-1).body.content, '/planner 说明');
+  } finally {
+    Object.assign(api, originalApi);
+    useStore.setState(savedStore);
+  }
+});
+
+test('TaskContract GOAL mode badge and ThreadEmptyState slash shortcuts render cleanly', async () => {
+  ensureNodeBrowserGlobals();
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { TaskContractView } = await import('../src/components/modals/TaskContract.tsx');
+  const { ThreadEmptyState } = await import('../src/components/thread/ThreadEmptyState.tsx');
+
+  const goalHtml = renderToStaticMarkup(React.createElement(TaskContractView, {
+    task: {
+      originalGoal: '持续推进端到端重构',
+      status: 'ACTIVE',
+      constraints: [],
+      acceptance: [],
+      execution: { mode: 'GOAL', phase: 'NOT_RUN' }
+    }
+  }));
+  assert.match(goalHtml, /task-contract is-goal-mode/);
+  assert.match(goalHtml, /task-contract-label is-goal-badge[^>]*>目标推进</);
+
+  const directHtml = renderToStaticMarkup(React.createElement(TaskContractView, {
+    task: {
+      originalGoal: '常规约束任务',
+      status: 'ACTIVE',
+      constraints: ['只改前端'],
+      acceptance: [],
+      execution: { mode: 'DIRECT', phase: 'NOT_RUN' }
+    }
+  }));
+  assert.match(directHtml, /class="task-contract-label">任务目标</);
+  assert.doesNotMatch(directHtml, /is-goal-badge/);
+
+  const emptyHtml = renderToStaticMarkup(React.createElement(ThreadEmptyState));
+  assert.match(emptyHtml, /empty-slash-bar/);
+  assert.match(emptyHtml, /\/goal/);
+  assert.match(emptyHtml, /持续推进/);
+  assert.match(emptyHtml, /\/plan/);
+  assert.match(emptyHtml, /只读规划/);
+  assert.match(emptyHtml, /\/review/);
+  assert.match(emptyHtml, /独立审查/);
+  assert.match(emptyHtml, /\/browser/);
+  assert.match(emptyHtml, /浏览器任务/);
+});

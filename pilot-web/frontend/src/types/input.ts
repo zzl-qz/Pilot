@@ -26,8 +26,14 @@ interface CommandFields {
   label: string;
   hint: string;
   aliases: string[];
+  argumentHint?: string;
 }
-export interface BuiltinCommand extends CommandFields { kind?: 'builtin'; prompt: (args: string) => string; skill?: never }
+export interface BuiltinCommand extends CommandFields {
+  kind?: 'mode' | 'command' | 'builtin';
+  keepPrefix?: boolean;
+  prompt: (args: string) => string;
+  skill?: never;
+}
 export interface SkillCommand extends CommandFields { kind: 'skill'; prompt: null; skill: string }
 export type QuickCommand = BuiltinCommand | SkillCommand;
 export type VoicePhase = 'idle' | 'loading' | 'requesting' | 'recording' | 'finishing' | 'transcribing' | 'error';

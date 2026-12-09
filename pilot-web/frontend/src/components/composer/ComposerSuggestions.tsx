@@ -24,14 +24,92 @@ export interface UseComposerSuggestionsOptions {
   workspace: string;
 }
 
+type SlashCategoryKey = 'mode' | 'skill' | 'command';
+
+export interface SlashCategoryMeta {
+  key: SlashCategoryKey;
+  groupTitle: string;
+  badge: string;
+}
+
+const SLASH_CATEGORIES: Readonly<Record<SlashCategoryKey, SlashCategoryMeta>> = {
+  mode: { key: 'mode', groupTitle: '模式与控制', badge: '模式' },
+  skill: { key: 'skill', groupTitle: '已安装技能', badge: '技能' },
+  command: { key: 'command', groupTitle: '快捷指令', badge: '快捷' }
+};
+
+const SLASH_CATEGORY_ORDER: readonly SlashCategoryKey[] = ['mode', 'skill', 'command'];
+
+export interface SlashCommandGroup {
+  meta: SlashCategoryMeta;
+  entries: { command: QuickCommand; index: number }[];
+}
+
 function commandDisplayName(command: QuickCommand): string {
   return command.name.startsWith('/') ? command.name : '/' + command.name;
 }
 
+export function getSlashCommandCategory(command: QuickCommand): SlashCategoryMeta {
+  if (command.kind === 'skill' || ('skill' in command && Boolean(command.skill))) {
+    return SLASH_CATEGORIES.skill;
+  }
+  if (command.kind === 'mode') {
+    return SLASH_CATEGORIES.mode;
+  }
+  return SLASH_CATEGORIES.command;
+}
+
+/** 按「模式 → 技能 → 快捷」分桶并产出与键盘索引一致的扁平序列。 */
+export function groupSlashCommands(commands: readonly QuickCommand[]): {
+  ordered: QuickCommand[];
+  groups: SlashCommandGroup[];
+} {
+  const buckets: Record<SlashCategoryKey, QuickCommand[]> = {
+    mode: [],
+    skill: [],
+    command: []
+  };
+  for (const command of commands) {
+    buckets[getSlashCommandCategory(command).key].push(command);
+  }
+  const ordered: QuickCommand[] = [];
+  const groups: SlashCommandGroup[] = [];
+  for (const key of SLASH_CATEGORY_ORDER) {
+    const list = buckets[key];
+    if (!list.length) continue;
+    const entries = list.map((command) => {
+      const index = ordered.length;
+      ordered.push(command);
+      return { command, index };
+    });
+    groups.push({ meta: SLASH_CATEGORIES[key], entries });
+  }
+  return { ordered, groups };
+}
+
+/** 计算选中某条斜杠指令时插入输入框的文本。 */
+export function resolveSlashSelection(command: QuickCommand): string {
+  if (command.kind === 'skill' || ('skill' in command && Boolean(command.skill))) {
+    return `${commandDisplayName(command)} `;
+  }
+  if (command.keepPrefix) {
+    return `${commandDisplayName(command)} `;
+  }
+  return expandQuickCommand(command, '');
+}
+
+function commandDescription(command: QuickCommand): string {
+  const raw = String(command.hint || '').trim();
+  if (command.kind === 'skill') {
+    return raw.replace(/（技能）$/, '').trim();
+  }
+  return raw;
+}
+
 function suggestionAriaLabel(item: SuggestionItem): string {
   if (typeof item === 'string') return item;
-  const desc = item.hint || item.label;
-  return desc ? `${item.name} · ${desc}` : item.name;
+  const desc = commandDescription(item) || item.label;
+  return desc ? `${commandDisplayName(item)} · ${desc}` : commandDisplayName(item);
 }
 
 function referenceEmptyText(refMenu: ReferenceMenu): string {
@@ -89,11 +167,12 @@ export function useComposerSuggestions({
       void openRefMenu(atMatch[2]);
       return;
     }
-    const slashMatch = textBefore.match(/(^|\s)\/([\w-]*)$/);
+    const slashMatch = textBefore.match(/(^|\s)\/([^\s/\uFFFC]*)$/);
     if (slashMatch) {
       // 签名是 filterQuickCommands(query, commands)：参数写反会让命令菜单永远是空的
       const commands = filterQuickCommands(slashMatch[2], useStore.getState().quickCommands || []);
-      setSlashMenu(commands.length ? { items: commands, query: slashMatch[2] } : null);
+      const { ordered } = groupSlashCommands(commands);
+      setSlashMenu(ordered.length ? { items: ordered, query: slashMatch[2] } : null);
       setRefMenu(null);
       setMenuIndex(0);
       return;
@@ -110,9 +189,7 @@ export function useComposerSuggestions({
   }
 
   function pickSlash(command: QuickCommand) {
-    const expansion = 'skill' in command
-      ? `${commandDisplayName(command)} `
-      : expandQuickCommand(command, '');
+    const expansion = resolveSlashSelection(command);
     if (expansion) inputRef.current?.replaceCommand(expansion);
     setSlashMenu(null);
     inputRef.current?.focus();
@@ -198,8 +275,13 @@ export function ComposerSuggestions({
   useEffect(() => {
     if (!open) return;
     const menu = menuRef.current;
-    const item = menu?.querySelector('[aria-selected="true"]');
-    if (!menu || !item) return;
+    if (!menu) return;
+    if (menuIndex === 0) {
+      menu.scrollTop = 0;
+      return;
+    }
+    const item = menu.querySelector('[aria-selected="true"]');
+    if (!item) return;
     const bounds = menu.getBoundingClientRect();
     const option = item.getBoundingClientRect();
     if (option.top < bounds.top) menu.scrollTop += option.top - bounds.top;
@@ -216,32 +298,87 @@ export function ComposerSuggestions({
     );
   }
 
+  if (refMenu) {
+    return (
+      <div className="composer-suggestions composer-flyout" ref={menuRef}>
+        <div id="composer-suggestions" role="listbox" aria-label="文件引用">
+          {items.map((item, index) => (
+            <ActionButton
+              key={typeof item === 'string' ? item : item.name}
+              id={'composer-option-' + index}
+              label={suggestionAriaLabel(item)}
+              className="ref-item"
+              size="sm"
+              variant="ghost"
+              width="100%"
+              role="option"
+              aria-selected={index === menuIndex}
+              tabIndex={-1}
+              onMouseDown={(event) => event.preventDefault()}
+              onMouseEnter={() => onHoverIndex(index)}
+              onClick={() => (typeof item === 'string' ? onPickRef(item) : onPickSlash(item))}
+            >
+              <span className="composer-option-label">{typeof item === 'string' ? item : commandDisplayName(item)}</span>
+            </ActionButton>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const slashItems = items.filter((item): item is QuickCommand => typeof item !== 'string');
+  const groups = groupSlashCommands(slashItems).groups;
+
   return (
-    <div className="composer-suggestions composer-flyout" ref={menuRef}>
-      <div id="composer-suggestions" role="listbox" aria-label={refMenu ? '文件引用' : '快捷指令'}>
-        {items.map((item, index) => (
-          <ActionButton
-            key={typeof item === 'string' ? item : item.name}
-            id={'composer-option-' + index}
-            label={suggestionAriaLabel(item)}
-            className="ref-item"
-            size="sm"
-            variant="ghost"
-            width="100%"
-            role="option"
-            aria-selected={index === menuIndex}
-            tabIndex={-1}
-            onMouseDown={(event) => event.preventDefault()}
-            onMouseEnter={() => onHoverIndex(index)}
-            onClick={() => (typeof item === 'string' ? onPickRef(item) : onPickSlash(item))}
-          >
-            <span className="composer-option-label">
-              {typeof item === 'string' ? item : (
-                <><strong>{commandDisplayName(item)}</strong> · {item.hint || item.label}</>
-              )}
-            </span>
-          </ActionButton>
-        ))}
+    <div className="composer-suggestions composer-flyout is-slash-menu" ref={menuRef}>
+      <div id="composer-suggestions" role="listbox" aria-label="快捷指令">
+        {groups.map((group) => {
+          const groupLabelId = `composer-suggestions-group-${group.meta.key}`;
+          return (
+            <div key={group.meta.key} className="composer-suggestions-group" role="group" aria-labelledby={groupLabelId}>
+              <div id={groupLabelId} className="composer-suggestions-group-label" aria-hidden="true">
+                {group.meta.groupTitle}
+              </div>
+              {group.entries.map(({ command, index }) => {
+                const desc = commandDescription(command);
+                return (
+                  <ActionButton
+                    key={command.name}
+                    id={'composer-option-' + index}
+                    label={suggestionAriaLabel(command)}
+                    className="ref-item is-slash"
+                    size="sm"
+                    variant="ghost"
+                    width="100%"
+                    role="option"
+                    aria-selected={index === menuIndex}
+                    tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseEnter={() => onHoverIndex(index)}
+                    onClick={() => onPickSlash(command)}
+                  >
+                    <span className="composer-slash-option">
+                      <span className="composer-slash-head">
+                        <span className="composer-slash-cmd">{commandDisplayName(command)}</span>
+                        <span className={`composer-slash-tag is-${group.meta.key}`}>{group.meta.badge}</span>
+                        {command.argumentHint && (
+                          <span className="composer-slash-args">{command.argumentHint}</span>
+                        )}
+                      </span>
+                      {(command.label || desc) && (
+                        <span className="composer-slash-desc">
+                          {command.label && <strong className="composer-slash-title">{command.label}</strong>}
+                          {command.label && desc ? ' · ' : ''}
+                          {desc}
+                        </span>
+                      )}
+                    </span>
+                  </ActionButton>
+                );
+              })}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

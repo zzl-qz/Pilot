@@ -51,6 +51,7 @@ import com.pilot.kit.util.Checks;
  * prompts/compact/summary.md        上下文压缩摘要
  * prompts/plan/continue.md          计划未完成时的自动继续（{{openSteps}}）
  * prompts/goal/continue.md          Goal 跨轮继续合同（目标 / 缺口 / 唯一下一动作）
+ * prompts/goal/protocol.md          显式 /goal 持续目标推进协议
  * prompts/goal/review.md            Goal 独立完成核验合同
  * prompts/loop/stuck-nudge.md       运行时检测停滞后的换路提醒
  * prompts/loop/budget-wind-down.md  执行段预算收尾合同

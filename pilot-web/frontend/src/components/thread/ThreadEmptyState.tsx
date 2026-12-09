@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import type { ApiResults } from '../../types/api.js';
 import { api } from '../../api.js';
+import { resolveActiveSlashMode, stripSlashCommandPrefix } from '../../lib/commands.js';
+import { DRAFT_STORAGE, writeDraft } from '../../lib/drafts.js';
 import { modifierKey } from '../../lib/interaction.js';
 import { isModelConfigured } from '../../lib/model-settings.js';
 import { safeLocalStorage } from '../../lib/safe-storage.js';
@@ -14,6 +16,35 @@ const STARTER_PROMPTS = [
   { icon: 'code', title: '定位并修复', sub: '排查报错根因、改动代码并验证', prompt: '请先读取当前工作区相关代码与报错线索，定位根因后给出修改方案并完成验证。具体问题：' },
   { icon: 'note', title: '调研与整理', sub: '核对来源与数据，输出结构化结论', prompt: '请根据我提供的问题或资料整理要点与结论，优先核对原始来源，缺失信息不要猜测，并将结果保存到成果面板。具体要求：' }
 ] as const;
+
+const SLASH_SHORTCUTS = [
+  { command: '/goal', label: '持续推进', title: '长任务自治推进：拆解步骤、多轮验证直到达成' },
+  { command: '/plan', label: '只读规划', title: '先梳理现状并拟定可执行计划，批准后再改代码' },
+  { command: '/review', label: '独立审查', title: '固定审查协议与只读工具，按风险审阅改动' },
+  { command: '/browser', label: '浏览器任务', title: '启用浏览器完成网页验收或操作' }
+] as const;
+
+function applySlashShortcut(command: string) {
+  const state = useStore.getState();
+  if (!state.sessionId && !state.draftSession) state.startNewSession();
+  const composer = state.composerApi;
+  const raw = composer?.getText() || '';
+  const body = resolveActiveSlashMode(raw) ? stripSlashCommandPrefix(raw).trimStart() : raw.trimStart();
+  const nextText = body ? `${command} ${body}` : `${command} `;
+  if (composer?.replaceText) composer.replaceText(nextText);
+  else if (composer?.setText) composer.setText(nextText);
+  else writeDraft(DRAFT_STORAGE, state.sessionId, nextText);
+  composer?.focus();
+  const flow = typeof document !== 'undefined' ? document.getElementById('input-flow') : null;
+  if (flow && typeof window !== 'undefined' && typeof window.getSelection === 'function') {
+    const range = document.createRange();
+    range.selectNodeContents(flow);
+    range.collapse(false);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+  }
+}
 
 export function ThreadEmptyState() {
   const workspace = useStore((state) => state.workspace || state.draftSession?.workspace || '');
@@ -167,6 +198,24 @@ export function ThreadEmptyState() {
                 </li>
               ))}
             </ul>
+            <div className="empty-slash-bar" role="group" aria-label="快捷斜杠模式">
+              {SLASH_SHORTCUTS.map((item) => (
+                <ActionButton
+                  key={item.command}
+                  className="empty-slash-chip"
+                  variant="ghost"
+                  size="xs"
+                  label={`${item.command} ${item.label}`}
+                  title={item.title}
+                  onClick={() => applySlashShortcut(item.command)}
+                >
+                  <span className="empty-slash-chip-inner">
+                    <span className="empty-slash-cmd">{item.command}</span>
+                    <span className="empty-slash-label">{item.label}</span>
+                  </span>
+                </ActionButton>
+              ))}
+            </div>
             <p className="empty-keys">
               <span><kbd>{modifierKey}</kbd><kbd>K</kbd> 命令面板</span>
               <span><kbd>{modifierKey}</kbd><kbd>N</kbd> 新任务</span>

@@ -4,7 +4,70 @@ import { PERMISSION_MODES, normalizePermission, type PermissionMode } from './pe
 import { shortcut } from './interaction.js';
 export const QUICK_COMMANDS: BuiltinCommand[] = [
   {
+    name: '/goal',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '持续目标模式',
+    hint: '长任务自治推进：拆解步骤、多轮验证直到达成',
+    argumentHint: '[长期目标或完整交付要求]',
+    aliases: ['goal', '目标', 'mubiao'],
+    prompt: (args) => '/goal' + (args ? ' ' + args : '')
+  },
+  {
+    name: '/plan',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '只读规划',
+    hint: '先梳理现状并拟定可执行计划，批准后再改代码',
+    argumentHint: '[要分析规划的需求]',
+    aliases: ['plan', '规划'],
+    prompt: (args) => '/plan' + (args ? ' ' + args : '')
+  },
+  {
+    name: '/review',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '独立审查',
+    hint: '固定审查协议+只读工具，按风险审阅改动（可指定范围）',
+    argumentHint: '[可选审查范围]',
+    aliases: ['review'],
+    // 直发命令原文：服务端识别 /review 后进入独立审查模式（只读工具表 + 固定协议），
+    // 不在前端展开成自然语言——那会退回普通对话，协议与只读裁剪都不生效。
+    prompt: (args) => `/review${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/browser',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '浏览器任务',
+    hint: '启用浏览器与独立浏览器子代理完成网页验收或操作（可附目标 URL/要求）',
+    argumentHint: '[URL 或网页验收任务]',
+    aliases: ['browser'],
+    prompt: (args) => `/browser${args ? ` ${args}` : ''}`
+  },
+  {
+    name: '/compact',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '压缩上下文',
+    hint: '立即整理当前会话上下文，释放窗口额度',
+    argumentHint: '[可选保留重点]',
+    aliases: ['compact', '压缩'],
+    prompt: (args) => '/compact' + (args ? ' ' + args : '')
+  },
+  {
+    name: '/schedule',
+    kind: 'mode',
+    keepPrefix: true,
+    label: '定时任务',
+    hint: '打开定时计划管理，或直接创建周期/延时任务',
+    argumentHint: '[定时要求；留空打开管理]',
+    aliases: ['schedule', 'cron', '定时'],
+    prompt: (args) => '/schedule' + (args ? ' ' + args : '')
+  },
+  {
     name: '/test',
+    kind: 'command',
     label: '运行测试',
     hint: '运行项目测试并汇总失败',
     aliases: ['test', 'tests'],
@@ -12,6 +75,7 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
   },
   {
     name: '/fix',
+    kind: 'command',
     label: '修复问题',
     hint: '定位问题、修改代码并验证',
     aliases: ['fix'],
@@ -19,6 +83,7 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
   },
   {
     name: '/run',
+    kind: 'command',
     label: '运行指定验证',
     hint: '描述要运行的模块或验证目标',
     aliases: ['run'],
@@ -27,23 +92,8 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
       : '运行当前项目测试，并把失败点整理出来。'
   },
   {
-    name: '/review',
-    label: '独立审查',
-    hint: '固定审查协议+只读工具，按风险审阅改动（可指定范围）',
-    aliases: ['review'],
-    // 直发命令原文：服务端识别 /review 后进入独立审查模式（只读工具表 + 固定协议），
-    // 不在前端展开成自然语言——那会退回普通对话，协议与只读裁剪都不生效。
-    prompt: (args) => `/review${args ? ` ${args}` : ''}`
-  },
-  {
-    name: '/browser',
-    label: '浏览器任务',
-    hint: '启用浏览器与独立浏览器子代理完成网页验收或操作（可附目标 URL/要求）',
-    aliases: ['browser'],
-    prompt: (args) => `/browser${args ? ` ${args}` : ''}`
-  },
-  {
     name: '/explain',
+    kind: 'command',
     label: '解释代码',
     hint: '解释文件、模块或调用链',
     aliases: ['explain'],
@@ -76,9 +126,87 @@ const COMMAND_PALETTE_ACTIONS = [
 export function filterQuickCommands(query: unknown, commands: readonly QuickCommand[] = QUICK_COMMANDS) {
   const needle = String(query || '').trim().toLowerCase();
   return (commands || []).filter((command) => {
-    const fields = [command.name, command.label, command.hint, ...command.aliases];
+    const fields = [command.name, command.label, command.hint, command.argumentHint || '', ...command.aliases];
     return !needle || fields.some((field) => field.toLowerCase().includes(needle));
   });
+}
+
+export interface ParsedSlashCommand {
+  command: string;
+  args: string;
+}
+
+/**
+ * 按词边界解析输入开头的斜杠命令（忽略大小写），不误命中前缀拼接词或路径。
+ */
+export function parseSlashCommand(text: unknown): ParsedSlashCommand | null {
+  const trimmed = String(text || '').trim();
+  const match = /^\/([a-zA-Z0-9_-]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!match) return null;
+  return {
+    command: `/${match[1].toLowerCase()}`,
+    args: (match[2] || '').trim()
+  };
+}
+
+export type SlashModeCommand = '/goal' | '/plan' | '/review' | '/browser' | '/compact' | '/schedule';
+
+export interface ActiveSlashMode {
+  command: SlashModeCommand;
+  badge: string;
+  summary: string;
+  tone: 'accent' | 'warn' | 'neutral';
+}
+
+const ACTIVE_SLASH_MODES: Readonly<Record<SlashModeCommand, ActiveSlashMode>> = {
+  '/goal': {
+    command: '/goal',
+    badge: '目标模式',
+    summary: '将自动拆解步骤并持续推进直至验证完成',
+    tone: 'accent'
+  },
+  '/plan': {
+    command: '/plan',
+    badge: '只读规划',
+    summary: '先梳理现状并拟定可执行计划，批准后再改代码',
+    tone: 'warn'
+  },
+  '/review': {
+    command: '/review',
+    badge: '独立审查',
+    summary: '固定审查协议与只读工具，按风险审阅改动',
+    tone: 'neutral'
+  },
+  '/browser': {
+    command: '/browser',
+    badge: '浏览器任务',
+    summary: '启用浏览器与独立子代理完成网页操作或验收',
+    tone: 'accent'
+  },
+  '/compact': {
+    command: '/compact',
+    badge: '压缩上下文',
+    summary: '立即整理当前会话上下文，释放窗口额度',
+    tone: 'neutral'
+  },
+  '/schedule': {
+    command: '/schedule',
+    badge: '定时任务',
+    summary: '留空打开定时管理，附带要求则直接规划定时任务',
+    tone: 'neutral'
+  }
+};
+
+/** 识别草稿首词是否命中显式斜杠模式（词边界、忽略大小写）。 */
+export function resolveActiveSlashMode(text: unknown): ActiveSlashMode | null {
+  const parsed = parseSlashCommand(text);
+  if (!parsed) return null;
+  return ACTIVE_SLASH_MODES[parsed.command as SlashModeCommand] || null;
+}
+
+/** 去掉草稿开头的斜杠命令前缀与紧随空白，保留后续正文。 */
+export function stripSlashCommandPrefix(text: unknown): string {
+  return String(text || '').replace(/^\s*\/[a-zA-Z0-9_-]+(?:[ \t]+|\r?\n)?/, '');
 }
 
 export function filterPaletteActions(query: unknown) {
@@ -127,10 +255,11 @@ export interface PaletteSnapshot {
 
 const INSPECTOR_TAB_ENTRIES: ReadonlyArray<{ tab: string; label: string; description: string; keywords: readonly string[] }> = [
   { tab: 'changes', label: '检查器 · 变更 (Diff)', description: '查看本轮与工作区 Git 改动', keywords: ['检查器', '变更', 'diff', 'git', '改动', '审阅', 'changes', 'inspector'] },
-  { tab: 'preview', label: '检查器 · 预览', description: '预览当前选中的代码或文档', keywords: ['检查器', '预览', '文件', 'preview', 'inspector'] },
+  { tab: 'preview', label: '检查器 · 文件', description: '预览并就地编辑工作区文件', keywords: ['检查器', '预览', '文件', 'file', 'preview', 'inspector'] },
   { tab: 'commands', label: '检查器 · 命令与终端', description: '查看后台命令与终端输出', keywords: ['检查器', '终端', '命令', 'terminal', 'commands', 'shell', 'inspector'] },
   { tab: 'browser', label: '检查器 · 浏览器', description: '查看受控浏览器画面与日志', keywords: ['检查器', '浏览器', '网页', 'browser', 'inspector'] },
   { tab: 'products', label: '检查器 · 成果', description: '查看本会话沉淀的文档与产物', keywords: ['检查器', '成果', '产物', 'products', 'inspector'] },
+  { tab: 'files', label: '检查器 · 交付物工作台', description: '高清预览、批注与回退交付物版本', keywords: ['检查器', '交付物', '工作台', '附件', '批注', 'file', 'files', 'workbench', 'inspector'] },
   { tab: 'chat', label: '检查器 · 侧边对话', description: '独立追问而不打断主任务', keywords: ['检查器', '侧边', '对话', 'side', 'chat', 'inspector'] },
   { tab: 'activity', label: '检查器 · 活动记录', description: '查看完整事件与工具时间线', keywords: ['检查器', '活动', '事件', '日志', 'activity', 'timeline', 'inspector'] }
 ];

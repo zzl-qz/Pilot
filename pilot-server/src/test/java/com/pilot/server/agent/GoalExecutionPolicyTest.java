@@ -1392,4 +1392,55 @@ class GoalExecutionPolicyTest {
         assertEquals(1, nativeDowngrades.get());
         assertEquals(1, cacheDowngrades.get());
     }
+
+    @Test
+    void explicitGoalInitializesGoalModeEmitsUpdateAndRunsIndependentReviewer() {
+        AtomicInteger reviewerCalls = new AtomicInteger();
+        AtomicReference<TaskControlService.Execution> emitted = new AtomicReference<>();
+        GoalExecutionPolicy policy = policy((messages, tools) -> {
+            reviewerCalls.incrementAndGet();
+            return complete();
+        }, 20).withExplicitGoal(true, "完成支付回调幂等改造并补齐单测").withUpdates(emitted::set);
+
+        policy.beforeRequest(history);
+
+        TaskControlService.Execution state = tasks.load("s").execution();
+        assertNotNull(state);
+        assertEquals("GOAL", state.mode());
+        assertEquals("EXECUTING", state.phase());
+        assertTrue(state.reason().contains("/goal"));
+        assertEquals(1, state.criteria().size());
+        assertEquals("完成支付回调幂等改造并补齐单测", state.criteria().getFirst().outcome());
+        assertTrue(state.criteria().getFirst().requiredValue());
+        assertNotNull(emitted.get(), "显式 /goal 初始化必须立即推送 ExecutionUpdated");
+        assertEquals("GOAL", emitted.get().mode());
+        assertTrue(policy.goalActive());
+        assertTrue(policy.independentCompletionReview(Set.of()));
+
+        observe(policy, "read_file", "PaymentCallback.java", "幂等键校验与单测已确认", null);
+        assertNull(policy.review(history, Set.of(), List.of()));
+        assertEquals(1, reviewerCalls.get(), "显式 /goal 收尾必须经过独立核验器");
+        assertEquals("VERIFIED", tasks.load("s").execution().phase());
+    }
+
+    @Test
+    void explicitGoalFallsBackToOriginalGoalAndUpgradesExistingDirectExecution() {
+        // 1. 先以普通 DIRECT 落盘执行状态
+        GoalExecutionPolicy direct = policy((messages, tools) -> fail("ordinary direct must not call reviewer"), 20);
+        direct.beforeRequest(history);
+        assertEquals("DIRECT", tasks.load("s").execution().mode());
+
+        // 2. 纯 /goal（goalText 为空）升级既有 DIRECT 状态，并回退取 current.originalGoal() 建立必需条件
+        AtomicReference<TaskControlService.Execution> upgraded = new AtomicReference<>();
+        GoalExecutionPolicy explicit =
+            policy((messages, tools) -> complete(), 20).withExplicitGoal(true, "").withUpdates(upgraded::set);
+        explicit.beforeRequest(history);
+
+        TaskControlService.Execution state = tasks.load("s").execution();
+        assertEquals("GOAL", state.mode());
+        assertTrue(state.reason().contains("/goal"));
+        assertEquals(List.of("修复重连"), state.criteria().stream().map(TaskControlService.Criterion::outcome).toList());
+        assertNotNull(upgraded.get(), "从 DIRECT 升级到显式 GOAL 时也必须通知前端更新状态");
+        assertEquals("GOAL", upgraded.get().mode());
+    }
 }

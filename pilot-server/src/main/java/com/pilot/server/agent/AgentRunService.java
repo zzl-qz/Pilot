@@ -78,6 +78,7 @@ import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.run.ExecutionMode;
 import com.pilot.server.run.ExecutionPhase;
+import com.pilot.server.run.PlanSlashMode;
 import com.pilot.server.run.ReviewMode;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.RunStarter;
@@ -726,7 +727,8 @@ public class AgentRunService implements RunStarter {
         boolean continuation = options.continuation();
         boolean regenerate = options.regenerate();
         String skill = options.skill();
-        boolean planMode = options.planMode();
+        boolean planMode = options.planMode()
+            || (!continuation && PlanSlashMode.parse(input).active() && !ReviewMode.parse(input).active());
         boolean collaborative = options.collaborative();
         String journalGroupId = options.journalGroupId();
         synchronized (sessionQueue.inbox(sessionId)) {
@@ -1381,15 +1383,16 @@ public class AgentRunService implements RunStarter {
                 unattended, executionTask == null ? null : executionTask.originalGoal(),
                 executionTask != null && executionTask.automation() != null && executionTask.automation().fullAccess(),
                 nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments);
+        boolean effectivePlanMode = handle.planMode || PlanSlashMode.parse(input).active();
         AgentRunPreparation.PreparedRun prepared = preparation.prepare(preparationInput, planSink, tools -> {
-            if (unattended && scheduleService != null && !handle.planMode) {
+            if (unattended && scheduleService != null && !effectivePlanMode) {
                 tools.register(scheduleService.getObject().wakeTool(sessionId));
             }
         }, handle.planMode);
         resolvedWorkspaceRef.set(prepared.resolvedWorkspace());
         workspaceValidatorRef.set(prepared.workspaceValidator());
         Path resolvedWorkspace = toolFactory.resolve(prepared.workspace());
-        PermissionGate baseGate = handle.planMode ? new PolicyPermissionGate(PermissionMode.READ_ONLY)
+        PermissionGate baseGate = prepared.planMode() ? new PolicyPermissionGate(PermissionMode.READ_ONLY)
             : unattended && executionTask.automation().fullAccess() ? new PolicyPermissionGate(PermissionMode.AUTO)
                 : permissionGate;
         // 无论规划模式还是无人值守 fullAccess，显式用户/工作区 deny 与 ask 规则均持续生效，且保留并行只读预检能力。
@@ -1440,11 +1443,14 @@ public class AgentRunService implements RunStarter {
             AgentRunPreparation.meteredChildRoute(modelClient, sessionId, runId, reports);
         AgentLoop.Config config = preparation.loopConfig(prepared, sessionId);
         GoalExecutionPolicy goalPolicy =
-            (unattended || (!reviewActive && properties.goalModeEnabledValue())) ? new GoalExecutionPolicy(measuredMain,
-                objectMapper, taskControls, sessionId, toolFactory.resolve(workspace), cancelled, properties.maxSteps(),
-                properties.directMaxRequests(), properties.directMaxInputTokens(), properties.directMaxOutputTokens(),
-                properties.directMaxActiveMillis(), properties.goalMaxInputTokens(), properties.goalMaxOutputTokens(),
-                properties.goalMaxActiveMillis()).withRestoredPaths(snapshots::restoredPaths) : null;
+            (unattended || prepared.goalMode().active() || (!reviewActive && properties.goalModeEnabledValue()))
+                ? new GoalExecutionPolicy(measuredMain, objectMapper, taskControls, sessionId,
+                    toolFactory.resolve(workspace), cancelled, properties.maxSteps(), properties.directMaxRequests(),
+                    properties.directMaxInputTokens(), properties.directMaxOutputTokens(),
+                    properties.directMaxActiveMillis(), properties.goalMaxInputTokens(),
+                    properties.goalMaxOutputTokens(), properties.goalMaxActiveMillis())
+                    .withRestoredPaths(snapshots::restoredPaths).withExplicitGoal(prepared.goalMode())
+                : null;
         ModelClient executionClient = goalPolicy == null ? measuredMain : goalPolicy.budgetedClient();
         SpawnAgentTool.UsageSink childUsage = childUsageSink(goalPolicy, runUsage, sessionId, runId);
         var profiles = preparation.profilesFor(workspace);
