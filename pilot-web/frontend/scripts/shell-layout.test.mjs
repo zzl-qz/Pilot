@@ -110,13 +110,28 @@ test('关键 DOM ID、ARIA、桌面安全区与原语防坑契约', async () => 
   const shellCss = await readText('src/components/workbench-shell.css');
   assert.ok(shellCss.includes('data-desktop-chrome="darwin"'), 'workbench-shell.css 必须保留 macOS 交通灯安全区');
   assert.ok(
-    shellCss.includes('data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-collapsed')
-    && shellCss.includes('data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.review-expanded')
-    && /@media \(max-width: 960px\)[\s\S]*data-desktop-chrome="darwin"[\s\S]*padding-left:\s*70px/.test(shellCss),
-    'macOS 交通灯安全区必须覆盖侧栏折叠、审阅展开与 <= 960px 窄屏状态'
+    /html\[data-desktop-chrome="darwin"\] body \.app > \.window-chrome \{[\s\S]*padding-left:\s*78px/.test(shellCss),
+    'macOS 交通灯安全区必须落在独立窗口标题带上，而不是塞进应用顶栏'
   );
   assert.ok(shellCss.includes('data-desktop-chrome="win32"'), 'workbench-shell.css 必须保留 Windows 原生标题栏按钮安全区');
+  assert.ok(
+    /html\[data-desktop-chrome="win32"\] body \.app > \.window-chrome \{[\s\S]*padding-right:\s*140px/.test(shellCss),
+    'Windows 原生窗口按钮安全区必须落在独立窗口标题带上'
+  );
   assert.ok(shellCss.includes('prefers-reduced-motion: reduce'), 'workbench-shell.css 必须保留 reduced-motion 守卫');
+
+  assert.ok(app.includes('<WindowChrome />'), 'App.tsx 必须渲染窗口标题带容器');
+  const shellCssBase = await readText('src/styles.css');
+  assert.match(
+    shellCssBase,
+    /grid-template-rows:\s*var\(--window-chrome-h\)\s+var\(--toolbar-h\)\s+minmax\(0,\s*1fr\)/,
+    'styles.css 必须把窗口层、顶栏、内容拆成三行，窗口层默认高度为 0'
+  );
+  assert.match(
+    shellCssBase,
+    /html\[data-theme\] \.app > \.window-chrome \{ display: none; \}/,
+    '网页与 Linux 系统标题栏下不渲染窗口层'
+  );
 });
 
 test('60fps 标量 selector 订阅纪律守卫', async () => {

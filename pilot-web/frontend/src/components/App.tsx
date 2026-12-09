@@ -10,6 +10,7 @@ import { SelectionQuote } from './SelectionQuote.jsx';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { ActionButton } from './ui/ActionButton.js';
 import { WorkbenchTopbar } from './shell/WorkbenchTopbar.js';
+import { WindowChrome } from './shell/WindowChrome.js';
 import { NoticeBanner, BackgroundAttentionBar } from './shell/ShellBanners.js';
 import {
   DeferredModals,
@@ -167,6 +168,7 @@ function Workbench() {
     >
       <DesktopRuntimeSync />
       {/* 各区块单独兜底：任何一块渲染异常都不该把整页卸载成白屏 */}
+      <WindowChrome />
       <NavigationRail key={narrowViewport && !sidebarOpen ? 'closed-drawer' : 'navigation'} />
       <ErrorBoundary name="侧栏"><Sidebar /></ErrorBoundary>
       {sidebarOpen && (

@@ -632,7 +632,7 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   html[data-theme] body .app > .sidebar-scrim.pilot-btn {
     display: block;
     position: fixed;
-    inset: var(--toolbar-h) 0 0 0;
+    inset: var(--shell-top) 0 0 0;
     z-index: 34;
     width: auto;
     height: auto;
@@ -713,33 +713,57 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   .workbench-worktree-form { grid-template-columns: 1fr; align-items: stretch; }
 }
 
-/* === 9. Desktop Integrated Titlebar Safe Areas (macOS / Windows / Linux native) === */
-html[data-desktop-chrome] .app > .topbar {
+/* === 9. Desktop Window Chrome Layer (macOS / Windows native = one layer above the app) === */
+/*
+ * 交通灯与窗口按钮属于窗口层，不应该混进侧栏或内容顶栏：桌面端在最上面单独留一行
+ * --window-chrome-h 的标题带（拖拽区 + 窗口标题），应用顶栏、导航轨、侧栏、主区整体下移一行。
+ * 网页与 Linux（系统标题栏）不渲染这条带，行为 0px，布局与原来一致。
+ */
+html[data-desktop-chrome] body .app {
+  --window-chrome-h: 36px;
+}
+
+html[data-desktop-chrome] body .app > .window-chrome {
+  display: flex;
+  grid-column: 1 / -1;
+  grid-row: 1;
+  position: relative;
+  align-items: center;
+  height: var(--window-chrome-h);
+  padding: 0 var(--space-3);
+  background: var(--surface-ground);
+  border-bottom: 1px solid var(--border-subtle);
   -webkit-app-region: drag;
   user-select: none;
 }
 
-html[data-desktop-chrome] .app > .topbar :is(button, a, input, select, [role="button"], .pilot-btn, .workbench-control, .topbar-spotlight, .run-state) {
+html[data-desktop-chrome] body .app > .window-chrome .window-chrome-title {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 56%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--text-sm);
+  color: var(--ink-tertiary);
+}
+
+html[data-desktop-chrome] body .app > .topbar {
+  -webkit-app-region: drag;
+  user-select: none;
+}
+
+html[data-desktop-chrome] body .app > .topbar :is(button, a, input, select, [role="button"], .pilot-btn, .workbench-control, .topbar-spotlight, .run-state) {
   -webkit-app-region: no-drag;
 }
 
-html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app > .topbar > .topbar-leading,
-html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading,
-html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-collapsed > .topbar > .topbar-leading,
-html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.review-expanded > .topbar > .topbar-leading {
+/* macOS：系统把红黄绿画在窗口层最左侧，标题带单独让出安全区。 */
+html[data-desktop-chrome="darwin"] body .app > .window-chrome {
   padding-left: 78px;
 }
 
-@media (max-width: 960px) {
-  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app > .topbar > .topbar-leading,
-  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-open:not(.review-expanded) > .topbar > .topbar-leading,
-  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.sidebar-collapsed > .topbar > .topbar-leading,
-  html[data-desktop-chrome="darwin"]:is([data-theme], :root) body .app.review-expanded > .topbar > .topbar-leading {
-    padding-left: 70px;
-  }
-}
-
-html[data-desktop-chrome="win32"]:is([data-theme], :root) body .app > .topbar .topbar-right,
-html[data-desktop-chrome="win32"]:is([data-theme], :root) body .app > .topbar .topbar-trailing {
+/* Windows：原生最小化/最大化/关闭画在窗口层右上角，标题带让出对应宽度。 */
+html[data-desktop-chrome="win32"] body .app > .window-chrome {
   padding-right: 140px;
 }

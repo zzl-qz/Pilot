@@ -580,13 +580,14 @@ test('windowChromeOptions and theme background adapt cleanly across macOS, Windo
   assert.equal(mac.integratedTitleBar, true);
   assert.equal(mac.chromePlatform, 'darwin');
   assert.equal(mac.backgroundColor, THEME_BACKGROUNDS.light);
+  assert.deepEqual(mac.trafficLightPosition, { x: 14, y: 12 });
 
   const win = windowChromeOptions({ platform: 'win32', dark: true, smoke: false });
   assert.equal(win.titleBarStyle, 'hidden');
   assert.equal(win.integratedTitleBar, true);
   assert.equal(win.chromePlatform, 'win32');
   assert.equal(win.titleBarOverlay.color, THEME_BACKGROUNDS.dark);
-  assert.equal(win.titleBarOverlay.height, 46);
+  assert.equal(win.titleBarOverlay.height, 36);
 
   const linux = windowChromeOptions({ platform: 'linux', dark: false, smoke: false });
   assert.equal(linux.titleBarStyle, undefined);

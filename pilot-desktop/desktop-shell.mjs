@@ -39,8 +39,8 @@ export function resolveThemeBackground(themeMode, shouldUseDarkColors = false) {
 
 /**
  * 跨平台主窗口标题栏配置：
- * - macOS：hiddenInset 将红黄绿交通灯融入工作台顶栏，消除双层标题栏；
- * - Windows：hidden + titleBarOverlay 保留原生最小化/最大化/关闭控件并融入顶栏；
+ * - macOS：hiddenInset 保留红黄绿交通灯，位置对齐前端独立的窗口标题带（--window-chrome-h: 36px）；
+ * - Windows：hidden + titleBarOverlay 保留原生最小化/最大化/关闭控件，高度与同一条窗口标题带一致；
  * - Linux 与 smoke 模式：保留标准系统标题栏，尊重桌面环境与自动化测试几何约定。
  */
 export function windowChromeOptions({ platform = process.platform, dark = false, smoke = false } = {}) {
@@ -50,7 +50,7 @@ export function windowChromeOptions({ platform = process.platform, dark = false,
     return {
       backgroundColor,
       titleBarStyle: 'hiddenInset',
-      trafficLightPosition: { x: 14, y: 15 },
+      trafficLightPosition: { x: 14, y: 12 },
       integratedTitleBar: true,
       chromePlatform: 'darwin'
     };
@@ -62,7 +62,7 @@ export function windowChromeOptions({ platform = process.platform, dark = false,
       titleBarOverlay: {
         color: backgroundColor,
         symbolColor: dark ? '#e4e4e7' : '#18181b',
-        height: 46
+        height: 36
       },
       integratedTitleBar: true,
       chromePlatform: 'win32'

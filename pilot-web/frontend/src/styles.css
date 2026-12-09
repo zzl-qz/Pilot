@@ -2156,8 +2156,10 @@ html[data-theme] .turn-stats-detail .turn-stat b {
 html[data-theme] .turn-stats-detail .turn-stat-note { grid-column: 1 / -1; width: auto; margin: 0; color: var(--ink-tertiary); line-height: 1.5; }
 html[data-theme] .app {
   background: var(--surface-sidebar);
+  /* 桌面端窗口标题带另占一行，顶栏与其下方内容的绝对定位都从这个偏移算起。 */
+  --shell-top: calc(var(--window-chrome-h) + var(--toolbar-h));
   grid-template-columns: var(--navigation-w) var(--sidebar-w) minmax(0, 1fr);
-  grid-template-rows: var(--toolbar-h) minmax(0, 1fr);
+  grid-template-rows: var(--window-chrome-h) var(--toolbar-h) minmax(0, 1fr);
   height: 100vh;
   height: 100dvh;
 }
@@ -2187,7 +2189,7 @@ html[data-theme] .app.review-expanded > .topbar .topbar-leading {
 html[data-theme] .shell-brand .logo { width: 22px; height: 22px; flex: none; }
 html[data-theme] .app > .main {
   grid-column: 3;
-  grid-row: 2;
+  grid-row: 3;
   min-height: 0;
   margin: 0 8px 8px 0;
   border: 1px solid var(--border-subtle);
@@ -2196,7 +2198,7 @@ html[data-theme] .app > .main {
   overflow: hidden;
 }
 html[data-theme] .app.sidebar-collapsed .sidebar { visibility: hidden; padding-inline: 0; }
-html[data-theme] .gutter-left { top: var(--toolbar-h); left: calc(var(--navigation-w) + var(--sidebar-w) - 3px); }
+html[data-theme] .gutter-left { top: var(--shell-top); left: calc(var(--navigation-w) + var(--sidebar-w) - 3px); }
 html[data-theme] .crumb-root {
   color: var(--ink-tertiary);
   flex: 0 1 auto;
@@ -2245,7 +2247,7 @@ html[data-theme] #task-contract-summary .task-contract-label { flex: none; paddi
 .task-contract-status { flex: none; color: var(--ink-tertiary); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .navigation-rail {
   grid-column: 1;
-  grid-row: 2;
+  grid-row: 3;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -2292,8 +2294,9 @@ html[data-theme] #task-contract-summary .task-contract-label { flex: none; paddi
 }
 html[data-theme] .app.review-expanded { grid-template-columns: var(--navigation-w) 0 minmax(0, 1fr); }
 html[data-theme] .app.review-expanded > .main { grid-column: 3; }
-html[data-theme] .sidebar.rail { grid-column: 2; grid-row: 2; min-width: 0; }
-html[data-theme] .app > .topbar { grid-column: 1 / -1; grid-row: 1; }
+html[data-theme] .sidebar.rail { grid-column: 2; grid-row: 3; min-width: 0; }
+html[data-theme] .app > .window-chrome { display: none; }
+html[data-theme] .app > .topbar { grid-column: 1 / -1; grid-row: 2; }
 html[data-theme] .task-contract {
   --contract-gutter: max(16px, calc((100% - 760px) / 2));
   margin: 0 var(--contract-gutter) 0 max(48px, var(--contract-gutter));
@@ -2445,7 +2448,7 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   .shell-brand { width: auto; }
   .shell-brand strong { display: none; }
   html[data-theme] .sidebar.rail {
-    top: var(--toolbar-h);
+    top: var(--shell-top);
     left: var(--navigation-w);
     width: min(280px, calc(100vw - var(--navigation-w) - 24px));
     background: var(--surface-sidebar);
@@ -2454,7 +2457,7 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   }
   .navigation-rail {
     position: fixed;
-    top: var(--toolbar-h);
+    top: var(--shell-top);
     left: 0;
     bottom: 0;
     width: var(--navigation-w);
@@ -2462,11 +2465,11 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
     z-index: 36;
   }
   .app.sidebar-collapsed .navigation-rail { display: none; }
-  html[data-theme] .sidebar-scrim { top: var(--toolbar-h); }
+  html[data-theme] .sidebar-scrim { top: var(--shell-top); }
   html[data-theme] .gutter-left { display: none; }
   html[data-theme] .app.inspector-preview .activity.inspector {
     position: fixed;
-    top: var(--toolbar-h);
+    top: var(--shell-top);
     right: 0;
     bottom: 0;
     width: 100vw;

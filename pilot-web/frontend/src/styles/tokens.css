@@ -69,6 +69,8 @@
   --activity-w: 356px;
   --navigation-w: 52px;
   --toolbar-h: 44px;
+  /* 桌面窗口层高度：只有 macOS/Windows 集成标题栏时才由 workbench-shell.css 撑开，网页与 Linux 为 0。 */
+  --window-chrome-h: 0px;
   --composer-max: 760px;
 }
 
