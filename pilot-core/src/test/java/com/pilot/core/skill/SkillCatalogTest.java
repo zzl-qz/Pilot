@@ -336,7 +336,10 @@ class SkillCatalogTest {
         Skill humanCraft = builtins.find("human-craft").orElseThrow();
         assertEquals("/craft", humanCraft.manifest().command());
         assertTrue(humanCraft.manifest().allowedTools().contains("git_diff"));
+        assertTrue(humanCraft.manifest().allowedTools().contains("remember"));
         assertTrue(humanCraft.body().contains("System.out.println"));
+        assertTrue(humanCraft.body().contains("InterruptedException"));
+        assertTrue(humanCraft.body().contains("AutoCloseable"));
         assertTrue(humanCraft.body().contains("Review 导读"));
     }
 
