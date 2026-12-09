@@ -4,9 +4,11 @@ import { startBrowserControl } from '../browser-control.mjs';
 import { readClipboardFiles } from '../clipboard-files.mjs';
 import {
   DANGEROUS_DOWNLOAD_EXTENSIONS,
+  clampStageBounds,
   formatPageLogs,
   isDangerousDownloadExtension,
   isLoopback,
+  isMarkerUrl,
   isRegularFileStat,
   isWindowsUncPath,
   markerPath,
@@ -210,6 +212,65 @@ test('桌面控制端口支持 POST /control 令牌校验与控制态更新', as
       body: JSON.stringify({ value: 'x'.repeat(1024 * 1024 + 1) })
     });
     assert.equal(oversized.status, 413);
+  } finally {
+    await new Promise((resolve) => server?.close(resolve));
+  }
+});
+
+test('clampStageBounds 与 isMarkerUrl：越界钳制与占位页识别', () => {
+  assert.deepEqual(
+    clampStageBounds({ x: 900, y: 100, width: 400, height: 500, visible: true }, 1200, 800),
+    { x: 900, y: 100, width: 300, height: 500, visible: true }
+  );
+  // 越出窗口右边后剩余宽度不足 40，自动隐藏避免残影溢出
+  assert.deepEqual(
+    clampStageBounds({ x: 1180, y: 100, width: 200, height: 200, visible: true }, 1200, 800),
+    { x: 1180, y: 100, width: 20, height: 200, visible: false }
+  );
+  assert.equal(isMarkerUrl('http://127.0.0.1:41234/marker/tab-1'), true);
+  assert.equal(isMarkerUrl('https://example.com/marker/view'), true);
+  assert.equal(isMarkerUrl('https://example.com/docs'), false);
+  assert.equal(isMarkerUrl(''), false);
+});
+
+test('桌面浏览器控制接口：非法 JSON、非对象 JSON、异步动作与不存在目标处理', async () => {
+  let server;
+  const port = await startBrowserControl('token-xyz', {
+    select: async (body) => {
+      if (body.tabId === 'gone') return null;
+      return { ok: true, activeId: body.tabId };
+    }
+  }, { onServer: (s) => { server = s; } });
+
+  try {
+    const badJson = await fetch(`http://127.0.0.1:${port}/tabs/select`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pilot-token': 'token-xyz' },
+      body: '{bad'
+    });
+    assert.equal(badJson.status, 400);
+
+    const arrayJson = await fetch(`http://127.0.0.1:${port}/tabs/select`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pilot-token': 'token-xyz' },
+      body: '[]'
+    });
+    assert.equal(arrayJson.status, 400);
+
+    const missing = await fetch(`http://127.0.0.1:${port}/tabs/select`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pilot-token': 'token-xyz' },
+      body: JSON.stringify({ tabId: 'gone' })
+    });
+    assert.equal(missing.status, 404);
+
+    const ok = await fetch(`http://127.0.0.1:${port}/tabs/select`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-pilot-token': 'token-xyz' },
+      body: JSON.stringify({ tabId: 'tab-2' })
+    });
+    assert.equal(ok.status, 200);
+    assert.deepEqual(await ok.json(), { ok: true, activeId: 'tab-2' });
   } finally {
     await new Promise((resolve) => server?.close(resolve));
   }

@@ -27,9 +27,14 @@ function readBody(request) {
         return;
       }
       try {
-        resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
+        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          reject(Object.assign(new Error('请求体必须是 JSON 对象'), { statusCode: 400 }));
+          return;
+        }
+        resolve(parsed);
       } catch (error) {
-        reject(error);
+        reject(Object.assign(error, { statusCode: 400 }));
       }
     });
     request.on('error', reject);
@@ -47,7 +52,14 @@ export function startBrowserControl(token, actions, options = {}) {
     ['POST /control', actions.control]
   ]);
   const server = createServer(async (request, response) => {
-    const url = new URL(request.url, 'http://127.0.0.1');
+    let url;
+    try {
+      url = new URL(request.url || '/', 'http://127.0.0.1');
+    } catch {
+      response.writeHead(400);
+      response.end('bad request');
+      return;
+    }
     if (request.method === 'GET' && url.pathname.startsWith('/marker/')) {
       let id = '';
       let valid = true;
@@ -79,12 +91,13 @@ export function startBrowserControl(token, actions, options = {}) {
     }
     try {
       const action = routes.get(request.method + ' ' + url.pathname);
-      if (!action) {
+      if (typeof action !== 'function') {
         response.writeHead(404);
         response.end('not found');
         return;
       }
-      const result = action(request.method === 'POST' ? await readBody(request) : undefined);
+      const body = request.method === 'POST' ? await readBody(request) : undefined;
+      const result = await action(body);
       if (result === null) {
         response.writeHead(404);
         response.end('浏览器标签不存在');
@@ -93,8 +106,10 @@ export function startBrowserControl(token, actions, options = {}) {
       response.writeHead(200, { 'content-type': 'application/json' });
       response.end(JSON.stringify(result));
     } catch (error) {
-      response.writeHead(error.statusCode || 500);
-      response.end(String(error.message || error));
+      if (!response.headersSent) {
+        response.writeHead(error.statusCode || 500);
+        response.end(String(error.message || error));
+      }
     }
   });
   return new Promise((resolve, reject) => {

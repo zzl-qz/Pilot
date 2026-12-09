@@ -20,10 +20,10 @@ import { publicHttps, externalRequestAllowed, externalMutations, requireExternal
   hostRulesFromEnv, cdpEndpoint, externalAgentHostAllowed, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
   sensitivePageUrl, classifySensitivePage, sensitiveRulesFromEnv, loopbackOrigin, parseHosts,
   buildChromiumLaunchArgs, inspectDownloadSafety, maxDownloadBytesFromEnv, sanitizeDownloadFilename } from './browser-policy.mjs';
-import { writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync } from 'node:fs';
+import { writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // 把 console.* 全部改道到 stderr，避免污染协议通道。
 for (const method of ['log', 'info', 'warn', 'debug']) {
@@ -56,8 +56,8 @@ const SENSITIVE_FIELD_SELECTOR = [
 ].join(',');
 const AGENT_OVERLAY_STYLE = '[data-pilot-agent-overlay] { visibility: hidden !important; }';
 const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
-const DEFAULT_MIRROR_WIDTH = 960;
-const DEFAULT_MIRROR_QUALITY = 55;
+const DEFAULT_MIRROR_WIDTH = 1280;
+const DEFAULT_MIRROR_QUALITY = 72;
 // 外网主机清单由 Java 侧配置写入环境变量；进程启动时读一次，改配置后重启 sidecar 即生效。
 const HOST_RULES = hostRulesFromEnv();
 const OAUTH_REDIRECT_HOSTS = parseHosts(process.env.PILOT_BROWSER_OAUTH_HOSTS);
@@ -432,16 +432,17 @@ function attachPage(session, page) {
   page.on('framenavigated', (frame) => {
     if (frame !== page.mainFrame() || session.page !== page) return;
     session.refFrames = {};
+    page.__pilotNavStack = recordFallbackHistory(page.__pilotNavStack, frame.url(), Boolean(session.historyNavigating));
     reportNavigation(session, frame.url()).catch(() => {});
     if (session.agentControlled) syncControlOverlay(session, page).catch(() => {});
     if (session.recording) captureRecordingFrame(session, 'nav', true).catch(() => {});
   });
   page.on('load', () => {
-    if (session.page === page && session.agentControlled) {
-      syncControlOverlay(session, page).catch(() => {});
-    }
-    if (session.page === page && session.recording) {
-      captureRecordingFrame(session, 'load').catch(() => {});
+    page.__pilotLoading = false;
+    if (session.page === page) {
+      reportNavigation(session, page.url()).catch(() => {});
+      if (session.agentControlled) syncControlOverlay(session, page).catch(() => {});
+      if (session.recording) captureRecordingFrame(session, 'load').catch(() => {});
     }
   });
   page.on('console', (message) => {
@@ -494,6 +495,10 @@ function attachPage(session, page) {
     };
     request.__entry = entry;
     pushLimited(session.network, entry);
+    if (session.page === page && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      page.__pilotLoading = true;
+      reportNavigation(session, page.url()).catch(() => {});
+    }
   });
   page.on('response', (response) => {
     const request = response.request();
@@ -535,6 +540,10 @@ function attachPage(session, page) {
   page.on('requestfailed', (request) => {
     const entry = request.__entry;
     if (entry) entry.failure = request.failure() ? request.failure().errorText : 'failed';
+    if (session.page === page && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+      page.__pilotLoading = false;
+      reportNavigation(session, page.url()).catch(() => {});
+    }
   });
   // 镜像开着且面板还在看截图：page 切换时把 screencast 跟到新页面上。
   if (session.mirror && session.capture !== false) ensureScreencast(session).catch(() => {});
@@ -556,37 +565,122 @@ function framePolicy(headers) {
   return { embed: true, frameOptions: '' };
 }
 
+function computeHistoryFlags(entries, currentIndex) {
+  const list = Array.isArray(entries) ? entries : [];
+  const idx = Number(currentIndex);
+  if (!Number.isFinite(idx) || idx < 0 || list.length === 0) {
+    return { canGoBack: false, canGoForward: false };
+  }
+  let firstRealIndex = 0;
+  if (list.length > 1 && String(list[0]?.url || '') === 'about:blank') {
+    firstRealIndex = 1;
+  }
+  return {
+    canGoBack: idx > firstRealIndex,
+    canGoForward: idx < list.length - 1
+  };
+}
+
+function recordFallbackHistory(stack, rawUrl, isHistoryNav = false) {
+  const current = stack && Array.isArray(stack.entries) ? { entries: [...stack.entries], index: Number(stack.index ?? -1) } : { entries: [], index: -1 };
+  const url = String(rawUrl || '').trim();
+  if (!url) return current;
+  if (current.entries.length === 0 && url === 'about:blank') return current;
+  if (isHistoryNav) {
+    const prevIdx = current.index - 1;
+    const nextIdx = current.index + 1;
+    if (prevIdx >= 0 && current.entries[prevIdx] === url) {
+      current.index = prevIdx;
+      return current;
+    }
+    if (nextIdx < current.entries.length && current.entries[nextIdx] === url) {
+      current.index = nextIdx;
+      return current;
+    }
+  }
+  if (current.entries[current.index] === url) return current;
+  const trimmed = current.entries.slice(0, current.index + 1);
+  trimmed.push(url);
+  if (trimmed.length > 100) trimmed.shift();
+  return { entries: trimmed, index: trimmed.length - 1 };
+}
+
 /*
- * 页面跳转时把 URL 和「能不能前进/后退」一起推给前端——地址栏与按钮状态都靠它，
- * 前端不需要自己猜历史。CDP 会话按页面缓存，创建失败就只报 URL（按钮保持上次状态）。
+ * 页面跳转时把 URL、标题、加载态和「能不能前进/后退」一起推给前端——地址栏与按钮状态都靠它，
+ * 前端不需要自己猜历史。CDP 会话按页面缓存，失败时退回内部导航栈，绝不抛异常或阻塞。
  */
 async function navigationState(session) {
+  const page = session?.page;
+  if (!page || page.isClosed()) return { canGoBack: false, canGoForward: false };
   try {
-    const page = session.page;
-    if (!page || page.isClosed()) return {};
     if (!session.historyCdp || session.historyCdpPage !== page) {
       session.historyCdp = await session.context.newCDPSession(page);
       session.historyCdpPage = page;
     }
     const history = await session.historyCdp.send('Page.getNavigationHistory');
-    return {
-      canGoBack: Number(history.currentIndex) > 0,
-      canGoForward: Number(history.currentIndex) < history.entries.length - 1
-    };
+    return computeHistoryFlags(history?.entries, history?.currentIndex);
   } catch {
-    return {};
+    session.historyCdp = null;
+    session.historyCdpPage = null;
+    const stack = page.__pilotNavStack;
+    if (stack && Array.isArray(stack.entries)) {
+      return {
+        canGoBack: stack.index > 0,
+        canGoForward: stack.index >= 0 && stack.index < stack.entries.length - 1
+      };
+    }
+    return { canGoBack: false, canGoForward: false };
   }
 }
 
+async function pageTitleFast(page, timeoutMs = 300) {
+  if (!page || page.isClosed()) return '';
+  let timer;
+  try {
+    const raw = await Promise.race([
+      page.title().catch(() => ''),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(''), timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+    return sanitizeDiagnosticText(raw || '');
+  } catch {
+    return '';
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function pageMetadata(session) {
+  const page = session?.page;
+  if (!session || !page || page.isClosed()) {
+    return { url: '', title: '', loading: false, canGoBack: false, canGoForward: false };
+  }
+  const [nav, title] = await Promise.all([navigationState(session), pageTitleFast(page)]);
+  return {
+    url: sanitizeDiagnosticUrl(page.url() || ''),
+    title: title || '',
+    loading: Boolean(page.__pilotLoading),
+    canGoBack: Boolean(nav.canGoBack),
+    canGoForward: Boolean(nav.canGoForward)
+  };
+}
+
 async function reportNavigation(session, url) {
-  const state = await navigationState(session);
+  if (!session || session.dead) return;
+  const meta = await pageMetadata(session);
+  const effectiveUrl = sanitizeDiagnosticUrl(url || meta.url || '');
   send({
     event: 'nav',
     session: session.id,
-    url: sanitizeDiagnosticUrl(url),
+    url: effectiveUrl,
+    title: meta.title,
+    loading: meta.loading,
+    canGoBack: meta.canGoBack,
+    canGoForward: meta.canGoForward,
     embed: session.embed !== false,
     frameOptions: session.frameOptions || '',
-    ...state,
     ts: Date.now()
   });
 }
@@ -1352,9 +1446,10 @@ async function startScreencast(session) {
  * 旧尺寸的帧上（看着像「画面没变」）。这里补一帧，让尺寸立刻跟上。
  */
 async function publishSnapshot(session) {
-  if (!session.mirror || session.capture === false || session.dead) return;
+  if (!session || !session.mirror || session.capture === false || session.dead || session.publishingSnapshot) return;
   const page = session.page;
   if (!page || page.isClosed()) return;
+  session.publishingSnapshot = true;
   try {
     const viewport = page.viewportSize() || DEFAULT_VIEWPORT;
     const shot = await page.screenshot({ type: 'jpeg', quality: session.mirrorQuality });
@@ -1363,10 +1458,30 @@ async function publishSnapshot(session) {
     emitMirrorFrame(session, shot.toString('base64'), viewport.width, viewport.height, page.url());
   } catch {
     // 下一帧 screencast 会补上
+  } finally {
+    session.publishingSnapshot = false;
   }
 }
 
+function clearMirrorRefresh(session) {
+  if (session?.refreshTimer) {
+    clearTimeout(session.refreshTimer);
+    session.refreshTimer = null;
+  }
+}
+
+function scheduleMirrorRefresh(session, delayMs = 80) {
+  if (!session || !session.mirror || session.capture === false || session.dead) return;
+  clearMirrorRefresh(session);
+  session.refreshTimer = setTimeout(() => {
+    session.refreshTimer = null;
+    void publishSnapshot(session);
+  }, Math.max(0, delayMs));
+  session.refreshTimer.unref?.();
+}
+
 function stopScreencast(session) {
+  clearMirrorRefresh(session);
   return queueScreencast(session, () => closeScreencast(session));
 }
 
@@ -1517,15 +1632,82 @@ async function prepareTarget(current, args, kind, options = {}) {
 
 async function session(id) {
   const existing = sessions.get(id);
-  if (existing && !existing.dead) return existing;
+  if (existing && !existing.dead) {
+    if (existing.browser && typeof existing.browser.isConnected === 'function' && !existing.browser.isConnected()) {
+      existing.dead = true;
+      clearMirrorRefresh(existing);
+      sessions.delete(id);
+    } else {
+      return existing;
+    }
+  }
   return createSession(id);
 }
 
-function pageOf(current) {
-  if (!current.page || current.page.isClosed()) {
-    throw new Error('当前没有打开的页面，请先 navigate。');
+async function ensureActivePage(current) {
+  if (!current) throw new Error('浏览器会话尚未初始化，请重试操作。');
+  if (current.page && !current.page.isClosed()) {
+    return { current, page: current.page };
+  }
+  if (current.desktop) {
+    const desktop = readDesktop();
+    if (!desktop) throw new Error('桌面浏览器未连接，请先打开 Pilot 桌面壳。');
+    await openAndAttachDesktopTab(desktop, current, { sessionId: current.id, fresh: true });
+    return { current, page: pageOf(current) };
+  }
+  if (current.external) {
+    const browser = await connectExternal();
+    if (!browser.isConnected()) {
+      externalPromise = null;
+      throw new Error(`外部浏览器已断开（${EXTERNAL_CDP}）。重新启动 Chrome 的调试端口后再试。`);
+    }
+    const context = current.context || browser.contexts()[0] || await browser.newContext();
+    current.context = context;
+    const page = await context.newPage();
+    attachPage(current, page);
+    return { current, page };
+  }
+  try {
+    if (current.browser && typeof current.browser.isConnected === 'function' && !current.browser.isConnected()) {
+      throw new Error('浏览器已断开');
+    }
+    const page = await current.context.newPage();
+    attachPage(current, page);
+    return { current, page };
+  } catch {
+    const browser = await getBrowser();
+    const fresh = await createLocalSession(current.id, browser);
+    fresh.mirror = current.mirror;
+    fresh.capture = current.capture;
+    fresh.mirrorWidth = current.mirrorWidth;
+    fresh.mirrorQuality = current.mirrorQuality;
+    if (fresh.mirror && fresh.capture !== false) await ensureScreencast(fresh);
+    return { current: fresh, page: pageOf(fresh) };
+  }
+}
+
+function pageOf(current, emptyMessage = '当前没有打开的页面，请先 navigate。') {
+  if (!current || !current.page || current.page.isClosed()) {
+    throw new Error(emptyMessage);
   }
   return current.page;
+}
+
+function normalizePointerCommand(args = {}) {
+  const rawAction = String(args?.action || 'click').trim().toLowerCase();
+  const action = ['move', 'wheel', 'contextmenu', 'dblclick', 'click'].includes(rawAction) ? rawAction : 'click';
+  const rawButton = String(args?.button || '').trim().toLowerCase();
+  const button = (action === 'contextmenu' || rawButton === 'right') ? 'right' : (rawButton === 'middle' ? 'middle' : 'left');
+  const clickCount = action === 'dblclick' ? 2 : Math.max(1, Math.min(3, Math.round(Number(args?.clickCount) || 1)));
+  return {
+    action,
+    button,
+    clickCount,
+    x: Math.round(Number(args?.x) || 0),
+    y: Math.round(Number(args?.y) || 0),
+    deltaX: Number(args?.deltaX) || 0,
+    deltaY: Number(args?.deltaY) || 0
+  };
 }
 
 // ---- DOM 几何布局审计 ----------------------------------------------------------------------
@@ -2583,31 +2765,53 @@ async function setCheckedState(current, args, desired) {
 }
 
 async function finishNavigate(current, page, response) {
+  page.__pilotLoading = false;
   const status = response ? response.status() : 0;
   const gate = await detectHumanGate(page);
   const diag = sessionDiagnostics(current);
   if (current.agentControlled) await syncControlOverlay(current, page);
+  await reportNavigation(current, page.url());
+  await publishSnapshot(current);
+  scheduleMirrorRefresh(current);
+  const meta = await pageMetadata(current);
   return {
     text: `已打开，HTTP ${status || '未知'}\n${await describePage(current)}${gate ? `\n提示：${gate.reason}` : ''}`,
     url: page.url(),
-    title: await pageTitle(page),
+    title: meta.title || await pageTitle(page),
+    loading: false,
+    canGoBack: meta.canGoBack,
+    canGoForward: meta.canGoForward,
     gate,
     ...diag
   };
 }
 
 async function navigateHistory(current, method, movedText, emptyText) {
-  const page = pageOf(current);
+  const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
   current.historyNavigating = true;
+  page.__pilotLoading = true;
   let response;
   try {
     response = await page[method]({ waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
     const origin = loopbackOrigin(page.url());
     if (origin && !current.externalOrigin) current.currentLoopbackOrigin = origin;
   } finally {
+    page.__pilotLoading = false;
     current.historyNavigating = false;
   }
-  return { text: `${response ? movedText : emptyText}\n${await describePage(current)}`, url: page.url(), title: await pageTitle(page), ...sessionDiagnostics(current) };
+  await reportNavigation(current, page.url());
+  await publishSnapshot(current);
+  scheduleMirrorRefresh(current);
+  const meta = await pageMetadata(current);
+  return {
+    text: `${response ? movedText : emptyText}\n${await describePage(current)}`,
+    url: page.url(),
+    title: meta.title || await pageTitle(page),
+    loading: false,
+    canGoBack: meta.canGoBack,
+    canGoForward: meta.canGoForward,
+    ...sessionDiagnostics(current)
+  };
 }
 
 // ---- 操作 -------------------------------------------------------------------------------
@@ -2676,13 +2880,17 @@ const handlers = {
       // 外部浏览器是用户的真实浏览器：只去放行清单里的主机，且不装 route。
       if (!args.url) throw new Error('navigate 需要 url。');
       refuseExternalTarget(args.url);
+      const { current: active, page } = await ensureActivePage(current);
+      page.__pilotLoading = true;
       let externalResponse;
       try {
-        externalResponse = await pageOf(current).goto(String(args.url), { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+        externalResponse = await page.goto(String(args.url), { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
       } catch (error) {
         throw new Error(`外部浏览器打开 ${args.url} 失败：${String(error.message || error).split('\n')[0]}`);
+      } finally {
+        page.__pilotLoading = false;
       }
-      return finishNavigate(current, current.page, externalResponse);
+      return finishNavigate(active, page, externalResponse);
     }
     if (args.approvedExternal) {
       if (!await publicHttps(args.url, undefined, HOST_RULES)) throw new Error(externalBlockedReason(args.url));
@@ -2695,15 +2903,9 @@ const handlers = {
       current.allowedLoopbackOrigins.add(origin);
       current.currentLoopbackOrigin = origin;
     }
-    let page = current.page;
-    if (current.desktop && (!page || page.isClosed())) {
-      const desktop = readDesktop();
-      if (desktop) {
-        await openAndAttachDesktopTab(desktop, current, { sessionId: current.id, fresh: true });
-      }
-    }
-    page = pageOf(current);
+    const { current: active, page } = await ensureActivePage(current);
     let response;
+    page.__pilotLoading = true;
     try {
       const currentHref = page.url();
       const targetHref = String(args.url);
@@ -2719,35 +2921,55 @@ const handlers = {
       if (/ERR_CONNECTION_REFUSED/.test(text)) {
         throw new Error(`无法连接 ${args.url}：连接被拒绝。服务可能没有启动或端口不对；先用 run_command 后台启动并确认就绪。`);
       }
-      if (/ERR_BLOCKED_BY_CLIENT/.test(text) && current.blockedOrigins?.length) {
-        const latest = current.blockedOrigins[current.blockedOrigins.length - 1];
+      if (/ERR_BLOCKED_BY_CLIENT/.test(text) && active.blockedOrigins?.length) {
+        const latest = active.blockedOrigins[active.blockedOrigins.length - 1];
         throw new Error(`已拦截跨源或跨端口重定向：${latest.to}（${latest.reason}）`);
       }
       throw new Error(`打开 ${args.url} 失败：${text}`);
+    } finally {
+      page.__pilotLoading = false;
     }
     const landedUrl = page.url();
-    if (current.externalOrigin) {
+    if (active.externalOrigin) {
       let landedOrigin = '';
       try { landedOrigin = new URL(landedUrl).origin; } catch { /* ignore */ }
-      if (landedOrigin && landedOrigin !== current.externalOrigin) {
-        recordBlockedOrigin(current, args.url, landedUrl, 'cross_origin_redirect');
+      if (landedOrigin && landedOrigin !== active.externalOrigin) {
+        recordBlockedOrigin(active, args.url, landedUrl, 'cross_origin_redirect');
         throw new Error(`已拦截跨源重定向：目标已跳转到 ${sanitizeDiagnosticUrl(landedUrl)}，请重新 navigate 并确认。`);
       }
-    } else if (!current.desktop && !current.external && current.currentLoopbackOrigin) {
+    } else if (!active.desktop && !active.external && active.currentLoopbackOrigin) {
       const landedLoopback = loopbackOrigin(landedUrl);
-      if (landedLoopback && landedLoopback !== current.currentLoopbackOrigin) {
-        recordBlockedOrigin(current, args.url, landedUrl, 'cross_port_redirect');
-        throw new Error(`已拦截跨端口重定向：当前仅允许 ${current.currentLoopbackOrigin}，跳转目标 ${sanitizeDiagnosticUrl(landedUrl)}。`);
+      if (landedLoopback && landedLoopback !== active.currentLoopbackOrigin) {
+        recordBlockedOrigin(active, args.url, landedUrl, 'cross_port_redirect');
+        throw new Error(`已拦截跨端口重定向：当前仅允许 ${active.currentLoopbackOrigin}，跳转目标 ${sanitizeDiagnosticUrl(landedUrl)}。`);
       }
     }
-    return finishNavigate(current, page, response);
+    return finishNavigate(active, page, response);
   },
 
   async reload(args, current) {
-    const page = pageOf(current);
-    await page.reload({ waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+    const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
+    page.__pilotLoading = true;
+    try {
+      await page.reload({ waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+    } finally {
+      page.__pilotLoading = false;
+    }
+    await reportNavigation(current, page.url());
+    await publishSnapshot(current);
+    scheduleMirrorRefresh(current);
     const gate = await detectHumanGate(page);
-    return { text: `已刷新\n${await describePage(current)}`, url: page.url(), title: await pageTitle(page), gate, ...sessionDiagnostics(current) };
+    const meta = await pageMetadata(current);
+    return {
+      text: `已刷新\n${await describePage(current)}`,
+      url: page.url(),
+      title: meta.title || await pageTitle(page),
+      loading: false,
+      canGoBack: meta.canGoBack,
+      canGoForward: meta.canGoForward,
+      gate,
+      ...sessionDiagnostics(current)
+    };
   },
 
   back: (_args, current) => navigateHistory(current, 'goBack', '已后退', '没有可后退的历史'),
@@ -2759,26 +2981,27 @@ const handlers = {
    * 与智能体的 click 分开：用户动作不打 reportAction 涟漪，也不该被「接管」开关拦截。
    */
   async mouse(args, current) {
-    const page = pageOf(current);
-    const x = Math.round(Number(args.x) || 0);
-    const y = Math.round(Number(args.y) || 0);
-    const action = String(args.action || 'click');
-    if (action === 'move') {
-      await page.mouse.move(x, y);
+    const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
+    const pointer = normalizePointerCommand(args);
+    if (pointer.action === 'move') {
+      await page.mouse.move(pointer.x, pointer.y);
       return { text: '已移动', url: page.url() };
     }
-    if (action === 'wheel') {
-      await page.mouse.move(x, y);
-      await page.mouse.wheel(Number(args.deltaX) || 0, Number(args.deltaY) || 0);
+    if (pointer.action === 'wheel') {
+      await page.mouse.move(pointer.x, pointer.y);
+      await page.mouse.wheel(pointer.deltaX, pointer.deltaY);
+      scheduleMirrorRefresh(current);
       return { text: '已滚动', url: page.url() };
     }
-    await page.mouse.click(x, y, { button: args.button === 'right' ? 'right' : 'left' });
-    return { text: '已点击', url: page.url() };
+    await page.mouse.click(pointer.x, pointer.y, { button: pointer.button, clickCount: pointer.clickCount });
+    scheduleMirrorRefresh(current);
+    await reportNavigation(current, page.url());
+    return { text: pointer.button === 'right' ? '已右键点击' : '已点击', url: page.url() };
   },
 
   /** 面板里的「选择元素」：返回点击位置元素的描述，用户可以把这段当引用发给模型。 */
   async pick(args, current) {
-    const page = pageOf(current);
+    const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
     const blocked = sensitiveMessage(page, '已隐藏元素详情', '');
     if (blocked) throw new Error(blocked);
     const info = await page.evaluate(PICK_FN, { x: Math.round(Number(args.x) || 0), y: Math.round(Number(args.y) || 0) });
@@ -2800,31 +3023,31 @@ const handlers = {
    * 镜像帧的比例也就等于面板比例，画面铺满而不留大片空白，点击坐标还能 1:1 对上。
    */
   async resize(args, current) {
-    const page = pageOf(current);
+    const { current: active, page } = await ensureActivePage(current);
     // 外部浏览器是用户自己的窗口：面板不能改它的视口，否则会把人正在看的页面挤变形。
-    if (current.external) return { text: '外部浏览器按人自己的窗口尺寸显示，未调整视口', url: page.url() };
+    if (active.external) return { text: '外部浏览器按人自己的窗口尺寸显示，未调整视口', url: page.url() };
     const width = Math.min(1920, Math.max(280, Math.round(Number(args.width) || 0)));
     const height = Math.min(1600, Math.max(220, Math.round(Number(args.height) || 0)));
     const existing = page.viewportSize();
-    if (!current.desktop && existing && existing.width === width && existing.height === height) {
+    if (!active.desktop && existing && existing.width === width && existing.height === height) {
       return { text: '尺寸未变', url: page.url() };
     }
     await page.setViewportSize({ width, height });
-    if (current.desktop) {
+    if (active.desktop) {
       const desktop = readDesktop();
       if (desktop) {
         await desktopRequest(desktop, '/emulate', {
           method: 'POST',
-          body: { tabId: current.desktopTabId, width, height },
+          body: { tabId: active.desktopTabId, width, height },
           errorPrefix: '桌面视口调整失败'
         });
       }
     }
     // 视口变化会让原来的 screencast 停在旧画面上：重开一次，并立刻补一帧
-    if (current.mirror) {
-      await stopScreencast(current);
-      await ensureScreencast(current);
-      await publishSnapshot(current);
+    if (active.mirror) {
+      await stopScreencast(active);
+      await ensureScreencast(active);
+      await publishSnapshot(active);
     }
     await settle(page);
     return { text: `视口已调整为 ${width}×${height}`, url: page.url() };
@@ -2832,18 +3055,21 @@ const handlers = {
 
   /** 面板里的「停止加载」：SPA 里 window.stop() 也能把挂起的请求停掉。 */
   async stop(args, current) {
-    const page = pageOf(current);
+    const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
+    page.__pilotLoading = false;
     try {
       await page.evaluate('window.stop()');
     } catch {
       // 页面正在销毁或还没就绪：当作已经停了
     }
+    await reportNavigation(current, page.url());
+    scheduleMirrorRefresh(current);
     return { text: '已停止加载', url: page.url() };
   },
 
   /** 面板里的键盘输入：按键（Enter/Backspace/方向键…）与整段文本分别走 press / insertText。 */
   async keys(args, current) {
-    const page = pageOf(current);
+    const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
     const presses = Array.isArray(args.keys) ? args.keys : [];
     for (const key of presses) {
       await page.keyboard.press(String(key));
@@ -2853,6 +3079,10 @@ const handlers = {
     }
     if (args.key) {
       await page.keyboard.press(String(args.key));
+    }
+    scheduleMirrorRefresh(current);
+    if (args.key === 'Enter' || presses.includes('Enter')) {
+      await reportNavigation(current, page.url());
     }
     return { text: '已输入', url: page.url() };
   },
@@ -3071,6 +3301,8 @@ const handlers = {
     attachPage(current, target);
     const switchedOrigin = loopbackOrigin(target.url());
     if (switchedOrigin && !current.externalOrigin) current.currentLoopbackOrigin = switchedOrigin;
+    await reportNavigation(current, target.url());
+    await publishSnapshot(current);
     return { text: `已切换到标签 ${tabId}\n${await describePage(current)}`, url: target.url(), title: await pageTitle(target) };
   },
 
@@ -3103,6 +3335,8 @@ const handlers = {
         current.activeTabId = null;
         current.page = null;
       }
+      await reportNavigation(current, current.page ? current.page.url() : '');
+      await publishSnapshot(current);
     }
     return { text: `已关闭标签 ${tabId}${current.activeTabId ? `（当前标签：${current.activeTabId}）` : ''}` };
   },
@@ -3890,14 +4124,20 @@ const handlers = {
     current.mirrorQuality = Math.min(90, Math.max(20, Math.round(Number(args.quality) || DEFAULT_MIRROR_QUALITY)));
     current.mirror = true;
     current.capture = args.capture !== false;
-    if (current.capture) await ensureScreencast(current);
-    else await stopScreencast(current);
-    if (current.page && !current.page.isClosed()) await reportNavigation(current, current.page.url());
+    if (current.capture) {
+      await ensureScreencast(current);
+      await publishSnapshot(current);
+    } else {
+      clearMirrorRefresh(current);
+      await stopScreencast(current);
+    }
+    await reportNavigation(current, current.page && !current.page.isClosed() ? current.page.url() : '');
     return { text: current.capture ? '镜像已开启' : '截图已暂停' };
   },
 
   async 'mirror-stop'(args, current) {
     current.mirror = false;
+    clearMirrorRefresh(current);
     await stopScreencast(current);
     return { text: '镜像已停止' };
   },
@@ -3958,6 +4198,7 @@ async function dispatch(request) {
       existing.recording = null;
       existing.agentControlled = false;
       existing.controlStatus = '';
+      clearMirrorRefresh(existing);
       await notifyDesktopControl(existing);
       sessions.delete(request.session);
       try {
@@ -4009,7 +4250,10 @@ async function dispatch(request) {
   // 外部 CDP 会话本身就是用户的真实浏览器，不再另开隔离上下文。
   if (op === 'navigate' && request.approvedExternal && !existing?.externalOrigin && !existing?.external) {
     // 外网任务使用独立上下文；关闭本地旧上下文，但不关闭用户桌面浏览器。
-    if (existing && !existing.desktop) await existing.context.close();
+    if (existing && !existing.desktop) {
+      clearMirrorRefresh(existing);
+      await existing.context.close().catch(() => {});
+    }
     current = await createLocalSession(request.session, await getBrowser());
   } else {
     current = await session(request.session);
@@ -4045,8 +4289,14 @@ async function handle(request) {
     if (result && typeof result === 'object' && request.session && !['ping', 'probe', 'open_window', 'shutdown', 'close'].includes(request.op) && !CONTROL_ONLY_OPS.has(request.op)) {
       const current = sessions.get(request.session);
       if (current) {
-        if (!result.url && current.page && !current.page.isClosed()) {
-          result.url = current.page.url();
+        if (result.url === undefined || result.title === undefined || result.loading === undefined
+          || result.canGoBack === undefined || result.canGoForward === undefined) {
+          const meta = await pageMetadata(current);
+          if (!result.url && meta.url) result.url = meta.url;
+          if (result.title === undefined) result.title = meta.title;
+          if (result.loading === undefined) result.loading = meta.loading;
+          if (result.canGoBack === undefined) result.canGoBack = meta.canGoBack;
+          if (result.canGoForward === undefined) result.canGoForward = meta.canGoForward;
         }
         if (result.consoleErrors === undefined) {
           const diag = sessionDiagnostics(current);
@@ -4076,9 +4326,30 @@ function enqueue(request) {
   queues.set(key, next.catch(() => {}));
 }
 
-export { SNAPSHOT_SCRIPT, auditPageLayout, collectRuntimeAudit, summarizeLayoutAudit };
+export {
+  DEFAULT_MIRROR_QUALITY,
+  DEFAULT_MIRROR_WIDTH,
+  SNAPSHOT_SCRIPT,
+  auditPageLayout,
+  collectRuntimeAudit,
+  computeHistoryFlags,
+  normalizePointerCommand,
+  recordFallbackHistory,
+  summarizeLayoutAudit
+};
 
-const invokedDirectly = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
+function isInvokedDirectly() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  if (import.meta.url === pathToFileURL(entry).href) return true;
+  try {
+    return fileURLToPath(import.meta.url) === realpathSync(entry);
+  } catch {
+    return false;
+  }
+}
+
+const invokedDirectly = isInvokedDirectly();
 if (!invokedDirectly) {
   // 测试只借用快照脚本，不占用标准输入。
 } else {

@@ -279,7 +279,12 @@ public class BrowserControlController {
             return Map.of("ok", false, "error", "缺少指针参数");
         }
         Map<String, Object> args = new LinkedHashMap<>();
-        args.put("action", normalizePointerAction(body.get("action")));
+        String action = normalizePointerAction(body.get("action"));
+        args.put("action", action);
+        String button = normalizePointerButton(action, body.get("button"));
+        if (button != null) {
+            args.put("button", button);
+        }
         args.put("x", clamp(coord(body.get("x")), 0, 4096));
         args.put("y", clamp(coord(body.get("y")), 0, 4096));
         args.put("deltaX", clamp(coord(body.get("deltaX")), -4000, 4000));
@@ -367,16 +372,30 @@ public class BrowserControlController {
         return String.valueOf(body.get("browserSessionId")).strip();
     }
 
-    private static String normalizePointerAction(Object value) {
+    static String normalizePointerAction(Object value) {
         String action = value == null ? "click" : String.valueOf(value).strip().toLowerCase(Locale.ROOT);
         return switch (action) {
-            case "wheel", "move", "click" -> action;
+            case "wheel", "move", "click", "contextmenu", "dblclick" -> action;
             default -> "click";
         };
     }
 
+    static String normalizePointerButton(String action, Object rawButton) {
+        if ("contextmenu".equals(action)) {
+            return "right";
+        }
+        if (rawButton == null) {
+            return null;
+        }
+        String button = String.valueOf(rawButton).strip().toLowerCase(Locale.ROOT);
+        return switch (button) {
+            case "right", "middle", "left" -> button;
+            default -> null;
+        };
+    }
+
     private static String withScheme(String raw) {
-        if (raw.startsWith("http://") || raw.startsWith("https://")) {
+        if (raw.regionMatches(true, 0, "http://", 0, 7) || raw.regionMatches(true, 0, "https://", 0, 8)) {
             return raw;
         }
         // 地址栏里写 localhost:5173、127.0.0.1:8080 是最常见的用法，补上协议再交给浏览器

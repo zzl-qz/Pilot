@@ -53,6 +53,28 @@ export function snapBounds(bounds) {
   return { x, y, width, height, visible };
 }
 
+/** 将视口矩形钳制在窗口内容区尺寸之内，越界或过小时强制标为不可见。 */
+export function clampStageBounds(bounds, contentWidth, contentHeight) {
+  const maxW = Math.max(0, Math.round(Number(contentWidth) || 0));
+  const maxH = Math.max(0, Math.round(Number(contentHeight) || 0));
+  const snapped = snapBounds(bounds);
+  const x = Math.min(snapped.x, maxW);
+  const y = Math.min(snapped.y, maxH);
+  const width = Math.max(0, Math.min(snapped.width, maxW - x));
+  const height = Math.max(0, Math.min(snapped.height, maxH - y));
+  const visible = snapped.visible && width >= 40 && height >= 40;
+  return { x, y, width, height, visible };
+}
+
+export function isMarkerUrl(url) {
+  if (!url) return false;
+  try {
+    return new URL(String(url)).pathname.includes('/marker/');
+  } catch {
+    return String(url).includes('/marker/');
+  }
+}
+
 export function markerPath(tabId) {
   return `/marker/${encodeURIComponent(tabId)}`;
 }

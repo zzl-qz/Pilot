@@ -35,6 +35,7 @@ import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.runtime.NpmInstall;
 import com.pilot.server.runtime.RuntimeMirrors;
+import com.pilot.server.runtime.SourceLayout;
 
 import tools.jackson.databind.ObjectMapper;
 
@@ -437,24 +438,38 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
                 return;
             }
             Path playwright = home.resolve("node_modules").resolve("playwright-core");
+            Path sharedNodeModules = null;
+            Path sharedBrowsers = null;
             if (!Files.isDirectory(playwright)) {
-                if (!provision) {
-                    pendingReason = "浏览器依赖 playwright-core 尚未安装，且自动安装已关闭（pilot.browser.provision=false）";
-                    return;
-                }
-                if (!install(home, node)) {
-                    pendingReason = "安装 playwright-core 失败（需要能访问 npm 源）。日志：" + home.resolve("install.log");
-                    return;
+                Path sharedRuntime = sharedRepositoryRuntime(home, SourceLayout.workingDirectory());
+                if (sharedRuntime != null) {
+                    sharedNodeModules = sharedRuntime.resolve("node_modules");
+                    if (browsersDir.isEmpty() && !hasChromium(home.resolve("browsers"))
+                        && hasChromium(sharedRuntime.resolve("browsers"))) {
+                        sharedBrowsers = sharedRuntime.resolve("browsers");
+                    }
+                    log.info("隔离目录 {} 未安装 playwright-core，只读复用主仓库共享运行时 {}（日志与会话端点仍保持隔离）", home, sharedRuntime);
+                } else {
+                    if (!provision) {
+                        pendingReason = "浏览器依赖 playwright-core 尚未安装（目录：" + home
+                            + "），且自动安装已关闭（pilot.browser.provision=false）。可开启自动安装，或通过 --pilot.browser.home 指向已准备的浏览器运行时目录。";
+                        return;
+                    }
+                    if (!install(home, node)) {
+                        pendingReason =
+                            "安装 playwright-core 失败（目录：" + home + "，需要能访问 npm 源）。日志：" + home.resolve("install.log");
+                        return;
+                    }
                 }
             }
             boolean headless = resolveHeadless();
             lastHeadless = headless;
             PlaywrightBackend candidate = new PlaywrightBackend(node, script, home, mapper, idleMillis(headless),
-                sidecarEnvironment(home, headless));
+                sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers));
             candidate.setEventListener(eventListener);
             Availability result = candidate.probe();
-            if (!result.available() && provision && downloadChromium && result.reason().contains("没有找到可用的")
-                && installChromium(home, node)) {
+            if (!result.available() && provision && downloadChromium && sharedBrowsers == null
+                && result.reason().contains("没有找到可用的") && installChromium(home, node)) {
                 result = candidate.probe();
             }
             // 即使探测失败也保留 backend：之后用户装好浏览器，availability() 会自动重测。
@@ -583,9 +598,17 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     /** sidecar 进程的注入环境：浏览器选型与有头/无头全部由 Java 配置驱动。 */
     Map<String, String> sidecarEnvironment(Path home, boolean headless) {
+        return sidecarEnvironment(home, headless, null, null);
+    }
+
+    Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers) {
         Map<String, String> env = new LinkedHashMap<>();
-        env.put("PLAYWRIGHT_BROWSERS_PATH", browsersPath(home).toString());
+        Path effectiveBrowsers = sharedBrowsers != null ? sharedBrowsers : browsersPath(home);
+        env.put("PLAYWRIGHT_BROWSERS_PATH", effectiveBrowsers.toString());
         env.put("PILOT_BROWSER_HEADLESS", headless ? "true" : "false");
+        if (sharedNodeModules != null) {
+            env.put("NODE_PATH", sharedNodeModules.toAbsolutePath().normalize().toString());
+        }
         if (!preferBundled) {
             env.put("PILOT_BROWSER_PREFER_BUNDLED", "false");
         }
@@ -607,13 +630,31 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return env;
     }
 
+    /** 仅当未显式指定 pilot.browser.home 且隔离数据目录缺依赖时，才只读探测主仓库 .pilot/browser。 */
+    Path sharedRepositoryRuntime(Path home, Path workingDirectory) {
+        if (browserHome.explicitlyConfigured() || workingDirectory == null) {
+            return null;
+        }
+        Path root = SourceLayout.serverRoot(workingDirectory);
+        if (root == null) {
+            return null;
+        }
+        Path candidate = SourceLayout.localData(root).resolve("browser").toAbsolutePath().normalize();
+        Path normalizedHome = home.toAbsolutePath().normalize();
+        if (candidate.equals(normalizedHome)) {
+            return null;
+        }
+        return Files.isDirectory(candidate.resolve("node_modules").resolve("playwright-core")) ? candidate : null;
+    }
+
     /** 内置 Chromium 落盘目录：默认在运行时目录下的 browsers/，可用配置改到别处。 */
     private Path browsersPath(Path home) {
         if (browsersDir.isEmpty()) {
             return home.resolve("browsers");
         }
         Path configured = Path.of(browsersDir);
-        return configured.isAbsolute() ? configured : Path.of(".").toAbsolutePath().resolve(configured);
+        return configured.isAbsolute() ? configured.normalize()
+            : SourceLayout.workingDirectory().resolve(configured).normalize();
     }
 
     int run(Path home, Path node, Duration timeout, List<String> command, Map<String, String> environment) {
@@ -661,12 +702,27 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         Files.writeString(file, json, StandardCharsets.UTF_8);
     }
 
-    /** 内置运行时优先，其次 PATH，最后常见安装位置。 */
+    /** 内置运行时优先，其次 PATH，最后各平台常见安装位置。 */
     private static Path findNode() {
         var bundled = ExecutablePath.directories(RuntimeEnvironment.bundledBinPath());
         var inherited = ExecutablePath.directories(System.getenv("PATH"));
-        var fallback = Stream.of("/opt/homebrew/bin", "/usr/local/bin", "/usr/bin").map(Path::of);
-        return executable(Stream.concat(Stream.concat(bundled, inherited), fallback), "node");
+        List<Path> platformFallback = new ArrayList<>();
+        if (HostOs.isWindows()) {
+            addIfNonBlank(platformFallback, System.getenv("ProgramFiles"), "nodejs");
+            addIfNonBlank(platformFallback, System.getenv("ProgramFiles(x86)"), "nodejs");
+            addIfNonBlank(platformFallback, System.getenv("LOCALAPPDATA"), "Programs", "nodejs");
+        } else {
+            platformFallback.add(Path.of("/opt/homebrew/bin"));
+            platformFallback.add(Path.of("/usr/local/bin"));
+            platformFallback.add(Path.of("/usr/bin"));
+        }
+        return executable(Stream.concat(Stream.concat(bundled, inherited), platformFallback.stream()), "node");
+    }
+
+    private static void addIfNonBlank(List<Path> target, String root, String... rest) {
+        if (root != null && !root.isBlank()) {
+            target.add(Path.of(root, rest));
+        }
     }
 
     private static Path sibling(Path node, String name) {

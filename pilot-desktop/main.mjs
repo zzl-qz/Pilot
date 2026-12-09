@@ -37,15 +37,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { hostname, homedir, release as osRelease } from 'node:os';
 import {
+  clampStageBounds,
   formatPageLogs,
   isDangerousDownloadExtension,
+  isMarkerUrl,
   markerPath,
   partitionName,
   sanitizeDiagnosticUrl,
   sanitizeDownloadFilename,
-  snapBounds,
   userPageUrl
 } from './protocol.mjs';
+import { isSelfOrInternalRecent, removeRecentByUrl, sanitizeRecents, upsertRecent } from './recent-filter.mjs';
 import { buildRecoveryExportUrl, isValidRecoveryExportUrl, offlinePage } from './offline-page.mjs';
 import { browserTabShortcut, buildApplicationMenuTemplate, workbenchShortcut } from './platform-menu.mjs';
 
@@ -186,6 +188,8 @@ let shell = null;
 let activeId = null;
 let workspace = '';
 let endpointFile = '';
+let latestStageBounds = null;
+let recentsMutated = false;
 const recents = [];
 const tabsByContentsId = new Map();
 const hookedSessions = new WeakSet();
@@ -196,10 +200,50 @@ function activeTab() {
   return tabs.get(activeId) || null;
 }
 
+function isBlankOrMarkerUrl(url) {
+  return !url || url === 'about:blank' || isMarkerUrl(url);
+}
+
+function shellContentSize() {
+  if (!shell || shell.isDestroyed()) return { width: 0, height: 0 };
+  if (typeof shell.getContentBounds === 'function') {
+    const rect = shell.getContentBounds();
+    if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height)) {
+      return { width: Math.max(0, Math.round(rect.width)), height: Math.max(0, Math.round(rect.height)) };
+    }
+  }
+  const [width, height] = shell.getContentSize();
+  return { width: Math.max(0, Math.round(width)), height: Math.max(0, Math.round(height)) };
+}
+
+function restoreShellFocusIfLost(contents) {
+  try {
+    if (!contents || contents.isDestroyed() || !contents.isFocused?.()) return;
+    if (shell && !shell.isDestroyed() && !shell.webContents.isDestroyed() && shell.isFocused()) {
+      shell.webContents.focus();
+    }
+  } catch { /* 忽略销毁中的焦点恢复异常 */ }
+}
+
+function detachView(tab, { captureCover = true } = {}) {
+  if (!tab || tab.detached) return;
+  const contents = tab.view?.webContents;
+  const alive = Boolean(contents && !contents.isDestroyed());
+  if (alive) restoreShellFocusIfLost(contents);
+  const currentUrl = alive ? contents.getURL() : '';
+  if (isBlankOrMarkerUrl(currentUrl)) tab.cover = null;
+  else if (captureCover && tab.attached && alive) rememberCover(tab);
+  if (tab.attached && shell && !shell.isDestroyed()) {
+    try { shell.contentView.removeChildView(tab.view); } catch { /* 视图已从窗口移除 */ }
+    tab.attached = false;
+  }
+  if (alive) tab.view.setVisible(false);
+}
+
 function hideInactiveViews() {
   for (const tab of tabs.values()) {
-    if (tab.detached || tab.view.webContents.isDestroyed()) continue;
-    tab.view.setVisible(tab.id === activeId);
+    if (tab.detached || tab.id === activeId) continue;
+    detachView(tab, { captureCover: true });
   }
 }
 
@@ -220,49 +264,59 @@ function availableCdpPort(requested) {
 }
 
 function historyOf(contents) {
+  if (!contents || contents.isDestroyed()) return { canGoBack: false, canGoForward: false };
   const history = contents.navigationHistory;
-  return { canGoBack: history.canGoBack(), canGoForward: history.canGoForward() };
+  return { canGoBack: Boolean(history?.canGoBack?.()), canGoForward: Boolean(history?.canGoForward?.()) };
 }
 
 function tabTitle(tab) {
-  const contents = tab.view.webContents;
+  const contents = tab?.view?.webContents;
+  if (!contents || contents.isDestroyed()) return '新标签';
   const url = contents.getURL();
   const title = contents.getTitle();
-  if (!url || url.includes('/marker/') || !title || title === 'pilot' || title === '新标签') {
+  if (isBlankOrMarkerUrl(url) || !title || title === 'pilot' || title === '新标签') {
     try {
       const host = new URL(url).hostname;
-      if (host && !url.includes('/marker/')) return host;
+      if (host && !isBlankOrMarkerUrl(url)) return host;
     } catch { /* 还没有地址 */ }
     return '新标签';
   }
   return title;
 }
 
+function tabSummary(tab) {
+  const contents = tab.view.webContents;
+  const alive = Boolean(contents && !contents.isDestroyed());
+  return {
+    id: tab.id,
+    targetId: alive ? contents.getOrCreateDevToolsTargetId() : '',
+    title: tabTitle(tab),
+    url: alive ? contents.getURL() : '',
+    loading: Boolean(alive && contents.isLoading()),
+    favicon: tab.favicon || '',
+    sessionId: tab.sessionId || null,
+    ownerSessionId: tab.ownerSessionId || null,
+    agentId: tab.agentId || '',
+    label: tab.label || '',
+    detached: Boolean(tab.detached),
+    emulated: tab.emulated || null,
+    agentControlled: Boolean(tab.agentControlled),
+    controlStatus: tab.controlStatus || ''
+  };
+}
+
 function state() {
   const current = activeTab();
-  const nav = current ? historyOf(current.view.webContents) : { canGoBack: false, canGoForward: false };
+  const currentContents = current?.view?.webContents;
+  const alive = Boolean(currentContents && !currentContents.isDestroyed());
+  const nav = alive ? historyOf(currentContents) : { canGoBack: false, canGoForward: false };
   return {
-    tabs: [...tabs.values()].map((tab) => ({
-      id: tab.id,
-      targetId: tab.view.webContents.getOrCreateDevToolsTargetId(),
-      title: tabTitle(tab),
-      url: tab.view.webContents.getURL(),
-      loading: tab.view.webContents.isLoading(),
-      favicon: tab.favicon || '',
-      sessionId: tab.sessionId || null,
-      ownerSessionId: tab.ownerSessionId || null,
-      agentId: tab.agentId || '',
-      label: tab.label || '',
-      detached: Boolean(tab.detached),
-      emulated: tab.emulated || null,
-      agentControlled: Boolean(tab.agentControlled),
-      controlStatus: tab.controlStatus || ''
-    })),
+    tabs: [...tabs.values()].filter((tab) => tab.view?.webContents && !tab.view.webContents.isDestroyed()).map(tabSummary),
     activeId,
-    url: current ? current.view.webContents.getURL() : '',
+    url: alive ? currentContents.getURL() : '',
     canGoBack: nav.canGoBack,
     canGoForward: nav.canGoForward,
-    loading: Boolean(current && current.view.webContents.isLoading()),
+    loading: Boolean(alive && currentContents.isLoading()),
     cover: current && !current.attached ? current.cover || null : null,
     emulated: current?.emulated || null,
     error: current?.loadError || '',
@@ -275,11 +329,17 @@ function recentsFile() {
 }
 
 async function loadRecentsAsync() {
-  for (const file of [recentsFile(), join(browserHome(), 'recents.json')]) {
+  const primary = recentsFile();
+  for (const file of [primary, join(browserHome(), 'recents.json')]) {
     try {
       const data = JSON.parse(await readFile(file, 'utf8'));
       if (!Array.isArray(data)) continue;
-      recents.splice(0, recents.length, ...data.filter((item) => item && item.url).slice(0, 12));
+      const { items, changed } = sanitizeRecents(data, origin, 12);
+      if (recentsMutated) return;
+      recents.splice(0, recents.length, ...items);
+      if (changed || file !== primary) {
+        await writeJsonAtomic(primary, recents.slice(0, 12)).catch(() => {});
+      }
       return;
     } catch {
       // 第一次打开没有这份记录
@@ -288,23 +348,36 @@ async function loadRecentsAsync() {
 }
 
 function saveRecents() {
-  void writeJsonAtomic(recentsFile(), recents.slice(0, 12)).catch(() => {
+  return writeJsonAtomic(recentsFile(), recents.slice(0, 12)).catch(() => {
     // 写失败不影响浏览
   });
 }
 
 function rememberRecent(contents) {
+  if (!contents || contents.isDestroyed()) return;
   const url = contents.getURL();
-  if (!url || url.includes('/marker/') || url.startsWith('about:') || url.startsWith('data:')) return;
-  let title = contents.getTitle() || '';
+  const rawTitle = contents.getTitle() || '';
+  if (isSelfOrInternalRecent(url, rawTitle, origin)) {
+    const { items, changed } = upsertRecent(recents, { url, title: rawTitle, favicon: '' }, origin, 12);
+    if (changed) {
+      recentsMutated = true;
+      recents.splice(0, recents.length, ...items);
+      void saveRecents();
+    }
+    return;
+  }
+  let title = rawTitle;
   if (!title || title === url || title === 'pilot' || title === '新标签') {
     try { title = new URL(url).hostname; } catch { title = url; }
   }
   const tab = tabsByContentsId.get(contents.id);
   const favicon = tab?.favicon || '';
-  const next = [{ url, title, favicon }, ...recents.filter((item) => item.url !== url)].slice(0, 12);
-  recents.splice(0, recents.length, ...next);
-  saveRecents();
+  const { items, changed } = upsertRecent(recents, { url, title, favicon }, origin, 12);
+  if (changed) {
+    recentsMutated = true;
+    recents.splice(0, recents.length, ...items);
+    void saveRecents();
+  }
 }
 
 function broadcast() {
@@ -314,10 +387,17 @@ function broadcast() {
 }
 
 function place(tab) {
-  if (!tab || tab.detached || tab.view.webContents.isDestroyed()) return;
   hideInactiveViews();
-  const bounds = tab.bounds || { x: 0, y: 0, width: 0, height: 0, visible: false };
-  const show = tab.id === activeId && bounds.visible && shell && !shell.isDestroyed();
+  if (!tab || tab.detached || tab.view.webContents.isDestroyed()) return;
+  const currentUrl = tab.view.webContents.getURL();
+  const contentSize = shellContentSize();
+  const rawBounds = tab.bounds || latestStageBounds || { x: 0, y: 0, width: 0, height: 0, visible: false };
+  const bounds = clampStageBounds(rawBounds, contentSize.width, contentSize.height);
+  const minimized = Boolean(shell && !shell.isDestroyed() && shell.isMinimized?.());
+  const show = tab.id === activeId
+    && bounds.visible
+    && !isBlankOrMarkerUrl(currentUrl)
+    && Boolean(shell && !shell.isDestroyed() && !minimized);
   if (show) {
     if (!tab.attached && shell) {
       shell.contentView.addChildView(tab.view);
@@ -325,21 +405,26 @@ function place(tab) {
     }
     tab.view.setVisible(true);
     tab.view.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height });
+    tab.coverSeq = (tab.coverSeq || 0) + 1;
     tab.cover = null;
     return;
   }
-  if (tab.attached && shell && !shell.isDestroyed()) {
-    rememberCover(tab);
-    shell.contentView.removeChildView(tab.view);
-    tab.attached = false;
-  }
-  tab.view.setVisible(false);
+  detachView(tab, { captureCover: !isBlankOrMarkerUrl(currentUrl) });
 }
 
 function rememberCover(tab) {
-  if (tab.covering || tab.view.webContents.isDestroyed()) return;
+  if (!tab || tab.covering || tab.detached || !tab.attached || tab.view.webContents.isDestroyed()) return;
+  const currentUrl = tab.view.webContents.getURL();
+  if (isBlankOrMarkerUrl(currentUrl)) {
+    tab.cover = null;
+    return;
+  }
+  const seq = ++tab.coverSeq;
   tab.covering = true;
   tab.view.webContents.capturePage().then((image) => {
+    if (tabs.get(tab.id) !== tab || tab.coverSeq !== seq || tab.attached || tab.detached || tab.view.webContents.isDestroyed()) return;
+    if (isBlankOrMarkerUrl(tab.view.webContents.getURL())) return;
+    if (typeof image?.isEmpty === 'function' && image.isEmpty()) return;
     tab.cover = image.toDataURL();
     broadcast();
   }).catch(() => {
@@ -402,11 +487,16 @@ function wire(tab) {
   const contents = tab.view.webContents;
   tabsByContentsId.set(contents.id, tab);
   const refresh = () => broadcast();
+  const navigated = () => {
+    if (tab.id === activeId) place(tab);
+    rememberRecent(contents);
+    refresh();
+  };
   const noted = () => {
     rememberRecent(contents);
     refresh();
   };
-  contents.on('did-navigate', noted);
+  contents.on('did-navigate', navigated);
   contents.on('did-navigate-in-page', refresh);
   contents.on('page-title-updated', noted);
   contents.on('did-start-loading', () => {
@@ -427,6 +517,10 @@ function wire(tab) {
       recordDiagnosticEvent('tab-render-process-gone', `tab=${tab.id} reason=${details?.reason || 'unknown'} exitCode=${details?.exitCode ?? 'n/a'}`);
     }
     refresh();
+  });
+  contents.on('destroyed', () => {
+    tabsByContentsId.delete(contents.id);
+    if (tabs.get(tab.id) === tab) closeTab(tab.id);
   });
   contents.on('will-prevent-unload', (event) => {
     if (quitting) event.preventDefault();
@@ -473,9 +567,16 @@ function wire(tab) {
     const action = browserTabShortcut(input, process.platform);
     if (!action) return;
     event.preventDefault();
-    if (action === 'focus-address') workbench.send('pilot-browser-focus-address');
-    else if (action === 'new-tab') createTab({ url: null, sessionId: null });
-    else if (action === 'close-tab') closeTab(tab.id);
+    if (action === 'focus-address') {
+      if (shell && !shell.isDestroyed() && !shell.webContents.isDestroyed()) {
+        shell.webContents.focus();
+      }
+      workbench.send('pilot-browser-focus-address');
+    } else if (action === 'new-tab') {
+      createTab({ url: null, sessionId: null });
+    } else if (action === 'close-tab') {
+      closeTab(tab.id);
+    }
   });
 }
 
@@ -500,16 +601,14 @@ function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label 
     ownerSessionId: ownerSessionId || sessionId || null,
     agentId: agentId ? String(agentId) : '',
     label: label ? String(label) : '',
-    bounds: null, detached: false, window: null,
-    attached: false, cover: null, emulated: null, covering: false,
+    bounds: latestStageBounds, detached: false, window: null,
+    attached: false, cover: null, coverSeq: 0, emulated: null, covering: false,
     agentControlled: false, controlStatus: '',
     console: [], network: [], loadError: '', favicon: ''
   };
   tabs.set(id, tab);
   if (sessionId) sessionTabs.set(sessionId, id);
   hookPageSession(session.fromPartition(partitionName(workspace)));
-  shell.contentView.addChildView(view);
-  tab.attached = true;
   wire(tab);
   const keepCurrent = Boolean(background && activeId && tabs.has(activeId));
   if (!keepCurrent) {
@@ -518,6 +617,7 @@ function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label 
   view.webContents.loadURL(`http://127.0.0.1:${controlPort}${markerPath(id)}`);
   if (url) {
     view.webContents.once('did-finish-load', () => {
+      if (view.webContents.isDestroyed() || tabs.get(id) !== tab) return;
       const next = userPageUrl(url);
       if (next) view.webContents.loadURL(next);
     });
@@ -534,14 +634,19 @@ function ensureTab(sessionId, options = {}) {
     const existingId = sessionId ? sessionTabs.get(sessionId) : null;
     const existing = existingId ? tabs.get(existingId) : null;
     if (existing) {
-      if (options.agentId && !existing.agentId) existing.agentId = String(options.agentId);
-      if (options.label && !existing.label) existing.label = String(options.label);
-      if (!options.background) {
-        activeId = existing.id;
-        place(existing);
+      if (existing.view.webContents.isDestroyed()) {
+        closeTab(existing.id);
+      } else {
+        if (options.agentId && !existing.agentId) existing.agentId = String(options.agentId);
+        if (options.label && !existing.label) existing.label = String(options.label);
+        if (!options.background) {
+          if (latestStageBounds) existing.bounds = latestStageBounds;
+          activeId = existing.id;
+          place(existing);
+        }
+        broadcast();
+        return existing;
       }
-      broadcast();
-      return existing;
     }
   }
   return createTab({
@@ -604,27 +709,55 @@ function closeTab(id) {
   const tab = tabs.get(id);
   if (!tab) return;
   tabs.delete(id);
-  if (!tab.view.webContents.isDestroyed()) tabsByContentsId.delete(tab.view.webContents.id);
-  if (tab.sessionId && sessionTabs.get(tab.sessionId) === id) sessionTabs.delete(tab.sessionId);
-  if (tab.detached && tab.window && !tab.window.isDestroyed()) tab.window.close();
-  else if (shell && !shell.isDestroyed()) shell.contentView.removeChildView(tab.view);
-  if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
-  if (activeId === id) activeId = tabs.keys().next().value || null;
+  tab.agentControlled = false;
+  tab.controlStatus = '';
+  const contents = tab.view?.webContents;
+  const alive = Boolean(contents && !contents.isDestroyed());
+  if (alive) {
+    tabsByContentsId.delete(contents.id);
+    restoreShellFocusIfLost(contents);
+  }
+  if (tab.sessionId && sessionTabs.get(tab.sessionId) === id) {
+    const fallback = [...tabs.values()].find((item) => item.sessionId === tab.sessionId && item.view?.webContents && !item.view.webContents.isDestroyed());
+    if (fallback) sessionTabs.set(tab.sessionId, fallback.id);
+    else sessionTabs.delete(tab.sessionId);
+  }
+  if (tab.detached && tab.window && !tab.window.isDestroyed()) {
+    tab.window.close();
+  } else if (tab.attached && shell && !shell.isDestroyed()) {
+    try { shell.contentView.removeChildView(tab.view); } catch { /* 视图已移除 */ }
+    tab.attached = false;
+  }
+  if (alive) {
+    try { contents.close(); } catch { /* 已关闭 */ }
+  }
+  if (activeId === id) {
+    const next = [...tabs.values()].find((item) => item.view?.webContents && !item.view.webContents.isDestroyed()) || null;
+    activeId = next ? next.id : null;
+    if (next && latestStageBounds) next.bounds = latestStageBounds;
+  }
   place(activeTab());
   broadcast();
 }
 
 function selectTab(id) {
-  if (!tabs.has(id)) return;
+  const tab = tabs.get(id);
+  if (!tab || tab.view.webContents.isDestroyed()) return;
+  if (latestStageBounds) tab.bounds = latestStageBounds;
   activeId = id;
-  for (const tab of tabs.values()) place(tab);
+  place(tab);
   broadcast();
 }
 
 function detachActive() {
   const tab = activeTab();
-  if (!tab || tab.detached || !shell) return;
-  shell.contentView.removeChildView(tab.view);
+  if (!tab || tab.detached || !shell || tab.view.webContents.isDestroyed()) return;
+  restoreShellFocusIfLost(tab.view.webContents);
+  if (tab.attached) {
+    try { shell.contentView.removeChildView(tab.view); } catch { /* 已移除 */ }
+    tab.attached = false;
+  }
+  tab.cover = null;
   const win = new BrowserWindow({
     width: 1100,
     height: 760,
@@ -635,6 +768,7 @@ function detachActive() {
   tab.window = win;
   win.contentView.addChildView(tab.view);
   const fit = () => {
+    if (win.isDestroyed() || tab.view.webContents.isDestroyed()) return;
     const [width, height] = win.getContentSize();
     tab.view.setBounds({ x: 0, y: 0, width, height });
     tab.view.setVisible(true);
@@ -644,9 +778,11 @@ function detachActive() {
   win.on('closed', () => {
     tab.detached = false;
     tab.window = null;
-    if (tabs.get(tab.id) === tab && shell && !shell.isDestroyed() && !tab.view.webContents.isDestroyed()) {
-      shell.contentView.addChildView(tab.view);
-      tab.attached = true;
+    try {
+      if (!win.isDestroyed()) win.contentView.removeChildView(tab.view);
+    } catch { /* 忽略 */ }
+    if (tabs.get(tab.id) === tab && !tab.view.webContents.isDestroyed()) {
+      if (tab.id === activeId && latestStageBounds) tab.bounds = latestStageBounds;
       place(tab);
     }
     broadcast();
@@ -655,9 +791,10 @@ function detachActive() {
 }
 
 function resolveControlTargets(body) {
-  const selected = body.tabId ? [tabs.get(body.tabId)]
-    : body.sessionId ? [...tabs.values()].filter(tab => tab.sessionId === body.sessionId) : [activeTab()];
-  return selected.filter(Boolean);
+  const selected = body?.tabId ? [tabs.get(body.tabId)]
+    : body?.sessionId ? [...tabs.values()].filter((tab) => tab.sessionId === body.sessionId)
+      : [activeTab()];
+  return selected.filter((tab) => Boolean(tab && tab.view?.webContents && !tab.view.webContents.isDestroyed()));
 }
 
 let controlPort = 0;
@@ -676,16 +813,21 @@ async function startControl() {
         label: body.label || '',
         background: Boolean(body.background)
       });
-      return { tabId: tab.id, targetId: tab.view.webContents.getOrCreateDevToolsTargetId(), tabs: state().tabs };
+      const targetId = tab.view.webContents.isDestroyed() ? '' : tab.view.webContents.getOrCreateDevToolsTargetId();
+      return { tabId: tab.id, targetId, tabs: state().tabs };
     },
     select(body) {
-      selectTab(body.tabId);
-      const tab = tabs.get(body.tabId);
-      if (tab?.sessionId) sessionTabs.set(tab.sessionId, tab.id);
+      const tabId = typeof body?.tabId === 'string' ? body.tabId : '';
+      const tab = tabId ? tabs.get(tabId) : null;
+      if (!tab || tab.view.webContents.isDestroyed()) return null;
+      selectTab(tabId);
+      if (tab.sessionId) sessionTabs.set(tab.sessionId, tab.id);
       return state();
     },
     close(body) {
-      closeTab(body.tabId);
+      const tabId = typeof body?.tabId === 'string' ? body.tabId : '';
+      if (!tabId || !tabs.has(tabId)) return null;
+      closeTab(tabId);
       return state();
     },
     emulate(body) {
@@ -742,8 +884,8 @@ function clearEndpoint() {
 }
 
 const tabActions = {
-  ensure: async sessionId => { await ensureControlPort(); return ensureTab(sessionId || null); },
-  new: async () => { await ensureControlPort(); return createTab({ url: null, sessionId: null }); },
+  ensure: async sessionId => { await Promise.all([ensureControlPort(), recentsPromise]); return ensureTab(sessionId || null); },
+  new: async () => { await Promise.all([ensureControlPort(), recentsPromise]); return createTab({ url: null, sessionId: null }); },
   close: closeTab,
   select: selectTab,
   detach: detachActive,
@@ -755,9 +897,33 @@ for (const [name, action] of Object.entries(tabActions)) {
     return state();
   });
 }
+workbench.handle('pilot-browser-remove-recent', async (_event, url) => {
+  await recentsPromise;
+  const target = typeof url === 'string' ? url.trim() : '';
+  if (!target) return { ok: false, error: '地址无效', ...state() };
+  const { items, removed } = removeRecentByUrl(recents, target);
+  recentsMutated = true;
+  if (removed) {
+    recents.splice(0, recents.length, ...items);
+    await saveRecents();
+  }
+  broadcast();
+  return { ok: true, ...state() };
+});
+workbench.handle('pilot-browser-clear-recents', async () => {
+  await recentsPromise;
+  recentsMutated = true;
+  if (recents.length > 0) {
+    recents.length = 0;
+    await saveRecents();
+  }
+  broadcast();
+  return { ok: true, ...state() };
+});
 workbench.handle('pilot-browser-navigate', async (_event, url) => {
-  await ensureControlPort();
-  const tab = activeTab() || createTab({ url: null, sessionId: null });
+  await Promise.all([ensureControlPort(), recentsPromise]);
+  let tab = activeTab();
+  if (!tab || tab.view.webContents.isDestroyed()) tab = createTab({ url: null, sessionId: null });
   const next = userPageUrl(url);
   if (!next) return { ok: false, error: '地址无效' };
   tab.view.webContents.loadURL(next);
@@ -765,7 +931,7 @@ workbench.handle('pilot-browser-navigate', async (_event, url) => {
 });
 workbench.handle('pilot-browser-go', (_event, action) => {
   const contents = activeTab()?.view.webContents;
-  if (!contents) return { ok: false };
+  if (!contents || contents.isDestroyed()) return { ok: false };
   const history = contents.navigationHistory;
   if (action === 'back') history.goBack();
   else if (action === 'forward') history.goForward();
@@ -818,30 +984,24 @@ workbench.handle('pilot-browser-devtools', () => {
 });
 workbench.handle('pilot-browser-pick', () => {
   const tab = activeTab();
-  if (!tab) return { ok: false, error: '没有打开的页面' };
+  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false, error: '没有打开的页面' };
   return pickElement(tab).then((text) => ({ ok: true, text })).catch((error) => ({ ok: false, error: String(error.message || error) }));
 });
 workbench.on('pilot-browser-bounds', (_event, bounds) => {
-  const tab = activeTab();
-  if (!tab || !shell || shell.isDestroyed()) return;
+  if (!shell || shell.isDestroyed()) return;
   const zoom = shell.webContents.getZoomFactor() || 1;
-  const [contentWidth, contentHeight] = shell.getContentSize();
-  const snapped = snapBounds({
+  const contentSize = shellContentSize();
+  const clamped = clampStageBounds({
     x: Number(bounds?.x) * zoom,
     y: Number(bounds?.y) * zoom,
     width: Number(bounds?.width) * zoom,
     height: Number(bounds?.height) * zoom,
     visible: bounds?.visible
-  });
-  const x = Math.min(snapped.x, contentWidth);
-  const y = Math.min(snapped.y, contentHeight);
-  tab.bounds = {
-    x,
-    y,
-    width: Math.max(0, Math.min(snapped.width, contentWidth - x)),
-    height: Math.max(0, Math.min(snapped.height, contentHeight - y)),
-    visible: snapped.visible
-  };
+  }, contentSize.width, contentSize.height);
+  latestStageBounds = clamped;
+  const tab = activeTab();
+  if (!tab) return;
+  tab.bounds = clamped;
   place(tab);
 });
 workbench.on('pilot-browser-workspace', (_event, value) => {
@@ -1584,12 +1744,30 @@ app.whenReady().then(async () => {
       if (runtimeStatus.minimizeToTray) runtimeStatus.minimizeToTray = false;
     }
   }
-  shell.on('resize', scheduleSaveBounds);
+  const handleShellViewportChange = () => {
+    scheduleSaveBounds();
+    place(activeTab());
+  };
+  shell.on('resize', handleShellViewportChange);
   shell.on('move', scheduleSaveBounds);
-  shell.on('maximize', scheduleSaveBounds);
-  shell.on('unmaximize', scheduleSaveBounds);
-  shell.on('show', refreshTrayMenu);
-  shell.on('hide', refreshTrayMenu);
+  shell.on('maximize', handleShellViewportChange);
+  shell.on('unmaximize', handleShellViewportChange);
+  shell.on('enter-full-screen', () => place(activeTab()));
+  shell.on('leave-full-screen', () => place(activeTab()));
+  shell.on('minimize', () => {
+    const current = activeTab();
+    if (current) detachView(current, { captureCover: true });
+  });
+  shell.on('restore', () => place(activeTab()));
+  shell.on('show', () => {
+    refreshTrayMenu();
+    place(activeTab());
+  });
+  shell.on('hide', () => {
+    refreshTrayMenu();
+    const current = activeTab();
+    if (current) detachView(current, { captureCover: true });
+  });
   screen.on?.('display-removed', ensureWindowOnScreen);
   screen.on?.('display-metrics-changed', ensureWindowOnScreen);
   shell.on('close', (event) => {

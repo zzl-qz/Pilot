@@ -60,6 +60,8 @@ public class BrowserControlService implements BrowserEventListener {
     private final boolean enabled;
     private final ConcurrentMap<String, State> states = new ConcurrentHashMap<>();
     private final ConcurrentMap<SseEmitter, Object> emitterLocks = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, ConcurrentMap<String, NavSnapshot>> navCaches = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, String> activeLanes = new ConcurrentHashMap<>();
     private volatile BrowserHandoffBroker handoffs;
     private volatile BrowserEvidenceService evidence;
     /** 控制动作（开/关镜像、置前）串行执行，避免并发拉起重复请求。 */
@@ -72,7 +74,7 @@ public class BrowserControlService implements BrowserEventListener {
     public BrowserControlService(BrowserRuntime runtime, ObjectMapper mapper,
         @Value("${pilot.browser.mirror.enabled:true}") boolean enabled,
         @Value("${pilot.browser.mirror.max-width:1280}") int maxWidth,
-        @Value("${pilot.browser.mirror.quality:55}") int quality) {
+        @Value("${pilot.browser.mirror.quality:72}") int quality) {
         this.runtime = runtime;
         this.mapper = mapper;
         this.enabled = enabled;
@@ -155,6 +157,9 @@ public class BrowserControlService implements BrowserEventListener {
                 }
                 boolean first = state.subscribers.isEmpty();
                 boolean wasCapturing = state.capturing();
+                if (first) {
+                    restoreCachedNavs(sessionId, state);
+                }
                 state.subscribers.put(emitter, capture);
                 if (first || wasCapturing != state.capturing()) {
                     controlCapture(state);
@@ -224,6 +229,7 @@ public class BrowserControlService implements BrowserEventListener {
         if (!target.equals(sessionId) && !sessionId.equals(runtime.parentSessionOf(target))) {
             return Map.of("ok", false, "error", "目标浏览器通道不属于当前会话");
         }
+        activeLanes.put(sessionId, target);
         State state = states.get(sessionId);
         if (state == null) {
             return Map.of("ok", true, "activeLane", target);
@@ -232,7 +238,8 @@ public class BrowserControlService implements BrowserEventListener {
             String previous = state.activeLane;
             state.activeLane = target;
             state.frame = state.laneFrames.get(target);
-            state.navigation = state.laneNavs.get(target);
+            NavSnapshot cached = cachedNav(sessionId, target);
+            state.navigation = state.laneNavs.getOrDefault(target, cached.payload());
             switchMirrorLane(state, previous, target);
             broadcast(state, "state", statePayload(sessionId));
             if (state.navigation != null) {
@@ -310,10 +317,13 @@ public class BrowserControlService implements BrowserEventListener {
         command.put("userInitiated", true);
         try {
             BrowserBackend.Reply reply = runtime.execute(target, command, USER_COMMAND_TIMEOUT);
+            Map<String, Object> meta = reply.metadata();
+            recordReplyNavigation(sessionId, target, meta);
             Map<String, Object> result = new LinkedHashMap<>();
             result.put("ok", true);
             result.put("text", reply.text() == null ? "" : reply.text());
             result.put("browserSessionId", target);
+            putNavMetadata(result, meta);
             return result;
         } catch (RuntimeException e) {
             Map<String, Object> failure = new LinkedHashMap<>();
@@ -419,8 +429,10 @@ public class BrowserControlService implements BrowserEventListener {
                     broadcast(state, "state", statePayload(parentId));
                 }
             }
-            case "nav" -> {
-                JsonNode enriched = withBrowserSessionId(payload, sessionId);
+            case "nav", "mirror-nav" -> {
+                NavSnapshot updated = cacheNavEvent(parentId, sessionId, payload);
+                JsonNode enriched =
+                    updated.payload() == null ? withBrowserSessionId(payload, sessionId) : updated.payload();
                 State state = states.get(parentId);
                 if (state != null) {
                     synchronized (state) {
@@ -433,7 +445,8 @@ public class BrowserControlService implements BrowserEventListener {
                 }
             }
             case "browser-closed" -> {
-                // 进程级事件：浏览器断了（空闲回收/崩溃/用户手关），提示所有会话并清掉缓存帧。
+                // 进程级事件：浏览器断了（空闲回收/崩溃/用户手关），提示所有会话并清掉缓存帧与导航缓存。
+                navCaches.clear();
                 for (State state : states.values()) {
                     synchronized (state) {
                         state.frame = null;
@@ -581,7 +594,7 @@ public class BrowserControlService implements BrowserEventListener {
     private String activeLaneOf(String sessionId) {
         State state = states.get(sessionId);
         if (state == null) {
-            return sessionId;
+            return activeLanes.getOrDefault(sessionId, sessionId);
         }
         synchronized (state) {
             return state.activeLane == null || state.activeLane.isBlank() ? sessionId : state.activeLane;
@@ -622,6 +635,7 @@ public class BrowserControlService implements BrowserEventListener {
         boolean controlled = runtime.agentControlled(activeLane)
             || (!activeLane.equals(sessionId) && runtime.agentControlled(sessionId));
         List<BrowserHandoffBroker.PendingHandoff> pending = handoffs == null ? List.of() : handoffs.pending(sessionId);
+        NavSnapshot nav = currentNavSnapshot(sessionId, activeLane);
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("paused", runtime.interactionsPaused(sessionId) || runtime.interactionsPaused(activeLane));
         map.put("agentControlled", controlled);
@@ -631,7 +645,136 @@ public class BrowserControlService implements BrowserEventListener {
         map.put("activeLane", activeLane);
         map.put("lanes", runtime.activeLanes(sessionId));
         map.put("handoffs", pending);
+        map.put("url", nav.url());
+        map.put("title", nav.title());
+        map.put("loading", nav.loading());
+        map.put("canGoBack", nav.canGoBack());
+        map.put("canGoForward", nav.canGoForward());
         return map;
+    }
+
+    private NavSnapshot cachedNav(String parentId, String laneId) {
+        ConcurrentMap<String, NavSnapshot> lanes = navCaches.get(parentId);
+        if (lanes == null) {
+            return NavSnapshot.EMPTY;
+        }
+        return lanes.getOrDefault(laneId, NavSnapshot.EMPTY);
+    }
+
+    private NavSnapshot currentNavSnapshot(String parentId, String laneId) {
+        State state = states.get(parentId);
+        if (state != null) {
+            synchronized (state) {
+                JsonNode node = state.laneNavs.get(laneId);
+                if (node == null && laneId.equals(state.activeLane)) {
+                    node = state.navigation;
+                }
+                if (node != null) {
+                    return snapshotFromNode(node, cachedNav(parentId, laneId));
+                }
+            }
+        }
+        return cachedNav(parentId, laneId);
+    }
+
+    private void restoreCachedNavs(String sessionId, State state) {
+        String preferredLane = activeLanes.get(sessionId);
+        if (preferredLane != null && !preferredLane.isBlank()) {
+            state.activeLane = preferredLane;
+        }
+        ConcurrentMap<String, NavSnapshot> cached = navCaches.get(sessionId);
+        if (cached != null) {
+            cached.forEach((laneId, snapshot) -> {
+                if (snapshot.payload() != null) {
+                    state.laneNavs.put(laneId, snapshot.payload());
+                }
+            });
+            state.navigation = state.laneNavs.get(state.activeLane);
+        }
+    }
+
+    private NavSnapshot cacheNavEvent(String parentId, String browserSessionId, JsonNode raw) {
+        ConcurrentMap<String, NavSnapshot> lanes =
+            navCaches.computeIfAbsent(parentId, ignored -> new ConcurrentHashMap<>());
+        return lanes.compute(browserSessionId, (ignored, prev) -> {
+            NavSnapshot previous = prev == null ? NavSnapshot.EMPTY : prev;
+            NavSnapshot next = snapshotFromNode(raw, previous);
+            ObjectNode object =
+                raw != null && raw.isObject() ? ((ObjectNode)raw).deepCopy() : mapper.createObjectNode();
+            object.put("browserSessionId", browserSessionId);
+            object.put("url", next.url());
+            object.put("title", next.title());
+            object.put("loading", next.loading());
+            object.put("canGoBack", next.canGoBack());
+            object.put("canGoForward", next.canGoForward());
+            return new NavSnapshot(next.url(), next.title(), next.loading(), next.canGoBack(), next.canGoForward(),
+                object);
+        });
+    }
+
+    private static NavSnapshot snapshotFromNode(JsonNode node, NavSnapshot previous) {
+        if (node == null || !node.isObject()) {
+            return previous;
+        }
+        String url = node.has("url") ? node.path("url").asString("") : previous.url();
+        boolean sameUrl = url.equals(previous.url());
+        String title = node.has("title") ? node.path("title").asString("") : (sameUrl ? previous.title() : "");
+        boolean loading =
+            node.has("loading") && node.get("loading").isBoolean() ? node.get("loading").asBoolean() : false;
+        boolean canGoBack = node.has("canGoBack") && node.get("canGoBack").isBoolean()
+            ? node.get("canGoBack").asBoolean() : (sameUrl && previous.canGoBack());
+        boolean canGoForward = node.has("canGoForward") && node.get("canGoForward").isBoolean()
+            ? node.get("canGoForward").asBoolean() : (sameUrl && previous.canGoForward());
+        return new NavSnapshot(url, title, loading, canGoBack, canGoForward, node);
+    }
+
+    private void recordReplyNavigation(String parentId, String browserSessionId, Map<String, Object> meta) {
+        if (meta == null || (!meta.containsKey("url") && !meta.containsKey("title") && !meta.containsKey("canGoBack")
+            && !meta.containsKey("canGoForward"))) {
+            return;
+        }
+        ObjectNode node = mapper.createObjectNode();
+        if (meta.get("url") instanceof String url) {
+            node.put("url", url);
+        }
+        if (meta.get("title") instanceof String title) {
+            node.put("title", title);
+        }
+        if (meta.get("loading") instanceof Boolean loading) {
+            node.put("loading", loading);
+        }
+        if (meta.get("canGoBack") instanceof Boolean canGoBack) {
+            node.put("canGoBack", canGoBack);
+        }
+        if (meta.get("canGoForward") instanceof Boolean canGoForward) {
+            node.put("canGoForward", canGoForward);
+        }
+        NavSnapshot updated = cacheNavEvent(parentId, browserSessionId, node);
+        State state = states.get(parentId);
+        if (state != null && updated.payload() != null) {
+            synchronized (state) {
+                state.laneNavs.put(browserSessionId, updated.payload());
+                if (browserSessionId.equals(state.activeLane)) {
+                    state.navigation = updated.payload();
+                }
+            }
+        }
+    }
+
+    private static void putNavMetadata(Map<String, Object> target, Map<String, Object> meta) {
+        if (meta == null || meta.isEmpty()) {
+            return;
+        }
+        for (String key : List.of("url", "title", "loading", "canGoBack", "canGoForward")) {
+            if (meta.containsKey(key)) {
+                target.put(key, meta.get(key));
+            }
+        }
+    }
+
+    private record NavSnapshot(String url, String title, boolean loading, boolean canGoBack, boolean canGoForward,
+        JsonNode payload) {
+        static final NavSnapshot EMPTY = new NavSnapshot("", "", false, false, false, null);
     }
 
     private String statePayload(String sessionId) {

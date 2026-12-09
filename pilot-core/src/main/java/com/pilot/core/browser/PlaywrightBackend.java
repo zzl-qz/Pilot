@@ -1,6 +1,7 @@
 package com.pilot.core.browser;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.IOException;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -13,6 +14,7 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -77,12 +79,15 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     /** sidecar 是否声明了镜像事件能力（握手 ping 的 capabilities 协商结果）。 */
     private volatile boolean mirrorCapable;
 
+    private record MirrorConfig(int maxWidth, int quality, boolean capture) {
+    }
+
     private final Object lifecycle = new Object();
     private final AtomicLong ids = new AtomicLong(1);
     private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
     private final Map<String, Long> sessionGeneration = new ConcurrentHashMap<>();
-    /** 正在被右侧面板镜像的会话：有人看就不做空闲回收。 */
-    private final java.util.Set<String> mirroredSessions = ConcurrentHashMap.newKeySet();
+    /** 正在被右侧面板镜像的会话：有人看就不做空闲回收，进程重启后自动恢复。 */
+    private final ConcurrentMap<String, MirrorConfig> mirroredSessions = new ConcurrentHashMap<>();
     /** 智能体正在持续控制页面覆盖层的会话集合。 */
     private final java.util.Set<String> controlledSessions = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean probing = new AtomicBoolean();
@@ -198,6 +203,15 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         if (!title.isBlank()) {
             metadata.put("title", title);
         }
+        if (reply.has("loading") && reply.get("loading").isBoolean()) {
+            metadata.put("loading", reply.get("loading").asBoolean());
+        }
+        if (reply.has("canGoBack") && reply.get("canGoBack").isBoolean()) {
+            metadata.put("canGoBack", reply.get("canGoBack").asBoolean());
+        }
+        if (reply.has("canGoForward") && reply.get("canGoForward").isBoolean()) {
+            metadata.put("canGoForward", reply.get("canGoForward").asBoolean());
+        }
         if (reply.has("sensitive") && reply.get("sensitive").isBoolean()) {
             metadata.put("sensitive", reply.get("sensitive").asBoolean());
         }
@@ -300,11 +314,15 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         // 订阅期间视为「有人在看」，空闲回收跳过（见 startReaper）
         if (sessionId != null) {
             if (start) {
-                mirroredSessions.add(sessionId);
+                mirroredSessions.put(sessionId, new MirrorConfig(maxWidth, quality, capture));
             } else {
                 mirroredSessions.remove(sessionId);
             }
         }
+        sendMirrorCommand(sessionId, start, maxWidth, quality, capture);
+    }
+
+    private void sendMirrorCommand(String sessionId, boolean start, int maxWidth, int quality, boolean capture) {
         Map<String, Object> arguments = new LinkedHashMap<>();
         arguments.put("maxWidth", maxWidth);
         arguments.put("quality", quality);
@@ -313,6 +331,20 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
             request(sessionId, start ? "mirror-start" : "mirror-stop", arguments, PAGE_SIGNAL_TIMEOUT);
         } catch (BrowserException ignored) {
             // 运行时未就绪或无活动页面：sidecar 已登记镜像请求，浏览器启动后自然生效。
+        }
+    }
+
+    private void replayMirroredSessions(String skipSessionId) {
+        if (closed || mirroredSessions.isEmpty()) {
+            return;
+        }
+        for (Map.Entry<String, MirrorConfig> entry : mirroredSessions.entrySet()) {
+            String sid = entry.getKey();
+            if (sid == null || sid.equals(skipSessionId)) {
+                continue;
+            }
+            MirrorConfig cfg = entry.getValue();
+            sendMirrorCommand(sid, true, cfg.maxWidth(), cfg.quality(), cfg.capture());
         }
     }
 
@@ -440,11 +472,19 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
                 message.put("session", sessionId);
             }
             String line = mapper.writeValueAsString(message);
+            boolean restartedMirror = false;
             synchronized (lifecycle) {
+                boolean wasStopped = process == null || !process.isAlive();
                 ensureStarted();
+                restartedMirror = wasStopped && !mirroredSessions.isEmpty() && !"mirror-start".equals(op)
+                    && !"mirror-stop".equals(op) && !"probe".equals(op) && !"ping".equals(op);
                 lastUsed = System.currentTimeMillis();
                 stdin.write((line + "\n").getBytes(StandardCharsets.UTF_8));
                 stdin.flush();
+            }
+            if (restartedMirror) {
+                String skip = "mirror-start".equals(op) ? sessionId : null;
+                CompletableFuture.runAsync(() -> replayMirroredSessions(skip));
             }
             JsonNode reply = future.get(Math.max(1, timeout.toMillis()), TimeUnit.MILLISECONDS);
             Checks.isTrue(reply.path("ok").asBoolean(false),
@@ -511,7 +551,16 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         ProcessBuilder builder = new ProcessBuilder(node.toString(), script.toString());
         builder.directory(home.toFile());
         if (!environment.isEmpty()) {
-            builder.environment().putAll(environment);
+            environment.forEach((key, value) -> {
+                if ("NODE_PATH".equals(key)) {
+                    String existing = builder.environment().get("NODE_PATH");
+                    if (existing != null && !existing.isBlank() && value != null && !value.isBlank()) {
+                        builder.environment().put("NODE_PATH", value + File.pathSeparator + existing);
+                        return;
+                    }
+                }
+                builder.environment().put(key, value);
+            });
         }
         builder.redirectError(ProcessBuilder.Redirect.appendTo(home.resolve("sidecar.log").toFile()));
         Process started = builder.start();

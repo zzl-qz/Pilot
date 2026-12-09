@@ -61,6 +61,8 @@ if (window === window.top && ['http:', 'https:'].includes(location.protocol) && 
     onDownload: (callback) => subscribe('pilot-browser-download', callback),
     pick: () => ipcRenderer.invoke('pilot-browser-pick'),
     resetEmulation: () => ipcRenderer.invoke('pilot-browser-reset-emulation'),
+    removeRecent: (url) => ipcRenderer.invoke('pilot-browser-remove-recent', url),
+    clearRecents: () => ipcRenderer.invoke('pilot-browser-clear-recents'),
     setBounds: (bounds) => ipcRenderer.send('pilot-browser-bounds', bounds),
     setWorkspace: (workspace) => ipcRenderer.send('pilot-browser-workspace', workspace),
     onState: (callback) => subscribe('pilot-browser-state', callback),

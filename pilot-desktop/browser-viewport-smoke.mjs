@@ -85,7 +85,7 @@ try {
   await assert.rejects(command('A', 'switch_tab', { tabId: b.id }), /不属于当前会话/);
   await assert.rejects(command('A', 'close_tab', { tabId: b.id }), /不属于当前会话/);
   await command('A', 'console', { clear: true });
-  await command('A', 'navigate', { url });
+  await command('A', 'new_tab', { url });
   assert.match((await command('A', 'console')).text, /viewport-fixture/, '新标签也监听控制台');
   const opened = await (await control('/tabs')).json();
   const nextA = opened.tabs.find(tab => tab.sessionId === 'A' && tab.id !== a.id);

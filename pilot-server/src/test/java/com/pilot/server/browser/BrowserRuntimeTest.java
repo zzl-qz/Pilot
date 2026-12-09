@@ -208,6 +208,58 @@ class BrowserRuntimeTest {
         }
     }
 
+    @Test
+    void sharedRepositoryRuntimeAndSidecarEnvironmentRespectExplicitHomeAndIsolation() throws Exception {
+        Path repo = Files.createDirectory(data.resolve("repo"));
+        Files.createFile(repo.resolve("pom.xml"));
+        Path module = Files.createDirectory(repo.resolve("pilot-server"));
+        Files.createFile(module.resolve("pom.xml"));
+        Path repoPlaywright =
+            repo.resolve(".pilot").resolve("browser").resolve("node_modules").resolve("playwright-core");
+        Files.createDirectories(repoPlaywright);
+        Path repoBrowsers = repo.resolve(".pilot").resolve("browser").resolve("browsers");
+        Files.createDirectories(repoBrowsers.resolve("chromium-1140"));
+
+        Path isolatedHome = data.resolve("isolated-data").resolve("browser");
+        // 未显式指定 browserHome 时允许只读复用仓库 .pilot/browser
+        BrowserRuntime implicitRuntime =
+            new BrowserRuntime(new BrowserHome(new PilotDataDir(data.resolve("isolated-data").toString()), ""),
+                new ObjectMapper(), RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "");
+        assertEquals(repo.resolve(".pilot").resolve("browser").toAbsolutePath().normalize(),
+            implicitRuntime.sharedRepositoryRuntime(isolatedHome, module));
+        // 若 home 本身就是仓库 .pilot/browser，不应把自己算成共享目录
+        assertEquals(null, implicitRuntime.sharedRepositoryRuntime(repo.resolve(".pilot").resolve("browser"), module));
+
+        Map<String, String> sharedEnv = implicitRuntime.sidecarEnvironment(isolatedHome, true,
+            repo.resolve(".pilot").resolve("browser").resolve("node_modules"), repoBrowsers);
+        assertEquals(
+            repo.resolve(".pilot").resolve("browser").resolve("node_modules").toAbsolutePath().normalize().toString(),
+            sharedEnv.get("NODE_PATH"));
+        assertEquals(repoBrowsers.toString(), sharedEnv.get("PLAYWRIGHT_BROWSERS_PATH"));
+
+        // 显式指定 pilot.browser.home 且缺依赖+关闭自动安装：禁止偷用共享运行时，并给出清晰目录与引导提示
+        BrowserHome explicitHome = new BrowserHome(new PilotDataDir(data.resolve("isolated-data").toString()),
+            data.resolve("custom-missing").toString());
+        BrowserRuntime explicitRuntime = new BrowserRuntime(explicitHome, new ObjectMapper(), RuntimeMirrors.defaults(),
+            true, false, false, true, true, "", -1, "", "", "");
+        assertEquals(null, explicitRuntime.sharedRepositoryRuntime(explicitHome.directory(), module));
+        try {
+            explicitRuntime.start();
+            long deadline = System.currentTimeMillis() + 10_000;
+            while (explicitRuntime.availability().reason().contains("正在准备") && System.currentTimeMillis() < deadline) {
+                Thread.sleep(30);
+            }
+            String reason = explicitRuntime.availability().reason();
+            assertFalse(explicitRuntime.availability().available());
+            assertTrue(reason.contains("custom-missing") || reason.contains("Node.js"), reason);
+            if (!reason.contains("Node.js")) {
+                assertTrue(reason.contains("--pilot.browser.home"), reason);
+            }
+        } finally {
+            explicitRuntime.stop();
+        }
+    }
+
     private BrowserHome browserHome(String configured) {
         return new BrowserHome(new PilotDataDir(data.toString()), configured);
     }

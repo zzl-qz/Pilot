@@ -26,11 +26,17 @@ import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.ArgumentCaptor;
+import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
+import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserEvidenceRecord;
 import com.pilot.core.browser.BrowserHandoffBroker;
 import com.pilot.core.tool.Availability;
+import com.pilot.server.runtime.RuntimeMirrors;
+import com.pilot.server.store.PilotDataDir;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -350,5 +356,98 @@ class BrowserControlServiceTest {
         @SuppressWarnings("unchecked")
         Map<String, Object> summary = (Map<String, Object>)resp.get("summary");
         Assertions.assertEquals(2, summary.get("recordings"));
+    }
+
+    @Test
+    void navMetadataSurvivesReconnectLaneSwitchUserActionAndClearedOnBrowserClosed() throws IOException {
+        SseEmitter first = mock(SseEmitter.class);
+        service.subscribe("s1", first);
+        clearInvocations(first);
+
+        // nav 事件同步 title / loading / canGoBack / canGoForward 到 status 与 SSE 缓存
+        service.onEvent("s1", "nav", MAPPER.readTree(
+            "{\"url\":\"https://example.org/app\",\"title\":\"App Home\",\"loading\":true,\"canGoBack\":true,\"canGoForward\":false}"));
+        Map<String, Object> status = service.status("s1");
+        Assertions.assertEquals("https://example.org/app", status.get("url"));
+        Assertions.assertEquals("App Home", status.get("title"));
+        Assertions.assertEquals(true, status.get("loading"));
+        Assertions.assertEquals(true, status.get("canGoBack"));
+        Assertions.assertEquals(false, status.get("canGoForward"));
+
+        // 全部订阅断开再重连，status 与 state-stream 仍能恢复最近一次导航元信息
+        service.unsubscribe("s1", first);
+        verify(runtime, timeout(2000)).mirrorControl("s1", false, 960, 55);
+        Assertions.assertEquals("App Home", service.status("s1").get("title"));
+
+        SseEmitter reconnected = mock(SseEmitter.class);
+        service.subscribeState("s1", reconnected);
+        verify(reconnected, timeout(2000).atLeast(2)).send(any(SseEmitter.SseEventBuilder.class));
+
+        // 兼容旧 mirror-nav 事件与子泳道隔离缓存 + selectLane 切换
+        String childLane = "s1::browser::sub1";
+        when(runtime.parentSessionOf(childLane)).thenReturn("s1");
+        service.onEvent(childLane, "mirror-nav", MAPPER.readTree(
+            "{\"url\":\"https://sub.example.org/docs\",\"title\":\"Sub Docs\",\"loading\":false,\"canGoBack\":false,\"canGoForward\":true}"));
+        Assertions.assertEquals("App Home", service.status("s1").get("title"));
+
+        Assertions.assertEquals(true, service.selectLane("s1", childLane).get("ok"));
+        Map<String, Object> laneStatus = service.status("s1");
+        Assertions.assertEquals(childLane, laneStatus.get("activeLane"));
+        Assertions.assertEquals("https://sub.example.org/docs", laneStatus.get("url"));
+        Assertions.assertEquals("Sub Docs", laneStatus.get("title"));
+        Assertions.assertEquals(false, laneStatus.get("loading"));
+        Assertions.assertEquals(false, laneStatus.get("canGoBack"));
+        Assertions.assertEquals(true, laneStatus.get("canGoForward"));
+
+        // userAction 返回的元信息直接合并进 HTTP 响应并刷新 status 缓存
+        when(runtime.execute(eq(childLane), any(), any(Duration.class)))
+            .thenReturn(new BrowserBackend.Reply("已跳转", null, Map.of("url", "https://sub.example.org/next", "title",
+                "Next Page", "loading", false, "canGoBack", true, "canGoForward", false)));
+        Map<String, Object> actionResult =
+            service.userAction("s1", childLane, "navigate", Map.of("url", "https://sub.example.org/next"));
+        Assertions.assertEquals(true, actionResult.get("ok"));
+        Assertions.assertEquals("https://sub.example.org/next", actionResult.get("url"));
+        Assertions.assertEquals("Next Page", actionResult.get("title"));
+        Assertions.assertEquals(true, actionResult.get("canGoBack"));
+        Assertions.assertEquals(false, actionResult.get("canGoForward"));
+        Assertions.assertEquals("Next Page", service.status("s1").get("title"));
+
+        // browser-closed 清理全部导航缓存
+        service.onEvent("s1", "browser-closed", MAPPER.readTree("{\"reason\":\"closed\"}"));
+        Assertions.assertEquals("", service.status("s1").get("url"));
+        Assertions.assertEquals("", service.status("s1").get("title"));
+        Assertions.assertEquals(false, service.status("s1").get("canGoBack"));
+        Assertions.assertEquals(false, service.status("s1").get("canGoForward"));
+    }
+
+    @Test
+    void defaultMirrorConfigUses1280WidthAnd72Quality(@TempDir Path temp) {
+        new ApplicationContextRunner().withInitializer(new ConfigDataApplicationContextInitializer())
+            .withBean(PilotDataDir.class, () -> new PilotDataDir(temp.toString()))
+            .withBean(ObjectMapper.class, ObjectMapper::new).withBean(RuntimeMirrors.class, RuntimeMirrors::defaults)
+            .withUserConfiguration(BrowserHome.class, BrowserRuntime.class, BrowserControlService.class)
+            .run(context -> {
+                BrowserControlService defaultService = context.getBean(BrowserControlService.class);
+                Assertions.assertTrue(defaultService.mirrorEnabled());
+                BrowserRuntime rt = context.getBean(BrowserRuntime.class);
+                // 验证装配默认值与 sidecar 默认分辨率/画质对齐（通过 ArgumentCaptor 无法直接捕获真 runtime，但可构造同等 Bean）
+                Assertions.assertNotNull(rt);
+            });
+
+        BrowserRuntime mockRt = mock(BrowserRuntime.class);
+        when(mockRt.availability()).thenReturn(Availability.ready());
+        new ApplicationContextRunner().withBean(BrowserRuntime.class, () -> mockRt)
+            .withBean(ObjectMapper.class, ObjectMapper::new).withUserConfiguration(BrowserControlService.class)
+            .run(context -> {
+                BrowserControlService defaultService = context.getBean(BrowserControlService.class);
+                SseEmitter emitter = mock(SseEmitter.class);
+                defaultService.subscribe("s1", emitter);
+                ArgumentCaptor<Integer> width = ArgumentCaptor.forClass(Integer.class);
+                ArgumentCaptor<Integer> quality = ArgumentCaptor.forClass(Integer.class);
+                verify(mockRt, timeout(2000)).mirrorControl(eq("s1"), eq(true), width.capture(), quality.capture());
+                Assertions.assertEquals(1280, width.getValue());
+                Assertions.assertEquals(72, quality.getValue());
+                defaultService.shutdown();
+            });
     }
 }

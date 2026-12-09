@@ -1,7 +1,9 @@
 package com.pilot.server.browser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -145,6 +147,14 @@ class BrowserHomeTest {
             fakeLocalAppData.toString(), fakeHome.toString());
         assertEquals(fakeLocalAppData.resolve("Pilot").resolve("run").resolve("desktop-browser.json"),
             winHome.desktopEndpoint());
+    }
+
+    @Test
+    void tracksWhetherBrowserHomeWasExplicitlyConfigured() {
+        assertFalse(new BrowserHome(new PilotDataDir(root.resolve("data").toString()), "").explicitlyConfigured());
+        assertFalse(new BrowserHome(new PilotDataDir(root.resolve("data").toString()), "   ").explicitlyConfigured());
+        assertTrue(new BrowserHome(new PilotDataDir(root.resolve("data").toString()), "custom-browser")
+            .explicitlyConfigured());
     }
 
     private Path module() throws Exception {

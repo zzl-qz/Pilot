@@ -24,6 +24,7 @@ import com.pilot.server.store.PilotDataDir;
 public final class BrowserHome {
     private final Path directory;
     private final Path desktopEndpoint;
+    private final boolean explicitlyConfigured;
 
     @Autowired
     public BrowserHome(PilotDataDir dataDir, @Value("${pilot.browser.home:}") String configured) {
@@ -36,6 +37,7 @@ public final class BrowserHome {
         String localAppData, String userHome) {
         boolean configuredHome = configured != null && !configured.isBlank();
         boolean envHome = envBrowserHome != null && !envBrowserHome.isBlank();
+        this.explicitlyConfigured = configuredHome || envHome;
         String effectiveConfigured = configuredHome ? configured : envHome ? envBrowserHome : "";
         directory = resolve(SourceLayout.workingDirectory(), dataDir.file("browser"), effectiveConfigured,
             dataDir.explicitlyConfigured());
@@ -74,5 +76,9 @@ public final class BrowserHome {
 
     public Path desktopEndpoint() {
         return desktopEndpoint;
+    }
+
+    public boolean explicitlyConfigured() {
+        return explicitlyConfigured;
     }
 }
