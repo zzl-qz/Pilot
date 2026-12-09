@@ -7,7 +7,6 @@ import { isCommandActive } from '../lib/command-tasks.js';
 import { supportsAnchoredLayers } from '../lib/theme.js';
 import { ActionButton } from './ui/ActionButton.js';
 import { IconActionButton } from './ui/IconActionButton.js';
-import { PanelHeader } from './ui/PanelHeader.js';
 import { SideChatPanel } from './SideChat.jsx';
 import FileWorkbench from './files/FileWorkbench.js';
 import ResearchPanel from './ResearchPanel.jsx';
@@ -22,53 +21,184 @@ import { BrowserPanel } from './inspector/BrowserPanel.js';
 import { WorkspaceOverviewPanel } from './inspector/WorkspaceOverviewPanel.js';
 import './inspector/inspector.css';
 
+/** 顶部一级页签：右侧工作区单行顶栏，五大高频视图直达。 */
 const TABS = [
-  { id: 'products', label: '成果', title: '交付文件、来源与技能审核' },
-  { id: 'chat', label: '侧边对话', title: '从当前任务分叉问一句' },
-  { id: 'changes', label: '变更', title: '工作区改动：逐个文件看差异、撤销' },
-  { id: 'preview', label: '预览', title: '只读预览文件内容' },
+  { id: 'changes', label: '变更', title: '工作区改动：逐个文件看差异、撤销与提交' },
+  { id: 'preview', label: '文件', title: '工作区文件：只读预览与就地编辑' },
+  { id: 'browser', label: '浏览器', title: '内置浏览器与智能体操控' },
   { id: 'commands', label: '命令', title: '命令任务、实时输出与停止' },
-];
+  { id: 'products', label: '成果', title: '交付文件、来源与技能审核' }
+] as const;
+
+/** 「⋯」里收的低频旁支视图：保持菜单首项为「能力」，与键盘导航契约一致。 */
 const MORE_TABS = [
   { id: 'capabilities', label: '能力', title: '当前生效的工具、技能与 MCP 服务器' },
-  { id: 'overview', label: '会话看板', title: '同一工作区里所有会话在做什么；只读汇总，改动仍回各自会话处理' },
-  { id: 'browser', label: '浏览器', title: '内置浏览器与智能体操作' },
+  { id: 'activity', label: '活动', title: '事件时间线' },
   { id: 'research', label: '开源参考', title: '已阅读来源、复用决定与许可证说明' },
-  { id: 'activity', label: '活动', title: '事件时间线' }
-];
-const ALL_TABS = [...TABS, ...MORE_TABS];
+  { id: 'overview', label: '会话看板', title: '同一工作区里所有会话在做什么；只读汇总，改动仍回各自会话处理' },
+  { id: 'files', label: '交付物工作台', title: '附件与交付物的高清预览、批注与版本回退' }
+] as const;
+
+const PRIMARY_TAB_IDS = new Set<string>(TABS.map((item) => item.id));
+
+/** 面板标题：一级页签与旁支视图统一语义映射。 */
+const PANEL_TITLES: Record<string, string> = {
+  changes: '变更', preview: '文件', browser: '浏览器', commands: '命令', products: '成果',
+  capabilities: '能力', activity: '活动', research: '开源参考', overview: '会话看板',
+  files: '交付物工作台', chat: '侧边对话'
+};
 
 /** 选择器默认值必须稳定，否则每次返回新数组会让 zustand 反复触发重渲染。 */
 const NO_TASKS: never[] = [];
 
-/** 右侧工作区：对话 / 变更 / 预览 / 命令 / 能力 / 浏览器镜像 / 活动时间线。 */
+/** 右侧工作区：紧凑单行顶栏（一级页签 + 侧边对话 / 更多视图 / 关闭），保持内容区完整宽度。 */
 export function Inspector() {
   const tab = useStore((state) => state.ui.inspectorTab);
   const open = useStore((state) => state.ui.inspectorOpen);
   const sessionId = useStore((state) => state.sessionId);
+  const browserBusy = useStore((state) => Boolean(state.ui.browserDot) || state.ui.mirror.mode === 'live');
   const navRef = useRef<HTMLDivElement>(null);
+  const lastPrimaryTabRef = useRef<string>('changes');
   const [moreOpen, setMoreOpen] = useState(false);
   const anchored = supportsAnchoredLayers();
 
-  // 切换后将当前常用页签滚回可见区域。
+  const isPrimaryTab = PRIMARY_TAB_IDS.has(tab);
+
   useEffect(() => {
-    const active = navRef.current?.querySelector('[aria-selected="true"]');
-    active?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    if (isPrimaryTab) lastPrimaryTabRef.current = tab;
+  }, [isPrimaryTab, tab]);
+
+  // 切换后将当前常用页签滚回可见区域；切入旁支视图时回到最左，保证「变更」起首可见。
+  useEffect(() => {
+    const nav = navRef.current;
+    if (!nav) return;
+    const active = nav.querySelector<HTMLElement>('[aria-selected="true"]');
+    if (active) active.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    else nav.scrollTo?.({ left: 0, behavior: 'auto' });
   }, [tab]);
 
   if (!open) return null;
 
-  const panelTitle = tab === 'files' ? '审阅文件' : ALL_TABS.find((item) => item.id === tab)?.label;
+  const panelTitle = PANEL_TITLES[tab] || '工作区';
+  const sideChatOpen = tab === 'chat';
+  const moreActive = MORE_TABS.some((item) => item.id === tab);
+  const openTab = (id: string) => useStore.getState().setUi({ inspectorTab: id });
 
   return (
-    <aside id="activity" className={`activity inspector is-rail is-open${tab === 'products' ? ' products-inspector' : ''}`} aria-label="工作区面板">
+    <aside id="activity" className={`activity inspector is-open${tab === 'products' ? ' products-inspector' : ''}`} aria-label="工作区面板">
       <div className="inspector-main">
-        <PanelHeader
-          compact
-          headingAs="div"
-          className="inspector-panel-head"
-          title={<strong id="inspector-title">{panelTitle}</strong>}
-          actions={
+        <header className="inspector-header">
+          <div className="inspector-header-nav">
+            {!isPrimaryTab ? (
+              <div className="inspector-subview-bar">
+                <IconActionButton
+                  size="sm"
+                  variant="ghost"
+                  className="inspector-back-btn"
+                  label={`返回${PANEL_TITLES[lastPrimaryTabRef.current] || '主视图'}`}
+                  title={`返回${PANEL_TITLES[lastPrimaryTabRef.current] || '主视图'}`}
+                  icon={<RailIcon id="back" />}
+                  onClick={() => openTab(lastPrimaryTabRef.current)}
+                />
+                <div className="inspector-subview-pill" title={panelTitle}>
+                  <RailIcon id={tab} />
+                  <strong id="inspector-title" className="inspector-subview-label">{panelTitle}</strong>
+                </div>
+              </div>
+            ) : (
+              <div
+                id="panel-tabs"
+                role="tablist"
+                aria-label="工作区面板"
+                aria-orientation="horizontal"
+                className="inspector-tabs"
+                ref={navRef}
+                onKeyDown={(event) => {
+                  const keys = ['ArrowLeft', 'ArrowRight', 'Home', 'End'];
+                  if (!keys.includes(event.key)) return;
+                  event.preventDefault();
+                  const buttons = [...(navRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') || [])];
+                  const index = buttons.findIndex((button) => button === event.target);
+                  const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
+                  buttons[next].click();
+                  buttons[next].focus();
+                }}
+              >
+                {TABS.map((item) => {
+                  const active = tab === item.id;
+                  return (
+                    <ActionButton
+                      key={item.id}
+                      variant="ghost"
+                      size="sm"
+                      className={`inspector-tab${active ? ' is-on' : ''}`}
+                      role="tab"
+                      id={`inspector-tab-${item.id}`}
+                      aria-controls={`inspector-panel-${item.id}`}
+                      tabIndex={active ? 0 : -1}
+                      title={item.title}
+                      label={item.label}
+                      aria-selected={active}
+                      onClick={() => openTab(item.id)}
+                    >
+                      <span id={active ? 'inspector-title' : undefined} className="inspector-tab-label">{item.label}</span>
+                      {item.id === 'changes' && <ChangeBadge />}
+                      {item.id === 'browser' && browserBusy && <span className="tab-dot is-live" aria-hidden="true" />}
+                      {item.id === 'commands' && <CommandDot />}
+                    </ActionButton>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
+          <div className="inspector-header-actions">
+            <span className="inspector-header-sep" aria-hidden="true" />
+            <IconActionButton
+              size="sm"
+              variant="ghost"
+              className="inspector-side-chat-btn"
+              active={sideChatOpen}
+              label="侧边对话"
+              title="侧边对话：从当前任务分叉问一句"
+              icon={<RailIcon id="chat" />}
+              onClick={() => openTab(sideChatOpen ? lastPrimaryTabRef.current : 'chat')}
+            />
+            <div className="inspector-more-menu" data-workbench-menu-open={moreOpen || undefined}>
+              <DropdownMenu
+                placement="below"
+                alignment="end"
+                menuWidth={176}
+                presentation={anchored ? 'popover' : 'bottom-sheet'}
+                isMenuOpen={moreOpen}
+                onOpenChange={setMoreOpen}
+                renderTrigger={(props) => (
+                  <IconActionButton
+                    {...props}
+                    size="sm"
+                    variant="ghost"
+                    className="inspector-more-btn"
+                    active={moreActive}
+                    label="更多视图"
+                    title="更多视图"
+                    icon={<RailIcon id="more" />}
+                    onKeyDown={(event) => {
+                      props.onKeyDown(event);
+                      if (!anchored && !moreOpen && event.key === 'ArrowDown' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                        event.preventDefault();
+                        setMoreOpen(true);
+                      }
+                    }}
+                  />
+                )}
+                items={MORE_TABS.map((item) => ({
+                  id: item.id,
+                  label: item.label,
+                  icon: <RailIcon id={item.id} />,
+                  onClick: () => openTab(item.id)
+                }))}
+              />
+            </div>
             <IconActionButton
               size="sm"
               variant="ghost"
@@ -78,12 +208,12 @@ export function Inspector() {
               icon={<Icon name="close" />}
               onClick={() => useStore.getState().setUi({ inspectorOpen: false, reviewExpanded: false })}
             />
-          }
-        />
+          </div>
+        </header>
         {tab === 'activity' && <div className="inspector-head"><Filters /></div>}
         <div className="inspector-body" id={`inspector-panel-${tab}`} role="tabpanel" aria-labelledby="inspector-title">
           {/* 每个面板单独兜底：某个页签渲染出错时只废掉这一块，别把整页卸载成白屏 */}
-          <ErrorBoundary key={tab} name={panelTitle || '面板'} onReset={() => useStore.getState().setUi({ inspectorTab: 'activity' })}>
+          <ErrorBoundary key={tab} name={panelTitle || '面板'} onReset={() => useStore.getState().setUi({ inspectorTab: 'changes' })}>
             {tab === 'chat' && <SideChatPanel />}
             {tab === 'changes' && <ChangesPanel />}
             {tab === 'preview' && <PreviewPanel />}
@@ -98,100 +228,32 @@ export function Inspector() {
           </ErrorBoundary>
         </div>
       </div>
-      <nav className="inspector-rail" aria-label="工作区面板导航">
-        <div
-          id="panel-tabs"
-          role="tablist"
-          aria-label="常用面板"
-          aria-orientation="vertical"
-          ref={navRef}
-          onKeyDown={(event) => {
-            const keys = ['ArrowUp', 'ArrowDown', 'Home', 'End'];
-            if (!keys.includes(event.key)) return;
-            event.preventDefault();
-            const buttons = [...(navRef.current?.querySelectorAll<HTMLElement>('[role="tab"]') || [])];
-            const index = buttons.findIndex((button) => button === event.target);
-            const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-            buttons[next].click();
-            buttons[next].focus();
-          }}
-        >
-          {TABS.map((item) => (
-            <ActionButton
-              key={item.id}
-              variant="ghost"
-              size="sm"
-              className={`inspector-rail-tab${tab === item.id ? ' is-on' : ''}`}
-              role="tab"
-              id={`inspector-tab-${item.id}`}
-              aria-controls={`inspector-panel-${item.id}`}
-              tabIndex={tab === item.id || (!TABS.some((primary) => primary.id === tab) && item.id === TABS[0].id) ? 0 : -1}
-              title={item.title}
-              label={item.label}
-              aria-selected={tab === item.id}
-              onClick={() => useStore.getState().setUi({ inspectorTab: item.id })}
-            >
-              <RailIcon id={item.id} />
-              <span className="rail-tab-label">{item.label}</span>
-              {item.id === 'changes' && <ChangeBadge />}
-              {item.id === 'commands' && <CommandDot />}
-              {item.id === 'browser' && <BrowserDot />}
-            </ActionButton>
-          ))}
-        </div>
-        <div className="inspector-more-menu" data-workbench-menu-open={moreOpen || undefined}>
-          <DropdownMenu
-            placement="start"
-            alignment="end"
-            menuWidth={176}
-            presentation={anchored ? 'popover' : 'bottom-sheet'}
-            isMenuOpen={moreOpen}
-            onOpenChange={setMoreOpen}
-            renderTrigger={(props) => (
-              <ActionButton
-                {...props}
-                variant="ghost"
-                size="sm"
-                className={`rail-button${MORE_TABS.some((item) => item.id === tab) ? ' is-on' : ''}`}
-                label="更多工具"
-                title="更多工具"
-                onKeyDown={(event) => {
-                  props.onKeyDown(event);
-                  if (!anchored && !moreOpen && event.key === 'ArrowDown' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
-                    event.preventDefault();
-                    setMoreOpen(true);
-                  }
-                }}
-              >
-                <RailIcon id="more" />
-                <span className="rail-tab-label">更多工具</span>
-              </ActionButton>
-            )}
-            items={MORE_TABS.map((item) => ({
-              id: item.id,
-              label: item.label,
-              icon: <RailIcon id={item.id} />,
-              onClick: () => useStore.getState().setUi({ inspectorTab: item.id })
-            }))}
-          />
-        </div>
-      </nav>
     </aside>
   );
 }
 
 function RailIcon({ id }: { id: string }) {
-  const common = { viewBox: '0 0 16 16', width: 16, height: 16, 'aria-hidden': true };
+  const common = { viewBox: '0 0 16 16', width: 15, height: 15, 'aria-hidden': true };
   const stroke = { fill: 'none', stroke: 'currentColor', strokeWidth: '1.4', strokeLinecap: 'round' as const, strokeLinejoin: 'round' as const };
-  if (id === 'products') return <svg {...common}><path d="M4 2.5h5l3 3v8H4zM9 2.5v3h3M6 8h4M6 10.5h4" {...stroke} /></svg>;
+  if (id === 'products') return <svg {...common}><path d="M2.5 3.5h11v2.4h-11zM3.5 5.9v6.6h9V5.9M6.5 8.6h3" {...stroke} /></svg>;
   if (id === 'research') return <svg {...common}><path d="M8 4C6 2.5 3 3 2 3v9c2-.5 4-.5 6 1 2-1.5 4-1.5 6-1V3c-2-.5-4-.5-6 1Zm0 0v9" {...stroke} /></svg>;
   if (id === 'chat') return <svg {...common}><path d="M3 3.5h10v7H6.2L3 12.8z" {...stroke} /></svg>;
-  if (id === 'changes') return <svg {...common}><path d="M4 3.5h5.2L12 6.2V12.5H4z" {...stroke} /></svg>;
-  if (id === 'preview') return <svg {...common}><path d="M2.5 8s2.2-3.5 5.5-3.5S13.5 8 13.5 8 11.3 11.5 8 11.5 2.5 8 2.5 8z" {...stroke} /><circle cx="8" cy="8" r="1.4" fill="currentColor" /></svg>;
+  if (id === 'changes') return <svg {...common}><circle cx="4.6" cy="3.8" r="1.3" {...stroke} /><circle cx="4.6" cy="12.2" r="1.3" {...stroke} /><circle cx="11.4" cy="7" r="1.3" {...stroke} /><path d="M4.6 5.1v5.8M4.6 8h5.5" {...stroke} /></svg>;
+  if (id === 'preview') return <svg {...common}><path d="M4 2.6h5l3 3v7.8H4zM9 2.6v3h3M6.2 8h3.6M6.2 10.4h2.4" {...stroke} /></svg>;
   if (id === 'commands') return <svg {...common}><path d="M3.5 5.2 6.2 8 3.5 10.8M7.4 11h5" {...stroke} /></svg>;
   if (id === 'capabilities') return <svg {...common}><circle cx="8" cy="8" r="2" {...stroke} /><path d="M8 2.8v1.6M8 11.6v1.6M2.8 8h1.6M11.6 8h1.6" {...stroke} /></svg>;
   if (id === 'browser') return <svg {...common}><circle cx="8" cy="8" r="5" {...stroke} /><path d="M3 8h10M8 3c1.6 1.8 1.6 8.2 0 10M8 3c-1.6 1.8-1.6 8.2 0 10" {...stroke} /></svg>;
-  return <svg {...common}><path d="M3.5 4h9M3.5 8h9M3.5 12h6" {...stroke} /></svg>;
+  if (id === 'overview') return <svg {...common}><rect x="2.5" y="3" width="4.4" height="10" rx="1" {...stroke} /><rect x="9.1" y="3" width="4.4" height="6.5" rx="1" {...stroke} /></svg>;
+  if (id === 'files') return <svg {...common}><path d="M2.8 4.4h4l1.3 1.4h5.1v6.8H2.8z" {...stroke} /></svg>;
+  if (id === 'activity') return <svg {...common}><path d="M2.5 8h2.4l1.6-3.4 2.6 6.8L10.8 8h2.7" {...stroke} /></svg>;
+  if (id === 'back') return <svg {...common}><path d="M9.8 3.8 5.6 8l4.2 4.2" {...stroke} /></svg>;
+  return (
+    <svg {...common}>
+      <circle cx="3.6" cy="8" r="1.15" fill="currentColor" />
+      <circle cx="8" cy="8" r="1.15" fill="currentColor" />
+      <circle cx="12.4" cy="8" r="1.15" fill="currentColor" />
+    </svg>
+  );
 }
 
 function ChangeBadge() {
@@ -199,17 +261,11 @@ function ChangeBadge() {
   // 未跟踪文件动辄几百个，页签上只显示真正的改动数，否则和面板里的「N 个文件」对不上
   const files = Array.isArray(report?.files) ? report.files : [];
   const count = files.filter((file) => file.status !== '??').length;
-  return count ? <span className="tab-count">{count}</span> : null;
+  return count ? <span className="tab-count">{count > 99 ? '99+' : count}</span> : null;
 }
 
 /** 有命令还在跑时页签上点一下：不用切过去也知道后台没空着。 */
 function CommandDot() {
   const tasks = useStore((state) => state.commandTasks || NO_TASKS);
-  return tasks.some((task) => isCommandActive(task)) ? <span className="tab-dot is-pulse" /> : null;
-}
-
-function BrowserDot() {
-  const dot = useStore((state) => state.ui.browserDot);
-  const live = useStore((state) => state.ui.mirror.mode === 'live');
-  return (dot || live) ? <span className="tab-dot" /> : null;
+  return tasks.some((task) => isCommandActive(task)) ? <span className="tab-dot is-pulse" aria-hidden="true" /> : null;
 }

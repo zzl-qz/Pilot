@@ -1,5 +1,5 @@
 /*
- * Pilot Workbench Shell Stylesheet (Wave 4 · Style 1: Antigravity / Linear)
+ * Pilot Workbench Shell Stylesheet
  * Covers: Shell Chrome, Topbar (44px), NavigationRail (52px), RunStatus,
  * NoticeBanner, BackgroundAttentionBar, Scrim, Gutters, WorkspaceDialog,
  * Multi-Platform Desktop Titlebar Safe Areas, and Responsive Breakpoints.
@@ -306,11 +306,7 @@ html[data-theme] body .app > .navigation-rail {
   width: var(--navigation-w);
   padding: var(--space-2) 6px;
   background: var(--surface-sidebar);
-  border-right: 1px solid var(--border-subtle);
-}
-
-html[data-theme] body .app.sidebar-open:not(.review-expanded) > .navigation-rail {
-  border-right-color: transparent;
+  border-right: 0;
 }
 
 html[data-theme] body .navigation-rail .rail-button,
@@ -322,7 +318,7 @@ html[data-theme] body .navigation-rail .rail-button.pilot-icon-btn {
   min-height: 34px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-sm);
   background: transparent;
   color: var(--ink-tertiary);
   transition: background-color var(--motion-fast) var(--motion-ease), color var(--motion-fast) var(--motion-ease);
@@ -360,7 +356,7 @@ html[data-theme] body .navigation-rail .rail-unread {
   min-width: 0;
   padding: 0;
   border-radius: var(--radius-full);
-  background: var(--ink-secondary);
+  background: var(--accent-primary);
   box-shadow: 0 0 0 1.5px var(--surface-sidebar);
 }
 

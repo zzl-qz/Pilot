@@ -303,11 +303,8 @@ html[data-theme] .work-products .btn {
     max-width: none;
     inset-inline: 0;
   }
-  html[data-theme] .products-inspector .inspector-panel-head .pilot-icon-btn {
+  html[data-theme] .products-inspector .inspector-header-actions .pilot-icon-btn {
     min-width: var(--control-touch);
     min-height: var(--control-touch);
-  }
-  html[data-theme] .products-inspector .inspector-rail .pilot-btn {
-    width: var(--control-touch);
   }
 }

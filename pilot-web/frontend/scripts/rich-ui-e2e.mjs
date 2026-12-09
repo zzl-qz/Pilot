@@ -348,11 +348,14 @@ try {
   });
   const previewFrame = page.frameLocator('#panel-preview iframe.pilot-sandbox-iframe');
   await page.locator('#panel-preview iframe.pilot-sandbox-iframe[data-sandbox-ready="true"]').waitFor();
-  // 等待右侧工作区面板展开的 grid-template-columns 过渡彻底落稳后再点击沙箱内按钮，避免宿主位移错位
+  // 等待右侧工作区面板展开的宽度过渡与动画彻底落稳后再点击沙箱内按钮，避免宿主位移错位
+  await page.evaluate(() => { window.__prevSandboxFrameRect = ''; });
   await page.waitForFunction(() => {
+    const panel = document.querySelector('.activity.inspector');
+    if (panel?.getAnimations().some((animation) => animation.playState === 'running')) return false;
     const r = document.querySelector('#panel-preview iframe.pilot-sandbox-iframe')?.getBoundingClientRect();
     if (!r || r.width < 100) return false;
-    const cur = `${Math.round(r.left)}:${Math.round(r.width)}`;
+    const cur = `${Math.round(r.left)}:${Math.round(r.top)}:${Math.round(r.width)}`;
     const settled = window.__prevSandboxFrameRect === cur;
     window.__prevSandboxFrameRect = cur;
     return settled;

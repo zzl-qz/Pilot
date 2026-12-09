@@ -46,6 +46,11 @@ const {
   pickAutoPreviewTarget
 } = await import('../src/components/inspector/preview-candidates.js');
 const { PreviewPanel } = await import('../src/components/inspector/PreviewPanel.js');
+const {
+  detectSandboxSourceIssue,
+  resolveSandboxDownloadMeta,
+  SandboxFrame
+} = await import('../src/components/SandboxFrame.js');
 
 test('parsePublishArtifactTool 兼容 2A 完整字段、120 字截断 JSON 与旧版返回值', () => {
   // 1. 2A 新增完整字段 + 验证通过
@@ -279,8 +284,27 @@ test('InlineArtifactCard 与 PreviewPanel SSR 渲染符合双行防折行、无�
   assert.match(htmlMarkup, /class="artifact-card"/);
   assert.match(htmlMarkup, /artifact-title-row/);
   assert.match(htmlMarkup, /artifact-meta-fixed">· HTML · 43 KB</);
+  assert.match(htmlMarkup, />展开画布</);
   assert.match(htmlMarkup, />预览</);
   assert.match(htmlMarkup, />全屏</);
+
+  const runningHtmlMarkup = renderToStaticMarkup(
+    React.createElement(InlineArtifactCard, {
+      item: {
+        key: 'k1-running',
+        title: '生成中的看板',
+        path: 'reports/wip.html',
+        filename: 'wip.html',
+        mediaType: 'text/html',
+        kindLabel: 'HTML',
+        statusLabel: '生成中',
+        statusTone: 'warn',
+        source: 'publish',
+        running: true
+      }
+    })
+  );
+  assert.doesNotMatch(runningHtmlMarkup, />展开画布</, '生成中的画布在落盘完成前不展示内联展开按钮');
 
   const pdfMarkup = renderToStaticMarkup(
     React.createElement(InlineArtifactCard, {
@@ -298,6 +322,7 @@ test('InlineArtifactCard 与 PreviewPanel SSR 渲染符合双行防折行、无�
     })
   );
   assert.doesNotMatch(pdfMarkup, />全屏</, 'PDF 交付卡不展示全屏交互按钮');
+  assert.doesNotMatch(pdfMarkup, />展开画布</, 'PDF 交付卡不展示内联画布展开按钮');
 
   // PreviewPanel 初始 SSR 渲染验证：默认空态与面包屑切换器（无顶栏常驻裸路径输入框）
   const emptyMarkup = renderToStaticMarkup(React.createElement(PreviewPanel));
@@ -305,4 +330,72 @@ test('InlineArtifactCard 与 PreviewPanel SSR 渲染符合双行防折行、无�
   assert.match(emptyMarkup, /preview-empty-wrap/);
   assert.equal(emptyMarkup.includes('. ·'), false);
   assert.doesNotMatch(emptyMarkup, /<input[^>]+id="preview-path"/, '顶栏默认态不渲染裸文件路径输入框');
+});
+
+test('SandboxFrame 工具条去重、HTML/SVG 跨平台下载识别、主题映射与语法错误条', () => {
+  const winSvg = resolveSandboxDownloadMeta({
+    title: '架构图',
+    fileName: 'diagrams\\arch.svg',
+    centerSvg: true,
+    source: '<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="4" /></svg>'
+  });
+  assert.equal(winSvg.fileName, 'arch.svg');
+  assert.equal(winSvg.mimeType, 'image/svg+xml;charset=utf-8');
+  assert.equal(winSvg.label, '下载 .svg');
+  assert.equal(winSvg.isSvg, true);
+
+  const untitledSvg = resolveSandboxDownloadMeta({
+    title: '拓扑图',
+    centerSvg: true,
+    source: '<svg viewBox="0 0 10 10"></svg>'
+  });
+  assert.equal(untitledSvg.fileName, '拓扑图.svg');
+  assert.equal(untitledSvg.label, '下载 .svg');
+
+  const htmlMeta = resolveSandboxDownloadMeta({
+    title: '交互看板',
+    fileName: 'reports/board.html',
+    source: '<!doctype html><html><body><div>ok</div></body></html>'
+  });
+  assert.equal(htmlMeta.fileName, 'board.html');
+  assert.equal(htmlMeta.mimeType, 'text/html;charset=utf-8');
+  assert.equal(htmlMeta.label, '下载 .html');
+
+  assert.ok(detectSandboxSourceIssue('   ').includes('画布源码为空'));
+  assert.ok(detectSandboxSourceIssue('<svg viewBox="0 0 100 100"><rect width="10"', true).includes('未闭合'));
+  assert.equal(detectSandboxSourceIssue('<svg viewBox="0 0 100 100"><rect width="10" height="10" /></svg>', true), '');
+  assert.equal(detectSandboxSourceIssue('<!doctype html><html><body><div>ok</div></body></html>', false), '');
+
+  const fullMarkup = renderToStaticMarkup(
+    React.createElement(SandboxFrame, {
+      source: '<!doctype html><html><body><p>hi</p></body></html>',
+      title: '数据面板',
+      fileName: 'reports/board.html',
+      mode: 'inline',
+      onOpenInPanel: () => {},
+      onFullscreen: () => {}
+    })
+  );
+  assert.match(fullMarkup, /data-theme="(?:light|dark)"/, 'SandboxFrame 根容器应显式标记解析后的主题');
+  assert.match(fullMarkup, />查看源码</);
+  assert.match(fullMarkup, />右侧打开</);
+  assert.match(fullMarkup, />全屏</);
+  assert.match(fullMarkup, />复制源码</);
+  assert.match(fullMarkup, />下载 \.html</);
+  assert.doesNotMatch(fullMarkup, /pilot-sandbox-alert/);
+
+  const embeddedSvgMarkup = renderToStaticMarkup(
+    React.createElement(SandboxFrame, {
+      source: '<svg viewBox="0 0 10 10"><rect width="5"',
+      title: '残缺 SVG',
+      centerSvg: true,
+      hideTitle: true
+    })
+  );
+  assert.match(embeddedSvgMarkup, /pilot-sandbox-title" aria-hidden="true"><\/span>/, 'hideTitle 时不重复展示标题文字');
+  assert.doesNotMatch(embeddedSvgMarkup, />右侧打开</, '未传入 onOpenInPanel 时不渲染重复入口');
+  assert.doesNotMatch(embeddedSvgMarkup, />全屏</, '未传入 onFullscreen 时不渲染重复全屏按钮');
+  assert.match(embeddedSvgMarkup, />下载 \.svg</);
+  assert.match(embeddedSvgMarkup, /class="pilot-sandbox-alert" role="alert"/);
+  assert.match(embeddedSvgMarkup, />切源码排查</);
 });

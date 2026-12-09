@@ -82,7 +82,7 @@ function DialogPlaceholder({ name, close, failed = false }: { name: string; clos
 
 export function InspectorPlaceholder({ failed = false }: { failed?: boolean }) {
   return (
-    <aside className="activity inspector is-rail is-open workbench-inspector-placeholder" aria-label="工作区面板">
+    <aside className="activity inspector is-open workbench-inspector-placeholder" aria-label="工作区面板">
       <p role={failed ? 'alert' : 'status'}>{failed ? '审阅面板加载失败。' : '正在打开审阅面板…'}</p>
       <div className="workbench-worktree-actions">
         <ActionButton

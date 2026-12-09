@@ -1,5 +1,5 @@
 /*
- * Outcome Cards, Turn Stats, Context Compaction & Plan Review — Wave 4 (Style 1: Antigravity / Linear)
+ * Outcome Cards, Turn Stats, Context Compaction & Plan Review
  * 扁平卡片（--shadow-card: none）、语义左侧 2px 边条、浮动悬停 Diff 预览（--shadow-pop）、
  * Plan 行内逐项批注与 >= 11px 严格字阶下限。
  */
@@ -288,14 +288,24 @@ html[data-theme] .conversation-thread .turn-artifacts {
 
 html[data-theme] .conversation-thread .artifact-card {
   display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px var(--space-3);
+  flex-direction: column;
+  align-items: stretch;
+  gap: 0;
+  padding: 0;
   border: 1px solid var(--border-subtle);
   border-radius: var(--radius-md);
   background: var(--surface-subtle);
   min-width: 0;
+  overflow: hidden;
   transition: border-color var(--motion-fast) var(--ease-standard), background var(--motion-fast) var(--ease-standard);
+}
+
+html[data-theme] .conversation-thread .inline-artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px var(--space-3);
+  min-width: 0;
 }
 
 html[data-theme] .conversation-thread .artifact-card:hover {
@@ -305,6 +315,10 @@ html[data-theme] .conversation-thread .artifact-card:hover {
 html[data-theme] .conversation-thread .artifact-card.is-previewing {
   border-color: var(--accent-border);
   background: var(--accent-surface-solid);
+}
+
+html[data-theme] .conversation-thread .artifact-card.is-inline-open {
+  border-color: var(--border-default);
 }
 
 html[data-theme] .conversation-thread .artifact-icon {
@@ -387,9 +401,112 @@ html[data-theme] .conversation-thread .artifact-actions {
 }
 
 html[data-theme] .conversation-thread .artifact-preview-btn,
-html[data-theme] .conversation-thread .artifact-fullscreen-btn {
+html[data-theme] .conversation-thread .artifact-fullscreen-btn,
+html[data-theme] .conversation-thread .inline-artifact-toggle-btn {
   flex: none;
   white-space: nowrap;
+}
+
+html[data-theme] .conversation-thread .inline-artifact-toggle-btn.is-open {
+  background: var(--surface-active);
+  color: var(--ink-primary);
+}
+
+html[data-theme] .conversation-thread .inline-artifact-canvas {
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+  min-width: 0;
+}
+
+html[data-theme] .conversation-thread .inline-artifact-canvas .pilot-sandbox-card {
+  border: 0;
+  border-radius: 0;
+}
+
+html[data-theme] .conversation-thread .inline-artifact-status {
+  padding: var(--space-4) var(--space-3);
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  text-align: center;
+  background: var(--surface-canvas);
+}
+
+html[data-theme] .conversation-thread .inline-artifact-error {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-sm);
+}
+
+html[data-theme] .conversation-thread .inline-artifact-error-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] .conversation-thread .inline-artifact-error-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+/* === 统一安全沙箱（SandboxFrame）紧凑工具条与运行期错误条 === */
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-bar {
+  min-height: 34px;
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+}
+
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-actions {
+  gap: var(--space-1);
+}
+
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-action-btn.pilot-btn,
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-alert-btn.pilot-btn {
+  height: var(--control-xs);
+  min-height: var(--control-xs);
+  padding-inline: var(--space-2);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+}
+
+/* SandboxFrame 由 React 渲染持久化错误条，隐藏底层 stage 内重复 DOM 横幅。 */
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-stage > .pilot-sandbox-error {
+  display: none;
+}
+
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-alert {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px var(--space-3);
+  border-bottom: 1px solid var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-sm);
+  line-height: 1.4;
+}
+
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-alert-text {
+  flex: 1 1 200px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+html[data-theme] .pilot-sandbox-card .pilot-sandbox-alert-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
 }
 
 html[data-theme] .conversation-thread .md-code.is-streaming-canvas .md-sandbox-streaming {
@@ -428,8 +545,8 @@ html[data-theme] .conversation-thread .md-sandbox-streaming-meta {
   font-variant-numeric: tabular-nums;
 }
 
-@media (max-width: 400px) {
-  html[data-theme] .conversation-thread .artifact-card {
+@media (max-width: 480px) {
+  html[data-theme] .conversation-thread .inline-artifact-head {
     flex-wrap: wrap;
   }
   html[data-theme] .conversation-thread .artifact-actions {

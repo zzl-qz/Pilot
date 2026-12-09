@@ -1067,24 +1067,9 @@ html[data-theme] .usage-session-meta { flex: none; color: var(--ink-tertiary); f
   color: var(--ink-secondary);
   white-space: pre-wrap;
 }
-.activity.inspector.is-rail { flex-direction: row; }
 .inspector-main { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
-.inspector-rail { display: flex; flex-direction: column; border-left: 1px solid var(--border-subtle); }
-.inspector-rail button {
-  position: relative;
-  display: grid;
-  place-items: center;
-  width: 34px;
-  height: 34px;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: var(--ink-tertiary);
-}
-.inspector-rail button svg { width: 16px; height: 16px; }
-.inspector-rail button.is-on { background: var(--surface-subtle); color: var(--ink-primary); }
-.inspector-rail button:hover { background: var(--surface-elevated); color: var(--ink-primary); }
-.inspector-rail .tab-count, .inspector-rail .tab-dot { position: absolute; top: 2px; right: 2px; }
+.inspector-tabs { display: flex; flex: none; }
+.inspector-tabs button svg { width: 15px; height: 15px; flex: none; }
 html[data-theme] .queue-thumb { width: 28px; height: 28px; flex: none; object-fit: cover; border-radius: 6px; background: var(--surface-canvas); }
 html[data-theme] .queue-file {
   max-width: 12ch;
@@ -1848,48 +1833,8 @@ html[data-theme] .model-picker-search input {
 }
 .model-save-feedback > span:first-child { flex: none; color: var(--status-ok-ink); }
 .model-save-feedback.is-error, .model-save-feedback.is-error > span:first-child { color: var(--status-danger-ink); }
-.inspector-panel-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex: none;
-  min-height: 54px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  gap: 8px;
-}
-.inspector-panel-head > div { display: grid; gap: 2px; min-width: 0; }
-.inspector-panel-head strong { font-size: 13.5px; font-weight: 600; letter-spacing: -0.012em; color: var(--ink-primary); }
-.inspector-panel-head span { font-size: 12px; color: var(--ink-tertiary); }
-html[data-theme] .inspector-rail { width: 44px; padding: 8px 4px; flex: none; gap: 4px; }
-html[data-theme] .inspector-rail [role="tablist"] { display: flex; flex-direction: column; gap: 4px; }
-html[data-theme] .inspector-rail [role="tab"] {
-  width: 36px;
-  height: 36px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border-radius: 8px;
-  color: var(--ink-tertiary);
-}
-html[data-theme] .inspector-rail .rail-tab-label {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  overflow: hidden;
-  clip-path: inset(50%);
-  white-space: nowrap;
-}
-html[data-theme] .inspector-rail [role="tab"].is-on { background: var(--surface-active); color: var(--ink-primary); }
-html[data-theme] .inspector-more-menu { margin-top: auto; }
-html[data-theme] .inspector-more-menu > .rail-button[aria-expanded="true"],
-html[data-theme] .inspector-more-menu > .rail-button:hover {
-  background: var(--surface-hover);
-  color: var(--ink-primary);
-}
-.rail-tab-label { display: block; font-size: 11px; line-height: 13px; }
-html[data-theme] .tab-count { font-variant-numeric: tabular-nums; top: 1px; right: 0; min-width: 15px; font-size: 11px; }
+html[data-theme] .inspector-more-menu { display: flex; }
+html[data-theme] .tab-count { font-variant-numeric: tabular-nums; min-width: 15px; font-size: 11px; }
 html[data-theme] .inspector-body { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; min-width: 0; }
 html[data-theme] .panel-empty { color: var(--ink-tertiary); font-size: 13px; line-height: 1.7; padding: 24px 16px; overflow-wrap: anywhere; }
 html[data-theme] #panel-preview .panel-toolbar { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 12px; }
@@ -2429,9 +2374,6 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   html .app, html .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
   .app.sidebar-open .sidebar { transform: none; opacity: 1; pointer-events: auto; }
   html[data-theme] .activity.inspector.is-open { display: flex; }
-  html[data-theme] .inspector-rail { width: 44px; }
-  html[data-theme] .inspector-rail [role="tablist"] { width: 100%; }
-  html[data-theme] .inspector-rail [role="tab"] { width: 36px; height: 36px; }
   html[data-theme] .app,
   html[data-theme] .app.sidebar-collapsed,
   html[data-theme] .app.review-expanded {
@@ -2509,8 +2451,6 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   html[data-theme] .model-picker-search input { min-height: 42px; font-size: 16px; }
 }
 @media (max-width: 600px) {
-  .inspector-panel-head { min-height: 54px; }
-  .inspector-panel-head span { display: none; }
   html[data-theme] .tree-row { height: 36px; }
   .shell-brand,
   html[data-theme] .topbar .crumb-root,
@@ -2540,26 +2480,6 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   .side-chat-keep { opacity: 1; min-height: 32px; }
   .model-discovery .model-option, .model-discovery > input { min-height: 44px; }
   .navigation-more-item { min-height: 44px; }
-  html[data-theme] .inspector-rail [role="tab"],
-  html[data-theme] .inspector-more-menu > .rail-button {
-    height: 48px;
-    display: flex;
-    flex-direction: column;
-    justify-content: center;
-    gap: 3px;
-    padding: 3px 0;
-  }
-  html[data-theme] .inspector-rail .rail-tab-label {
-    position: static;
-    width: auto;
-    height: auto;
-    overflow: visible;
-    clip-path: none;
-    font-size: var(--text-xs);
-    line-height: 1.05;
-    white-space: normal;
-    text-align: center;
-  }
 }
 
 /* === 11. Scoped UI Primitive Adapters (Wave 4 · Peripheral ActionButton / IconActionButton) === */

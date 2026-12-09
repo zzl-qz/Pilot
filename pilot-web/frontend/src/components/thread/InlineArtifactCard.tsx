@@ -1,16 +1,20 @@
-import { useEffect, useMemo, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api.js';
 import { formatBytes } from '../../lib/attachments/attachments.js';
 import { statusKind } from '../../lib/changes.js';
+import { errorInfo } from '../../lib/errors.js';
 import { samePath } from '../../lib/project/sessions.js';
 import { extractFileMeta } from '../../lib/tool-meta.js';
 import { useStore } from '../../store.js';
 import type { ChangeFile } from '../../types/core.js';
 import type * as S from '../../types/generated/server.generated.js';
 import type { ResultRow, ToolRow } from '../../types/thread.js';
+import { ErrorBoundary } from '../ErrorBoundary.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { StatusPill, type StatusPillTone } from '../ui/StatusPill.js';
 import { ProcessKindIcon } from './ProcessKindIcon.js';
+
+const SandboxFrame = lazy(() => import('../SandboxFrame.js').then((m) => ({ default: m.SandboxFrame })));
 
 const RICH_DELIVERABLE_EXT_RE = /\.(html?|xhtml|svg|pdf|docx|xlsx|pptx)$/i;
 const WRITE_TOOL_NAMES = new Set(['write_file', 'create_file', 'edit_file', 'apply_patch', 'office']);
@@ -384,6 +388,56 @@ function useSessionWorkProducts(sessionId: string | null | undefined, cacheRevis
   return products;
 }
 
+async function loadArtifactSource(item: TurnArtifactItem): Promise<
+  { source: string; mimeType: string } | { error: string }
+> {
+  const state = useStore.getState();
+  const cachedPreview = state._previewData;
+  if (
+    item.path
+    && cachedPreview
+    && samePath(state.ui.previewPath, item.path)
+    && !cachedPreview.binary
+    && !cachedPreview.truncated
+    && cachedPreview.content
+  ) {
+    return {
+      source: String(cachedPreview.content),
+      mimeType: cachedPreview.mimeType || item.mediaType || ''
+    };
+  }
+
+  if (item.path) {
+    const res = state.sessionId
+      ? await api.file(state.sessionId, item.path)
+      : state.workspace
+        ? await api.workspaceFile(state.workspace, item.path)
+        : null;
+    if (res) {
+      if (res.binary) return { error: '二进制文件不支持交互画布预览，请在右侧文件面板或本机应用中查看' };
+      if (res.truncated) return { error: '文件内容较长已截断，请在右侧文件面板打开完整预览' };
+      if (res.content) {
+        return {
+          source: res.content,
+          mimeType: res.mimeType || item.mediaType || ''
+        };
+      }
+    }
+  }
+
+  if (item.productId && state.sessionId) {
+    const productPreview = await api.productPreview(state.sessionId, item.productId);
+    if (productPreview?.text) {
+      return {
+        source: productPreview.text,
+        mimeType: item.mediaType || ''
+      };
+    }
+  }
+
+  return { error: '未能读取该交付成果的源码，可点击右侧预览打开' };
+}
+
 export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
   const previewing = useStore((s) => Boolean(
     item.path
@@ -392,6 +446,20 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
     && samePath(s.ui.previewPath, item.path)
   ));
   const [openingFullscreen, setOpeningFullscreen] = useState(false);
+  const [inlineOpen, setInlineOpen] = useState(false);
+  const [inlineSource, setInlineSource] = useState('');
+  const [inlineMimeType, setInlineMimeType] = useState(item.mediaType || '');
+  const [inlineLoading, setInlineLoading] = useState(false);
+  const [inlineError, setInlineError] = useState('');
+
+  const aliveRef = useRef(true);
+  const loadSeqRef = useRef(0);
+  const loadedKeyRef = useRef('');
+
+  useEffect(() => {
+    aliveRef.current = true;
+    return () => { aliveRef.current = false; };
+  }, []);
 
   const metaIconKind = useMemo(
     () => extractFileMeta(item.path || item.filename || 'artifact.html').kind,
@@ -400,7 +468,44 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
   const bytesText = formatArtifactBytes(item.bytes);
   const fixedMeta = bytesText ? `· ${item.kindLabel} · ${bytesText}` : `· ${item.kindLabel}`;
   const displayPath = item.path || item.filename;
-  const fullscreenAllowed = Boolean(item.path && canFullscreenArtifact(item));
+  const interactiveAllowed = Boolean((item.path || item.productId) && canFullscreenArtifact(item));
+  const sourceFingerprint = `${item.path || ''}:${item.productId || ''}:${item.bytes ?? ''}`;
+
+  const fetchInlineSource = useCallback(async () => {
+    const seq = ++loadSeqRef.current;
+    setInlineLoading(true);
+    setInlineError('');
+    try {
+      const loaded = await loadArtifactSource(item);
+      if (!aliveRef.current || seq !== loadSeqRef.current) return;
+      if ('error' in loaded) {
+        setInlineError(loaded.error);
+        return;
+      }
+      loadedKeyRef.current = sourceFingerprint;
+      setInlineSource(loaded.source);
+      setInlineMimeType(loaded.mimeType);
+    } catch (err) {
+      if (!aliveRef.current || seq !== loadSeqRef.current) return;
+      setInlineError(errorInfo(err).message || '读取画布源码失败，请重试或在右侧文件面板打开');
+    } finally {
+      if (aliveRef.current && seq === loadSeqRef.current) {
+        setInlineLoading(false);
+      }
+    }
+  }, [item, sourceFingerprint]);
+
+  // 路径或字节数更新时：若内联画布正展开则自动刷新，未展开则失效缓存以便下次拉取最新源码。
+  useEffect(() => {
+    if (!loadedKeyRef.current || loadedKeyRef.current === sourceFingerprint) return;
+    if (inlineOpen && !item.running) {
+      void fetchInlineSource();
+    } else if (!inlineOpen) {
+      loadedKeyRef.current = '';
+      setInlineSource('');
+      setInlineError('');
+    }
+  }, [sourceFingerprint, inlineOpen, item.running, fetchInlineSource]);
 
   const openInPreview = () => {
     const state = useStore.getState();
@@ -411,87 +516,145 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
     state.setUi({ inspectorOpen: true, inspectorTab: 'products', reviewExpanded: false });
   };
 
+  const toggleInlineCanvas = () => {
+    if (!interactiveAllowed) return;
+    if (inlineOpen) {
+      setInlineOpen(false);
+      return;
+    }
+    setInlineOpen(true);
+    if (!inlineSource || inlineError || loadedKeyRef.current !== sourceFingerprint) {
+      void fetchInlineSource();
+    }
+  };
+
   const openFullscreen = async () => {
-    if (!item.path || openingFullscreen) return;
-    setOpeningFullscreen(true);
-    try {
-      const state = useStore.getState();
-      const cachedPreview = state._previewData;
-      let source = cachedPreview && samePath(state.ui.previewPath, item.path) && !cachedPreview.binary && !cachedPreview.truncated
-        ? String(cachedPreview.content || '')
-        : '';
-      let mimeType = cachedPreview?.mimeType || item.mediaType || '';
-      if (!source) {
-        const res = state.sessionId
-          ? await api.file(state.sessionId, item.path)
-          : state.workspace
-            ? await api.workspaceFile(state.workspace, item.path)
-            : null;
-        if (!res || res.binary || !res.content) {
-          void state.openPreview(item.path);
-          return;
-        }
-        source = res.content;
-        mimeType = res.mimeType || mimeType;
-      }
+    if (!interactiveAllowed || openingFullscreen) return;
+    const state = useStore.getState();
+    if (inlineSource && !inlineError && loadedKeyRef.current === sourceFingerprint) {
       state.setUi({
         sandboxModal: {
-          source,
+          source: inlineSource,
           title: item.title,
           fileName: item.filename || item.path,
-          centerSvg: isSvgArtifactPath(item.path, mimeType)
+          centerSvg: isSvgArtifactPath(item.path || item.filename, inlineMimeType || item.mediaType)
+        }
+      });
+      return;
+    }
+    setOpeningFullscreen(true);
+    try {
+      const loaded = await loadArtifactSource(item);
+      if ('error' in loaded) {
+        openInPreview();
+        return;
+      }
+      loadedKeyRef.current = sourceFingerprint;
+      if (aliveRef.current) {
+        setInlineSource(loaded.source);
+        setInlineMimeType(loaded.mimeType);
+      }
+      useStore.getState().setUi({
+        sandboxModal: {
+          source: loaded.source,
+          title: item.title,
+          fileName: item.filename || item.path,
+          centerSvg: isSvgArtifactPath(item.path || item.filename, loaded.mimeType)
         }
       });
     } catch {
-      void useStore.getState().openPreview(item.path);
+      openInPreview();
     } finally {
-      setOpeningFullscreen(false);
+      if (aliveRef.current) setOpeningFullscreen(false);
     }
   };
 
   return (
     <article
-      className={`artifact-card${previewing ? ' is-previewing' : ''}`}
+      className={`artifact-card${previewing ? ' is-previewing' : ''}${inlineOpen ? ' is-inline-open' : ''}`}
       data-artifact-path={displayPath}
       data-artifact-kind={item.kindLabel}
       aria-label={`交付成果 ${item.title}`}
     >
-      <span className="artifact-icon" aria-hidden="true">
-        <ProcessKindIcon kind={metaIconKind} />
-      </span>
-      <div className="artifact-body">
-        <div className="artifact-title-row">
-          <span className="artifact-title" title={item.title}>{item.title}</span>
-          <StatusPill tone={item.statusTone} size="sm" pulse={item.running} className="artifact-badge">
-            {item.statusLabel}
-          </StatusPill>
+      <div className="inline-artifact-head">
+        <span className="artifact-icon" aria-hidden="true">
+          <ProcessKindIcon kind={metaIconKind} />
+        </span>
+        <div className="artifact-body">
+          <div className="artifact-title-row">
+            <span className="artifact-title" title={item.title}>{item.title}</span>
+            <StatusPill tone={item.statusTone} size="sm" pulse={item.running} className="artifact-badge">
+              {item.statusLabel}
+            </StatusPill>
+          </div>
+          <div className="artifact-sub-row">
+            <span className="artifact-path" title={displayPath}>{displayPath}</span>
+            <span className="artifact-meta-fixed">{fixedMeta}</span>
+          </div>
         </div>
-        <div className="artifact-sub-row">
-          <span className="artifact-path" title={displayPath}>{displayPath}</span>
-          <span className="artifact-meta-fixed">{fixedMeta}</span>
-        </div>
-      </div>
-      <div className="artifact-actions">
-        <ActionButton
-          size="xs"
-          variant={previewing ? 'primary' : 'secondary'}
-          className="artifact-preview-btn"
-          label={previewing ? '预览中' : '预览'}
-          title={previewing ? '已在右侧预览画布中打开' : `在预览画布打开 ${displayPath}`}
-          onClick={openInPreview}
-        />
-        {fullscreenAllowed && (
+        <div className="artifact-actions">
+          {interactiveAllowed && !item.running && (
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              className={`inline-artifact-toggle-btn${inlineOpen ? ' is-open' : ''}`}
+              label={inlineOpen ? '收起画布' : '展开画布'}
+              aria-expanded={inlineOpen}
+              title={inlineOpen ? '收起内联交互画布' : `在消息流内展开交互画布 ${item.title}`}
+              onClick={toggleInlineCanvas}
+            />
+          )}
           <ActionButton
             size="xs"
-            variant="ghost"
-            className="artifact-fullscreen-btn"
-            label={openingFullscreen ? '打开中…' : '全屏'}
-            disabled={openingFullscreen}
-            title={`全屏交互预览 ${item.title}`}
-            onClick={() => { void openFullscreen(); }}
+            variant={previewing ? 'primary' : 'secondary'}
+            className="artifact-preview-btn"
+            label={previewing ? '预览中' : '预览'}
+            title={previewing ? '已在右侧文件面板中打开' : `在右侧文件面板打开 ${displayPath}`}
+            onClick={openInPreview}
           />
-        )}
+          {interactiveAllowed && (
+            <ActionButton
+              size="xs"
+              variant="ghost"
+              className="artifact-fullscreen-btn"
+              label={openingFullscreen ? '打开中…' : '全屏'}
+              disabled={openingFullscreen}
+              title={`全屏交互预览 ${item.title}`}
+              onClick={() => { void openFullscreen(); }}
+            />
+          )}
+        </div>
       </div>
+      {inlineOpen && (
+        <div className="inline-artifact-canvas">
+          {inlineLoading && !inlineSource ? (
+            <div className="inline-artifact-status" role="status">正在加载交互画布…</div>
+          ) : inlineError ? (
+            <div className="inline-artifact-error" role="alert">
+              <span className="inline-artifact-error-text">{inlineError}</span>
+              <div className="inline-artifact-error-actions">
+                <ActionButton size="xs" variant="ghost" label="重试" onClick={() => { void fetchInlineSource(); }} />
+                <ActionButton size="xs" variant="secondary" label="在右侧打开" onClick={openInPreview} />
+              </div>
+            </div>
+          ) : (
+            <ErrorBoundary name="内联交互画布" onReset={() => setInlineOpen(false)}>
+              <Suspense fallback={<div className="inline-artifact-status" role="status">正在准备交互画布…</div>}>
+                <SandboxFrame
+                  source={inlineSource}
+                  title={item.title}
+                  fileName={item.filename || item.path}
+                  mode="inline"
+                  centerSvg={isSvgArtifactPath(item.path || item.filename, inlineMimeType || item.mediaType)}
+                  minHeight={180}
+                  maxHeight={560}
+                  hideTitle
+                />
+              </Suspense>
+            </ErrorBoundary>
+          )}
+        </div>
+      )}
     </article>
   );
 }

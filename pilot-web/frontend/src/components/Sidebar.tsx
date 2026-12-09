@@ -463,9 +463,10 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
     : [session.title, statusLabel ? `状态：${statusLabel}` : '', session.workspace || ''].filter(Boolean).join('\n');
 
   const dotStatus = hasPendingApproval || hasPendingQuestion ? 'waiting_approval' : (status || 'idle');
+  const showUnreadDot = Boolean(session.unread && status !== 'running');
   const endMeta = !blank ? (
     <span className="session-meta">
-      {pendingBadge && (
+      {pendingBadge ? (
         <StatusPill
           tone={hasPendingApproval ? 'danger' : 'info'}
           size="sm"
@@ -473,10 +474,11 @@ const SessionRow = memo(function SessionRow({ session, isActive, visible, onActi
         >
           {pendingBadge}
         </StatusPill>
+      ) : (
+        <span className={`dot is-${dotStatus}`} title={statusLabel || undefined} aria-hidden="true" />
       )}
-      <span className={`dot is-${dotStatus}`} title={statusLabel || undefined} aria-hidden="true" />
       {session.pinned && <span className="session-pin" aria-label="已置顶"><Icon name="pin" /></span>}
-      {session.unread && <span className="session-unread" title="未读" aria-label="未读" />}
+      {showUnreadDot && <span className="session-unread" title="未读" aria-label="未读" />}
       {!pendingBadge && relativeTime && (
         <span className="session-time tabular-nums" aria-hidden="true">{relativeTime}</span>
       )}
