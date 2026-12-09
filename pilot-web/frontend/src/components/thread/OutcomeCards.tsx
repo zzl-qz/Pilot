@@ -1,6 +1,6 @@
 import type { ResultRow } from '../../types/thread.js';
 import type React from 'react';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../../store.js';
 import { api } from '../../api.js';
@@ -325,9 +325,18 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
   );
 }
 
+/** 结果区的检查记录卡是否显示：跟随设置开关，服务端渲染取当前值而不是初始快照。 */
+const subscribeChecksSummary = (onChange: () => void) => useStore.subscribe(() => onChange());
+const readChecksSummary = () => Boolean(useStore.getState().ui.showChecksSummary);
+
+function useChecksSummaryVisible(): boolean {
+  return useSyncExternalStore(subscribeChecksSummary, readChecksSummary, readChecksSummary);
+}
+
 export function ChecksSummaryCard({ checks }: { checks: readonly ParsedCheckEntry[] }) {
   const [open, setOpen] = useState(false);
-  if (!checks.length) return null;
+  const visible = useChecksSummaryVisible();
+  if (!visible || !checks.length) return null;
   const failedCount = checks.filter((item) => item.status === 'failed').length;
   const title = failedCount > 0
     ? `检查记录 · ${failedCount}/${checks.length} 项未通过`

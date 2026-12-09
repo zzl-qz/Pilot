@@ -45,6 +45,7 @@ const { hasExplicitTaskContract } = await import('../src/components/modals/TaskC
 const { PlanStepAnnotationEditor } = await import('../src/components/thread/PlanReview.tsx');
 const { ThreadLoadingSkeleton, ThreadBottomButton, RetryRow } = await import('../src/components/thread/ThreadChrome.tsx');
 const { ThreadEmptyState } = await import('../src/components/thread/ThreadEmptyState.tsx');
+const { useStore } = await import('../src/store.js');
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const componentsDir = resolve(root, 'src/components');
@@ -402,6 +403,32 @@ test('SSR DOM contracts: ThinkingBlock, ToolGroup lazy-mount & shimmer, LiveActi
     }), true);
 
     // V5 Gate-4 fix 2: ChangedFilesCard countsKnown=false 时不输出重复「行数未知」；部分交付正文+结果卡去重只保留1张 ChecksSummaryCard
+    // 检查记录卡受设置里的开关控制：关掉时整块不渲染，打开后仍只保留 1 张。
+    assert.equal(Boolean(useStore.getState().ui.showChecksSummary), false, '检查记录卡默认隐藏');
+    useStore.getState().setShowChecksSummary(false);
+    assert.equal(globalThis.localStorage.getItem('pilot.showChecksSummary'), '0');
+    const hiddenChecksHtml = renderToStaticMarkup(
+      React.createElement(ResultCard, {
+        row: {
+          key: 'result:hidden-checks',
+          type: 'result',
+          runIds: ['r_hidden'],
+          tone: 'warn',
+          title: '部分交付',
+          detail: '停机总结。',
+          changedFiles: [],
+          checks: ['npm test -> exit 1'],
+          ts: Date.now()
+        },
+        duplicate: false,
+        hasPrecedingReply: false,
+        isLastResult: true
+      })
+    );
+    assert.equal((hiddenChecksHtml.match(/checks-summary-card/g) || []).length, 0, '开关关闭时不应渲染检查记录卡');
+
+    useStore.getState().setShowChecksSummary(true);
+    assert.equal(globalThis.localStorage.getItem('pilot.showChecksSummary'), '1');
     const unknownLinesHtml = renderToStaticMarkup(
       React.createElement(ResultCard, {
         row: {
@@ -485,4 +512,9 @@ test('SSR DOM contracts: ThinkingBlock, ToolGroup lazy-mount & shimmer, LiveActi
       })
     );
     assert.equal((fallbackTurnChecksHtml.match(/checks-summary-card/g) || []).length, 1);
+
+    // 设置面板「外观」里的开关必须真的接上 setShowChecksSummary，否则开关会被藏起来。
+    const settingsSource = readFileSync(resolve(root, 'src/components/Settings.tsx'), 'utf8');
+    assert.match(settingsSource, /id="checks-summary-options"/);
+    assert.match(settingsSource, /setShowChecksSummary\(value === 'show'\)/);
 });

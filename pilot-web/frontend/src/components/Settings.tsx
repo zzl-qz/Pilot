@@ -172,6 +172,7 @@ function AppearanceSettings() {
   const themeMode = useStore(state => state.ui.themeMode);
   const accent = useStore(state => state.ui.accent);
   const showTurnStats = useStore(state => Boolean(state.ui.showTurnStats));
+  const showChecksSummary = useStore(state => Boolean(state.ui.showChecksSummary));
   return <>
     <section className="settings-group settings-row">
       <div><h3>主题</h3><p>跟随系统时，Pilot 会随系统切换浅色与深色。</p></div>
@@ -203,6 +204,14 @@ function AppearanceSettings() {
         onChange={value => useStore.getState().setShowTurnStats(value === 'always')}>
         <SegmentedControlItem value="quiet" label="简洁" />
         <SegmentedControlItem value="always" label="始终高亮" />
+      </SegmentedControl>
+    </section>
+    <section className="settings-group settings-row">
+      <div><h3>检查记录卡</h3><p>控制结果下方的「检查记录 · x/y 项未通过」折叠条；默认隐藏，需要核对命令与退出码时再打开。</p></div>
+      <SegmentedControl id="checks-summary-options" label="检查记录卡" value={showChecksSummary ? 'show' : 'hide'}
+        onChange={value => useStore.getState().setShowChecksSummary(value === 'show')}>
+        <SegmentedControlItem value="hide" label="隐藏" />
+        <SegmentedControlItem value="show" label="显示" />
       </SegmentedControl>
     </section>
   </>;
