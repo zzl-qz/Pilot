@@ -1,20 +1,26 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import vm from 'node:vm';
 import {
   DEFAULT_WINDOW_BOUNDS,
   MIN_WINDOW_HEIGHT,
   MIN_WINDOW_WIDTH,
+  PICK_ELEMENT_CLEANUP_SCRIPT,
+  PICK_ELEMENT_SCRIPT,
   THEME_BACKGROUNDS,
   buildDesktopDiagnosticSnapshot,
   buildTrayMenuTemplate,
   createCrashRecoveryPolicy,
+  createElementPicker,
   createOfflineReconnector,
   createPowerAwakeController,
   createShutdownCoordinator,
   createStartupTracker,
+  createThemeSyncController,
   createWindowStateStore,
   exportDesktopDiagnostics,
   formatTrayStatus,
@@ -569,25 +575,30 @@ test('offline reconnector probes healthUrl and fires onReady once healthy', asyn
 });
 
 test('windowChromeOptions and theme background adapt cleanly across macOS, Windows, Linux and smoke', () => {
+  assert.equal(THEME_BACKGROUNDS.dark, '#0e0e10');
+  assert.equal(THEME_BACKGROUNDS.light, '#f6f6f8');
   assert.equal(resolveThemeMode('dark', false), 'dark');
   assert.equal(resolveThemeMode('light', true), 'light');
   assert.equal(resolveThemeMode('system', true), 'dark');
-  assert.equal(resolveThemeBackground('light', true), THEME_BACKGROUNDS.light);
-  assert.equal(resolveThemeBackground('dark', false), THEME_BACKGROUNDS.dark);
+  assert.equal(resolveThemeBackground('light', true), '#f6f6f8');
+  assert.equal(resolveThemeBackground('dark', false), '#0e0e10');
 
   const mac = windowChromeOptions({ platform: 'darwin', dark: false, smoke: false });
   assert.equal(mac.titleBarStyle, 'hiddenInset');
   assert.equal(mac.integratedTitleBar, true);
   assert.equal(mac.chromePlatform, 'darwin');
-  assert.equal(mac.backgroundColor, THEME_BACKGROUNDS.light);
+  assert.equal(mac.backgroundColor, '#f6f6f8');
   assert.deepEqual(mac.trafficLightPosition, { x: 14, y: 12 });
 
   const win = windowChromeOptions({ platform: 'win32', dark: true, smoke: false });
   assert.equal(win.titleBarStyle, 'hidden');
   assert.equal(win.integratedTitleBar, true);
   assert.equal(win.chromePlatform, 'win32');
-  assert.equal(win.titleBarOverlay.color, THEME_BACKGROUNDS.dark);
+  assert.equal(win.titleBarOverlay.color, '#0e0e10');
   assert.equal(win.titleBarOverlay.height, 36);
+
+  const winLight = windowChromeOptions({ platform: 'win32', dark: false, smoke: false });
+  assert.equal(winLight.titleBarOverlay.color, '#f6f6f8');
 
   const linux = windowChromeOptions({ platform: 'linux', dark: false, smoke: false });
   assert.equal(linux.titleBarStyle, undefined);
@@ -597,4 +608,245 @@ test('windowChromeOptions and theme background adapt cleanly across macOS, Windo
   const smokeOpts = windowChromeOptions({ platform: 'darwin', dark: true, smoke: true });
   assert.equal(smokeOpts.integratedTitleBar, false);
   assert.equal(smokeOpts.titleBarStyle, undefined);
+});
+
+test('createThemeSyncController tracks themeMode, reacts to nativeTheme updates in system mode, and cleans up on destroy', () => {
+  class FakeNativeTheme extends EventEmitter {
+    constructor() {
+      super();
+      this._source = 'system';
+      this.shouldUseDarkColors = false;
+    }
+    get themeSource() { return this._source; }
+    set themeSource(value) {
+      this._source = value;
+      // 模拟 Electron 在写入 themeSource 时同步派发 updated：不应导致 onApply 重复触发
+      this.emit('updated');
+    }
+  }
+
+  const fakeNative = new FakeNativeTheme();
+  const applied = [];
+  const ctrl = createThemeSyncController({
+    nativeTheme: fakeNative,
+    platform: 'win32',
+    smoke: false,
+    onApply: (state) => applied.push(state)
+  });
+
+  // 切入 system 模式：当前系统为浅色
+  ctrl.apply('system');
+  assert.equal(ctrl.getThemeMode(), 'system');
+  assert.equal(applied.length, 1);
+  assert.equal(applied.at(-1).dark, false);
+  assert.equal(applied.at(-1).chrome.titleBarOverlay.color, '#f6f6f8');
+
+  // OS 实时切换至深色：system 模式下自动同步窗口与标题栏底色
+  fakeNative.shouldUseDarkColors = true;
+  fakeNative.emit('updated');
+  assert.equal(applied.length, 2);
+  assert.equal(applied.at(-1).dark, true);
+  assert.equal(applied.at(-1).chrome.backgroundColor, '#0e0e10');
+  assert.equal(applied.at(-1).chrome.titleBarOverlay.color, '#0e0e10');
+
+  // 显式锁定浅色模式后，系统主题波动不再覆盖
+  ctrl.apply('light');
+  assert.equal(applied.length, 3);
+  assert.equal(applied.at(-1).dark, false);
+  fakeNative.shouldUseDarkColors = true;
+  fakeNative.emit('updated');
+  assert.equal(applied.length, 3);
+
+  // 切回 system 后注销监听：destroy 后不再响应 nativeTheme.updated
+  ctrl.apply('system');
+  assert.equal(applied.length, 4);
+  ctrl.destroy();
+  assert.equal(fakeNative.listenerCount('updated'), 0);
+  fakeNative.shouldUseDarkColors = false;
+  fakeNative.emit('updated');
+  assert.equal(applied.length, 4);
+});
+
+test('createElementPicker deduplicates re-entry and cancels cleanly on navigation, destroy, and timeout', async () => {
+  function makeFakeTab() {
+    const emitter = new EventEmitter();
+    const calls = [];
+    let destroyed = false;
+    let focused = 0;
+    const contents = Object.assign(emitter, {
+      isDestroyed: () => destroyed,
+      focus: () => { focused += 1; },
+      executeJavaScriptInIsolatedWorld: (worldId, scripts) => {
+        const code = scripts[0]?.code || '';
+        const deferred = {};
+        deferred.promise = new Promise((resolve, reject) => {
+          deferred.resolve = resolve;
+          deferred.reject = reject;
+        });
+        calls.push({ worldId, code, deferred });
+        return deferred.promise;
+      }
+    });
+    return {
+      tab: { id: 'tab-1', view: { webContents: contents } },
+      contents,
+      calls,
+      getFocused: () => focused,
+      markDestroyed: () => {
+        destroyed = true;
+        emitter.emit('destroyed');
+      }
+    };
+  }
+
+  // 1. 同标签页重入：旧拾取立刻取消，新拾取完成且不泄漏监听器
+  const picker = createElementPicker({ timeoutMs: 5000 });
+  const fixture1 = makeFakeTab();
+  const firstPick = picker.pick(fixture1.tab);
+  assert.equal(picker.isActive(fixture1.tab), true);
+  assert.equal(fixture1.getFocused(), 1);
+
+  const secondPick = picker.pick(fixture1.tab);
+  assert.deepEqual(await firstPick, { ok: false, canceled: true });
+  assert.equal(fixture1.contents.listenerCount('did-start-navigation'), 1);
+  assert.equal(fixture1.contents.listenerCount('destroyed'), 1);
+
+  fixture1.calls[1].deferred.resolve({ ok: true, text: '页面元素：button\n选择器：#submit' });
+  assert.deepEqual(await secondPick, { ok: true, text: '页面元素：button\n选择器：#submit' });
+  assert.equal(picker.isActive(fixture1.tab), false);
+  assert.equal(fixture1.contents.listenerCount('did-start-navigation'), 0);
+  assert.equal(fixture1.contents.listenerCount('destroyed'), 0);
+
+  // 2. 子框架与同文档导航不中断，主框架跳转立刻取消并触发远端清理
+  const fixture2 = makeFakeTab();
+  const navPick = picker.pick(fixture2.tab);
+  fixture2.contents.emit('did-start-navigation', { isMainFrame: false, isSameDocument: false });
+  fixture2.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: true });
+  assert.equal(picker.isActive(fixture2.tab), true);
+  fixture2.contents.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false });
+  assert.deepEqual(await navPick, { ok: false, canceled: true });
+  assert.equal(fixture2.calls.at(-1).code, PICK_ELEMENT_CLEANUP_SCRIPT);
+  assert.equal(fixture2.contents.listenerCount('did-start-navigation'), 0);
+
+  // 3. 标签销毁时 Promise 立刻结束，永不挂起
+  const fixture3 = makeFakeTab();
+  const destroyPick = picker.pick(fixture3.tab);
+  fixture3.markDestroyed();
+  assert.deepEqual(await destroyPick, { ok: false, canceled: true });
+  assert.equal(picker.isActive(fixture3.tab), false);
+
+  // 4. 超时兜底自动取消并清理页面监听器（timer 已 unref，测试侧保持事件循环 40ms 观察超时触发）
+  const shortPicker = createElementPicker({ timeoutMs: 20 });
+  const fixture4 = makeFakeTab();
+  const [timedOut] = await Promise.all([
+    shortPicker.pick(fixture4.tab),
+    new Promise((resolve) => setTimeout(resolve, 40))
+  ]);
+  assert.deepEqual(timedOut, { ok: false, canceled: true });
+  assert.equal(fixture4.calls.at(-1).code, PICK_ELEMENT_CLEANUP_SCRIPT);
+  assert.equal(fixture4.contents.listenerCount('did-start-navigation'), 0);
+});
+
+test('PICK_ELEMENT_SCRIPT supports Escape cancel, trusted click, cursor/overlay restoration, and re-entry cleanup', async () => {
+  function createMockDom(initialCursor = 'pointer') {
+    const listeners = new Map();
+    const children = [];
+    const docEl = {
+      style: { cursor: initialCursor },
+      appendChild(node) {
+        node.parentNode = docEl;
+        children.push(node);
+      },
+      removeChild(node) {
+        const idx = children.indexOf(node);
+        if (idx >= 0) children.splice(idx, 1);
+        node.parentNode = null;
+      }
+    };
+    const document = {
+      documentElement: docEl,
+      createElement(tag) {
+        return {
+          tagName: tag.toUpperCase(),
+          attributes: {},
+          style: {},
+          parentNode: null,
+          setAttribute(k, v) { this.attributes[k] = v; }
+        };
+      },
+      addEventListener(type, fn, capture) {
+        const key = `${type}:${Boolean(capture)}`;
+        if (!listeners.has(key)) listeners.set(key, new Set());
+        listeners.get(key).add(fn);
+      },
+      removeEventListener(type, fn, capture) {
+        listeners.get(`${type}:${Boolean(capture)}`)?.delete(fn);
+      }
+    };
+    const windowObj = {};
+    const context = vm.createContext({
+      window: windowObj,
+      document,
+      CSS: { escape: (v) => String(v) }
+    });
+    const dispatch = (type, event) => {
+      const fns = [...(listeners.get(`${type}:true`) || [])];
+      for (const fn of fns) fn(event);
+    };
+    const activeListenerCount = () => [...listeners.values()].reduce((sum, set) => sum + set.size, 0);
+    return { context, windowObj, docEl, children, dispatch, activeListenerCount };
+  }
+
+  // 1. Escape 键取消：清理 click/keydown/mousemove、恢复原光标并移除高亮框
+  const env1 = createMockDom('pointer');
+  const p1 = vm.runInContext(PICK_ELEMENT_SCRIPT, env1.context);
+  assert.equal(env1.docEl.style.cursor, 'crosshair');
+  assert.equal(env1.children.length, 1);
+  assert.equal(env1.activeListenerCount(), 3);
+
+  let prevented = false;
+  env1.dispatch('keydown', {
+    isTrusted: true,
+    key: 'Escape',
+    preventDefault: () => { prevented = true; },
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {}
+  });
+  assert.deepEqual({ ...(await p1) }, { ok: false, canceled: true });
+  assert.equal(prevented, true);
+  assert.equal(env1.docEl.style.cursor, 'pointer');
+  assert.equal(env1.children.length, 0);
+  assert.equal(env1.activeListenerCount(), 0);
+  assert.equal(env1.windowObj.__pilotPickerCleanup, undefined);
+
+  // 2. 重入后先清理上一轮并保留真实原始光标，随后忽略不可信点击并响应可信点击
+  const env2 = createMockDom('grab');
+  const firstRun = vm.runInContext(PICK_ELEMENT_SCRIPT, env2.context);
+  const secondRun = vm.runInContext(PICK_ELEMENT_SCRIPT, env2.context);
+  assert.deepEqual({ ...(await firstRun) }, { ok: false, canceled: true });
+  assert.equal(env2.children.length, 1);
+  assert.equal(env2.activeListenerCount(), 3);
+
+  env2.dispatch('click', {
+    isTrusted: false,
+    target: { nodeType: 1, tagName: 'BUTTON', id: 'fake', innerText: 'ignored' },
+    preventDefault: () => {},
+    stopPropagation: () => {}
+  });
+  assert.equal(env2.activeListenerCount(), 3);
+
+  env2.dispatch('click', {
+    isTrusted: true,
+    target: { nodeType: 1, tagName: 'BUTTON', id: 'save-btn', innerText: '  保存更改  ' },
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {}
+  });
+  assert.deepEqual({ ...(await secondRun) }, {
+    ok: true,
+    text: '页面元素：button 文本 "保存更改"\n选择器：#save-btn'
+  });
+  assert.equal(env2.docEl.style.cursor, 'grab');
+  assert.equal(env2.children.length, 0);
+  assert.equal(env2.activeListenerCount(), 0);
 });

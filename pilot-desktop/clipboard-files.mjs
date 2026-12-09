@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isRegularFileStat, isWindowsUncPath, parseClipboardFilePaths } from './protocol.mjs';
 
-// 系统文件管理器复制文件后，浏览器剪贴板事件通常只有路径；按用户主动 Ctrl+V 读取一次。
+// 系统文件管理器复制文件后，浏览器剪贴板事件通常只有路径；按用户主动 Ctrl+V / ⌘V 读取一次。
 const CLIPBOARD_IMAGE_MIME = new Map([
   ['.png', 'image/png'], ['.jpg', 'image/jpeg'], ['.jpeg', 'image/jpeg'],
   ['.webp', 'image/webp'], ['.gif', 'image/gif']
@@ -74,7 +74,8 @@ export async function readClipboardFiles(rawLimits, {
   const human = (bytes) => (bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.round(bytes / 1024)} KB`);
   const paths = clipboardFilePaths(limits.maxFiles, clipboard, platform);
   if (!paths.length) {
-    return { ok: false, error: '系统剪贴板中没有文件。复制文件后再按 Ctrl+V，或直接拖入文件。' };
+    const pasteShortcut = platform === 'darwin' ? '⌘V' : 'Ctrl+V';
+    return { ok: false, error: `系统剪贴板中没有文件。复制文件后再按 ${pasteShortcut}，或直接拖入文件。` };
   }
   if (paths.length > limits.maxFiles) {
     return { ok: false, error: `一次最多附加 ${limits.maxFiles} 个文件。` };

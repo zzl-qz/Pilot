@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  ALERT_THEME_BACKGROUNDS,
   ALERT_WIDTH,
+  alertBackgroundColor,
   alertLevelForPlatform,
   alertWindowHtml,
   computeAlertBounds,
@@ -213,4 +215,68 @@ test('alert manager prioritizes urgent items, respects focus, and drives macOS d
   winManager.setWindowAttention({ urgentCount: 1, kind: 'attention', bounce: false });
   assert.deepEqual(flashCalls, [true, false]);
   winManager.destroy();
+});
+
+test('alert manager live-switches background color and theme when reusing floating window or calling setTheme', () => {
+  const sentStates = [];
+  const createdWindows = [];
+  let finishLoadCb = null;
+
+  class FakeWindow {
+    constructor(options) {
+      this.options = options;
+      this.backgroundColors = [options.backgroundColor];
+      this.webContents = {
+        send: (ch, data) => sentStates.push({ ch, data }),
+        once: (ev, cb) => { if (ev === 'did-finish-load') finishLoadCb = cb; }
+      };
+      createdWindows.push(this);
+    }
+    setBackgroundColor(color) { this.backgroundColors.push(color); }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setBounds() {}
+    showInactive() {}
+    hide() {}
+    isDestroyed() { return false; }
+    destroy() {}
+    on() {}
+    loadURL() { return Promise.resolve(); }
+  }
+
+  const manager = createDesktopAlertManager({
+    BrowserWindow: FakeWindow,
+    screen: { getPrimaryDisplay: () => ({ workArea: { x: 0, y: 0, width: 1440, height: 900 } }) },
+    platform: 'darwin',
+    preloadPath: '/tmp/alert-preload.cjs'
+  });
+
+  // 首次以深色主题创建悬浮窗
+  manager.show({ id: 'approval:1', kind: 'approval', title: '深色提醒', theme: 'dark' });
+  finishLoadCb?.();
+  assert.equal(createdWindows.length, 1);
+  assert.deepEqual(createdWindows[0].backgroundColors, [ALERT_THEME_BACKGROUNDS.dark]);
+  assert.equal(sentStates.at(-1).data.theme, 'dark');
+
+  // 复用同一悬浮窗显示浅色主题提醒：背景色与状态主题必须同步切到浅色
+  manager.show({ id: 'done:2', kind: 'done', title: '浅色提醒', theme: 'light', autoCloseMs: 60000 });
+  assert.equal(createdWindows.length, 1);
+  assert.deepEqual(createdWindows[0].backgroundColors, [ALERT_THEME_BACKGROUNDS.dark, ALERT_THEME_BACKGROUNDS.light]);
+  assert.equal(sentStates.at(-1).data.theme, 'light');
+
+  // 相同主题再次 show 不重复设置背景色
+  manager.show({ id: 'done:3', kind: 'done', title: '仍为浅色', theme: 'light', autoCloseMs: 60000 });
+  assert.equal(createdWindows[0].backgroundColors.length, 2);
+
+  // 系统或工作台实时切换回深色主题：通过 setTheme 立即同步背景色、队列项与前端状态
+  manager.setTheme('dark');
+  assert.deepEqual(createdWindows[0].backgroundColors, [
+    alertBackgroundColor('dark'),
+    alertBackgroundColor('light'),
+    alertBackgroundColor('dark')
+  ]);
+  assert.equal(sentStates.at(-1).data.theme, 'dark');
+  assert.ok(sentStates.at(-1).data.items.every((entry) => entry.theme === 'dark'));
+
+  manager.destroy();
 });

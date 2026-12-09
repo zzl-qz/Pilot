@@ -23,8 +23,10 @@ test('isSelfOrInternalRecent 拦截内部协议、marker、Pilot 端口/同源�
     false
   );
 
-  // /marker/ 占位页与非 http(s) 协议、非法 URL
+  // 本机控制口 /marker/<id> 占位页与非 http(s) 协议、非法 URL
   assert.equal(isSelfOrInternalRecent('http://127.0.0.1:43210/marker/abc-1', 'Tab'), true);
+  assert.equal(isSelfOrInternalRecent('http://localhost:43210/marker/tab_1', '新标签'), true);
+  assert.equal(isSelfOrInternalRecent('http://[::1]:43210/marker/0123456789abcdef', ''), true);
   assert.equal(isSelfOrInternalRecent('about:blank', ''), true);
   assert.equal(isSelfOrInternalRecent('data:text/html,<h1>hi</h1>', 'Data'), true);
   assert.equal(isSelfOrInternalRecent('javascript:void(0)', 'JS'), true);
@@ -37,10 +39,13 @@ test('isSelfOrInternalRecent 拦截内部协议、marker、Pilot 端口/同源�
   assert.equal(isSelfOrInternalRecent('http://localhost:5173/', 'Pilot · 本地编码代理'), true);
   assert.equal(isSelfOrInternalRecent('http://localhost:5173/cite', 'Pilot   工作台 · 详情'), true);
 
-  // 合法本地开发端口且非 Pilot 标题 -> 保留
+  // 合法本地开发端口与含 /marker/ 的真实外部站点 -> 保留
   assert.equal(isSelfOrInternalRecent('http://localhost:5173/', 'Vite App', 'http://127.0.0.1:19999'), false);
   assert.equal(isSelfOrInternalRecent('http://localhost:3000/app', 'Next.js Dev', 'http://127.0.0.1:9999'), false);
   assert.equal(isSelfOrInternalRecent('http://127.0.0.1:8080/api/docs', 'Swagger UI', 'http://127.0.0.1:9999'), false);
+  assert.equal(isSelfOrInternalRecent('http://localhost:5173/api/marker/demo', 'Local Map Demo', 'http://127.0.0.1:9999'), false);
+  assert.equal(isSelfOrInternalRecent('https://docs.mapbox.com/mapbox-gl-js/example/marker/demo', 'Mapbox Marker', 'http://127.0.0.1:9999'), false);
+  assert.equal(isSelfOrInternalRecent('https://docs.mapbox.com/api/marker/v1', 'Mapbox API', 'http://127.0.0.1:9999'), false);
   assert.equal(isSelfOrInternalRecent('https://example.com/docs', 'Example Docs', 'http://127.0.0.1:9999'), false);
 });
 

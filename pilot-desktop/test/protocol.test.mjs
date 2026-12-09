@@ -112,11 +112,30 @@ test('剪贴板文件格式跨平台解析多路径并拒绝 UNC 与非普通文
 });
 
 test('readClipboardFiles 读取剪贴板普通文件并拦截空剪贴板与非普通文件', async () => {
-  const empty = await readClipboardFiles({}, {
+  const emptyLinux = await readClipboardFiles({}, {
     clipboard: { availableFormats: () => [], readText: () => '' },
     platform: 'linux'
   });
-  assert.equal(empty.ok, false);
+  assert.equal(emptyLinux.ok, false);
+  assert.match(emptyLinux.error, /Ctrl\+V/);
+  assert.doesNotMatch(emptyLinux.error, /⌘V/);
+
+  const emptyWin = await readClipboardFiles({}, {
+    clipboard: { availableFormats: () => [], readText: () => '' },
+    platform: 'win32'
+  });
+  assert.equal(emptyWin.ok, false);
+  assert.match(emptyWin.error, /Ctrl\+V/);
+  assert.doesNotMatch(emptyWin.error, /⌘V/);
+
+  const emptyMac = await readClipboardFiles({}, {
+    clipboard: { availableFormats: () => [], readText: () => '' },
+    platform: 'darwin'
+  });
+  assert.equal(emptyMac.ok, false);
+  assert.match(emptyMac.error, /⌘V/);
+  assert.doesNotMatch(emptyMac.error, /Ctrl\+V/);
+
   const ok = await readClipboardFiles({}, {
     clipboard: {
       availableFormats: () => ['text/uri-list'],
@@ -228,7 +247,18 @@ test('clampStageBounds 与 isMarkerUrl：越界钳制与占位页识别', () => 
     { x: 1180, y: 100, width: 20, height: 200, visible: false }
   );
   assert.equal(isMarkerUrl('http://127.0.0.1:41234/marker/tab-1'), true);
-  assert.equal(isMarkerUrl('https://example.com/marker/view'), true);
+  assert.equal(isMarkerUrl('http://127.0.0.1:41234/marker/0123456789abcdef'), true);
+  assert.equal(isMarkerUrl('http://localhost:41234/marker/tab_1'), true);
+  assert.equal(isMarkerUrl('http://[::1]:41234/marker/Tab-9_a'), true);
+  assert.equal(isMarkerUrl('https://docs.mapbox.com/mapbox-gl-js/example/marker/demo'), false);
+  assert.equal(isMarkerUrl('https://docs.mapbox.com/api/marker/v1'), false);
+  assert.equal(isMarkerUrl('https://example.com/marker/view'), false);
+  assert.equal(isMarkerUrl('http://example.com/marker/tab-1'), false);
+  assert.equal(isMarkerUrl('https://127.0.0.1:41234/marker/tab-1'), false);
+  assert.equal(isMarkerUrl('http://127.0.0.1:5173/api/marker/v1'), false);
+  assert.equal(isMarkerUrl('http://127.0.0.1:5173/marker/tab-1/nested'), false);
+  assert.equal(isMarkerUrl('http://127.0.0.1:5173/marker/'), false);
+  assert.equal(isMarkerUrl('not-a-url/marker/tab-1'), false);
   assert.equal(isMarkerUrl('https://example.com/docs'), false);
   assert.equal(isMarkerUrl(''), false);
 });

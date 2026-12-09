@@ -12,7 +12,7 @@ import { performance } from 'node:perf_hooks';
 export const DEFAULT_WINDOW_BOUNDS = { width: 1280, height: 840, maximized: false };
 export const MIN_WINDOW_WIDTH = 720;
 export const MIN_WINDOW_HEIGHT = 520;
-export const THEME_BACKGROUNDS = { dark: '#18181b', light: '#f8f9fb' };
+export const THEME_BACKGROUNDS = { dark: '#0e0e10', light: '#f6f6f8' };
 
 const WIN_RETRYABLE_RENAME_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
 const RENAME_RETRY_DELAYS_MS = [25, 60, 120];
@@ -69,6 +69,72 @@ export function windowChromeOptions({ platform = process.platform, dark = false,
     };
   }
   return { backgroundColor, integratedTitleBar: false, chromePlatform: 'standard' };
+}
+
+/**
+ * 桌面主题实时同步控制器：
+ * 追踪当前 themeMode（system/dark/light），在 system 模式下监听 nativeTheme 的 updated 事件，
+ * 并在退出阶段注销监听，避免主窗口、Windows titleBarOverlay 及浏览器视图滞留旧底色。
+ */
+export function createThemeSyncController({
+  nativeTheme,
+  platform = process.platform,
+  smoke = false,
+  onApply
+} = {}) {
+  let themeMode = 'light';
+  let applying = false;
+  let disposed = false;
+
+  function normalize(mode) {
+    const value = String(mode || '').trim().toLowerCase();
+    return ['light', 'dark', 'system'].includes(value) ? value : 'light';
+  }
+
+  function current() {
+    const dark = resolveThemeMode(themeMode, Boolean(nativeTheme?.shouldUseDarkColors)) === 'dark';
+    const chrome = windowChromeOptions({ platform, dark, smoke });
+    return { themeMode, dark, theme: dark ? 'dark' : 'light', chrome };
+  }
+
+  function apply(mode = themeMode) {
+    themeMode = normalize(mode);
+    applying = true;
+    try {
+      if (nativeTheme) {
+        try { nativeTheme.themeSource = themeMode; } catch { /* 无头环境可能不支持 themeSource */ }
+      }
+    } finally {
+      applying = false;
+    }
+    const state = current();
+    onApply?.(state);
+    return state;
+  }
+
+  const onNativeUpdated = () => {
+    if (disposed || applying || themeMode !== 'system') return;
+    onApply?.(current());
+  };
+
+  nativeTheme?.on?.('updated', onNativeUpdated);
+
+  function destroy() {
+    if (disposed) return;
+    disposed = true;
+    if (typeof nativeTheme?.removeListener === 'function') {
+      nativeTheme.removeListener('updated', onNativeUpdated);
+    } else if (typeof nativeTheme?.off === 'function') {
+      nativeTheme.off('updated', onNativeUpdated);
+    }
+  }
+
+  return {
+    apply,
+    current,
+    getThemeMode: () => themeMode,
+    destroy
+  };
 }
 
 export function shouldHideOnClose({ minimizeToTray, trayAvailable }) {
@@ -1030,4 +1096,218 @@ export async function exportDesktopDiagnostics({
   const { bundle, serialized } = await buildSnapshot();
   await writeAtomicFn(filePath, serialized, { mode: 0o600, createDir: false });
   return { ok: true, canceled: false, path: filePath, mode: bundle.mode };
+}
+
+export const PICK_ELEMENT_CLEANUP_SCRIPT = 'try { window.__pilotPickerCleanup?.(); } catch {}';
+
+export const PICK_ELEMENT_SCRIPT = `new Promise((resolve) => {
+  try { window.__pilotPickerCleanup?.(); } catch {}
+  let settled = false;
+  const docEl = document.documentElement;
+  const prevCursor = docEl ? docEl.style.cursor : '';
+  let overlay = null;
+  if (docEl) {
+    docEl.style.cursor = 'crosshair';
+    overlay = document.createElement('div');
+    overlay.setAttribute('data-pilot-picker-overlay', '1');
+    overlay.style.cssText = 'position:fixed;pointer-events:none;z-index:2147483647;border:2px solid #2563eb;background:rgba(37,99,235,0.12);border-radius:3px;box-sizing:border-box;display:none;left:0;top:0;width:0;height:0;';
+    docEl.appendChild(overlay);
+  }
+  const cleanup = (result) => {
+    if (settled) return;
+    settled = true;
+    document.removeEventListener('click', onClick, true);
+    document.removeEventListener('keydown', onKeyDown, true);
+    document.removeEventListener('mousemove', onMouseMove, true);
+    if (docEl) docEl.style.cursor = prevCursor;
+    if (overlay && overlay.parentNode) overlay.parentNode.removeChild(overlay);
+    if (window.__pilotPickerCleanup === cancel) delete window.__pilotPickerCleanup;
+    resolve(result);
+  };
+  const cancel = () => cleanup({ ok: false, canceled: true });
+  const targetElement = (node) => (node && node.nodeType === 1 ? node : node?.parentElement || null);
+  const onMouseMove = (event) => {
+    if (!overlay) return;
+    const el = targetElement(event.target);
+    if (!el || typeof el.getBoundingClientRect !== 'function') {
+      overlay.style.display = 'none';
+      return;
+    }
+    const rect = el.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) {
+      overlay.style.display = 'none';
+      return;
+    }
+    overlay.style.left = rect.left + 'px';
+    overlay.style.top = rect.top + 'px';
+    overlay.style.width = rect.width + 'px';
+    overlay.style.height = rect.height + 'px';
+    overlay.style.display = 'block';
+  };
+  const onKeyDown = (event) => {
+    if (!event.isTrusted || event.key !== 'Escape') return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    cleanup({ ok: false, canceled: true });
+  };
+  const onClick = (event) => {
+    if (!event.isTrusted) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.stopImmediatePropagation?.();
+    const el = targetElement(event.target) || event.target;
+    const tag = el && el.tagName ? el.tagName.toLowerCase() : 'unknown';
+    const text = el ? String(el.innerText || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 180) : '';
+    const selector = el && el.id
+      ? '#' + (typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(el.id) : el.id)
+      : tag;
+    cleanup({
+      ok: true,
+      text: [
+        '页面元素：' + tag + (text ? ' 文本 ' + JSON.stringify(text) : ''),
+        '选择器：' + selector
+      ].join('\\n')
+    });
+  };
+  window.__pilotPickerCleanup = cancel;
+  document.addEventListener('mousemove', onMouseMove, true);
+  document.addEventListener('keydown', onKeyDown, true);
+  document.addEventListener('click', onClick, true);
+})`;
+
+function detachContentsListener(contents, eventName, handler) {
+  if (!contents) return;
+  if (typeof contents.removeListener === 'function') contents.removeListener(eventName, handler);
+  else if (typeof contents.off === 'function') contents.off(eventName, handler);
+}
+
+/**
+ * 隔离世界元素拾取控制器：
+ * 按标签页去重防重入，支持 Escape 取消、主框架导航/销毁/崩溃及超时自动清理，
+ * 确保页面监听器不泄漏且 IPC Promise 永不永久挂起。
+ */
+export function createElementPicker({ worldId = 999, timeoutMs = 60_000 } = {}) {
+  const active = new Map();
+
+  function runRemoteCleanup(contents) {
+    if (!contents || contents.isDestroyed?.()) return;
+    try {
+      const pending = contents.executeJavaScriptInIsolatedWorld?.(worldId, [{ code: PICK_ELEMENT_CLEANUP_SCRIPT }]);
+      pending?.catch?.(() => {});
+    } catch {
+      // 页面销毁或导航切换瞬间忽略清理异常
+    }
+  }
+
+  function cancel(tab, { runRemote = true } = {}) {
+    const entry = active.get(tab);
+    if (!entry) return false;
+    entry.abort(runRemote);
+    return true;
+  }
+
+  function cancelAll() {
+    for (const tab of [...active.keys()]) cancel(tab, { runRemote: true });
+  }
+
+  function pick(tab) {
+    const contents = tab?.view?.webContents;
+    if (!tab || !contents || contents.isDestroyed?.()) {
+      return Promise.resolve({ ok: false, error: '没有打开的页面' });
+    }
+    // 同一标签页重复发起拾取前先干净取消上一轮，避免监听器叠加。
+    if (active.has(tab)) cancel(tab, { runRemote: false });
+
+    return new Promise((resolve) => {
+      let settled = false;
+      let timer = null;
+
+      const finish = (result) => {
+        if (settled) return;
+        settled = true;
+        if (timer) {
+          clearTimeout(timer);
+          timer = null;
+        }
+        detachContentsListener(contents, 'did-start-navigation', onNavigate);
+        detachContentsListener(contents, 'destroyed', onDestroyed);
+        detachContentsListener(contents, 'render-process-gone', onRenderGone);
+        if (active.get(tab) === session) active.delete(tab);
+        resolve(result);
+      };
+
+      const abort = (runRemote = true) => {
+        if (settled) return;
+        if (runRemote) runRemoteCleanup(contents);
+        finish({ ok: false, canceled: true });
+      };
+
+      const onNavigate = (details, _url, legacyIsInPlace, legacyIsMainFrame) => {
+        const isSameDocument = Boolean(details?.isSameDocument ?? legacyIsInPlace);
+        const isMainFrame = details?.isMainFrame ?? legacyIsMainFrame;
+        if (isMainFrame === false || isSameDocument) return;
+        abort(true);
+      };
+      const onDestroyed = () => abort(false);
+      const onRenderGone = () => abort(false);
+
+      const session = { abort };
+      active.set(tab, session);
+
+      contents.on?.('did-start-navigation', onNavigate);
+      contents.on?.('destroyed', onDestroyed);
+      contents.on?.('render-process-gone', onRenderGone);
+
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => abort(true), timeoutMs);
+        timer.unref?.();
+      }
+
+      try { contents.focus?.(); } catch { /* 忽略无法聚焦场景 */ }
+
+      let execution;
+      try {
+        execution = Promise.resolve(
+          contents.executeJavaScriptInIsolatedWorld(worldId, [{ code: PICK_ELEMENT_SCRIPT }])
+        );
+      } catch (error) {
+        if (contents.isDestroyed?.()) {
+          finish({ ok: false, canceled: true });
+        } else {
+          runRemoteCleanup(contents);
+          finish({ ok: false, error: String(error?.message || error) });
+        }
+        return;
+      }
+
+      execution
+        .then((result) => {
+          if (settled) return;
+          if (typeof result === 'string') {
+            finish({ ok: true, text: result });
+          } else if (result && result.ok && typeof result.text === 'string') {
+            finish({ ok: true, text: result.text });
+          } else {
+            finish({ ok: false, canceled: true });
+          }
+        })
+        .catch((error) => {
+          if (settled) return;
+          if (contents.isDestroyed?.()) {
+            finish({ ok: false, canceled: true });
+            return;
+          }
+          runRemoteCleanup(contents);
+          finish({ ok: false, error: String(error?.message || error) });
+        });
+    });
+  }
+
+  return {
+    pick,
+    cancel,
+    cancelAll,
+    isActive: (tab) => active.has(tab)
+  };
 }

@@ -302,6 +302,9 @@ function makeTextForm({ placeholder, value, onInput, submitLabel, submitClass, o
 }
 
 function render() {
+  if (currentState.theme === 'light' || currentState.theme === 'dark') {
+    document.documentElement.dataset.theme = currentState.theme;
+  }
   const items = Array.isArray(currentState.items) ? currentState.items : [];
   if (!items.length) {
     root.textContent = '';
@@ -316,7 +319,10 @@ function render() {
     rejectOpen = false;
     rejectDraft = '';
   }
-  document.documentElement.dataset.theme = item.theme === 'light' ? 'light' : 'dark';
+  const resolvedTheme = currentState.theme === 'light' || currentState.theme === 'dark'
+    ? currentState.theme
+    : item.theme;
+  document.documentElement.dataset.theme = resolvedTheme === 'light' ? 'light' : 'dark';
   root.textContent = '';
 
   const head = document.createElement('div');

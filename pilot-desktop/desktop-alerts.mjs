@@ -5,8 +5,13 @@ export const ALERT_WIDTH = 384;
 export const ALERT_MIN_HEIGHT = 128;
 export const ALERT_MAX_HEIGHT = 540;
 export const DEFAULT_AUTO_CLOSE_MS = 7000;
+export const ALERT_THEME_BACKGROUNDS = Object.freeze({ dark: '#1b1d22', light: '#ffffff' });
 const MARGIN = 16;
 const DEFAULT_WORK_AREA = Object.freeze({ x: 0, y: 0, width: 1280, height: 800 });
+
+export function alertBackgroundColor(theme = 'dark') {
+  return theme === 'light' ? ALERT_THEME_BACKGROUNDS.light : ALERT_THEME_BACKGROUNDS.dark;
+}
 
 let cachedAlertHtml = null;
 
@@ -63,7 +68,7 @@ export function floatingWindowOptions({ width = ALERT_WIDTH, height = 220, theme
     alwaysOnTop: true,
     hasShadow: true,
     show: false,
-    backgroundColor: theme === 'light' ? '#ffffff' : '#1b1d22',
+    backgroundColor: alertBackgroundColor(theme),
     ...(icon ? { icon } : {}),
     webPreferences: {
       preload: preloadPath,
@@ -168,6 +173,7 @@ export function createDesktopAlertManager({
   const autoTimers = new Map();
   let floatingWindow = null;
   let floatingReady = false;
+  let floatingTheme = 'dark';
   let pendingHeight = 220;
   let destroyed = false;
 
@@ -215,10 +221,27 @@ export function createDesktopAlertManager({
     floatingWindow.setBounds?.(bounds, false);
   }
 
+  function syncFloatingTheme(theme) {
+    const next = theme === 'light' ? 'light' : 'dark';
+    const changed = next !== floatingTheme;
+    floatingTheme = next;
+    if (changed && floatingWindow && !floatingWindow.isDestroyed?.()) {
+      try {
+        floatingWindow.setBackgroundColor?.(alertBackgroundColor(next));
+      } catch {
+        // 忽略平台不支持动态切换悬浮窗底色
+      }
+    }
+    return changed;
+  }
+
   function pushStateToFloating() {
     if (!floatingWindow || floatingWindow.isDestroyed?.() || !floatingReady) return;
     try {
-      floatingWindow.webContents.send('pilot-alert-state', { items: queue.slice(0, 12) });
+      floatingWindow.webContents.send('pilot-alert-state', {
+        items: queue.slice(0, 12),
+        theme: floatingTheme
+      });
     } catch {
       // 悬浮窗已销毁时忽略
     }
@@ -226,12 +249,17 @@ export function createDesktopAlertManager({
 
   function ensureFloatingWindow(theme) {
     if (destroyed || smoke || typeof BrowserWindow !== 'function') return null;
-    if (floatingWindow && !floatingWindow.isDestroyed?.()) return floatingWindow;
+    const nextTheme = theme === 'light' ? 'light' : 'dark';
+    if (floatingWindow && !floatingWindow.isDestroyed?.()) {
+      syncFloatingTheme(nextTheme);
+      return floatingWindow;
+    }
     floatingReady = false;
+    floatingTheme = nextTheme;
     const options = floatingWindowOptions({
       width: ALERT_WIDTH,
       height: pendingHeight,
-      theme,
+      theme: nextTheme,
       preloadPath,
       icon
     });
@@ -254,7 +282,7 @@ export function createDesktopAlertManager({
       floatingWindow = null;
       floatingReady = false;
     });
-    const htmlUrl = `data:text/html;charset=utf-8,${encodeURIComponent(alertWindowHtml(theme))}`;
+    const htmlUrl = `data:text/html;charset=utf-8,${encodeURIComponent(alertWindowHtml(nextTheme))}`;
     floatingWindow.loadURL?.(htmlUrl)?.catch?.(() => {});
     return floatingWindow;
   }
@@ -404,6 +432,14 @@ export function createDesktopAlertManager({
     return action;
   }
 
+  function setTheme(theme) {
+    const next = theme === 'light' ? 'light' : 'dark';
+    const changed = syncFloatingTheme(next);
+    for (const entry of queue) entry.theme = next;
+    if (changed) pushStateToFloating();
+    return { ok: true, theme: next };
+  }
+
   function webContents() {
     return floatingWindow && !floatingWindow.isDestroyed?.() ? floatingWindow.webContents : null;
   }
@@ -423,6 +459,7 @@ export function createDesktopAlertManager({
   return {
     show,
     dismiss,
+    setTheme,
     showNativeNotification,
     setWindowAttention,
     focusMainWindow,

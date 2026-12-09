@@ -66,13 +66,20 @@ export function clampStageBounds(bounds, contentWidth, contentHeight) {
   return { x, y, width, height, visible };
 }
 
+const LOOPBACK_MARKER_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const MARKER_PATH_PATTERN = /^\/marker\/[a-z0-9_-]+$/i;
+
 export function isMarkerUrl(url) {
   if (!url) return false;
+  let parsed;
   try {
-    return new URL(String(url)).pathname.includes('/marker/');
+    parsed = new URL(String(url).trim());
   } catch {
-    return String(url).includes('/marker/');
+    return false;
   }
+  if (parsed.protocol !== 'http:') return false;
+  if (!LOOPBACK_MARKER_HOSTS.has(parsed.hostname.toLowerCase())) return false;
+  return MARKER_PATH_PATTERN.test(parsed.pathname);
 }
 
 export function markerPath(tabId) {

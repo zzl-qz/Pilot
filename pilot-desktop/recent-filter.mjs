@@ -1,3 +1,5 @@
+import { isMarkerUrl } from './protocol.mjs';
+
 const PILOT_INTERNAL_HOSTS = new Set(['localhost:9999', '127.0.0.1:9999', '[::1]:9999']);
 const PILOT_SHELL_TITLES = ['Pilot · 本地编码代理', 'Pilot 工作台'];
 
@@ -36,7 +38,7 @@ export function isSelfOrInternalRecent(url, title = '', shellOrigin = '') {
     return true;
   }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return true;
-  if (parsed.pathname.includes('/marker/')) return true;
+  if (isMarkerUrl(parsed.href)) return true;
   const normalizedShellOrigin = normalizeHttpOrigin(shellOrigin);
   if (normalizedShellOrigin && parsed.origin === normalizedShellOrigin) return true;
   if (PILOT_INTERNAL_HOSTS.has(parsed.host.toLowerCase())) return true;

@@ -12,18 +12,18 @@ import {
   buildDesktopDiagnosticSnapshot,
   buildTrayMenuTemplate,
   createCrashRecoveryPolicy,
+  createElementPicker,
   createOfflineReconnector,
   createPowerAwakeController,
   createShutdownCoordinator,
   createStartupTracker,
+  createThemeSyncController,
   createWindowStateStore,
   exportDesktopDiagnostics,
   formatTrayStatus,
   normalizeWindowBounds,
-  resolveThemeMode,
   sanitizeDesktopText,
   shouldHideOnClose,
-  windowChromeOptions,
   writeFileAtomic,
   writeJsonAtomic
 } from './desktop-shell.mjs';
@@ -558,8 +558,11 @@ function wire(tab) {
     }
   });
   contents.setWindowOpenHandler(({ url }) => {
+    if (!shell || shell.isDestroyed()) return { action: 'deny' };
     const next = userPageUrl(url);
-    if (next) createTab({ url: next, sessionId: null });
+    if (next) {
+      try { createTab({ url: next, sessionId: null }); } catch { /* 窗口关闭期间忽略弹窗新建标签 */ }
+    }
     return { action: 'deny' };
   });
   installWorkbenchKeys(contents);
@@ -573,7 +576,7 @@ function wire(tab) {
       }
       workbench.send('pilot-browser-focus-address');
     } else if (action === 'new-tab') {
-      createTab({ url: null, sessionId: null });
+      if (shell && !shell.isDestroyed()) createTab({ url: null, sessionId: null });
     } else if (action === 'close-tab') {
       closeTab(tab.id);
     }
@@ -581,7 +584,7 @@ function wire(tab) {
 }
 
 function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label = '', background = false }) {
-  if (!shell) throw new Error('窗口还没准备好');
+  if (!shell || shell.isDestroyed()) throw new Error('窗口还没准备好');
   const id = randomBytes(8).toString('hex');
   const view = new WebContentsView({
     webPreferences: {
@@ -592,7 +595,7 @@ function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label 
       plugins: true
     }
   });
-  view.setBackgroundColor('#111111');
+  view.setBackgroundColor(themeController.current().chrome.backgroundColor);
   view.setVisible(false);
   // 隐藏标签也保留有效布局；0×0 会使首次截图与 DOM 可见性检查失败。
   view.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
@@ -678,24 +681,10 @@ function emulate(tab, width, height) {
   broadcast();
 }
 
+const elementPicker = createElementPicker();
+
 function pickElement(tab) {
-  // 隔离世界里的监听，页面脚本删不掉；只认用户真实点击。
-  return tab.view.webContents.executeJavaScriptInIsolatedWorld(999, [{ code: `new Promise((resolve) => {
-    const onClick = (event) => {
-      if (!event.isTrusted) return;
-      event.preventDefault();
-      event.stopPropagation();
-      document.removeEventListener('click', onClick, true);
-      const el = event.target;
-      const text = String(el.innerText || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 180);
-      const selector = el.id ? '#' + CSS.escape(el.id) : el.tagName.toLowerCase();
-      resolve([
-        '页面元素：' + el.tagName.toLowerCase() + (text ? ' 文本 ' + JSON.stringify(text) : ''),
-        '选择器：' + selector
-      ].join('\\n'));
-    };
-    document.addEventListener('click', onClick, true);
-  })` }]);
+  return elementPicker.pick(tab);
 }
 
 function zoomBy(delta) {
@@ -708,6 +697,7 @@ function zoomBy(delta) {
 function closeTab(id) {
   const tab = tabs.get(id);
   if (!tab) return;
+  elementPicker.cancel(tab);
   tabs.delete(id);
   tab.agentControlled = false;
   tab.controlStatus = '';
@@ -762,7 +752,7 @@ function detachActive() {
     width: 1100,
     height: 760,
     title: 'Pilot 浏览器',
-    backgroundColor: '#ffffff'
+    backgroundColor: themeController.current().chrome.backgroundColor
   });
   tab.detached = true;
   tab.window = win;
@@ -946,21 +936,41 @@ workbench.handle('pilot-browser-menu', (event) => new Promise((resolve) => {
     settled = true;
     resolve(action);
   };
+  if (!shell || shell.isDestroyed()) {
+    finish('');
+    return;
+  }
+  const tab = activeTab();
+  const contents = tab?.view?.webContents;
+  const hasUserPage = Boolean(contents && !contents.isDestroyed() && !isBlankOrMarkerUrl(contents.getURL()));
   const choose = (action, effect) => { if (!workbench.trusted(event)) return finish(''); effect?.(); finish(action); };
   const menu = Menu.buildFromTemplate([
-    { label: '页内查找', click: () => choose('find') },
+    { label: '页内查找', enabled: hasUserPage, click: () => choose('find') },
     { label: '放大', click: () => choose('zoom', () => zoomBy(0.1)) },
     { label: '缩小', click: () => choose('zoom', () => zoomBy(-0.1)) },
-    { label: '实际大小', click: () => choose('zoom', () => zoomBy(1 - (activeTab()?.view.webContents.getZoomFactor() || 1))) },
+    {
+      label: '实际大小',
+      click: () => choose('zoom', () => {
+        const current = activeTab()?.view?.webContents;
+        if (current && !current.isDestroyed()) zoomBy(1 - (current.getZoomFactor() || 1));
+      })
+    },
     { type: 'separator' },
-    { label: '选择页面元素', click: () => choose('pick') },
-    { label: '在独立窗口打开', click: () => choose('detach', detachActive) },
-    { label: '开发工具', click: () => choose('devtools', () => activeTab()?.view.webContents.openDevTools({ mode: 'detach' })) },
+    { label: '选择页面元素', enabled: hasUserPage, click: () => choose('pick') },
+    { label: '在独立窗口打开', enabled: hasUserPage && !tab?.detached, click: () => choose('detach', detachActive) },
+    {
+      label: '开发工具',
+      enabled: hasUserPage,
+      click: () => choose('devtools', () => {
+        const current = activeTab()?.view?.webContents;
+        if (current && !current.isDestroyed()) current.openDevTools({ mode: 'detach' });
+      })
+    },
     { type: 'separator' },
     { label: '页面控制台', click: () => choose('console') },
     { label: '网络记录', click: () => choose('network') }
   ]);
-  menu.popup({ callback: () => finish('') });
+  menu.popup({ window: shell, callback: () => finish('') });
 }));
 workbench.handle('pilot-browser-find', (_event, text) => {
   const contents = activeTab()?.view.webContents;
@@ -979,13 +989,18 @@ workbench.handle('pilot-browser-logs', (_event, network) => {
   return { ok: true, text: formatPageLogs(network ? tab.network : tab.console, network ? 'network' : 'console') };
 });
 workbench.handle('pilot-browser-devtools', () => {
-  activeTab()?.view.webContents.openDevTools({ mode: 'detach' });
+  const contents = activeTab()?.view?.webContents;
+  if (!contents || contents.isDestroyed()) return { ok: false };
+  contents.openDevTools({ mode: 'detach' });
   return { ok: true };
 });
 workbench.handle('pilot-browser-pick', () => {
   const tab = activeTab();
-  if (!tab || tab.view.webContents.isDestroyed()) return { ok: false, error: '没有打开的页面' };
-  return pickElement(tab).then((text) => ({ ok: true, text })).catch((error) => ({ ok: false, error: String(error.message || error) }));
+  const contents = tab?.view?.webContents;
+  if (!tab || !contents || contents.isDestroyed() || isBlankOrMarkerUrl(contents.getURL())) {
+    return { ok: false, error: '没有打开的页面' };
+  }
+  return pickElement(tab);
 });
 workbench.on('pilot-browser-bounds', (_event, bounds) => {
   if (!shell || shell.isDestroyed()) return;
@@ -1268,21 +1283,34 @@ const savedBoundsPromise = smoke ? Promise.resolve(null) : windowStateStore.load
 const savedThemePromise = loadSavedThemeModeAsync();
 const recentsPromise = loadRecentsAsync();
 
-function applyDesktopTheme(themeMode, persist = true) {
-  const normalized = ['light', 'dark', 'system'].includes(String(themeMode || '').toLowerCase())
-    ? String(themeMode).toLowerCase()
-    : 'light';
-  try {
-    nativeTheme.themeSource = normalized;
-  } catch { /* 某些无头环境不支持 nativeTheme.themeSource */ }
-  const dark = resolveThemeMode(normalized, Boolean(nativeTheme?.shouldUseDarkColors)) === 'dark';
-  const chrome = windowChromeOptions({ platform: process.platform, dark, smoke });
+function syncNativeWindowTheme({ theme, chrome }) {
+  const bg = chrome.backgroundColor;
   if (shell && !shell.isDestroyed()) {
-    try { shell.setBackgroundColor(chrome.backgroundColor); } catch { /* 忽略 */ }
+    try { shell.setBackgroundColor(bg); } catch { /* 忽略 */ }
     if (process.platform === 'win32' && chrome.titleBarOverlay && typeof shell.setTitleBarOverlay === 'function') {
       try { shell.setTitleBarOverlay(chrome.titleBarOverlay); } catch { /* 忽略 */ }
     }
   }
+  for (const tab of tabs.values()) {
+    if (tab.view && !tab.view.webContents?.isDestroyed?.()) {
+      try { tab.view.setBackgroundColor(bg); } catch { /* 忽略 */ }
+    }
+    if (tab.detached && tab.window && !tab.window.isDestroyed()) {
+      try { tab.window.setBackgroundColor(bg); } catch { /* 忽略 */ }
+    }
+  }
+  alerts?.setTheme?.(theme);
+}
+
+const themeController = createThemeSyncController({
+  nativeTheme,
+  platform: process.platform,
+  smoke,
+  onApply: syncNativeWindowTheme
+});
+
+function applyDesktopTheme(themeMode, persist = true) {
+  const { themeMode: normalized, dark } = themeController.apply(themeMode);
   if (persist && !smoke) {
     void writeJsonAtomic(themePreferenceFile(), { themeMode: normalized }).catch(() => {
       /* 持久化主题失败不影响主流程 */
@@ -1480,6 +1508,8 @@ const shutdownCoordinator = createShutdownCoordinator({
     {
       name: 'release-shell-resources',
       run: () => {
+        themeController.destroy();
+        elementPicker.cancelAll();
         powerAwake.destroy();
         try { globalShortcut.unregisterAll(); } catch { /* 忽略 */ }
         tray?.destroy?.();
@@ -1539,9 +1569,7 @@ app.whenReady().then(async () => {
   const initialBounds = smoke
     ? { width: 800, height: 600, maximized: false }
     : normalizeWindowBounds(savedBounds, displays, DEFAULT_WINDOW_BOUNDS, primaryDisplay);
-  try { nativeTheme.themeSource = savedThemeMode; } catch { /* 忽略 */ }
-  const initialDark = resolveThemeMode(savedThemeMode, Boolean(nativeTheme?.shouldUseDarkColors)) === 'dark';
-  const chrome = windowChromeOptions({ platform: process.platform, dark: initialDark, smoke });
+  const { chrome } = themeController.apply(savedThemeMode);
   shell = new BrowserWindow({
     ...(Number.isFinite(initialBounds.x) && Number.isFinite(initialBounds.y) ? { x: initialBounds.x, y: initialBounds.y } : {}),
     width: initialBounds.width,
@@ -1819,6 +1847,7 @@ app.whenReady().then(async () => {
     for (const tab of tabs.values()) {
       if (tab.detached && tab.window && !tab.window.isDestroyed()) tab.window.close();
     }
+    elementPicker.cancelAll();
     offlineReconnector?.stop();
     alerts?.destroy();
     alerts = null;
