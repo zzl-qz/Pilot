@@ -44,19 +44,19 @@ import com.pilot.core.workspace.PathValidator;
  */
 public final class BrowserTool extends PromptedTool implements LocalInteraction {
     private static final Set<String> OBSERVATIONS =
-        Set.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "snapshot", "screenshot", "console",
-            "network", "wait", "close", "text", "links", "tabs", "inspect", "resize", "record");
+        Set.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "observe", "snapshot", "screenshot",
+            "console", "network", "wait", "close", "text", "links", "tabs", "inspect", "resize", "record");
     private static final Set<String> INTERACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
         "press", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch", "upload", "download", "switch_tab",
         "close_tab", "storage_state", "mock_route");
     /** 用户接管（paused）时拦截的动作：交互类 + 会打断用户的导航/新标签/关闭/脚本。观察类与 handoff 放行。 */
     private static final Set<String> PAUSED_BLOCKS =
         union(INTERACTIONS, Set.of("navigate", "new_tab", "reload", "back", "forward", "close", "evaluate", "resize"));
-    private static final List<String> ACTIONS =
-        List.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "snapshot", "click", "dblclick",
-            "right_click", "hover", "fill", "type", "press", "select", "check", "uncheck", "scroll", "drag", "dialog",
-            "batch", "upload", "download", "screenshot", "record", "console", "network", "storage_state", "mock_route",
-            "text", "links", "tabs", "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect", "resize");
+    private static final List<String> ACTIONS = List.of("navigate", "new_tab", "handoff", "reload", "back", "forward",
+        "observe", "snapshot", "click", "dblclick", "right_click", "hover", "fill", "type", "press", "select", "check",
+        "uncheck", "scroll", "drag", "dialog", "batch", "upload", "download", "screenshot", "record", "console",
+        "network", "storage_state", "mock_route", "text", "links", "tabs", "switch_tab", "close_tab", "wait",
+        "evaluate", "close", "inspect", "resize");
     private static final List<String> ACTIONS_NO_EVALUATE =
         ACTIONS.stream().filter(action -> !"evaluate".equals(action)).toList();
     private static final int MAX_SCREENSHOTS_KEPT = 40;
@@ -126,16 +126,22 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     @Override
     public Map<String, Object> parameters() {
         Map<String, Object> properties = new LinkedHashMap<>();
-        properties.put("action", Map.of("type", "string", "enum", allowEvaluate ? ACTIONS : ACTIONS_NO_EVALUATE,
-            "description", "要执行的动作；先 navigate，再 snapshot 取得元素 ref，之后用 ref 精确操作（自动居中滚动与遮挡校验）"));
+        properties.put("action",
+            Map.of("type", "string", "enum", allowEvaluate ? ACTIONS : ACTIONS_NO_EVALUATE, "description",
+                "要执行的动作；推荐 navigate 后直接 observe（一次拿到带编号标注的视觉截图 + 视口交互清单），再通过 ref / targetText / role / (x,y) 精准操作"));
         properties.put("url",
             ToolSchemas.string("navigate / new_tab 地址（默认回环；外网公开 HTTPS 需 external=true 和 purpose）；wait 时可作等待包含的 URL"));
         properties.put("external", ToolSchemas.bool("打开公开 HTTPS 时设 true。完全放行直接打开；其他档位仍要确认。登录和验证码仍要用户在页面上完成"));
-        properties.put("expected_url", ToolSchemas.string("外网交互的当前完整页面 URL，审批后页面变化则拒绝执行"));
+        properties.put("expected_url", ToolSchemas.string("外网高影响交互的当前页面 URL，审批后页面变化则拒绝执行"));
         properties.put("purpose", ToolSchemas.string("外网操作的目标、最终提交内容和影响；提交申请/发送前明确列出对象与内容"));
-        properties.put("ref", ToolSchemas.string("元素引用，形如 e3，来自最近一次 snapshot；页面变化后旧 ref 可能失效，需要重新 snapshot"));
+        properties.put("ref", ToolSchemas.string("元素引用，形如 e3，来自最近一次 observe 或 snapshot；页面变化后旧 ref 可能失效"));
         properties.put("selector", ToolSchemas.string("ref 之外的备选：CSS 选择器（取第一个匹配）"));
-        properties.put("frame", ToolSchemas.string("可选：目标所属同源 iframe 编号（如 f1 或 f1>f2）；来自 snapshot 输出，使用 ref 时可自动匹配"));
+        properties.put("targetText", ToolSchemas.string("语义定位：按可见按钮/链接/标签/占位符文本定位目标元素（免查 ref）"));
+        properties.put("role",
+            ToolSchemas.string("语义定位：按 ARIA 角色（如 button/link/textbox/tab/menuitem/checkbox）定位，可配 targetText"));
+        properties.put("exact", ToolSchemas.bool("语义定位 targetText/role 时是否精确匹配文本，默认 false"));
+        properties.put("frame",
+            ToolSchemas.string("可选：目标所属同源 iframe 编号（如 f1 或 f1>f2）；来自 observe/snapshot 输出，使用 ref 时可自动匹配"));
         properties.put("x", Map.of("type", "integer", "minimum", 0, "maximum", 4096, "description",
             "视觉坐标横坐标（CSS 像素）；Canvas/自定义控件无 DOM ref 时可作 click/hover/drag/scroll 坐标兜底"));
         properties.put("y", Map.of("type", "integer", "minimum", 0, "maximum", 4096, "description", "视觉坐标纵坐标（CSS 像素）"));
@@ -166,7 +172,13 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("contentType", ToolSchemas.string("mock_route(add) 响应 Content-Type（默认 application/json）"));
         properties.put("body", ToolSchemas.string("mock_route(add) 返回的响应正文"));
         properties.put("includeBody", ToolSchemas.bool("network 是否包含已脱敏的 fetch/xhr 响应体预览；默认 false"));
-        properties.put("aria", ToolSchemas.bool("snapshot 是否附加无障碍结构树（ARIA Tree）；默认 true"));
+        properties.put("aria", ToolSchemas.bool("observe / snapshot 是否附加无障碍结构树（ARIA Tree）；默认 false（精简输出）"));
+        properties.put("viewportOnly",
+            ToolSchemas.bool("observe / snapshot 是否仅输出当前视口内可见元素；observe 默认 true，snapshot 默认 false"));
+        properties.put("annotate", ToolSchemas
+            .bool("observe / screenshot 是否在截图中叠加 Set-of-Marks 元素编号角标（e1..eN）；observe 默认 true，screenshot 默认 false"));
+        properties.put("observeAfter",
+            ToolSchemas.bool("navigate/click/fill/scroll/batch 等执行后是否自动附带一次 observe 视口快照与编号截图，减少往返轮次；默认 false"));
         properties.put("tabId", ToolSchemas.string("标签编号，来自 tabs 动作（用于 switch_tab / close_tab）"));
         properties.put("kind", Map.of("type", "string", "enum", List.of("auth", "captcha", "payment", "manual"),
             "description", "handoff 的接管类型：auth（登录/MFA）、captcha（人机验证）、payment（支付）、manual（人工协助）"));
@@ -256,8 +268,11 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
         String ref = ToolSupport.stringArg(args, "ref");
         String selector = ToolSupport.stringArg(args, "selector");
-        if (ref != null || selector != null) {
-            sb.append("- 元素目标：").append(ref != null ? ref : selector).append('\n');
+        String targetText = ToolSupport.stringArg(args, "targetText");
+        String role = ToolSupport.stringArg(args, "role");
+        String elementTarget = ref != null ? ref : selector != null ? selector : targetText != null ? targetText : role;
+        if (elementTarget != null) {
+            sb.append("- 元素目标：").append(elementTarget).append('\n');
         }
         String purpose = ToolSupport.stringArg(args, "purpose");
         if (purpose != null) {
@@ -367,12 +382,15 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return ToolResult.text("ERROR: " + error);
         }
 
-        if ("screenshot".equals(action)) {
+        if ("screenshot".equals(action) || "observe".equals(action)) {
             command.put("path", nextScreenshot().toString());
         } else if ("download".equals(action)) {
             command.put("path", nextDownloadDir().resolve("download-placeholder").toString());
         } else if ("record".equals(action) && "stop".equals(command.get("mode"))) {
             command.put("path", nextRecordingFile(sessionId).toString());
+        }
+        if (Boolean.TRUE.equals(command.get("observeAfter"))) {
+            command.put("observePath", nextScreenshot().toString());
         }
         if ("close".equals(action)) {
             backend.setAgentControl(sessionId, false, "");
@@ -546,7 +564,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
         return switch (action) {
             case "navigate", "new_tab", "reload", "back", "forward" -> NAVIGATION_TIMEOUT;
-            case "screenshot", "wait", "download" -> CAPTURE_TIMEOUT;
+            case "observe", "screenshot", "wait", "download" -> CAPTURE_TIMEOUT;
             default -> ACTION_TIMEOUT;
         };
     }
@@ -613,6 +631,12 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         String target = ToolSupport.stringArg(args, "ref");
         if (target == null) {
             target = ToolSupport.stringArg(args, "selector");
+        }
+        if (target == null) {
+            target = ToolSupport.stringArg(args, "targetText");
+        }
+        if (target == null) {
+            target = ToolSupport.stringArg(args, "role");
         }
         String suffix = target == null ? "" : " " + target;
         return switch (action) {

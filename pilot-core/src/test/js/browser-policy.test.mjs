@@ -2,8 +2,8 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { buildChromiumLaunchArgs, cdpEndpoint, classifySensitivePage, externalAgentHostAllowed,
-  externalRequestAllowed, hostDecision, hostRulesFromEnv, inspectDownloadSafety, loopbackOrigin, parseHosts,
-  publicHttps, registrableSite, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
+  externalMutations, externalRequestAllowed, hostDecision, hostRulesFromEnv, inspectDownloadSafety, loopbackOrigin, parseHosts,
+  publicHttps, registrableSite, requireExternalApproval, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
   sanitizeDownloadFilename, sensitivePageUrl, sensitiveRulesFromEnv } from '../../main/resources/browser/browser-policy.mjs';
 
 test('parseHosts 接受逗号与空白两种分隔，并统一小写去空白', () => {
@@ -209,4 +209,52 @@ test('buildChromiumLaunchArgs 按平台与能力按需附加 --no-sandbox', () =
   // 显式环境变量可覆盖默认策略
   assert.equal(buildChromiumLaunchArgs({ env: { PILOT_BROWSER_NO_SANDBOX: 'true' }, platform: 'darwin' }).includes('--no-sandbox'), true);
   assert.equal(buildChromiumLaunchArgs({ env: { PILOT_BROWSER_NO_SANDBOX: 'false' }, platform: 'linux', isRoot: true }).includes('--no-sandbox'), false);
+});
+
+test('同站 SPA 异步 API POST 放行且 scroll/hover 不被误判为高危变更，URL 校验忽略纯 hash 波动', async () => {
+  const resolve = async () => [{ address: '93.184.216.34' }];
+  // 同站非导航 GraphQL/XHR POST 允许（即使不在点击瞬时窗口内），跨站 POST 仍严格拦截
+  assert.equal(await externalRequestAllowed({
+    url: 'https://api.example.com/graphql',
+    method: 'POST',
+    navigation: false,
+    origin: 'https://app.example.com',
+    actionApproved: false,
+    hosts: { allow: [], deny: [] },
+    allowSameSiteApi: true
+  }, resolve), true);
+  assert.equal(await externalRequestAllowed({
+    url: 'https://evil.org/exfil',
+    method: 'POST',
+    navigation: false,
+    origin: 'https://app.example.com',
+    actionApproved: false,
+    hosts: { allow: [], deny: [] },
+    allowSameSiteApi: true
+  }, resolve), false);
+  assert.equal(externalMutations.has('scroll'), false);
+  assert.equal(externalMutations.has('hover'), false);
+  assert.equal(externalMutations.has('click'), true);
+  // 同页 hash 锚点变化不误拦，路径变化严格拦截
+  assert.doesNotThrow(() => requireExternalApproval(
+    { approvedExternal: true, expected_url: 'https://example.com/docs?q=1#intro' },
+    'https://example.com/docs?q=1#section-2'
+  ));
+  assert.throws(() => requireExternalApproval(
+    { approvedExternal: true, expected_url: 'https://example.com/docs' },
+    'https://example.com/delete'
+  ));
+});
+
+test('publicHttps 兼容本地代理 Fake-IP (198.18.0.0/15) 公开域名，同时严防裸 IP、内网后缀与 SSRF 私网地址', async () => {
+  const fakeIp = async () => [{ address: '198.18.0.76' }];
+  const loopback = async () => [{ address: '127.0.0.1' }];
+  const metadata = async () => [{ address: '169.254.169.254' }];
+  assert.equal(await publicHttps('https://github.com/openai', fakeIp), true);
+  assert.equal(await publicHttps('https://198.18.0.76/', fakeIp), false);
+  assert.equal(await publicHttps('https://nas.local/', fakeIp), false);
+  assert.equal(await publicHttps('https://api.internal/', fakeIp), false);
+  assert.equal(await publicHttps('https://intranet/', fakeIp), false);
+  assert.equal(await publicHttps('https://ssrf.example/', loopback), false);
+  assert.equal(await publicHttps('https://ssrf.example/', metadata), false);
 });

@@ -287,6 +287,10 @@ public class BrowserControlController {
         }
         args.put("x", clamp(coord(body.get("x")), 0, 4096));
         args.put("y", clamp(coord(body.get("y")), 0, 4096));
+        if ("drag".equals(action)) {
+            args.put("targetX", clamp(coord(body.get("targetX")), 0, 4096));
+            args.put("targetY", clamp(coord(body.get("targetY")), 0, 4096));
+        }
         args.put("deltaX", clamp(coord(body.get("deltaX")), -4000, 4000));
         args.put("deltaY", clamp(coord(body.get("deltaY")), -4000, 4000));
         return browser.userAction(id, browserSessionId(body), "mouse", args);
@@ -375,7 +379,7 @@ public class BrowserControlController {
     static String normalizePointerAction(Object value) {
         String action = value == null ? "click" : String.valueOf(value).strip().toLowerCase(Locale.ROOT);
         return switch (action) {
-            case "wheel", "move", "click", "contextmenu", "dblclick" -> action;
+            case "wheel", "move", "click", "contextmenu", "dblclick", "drag" -> action;
             default -> "click";
         };
     }

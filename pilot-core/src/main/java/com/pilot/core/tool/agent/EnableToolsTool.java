@@ -17,7 +17,7 @@ import com.pilot.kit.tool.ToolMeta;
  * 每次请求少带一整份用不到的 schema，长任务才不容易被固定底噪顶满。
  */
 @ToolMeta(name = EnableToolsTool.NAME,
-    description = "发现或打开延迟加载的扩展工具。传 names 激活指定工具（git_*、delete_file/move_file、web_search/web_fetch、command_*、browser、office、mcp_*、remember/read_memory、子代理管理/跨会话协同、skill/attachment 等），或传 query 检索（* 列全部）；直调也会自动激活。",
+    description = "发现或打开延迟加载的扩展工具。传 names 激活指定工具（git_*、delete_file/move_file、web_search/web_fetch、command_*、browser/browser_agent、office、mcp_*、remember/read_memory、子代理管理/跨会话协同、skill/attachment 等），或传 query 检索（* 列全部）；直调也会自动激活。",
     readOnly = true)
 public final class EnableToolsTool extends BoundTool.ReadOnly<EnableToolsTool.Args> {
     public static final String NAME = "enable_tools";

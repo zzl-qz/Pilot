@@ -229,6 +229,7 @@ const BROWSER_ACTIONS: Record<string, string> = {
   record: '操作录像',
   inspect: '检查布局',
   resize: '调整视口',
+  observe: '视觉观察',
   snapshot: '快照',
   wait: '等待',
   upload: '上传',

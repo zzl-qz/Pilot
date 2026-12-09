@@ -16,6 +16,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.function.BiConsumer;
 import java.util.stream.Stream;
 
 import org.springframework.beans.factory.annotation.Autowired;
@@ -101,6 +102,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private volatile boolean lastHeadless = true;
     /** 镜像订阅方注册的监听者：backend 异步重建时随实例转移。 */
     private volatile BrowserEventListener eventListener;
+    /** 浏览器子通道增删监听者：用于前端自动切到活跃的 browser_agent 泳道。 */
+    private volatile BiConsumer<String, LaneInfo> laneListener;
     /** 用户接管开关（会话级内存态，不落库）：BrowserTool 据此拦截交互类动作。 */
     private final ConcurrentMap<String, Boolean> interactionsPaused = new ConcurrentHashMap<>();
     /** 派生出的子浏览器泳道（键为 childBrowserSessionId）。 */
@@ -201,6 +204,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         closeSession(parent);
     }
 
+    public void setLaneListener(BiConsumer<String, LaneInfo> listener) {
+        this.laneListener = listener;
+    }
+
     public void registerChildSession(String parentSessionId, String childBrowserSessionId, String agentId,
         String label) {
         if (parentSessionId == null || parentSessionId.isBlank() || childBrowserSessionId == null
@@ -211,12 +218,21 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         String child = childBrowserSessionId.strip();
         String cleanAgent = agentId == null ? "" : agentId.strip();
         String cleanLabel = label == null || label.isBlank() ? "子代理浏览器" : label.strip();
-        childLanes.put(child, new LaneInfo(child, parent, cleanAgent, cleanLabel, Instant.now()));
+        LaneInfo lane = new LaneInfo(child, parent, cleanAgent, cleanLabel, Instant.now());
+        childLanes.put(child, lane);
+        BiConsumer<String, LaneInfo> listener = laneListener;
+        if (listener != null) {
+            listener.accept(parent, lane);
+        }
     }
 
     public void unregisterChildSession(String childBrowserSessionId) {
         if (childBrowserSessionId != null && !childBrowserSessionId.isBlank()) {
-            childLanes.remove(childBrowserSessionId.strip());
+            LaneInfo removed = childLanes.remove(childBrowserSessionId.strip());
+            BiConsumer<String, LaneInfo> listener = laneListener;
+            if (removed != null && listener != null) {
+                listener.accept(removed.parentSessionId(), null);
+            }
         }
     }
 

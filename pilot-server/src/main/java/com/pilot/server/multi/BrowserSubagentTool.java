@@ -67,7 +67,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         @Param(desc = "在界面浏览器泳道显示的简短名称，例如「移动端回归」", required = false) String label) {
     }
 
-    public static final int DEFAULT_MAX_STEPS = 24;
+    public static final int DEFAULT_MAX_STEPS = 36;
     public static final int DEFAULT_MAX_SPAWNS_PER_RUN = 6;
     public static final int DEFAULT_MAX_CONCURRENT = 3;
     private static final int MAX_RETAINED_CONTEXTS = 6;
@@ -78,7 +78,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             new Budget(DEFAULT_MAX_STEPS, DEFAULT_MAX_SPAWNS_PER_RUN, DEFAULT_MAX_CONCURRENT);
 
         public Budget {
-            maxSteps = maxSteps < 2 ? DEFAULT_MAX_STEPS : Math.min(maxSteps, 40);
+            maxSteps = maxSteps < 2 ? DEFAULT_MAX_STEPS : Math.min(maxSteps, 60);
             maxSpawnsPerRun = maxSpawnsPerRun < 1 ? DEFAULT_MAX_SPAWNS_PER_RUN : Math.min(maxSpawnsPerRun, 16);
             maxConcurrent = maxConcurrent < 1 ? DEFAULT_MAX_CONCURRENT : Math.min(maxConcurrent, 8);
         }
@@ -349,7 +349,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     private static String buildPrompt(String task, String url, boolean external, String purpose, boolean resuming) {
         StringBuilder sb = new StringBuilder();
         if (resuming) {
-            sb.append("继续同一浏览器子代理任务（保留原页面与登录状态；先 snapshot 再按需继续）。\n");
+            sb.append("继续同一浏览器子代理任务（保留原页面与登录状态；先 observe 视觉确认当前状态再按需继续）。\n");
         }
         sb.append("任务目标：").append(task);
         if (!url.isBlank()) {
@@ -357,6 +357,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             if (external) {
                 sb.append("（external=true）");
             }
+            sb.append("\n建议首步直接调用 browser(action=\"navigate\", url=..., observeAfter=true) 一次拿到带元素编号角标的视口截图与交互清单。");
         }
         if (!purpose.isBlank()) {
             sb.append("\n目的说明：").append(purpose);

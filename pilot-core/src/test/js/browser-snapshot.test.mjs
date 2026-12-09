@@ -183,3 +183,33 @@ test('browser-sidecar 页内受控悬浮胶囊按钮文案统一为「停止控�
   assert.match(sidecarSource, /stopBtn\.textContent\s*=\s*'停止控制'/);
   assert.doesNotMatch(sidecarSource, /停止控制\s*\(Stop\)/);
 });
+
+test('快照识别 React/Vue cursor:pointer 卡片与图标 title，并跳过 SoM 覆盖层与按钮内冗余子节点', () => {
+  const card = node('div', {
+    text: '查看详情',
+    rect: { left: 20, top: 40, width: 160, height: 44 },
+    style: { display: 'block', visibility: 'visible', opacity: '1', cursor: 'pointer' }
+  });
+  card.style.cursor = 'pointer';
+  const iconBtn = node('button', {
+    text: '',
+    attrs: { title: '关闭面板' },
+    rect: { left: 220, top: 40, width: 32, height: 32 }
+  });
+  const somBadge = node('span', {
+    text: 'e1',
+    attrs: { 'data-pilot-som-overlay': 'true' },
+    rect: { left: 20, top: 24, width: 20, height: 14 }
+  });
+  mount(node('body', { children: [card, iconBtn, somBadge] }));
+
+  const result = snapshot({ nodes: 200, chars: 20_000 });
+  const text = result.lines.join('\n');
+
+  assert.equal(card.attrs['data-pilot-ref'], 'e1');
+  assert.equal(iconBtn.attrs['data-pilot-ref'], 'e2');
+  assert.match(text, /clickable "查看详情" \[ref=e1\] @\(100,62\)/);
+  assert.match(text, /button "关闭面板" \[ref=e2\] @\(236,56\)/);
+  assert.equal(result.marks.length, 2);
+  assert.doesNotMatch(text, /- text "e1"/);
+});

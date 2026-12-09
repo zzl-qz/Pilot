@@ -80,8 +80,9 @@ public class BrowserControlService implements BrowserEventListener {
         this.enabled = enabled;
         this.maxWidth = Math.clamp(maxWidth, 320, 1920);
         this.quality = Math.clamp(quality, 20, 90);
-        // 事件监听注册在这里而不是 BrowserRuntime 构造时：避免两个 bean 的构造依赖成环。
+        // 事件与子通道监听注册在这里而不是 BrowserRuntime 构造时：避免两个 bean 的构造依赖成环。
         runtime.setEventListener(this);
+        runtime.setLaneListener(this::onLaneChanged);
     }
 
     @Autowired(required = false)
@@ -222,6 +223,21 @@ public class BrowserControlService implements BrowserEventListener {
     public void focus(String sessionId) {
         String target = activeLaneOf(sessionId);
         controls.execute(() -> runtime.focusPage(target));
+    }
+
+    /** 浏览器子代理创建或关闭子通道时自动更新前端泳道，让用户实时看到子代理画面。 */
+    void onLaneChanged(String parentSessionId, BrowserRuntime.LaneInfo added) {
+        if (parentSessionId == null || parentSessionId.isBlank()) {
+            return;
+        }
+        if (added != null && !added.browserSessionId().isBlank()) {
+            selectLane(parentSessionId, added.browserSessionId());
+            return;
+        }
+        State state = states.get(parentSessionId);
+        if (state != null) {
+            broadcast(state, "state", statePayload(parentSessionId));
+        }
     }
 
     public Map<String, Object> selectLane(String sessionId, String browserSessionId) {

@@ -35,6 +35,7 @@ export const ACTION_TEXT: Record<string, string> = {
   screenshot: '截图',
   record: '过程录像',
   inspect: '检查布局',
+  observe: '视觉观察',
   snapshot: '页面快照',
   wait: '等待',
   console: '控制台',

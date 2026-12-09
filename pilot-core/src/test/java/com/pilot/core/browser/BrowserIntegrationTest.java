@@ -916,6 +916,74 @@ class BrowserIntegrationTest {
         assertFalse(blocked.contains("layoutAudit"), "敏感页不得返回布局审计 JSON：" + blocked);
     }
 
+    @Test
+    void supportsVisualSomObserveReactPointerCardsLinkNavigationSemanticTargetAndStaleRefRecovery() throws IOException {
+        registerHtml("/som-home", """
+            <!doctype html><html><meta charset="utf-8"><title>SoM Home</title>
+            <body style="margin:20px;font-family:sans-serif;background:#fff">
+              <h1>视觉感知测试页</h1>
+              <div id="react-card" style="cursor:pointer;display:inline-block;padding:12px 18px;border:1px solid #ccc">
+                React 卡片入口
+              </div>
+              <div id="card-state">idle</div>
+              <button id="rerender-btn" style="margin-top:12px;padding:8px 14px"
+                onclick="document.getElementById('rerender-state').textContent='recovered-ok'">重绘恢复按钮</button>
+              <div id="rerender-state">wait</div>
+              <a id="go-next" href="/som-next" style="display:inline-block;margin-top:12px;padding:8px 14px">前往下一页</a>
+              <script>
+                document.getElementById('react-card').addEventListener('click', () => {
+                  document.getElementById('card-state').textContent = 'card-clicked';
+                });
+              </script>
+            </body></html>
+            """);
+        registerHtml("/som-next",
+            """
+                <!doctype html><html><meta charset="utf-8"><title>SoM Next</title>
+                <body style="margin:20px;font-family:sans-serif">
+                  <h1>已到达下一页</h1>
+                  <button id="semantic-btn" onclick="document.getElementById('sem-res').textContent='semantic-hit'">立即确认</button>
+                  <div id="sem-res">pending</div>
+                </body></html>
+                """);
+
+        // 1) navigate + observeAfter=true 一步拿到页面、SoM 编号标注截图与视口交互元素（含 React cursor:pointer）
+        ToolResult navObs =
+            tool.executeResult(Map.of("action", "navigate", "url", base + "som-home", "observeAfter", true));
+        assertTrue(navObs.text().contains("视觉标注"), navObs.text());
+        assertTrue(navObs.text().contains("React 卡片入口"), "必须识别 cursor:pointer 卡片：" + navObs.text());
+        assertEquals(1, navObs.images().size(), "observeAfter=true 必须一步附带标注截图");
+        assertTrue(Files.size(Path.of(navObs.images().getFirst().path())) > 1000);
+        // 截完图后 SoM 覆盖层必须立即清理，绝不残留在真实 DOM 中
+        assertEquals("false",
+            run("evaluate", "expression", "String(Boolean(document.querySelector('[data-pilot-som-overlay]')))"));
+
+        // 2) 点击 React cursor:pointer 卡片
+        String cardRef = ref(navObs.text(), "clickable", "React 卡片入口");
+        assertTrue(run("click", "ref", cardRef).startsWith("已点击"));
+        assertEquals("card-clicked",
+            run("evaluate", "expression", "document.getElementById('card-state').textContent"));
+
+        // 3) 模拟 React/SPA 局部重绘清掉 data-pilot-ref 后，靠指纹自动恢复点击
+        String rerenderRef = ref(navObs.text(), "button", "重绘恢复按钮");
+        run("evaluate", "expression", "document.getElementById('rerender-btn').removeAttribute('data-pilot-ref')");
+        assertTrue(run("click", "ref", rerenderRef).startsWith("已点击"), "同页局部重绘丢失 ref 后应自动指纹恢复");
+        assertEquals("recovered-ok",
+            run("evaluate", "expression", "document.getElementById('rerender-state').textContent"));
+
+        // 4) 点击真正触发整页导航的 <a> 链接，验证 stopIfPageGone 不再误杀正常导航并输出动作变化
+        String linkRef = ref(navObs.text(), "a|link", "前往下一页");
+        ToolResult navClick = tool.executeResult(Map.of("action", "click", "ref", linkRef, "observeAfter", true));
+        assertTrue(navClick.text().startsWith("已点击"), "点击链接触发导航绝不能被误杀：" + navClick.text());
+        assertTrue(navClick.text().contains("页面跳转:"), "应汇报跳转变化：" + navClick.text());
+        assertTrue(navClick.text().contains("已到达下一页"), navClick.text());
+        assertEquals(1, navClick.images().size());
+
+        // 5) 直接用语义定位 targetText + role 点击，无需查 ref
+        assertTrue(run("click", "role", "button", "targetText", "立即确认").startsWith("已点击"));
+        assertEquals("semantic-hit", run("evaluate", "expression", "document.getElementById('sem-res').textContent"));
+    }
+
     private void registerHtml(String path, String html) {
         server.createContext(path, exchange -> {
             exchange.getRequestBody().readAllBytes();

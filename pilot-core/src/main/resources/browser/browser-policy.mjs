@@ -49,15 +49,67 @@ export function hostRulesFromEnv(env = process.env) {
   return { allow: parseHosts(env.PILOT_BROWSER_ALLOW_HOSTS), deny: parseHosts(env.PILOT_BROWSER_DENY_HOSTS) };
 }
 
+const DNS_CACHE_TTL_MS = 5 * 60 * 1000;
+const DNS_CACHE_MAX_ENTRIES = 500;
+const dnsCache = new Map();
+const dnsInflight = new Map();
+
+async function cachedLookup(host) {
+  const now = Date.now();
+  const hit = dnsCache.get(host);
+  if (hit && hit.expiresAt > now) {
+    return hit.addresses;
+  }
+  const inflight = dnsInflight.get(host);
+  if (inflight) {
+    return inflight;
+  }
+  const pending = lookup(host, { all: true, verbatim: true }).then((addresses) => {
+    if (dnsCache.size >= DNS_CACHE_MAX_ENTRIES) {
+      const oldest = dnsCache.keys().next().value;
+      if (oldest !== undefined) dnsCache.delete(oldest);
+    }
+    dnsCache.set(host, { addresses, expiresAt: Date.now() + DNS_CACHE_TTL_MS });
+    return addresses;
+  }).finally(() => {
+    dnsInflight.delete(host);
+  });
+  dnsInflight.set(host, pending);
+  return pending;
+}
+
+export function clearDnsCache() {
+  dnsCache.clear();
+  dnsInflight.clear();
+}
+
+const INTRANET_HOST_SUFFIXES = ['.localhost', '.local', '.internal', '.lan', '.home', '.arpa', '.localdomain'];
+
+/** Clash / Mihomo / Surge / Sing-Box 等透明代理 TUN Fake-IP 网段（RFC 2544 198.18.0.0/15）。 */
+export function isFakeIpAddress(address) {
+  if (isIP(address) !== 4) return false;
+  const [a, b] = address.split('.').map(Number);
+  return a === 198 && (b === 18 || b === 19);
+}
+
+function isPublicHostname(host) {
+  if (!host || !host.includes('.') || isIP(host) || host.includes(':')) return false;
+  return !INTRANET_HOST_SUFFIXES.some((suffix) => host === suffix.slice(1) || host.endsWith(suffix));
+}
+
 export async function publicHttps(value, resolve = lookup, hosts = null) {
   try {
     const url = new URL(value);
     if (url.protocol !== 'https:' || url.username || url.password || (url.port && url.port !== '443')) return false;
-    const host = url.hostname.toLowerCase();
-    if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || isIP(host) || host.includes(':')) return false;
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    if (!isPublicHostname(host)) return false;
     if (hosts && hostDecision(host, hosts) !== 'allow') return false;
-    const addresses = await resolve(host, { all: true, verbatim: true });
-    return addresses.length > 0 && addresses.every(item => publicAddress(item.address));
+    const addresses = resolve === lookup
+      ? await cachedLookup(host)
+      : await resolve(host, { all: true, verbatim: true });
+    if (addresses.length === 0) return false;
+    const allowFakeIp = String(process.env.PILOT_BROWSER_ALLOW_FAKE_IP || 'true').toLowerCase() !== 'false';
+    return addresses.every(item => publicAddress(item.address) || (allowFakeIp && isFakeIpAddress(item.address)));
   } catch { return false; }
 }
 
@@ -87,7 +139,8 @@ export function sameSiteHost(hostA, hostB) {
 
 export async function externalRequestAllowed({
   url, method, navigation, origin, actionApproved, hosts,
-  allowCrossSubdomain = true, allowedRedirectHosts = []
+  allowCrossSubdomain = true, allowedRedirectHosts = [],
+  allowSameSiteApi = true
 }, resolve = lookup) {
   if (!await publicHttps(url, resolve, hosts)) return false;
   const target = new URL(url);
@@ -96,9 +149,11 @@ export async function externalRequestAllowed({
   const sameSite = allowCrossSubdomain && originUrl ? sameSiteHost(target.hostname, originUrl.hostname) : false;
   const explicitRedirect = Array.isArray(allowedRedirectHosts) && allowedRedirectHosts.length > 0
     && hostDecision(target.hostname, { allow: allowedRedirectHosts, deny: hosts?.deny || [] }) === 'allow';
-  if (navigation && !exactOrigin && !sameSite && !explicitRedirect) return false;
+  const trustedTarget = exactOrigin || sameSite || explicitRedirect;
+  if (navigation && !trustedTarget) return false;
   if (!['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
-    return Boolean(actionApproved) && (exactOrigin || sameSite || explicitRedirect);
+    if (!trustedTarget) return false;
+    return Boolean(actionApproved) || (!navigation && Boolean(allowSameSiteApi));
   }
   return true;
 }
@@ -400,12 +455,22 @@ export function inspectDownloadSafety({
   return { allowed: true, extension, mimeType: normalizedMime, signature, basis, reason: '' };
 }
 
-export const externalMutations = new Set(['click', 'dblclick', 'right_click', 'hover', 'fill', 'type', 'press',
-  'select', 'check', 'uncheck', 'scroll', 'drag', 'dialog', 'batch', 'upload', 'download', 'evaluate', 'reload',
+export const externalMutations = new Set(['click', 'dblclick', 'right_click', 'fill', 'type', 'press',
+  'select', 'check', 'uncheck', 'drag', 'dialog', 'batch', 'upload', 'download', 'evaluate', 'reload',
   'back', 'forward']);
 
+function stripUrlHash(raw) {
+  try {
+    const parsed = new URL(String(raw || ''));
+    parsed.hash = '';
+    return parsed.toString();
+  } catch {
+    return String(raw || '');
+  }
+}
+
 export function requireExternalApproval(request, currentUrl) {
-  if (!request.approvedExternal || request.expected_url !== currentUrl) {
-    throw new Error('外网页面操作需要本次即时确认，且 expected_url 必须与当前页面完全一致；请重新观察后申请。');
+  if (!request.approvedExternal || stripUrlHash(request.expected_url) !== stripUrlHash(currentUrl)) {
+    throw new Error('外网页面操作需要本次即时确认，且 expected_url 必须与当前页面一致；请重新观察后申请。');
   }
 }

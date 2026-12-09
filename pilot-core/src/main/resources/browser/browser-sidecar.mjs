@@ -18,7 +18,7 @@ import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { publicHttps, externalRequestAllowed, externalMutations, requireExternalApproval, hostDecision,
   hostRulesFromEnv, cdpEndpoint, externalAgentHostAllowed, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
-  sensitivePageUrl, classifySensitivePage, sensitiveRulesFromEnv, loopbackOrigin, parseHosts,
+  sensitivePageUrl, classifySensitivePage, sensitiveRulesFromEnv, loopbackOrigin, parseHosts, sameSiteHost,
   buildChromiumLaunchArgs, inspectDownloadSafety, maxDownloadBytesFromEnv, sanitizeDownloadFilename } from './browser-policy.mjs';
 import { writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
@@ -432,6 +432,7 @@ function attachPage(session, page) {
   page.on('framenavigated', (frame) => {
     if (frame !== page.mainFrame() || session.page !== page) return;
     session.refFrames = {};
+    session.refFingerprints = {};
     page.__pilotNavStack = recordFallbackHistory(page.__pilotNavStack, frame.url(), Boolean(session.historyNavigating));
     reportNavigation(session, frame.url()).catch(() => {});
     if (session.agentControlled) syncControlOverlay(session, page).catch(() => {});
@@ -761,7 +762,7 @@ function createSessionState(id, context, page, overrides = {}) {
     mirror: false, capture: false,
     embed: true, frameOptions: '', mirrorWidth: DEFAULT_MIRROR_WIDTH, mirrorQuality: DEFAULT_MIRROR_QUALITY,
     cdp: null, cdpPage: null, lastFrameAt: 0, historyCdp: null, historyCdpPage: null,
-    refFrames: {}, nextDialog: null, dialogs: [], recording: null,
+    refFrames: {}, refFingerprints: {}, nextDialog: null, dialogs: [], recording: null,
     agentControlled: false, controlStatus: '', controlToken: randomUUID(), controlAborted: false,
     stopBindingInstalled: new WeakSet(),
     ...overrides
@@ -871,7 +872,13 @@ function refuseOffAllowlist(current) {
     refuseExternalTarget(page.url());
     return;
   }
-  if (current.externalOrigin && new URL(page.url()).origin === current.externalOrigin) return;
+  if (current.externalOrigin) {
+    try {
+      const currentUrl = new URL(page.url());
+      const originUrl = new URL(current.externalOrigin);
+      if (currentUrl.origin === originUrl.origin || sameSiteHost(currentUrl.hostname, originUrl.hostname)) return;
+    } catch { /* fallback below */ }
+  }
   if (agentMayTouchPage(page.url(), current)) return;
   throw new Error(`当前页面不在智能体允许的源站上（${page.url()}）。人可以继续浏览；智能体的点击、输入和跳转已停用。`);
 }
@@ -1064,19 +1071,18 @@ async function syncControlOverlay(session, page, cursorInfo = null) {
 }
 
 const WITH_HIDDEN_OVERLAY_SOURCE = `const withHiddenOverlay = (fn) => {
-  const overlay = document.querySelector('[data-pilot-agent-overlay]');
-  const prevVis = overlay ? overlay.style.visibility : '';
-  const prevPtr = overlay ? overlay.style.pointerEvents : '';
-  if (overlay) {
-    overlay.style.visibility = 'hidden';
-    overlay.style.pointerEvents = 'none';
+  const overlays = Array.from(document.querySelectorAll('[data-pilot-agent-overlay], [data-pilot-som-overlay]'));
+  const saved = overlays.map((node) => [node, node.style.visibility, node.style.pointerEvents]);
+  for (const node of overlays) {
+    node.style.visibility = 'hidden';
+    node.style.pointerEvents = 'none';
   }
   try {
     return fn();
   } finally {
-    if (overlay) {
-      overlay.style.visibility = prevVis;
-      overlay.style.pointerEvents = prevPtr;
+    for (const [node, prevVis, prevPtr] of saved) {
+      node.style.visibility = prevVis;
+      node.style.pointerEvents = prevPtr;
     }
   }
 };`;
@@ -1199,9 +1205,20 @@ const TARGET_PROBE_FN = new Function('el', `
       }
       return false;
     };
-    const hitBelongs = (hit) => Boolean(hit) && (
-      containsDeep(el, hit) || Boolean(el.labels && Array.from(el.labels).some((lbl) => containsDeep(lbl, hit)))
-    );
+    const INTERACTIVE_HOST = 'button,a,label,[role="button"],[role="checkbox"],[role="switch"],[role="radio"],[role="tab"],[role="menuitem"],[role="option"]';
+    const hitBelongs = (hit) => {
+      if (!hit) return false;
+      if (containsDeep(el, hit)) return true;
+      if (el.labels && Array.from(el.labels).some((lbl) => containsDeep(lbl, hit))) return true;
+      const elHost = typeof el.closest === 'function' ? el.closest(INTERACTIVE_HOST) : null;
+      const hitHost = typeof hit.closest === 'function' ? hit.closest(INTERACTIVE_HOST) : null;
+      if (elHost && hitHost && elHost === hitHost) return true;
+      if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio') && el.parentElement && containsDeep(el.parentElement, hit)) {
+        const hitRect = hit.getBoundingClientRect();
+        if (hitRect.width <= Math.max(rect.width * 4, 96) && hitRect.height <= Math.max(rect.height * 4, 64)) return true;
+      }
+      return false;
+    };
     const insetX = Math.min(4, Math.max(1, visWidth * 0.15));
     const insetY = Math.min(4, Math.max(1, visHeight * 0.15));
     const cx = visLeft + visWidth / 2;
@@ -1326,10 +1343,12 @@ async function createLocalSession(id, browser) {
       }
     }
     if (session.externalOrigin) {
+      const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
       const allowed = await externalRequestAllowed({ url: reqUrl, method: request.method(),
         navigation: request.isNavigationRequest(), origin: session.externalOrigin,
         actionApproved: Boolean(session.actionApproved), hosts: HOST_RULES,
-        allowCrossSubdomain: true, allowedRedirectHosts: OAUTH_REDIRECT_HOSTS });
+        allowCrossSubdomain: true, allowedRedirectHosts: OAUTH_REDIRECT_HOSTS,
+        allowSameSiteApi: resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'ping' });
       if (!allowed) {
         if (request.isNavigationRequest() && request.frame() === session.page?.mainFrame()) {
           recordBlockedOrigin(session, session.page?.url(), reqUrl, 'cross_origin_redirect');
@@ -1367,10 +1386,22 @@ async function createLocalSession(id, browser) {
     }
     return route.continue();
   });
-  // WebSocket 不经过 HTTP route；外网任务关闭此旁路，本地开发 HMR 仍可用。
+  // WebSocket 不经过 HTTP route；外网仅放行同站 wss:// 通道（防止跨站外泄），本地开发 HMR 仍可用。
   await context.routeWebSocket('**/*', (socket) => {
-    if (session.externalOrigin) socket.close();
-    else socket.connectToServer();
+    if (!session.externalOrigin) {
+      socket.connectToServer();
+      return;
+    }
+    try {
+      const wsUrl = new URL(socket.url());
+      const originUrl = new URL(session.externalOrigin);
+      if (wsUrl.protocol === 'wss:' && sameSiteHost(wsUrl.hostname, originUrl.hostname)
+        && hostDecision(wsUrl.hostname, HOST_RULES) === 'allow') {
+        socket.connectToServer();
+        return;
+      }
+    } catch { /* 异常地址直接关闭 */ }
+    socket.close();
   });
   context.on('page', (page) => attachPage(session, page));
   // attachPage 会在 mirror 开启时自动挂 screencast（含首个页面）。
@@ -1567,6 +1598,79 @@ async function prepareCoordinates(current, xRaw, yRaw, kind, labelText = '') {
   return { page, x, y, box, hitSummary, status };
 }
 
+async function resolveTargetLocator(current, args) {
+  const targetLabel = args.ref || args.selector || (args.role ? `${args.role}:${args.targetText || ''}` : args.targetText) || '(未指定)';
+  if (!args.ref && !args.selector && (args.role || args.targetText)) {
+    const scope = frameScopeFor(current, args);
+    const exact = Boolean(args.exact);
+    const pools = [];
+    if (args.role) {
+      const role = String(args.role).trim().toLowerCase();
+      const opts = args.targetText ? { name: String(args.targetText), exact } : {};
+      pools.push(scope.getByRole(role, opts));
+    } else {
+      const text = String(args.targetText);
+      pools.push(
+        scope.getByRole('button', { name: text, exact })
+          .or(scope.getByRole('link', { name: text, exact }))
+          .or(scope.getByRole('tab', { name: text, exact }))
+          .or(scope.getByRole('menuitem', { name: text, exact })),
+        scope.getByLabel(text, { exact }).or(scope.getByPlaceholder(text, { exact })),
+        scope.getByText(text, { exact })
+      );
+    }
+    let firstVisible = null;
+    let firstAny = null;
+    for (const pool of pools) {
+      const total = await pool.count().catch(() => 0);
+      if (total === 0) continue;
+      if (!firstAny) firstAny = pool.first();
+      const limit = Math.min(total, 10);
+      for (let i = 0; i < limit; i++) {
+        const candidate = pool.nth(i);
+        const visible = await candidate.isVisible().catch(() => false);
+        if (!visible) continue;
+        if (!firstVisible) firstVisible = candidate;
+        const probe = await candidate.evaluate(TARGET_PROBE_FN).catch(() => null);
+        if (probe?.ok) {
+          return { locator: candidate, targetLabel, recovered: false };
+        }
+      }
+      if (firstVisible) {
+        return { locator: firstVisible, targetLabel, recovered: false };
+      }
+    }
+    if (firstAny) {
+      return { locator: firstAny, targetLabel, recovered: false };
+    }
+    throw new Error(`找不到目标元素（${targetLabel}）：页面上已不存在，请重新 observe 或 snapshot。`);
+  }
+  let locator = locatorFor(current, args);
+  if (await locator.count() > 0) {
+    return { locator, targetLabel, recovered: false };
+  }
+  if (args.ref && current?.refFingerprints && current.refFingerprints[args.ref]) {
+    const fp = current.refFingerprints[args.ref];
+    const scope = frameScopeFor(current, args);
+    const candidates = [];
+    if (fp.id) candidates.push(scope.locator(`[id="${String(fp.id).replace(/"/g, '\\"')}"]`));
+    if (fp.testId) candidates.push(scope.locator(`[data-testid="${String(fp.testId).replace(/"/g, '\\"')}"]`));
+    if (fp.role && fp.label && typeof scope.getByRole === 'function') {
+      candidates.push(scope.getByRole(fp.role, { name: fp.label, exact: true }));
+    }
+    if (fp.placeholder && typeof scope.getByPlaceholder === 'function') {
+      candidates.push(scope.getByPlaceholder(fp.placeholder, { exact: true }));
+    }
+    for (const candidate of candidates) {
+      if (await candidate.count().catch(() => 0) === 1) {
+        await candidate.first().evaluate((el, ref) => el.setAttribute('data-pilot-ref', ref), args.ref).catch(() => {});
+        return { locator: candidate.first(), targetLabel, recovered: true };
+      }
+    }
+  }
+  throw new Error(`找不到目标元素（${targetLabel}）：页面上已不存在，请重新 observe 或 snapshot。`);
+}
+
 /** 居中滚动、稳定布局并做穿透 Shadow DOM / 同源 iframe 的遮挡与命中点校验，避免点击偏移或误点悬浮头。 */
 async function prepareTarget(current, args, kind, options = {}) {
   const page = pageOf(current);
@@ -1582,10 +1686,7 @@ async function prepareTarget(current, args, kind, options = {}) {
     await frameScope.locator(`iframe[data-pilot-frame="${fid}"]`).first().evaluate(scrollIntoCenter).catch(() => {});
     frameScope = frameScope.frameLocator(`iframe[data-pilot-frame="${fid}"]`).first();
   }
-  const locator = locatorFor(current, args);
-  if (await locator.count() === 0) {
-    throw new Error(`找不到目标元素（${args.ref || args.selector}）：页面上已不存在，请重新 snapshot。`);
-  }
+  const { locator, targetLabel } = await resolveTargetLocator(current, args);
   await locator.evaluate(scrollIntoCenter).catch(() => {});
   await page.evaluate(() => new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -1596,17 +1697,17 @@ async function prepareTarget(current, args, kind, options = {}) {
     return { locator, page, box, hitPosition: null, x: null, y: null, label: '' };
   }
   if (!box || box.width <= 0 || box.height <= 0) {
-    throw new Error(`目标元素当前不可见或尺寸为 0（${args.ref || args.selector}），请检查是否折叠或先滚动/展开。`);
+    throw new Error(`目标元素当前不可见或尺寸为 0（${targetLabel}），请检查是否折叠或先滚动/展开。`);
   }
 
   const probe = await locator.evaluate(TARGET_PROBE_FN).catch(() => null);
 
   if (options.requireHitTest && probe) {
     if (probe.offscreen) {
-      throw new Error(`目标元素（${args.ref || args.selector}）滚出可视区域，无法精确命中。`);
+      throw new Error(`目标元素（${targetLabel}）滚出可视区域，无法精确命中。`);
     }
     if (probe.ok === false && probe.occludedBy) {
-      throw new Error(`目标元素（${args.ref || args.selector}）当前被遮挡（遮挡层：${probe.occludedBy}），请先关闭弹窗/遮罩或滚动后再试。`);
+      throw new Error(`目标元素（${targetLabel}）当前被遮挡（遮挡层：${probe.occludedBy}），请先关闭弹窗/遮罩或滚动后再试。`);
     }
   }
 
@@ -1615,7 +1716,7 @@ async function prepareTarget(current, args, kind, options = {}) {
   if (chain.length > 0 && options.requireHitTest) {
     const topOccluded = await page.evaluate(TOP_OCCLUSION_FN, { px: targetX, py: targetY, topFrameId: chain[0] }).catch(() => null);
     if (topOccluded) {
-      throw new Error(`iframe 目标元素（${args.ref || args.selector}）当前被主页面元素遮挡（遮挡层：${topOccluded}），请先关闭弹窗/遮罩后再试。`);
+      throw new Error(`iframe 目标元素（${targetLabel}）当前被主页面元素遮挡（遮挡层：${topOccluded}），请先关闭弹窗/遮罩后再试。`);
     }
   }
 
@@ -1891,7 +1992,8 @@ function auditPageLayout(options = {}) {
     const tag = String(el.tagName || '').toUpperCase();
     if (!tag || SKIP_TAGS.has(tag)) return 0;
     if (typeof el.hasAttribute === 'function') {
-      if (el.hasAttribute('data-pilot-agent-overlay') || el.hasAttribute('hidden') || el.hasAttribute('inert')) return 0;
+      if (el.hasAttribute('data-pilot-agent-overlay') || el.hasAttribute('data-pilot-som-overlay')
+        || el.hasAttribute('hidden') || el.hasAttribute('inert')) return 0;
     }
 
     const style = getComputedStyle(el);
@@ -2251,30 +2353,50 @@ function summarizeLayoutAudit(rawAudit, runtime = {}) {
   };
 }
 
-// ---- DOM 快照 ----------------------------------------------------------------------------
-// 在页面里执行：给可交互元素打上 data-pilot-ref，并输出缩进的可读大纲。
+// ---- DOM 快照 & Set-of-Marks 视觉感知 ------------------------------------------------------
+// 在页面里执行：给可交互元素打上 data-pilot-ref，记录视口坐标/指纹，并输出视口优先的高密度大纲。
 const SNAPSHOT_SCRIPT = `(limits) => {
   const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'DETAILS', 'OPTION']);
   const INTERACTIVE_ROLES = new Set(['button', 'link', 'checkbox', 'radio', 'tab', 'menuitem', 'switch',
     'textbox', 'combobox', 'option', 'slider', 'searchbox', 'menuitemcheckbox', 'menuitemradio', 'treeitem']);
   const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK', 'HEAD', 'SVG', 'PATH']);
+  const WRAPPER_TAGS = new Set(['BODY', 'HTML', 'MAIN', 'SECTION', 'ARTICLE', 'FORM', 'UL', 'OL',
+    'TABLE', 'TBODY', 'TR', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'IFRAME', 'LABEL']);
+  const LEAF_INTERACTIVE_ROLES = new Set(['button', 'link', 'tab', 'menuitem', 'option', 'switch', 'checkbox', 'radio', 'menuitemcheckbox', 'menuitemradio']);
   const SENSITIVE_FIELD_RE = new RegExp(${JSON.stringify(SENSITIVE_FIELD_PATTERN_SOURCE)}, 'i');
   ${CLEAR_REFS_SOURCE}
+  const docEl = document.documentElement;
+  const vpW = (docEl && Number(docEl.clientWidth) > 0 ? Number(docEl.clientWidth) : Number(globalThis.innerWidth)) || 1280;
+  const vpH = (docEl && Number(docEl.clientHeight) > 0 ? Number(docEl.clientHeight) : Number(globalThis.innerHeight)) || 800;
+  const scrollX = Math.round(Number(globalThis.scrollX ?? docEl?.scrollLeft ?? 0) || 0);
+  const scrollY = Math.round(Number(globalThis.scrollY ?? docEl?.scrollTop ?? 0) || 0);
+  const scrollW = Math.round(Number(docEl?.scrollWidth ?? vpW) || vpW);
+  const scrollH = Math.round(Number(docEl?.scrollHeight ?? vpH) || vpH);
+  const maxScrollY = Math.max(0, scrollH - vpH);
+  const scrollPercent = maxScrollY > 0 ? Math.min(100, Math.round((scrollY / maxScrollY) * 100)) : 100;
+
   let counter = 0;
   let frameCounter = 0;
   const refFrames = {};
+  const refFingerprints = {};
+  const marks = [];
+  let inViewInteractive = 0;
+  let offscreenInteractive = 0;
   let nodes = 0;
   let chars = 0;
   let truncated = false;
   const lines = [];
   const inOverlay = (el) => typeof el.closest === 'function'
-    ? Boolean(el.closest('[data-pilot-agent-overlay]'))
-    : el.hasAttribute('data-pilot-agent-overlay');
+    ? Boolean(el.closest('[data-pilot-agent-overlay]') || el.closest('[data-pilot-som-overlay]'))
+    : (el.hasAttribute('data-pilot-agent-overlay') || el.hasAttribute('data-pilot-som-overlay'));
+  const styleOf = (el) => {
+    const win = (el.ownerDocument && el.ownerDocument.defaultView) || globalThis;
+    return win && typeof win.getComputedStyle === 'function' ? win.getComputedStyle(el) : getComputedStyle(el);
+  };
   // tree：整棵子树都不画。self：自己没有盒子，但子孙可能是固定定位或撑满视口，必须继续往下走。
   const concealment = (el) => {
     if (el.hasAttribute('hidden')) return 'tree';
-    const win = (el.ownerDocument && el.ownerDocument.defaultView) || globalThis;
-    const style = win && typeof win.getComputedStyle === 'function' ? win.getComputedStyle(el) : getComputedStyle(el);
+    const style = styleOf(el);
     if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity) === 0) return 'tree';
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 && rect.height <= 0 && el.tagName !== 'INPUT') return 'self';
@@ -2297,14 +2419,58 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       if (target) return clean(target.textContent);
     }
     if (el.labels && el.labels.length) return clean(el.labels[0].textContent);
+    const titleAttr = el.getAttribute('title') || el.getAttribute('data-tooltip');
+    if (titleAttr) return clean(titleAttr);
     if (el.tagName === 'INPUT' && ['button', 'submit', 'reset'].includes(el.type)) return clean(el.value);
     if (el.tagName === 'IMG') return clean(el.alt);
-    return clean(el.textContent);
+    const text = clean(el.textContent);
+    if (text) return text;
+    if (typeof el.querySelector === 'function') {
+      const svgTitle = el.querySelector('svg title');
+      if (svgTitle && svgTitle.textContent) return clean(svgTitle.textContent);
+      const nestedImg = el.querySelector('img[alt]');
+      if (nestedImg && nestedImg.alt) return clean(nestedImg.alt);
+    }
+    if (el.placeholder) return clean(el.placeholder);
+    const testId = el.getAttribute('data-testid');
+    if (testId) return clean(testId, 60);
+    return '';
   };
-  const interactive = (el) => INTERACTIVE_TAGS.has(el.tagName)
+  const nativeInteractive = (el) => INTERACTIVE_TAGS.has(el.tagName)
     || INTERACTIVE_ROLES.has((el.getAttribute('role') || '').toLowerCase())
     || el.hasAttribute('onclick') || (el.isContentEditable && el.getAttribute('contenteditable') !== 'inherit')
     || (el.tabIndex >= 0 && !['BODY', 'HTML', 'IFRAME'].includes(el.tagName));
+  const hasInteractiveDescendant = (el, depthLeft) => {
+    if (!el || depthLeft <= 0) return false;
+    const kids = el.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      const child = kids[i];
+      if (!child) continue;
+      if (nativeInteractive(child)) return true;
+      if (hasInteractiveDescendant(child, depthLeft - 1)) return true;
+    }
+    return false;
+  };
+  const hasVisualChild = (el) => {
+    if (typeof el.querySelector === 'function') {
+      return Boolean(el.querySelector('svg, img, canvas'));
+    }
+    const kids = el.children || [];
+    for (let i = 0; i < kids.length; i++) {
+      const t = String(kids[i]?.tagName || '').toUpperCase();
+      if (t === 'SVG' || t === 'IMG' || t === 'CANVAS') return true;
+    }
+    return false;
+  };
+  const pointerClickable = (el, rect, hasInteractiveAncestor) => {
+    if (hasInteractiveAncestor || WRAPPER_TAGS.has(el.tagName)) return false;
+    const style = styleOf(el);
+    if (style.cursor !== 'pointer') return false;
+    if (rect.width < 8 || rect.height < 8 || rect.width > vpW * 0.92 || rect.height > vpH * 0.65) return false;
+    const kids = el.children || [];
+    if (kids.length > 6 || hasInteractiveDescendant(el, 2)) return false;
+    return Boolean(labelOf(el)) || hasVisualChild(el);
+  };
   const sensitiveField = (el) => el.hasAttribute('data-sensitive') || el.type === 'hidden'
     || SENSITIVE_FIELD_RE.test([el.type, el.autocomplete, el.name, el.id].join(' '));
   const attrs = (el) => {
@@ -2349,20 +2515,46 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     if (truncated) return;
     if (nodes >= limits.nodes || chars + text.length > limits.chars) {
       truncated = true;
-      lines.push('… 快照已截断，可用 selector 精确查询或先滚动 / 导航到目标区域');
+      lines.push('… 快照已截断，可用 selector / targetText 精确操作或先 scroll 到目标区域');
       return;
     }
     nodes += 1;
     chars += text.length + 1;
     lines.push('  '.repeat(Math.min(depth, 12)) + text);
   };
-  const walk = (el, depth, frameChain = []) => {
+  const categoryOf = (tag, role, isPointer) => {
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'textbox' || role === 'combobox' || role === 'searchbox' || role === 'checkbox' || role === 'switch') return 'input';
+    if (isPointer) return 'pointer';
+    return 'action';
+  };
+  const walk = (el, depth, frameChain = [], frameOffset = { x: 0, y: 0 }, hasInteractiveAncestor = false, clip = null) => {
     if (!el || truncated || SKIP.has(el.tagName.toUpperCase())) return;
     if (inOverlay(el)) return;
     const hide = concealment(el);
     if (hide === 'tree') return;
     const tag = el.tagName.toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
+    const rect = el.getBoundingClientRect();
+    const hasCoords = Number.isFinite(rect.left) && Number.isFinite(rect.top) && rect.width > 0 && rect.height > 0;
+    const gx = hasCoords ? rect.left + frameOffset.x : 0;
+    const gy = hasCoords ? rect.top + frameOffset.y : 0;
+    let nextClip = clip;
+    if (hasCoords && tag !== 'body' && tag !== 'html') {
+      const st = styleOf(el);
+      const ox = st.overflowX || st.overflow || '';
+      const oy = st.overflowY || st.overflow || '';
+      const clipsX = ox === 'hidden' || ox === 'clip' || ox === 'auto' || ox === 'scroll';
+      const clipsY = oy === 'hidden' || oy === 'clip' || oy === 'auto' || oy === 'scroll';
+      if (clipsX || clipsY) {
+        const cur = clip || { left: -Infinity, top: -Infinity, right: Infinity, bottom: Infinity };
+        nextClip = {
+          left: clipsX ? Math.max(cur.left, gx) : cur.left,
+          top: clipsY ? Math.max(cur.top, gy) : cur.top,
+          right: clipsX ? Math.min(cur.right, gx + rect.width) : cur.right,
+          bottom: clipsY ? Math.min(cur.bottom, gy + rect.height) : cur.bottom
+        };
+      }
+    }
     if (tag === 'iframe') {
       if (el.hasAttribute('data-sensitive')) {
         push(depth, '- iframe（敏感内容已隐藏）');
@@ -2376,35 +2568,98 @@ const SNAPSHOT_SCRIPT = `(limits) => {
         el.setAttribute('data-pilot-frame', fid);
         const frameLabel = el.getAttribute('title') || el.getAttribute('name') || clean(el.getAttribute('src'), 60);
         push(depth, '- iframe' + (frameLabel ? ' ' + JSON.stringify(frameLabel) : '') + ' [frame=' + fid + ']');
-        walk(childDoc.body, depth + 1, [...frameChain, fid]);
+        const nextOffset = {
+          x: frameOffset.x + (Number.isFinite(rect.left) ? rect.left : 0),
+          y: frameOffset.y + (Number.isFinite(rect.top) ? rect.top : 0)
+        };
+        const iframeClip = hasCoords ? {
+          left: Math.max(clip ? clip.left : 0, gx),
+          top: Math.max(clip ? clip.top : 0, gy),
+          right: Math.min(clip ? clip.right : vpW, gx + rect.width),
+          bottom: Math.min(clip ? clip.bottom : vpH, gy + rect.height)
+        } : clip;
+        walk(childDoc.body, depth + 1, [...frameChain, fid], nextOffset, false, iframeClip);
       } else {
         const blockedTitle = el.getAttribute('title');
         push(depth, '- iframe（跨域或未加载，内容不在快照内）' + (blockedTitle ? ' ' + JSON.stringify(clean(blockedTitle)) : ''));
       }
       return;
     }
-    if (hide !== 'self' && interactive(el)) {
+    const isNative = hide !== 'self' && nativeInteractive(el);
+    const isPointer = !isNative && hide !== 'self' && pointerClickable(el, rect, hasInteractiveAncestor);
+    if (isNative || isPointer) {
+      let visLeft = gx;
+      let visTop = gy;
+      let visRight = gx + rect.width;
+      let visBottom = gy + rect.height;
+      if (hasCoords) {
+        visLeft = Math.max(0, clip ? Math.max(clip.left, visLeft) : visLeft);
+        visTop = Math.max(0, clip ? Math.max(clip.top, visTop) : visTop);
+        visRight = Math.min(vpW, clip ? Math.min(clip.right, visRight) : visRight);
+        visBottom = Math.min(vpH, clip ? Math.min(clip.bottom, visBottom) : visBottom);
+      }
+      const visW = visRight - visLeft;
+      const visH = visBottom - visTop;
+      const inView = hasCoords ? (visW >= 4 && visH >= 4) : true;
+      if (inView) inViewInteractive += 1;
+      else offscreenInteractive += 1;
+
       counter += 1;
       const ref = 'e' + counter;
       el.setAttribute('data-pilot-ref', ref);
       if (frameChain.length) refFrames[ref] = frameChain.slice();
       const name = labelOf(el);
-      const kind = role || tag;
-      push(depth, '- ' + kind + (name ? ' ' + JSON.stringify(name) : '') + ' [ref=' + ref + ']'
-        + (attrs(el).length ? ' ' + attrs(el).join(' ') : ''));
-      if (tag === 'select' || tag === 'option' || tag === 'textarea' || tag === 'input') return;
-      if (el.shadowRoot && el.shadowRoot.children) {
-        for (const child of el.shadowRoot.children) walk(child, depth + 1, frameChain);
+      const kind = role || (isPointer ? 'clickable' : tag);
+      refFingerprints[ref] = {
+        tag,
+        role: role || (tag === 'button' ? 'button' : tag === 'a' ? 'link' : ''),
+        label: name,
+        id: el.id ? String(el.id) : '',
+        testId: el.getAttribute('data-testid') || '',
+        placeholder: el.placeholder ? String(el.placeholder) : ''
+      };
+      if (hasCoords && inView && marks.length < 80) {
+        marks.push({
+          ref,
+          kind,
+          label: name.slice(0, 32),
+          category: categoryOf(tag, role, isPointer),
+          x: Math.round(visLeft),
+          y: Math.round(visTop),
+          width: Math.round(visW),
+          height: Math.round(visH),
+          cx: Math.round(visLeft + visW / 2),
+          cy: Math.round(visTop + visH / 2)
+        });
       }
-      for (const child of el.children) walk(child, depth + 1, frameChain);
+      if (!limits.viewportOnly || inView) {
+        const coordHint = hasCoords
+          ? (inView ? ' @(' + Math.round(visLeft + visW / 2) + ',' + Math.round(visTop + visH / 2) + ')' : ' [offscreen]')
+          : '';
+        const attrList = attrs(el);
+        push(depth, '- ' + kind + (name ? ' ' + JSON.stringify(name) : '') + ' [ref=' + ref + ']' + coordHint
+          + (attrList.length ? ' ' + attrList.join(' ') : ''));
+      }
+      if (tag === 'select' || tag === 'option' || tag === 'textarea' || tag === 'input') return;
+      const isLeafControl = isPointer || tag === 'button' || tag === 'a'
+        || LEAF_INTERACTIVE_ROLES.has(role) || el.hasAttribute('onclick');
+      const hasShadow = Boolean(el.shadowRoot && el.shadowRoot.children && el.shadowRoot.children.length);
+      if (isLeafControl && !hasShadow && !hasInteractiveDescendant(el, 3)) return;
+      if (hasShadow) {
+        for (const child of el.shadowRoot.children) walk(child, depth + 1, frameChain, frameOffset, true, nextClip);
+      }
+      for (const child of el.children) walk(child, depth + 1, frameChain, frameOffset, true, nextClip);
       return;
     }
     if (tag === 'img') {
-      push(depth, '- img ' + JSON.stringify(clean(el.alt || el.getAttribute('src'), 80)));
+      if (!limits.viewportOnly || !Number.isFinite(rect.top) || (rect.top + frameOffset.y < vpH && rect.top + frameOffset.y + rect.height > 0)) {
+        push(depth, '- img ' + JSON.stringify(clean(el.alt || el.getAttribute('src'), 80)));
+      }
       return;
     }
     if (tag === 'canvas' || tag === 'video' || tag === 'audio') {
-      push(depth, '- ' + tag);
+      const boxHint = hasCoords ? ' @(' + Math.round(gx) + ',' + Math.round(gy) + ' ' + Math.round(rect.width) + 'x' + Math.round(rect.height) + ')' : '';
+      push(depth, '- ' + tag + boxHint);
       return;
     }
     const heading = /^h[1-6]$/.test(tag);
@@ -2413,18 +2668,19 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       if (node.nodeType === 3) own += ' ' + node.textContent;
     }
     own = clean(own, 200);
-    if (heading) {
+    const inViewText = !limits.viewportOnly || !Number.isFinite(rect.top) || (rect.top + frameOffset.y < vpH && rect.top + frameOffset.y + rect.height > 0);
+    if (heading && inViewText) {
       push(depth, '- ' + tag + ' ' + JSON.stringify(clean(el.textContent, 160)));
-    } else if (own) {
+    } else if (own && inViewText) {
       push(depth, '- text ' + JSON.stringify(own));
     }
     const nestedDepth = (own || heading || ['UL', 'OL', 'TABLE', 'FORM', 'NAV', 'MAIN', 'SECTION', 'ASIDE', 'DIALOG'].includes(el.tagName)) ? depth + 1 : depth;
     if (el.shadowRoot && el.shadowRoot.children) {
-      for (const child of el.shadowRoot.children) walk(child, nestedDepth, frameChain);
+      for (const child of el.shadowRoot.children) walk(child, nestedDepth, frameChain, frameOffset, hasInteractiveAncestor, nextClip);
     }
-    for (const child of el.children) walk(child, nestedDepth, frameChain);
+    for (const child of el.children) walk(child, nestedDepth, frameChain, frameOffset, hasInteractiveAncestor, nextClip);
   };
-  walk(document.body, 0, []);
+  walk(document.body, 0, [], { x: 0, y: 0 }, false, null);
   if (counter === 0 && document.body) {
     const controls = [];
     const seen = new Set();
@@ -2435,7 +2691,7 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       if (!node || inOverlay(node)) return;
       if (node.shadowRoot && node.shadowRoot.children) {
         for (const child of node.shadowRoot.children) {
-          if (interactive(child) && !seen.has(child)) { seen.add(child); controls.push(child); }
+          if (nativeInteractive(child) && !seen.has(child)) { seen.add(child); controls.push(child); }
           scanShadow(child);
         }
       }
@@ -2449,6 +2705,7 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       const rect = el.getBoundingClientRect();
       if (rect.width <= 0 && rect.height <= 0) continue;
       counter += 1;
+      inViewInteractive += 1;
       const ref = 'e' + counter;
       el.setAttribute('data-pilot-ref', ref);
       const name = labelOf(el);
@@ -2458,8 +2715,21 @@ const SNAPSHOT_SCRIPT = `(limits) => {
   }
   const bodyText = document.body ? String(document.body.innerText || '') : '';
   const freshTask = bodyText.includes('从一个任务开始') || bodyText.includes('尚未选择工作区');
-  return { title: document.title, url: location.href, lines, interactive: counter, truncated,
-    empty: counter === 0, freshTask, refFrames };
+  return {
+    title: document.title,
+    url: location.href,
+    lines,
+    interactive: counter,
+    inViewInteractive,
+    offscreenInteractive,
+    marks,
+    scroll: { x: scrollX, y: scrollY, width: scrollW, height: scrollH, viewportWidth: vpW, viewportHeight: vpH, percent: scrollPercent },
+    truncated,
+    empty: counter === 0,
+    freshTask,
+    refFrames,
+    refFingerprints
+  };
 }`;
 
 // ---- 元素拾取 ------------------------------------------------------------------------------
@@ -2536,7 +2806,7 @@ async function captureAriaTree(page) {
               const v = typeof el.value === 'string' ? el.value.trim() : '';
               if (v.length >= 2) values.push(v);
             }
-            for (const overlay of document.querySelectorAll('[data-pilot-agent-overlay]')) {
+            for (const overlay of document.querySelectorAll('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
               const t = (overlay.innerText || overlay.textContent || '').trim();
               if (t.length >= 2) values.push(t);
             }
@@ -2559,12 +2829,99 @@ async function captureAriaTree(page) {
   return '';
 }
 
-async function snapshot(current, includeAria = true) {
+async function drawSomMarks(page, marks) {
+  if (!page || page.isClosed() || !Array.isArray(marks) || marks.length === 0) return;
+  await page.evaluate((items) => {
+    document.querySelectorAll('[data-pilot-som-overlay]').forEach((n) => n.remove());
+    const root = document.documentElement || document.body;
+    if (!root) return;
+    const container = document.createElement('div');
+    container.dataset.pilotSomOverlay = 'true';
+    container.setAttribute('aria-hidden', 'true');
+    container.style.cssText = 'position:fixed;inset:0;z-index:2147483646;pointer-events:none;user-select:none;overflow:hidden';
+    const palette = {
+      action: { border: '#2563eb', bg: '#1d4ed8' },
+      input: { border: '#059669', bg: '#047857' },
+      pointer: { border: '#d97706', bg: '#b45309' }
+    };
+    const placedLabels = [];
+    for (const item of items) {
+      if (!item || item.width <= 0 || item.height <= 0) continue;
+      const colors = palette[item.category] || palette.action;
+      const box = document.createElement('div');
+      box.style.cssText = [
+        'position:fixed',
+        `left:${Math.max(0, item.x)}px`,
+        `top:${Math.max(0, item.y)}px`,
+        `width:${Math.max(4, item.width)}px`,
+        `height:${Math.max(4, item.height)}px`,
+        `border:1.5px dashed ${colors.border}`,
+        'border-radius:3px',
+        'box-sizing:border-box',
+        'background:rgba(37,99,235,0.04)'
+      ].join(';');
+      container.appendChild(box);
+
+      let lx = Math.max(2, Math.min((innerWidth || 1280) - 34, item.x));
+      let ly = item.y >= 16 ? item.y - 16 : Math.max(1, item.y - 12);
+      for (const prev of placedLabels) {
+        if (Math.abs(prev.x - lx) < 28 && Math.abs(prev.y - ly) < 15) {
+          ly = Math.min((innerHeight || 800) - 18, ly + 16);
+        }
+      }
+      placedLabels.push({ x: lx, y: ly });
+
+      const badge = document.createElement('span');
+      badge.textContent = item.ref;
+      badge.style.cssText = [
+        'position:fixed',
+        `left:${lx}px`,
+        `top:${ly}px`,
+        `background:${colors.bg}`,
+        'color:#ffffff',
+        'font:700 11px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace',
+        'padding:1px 4px',
+        'border-radius:3px',
+        'box-shadow:0 1px 3px rgba(0,0,0,0.45), 0 0 0 1px rgba(255,255,255,0.85)',
+        'white-space:nowrap'
+      ].join(';');
+      container.appendChild(badge);
+    }
+    root.appendChild(container);
+  }, marks.slice(0, 80)).catch(() => {});
+}
+
+async function clearSomMarks(page) {
+  if (!page || page.isClosed()) return;
+  await page.evaluate(() => {
+    document.querySelectorAll('[data-pilot-som-overlay]').forEach((n) => n.remove());
+  }).catch(() => {});
+}
+
+async function snapshotData(current, { includeAria = false, viewportOnly = false } = {}) {
   const page = pageOf(current);
-  const result = await page.evaluate(`(${SNAPSHOT_SCRIPT})`.concat(`(${JSON.stringify({ nodes: MAX_SNAPSHOT_NODES, chars: MAX_SNAPSHOT_CHARS })})`));
+  const result = await page.evaluate(`(${SNAPSHOT_SCRIPT})`.concat(`(${JSON.stringify({
+    nodes: MAX_SNAPSHOT_NODES,
+    chars: MAX_SNAPSHOT_CHARS,
+    viewportOnly: Boolean(viewportOnly)
+  })})`));
   current.refFrames = result && result.refFrames ? result.refFrames : {};
-  const header = [`页面: ${result.title || '(无标题)'}`, `地址: ${result.url}`,
-    `可交互元素: ${result.interactive}（用 [ref=eN] 作为 click/fill 的 ref）`];
+  current.refFingerprints = result && result.refFingerprints ? result.refFingerprints : {};
+  const scroll = result.scroll || {};
+  const remainBelow = Math.max(0, (scroll.height || 0) - ((scroll.y || 0) + (scroll.viewportHeight || 0)));
+  const scrollInfo = scroll.viewportWidth
+    ? `视口: ${scroll.viewportWidth}×${scroll.viewportHeight} | 滚动: ${scroll.percent ?? 100}% (y=${scroll.y || 0}/${scroll.height || 0}px${remainBelow > 24 ? `，下方还有 ${remainBelow}px 可滚` : ''})`
+    : '';
+  const diag = sessionDiagnostics(current);
+  const diagParts = [];
+  if (diag.consoleErrors > 0) diagParts.push(`控制台错误=${diag.consoleErrors}`);
+  if (diag.failedRequests > 0) diagParts.push(`失败请求=${diag.failedRequests}`);
+  const header = [
+    `页面: ${result.title || '(无标题)'}`,
+    `地址: ${result.url}`,
+    ...(scrollInfo ? [scrollInfo + (diagParts.length ? ` | ${diagParts.join('，')}` : '')] : []),
+    `可交互元素: ${result.interactive}（视口内 ${result.inViewInteractive ?? result.interactive}${result.offscreenInteractive ? `，视口外 ${result.offscreenInteractive}` : ''}；用 [ref=eN]、targetText 或 @(x,y) 操作）`
+  ];
   if (result.empty) {
     header.push('这个页面没有可点击元素。不要重复打开同一地址做验收；说明缺了什么并结束这一步。');
   }
@@ -2578,7 +2935,75 @@ async function snapshot(current, includeAria = true) {
       sections.push('', '[无障碍结构树 (ARIA)]', aria);
     }
   }
-  return sections.join('\n');
+  return { text: sections.join('\n'), raw: result };
+}
+
+async function snapshot(current, includeAria = false, viewportOnly = false) {
+  const { text } = await snapshotData(current, { includeAria, viewportOnly });
+  return text;
+}
+
+function captureActionBaseline(current) {
+  const page = current?.page;
+  const diag = sessionDiagnostics(current);
+  return {
+    url: page && !page.isClosed() ? page.url() : '',
+    consoleErrors: diag.consoleErrors,
+    failedRequests: diag.failedRequests,
+    dialogCount: (current?.dialogs || []).length
+  };
+}
+
+async function buildActionDelta(current, baseline) {
+  if (!baseline || !current?.page || current.page.isClosed()) return '';
+  const page = current.page;
+  const notes = [];
+  const nextUrl = page.url();
+  if (baseline.url && nextUrl && nextUrl !== baseline.url) {
+    notes.push(`页面跳转: ${sanitizeDiagnosticUrl(baseline.url)} → ${sanitizeDiagnosticUrl(nextUrl)}`);
+  }
+  const diag = sessionDiagnostics(current);
+  if (diag.consoleErrors > baseline.consoleErrors) {
+    const latestErr = (current.console || []).filter((e) => e.type === 'error' || e.type === 'pageerror').slice(-1)[0];
+    notes.push(`新增控制台报错 +${diag.consoleErrors - baseline.consoleErrors}${latestErr ? `（${sanitizeDiagnosticText(latestErr.text).slice(0, 100)}）` : ''}`);
+  }
+  if (diag.failedRequests > baseline.failedRequests) {
+    const latestFail = (current.network || []).filter((e) => e.failure || (e.status && e.status >= 400)).slice(-1)[0];
+    notes.push(`新增失败请求 +${diag.failedRequests - baseline.failedRequests}${latestFail ? `（${latestFail.method} ${sanitizeDiagnosticUrl(latestFail.url)} → ${latestFail.status || latestFail.failure}）` : ''}`);
+  }
+  const dialogs = current.dialogs || [];
+  if (dialogs.length > baseline.dialogCount) {
+    const latestDlg = dialogs[dialogs.length - 1];
+    notes.push(`捕获弹窗 [${latestDlg.type}] ${latestDlg.handled}：${latestDlg.message.slice(0, 80)}`);
+  }
+  const modalHint = await page.evaluate(() => {
+    const modal = document.querySelector('[role="dialog"]:not([hidden]), dialog[open], [aria-modal="true"]:not([hidden])');
+    if (!modal) return '';
+    const r = modal.getBoundingClientRect();
+    if (r.width <= 0 || r.height <= 0) return '';
+    const text = String(modal.getAttribute('aria-label') || modal.querySelector('h1,h2,h3,h4')?.textContent || modal.innerText || '')
+      .replace(/\s+/g, ' ').trim().slice(0, 60);
+    return text;
+  }).catch(() => '');
+  if (modalHint) notes.push(`当前活动弹窗: "${sanitizeDiagnosticText(modalHint)}"`);
+  return notes.length ? '\n[动作变化] ' + notes.join('；') : '';
+}
+
+async function attachObserveAfter(current, args, baseReply) {
+  if (!args?.observeAfter || !args?.observePath) return baseReply;
+  const observed = await handlers.observe({
+    path: args.observePath,
+    viewportOnly: true,
+    aria: false
+  }, current);
+  return {
+    ...baseReply,
+    text: `${baseReply.text}\n\n--- 操作后最新视口观察 ---\n${observed.text}`,
+    screenshot: observed.screenshot || baseReply.screenshot,
+    url: observed.url || baseReply.url,
+    title: observed.title || baseReply.title,
+    gate: observed.gate || baseReply.gate
+  };
 }
 
 async function screenshotMasks(page) {
@@ -2613,27 +3038,46 @@ function frameChainFor(current, args) {
   return [];
 }
 
-function locatorFor(current, args) {
+function frameScopeFor(current, args) {
   const page = pageOf(current);
   let scope = page;
   for (const fid of frameChainFor(current, args)) {
     if (!/^f\d+$/.test(fid)) throw new Error(`frame 格式不对：${fid}（应形如 f1 或 f1>f2）`);
     scope = scope.frameLocator(`iframe[data-pilot-frame="${fid}"]`).first();
   }
+  return scope;
+}
+
+function locatorFor(current, args) {
+  const scope = frameScopeFor(current, args);
   if (args.ref) {
-    if (!/^e\d+$/.test(String(args.ref))) throw new Error(`ref 格式不对：${args.ref}（应形如 e3，来自最近一次 snapshot）`);
+    if (!/^e\d+$/.test(String(args.ref))) throw new Error(`ref 格式不对：${args.ref}（应形如 e3，来自最近一次 snapshot 或 observe）`);
     return scope.locator(`[data-pilot-ref="${args.ref}"]`).first();
   }
   if (args.selector) return scope.locator(String(args.selector)).first();
-  throw new Error('需要 ref（来自 snapshot）或 selector。');
+  if (args.role) {
+    const role = String(args.role).trim().toLowerCase();
+    const opts = args.targetText ? { name: String(args.targetText), exact: Boolean(args.exact) } : {};
+    return scope.getByRole(role, opts).first();
+  }
+  if (args.targetText) {
+    const text = String(args.targetText);
+    const exact = Boolean(args.exact);
+    return scope.getByRole('button', { name: text, exact })
+      .or(scope.getByRole('link', { name: text, exact }))
+      .or(scope.getByLabel(text, { exact }))
+      .or(scope.getByPlaceholder(text, { exact }))
+      .or(scope.getByText(text, { exact }))
+      .first();
+  }
+  throw new Error('需要 ref（来自 snapshot）、selector、targetText 或 role。');
 }
 
-/** 页面跳走、关掉或用户点击「停止控制」时，正在等的点击/输入立刻停，不等超时。 */
-function stopIfPageGone(page, work, session = null, { allowNavigate = false } = {}) {
+/** 浏览器关闭或用户点击「停止控制」时，正在等的点击/输入立刻停，不等超时；正常点击触发的跳转不误杀。 */
+function stopIfPageGone(page, work, session = null) {
   let gone = false;
   let timer;
   const mark = () => { gone = true; };
-  if (!allowNavigate) page.once('framenavigated', mark);
   page.once('close', mark);
   const watch = new Promise((_, reject) => {
     timer = setInterval(() => {
@@ -2644,14 +3088,20 @@ function stopIfPageGone(page, work, session = null, { allowNavigate = false } = 
       }
       if (!gone && !page.isClosed()) return;
       clearInterval(timer);
-      reject(new Error('页面已跳转或浏览器已关闭，操作已停止'));
+      reject(new Error('页面已关闭，操作已停止'));
     }, 40);
   });
   return Promise.race([work(), watch]).finally(() => {
     clearInterval(timer);
-    if (!allowNavigate) page.off('framenavigated', mark);
     page.off('close', mark);
   });
+}
+
+async function smartGoto(page, targetHref) {
+  const response = await page.goto(targetHref, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
+  await page.waitForLoadState('load', { timeout: 4000 }).catch(() => {});
+  await page.waitForTimeout(120);
+  return response;
 }
 
 async function settle(page) {
@@ -2726,8 +3176,9 @@ function readHeadBytes(file, max = 512) {
 
 async function elementMissing(error, args) {
   const text = String(error.message || error).split('\n')[0];
+  const label = args.ref || args.selector || args.targetText || args.role || '目标元素';
   if (/waiting for locator|Timeout/i.test(text)) {
-    return new Error(`找不到可操作的元素（${args.ref || args.selector}）：${text}。页面可能已变化，请重新 snapshot 后再操作。`);
+    return new Error(`找不到可操作的元素（${label}）：${text}。页面可能已变化，请重新 observe 或 snapshot 后再操作。`);
   }
   return error;
 }
@@ -2764,7 +3215,7 @@ async function setCheckedState(current, args, desired) {
   return { text: `${desired ? '已勾选' : '已取消勾选'} ${args.ref || args.selector}（checked=${actual}）\n${await describePage(current)}` };
 }
 
-async function finishNavigate(current, page, response) {
+async function finishNavigate(current, page, response, args = null) {
   page.__pilotLoading = false;
   const status = response ? response.status() : 0;
   const gate = await detectHumanGate(page);
@@ -2774,7 +3225,7 @@ async function finishNavigate(current, page, response) {
   await publishSnapshot(current);
   scheduleMirrorRefresh(current);
   const meta = await pageMetadata(current);
-  return {
+  const reply = {
     text: `已打开，HTTP ${status || '未知'}\n${await describePage(current)}${gate ? `\n提示：${gate.reason}` : ''}`,
     url: page.url(),
     title: meta.title || await pageTitle(page),
@@ -2784,6 +3235,7 @@ async function finishNavigate(current, page, response) {
     gate,
     ...diag
   };
+  return args ? attachObserveAfter(current, args, reply) : reply;
 }
 
 async function navigateHistory(current, method, movedText, emptyText) {
@@ -2792,7 +3244,8 @@ async function navigateHistory(current, method, movedText, emptyText) {
   page.__pilotLoading = true;
   let response;
   try {
-    response = await page[method]({ waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+    response = await page[method]({ waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
+    await page.waitForLoadState('load', { timeout: 3000 }).catch(() => {});
     const origin = loopbackOrigin(page.url());
     if (origin && !current.externalOrigin) current.currentLoopbackOrigin = origin;
   } finally {
@@ -2884,13 +3337,13 @@ const handlers = {
       page.__pilotLoading = true;
       let externalResponse;
       try {
-        externalResponse = await page.goto(String(args.url), { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+        externalResponse = await smartGoto(page, String(args.url));
       } catch (error) {
         throw new Error(`外部浏览器打开 ${args.url} 失败：${String(error.message || error).split('\n')[0]}`);
       } finally {
         page.__pilotLoading = false;
       }
-      return finishNavigate(active, page, externalResponse);
+      return finishNavigate(active, page, externalResponse, args);
     }
     if (args.approvedExternal) {
       if (!await publicHttps(args.url, undefined, HOST_RULES)) throw new Error(externalBlockedReason(args.url));
@@ -2914,7 +3367,7 @@ const handlers = {
         try { sameTarget = new URL(currentHref).href === new URL(targetHref).href; } catch { /* ignore */ }
       }
       if (!sameTarget) {
-        response = await page.goto(targetHref, { waitUntil: 'load', timeout: NAVIGATION_TIMEOUT_MS });
+        response = await smartGoto(page, targetHref);
       }
     } catch (error) {
       const text = String(error.message || error).split('\n')[0];
@@ -2931,11 +3384,17 @@ const handlers = {
     }
     const landedUrl = page.url();
     if (active.externalOrigin) {
-      let landedOrigin = '';
-      try { landedOrigin = new URL(landedUrl).origin; } catch { /* ignore */ }
-      if (landedOrigin && landedOrigin !== active.externalOrigin) {
-        recordBlockedOrigin(active, args.url, landedUrl, 'cross_origin_redirect');
-        throw new Error(`已拦截跨源重定向：目标已跳转到 ${sanitizeDiagnosticUrl(landedUrl)}，请重新 navigate 并确认。`);
+      let landedParsed = null;
+      let expectedParsed = null;
+      try { landedParsed = new URL(landedUrl); expectedParsed = new URL(active.externalOrigin); } catch { /* ignore */ }
+      if (landedParsed && expectedParsed && landedParsed.origin !== expectedParsed.origin) {
+        if (sameSiteHost(landedParsed.hostname, expectedParsed.hostname)
+          && hostDecision(landedParsed.hostname, HOST_RULES) === 'allow') {
+          active.externalOrigin = landedParsed.origin;
+        } else {
+          recordBlockedOrigin(active, args.url, landedUrl, 'cross_origin_redirect');
+          throw new Error(`已拦截跨源重定向：目标已跳转到 ${sanitizeDiagnosticUrl(landedUrl)}，请重新 navigate 并确认。`);
+        }
       }
     } else if (!active.desktop && !active.external && active.currentLoopbackOrigin) {
       const landedLoopback = loopbackOrigin(landedUrl);
@@ -2944,7 +3403,7 @@ const handlers = {
         throw new Error(`已拦截跨端口重定向：当前仅允许 ${active.currentLoopbackOrigin}，跳转目标 ${sanitizeDiagnosticUrl(landedUrl)}。`);
       }
     }
-    return finishNavigate(active, page, response);
+    return finishNavigate(active, page, response, args);
   },
 
   async reload(args, current) {
@@ -2982,6 +3441,20 @@ const handlers = {
    */
   async mouse(args, current) {
     const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
+    const rawAction = String(args?.action || 'click').trim().toLowerCase();
+    if (rawAction === 'drag') {
+      const sx = Math.round(Number(args?.x) || 0);
+      const sy = Math.round(Number(args?.y) || 0);
+      const tx = Math.round(Number(args?.targetX ?? args?.x) || 0);
+      const ty = Math.round(Number(args?.targetY ?? args?.y) || 0);
+      await page.mouse.move(sx, sy);
+      await page.mouse.down();
+      await page.mouse.move(tx, ty, { steps: 10 });
+      await page.mouse.up();
+      scheduleMirrorRefresh(current);
+      await reportNavigation(current, page.url());
+      return { text: '已拖拽', url: page.url() };
+    }
     const pointer = normalizePointerCommand(args);
     if (pointer.action === 'move') {
       await page.mouse.move(pointer.x, pointer.y);
@@ -3092,9 +3565,62 @@ const handlers = {
     const blocked = sensitiveMessage(page, '已隐藏页面内容');
     const gate = await detectHumanGate(page);
     return {
-      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria !== false)),
+      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria === true, args?.viewportOnly === true)),
       url: page.url(),
       title: await pageTitle(page),
+      gate,
+      ...sessionDiagnostics(current)
+    };
+  },
+
+  /** 视觉+DOM 双模一体化观测：一次调用同时输出 Set-of-Marks 编号截图与视口交互元素清单。 */
+  async observe(args, current) {
+    if (!args.path) throw new Error('observe 需要 path。');
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已隐藏页面内容');
+    const gate = await detectHumanGate(page);
+    const sensitive = Boolean(blocked);
+    let snapText = blocked;
+    let marks = [];
+    if (!sensitive) {
+      const snap = await snapshotData(current, {
+        includeAria: args?.aria === true,
+        viewportOnly: args?.viewportOnly !== false
+      });
+      snapText = sanitizeDiagnosticText(snap.text);
+      marks = snap.raw?.marks || [];
+    }
+    mkdirSync(dirname(args.path), { recursive: true });
+    let shotPath = String(args.path);
+    const masks = sensitive ? [page.locator('body')] : await screenshotMasks(page);
+    const shotOpts = {
+      path: shotPath,
+      type: 'png',
+      fullPage: Boolean(args.fullPage),
+      mask: masks,
+      maskColor: SENSITIVE_MASK_COLOR,
+      style: AGENT_OVERLAY_STYLE
+    };
+    const drawMarks = !sensitive && args.annotate !== false && marks.length > 0;
+    try {
+      if (drawMarks) await drawSomMarks(page, marks);
+      await page.screenshot(shotOpts);
+      if (statSync(shotPath).size > MAX_SCREENSHOT_BYTES) {
+        shotPath = shotPath.replace(/\.png$/i, '') + '.jpg';
+        await page.screenshot({ ...shotOpts, path: shotPath, type: 'jpeg', quality: 72 });
+      }
+    } finally {
+      if (drawMarks) await clearSomMarks(page);
+    }
+    const somHint = drawMarks
+      ? `\n[视觉标注] 截图已用彩色编号标出视口内 ${marks.length} 个可交互元素（e1..e${marks.length}），编号与下方 [ref=eN] 一一对应。`
+      : '';
+    return {
+      text: `${snapText}${somHint}${gate ? `\n门控提示：${gate.reason}` : ''}`,
+      screenshot: shotPath,
+      url: page.url(),
+      title: await pageTitle(page),
+      sensitive,
       gate,
       ...sessionDiagnostics(current)
     };
@@ -3163,20 +3689,33 @@ const handlers = {
 
   async click(args, current) {
     refuseOffAllowlist(current);
+    const baseline = captureActionBaseline(current);
     const button = args.button === 'right' ? 'right' : 'left';
     const clickCount = Number(args.clickCount) === 2 ? 2 : 1;
-    if (!args.ref && !args.selector && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
+    const hasLocatorArg = Boolean(args.ref || args.selector || args.targetText || args.role);
+    if (!hasLocatorArg && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
       const kind = clickCount === 2 ? 'dblclick' : button === 'right' ? 'right_click' : 'click';
       const { page, x, y, hitSummary } = await prepareCoordinates(current, args.x, args.y, kind);
       await stopIfPageGone(page, () => page.mouse.click(x, y, { button, clickCount }), current);
       await settle(page);
-      return { text: `已按坐标点击 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}` };
+      const delta = await buildActionDelta(current, baseline);
+      return attachObserveAfter(current, args, {
+        text: `已按坐标点击 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}${delta}`
+      });
     }
     const { locator, page, hitPosition } = await prepareTarget(current, args, 'click', { requireHitTest: true });
     const clickOpts = { timeout: ACTION_TIMEOUT_MS, button, clickCount };
     if (hitPosition) clickOpts.position = hitPosition;
     try {
-      await stopIfPageGone(page, () => locator.click(clickOpts), current);
+      await stopIfPageGone(page, async () => {
+        try {
+          await locator.click(clickOpts);
+        } catch (err) {
+          if (current.controlAborted || !hitPosition) throw err;
+          // 轻微布局偏移导致相对偏移点超时时，自动回退中心点击
+          await locator.click({ timeout: Math.min(ACTION_TIMEOUT_MS, 4000), button, clickCount });
+        }
+      }, current);
     } catch (error) {
       throw await elementMissing(error, args);
     }
@@ -3191,12 +3730,17 @@ const handlers = {
       if (pressed) return `aria-pressed=${pressed}`;
       return '';
     }).catch(() => '');
-    return { text: `已点击 ${args.ref || args.selector}${state ? `（${state}）` : ''}\n${await describePage(current)}` };
+    const targetName = args.ref || args.selector || args.targetText || args.role;
+    const delta = await buildActionDelta(current, baseline);
+    return attachObserveAfter(current, args, {
+      text: `已点击 ${targetName}${state ? `（${state}）` : ''}\n${await describePage(current)}${delta}`
+    });
   },
 
   async hover(args, current) {
     refuseOffAllowlist(current);
-    if (!args.ref && !args.selector && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
+    const hasLocatorArg = Boolean(args.ref || args.selector || args.targetText || args.role);
+    if (!hasLocatorArg && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
       const { page, x, y, hitSummary } = await prepareCoordinates(current, args.x, args.y, 'hover');
       await stopIfPageGone(page, () => page.mouse.move(x, y), current);
       return { text: `已按坐标悬停 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}` };
@@ -3209,7 +3753,7 @@ const handlers = {
     } catch (error) {
       throw await elementMissing(error, args);
     }
-    return { text: `已悬停 ${args.ref || args.selector}\n${await describePage(current)}` };
+    return { text: `已悬停 ${args.ref || args.selector || args.targetText || args.role}\n${await describePage(current)}` };
   },
 
   async text(args, current) {
@@ -3436,6 +3980,7 @@ const handlers = {
   async fill(args, current) {
     refuseOffAllowlist(current);
     if (typeof args.text !== 'string') throw new Error('fill 需要 text。');
+    const baseline = captureActionBaseline(current);
     const { locator, page, hitPosition } = await prepareTarget(current, args, 'fill');
     const meta = await locator.evaluate((el, patternSource) => {
       const sensitive = el.hasAttribute('data-sensitive') || el.type === 'hidden'
@@ -3476,12 +4021,17 @@ const handlers = {
         verifyNote = `（实际值已规范化/截断，长度 ${actual.length}）`;
       }
     }
-    return { text: `已填入 ${args.ref || args.selector}${args.submit ? '并提交' : ''}${verifyNote}\n${await describePage(current)}` };
+    const targetName = args.ref || args.selector || args.targetText || args.role;
+    const delta = await buildActionDelta(current, baseline);
+    return attachObserveAfter(current, args, {
+      text: `已填入 ${targetName}${args.submit ? '并提交' : ''}${verifyNote}\n${await describePage(current)}${delta}`
+    });
   },
 
   async type(args, current) {
     refuseOffAllowlist(current);
     if (typeof args.text !== 'string') throw new Error('type 需要 text。');
+    const baseline = captureActionBaseline(current);
     const { locator, page, hitPosition } = await prepareTarget(current, args, 'type');
     const clickOpts = { timeout: ACTION_TIMEOUT_MS };
     if (hitPosition) clickOpts.position = hitPosition;
@@ -3504,27 +4054,39 @@ const handlers = {
       throw await elementMissing(error, args);
     }
     await settle(page);
-    return { text: `已逐字输入到 ${args.ref || args.selector}${args.submit ? '并提交' : ''}\n${await describePage(current)}` };
+    const targetName = args.ref || args.selector || args.targetText || args.role;
+    const delta = await buildActionDelta(current, baseline);
+    return attachObserveAfter(current, args, {
+      text: `已逐字输入到 ${targetName}${args.submit ? '并提交' : ''}\n${await describePage(current)}${delta}`
+    });
   },
 
   async press(args, current) {
     refuseOffAllowlist(current);
     if (!args.key) throw new Error('press 需要 key，例如 Enter、Escape、Control+A。');
+    const baseline = captureActionBaseline(current);
     await pageOf(current).keyboard.press(String(args.key));
     await settle(pageOf(current));
-    return { text: `已按下 ${args.key}\n${await describePage(current)}` };
+    const delta = await buildActionDelta(current, baseline);
+    return attachObserveAfter(current, args, {
+      text: `已按下 ${args.key}\n${await describePage(current)}${delta}`
+    });
   },
 
   async select(args, current) {
     refuseOffAllowlist(current);
     const values = Array.isArray(args.values) ? args.values.map(String) : [];
     if (values.length === 0) throw new Error('select 需要 values。');
+    const baseline = captureActionBaseline(current);
     const { locator, page } = await prepareTarget(current, args, 'select');
     try {
       // 字符串同时匹配 option 的 value 与可见文本。
       const chosen = await stopIfPageGone(page, () => locator.selectOption(values, { timeout: ACTION_TIMEOUT_MS }), current);
       await settle(page);
-      return { text: `已选择 ${JSON.stringify(chosen)}\n${await describePage(current)}` };
+      const delta = await buildActionDelta(current, baseline);
+      return attachObserveAfter(current, args, {
+        text: `已选择 ${JSON.stringify(chosen)}\n${await describePage(current)}${delta}`
+      });
     } catch (error) {
       throw await elementMissing(error, args);
     }
@@ -3582,7 +4144,9 @@ const handlers = {
     }, { dx, dy });
     if (current.agentControlled) await syncControlOverlay(current, page);
     await settle(page);
-    return { text: `已向 ${dir} 滚动（scrollY=${pos.scrollY}/${pos.maxY}）\n${await describePage(current)}` };
+    return attachObserveAfter(current, args, {
+      text: `已向 ${dir} 滚动（scrollY=${pos.scrollY}/${pos.maxY}）\n${await describePage(current)}`
+    });
   },
 
   async drag(args, current) {
@@ -3716,19 +4280,31 @@ const handlers = {
     const options = { path, type: 'png', fullPage: Boolean(args.fullPage), mask: masks,
       maskColor: SENSITIVE_MASK_COLOR, style: AGENT_OVERLAY_STYLE };
     const capture = (opts) => {
-      if (args.ref || args.selector) {
+      if (args.ref || args.selector || args.targetText || args.role) {
         const { fullPage: _ignored, ...elementOpts } = opts;
         return locatorFor(current, args).screenshot(elementOpts);
       }
       return page.screenshot(opts);
     };
-    await capture(options);
-    if (statSync(path).size > MAX_SCREENSHOT_BYTES) {
-      path = path.replace(/\.png$/i, '') + '.jpg';
-      await capture({ ...options, path, type: 'jpeg', quality: 70 });
+    const drawMarks = Boolean(args.annotate) && !sensitive && !args.ref && !args.selector && !args.targetText && !args.role;
+    let markCount = 0;
+    try {
+      if (drawMarks) {
+        const snap = await snapshotData(current, { includeAria: false, viewportOnly: true });
+        const marks = snap.raw?.marks || [];
+        markCount = marks.length;
+        if (markCount > 0) await drawSomMarks(page, marks);
+      }
+      await capture(options);
+      if (statSync(path).size > MAX_SCREENSHOT_BYTES) {
+        path = path.replace(/\.png$/i, '') + '.jpg';
+        await capture({ ...options, path, type: 'jpeg', quality: 70 });
+      }
+    } finally {
+      if (drawMarks && markCount > 0) await clearSomMarks(page);
     }
     return {
-      text: `已截图${sensitive ? '（敏感登录/支付页已整页遮挡）' : ''}\n${await describePage(current)}`,
+      text: `已截图${sensitive ? '（敏感登录/支付页已整页遮挡）' : markCount > 0 ? `（已叠加 ${markCount} 个元素编号标注）` : ''}\n${await describePage(current)}`,
       screenshot: path,
       url: page.url(),
       title: await pageTitle(page),
@@ -3971,7 +4547,7 @@ const handlers = {
       }
     }
     const header = `已完成批量操作 ${steps.length} 步\n${await describePage(current)}`;
-    return { text: `${header}\n${summary.join('\n')}` };
+    return attachObserveAfter(current, args, { text: `${header}\n${summary.join('\n')}` });
   },
 
   async record(args, current) {
@@ -4107,6 +4683,7 @@ const handlers = {
 
   async 'invalidate-refs'(args, current) {
     current.refFrames = {};
+    current.refFingerprints = {};
     const page = current.page;
     if (page && !page.isClosed()) {
       await page.evaluate(INVALIDATE_REFS_FN).catch(() => {});
@@ -4159,7 +4736,8 @@ const CONTROL_ONLY_OPS = new Set([
 ]);
 
 function controlStatusLabel(op, request) {
-  const target = request.ref || request.selector || (Number.isFinite(Number(request.x)) ? `(${request.x},${request.y})` : '');
+  const target = request.ref || request.selector || request.targetText || request.role
+    || (Number.isFinite(Number(request.x)) ? `(${request.x},${request.y})` : '');
   const suffix = target ? ` ${String(target).slice(0, 32)}` : '';
   switch (op) {
     case 'navigate': return '打开页面';
@@ -4249,12 +4827,26 @@ async function dispatch(request) {
   const existing = sessions.get(request.session);
   // 外部 CDP 会话本身就是用户的真实浏览器，不再另开隔离上下文。
   if (op === 'navigate' && request.approvedExternal && !existing?.externalOrigin && !existing?.external) {
-    // 外网任务使用独立上下文；关闭本地旧上下文，但不关闭用户桌面浏览器。
+    // 外网任务使用独立上下文；关闭本地旧上下文，但不关闭用户桌面浏览器，同时无损迁移录屏与镜像订阅态。
+    const carriedRecording = existing?.recording || null;
+    const carriedMirror = Boolean(existing?.mirror || mirrorRequested.has(request.session));
+    const carriedCapture = existing ? existing.capture !== false : mirrorCapture.get(request.session) !== false;
+    const carriedWidth = existing?.mirrorWidth || DEFAULT_MIRROR_WIDTH;
+    const carriedQuality = existing?.mirrorQuality || DEFAULT_MIRROR_QUALITY;
     if (existing && !existing.desktop) {
+      existing.recording = null;
       clearMirrorRefresh(existing);
       await existing.context.close().catch(() => {});
     }
     current = await createLocalSession(request.session, await getBrowser());
+    current.recording = carriedRecording;
+    current.mirror = carriedMirror;
+    current.capture = carriedCapture;
+    current.mirrorWidth = carriedWidth;
+    current.mirrorQuality = carriedQuality;
+    if (current.mirror && current.capture !== false) {
+      await ensureScreencast(current);
+    }
   } else {
     current = await session(request.session);
   }

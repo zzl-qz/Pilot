@@ -253,11 +253,13 @@ class BrowserControlServiceTest {
     void disconnectWhileHandoffPendingKeepsUserTakeoverPaused() {
         BrowserHandoffBroker broker = new BrowserHandoffBroker();
         service.setHandoffs(broker);
+        when(runtime.parentSessionOf("s1::browser::b1")).thenReturn("s1");
         SseEmitter emitter = mock(SseEmitter.class);
         service.subscribe("s1", emitter);
-        when(runtime.parentSessionOf("s1::browser::b1")).thenReturn("s1");
+        verify(runtime, timeout(2000)).mirrorControl("s1", true, 960, 55);
         broker.request(new BrowserHandoffBroker.PendingHandoff("h1", "s1", "s1::browser::b1", "b1", "auth", "请登录",
             "https://accounts.example/login", Instant.now(), null), Duration.ofMinutes(1));
+        verify(runtime, timeout(2000)).clearOverlay("s1::browser::b1");
         clearInvocations(runtime);
 
         service.unsubscribe("s1", emitter);
@@ -449,5 +451,21 @@ class BrowserControlServiceTest {
                 Assertions.assertEquals(72, quality.getValue());
                 defaultService.shutdown();
             });
+    }
+
+    @Test
+    void autoFollowsNewlyRegisteredChildBrowserLaneAndNotifiesSubscribers() throws IOException {
+        String childLane = "s1::browser::bagent_live";
+        when(runtime.parentSessionOf(childLane)).thenReturn("s1");
+        SseEmitter emitter = mock(SseEmitter.class);
+        service.subscribe("s1", emitter);
+        clearInvocations(runtime, emitter);
+
+        service.onLaneChanged("s1", new BrowserRuntime.LaneInfo(childLane, "s1", "bagent_live", "首页巡检", Instant.now()));
+
+        Assertions.assertEquals(childLane, service.status("s1").get("activeLane"));
+        verify(runtime, timeout(2000)).mirrorControl("s1", false, 960, 55);
+        verify(runtime, timeout(2000)).mirrorControl(childLane, true, 960, 55);
+        verify(emitter, timeout(2000).atLeastOnce()).send(any(SseEmitter.SseEventBuilder.class));
     }
 }

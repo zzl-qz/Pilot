@@ -59,6 +59,8 @@ export function WebBrowserPanel() {
   const stageRef = useRef<HTMLDivElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
+  const dragStartRef = useRef<{ x: number; y: number } | null>(null);
+  const suppressClickRef = useRef(false);
   const wheelTimerRef = useRef<number | null>(null);
   const wheelBatchRef = useRef<{
     sessionId: string;
@@ -232,8 +234,42 @@ export function WebBrowserPanel() {
     });
   }
 
+  function handleStagePointerDown(event: React.PointerEvent<HTMLImageElement>) {
+    if (event.button !== 0 || !sessionId || !frameSrc || mirror.agentControlled || pickMode) {
+      dragStartRef.current = null;
+      return;
+    }
+    dragStartRef.current = pointerCoords(event.clientX, event.clientY);
+  }
+
+  async function handleStagePointerUp(event: React.PointerEvent<HTMLImageElement>) {
+    const start = dragStartRef.current;
+    dragStartRef.current = null;
+    if (!start || event.button !== 0 || !sessionId || !frameSrc || mirror.agentControlled || pickMode) return;
+    const end = pointerCoords(event.clientX, event.clientY);
+    if (!end) return;
+    const dist = Math.hypot(end.x - start.x, end.y - start.y);
+    if (dist < 8) return;
+    suppressClickRef.current = true;
+    stageRef.current?.focus({ preventScroll: true });
+    setActionError('');
+    const res = await api.browserPointer(sessionId, {
+      action: 'drag',
+      x: start.x,
+      y: start.y,
+      targetX: end.x,
+      targetY: end.y,
+      browserSessionId: activeLane
+    });
+    if (!res?.ok) setActionError(res?.error || '拖拽未生效');
+  }
+
   async function handleStageClick(event: React.MouseEvent<HTMLImageElement>) {
     stageRef.current?.focus({ preventScroll: true });
+    if (suppressClickRef.current) {
+      suppressClickRef.current = false;
+      return;
+    }
     if (!sessionId || mirror.agentControlled) return;
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
@@ -250,6 +286,15 @@ export function WebBrowserPanel() {
     }
     const res = await api.browserPointer(sessionId, { action: 'click', ...coords, browserSessionId: activeLane });
     if (!res?.ok) setActionError(res?.error || '点击未生效');
+  }
+
+  async function handleStageDoubleClick(event: React.MouseEvent<HTMLImageElement>) {
+    if (!sessionId || !frameSrc || mirror.agentControlled || pickMode) return;
+    const coords = pointerCoords(event.clientX, event.clientY);
+    if (!coords) return;
+    setActionError('');
+    const res = await api.browserPointer(sessionId, { action: 'dblclick', ...coords, browserSessionId: activeLane });
+    if (!res?.ok) setActionError(res?.error || '双击未生效');
   }
 
   async function handleStageContextMenu(event: React.MouseEvent<HTMLImageElement>) {
@@ -385,8 +430,36 @@ export function WebBrowserPanel() {
     [commandTasks, changedFiles, hasValidUrl, mirror.url, pageTitle, currentOrigin]
   );
 
+  const resizeViewport = useCallback(async (width: number, height: number) => {
+    if (!sessionId || mirror.agentControlled) return;
+    setActionError('');
+    const res = await api.browserResize(sessionId, { width, height, browserSessionId: activeLane });
+    if (!res?.ok) setActionError(res?.error || '视口切换失败');
+  }, [sessionId, activeLane, mirror.agentControlled]);
+
   const overflowItems: DropdownMenuItemData[] = useMemo(() => {
     const items: DropdownMenuItemData[] = [
+      {
+        id: 'viewport-desktop',
+        label: '桌面视口 (1280×800)',
+        icon: <Icon name="browser" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => { void resizeViewport(1280, 800); }
+      },
+      {
+        id: 'viewport-tablet',
+        label: '平板视口 (768×840)',
+        icon: <Icon name="browser" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => { void resizeViewport(768, 840); }
+      },
+      {
+        id: 'viewport-mobile',
+        label: '手机视口 (390×840)',
+        icon: <Icon name="browser" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => { void resizeViewport(390, 840); }
+      },
       {
         id: 'console',
         label: consoleOpen && !networkLog ? '隐藏页面控制台' : '页面控制台',
@@ -425,7 +498,7 @@ export function WebBrowserPanel() {
       onClick: () => { void useStore.getState().loadBrowserStatus(); }
     });
     return items;
-  }, [sessionId, consoleOpen, networkLog, launching, externalUrl, toggleLogs, openDesktopWindow]);
+  }, [sessionId, hasActivePage, mirror.agentControlled, consoleOpen, networkLog, launching, externalUrl, resizeViewport, toggleLogs, openDesktopWindow]);
 
   return (
     <div id="panel-browser" className={`panel browser-panel is-web${mirror.agentControlled ? ' is-agent-controlled' : ''}`}>
@@ -581,7 +654,10 @@ export function WebBrowserPanel() {
                             setNaturalSize({ width: naturalWidth, height: naturalHeight });
                           }
                         }}
+                        onPointerDown={handleStagePointerDown}
+                        onPointerUp={handleStagePointerUp}
                         onClick={handleStageClick}
+                        onDoubleClick={handleStageDoubleClick}
                         onContextMenu={handleStageContextMenu}
                         draggable={false}
                       />

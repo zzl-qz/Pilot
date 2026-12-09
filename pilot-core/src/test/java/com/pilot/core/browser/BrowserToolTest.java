@@ -516,6 +516,47 @@ class BrowserToolTest {
         }
     }
 
+    @Test
+    void supportsObserveSemanticTargetingObserveAfterAndReadOnlyExternalScroll() throws IOException {
+        String previous = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            BrowserTool tool = tool();
+            assertTrue(tool.readOnly(Map.of("action", "observe")));
+            assertFalse(tool.localInteraction(Map.of("action", "observe")));
+
+            backend.screenshot = true;
+            ToolResult observed =
+                tool.executeResult(Map.of("action", "observe", "annotate", true, "viewportOnly", true));
+            assertEquals(1, observed.images().size());
+            assertEquals("observe", backend.commands.getLast().get("op"));
+            assertEquals(true, backend.commands.getLast().get("annotate"));
+            assertEquals(true, backend.commands.getLast().get("viewportOnly"));
+            assertTrue(String.valueOf(backend.commands.getLast().get("path")).endsWith(".png"));
+
+            backend.screenshot = false;
+            assertEquals("ok", tool.execute(
+                Map.of("action", "click", "role", "button", "targetText", "提交", "exact", true, "observeAfter", true)));
+            Map<String, Object> clickCmd = backend.commands.getLast();
+            assertEquals("button", clickCmd.get("role"));
+            assertEquals("提交", clickCmd.get("targetText"));
+            assertEquals(true, clickCmd.get("exact"));
+            assertEquals(true, clickCmd.get("observeAfter"));
+            assertTrue(String.valueOf(clickCmd.get("observePath")).endsWith(".png"));
+
+            // 外网只读/视口动作（observe/scroll/hover）不再强求 expected_url
+            assertEquals("ok",
+                tool.execute(Map.of("action", "scroll", "direction", "down", "external", true, "purpose", "向下浏览页面")));
+            assertEquals("ok", tool.execute(Map.of("action", "observe", "external", true, "purpose", "查看页面元素")));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", previous);
+            }
+        }
+    }
+
     private static final class FakeBackend implements BrowserBackend {
         private Availability availability = Availability.ready();
         private final List<Map<String, Object>> commands = new ArrayList<>();

@@ -37,6 +37,10 @@ public final class BrowserCommand {
     private static final int MAX_BATCH_STEPS = 50;
     private static final Set<String> BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
         "press", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
+    private static final Set<String> EXTERNAL_NO_EXPECTED_URL = Set.of("navigate", "new_tab", "observe", "snapshot",
+        "screenshot", "inspect", "console", "network", "text", "links", "tabs", "wait", "scroll", "hover", "close");
+    private static final Set<String> OBSERVE_AFTER_ACTIONS = Set.of("navigate", "click", "dblclick", "right_click",
+        "fill", "type", "press", "select", "check", "uncheck", "scroll", "drag", "batch");
 
     private BrowserCommand() {
     }
@@ -53,10 +57,14 @@ public final class BrowserCommand {
                 return problem;
             }
         }
-        return dispatch(action, args, command, paths);
+        String result = dispatch(action, args, command, paths);
+        if (result == null && OBSERVE_AFTER_ACTIONS.contains(action)) {
+            copyFlag(args, command, "observeAfter");
+        }
+        return result;
     }
 
-    /** 外网动作先要 purpose；交互类还要用 expected_url 绑定审批时的页面。 */
+    /** 外网动作先要 purpose；高影响交互还要用 expected_url 绑定审批时的页面。 */
     private static String externalScope(String action, Map<String, Object> args, Map<String, Object> command) {
         if (!Boolean.TRUE.equals(args.get("external"))) {
             return null;
@@ -65,8 +73,7 @@ public final class BrowserCommand {
         if (purpose == null) {
             return "外网操作需要 purpose 说明目标、最终内容和影响";
         }
-        if (!"navigate".equals(action) && !"new_tab".equals(action)
-            && ToolSupport.stringArg(args, "expected_url") == null) {
+        if (!EXTERNAL_NO_EXPECTED_URL.contains(action) && ToolSupport.stringArg(args, "expected_url") == null) {
             return "外网交互需要 expected_url 绑定审批时的页面";
         }
         command.put("approvedExternal", true);
@@ -74,13 +81,18 @@ public final class BrowserCommand {
         return null;
     }
 
-    /** 必须先有 ref 或 selector 的动作；screenshot / inspect / scroll 只在显式指定目标时才要求。 */
+    /** 必须先有 ref、selector 或语义目标的动作；screenshot / inspect / scroll 只在显式指定目标时才要求。 */
     private static boolean needsTarget(String action, Map<String, Object> args) {
         return switch (action) {
             case "download", "fill", "type", "select", "check", "uncheck", "upload" -> true;
-            case "screenshot", "inspect", "scroll" -> args.get("ref") != null || args.get("selector") != null;
+            case "screenshot", "inspect", "scroll" -> hasTargetArg(args);
             default -> false;
         };
+    }
+
+    private static boolean hasTargetArg(Map<String, Object> args) {
+        return args.get("ref") != null || args.get("selector") != null || args.get("targetText") != null
+            || args.get("role") != null;
     }
 
     /** 按动作家族分派到各自的参数校验；返回非空表示参数错误。 */
@@ -107,10 +119,25 @@ public final class BrowserCommand {
                 if (args.get("aria") instanceof Boolean aria) {
                     command.put("aria", aria);
                 }
+                copyFlag(args, command, "viewportOnly");
+                yield null;
+            }
+            case "observe" -> {
+                if (args.get("aria") instanceof Boolean aria) {
+                    command.put("aria", aria);
+                }
+                if (args.get("viewportOnly") instanceof Boolean viewportOnly) {
+                    command.put("viewportOnly", viewportOnly);
+                }
+                if (args.get("annotate") instanceof Boolean annotate) {
+                    command.put("annotate", annotate);
+                }
+                copyFlag(args, command, "fullPage");
                 yield null;
             }
             case "screenshot" -> {
                 copyFlag(args, command, "fullPage");
+                copyFlag(args, command, "annotate");
                 yield null;
             }
             case "inspect" -> {
@@ -506,13 +533,23 @@ public final class BrowserCommand {
     private static String target(Map<String, Object> args, Map<String, Object> command) {
         String ref = ToolSupport.stringArg(args, "ref");
         String selector = ToolSupport.stringArg(args, "selector");
-        if (ref == null && selector == null) {
-            return "需要 ref（来自 snapshot）或 selector";
+        String targetText = ToolSupport.stringArg(args, "targetText");
+        String role = ToolSupport.stringArg(args, "role");
+        if (ref == null && selector == null && targetText == null && role == null) {
+            return "需要 ref（来自 snapshot）或 selector（也支持 targetText / role）";
         }
         if (ref != null) {
             command.put("ref", ref);
-        } else {
+        } else if (selector != null) {
             command.put("selector", selector);
+        } else {
+            if (role != null) {
+                command.put("role", role);
+            }
+            if (targetText != null) {
+                command.put("targetText", targetText);
+            }
+            copyFlag(args, command, "exact");
         }
         copy(args, command, "frame");
         return null;
@@ -520,13 +557,13 @@ public final class BrowserCommand {
 
     private static String targetOrCoords(Map<String, Object> args, Map<String, Object> command, String xKey,
         String yKey) {
-        if (args.get("ref") != null || args.get("selector") != null) {
+        if (hasTargetArg(args)) {
             return target(args, command);
         }
         if (args.get(xKey) != null || args.get(yKey) != null) {
             return coords(args, command, xKey, yKey, "操作");
         }
-        return "需要 ref（来自 snapshot）、selector 或坐标 (" + xKey + ", " + yKey + ")";
+        return "需要 ref（来自 snapshot）、selector 或坐标 (" + xKey + ", " + yKey + ")（也支持 targetText / role）";
     }
 
     private static String coords(Map<String, Object> args, Map<String, Object> command, String xKey, String yKey,
