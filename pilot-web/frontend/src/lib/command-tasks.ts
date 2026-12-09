@@ -42,6 +42,30 @@ export interface AnsiHighlightedPart {
   match: boolean;
 }
 
+export interface CommandFileLink {
+  path: string;
+  line: number;
+  column: number | null;
+  raw: string;
+}
+
+export interface CommandTextLinkPart {
+  text: string;
+  link: CommandFileLink | null;
+}
+
+export interface CommandLogRenderChunk {
+  link: CommandFileLink | null;
+  parts: AnsiHighlightedPart[];
+}
+
+export interface CommandPromptTask extends CommandTaskLike {
+  workdir?: string | null;
+  reason?: string | null;
+}
+
+export type CommandFailurePromptMode = 'fix' | 'quote';
+
 const ANSI_FG_COLORS: Record<number, string> = {
   30: 'ansi-gray',
   31: 'ansi-red',
@@ -436,4 +460,470 @@ export function mergeCommandLog(current: Partial<CommandLog> | null | undefined,
     result.text = result.text.slice(removed);
   }
   return result;
+}
+
+/* ---------- 终端源码路径/行号解析与诊断修复提示 ---------- */
+
+const ALLOWED_SOURCE_EXTENSIONS = new Set([
+  'ts', 'tsx', 'mts', 'cts',
+  'js', 'jsx', 'mjs', 'cjs',
+  'java', 'kt', 'kts', 'scala', 'groovy', 'gradle',
+  'py', 'pyi',
+  'go', 'rs',
+  'c', 'cc', 'cpp', 'cxx', 'h', 'hh', 'hpp', 'hxx', 'm', 'mm',
+  'cs', 'fs', 'vb',
+  'rb', 'php', 'swift', 'dart', 'lua', 'r', 'ex', 'exs', 'erl', 'clj', 'zig', 'nim', 'pl', 'pm',
+  'vue', 'svelte', 'astro',
+  'css', 'scss', 'sass', 'less',
+  'html', 'htm', 'xhtml', 'svg',
+  'json', 'jsonc', 'json5', 'yaml', 'yml', 'toml', 'xml', 'ini', 'conf', 'properties',
+  'sql', 'graphql', 'gql', 'proto', 'prisma',
+  'sh', 'bash', 'zsh', 'fish', 'ps1', 'bat', 'cmd',
+  'md', 'mdx', 'markdown'
+]);
+
+const MAX_LINE_NUMBER = 1_000_000;
+const MAX_COLUMN_NUMBER = 100_000;
+const FORBIDDEN_PREV_CHAR_RE = /[A-Za-z0-9_./\\:@%~-]/;
+const MAX_FAILURE_PROMPT_LINES = 60;
+const MAX_FAILURE_PROMPT_CHARS = 3200;
+
+interface ScannedFileLink {
+  start: number;
+  end: number;
+  link: CommandFileLink;
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function normalizeSlashes(rawPath: string): string {
+  const slash = rawPath.replace(/\\/g, '/');
+  const unc = slash.startsWith('//');
+  const body = slash.slice(unc ? 2 : 0).replace(/\/{2,}/g, '/');
+  return unc ? `//${body}` : body;
+}
+
+function isWindowsPath(slashPath: string): boolean {
+  return /^(?:[A-Za-z]:\/|\/\/)/.test(slashPath);
+}
+
+function isAbsoluteSlashPath(slashPath: string): boolean {
+  return slashPath.startsWith('/') || isWindowsPath(slashPath);
+}
+
+/** macOS 下 /var、/tmp、/etc 实际指向 /private/* 符号链接，剥离该前缀以统一工作区比对。 */
+function canonicalizeMacPrivate(slashPath: string): string {
+  return slashPath.replace(/^\/private(\/(?:var|tmp|etc)(?:\/|$))/, '$1');
+}
+
+function normalizeWorkspaceRoot(workspace: string | undefined): string {
+  const trimmed = String(workspace || '').trim();
+  if (!trimmed) return '';
+  const slash = normalizeSlashes(trimmed);
+  if (slash === '/' || /^[A-Za-z]:\/$/.test(slash)) return slash;
+  return slash.replace(/\/+$/, '');
+}
+
+function stripWorkspacePrefix(absPath: string, workspaceRoot: string): string | null {
+  if (!workspaceRoot) return null;
+  if (isWindowsPath(workspaceRoot)) {
+    const wsPrefix = workspaceRoot.endsWith('/') ? workspaceRoot : `${workspaceRoot}/`;
+    if (absPath.toLowerCase().startsWith(wsPrefix.toLowerCase())) {
+      return absPath.slice(wsPrefix.length);
+    }
+    return null;
+  }
+  const candAbs = canonicalizeMacPrivate(absPath);
+  const candWs = canonicalizeMacPrivate(workspaceRoot);
+  const wsPrefix = candWs === '/' ? '/' : `${candWs}/`;
+  if (candAbs.startsWith(wsPrefix)) {
+    return candAbs.slice(wsPrefix.length);
+  }
+  return null;
+}
+
+function hasAllowedSourceExtension(relPath: string): boolean {
+  const fileName = relPath.split('/').pop() || '';
+  const dotIndex = fileName.lastIndexOf('.');
+  if (dotIndex <= 0 || dotIndex === fileName.length - 1) return false;
+  const ext = fileName.slice(dotIndex + 1).toLowerCase();
+  return ALLOWED_SOURCE_EXTENSIONS.has(ext);
+}
+
+function decodeFileUriToPath(rawUri: string): string | null {
+  const stripped = rawUri.replace(/^file:\/\//i, '').replace(/^localhost(?=\/)/i, '');
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(stripped);
+  } catch {
+    return null;
+  }
+  // Windows file:///C:/... 在 URL 规范里带前导斜杠，还原为 C:/... 便于统一前缀比对
+  if (/^\/+[A-Za-z]:[\\/]/.test(decoded)) {
+    return decoded.replace(/^\/+/, '');
+  }
+  return decoded;
+}
+
+function normalizeCommandFilePath(rawPath: string, workspace?: string, workdir?: string): string | null {
+  const trimmed = String(rawPath || '').trim();
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) return null;
+
+  let candidate = trimmed;
+  if (/^file:\/\//i.test(candidate)) {
+    const decoded = decodeFileUriToPath(candidate);
+    if (!decoded) return null;
+    candidate = decoded;
+  } else if (/^[A-Za-z][A-Za-z0-9+.-]*:\/\//.test(candidate) || /^node:/i.test(candidate)) {
+    return null;
+  }
+
+  const slash = normalizeSlashes(candidate);
+  const rawSegments = slash.split('/');
+  if (rawSegments.some((seg) => seg === '..')) return null;
+
+  const wsRoot = normalizeWorkspaceRoot(workspace);
+  let relPath: string;
+  let fromAbsolute = false;
+
+  if (isAbsoluteSlashPath(slash)) {
+    fromAbsolute = true;
+    const stripped = stripWorkspacePrefix(slash, wsRoot);
+    if (!stripped) return null;
+    relPath = stripped;
+  } else {
+    relPath = slash;
+  }
+
+  const cleanSegments = relPath.split('/').filter((seg) => seg !== '' && seg !== '.');
+  if (!cleanSegments.length) return null;
+  if (cleanSegments.some((seg) => seg === '..' || seg.toLowerCase() === 'node_modules')) return null;
+
+  relPath = cleanSegments.join('/');
+
+  // 相对路径若运行在工作区子目录（workdir），补全工作区相对前缀以便 openPreview 直接命中文件
+  if (!fromAbsolute && wsRoot && workdir) {
+    const wdRoot = normalizeWorkspaceRoot(workdir);
+    if (wdRoot && isAbsoluteSlashPath(wdRoot)) {
+      const wdRel = stripWorkspacePrefix(wdRoot, wsRoot);
+      if (wdRel) {
+        const wdPrefix = `${wdRel}/`;
+        const alreadyPrefixed = isWindowsPath(wsRoot)
+          ? relPath.toLowerCase().startsWith(wdPrefix.toLowerCase())
+          : relPath.startsWith(wdPrefix);
+        if (!alreadyPrefixed) {
+          relPath = `${wdRel}/${relPath}`;
+        }
+      }
+    }
+  }
+
+  if (!hasAllowedSourceExtension(relPath)) return null;
+  return relPath;
+}
+
+function parsePositiveInt(raw: string | undefined, max: number): number | null {
+  if (!raw) return null;
+  const num = Number(raw);
+  if (!Number.isSafeInteger(num) || num < 1 || num > max) return null;
+  return num;
+}
+
+function workspaceWithSpacesPattern(workspace: string | undefined): string {
+  const wsRoot = normalizeWorkspaceRoot(workspace);
+  if (!wsRoot || !/\s/.test(wsRoot)) return '';
+
+  const variants = new Set<string>([wsRoot]);
+  if (!isWindowsPath(wsRoot)) {
+    const stripped = canonicalizeMacPrivate(wsRoot);
+    if (stripped !== wsRoot) variants.add(stripped);
+    else if (/^\/(?:var|tmp|etc)(?:\/|$)/.test(wsRoot)) variants.add(`/private${wsRoot}`);
+  }
+
+  const win = isWindowsPath(wsRoot);
+  const patterns: string[] = [];
+  for (const variant of variants) {
+    const escaped = variant.split('').map((ch) => {
+      if (ch === '/') return '[\\\\/]';
+      if (win && /[A-Za-z]/.test(ch)) return `[${ch.toLowerCase()}${ch.toUpperCase()}]`;
+      return escapeRegExp(ch);
+    }).join('');
+    patterns.push(escaped);
+  }
+  return patterns.join('|');
+}
+
+const LOCATOR_PATTERN = '(?::\\[(\\d+)(?:,\\s*(\\d+))?\\]|:(\\d+)(?::(\\d+))?(?![A-Za-z0-9_])|\\((\\d+)(?:,\\s*(\\d+))?\\))';
+const UNQUOTED_PATH_CHAR = '[^\\s"\'`<>()\\[\\]:,;=?|*]';
+const BASE_FILE_LINK_SOURCE = [
+  // 1) Python Traceback: File "/abs/path/app/main.py", line 42
+  '\\bFile\\s+(["\'])([^\'"\\r\\n]+)\\1,\\s*line\\s+(\\d+)(?![A-Za-z0-9_])',
+  // 2) 非文件 URL 或 node: 内置模块（整段吞掉，避免误匹配其尾部路径）
+  '(?:[hH][tT][tT][pP][sS]?|[wW][sS][sS]?|[fF][tT][pP]|data|webpack|vite):\\/\\/[^\\s"\'`<>()\\[\\]]+|node:[^\\s"\'`<>()\\[\\]]+',
+  // 3) file:// URI（Node --test / V8 ESM 堆栈，支持 Unix 与 Windows 盘符）
+  `([fF][iI][lL][eE]:\\/\\/(?:\\/+[A-Za-z]:)?${UNQUOTED_PATH_CHAR}+)${LOCATOR_PATTERN}`,
+  // 4) 标准路径（POSIX 绝对 / Windows 盘符 / 相对路径）+ 行列定位器
+  `((?:[A-Za-z]:[\\\\/])?${UNQUOTED_PATH_CHAR}+)${LOCATOR_PATTERN}`
+].join('|');
+
+function buildScannerRegex(workspace?: string): { regex: RegExp; hasWsSpaceBranch: boolean } {
+  const wsSpace = workspaceWithSpacesPattern(workspace);
+  if (!wsSpace) {
+    return { regex: new RegExp(BASE_FILE_LINK_SOURCE, 'g'), hasWsSpaceBranch: false };
+  }
+  const wsBranch = `((?:${wsSpace})[\\\\/]${UNQUOTED_PATH_CHAR}+)${LOCATOR_PATTERN}`;
+  const combined = [
+    '\\bFile\\s+(["\'])([^\'"\\r\\n]+)\\1,\\s*line\\s+(\\d+)(?![A-Za-z0-9_])',
+    '(?:[hH][tT][tT][pP][sS]?|[wW][sS][sS]?|[fF][tT][pP]|data|webpack|vite):\\/\\/[^\\s"\'`<>()\\[\\]]+|node:[^\\s"\'`<>()\\[\\]]+',
+    `([fF][iI][lL][eE]:\\/\\/(?:\\/+[A-Za-z]:)?${UNQUOTED_PATH_CHAR}+)${LOCATOR_PATTERN}`,
+    wsBranch,
+    `((?:[A-Za-z]:[\\\\/])?${UNQUOTED_PATH_CHAR}+)${LOCATOR_PATTERN}`
+  ].join('|');
+  return { regex: new RegExp(combined, 'g'), hasWsSpaceBranch: true };
+}
+
+function extractLocator(match: RegExpExecArray, baseIndex: number): { line: number | null; column: number | null } {
+  const lineRaw = match[baseIndex] || match[baseIndex + 2] || match[baseIndex + 4];
+  const colRaw = match[baseIndex + 1] || match[baseIndex + 3] || match[baseIndex + 5];
+  return {
+    line: parsePositiveInt(lineRaw, MAX_LINE_NUMBER),
+    column: parsePositiveInt(colRaw, MAX_COLUMN_NUMBER)
+  };
+}
+
+function scanFileLinks(text: string, workspace?: string, workdir?: string): ScannedFileLink[] {
+  if (!text) return [];
+  const { regex, hasWsSpaceBranch } = buildScannerRegex(workspace);
+  const results: ScannedFileLink[] = [];
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(text)) !== null) {
+    const start = match.index;
+    const raw = match[0];
+    const end = start + raw.length;
+    if (start > 0 && FORBIDDEN_PREV_CHAR_RE.test(text[start - 1])) {
+      continue;
+    }
+
+    let rawPath: string | undefined;
+    let line: number | null = null;
+    let column: number | null = null;
+
+    if (match[2] !== undefined) {
+      // Branch 1: Python Traceback
+      rawPath = match[2];
+      line = parsePositiveInt(match[3], MAX_LINE_NUMBER);
+    } else if (match[4] !== undefined) {
+      // Branch 3: file:// URI
+      rawPath = match[4];
+      ({ line, column } = extractLocator(match, 5));
+    } else if (hasWsSpaceBranch && match[11] !== undefined) {
+      // Branch 4a: 含空格的工作区绝对路径
+      rawPath = match[11];
+      ({ line, column } = extractLocator(match, 12));
+    } else {
+      const pathIdx = hasWsSpaceBranch ? 18 : 11;
+      if (match[pathIdx] !== undefined) {
+        rawPath = match[pathIdx];
+        ({ line, column } = extractLocator(match, pathIdx + 1));
+      } else {
+        // Branch 2: 非文件 URL 或 node: 内置模块，直接跳过整段
+        continue;
+      }
+    }
+
+    if (!rawPath || line == null) continue;
+    const normalizedPath = normalizeCommandFilePath(rawPath, workspace, workdir);
+    if (!normalizedPath) continue;
+
+    results.push({
+      start,
+      end,
+      link: { path: normalizedPath, line, column, raw }
+    });
+  }
+
+  return results;
+}
+
+/**
+ * 解析终端报错片段中的首个工作区源码路径与行号（跨平台支持 `/`、`\`、macOS `/private/var`、Windows 盘符与 `file://`）。
+ * 自动过滤 URL、`node:internal`、`node_modules`、外部绝对路径、`..` 穿越及非源码时间戳/版本号。
+ */
+export function parseCommandFileLink(
+  segmentText: string,
+  workspace?: string,
+  workdir?: string
+): CommandFileLink | null {
+  const input = String(segmentText || '');
+  if (!input) return null;
+  const matches = scanFileLinks(input, workspace, workdir);
+  return matches.length ? matches[0].link : null;
+}
+
+/** 将单段文本切分为普通文本与可点击源码定位片段，保证拼接后与原文完全一致。 */
+export function splitTextWithFileLinks(
+  text: string,
+  workspace?: string,
+  workdir?: string
+): CommandTextLinkPart[] {
+  const input = String(text || '');
+  if (!input) return [];
+  const matches = scanFileLinks(input, workspace, workdir);
+  if (!matches.length) return [{ text: input, link: null }];
+
+  const parts: CommandTextLinkPart[] = [];
+  let cursor = 0;
+  for (const hit of matches) {
+    if (hit.start > cursor) {
+      parts.push({ text: input.slice(cursor, hit.start), link: null });
+    }
+    parts.push({ text: input.slice(hit.start, hit.end), link: hit.link });
+    cursor = hit.end;
+  }
+  if (cursor < input.length) {
+    parts.push({ text: input.slice(cursor), link: null });
+  }
+  return parts;
+}
+
+/**
+ * 在已叠加 ANSI 颜色与搜索高亮的行片段上识别并包裹工作区源码链接：
+ * 按整行纯文本匹配，既兼容 `tsc --pretty` 将文件名与行号拆成多个 ANSI 颜色段，也保留内部 `<mark>` 高亮。
+ */
+export function sliceLineWithFileLinks(
+  parts: readonly AnsiHighlightedPart[],
+  workspace?: string,
+  workdir?: string
+): CommandLogRenderChunk[] {
+  if (!parts.length) return [];
+  const plain = parts.map((part) => part.text).join('');
+  const links = scanFileLinks(plain, workspace, workdir);
+  if (!links.length) return [{ link: null, parts: [...parts] }];
+
+  const chunks: CommandLogRenderChunk[] = [];
+  const pushPart = (link: CommandFileLink | null, part: AnsiHighlightedPart) => {
+    if (!part.text) return;
+    const prev = chunks[chunks.length - 1];
+    if (prev && prev.link === link) {
+      prev.parts.push(part);
+    } else {
+      chunks.push({ link, parts: [part] });
+    }
+  };
+
+  let globalOffset = 0;
+  let linkIndex = 0;
+
+  for (const part of parts) {
+    const partLen = part.text.length;
+    let localPos = 0;
+    while (localPos < partLen) {
+      while (linkIndex < links.length && links[linkIndex].end <= globalOffset + localPos) {
+        linkIndex += 1;
+      }
+      const currentPos = globalOffset + localPos;
+      if (linkIndex >= links.length || links[linkIndex].start >= globalOffset + partLen) {
+        pushPart(null, { text: part.text.slice(localPos), classes: part.classes, match: part.match });
+        break;
+      }
+      const hit = links[linkIndex];
+      if (currentPos < hit.start) {
+        const end = Math.min(partLen, hit.start - globalOffset);
+        pushPart(null, { text: part.text.slice(localPos, end), classes: part.classes, match: part.match });
+        localPos = end;
+      } else {
+        const end = Math.min(partLen, hit.end - globalOffset);
+        pushPart(hit.link, { text: part.text.slice(localPos, end), classes: part.classes, match: part.match });
+        localPos = end;
+      }
+    }
+    globalOffset += partLen;
+  }
+
+  return chunks;
+}
+
+function extractFailureLogTail(rawLog: string | null | undefined) {
+  const clean = stripAnsi(rawLog).replace(/\r\n/g, '\n').replace(/\n+$/, '');
+  if (!clean.trim()) {
+    return { excerpt: '', omittedLines: 0, omittedChars: false };
+  }
+  const allLines = clean.split('\n');
+  let omittedLines = 0;
+  let selected = allLines;
+  if (allLines.length > MAX_FAILURE_PROMPT_LINES) {
+    omittedLines = allLines.length - MAX_FAILURE_PROMPT_LINES;
+    selected = allLines.slice(-MAX_FAILURE_PROMPT_LINES);
+  }
+  let excerpt = selected.join('\n');
+  let omittedChars = false;
+  if (excerpt.length > MAX_FAILURE_PROMPT_CHARS) {
+    omittedChars = true;
+    let start = excerpt.length - MAX_FAILURE_PROMPT_CHARS;
+    if (start > 0 && start < excerpt.length) {
+      const code = excerpt.charCodeAt(start);
+      if (code >= 0xdc00 && code <= 0xdfff) start += 1;
+    }
+    excerpt = excerpt.slice(start);
+  }
+  return { excerpt, omittedLines, omittedChars };
+}
+
+/**
+ * 构造失败命令的诊断修复 / 报错引用提示词：
+ * 抽取命令文本、退出码、工作目录与去除 ANSI 后的尾部关键报错（最多 60 行 / 3200 字符）。
+ */
+export function buildCommandFailurePrompt(
+  task: CommandPromptTask | null | undefined,
+  plainLog: string | null | undefined,
+  mode: CommandFailurePromptMode = 'fix'
+): string {
+  const command = String(task?.command || task?.taskId || task?.id || '').trim() || '未知命令';
+  const statusText = commandStatusLabel(task);
+  const exitText = task?.exitCode != null ? `退出码 ${task.exitCode}` : '';
+  const statusSummary = exitText ? `${statusText}（${exitText}）` : statusText;
+  const workdir = String(task?.workdir || '').trim();
+  const reason = String(task?.reason || '').trim();
+
+  const { excerpt, omittedLines, omittedChars } = extractFailureLogTail(plainLog);
+  const omissionNote = omittedLines > 0 && omittedChars
+    ? `已省略前部 ${omittedLines} 行及超长前缀，保留尾部关键报错`
+    : omittedLines > 0
+      ? `已省略前部 ${omittedLines} 行，保留尾部 ${MAX_FAILURE_PROMPT_LINES} 行`
+      : omittedChars
+        ? `已省略前部输出，保留尾部 ${MAX_FAILURE_PROMPT_CHARS} 字符`
+        : '';
+
+  const fence = excerpt.includes('```') ? '~~~~' : '```';
+  const logSection = excerpt
+    ? `${omissionNote ? `尾部关键报错（${omissionNote}）：` : '关键报错输出：'}\n${fence}text\n${excerpt}\n${fence}`
+    : '（该命令未产生终端日志输出）';
+
+  if (mode === 'quote') {
+    const headerLines = [
+      `> 命令报错引用：\`${command}\``,
+      `> 状态：${statusSummary}`
+    ];
+    if (workdir) headerLines.push(`> 工作目录：\`${workdir}\``);
+    if (reason) headerLines.push(`> 失败原因：${reason}`);
+    return `${headerLines.join('\n')}\n\n${logSection}`;
+  }
+
+  const metaLines = [
+    `- 命令：\`${command}\``,
+    `- 状态：${statusSummary}`
+  ];
+  if (workdir) metaLines.push(`- 工作目录：\`${workdir}\``);
+  if (reason) metaLines.push(`- 失败原因：${reason}`);
+
+  return [
+    `以下命令执行失败，请定位报错根因、修复相关代码，并重新运行 \`${command}\` 验证通过：`,
+    '',
+    ...metaLines,
+    '',
+    logSection
+  ].join('\n');
 }

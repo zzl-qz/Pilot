@@ -1,9 +1,10 @@
 import type { CSSProperties } from 'react';
 import type { CommandTask } from '../../types/store.js';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
 import { useStore } from '../../store.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import {
+  buildCommandFailurePrompt,
   commandStatusLabel,
   commandTaskTone,
   countCommandTasks,
@@ -11,9 +12,12 @@ import {
   formatCommandDuration,
   isCommandActive,
   parseAnsiSegments,
+  sliceLineWithFileLinks,
   sliceLineWithMatches,
   splitAnsiLines,
   stripAnsi,
+  type AnsiHighlightedPart,
+  type CommandFileLink,
   type CommandTaskFilter,
   type CommandTaskTone
 } from '../../lib/command-tasks.js';
@@ -28,6 +32,89 @@ import './commands.css';
 
 const NO_TASKS: never[] = [];
 
+function insertTextIntoComposer(text: string, trailingBlankLine = false): boolean {
+  const composer = useStore.getState().composerApi;
+  if (!composer) return false;
+  const current = composer.getText() || '';
+  const suffix = trailingBlankLine ? '\n\n' : '';
+  if (current.trim()) {
+    const separator = current.endsWith('\n') ? '\n' : '\n\n';
+    composer.appendText(`${separator}${text}${suffix}`);
+  } else {
+    composer.setText(`${text}${suffix}`);
+  }
+  composer.focus();
+  return true;
+}
+
+/** 将失败命令报错一键交由 Pilot 诊断修复：空闲直接发送，运行中安全填入输入框并提示。 */
+export async function fixCommandWithPilot(
+  task: CommandTask | null | undefined,
+  plainLog: string
+): Promise<'submitted' | 'drafted' | 'unavailable'> {
+  if (!task) return 'unavailable';
+  const prompt = buildCommandFailurePrompt(task, plainLog, 'fix');
+  const state = useStore.getState();
+
+  if (state.running) {
+    if (insertTextIntoComposer(prompt)) {
+      state.showNotice('当前对话正在运行，已将诊断修复指令填入输入框，可直接发送加入队列');
+      return 'drafted';
+    }
+    state.showNotice('当前对话正在运行且输入框暂不可用，请稍后重试');
+    return 'unavailable';
+  }
+
+  const accepted = await state.submitInput(
+    prompt,
+    undefined,
+    undefined,
+    state.ui.executionMode === 'plan' ? { mode: 'act' } : undefined
+  );
+  if (accepted) {
+    useStore.getState().showNotice('已交由 Pilot 诊断修复并重跑验证');
+    return 'submitted';
+  }
+  // 发送未受理（如未配置模型或工作区占用）时，若输入框为空则回填提示词避免丢失报错上下文
+  const latest = useStore.getState();
+  if (latest.composerApi && !latest.composerApi.getText().trim()) {
+    latest.composerApi.setText(prompt);
+    latest.composerApi.focus();
+    return 'drafted';
+  }
+  return 'unavailable';
+}
+
+/** 将失败命令与尾部报错作为干净引用段填入输入框并聚焦，方便用户补充背景后发送。 */
+export function quoteCommandFailureToComposer(
+  task: CommandTask | null | undefined,
+  plainLog: string
+): boolean {
+  if (!task) return false;
+  const prompt = buildCommandFailurePrompt(task, plainLog, 'quote');
+  const state = useStore.getState();
+  if (!insertTextIntoComposer(prompt, true)) {
+    state.showNotice('当前无法引用到输入框');
+    return false;
+  }
+  state.showNotice('已将命令报错引用到输入框，可补充说明后发送');
+  return true;
+}
+
+function renderHighlightedParts(parts: readonly AnsiHighlightedPart[]) {
+  return parts.map((part, idx) => {
+    const cls = part.classes.join(' ');
+    if (part.match) {
+      return (
+        <mark key={idx} className={cls ? `command-log-hit ${cls}` : 'command-log-hit'}>
+          {part.text}
+        </mark>
+      );
+    }
+    return cls ? <span key={idx} className={cls}>{part.text}</span> : part.text;
+  });
+}
+
 export function CommandsPanel() {
   const tasks = useStore((state) => state.commandTasks || NO_TASKS);
   const detail = useStore((state) => state.commandDetail);
@@ -35,6 +122,7 @@ export function CommandsPanel() {
   const tasksError = useStore((state) => state.commandTasksError);
   const logError = useStore((state) => state.commandLogError);
   const sessionId = useStore((state) => state.sessionId);
+  const workspace = useStore((state) => state.workspace);
 
   const [filter, setFilter] = useState<CommandTaskFilter>('all');
   const [follow, setFollow] = useState(true);
@@ -43,6 +131,7 @@ export function CommandsPanel() {
   const [searchQuery, setSearchQuery] = useState('');
   const [matchOnly, setMatchOnly] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [submittingFix, setSubmittingFix] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const logRef = useRef<HTMLPreElement>(null);
@@ -113,15 +202,27 @@ export function CommandsPanel() {
     }
   }, [log, follow, wrapLines]);
 
+  const detailTone = visibleDetail ? commandTaskTone(visibleDetail) : 'cancelled';
+  const detailRunning = visibleDetail ? isCommandActive(visibleDetail) : false;
+  const detailCommand = visibleDetail ? (visibleDetail.command || visibleDetail.taskId || visibleDetail.id || '') : '';
+  const detailWorkdir = visibleDetail?.workdir || '';
+  const canDiagnoseFailure = Boolean(visibleDetail && detailTone === 'danger' && !detailRunning);
+  const effectiveWorkspace = workspace || detailWorkdir;
+  const effectiveWorkdir = workspace ? detailWorkdir : undefined;
+
   const rawLogText = log?.text || '';
   const plainLogText = useMemo(() => stripAnsi(rawLogText), [rawLogText]);
   const parsedLines = useMemo(() => splitAnsiLines(parseAnsiSegments(rawLogText)), [rawLogText]);
   const renderedLines = useMemo(() => (
-    parsedLines.map((segments, index) => ({
-      lineNumber: index + 1,
-      ...sliceLineWithMatches(segments, searchQuery)
-    }))
-  ), [parsedLines, searchQuery]);
+    parsedLines.map((segments, index) => {
+      const matched = sliceLineWithMatches(segments, searchQuery);
+      return {
+        lineNumber: index + 1,
+        matchCount: matched.matchCount,
+        chunks: sliceLineWithFileLinks(matched.parts, effectiveWorkspace, effectiveWorkdir)
+      };
+    })
+  ), [parsedLines, searchQuery, effectiveWorkspace, effectiveWorkdir]);
 
   const totalMatches = useMemo(
     () => renderedLines.reduce((sum, line) => sum + line.matchCount, 0),
@@ -168,15 +269,31 @@ export function CommandsPanel() {
     }
   };
 
+  const openFileLink = (link: CommandFileLink) => {
+    void useStore.getState().openPreview(link.path, link.line);
+  };
+
+  const handleFixWithPilot = async () => {
+    if (!visibleDetail || submittingFix) return;
+    setSubmittingFix(true);
+    try {
+      await fixCommandWithPilot(visibleDetail, plainLogText);
+    } finally {
+      setSubmittingFix(false);
+    }
+  };
+
+  const handleQuoteFailure = () => {
+    if (!visibleDetail) return;
+    quoteCommandFailureToComposer(visibleDetail, plainLogText);
+  };
+
   const filterOptions: Array<{ id: CommandTaskFilter; label: string; count: number }> = [
     { id: 'all', label: '全部', count: counts.all },
     { id: 'running', label: '运行中', count: counts.running },
     { id: 'error', label: '异常', count: counts.error }
   ];
 
-  const detailTone = visibleDetail ? commandTaskTone(visibleDetail) : 'cancelled';
-  const detailRunning = visibleDetail ? isCommandActive(visibleDetail) : false;
-  const detailCommand = visibleDetail ? (visibleDetail.command || visibleDetail.taskId || visibleDetail.id || '') : '';
   const gutterWidthCh = Math.max(2, String(parsedLines.length || 1).length);
 
   return (
@@ -312,6 +429,29 @@ export function CommandsPanel() {
               <span id="command-title" className="command-title">{detailCommand}</span>
             </div>
             <div className="command-terminal-actions">
+              {canDiagnoseFailure && (
+                <span className="command-pair-actions">
+                  <ActionButton
+                    id="command-fix-with-pilot"
+                    size="xs"
+                    variant="primary"
+                    className="command-pair-btn"
+                    label={submittingFix ? '发送中…' : '诊断修复'}
+                    title="交由 Pilot 定位报错根因、修复代码并重跑验证"
+                    disabled={submittingFix}
+                    onClick={() => void handleFixWithPilot()}
+                  />
+                  <ActionButton
+                    id="command-quote-error"
+                    size="xs"
+                    variant="secondary"
+                    className="command-pair-btn"
+                    label="引用报错"
+                    title="将失败命令与关键报错引用到输入框，补充说明后再发送"
+                    onClick={handleQuoteFailure}
+                  />
+                </span>
+              )}
               {detailRunning && (
                 <ActionButton
                   size="xs"
@@ -486,17 +626,37 @@ export function CommandsPanel() {
                     <span key={line.lineNumber} className={`command-log-line${line.matchCount > 0 ? ' is-match-line' : ''}`}>
                       <span className="command-log-ln" aria-hidden="true">{line.lineNumber}</span>
                       <span className="command-log-text">
-                        {line.parts.length
-                          ? line.parts.map((part, idx) => {
-                            const cls = part.classes.join(' ');
-                            if (part.match) {
+                        {line.chunks.length
+                          ? line.chunks.map((chunk, chunkIdx) => {
+                            if (chunk.link) {
+                              const targetLink = chunk.link;
+                              const locationLabel = `${targetLink.path}:${targetLink.line}`;
                               return (
-                                <mark key={idx} className={cls ? `command-log-hit ${cls}` : 'command-log-hit'}>
-                                  {part.text}
-                                </mark>
+                                <a
+                                  key={chunkIdx}
+                                  href="#open-file"
+                                  role="button"
+                                  className="command-log-file-link"
+                                  title={`点击在文件面板定位 ${locationLabel}`}
+                                  aria-label={`在文件面板定位 ${locationLabel}`}
+                                  data-file-path={targetLink.path}
+                                  data-file-line={targetLink.line}
+                                  onClick={(event) => {
+                                    event.preventDefault();
+                                    openFileLink(targetLink);
+                                  }}
+                                  onKeyDown={(event) => {
+                                    if (event.key === 'Enter' || event.key === ' ') {
+                                      event.preventDefault();
+                                      openFileLink(targetLink);
+                                    }
+                                  }}
+                                >
+                                  {renderHighlightedParts(chunk.parts)}
+                                </a>
                               );
                             }
-                            return cls ? <span key={idx} className={cls}>{part.text}</span> : part.text;
+                            return <Fragment key={chunkIdx}>{renderHighlightedParts(chunk.parts)}</Fragment>;
                           })
                           : ' '}
                       </span>
