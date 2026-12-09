@@ -190,7 +190,7 @@ export function WorkspaceOverviewPanel() {
       {actionError && <p className="overview-error" role="alert">协调失败：{actionError}</p>}
       {!error && alerts.length > 0 && (
         <section className="overview-alerts" role="alert" data-testid="overview-alerts">
-          <h4>看门狗协作告警（{alerts.length}）</h4>
+          <h4>协作异常告警（{alerts.length}）</h4>
           <ul>
             {alerts.map((alert, idx) => (
               <li key={`${alert.kind}-${alert.sessionIds.join('-')}-${idx}`}
@@ -231,13 +231,13 @@ export function WorkspaceOverviewPanel() {
       {!error && worktrees.length > 0 && (
         <section className="overview-coord-block" data-testid="overview-worktrees">
           <div className="overview-head">
-            <h4>并行 Worktree 分支（{worktrees.length}）</h4>
+            <h4>并行工作树分支（{worktrees.length}）</h4>
             {orphanWorktrees.length > 0 && (
               <ActionButton
                 size="xs"
                 variant="secondary"
                 disabled={busy}
-                label={`清理 ${orphanWorktrees.length} 个孤儿`}
+                label={`清理 ${orphanWorktrees.length} 个残留工作树`}
                 onClick={() => void run(() => api.worktreePrune(true))}
               />
             )}
@@ -248,7 +248,7 @@ export function WorkspaceOverviewPanel() {
                 <div className="overview-coord-copy">
                   <code title={wt.path}>{wt.worktreeBranch || wt.id}</code>
                   <span>
-                    {wt.orphan ? '孤儿检出' : (wt.sessionTitle || wt.sessionId)}
+                    {wt.orphan ? '残留工作树' : (wt.sessionTitle || wt.sessionId)}
                     {wt.changedFiles.length > 0 ? ` · ${wt.changedFiles.length} 个改动文件` : ' · 暂无改动'}
                   </span>
                 </div>
@@ -282,8 +282,8 @@ export function WorkspaceOverviewPanel() {
                   )}
                   {session.online && <StatusPill size="sm" tone="ok" dot>在线</StatusPill>}
                   {detail?.worktree && (
-                    <StatusPill size="sm" mono tone="neutral" title={detail.worktreeBranch || '独立 worktree'}>
-                      {detail.worktreeBranch || 'worktree'}
+                    <StatusPill size="sm" mono tone="neutral" title={detail.worktreeBranch || '独立工作树'}>
+                      {detail.worktreeBranch || '独立工作树'}
                     </StatusPill>
                   )}
                   {detail?.running && detail.runMode && (
@@ -301,6 +301,7 @@ export function WorkspaceOverviewPanel() {
                 <ActionButton
                   size="xs"
                   variant="ghost"
+                  aria-expanded={expanded === session.sessionId}
                   label={expanded === session.sessionId ? '收起' : '查看'}
                   onClick={() => setExpanded(expanded === session.sessionId ? '' : session.sessionId)}
                 />
@@ -399,7 +400,7 @@ export function WorkspaceOverviewPanel() {
         <section className="overview-coord-sections">
           {claims.length > 0 && (
             <div className="overview-coord-block">
-              <h4>占用者</h4>
+              <h4>文件与目录占用（{claims.length}）</h4>
               <ul className="overview-coord-list">
                 {claims.map((claim) => (
                   <li key={claim.id}>

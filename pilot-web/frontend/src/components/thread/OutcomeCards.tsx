@@ -10,7 +10,7 @@ import { extractFileMeta } from '../../lib/tool-meta.js';
 import { planProgressLabel } from '../../lib/events.js';
 import { humanizeError } from '../../lib/errors.js';
 import { writeClipboard } from '../../lib/clipboard.js';
-import { latestThreadChecks, stripView } from '../../lib/verification/strip.js';
+import { latestThreadChecks, partitionChecks, stripView } from '../../lib/verification/strip.js';
 import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../../lib/assistant-blocks.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ActionButton, StatusPill } from '../ui/index.js';
@@ -333,14 +333,19 @@ function useChecksSummaryVisible(): boolean {
   return useSyncExternalStore(subscribeChecksSummary, readChecksSummary, readChecksSummary);
 }
 
-export function ChecksSummaryCard({ checks }: { checks: readonly ParsedCheckEntry[] }) {
-  const [open, setOpen] = useState(false);
+export function ChecksSummaryCard({ checks, defaultOpen = false }: {
+  checks: readonly ParsedCheckEntry[];
+  defaultOpen?: boolean;
+}) {
+  const [open, setOpen] = useState(defaultOpen);
+  const [auxOpen, setAuxOpen] = useState(false);
   const visible = useChecksSummaryVisible();
   if (!visible || !checks.length) return null;
-  const failedCount = checks.filter((item) => item.status === 'failed').length;
+  const { primary, auxiliary } = partitionChecks(checks);
+  const failedCount = primary.filter((item) => item.status === 'failed').length;
   const title = failedCount > 0
-    ? `检查记录 · ${failedCount}/${checks.length} 项未通过`
-    : `检查记录 · ${checks.length} 项通过`;
+    ? `检查记录 · ${failedCount}/${primary.length} 项未通过`
+    : `检查记录 · ${primary.length} 项通过`;
   return (
     <details
       className={`checks-summary-card${failedCount > 0 ? ' is-warn' : ''}`}
@@ -349,20 +354,55 @@ export function ChecksSummaryCard({ checks }: { checks: readonly ParsedCheckEntr
     >
       <summary className="checks-summary-head">
         <span className="checks-summary-title">{title}</span>
-        <span className="checks-summary-meta tabular-nums">{checks.length} 项</span>
+        <span className="checks-summary-meta tabular-nums">{primary.length} 项</span>
         <span className="process-chevron" aria-hidden="true"><ProcessChevron /></span>
       </summary>
       {open && (
-        <ul className="checks-summary-list">
-          {checks.map((item, index) => (
-            <li key={`${index}-${item.raw}`} className={`checks-summary-row is-${item.status}`}>
-              <code className="checks-summary-cmd" title={item.command}>{item.command}</code>
-              <StatusPill tone={item.status === 'failed' ? 'danger' : 'ok'} size="sm" className="checks-summary-exit">
-                {item.exitCode != null ? `exit ${item.exitCode}` : (item.status === 'failed' ? '失败' : '通过')}
-              </StatusPill>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="checks-summary-list">
+            {primary.map((item, index) => (
+              <li key={`${index}-${item.raw}`} className={`checks-summary-row is-${item.status}`}>
+                <code className="checks-summary-cmd" title={item.command}>{item.command}</code>
+                <StatusPill tone={item.status === 'failed' ? 'danger' : 'ok'} size="sm" className="checks-summary-exit">
+                  {item.exitCode != null ? `exit ${item.exitCode}` : (item.status === 'failed' ? '失败' : '通过')}
+                </StatusPill>
+              </li>
+            ))}
+          </ul>
+          {auxiliary.length > 0 && (
+            <details
+              className="checks-summary-aux"
+              style={{ borderTop: '1px solid var(--border-subtle)' }}
+              open={auxOpen}
+              onToggle={(event) => {
+                event.stopPropagation();
+                setAuxOpen(event.currentTarget.open);
+              }}
+            >
+              <summary className="checks-summary-head">
+                <span style={{ flex: '1 1 auto', minWidth: 0, color: 'var(--ink-tertiary)', fontSize: 'var(--text-xs)' }}>
+                  {`另含 ${auxiliary.length} 条辅助命令`}
+                </span>
+                <span className="checks-summary-meta tabular-nums">{auxiliary.length} 项</span>
+                <span className={`process-chevron plan-reply-chevron${auxOpen ? ' is-open' : ''}`} aria-hidden="true">
+                  <ProcessChevron />
+                </span>
+              </summary>
+              {auxOpen && (
+                <ul className="checks-summary-list">
+                  {auxiliary.map((item, index) => (
+                    <li key={`${index}-${item.raw}`} className={`checks-summary-row is-${item.status}`}>
+                      <code className="checks-summary-cmd" title={item.command}>{item.command}</code>
+                      <StatusPill tone="neutral" size="sm" className="checks-summary-exit">
+                        {item.exitCode != null ? `exit ${item.exitCode}` : '通过'}
+                      </StatusPill>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </details>
+          )}
+        </>
       )}
     </details>
   );
@@ -400,12 +440,13 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
   const resolvedChecks = rawChecks.length > 0
     ? rawChecks.map(parseCheckEntry)
     : (legacyCheckSplit?.checks || []);
+  const { primary: primaryChecks } = partitionChecks(resolvedChecks);
   const cleanDetail = legacyCheckSplit ? (legacyCheckSplit.bodyText || null) : (row.detail || null);
   const planText = planProgressLabel(row.planDone, row.planTotal).replace(/^\s*·\s*/, '');
   const facts: string[] = [];
   if (planText) facts.push(planText);
   if (files.length > 0) facts.push(`已改动 ${files.length} 个文件`);
-  if (resolvedChecks.length > 0) facts.push(`已执行 ${resolvedChecks.length} 项检查`);
+  if (primaryChecks.length > 0) facts.push(`已执行 ${primaryChecks.length} 项检查`);
   const steps = blockedSteps.length ? blockedSteps : openSteps;
   const stepsHeading = blockedSteps.length ? '阻塞项' : '待完成步骤';
 

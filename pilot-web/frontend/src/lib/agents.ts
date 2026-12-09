@@ -1,7 +1,8 @@
 import type { AgentSummary, ManifestFacts } from '../types/runtime.js';
+import { parseToolDisplay, toolLabel } from './tool-meta.js';
 /**
  * 多智能体的纯逻辑：谁发起了这条工具调用、一组子智能体怎么概括、耗时怎么显示。
- * 画界面在 app.js，这里只放不碰 DOM 的部分，方便单测。
+ * 界面渲染留在组件层，这里只放不碰 DOM 的部分，方便单测。
  */
 
 /** `agent_ab12cd34` → `ab12cd`：界面上只需要能区分，不必看完整 ID。 */
@@ -99,9 +100,20 @@ export function manifestFacts({ changed = [], checks = [], openSteps = [], hasMa
   return facts;
 }
 
+const ROLE_PREAMBLE_RE = /^\s*(?:【角色设定】|\[角色设定\])[\s\S]*?(?:【任务目标】|\[任务目标\]|【任务】|【当前任务】)\s*\n?/;
+const GENERIC_HEADING_RE = /^(?:#{1,6}\s*|\d+\s*[.)、]\s*)(?:审查结论|结论|总结|摘要|概述|结果|核心结论|发现|要点|分析|回答|输出|Summary|Conclusion|Overview|Result)\s*[:：]?\s*$/i;
+
+/** 去掉子代理系统自动拼接的【角色设定】前缀，只保留给用户看的真实任务目标。 */
+export function cleanAgentTask(raw: unknown): string {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  const stripped = text.replace(ROLE_PREAMBLE_RE, '').trim();
+  return stripped || text;
+}
+
 /** 给子智能体起个像样的名字：取任务描述的第一个分句，太长就截断（路径里的点不当句号）。 */
 export function agentTitle(task: unknown) {
-  const text = String(task || '').replace(/\s+/g, ' ').trim();
+  const text = cleanAgentTask(task).replace(/\s+/g, ' ').trim();
   if (!text) return '子智能体';
   const body = text.replace(/^请(只读|务必|帮我)?/, '').trim() || text;
   const head = body.split(/[：:。！!？?，,；;]/)[0].trim() || body;
@@ -115,4 +127,150 @@ export function agentLine({ status, latest = '', conclusion = '' }: Pick<AgentSu
   const first = String(conclusion || '').split('\n').map((line) => line.trim()).find(Boolean) || '';
   const text = first.length > 80 ? `${first.slice(0, 78)}…` : first;
   return text || (status === 'failed' ? '失败，没有返回原因' : '完成，没有返回文字结论');
+}
+
+export interface AgentToolBrief {
+  name: string;
+  args?: string;
+  status?: string;
+  body?: string;
+}
+
+export interface AgentActivitySource {
+  status?: string;
+  task?: string;
+  latest?: string;
+  conclusion?: string;
+  result?: string;
+  stopReason?: string;
+  tools?: readonly AgentToolBrief[];
+}
+
+export interface AgentTimingSource {
+  status?: string;
+  startedAt?: number | null;
+  finishedAt?: number | null;
+}
+
+export interface AgentBadgeSource {
+  role?: string;
+  isolation?: string;
+  worktreeBranch?: string;
+  background?: boolean;
+}
+
+const STOP_REASON_LABELS: Record<string, string> = {
+  MAX_STEPS: '达到步数上限，已阶段交付',
+  BUDGET_LIMITED: '达到预算上限，已阶段交付',
+  TIMEOUT: '执行超时',
+  CANCELLED: '已中止'
+};
+
+function compactFirstLine(raw: unknown, maxLen = 88): string {
+  const lines = String(raw || '')
+    .split('\n')
+    .map((line) => line.replace(/\s+/g, ' ').trim())
+    .filter(Boolean);
+  let chosen = lines.find((line) => !/^[-*_]{3,}$/.test(line) && !GENERIC_HEADING_RE.test(line)) || lines[0] || '';
+  chosen = chosen.replace(/^#{1,6}\s+/, '').replace(/^[-*•]\s+/, '').trim();
+  if (!chosen) return '';
+  return chosen.length > maxLen ? `${chosen.slice(0, maxLen - 1)}…` : chosen;
+}
+
+/** 将单条工具调用压成紧凑动作摘要（兼容 JSON 与 key=value 两种参数格式）。 */
+export function agentToolSummary(tool: AgentToolBrief | null | undefined, maxTargetLen = 52): string {
+  if (!tool) return '';
+  const name = String(tool.name || '').trim();
+  const label = toolLabel(name);
+  const rawArgs = String(tool.args || '').trim();
+  let target = '';
+  if (rawArgs.startsWith('{') && rawArgs.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(rawArgs) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const record = parsed as Record<string, unknown>;
+        for (const key of ['command', 'path', 'source', 'file', 'pattern', 'query', 'url', 'task']) {
+          if (record[key] != null && String(record[key]).trim()) {
+            target = String(record[key]).trim();
+            break;
+          }
+        }
+      }
+    } catch {
+      target = '';
+    }
+  }
+  if (!target) {
+    target = parseToolDisplay({ name, args: rawArgs, body: tool.body, status: tool.status }).primary;
+  }
+  const cleanTarget = target.replace(/\s+/g, ' ').trim();
+  const shortTarget = cleanTarget.length > maxTargetLen ? `${cleanTarget.slice(0, maxTargetLen - 1)}…` : cleanTarget;
+  return shortTarget ? `${label} ${shortTarget}` : label;
+}
+
+/** 并发控制条的实时动作/结论摘要：运行中优先展示最新工具动作或 latest，结束后展示结果首行/结论/停机原因。 */
+export function agentActivityLine(agent: AgentActivitySource | null | undefined): string {
+  if (!agent) return '';
+  const status = String(agent.status || '');
+  const tools = Array.isArray(agent.tools) ? agent.tools : [];
+
+  if (status === 'running') {
+    for (let i = tools.length - 1; i >= 0; i -= 1) {
+      const tool = tools[i];
+      if (!tool || (tool.status !== 'run' && tool.status !== 'wait')) continue;
+      const prefix = tool.status === 'wait' ? '等待批准' : '正在';
+      return compactFirstLine(`${prefix} ${agentToolSummary(tool)}`, 96);
+    }
+    const latest = compactFirstLine(agent.latest, 88);
+    if (latest) return latest.startsWith('正在') || latest.startsWith('等待批准') ? latest : compactFirstLine(`正在 ${latest}`, 96);
+    const task = compactFirstLine(cleanAgentTask(agent.task), 88);
+    if (task) return task;
+    return '正在思考…';
+  }
+
+  const splitText = compactFirstLine(splitSubagentResult(agent.result).text, 88);
+  if (splitText) return splitText;
+  const conclusion = compactFirstLine(agent.conclusion, 88);
+  if (conclusion) return conclusion;
+  const rawReason = String(agent.stopReason || '').trim();
+  if (rawReason) {
+    return STOP_REASON_LABELS[rawReason.toUpperCase()] || compactFirstLine(rawReason, 88);
+  }
+  const task = compactFirstLine(cleanAgentTask(agent.task), 88);
+  if (status === 'stopped' || status === 'interrupted') return task ? compactFirstLine(`已中止 · ${task}`, 88) : '运行结束时仍未完成';
+  if (status === 'failed') return '执行失败，未返回原因';
+  return task || '已完成';
+}
+
+/** 计算子代理耗时（ms）：优先 finishedAt - startedAt，运行中取 Math.max(0, now - startedAt)，无效返回 null。 */
+export function agentElapsedMs(agent: AgentTimingSource | null | undefined, now = Date.now()): number | null {
+  if (!agent) return null;
+  const started = agent.startedAt;
+  if (typeof started !== 'number' || !Number.isFinite(started) || started <= 0) return null;
+  const finished = agent.finishedAt;
+  if (typeof finished === 'number' && Number.isFinite(finished) && finished >= started) {
+    return finished - started;
+  }
+  if (agent.status === 'running') {
+    if (typeof now !== 'number' || !Number.isFinite(now)) return null;
+    return Math.max(0, now - started);
+  }
+  return null;
+}
+
+/** 返回精炼的子代理徽标（角色 / 工作树或分支 / 后台），去重且最多 3 个。 */
+export function agentBadges(agent: AgentBadgeSource | null | undefined): string[] {
+  if (!agent) return [];
+  const badges: string[] = [];
+  const pushUnique = (raw: string) => {
+    const value = raw.trim();
+    if (!value || badges.includes(value) || badges.length >= 3) return;
+    badges.push(value);
+  };
+  if (agent.role) pushUnique(String(agent.role));
+  const branch = String(agent.worktreeBranch || '').trim().replace(/^refs\/heads\//, '');
+  if (branch) pushUnique(branch);
+  else if (agent.isolation === 'worktree') pushUnique('工作树');
+  if (agent.background) pushUnique('后台');
+  return badges;
 }
