@@ -19,3 +19,4 @@ api-design
 perf-profile
 a11y-polish
 release-readiness
+human-craft

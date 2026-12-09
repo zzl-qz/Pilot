@@ -250,12 +250,13 @@ class SkillCatalogTest {
         SkillCatalog builtins = SkillCatalog.scan(List.of(), true);
         assertTrue(builtins.invalid().isEmpty(), "内置技能不应有解析或校验错误：" + builtins.invalid());
 
-        List<String> expected = List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design",
-            "frontend-craft", "data-analysis", "document-studio", "deep-research", "repo-architect",
-            "interactive-canvas", "architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork",
-            "lesson-learn", "git-workflow", "api-design", "perf-profile", "a11y-polish", "release-readiness");
-        assertEquals(21, expected.size());
-        assertEquals(expected.size(), builtins.list().size(), "应加载全部 21 个内置技能");
+        List<String> expected =
+            List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design", "frontend-craft",
+                "data-analysis", "document-studio", "deep-research", "repo-architect", "interactive-canvas",
+                "architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork", "lesson-learn", "git-workflow",
+                "api-design", "perf-profile", "a11y-polish", "release-readiness", "human-craft");
+        assertEquals(22, expected.size());
+        assertEquals(expected.size(), builtins.list().size(), "应加载全部 22 个内置技能");
 
         Set<String> reservedCommands = Set.of("/test", "/fix", "/run", "/review", "/browser", "/explain", "/goal",
             "/plan", "/compact", "/schedule");
@@ -332,6 +333,11 @@ class SkillCatalogTest {
         assertTrue(builtins.find("a11y-polish").orElseThrow().body().contains("isComposing"));
         assertEquals("/ship", builtins.find("release-readiness").orElseThrow().manifest().command());
         assertTrue(builtins.find("release-readiness").orElseThrow().body().contains("Windows"));
+        Skill humanCraft = builtins.find("human-craft").orElseThrow();
+        assertEquals("/craft", humanCraft.manifest().command());
+        assertTrue(humanCraft.manifest().allowedTools().contains("git_diff"));
+        assertTrue(humanCraft.body().contains("System.out.println"));
+        assertTrue(humanCraft.body().contains("Review 导读"));
     }
 
     @Test
