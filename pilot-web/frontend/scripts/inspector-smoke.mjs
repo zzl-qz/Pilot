@@ -200,6 +200,23 @@ async function run(page, name) {
   const clickPayload = await page.evaluate(() => calls.find((r) => r[0] === 'web-pointer' && r[1]?.action === 'click')?.[1]);
   assert.ok(Math.abs(clickPayload.x - 640) <= 3 && Math.abs(clickPayload.y - 400) <= 3, `中心点映射精度异常: ${JSON.stringify(clickPayload)}`);
 
+  // 高分/限宽截帧：1280×800 图像对应 1440×900 CSS viewport，中心点击映射至 (720, 450)
+  await page.evaluate((src) => {
+    window.calls.length = 0;
+    const stream = window.streams.filter((s) => s.url.includes('/browser/stream') && !s.closed).at(-1);
+    stream?.emit('frame', { data: src, width: 1440, height: 900 });
+  }, svgFrame);
+  await page.waitForTimeout(50);
+  await page.mouse.click(centerX, centerY);
+  await page.waitForFunction(() => calls.some((r) => r[0] === 'web-pointer' && r[1]?.action === 'click'));
+  const scaledClickPayload = await page.evaluate(() => calls.find((r) => r[0] === 'web-pointer' && r[1]?.action === 'click')?.[1]);
+  assert.ok(Math.abs(scaledClickPayload.x - 720) <= 3 && Math.abs(scaledClickPayload.y - 450) <= 3, `跨尺寸视口映射精度异常: ${JSON.stringify(scaledClickPayload)}`);
+  await page.evaluate((src) => {
+    const stream = window.streams.filter((s) => s.url.includes('/browser/stream') && !s.closed).at(-1);
+    stream?.emit('frame', { data: src, width: 1280, height: 800 });
+  }, svgFrame);
+  await page.waitForTimeout(50);
+
   // 右键 contextmenu 转发
   await page.mouse.click(centerX, centerY, { button: 'right' });
   await page.waitForFunction(() => calls.some((r) => r[0] === 'web-pointer' && r[1]?.action === 'contextmenu'));

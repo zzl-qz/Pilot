@@ -84,6 +84,37 @@ test('containedImageRect 与 clientPointToViewport 精确处理竖栏、宽屏�
   assert.equal(clientPointToViewport(10, 10, sameBox, 0, 800), null);
 });
 
+test('clientPointToViewport 精确区分图片像素尺寸与目标 CSS viewportWidth/Height（截帧限宽与 Retina 缩放）', () => {
+  // 1. maxWidth=1280 截帧画面 (1280×800) 映射回更大 CSS viewport (1440×900)
+  const verticalBox = { left: 100, top: 50, width: 480, height: 720 };
+  // 图片自然尺寸 1280×800 -> contained rect 为 left: 100, top: 260, width: 480, height: 300
+  assert.equal(clientPointToViewport(200, 120, verticalBox, 1280, 800, { viewportWidth: 1440, viewportHeight: 900 }), null);
+  assert.deepEqual(
+    clientPointToViewport(340, 410, verticalBox, 1280, 800, { viewportWidth: 1440, viewportHeight: 900 }),
+    { x: 720, y: 450 }
+  );
+  assert.deepEqual(
+    clientPointToViewport(580, 560, verticalBox, 1280, 800, { viewportWidth: 1440, viewportHeight: 900 }),
+    { x: 1440, y: 900 }
+  );
+
+  // 2. Retina DPR=2 截帧画面 (2560×1600) 映射回 CSS viewport (1280×800)
+  assert.deepEqual(
+    clientPointToViewport(220, 335, verticalBox, 2560, 1600, { viewportWidth: 1280, viewportHeight: 800 }),
+    { x: 320, y: 200 }
+  );
+  assert.deepEqual(
+    clientPointToViewport(580, 560, verticalBox, 2560, 1600, { viewportWidth: 1280, viewportHeight: 800 }),
+    { x: 1280, y: 800 }
+  );
+
+  // 3. viewportWidth/Height 未传或为 0 时安全回退到 naturalWidth/naturalHeight
+  assert.deepEqual(
+    clientPointToViewport(580, 560, verticalBox, 1280, 800, { viewportWidth: 0, viewportHeight: 0 }),
+    { x: 1280, y: 800 }
+  );
+});
+
 test('filterDisplayRecents 过滤自环、9999 端口、内部协议与 Pilot 标题，保留正常访问记录', () => {
   const input = [
     { url: 'http://localhost:9999/', title: 'Dev' },

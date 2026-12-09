@@ -94,14 +94,14 @@ export function containedImageRect(
   };
 }
 
-/** 将视口指针坐标映射到图片原始视口坐标；落在 letterbox 黑边区返回 null（除非开启 clamp）。 */
+/** 将视口指针坐标映射到目标视口坐标；始终用图片自然尺寸算 contain 区域，黑边区返回 null（除非开启 clamp）。 */
 export function clientPointToViewport(
   clientX: number,
   clientY: number,
   box: RectBox,
   naturalWidth: number,
   naturalHeight: number,
-  options?: { clamp?: boolean }
+  options?: { clamp?: boolean; viewportWidth?: number; viewportHeight?: number }
 ): { x: number; y: number } | null {
   if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
   const rendered = containedImageRect(box, naturalWidth, naturalHeight);
@@ -117,9 +117,15 @@ export function clientPointToViewport(
   }
   const relX = Math.max(0, Math.min(1, (clientX - rendered.left) / rendered.width));
   const relY = Math.max(0, Math.min(1, (clientY - rendered.top) / rendered.height));
+  const targetWidth = options?.viewportWidth && Number.isFinite(options.viewportWidth) && options.viewportWidth > 0
+    ? options.viewportWidth
+    : naturalWidth;
+  const targetHeight = options?.viewportHeight && Number.isFinite(options.viewportHeight) && options.viewportHeight > 0
+    ? options.viewportHeight
+    : naturalHeight;
   return {
-    x: Math.round(relX * naturalWidth),
-    y: Math.round(relY * naturalHeight)
+    x: Math.round(relX * targetWidth),
+    y: Math.round(relY * targetHeight)
   };
 }
 

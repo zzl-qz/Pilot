@@ -44,7 +44,7 @@ export function WebBrowserPanel() {
   const [address, setAddress] = useState(mirror.url || '');
   const [editing, setEditing] = useState(false);
   const [frameSrc, setFrameSrc] = useState('');
-  const [frameSize, setFrameSize] = useState({ width: 1280, height: 800 });
+  const [frameSize, setFrameSize] = useState({ width: 0, height: 0 });
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const [pickMode, setPickMode] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
@@ -89,8 +89,8 @@ export function WebBrowserPanel() {
   const canGoForward = Boolean(sessionId && hasActivePage && (mirror.canGoForward ?? statusMeta?.canGoForward));
   const canReload = Boolean(sessionId && (hasActivePage || isLoading));
 
-  const stageImgWidth = naturalSize.width > 0 ? naturalSize.width : frameSize.width;
-  const stageImgHeight = naturalSize.height > 0 ? naturalSize.height : frameSize.height;
+  const stageImgWidth = naturalSize.width > 0 ? naturalSize.width : (frameSize.width || 1280);
+  const stageImgHeight = naturalSize.height > 0 ? naturalSize.height : (frameSize.height || 800);
   const [viewportRef, fittedCanvasBox] = useContainedStageBox(stageImgWidth, stageImgHeight);
 
   const clearWheelBatch = useCallback(() => {
@@ -105,6 +105,7 @@ export function WebBrowserPanel() {
 
   useEffect(() => {
     setFrameSrc('');
+    setFrameSize({ width: 0, height: 0 });
     setNaturalSize({ width: 0, height: 0 });
     setPickMode(false);
     setActionError('');
@@ -223,9 +224,12 @@ export function WebBrowserPanel() {
     if (!img) return null;
     const rect = img.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
-    const nw = img.naturalWidth || frameSize.width;
-    const nh = img.naturalHeight || frameSize.height;
-    return clientPointToViewport(clientX, clientY, rect, nw, nh);
+    const nw = img.naturalWidth || frameSize.width || 1280;
+    const nh = img.naturalHeight || frameSize.height || 800;
+    return clientPointToViewport(clientX, clientY, rect, nw, nh, {
+      viewportWidth: frameSize.width,
+      viewportHeight: frameSize.height
+    });
   }
 
   async function handleStageClick(event: React.MouseEvent<HTMLImageElement>) {
@@ -360,8 +364,8 @@ export function WebBrowserPanel() {
 
   const externalUrl = /^https?:\/\//i.test(mirror.url || '') ? mirror.url : null;
   const unavailable = browserStatus && !browserStatus.available;
-  const vpW = mirror.lastAction?.viewportWidth || stageImgWidth || 1280;
-  const vpH = mirror.lastAction?.viewportHeight || stageImgHeight || 800;
+  const vpW = mirror.lastAction?.viewportWidth || frameSize.width || stageImgWidth || 1280;
+  const vpH = mirror.lastAction?.viewportHeight || frameSize.height || stageImgHeight || 800;
   const actionBox = mirror.lastAction?.box;
   const cursorX = mirror.lastAction?.x;
   const cursorY = mirror.lastAction?.y;
