@@ -1,6 +1,6 @@
 import type { UserRow } from '../../types/thread.js';
 import type { MessageAttachment } from '../../types/runtime.js';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Dialog } from '@astryxdesign/core/Dialog';
 import { Spinner } from '@astryxdesign/core/Spinner';
 import { useStore } from '../../store.js';
@@ -185,6 +185,18 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
   const [pdfData, setPdfData] = useState<ArrayBuffer | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const supportsDialog = typeof HTMLDialogElement !== 'undefined'
+    && typeof HTMLDialogElement.prototype?.showModal === 'function';
+  const previousFocusRef = useRef<HTMLElement | null>(
+    typeof document !== 'undefined' && document.activeElement instanceof HTMLElement ? document.activeElement : null
+  );
+  useEffect(() => {
+    if (supportsDialog) return;
+    const prev = previousFocusRef.current;
+    return () => {
+      if (prev && prev.isConnected) prev.focus({ preventScroll: true });
+    };
+  }, [supportsDialog]);
   const name = file.name || '附件';
   const ext = name.split('.').pop()?.toLowerCase() || '';
   const office = ['docx', 'xlsx', 'pptx'].includes(ext);
@@ -234,6 +246,10 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
       onKeyDown={(event) => {
         if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.stopPropagation();
+        if (!supportsDialog) {
+          event.preventDefault();
+          onClose();
+        }
       }}
     >
       <header>
@@ -258,6 +274,23 @@ function AttachmentPreview({ file, onClose }: { file: MessageAttachment; onClose
       {office && officeFallback && <footer role="status">这里只展示可提取文本，不还原 Office 版式；完整文件可用右上角下载。</footer>}
     </section>
   );
+  if (!supportsDialog) {
+    return (
+      <div
+        className="conversation-attachment-dialog is-inline-fallback"
+        role="region"
+        aria-label={`附件预览：${name}`}
+        onKeyDown={(event) => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing || event.keyCode === 229) return;
+          event.preventDefault();
+          event.stopPropagation();
+          onClose();
+        }}
+      >
+        {preview}
+      </div>
+    );
+  }
   return (
     <Dialog
       isOpen

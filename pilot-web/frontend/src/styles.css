@@ -1955,8 +1955,7 @@ html[data-theme] .chip-hint { font-size: 12px; line-height: 1.65; overflow-wrap:
 .modal-foot > span { flex: 1; min-width: 0; font-size: 12px; color: var(--ink-tertiary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .confirm-message { margin: 0; color: var(--ink-secondary); font-size: 12.5px; padding: 20px 0; line-height: 1.8; white-space: pre-line; overflow-wrap: anywhere; }
 .task-field { flex-direction: column; display: grid; gap: 7px; font-size: 13px; color: var(--ink-secondary); margin: 16px 0; min-width: 0; }
-html[data-theme] .task-field :where(input, textarea, select),
-html[data-theme] .picker-toolbar input {
+html[data-theme] .task-field :where(input, textarea, select):not(:where(.astryx-text-input *, .astryx-text-area *)) {
   width: 100%;
   min-width: 0;
   min-height: 36px;

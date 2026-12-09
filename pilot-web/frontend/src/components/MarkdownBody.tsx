@@ -1,7 +1,18 @@
 import { memo, useEffect, useLayoutEffect, useRef } from 'react';
 import { createBlockStreamRenderer } from '../lib/content/markdown-stream.js';
-import { cleanupMarkdownSandboxes, destroyDetachedSandboxes, markdownBlockRecords, patchMarkdownBlock } from '../lib/content/markdown-render.js';
+import {
+  cleanupMarkdownSandboxes,
+  destroyDetachedSandboxes,
+  markdownBlockRecords,
+  patchMarkdownBlock,
+  type MarkdownRenderOptions
+} from '../lib/content/markdown-render.js';
 import { nextSmoothLength, safeSliceLength } from '../lib/content/stream-smoother.js';
+
+export interface MarkdownBodyProps extends MarkdownRenderOptions {
+  text?: string | null;
+  streaming?: boolean;
+}
 
 let reducedMotionQuery: MediaQueryList | null | undefined;
 function prefersReducedMotion() {
@@ -17,7 +28,13 @@ function prefersReducedMotion() {
  * - 非流式文本同步落位，切换会话/回放历史零延迟；
  * - 流式文本通过 rAF + 后台定时兜底自适应平滑消化突发块，结合就地尾块修补与延迟富预览，消除跳动与闪烁。
  */
-export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false }: { text?: string | null; streaming?: boolean }) {
+export const MarkdownBody = memo(function MarkdownBody({
+  text,
+  streaming = false,
+  resolveImageUrl,
+  resolveLinkFile,
+  openFile
+}: MarkdownBodyProps) {
   const ref = useRef<HTMLDivElement>(null);
   const renderer = useRef<ReturnType<typeof createBlockStreamRenderer> | null>(null);
   const targetRef = useRef('');
@@ -26,14 +43,30 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
   const streamingRef = useRef(false);
   const rafRef = useRef<number | undefined>(undefined);
   const timerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  const renderOptionsRef = useRef<MarkdownRenderOptions>({ resolveImageUrl, resolveLinkFile, openFile });
+  const appliedOptionsRef = useRef<MarkdownRenderOptions>({ resolveImageUrl, resolveLinkFile, openFile });
 
   const fullText = text || '';
 
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
+    const nextOptions: MarkdownRenderOptions = { resolveImageUrl, resolveLinkFile, openFile };
+    const optionsChanged =
+      appliedOptionsRef.current.resolveImageUrl !== nextOptions.resolveImageUrl
+      || appliedOptionsRef.current.resolveLinkFile !== nextOptions.resolveLinkFile
+      || appliedOptionsRef.current.openFile !== nextOptions.openFile;
+    appliedOptionsRef.current = nextOptions;
+    renderOptionsRef.current = nextOptions;
+    if (optionsChanged && renderer.current) {
+      cleanupMarkdownSandboxes(element);
+      renderer.current.reset();
+    }
     renderer.current ??= createBlockStreamRenderer(element, {
-      parse: markdownBlockRecords,
+      parse: (lines, offset, opts) => markdownBlockRecords(lines, offset, {
+        ...(typeof opts === 'number' ? { depth: opts } : opts),
+        ...renderOptionsRef.current
+      }),
       patch: patchMarkdownBlock
     });
 
@@ -54,6 +87,7 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
     const isInitialMount = !initializedRef.current;
     initializedRef.current = true;
     const immediate = isInitialMount
+      || optionsChanged
       || !streaming
       || hidden
       || prefersReducedMotion()
@@ -98,7 +132,7 @@ export const MarkdownBody = memo(function MarkdownBody({ text, streaming = false
     };
 
     step();
-  }, [fullText, streaming]);
+  }, [fullText, streaming, resolveImageUrl, resolveLinkFile, openFile]);
 
   useEffect(() => () => {
     if (rafRef.current != null && typeof cancelAnimationFrame === 'function') {

@@ -12,7 +12,7 @@ export async function checkSideChat(page, name, temp) {
     };
     api.history = async () => ({ events: [] }); api.activeRun = async () => ({ runId: null });
     api.sessions = async () => [];
-    api.createSideChat = async id => { sideEvents.push(['create', id]); return { sessionId: `side-${id}-${sideEvents.length}`, parentSessionId: id }; };
+    api.createSideChat = async id => { sideEvents.push(['create', id]); return { id: `side-${id}-${sideEvents.length}`, parentSessionId: id }; };
     api.deleteSession = async id => { sideEvents.push(['delete', id]); };
     api.sendMessage = async (id, body) => { sideEvents.push(['send', id, body.content]); return { sessionId: id, runId: `run-${id}` }; };
     api.cancelRun = async id => { sideEvents.push(['stop', id]); };
@@ -93,8 +93,8 @@ export async function checkSideChat(page, name, temp) {
     window.slowA = store.getState().createSideChat();
     store.setState({ sessionId: 'slow-b', sessionEpoch: 501 });
     window.slowB = store.getState().createSideChat();
-    sideResolvers['slow-b'].resolve({ sessionId: 'child-b', parentSessionId: 'slow-b' }); await slowB;
-    sideResolvers['slow-a'].resolve({ sessionId: 'child-a', parentSessionId: 'slow-a' }); await slowA;
+    sideResolvers['slow-b'].resolve({ id: 'child-b', parentSessionId: 'slow-b' }); await slowB;
+    sideResolvers['slow-a'].resolve({ id: 'child-a', parentSessionId: 'slow-a' }); await slowA;
   });
   assert.equal(await page.evaluate(() => store.getState().sideChats.activeId), 'child-b');
   await page.evaluate(async () => {
@@ -107,7 +107,7 @@ export async function checkSideChat(page, name, temp) {
   assert.equal(await page.evaluate(() => sideFailureResults.every(r => r.status === 'fulfilled' && r.value === null)), true);
   // Switch a mounted panel to a different parent: it should open that parent's side chat.
   await page.evaluate(() => {
-    api.createSideChat = async id => ({ sessionId: `child-${id}`, parentSessionId: id });
+    api.createSideChat = async id => ({ id: `child-${id}`, parentSessionId: id });
     api.activeRun = async () => ({ runId: null });
     store.getState().setUi({ inspectorOpen: true, inspectorTab: 'chat' });
   });

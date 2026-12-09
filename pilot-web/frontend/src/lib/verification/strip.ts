@@ -1,4 +1,6 @@
 import type * as S from '../../types/server.js';
+import type { ThreadRow } from '../../types/thread.js';
+import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../assistant-blocks.js';
 
 /**
  * 输入框上方那条验证结论的展示数据。
@@ -32,7 +34,12 @@ const HIDDEN: StripView = { visible: false, label: '', tone: 'muted', detail: ''
  * @param hasRun  当前会话是否已经跑过至少一轮（没跑过就别摆一条「未验证」吓人）
  * @param running 这一轮还在跑。跑完之前没有验证结论，不能把「还没验」说成「未验证」。
  */
-export function stripView(view: S.DiagnosticsControllerValidationView | null | undefined, hasRun: boolean, running = false): StripView {
+export function stripView(
+  view: S.DiagnosticsControllerValidationView | null | undefined,
+  hasRun: boolean,
+  running = false,
+  latestChecks?: readonly ParsedCheckEntry[]
+): StripView {
   if (running || !hasRun) return HIDDEN;
   if (!view?.report) {
     // 还没拿到结论时不要显示「未验证」：那会把「正在加载」说成「没有证据」。
@@ -104,6 +111,24 @@ export function stripView(view: S.DiagnosticsControllerValidationView | null | u
     return HIDDEN;
   }
 
+  if ((code === 'no_evidence' || code === 'not_covered' || !code) && !latest && latestChecks?.length) {
+    const failed = latestChecks.filter((entry) => entry.status === 'failed');
+    if (failed.length > 0) {
+      const previewList = latestChecks.slice(0, 6).map((entry) => entry.raw).join('；');
+      return {
+        visible: true,
+        label: '校验未通过',
+        tone: 'error',
+        detail: `最近一轮 ${failed.length}/${latestChecks.length} 项检查未通过，这份结果不能视为已验证。`,
+        needsRerun: true,
+        facts: [`执行的检查（共 ${latestChecks.length} 项）：${previewList}${latestChecks.length > 6 ? '…' : ''}`],
+        failedCommands: failedCommandsFromChecks(failed.map((entry) => entry.raw))
+      };
+    }
+    // 历史会话已有通过的检查记录但缺验证账本哈希：隐藏「还没有任何校验证据」误报条，避免与 ChecksSummaryCard 自相矛盾。
+    return HIDDEN;
+  }
+
   // no_evidence / not_covered / 其它：改过文件但没有可支撑完成的证据
   return {
     visible: true,
@@ -113,6 +138,37 @@ export function stripView(view: S.DiagnosticsControllerValidationView | null | u
     needsRerun: true,
     facts: factsOf(latest)
   };
+}
+
+/** 从最近一轮已完成的消息流/结果卡抽取结构化检查记录（不跨过上一条 user 消息边界）。 */
+export function latestThreadChecks(rows: readonly ThreadRow[] | null | undefined): ParsedCheckEntry[] {
+  if (!Array.isArray(rows) || rows.length === 0) return [];
+  for (let i = rows.length - 1; i >= 0; i -= 1) {
+    const row = rows[i];
+    if (!row) continue;
+    if (row.type === 'user') break;
+    if (row.type === 'result' && !row.continued) {
+      if (row.checks?.length) return row.checks.map(parseCheckEntry);
+      if (row.detail) {
+        const legacy = extractLegacyHaltChecks(row.detail);
+        if (legacy.checks.length > 0) return legacy.checks;
+      }
+    }
+    if (row.type === 'turn') {
+      const blocks = row.blocks || [];
+      for (let j = blocks.length - 1; j >= 0; j -= 1) {
+        const text = blocks[j]?.text;
+        if (!text) continue;
+        const legacy = extractLegacyHaltChecks(text);
+        if (legacy.checks.length > 0) return legacy.checks;
+      }
+      if (row.reply?.text) {
+        const legacy = extractLegacyHaltChecks(row.reply.text);
+        if (legacy.checks.length > 0) return legacy.checks;
+      }
+    }
+  }
+  return [];
 }
 
 /** 去掉括号里的 passed/failed/skipped 英文状态码，界面只留人话。 */
@@ -148,12 +204,16 @@ export const REVERIFY_TEXT = '重新运行验证：针对当前文件内容执�
 /** 从「命令 → exit N」里取非零退出的命令；exit 0 和无法解析的行不算失败。 */
 const FAILED_CHECK = /^(.*?)\s*(?:→|->)\s*exit\s+(?!0\b)\d+/;
 
-function failedCommandsOf(evidence: S.ValidationEvidence | null): string[] {
-  return (evidence?.checks ?? [])
+function failedCommandsFromChecks(checks: readonly string[]): string[] {
+  return checks
     .map(check => FAILED_CHECK.exec(String(check ?? '')))
     .filter((matched): matched is RegExpExecArray => matched !== null)
     .map(matched => matched[1].trim())
     .filter(command => command.length > 0);
+}
+
+function failedCommandsOf(evidence: S.ValidationEvidence | null): string[] {
+  return failedCommandsFromChecks(evidence?.checks ?? []);
 }
 
 /** 重跑失败的检查时把命令原文带上，让模型原样执行，别改写参数。 */

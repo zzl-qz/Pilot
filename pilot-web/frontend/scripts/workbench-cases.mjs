@@ -46,7 +46,7 @@ export async function checkWorkbench(page, name, output) {
   });
   await page.locator('#workspace-name').click();
   const branchInput = page.getByRole('dialog', { name: '工作区', exact: true })
-    .getByRole('textbox', { name: '分支', exact: true });
+    .getByRole('textbox', { name: '基线分支', exact: true });
   await branchInput.fill('中文分支');
   await branchInput.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
   assert.deepEqual(await page.evaluate(() => branchCalls), [], '确认输入法候选字不能创建 worktree');
@@ -103,7 +103,7 @@ export async function checkWorkbench(page, name, output) {
 
   // 每个设置页必须留在视口内；Tab/Shift-Tab 被约束在弹窗，Escape 返回触发按钮。
   await page.evaluate(() => {
-    api.validation = async () => ({ report: { current: true, reason: '当前检查已通过' } });
+    api.validation = async () => ({ report: { current: true, code: 'ok', reason: '当前检查已通过' } });
     api.maintenanceStatus = async () => ({
       backup: { workspaces: [
         { path: '/workspace/demo', kind: 'directory', included: true },
@@ -141,7 +141,7 @@ export async function checkWorkbench(page, name, output) {
   await validation.waitFor();
   assert.match(await validation.innerText(), /已验证/);
   assert.equal(await validation.evaluate(el => el.classList.contains('is-error')), false);
-  await page.evaluate(() => { api.validation = async () => ({ report: { current: false, reason: '产物已变化' } }); });
+  await page.evaluate(() => { api.validation = async () => ({ report: { current: false, code: 'stale_candidate', reason: '产物已变化' } }); });
   await page.locator('.settings-nav').getByRole('button', { name: '关于', exact: true }).click();
   await page.locator('.settings-nav').getByRole('button', { name: '诊断', exact: true }).click();
   await page.getByText(/校验证据：(未验证|证据已过期)（产物已变化）/).waitFor();
@@ -168,7 +168,7 @@ export async function checkWorkbench(page, name, output) {
   await page.keyboard.press('Escape');
   await page.waitForFunction(() => document.activeElement.id === 'sidebar-toggle');
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.getByRole('tab', { name: '预览', exact: true }).press('Home');
+  await page.locator('#inspector-tab-preview').press('Home');
   const firstTab = page.getByRole('tab', { name: '成果', exact: true });
   assert.equal(await firstTab.evaluate(tab => document.activeElement === tab), true);
   await firstTab.press('Enter');

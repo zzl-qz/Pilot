@@ -221,7 +221,7 @@ async function run(page, name) {
   // 使用真实 20 秒请求时限，验证卡住的保存会退出 busy 并显示可操作的错误。
   saveMode = 'slow'; await settings.locator('#settings-model-save').click();
   await until(() => heldSaves.length === 1);
-  await feedback.getByText(/保存失败：请求超时/).waitFor({ timeout: 25000 });
+  await feedback.getByText(/保存失败：.*超时/).waitFor({ timeout: 25000 });
   assert.equal(await settings.locator('#settings-model-save').isEnabled(), true);
   heldSaves.splice(0).forEach(resolve => resolve()); saveMode = 'success';
   await settings.locator('#settings-model-save').click(); await feedback.getByText(/已保存：模型「fresh-model」/).waitFor();
@@ -295,6 +295,9 @@ async function run(page, name) {
   assert.equal(probes.at(-1).apiKey, 'fixture-key');
   assert.equal((await settings.innerText()).includes('fixture-key'), false);
   await page.keyboard.press('Escape');
+  // 恢复已保存密钥标记，确保后续快捷切换模型与真实发送校验与激活的「当前云端」配置一致。
+  saved = { ...saved, modelApiKeySet: true, modelApiKeyMasked: '已隐藏' };
+  await page.evaluate(() => store.getState().loadSettings());
 
   // 输入区直接获取、搜索并切换；配置操作集中在完整设置中。
   mode = 'many'; await page.locator('#model-chip').click();
@@ -437,7 +440,7 @@ browser = await chromium.launch(browserOptions({ headless: true }));
   await run(await browser.newPage(), 'chromium'); await browser.close(); browser = null;
   const env = { ...process.env, PILOT_URL: url, PILOT_BROWSER_HOME: join(output, 'browser') };
   delete env.ELECTRON_RUN_AS_NODE; delete env.PILOT_DESKTOP_SMOKE;
-  desktop = await _electron.launch({ executablePath: prepareDevelopmentHost(), args: [desktopRoot, `--user-data-dir=${join(output, 'profile')}`], env, timeout: 30_000 });
+  desktop = await _electron.launch({ executablePath: await prepareDevelopmentHost(), args: [desktopRoot, `--user-data-dir=${join(output, 'profile')}`], env, timeout: 30_000 });
   await run(await desktop.firstWindow(), 'electron');
   console.log('Screenshots:', output);
 } finally {

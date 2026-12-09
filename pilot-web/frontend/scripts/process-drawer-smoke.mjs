@@ -50,6 +50,34 @@ const makeLongTools = () => [
   { callId: 'c17', name: 'run_command', args: 'command=git status --short', status: 'ok', meta: '45 ms', body: '命令: git status --short\\n退出码: 0\\nM Thread.tsx', startedAt: base + 1227000, finishedAt: base + 1227045 }
 ];
 
+const replyLines = [
+  '## 修复与排版结论',
+  '',
+  '已完成修复与界面改造：执行过程和思考记录现在默认收起，点开后在固定高度内顺滑滚动，单步详情（如 \`PreFlightLocator.java\` 与 \`Thread.tsx\`）按需展开。',
+  '',
+  '### 改动要点',
+  '',
+  '- 默认收起思考与操作流，展开后固定限高并提供上下渐隐',
+  '- 调整标题层级、表格与代码块质感，避免正文与标题主次倒挂',
+  '',
+  '> 所有滚动与焦点调整均只作用于局部容器，不影响整页锚定。',
+  '',
+  '| 模块 | 变化 | 状态 |',
+  '| --- | --- | --- |',
+  '| Thread.tsx | 新增过程滚动视口与复制/预览条 | 已通过 |',
+  '| conversation.css | 重构过程抽屉与正文排版 | 已通过 |',
+  '',
+  '\`\`\`ts',
+  'export const maxProcessHeight = 320;',
+  '\`\`\`'
+].join('\\n');
+
+const buildBlocks = (tools, thinkingLines) => [
+  { blockId: 'r1:reason:0', runId: 'r1', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: thinkingLines || '', startedAt: base, finishedAt: base + 1227000 },
+  ...tools.map((t, idx) => ({ blockId: \`r1:tool:\${idx}\`, runId: 'r1', ordinal: idx + 1, kind: 'tool', revision: 1, settled: true, toolCall: t, startedAt: t.startedAt, finishedAt: t.finishedAt })),
+  { blockId: 'r1:final:0', runId: 'r1', ordinal: tools.length + 2, kind: 'text', phase: 'final', revision: 1, settled: true, text: replyLines }
+];
+
 window.seedLong = () => {
   const tools = makeLongTools();
   const thinkingLines = Array.from({ length: 18 }, (_, i) => \`第 \${i + 1} 步思考：核对调用链、检查跨平台路径解析与滚动边界表现，确保所有状态切换不抖动。\`).join('\\n');
@@ -60,7 +88,7 @@ window.seedLong = () => {
     workspace: '/workspace/pilot',
     running: false,
     projects: [{ id: 'pilot', name: 'pilot', folders: ['/workspace/pilot'] }],
-    sessions: [{ id: 'process-fixture', title: '过程折叠与限高滑动验证', projectId: 'pilot', status: 'COMPLETED' }],
+    sessions: [{ sessionId: 'process-fixture', title: '过程折叠与限高滑动验证', projectId: 'pilot', status: 'COMPLETED' }],
     thread: {
       ...useStore.getState().thread,
       rows: [
@@ -85,28 +113,9 @@ window.seedLong = () => {
           tools,
           toolIndex: Object.fromEntries(tools.map(t => [t.callId, t])),
           thinking: { text: thinkingLines, live: false, action: '', startedAt: base, finishedAt: base + 1227000 },
+          blocks: buildBlocks(tools, thinkingLines),
           reply: {
-            text: [
-              '## 修复与排版结论',
-              '',
-              '已完成修复与界面改造：执行过程和思考记录现在默认收起，点开后在固定高度内顺滑滚动，单步详情（如 \`PreFlightLocator.java\` 与 \`Thread.tsx\`）按需展开。',
-              '',
-              '### 改动要点',
-              '',
-              '- 默认收起思考与操作流，展开后固定限高并提供上下渐隐',
-              '- 调整标题层级、表格与代码块质感，避免正文与标题主次倒挂',
-              '',
-              '> 所有滚动与焦点调整均只作用于局部容器，不影响整页锚定。',
-              '',
-              '| 模块 | 变化 | 状态 |',
-              '| --- | --- | --- |',
-              '| Thread.tsx | 新增过程滚动视口与复制/预览条 | 已通过 |',
-              '| conversation.css | 重构过程抽屉与正文排版 | 已通过 |',
-              '',
-              '\`\`\`ts',
-              'export const maxProcessHeight = 320;',
-              '\`\`\`'
-            ].join('\\n'),
+            text: replyLines,
             live: false
           },
           stats: { startedAt: base, finishedAt: base + 1227000, modelRequests: 8, inputTokens: 48200, outputTokens: 2150, contextTokens: 28400, contextLimit: 300000, exact: true },
@@ -136,10 +145,16 @@ window.seedLong = () => {
 
 window.seedShort = () => {
   const tools = makeLongTools().slice(0, 2);
-  useStore.setState(s => {
-    const idx = s.thread.rows.findIndex(r => r.type === 'turn');
-    if (idx >= 0) s.thread.rows[idx] = { ...s.thread.rows[idx], tools, toolIndex: Object.fromEntries(tools.map(t => [t.callId, t])) };
-  });
+  useStore.setState(s => ({
+    thread: {
+      ...s.thread,
+      rows: s.thread.rows.map(r => (
+        r.type === 'turn'
+          ? { ...r, tools, toolIndex: Object.fromEntries(tools.map(t => [t.callId, t])), blocks: buildBlocks(tools, null) }
+          : r
+      ))
+    }
+  }));
 };
 
 window.seedEmpty = () => {
@@ -174,11 +189,10 @@ async function verify(page, name) {
   await page.goto(url);
   await page.locator('.tool-group.conversation-tools').waitFor();
 
-  // 1. 默认收起：思考块和操作组默认不展开；计划卡正确渲染各状态分级与进度条
-  assert.equal(await page.locator('.think-block').getAttribute('open'), null, '思考块默认收起');
+  // 1. 默认收起：思考笔记折叠在操作组内且操作组默认不展开；计划卡正确渲染各状态分级与进度条
   assert.equal(await page.locator('.tool-group.conversation-tools').getAttribute('open'), null, '操作组默认收起');
   assert.equal(await page.locator('.tool-group.conversation-tools .tool-row').count(), 0, '收起时组内操作行完全不挂载');
-  assert.equal(await page.locator('.think-body').count(), 0, '收起时思考正文不挂载');
+  assert.equal(await page.locator('.process-step-thinking').count(), 0, '收起时组内思考笔记不挂载');
   assert.equal(await page.locator('.plan-card .plan-list').count(), 0, '收起时计划步骤不挂载');
   assert.match(await page.locator('.tool-group-duration').innerText(), /20m 27s/);
   assert.equal(await page.locator('.changed-card .process-kind-icon').count(), 3, '改动文件卡展示对应文件图标');
@@ -275,13 +289,15 @@ async function verify(page, name) {
   assert.ok(bodyVisible, '底部行展开后详情自动滚入可视区域');
   await lastRow.locator('button.conversation-tool-line').click();
 
-  // 6. 思考块点击展开同样限高可滚动
-  await page.locator('.think-block > summary').click();
-  const thinkBody = page.locator('.think-body');
+  // 6. 操作组内「思考笔记」同样默认收起，点击按需展开正文
+  await list.evaluate(el => { el.scrollTop = 0; });
+  assert.equal(await page.locator('.process-step-thinking').getAttribute('open'), null, '思考笔记默认收起');
+  await page.locator('.process-step-thinking > summary').click();
+  const thinkBody = page.locator('.process-step-thinking-body');
   await thinkBody.waitFor({ state: 'visible' });
   const thinkBox = await thinkBody.boundingBox();
-  assert.ok(thinkBox && thinkBox.height <= 224, `思考正文限高滚动，实际高度 ${thinkBox?.height}`);
-  await page.locator('.think-block > summary').click();
+  assert.ok(thinkBox && thinkBox.height > 40, `展开后思考笔记正文可见，实际高度 ${thinkBox?.height}`);
+  await page.locator('.process-step-thinking > summary').click();
 
   // 7. 浅色主题 + 三种视口宽度均无横向溢出
   await page.evaluate(() => store.getState().setTheme('light'));

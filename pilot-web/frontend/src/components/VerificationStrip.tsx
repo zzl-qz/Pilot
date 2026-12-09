@@ -1,9 +1,12 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store.js';
-import { REVERIFY_TEXT, rerunFailedText, stripView } from '../lib/verification/strip.js';
+import { REVERIFY_TEXT, latestThreadChecks, rerunFailedText, stripView } from '../lib/verification/strip.js';
+import type { ParsedCheckEntry } from '../lib/assistant-blocks.js';
 import { latestRunResult } from '../lib/events.js';
 import { ActionButton, StatusPill, type StatusPillTone } from './ui/index.js';
 import './verification-strip.css';
+
+const EMPTY_CHECKS: readonly ParsedCheckEntry[] = [];
 
 const STRIP_PILL_TONE: Record<string, StatusPillTone> = {
   ok: 'ok',
@@ -21,6 +24,7 @@ export function VerificationStrip() {
   const validation = useStore((state) => state.validation);
   const hasRun = useStore((state) => state.hasRun);
   const running = useStore((state) => state.running);
+  const rows = useStore((state) => state.thread?.rows);
   // 运行中短路避免 60fps 扫描 rows；且与 ResumeBar（可续跑/待补充）和硬失败结果卡严格互斥，不叠条。
   const suppressedByOutcome = useStore((state) => {
     if (state.running) return true;
@@ -34,9 +38,18 @@ export function VerificationStrip() {
   // 换会话时收起：展开状态跟内容走，不跟着组件实例走。
   useEffect(() => { setOpen(false); }, [sessionId]);
 
+  const latestChecks = useMemo(
+    () => (
+      !running && hasRun && !validation?.report?.latest && (!validation?.report?.code || validation.report.code === 'no_evidence' || validation.report.code === 'not_covered')
+        ? latestThreadChecks(rows)
+        : EMPTY_CHECKS
+    ),
+    [running, hasRun, validation, rows]
+  );
+
   if (!sessionId || running || suppressedByOutcome) return null;
 
-  const view = stripView(validation, hasRun, running);
+  const view = stripView(validation, hasRun, running, latestChecks);
   if (!view.visible) return null;
   const failedCommands = view.failedCommands ?? [];
   const pillTone: StatusPillTone = STRIP_PILL_TONE[view.tone] ?? 'neutral';

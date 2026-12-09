@@ -30,7 +30,7 @@ async function checkDiffTruncation(page) {
   const diff = page.locator('#change-diff');
   const select = path => page.evaluate(path => store.getState().setUi({ changeView: path }), path);
   await diff.locator('.diff-line.is-add').waitFor();
-  assert.equal(await diff.getByRole('status').count(), 0);
+  assert.equal(await diff.locator('.diff-truncated[role="status"]').count(), 0);
   await select('partial.txt');
   await diff.getByRole('status').filter({ hasText: '当前文件可能未显示完整' }).waitFor();
   assert.equal(await diff.locator('.diff-line.is-ctx').count(), 0);
@@ -41,13 +41,14 @@ async function checkDiffTruncation(page) {
   await diff.getByRole('status').filter({ hasText: '只显示了前一部分' }).waitFor();
   await diff.locator('.diff-line.is-add').waitFor();
   await select('unavailable.txt');
-  await diff.getByText('读取差异失败，点右上角的刷新再试一次。').waitFor();
+  await diff.getByText('读取差异失败', { exact: true }).waitFor();
+  await diff.getByText('点右上角的刷新再试一次。', { exact: true }).waitFor();
 
   await page.getByLabel('审阅范围').selectOption('run');
   await page.locator('#change-files').getByText('complete.txt', { exact: true }).waitFor();
   await select('complete.txt');
   await diff.locator('.diff-line.is-add').waitFor();
-  assert.equal(await diff.getByRole('status').count(), 0);
+  assert.equal(await diff.locator('.diff-truncated[role="status"]').count(), 0);
   await select('omitted.txt');
   await diff.getByRole('status').filter({ hasText: '暂无可预览的片段' }).waitFor();
   assert.equal(await diff.locator('button.n').count(), 0);

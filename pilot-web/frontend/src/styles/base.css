@@ -101,10 +101,22 @@ kbd {
   outline-offset: 2px;
 }
 
-html[data-theme] body :is(input, textarea, select):focus-visible {
+html[data-theme] body :is(input, textarea, select):not(:where(.astryx-text-input *, .astryx-text-area *)):focus-visible {
   outline: none;
   border-color: var(--border-focus);
   box-shadow: var(--focus-shadow);
+}
+
+html[data-theme] body :is(.astryx-text-input, .astryx-text-area) :is(input, textarea):is(:focus, :focus-visible) {
+  outline: none;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-theme] body :is(.astryx-text-input, .astryx-text-area):focus-within {
+  outline: none !important;
+  border-color: var(--border-focus) !important;
+  box-shadow: var(--focus-shadow) !important;
 }
 
 /* === 4. Unified File-Type Badge Palette === */

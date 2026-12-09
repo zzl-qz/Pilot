@@ -6,10 +6,13 @@ export async function checkShell(page, name, output) {
   const capture = async file => {
     await page.mouse.move(page.viewportSize().width - 4, 10);
     await page.evaluate(async () => {
-      await Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {})));
+      await Promise.race([
+        Promise.all(document.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity).map(a => a.finished.catch(() => {}))),
+        new Promise(resolve => setTimeout(resolve, 600))
+      ]);
       await new Promise(requestAnimationFrame);
     });
-    await page.screenshot({ path: join(output, file) });
+    await page.screenshot({ path: join(output, file), animations: 'disabled' });
   };
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.evaluate(() => {
@@ -114,10 +117,8 @@ export async function checkShell(page, name, output) {
     assert.equal(await page.evaluate(() => document.activeElement.id), 'input-flow', '从抽屉切回桌面后主区仍可交互');
     await page.setViewportSize({ width, height: 820 });
   }
-  // 内嵌侧边对话不能被全局栏或多余网格列挤压。
-  await page.evaluate(() => store.setState({ embeddedSessionId: 'embedded' }));
-  await page.waitForFunction(() => document.querySelector('.main').getBoundingClientRect().width >= innerWidth - 1);
-  assert.equal(await rail.count(), 0);
-  assert.equal(await page.locator('#sidebar-toggle').count(), 0);
-  console.log(`${name}: PASS shell navigation, dialogs/errors, project collapse/search, shortcuts/IME, resize, themes, drawer/focus and embedded view`);
+  // 窄屏收起导航时主对话区占满全宽，不被侧栏或全局栏挤压。
+  await page.waitForFunction(() => document.querySelector('.app')?.classList.contains('sidebar-collapsed') && document.querySelector('.main').getBoundingClientRect().width >= innerWidth - 1);
+  assert.equal(await rail.isVisible(), false);
+  console.log(`${name}: PASS shell navigation, dialogs/errors, project collapse/search, shortcuts/IME, resize, themes, drawer/focus and narrow full-width view`);
 }

@@ -155,3 +155,101 @@ html[data-theme] .conversation-thread .md-table-wrap tbody tr:nth-child(even) { 
 html[data-theme] .conversation-thread .md-table-wrap tbody tr:hover td { background: var(--surface-hover); }
 html[data-theme] .conversation-thread .md-table-wrap .md-table-truncated { margin: 0; padding: var(--space-2) 14px; border-top: 1px solid var(--border-subtle); color: var(--ink-tertiary); font-size: var(--text-xs); }
 .conversation-thread .bubble-md :is(.md-table-wrap, .md-code, pre) { max-width: 100%; overscroll-behavior-inline: contain; }
+
+/* GFM 安全白名单 HTML 容器、对齐与 README 图片/徽章排布（Preview 与会话共享 .bubble-md） */
+html[data-theme] .bubble-md .md-align-center { text-align: center; }
+html[data-theme] .bubble-md .md-align-left { text-align: left; }
+html[data-theme] .bubble-md .md-align-right { text-align: right; }
+
+html[data-theme] .bubble-md .md-html-block { margin-block: var(--space-3); }
+html[data-theme] .bubble-md .md-html-p { margin-block: var(--space-2); line-height: 1.65; }
+html[data-theme] .bubble-md .md-html-p:first-child { margin-top: 0; }
+html[data-theme] .bubble-md .md-html-p:last-child { margin-bottom: 0; }
+
+html[data-theme] .bubble-md .md-html-heading { margin: var(--space-4) 0 var(--space-2); font-weight: 600; color: var(--ink-primary); line-height: 1.3; }
+html[data-theme] .bubble-md h1.md-html-heading { font-size: var(--text-xl); }
+html[data-theme] .bubble-md h2.md-html-heading { font-size: var(--text-lg); }
+html[data-theme] .bubble-md h3.md-html-heading { font-size: var(--text-base); }
+html[data-theme] .bubble-md :is(h4, h5, h6).md-html-heading { font-size: var(--text-md); }
+
+html[data-theme] .bubble-md .md-image { max-width: 100%; height: auto; }
+html[data-theme] .bubble-md .md-image.md-html-image {
+  display: inline-block;
+  vertical-align: middle;
+  margin: var(--space-1) 0;
+  border-radius: var(--radius-xs);
+}
+html[data-theme] .bubble-md .md-link { color: var(--accent-primary); text-decoration: none; }
+html[data-theme] .bubble-md .md-link:hover { text-decoration: underline; }
+html[data-theme] .bubble-md .md-html-p > .md-link {
+  display: inline-block;
+  vertical-align: middle;
+  margin: 2px 3px;
+}
+html[data-theme] .bubble-md .md-link > .md-html-image { margin: 0; }
+
+html[data-theme] .bubble-md .md-html-details {
+  margin-block: var(--space-3);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+html[data-theme] .bubble-md .md-html-summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+html[data-theme] .bubble-md .md-html-details[open] > .md-html-summary { margin-bottom: var(--space-2); }
+html[data-theme] .bubble-md .md-kbd {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.4;
+}
+html[data-theme] .bubble-md .md-table-wrap.md-align-center > table { margin-inline: auto; }
+html[data-theme] .bubble-md .md-html-table .md-align-center { text-align: center; }
+html[data-theme] .bubble-md .md-html-table .md-align-right { text-align: right; }
+
+/* Preview Markdown 内复用紧凑表与代码块约束，保持可读排版 */
+html[data-theme] #panel-preview .preview-markdown .bubble-md :is(.md-table-wrap, .md-code, pre) {
+  max-width: 100%;
+  overscroll-behavior-inline: contain;
+}
+html[data-theme] #panel-preview .preview-markdown .bubble-md .md-table-wrap {
+  margin-block: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+  background: var(--surface-canvas);
+}
+html[data-theme] #panel-preview .preview-markdown .bubble-md .md-table-wrap > table {
+  display: table;
+  width: 100%;
+  margin: 0;
+  border-collapse: collapse;
+}
+html[data-theme] #panel-preview .preview-markdown .bubble-md .md-table-wrap th {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  text-align: left;
+}
+html[data-theme] #panel-preview .preview-markdown .bubble-md .md-table-wrap td {
+  padding: var(--space-2) var(--space-3);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  line-height: 1.55;
+}
+html[data-theme] #panel-preview .preview-markdown .bubble-md .md-table-wrap tbody tr:last-child td {
+  border-bottom: 0;
+}

@@ -133,7 +133,7 @@ async function verify(page, name) {
     dispatchEventIntoStore({ sequence: 102, type: 'assistant.block', runId: 'run_live', timestamp: new Date(ts + 100).toISOString(), payload: { blockId: 'run_live:0:0', ordinal: 0, kind: 'reasoning', revision: 1, settled: true, text: '先检查流式 Markdown 渲染器与历史控制器。' } }, true);
     dispatchEventIntoStore({ sequence: 103, type: 'assistant.block', runId: 'run_live', timestamp: new Date(ts + 200).toISOString(), payload: { blockId: 'run_live:0:1', ordinal: 1, kind: 'text', phase: 'commentary', revision: 1, settled: true, text: '我先读取 `markdown-render.ts` 与 `SessionHistoryController.java`，确认尾块原地修补与 1 跳锚点窗口的契约。' } }, true);
   }, now);
-  await page.waitForFunction(() => document.querySelectorAll('.msg-assistant .bubble-md').length >= 3 && document.querySelectorAll('.msg-assistant .bubble-md')[2].textContent.includes('SessionHistoryController.java'));
+  await page.waitForFunction(() => document.querySelectorAll('.turn-commentaries .turn-commentary .bubble-md').length >= 1 && Array.from(document.querySelectorAll('.turn-commentaries .turn-commentary .bubble-md')).some(el => el.textContent.includes('SessionHistoryController.java')));
   const beforeToolHeight = await page.locator('.thread-column').evaluate(el => el.getBoundingClientRect().height);
 
   await page.evaluate(ts => {
@@ -576,9 +576,15 @@ async function verify(page, name) {
       const longLines = Array.from({ length: 28 }, (_, i) => i === 12 ? 'MATCH_TARGET_ERROR line 13' : `normal output line ${i + 1}`).join('\n');
       const liveTurn = draft.thread.rows.findLast(r => r.type === 'turn');
       if (liveTurn) {
-        liveTurn.tools = [
-          { callId: 'call-long-1', name: 'read_file', args: 'path=src/app.ts', status: 'ok', meta: '18ms', body: longLines, startedAt: Date.now() - 8000, finishedAt: Date.now() - 7500, agentId: null },
-          { callId: 'call-cmd-1', name: 'run_command', args: 'command=npm test', status: 'run', meta: '', body: '', startedAt: Date.now() - 6000, agentId: null }
+        const longTool = { callId: 'call-long-1', name: 'read_file', args: 'path=src/app.ts', status: 'ok', meta: '18ms', body: longLines, startedAt: Date.now() - 8000, finishedAt: Date.now() - 7500, agentId: null };
+        const cmdTool = { callId: 'call-cmd-1', name: 'run_command', args: 'command=npm test', status: 'run', meta: '', body: '', startedAt: Date.now() - 6000, agentId: null };
+        liveTurn.tools = [longTool, cmdTool];
+        const prevBlocks = Array.isArray(liveTurn.blocks) ? liveTurn.blocks : [];
+        const baseOrd = prevBlocks.length;
+        liveTurn.blocks = [
+          ...prevBlocks,
+          { blockId: 'run_live:tool:long', runId: 'run_live', ordinal: baseOrd, kind: 'tool', revision: 1, settled: true, toolCall: longTool, startedAt: longTool.startedAt, finishedAt: longTool.finishedAt },
+          { blockId: 'run_live:tool:cmd', runId: 'run_live', ordinal: baseOrd + 1, kind: 'tool', revision: 1, settled: false, toolCall: cmdTool, startedAt: cmdTool.startedAt }
         ];
       }
       void origSubmit;

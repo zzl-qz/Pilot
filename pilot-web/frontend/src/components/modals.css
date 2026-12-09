@@ -190,16 +190,17 @@ dialog#review-action-dialog.pilot-dialog {
   outline-offset: 2px;
 }
 
-:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(input, textarea, select):focus-visible {
+:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(input, textarea, select):not(:where(.astryx-text-input *, .astryx-text-area *)):focus-visible {
   outline: none;
   border-color: var(--border-focus);
   box-shadow: var(--focus-shadow);
 }
 
-:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(.astryx-text-input, .astryx-text-area) :is(input, textarea):focus-visible,
+:is(dialog.pilot-dialog, .modal) .pilot-dialog-frame :is(.astryx-text-input, .astryx-text-area) :is(input, textarea):is(:focus, :focus-visible),
 :is(dialog.pilot-dialog, .modal) .pilot-dialog-frame > .pilot-dialog-content:focus,
 :is(dialog.pilot-dialog, .modal) .pilot-dialog-frame > .pilot-dialog-content:focus-visible {
   outline: none;
+  border-color: transparent;
   box-shadow: none;
 }
 

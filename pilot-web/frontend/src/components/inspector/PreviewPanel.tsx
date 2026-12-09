@@ -5,6 +5,7 @@ import { formatBytes } from '../../lib/attachments/attachments.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { detectCodeLanguage, tokenizeCodeLines } from '../../lib/code-highlight.js';
 import { sandboxDownloadFileName } from '../../lib/content/content-format.js';
+import { resolveMarkdownRelativePath } from '../../lib/content/gfm-html.js';
 import { errorInfo } from '../../lib/errors.js';
 import { shortcut } from '../../lib/interaction.js';
 import { samePath } from '../../lib/project/sessions.js';
@@ -248,6 +249,24 @@ export function PreviewPanel() {
   );
 
   const rawUrl = activePath && data && !virtualFile ? previewRawUrl(sessionId, workspace, activePath) : '';
+
+  const resolveMdImageUrl = useCallback(
+    (rawSrc: string) => {
+      const resolved = resolveMarkdownRelativePath(activePath, rawSrc);
+      if (!resolved || (!sessionId && !workspace)) return null;
+      return previewRawUrl(sessionId, workspace, resolved);
+    },
+    [activePath, sessionId, workspace]
+  );
+
+  const resolveMdLinkFile = useCallback(
+    (rawHref: string) => resolveMarkdownRelativePath(activePath, rawHref),
+    [activePath]
+  );
+
+  const openMdFile = useCallback((resolvedPath: string) => {
+    void useStore.getState().openPreview(resolvedPath);
+  }, []);
 
   const copySource = async () => {
     const text = editing ? draft : content;
@@ -582,7 +601,12 @@ export function PreviewPanel() {
       if (viewMode === 'source') return renderCodeLines(Boolean(target));
       return (
         <div id="preview-body" className="preview-body preview-markdown">
-          <MarkdownBody text={text} />
+          <MarkdownBody
+            text={text}
+            resolveImageUrl={resolveMdImageUrl}
+            resolveLinkFile={resolveMdLinkFile}
+            openFile={openMdFile}
+          />
         </div>
       );
     }

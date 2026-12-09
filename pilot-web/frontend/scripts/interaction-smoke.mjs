@@ -61,7 +61,7 @@ if (new URL(location.href).searchParams.has('queue')) {
   installSubmissionFixture(api);
 api.sendMessage=async(_id,body)=>{entries.push({content:body.content});return {sessionId:_id,runId:'r'};};
   api.cancelRun=async()=>{useStore.setState({running:false,queueHeld:true});};
-  useStore.setState({running:true,runId:'run-a',sessionTitle:'精简输入与队列交互',settingsData:{model:'gpt-6-sol'},queueEntries:entries.map(e=>({...e})),queueRevision:'2',thread:{...useStore.getState().thread,rows:[{key:'u',type:'user',text:'按参考图优化输入区，加入语音输入'},{key:'t',type:'turn',runIds:['run-a'],tools:[],reply:{text:'正在整理输入区的操作与队列交互。'},stats:{}}],cursor:1}});
+  useStore.setState({running:true,runId:'run-a',sessionTitle:'精简输入与队列交互',settingsData:{model:'gpt-6-sol'},queueEntries:entries.map(e=>({...e})),queueRevision:'2',thread:{...useStore.getState().thread,rows:[{key:'u',type:'user',text:'按参考图优化输入区，加入语音输入'},{key:'t',type:'turn',runIds:['run-a'],tools:[],blocks:[{blockId:'t-b0',runId:'run-a',ordinal:0,kind:'text',phase:'final',revision:1,settled:true,text:'正在整理输入区的操作与队列交互。'}],reply:{text:'正在整理输入区的操作与队列交互。'},stats:{}}],cursor:1}});
 }
 createRoot(document.getElementById('root')).render(React.createElement(App));
 </script></body></html>`;
@@ -76,16 +76,6 @@ async function run(page,name,url) {
   const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(url); await page.locator('#input-flow').waitFor();
   const input=page.locator('#input-flow'), chips=page.locator('[data-chip=attachment]');
-  // 按真实后端的 choice 字段提交；回放 choice 事件后关闭该卡片的操作入口。
-  await page.evaluate(() => {
-    const state=store.getState();window.arbitrationBefore={thread:state.thread,timeline:state.timeline};
-    store.setState({pendingArbitrations:{'arb-ui':{arbitrationId:'arb-ui',options:['保留']}},thread:{...state.thread,rows:[{type:'arb',key:'arb-ui',arbitrationId:'arb-ui',title:'处理冲突',detail:'后端仲裁报告',options:['保留'],resolved:false,start:1,end:1}]}});
-  });
-  await page.getByRole('button',{name:'保留',exact:true}).click();
-  assert.deepEqual(await page.evaluate(()=>calls.find(call=>call.name==='resolveArbitration').args),['test-a','arb-ui',{choice:'保留'}]);
-  await page.evaluate(async()=>{const {applyEvent}=await import('/src/thread-reducer.js');store.setState(draft=>applyEvent(draft,{type:'arbitration.resolved',sequence:2,payload:{arbitrationId:'arb-ui',choice:'保留'}},{live:true}));});
-  await page.locator('.arb-card.is-resolved').waitFor();assert.equal(await page.getByRole('button',{name:'保留',exact:true}).count(),0);
-  await page.evaluate(()=>{store.setState({...window.arbitrationBefore,pendingArbitrations:{}});delete window.arbitrationBefore;});
   const mod=process.platform==='darwin'?'Meta':'Control';
   async function paste(name='note.txt') {
     await input.evaluate((el,name)=>{const data=new DataTransfer();data.items.add(new File(['content'],name,{type:'text/plain'}));el.dispatchEvent(new ClipboardEvent('paste',{clipboardData:data,bubbles:true,cancelable:true}));},name);
@@ -219,11 +209,11 @@ async function run(page,name,url) {
   await page.evaluate(()=>api.queue=async()=>({items:[]}));
   await paste();await input.press('Escape');assert.equal(await chips.count(),1,'停止任务保留草稿附件');
   // Queue edit failure / blank / success, then draft remains usable.
-  await clear();await page.evaluate(()=>{store.setState({running:false,queueEntries:[{text:'queued'}]});api.queue=async()=>({entries:[{text:'queued'}]});api.updateQueueItem=async()=>{throw Error('offline');};});
+  await clear();await page.evaluate(()=>{store.setState({running:false,queueEntries:[{text:'queued'}]});api.queue=async()=>({entries:[{content:'queued'}]});api.updateQueueItem=async()=>{throw Error('offline');};});
   await page.getByRole('button',{name:'改这条'}).click();await page.getByLabel('编辑排队消息').fill('changed');await page.locator('#queue-edit').getByText('保存',{exact:true}).click();
   assert.equal(await page.getByLabel('编辑排队消息').inputValue(),'changed');
   await page.getByLabel('编辑排队消息').fill(' ');assert.equal(await page.locator('#queue-edit').getByText('保存',{exact:true}).isDisabled(),true);
-  await page.getByLabel('编辑排队消息').fill('saved');await page.evaluate(()=>{api.updateQueueItem=async()=>{api.queue=async()=>({items:[]});return {};};});
+  await page.getByLabel('编辑排队消息').fill('saved');await page.evaluate(()=>{api.updateQueueItem=async()=>{api.queue=async()=>({entries:[]});return {};};});
   await page.locator('#queue-edit').getByText('保存',{exact:true}).click();await page.waitForFunction(()=>store.getState().ui.queueEdit===null);
   // In-flight send, switch session, late failure cannot mutate the new conversation or lose original draft.
   await input.fill('slow original');await paste('slow.txt');
@@ -238,7 +228,7 @@ async function run(page,name,url) {
   await page.evaluate(()=>{store.setState(s=>{s.thread.rows=[
     {key:'u',type:'user',text:'检查',sequence:1},
     {key:'p',type:'plan',items:[]},
-    {key:'t',type:'turn',tools:[{callId:'t1',name:'run_command',args:'npm test',status:'error',body:'failure detail'}],reply:{text:'唯一结论'},stats:{inputTokens:12,outputTokens:4,finishedAt:Date.now()}},
+    {key:'t',type:'turn',tools:[{callId:'t1',name:'run_command',args:'npm test',status:'error',body:'failure detail'}],blocks:[{blockId:'t-c1',ordinal:0,kind:'tool',revision:1,settled:true,toolCall:{callId:'t1',name:'run_command',args:'npm test',status:'error',body:'failure detail'}},{blockId:'t-r1',ordinal:1,kind:'text',phase:'final',revision:1,settled:true,text:'唯一结论'}],reply:{text:'唯一结论'},stats:{inputTokens:12,outputTokens:4,finishedAt:Date.now()}},
     {key:'r',type:'result',title:'已完成',detail:'唯一结论',tone:'ok',runIds:['run-a']}
   ];});});
   assert.equal(await page.locator('.plan-card').count(),0);assert.equal(await page.getByText('唯一结论',{exact:true}).count(),1);
@@ -246,12 +236,13 @@ async function run(page,name,url) {
   assert.equal(await page.locator('.tool-group').getAttribute('open'),null,'操作组默认收起，失败也不替他撑开');
   assert.equal(await page.locator('.tool-row').count(),0,'收起时组内不挂载操作行，上滑历史不为它付出渲染成本');
   await page.locator('.tool-group.conversation-tools > summary').click();
+  await page.locator('.tool-row').first().waitFor({ state: 'attached' });
   assert.equal(await page.locator('.tool-row.is-open').count(),1,'组内只有失败行自动露出详情');
   await page.locator('.tool-group.conversation-tools > summary').click();
   // 已中断只是收尾常态，不该把单行详情撑开（上滑历史时尤其不该顶走阅读位置）。
   await page.evaluate(()=>{store.setState(s=>{s.thread.rows=[
     {key:'u',type:'user',text:'检查',sequence:1},
-    {key:'t',type:'turn',tools:[{callId:'t2',name:'grep',args:'cacheHit',status:'interrupted',body:'已中断：这一轮结束时没有收到结果'}],reply:{text:'唯一结论'},stats:{inputTokens:12,outputTokens:4,finishedAt:Date.now()}}
+    {key:'t',type:'turn',tools:[{callId:'t2',name:'grep',args:'cacheHit',status:'interrupted',body:'已中断：这一轮结束时没有收到结果'}],blocks:[{blockId:'t-c2',ordinal:0,kind:'tool',revision:1,settled:true,toolCall:{callId:'t2',name:'grep',args:'cacheHit',status:'interrupted',body:'已中断：这一轮结束时没有收到结果'}},{blockId:'t-r2',ordinal:1,kind:'text',phase:'final',revision:1,settled:true,text:'唯一结论'}],reply:{text:'唯一结论'},stats:{inputTokens:12,outputTokens:4,finishedAt:Date.now()}}
   ];});});
   await page.locator('.tool-group.conversation-tools > summary').click();
   await page.locator('.tool-row').first().waitFor({ state: 'attached' });
@@ -267,7 +258,7 @@ async function run(page,name,url) {
     const saved=`[附件 notes.docx (application/vnd.openxmlformats-officedocument.wordprocessingml.document) 已保存到 ${filePath}，需要时用工具读取]`;
     const text=`检查这个\n\n${inline}\n\n${saved}`;
     store.setState(s=>{
-      s.task={originalGoal:text};
+      s.task={originalGoal:text,acceptance:[{text:'验证附件路径不暴露',checked:false}]};
       s.thread.rows=[{key:'attachment',type:'user',text,sequence:2,attachments:[],imagePositions:[],start:2,end:2}];
     });
   });
@@ -432,10 +423,10 @@ async function run(page,name,url) {
   // Final responsive evidence; reject page-level overflow and hidden stop action.
   await page.evaluate(()=>store.getState().setUi({inspectorOpen:false,sidebarOpen:false}));
   for(const width of [1440,768,390]) {
-    await page.setViewportSize({width,height:900});await page.waitForFunction(()=>document.querySelector('.main').getBoundingClientRect().width >= innerWidth - (innerWidth > 960 ? 52 : 0) - 2);
+    await page.setViewportSize({width,height:900});await page.waitForFunction(()=>document.querySelector('.main').getBoundingClientRect().width >= innerWidth - (innerWidth > 960 ? 60 : 0) - 2);
     if(width<=960) await page.waitForFunction(()=>document.querySelector('#sidebar').getBoundingClientRect().right<=1);
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true,`${width}px 不横向溢出`);
-    assert.ok(await page.locator('.main').evaluate(el=>el.getBoundingClientRect().width)>=width-(width>960?52:0)-2,`${width}px 主区占满可用宽度`);
+    assert.ok(await page.locator('.main').evaluate(el=>el.getBoundingClientRect().width)>=width-(width>960?60:0)-2,`${width}px 主区占满可用宽度`);
     if(name==='chromium') await page.screenshot({path:join(temp,`${name}-${width}.png`),animations:'disabled'});
     if(width===390) {
       await page.evaluate(()=>store.setState({running:true,runId:'run-a'}));

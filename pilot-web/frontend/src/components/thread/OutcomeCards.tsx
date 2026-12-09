@@ -10,7 +10,7 @@ import { extractFileMeta } from '../../lib/tool-meta.js';
 import { planProgressLabel } from '../../lib/events.js';
 import { humanizeError } from '../../lib/errors.js';
 import { writeClipboard } from '../../lib/clipboard.js';
-import { stripView } from '../../lib/verification/strip.js';
+import { latestThreadChecks, stripView } from '../../lib/verification/strip.js';
 import { extractLegacyHaltChecks, parseCheckEntry, type ParsedCheckEntry } from '../../lib/assistant-blocks.js';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { ActionButton, StatusPill } from '../ui/index.js';
@@ -374,7 +374,10 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
   ));
   const validationShown = useStore((state) => {
     if (!isLastResult || state.running || !state.hasRun) return false;
-    return stripView(state.validation, state.hasRun, state.running).visible;
+    const latestChecks = !state.validation?.report?.latest && state.validation?.report?.code === 'no_evidence'
+      ? latestThreadChecks(state.thread?.rows)
+      : undefined;
+    return stripView(state.validation, state.hasRun, state.running, latestChecks).visible;
   });
   const [copiedError, setCopiedError] = useState<'idle' | 'ok' | 'fail'>('idle');
   const copyTimerRef = useRef<number | null>(null);

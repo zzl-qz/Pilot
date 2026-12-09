@@ -38,6 +38,7 @@ export function DesktopBrowserPanel({
   const stageRef = useRef<HTMLDivElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const freshTabRef = useRef(false);
+  const submittedUrlRef = useRef<{ prev: string; target: string } | null>(null);
   const [address, setAddress] = useState('');
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState('');
@@ -96,10 +97,20 @@ export function DesktopBrowserPanel({
   }, [desktopBridge, sessionId, workspace]);
 
   useEffect(() => {
+    submittedUrlRef.current = null;
+    setEditing(false);
+    setError('');
+  }, [desktopState?.activeId]);
+
+  useEffect(() => {
     if (editing) return;
-    const url = desktopState?.url || '';
-    setAddress(!url || url.includes('/marker/') ? '' : url);
-  }, [desktopState?.url, editing]);
+    const raw = desktopState?.url || '';
+    if (submittedUrlRef.current) {
+      if (raw === submittedUrlRef.current.prev) return;
+      submittedUrlRef.current = null;
+    }
+    setAddress(!raw || raw.includes('/marker/') ? '' : raw);
+  }, [desktopState?.url, desktopState?.activeId, editing]);
 
   useEffect(() => {
     const stage = stageRef.current;
@@ -202,11 +213,14 @@ export function DesktopBrowserPanel({
 
   function navigateTo(rawUrl: string) {
     const page = userPageUrl(rawUrl);
-    setEditing(false);
     if (!page) {
+      setEditing(false);
       setError('地址无效');
       return;
     }
+    const prevRaw = desktopState?.url || '';
+    submittedUrlRef.current = page !== prevRaw ? { prev: prevRaw, target: page } : null;
+    setEditing(false);
     setError('');
     setAddress(page);
     setDismissedRecents((prev) => prev.filter((item) => item !== page));
@@ -325,6 +339,9 @@ export function DesktopBrowserPanel({
                   label={tabTitle}
                   title={!tab.url || tab.url.includes('/marker/') ? tabTitle : tab.url}
                   onClick={() => {
+                    submittedUrlRef.current = null;
+                    setEditing(false);
+                    setError('');
                     if (viewMode !== 'stage') setViewMode('stage');
                     void desktopBridge.selectTab(tab.id);
                   }}
@@ -353,6 +370,10 @@ export function DesktopBrowserPanel({
             label="新标签"
             title="新标签"
             onClick={() => {
+              submittedUrlRef.current = null;
+              setEditing(false);
+              setError('');
+              setAddress('');
               if (viewMode !== 'stage') setViewMode('stage');
               void desktopBridge.newTab();
             }}

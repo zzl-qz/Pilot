@@ -600,6 +600,7 @@ export function mountSandboxFrame(container: HTMLElement, options: SandboxMountO
     }
     initialized = true;
     currentSource = normalized;
+    if (iframe.dataset) delete iframe.dataset.sandboxReady;
     errorBanner.hidden = true;
     heightGuard.reset();
     const snapshot = readHostThemeSnapshot();

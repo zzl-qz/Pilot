@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { rerunFailedText, stripView } from '../src/lib/verification/strip.js';
+import { latestThreadChecks, rerunFailedText, stripView } from '../src/lib/verification/strip.js';
 
 const evidence = (over = {}) => ({
   id: 'val_1', sessionId: 's1', runId: 'r1', candidateHash: 'abc123def456',
@@ -120,4 +120,74 @@ test('依据里放可核对的东西：检查命令、覆盖文件数、记录�
   }), true);
   assert.match(many.facts.join(' '), /覆盖文件 7 个/);
   assert.match(many.facts.join(' '), /…/);
+});
+
+test('历史会话已有检查记录而账本返回 no_evidence 时不得误报「未验证 · 还没有任何校验证据」', () => {
+  const mixedRows = [
+    { type: 'user', text: '修复测试并跑全套检查' },
+    {
+      type: 'result',
+      tone: 'ok',
+      title: '完成',
+      detail: '已执行 21 项检查',
+      changedFiles: [{ path: 'a.ts', adds: 1, dels: 0 }],
+      runIds: ['r1'],
+      checks: [
+        ...Array.from({ length: 12 }, (_, idx) => `npm run check-${idx} -> exit 0`),
+        ...Array.from({ length: 9 }, (_, idx) => `npm run fail-${idx} -> exit 1`)
+      ]
+    }
+  ];
+  const latest = latestThreadChecks(mixedRows);
+  assert.equal(latest.length, 21);
+
+  const failedReconciled = stripView(
+    view({ current: false, code: 'no_evidence', reason: '还没有任何校验证据', latest: null }),
+    true,
+    false,
+    latest
+  );
+  assert.equal(failedReconciled.visible, true);
+  assert.equal(failedReconciled.label, '校验未通过');
+  assert.notEqual(failedReconciled.label, '未验证');
+  assert.equal(failedReconciled.tone, 'error');
+  assert.match(failedReconciled.detail, /9\/21/);
+  assert.equal(failedReconciled.failedCommands?.length, 9);
+
+  // 全通过但缺账本哈希的历史会话：收口隐藏，绝不弹出「还没有任何校验证据」
+  const passOnlyRows = [
+    { type: 'user', text: '跑检查' },
+    {
+      type: 'result',
+      tone: 'ok',
+      title: '完成',
+      detail: null,
+      changedFiles: [],
+      runIds: ['r2'],
+      checks: ['npm test -> exit 0', 'npm run build -> exit 0']
+    }
+  ];
+  const passHidden = stripView(
+    view({ current: false, code: 'no_evidence', reason: '还没有任何校验证据', latest: null }),
+    true,
+    false,
+    latestThreadChecks(passOnlyRows)
+  );
+  assert.equal(passHidden.visible, false);
+
+  // 新的一轮在上一轮检查之后又提出修改但本轮 0 检查：不得跨 user 消息复用旧检查记录，仍保留未验证提醒
+  const newerTurnNoChecks = latestThreadChecks([
+    ...passOnlyRows,
+    { type: 'user', text: '再改一下入口文件' },
+    { type: 'result', tone: 'ok', title: '已改', detail: null, changedFiles: [{ path: 'x.ts', adds: 2, dels: 0 }], runIds: ['r3'] }
+  ]);
+  assert.deepEqual(newerTurnNoChecks, []);
+  const stillUnverified = stripView(
+    view({ current: false, code: 'no_evidence', reason: '还没有任何校验证据', latest: null }),
+    true,
+    false,
+    newerTurnNoChecks
+  );
+  assert.equal(stillUnverified.visible, true);
+  assert.equal(stillUnverified.label, '未验证');
 });

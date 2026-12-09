@@ -8,17 +8,32 @@
 .upv-subbar {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 6px 10px;
   border-bottom: 1px solid var(--border-subtle);
   background: var(--surface-subtle);
 }
 
+.upv-zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.upv-subbar-sep {
+  width: 1px;
+  height: 16px;
+  margin-inline: 2px;
+  background: var(--border-subtle);
+}
+
 .upv-zoom-label {
-  min-width: 44px;
+  min-width: 48px;
   text-align: center;
   font-size: var(--text-sm);
-  color: var(--ink-tertiary);
+  font-weight: 500;
+  color: var(--ink-secondary);
   font-variant-numeric: tabular-nums;
 }
 
@@ -35,9 +50,16 @@
 
 .upv-image {
   display: block;
+  margin: auto;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
+}
+
+.upv-image:not(.is-fit) {
+  max-width: none;
+  max-height: none;
+  flex: none;
 }
 
 .upv-image.is-fit {

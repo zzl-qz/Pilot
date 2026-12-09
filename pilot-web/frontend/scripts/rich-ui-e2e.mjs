@@ -348,6 +348,15 @@ try {
   });
   const previewFrame = page.frameLocator('#panel-preview iframe.pilot-sandbox-iframe');
   await page.locator('#panel-preview iframe.pilot-sandbox-iframe[data-sandbox-ready="true"]').waitFor();
+  // 等待右侧工作区面板展开的 grid-template-columns 过渡彻底落稳后再点击沙箱内按钮，避免宿主位移错位
+  await page.waitForFunction(() => {
+    const r = document.querySelector('#panel-preview iframe.pilot-sandbox-iframe')?.getBoundingClientRect();
+    if (!r || r.width < 100) return false;
+    const cur = `${Math.round(r.left)}:${Math.round(r.width)}`;
+    const settled = window.__prevSandboxFrameRect === cur;
+    window.__prevSandboxFrameRect = cur;
+    return settled;
+  }, { polling: 80 });
   await previewFrame.locator('#pbtn').waitFor();
   assert.equal(await page.locator('#panel-preview iframe.pilot-sandbox-iframe').getAttribute('sandbox'), 'allow-scripts');
   assert.equal(await page.locator('#panel-preview .panel-toolbar #preview-path').count(), 0, 'Preview 顶栏默认态不暴露裸文件路径输入框');

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
@@ -16,7 +16,8 @@ import { loadMarkdownModules, freshShape, shape } from './markdown-test-dom.mjs'
 
 const { FakeNode, markdownBlockRecords, patchMarkdownBlock, createBlockStreamRenderer } = await loadMarkdownModules();
 const here = path.dirname(fileURLToPath(import.meta.url));
-const docsDir = path.resolve(here, '../../../docs');
+const primaryDocsDir = path.resolve(here, '../../../docs');
+const docsDir = existsSync(primaryDocsDir) ? primaryDocsDir : path.resolve(here, '../../../docs-public');
 
 function rendererFor(parse = (lines, offset, options) => markdownBlockRecords(lines, offset, options)) {
   const host = new FakeNode('div');

@@ -15,9 +15,17 @@ import {
   outputKind,
   parseCallout,
   resolveFileReference,
-  safeImageSource,
   sandboxDownloadFileName
 } from './content-format.js';
+import {
+  buildSafeAnchorElement,
+  consumeHtmlBlock,
+  findNextInlineHtml,
+  isHtmlBlockStart,
+  sanitizeImageSrc,
+  type MarkdownBlockLike,
+  type MarkdownRenderOptions
+} from './gfm-html.js';
 import type { SandboxMountHandle } from './sandbox-widget.js';
 
 const CODE_HIGHLIGHT_MAX_CHARS = 60_000;
@@ -175,16 +183,16 @@ const MAX_TABLE_COLUMNS = 30;
  * 支持：围栏代码块、标题、表格、引用、有序/无序列表、分隔线、粗体/斜体/删除线/行内代码/链接。
  * 流式期间未闭合的代码围栏会一直按代码渲染，避免逐字闪烁。
  */
-function renderMarkdown(text: unknown) {
+function renderMarkdown(text: unknown, options?: MarkdownRenderOptions) {
   const fragment = document.createDocumentFragment();
-  for (const node of markdownBlocks(String(text).replace(/\r\n/g, '\n').split('\n'))) {
+  for (const node of markdownBlocks(String(text).replace(/\r\n/g, '\n').split('\n'), options)) {
     fragment.append(node);
   }
   return fragment;
 }
 
-function markdownBlocks(lines: string[]) {
-  return markdownBlockRecords(lines).map((record) => record.node);
+function markdownBlocks(lines: string[], options?: MarkdownRenderOptions) {
+  return markdownBlockRecords(lines, 0, options ?? 0).map((record) => record.node);
 }
 
 /**
@@ -196,10 +204,11 @@ function markdownBlocks(lines: string[]) {
 function markdownBlockRecords(
   lines: string[],
   offset = 0,
-  depthOrOptions: number | { streaming?: boolean; depth?: number } = 0
+  depthOrOptions: number | (MarkdownRenderOptions & { streaming?: boolean; depth?: number }) = 0
 ): MarkdownBlock[] {
   const depth = typeof depthOrOptions === 'number' ? depthOrOptions : (depthOrOptions?.depth ?? 0);
   const streaming = typeof depthOrOptions === 'object' && Boolean(depthOrOptions?.streaming);
+  const options: MarkdownRenderOptions | undefined = typeof depthOrOptions === 'object' ? depthOrOptions : undefined;
   const records: MarkdownBlock[] = [];
   let i = 0;
 
@@ -252,7 +261,7 @@ function markdownBlockRecords(
       continue;
     }
 
-    const source = sourceBlockAt(lines, i);
+    const source = sourceBlockAt(lines, i, options);
     if (source) {
       i = source.next;
       const code = source.lines.join('\n');
@@ -291,6 +300,20 @@ function markdownBlockRecords(
       continue;
     }
 
+    const htmlBlock = consumeHtmlBlock(
+      lines,
+      i,
+      offset,
+      markdownBlockRecords as unknown as (subLines: string[], subOffset?: number, opts?: unknown) => MarkdownBlockLike[],
+      inlineFragment,
+      options
+    );
+    if (htmlBlock) {
+      i = htmlBlock.nextIndex;
+      push(htmlBlock.node, start, i);
+      continue;
+    }
+
     if (RULE_PATTERN.test(line)) {
       i++;
       push(document.createElement('hr'), start, i);
@@ -300,14 +323,14 @@ function markdownBlockRecords(
     const heading = line.match(HEADING_PATTERN);
     if (heading) {
       const node = document.createElement('h' + heading[1].length);
-      node.append(inlineFragment(heading[2]));
+      node.append(inlineFragment(heading[2], options));
       i++;
       push(node, start, i);
       continue;
     }
 
     if (isTableStart(lines, i)) {
-      const table = buildTable(lines, i);
+      const table = buildTable(lines, i, options);
       i = table.next;
       push(table.node, start, i);
       continue;
@@ -330,13 +353,13 @@ function markdownBlockRecords(
         blockquote.append(label);
       }
       if (depth >= MAX_QUOTE_DEPTH) blockquote.append(document.createTextNode(content.join('\n')));
-      else for (const node of markdownBlockRecords(content, 0, depth + 1).map((record) => record.node)) blockquote.append(node);
+      else for (const node of markdownBlockRecords(content, 0, { ...options, depth: depth + 1 }).map((record) => record.node)) blockquote.append(node);
       push(blockquote, start, i);
       continue;
     }
 
     if (LIST_PATTERN.test(line)) {
-      const list = buildList(lines, i);
+      const list = buildList(lines, i, options);
       i = list.next;
       push(list.node, start, i);
       continue;
@@ -350,7 +373,8 @@ function markdownBlockRecords(
       }
       if (FENCE_PATTERN.test(current) || RULE_PATTERN.test(current)
           || HEADING_PATTERN.test(current) || QUOTE_PATTERN.test(current)
-          || LIST_PATTERN.test(current) || isTableStart(lines, i)) {
+          || LIST_PATTERN.test(current) || isTableStart(lines, i)
+          || isHtmlBlockStart(current)) {
         break;
       }
       paragraph.push(current.trim());
@@ -365,7 +389,7 @@ function markdownBlockRecords(
       if (index) {
         node.append(document.createElement('br'));
       }
-      node.append(inlineFragment(part));
+      node.append(inlineFragment(part, options));
     });
     push(node, start, i);
   }
@@ -374,9 +398,9 @@ function markdownBlockRecords(
 }
 
 /** 模型有时会直接输出 XML/SVG 源码而不加 Markdown 围栏。空行不能把一份 SVG 拆开。 */
-function sourceBlockAt(lines: string[], start: number) {
+function sourceBlockAt(lines: string[], start: number, options?: MarkdownRenderOptions) {
   const first = lines[start].trim();
-  const svg = /^<svg\b/i.test(first);
+  const svg = /^<svg\b[^>]*\bxmlns\s*=/i.test(first) && !options?.resolveImageUrl && !/\bon[a-z]+\s*=|<script\b|javascript:/i.test(first);
   const html = /^<(!doctype\s+html|html)\b/i.test(first);
   if (!svg && !html) {
     return null;
@@ -895,7 +919,7 @@ function isTableStart(lines: string[], index: number) {
   return cells.length > 0 && cells.every((cell) => TABLE_DIVIDER.test(cell.replace(/\s/g, '')));
 }
 
-function buildTable(lines: string[], start: number) {
+function buildTable(lines: string[], start: number, options?: MarkdownRenderOptions) {
   const originalHeader = splitRow(lines[start]);
   const header = originalHeader.slice(0, MAX_TABLE_COLUMNS);
   const aligns = splitRow(lines[start + 1]).map((cell) => {
@@ -917,7 +941,7 @@ function buildTable(lines: string[], start: number) {
     if (aligns[index]) {
       th.style.textAlign = aligns[index];
     }
-    th.append(inlineFragment(cell));
+    th.append(inlineFragment(cell, options));
     headRow.append(th);
   });
   thead.append(headRow);
@@ -934,7 +958,7 @@ function buildTable(lines: string[], start: number) {
       if (aligns[index]) {
         td.style.textAlign = aligns[index];
       }
-      td.append(inlineFragment(cells[index] || ''));
+      td.append(inlineFragment(cells[index] || '', options));
       row.append(td);
     });
     tbody.append(row);
@@ -955,7 +979,7 @@ function buildTable(lines: string[], start: number) {
   return { node: wrap, next: i };
 }
 
-function buildList(lines: string[], start: number) {
+function buildList(lines: string[], start: number, options?: MarkdownRenderOptions) {
   const ordered = /^\s{0,3}\d/.test(lines[start]);
   const list = document.createElement(ordered ? 'ol' : 'ul');
   if (ordered) {
@@ -988,9 +1012,9 @@ function buildList(lines: string[], start: number) {
       checkbox.checked = task[1].toLowerCase() === 'x';
       checkbox.disabled = true;
       checkbox.setAttribute('aria-label', checkbox.checked ? '已完成' : '未完成');
-      li.append(checkbox, inlineFragment(task[2]));
+      li.append(checkbox, inlineFragment(task[2], options));
     } else {
-      li.append(inlineFragment(item[2]));
+      li.append(inlineFragment(item[2], options));
     }
     list.append(li);
     i++;
@@ -998,16 +1022,25 @@ function buildList(lines: string[], start: number) {
   return { node: list, next: i };
 }
 
-function inlineFragment(text: string) {
+function inlineFragment(text: string, options?: MarkdownRenderOptions) {
   const fragment = document.createDocumentFragment();
   let last = 0;
   let index = 0;
   while (index < text.length) {
-    const match = findInlineToken(text, index);
-    if (!match) break;
-    if (match.index > last) fragment.append(document.createTextNode(text.slice(last, match.index)));
-    fragment.append(inlineToken(match.token));
-    last = match.index + match.token.length;
+    const htmlMatch = findNextInlineHtml(text, index, inlineFragment, options);
+    const mdMatch = findInlineToken(text, index);
+    if (!htmlMatch && !mdMatch) break;
+    if (htmlMatch && (!mdMatch || htmlMatch.index < mdMatch.index)) {
+      if (htmlMatch.index > last) fragment.append(document.createTextNode(text.slice(last, htmlMatch.index)));
+      fragment.append(htmlMatch.node);
+      last = htmlMatch.end;
+      index = htmlMatch.end;
+      continue;
+    }
+    if (!mdMatch) break;
+    if (mdMatch.index > last) fragment.append(document.createTextNode(text.slice(last, mdMatch.index)));
+    fragment.append(inlineToken(mdMatch.token, options));
+    last = mdMatch.index + mdMatch.token.length;
     index = last;
   }
   if (last < text.length) fragment.append(document.createTextNode(text.slice(last)));
@@ -1054,7 +1087,7 @@ function findInlineToken(text: string, from: number): { index: number; token: st
   return null;
 }
 
-function inlineToken(token: string) {
+function inlineToken(token: string, options?: MarkdownRenderOptions) {
   if (token.startsWith('$') && !token.startsWith('$$')) {
     const tex = token.slice(1, -1);
     if (/[\\^_]/.test(tex)) {
@@ -1067,12 +1100,12 @@ function inlineToken(token: string) {
   }
   if (token.startsWith('![')) {
     const image = token.match(/^!\[([^\]]*)\]\(([^)\s]+)\)$/);
-    const src = image ? safeImageSource(image[2]) : null;
+    const src = image ? sanitizeImageSrc(image[2], options) : null;
     if (src) {
       const node = document.createElement('img');
       node.className = 'md-image';
-      node.alt = image![1];
-      node.src = src;
+      node.setAttribute('alt', image![1]);
+      node.setAttribute('src', src);
       return node;
     }
     return document.createTextNode(token);
@@ -1084,7 +1117,7 @@ function inlineToken(token: string) {
   }
   if (token.startsWith('**')) {
     const strong = document.createElement('strong');
-    strong.append(inlineFragment(token.slice(2, -2)));
+    strong.append(inlineFragment(token.slice(2, -2), options));
     return strong;
   }
   if (token.startsWith('~~')) {
@@ -1121,13 +1154,20 @@ function inlineToken(token: string) {
     control.addEventListener('click', () => openFile(file.path, file.line));
     return control;
   }
+  if (link && options?.resolveLinkFile && options.openFile && !/^https?:\/\//i.test(link[2])) {
+    const anchor = buildSafeAnchorElement(link[2], undefined, options);
+    if (anchor) {
+      anchor.append(inlineFragment(link[1], options));
+      return anchor;
+    }
+  }
   if (link && /^https?:\/\//i.test(link[2])) {
     const anchor = document.createElement('a');
-    anchor.href = link[2];
-    anchor.textContent = link[1];
+    anchor.setAttribute('href', link[2]);
+    anchor.append(inlineFragment(link[1], options));
     anchor.className = 'external-ref';
-    anchor.target = '_blank';
-    anchor.rel = 'noreferrer noopener';
+    anchor.setAttribute('target', '_blank');
+    anchor.setAttribute('rel', 'noreferrer noopener');
     return anchor;
   }
   return document.createTextNode(token);
@@ -1178,6 +1218,9 @@ function patchMarkdownBlock(existing: Node, next: MarkdownBlock, _previous?: Mar
   }
   // 2. 普通段落：纯文本增长直接改 Text.data（用户划选不会断开），含行内格式则保留 <p> 节点本身替换子节点
   if (existing.tagName === 'P' && next.node.tagName === 'P') {
+    if (existing.className !== next.node.className) {
+      existing.className = next.node.className;
+    }
     if (existing.childNodes.length === 1 && existing.firstChild?.nodeType === Node.TEXT_NODE
         && next.node.childNodes.length === 1 && next.node.firstChild?.nodeType === Node.TEXT_NODE) {
       const nextText = next.node.firstChild.nodeValue ?? '';
@@ -1212,3 +1255,4 @@ function patchMarkdownBlock(existing: Node, next: MarkdownBlock, _previous?: Mar
 }
 
 export { renderMarkdown, markdownBlocks, markdownBlockRecords, patchMarkdownBlock };
+export type { MarkdownRenderOptions };

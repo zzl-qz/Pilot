@@ -14,6 +14,7 @@ const fixture = `<html lang="zh-CN"><head><meta charset="UTF-8"><meta name="view
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 import { SettingsModal } from '/src/components/Settings.tsx';
+import { ConfirmDialog } from '/src/components/modals/CommonDialogs.tsx';
 import { UiProvider } from '/src/components/UiProvider.jsx';
 import { useStore } from '/src/store.js';
 import { api } from '/src/api.js';
@@ -115,7 +116,7 @@ api.restartLocalWebSearch = async () => {
   return clone();
 };
 useStore.setState({ ui: { ...useStore.getState().ui, settingsOpen: true, settingsSection: 'search' } });
-createRoot(document.getElementById('root')).render(React.createElement(UiProvider, null, React.createElement(SettingsModal)));
+createRoot(document.getElementById('root')).render(React.createElement(UiProvider, null, React.createElement(React.Fragment, null, React.createElement(SettingsModal), React.createElement(ConfirmDialog))));
 </script></body></html>`;
 
 try {
@@ -155,7 +156,7 @@ try {
   assert.equal(await page.locator('#web-search-api-key').inputValue(), '', '保存后必须清空明文密钥输入框');
   const placeholder = await page.locator('#web-search-api-key').getAttribute('placeholder');
   assert.match(placeholder || '', /sk-boc…9999/);
-  await page.locator('#web-search-providers .web-search-badge', { hasText: '已配密钥' }).waitFor();
+  await page.locator('#web-search-providers .pilot-status-pill', { hasText: '已配密钥' }).waitFor();
 
   // 切到 Tavily，确认博查的自定义端点不会串到 Tavily
   await page.getByRole('button', { name: /Tavily/ }).click();
@@ -169,10 +170,12 @@ try {
   await page.getByText('Spring Boot 3 官方文档').waitFor();
   await page.getByText(/耗时 128 ms/).waitFor();
 
-  // 清除密钥
+  // 清除密钥（点击后通过二次确认弹层确认清除）
   await page.getByRole('button', { name: '清除密钥' }).click();
+  await page.locator('#confirm-dialog').waitFor();
+  await page.locator('#confirm-dialog').getByRole('button', { name: '清除', exact: true }).click();
   await page.getByText('已清除当前提供商的搜索 API Key。').waitFor();
-  assert.equal(await page.locator('#web-search-providers .web-search-badge').count(), 0);
+  assert.equal(await page.locator('#web-search-providers .pilot-status-pill', { hasText: '已配密钥' }).count(), 0);
 
   // 同步并重启本机 SearXNG
   await page.getByRole('button', { name: '同步配置并重启本机 SearXNG' }).click();
