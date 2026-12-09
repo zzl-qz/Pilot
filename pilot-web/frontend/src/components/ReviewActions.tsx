@@ -1,5 +1,4 @@
 import type { ChangeFile } from '../types/core.js';
-type ActionDialog = { type: 'branch' | 'undo'; files: ChangeFile[]; partial?: boolean };
 import React, { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useStore } from '../store.js';
@@ -9,8 +8,90 @@ import { ActionButton } from './ui/ActionButton.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { errorInfo } from '../lib/errors.js';
 
+type ActionDialog = { type: 'branch' | 'undo'; files: ChangeFile[]; partial?: boolean };
+
+const MAX_REVIEW_PATHS = 20;
+
+/**
+ * 构造架构师结对带教（/pair）或代码匠艺精修（/craft）提示词。
+ * 优先采用当前有效勾选的非全选子集，路径过多时按上限折叠并附带剩余数量。
+ */
+export function buildArchitectReviewPrompt(
+  files: readonly ChangeFile[],
+  selectedPaths?: readonly string[],
+  kind: 'pair' | 'craft' = 'pair'
+): string {
+  const allPaths: string[] = [];
+  const allSet = new Set<string>();
+  for (const file of files || []) {
+    const path = file?.path?.trim();
+    if (!path || allSet.has(path)) continue;
+    allSet.add(path);
+    allPaths.push(path);
+  }
+
+  const validSelected: string[] = [];
+  const selectedSeen = new Set<string>();
+  for (const raw of selectedPaths || []) {
+    const path = raw?.trim();
+    if (!path || !allSet.has(path) || selectedSeen.has(path)) continue;
+    selectedSeen.add(path);
+    validSelected.push(path);
+  }
+
+  const isPartial = validSelected.length > 0 && validSelected.length < allPaths.length;
+  const targets = isPartial ? validSelected : allPaths;
+  const listed = targets.slice(0, MAX_REVIEW_PATHS);
+  const remaining = targets.length - listed.length;
+  const fileList = listed.length
+    ? `${listed.map(path => `- ${path}`).join('\n')}${remaining > 0 ? `\n- …其余 ${remaining} 个文件` : ''}`
+    : '';
+
+  if (kind === 'craft') {
+    const scope = targets.length
+      ? (isPartial
+        ? `仅针对以下勾选的 ${targets.length} 个改动文件（当前共 ${allPaths.length} 个改动文件）`
+        : `针对当前全部 ${targets.length} 个未提交改动文件`)
+      : '针对当前工作区未提交改动';
+    return [
+      `/craft 请按简洁、高信噪比的代码匠艺原则重构以下改动（${scope}）：`,
+      fileList,
+      '请先查看当前未提交的 git_diff 与调用方影响面，消除冗余抽象与隐患，保持行为与契约清晰克制，重构完成后运行对应验证确保通过。'
+    ].filter(Boolean).join('\n\n');
+  }
+
+  const scope = targets.length
+    ? (isPartial
+      ? `仅审阅以下勾选的 ${targets.length} 个改动文件（当前共 ${allPaths.length} 个改动文件）`
+      : `审阅当前全部 ${targets.length} 个未提交改动文件`)
+    : '审阅当前工作区未提交改动';
+  return [
+    `/pair 请以高级架构师视角结对带教审阅我的未提交改动（${scope}）：`,
+    fileList,
+    '请先查看当前未提交的 git_diff 与调用方影响面，再按 P0 / P1 / P2 逐条指出隐患、可读性改进与背后的工程原则；先讲透问题与改法，不要直接覆盖我的代码。'
+  ].filter(Boolean).join('\n\n');
+}
+
 /** 审阅时只露出常用操作；Git 操作按需打开，不挤占文件统计。 */
-export function ReviewActions({ files, isGit, canUndo, loading, restoring, onRefresh }: { files: ChangeFile[]; isGit: boolean; canUndo: boolean; loading: boolean; restoring: boolean; onRefresh: () => void }) {
+export function ReviewActions({
+  files,
+  isGit,
+  canUndo,
+  loading,
+  restoring,
+  scoped = false,
+  selectedPaths,
+  onRefresh
+}: {
+  files: ChangeFile[];
+  isGit: boolean;
+  canUndo: boolean;
+  loading: boolean;
+  restoring: boolean;
+  scoped?: boolean;
+  selectedPaths?: readonly string[];
+  onRefresh: () => void;
+}) {
   const running = useStore(state => state.running);
   const [open, setOpen] = useState(false);
   const [dialog, setDialog] = useState<ActionDialog | null>(null);
@@ -85,8 +166,40 @@ export function ReviewActions({ files, isGit, canUndo, loading, restoring, onRef
       if (mounted.current) setBusy(false);
     }
   };
+  const startReview = (kind: 'pair' | 'craft') => {
+    if (scoped || !files.length || loading || restoring || busy) return;
+    const prompt = buildArchitectReviewPrompt(files, selectedPaths, kind);
+    if (!prompt) return;
+    setOpen(false);
+    const state = useStore.getState();
+    state.setUi({ reviewExpanded: false });
+    if (state.running) {
+      const composer = state.composerApi;
+      if (composer) {
+        if (composer.getText().trim()) composer.appendText(`\n\n${prompt}`);
+        else composer.setText(prompt);
+        composer.focus();
+        state.showNotice(kind === 'craft'
+          ? '当前任务正在运行，已将 /craft 精修请求填入输入框，任务结束后可直接发送。'
+          : '当前任务正在运行，已将 /pair 架构师审阅请求填入输入框，任务结束后可直接发送。');
+      } else {
+        state.showNotice('当前任务正在运行，请等待任务结束后再发起审阅。');
+      }
+      return;
+    }
+    void state.submitInput(prompt);
+  };
   const untracked = dialog?.files.filter(file => file.status === '??').length || 0;
   return <div className="changes-actions" ref={root}>
+    {!scoped && files.length > 0 && <ActionButton
+      id="changes-architect-review"
+      size="xs"
+      variant="secondary"
+      label="架构师审阅"
+      title="以高级架构师视角结对带教审阅当前未提交改动（/pair）"
+      disabled={running || loading || restoring || busy}
+      onClick={() => startReview('pair')}
+    />}
     <IconActionButton
       id="changes-refresh"
       variant="ghost"
@@ -114,6 +227,17 @@ export function ReviewActions({ files, isGit, canUndo, loading, restoring, onRef
       onClick={() => setOpen(value => !value)}
     />
     {open && <div id="changes-menu" className="review-menu" role="menu" aria-label="变更操作">
+      {!scoped && files.length > 0 && <ActionButton
+        id="changes-craft-review"
+        variant="ghost"
+        size="sm"
+        width="100%"
+        role="menuitem"
+        icon={<Icon name="skill" />}
+        label="按代码匠艺精修 (/craft)"
+        disabled={loading || restoring || busy}
+        onClick={() => startReview('craft')}
+      />}
       <ActionButton
         variant="ghost"
         size="sm"

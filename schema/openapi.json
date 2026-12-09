@@ -797,6 +797,119 @@
         }
       }
     },
+    "/api/mcp/servers": {
+      "get": {
+        "operationId": "McpConfigController.globalServers",
+        "tags": [
+          "McpConfig"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "McpConfigController.addGlobal",
+        "tags": [
+          "McpConfig"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp/servers/import": {
+      "post": {
+        "operationId": "McpConfigController.importGlobalServers",
+        "tags": [
+          "McpConfig"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/mcp/servers/{name}": {
+      "delete": {
+        "operationId": "McpConfigController.deleteGlobal",
+        "tags": [
+          "McpConfig"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/mcp/servers/{name}/probe": {
+      "post": {
+        "operationId": "McpConfigController.probeGlobal",
+        "tags": [
+          "McpConfig"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/memory": {
       "get": {
         "operationId": "MemoryController.overview",

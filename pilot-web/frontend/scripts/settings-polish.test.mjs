@@ -11,6 +11,7 @@ registerHooks({
 });
 
 const ROOT = new URL('..', import.meta.url);
+let fetchInterceptor = null;
 
 function ensureNodeBrowserGlobals() {
   if (typeof globalThis.window !== 'undefined') return;
@@ -26,7 +27,7 @@ function ensureNodeBrowserGlobals() {
   globalThis.localStorage = mockStorage;
   globalThis.sessionStorage = mockStorage;
   globalThis.window = {
-    fetch: async () => new Response('{}', { status: 200 }),
+    fetch: async (...args) => (fetchInterceptor ? fetchInterceptor(...args) : new Response('{}', { status: 200 })),
     localStorage: mockStorage,
     sessionStorage: mockStorage,
     location: { origin: 'http://127.0.0.1:8080', pathname: '/', search: '', hash: '', href: 'http://127.0.0.1:8080/' },
@@ -418,4 +419,192 @@ test('WebBrowserPanel 展示本机 Chrome CDP 徽标与快捷跳转入口，McpS
   const mcpSrc = await readFile(new URL('src/components/settings/McpSettings.tsx', ROOT), 'utf8');
   assert.match(mcpSrc, /selectedTemplate === template\.name/);
   assert.match(mcpSrc, /setCommand\(value\);\s*setSelectedTemplate\(null\);/);
+});
+
+test('零会话全局 MCP 接口路由回退与 McpSettings 无会话可用契约完整', async () => {
+  ensureNodeBrowserGlobals();
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { api } = await import('../src/api.ts');
+  const { useStore } = await import('../src/store.ts');
+  const { McpSettings } = await import('../src/components/settings/McpSettings.tsx');
+
+  // 1. 拦截实际 fetch 请求，验证 5 个 MCP 接口在无会话/空会话时走全局路径，有会话时走会话路径
+  const calls = [];
+  fetchInterceptor = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET' });
+    return new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+  };
+  try {
+    await api.mcpServers();
+    await api.mcpServers(null);
+    await api.mcpServers('   ');
+    await api.mcpAddServer(null, { name: 'fetch', command: 'uvx', args: 'mcp-server-fetch' });
+    await api.mcpImportServers(undefined, { config: '{}' });
+    await api.mcpProbeServer(null, 'my server');
+    await api.mcpDeleteServer('', 'my server');
+
+    await api.mcpServers('s/1');
+    await api.mcpAddServer('s/1', { name: 'fetch', command: 'uvx', args: 'mcp-server-fetch' });
+    await api.mcpImportServers('s/1', { config: '{}' });
+    await api.mcpProbeServer('s/1', 'my server');
+    await api.mcpDeleteServer('s/1', 'my server');
+    await api.mcpTrust('s/1', { action: 'revoke', server: 'fetch' });
+  } finally {
+    fetchInterceptor = null;
+  }
+
+  assert.deepEqual(calls, [
+    { url: '/api/mcp/servers', method: 'GET' },
+    { url: '/api/mcp/servers', method: 'GET' },
+    { url: '/api/mcp/servers', method: 'GET' },
+    { url: '/api/mcp/servers', method: 'POST' },
+    { url: '/api/mcp/servers/import', method: 'POST' },
+    { url: '/api/mcp/servers/my%20server/probe', method: 'POST' },
+    { url: '/api/mcp/servers/my%20server', method: 'DELETE' },
+    { url: '/api/sessions/s%2F1/mcp/servers', method: 'GET' },
+    { url: '/api/sessions/s%2F1/mcp/servers', method: 'POST' },
+    { url: '/api/sessions/s%2F1/mcp/servers/import', method: 'POST' },
+    { url: '/api/sessions/s%2F1/mcp/servers/my%20server/probe', method: 'POST' },
+    { url: '/api/sessions/s%2F1/mcp/servers/my%20server', method: 'DELETE' },
+    { url: '/api/sessions/s%2F1/mcp/trust', method: 'POST' }
+  ]);
+
+  // 2. 无 sessionId 时 McpSettings SSR 仍展示全局配置说明与「添加服务器…」入口
+  const prevSessionId = useStore.getState().sessionId;
+  useStore.setState({ sessionId: null });
+  try {
+    const html = renderToStaticMarkup(React.createElement(McpSettings));
+    assert.match(html, /用户级全局配置/);
+    assert.match(html, /\.mcp\.json/);
+    assert.match(html, /id="mcp-add-open"/);
+    assert.match(html, /添加服务器/);
+    assert.doesNotMatch(html, /开始一个对话后即可管理当前工作区的 MCP 服务器/);
+  } finally {
+    useStore.setState({ sessionId: prevSessionId });
+  }
+
+  // 3. 静态源码守卫：列表/添加/导入/探测/删除不再受 !sessionId 阻断，仅信任操作保留会话提示
+  const mcpSrc = await readFile(new URL('src/components/settings/McpSettings.tsx', ROOT), 'utf8');
+  assert.match(mcpSrc, /开始任一对话后可记住信任，或在首次调用时批准/);
+  assert.doesNotMatch(mcpSrc, /\{sessionId && adding &&/);
+  assert.doesNotMatch(mcpSrc, /\{sessionId && editing &&/);
+  assert.match(mcpSrc, /id="mcp-edit-form"/);
+});
+
+test('buildArchitectReviewPrompt 与 ReviewActions 一键架构师审阅契约完整', async () => {
+  ensureNodeBrowserGlobals();
+  const React = (await import('react')).default;
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { useStore } = await import('../src/store.ts');
+  const { ReviewActions, buildArchitectReviewPrompt } = await import('../src/components/ReviewActions.tsx');
+
+  const sampleFiles = [
+    { path: 'src/api.ts', status: 'M' },
+    { path: 'src/components/ReviewActions.tsx', status: 'M' },
+    { path: 'src/components/settings/McpSettings.tsx', status: 'M' }
+  ];
+
+  // 1. 默认 pair 模式：未勾选或全选均审阅全部当前改动文件
+  const fullPair = buildArchitectReviewPrompt(sampleFiles);
+  assert.match(fullPair, /^\/pair\b/);
+  assert.match(fullPair, /git_diff/);
+  assert.match(fullPair, /调用方影响面/);
+  assert.match(fullPair, /P0 \/ P1 \/ P2/);
+  assert.match(fullPair, /不要直接覆盖/);
+  assert.match(fullPair, /全部 3 个未提交改动文件/);
+  assert.match(fullPair, /- src\/api\.ts/);
+  assert.match(fullPair, /- src\/components\/ReviewActions\.tsx/);
+  assert.match(fullPair, /- src\/components\/settings\/McpSettings\.tsx/);
+
+  const allSelectedPair = buildArchitectReviewPrompt(sampleFiles, sampleFiles.map((f) => f.path));
+  assert.match(allSelectedPair, /全部 3 个未提交改动文件/);
+  assert.doesNotMatch(allSelectedPair, /仅审阅以下勾选/);
+
+  // 2. 部分有效勾选：优先只审阅勾选文件，自动忽略失效路径
+  const partialPair = buildArchitectReviewPrompt(sampleFiles, ['src/api.ts', 'src/deleted.ts']);
+  assert.match(partialPair, /^\/pair\b/);
+  assert.match(partialPair, /仅审阅以下勾选的 1 个改动文件（当前共 3 个改动文件）/);
+  assert.match(partialPair, /- src\/api\.ts/);
+  assert.doesNotMatch(partialPair, /ReviewActions\.tsx/);
+  assert.doesNotMatch(partialPair, /deleted\.ts/);
+
+  // 3. 超过 20 个文件时最多列 20 个路径并附带其余数量
+  const manyFiles = Array.from({ length: 25 }, (_, i) => ({
+    path: `src/mod-${String(i + 1).padStart(2, '0')}.ts`,
+    status: 'M'
+  }));
+  const capped = buildArchitectReviewPrompt(manyFiles);
+  assert.match(capped, /- src\/mod-01\.ts/);
+  assert.match(capped, /- src\/mod-20\.ts/);
+  assert.doesNotMatch(capped, /src\/mod-21\.ts/);
+  assert.match(capped, /其余 5 个文件/);
+
+  // 4. craft 模式：生成 /craft 精修请求并保留勾选子集与验证要求
+  const partialCraft = buildArchitectReviewPrompt(sampleFiles, ['src/components/ReviewActions.tsx'], 'craft');
+  assert.match(partialCraft, /^\/craft\b/);
+  assert.match(partialCraft, /高信噪比/);
+  assert.match(partialCraft, /验证/);
+  assert.match(partialCraft, /仅针对以下勾选的 1 个改动文件/);
+  assert.match(partialCraft, /- src\/components\/ReviewActions\.tsx/);
+  assert.doesNotMatch(partialCraft, /src\/api\.ts/);
+
+  // 5. 空列表兜底安全
+  assert.match(buildArchitectReviewPrompt([]), /^\/pair\b/);
+  assert.match(buildArchitectReviewPrompt([], [], 'craft'), /^\/craft\b/);
+
+  // 6. ReviewActions SSR：未 scoped 且有文件时在刷新按钮左侧展示「架构师审阅」，scoped 或空文件时不展示
+  const prevRunning = useStore.getState().running;
+  useStore.setState({ running: false });
+  try {
+    const html = renderToStaticMarkup(React.createElement(ReviewActions, {
+      files: sampleFiles,
+      isGit: true,
+      canUndo: true,
+      loading: false,
+      restoring: false,
+      scoped: false,
+      selectedPaths: ['src/api.ts'],
+      onRefresh: () => {}
+    }));
+    const reviewIdx = html.indexOf('id="changes-architect-review"');
+    const refreshIdx = html.indexOf('id="changes-refresh"');
+    assert.ok(reviewIdx > 0 && refreshIdx > reviewIdx, '「架构师审阅」按钮应展示在刷新按钮左侧');
+    assert.match(html, /架构师审阅/);
+
+    const scopedHtml = renderToStaticMarkup(React.createElement(ReviewActions, {
+      files: sampleFiles,
+      isGit: true,
+      canUndo: false,
+      loading: false,
+      restoring: false,
+      scoped: true,
+      onRefresh: () => {}
+    }));
+    assert.doesNotMatch(scopedHtml, /id="changes-architect-review"/);
+
+    const emptyHtml = renderToStaticMarkup(React.createElement(ReviewActions, {
+      files: [],
+      isGit: true,
+      canUndo: false,
+      loading: false,
+      restoring: false,
+      scoped: false,
+      onRefresh: () => {}
+    }));
+    assert.doesNotMatch(emptyHtml, /id="changes-architect-review"/);
+  } finally {
+    useStore.setState({ running: prevRunning });
+  }
+
+  // 7. 静态契约：无裸 button、含 /craft 菜单项、ChangesPanel 透传 scoped/selectedPaths 且行数 <= 420
+  const [reviewSrc, changesSrc] = await Promise.all([
+    readFile(new URL('src/components/ReviewActions.tsx', ROOT), 'utf8'),
+    readFile(new URL('src/components/inspector/ChangesPanel.tsx', ROOT), 'utf8')
+  ]);
+  assert.doesNotMatch(reviewSrc, /<button\b/);
+  assert.match(reviewSrc, /按代码匠艺精修 \(\/craft\)/);
+  assert.match(reviewSrc, /submitInput\(prompt\)/);
+  assert.match(changesSrc, /<ReviewActions[\s\S]*scoped=\{scoped\}[\s\S]*selectedPaths=\{selectedPaths\}/);
+  assert.ok(changesSrc.split('\n').length <= 420, `ChangesPanel.tsx 行数超限：${changesSrc.split('\n').length}`);
 });

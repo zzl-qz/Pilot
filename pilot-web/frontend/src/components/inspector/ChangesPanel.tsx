@@ -351,11 +351,8 @@ export function ChangesPanel() {
           </ActionButton>
           <ReviewActions
             key={`${sessionId}:${sessionEpoch}:${workspace}:${scope}`}
-            files={files}
-            isGit={isGit}
-            canUndo={canUndo}
-            loading={loading}
-            restoring={restoring}
+            files={files} scoped={scoped} selectedPaths={selectedPaths} isGit={isGit} canUndo={canUndo}
+            loading={loading} restoring={restoring}
             onRefresh={() => {
               useStore.getState().loadChanges();
               setRefresh((value) => value + 1);

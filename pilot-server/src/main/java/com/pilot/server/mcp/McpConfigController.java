@@ -46,6 +46,9 @@ import tools.jackson.databind.node.ObjectNode;
 /**
  * MCP 服务器配置管理（设置 → MCP 页签的后端）。
  *
+ * <p>同时提供会话级（{@code /api/sessions/{id}/mcp/servers}）与零会话全局级（{@code /api/mcp/servers}）两套路由，
+ * 保证用户在尚未创建会话时也能管理用户级 MCP 服务器；无会话路径以默认工作区计算合并视图与信任键。
+ *
  * <p>写入口只操作用户级 {@code mcp.json}；工作区 {@code .mcp.json} 属于仓库内容，
  * 只读展示并标注来源。同名时工作区覆盖用户级（与 McpManager 的合并口径一致），
  * 所以工作区已有同名条目时写用户级不会生效，直接拒绝。
@@ -55,7 +58,7 @@ import tools.jackson.databind.node.ObjectNode;
  * 不允许借导入创建 {@code pilotPermissions} 这类本地授权字段。
  */
 @RestController
-@RequestMapping("/api/sessions/{id}/mcp/servers")
+@RequestMapping("/api")
 public class McpConfigController {
     private static final Pattern NAME = Pattern.compile("[A-Za-z0-9._-]{1,64}");
     private static final Set<String> IMPORT_FIELDS =
@@ -78,10 +81,88 @@ public class McpConfigController {
         this.mcpManager = mcpManager;
     }
 
-    /** 合并视图：用户级 + 工作区，带来源、运行状态、工具数与信任态。 */
-    @GetMapping
+    /** 合并视图：用户级 + 会话工作区，带来源、运行状态、工具数与信任态。 */
+    @GetMapping("/sessions/{id}/mcp/servers")
     public List<ServerPayload> servers(@PathVariable String id) {
-        Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
+        return listServers(SessionLookup.workspace(sessions, agentProperties, id));
+    }
+
+    /** 全局合并视图（无会话时使用默认工作区）：用户级 + 默认工作区。 */
+    @GetMapping("/mcp/servers")
+    public List<ServerPayload> globalServers() {
+        return listServers(defaultWorkspace());
+    }
+
+    /** 添加或覆盖用户级条目。支持本地 stdio（command + args + env）及远程 HTTP / SSE（url + headers）。 */
+    @PostMapping("/sessions/{id}/mcp/servers")
+    public ServerPayload add(@PathVariable String id, @RequestBody(required = false) AddRequest request) {
+        return addServer(SessionLookup.workspace(sessions, agentProperties, id), request);
+    }
+
+    /** 无会话全局入口：添加或覆盖用户级条目。 */
+    @PostMapping("/mcp/servers")
+    public ServerPayload addGlobal(@RequestBody(required = false) AddRequest request) {
+        return addServer(defaultWorkspace(), request);
+    }
+
+    /** 删除用户级条目；工作区条目提示手工处理，两边都没有则 404。删除后同时撤销信任。 */
+    @DeleteMapping("/sessions/{id}/mcp/servers/{name}")
+    public void delete(@PathVariable String id, @PathVariable String name) {
+        deleteServer(SessionLookup.workspace(sessions, agentProperties, id), name);
+    }
+
+    /** 无会话全局入口：删除用户级条目并撤销默认工作区上的信任记录。 */
+    @DeleteMapping("/mcp/servers/{name}")
+    public void deleteGlobal(@PathVariable String name) {
+        deleteServer(defaultWorkspace(), name);
+    }
+
+    /**
+     * 批量导入（粘贴 JSON）：支持 {"服务器名": {…}} 与 {"mcpServers": {…}} 两种格式。
+     *
+     * <p>整批原子：任一条目非法、或与工作区同名即全部拒绝；与用户级同名则覆盖。
+     * 只接受 stdio/http 字段白名单，导入不会创建 pilotPermissions 等本地授权。
+     */
+    @PostMapping("/sessions/{id}/mcp/servers/import")
+    public ImportResponse importServers(@PathVariable String id, @RequestBody(required = false) ImportRequest request) {
+        return importForWorkspace(SessionLookup.workspace(sessions, agentProperties, id), request);
+    }
+
+    /** 无会话全局入口：批量导入用户级条目。 */
+    @PostMapping("/mcp/servers/import")
+    public ImportResponse importGlobalServers(@RequestBody(required = false) ImportRequest request) {
+        return importForWorkspace(defaultWorkspace(), request);
+    }
+
+    /**
+     * 测试连接：先做跨平台命令/地址预检，再真正拉起服务器进程（或连接远端）并读取工具清单。
+     * 用户在管理界面点这个按钮即视为主动授权本次启动（与对话内「批准」同语义）；
+     * 但不建立信任——信任仍由「信任此服务器」单独落库，模型调用照常按决策矩阵判定。
+     *
+     * <p>启动失败不是异常而是预期内的结果，用 {@code ok=false} 返回脱敏后的中文诊断原因；npx 首次拉包可能较慢。
+     */
+    @PostMapping("/sessions/{id}/mcp/servers/{name}/probe")
+    public ProbeResponse probe(@PathVariable String id, @PathVariable String name) {
+        return probeServer(SessionLookup.workspace(sessions, agentProperties, id), name);
+    }
+
+    /** 无会话全局入口：测试连接并返回工具清单。 */
+    @PostMapping("/mcp/servers/{name}/probe")
+    public ProbeResponse probeGlobal(@PathVariable String name) {
+        return probeServer(defaultWorkspace(), name);
+    }
+
+    // ————— 核心实现 —————
+
+    private Path defaultWorkspace() {
+        String configured = agentProperties == null ? null : agentProperties.workspace();
+        if (configured == null || configured.isBlank()) {
+            return Path.of(System.getProperty("user.dir", ".")).toAbsolutePath().normalize();
+        }
+        return Path.of(configured).toAbsolutePath().normalize();
+    }
+
+    private List<ServerPayload> listServers(Path workspace) {
         McpManager manager = mcpManager.getIfAvailable();
         if (manager == null) {
             return List.of();
@@ -97,9 +178,7 @@ public class McpConfigController {
         return List.copyOf(result);
     }
 
-    /** 添加或覆盖用户级条目。支持本地 stdio（command + args + env）及远程 HTTP / SSE（url + headers）。 */
-    @PostMapping
-    public ServerPayload add(@PathVariable String id, @RequestBody(required = false) AddRequest request) {
+    private ServerPayload addServer(Path workspace, AddRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         McpManager manager = required();
         String name = Copies.trimmed(request.name());
@@ -112,7 +191,6 @@ public class McpConfigController {
         String url = Copies.trimmed(request.url());
         String command = Copies.trimmed(request.command());
         boolean remote = REMOTE_TYPES.contains(rawTransport) || (!url.isEmpty() && command.isEmpty());
-        Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         Checks.isTrue(!manager.definedInWorkspaceConfig(workspace, name),
             () -> new ResponseStatusException(HttpStatus.CONFLICT,
                 "工作区 .mcp.json 里已有同名服务器 " + name + "（会覆盖用户级配置）；请改名或先从工作区配置中移除"));
@@ -198,11 +276,8 @@ public class McpConfigController {
             manager.trustState(workspace, config.name()), null);
     }
 
-    /** 删除用户级条目；工作区条目提示手工处理，两边都没有则 404。删除后同时撤销信任。 */
-    @DeleteMapping("/{name}")
-    public void delete(@PathVariable String id, @PathVariable String name) {
+    private void deleteServer(Path workspace, String name) {
         McpManager manager = required();
-        Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         Checks.isTrue(!manager.definedInWorkspaceConfig(workspace, name),
             () -> new ResponseStatusException(HttpStatus.CONFLICT, "服务器 " + name + " 定义在工作区 .mcp.json 里，请直接编辑该文件"));
         Checks.isTrue(manager.userConfigReadable(),
@@ -218,17 +293,9 @@ public class McpConfigController {
         }
     }
 
-    /**
-     * 批量导入（粘贴 JSON）：支持 {"服务器名": {…}} 与 {"mcpServers": {…}} 两种格式。
-     *
-     * <p>整批原子：任一条目非法、或与工作区同名即全部拒绝；与用户级同名则覆盖。
-     * 只接受 stdio 字段白名单，导入不会创建 pilotPermissions 等本地授权。
-     */
-    @PostMapping("/import")
-    public ImportResponse importServers(@PathVariable String id, @RequestBody(required = false) ImportRequest request) {
+    private ImportResponse importForWorkspace(Path workspace, ImportRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         McpManager manager = required();
-        Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         Map<String, JsonNode> entries;
         try {
             entries = McpConfigImports.parse(request.config());
@@ -263,17 +330,8 @@ public class McpConfigController {
         return new ImportResponse(List.copyOf(entries.keySet()), List.copyOf(overwritten));
     }
 
-    /**
-     * 测试连接：先做跨平台命令/地址预检，再真正拉起服务器进程（或连接远端）并读取工具清单。
-     * 用户在管理界面点这个按钮即视为主动授权本次启动（与对话内「批准」同语义）；
-     * 但不建立信任——信任仍由「信任此服务器」单独落库，模型调用照常按决策矩阵判定。
-     *
-     * <p>启动失败不是异常而是预期内的结果，用 {@code ok=false} 返回脱敏后的中文诊断原因；npx 首次拉包可能较慢。
-     */
-    @PostMapping("/{name}/probe")
-    public ProbeResponse probe(@PathVariable String id, @PathVariable String name) {
+    private ProbeResponse probeServer(Path workspace, String name) {
         McpManager manager = required();
-        Path workspace = SessionLookup.workspace(sessions, agentProperties, id);
         McpServerConfig config = Checks.isNotNull(manager.servers(workspace).get(name),
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "没有名为 " + name + " 的 MCP 服务器"));
         String preflightError = McpConnectivityDiagnostics.preflight(config, workspace);

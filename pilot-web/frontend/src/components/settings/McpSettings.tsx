@@ -65,7 +65,6 @@ export function McpSettings() {
   }, [editing, editFocusSeq]);
 
   const load = useCallback(async () => {
-    if (!sessionId) return;
     const request = ++sequence.current;
     setLoading(true);
     setError('');
@@ -80,14 +79,13 @@ export function McpSettings() {
     }
   }, [sessionId]);
   useEffect(() => {
-    if (sessionId) void load();
-    else { setServers(null); setLoading(false); }
+    void load();
     return () => { sequence.current++; };
-  }, [load, sessionId]);
+  }, [load]);
 
   /** 测试连接：真正拉起进程并读工具清单。用户点按钮即授权这次启动；信任需另行确认。 */
   async function probe(server: string) {
-    if (!sessionId || busy) return;
+    if (busy) return;
     setBusy(server);
     setHasError(false);
     setProbes(current => ({ ...current, [server]: { loading: true, ok: false, error: '', running: false, tools: [] } }));
@@ -132,15 +130,17 @@ export function McpSettings() {
   }
 
   async function remove(server: string) {
-    if (!sessionId || busy) return;
+    if (busy) return;
     setBusy(server);
     setHint('正在删除…');
     setHasError(false);
     try {
       await api.mcpDeleteServer(sessionId, server);
-      setHint(`已从用户级配置删除 ${server}，它的信任记录也已撤销。`);
+      setHint(sessionId
+        ? `已从用户级配置删除 ${server}，它的信任记录也已撤销。`
+        : `已从用户级全局配置删除 ${server}。`);
       await load();
-      void useStore.getState().loadCapabilities();
+      if (sessionId) void useStore.getState().loadCapabilities();
     } catch (failure) {
       setHasError(true);
       setHint('删除失败。' + errorInfo(failure).message);
@@ -172,18 +172,18 @@ export function McpSettings() {
       <h3>MCP 服务器</h3>
       <p>添加后先用「测试连接」验证，测试通过再决定是否信任；未信任时模型每次调用都会请求批准。</p>
     </div>
-    {!sessionId && <p className="settings-status" role="status">开始一个对话后即可管理当前工作区的 MCP 服务器。</p>}
-    {sessionId && <div className="settings-inline-actions">
+    {!sessionId && <p className="settings-status" role="status">当前管理用户级全局配置；开始工作区对话后会自动合并项目 .mcp.json，并可按工作区记住信任。</p>}
+    <div className="settings-inline-actions">
       <ActionButton id="mcp-add-open" variant="primary" size="sm" label={adding ? '收起表单' : '添加服务器…'} aria-expanded={adding}
         aria-controls={adding ? 'mcp-add-form' : undefined} onClick={() => { setEditing(null); setAdding(open => !open); }} />
       <ActionButton variant="secondary" size="sm" label="刷新" disabled={loading || Boolean(busy)} onClick={() => void load()} />
-    </div>}
-    {sessionId && loading && <p className="settings-status" role="status">正在读取 MCP 服务器…</p>}
-    {sessionId && !loading && error && <div className="settings-inline-actions">
+    </div>
+    {loading && <p className="settings-status" role="status">正在读取 MCP 服务器…</p>}
+    {!loading && error && <div className="settings-inline-actions">
       <p className="settings-status" role="alert">读取失败。{error}</p>
       <ActionButton variant="secondary" size="sm" label="重新加载" onClick={() => void load()} />
     </div>}
-    {sessionId && !loading && servers && <ul className="mcp-server-list" id="settings-mcp-list" aria-busy={loading}>
+    {!loading && servers && <ul className="mcp-server-list" id="settings-mcp-list" aria-busy={loading}>
       {servers.map(server => {
         const probeState = probes[server.name];
         return <li key={server.name} className="mcp-server-item" data-source={server.source}>
@@ -193,18 +193,18 @@ export function McpSettings() {
             <span className={`cap-tag${server.running ? ' is-on' : ' is-off'}`}>
               {server.running ? `运行中 · ${server.toolCount} 个工具` : (server.usable ? '未启动' : '不可用')}
             </span>
-            {server.usable && <span className={`cap-tag${server.trustState === 'STALE' ? ' is-stale' : server.trustState !== 'UNTRUSTED' ? ' is-trusted' : ' is-warn'}`}>
+            {sessionId && server.usable && <span className={`cap-tag${server.trustState === 'STALE' ? ' is-stale' : server.trustState !== 'UNTRUSTED' ? ' is-trusted' : ' is-warn'}`}>
               {MCP_TRUST_LABELS[server.trustState] || server.trustState}
             </span>}
             <span className="mcp-server-actions">
               {server.usable && <ActionButton
                 label={probeState?.loading || busy === server.name ? '测试中…' : '测试连接'} size="sm" variant="ghost"
                 disabled={Boolean(busy)} onClick={() => void probe(server.name)} />}
-              {server.usable && (server.trustState === 'UNTRUSTED' || server.trustState === 'STALE') && <ActionButton
+              {sessionId && server.usable && (server.trustState === 'UNTRUSTED' || server.trustState === 'STALE') && <ActionButton
                 label={busy === server.name ? '处理中…' : server.trustState === 'STALE' ? '重新信任' : '信任此服务器'}
                 size="sm" variant="ghost"
                 disabled={Boolean(busy)} onClick={() => void trust(server)} />}
-              {server.trustState !== 'UNTRUSTED' && <ActionButton
+              {sessionId && server.trustState !== 'UNTRUSTED' && <ActionButton
                 label={busy === server.name ? '处理中…' : '撤销信任'} size="sm" variant="danger" className="settings-danger"
                 disabled={Boolean(busy)} onClick={() => void revoke(server.name)} />}
               {server.source === 'user' && <ActionButton
@@ -215,7 +215,11 @@ export function McpSettings() {
                 label={busy === server.name ? '处理中…' : '删除'} size="sm" variant="danger" className="settings-danger"
                 disabled={Boolean(busy)}
                 onClick={() => useStore.getState().askConfirm({
-                  title: '删除 MCP 服务器', message: `从用户级配置删除 ${server.name}，并撤销它的信任记录；已启动的连接会在下次启动时停用。`, confirmText: '删除', danger: true,
+                  title: '删除 MCP 服务器',
+                  message: sessionId
+                    ? `从用户级配置删除 ${server.name}，并撤销它的信任记录；已启动的连接会在下次启动时停用。`
+                    : `从用户级全局配置删除 ${server.name}；已启动的连接会在下次启动时停用。`,
+                  confirmText: '删除', danger: true,
                   onConfirm: () => void remove(server.name)
                 })} />}
             </span>
@@ -223,7 +227,8 @@ export function McpSettings() {
           {server.command && <p className="cap-desc cap-mono" title={server.command}>{server.command}</p>}
           {!server.usable && server.unsupported && <p className="cap-reason">{server.unsupported}</p>}
           {server.usable && !server.running && server.failure && <p className="cap-reason">上次启动失败：{server.failure}</p>}
-          {server.trustNote && <p className="cap-reason">{server.trustNote}</p>}
+          {sessionId && server.trustNote && <p className="cap-reason">{server.trustNote}</p>}
+          {!sessionId && server.usable && <p className="cap-reason">开始任一对话后可记住信任，或在首次调用时批准。</p>}
           {probeState && !probeState.loading && !probeState.ok && <p className="cap-reason">测试连接失败：{probeState.error}</p>}
           {probeState?.ok && probeState.tools.length > 0 && <details className="mcp-probe-tools">
             <summary>已声明 {probeState.tools.length} 个工具</summary>
@@ -239,8 +244,8 @@ export function McpSettings() {
       })}
       {!servers.length && <li className="panel-empty">还没有配置 MCP 服务器。点「添加服务器」接入外部工具，或在项目根放一个 .mcp.json。</li>}
     </ul>}
-    {sessionId && adding && <McpAddServer onDone={(message) => { setAdding(false); if (message) { setHint(message); setHasError(false); } void load(); }} />}
-    {sessionId && editing && <div ref={editWrapRef} className="mcp-add-wrap" id="mcp-edit-form">
+    {adding && <McpAddServer onDone={(message) => { setAdding(false); if (message) { setHint(message); setHasError(false); } void load(); }} />}
+    {editing && <div ref={editWrapRef} className="mcp-add-wrap" id="mcp-edit-form">
       <p className="mcp-env-label">编辑用户级 MCP 服务器：<code>{editing.name}</code></p>
       <McpAddForm key={editing.name} initial={editing} onCancel={() => setEditing(null)}
         onDone={(message) => { setEditing(null); if (message) { setHint(message); setHasError(false); } void load(); }} />
@@ -346,7 +351,7 @@ function McpAddForm({ initial, onCancel, onDone }: {
   }
 
   async function submit() {
-    if (!sessionId || busy) return;
+    if (busy) return;
     setBusy(true);
     setHasError(false);
     setHint('正在保存…');
@@ -508,7 +513,7 @@ function McpImportForm({ onDone }: { onDone: (message?: string) => void }) {
   const [hasError, setHasError] = useState(false);
 
   async function submit(confirmed = false) {
-    if (!sessionId || busy) return;
+    if (busy) return;
     setBusy(true);
     setHasError(false);
     setHint('正在导入…');

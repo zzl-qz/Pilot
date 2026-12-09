@@ -123,6 +123,10 @@ const jsonBody = (method: string, body: unknown, headers?: Record<string, string
 /** 会话与文件工作台的根路径；会话 id 必须转义，避免路径注入。 */
 const sessionBase = (id: string) => `/api/sessions/${encodeURIComponent(id)}`;
 const workbenchBase = (session: string) => `${sessionBase(session)}/workbench/files`;
+const mcpServersBase = (id?: string | null) => {
+  const trimmed = id?.trim();
+  return trimmed ? `${sessionBase(trimmed)}/mcp/servers` : '/api/mcp/servers';
+};
 
 export const api = {
   /* 文件工作台：所有端点都指向会话工作区里的真实文件，没有第二套可编辑源。 */
@@ -283,13 +287,17 @@ export const api = {
   gitCommit: (id: string, body: { paths: string[]; all?: boolean; message: string }) =>
     apiJson<ApiResults['gitCommit']>(`${sessionBase(id)}/git/commit`, jsonBody('POST', body)),
   capabilities: (id: string) => apiJson<ApiResults['capabilities']>(`${sessionBase(id)}/capabilities`),
-  /** MCP：合并视图只读、写用户级配置、信任管理。 */
-  mcpServers: (id: string) => apiJson<ApiResults['mcpServers']>(`${sessionBase(id)}/mcp/servers`),
-  mcpAddServer: (id: string, body: Update<S.McpConfigControllerAddRequest>) => apiJson<ApiResults['mcpAddServer']>(`${sessionBase(id)}/mcp/servers`, jsonBody('POST', body)),
-  mcpImportServers: (id: string, body: Update<S.McpConfigControllerImportRequest>) => apiJson<ApiResults['mcpImportServers']>(`${sessionBase(id)}/mcp/servers/import`, jsonBody('POST', body)),
+  /** MCP：合并视图只读、写用户级配置、信任管理；无会话时回退全局用户级路由。 */
+  mcpServers: (id?: string | null) => apiJson<ApiResults['mcpServers']>(mcpServersBase(id)),
+  mcpAddServer: (id: string | null | undefined, body: Update<S.McpConfigControllerAddRequest>) =>
+    apiJson<ApiResults['mcpAddServer']>(mcpServersBase(id), jsonBody('POST', body)),
+  mcpImportServers: (id: string | null | undefined, body: Update<S.McpConfigControllerImportRequest>) =>
+    apiJson<ApiResults['mcpImportServers']>(`${mcpServersBase(id)}/import`, jsonBody('POST', body)),
   /** 测试连接：真正启动服务器并读工具清单；npx 首次拉包可能较慢，放宽超时。 */
-  mcpProbeServer: (id: string, name: string) => apiJson<ApiResults['mcpProbeServer']>(`${sessionBase(id)}/mcp/servers/${encodeURIComponent(name)}/probe`, jsonBody('POST', {}), 120000),
-  mcpDeleteServer: (id: string, name: string) => apiJson<ApiResults['mcpDeleteServer']>(`${sessionBase(id)}/mcp/servers/${encodeURIComponent(name)}`, { method: 'DELETE' }),
+  mcpProbeServer: (id: string | null | undefined, name: string) =>
+    apiJson<ApiResults['mcpProbeServer']>(`${mcpServersBase(id)}/${encodeURIComponent(name)}/probe`, jsonBody('POST', {}), 120000),
+  mcpDeleteServer: (id: string | null | undefined, name: string) =>
+    apiJson<ApiResults['mcpDeleteServer']>(`${mcpServersBase(id)}/${encodeURIComponent(name)}`, { method: 'DELETE' }),
   mcpTrust: (id: string, body: Update<S.McpTrustControllerTrustRequest>) => apiJson<ApiResults['mcpTrust']>(`${sessionBase(id)}/mcp/trust`, jsonBody('POST', body)),
   browserStatus: (id: string) => apiJson<ApiResults['browserStatus']>(`${sessionBase(id)}/browser/status`),
   resumeBrowserHandoff: (id: string, body: { browserSessionId?: string; note?: string } = {}) =>

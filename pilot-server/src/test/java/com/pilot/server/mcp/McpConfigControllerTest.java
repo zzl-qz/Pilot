@@ -5,6 +5,11 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.lenient;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import java.io.File;
 import java.io.IOException;
@@ -29,6 +34,9 @@ import org.junit.jupiter.api.io.TempDir;
 import org.mockito.Mockito;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.mcp.McpManager;
@@ -750,6 +758,70 @@ class McpConfigControllerTest {
 
         String stdioHttp404 = McpConnectivityDiagnostics.humanizeError("上游业务接口返回 HTTP 404", null, tlsNamedStdio);
         assertFalse(stdioHttp404.contains("远程 MCP 端点"), stdioHttp404);
+    }
+
+    @Test
+    void globalRoutesSupportFullCrudImportProbeAndFallbackWithoutAnySession() throws Exception {
+        // 使用完全空白的 SessionService（零会话）验证 /api/mcp/servers 全套契约
+        McpConfigController zeroSessionController = new McpConfigController(new SessionService(),
+            new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1, 60000, false), mapper,
+            providerOf(manager));
+        MockMvc mvc = MockMvcBuilders.standaloneSetup(zeroSessionController).build();
+
+        // 1. GET /api/mcp/servers 返回默认工作区合并视图
+        mvc.perform(get("/api/mcp/servers")).andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.name == 'from-workspace')].source").value("workspace"));
+
+        // 2. POST /api/mcp/servers 新增用户级条目，同名工作区条目返回 409
+        mvc.perform(post("/api/mcp/servers").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"name\":\"global-fs\",\"command\":\"npx\",\"args\":\"-y @scope/fs\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.name").value("global-fs"))
+            .andExpect(jsonPath("$.source").value("user"));
+        mvc.perform(post("/api/mcp/servers").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"name\":\"from-workspace\",\"command\":\"npx\"}")).andExpect(status().isConflict());
+
+        // 3. POST /api/mcp/servers/import 批量导入用户级条目
+        mvc.perform(post("/api/mcp/servers/import").contentType(MediaType.APPLICATION_JSON)
+            .content("{\"config\":\"{\\\"imported-one\\\": {\\\"command\\\": \\\"node\\\"}}\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.imported[0]").value("imported-one"))
+            .andExpect(jsonPath("$.overwritten").isEmpty());
+
+        // 4. POST /api/mcp/servers/{name}/probe 探测失败返回 ok=false，不存在返回 404
+        zeroSessionController
+            .addGlobal(new McpConfigController.AddRequest("broken-cmd", "/definitely/not/here", null, null));
+        mvc.perform(post("/api/mcp/servers/broken-cmd/probe")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.ok").value(false)).andExpect(jsonPath("$.running").value(false));
+        mvc.perform(post("/api/mcp/servers/no-such-server/probe")).andExpect(status().isNotFound());
+
+        // 5. 若本机装有 Node.js，验证无会话路径真实拉起服务并列举工具
+        Path node = findNode();
+        if (node != null) {
+            zeroSessionController.addGlobal(new McpConfigController.AddRequest("global-fake", node.toString(),
+                mapper.writeValueAsString(List.of(fakeServerScript().toString())), null));
+            mvc.perform(post("/api/mcp/servers/global-fake/probe")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.ok").value(true)).andExpect(jsonPath("$.running").value(true))
+                .andExpect(jsonPath("$.tools[0].name").value("echo"));
+        }
+
+        // 6. DELETE /api/mcp/servers/{name} 删除用户级条目并撤销默认工作区上的信任
+        manager.trustStore().trust(workspace, "global-fs",
+            McpTrustStore.hash(manager.servers(workspace).get("global-fs")));
+        mvc.perform(delete("/api/mcp/servers/global-fs")).andExpect(status().isOk());
+        assertTrue(manager.trustStore().record(workspace, "global-fs").isEmpty(), "无会话删除后也必须撤销信任");
+        assertTrue(manager.servers(workspace).get("global-fs") == null);
+        mvc.perform(delete("/api/mcp/servers/global-fs")).andExpect(status().isNotFound());
+        mvc.perform(delete("/api/mcp/servers/from-workspace")).andExpect(status().isConflict());
+
+        // 7. 会话级路由 100% 保持可用
+        MockMvc sessionMvc = MockMvcBuilders.standaloneSetup(controller).build();
+        sessionMvc.perform(get("/api/sessions/" + sessionId + "/mcp/servers")).andExpect(status().isOk())
+            .andExpect(jsonPath("$[?(@.name == 'imported-one')].source").value("user"));
+
+        // 8. agentProperties 缺失或工作区为空时安全回落到当前工作目录，不抛 NPE
+        McpConfigController fallbackController =
+            new McpConfigController(new SessionService(), null, mapper, providerOf(manager));
+        List<McpConfigController.ServerPayload> fallbackView = fallbackController.globalServers();
+        assertTrue(fallbackView.stream().anyMatch(item -> item.name().equals("imported-one")));
     }
 
     @SuppressWarnings("unchecked")
