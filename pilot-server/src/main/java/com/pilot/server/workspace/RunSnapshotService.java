@@ -34,6 +34,8 @@ import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
+import java.util.function.Predicate;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import org.springframework.stereotype.Component;
@@ -397,7 +399,12 @@ public class RunSnapshotService
         }
         context.completed = unavailable.isEmpty();
         if (shadowGit != null && shadowGit.isAvailable() && Files.isDirectory(context.workspace)) {
-            context.afterTree = shadowGit.captureTree(context.workspace).orElse(null);
+            if (context.entries.isEmpty() && !context.trackedCommand) {
+                // 本轮既无文件写入也未执行命令，直接沿用运行前基线，省去收尾阶段整仓 git add/write-tree 阻塞。
+                context.afterTree = context.beforeTree;
+            } else if (!Thread.currentThread().isInterrupted()) {
+                context.afterTree = shadowGit.captureTree(context.workspace).orElse(null);
+            }
         }
         SnapshotMeta meta = persist(context);
         context.finished = true;
@@ -638,6 +645,7 @@ public class RunSnapshotService
         }
         Path requested = workspace.toAbsolutePath().normalize();
         Checks.isTrue(sameWorkspace(requested, context.workspace), () -> new IllegalStateException("命令工作区与当前运行快照不一致"));
+        context.trackedCommand = true;
         // Keep the lexical root captured by bind(). Snapshot entries may already use that spelling
         // (for example /var on macOS), even when PathValidator resolved the same directory as /private/var.
         Path normalized = context.workspace;
@@ -1676,9 +1684,22 @@ public class RunSnapshotService
 
     /** 按最旧优先清理已完成运行快照，把目录总占用压到 {@code maxBytes} 以内；始终跳过受保护运行与最新一条快照。 */
     public QuotaPurgeResult purgeToMaxBytes(long maxBytes, Set<String> protectedRunIds) {
+        Set<String> protectedSet = protectedRunIds == null ? Set.of() : protectedRunIds;
+        return purgeToMaxBytes(maxBytes, protectedSet::contains, () -> () -> {
+        });
+    }
+
+    /**
+     * 支持动态复查受保护运行与逐目录作用域守卫的配额清理，允许在无全局写锁状态下安全回收旧快照。
+     */
+    public QuotaPurgeResult purgeToMaxBytes(long maxBytes, Predicate<String> isProtectedRun,
+        Supplier<AutoCloseable> deleteScope) {
         if (maxBytes <= 0 || !Files.isDirectory(root)) {
             return new QuotaPurgeResult(0, 0L, 0L);
         }
+        Predicate<String> protectedCheck = isProtectedRun == null ? runId -> false : isProtectedRun;
+        Supplier<AutoCloseable> scopeSupplier = deleteScope == null ? () -> () -> {
+        } : deleteScope;
         List<SnapshotDirEntry> candidates = new ArrayList<>();
         long totalBytes = 0L;
         try (Stream<Path> entries = Files.list(root)) {
@@ -1715,15 +1736,22 @@ public class RunSnapshotService
             if (totalBytes <= maxBytes) {
                 break;
             }
-            if (entry.directory().equals(newestDirectory) || protectedRunIds.contains(entry.runId())) {
+            if (entry.directory().equals(newestDirectory)) {
                 continue;
             }
-            try {
+            AutoCloseable guard = scopeSupplier.get();
+            if (guard == null) {
+                break;
+            }
+            try (guard) {
+                if (protectedCheck.test(entry.runId())) {
+                    continue;
+                }
                 FileTrees.delete(entry.directory());
                 totalBytes = Math.max(0L, totalBytes - entry.bytes());
                 reclaimed += entry.bytes();
                 removed++;
-            } catch (IOException | RuntimeException e) {
+            } catch (Exception e) {
                 log.warn("按容量配额清理快照 {} 失败", entry.directory(), e);
             }
         }
@@ -1812,6 +1840,7 @@ public class RunSnapshotService
         private final List<SnapshotEntry> entries = new ArrayList<>();
         private boolean completed;
         private boolean finished;
+        private boolean trackedCommand;
         private String beforeTree;
         /** 后台捕获中的运行前基线；settleBaseline 之后为 null。 */
         private volatile CompletableFuture<Optional<String>> baseline;

@@ -2,6 +2,7 @@ package com.pilot.server.maintenance;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -12,10 +13,13 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -31,6 +35,7 @@ import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.maintenance.backup.BackupService;
 import com.pilot.server.run.RunRegistry;
+import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.EventCodec;
 import com.pilot.server.store.JdbcConversationRepository;
 import com.pilot.server.store.JdbcSessionRepository;
@@ -179,6 +184,48 @@ class RetentionServiceTest {
         assertFalse(Files.exists(data.file("snapshots", "run_old2")));
         assertTrue(Files.exists(data.file("snapshots", "run_active")), "运行中的快照绝不能被配额回收");
         assertTrue(Files.exists(data.file("snapshots", "run_newest")), "最新完成的快照应保留用于撤销");
+    }
+
+    @Test
+    void snapshotQuotaPurgeDoesNotBlockActiveRunsAndYieldsToExclusiveMaintenance() throws Exception {
+        PilotDataDir data = new PilotDataDir(temp.resolve("quota-concurrency").toString());
+        var mapper = JsonMapper.builder().build();
+        RunSnapshotService snapshots = new RunSnapshotService(mapper, data);
+        Instant base = Instant.now().minus(4, ChronoUnit.HOURS);
+        byte[] payload = new byte[700 * 1024];
+        String[] runs = {"run_old", "run_active", "run_newest"};
+        for (int i = 0; i < runs.length; i++) {
+            snapshots.saveConversation(runs[i], List.of(Message.user("msg-" + runs[i])), List.of());
+            Path dir = data.file("snapshots", runs[i]);
+            Files.write(dir.resolve("blob.bin"), payload);
+            Files.setLastModifiedTime(dir, FileTime.from(base.plus(i, ChronoUnit.HOURS)));
+        }
+
+        RunRegistry registry = new RunRegistry();
+        registry.claim("run_active", "ses_active");
+        @SuppressWarnings("unchecked")
+        ObjectProvider<SqliteStore> provider = mock(ObjectProvider.class);
+        var service = new RetentionService(0, 0, 0, 0, provider, snapshots, mock(BackupService.class), data,
+            new SessionService(Clock.systemUTC(), new InMemorySessionRepository()), attachments(),
+            new ValidationLedger(data, mapper), registry, mock(AttachmentReferences.class), new StorageHealthService());
+        service.setSnapshotsMaxMb(1L);
+
+        // 活跃运行持有共享 activity 锁期间，快照配额回收不应被阻塞，也不得反向阻塞其他运行。
+        try (var ignored = data.maintenance().activity()) {
+            RunSnapshotService.QuotaPurgeResult result = service.purgeSnapshotsToQuota();
+            assertEquals(1, result.removedRuns());
+            assertFalse(Files.exists(data.file("snapshots", "run_old")));
+            assertTrue(Files.exists(data.file("snapshots", "run_active")));
+            assertTrue(Files.exists(data.file("snapshots", "run_newest")));
+        }
+
+        // 备份/恢复在另一线程持有独占维护锁时，配额回收应立即礼让并报告 Busy。
+        try (var ignored = data.maintenance().exclusive(Duration.ofSeconds(2))) {
+            CompletionException wrapped = assertThrows(CompletionException.class,
+                () -> CompletableFuture.supplyAsync(service::purgeSnapshotsToQuota).join());
+            assertTrue(wrapped.getCause() instanceof DataMaintenance.Busy,
+                "独占维护锁占用期间应报告 Busy，实际异常：" + wrapped.getCause());
+        }
     }
 
     private AttachmentService attachments() {

@@ -663,6 +663,20 @@ class RunSnapshotServiceTest {
         assertEquals("c0", Files.readString(workspace.resolve("cmd_0.txt")));
     }
 
+    @Test
+    void readOnlyRunReusesBaselineTreeOnFinish() throws Exception {
+        Files.writeString(workspace.resolve("existing.txt"), "unchanged");
+        snapshots.bind("run_readonly", workspace);
+        snapshots.finish();
+        snapshots.clear();
+
+        RunSnapshotService.SnapshotMeta meta = snapshots.meta("run_readonly");
+        assertNotNull(meta);
+        assertTrue(meta.completed());
+        assertNotNull(meta.beforeTree());
+        assertEquals(meta.beforeTree(), meta.afterTree(), "无写入也无命令追踪的只读运行应直接复用基线树");
+    }
+
     private static void git(Path dir, String... args) throws Exception {
         List<String> cmd = new ArrayList<>();
         cmd.add("git");

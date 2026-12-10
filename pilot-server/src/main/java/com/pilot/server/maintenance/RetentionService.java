@@ -10,6 +10,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 
 import org.springframework.beans.factory.ObjectProvider;
@@ -20,6 +21,7 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
+import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.maintenance.backup.BackupService;
@@ -51,6 +53,7 @@ public class RetentionService {
     private final int validationDays;
     private final int attachmentsDays;
     private volatile long snapshotsMaxMb;
+    private final ReentrantLock snapshotQuotaLock = new ReentrantLock();
     private final ObjectProvider<SqliteStore> store;
     private final RunSnapshotService snapshots;
     private final BackupService backups;
@@ -129,9 +132,35 @@ public class RetentionService {
         if (snapshotsMaxMb <= 0) {
             return new RunSnapshotService.QuotaPurgeResult(0, 0L, 0L);
         }
-        try (var maintenance = dataDir.maintenance().exclusive(MAINTENANCE_LOCK_WAIT)) {
-            return purgeSnapshotsToQuotaLocked(store.getIfAvailable(), registry.activeRuns());
+        if (!snapshotQuotaLock.tryLock()) {
+            return new RunSnapshotService.QuotaPurgeResult(0, 0L, 0L);
         }
+        try {
+            // 仅在入口与删除前短暂校验维护窗口，绝不持全局 exclusive() 写锁遍历数 GB 快照目录，
+            // 避免阻塞 AgentRunService 的启动、继续与取消。
+            DataMaintenance.Scope probe = Checks.isNotNull(dataDir.maintenance().tryActivity(),
+                () -> new DataMaintenance.Busy("存储维护正在进行，暂缓快照配额回收"));
+            probe.close();
+            return purgeSnapshotsToQuotaNonBlocking(store.getIfAvailable(), registry.activeRuns());
+        } finally {
+            snapshotQuotaLock.unlock();
+        }
+    }
+
+    private RunSnapshotService.QuotaPurgeResult purgeSnapshotsToQuotaNonBlocking(SqliteStore sqlite,
+        Map<String, String> running) {
+        if (snapshotsMaxMb <= 0) {
+            return new RunSnapshotService.QuotaPurgeResult(0, 0L, 0L);
+        }
+        Set<String> initialActive = new HashSet<>(running.keySet());
+        if (sqlite != null) {
+            initialActive.addAll(sqlite.activeRunIds());
+        }
+        long maxBytes =
+            snapshotsMaxMb > Long.MAX_VALUE / BYTES_PER_MEGABYTE ? Long.MAX_VALUE : snapshotsMaxMb * BYTES_PER_MEGABYTE;
+        return snapshots.purgeToMaxBytes(maxBytes,
+            runId -> initialActive.contains(runId) || registry.activeRuns().containsKey(runId),
+            () -> dataDir.maintenance().tryActivity());
     }
 
     private RunSnapshotService.QuotaPurgeResult purgeSnapshotsToQuotaLocked(SqliteStore sqlite,
