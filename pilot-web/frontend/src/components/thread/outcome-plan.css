@@ -234,6 +234,7 @@ html[data-theme] .conversation-thread .changed-titles { display: flex; flex: 1 1
 html[data-theme] .conversation-thread .changed-title { overflow: hidden; font-size: var(--text-md); font-weight: 500; line-height: 18px; text-overflow: ellipsis; white-space: nowrap; }
 html[data-theme] .conversation-thread .changed-titles .changed-counts { font-size: var(--text-xs); gap: 6px; }
 html[data-theme] .conversation-thread .changed-actions { display: flex; flex: none; align-items: center; gap: var(--space-2); margin-left: auto; }
+html[data-theme] .conversation-thread .changed-undone { color: var(--ink-tertiary); font-size: var(--text-xs); line-height: 18px; white-space: nowrap; }
 html[data-theme] .conversation-thread .changed-list { max-height: 260px; margin: 0; padding: 2px 0 var(--space-1); overflow-y: auto; overscroll-behavior: contain; list-style: none; border-top: 1px solid var(--border-subtle); scrollbar-width: thin; scrollbar-color: var(--scrollbar-thumb) transparent; }
 html[data-theme] .conversation-thread .changed-row.pilot-btn { display: flex; width: 100%; height: auto; min-height: var(--control-row); margin: 0; padding: var(--space-1) var(--space-3); border: 0; border-radius: 0; background: transparent; color: var(--ink-secondary); font-weight: 400; justify-content: flex-start; text-align: left; }
 html[data-theme] .conversation-thread .changed-row.pilot-btn:hover { background: var(--surface-hover); color: var(--ink-primary); }

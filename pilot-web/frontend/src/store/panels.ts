@@ -87,8 +87,15 @@ export function createPanelActions({ set, get }: StoreContext): StoreSlice<'load
     },
     async rollbackRun(runId) {
       try {
-        await api.rollbackRun(runId);
-        get().showNotice('已回滚本次运行改动');
+        const report = await api.rollbackRun(runId);
+        const failed = report?.failed ?? [];
+        const conflicts = report?.conflicts ?? [];
+        const done = (report?.restored?.length ?? 0) + (report?.deleted?.length ?? 0);
+        // 服务端逐文件回报：冲突/失败如实告知，别一律显示成功；整轮都没留下残余才记为已撤销
+        if (conflicts.length) get().showNotice(`已回滚 ${done} 个文件，${conflicts.length} 个因后续修改被保留：${conflicts[0]}`);
+        else if (failed.length) get().showNotice(`已回滚 ${done} 个文件，${failed.length} 个失败：${failed[0]}`);
+        else get().showNotice(done ? `已回滚本次运行的 ${done} 个文件` : '本次运行没有需要回滚的改动');
+        if (!conflicts.length && !failed.length) set((draft) => { draft.rolledBackRuns[runId] = true; });
         await get().loadChanges();
       } catch (error) {
         get().showNotice('回滚失败：' + errorInfo(error).message);

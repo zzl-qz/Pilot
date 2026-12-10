@@ -115,10 +115,11 @@ function ChangedFilePreview({ file, runId }: { file: ChangedFile; runId?: string
   );
 }
 
-function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
+function ChangedFilesCard({ files, runId, canRollback, rolledBack, onOpen, onRollback }: {
   files: ResultRow['changedFiles'];
   runId?: string;
   canRollback: boolean;
+  rolledBack: boolean;
   onOpen: (file: ChangedFile) => void;
   onRollback: () => void;
 }) {
@@ -243,7 +244,8 @@ function ChangedFilesCard({ files, runId, canRollback, onOpen, onRollback }: {
           <ChangedCounts added={added} removed={removed} known={known} />
         </span>
         <span className="changed-actions">
-          {canRollback && (
+          {canRollback && rolledBack && <span className="changed-undone">已撤销</span>}
+          {canRollback && !rolledBack && (
             <ActionButton
               variant="ghost"
               size="xs"
@@ -416,6 +418,7 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
   isLastResult?: boolean;
 }) {
   const rollbackRun = useStore((state) => state.rollbackRun);
+  const rolledBackRuns = useStore((state) => state.rolledBackRuns);
   const running = useStore((state) => isLastResult && state.running);
   const hasMatchingTurn = useStore((state) => (
     row.runIds.length > 0
@@ -577,11 +580,13 @@ export function ResultCard({ row, duplicate, hasPrecedingReply = false, hasFollo
     ? <TurnArtifactList changedFiles={files} />
     : null;
   if (hideStatus && !files.length && !checksCard && !nextSteps) return null;
+  const rolledBackRunId = row.key.startsWith('result:run_') ? row.key.slice('result:'.length) : row.runIds.at(-1);
   const filesCard = files.length > 0 && (
     <ChangedFilesCard
       files={files}
       runId={row.runIds.at(-1)}
       canRollback={!row.continued}
+      rolledBack={Boolean(rolledBackRunId && rolledBackRuns[rolledBackRunId])}
       onRollback={() => {
         const runId = row.key.startsWith('result:run_') ? row.key.slice('result:'.length) : row.runIds.at(-1);
         if (runId) rollbackRun(runId);

@@ -276,6 +276,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   hasRun: false,
   changeReport: null,
   changesState: '',
+  rolledBackRuns: {},
   runChanges: null,
   timeline: [],
   streamCard: null,

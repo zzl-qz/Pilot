@@ -45,6 +45,29 @@ test('读取附件预算期间切换会话，不向新会话发送旧附件', as
     assert.deepEqual(urls, ['/api/settings']);
   } finally { fetchHandler = previousFetch; useStore.setState(saved); }
 });
+test('回滚本轮：按服务端报告如实提示，只有完整回滚才记为已撤销', async () => {
+  reset();
+  const saved = useStore.getState();
+  const previousFetch = fetchHandler;
+  const notices = [];
+  const reports = {
+    run_ok: { runId: 'run_ok', restored: ['a.txt'], deleted: ['b.txt'], failed: [], conflicts: [] },
+    run_conflict: { runId: 'run_conflict', restored: ['a.txt'], deleted: [], failed: [], conflicts: ['src/App.tsx'] },
+    run_failed: { runId: 'run_failed', restored: [], deleted: [], failed: ['locked.bin'], conflicts: [] },
+    run_empty: { runId: 'run_empty', restored: [], deleted: [], failed: [], conflicts: [] }
+  };
+  useStore.setState({ loadChanges: async () => {}, showNotice: message => notices.push(message), rolledBackRuns: {} });
+  fetchHandler = async url => new Response(JSON.stringify(reports[String(url).split('/')[3]]));
+  try {
+    for (const runId of Object.keys(reports)) await useStore.getState().rollbackRun(runId);
+    const marked = useStore.getState().rolledBackRuns;
+    assert.deepEqual(Object.keys(marked).sort(), ['run_empty', 'run_ok'], '冲突和失败的轮次不能显示成已撤销');
+    assert.match(notices[0], /2 个文件/);
+    assert.match(notices[1], /1 个因后续修改被保留：src\/App\.tsx/);
+    assert.match(notices[2], /1 个失败：locked\.bin/);
+    assert.match(notices[3], /没有需要回滚/);
+  } finally { fetchHandler = previousFetch; useStore.setState(saved); }
+});
 function reset() {
   useStore.getState().startNewSession();
   useStore.setState({ sessionId: 's', sessionEpoch: 1, thread: initialThread(),

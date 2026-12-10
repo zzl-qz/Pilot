@@ -694,3 +694,11 @@ test('用户点击即出的懒加载入口都走可预载 lazy，不再被 Suspe
   }
   assert.match(readRel('src/lib/lazy-preload.ts'), /export function scheduleIdlePreload/);
 });
+
+test('回滚完成后改动卡片显示「已撤销」，不再留着可重复点击的撤销按钮', () => {
+  const card = readRel('src/components/thread/OutcomeCards.tsx');
+  assert.match(card, /canRollback && rolledBack && <span className="changed-undone">已撤销<\/span>/);
+  assert.match(card, /canRollback && !rolledBack && \(/);
+  assert.match(card, /rolledBack=\{Boolean\(rolledBackRunId && rolledBackRuns\[rolledBackRunId\]\)\}/);
+  assert.match(readRel('src/components/thread/outcome-plan.css'), /\.changed-undone \{/);
+});

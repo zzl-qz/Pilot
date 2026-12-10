@@ -132,7 +132,7 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   validation: S.DiagnosticsControllerValidationView | null;
   /** 本会话是否已经跑过至少一轮：没跑过时不显示「未验证」，避免把空状态说成没有证据。 */
   hasRun: boolean;
-  changeReport: S.ChangeServiceChangeReport | null; changesState: string; runChanges: S.ChangeServiceRunChangeReport | null;
+  changeReport: S.ChangeServiceChangeReport | null; changesState: string; rolledBackRuns: Record<string, boolean>; runChanges: S.ChangeServiceRunChangeReport | null;
   composerApi: ComposerBridge | null; ui: UiState;
   _previewRequest?: number; _previewData?: UniversalFileResponse | null; _previewLoading?: boolean;
   _previewLine?: number | null;
