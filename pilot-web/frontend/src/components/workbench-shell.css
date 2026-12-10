@@ -426,15 +426,25 @@ html[data-theme] body .app .gutter:active::after {
 }
 
 /* === 6. Shell Feedback Banners (Notice & Background Attention) === */
+/* 通知条浮在主区顶部，出现/消失不再把下面的对话整体推下去再弹回 */
+html[data-theme] body .app > .main {
+  position: relative;
+}
+
 html[data-theme] body .app .notice {
-  margin: var(--space-2) var(--space-4) 0;
+  position: absolute;
+  top: var(--space-2);
+  left: var(--space-4);
+  right: var(--space-4);
+  z-index: 30;
+  margin: 0;
   padding: 6px var(--space-3);
-  border: 1px solid var(--border-subtle);
+  border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--surface-subtle);
+  background: var(--surface-elevated);
   color: var(--ink-secondary);
   font-size: var(--text-sm);
-  box-shadow: none;
+  box-shadow: var(--shadow-card);
 }
 
 html[data-theme] body .app .notice .notice-action.pilot-btn {

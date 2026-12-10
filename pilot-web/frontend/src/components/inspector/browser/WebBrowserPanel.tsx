@@ -29,6 +29,7 @@ import {
   countDiagnosticIssuesFromText,
   insertBrowserDiagnosticsQuote,
   insertBrowserElementQuote,
+  isProvisionalTitle,
   QuickLocalPortChips,
   recentHost,
   useContainedStageBox,
@@ -80,6 +81,7 @@ export function WebBrowserPanel() {
   const [tabsBusy, setTabsBusy] = useState(false);
   const [emulatedScheme, setEmulatedScheme] = useState<'system' | 'dark' | 'light'>('system');
   const [emulatedOffline, setEmulatedOffline] = useState(false);
+  const [viewportPreset, setViewportPreset] = useState<'desktop' | 'tablet' | 'mobile'>('desktop');
   const [launching, setLaunching] = useState(false);
   const [launchNote, setLaunchNote] = useState('');
   const [navPending, setNavPending] = useState(false);
@@ -183,6 +185,7 @@ export function WebBrowserPanel() {
     setTabsBusy(false);
     setEmulatedScheme('system');
     setEmulatedOffline(false);
+    setViewportPreset('desktop');
     setActionError('');
     setStreamError(false);
   }, [sessionId]);
@@ -1053,7 +1056,9 @@ export function WebBrowserPanel() {
   const cursorX = mirror.lastAction?.x;
   const cursorY = mirror.lastAction?.y;
 
-  const pageTitle = (mirror.title ?? statusMeta?.title ?? '').trim()
+  const rawTitle = (mirror.title ?? statusMeta?.title ?? '').trim();
+  const liveTitle = isProvisionalTitle(rawTitle) ? '' : rawTitle;
+  const pageTitle = liveTitle
     || (hasValidUrl ? recentHost(mirror.url) : '')
     || (externalCdp ? '浏览器' : '内置浏览器');
 
@@ -1068,12 +1073,13 @@ export function WebBrowserPanel() {
     [commandTasks, changedFiles, hasValidUrl, mirror.url, pageTitle, currentOrigin]
   );
 
-  const resizeViewport = useCallback(async (width: number, height: number) => {
+  const resizeViewport = useCallback(async (width: number, height: number, preset: 'desktop' | 'tablet' | 'mobile') => {
     if (!sessionId || mirror.agentControlled) return;
     setActionError('');
     try {
       const res = await api.browserResize(sessionId, { width, height, browserSessionId: activeLane });
       if (!res?.ok) setActionError(res?.error || '视口切换失败');
+      else setViewportPreset(preset);
     } catch (failure) {
       setActionError(humanizeError(failure, { fallback: '视口切换失败，请重试' }).message);
     }
@@ -1083,24 +1089,24 @@ export function WebBrowserPanel() {
     const items: DropdownMenuItemData[] = [
       {
         id: 'viewport-desktop',
-        label: '桌面视口 (1280×800)',
+        label: viewportPreset === 'desktop' ? '✓ 桌面视口 (1280×800)' : '桌面视口 (1280×800)',
         icon: <Icon name="browser" />,
         isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
-        onClick: () => { void resizeViewport(1280, 800); }
+        onClick: () => { void resizeViewport(1280, 800, 'desktop'); }
       },
       {
         id: 'viewport-tablet',
-        label: '平板视口 (768×840)',
+        label: viewportPreset === 'tablet' ? '✓ 平板视口 (768×840)' : '平板视口 (768×840)',
         icon: <Icon name="browser" />,
         isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
-        onClick: () => { void resizeViewport(768, 840); }
+        onClick: () => { void resizeViewport(768, 840, 'tablet'); }
       },
       {
         id: 'viewport-mobile',
-        label: '手机视口 (390×840)',
+        label: viewportPreset === 'mobile' ? '✓ 手机视口 (390×840)' : '手机视口 (390×840)',
         icon: <Icon name="browser" />,
         isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
-        onClick: () => { void resizeViewport(390, 840); }
+        onClick: () => { void resizeViewport(390, 840, 'mobile'); }
       },
       {
         id: 'emulate-dark',
@@ -1187,10 +1193,14 @@ export function WebBrowserPanel() {
       onClick: () => { void useStore.getState().loadBrowserStatus(); }
     });
     return items;
-  }, [sessionId, hasActivePage, mirror.agentControlled, emulatedScheme, emulatedOffline, consoleOpen, networkLog, launching, externalUrl, resizeViewport, applyEmulation, toggleLogs, openDesktopWindow, openBrowserSettings]);
+  }, [sessionId, hasActivePage, mirror.agentControlled, viewportPreset, emulatedScheme, emulatedOffline, consoleOpen, networkLog, launching, externalUrl, resizeViewport, applyEmulation, toggleLogs, openDesktopWindow, openBrowserSettings]);
 
   const diagIssueCount = diagCounts.consoleErrors + diagCounts.failedRequests;
   const showTabStrip = Boolean(sessionId && (hasActivePage || tabs.length > 0 || externalCdp));
+  // 标签列表同步有延迟：当前标签的标题与地址以实时导航事件为准，避免页面已加载完标签仍停在临时标题。
+  const stripTabs = useMemo(() => tabs.map((tab) => (tab.id === activeTabId && liveTitle && hasValidUrl
+    ? { ...tab, title: liveTitle, url: mirror.url }
+    : tab)), [tabs, activeTabId, liveTitle, mirror.url, hasValidUrl]);
 
   return (
     <div id="panel-browser" className={`panel browser-panel is-web${mirror.agentControlled ? ' is-agent-controlled' : ''}`}>
@@ -1234,7 +1244,7 @@ export function WebBrowserPanel() {
         <div className="browser-chrome">
           {showTabStrip && (
             <BrowserTabStrip
-              tabs={tabs}
+              tabs={stripTabs}
               activeTabId={activeTabId}
               loading={tabsLoading}
               disabled={Boolean(mirror.agentControlled || tabsBusy)}

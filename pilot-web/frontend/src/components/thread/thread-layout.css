@@ -258,6 +258,13 @@ html[data-theme] #task-contract-summary .task-contract-label.is-goal-badge::befo
 html[data-theme] .conversation-empty .empty-keys { display: flex; align-items: center; flex-wrap: wrap; gap: 6px var(--space-3); margin: var(--space-3) 0 0; color: var(--ink-tertiary); font-size: var(--text-xs); }
 html[data-theme] .conversation-empty .empty-keys kbd { padding: 1px 5px; margin-inline-end: 3px; border: 1px solid var(--border-subtle); border-radius: var(--radius-xs); background: var(--surface-subtle); color: var(--ink-secondary); font-family: var(--font-mono); font-size: var(--text-xs); }
 
+/* 审阅面板展开后对话栏变窄：斜杠芯片只留命令名，快捷键只留前三项，避免孤字换行 */
+html[data-theme] .conversation-empty { container-type: inline-size; }
+@container (max-width: 560px) {
+  html[data-theme] .conversation-empty .empty-slash-label { display: none; }
+  html[data-theme] .conversation-empty .empty-keys span:nth-child(n + 4) { display: none; }
+}
+
 /* 首次使用就绪检查 */
 .onboarding-checklist { width: 100%; margin: 0 0 14px; padding: 14px var(--space-4); border: 1px solid var(--border-subtle); border-radius: var(--radius-lg); background: var(--surface-subtle); text-align: left; }
 .onboarding-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: var(--space-3); font-size: var(--text-md); }

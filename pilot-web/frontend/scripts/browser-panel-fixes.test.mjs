@@ -628,3 +628,25 @@ test('WebBrowserPanel supports CJK IME composition, clipboard paste, last-tab cl
   assert.match(petSrc, /inspectorTab === 'browser'/);
   assert.match(petSrc, /if \(browserPanelActive\) return null;/);
 });
+
+test('视频走查回归：临时标题、诊断抽屉摘要、视口勾选与加载占位不出字', async () => {
+  const { formatBrowserTabLabel, isProvisionalTitle, splitDiagnosticsHeader } =
+    await import('../src/components/inspector/browser/shared.tsx');
+
+  assert.equal(isProvisionalTitle('Loading https://www.iana.org/help/example-domains'), true);
+  assert.equal(isProvisionalTitle('Loading data table'), false);
+  assert.equal(formatBrowserTabLabel({ title: 'Loading https://iana.org/x', url: 'https://www.iana.org/x' }), 'www.iana.org');
+
+  const split = splitDiagnosticsHeader('控制台记录 2 条（显示最近 2 条）。完整日志: /tmp/a.log\n[error] boom\n[error] bang');
+  assert.equal(split.body, '[error] boom\n[error] bang');
+  assert.equal(split.logPath, '/tmp/a.log');
+  assert.match(split.summary, /控制台记录 2 条/);
+  assert.equal(splitDiagnosticsHeader('[error] 只有正文').body, '[error] 只有正文');
+
+  const webSrc = readRel('src/components/inspector/browser/WebBrowserPanel.tsx');
+  assert.match(webSrc, /viewportPreset === 'mobile' \? '✓ 手机视口/);
+  assert.match(webSrc, /stripTabs/);
+
+  const deferred = readRel('src/components/shell/WorkbenchDeferred.tsx');
+  assert.doesNotMatch(deferred, /正在打开审阅面板/);
+});

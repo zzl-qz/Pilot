@@ -389,10 +389,30 @@ function redirectChainOf(request) {
   return chain;
 }
 
+/** Chromium 在 <title> 解析前给出的临时标题（Loading https://…）不是真正的页面标题。 */
+const PROVISIONAL_TITLE_RE = /^Loading\s+https?:\/\//i;
+
+function cleanPageTitle(raw) {
+  const title = String(raw || '').trim();
+  return PROVISIONAL_TITLE_RE.test(title) ? '' : title;
+}
+
+/** 诊断只统计当前标签页、且自上次跨站导航以来的记录；缺少归属信息的条目（如拦截提示）始终保留。 */
+function scopedDiagnosticEntries(session, list) {
+  const page = session?.page;
+  const since = Number(page?.__pilotDiagSince) || 0;
+  return (list || []).filter((entry) => {
+    if (entry.page && page && entry.page !== page) return false;
+    return !entry.ts || entry.ts >= since;
+  });
+}
+
 function sessionDiagnostics(session) {
   if (!session) return { consoleErrors: 0, failedRequests: 0, blockedOrigins: [] };
-  const consoleErrors = (session.console || []).filter((e) => e.type === 'error' || e.type === 'pageerror').length;
-  const failedRequests = (session.network || []).filter((e) => e.failure || (e.status && e.status >= 400)).length;
+  const consoleErrors = scopedDiagnosticEntries(session, session.console)
+    .filter((e) => e.type === 'error' || e.type === 'pageerror').length;
+  const failedRequests = scopedDiagnosticEntries(session, session.network)
+    .filter((e) => e.failure || (e.status && e.status >= 400)).length;
   const blockedOrigins = (session.blockedOrigins || []).map((item) => `${item.to} (${item.reason})`);
   return { consoleErrors, failedRequests, blockedOrigins };
 }
@@ -550,13 +570,15 @@ function attachPage(session, page, { owned = true } = {}) {
     const entry = {
       type: message.type(),
       text: sanitizeDiagnosticText(message.text()),
-      at: location && location.url ? `${sanitizeDiagnosticUrl(location.url)}:${location.lineNumber}` : ''
+      at: location && location.url ? `${sanitizeDiagnosticUrl(location.url)}:${location.lineNumber}` : '',
+      page,
+      ts: Date.now()
     };
     pushLimited(session.console, entry);
     appendLog(session, `[console] [${entry.type}] ${entry.text}${entry.at ? ' @ ' + entry.at : ''}`);
   });
   page.on('pageerror', (error) => {
-    pushLimited(session.console, { type: 'pageerror', text: sanitizeDiagnosticText(error.message || error), at: '' });
+    pushLimited(session.console, { type: 'pageerror', text: sanitizeDiagnosticText(error.message || error), at: '', page, ts: Date.now() });
   });
   page.on('dialog', async (dialog) => {
     const type = dialog.type();
@@ -593,9 +615,16 @@ function attachPage(session, page, { owned = true } = {}) {
       contentType: '',
       bodyPreview: '',
       status: null,
-      failure: null
+      failure: null,
+      page,
+      ts: now
     };
     request.__entry = entry;
+    if (session.page === page && request.isNavigationRequest() && safeRequestFrame(request) === page.mainFrame()) {
+      let crossSite = true;
+      try { crossSite = new URL(request.url()).origin !== new URL(page.url()).origin; } catch { /* 首次导航按跨站处理 */ }
+      if (crossSite) page.__pilotDiagSince = now;
+    }
     pushLimited(session.network, entry);
     if (resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'document') {
       session.inflightRequests.set(request, { type: resourceType, startedAt: now, page });
@@ -759,7 +788,7 @@ async function pageTitleFast(page, timeoutMs = 300) {
         timer.unref?.();
       })
     ]);
-    return sanitizeDiagnosticText(raw || '');
+    return cleanPageTitle(sanitizeDiagnosticText(raw || ''));
   } catch {
     return '';
   } finally {
@@ -1790,6 +1819,31 @@ function ensureScreencast(session) {
   return queueScreencast(session, () => startScreencast(session));
 }
 
+/** 读取 base64 JPEG 的像素尺寸；解析失败返回 null。 */
+function jpegSize(base64) {
+  try {
+    const buf = Buffer.from(String(base64 || ''), 'base64');
+    for (let i = 2; i + 9 < buf.length;) {
+      if (buf[i] !== 0xFF) return null;
+      const marker = buf[i + 1];
+      if (marker >= 0xC0 && marker <= 0xCF && marker !== 0xC4 && marker !== 0xC8 && marker !== 0xCC) {
+        return { width: buf.readUInt16BE(i + 7), height: buf.readUInt16BE(i + 5) };
+      }
+      i += 2 + buf.readUInt16BE(i + 2);
+    }
+  } catch {
+    // 非法数据按无法判断处理
+  }
+  return null;
+}
+
+/** 帧宽高比与视口一致（容差 2%）才可直接推给前端；无法解析时放行。 */
+function frameMatchesViewport(base64, width, height) {
+  const size = jpegSize(base64);
+  if (!size || !size.width || !size.height || !width || !height) return true;
+  return Math.abs(size.width / size.height - width / height) / (width / height) <= 0.02;
+}
+
 async function startScreencast(session) {
   const page = session.page;
   const wanted = () => session.mirror && session.capture !== false && !session.dead
@@ -1818,6 +1872,11 @@ async function startScreencast(session) {
       const vp = page.viewportSize();
       const w = (vp && vp.width) || (frame.metadata && Math.round(frame.metadata.deviceWidth)) || DEFAULT_VIEWPORT.width;
       const h = (vp && vp.height) || (frame.metadata && Math.round(frame.metadata.deviceHeight)) || DEFAULT_VIEWPORT.height;
+      // 无头窗口比视口矮时，screencast 会给出被压扁/裁切的帧；比例对不上就改用整页截图，保证画面与点击坐标 1:1。
+      if (!frameMatchesViewport(frame.data, w, h)) {
+        scheduleMirrorRefresh(session, 0);
+        return;
+      }
       const pageUrl = page.url();
       appendRecordingFrameData(session, frame.data, w, h, pageUrl);
       emitMirrorFrame(session, frame.data, w, h, pageUrl, now);
@@ -4230,7 +4289,7 @@ async function describePage(current) {
 
 async function pageTitle(page) {
   try {
-    return sanitizeDiagnosticText((await page.title()) || '');
+    return cleanPageTitle(sanitizeDiagnosticText((await page.title()) || ''));
   } catch {
     return '';
   }
@@ -4863,6 +4922,8 @@ const handlers = {
     if (!active.desktop && existing && existing.width === width && existing.height === height) {
       return { text: '尺寸未变', url: page.url() };
     }
+    // 先停 screencast 再改视口：视口变化期间的旧推流会产出错位/重复的画面
+    if (active.mirror) await stopScreencast(active);
     await page.setViewportSize({ width, height });
     if (active.desktop) {
       const desktop = readDesktop();
@@ -4876,7 +4937,6 @@ const handlers = {
     }
     // 视口变化会让原来的 screencast 停在旧画面上：重开一次，并立刻补一帧
     if (active.mirror) {
-      await stopScreencast(active);
       await ensureScreencast(active);
       await publishSnapshot(active);
     }
@@ -5852,7 +5912,7 @@ const handlers = {
   },
 
   async console(args, current) {
-    const entries = current.console.slice();
+    const entries = scopedDiagnosticEntries(current, current.console);
     if (args.clear) current.console.length = 0;
     const filtered = args.level ? entries.filter((entry) => entry.type === args.level) : entries;
     const file = sessionLogPath(current);
@@ -5867,7 +5927,7 @@ const handlers = {
   },
 
   async network(args, current) {
-    let entries = current.network.slice();
+    let entries = scopedDiagnosticEntries(current, current.network);
     if (args.failedOnly) entries = entries.filter((entry) => entry.failure || (entry.status && entry.status >= 400));
     if (args.filter) {
       const needle = String(args.filter).toLowerCase();
@@ -6527,20 +6587,25 @@ export {
   auditPageLayout,
   buildActionDelta,
   captureActionBaseline,
+  cleanPageTitle,
   collectRuntimeAudit,
   collectTabsSnapshot,
   computeHistoryFlags,
   computeSnapshotDiff,
   controlStatusLabel,
   createSessionState,
+  frameMatchesViewport,
   frameScopeFor,
   handlers,
   isTopLevelNavigationRequest,
+  jpegSize,
   normalizePointerCommand,
   prepareTarget,
   recordFallbackHistory,
   registerLocalTab,
   resolveTargetLocator,
+  scopedDiagnosticEntries,
+  sessionDiagnostics,
   settle,
   snapshotData,
   summarizeLayoutAudit,

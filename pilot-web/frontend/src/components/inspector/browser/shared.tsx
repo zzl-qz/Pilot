@@ -275,10 +275,15 @@ export function insertBrowserDiagnosticsQuote(options: BrowserDiagnosticsPromptO
   return true;
 }
 
-/** 规范化标签展示标题：空标题或空白页回退域名或「新标签页」。 */
+/** Chromium 在 <title> 解析前给的临时标题，不是页面真实标题。 */
+export function isProvisionalTitle(title: string): boolean {
+  return /^Loading\s+https?:\/\//i.test(title.trim());
+}
+
+/** 规范化标签展示标题：空标题、临时标题或空白页回退域名或「新标签页」。 */
 export function formatBrowserTabLabel(tab: Pick<BrowserTabItem, 'title' | 'url'>): string {
   const title = String(tab.title || '').trim();
-  if (title && title !== 'about:blank' && title !== '(无标题)') return title;
+  if (title && title !== 'about:blank' && title !== '(无标题)' && !isProvisionalTitle(title)) return title;
   const rawUrl = String(tab.url || '').trim();
   if (!rawUrl || rawUrl === 'about:blank') return '新标签页';
   const host = recentHost(rawUrl).trim();
@@ -797,6 +802,17 @@ export interface BrowserConsoleDrawerProps {
   onSendToPilot?: () => void;
 }
 
+/** 把 sidecar 文本首行的「共 N 条 + 完整日志路径」摘要拆出来，正文从第一条真实记录开始。 */
+export function splitDiagnosticsHeader(text: string | null | undefined): { summary: string; logPath: string; body: string } {
+  const raw = String(text || '');
+  const newline = raw.indexOf('\n');
+  const first = newline < 0 ? raw : raw.slice(0, newline);
+  const match = /^(.*?)[。.]?\s*完整日志[:：]\s*(.+)$/.exec(first);
+  if (!match || !/^(?:控制台|网络请求|没有|控制台没有)/.test(first)) return { summary: '', logPath: '', body: raw };
+  const rest = newline < 0 ? '' : raw.slice(newline + 1);
+  return { summary: match[1].trim(), logPath: match[2].trim(), body: rest || match[1].trim() };
+}
+
 export function BrowserConsoleDrawer({
   networkLog,
   text,
@@ -819,6 +835,7 @@ export function BrowserConsoleDrawer({
   onSendToPilot
 }: BrowserConsoleDrawerProps) {
   const canSend = !loading && !hasError && hasDiagnosticsContent(text);
+  const shown = splitDiagnosticsHeader(text);
   const showFilters = (!networkLog && Boolean(onConsoleErrorsOnlyChange))
     || (networkLog && Boolean(onFailedOnlyChange || onIncludeBodyChange));
 
@@ -967,7 +984,10 @@ export function BrowserConsoleDrawer({
           )}
         </div>
       )}
-      <pre className="browser-console-body">{loading && !text ? '正在读取诊断信息…' : text}</pre>
+      <pre className="browser-console-body">{loading && !text ? '正在读取诊断信息…' : shown.body}</pre>
+      {shown.summary && shown.body !== shown.summary && (
+        <div className="browser-console-foot" title={`完整日志：${shown.logPath}`}>{shown.summary}</div>
+      )}
     </div>
   );
 }

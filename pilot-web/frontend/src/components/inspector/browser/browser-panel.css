@@ -390,6 +390,18 @@
   color: var(--accent-primary);
 }
 
+/* 抽屉底部摘要：完整日志路径收进悬停提示，正文从第一条真实记录开始 */
+#panel-browser .browser-console-foot {
+  flex: none;
+  padding: 3px var(--space-2);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* 远程画布输入法与剪贴板代理：视觉隐藏但保持可聚焦，支持三平台中/日/韩 IME 与粘贴 */
 #panel-browser .mirror-ime-proxy {
   position: absolute;

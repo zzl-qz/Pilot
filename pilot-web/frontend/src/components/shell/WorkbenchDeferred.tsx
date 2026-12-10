@@ -81,9 +81,13 @@ function DialogPlaceholder({ name, close, failed = false }: { name: string; clos
 }
 
 export function InspectorPlaceholder({ failed = false }: { failed?: boolean }) {
+  // 加载中只占位不出字，避免面板展开瞬间闪出一行加载文案再整体重排。
+  if (!failed) {
+    return <aside className="activity inspector is-open workbench-inspector-placeholder" aria-label="工作区面板" aria-busy="true" />;
+  }
   return (
     <aside className="activity inspector is-open workbench-inspector-placeholder" aria-label="工作区面板">
-      <p role={failed ? 'alert' : 'status'}>{failed ? '审阅面板加载失败。' : '正在打开审阅面板…'}</p>
+      <p role="alert">审阅面板加载失败。</p>
       <div className="workbench-worktree-actions">
         <ActionButton
           size="sm"
@@ -91,14 +95,12 @@ export function InspectorPlaceholder({ failed = false }: { failed?: boolean }) {
           label="关闭工作区面板"
           onClick={() => useStore.getState().setUi({ inspectorOpen: false, reviewExpanded: false })}
         />
-        {failed && (
-          <ActionButton
-            size="sm"
-            variant="primary"
-            label="重新载入工作台"
-            onClick={() => { void useStore.getState().reloadWorkbench(); }}
-          />
-        )}
+        <ActionButton
+          size="sm"
+          variant="primary"
+          label="重新载入工作台"
+          onClick={() => { void useStore.getState().reloadWorkbench(); }}
+        />
       </div>
     </aside>
   );
