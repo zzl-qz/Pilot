@@ -22,6 +22,26 @@ public record ContextComposition(long totalTokens, boolean estimated, int attach
     public record Source(String category, String text) {
     }
 
+    /**
+     * 系统提示词中「可跨轮次缓存的静态前缀」与「随会话/记忆/技能变化的动态后缀」之间的分界标记。
+     * Anthropic / OpenAI-Compatible 适配器在此边界处放置 prompt cache 断点，避免记忆或技能变更击穿静态前缀缓存。
+     */
+    public static final String DYNAMIC_SYSTEM_BOUNDARY = "[Dynamic session context]";
+    private static final String RUNTIME_SYSTEM_BOUNDARY = "[Runtime task context]";
+
+    /** 返回系统提示词中静态前缀与动态上下文分界符的起始偏移；未出现返回 -1。 */
+    public static int dynamicBoundaryIndex(String systemPrompt) {
+        if (systemPrompt == null || systemPrompt.isEmpty()) {
+            return -1;
+        }
+        int dynamicAt = systemPrompt.indexOf("\n\n" + DYNAMIC_SYSTEM_BOUNDARY);
+        int runtimeAt = systemPrompt.indexOf("\n\n" + RUNTIME_SYSTEM_BOUNDARY);
+        if (dynamicAt > 0 && runtimeAt > 0) {
+            return Math.min(dynamicAt, runtimeAt);
+        }
+        return dynamicAt > 0 ? dynamicAt : runtimeAt;
+    }
+
     private static final Map<String, String> LABELS = labels();
     private static final ObjectMapper JSON = Jsons.mapper();
 

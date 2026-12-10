@@ -154,6 +154,37 @@
       }
     },
     "/api/automation/series/{id}": {
+      "put": {
+        "operationId": "AutomationController.update",
+        "tags": [
+          "Automation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      },
       "post": {
         "operationId": "AutomationController.control",
         "tags": [
@@ -182,6 +213,19 @@
                 "type": "object"
               }
             }
+          }
+        }
+      }
+    },
+    "/api/automation/starters": {
+      "get": {
+        "operationId": "AutomationController.starters",
+        "tags": [
+          "Automation"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
           }
         }
       }
@@ -1069,6 +1113,19 @@
         ]
       }
     },
+    "/api/memory/search": {
+      "get": {
+        "operationId": "MemoryController.search",
+        "tags": [
+          "Memory"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/metrics": {
       "get": {
         "operationId": "MetricsController.metrics",
@@ -1291,6 +1348,63 @@
             }
           }
         }
+      }
+    },
+    "/api/pipelines": {
+      "get": {
+        "operationId": "PipelineController.list",
+        "tags": [
+          "Pipeline"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "PipelineController.save",
+        "tags": [
+          "Pipeline"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/pipelines/{name}": {
+      "delete": {
+        "operationId": "PipelineController.delete",
+        "tags": [
+          "Pipeline"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
       }
     },
     "/api/projects": {
@@ -1913,6 +2027,96 @@
         "parameters": [
           {
             "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/selectors": {
+      "get": {
+        "operationId": "SelectorController.list",
+        "tags": [
+          "Selector"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "SelectorController.save",
+        "tags": [
+          "Selector"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/selectors/{name}": {
+      "delete": {
+        "operationId": "SelectorController.delete",
+        "tags": [
+          "Selector"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/selectors/{name}/preview": {
+      "post": {
+        "operationId": "SelectorController.preview",
+        "tags": [
+          "Selector"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "name",
             "in": "path",
             "required": true,
             "schema": {
@@ -5097,6 +5301,62 @@
         ]
       }
     },
+    "/api/sessions/{id}/subagents/swarm": {
+      "get": {
+        "operationId": "SubagentController.swarmBoard",
+        "tags": [
+          "Subagent"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/subagents/swarm/messages": {
+      "post": {
+        "operationId": "SubagentController.postSwarmMessage",
+        "tags": [
+          "Subagent"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/subagents/{agentId}": {
       "get": {
         "operationId": "SubagentController.detail",
@@ -5213,6 +5473,47 @@
     "/api/sessions/{id}/subagents/{agentId}/merge": {
       "post": {
         "operationId": "SubagentController.merge",
+        "tags": [
+          "Subagent"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "agentId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/subagents/{agentId}/message": {
+      "post": {
+        "operationId": "SubagentController.message",
         "tags": [
           "Subagent"
         ],
@@ -5682,6 +5983,189 @@
         "parameters": [
           {
             "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{sessionId}/products/walkthrough": {
+      "post": {
+        "operationId": "WorkProductsController.generateWalkthrough",
+        "tags": [
+          "WorkProducts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{sessionId}/products/{id}/comments": {
+      "get": {
+        "operationId": "WorkProductsController.listComments",
+        "tags": [
+          "WorkProducts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "post": {
+        "operationId": "WorkProductsController.addComment",
+        "tags": [
+          "WorkProducts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{sessionId}/products/{id}/comments/submit": {
+      "post": {
+        "operationId": "WorkProductsController.submitComments",
+        "tags": [
+          "WorkProducts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{sessionId}/products/{id}/comments/{commentId}": {
+      "delete": {
+        "operationId": "WorkProductsController.deleteComment",
+        "tags": [
+          "WorkProducts"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "sessionId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "commentId",
             "in": "path",
             "required": true,
             "schema": {
@@ -7203,6 +7687,29 @@
         }
       }
     },
+    "/api/settings/sandbox": {
+      "put": {
+        "operationId": "SettingsController.updateSandbox",
+        "tags": [
+          "Settings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/web-search": {
       "get": {
         "operationId": "WebSearchSettingsController.get",
@@ -8256,12 +8763,16 @@
           },
           "note": {
             "type": "string"
+          },
+          "verification": {
+            "type": "string"
           }
         },
         "required": [
           "step",
           "status",
-          "note"
+          "note",
+          "verification"
         ],
         "additionalProperties": true
       },

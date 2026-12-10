@@ -49,6 +49,19 @@ class PermissionSettingsTest {
         assertEquals(PermissionMode.ASK, settings.mode());
     }
 
+    @Test
+    void commandSandboxDefaultsOffAndPersistsToggle() {
+        InMemorySettingsStore store = new InMemorySettingsStore();
+        PermissionSettings settings = new PermissionSettings(properties(PermissionMode.AUTO), store);
+
+        assertEquals(false, settings.sandboxEnabled());
+        settings.updateSandboxEnabled(true);
+        assertEquals(true, settings.sandboxEnabled());
+        assertEquals(true, new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
+        settings.updateSandboxEnabled(false);
+        assertEquals(false, new PermissionSettings(properties(PermissionMode.AUTO), store).sandboxEnabled());
+    }
+
     private static AgentProperties properties(PermissionMode mode) {
         return new AgentProperties("E:\\work", mode, 120, 3, 5, 300, 4, 120_000, true);
     }

@@ -3,6 +3,7 @@ package com.pilot.server.memory;
 import java.nio.file.Path;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import com.pilot.core.memory.MemoryStore;
@@ -21,11 +22,17 @@ public class MemoryService {
     private final MemoryStore store;
     private final WorkspaceService workspaces;
     private final AgentProperties properties;
+    private MemoryIndexStore indexStore;
 
     public MemoryService(PilotDataDir dataDir, WorkspaceService workspaces, AgentProperties properties) {
         this.store = new MemoryStore(dataDir.file("memory"));
         this.workspaces = workspaces;
         this.properties = properties;
+    }
+
+    @Autowired(required = false)
+    public void setIndexStore(MemoryIndexStore indexStore) {
+        this.indexStore = indexStore;
     }
 
     public Overview overview(String rawWorkspace) {
@@ -74,6 +81,35 @@ public class MemoryService {
         Path workspace = resolveWorkspace(rawWorkspace);
         String targetScope = scope == null || scope.isBlank() ? MemoryStore.SCOPE_PROJECT : scope;
         store.deleteEntry(workspace, targetScope, slug);
+    }
+
+    /** 联合搜索长期持久化记忆库（自动提炼的发现/决策/踩坑 + 外置 Markdown 记忆主题）。 */
+    public List<MemoryIndexStore.MemoryHit> search(String rawWorkspace, String query, int limit) {
+        Path workspace = resolveWorkspace(rawWorkspace);
+        if (indexStore == null) {
+            return List.of();
+        }
+        return indexStore.search(workspace, store, query, limit);
+    }
+
+    /** 任务启动前按当前提示词自动召回高相关历史记忆（放进动态会话段，不击穿静态提示词缓存）。 */
+    public String recallForTask(Path workspace, String taskPrompt, int limit) {
+        if (indexStore == null || workspace == null || taskPrompt == null || taskPrompt.isBlank()) {
+            return "";
+        }
+        List<MemoryIndexStore.MemoryHit> hits = indexStore.search(workspace, store, taskPrompt, limit);
+        if (hits.isEmpty()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder("## 任务前持久记忆召回（历史发现 / 决策 / 踩坑）\n");
+        for (MemoryIndexStore.MemoryHit hit : hits) {
+            String line = "- [" + hit.kind() + "] **" + hit.title() + "**：" + hit.content();
+            if (out.length() + line.length() > 1_600) {
+                break;
+            }
+            out.append(line).append('\n');
+        }
+        return out.toString().strip();
     }
 
     private Path resolveWorkspace(String rawWorkspace) {

@@ -5,7 +5,7 @@ import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/Segme
 import { errorInfo } from "../lib/errors.js";
 import { shortcut } from "../lib/interaction.js";
 import { permissionLabel } from "../lib/permission.js";
-import { CLOUD_MODEL_TEMPLATES, isLocalEndpoint, recommendModelCapacity, type CloudModelTemplate } from "../lib/model-settings.js";
+import { CLOUD_MODEL_TEMPLATES, isLocalEndpoint, recommendLightBrowserModel, recommendModelCapacity, type CloudModelTemplate } from "../lib/model-settings.js";
 import { useStore } from "../store.js";
 import { api } from "../api.js";
 import { Icon } from "./Icon.jsx";
@@ -338,7 +338,7 @@ const LOCAL_MODEL_TEMPLATES = [
 
 function ModelSettings() {
   const settings = useStore(state => state.settingsData);
-  const { name, endpoint, key, contextTokens, maxOutputTokens, childModel, setName, setEndpoint, setKey, setContextTokens, setMaxOutputTokens, setChildModel, saving, feedback, save, clearKey, resetFromSettings } = useModelForm({ model: settings?.model, endpoint: settings?.modelEndpoint, contextTokens: settings?.contextTokens, maxOutputTokens: settings?.maxOutputTokens, childModel: settings?.childModel });
+  const { name, endpoint, key, contextTokens, maxOutputTokens, childModel, browserModel, planningModel, executionModel, setName, setEndpoint, setKey, setContextTokens, setMaxOutputTokens, setChildModel, setBrowserModel, setPlanningModel, setExecutionModel, saving, feedback, save, clearKey, resetFromSettings } = useModelForm({ model: settings?.model, endpoint: settings?.modelEndpoint, contextTokens: settings?.contextTokens, maxOutputTokens: settings?.maxOutputTokens, childModel: settings?.childModel, browserModel: settings?.browserModel, planningModel: settings?.planningModel, executionModel: settings?.executionModel });
   const discovery = useModelDiscovery({ endpoint, apiKey: key });
   const [templateHint, setTemplateHint] = useState('');
   const [templateError, setTemplateError] = useState(false);
@@ -352,6 +352,7 @@ function ModelSettings() {
   }, [discovery.hint, discovery.models.length, discovery.probing]);
 
   const capacitySuggestion = recommendModelCapacity(name);
+  const lightBrowserSuggestion = recommendLightBrowserModel(name);
   const effectiveContext = Number(String(contextTokens || '').trim()) || 128_000;
   const effectiveOutput = Number(String(maxOutputTokens || '').trim()) || 16_000;
   const showCapacitySuggestion = Boolean(
@@ -445,6 +446,14 @@ function ModelSettings() {
           <TextInput id="settings-model-child" label="子代理模型" size="lg" width="100%" value={childModel} onChange={setChildModel}
             isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空则子代理使用主模型" />
           <div className="settings-field-wide">
+            <TextInput id="settings-model-browser" label="浏览器子代理模型（推荐轻快模型）" size="lg" width="100%" value={browserModel} onChange={setBrowserModel}
+              isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空沿用子代理模型或主模型（如 gemini-2.5-flash / gpt-4.1-mini）" />
+          </div>
+          <TextInput id="settings-model-planning" label="规划模型（强推理）" size="lg" width="100%" value={planningModel} onChange={setPlanningModel}
+            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空用主模型；规划与卡住回退时启用" />
+          <TextInput id="settings-model-execution" label="执行模型（轻快）" size="lg" width="100%" value={executionModel} onChange={setExecutionModel}
+            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空用主模型；计划落定后自动切换" />
+          <div className="settings-field-wide">
             <TextInput id="settings-model-endpoint" label="API 端点" size="lg" width="100%" value={endpoint} onChange={setEndpoint}
               isDisabled={saving} inputMode="url" hasSpellCheck={false} autoComplete="off" />
           </div>
@@ -453,6 +462,21 @@ function ModelSettings() {
           <TextInput id="settings-model-output" label="最大输出" size="lg" width="100%" value={maxOutputTokens} onChange={setMaxOutputTokens}
             isDisabled={saving} inputMode="numeric" placeholder="留空使用 16000" />
         </div>
+        {lightBrowserSuggestion && browserModel.trim() !== lightBrowserSuggestion && (
+          <div className="settings-template-bar" role="status">
+            <span className="settings-template-label">
+              推荐为浏览器子代理配置轻快模型（加速页面交互并节省主模型配额）：<code>{lightBrowserSuggestion}</code>
+            </span>
+            <ActionButton
+              id="settings-model-apply-browser-light"
+              size="xs"
+              variant="subtle"
+              label={`设为 ${lightBrowserSuggestion}`}
+              disabled={saving}
+              onClick={() => setBrowserModel(lightBrowserSuggestion)}
+            />
+          </div>
+        )}
         {showCapacitySuggestion && capacitySuggestion && (
           <div className="settings-template-bar" role="status">
             <span className="settings-template-label">

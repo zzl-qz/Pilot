@@ -1,10 +1,10 @@
 在工作区内执行命令（默认根目录；子目录用 `workdir` 或开头 `cd <dir> &&`）。
 
 **允许范围与语法**
-- 只读查看：{{inspection}}；git {{gitReadonly}}；`curl` 仅限本机回环（外网用 `web_fetch`）。
-- 构建运行：{{development}}；写命令（限工作区，改源码用 `edit_file`/`apply_patch`）：{{mutators}}；git {{gitWrite}} 及 push/fetch/pull/checkout/switch/reset/clean/rebase/merge/stash/tag/cherry-pick/revert。
+- 只读诊断：{{inspection}}；git {{gitReadonly}}；`curl` 仅限本机回环（外网用 `web_fetch`）。
+- 构建运行：{{development}}；写命令（限工作区，改源码必须用 `edit_file`/`apply_patch`）：{{mutators}}；git {{gitWrite}} 及 push/fetch/pull/checkout/switch/reset/clean/rebase/merge/stash/tag/cherry-pick/revert。
 - 支持 `&&`/`||`/`;`/`|` 串联（最多 8 段，逐段校验）；禁输入重定向（`<`）、命令替换、`$变量`、`~` 与通配展开，输出重定向限工作区（支持 `2>&1`）。单条直接起进程，串联或重定向走 shell（Windows PowerShell，POSIX `/bin/sh`）。
-- 查文件优先用 `list_dir`/`read_file`/`search_text`/`glob_files`；必须用系统命令时按平台写（Windows 用 `Get-ChildItem`/`Get-Content`/`Select-String`，禁 `dir`/`cat`/`ls`/`find`；`find` 禁 `-exec`/`-delete`）。
+- **专用工具优先（违规直接拦截）**：读文件用 `read_file`（禁 `cat`/`head`/`tail`/`Get-Content`/`type`），改文件用 `edit_file`/`apply_patch`（禁 `sed`/`awk`），搜内容用 `search_text`（禁 `grep`/`rg`/`Select-String`/`findstr`），查文件/列目录用 `glob_files`/`list_dir`（禁 `find`/`ls`/`dir`/`Get-ChildItem`）。
 - 全局/系统包安装与 `publish` 会弹窗确认并仅本条临时脱离沙箱；常规命令因沙箱只读受限时可传 `unsandboxed=true` 与简明 `escalation_reason` 请求用户批准，被拒即停。
 
 **验证与后台纪律**

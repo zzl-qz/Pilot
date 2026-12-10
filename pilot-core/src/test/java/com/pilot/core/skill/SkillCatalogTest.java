@@ -250,13 +250,13 @@ class SkillCatalogTest {
         SkillCatalog builtins = SkillCatalog.scan(List.of(), true);
         assertTrue(builtins.invalid().isEmpty(), "内置技能不应有解析或校验错误：" + builtins.invalid());
 
-        List<String> expected =
-            List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design", "frontend-craft",
-                "data-analysis", "document-studio", "deep-research", "repo-architect", "interactive-canvas",
-                "architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork", "lesson-learn", "git-workflow",
-                "api-design", "perf-profile", "a11y-polish", "release-readiness", "human-craft", "pair-mentor");
-        assertEquals(23, expected.size());
-        assertEquals(expected.size(), builtins.list().size(), "应加载全部 23 个内置技能");
+        List<String> expected = List.of("code-review", "bug-triage", "refactor-check", "security-audit", "test-design",
+            "frontend-craft", "data-analysis", "document-studio", "deep-research", "repo-architect",
+            "interactive-canvas", "architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork",
+            "lesson-learn", "git-workflow", "api-design", "perf-profile", "a11y-polish", "release-readiness",
+            "human-craft", "pair-mentor", "swarm");
+        assertEquals(24, expected.size());
+        assertEquals(expected.size(), builtins.list().size(), "应加载全部 24 个内置技能");
 
         Set<String> reservedCommands = Set.of("/test", "/fix", "/run", "/review", "/browser", "/explain", "/goal",
             "/plan", "/compact", "/schedule");
@@ -266,7 +266,7 @@ class SkillCatalogTest {
             "stop_command", "command_tasks", "prepare_runtime", "web_search", "web_fetch", "browser", "browser_agent",
             "office", "publish_artifact", "update_plan", "ask_user", "use_skill", "enable_tools", "remember",
             "read_memory", "propose_skill", "install_skill", "spawn_agent", "send_agent_message", "wait_agents",
-            "close_agent", "merge_agent_worktree", "coordinate_session");
+            "close_agent", "merge_agent_worktree", "coordinate_session", "swarm_board");
         Set<String> expandedSkills = Set.of("architect-mentor", "plan-interview", "deep-boost", "parallel-teamwork",
             "lesson-learn", "git-workflow", "api-design", "perf-profile", "a11y-polish", "release-readiness");
 
@@ -321,6 +321,8 @@ class SkillCatalogTest {
         assertTrue(builtins.find("deep-boost").orElseThrow().body().contains("对抗"));
         assertEquals("/teamwork", builtins.find("parallel-teamwork").orElseThrow().manifest().command());
         assertTrue(builtins.find("parallel-teamwork").orElseThrow().body().contains("merge_agent_worktree"));
+        assertEquals("/swarm", builtins.find("swarm").orElseThrow().manifest().command());
+        assertTrue(builtins.find("swarm").orElseThrow().body().contains("swarm_board"));
         assertEquals("/learn", builtins.find("lesson-learn").orElseThrow().manifest().command());
         assertTrue(builtins.find("lesson-learn").orElseThrow().body().contains("propose_skill"));
         assertEquals("/git", builtins.find("git-workflow").orElseThrow().manifest().command());
@@ -378,5 +380,36 @@ class SkillCatalogTest {
         if (failure.get() != null) {
             throw failure.get();
         }
+    }
+
+    @Test
+    void progressiveLazyLoadingDefersBodyAndFilesAndProtectsBuiltinQuota() throws Exception {
+        Path root = Files.createDirectories(dir.resolve("lazy-skills"));
+        Path skillDir = write(root, "deploy-helper", "---\ndescription: 部署助手：需要自动化发布与回滚校验时使用。\n", "执行发布步骤");
+        Files.createDirectories(skillDir.resolve("scripts"));
+        Files.writeString(skillDir.resolve("scripts/check.mjs"), "console.log('ok');");
+
+        SkillCatalog catalog = SkillCatalog.scan(roots(noProject(), root), true);
+        Skill skill = catalog.find("deploy-helper").orElseThrow();
+        assertFalse(skill.isBodyLoaded(), "目录扫描阶段应仅索引元数据，不提前加载正文");
+        assertFalse(skill.isFilesLoaded(), "目录扫描阶段应仅索引元数据，不提前遍历 scripts/ 子树");
+
+        assertTrue(skill.body().contains("执行发布步骤"));
+        assertTrue(skill.isBodyLoaded());
+        assertEquals(List.of("scripts/check.mjs"), skill.files());
+        assertTrue(skill.isFilesLoaded());
+
+        Path resolved = catalog.resolveScriptPath(skill, "scripts/check.mjs");
+        assertTrue(Files.isRegularFile(resolved));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "SKILL.md"));
+        assertThrows(IllegalArgumentException.class, () -> catalog.resolveScriptPath(skill, "scripts/../SKILL.md"));
+
+        // 内置技能独立配额：外部技能填满 MAX_SKILLS 时也不应挤掉内置技能
+        Path fullRoot = Files.createDirectories(dir.resolve("full-skills"));
+        for (int i = 0; i < SkillCatalog.MAX_SKILLS; i++) {
+            write(fullRoot, "ext-" + i, "---\ndescription: 外部技能 " + i + "\n", "正文");
+        }
+        SkillCatalog withBuiltins = SkillCatalog.scan(roots(fullRoot, dir.resolve("missing")), true);
+        assertTrue(withBuiltins.find("code-review").isPresent(), "内置技能应拥有独立配额，不被外部技能数量上限挤掉");
     }
 }

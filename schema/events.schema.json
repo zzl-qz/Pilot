@@ -719,12 +719,16 @@
         },
         "note": {
           "type": "string"
+        },
+        "verification": {
+          "type": "string"
         }
       },
       "required": [
         "step",
         "status",
-        "note"
+        "note",
+        "verification"
       ],
       "additionalProperties": true
     },

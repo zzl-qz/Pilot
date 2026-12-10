@@ -90,6 +90,24 @@ class ModelSettingsTest {
     }
 
     @Test
+    void planningAndExecutionModelsPersistAndDriveDualRouting() {
+        ModelSettings settings = new ModelSettings(defaults, store);
+        assertFalse(settings.snapshot().hasDualModelRouting());
+        assertEquals("gpt-default", settings.snapshot().effectivePlanningModel());
+        assertEquals("gpt-default", settings.snapshot().effectiveExecutionModel());
+
+        settings.updatePhaseModels("o3-pro", "gpt-4.1-mini");
+        assertTrue(settings.snapshot().hasDualModelRouting());
+        assertEquals("o3-pro", settings.snapshot().effectivePlanningModel());
+        assertEquals("gpt-4.1-mini", settings.snapshot().effectiveExecutionModel());
+
+        ModelSettings restarted = new ModelSettings(defaults, store);
+        assertEquals("o3-pro", restarted.snapshot().planningModel());
+        assertEquals("gpt-4.1-mini", restarted.snapshot().executionModel());
+        assertTrue(restarted.snapshot().hasDualModelRouting());
+    }
+
+    @Test
     void explicitlyClearsApiKeyAndPersistsTheClear() {
         ModelSettings settings = new ModelSettings(defaults, store);
         settings.update(null, null, null, true);
@@ -153,8 +171,10 @@ class ModelSettingsTest {
         settings.update("https://gateway.test/v1", "gpt-new", "sk-1");
 
         assertEquals(1, batches.size(), "一次更新只应有一次批量写入");
-        assertEquals(Set.of("model.endpoint", "model.name", "model.api-key", "model.context-tokens",
-            "model.max-output-tokens", "model.child-name"), batches.get(0).keySet());
+        assertEquals(
+            Set.of("model.endpoint", "model.name", "model.api-key", "model.context-tokens", "model.max-output-tokens",
+                "model.child-name", "model.browser-name", "model.planning-name", "model.execution-name"),
+            batches.get(0).keySet());
         assertEquals("sk-1", batches.get(0).get("model.api-key"));
     }
 

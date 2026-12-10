@@ -36,7 +36,7 @@ export function createSessionLifecycle(ctx) {
       desktop: false, external: false, persistent: false, desktopTabId: null,
       ownedPages: new Set(page ? [page] : []), adoptedPages: new WeakSet(), mockRoutes: [],
       tabs: new Map(), pageToTabId: new WeakMap(), activeTabId: null, tabSeq: 0,
-      allowedLoopbackOrigins: new Set(), currentLoopbackOrigin: null, blockedOrigins: [], downloadResponses: new Map(),
+      allowedLoopbackOrigins: new Set(), allowedExternalOrigins: new Set(), currentLoopbackOrigin: null, blockedOrigins: [], downloadResponses: new Map(),
       inflightRequests: new Map(), lastSnapshotUrl: null, lastSnapshotItems: null,
       mirror: false, capture: false,
       embed: true, frameOptions: '', mirrorWidth: DEFAULT_MIRROR_WIDTH, mirrorQuality: DEFAULT_MIRROR_QUALITY,
@@ -49,7 +49,10 @@ export function createSessionLifecycle(ctx) {
   }
 
   async function createDesktopSession(id, desktop) {
-    const { created, page } = await openDesktopTab(desktop, { sessionId: id }, '桌面浏览器没有接上这个会话');
+    const markerIdx = String(id || '').indexOf('::browser::');
+    const ownerSessionId = markerIdx > 0 ? id.slice(0, markerIdx) : id;
+    const agentId = markerIdx > 0 ? id.slice(markerIdx + '::browser::'.length) : '';
+    const { created, page } = await openDesktopTab(desktop, { sessionId: id, ownerSessionId, agentId }, '桌面浏览器没有接上这个会话');
     const session = createSessionState(id, page.context(), page, { desktop: true, desktopTabId: created.tabId });
     attachPage(session, page);
     sessions.set(id, session);
@@ -132,6 +135,29 @@ export function createSessionLifecycle(ctx) {
     return Boolean(current && current.desktop) || Boolean(loopbackOrigin(url));
   }
 
+  function matchesAllowedExternalOrigin(rawUrl, current) {
+    let currentUrl;
+    try {
+      currentUrl = new URL(String(rawUrl || ''));
+    } catch {
+      return false;
+    }
+    const candidates = new Set();
+    if (current?.externalOrigin) candidates.add(current.externalOrigin);
+    if (current?.allowedExternalOrigins) {
+      for (const origin of current.allowedExternalOrigins) {
+        if (origin) candidates.add(origin);
+      }
+    }
+    for (const allowed of candidates) {
+      try {
+        const originUrl = new URL(allowed);
+        if (currentUrl.origin === originUrl.origin || sameSiteHost(currentUrl.hostname, originUrl.hostname)) return true;
+      } catch (ignored) { /* ignore malformed */ void ignored; }
+    }
+    return false;
+  }
+
   function refuseOffAllowlist(current) {
     const page = current.page;
     if (!page || page.isClosed()) return;
@@ -139,18 +165,22 @@ export function createSessionLifecycle(ctx) {
       refuseExternalTarget(page.url());
       return;
     }
-    if (current.externalOrigin) {
-      try {
-        const currentUrl = new URL(page.url());
-        const originUrl = new URL(current.externalOrigin);
-        if (currentUrl.origin === originUrl.origin || sameSiteHost(currentUrl.hostname, originUrl.hostname)) return;
-      } catch (ignored) { /* fallback below */ void ignored; }
-    }
+    if (matchesAllowedExternalOrigin(page.url(), current)) return;
     if (agentMayTouchPage(page.url(), current)) return;
     throw new Error(`当前页面不在智能体允许的源站上（${page.url()}）。人可以继续浏览；智能体的点击、输入和跳转已停用。`);
   }
 
+  function isSubagentBrowserSession(id) {
+    return String(id || '').includes('::browser::');
+  }
+
   async function createSession(id) {
+    // 浏览器子代理（::browser::）一律运行在各自独立的 Playwright BrowserContext 中：
+    // 多个并行子代理拥有完全隔离的 Cookie/存储/标签页/录屏流，互不干扰，也绝不抢占用户桌面壳或外部 Chrome 正在浏览的页面。
+    if (isSubagentBrowserSession(id)) {
+      const browser = ctx.getPresentHeaded() ? await getHeadedBrowser() : await getBrowser();
+      return createLocalSession(id, browser);
+    }
     // 网页上点过「打开内置浏览器」之后，新会话用那个有头窗口。没点过时桌面壳照旧。
     if (ctx.getPresentHeaded()) {
       const profileDir = resolvePersistentProfileDir(id, { env: process.env, external: false, desktop: false, externalSession: false });
@@ -235,13 +265,16 @@ export function createSessionLifecycle(ctx) {
           const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
           const allowed = await externalRequestAllowed({ url: reqUrl, method: request.method(),
             navigation: request.isNavigationRequest(), origin: currentSession.externalOrigin,
+            allowedOrigins: currentSession.allowedExternalOrigins,
             actionApproved: Boolean(currentSession.actionApproved), hosts: HOST_RULES,
             allowCrossSubdomain: true, allowedRedirectHosts: OAUTH_REDIRECT_HOSTS,
             allowSameSiteApi: resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'ping' });
           if (!allowed) {
             if (humanBrowsing && isTopLevelNavigationRequest(request, currentSession)
               && await publicHttps(reqUrl, undefined, HOST_RULES)) {
-              currentSession.externalOrigin = new URL(reqUrl).origin;
+              const browsedOrigin = new URL(reqUrl).origin;
+              currentSession.externalOrigin = browsedOrigin;
+              currentSession.allowedExternalOrigins?.add(browsedOrigin);
               return route.continue();
             }
             if (isTopLevelNavigationRequest(request, currentSession)) {
@@ -257,7 +290,9 @@ export function createSessionLifecycle(ctx) {
           const targetOrigin = loopbackOrigin(reqUrl);
           if (!targetOrigin) {
             if (humanBrowsing && await publicHttps(reqUrl, undefined, HOST_RULES)) {
-              currentSession.externalOrigin = new URL(reqUrl).origin;
+              const browsedOrigin = new URL(reqUrl).origin;
+              currentSession.externalOrigin = browsedOrigin;
+              currentSession.allowedExternalOrigins?.add(browsedOrigin);
               return route.continue();
             }
             recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'non_loopback');

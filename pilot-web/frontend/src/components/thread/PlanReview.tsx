@@ -554,6 +554,9 @@ export const PlanCard = memo(function PlanCard({ row }: { row: PlanRow }) {
                         {annotation ? (annotation.action === 'skip' ? '已标跳过' : '已批注') : '批注'}
                       </ActionButton>
                     )}
+                    {item.verification && (
+                      <span className="plan-note" title="步骤验证方式">验证：{item.verification}</span>
+                    )}
                     {item.note && <span className="plan-note">{item.note}</span>}
                     {annotation && !editing && (
                       <div className="plan-annotation-pill">

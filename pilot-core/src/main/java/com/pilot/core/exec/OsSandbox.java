@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -43,8 +44,31 @@ public final class OsSandbox {
     private static final Pattern DESKTOP_PORT_JSON = Pattern.compile("\"(?:cdpPort|controlPort)\"\\s*:\\s*(\\d+)");
     private static final Set<Integer> PROTECTED_LOCAL_PORTS = ConcurrentHashMap.newKeySet();
     private static final Set<Path> REGISTERED_SENSITIVE_PATHS = ConcurrentHashMap.newKeySet();
+    private static volatile BooleanSupplier runtimeEnabledSupplier;
 
     private OsSandbox() {
+    }
+
+    /** 绑定运行时持久化开关（如 SettingsStore 里的命令沙箱开关）；设为 null 恢复默认关闭。 */
+    public static void setEnabledSupplier(BooleanSupplier supplier) {
+        runtimeEnabledSupplier = supplier;
+    }
+
+    /** 当前命令沙箱是否生效（默认关闭；可通过运行时开关或 -Dpilot.os.sandbox=true 开启）。 */
+    public static boolean isSandboxEnabled() {
+        return enabled();
+    }
+
+    /** 返回当前操作系统平台支持的沙箱机制简述，供前端设置页展示跨平台能力状态。 */
+    public static String platformSandboxSummary() {
+        return switch (Family.current()) {
+            case MAC -> Files.isExecutable(Path.of("/usr/bin/sandbox-exec")) ? "macOS Seatbelt 就绪"
+                : "macOS 未检测到 /usr/bin/sandbox-exec";
+            case LINUX ->
+                Files.isExecutable(Path.of("/usr/bin/bwrap")) ? "Linux bubblewrap 就绪" : "Linux 未检测到 bubblewrap (bwrap)";
+            case WINDOWS -> hasWindowsRunnerConfigured() ? "Windows 受限令牌运行器就绪"
+                : "Windows 当前在本机执行（配置 pilot.windows.sandbox.runner 可启用受限令牌）";
+        };
     }
 
     public enum Family {
@@ -113,7 +137,7 @@ public final class OsSandbox {
 
     static Launch wrap(List<String> command, Path workspace, Family family, boolean network, List<Path> extraWritable) {
         if (!enabled()) {
-            return new Launch(List.copyOf(command), "隔离：未启用（pilot.os.sandbox=false，命令在本机执行）", false);
+            return new Launch(List.copyOf(command), "隔离：未启用（命令沙箱默认关闭，命令在本机执行，可在设置中开启）", false);
         }
         Path root = real(workspace);
         List<Path> writable = writableRoots(root, family, extraWritable);
@@ -141,7 +165,27 @@ public final class OsSandbox {
     }
 
     private static boolean enabled() {
-        return !"false".equalsIgnoreCase(System.getProperty("pilot.os.sandbox", "true"));
+        String explicit = System.getProperty("pilot.os.sandbox");
+        if (explicit != null && !explicit.isBlank()) {
+            return !"false".equalsIgnoreCase(explicit.strip());
+        }
+        BooleanSupplier supplier = runtimeEnabledSupplier;
+        if (supplier != null) {
+            return supplier.getAsBoolean();
+        }
+        if (strictMode() || hasWindowsRunnerConfigured()) {
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean hasWindowsRunnerConfigured() {
+        String prop = System.getProperty("pilot.windows.sandbox.runner");
+        if (prop != null && !prop.isBlank()) {
+            return true;
+        }
+        String env = System.getenv("PILOT_WINDOWS_SANDBOX_RUNNER");
+        return env != null && !env.isBlank();
     }
 
     static boolean strictMode() {

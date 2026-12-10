@@ -35,6 +35,7 @@ export function createLifecycleHandlers(ctx) {
   const refuseExternalTarget = (...a) => ctx.refuseExternalTarget(...a);
   const removeControlOverlay = (...a) => ctx.removeControlOverlay(...a);
   const reportNavigation = (...a) => ctx.reportNavigation(...a);
+  const reportTabs = (...a) => ctx.reportTabs(...a);
   const scheduleMirrorRefresh = (...a) => ctx.scheduleMirrorRefresh(...a);
   const settle = (...a) => ctx.settle(...a);
   const smartGoto = (...a) => ctx.smartGoto(...a);
@@ -144,9 +145,16 @@ export function createLifecycleHandlers(ctx) {
     }
     if (args.approvedExternal) {
       if (!await publicHttps(args.url, undefined, HOST_RULES)) throw new Error(externalBlockedReason(args.url));
-      current.externalOrigin = new URL(args.url).origin;
+      const nextOrigin = new URL(args.url).origin;
+      current.externalOrigin = nextOrigin;
+      if (!current.allowedExternalOrigins) current.allowedExternalOrigins = new Set();
+      current.allowedExternalOrigins.add(nextOrigin);
     } else {
       const origin = args.url ? loopbackOrigin(args.url) : null;
+      if (origin && current.desktop && current.externalOrigin) {
+        current.externalOrigin = null;
+        current.allowedExternalOrigins?.clear();
+      }
       if (!origin || current.externalOrigin) {
         throw new Error(`只允许打开本机地址（http(s)://localhost、127.0.0.1、[::1]）：${args.url}`);
       }
@@ -197,6 +205,8 @@ export function createLifecycleHandlers(ctx) {
         if (sameSiteHost(landedParsed.hostname, expectedParsed.hostname)
           && hostDecision(landedParsed.hostname, HOST_RULES) === 'allow') {
           active.externalOrigin = landedParsed.origin;
+          if (!active.allowedExternalOrigins) active.allowedExternalOrigins = new Set();
+          active.allowedExternalOrigins.add(landedParsed.origin);
         } else {
           recordBlockedOrigin(active, args.url, landedUrl, 'cross_origin_redirect');
           throw new Error(`已拦截跨源重定向：目标已跳转到 ${sanitizeDiagnosticUrl(landedUrl)}，请重新 navigate 并确认。`);
@@ -249,16 +259,18 @@ export function createLifecycleHandlers(ctx) {
       const { created, page } = await openAndAttachDesktopTab(desktop, current, {
         sessionId: current.id,
         fresh: true,
-        background: args.background !== false,
+        background: Boolean(args.background),
         agentId: args.agentId || null,
         label: args.label || null
       }, { viewport });
       if (args.url) {
         const nav = await handlers.navigate({ ...args, url: args.url }, current);
         const snap = await collectTabsSnapshot(current);
+        await reportTabs(current, snap);
         return { ...nav, tabId: created.tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, text: `已新建标签 ${created.tabId} 并打开\n${await describePage(current)}` };
       }
       const snap = await collectTabsSnapshot(current);
+      await reportTabs(current, snap);
       return { text: `已新建标签 ${created.tabId}`, tabId: created.tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url() };
     }
     const page = await current.context.newPage();
@@ -267,11 +279,13 @@ export function createLifecycleHandlers(ctx) {
     if (args.url) {
       const nav = await handlers.navigate({ ...args, url: args.url }, current);
       const snap = await collectTabsSnapshot(current);
+      await reportTabs(current, snap);
       return { ...nav, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, text: `已新建并切换到标签 ${tabId}\n${await describePage(current)}` };
     }
     await reportNavigation(current, page.url());
     await publishSnapshot(current);
     const snap = await collectTabsSnapshot(current);
+    await reportTabs(current, snap);
     return { text: `已新建并切换到标签 ${tabId}`, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url() };
   },
 
@@ -299,10 +313,19 @@ export function createLifecycleHandlers(ctx) {
       const browser = await connectDesktop(desktop);
       const page = await waitForDesktopPage(browser, tab.id, tab.targetId);
       current.desktopTabId = tab.id;
+      if (!args.background) {
+        await desktopRequest(desktop, '/tabs/select', {
+          method: 'POST',
+          body: { tabId: tab.id },
+          errorPrefix: '切换桌面标签失败'
+        }).catch(() => {});
+      }
       attachPage(current, page);
+      await reportNavigation(current, page.url());
       const snap = await collectTabsSnapshot(current);
+      await reportTabs(current, snap);
       return {
-        text: `已在后台使用标签 ${tab.id}。你正在看的页面没有被换掉。`,
+        text: args.background ? `已在后台使用标签 ${tab.id}。` : `已切换到标签 ${tab.id}\n${await describePage(current)}`,
         url: page.url(),
         title: await pageTitle(page),
         activeTabId: snap.activeTabId,
@@ -318,10 +341,23 @@ export function createLifecycleHandlers(ctx) {
     attachPage(current, target, { owned: !current.adoptedPages?.has(target) });
     if (current.external && typeof target.bringToFront === 'function') await target.bringToFront().catch(() => {});
     const switchedOrigin = loopbackOrigin(target.url());
-    if (switchedOrigin && !current.externalOrigin) current.currentLoopbackOrigin = switchedOrigin;
+    if (switchedOrigin && !current.externalOrigin) {
+      current.currentLoopbackOrigin = switchedOrigin;
+    } else if (current.externalOrigin) {
+      try {
+        const targetParsed = new URL(target.url());
+        const allowed = current.allowedExternalOrigins || new Set();
+        const matchesAllowed = allowed.has(targetParsed.origin)
+          || [...allowed].some((item) => {
+            try { return sameSiteHost(targetParsed.hostname, new URL(item).hostname); } catch { return false; }
+          });
+        if (matchesAllowed) current.externalOrigin = targetParsed.origin;
+      } catch (ignored) { /* 非 HTTP 页面保持原状态 */ void ignored; }
+    }
     await reportNavigation(current, target.url());
     await publishSnapshot(current);
     const snap = await collectTabsSnapshot(current);
+    await reportTabs(current, snap);
     return {
       text: `已切换到标签 ${tabId}\n${await describePage(current)}`,
       url: target.url(),
@@ -345,6 +381,7 @@ export function createLifecycleHandlers(ctx) {
         errorPrefix: '关闭桌面标签失败'
       });
       const snap = await collectTabsSnapshot(current);
+      await reportTabs(current, snap);
       return { text: `已关闭标签 ${tabId}`, activeTabId: snap.activeTabId, tabs: snap.tabs };
     }
     if (current.external && !current.tabs?.has(tabId)) {
@@ -368,6 +405,7 @@ export function createLifecycleHandlers(ctx) {
       await publishSnapshot(current);
     }
     const snap = await collectTabsSnapshot(current);
+    await reportTabs(current, snap);
     return {
       text: `已关闭标签 ${tabId}${current.activeTabId ? `（当前标签：${current.activeTabId}）` : ''}`,
       activeTabId: snap.activeTabId,
@@ -506,6 +544,7 @@ export function createLifecycleHandlers(ctx) {
       await stopScreencast(current);
     }
     await reportNavigation(current, current.page && !current.page.isClosed() ? current.page.url() : '');
+    await reportTabs(current);
     return { text: current.capture ? '镜像已开启' : '截图已暂停' };
   },
 

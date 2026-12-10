@@ -459,6 +459,14 @@ function controlStatusLabel(op, request) {
   }
 }
 
+function sessionBackendMode(session) {
+  if (!session) return '';
+  if (session.external) return 'external-cdp';
+  if (session.desktop) return 'desktop';
+  if (session.externalOrigin) return 'isolated';
+  return 'local';
+}
+
 export {
   ACTION_TIMEOUT_MS, AGENT_DRIVING_OPS, AGENT_OVERLAY_STYLE, CAPTCHA_FRAME_URL_RE, CONTROL_ONLY_OPS,
   CUSTOM_OPTION_SELECTOR, DEFAULT_MIRROR_QUALITY, DEFAULT_MIRROR_WIDTH, DEFAULT_VIEWPORT, DEVICE_VIEWPORTS,
@@ -470,5 +478,5 @@ export {
   itemsToMap, jpegSize, matchMockRoute, normalizePointerCommand, parseBooleanValue, pushLimited,
   readHeadBytes, recordBlockedOrigin, recordFallbackHistory, redirectChainOf, refFingerprintDrifted,
   registerLocalTab, safeRequestFrame, sameLoopbackPort, scopedDiagnosticEntries, sensitiveMessage,
-  sessionDiagnostics, syncExternalTabs
+  sessionBackendMode, sessionDiagnostics, syncExternalTabs
 };

@@ -1,18 +1,28 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { registerHooks } from 'node:module';
+import * as nodeModule from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 
-registerHooks({
-  load(url, context, nextLoad) {
-    if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
-    return nextLoad(url, context);
-  }
-});
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({
+    load(url, context, nextLoad) {
+      if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+      return nextLoad(url, context);
+    }
+  });
+} else if (typeof nodeModule.register === 'function') {
+  nodeModule.register(
+    'data:text/javascript,' + encodeURIComponent(
+      'export async function load(url, context, nextLoad) {'
+      + 'if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "export default {};" };'
+      + 'return nextLoad(url, context);}'
+    )
+  );
+}
 
 let fetchInterceptor = null;
 
@@ -51,8 +61,12 @@ const {
   filterDisplayRecents,
   hasActiveBrowserOverlay,
   formatBrowserStatusLabel,
-  browserStatusTone
+  browserStatusTone,
+  browserStateUpdate,
+  hasLiveMirrorSession,
+  shouldUseDesktopLiveMirror
 } = await import('../src/lib/browser-mirror.ts');
+const { AgentTargetOverlay } = await import('../src/components/inspector/browser/shared.tsx');
 
 const { hasActiveBrowserOverlay: desktopHasOverlay } = await import(
   '../src/components/inspector/browser/DesktopBrowserPanel.tsx'
@@ -701,4 +715,131 @@ test('回滚完成后改动卡片显示「已撤销」，不再留着可重复�
   assert.match(card, /canRollback && !rolledBack && \(/);
   assert.match(card, /rolledBack=\{Boolean\(rolledBackRunId && rolledBackRuns\[rolledBackRunId\]\)\}/);
   assert.match(readRel('src/components/thread/outcome-plan.css'), /\.changed-undone \{/);
+});
+
+test('桌面端浏览器在隔离外网、子代理泳道、外部 CDP 与无 CDP 会话下自动切至实时镜像，切回 desktop 后恢复原生标签', () => {
+  // 默认空白状态：保留原生 Electron 标签
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'idle', url: '', backendMode: '', agentControlled: false, activeLane: 's1' },
+    sessionId: 's1',
+    preference: 'auto'
+  }), false);
+
+  // 本机原生 Electron 标签受控（backendMode=desktop）：保持 60fps 原生渲染
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'live', url: 'http://localhost:5173', backendMode: 'desktop', agentControlled: true, activeLane: 's1' },
+    activeDesktopControlled: true,
+    sessionId: 's1',
+    preference: 'auto'
+  }), false);
+
+  // 切换到外网隔离会话（backendMode=isolated）：自动切至实时镜像画布
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'live', url: 'https://demo.playwright.dev/todomvc/', backendMode: 'isolated', agentControlled: true, activeLane: 's1' },
+    activeDesktopControlled: false,
+    sessionId: 's1',
+    preference: 'auto'
+  }), true);
+
+  // 子代理浏览器泳道活跃（非 desktop 模式）：自动切至实时镜像画布
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'live', url: 'http://127.0.0.1:4173', backendMode: 'local', agentControlled: true, activeLane: 's1::browser::bagent_1' },
+    sessionId: 's1',
+    preference: 'auto'
+  }), true);
+
+  // 用户手动点「桌面标签」覆盖，立即尊重偏好；点「智能体画面」立即切回镜像
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'live', url: 'https://httpbin.org/', backendMode: 'isolated', agentControlled: true, activeLane: 's1' },
+    sessionId: 's1',
+    preference: 'desktop'
+  }), false);
+  assert.equal(hasLiveMirrorSession({
+    mirror: { mode: 'live', url: 'https://httpbin.org/', backendMode: 'isolated', agentControlled: true, activeLane: 's1' },
+    sessionId: 's1'
+  }), true);
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'idle', url: '', backendMode: 'desktop', agentControlled: false, activeLane: 's1' },
+    sessionId: 's1',
+    preference: 'mirror'
+  }), true);
+});
+
+test('browserStateUpdate 实时处理 tabs 与 backendMode 事件，AgentTargetOverlay 渲染矢量光标与点击波纹', () => {
+  const tabsPatch = browserStateUpdate('tabs', {
+    activeTabId: 'tab-2',
+    backendMode: 'isolated',
+    tabs: [{ id: 'tab-2', title: 'TodoMVC', url: 'https://demo.playwright.dev', active: true }]
+  });
+  assert.equal(tabsPatch.activeTabId, 'tab-2');
+  assert.equal(tabsPatch.backendMode, 'isolated');
+  assert.equal(tabsPatch.tabs?.length, 1);
+
+  const clickHtml = renderToStaticMarkup(
+    React.createElement(AgentTargetOverlay, {
+      box: { x: 100, y: 200, width: 120, height: 36 },
+      x: 160,
+      y: 218,
+      stageWidth: 1280,
+      stageHeight: 800,
+      actionKind: 'click',
+      actionLabel: '点击：提交',
+      actionTs: 123456
+    })
+  );
+  assert.match(clickHtml, /browser-target-box/);
+  assert.match(clickHtml, /browser-agent-ripple/);
+  assert.match(clickHtml, /browser-agent-cursor-svg/);
+  assert.match(clickHtml, /点击：提交/);
+
+  const hoverHtml = renderToStaticMarkup(
+    React.createElement(AgentTargetOverlay, {
+      x: 160,
+      y: 218,
+      stageWidth: 1280,
+      stageHeight: 800,
+      actionKind: 'hover',
+      actionLabel: '悬停：菜单',
+      actionTs: 123457
+    })
+  );
+  assert.doesNotMatch(hoverHtml, /browser-agent-ripple/);
+  assert.match(hoverHtml, /browser-agent-cursor-svg/);
+});
+
+test('桌面端用户正在查看真实网页时，后台并行浏览器子代理不会打断当前画面，用户仍可主动切换旁观', () => {
+  // 用户桌面标签正打开真实网页（activeDesktopHasPage=true），后台并行子代理启动时不得强行切走用户页面
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'live', url: 'http://127.0.0.1:4173/register', backendMode: 'local', agentControlled: true, activeLane: 's1::browser::bagent_1' },
+    activeDesktopControlled: false,
+    activeDesktopHasPage: true,
+    sessionId: 's1',
+    preference: 'auto'
+  }), false);
+
+  // 用户主动点击顶栏「子代理 (N)」切到镜像旁观时立即展示子代理实时画面
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'live', url: 'http://127.0.0.1:4173/register', backendMode: 'local', agentControlled: true, activeLane: 's1::browser::bagent_1' },
+    activeDesktopControlled: false,
+    activeDesktopHasPage: true,
+    sessionId: 's1',
+    preference: 'mirror'
+  }), true);
+
+  // 桌面标签为空白页（activeDesktopHasPage=false）时，自动切至实时镜像画布供旁观
+  assert.equal(shouldUseDesktopLiveMirror({
+    mirror: { mode: 'live', url: 'http://127.0.0.1:4173/register', backendMode: 'local', agentControlled: true, activeLane: 's1::browser::bagent_1' },
+    activeDesktopControlled: false,
+    activeDesktopHasPage: false,
+    sessionId: 's1',
+    preference: 'auto'
+  }), true);
+
+  // ApprovalDock 必须包含非白名单外网域名的三档放行按钮
+  const dockSource = readRel('src/components/composer/ApprovalDock.tsx');
+  assert.match(dockSource, /仅本次允许/);
+  assert.match(dockSource, /本次对话允许该域名/);
+  assert.match(dockSource, /始终允许/);
+  assert.match(dockSource, /session_domain/);
+  assert.match(dockSource, /always_domain/);
 });

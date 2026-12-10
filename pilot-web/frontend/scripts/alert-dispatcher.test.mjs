@@ -178,3 +178,39 @@ test('浏览器脚本按站点记住授权，只放行 evaluate 这一个动作'
   // 没有站点信息时不猜
   assert.equal(suggestAllowRule('browser', '执行页面脚本', { browserAction: 'evaluate' }), null);
 });
+
+test('浏览器敏感操作与非白名单外网域名归类清晰，不生成绕过白名单的通用规则', async () => {
+  const { buildModelUpdate, recommendLightBrowserModel } = await import('../src/lib/model-settings.ts');
+
+  const unlisted = {
+    browserAction: 'navigate',
+    browserOrigin: 'https://demo.example.org',
+    browserDomain: 'demo.example.org',
+    browserDomainApproval: true,
+    browserSensitiveReason: 'unlisted_domain',
+    highRisk: true
+  };
+  assert.equal(classifyApprovalRisk('browser', '访问非白名单站点', unlisted).category, '外网站点白名单');
+  assert.equal(suggestAllowRule('browser', '访问非白名单站点', unlisted), null);
+
+  for (const [reason, expectedCategory] of [
+    ['upload', '文件上传确认'],
+    ['download', '文件下载确认'],
+    ['auth', '登录页确认'],
+    ['payment', '支付页确认']
+  ]) {
+    const args = { browserAction: 'navigate', browserOrigin: 'https://shop.example', browserSensitiveReason: reason };
+    const risk = classifyApprovalRisk('browser', reason, args);
+    assert.equal(risk.highRisk, true, reason);
+    assert.equal(risk.category, expectedCategory, reason);
+    assert.equal(suggestAllowRule('browser', reason, args), null, reason);
+  }
+
+  assert.equal(recommendLightBrowserModel('claude-sonnet-4-5'), 'claude-haiku-4-5');
+  assert.equal(recommendLightBrowserModel('gemini-2.5-pro'), 'gemini-2.5-flash');
+  assert.equal(recommendLightBrowserModel('gpt-5.2'), 'gpt-5-mini');
+  assert.equal(
+    buildModelUpdate({ model: 'claude-sonnet-4-5', endpoint: 'https://api.anthropic.com/v1/messages', browserModel: ' claude-haiku-4-5 ' }).browserModel,
+    'claude-haiku-4-5'
+  );
+});

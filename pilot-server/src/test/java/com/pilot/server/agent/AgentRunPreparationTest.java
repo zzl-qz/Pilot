@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
@@ -25,14 +26,22 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.approval.InMemoryApprovalBroker;
+import com.pilot.core.browser.BrowserHandoffBroker;
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolNames;
+import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PolicyPermissionGate;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.project.InMemoryProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.memory.InMemoryPlanRepository;
 import com.pilot.core.session.repository.memory.InMemorySessionRepository;
+import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.WritesFiles;
@@ -41,13 +50,18 @@ import com.pilot.core.tool.file.EditFileTool;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.SkillProperties;
 import com.pilot.server.config.WebSearchProperties;
+import com.pilot.server.model.ModelProperties;
+import com.pilot.server.model.ModelSettings;
+import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.multi.WorkspaceOverviewService;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.skill.SkillService;
+import com.pilot.server.store.InMemorySettingsStore;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.tool.WorkspaceToolFactory;
 import com.pilot.server.work.products.WorkProductService;
@@ -609,6 +623,57 @@ class AgentRunPreparationTest {
             assertFalse(normal.planMode());
             assertFalse(normal.goalMode().active());
             assertFalse(normal.systemPrompt().contains("/goal` 持续目标模式协议"));
+        } finally {
+            commandTasks.close();
+        }
+    }
+
+    @Test
+    void mainAgentExposesOnlyBrowserAgentAndNeverRawBrowserTool() {
+        JsonMapper mapper = JsonMapper.builder().build();
+        SessionService sessions = new SessionService();
+        String sessionId = sessions.createSession("browser-subagent-only", workspace.toString()).id();
+        AgentProperties properties = new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 1,
+            60_000, false, false, null, null, null, null, null, null, null, null, null, null);
+        WorkspaceToolFactory toolFactory = mock(WorkspaceToolFactory.class);
+        when(toolFactory.resolve(anyString())).thenReturn(workspace);
+        when(toolFactory.registryFor(anyString(), anyList(), any(PlanSink.class))).thenAnswer(inv -> {
+            ToolRegistry reg = new ToolRegistry();
+            reg.register(new ReadFileTool(new PathValidator(workspace)));
+            return reg;
+        });
+        when(toolFactory.sessionExtras(anyString(), anyString())).thenReturn(List.of());
+        PilotDataDir dataDir = new PilotDataDir(workspace.toString());
+        TaskControlService taskControls = new TaskControlService(mapper, dataDir);
+        CommandTaskManager commandTasks = new CommandTaskManager(workspace.resolve("commands"), mapper);
+        BrowserRuntime runtime = mock(BrowserRuntime.class);
+        when(runtime.availability()).thenReturn(Availability.ready());
+        AgentRunPreparation preparation = new AgentRunPreparation(sessions, toolFactory, properties, taskControls,
+            commandTasks, new RunSnapshotService(mapper, dataDir), new InMemoryPlanRepository(), mapper,
+            new SkillService(new SkillProperties(false, null), properties, dataDir));
+        preparation.setBrowserServices(runtime, null, new BrowserHandoffBroker());
+
+        try {
+            AgentRunPreparation.PreparedRun prepared =
+                preparation.prepare(new AgentRunPreparation.PreparationInput(sessionId, "run_1", "帮我到这个网站把注册流程走一遍",
+                    null, false, List.of(), false, null, false, Set.of(), List.of()), (items, explanation) -> {
+                    }, ignored -> {
+                    }, false);
+            ModelClient stubClient = (messages, defs) -> new ModelResponse("ok", List.of());
+            ModelSettings modelSettings =
+                new ModelSettings(new ModelProperties("k", "https://api.example.com/v1", "main-model", List.of()),
+                    new InMemorySettingsStore());
+            preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, null, sessionId,
+                "run_1", workspace.toString(), false, null, stubClient, name -> stubClient,
+                new PolicyPermissionGate(PermissionMode.AUTO), preparation.loopConfig(prepared, sessionId), () -> false,
+                SpawnAgentTool.UsageSink.none(), null, event -> {
+                }, new InMemoryApprovalBroker(Duration.ofSeconds(30)), null, modelSettings, null));
+
+            assertTrue(prepared.tools().names().contains(ToolNames.BROWSER_AGENT), "主代理必须直接看到 browser_agent");
+            assertFalse(prepared.tools().find(ToolNames.BROWSER).isPresent(), "主代理注册表不得暴露裸 browser 工具");
+            assertTrue(prepared.tools().enable(List.of(ToolNames.BROWSER)).isEmpty(),
+                "主代理即使尝试 enable_tools 也不能启用裸 browser");
+            assertTrue(prepared.systemPrompt().contains("browser_agent"), "系统提示词必须引导通过 browser_agent 委派浏览器任务");
         } finally {
             commandTasks.close();
         }

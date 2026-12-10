@@ -3,16 +3,20 @@ package com.pilot.server.work.products;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.ContentDisposition;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.kit.util.Checks;
 
@@ -27,6 +31,18 @@ public class WorkProductsController {
 
     private final WorkProductService products;
     private final SkillDraftService drafts;
+    private ArtifactCommentService comments;
+    private WalkthroughService walkthroughs;
+
+    @Autowired(required = false)
+    public void setComments(ArtifactCommentService comments) {
+        this.comments = comments;
+    }
+
+    @Autowired(required = false)
+    public void setWalkthroughs(WalkthroughService walkthroughs) {
+        this.walkthroughs = walkthroughs;
+    }
 
     @GetMapping("/products")
     public List<WorkProductService.Product> products(@PathVariable String sessionId) {
@@ -36,6 +52,49 @@ public class WorkProductsController {
     @GetMapping("/products/{id}/preview")
     public WorkProductService.Preview preview(@PathVariable String sessionId, @PathVariable String id) {
         return products.preview(products.get(sessionId, id));
+    }
+
+    @PostMapping("/products/walkthrough")
+    public WorkProductService.Product generateWalkthrough(@PathVariable String sessionId) {
+        WalkthroughService service = Checks.isNotNull(this.walkthroughs,
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "走查文档生成服务未启用"));
+        return service.generate(sessionId, "");
+    }
+
+    public record CommentRequest(String anchor, String quote, String body) {
+    }
+
+    @GetMapping("/products/{id}/comments")
+    public List<ArtifactCommentService.ArtifactComment> listComments(@PathVariable String sessionId,
+        @PathVariable String id) {
+        ArtifactCommentService service = Checks.isNotNull(this.comments,
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
+        return service.list(sessionId, id);
+    }
+
+    @PostMapping("/products/{id}/comments")
+    public ArtifactCommentService.ArtifactComment addComment(@PathVariable String sessionId, @PathVariable String id,
+        @RequestBody CommentRequest request) {
+        ArtifactCommentService service = Checks.isNotNull(this.comments,
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
+        Checks.isNotNull(request, () -> new IllegalArgumentException("评论请求体不能为空"));
+        return service.add(sessionId, id, request.anchor(), request.quote(), request.body());
+    }
+
+    @DeleteMapping("/products/{id}/comments/{commentId}")
+    public ResponseEntity<Void> deleteComment(@PathVariable String sessionId, @PathVariable String id,
+        @PathVariable String commentId) {
+        ArtifactCommentService service = Checks.isNotNull(this.comments,
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
+        service.delete(sessionId, id, commentId);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/products/{id}/comments/submit")
+    public ArtifactCommentService.SubmitResult submitComments(@PathVariable String sessionId, @PathVariable String id) {
+        ArtifactCommentService service = Checks.isNotNull(this.comments,
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "产物评论服务未启用"));
+        return service.submitOpenComments(sessionId, id);
     }
 
     @GetMapping("/products/{id}/download")

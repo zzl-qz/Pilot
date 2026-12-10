@@ -64,11 +64,48 @@ export function PermissionSettings() {
       <PermissionRuleEditor workspace={workspace} />
     </section>
     <CompletionGateSection />
+    <CommandSandboxSection />
   </>;
 }
 
-function CompletionGateSection() {
-  const enabled = useStore(state => state.completionChecks);
+const SANDBOX_OPTIONS = [
+  {
+    enabled: false,
+    label: '关闭（默认 · 本机直接执行）',
+    hint: '命令直接在本机工作区执行（仍受工作区路径边界、敏感文件审批与危险命令拦截保护）。'
+  },
+  {
+    enabled: true,
+    label: '开启（OS 级命令沙箱隔离）',
+    hint: '按平台调用 macOS Seatbelt / Linux bubblewrap / Windows 受限令牌运行器隔离工作区外写入与敏感凭据目录。'
+  }
+] as const;
+
+interface BooleanChoiceOption {
+  readonly enabled: boolean;
+  readonly label: string;
+  readonly hint: string;
+}
+
+interface BooleanChoiceSectionProps {
+  title: string;
+  description: string;
+  groupId: string;
+  options: readonly BooleanChoiceOption[];
+  enabled: boolean;
+  onSave: (next: boolean) => Promise<boolean>;
+  fallbackMessage: (ok: boolean, next: boolean) => string;
+}
+
+function BooleanChoiceSection({
+  title,
+  description,
+  groupId,
+  options,
+  enabled,
+  onSave,
+  fallbackMessage
+}: BooleanChoiceSectionProps) {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState<{ message: string; error?: boolean } | null>(null);
 
@@ -77,9 +114,8 @@ function CompletionGateSection() {
     setBusy(true);
     setStatus(null);
     try {
-      const ok = await useStore.getState().saveCompletionChecks(next);
-      const message = useStore.getState().ui.notice?.text
-        || (ok ? (next ? '严格收尾门禁已开启，对后续对话立即生效' : '严格收尾门禁已关闭，恢复默认对话模式') : '保存严格收尾门禁失败');
+      const ok = await onSave(next);
+      const message = useStore.getState().ui.notice?.text || fallbackMessage(ok, next);
       setStatus({ message, error: !ok });
     } finally { setBusy(false); }
   }
@@ -87,11 +123,11 @@ function CompletionGateSection() {
   return (
     <section className="settings-group">
       <div className="settings-group-heading">
-        <h3>严格收尾门禁</h3>
-        <p>当前为{enabled ? '开启（严格收尾门禁）' : '关闭（默认 · 主流对话模式）'}。切换后即时保存，对后续对话生效。</p>
+        <h3>{title}</h3>
+        <p>{description}</p>
       </div>
-      <div className="settings-choices" id="completion-gate-options" role="group" aria-label="严格收尾门禁" aria-busy={busy}>
-        {COMPLETION_GATE_OPTIONS.map(item => (
+      <div className="settings-choices" id={groupId} role="group" aria-label={title} aria-busy={busy}>
+        {options.map(item => (
           <ActionButton
             key={String(item.enabled)}
             variant="ghost"
@@ -111,6 +147,41 @@ function CompletionGateSection() {
       </div>
       {status && <p className="settings-status" role={status.error ? 'alert' : 'status'}>{status.message}</p>}
     </section>
+  );
+}
+
+function CommandSandboxSection() {
+  const enabled = useStore(state => state.sandboxEnabled);
+  const sandboxStatus = useStore(state => state.sandboxStatus);
+  const statusSuffix = sandboxStatus ? ` 平台状态：${sandboxStatus}。` : '';
+  return (
+    <BooleanChoiceSection
+      title="命令沙箱"
+      description={`当前为${enabled ? '开启（OS 级隔离）' : '关闭（默认）'}。${statusSuffix}`}
+      groupId="sandbox-options"
+      options={SANDBOX_OPTIONS}
+      enabled={enabled}
+      onSave={next => useStore.getState().saveSandboxEnabled(next)}
+      fallbackMessage={ok => (ok ? '命令沙箱设置已更新' : '保存命令沙箱开关失败')}
+    />
+  );
+}
+
+function CompletionGateSection() {
+  const enabled = useStore(state => state.completionChecks);
+  return (
+    <BooleanChoiceSection
+      title="严格收尾门禁"
+      description={`当前为${enabled ? '开启（严格收尾门禁）' : '关闭（默认 · 主流对话模式）'}。切换后即时保存，对后续对话生效。`}
+      groupId="completion-gate-options"
+      options={COMPLETION_GATE_OPTIONS}
+      enabled={enabled}
+      onSave={next => useStore.getState().saveCompletionChecks(next)}
+      fallbackMessage={(ok, next) => {
+        if (!ok) return '保存严格收尾门禁失败';
+        return next ? '严格收尾门禁已开启，对后续对话立即生效' : '严格收尾门禁已关闭，恢复默认对话模式';
+      }}
+    />
   );
 }
 

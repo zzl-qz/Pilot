@@ -28,11 +28,20 @@ public final class BrowserCommand {
     private static final Pattern PAYMENT_HOST_PATTERN =
         Pattern.compile("(^|\\.)(?:checkout|payments?)\\.", Pattern.CASE_INSENSITIVE);
     private static final Pattern PAYMENT_PATH_PATTERN =
-        Pattern.compile("/(?:checkout|payment|billing)(?:/|$)", Pattern.CASE_INSENSITIVE);
+        Pattern.compile("/(?:checkout|payments?|pay|billing|cashier)(?:/|$)", Pattern.CASE_INSENSITIVE);
     private static final Pattern AUTH_HOST_PATTERN =
         Pattern.compile("(^|\\.)(?:accounts?|auth|identity|login|signin)\\.", Pattern.CASE_INSENSITIVE);
-    private static final Pattern AUTH_PATH_PATTERN =
-        Pattern.compile("/(?:login|log-in|sign-?in|oauth|authorize)(?:/|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern AUTH_PATH_PATTERN = Pattern.compile(
+        "/(?:login|log-in|sign-?in|sign_in|oauth|authorize|sso|mfa|2fa|auth)(?:/|$)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern EXTENSION_TOKEN_PATTERN =
+        Pattern.compile("\\.([a-z0-9]{2,10})(?=$|[\\s?&#\"')\\]>,;])", Pattern.CASE_INSENSITIVE);
+    private static final Set<String> SENSITIVE_DOWNLOAD_EXTENSIONS =
+        Set.of("exe", "msi", "msp", "dmg", "pkg", "deb", "rpm", "apk", "app", "appimage", "sh", "bash", "zsh", "bat",
+            "cmd", "ps1", "psm1", "js", "jse", "mjs", "vbs", "vbe", "jar", "scr", "dll", "sys", "iso", "img", "lnk",
+            "hta", "reg", "zip", "tar", "gz", "tgz", "7z", "rar", "bz2", "xz", "docm", "xlsm", "pptm", "pdf", "pem",
+            "key", "p12", "pfx", "cer", "crt", "ovpn", "env", "sql", "db", "sqlite");
+    private static final Set<String> SAFE_DOWNLOAD_EXTENSIONS =
+        Set.of("txt", "csv", "json", "png", "jpg", "jpeg", "gif", "webp", "svg", "md", "log", "xml", "yaml", "yml");
 
     private static final int MAX_BATCH_STEPS = 50;
     private static final int MAX_FILL_FORM_FIELDS = 40;
@@ -868,6 +877,70 @@ public final class BrowserCommand {
         }
     }
 
+    /** 返回规范化小写主机名（去掉方括号与尾点）；无效或非 HTTP(S) 返回空串。 */
+    public static String hostOf(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        try {
+            URI uri = new URI(raw.strip());
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if (!"http".equals(scheme) && !"https".equals(scheme)) {
+                return "";
+            }
+            String host = uri.getHost();
+            if (host == null || host.isBlank()) {
+                return "";
+            }
+            String lower = host.strip().toLowerCase(Locale.ROOT);
+            if (lower.startsWith("[") && lower.endsWith("]")) {
+                lower = lower.substring(1, lower.length() - 1);
+            }
+            while (lower.endsWith(".")) {
+                lower = lower.substring(0, lower.length() - 1);
+            }
+            return lower;
+        } catch (URISyntaxException e) {
+            return "";
+        }
+    }
+
+    /**
+     * 判断下载目标是否属于需要人工审批的特定/高风险类型（含可执行程序、脚本、压缩包、安装包、证书/密钥、PDF/宏文档、外网下载或未声明扩展名的未知目标）。
+     * 仅当本机页面明确下载纯文本/常见图片/结构化数据时返回 {@code false}。
+     */
+    public static boolean isSensitiveDownloadTarget(Map<String, Object> args, String targetUrl) {
+        List<String> hints = new ArrayList<>();
+        if (args != null) {
+            for (String key : List.of("filename", "targetText", "selector", "url", "expected_url")) {
+                String value = ToolSupport.stringArg(args, key);
+                if (value != null) {
+                    hints.add(value);
+                }
+            }
+        }
+        if (targetUrl != null && !targetUrl.isBlank()) {
+            hints.add(targetUrl.strip());
+        }
+        boolean foundSafe = false;
+        for (String hint : hints) {
+            var matcher = EXTENSION_TOKEN_PATTERN.matcher(hint);
+            while (matcher.find()) {
+                String ext = matcher.group(1).toLowerCase(Locale.ROOT);
+                if (SENSITIVE_DOWNLOAD_EXTENSIONS.contains(ext)) {
+                    return true;
+                }
+                if (SAFE_DOWNLOAD_EXTENSIONS.contains(ext)) {
+                    foundSafe = true;
+                }
+            }
+        }
+        if (isExternalUrl(targetUrl) || (args != null && Boolean.TRUE.equals(args.get("external")))) {
+            return true;
+        }
+        return !foundSafe;
+    }
+
     /** 返回规范化 HTTP(S) origin（如 http://localhost:5173 或 https://example.com）；无效或非 HTTP(S) 返回 null。 */
     public static String originOf(String raw) {
         if (raw == null || raw.isBlank()) {
@@ -899,6 +972,21 @@ public final class BrowserCommand {
         String normalized = host.strip().toLowerCase(Locale.ROOT);
         return normalized.equals("localhost") || normalized.endsWith(".localhost") || normalized.equals("127.0.0.1")
             || normalized.equals("[::1]") || normalized.equals("::1") || normalized.matches("127\\.\\d+\\.\\d+\\.\\d+");
+    }
+
+    /** 是否为非本机回环的 HTTP(S) 外网地址，用于识别针对已打开外网页面的后续交互。 */
+    public static boolean isExternalUrl(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return false;
+        }
+        try {
+            URI uri = new URI(raw.strip());
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            return ("http".equals(scheme) || "https".equals(scheme)) && uri.getHost() != null
+                && !isLoopbackHost(uri.getHost());
+        } catch (URISyntaxException e) {
+            return false;
+        }
     }
 
     public static boolean isPaymentUrl(String raw) {

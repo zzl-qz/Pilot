@@ -8,7 +8,7 @@ import { applyEvent, restoreLiveOutput } from '../thread-reducer.js';
 import { EVENT_TYPES } from '../event-types.js';
 import { humanizeError } from '../lib/errors.js';
 import { isEphemeral, isRunEnd } from '../lib/events.js';
-import { browserStateUpdate } from '../lib/browser-mirror.js';
+import { browserStateUpdate, hasActiveBrowserOverlay } from '../lib/browser-mirror.js';
 import { sortChangeFiles } from '../lib/changes.js';
 import { classifyModelError } from '../lib/model-settings.js';
 import { isCommandActive } from '../lib/command-tasks.js';
@@ -44,6 +44,7 @@ export function createSessionStreams(
   let mirrorReconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let mirrorAttempt = 0;
   let externalMirrorStreamActive = false;
+  let browserAutoOpenedRunKey = '';
   let commandTimer: ReturnType<typeof setTimeout> | undefined;
   let commandPollInFlight = false;
   let commandPollSession: string | null = null;
@@ -192,6 +193,7 @@ export function createSessionStreams(
 
   function closeStreams() {
     streamGeneration++;
+    browserAutoOpenedRunKey = '';
     resetHistory();
     disconnectSse();
     streamPaused = false;
@@ -255,13 +257,45 @@ export function createSessionStreams(
     visibilityBound = true;
   }
 
+  function maybeAutoOpenBrowserInspector() {
+    const state = get();
+    if (!state.sessionId || hasActiveBrowserOverlay(state.ui)) return;
+    if (state.ui.inspectorOpen && state.ui.inspectorTab === 'browser') return;
+    const runKey = `${state.sessionId}:${state.runId || 'idle'}`;
+    if (browserAutoOpenedRunKey === runKey) return;
+    browserAutoOpenedRunKey = runKey;
+    set(draft => {
+      draft.ui.inspectorOpen = true;
+      draft.ui.inspectorTab = 'browser';
+      draft.ui.browserDot = false;
+    });
+  }
+
   function applyMirrorEvent(kind: string, rawData: string) {
     let payload: unknown;
     try { payload = kind === 'closed' ? null : JSON.parse(rawData); }
     catch { return; }
+    const prevControlled = Boolean(get().ui.mirror.agentControlled);
     const update = browserStateUpdate(kind, payload, get().ui.mirror);
     set(draft => {
       Object.assign(draft.ui.mirror, update);
+      if ((kind === 'state' || kind === 'status') && payload && typeof payload === 'object' && !Array.isArray(payload)) {
+        const data = payload as Record<string, unknown>;
+        if (typeof data.capable === 'boolean' || typeof data.available === 'boolean') {
+          const prev = draft.ui.browserStatus;
+          draft.ui.browserStatus = {
+            enabled: prev?.enabled ?? true,
+            capable: typeof data.capable === 'boolean' ? data.capable : (prev?.capable ?? true),
+            available: typeof data.available === 'boolean' ? data.available : (prev?.available ?? true),
+            ...(prev || {}),
+            ...(typeof data.capable === 'boolean' ? { capable: data.capable } : {}),
+            ...(typeof data.available === 'boolean' ? { available: data.available } : {}),
+            ...(typeof data.backendMode === 'string' ? { backendMode: data.backendMode } : {}),
+            ...(typeof data.externalCdp === 'boolean' ? { externalCdp: data.externalCdp } : {}),
+            ...(typeof data.cdpEndpoint === 'string' ? { cdpEndpoint: data.cdpEndpoint } : {})
+          };
+        }
+      }
       if (kind === 'handoff') {
         const data = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
         if (data?.event === 'requested') {
@@ -270,12 +304,16 @@ export function createSessionStreams(
         }
       }
     });
+    if (kind === 'control-state' && update.agentControlled && !prevControlled) {
+      maybeAutoOpenBrowserInspector();
+    }
     if (kind === 'control-stopped') {
       get().showNotice('已停止浏览器自动控制，页面控制权已交回给你。');
     }
     if (kind === 'handoff') {
       const data = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
       if (data?.event === 'requested') {
+        maybeAutoOpenBrowserInspector();
         const h = data.handoff && typeof data.handoff === 'object' ? (data.handoff as Record<string, unknown>) : null;
         const reason = typeof h?.reason === 'string' && h.reason ? h.reason : '需要你在浏览器页面亲自完成登录、验证或支付';
         get().showNotice(`浏览器请求接管：${reason}`, {
@@ -294,7 +332,7 @@ export function createSessionStreams(
     const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/browser/state-stream`);
     mirrorSource = source;
     const current = () => mirrorSource === source && get().sessionId === sessionId && get().sessionEpoch === sessionEpoch;
-    for (const kind of ['nav', 'state', 'status', 'action', 'control-state', 'control-stopped', 'handoff', 'evidence', 'closed']) {
+    for (const kind of ['nav', 'state', 'status', 'action', 'tabs', 'control-state', 'control-stopped', 'handoff', 'evidence', 'closed']) {
       source.addEventListener(kind, (message) => {
         if (!current()) return;
         applyMirrorEvent(kind, message.data);
@@ -618,8 +656,14 @@ export function createSessionStreams(
       const runEnded = isRunEnd(event.type);
       const runChanged = event.type === 'run.started' || runEnded;
       const sessionChanged = runChanged || event.type === 'run.steered';
-      if (event.type === 'tool.started' && String(event.payload?.name || '').startsWith('browser_')) {
+      const startedToolName = event.type === 'tool.started' ? String(event.payload?.name || '') : '';
+      if (startedToolName === 'browser' || startedToolName.startsWith('browser_')) {
         get().ensureMirror();
+        const status = get().ui.browserStatus;
+        if (!status || !status.available || status.capable === false) {
+          void get().loadBrowserStatus();
+        }
+        maybeAutoOpenBrowserInspector();
       }
       if (event.type === 'tool.completed' && after.thread.rows.some(row => row.type === 'turn'
           && row.toolIndex[event.payload.callId]?.name === 'install_skill')) {

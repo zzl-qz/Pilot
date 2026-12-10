@@ -335,6 +335,45 @@ public class DeliveryService {
         store.put(DELIVERY_KIND, key, 0, mapper.writeValueAsString(row));
     }
 
+    /**
+     * 立即写入一条“需输入/需审批/异常提醒”持久化通知（桌面 + Webhook 双通道幂等入队），
+     * 供无头后台实例与无人值守周期任务在运行中途暂停时主动推送提醒。
+     */
+    public synchronized boolean notifyAttention(String eventKey, String title, String summary, String outcome) {
+        if (eventKey == null || eventKey.isBlank()) {
+            return false;
+        }
+        var config = storedSettings();
+        if (!config.desktop() && config.webhookUrl().isBlank()) {
+            return false;
+        }
+        String normalizedKey = eventKey.strip();
+        String resolvedTitle = title == null || title.isBlank() ? "需要处理" : title.strip();
+        String resolvedSummary = Objects.toString(summary, "").strip();
+        resolvedSummary = resolvedSummary.substring(0, Math.min(resolvedSummary.length(), MAX_SUMMARY_CHARS));
+        String resolvedOutcome = outcome == null || outcome.isBlank() ? "NEED_INPUT" : outcome.strip();
+        boolean enqueued = false;
+        if (config.desktop()) {
+            enqueued |= enqueueAttention(normalizedKey, DeliveryChannel.DESKTOP, DESKTOP_TARGET, resolvedTitle,
+                resolvedSummary, resolvedOutcome);
+        }
+        if (!config.webhookUrl().isBlank()) {
+            enqueued |= enqueueAttention(normalizedKey, DeliveryChannel.WEBHOOK, config.webhookUrl(), resolvedTitle,
+                resolvedSummary, resolvedOutcome);
+        }
+        return enqueued;
+    }
+
+    private boolean enqueueAttention(String eventKey, DeliveryChannel channel, String target, String title,
+        String summary, String outcome) {
+        String key =
+            UUID.nameUUIDFromBytes((eventKey + ":v1:" + channel.name()).getBytes(StandardCharsets.UTF_8)).toString();
+        Instant now = clock.instant();
+        var row = new Delivery(key, 1, eventKey, "v1", channel.name(), target, title, summary,
+            DeliveryState.PENDING.name(), 0, now, "", "", now, outcome);
+        return store.put(DELIVERY_KIND, key, 0, mapper.writeValueAsString(row));
+    }
+
     private static boolean enabled(Delivery d, Settings config) {
         return DeliveryChannel.DESKTOP.is(d.channel) ? config.desktop()
             : !config.webhookUrl().isBlank() && config.webhookUrl().equals(d.target);
@@ -402,9 +441,7 @@ public class DeliveryService {
             if (!prepareSend(d)) {
                 return;
             }
-            int status =
-                sender.send(d.target, d.id, mapper.writeValueAsString(Map.of("id", d.id, "resultId", d.resultId,
-                    "title", d.title, "summary", d.summary, "state", d.outcome, "createdAt", d.createdAt.toString())));
+            int status = sender.send(d.target, d.id, formatWebhookPayload(d));
             boolean accepted = status >= 200 && status < 300;
             receipt(d.id, new Receipt(d.lease, accepted, accepted ? "" : "Webhook 返回 HTTP " + status));
         } catch (Exception e) {
@@ -413,6 +450,40 @@ public class DeliveryService {
             } catch (RuntimeException ignored) {
             }
         }
+    }
+
+    /** 按常见 IM Webhook 协议自动适配载荷（飞书/Lark、钉钉、Slack、Discord），其余目标保持通用结构化 JSON。 */
+    String formatWebhookPayload(Delivery d) {
+        String host = "";
+        String path = "";
+        try {
+            URI uri = URI.create(Objects.toString(d.target, ""));
+            host = Objects.toString(uri.getHost(), "").toLowerCase(Locale.ROOT);
+            path = Objects.toString(uri.getPath(), "").toLowerCase(Locale.ROOT);
+        } catch (RuntimeException ignored) {
+            // 非标准地址直接回退到通用 JSON 格式
+        }
+        String text =
+            d.summary == null || d.summary.isBlank() ? "[Pilot] " + d.title : "[Pilot] " + d.title + "\n" + d.summary;
+        if (host.endsWith("feishu.cn") || host.endsWith("larksuite.com")) {
+            return mapper.writeValueAsString(Map.of("msg_type", "text", "content", Map.of("text", text)));
+        }
+        if (host.equals("oapi.dingtalk.com") || host.endsWith(".dingtalk.com")) {
+            return mapper.writeValueAsString(Map.of("msgtype", "text", "text", Map.of("content", text)));
+        }
+        if (host.equals("hooks.slack.com") || host.equals("hooks.slack-gov.com")) {
+            String slackText =
+                d.summary == null || d.summary.isBlank() ? "*" + d.title + "*" : "*" + d.title + "*\n" + d.summary;
+            return mapper.writeValueAsString(Map.of("text", slackText));
+        }
+        if ((host.equals("discord.com") || host.equals("discordapp.com") || host.endsWith(".discord.com"))
+            && path.startsWith("/api/webhooks/")) {
+            String discordText =
+                d.summary == null || d.summary.isBlank() ? "**" + d.title + "**" : "**" + d.title + "**\n" + d.summary;
+            return mapper.writeValueAsString(Map.of("content", discordText));
+        }
+        return mapper.writeValueAsString(Map.of("id", d.id, "resultId", d.resultId, "title", d.title, "summary",
+            d.summary, "state", d.outcome, "createdAt", d.createdAt.toString()));
     }
 
     private boolean validLease(Delivery row, String lease) {

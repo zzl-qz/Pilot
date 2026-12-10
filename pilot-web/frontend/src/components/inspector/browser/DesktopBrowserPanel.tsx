@@ -33,10 +33,16 @@ export { hasActiveBrowserOverlay };
 
 export function DesktopBrowserPanel({
   desktopBridge,
-  toolsMenuOpen
+  toolsMenuOpen,
+  liveMirrorAvailable = false,
+  childLaneCount = 0,
+  onSwitchToMirror
 }: {
   desktopBridge: DesktopBridge;
   toolsMenuOpen: boolean;
+  liveMirrorAvailable?: boolean;
+  childLaneCount?: number;
+  onSwitchToMirror?: () => void;
 }) {
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
@@ -450,7 +456,22 @@ export function DesktopBrowserPanel({
             icon={<span aria-hidden="true">+</span>}
           />
         </div>
-        <BrowserViewSwitch viewMode={viewMode} evidenceCount={mirror.evidenceCount} onChange={setViewMode} />
+        <div className="browser-topbar-right">
+          {liveMirrorAvailable && onSwitchToMirror && (
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              className="browser-desktop-mode-btn is-live"
+              label={childLaneCount > 0 ? `查看运行中的 ${childLaneCount} 个浏览器子代理` : '查看智能体实时画面'}
+              title={childLaneCount > 0 ? '切换到隔离浏览器子代理实时画面（当前桌面标签保持打开不被打断）' : '切换到智能体隔离浏览器或子代理的实时画面'}
+              onClick={onSwitchToMirror}
+            >
+              <span className="browser-desktop-mode-dot" aria-hidden="true" />
+              <span>{childLaneCount > 0 ? `子代理 (${childLaneCount})` : '智能体画面'}</span>
+            </ActionButton>
+          )}
+          <BrowserViewSwitch viewMode={viewMode} evidenceCount={mirror.evidenceCount} onChange={setViewMode} />
+        </div>
       </div>
 
       {viewMode === 'stage' && (

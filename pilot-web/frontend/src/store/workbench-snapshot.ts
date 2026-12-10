@@ -47,6 +47,8 @@ function applySettingsSnapshot(draft: Draft<StoreState>, settings: ApiResults['s
   draft.settingsData = settings;
   if (settings?.permissionMode) draft.permissionMode = normalizePermission(settings.permissionMode);
   if (typeof settings?.completionChecks === 'boolean') draft.completionChecks = settings.completionChecks;
+  if (typeof settings?.sandboxEnabled === 'boolean') draft.sandboxEnabled = settings.sandboxEnabled;
+  if (typeof settings?.sandboxStatus === 'string') draft.sandboxStatus = settings.sandboxStatus;
   draft.modelOptions = Array.isArray(settings?.modelOptions) ? settings.modelOptions : [];
 }
 

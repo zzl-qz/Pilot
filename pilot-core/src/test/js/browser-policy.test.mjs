@@ -290,3 +290,30 @@ test('publicHttps 兼容本地代理 Fake-IP (198.18.0.0/15) 公开域名，同�
   assert.equal(await publicHttps('https://ssrf.example/', loopback), false);
   assert.equal(await publicHttps('https://ssrf.example/', metadata), false);
 });
+
+test('多标签外网会话按已授权源站集合放行，同时拦截未授权三方站点并纳入 paste/script 变更集', async () => {
+  const resolve = async () => [{ address: '93.184.216.34' }];
+  const allowedOrigins = new Set(['https://demo.playwright.dev', 'https://httpbin.org']);
+  // 当前焦点在 tab-2（httpbin.org），切回或并发访问 tab-1（demo.playwright.dev）应放行
+  assert.equal(await externalRequestAllowed({
+    url: 'https://demo.playwright.dev/todomvc/',
+    method: 'GET',
+    navigation: true,
+    origin: 'https://httpbin.org',
+    allowedOrigins,
+    actionApproved: false,
+    hosts: { allow: [], deny: [] }
+  }, resolve), true);
+  // 未授权的第三方站点仍严格拒绝
+  assert.equal(await externalRequestAllowed({
+    url: 'https://evil.example/steal',
+    method: 'POST',
+    navigation: false,
+    origin: 'https://httpbin.org',
+    allowedOrigins,
+    actionApproved: true,
+    hosts: { allow: [], deny: [] }
+  }, resolve), false);
+  assert.equal(externalMutations.has('paste'), true);
+  assert.equal(externalMutations.has('script'), true);
+});

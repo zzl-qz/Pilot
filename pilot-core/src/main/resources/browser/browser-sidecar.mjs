@@ -31,7 +31,7 @@ import {
   cleanPageTitle, computeHistoryFlags, computeSnapshotDiff, controlStatusLabel,
   frameMatchesViewport, isTopLevelNavigationRequest, jpegSize, normalizePointerCommand,
   recordBlockedOrigin, recordFallbackHistory, refFingerprintDrifted, registerLocalTab,
-  scopedDiagnosticEntries, sessionDiagnostics, syncExternalTabs
+  scopedDiagnosticEntries, sessionBackendMode, sessionDiagnostics, syncExternalTabs
 } from './sidecar-helpers.mjs';
 import { createBrowserLauncher } from './browser-launcher.mjs';
 import { createSessionPageTools } from './session-page.mjs';
@@ -79,6 +79,7 @@ function emitMirrorFrame(session, frame, w, h, url, ts = Date.now()) {
     session: session.id,
     frame, w, h, width: w, height: h,
     url: sanitizeDiagnosticUrl(url),
+    backendMode: sessionBackendMode(session),
     ts
   });
 }
@@ -89,6 +90,7 @@ function emitControlState(session, event = 'control-state', extra = {}) {
     session: session.id,
     agentControlled: Boolean(session.agentControlled),
     controlStatus: String(session.controlStatus || ''),
+    backendMode: sessionBackendMode(session),
     ...extra,
     ts: Date.now()
   });
@@ -111,7 +113,7 @@ const overlay = createControlOverlay({
   emitControlState
 });
 Object.assign(sidecarCtx, overlay);
-const { notifyDesktopControl, syncControlOverlay } = overlay;
+const { notifyDesktopControl, removeControlOverlay, syncControlOverlay } = overlay;
 
 const pageTools = createSessionPageTools(sidecarCtx);
 Object.assign(sidecarCtx, pageTools);
@@ -123,7 +125,7 @@ const { createLocalSession, createSession, createSessionState, session } = lifec
 
 const mirrorCtrl = createMirrorController(sidecarCtx);
 Object.assign(sidecarCtx, mirrorCtrl);
-const { clearMirrorRefresh, ensureScreencast, stopScreencast } = mirrorCtrl;
+const { clearMirrorRefresh, ensureScreencast, scheduleMirrorRefresh, stopScreencast } = mirrorCtrl;
 
 const targetLocator = createTargetLocator(sidecarCtx);
 Object.assign(sidecarCtx, targetLocator);
@@ -211,7 +213,8 @@ async function dispatch(request) {
   const existing = sessions.get(request.session);
   // 外部 CDP 会话本身就是用户的真实浏览器，不再另开隔离上下文。
   const switchingToExternal = op === 'navigate' && request.approvedExternal && !existing?.externalOrigin && !existing?.external;
-  const switchingBackToLocal = Boolean(request.userInitiated && op === 'navigate' && loopbackOrigin(request.url)
+  // 从隔离外网会话导航回本机回环地址时（无论人工还是智能体发起），销毁外网隔离上下文并切回干净本地上下文。
+  const switchingBackToLocal = Boolean(op === 'navigate' && !request.approvedExternal && loopbackOrigin(request.url)
     && existing?.externalOrigin && !existing.external && !existing.desktop);
   if (switchingToExternal || switchingBackToLocal) {
     // 切换上下文前先校验外网目标，避免无效/被拒地址把用户当前本机标签误关。
@@ -224,20 +227,34 @@ async function dispatch(request) {
     const carriedCapture = existing ? existing.capture !== false : mirrorCapture.get(request.session) !== false;
     const carriedWidth = existing?.mirrorWidth || DEFAULT_MIRROR_WIDTH;
     const carriedQuality = existing?.mirrorQuality || DEFAULT_MIRROR_QUALITY;
-    if (existing && !existing.desktop) {
+    if (existing) {
       existing.recording = null;
-      existing.dead = true;
+      existing.agentControlled = false;
+      existing.controlStatus = '';
       clearMirrorRefresh(existing);
       await stopScreencast(existing).catch(() => {});
-      if (existing.persistent && launcher.getPersistentContextState()?.context === existing.context) {
-        launcher.setPersistentContextState(null);
+      if (existing.desktop) {
+        await removeControlOverlay(existing.page).catch(() => {});
+        await notifyDesktopControl(existing).catch(() => {});
+        sessions.delete(request.session);
+      } else {
+        existing.dead = true;
+        if (existing.persistent && launcher.getPersistentContextState()?.context === existing.context) {
+          launcher.setPersistentContextState(null);
+        }
+        sessions.delete(request.session);
+        await existing.context.close().catch(() => {});
       }
-      sessions.delete(request.session);
-      await existing.context.close().catch(() => {});
     }
     current = switchingToExternal
       ? await createLocalSession(request.session, await getBrowser(), { externalSession: true })
       : await createSession(request.session);
+    if (switchingToExternal) {
+      const nextOrigin = new URL(request.url).origin;
+      current.externalOrigin = nextOrigin;
+      current.allowedExternalOrigins ||= new Set();
+      current.allowedExternalOrigins.add(nextOrigin);
+    }
     current.recording = carriedRecording;
     current.mirror = carriedMirror;
     current.capture = carriedCapture;
@@ -245,6 +262,7 @@ async function dispatch(request) {
     current.mirrorQuality = carriedQuality;
     if (current.mirror && current.capture !== false) {
       await ensureScreencast(current);
+      scheduleMirrorRefresh(current, 30);
     }
   } else {
     current = await session(request.session);
@@ -262,9 +280,10 @@ async function dispatch(request) {
     }
     const status = controlStatusLabel(op, request);
     const newlyActivated = !current.agentControlled;
+    const statusChanged = current.controlStatus !== status;
     current.agentControlled = true;
     current.controlStatus = status;
-    if (newlyActivated) {
+    if (newlyActivated || statusChanged) {
       emitControlState(current);
       await notifyDesktopControl(current);
       if (current.page && !current.page.isClosed()) {
@@ -301,6 +320,10 @@ async function handle(request) {
           result.consoleErrors = diag.consoleErrors;
           result.failedRequests = diag.failedRequests;
           result.blockedOrigins = diag.blockedOrigins;
+        }
+        // 所有交互/驱动操作完成后触发一次镜像兜底刷新，保证静态页或快速操作画面绝不卡帧。
+        if (current.mirror && current.capture !== false && (AGENT_DRIVING_OPS.has(request.op) || request.op === 'mouse' || request.op === 'keys')) {
+          scheduleMirrorRefresh(current, 35);
         }
       }
     }

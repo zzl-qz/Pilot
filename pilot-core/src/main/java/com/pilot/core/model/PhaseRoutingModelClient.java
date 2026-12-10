@@ -1,0 +1,186 @@
+package com.pilot.core.model;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Consumer;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.core.message.Message;
+
+/**
+ * 规划模型与执行模型分离调度客户端。
+ *
+ * <p>对齐 Antigravity 阶段路由策略：
+ * <ol>
+ *   <li>初始处于 {@link Phase#PLANNING}，使用推理能力强的规划模型分析代码库并制定计划；</li>
+ *   <li>计划落定或进入实际编码阶段后自动切换到更快、更省配额的执行模型（{@link Phase#EXECUTION}）；</li>
+ *   <li>当执行模型触发构建/测试失败、连续工具错误或陷入重复卡顿时，自动将控制权交回规划模型
+ *       （{@link Phase#REPLAN}）重新诊断与拆解，再交还执行模型推进。</li>
+ * </ol>
+ */
+public final class PhaseRoutingModelClient implements ModelClient {
+    private static final Logger LOGGER = LoggerFactory.getLogger(PhaseRoutingModelClient.class);
+
+    public enum Phase {
+        PLANNING, EXECUTION, REPLAN
+    }
+
+    public record Transition(Phase from, Phase to, String reason) {
+    }
+
+    private final ModelClient plannerClient;
+    private final ModelClient executorClient;
+    private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.PLANNING);
+    private final AtomicInteger consecutiveFailures = new AtomicInteger();
+    private final AtomicInteger plannerTurnsRemaining = new AtomicInteger();
+    private final AtomicInteger escalationCount = new AtomicInteger();
+    private final List<Transition> transitions = new CopyOnWriteArrayList<>();
+
+    public PhaseRoutingModelClient(ModelClient plannerClient, ModelClient executorClient) {
+        this.plannerClient = Objects.requireNonNull(plannerClient, "plannerClient must not be null");
+        this.executorClient = Objects.requireNonNull(executorClient, "executorClient must not be null");
+    }
+
+    public Phase currentPhase() {
+        return phase.get();
+    }
+
+    public int escalationCount() {
+        return escalationCount.get();
+    }
+
+    public List<Transition> transitions() {
+        return new ArrayList<>(transitions);
+    }
+
+    /** 规划阶段落定（建立计划/发布实施计划或已开始写入代码）后，自动切至执行模型。 */
+    public void switchToExecution(String reason) {
+        Phase prev = phase.get();
+        if (prev == Phase.EXECUTION) {
+            return;
+        }
+        if (prev == Phase.REPLAN && plannerTurnsRemaining.get() > 0) {
+            return;
+        }
+        if (phase.compareAndSet(prev, Phase.EXECUTION)) {
+            consecutiveFailures.set(0);
+            recordTransition(prev, Phase.EXECUTION, reason);
+        }
+    }
+
+    /** 执行模型卡住、触发重复提醒或验证持续失败时，立即把控制权交回规划模型重评估。 */
+    public void escalateToPlanner(String reason) {
+        Phase prev = phase.get();
+        consecutiveFailures.set(0);
+        plannerTurnsRemaining.set(1);
+        escalationCount.incrementAndGet();
+        phase.set(Phase.REPLAN);
+        recordTransition(prev, Phase.REPLAN, reason == null || reason.isBlank() ? "执行阶段受阻，交回规划模型" : reason);
+    }
+
+    /** 观察每步工具结果以驱动阶段自动流转。 */
+    public void onToolOutcome(String toolName, boolean failed, boolean hasCodeChange, boolean verificationFailed) {
+        if (verificationFailed) {
+            escalateToPlanner("验证失败（" + toolName + "），交回规划模型分析根因");
+            return;
+        }
+        if (failed) {
+            int streak = consecutiveFailures.incrementAndGet();
+            if (phase.get() == Phase.EXECUTION && streak >= 2) {
+                escalateToPlanner("执行阶段连续 " + streak + " 次工具失败（" + toolName + "），交回规划模型调整方案");
+            }
+            return;
+        }
+        consecutiveFailures.set(0);
+        // 仅当真正开始修改代码时才自动切到执行模型；update_plan / publish_artifact 属于规划期，不得跳过审批提前切走。
+        if (hasCodeChange) {
+            plannerTurnsRemaining.set(0);
+            switchToExecution("已获准进入实施（" + toolName + "），切换至执行模型");
+        }
+    }
+
+    private ModelClient activeClient() {
+        Phase current = phase.get();
+        return current == Phase.EXECUTION ? executorClient : plannerClient;
+    }
+
+    private void afterModelTurn() {
+        if (phase.get() == Phase.REPLAN && plannerTurnsRemaining.decrementAndGet() <= 0) {
+            if (phase.compareAndSet(Phase.REPLAN, Phase.EXECUTION)) {
+                recordTransition(Phase.REPLAN, Phase.EXECUTION, "规划模型完成重规划，交回执行模型继续执行");
+            }
+        }
+    }
+
+    private void recordTransition(Phase from, Phase to, String reason) {
+        transitions.add(new Transition(from, to, reason));
+        LOGGER.info("模型阶段切换: {} -> {} ({})", from, to, reason);
+    }
+
+    @Override
+    public ModelClient snapshot() {
+        return this;
+    }
+
+    @Override
+    public ModelProfile profile() {
+        return activeClient().profile();
+    }
+
+    @Override
+    public ModelCapacity capacity() {
+        return activeClient().capacity();
+    }
+
+    @Override
+    public Set<NativeCapability> nativeCapabilities() {
+        return activeClient().nativeCapabilities();
+    }
+
+    @Override
+    public boolean disableRejectedCache(Throwable failure) {
+        return activeClient().disableRejectedCache(failure);
+    }
+
+    @Override
+    public boolean disableRejectedNativeTools(Throwable failure) {
+        return activeClient().disableRejectedNativeTools(failure);
+    }
+
+    @Override
+    public String failover(Throwable failure) {
+        return activeClient().failover(failure);
+    }
+
+    @Override
+    public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
+        ModelClient target = activeClient();
+        ModelResponse response = target.chat(messages, tools);
+        afterModelTurn();
+        return response;
+    }
+
+    @Override
+    public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta) {
+        ModelClient target = activeClient();
+        ModelResponse response = target.chat(messages, tools, textDelta);
+        afterModelTurn();
+        return response;
+    }
+
+    @Override
+    public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta,
+        Consumer<String> reasoningDelta) {
+        ModelClient target = activeClient();
+        ModelResponse response = target.chat(messages, tools, textDelta, reasoningDelta);
+        afterModelTurn();
+        return response;
+    }
+}

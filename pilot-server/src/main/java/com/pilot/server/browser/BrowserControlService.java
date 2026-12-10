@@ -62,6 +62,7 @@ public class BrowserControlService implements BrowserEventListener {
     private final ConcurrentMap<SseEmitter, Object> emitterLocks = new ConcurrentHashMap<>();
     private final ConcurrentMap<SseEmitter, EmitterQueue> emitterQueues = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ConcurrentMap<String, NavSnapshot>> navCaches = new ConcurrentHashMap<>();
+    private final ConcurrentMap<String, ConcurrentMap<String, String>> backendModeCaches = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> activeLanes = new ConcurrentHashMap<>();
     private volatile BrowserHandoffBroker handoffs;
     private volatile BrowserEvidenceService evidence;
@@ -178,6 +179,10 @@ public class BrowserControlService implements BrowserEventListener {
                 if (state.subscribers.containsKey(emitter) && activeAction != null) {
                     push(state, emitter, "action", activeAction.toString());
                 }
+                JsonNode activeTabs = state.laneTabs.get(state.activeLane);
+                if (state.subscribers.containsKey(emitter) && activeTabs != null) {
+                    push(state, emitter, "tabs", activeTabs.toString());
+                }
                 if (handoffs != null && state.subscribers.containsKey(emitter)) {
                     List<BrowserHandoffBroker.PendingHandoff> pending = handoffs.pending(sessionId);
                     if (!pending.isEmpty()) {
@@ -230,13 +235,38 @@ public class BrowserControlService implements BrowserEventListener {
         controls.execute(() -> runtime.focusPage(target));
     }
 
-    /** 浏览器子代理创建或关闭子通道时自动更新前端泳道，让用户实时看到子代理画面。 */
+    /**
+     * 浏览器子代理创建或关闭子通道时更新前端泳道：
+     * <ul>
+     *   <li>当前聚焦在空闲主泳道时自动切到首个子代理画面；若已有另一个子代理正在执行，不抢占当前视图，仅推送最新并行泳道清单；</li>
+     *   <li>子通道注销后，优先切到仍在运行的其它子代理泳道，否则自动回落主会话避免画布卡死。</li>
+     * </ul>
+     */
     void onLaneChanged(String parentSessionId, BrowserRuntime.LaneInfo added) {
         if (parentSessionId == null || parentSessionId.isBlank()) {
             return;
         }
+        String currentLane = activeLaneOf(parentSessionId);
+        List<BrowserRuntime.LaneInfo> lanes = runtime.activeLanes(parentSessionId);
         if (added != null && !added.browserSessionId().isBlank()) {
-            selectLane(parentSessionId, added.browserSessionId());
+            boolean currentIsActiveChild = !currentLane.equals(parentSessionId)
+                && lanes.stream().anyMatch(lane -> currentLane.equals(lane.browserSessionId()));
+            if (!currentIsActiveChild && !runtime.agentControlled(currentLane)) {
+                selectLane(parentSessionId, added.browserSessionId());
+                return;
+            }
+            State state = states.get(parentSessionId);
+            if (state != null) {
+                broadcast(state, "state", statePayload(parentSessionId));
+            }
+            return;
+        }
+        boolean laneStillExists = currentLane.equals(parentSessionId)
+            || lanes.stream().anyMatch(lane -> currentLane.equals(lane.browserSessionId()));
+        if (!laneStillExists) {
+            String fallbackLane = lanes.stream().map(BrowserRuntime.LaneInfo::browserSessionId)
+                .filter(id -> !parentSessionId.equals(id)).findFirst().orElse(parentSessionId);
+            selectLane(parentSessionId, fallbackLane);
             return;
         }
         State state = states.get(parentSessionId);
@@ -269,6 +299,10 @@ public class BrowserControlService implements BrowserEventListener {
             JsonNode lastAction = state.laneActions.get(target);
             if (lastAction != null) {
                 broadcast(state, "action", lastAction.toString());
+            }
+            JsonNode lastTabs = state.laneTabs.get(target);
+            if (lastTabs != null) {
+                broadcast(state, "tabs", lastTabs.toString());
             }
             if (state.capturing() && state.frame != null) {
                 broadcast(state, "frame", state.frame.toString());
@@ -405,6 +439,7 @@ public class BrowserControlService implements BrowserEventListener {
         }
         switch (kind) {
             case "mirror-frame" -> {
+                recordBackendMode(parentId, sessionId, payload);
                 State state = states.get(parentId);
                 if (state == null) {
                     return;
@@ -420,6 +455,7 @@ public class BrowserControlService implements BrowserEventListener {
                 }
             }
             case "agent-action" -> {
+                recordBackendMode(parentId, sessionId, payload);
                 JsonNode enriched = withBrowserSessionId(payload, sessionId);
                 State state = states.get(parentId);
                 if (state != null) {
@@ -430,9 +466,13 @@ public class BrowserControlService implements BrowserEventListener {
                 }
             }
             case "control-state" -> {
+                recordBackendMode(parentId, sessionId, payload);
                 boolean active = payload.path("agentControlled").asBoolean(false);
                 String controlStatus = payload.path("controlStatus").asString("");
                 runtime.recordControlState(sessionId, active, controlStatus);
+                if (active) {
+                    autoFollowActiveLane(parentId, sessionId);
+                }
                 JsonNode enriched = withBrowserSessionId(payload, sessionId);
                 State state = states.get(parentId);
                 if (state != null) {
@@ -451,6 +491,7 @@ public class BrowserControlService implements BrowserEventListener {
                 }
             }
             case "nav", "mirror-nav" -> {
+                recordBackendMode(parentId, sessionId, payload);
                 NavSnapshot updated = cacheNavEvent(parentId, sessionId, payload);
                 JsonNode enriched =
                     updated.payload() == null ? withBrowserSessionId(payload, sessionId) : updated.payload();
@@ -465,9 +506,23 @@ public class BrowserControlService implements BrowserEventListener {
                     }
                 }
             }
+            case "tabs" -> {
+                recordBackendMode(parentId, sessionId, payload);
+                JsonNode enriched = withBrowserSessionId(payload, sessionId);
+                State state = states.get(parentId);
+                if (state != null) {
+                    synchronized (state) {
+                        state.laneTabs.put(sessionId, enriched);
+                        if (sessionId.equals(state.activeLane)) {
+                            broadcast(state, "tabs", enriched.toString());
+                        }
+                    }
+                }
+            }
             case "browser-closed" -> {
                 // 进程级事件：浏览器断了（空闲回收/崩溃/用户手关），提示所有会话并清掉缓存帧与导航缓存。
                 navCaches.clear();
+                backendModeCaches.clear();
                 for (State state : states.values()) {
                     synchronized (state) {
                         state.frame = null;
@@ -475,6 +530,7 @@ public class BrowserControlService implements BrowserEventListener {
                         state.laneFrames.clear();
                         state.laneNavs.clear();
                         state.laneActions.clear();
+                        state.laneTabs.clear();
                         broadcast(state, "closed", payload.toString());
                     }
                 }
@@ -752,7 +808,9 @@ public class BrowserControlService implements BrowserEventListener {
         map.put("agentControlled", controlled);
         map.put("controlStatus", currentControlStatus(sessionId, activeLane));
         map.put("available", availability.available());
+        map.put("capable", runtime.mirrorCapable());
         map.put("headless", runtime.headless());
+        map.put("backendMode", cachedBackendMode(sessionId, activeLane));
         String cdpEndpoint = runtime.activeCdpEndpoint();
         map.put("externalCdp", runtime.usingExternalCdp());
         map.put("cdpEndpoint", cdpEndpoint == null ? "" : cdpEndpoint);
@@ -774,6 +832,32 @@ public class BrowserControlService implements BrowserEventListener {
             return NavSnapshot.EMPTY;
         }
         return lanes.getOrDefault(laneId, NavSnapshot.EMPTY);
+    }
+
+    private void recordBackendMode(String parentId, String laneId, JsonNode payload) {
+        if (parentId == null || parentId.isBlank() || laneId == null || laneId.isBlank() || payload == null) {
+            return;
+        }
+        String mode = payload.path("backendMode").asString("").strip();
+        if (!mode.isEmpty()) {
+            backendModeCaches.computeIfAbsent(parentId, ignored -> new ConcurrentHashMap<>()).put(laneId, mode);
+        }
+    }
+
+    private String cachedBackendMode(String parentId, String laneId) {
+        ConcurrentMap<String, String> lanes = backendModeCaches.get(parentId);
+        return lanes == null ? "" : lanes.getOrDefault(laneId, "");
+    }
+
+    /** 当某个泳道进入智能体控制态而当前聚焦泳道已空闲时自动跟切，避免用户停在旧泳道看不到实时操作。 */
+    private void autoFollowActiveLane(String parentId, String laneId) {
+        if (parentId == null || parentId.isBlank() || laneId == null || laneId.isBlank()) {
+            return;
+        }
+        String current = activeLaneOf(parentId);
+        if (!laneId.equals(current) && !runtime.agentControlled(current)) {
+            selectLane(parentId, laneId);
+        }
     }
 
     private NavSnapshot currentNavSnapshot(String parentId, String laneId) {
@@ -922,6 +1006,7 @@ public class BrowserControlService implements BrowserEventListener {
         final Map<String, JsonNode> laneFrames = new LinkedHashMap<>();
         final Map<String, JsonNode> laneNavs = new LinkedHashMap<>();
         final Map<String, JsonNode> laneActions = new LinkedHashMap<>();
+        final Map<String, JsonNode> laneTabs = new LinkedHashMap<>();
         String activeLane;
         JsonNode frame;
         JsonNode navigation;

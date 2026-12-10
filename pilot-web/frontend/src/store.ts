@@ -262,6 +262,8 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   globalPendingQuestions: [],
   permissionMode: 'default',
   completionChecks: false,
+  sandboxEnabled: false,
+  sandboxStatus: '',
   usageData: null,
   fileIndex: { items: [], sessionId: null, loading: false },
   commandTasks: [],
@@ -1033,6 +1035,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         draft.ui.mirror.agentControlled = Boolean(status.agentControlled);
         draft.ui.mirror.controlStatus = typeof status.controlStatus === 'string' ? status.controlStatus : '';
         draft.ui.mirror.headless = status.headless ?? true;
+        if (typeof status.backendMode === 'string') draft.ui.mirror.backendMode = status.backendMode;
         if (status.activeLane) draft.ui.mirror.activeLane = status.activeLane;
         if (Array.isArray(status.lanes)) draft.ui.mirror.lanes = status.lanes;
         if (Array.isArray(status.handoffs)) draft.ui.mirror.handoffs = status.handoffs;

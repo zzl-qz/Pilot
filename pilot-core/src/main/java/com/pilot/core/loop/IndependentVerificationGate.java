@@ -1,0 +1,307 @@
+package com.pilot.core.loop;
+
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.TimeUnit;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.core.flow.WorkflowRecordStore;
+import com.pilot.core.quality.VerificationCheck;
+import com.pilot.core.util.HostOs;
+import com.pilot.core.verify.ProjectTestDetector;
+import com.pilot.core.verify.VerificationFailureExtractor;
+
+/**
+ * 独立于执行者的编码后验证门禁：
+ *
+ * <ul>
+ *   <li>由运行时亲自根据仓库配置自动识别项目测试命令并执行，不信任模型口头声称的「已通过」；</li>
+ *   <li>项目尚无有效测试时强制退回先编写测试再运行；</li>
+ *   <li>测试失败时抽取真实错误摘要与失败指纹驱动有界自动修复（默认最多重试 {@value #DEFAULT_MAX_RETRIES} 次，
+ *       同一错误指纹连续 {@value #DEFAULT_SAME_FAILURE_LIMIT} 次提前熔断），耗尽后硬停为 {@code VERIFICATION_FAILED}；</li>
+ *   <li>每轮真实命令与输出摘要均落盘到工作区 {@code .pilot/workflows/<sessionId>/verification.md} 可追溯。</li>
+ * </ul>
+ */
+public final class IndependentVerificationGate {
+    public static final int DEFAULT_MAX_RETRIES = 3;
+    public static final int DEFAULT_SAME_FAILURE_LIMIT = 2;
+    private static final long COMMAND_TIMEOUT_SECONDS = 180;
+    private static final int MAX_CAPTURE_BYTES = 64 * 1024;
+    private static final int MAX_EXCERPT_CHARS = 1_800;
+    private static final Logger LOG = LoggerFactory.getLogger(IndependentVerificationGate.class);
+
+    public record CommandExecution(int exitCode, String output) {
+    }
+
+    @FunctionalInterface
+    public interface CommandRunner {
+        CommandExecution run(Path workspace, String command);
+    }
+
+    public enum Status {
+        PASS, RETRY_FIX, HALT_FAILED
+    }
+
+    public record Outcome(Status status, String reason, String guidance, String executedCheckLine, String reportSummary,
+        String verificationPath) {
+        static Outcome pass(String checkLine, String reportSummary, String verificationPath) {
+            return new Outcome(Status.PASS, "", "", checkLine == null ? "" : checkLine,
+                reportSummary == null ? "" : reportSummary, verificationPath == null ? "" : verificationPath);
+        }
+    }
+
+    private final boolean enabled;
+    private final Path workspace;
+    private final String sessionId;
+    private final String goal;
+    private final int maxRetries;
+    private final int sameFailureLimit;
+    private final CommandRunner commandRunner;
+
+    private final List<WorkflowRecordStore.VerificationAttempt> attempts = new ArrayList<>();
+    private int codeVersion;
+    private int verifiedCodeVersion = -1;
+    private int fixAttempts;
+    private String lastFailureFingerprint = "";
+    private int sameFailureStreak;
+    private String lastCheckLine = "";
+    private String lastReportSummary = "";
+    private String lastVerificationPath = "";
+
+    private IndependentVerificationGate(boolean enabled, Path workspace, String sessionId, String goal, int maxRetries,
+        int sameFailureLimit, CommandRunner commandRunner) {
+        this.enabled = enabled;
+        this.workspace = workspace;
+        this.sessionId = sessionId == null ? "default" : sessionId;
+        this.goal = goal == null ? "" : goal;
+        this.maxRetries = Math.max(1, maxRetries);
+        this.sameFailureLimit = Math.max(2, sameFailureLimit);
+        this.commandRunner = commandRunner == null ? IndependentVerificationGate::runShellCommand : commandRunner;
+    }
+
+    public static IndependentVerificationGate disabled() {
+        return new IndependentVerificationGate(false, null, "default", "", DEFAULT_MAX_RETRIES,
+            DEFAULT_SAME_FAILURE_LIMIT, null);
+    }
+
+    public static IndependentVerificationGate create(Path workspace, String sessionId, String goal, int maxRetries,
+        int sameFailureLimit, CommandRunner customRunner) {
+        return new IndependentVerificationGate(true, workspace, sessionId, goal, maxRetries, sameFailureLimit,
+            customRunner);
+    }
+
+    public boolean enabled() {
+        return enabled;
+    }
+
+    /** 每次源码改动后递增版本，保证旧版本的测试通过不能冒充当前代码已验证。 */
+    public synchronized void onCodeChanged() {
+        if (enabled) {
+            codeVersion++;
+        }
+    }
+
+    /** 执行独立验证门禁：无代码改动直接放行；有代码改动则强制探测并真实运行项目测试。 */
+    public synchronized Outcome evaluate(Set<String> changedFiles, List<String> checks) {
+        if (!enabled || workspace == null || !VerificationCheck.touchesVerifiableCode(changedFiles)) {
+            return Outcome.pass("", "", lastVerificationPath);
+        }
+        if (verifiedCodeVersion == codeVersion && !lastCheckLine.isBlank()) {
+            return Outcome.pass(lastCheckLine, lastReportSummary, lastVerificationPath);
+        }
+        ProjectTestDetector.DetectedTestSuite detected = ProjectTestDetector.detect(workspace);
+        if (!detected.hasExistingTests() || !detected.hasCommand()) {
+            return handleMissingTests(detected, changedFiles);
+        }
+        return runDetectedTests(detected, changedFiles);
+    }
+
+    private Outcome handleMissingTests(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles) {
+        fixAttempts++;
+        attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1,
+            detected.hasCommand() ? detected.command() : "(未配置测试命令)", 1, false, "NO_TESTS", detected.detail(), ""));
+        boolean exhausted = fixAttempts > maxRetries;
+        String finalStatus = exhausted ? "VERIFICATION_FAILED" : "WAITING_FOR_TESTS_" + fixAttempts;
+        lastVerificationPath = saveReport(detected, changedFiles, finalStatus);
+        if (exhausted) {
+            String msg = "独立验证门禁阻断：已重试 " + maxRetries + " 次仍未检测到可执行测试（" + detected.detail() + "），验证记录已保存至 `"
+                + lastVerificationPath + "`。";
+            return new Outcome(Status.HALT_FAILED, msg, "", "", msg, lastVerificationPath);
+        }
+        String guidance = "【独立验证门禁拦截·项目尚无有效测试（第 " + fixAttempts + "/" + maxRetries + " 次修复机会）】\n" + "检测结论："
+            + detected.detail() + "（生态：" + detected.ecosystem() + "）。\n"
+            + "严禁在未运行真实测试的情况下宣称完成：请先针对本次修改编写对应的单元测试/回归测试（必要时补齐测试入口脚本），然后继续提交验证。";
+        return new Outcome(Status.RETRY_FIX, "项目缺少有效测试，要求先补写测试再验证", guidance, "", "", lastVerificationPath);
+    }
+
+    private Outcome runDetectedTests(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles) {
+        String command = detected.command();
+        CommandExecution execution = commandRunner.run(workspace, command);
+        int exitCode = execution == null ? 1 : execution.exitCode();
+        String rawOutput = execution == null || execution.output() == null ? "" : execution.output();
+        String checkLine = command + " → exit " + exitCode;
+        String excerpt = excerptOutput(rawOutput);
+
+        if (exitCode == 0) {
+            attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, command, 0, true, "",
+                "测试命令通过", excerpt));
+            verifiedCodeVersion = codeVersion;
+            sameFailureStreak = 0;
+            lastFailureFingerprint = "";
+            lastCheckLine = checkLine;
+            lastVerificationPath = saveReport(detected, changedFiles, "PASSED");
+            lastReportSummary = buildPassSummary(command, excerpt, lastVerificationPath);
+            return Outcome.pass(checkLine, lastReportSummary, lastVerificationPath);
+        }
+
+        VerificationFailureExtractor.FailureDigest digest =
+            VerificationFailureExtractor.extract(workspace, checkLine, rawOutput);
+        String fingerprint = digest.hasDetails() ? digest.signature() : fallbackFingerprint(command, exitCode, excerpt);
+        if (!fingerprint.isEmpty() && fingerprint.equals(lastFailureFingerprint)) {
+            sameFailureStreak++;
+        } else {
+            lastFailureFingerprint = fingerprint;
+            sameFailureStreak = 1;
+        }
+        fixAttempts++;
+        attempts.add(new WorkflowRecordStore.VerificationAttempt(attempts.size() + 1, command, exitCode, false,
+            fingerprint, digest.hasDetails() ? digest.formatted() : "测试命令执行失败（exit " + exitCode + "）", excerpt));
+
+        boolean fingerprintTripped = sameFailureStreak >= sameFailureLimit;
+        boolean retriesExhausted = fixAttempts > maxRetries;
+        if (fingerprintTripped || retriesExhausted) {
+            lastVerificationPath = saveReport(detected, changedFiles, "VERIFICATION_FAILED");
+            String stopReason =
+                fingerprintTripped ? "同一测试失败指纹（" + fingerprint + "）连续出现 " + sameFailureStreak + " 次，已触发熔断避免死循环"
+                    : "测试失败自动修复已达上限（" + maxRetries + " 次）仍未通过";
+            String summary = buildFailureSummary(command, exitCode, stopReason, excerpt, lastVerificationPath);
+            return new Outcome(Status.HALT_FAILED, stopReason, "", checkLine, summary, lastVerificationPath);
+        }
+
+        lastVerificationPath = saveReport(detected, changedFiles, "FIXING_ATTEMPT_" + fixAttempts);
+        StringBuilder guidance = new StringBuilder();
+        guidance.append("【独立验证门禁拦截·测试失败，进入自动修复（第 ").append(fixAttempts).append('/').append(maxRetries)
+            .append(" 次重试）】\n");
+        guidance.append("- 实际执行命令：`").append(command).append("` → exit ").append(exitCode).append('\n');
+        guidance.append("- 失败指纹：`").append(fingerprint).append("`\n");
+        if (digest.hasDetails()) {
+            guidance.append('\n').append(digest.formatted()).append('\n');
+        }
+        if (!excerpt.isBlank()) {
+            guidance.append("\n真实命令输出摘要：\n```text\n").append(excerpt).append("\n```\n");
+        }
+        guidance.append("\n请根据真实错误输出修复代码或测试，修复后再次收尾触发独立验证（严禁篡改或绕过测试）。");
+        return new Outcome(Status.RETRY_FIX, "独立验证失败（exit " + exitCode + "），进入第 " + fixAttempts + " 次自动修复",
+            guidance.toString(), checkLine, "", lastVerificationPath);
+    }
+
+    private String saveReport(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles,
+        String finalStatus) {
+        return WorkflowRecordStore.saveVerification(workspace,
+            new WorkflowRecordStore.VerificationDocument(sessionId, goal, detected.ecosystem(), detected.command(),
+                detected.hasExistingTests(), changedFiles.stream().sorted().toList(), List.copyOf(attempts),
+                finalStatus));
+    }
+
+    private static String buildPassSummary(String command, String excerpt, String verificationPath) {
+        StringBuilder out = new StringBuilder();
+        out.append("### 独立验证结果（已通过）\n");
+        out.append("- 执行命令：`").append(command).append("` → `exit 0`\n");
+        if (!verificationPath.isBlank()) {
+            out.append("- 验证记录：`").append(verificationPath).append("`\n");
+        }
+        if (!excerpt.isBlank()) {
+            out.append("- 真实输出摘要：\n```text\n").append(excerpt).append("\n```");
+        }
+        return out.toString();
+    }
+
+    private static String buildFailureSummary(String command, int exitCode, String stopReason, String excerpt,
+        String verificationPath) {
+        StringBuilder out = new StringBuilder();
+        out.append("### 独立验证失败（未标记完成）\n");
+        out.append("- 阻断原因：").append(stopReason).append('\n');
+        out.append("- 最后执行命令：`").append(command).append("` → `exit ").append(exitCode).append("`\n");
+        if (!verificationPath.isBlank()) {
+            out.append("- 完整验证记录：`").append(verificationPath).append("`\n");
+        }
+        if (!excerpt.isBlank()) {
+            out.append("- 真实错误输出摘要：\n```text\n").append(excerpt).append("\n```");
+        }
+        return out.toString();
+    }
+
+    private static String excerptOutput(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String trimmed = raw.strip();
+        if (trimmed.length() <= MAX_EXCERPT_CHARS) {
+            return trimmed;
+        }
+        return "...（已截取末尾真实输出）...\n" + trimmed.substring(trimmed.length() - MAX_EXCERPT_CHARS);
+    }
+
+    private static String fallbackFingerprint(String command, int exitCode, String excerpt) {
+        String tail = excerpt.length() > 160 ? excerpt.substring(excerpt.length() - 160) : excerpt;
+        return Integer.toHexString((command + ":" + exitCode + ":" + tail).hashCode());
+    }
+
+    /** 跨平台真实命令执行器：Windows 走 cmd.exe /c，macOS/Linux 走 sh -c，严格超时与截断保护。 */
+    static CommandExecution runShellCommand(Path workspace, String command) {
+        List<String> argv = HostOs.isWindows() ? List.of("cmd.exe", "/c", command) : List.of("sh", "-c", command);
+        ProcessBuilder pb = new ProcessBuilder(argv);
+        pb.directory(workspace.toFile());
+        pb.redirectErrorStream(true);
+        Process process = null;
+        try {
+            process = pb.start();
+            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+            Thread drainer = drainBounded(process.getInputStream(), buffer);
+            boolean finished = process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
+            if (!finished) {
+                process.destroyForcibly();
+                drainer.join(500);
+                return new CommandExecution(124,
+                    buffer.toString(StandardCharsets.UTF_8) + "\n[独立验证超时（" + COMMAND_TIMEOUT_SECONDS + "s）]");
+            }
+            drainer.join(2_000);
+            return new CommandExecution(process.exitValue(), buffer.toString(StandardCharsets.UTF_8));
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            if (process != null) {
+                process.destroyForcibly();
+            }
+            return new CommandExecution(130, "独立验证被中断");
+        } catch (IOException e) {
+            LOG.warn("独立验证命令启动失败 ({}): {}", command, e.getMessage());
+            return new CommandExecution(127, "无法启动测试命令 `" + command + "`：" + e.getMessage());
+        }
+    }
+
+    private static Thread drainBounded(InputStream input, ByteArrayOutputStream buffer) {
+        Thread thread = Thread.ofVirtual().name("pilot-verify-drain").start(() -> {
+            byte[] chunk = new byte[4096];
+            try (InputStream stream = input) {
+                int read;
+                while ((read = stream.read(chunk)) != -1) {
+                    int remaining = MAX_CAPTURE_BYTES - buffer.size();
+                    if (remaining > 0) {
+                        buffer.write(chunk, 0, Math.min(read, remaining));
+                    }
+                }
+            } catch (IOException e) {
+                LOG.debug("读取验证命令输出结束: {}", e.getMessage());
+            }
+        });
+        return thread;
+    }
+}

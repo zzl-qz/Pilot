@@ -46,6 +46,7 @@ import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.RunSubmissionService;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.WorkspaceBusyException;
+import com.pilot.server.session.library.MessageLibrary;
 import com.pilot.server.session.lookup.SessionLookup;
 import com.pilot.server.skill.SkillService;
 import com.pilot.server.workspace.RunSnapshotService;
@@ -70,6 +71,12 @@ public class SessionController {
     private final ConversationRepository conversations;
     private GitWorktrees worktrees;
     private RunSnapshotService snapshots;
+    private MessageLibrary messageLibrary;
+
+    @Autowired(required = false)
+    void setMessageLibrary(MessageLibrary messageLibrary) {
+        this.messageLibrary = messageLibrary;
+    }
 
     @Autowired(required = false)
     void setWorktrees(GitWorktrees worktrees) {
@@ -215,18 +222,37 @@ public class SessionController {
      *
      * @param projectId 只看某个项目；传 {@code none} 表示未分组的历史会话；不传表示全部
      */
+    public List<SessionResponse> list(String projectId) {
+        return list(projectId, null);
+    }
+
     @GetMapping
-    public List<SessionResponse> list(@RequestParam(name = "projectId", required = false) String projectId) {
-        List<Session> source;
-        if (projectId == null) {
-            source = sessions.list();
-        } else if ("none".equals(projectId)) {
-            source = sessions.listByProject(null);
-        } else {
-            source = sessions.listByProject(projectId);
+    public List<SessionResponse> list(@RequestParam(name = "projectId", required = false) String projectId,
+        @RequestParam(name = "q", required = false) String query) {
+        if (query != null && !query.isBlank()) {
+            List<Session> matched = messageLibrary != null ? messageLibrary.searchSessions(query, projectId, 100)
+                : filterSessionsByMeta(loadSessionsByProject(projectId), query);
+            return matched.stream().filter(session -> !session.isSide()).map(session -> SessionResponse.of(session, 0))
+                .toList();
         }
-        return source.stream().filter(session -> !session.isSide()).map(session -> SessionResponse.of(session, 0))
-            .toList();
+        return loadSessionsByProject(projectId).stream().filter(session -> !session.isSide())
+            .map(session -> SessionResponse.of(session, 0)).toList();
+    }
+
+    private List<Session> loadSessionsByProject(String projectId) {
+        if (projectId == null) {
+            return sessions.list();
+        }
+        if ("none".equals(projectId)) {
+            return sessions.listByProject(null);
+        }
+        return sessions.listByProject(projectId);
+    }
+
+    private static List<Session> filterSessionsByMeta(List<Session> source, String query) {
+        String lower = query.strip().toLowerCase(Locale.ROOT);
+        return source.stream().filter(s -> (s.title() != null && s.title().toLowerCase(Locale.ROOT).contains(lower))
+            || (s.workspace() != null && s.workspace().toLowerCase(Locale.ROOT).contains(lower))).toList();
     }
 
     /**

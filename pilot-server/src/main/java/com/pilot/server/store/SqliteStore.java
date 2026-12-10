@@ -65,7 +65,7 @@ public final class SqliteStore implements AutoCloseable {
 
     public static final String ACTIVE_CHECKPOINT_STATUSES = "'RUNNING', 'INTERRUPTED', 'PAUSED'";
     /** 当前 SQLite schema 版本，通过 {@code PRAGMA user_version} 持久化驱动有序迁移。 */
-    public static final int SCHEMA_VERSION = 2;
+    public static final int SCHEMA_VERSION = 3;
     private static final int WRITE_RETRY_ATTEMPTS = 4;
     private static final long[] WRITE_RETRY_DELAYS_MS = {25L, 60L, 120L};
     private static final int QUARANTINE_MOVE_ATTEMPTS = 3;
@@ -178,6 +178,7 @@ public final class SqliteStore implements AutoCloseable {
                 step TEXT NOT NULL,
                 status TEXT NOT NULL,
                 note TEXT NOT NULL DEFAULT '',
+                verification TEXT NOT NULL DEFAULT '',
                 PRIMARY KEY (session_id, ord)
             )""", "CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id, status)",
         "CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id, created_at)",
@@ -690,7 +691,9 @@ public final class SqliteStore implements AutoCloseable {
         new SchemaMigration(2, "events-assistant-block-partial-index",
             statement -> statement.execute("CREATE INDEX IF NOT EXISTS idx_events_session_block "
                 + "ON events(session_id, json_extract(payload, '$.blockId')) "
-                + "WHERE type = 'assistant.block' AND json_valid(payload) = 1")));
+                + "WHERE type = 'assistant.block' AND json_valid(payload) = 1")),
+        new SchemaMigration(3, "plan-items-verification",
+            statement -> ensureColumn(statement, "plan_items", "verification", "TEXT NOT NULL DEFAULT ''")));
 
     /** 读取当前数据库的 {@code PRAGMA user_version}。 */
     public int schemaVersion() {

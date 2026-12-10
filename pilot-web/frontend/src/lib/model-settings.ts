@@ -98,21 +98,37 @@ export function recommendModelCapacity(modelName: string | null | undefined): Mo
   return null;
 }
 
+/** 按主模型家族推荐更轻快的浏览器子代理模型（不强行覆盖，仅供一键填入参考）。 */
+export function recommendLightBrowserModel(mainModel: string | null | undefined): string | null {
+  const raw = String(mainModel ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (/claude-(?:opus|sonnet)/.test(raw)) return 'claude-haiku-4-5';
+  if (/gemini-2\.5-pro|gemini-3(?:\.\d+)?-pro/.test(raw)) return 'gemini-2.5-flash';
+  if (/gpt-5(?:\.\d+)?(?:-pro)?$/.test(raw)) return 'gpt-5-mini';
+  if (/\bgpt-4\.1\b(?!-mini|-nano)/.test(raw)) return 'gpt-4.1-mini';
+  if (/\bgpt-4o\b(?!-mini)/.test(raw)) return 'gpt-4o-mini';
+  if (/deepseek-reasoner|deepseek-r1/.test(raw)) return 'deepseek-chat';
+  return null;
+}
+
 /**
  * 拼装 PUT /api/settings/model 的请求体。
  *
  * <p>勾选「清除已保存密钥」时必须把 apiKey 置空：否则后端会先看到显式 key
  * 再看到 clear 标记，语义容易含糊。clearApiKey 单独为 true 才是唯一信号。
  */
-export function buildModelUpdate({ model, endpoint, apiKey, clearKey, contextTokens, maxOutputTokens, childModel }: { model?: string; endpoint?: string; apiKey?: string; clearKey?: boolean; contextTokens?: string | number | null; maxOutputTokens?: string | number | null; childModel?: string } = {}) {
+export function buildModelUpdate({ model, endpoint, apiKey, clearKey, contextTokens, maxOutputTokens, childModel, browserModel, planningModel, executionModel }: { model?: string; endpoint?: string; apiKey?: string; clearKey?: boolean; contextTokens?: string | number | null; maxOutputTokens?: string | number | null; childModel?: string; browserModel?: string; planningModel?: string; executionModel?: string } = {}) {
   const clearApiKey = Boolean(clearKey);
-  const body: { model: string; endpoint: string; apiKey: string; clearApiKey: boolean; contextTokens?: number; maxOutputTokens?: number; childModel?: string } = {
+  const body: { model: string; endpoint: string; apiKey: string; clearApiKey: boolean; contextTokens?: number; maxOutputTokens?: number; childModel?: string; browserModel?: string; planningModel?: string; executionModel?: string } = {
     model: String(model ?? '').trim(),
     endpoint: String(endpoint ?? '').trim(),
     apiKey: clearApiKey ? '' : String(apiKey ?? '').trim(),
     clearApiKey
   };
   if (childModel !== undefined) body.childModel = String(childModel).trim();
+  if (browserModel !== undefined) body.browserModel = String(browserModel).trim();
+  if (planningModel !== undefined) body.planningModel = String(planningModel).trim();
+  if (executionModel !== undefined) body.executionModel = String(executionModel).trim();
   if (contextTokens !== undefined) body.contextTokens = blankWindow(contextTokens);
   if (maxOutputTokens !== undefined) body.maxOutputTokens = blankWindow(maxOutputTokens);
   return body;

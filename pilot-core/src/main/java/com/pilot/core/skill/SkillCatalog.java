@@ -120,13 +120,14 @@ public final class SkillCatalog {
             }
         }
         if (includeBuiltins) {
-            loadBuiltins(byName, commands, maxSkills);
+            // 内置技能独立配额：项目/用户技能数量较多时不会悄悄挤掉开箱内置技能
+            loadBuiltins(byName, commands);
         }
         return new SkillCatalog(ordered(byName), List.copyOf(problems));
     }
 
     /** 从 classpath {@code skills/index.txt} 加载内置技能包；同名项目/用户技能静默覆盖，快捷命令冲突时让位给外部技能。 */
-    private static void loadBuiltins(Map<String, Skill> byName, Set<String> commands, int maxSkills) {
+    private static void loadBuiltins(Map<String, Skill> byName, Set<String> commands) {
         ClassLoader loader = SkillCatalog.class.getClassLoader();
         String indexText = readClasspathText(loader, "skills/index.txt");
         if (indexText == null || indexText.isBlank()) {
@@ -137,10 +138,11 @@ public final class SkillCatalog {
             if (slug.isEmpty() || slug.startsWith("#") || !VALID_NAME.matcher(slug).matches()) {
                 continue;
             }
-            if (byName.containsKey(slug) || byName.size() >= maxSkills) {
+            if (byName.containsKey(slug)) {
                 continue;
             }
-            String content = readClasspathText(loader, "skills/" + slug + "/SKILL.md");
+            String resource = "skills/" + slug + "/SKILL.md";
+            String content = readClasspathText(loader, resource);
             if (content == null || content.isBlank()) {
                 continue;
             }
@@ -163,12 +165,22 @@ public final class SkillCatalog {
                 command = null;
             }
             Path virtualDir = Path.of("builtin", slug);
-            byName.put(slug,
-                new Skill(
-                    new SkillManifest(slug, parsed.description(), command, parsed.argumentHint(), parsed.allowedTools(),
-                        parsed.requires(), parsed.requiresOptional(), virtualDir, SkillSource.BUILTIN),
-                    parsed.body(), List.of()));
+            SkillManifest manifest = new SkillManifest(slug, parsed.description(), command, parsed.argumentHint(),
+                parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), virtualDir, SkillSource.BUILTIN);
+            byName.put(slug, Skill.lazy(manifest, () -> {
+                String reloaded = readClasspathText(loader, resource);
+                return reloaded == null ? "" : SkillFrontmatter.parse(reloaded).body();
+            }, () -> listBuiltinFiles(loader, slug)));
         }
+    }
+
+    private static List<String> listBuiltinFiles(ClassLoader loader, String slug) {
+        String text = readClasspathText(loader, "skills/" + slug + "/files.txt");
+        if (text == null || text.isBlank()) {
+            return List.of();
+        }
+        return text.lines().map(String::strip).filter(line -> !line.isEmpty() && !line.startsWith("#")).sorted()
+            .toList();
     }
 
     private static String readClasspathText(ClassLoader loader, String resource) {
@@ -251,12 +263,18 @@ public final class SkillCatalog {
             problems.add(new SkillProblem(dirName, dir.toString(), "缺少必需契约，未加载：" + required.describe()));
             return;
         }
-        List<String> files = listFiles(dir);
-        byName.put(dirName,
-            new Skill(
-                new SkillManifest(dirName, parsed.description(), parsed.command(), parsed.argumentHint(),
-                    parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), dir, source),
-                parsed.body(), files));
+        // 渐进式加载：扫描阶段只校验元数据与上限，不在目录索引阶段提前遍历 scripts/references 子树，也不把正文常驻内存。
+        SkillManifest manifest = new SkillManifest(dirName, parsed.description(), parsed.command(),
+            parsed.argumentHint(), parsed.allowedTools(), parsed.requires(), parsed.requiresOptional(), dir, source);
+        byName.put(dirName, Skill.lazy(manifest, () -> loadBodyLazy(skillMd), () -> listFiles(dir)));
+    }
+
+    private static String loadBodyLazy(Path skillMd) {
+        try {
+            return SkillFrontmatter.parse(Files.readString(skillMd, StandardCharsets.UTF_8)).body();
+        } catch (IOException | IllegalArgumentException e) {
+            return "";
+        }
     }
 
     /**
@@ -367,5 +385,29 @@ public final class SkillCatalog {
                 + MAX_FILE_LINES + " 行上限，已截断）";
         }
         return text;
+    }
+
+    /**
+     * 安全解析技能目录下的 {@code scripts/} 脚本绝对路径（拒绝路径穿越与符号链接逃逸），
+     * 供模型确认并经既有命令权限门禁执行。
+     */
+    public Path resolveScriptPath(Skill skill, String scriptFile) {
+        Checks.isTrue(skill.manifest().source() != SkillSource.BUILTIN,
+            () -> new IllegalArgumentException("内置技能没有本地 scripts 目录：" + skill.manifest().name()));
+        String cleaned = scriptFile == null ? "" : scriptFile.strip().replace('\\', '/');
+        Checks.isTrue(cleaned.startsWith("scripts/") && !cleaned.contains("../") && !cleaned.endsWith("/"),
+            () -> new IllegalArgumentException("仅允许引用技能目录 scripts/ 下的脚本文件：" + scriptFile));
+        Path root = skill.manifest().directory();
+        Path target = root.resolve(cleaned).normalize();
+        Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("脚本路径越出技能目录：" + scriptFile));
+        try {
+            Path realRoot = root.toRealPath();
+            Path realTarget = target.toRealPath();
+            Checks.isTrue(realTarget.startsWith(realRoot) && Files.isRegularFile(realTarget),
+                () -> new IllegalArgumentException("脚本不存在或符号链接越出技能目录：" + scriptFile));
+            return realTarget;
+        } catch (IOException e) {
+            throw new IllegalArgumentException("脚本不存在或无法访问：" + scriptFile);
+        }
     }
 }

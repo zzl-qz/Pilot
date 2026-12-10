@@ -16,10 +16,12 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.settingsData = data;
   if (data?.permissionMode) draft.permissionMode = normalizePermission(data.permissionMode);
   if (typeof data?.completionChecks === 'boolean') draft.completionChecks = data.completionChecks;
+  if (typeof data?.sandboxEnabled === 'boolean') draft.sandboxEnabled = data.sandboxEnabled;
+  if (typeof data?.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'saveSandboxEnabled' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
   const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
   const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
   return {
@@ -78,6 +80,31 @@ export function createModelSettingsActions({ set, get }: StoreContext, tracker?:
         return true;
       } catch (error) {
         get().showNotice('保存严格收尾门禁失败：' + humanizeError(error).message);
+        return false;
+      }
+    },
+    async saveSandboxEnabled(enabled) {
+      const next = Boolean(enabled);
+      nextSettingsSeq();
+      try {
+        const data = await api.saveSandboxEnabled(next);
+        if (typeof data?.sandboxEnabled !== 'boolean') {
+          throw new Error('无法确认命令沙箱开关状态，请刷新设置核对');
+        }
+        const saved = data.sandboxEnabled;
+        nextSettingsSeq();
+        set((draft) => {
+          draft.sandboxEnabled = saved;
+          if (typeof data.sandboxStatus === 'string') draft.sandboxStatus = data.sandboxStatus;
+          if (draft.settingsData) {
+            draft.settingsData.sandboxEnabled = saved;
+            if (typeof data.sandboxStatus === 'string') draft.settingsData.sandboxStatus = data.sandboxStatus;
+          }
+        });
+        get().showNotice(saved ? '命令沙箱已开启，后续命令将在受限沙箱中执行' : '命令沙箱已关闭，后续命令直接在本机执行');
+        return true;
+      } catch (error) {
+        get().showNotice('保存命令沙箱开关失败：' + humanizeError(error).message);
         return false;
       }
     },

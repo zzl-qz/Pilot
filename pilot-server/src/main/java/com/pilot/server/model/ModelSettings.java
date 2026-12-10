@@ -37,24 +37,74 @@ public class ModelSettings {
     private static final String KEY_CONTEXT = "model.context-tokens";
     private static final String KEY_OUTPUT = "model.max-output-tokens";
     private static final String KEY_CHILD = "model.child-name";
+    private static final String KEY_BROWSER = "model.browser-name";
+    private static final String KEY_PLANNING = "model.planning-name";
+    private static final String KEY_EXECUTION = "model.execution-name";
 
     public record Snapshot(String endpoint, String model, String apiKey, Long contextTokens, Integer maxOutputTokens,
-        String childModel) {
+        String childModel, String browserModel, String planningModel, String executionModel) {
+        public Snapshot {
+            childModel = childModel == null ? "" : childModel.strip();
+            browserModel = browserModel == null ? "" : browserModel.strip();
+            planningModel = planningModel == null ? "" : planningModel.strip();
+            executionModel = executionModel == null ? "" : executionModel.strip();
+        }
+
+        public Snapshot(String endpoint, String model, String apiKey, Long contextTokens, Integer maxOutputTokens,
+            String childModel, String browserModel) {
+            this(endpoint, model, apiKey, contextTokens, maxOutputTokens, childModel, browserModel, "", "");
+        }
+
+        public Snapshot(String endpoint, String model, String apiKey, Long contextTokens, Integer maxOutputTokens,
+            String childModel) {
+            this(endpoint, model, apiKey, contextTokens, maxOutputTokens, childModel, "", "", "");
+        }
+
         public Snapshot(String endpoint, String model, String apiKey, Long contextTokens, Integer maxOutputTokens) {
-            this(endpoint, model, apiKey, contextTokens, maxOutputTokens, "");
+            this(endpoint, model, apiKey, contextTokens, maxOutputTokens, "", "", "", "");
         }
 
         public Snapshot(String endpoint, String model, String apiKey) {
-            this(endpoint, model, apiKey, null, null, "");
+            this(endpoint, model, apiKey, null, null, "", "", "", "");
         }
 
         public Snapshot withModel(String name) {
-            return new Snapshot(endpoint, name, apiKey, contextTokens, maxOutputTokens, childModel);
+            return new Snapshot(endpoint, name, apiKey, contextTokens, maxOutputTokens, childModel, browserModel,
+                planningModel, executionModel);
         }
 
         /** 切换子代理模型名时不盲目继承主模型显式覆盖的窗口/输出上限，避免异构小模型触发输出超限 400。 */
         public Snapshot withChildModel(String name) {
-            return new Snapshot(endpoint, name, apiKey, null, null, childModel);
+            return new Snapshot(endpoint, name, apiKey, null, null, childModel, browserModel, planningModel,
+                executionModel);
+        }
+
+        /** 规划阶段生效模型：优先使用专用强推理 planningModel，未配置时沿用主模型。 */
+        public String effectivePlanningModel() {
+            return planningModel != null && !planningModel.isBlank() ? planningModel.strip() : Copies.trimmed(model);
+        }
+
+        /** 执行阶段生效模型：优先使用轻量 executionModel，未配置时沿用主模型。 */
+        public String effectiveExecutionModel() {
+            return executionModel != null && !executionModel.isBlank() ? executionModel.strip() : Copies.trimmed(model);
+        }
+
+        /** 是否已启用规划/执行双模型分离调度。 */
+        public boolean hasDualModelRouting() {
+            String plan = effectivePlanningModel();
+            String exec = effectiveExecutionModel();
+            return !plan.isBlank() && !exec.isBlank() && !plan.equals(exec);
+        }
+
+        /** 浏览器子代理模型解析顺序：专用轻快模型 {@code browserModel} → 通用 {@code childModel} → 主模型（空串）。 */
+        public String effectiveBrowserModel() {
+            if (browserModel != null && !browserModel.isBlank()) {
+                return browserModel.strip();
+            }
+            if (childModel != null && !childModel.isBlank()) {
+                return childModel.strip();
+            }
+            return "";
         }
 
         public ModelCapacity capacity() {
@@ -93,7 +143,7 @@ public class ModelSettings {
         public String toString() {
             return "Snapshot[endpoint=" + endpoint + ", model=" + model + ", apiKey="
                 + (hasApiKey() ? maskedApiKey() : "") + ", contextTokens=" + contextTokens + ", maxOutputTokens="
-                + maxOutputTokens + ", childModel=" + childModel + "]";
+                + maxOutputTokens + ", childModel=" + childModel + ", browserModel=" + browserModel + "]";
         }
     }
 
@@ -129,7 +179,7 @@ public class ModelSettings {
             ? EndpointSecurity.sameOrigin(before.endpoint(), targetEndpoint) ? before.apiKey() : "" : apiKey.strip();
         requireHttpEndpoint(targetEndpoint);
         return new Snapshot(targetEndpoint, before.model(), targetKey, before.contextTokens(), before.maxOutputTokens(),
-            before.childModel());
+            before.childModel(), before.browserModel(), before.planningModel(), before.executionModel());
     }
 
     /** 界面上可选的模型名（不含用户自己填的），供下拉列表使用。 */
@@ -161,7 +211,7 @@ public class ModelSettings {
         requireHttpEndpoint(nextEndpoint);
 
         Snapshot next = new Snapshot(nextEndpoint, nextModel, nextKey, before.contextTokens(), before.maxOutputTokens(),
-            before.childModel());
+            before.childModel(), before.browserModel(), before.planningModel(), before.executionModel());
         save(next);
         current = next;
         if (!next.equals(before)) {
@@ -184,8 +234,8 @@ public class ModelSettings {
         Long context = contextTokens == null ? before.contextTokens() : contextTokens <= 0 ? null : contextTokens;
         Integer output =
             maxOutputTokens == null ? before.maxOutputTokens() : maxOutputTokens <= 0 ? null : maxOutputTokens;
-        Snapshot next =
-            new Snapshot(before.endpoint(), before.model(), before.apiKey(), context, output, before.childModel());
+        Snapshot next = new Snapshot(before.endpoint(), before.model(), before.apiKey(), context, output,
+            before.childModel(), before.browserModel(), before.planningModel(), before.executionModel());
         save(next);
         current = next;
         ModelCapacity.activate(next.capacity());
@@ -197,7 +247,32 @@ public class ModelSettings {
         Snapshot before = current;
         String nextChild = childModel == null ? before.childModel() : childModel.strip();
         Snapshot next = new Snapshot(before.endpoint(), before.model(), before.apiKey(), before.contextTokens(),
-            before.maxOutputTokens(), nextChild == null ? "" : nextChild);
+            before.maxOutputTokens(), nextChild == null ? "" : nextChild, before.browserModel(), before.planningModel(),
+            before.executionModel());
+        save(next);
+        current = next;
+        return next;
+    }
+
+    /** 空白表示清除浏览器子代理专用轻快模型（回退到 childModel 或主模型）。null 保持原值。 */
+    public synchronized Snapshot updateBrowserModel(String browserModel) {
+        Snapshot before = current;
+        String nextBrowser = browserModel == null ? before.browserModel() : browserModel.strip();
+        Snapshot next = new Snapshot(before.endpoint(), before.model(), before.apiKey(), before.contextTokens(),
+            before.maxOutputTokens(), before.childModel(), nextBrowser == null ? "" : nextBrowser,
+            before.planningModel(), before.executionModel());
+        save(next);
+        current = next;
+        return next;
+    }
+
+    /** 空白表示清除规划/执行分离模型（回退到主模型）。null 保持原值。 */
+    public synchronized Snapshot updatePhaseModels(String planningModel, String executionModel) {
+        Snapshot before = current;
+        String nextPlanning = planningModel == null ? before.planningModel() : planningModel.strip();
+        String nextExecution = executionModel == null ? before.executionModel() : executionModel.strip();
+        Snapshot next = new Snapshot(before.endpoint(), before.model(), before.apiKey(), before.contextTokens(),
+            before.maxOutputTokens(), before.childModel(), before.browserModel(), nextPlanning, nextExecution);
         save(next);
         current = next;
         return next;
@@ -214,9 +289,13 @@ public class ModelSettings {
         Integer output =
             target.maxOutputTokens() != null && target.maxOutputTokens() > 0 ? target.maxOutputTokens() : null;
         String child = Copies.trimmed(target.childModel());
+        String browser = Copies.trimmed(target.browserModel());
+        String planning = Copies.trimmed(target.planningModel());
+        String execution = Copies.trimmed(target.executionModel());
 
         Snapshot before = current;
-        Snapshot next = new Snapshot(nextEndpoint, nextModel, nextKey, context, output, child);
+        Snapshot next =
+            new Snapshot(nextEndpoint, nextModel, nextKey, context, output, child, browser, planning, execution);
         save(next);
         current = next;
         ModelCapacity.activate(next.capacity());
@@ -242,6 +321,9 @@ public class ModelSettings {
         values.put(KEY_CONTEXT, next.contextTokens() == null ? "" : Long.toString(next.contextTokens()));
         values.put(KEY_OUTPUT, next.maxOutputTokens() == null ? "" : Integer.toString(next.maxOutputTokens()));
         values.put(KEY_CHILD, next.childModel() == null ? "" : next.childModel());
+        values.put(KEY_BROWSER, next.browserModel() == null ? "" : next.browserModel());
+        values.put(KEY_PLANNING, next.planningModel() == null ? "" : next.planningModel());
+        values.put(KEY_EXECUTION, next.executionModel() == null ? "" : next.executionModel());
         store.saveAll(values);
     }
 
@@ -250,8 +332,11 @@ public class ModelSettings {
         String model = store.find(KEY_MODEL).orElse(defaults.model());
         String apiKey = store.find(KEY_API_KEY).orElse(defaults.apiKey());
         String child = store.find(KEY_CHILD).orElse("").strip();
+        String browser = store.find(KEY_BROWSER).orElse("").strip();
+        String planning = store.find(KEY_PLANNING).orElse("").strip();
+        String execution = store.find(KEY_EXECUTION).orElse("").strip();
         Snapshot restored = new Snapshot(endpoint, model, apiKey == null ? "" : apiKey, number(store.find(KEY_CONTEXT)),
-            integer(store.find(KEY_OUTPUT)), child);
+            integer(store.find(KEY_OUTPUT)), child, browser, planning, execution);
         ModelCapacity.activate(restored.capacity());
         log.info("模型配置：model={} endpoint={} apiKey={}", restored.model(), restored.endpoint(),
             restored.hasApiKey() ? "已配置" : "未配置（可在界面设置）");

@@ -341,7 +341,7 @@ public final class OpenAiCompatibleModelClient implements ModelClient {
     private static boolean markMessage(Map<String, Object> payload, Map<String, Object> marker, boolean stableSystem) {
         Object content = payload.get("content");
         if (content instanceof String text && !text.isBlank()) {
-            int boundary = stableSystem ? text.indexOf("\n\n[Runtime task context]") : -1;
+            int boundary = stableSystem ? ContextComposition.dynamicBoundaryIndex(text) : -1;
             if (boundary > 0) {
                 payload.put("content",
                     List.of(Map.of("type", "text", "text", text.substring(0, boundary), "cache_control", marker),

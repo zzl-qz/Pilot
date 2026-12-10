@@ -30,6 +30,8 @@ final class RunHandle {
     volatile boolean paused;
     volatile boolean sawRetryOrWakeup;
     volatile boolean transientModelError;
+    /** 上一轮为规划模式且本轮携带已有计划切入执行模式：直接进入 IMPLEMENTING，保留原目标与计划清单。 */
+    volatile boolean planApprovedFromPriorTurn;
     /** 非用户取消的中断原因（如服务重启）；为空表示普通取消/暂停。 */
     volatile String interruptedReason;
     volatile Future<?> future;

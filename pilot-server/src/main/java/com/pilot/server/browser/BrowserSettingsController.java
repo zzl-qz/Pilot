@@ -2,6 +2,7 @@ package com.pilot.server.browser;
 
 import java.util.List;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -14,8 +15,6 @@ import org.springframework.web.server.ResponseStatusException;
 import com.pilot.core.tool.Availability;
 import com.pilot.kit.util.Checks;
 
-import lombok.RequiredArgsConstructor;
-
 /**
  * 浏览器运行时设置、本机 Chrome CDP 探测/扫描与一键拉起接口。
  *
@@ -23,10 +22,20 @@ import lombok.RequiredArgsConstructor;
  */
 @RestController
 @RequestMapping("/api/settings/browser")
-@RequiredArgsConstructor
 public class BrowserSettingsController {
     private final BrowserSettings settings;
     private final BrowserRuntime runtime;
+    private BrowserDomainTrustStore domainTrust;
+
+    public BrowserSettingsController(BrowserSettings settings, BrowserRuntime runtime) {
+        this.settings = settings;
+        this.runtime = runtime;
+    }
+
+    @Autowired(required = false)
+    public void setDomainTrust(BrowserDomainTrustStore domainTrust) {
+        this.domainTrust = domainTrust;
+    }
 
     /** 查询当前生效的浏览器接管配置与运行时可用状态。 */
     @GetMapping
@@ -43,6 +52,9 @@ public class BrowserSettingsController {
                 request.engineMode());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        }
+        if (domainTrust != null && request.trustedDomains() != null) {
+            domainTrust.updateTrustedDomains(request.trustedDomains());
         }
         runtime.updateSettings(settings.cdpEndpoint(), settings.persistentProfile(), settings.cdpAllowHosts(),
             settings.engineMode());
@@ -99,20 +111,25 @@ public class BrowserSettingsController {
         String reason = availability == null ? "" : availability.reason();
         String allowHosts = settings.cdpAllowHosts();
         EgoBrowserBackend.EgoProbeResult ego = runtime.cachedEgoProbe();
+        List<String> trusted = domainTrust == null ? List.of() : domainTrust.trustedDomains();
         return new BrowserSettingsResponse(activeEndpoint, activeMode, available, reason, runtime.headless(),
             settings.persistentProfile(), allowHosts == null ? "" : allowHosts, runtime.isDesktopAvailable(),
-            runtime.isLazyDeferred(), ego.ok(), ego.version(), ego.executable());
+            runtime.isLazyDeferred(), ego.ok(), ego.version(), ego.executable(), trusted);
     }
 
     /** 浏览器运行时设置与状态快照。 */
     public record BrowserSettingsResponse(String cdpEndpoint, String activeMode, boolean available, String reason,
         boolean headless, boolean persistentProfile, String cdpAllowHosts, boolean desktopAvailable,
-        boolean lazyDeferred, boolean egoAvailable, String egoVersion, String egoPath) {
+        boolean lazyDeferred, boolean egoAvailable, String egoVersion, String egoPath, List<String> trustedDomains) {
     }
 
     /** 更新浏览器运行时设置请求体；为 null 的字段保持原值不变。 */
     public record UpdateBrowserSettingsRequest(String cdpEndpoint, Boolean persistentProfile, String cdpAllowHosts,
-        String engineMode) {
+        String engineMode, String trustedDomains) {
+        public UpdateBrowserSettingsRequest(String cdpEndpoint, Boolean persistentProfile, String cdpAllowHosts,
+            String engineMode) {
+            this(cdpEndpoint, persistentProfile, cdpAllowHosts, engineMode, null);
+        }
     }
 
     /** 本机 Ego Lite 只读探测响应体。 */

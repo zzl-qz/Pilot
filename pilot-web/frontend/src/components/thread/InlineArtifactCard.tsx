@@ -32,6 +32,7 @@ export interface TurnArtifactItem {
   statusTone: StatusPillTone;
   source: 'publish' | 'changed' | 'tool';
   running?: boolean;
+  isInline?: boolean;
 }
 
 export function normalizeArtifactPath(raw: unknown): string {
@@ -228,11 +229,25 @@ export function parsePublishArtifactTool(
     ?? ''
   ).trim();
 
-  const path = parsedPath || normalizeArtifactPath(filename);
+  const kind = String(
+    bodyJson?.kind
+    ?? matchedProduct?.kind
+    ?? extractJsonStringField(body, 'kind')
+    ?? argsJson?.kind
+    ?? ''
+  ).trim().toLowerCase();
+  const isInline = !parsedPath && Boolean(productId || filename || rawTitle);
+  const path = parsedPath || (isInline ? '' : normalizeArtifactPath(filename));
   const title = rawTitle || basenameOf(path) || filename || '交付成果';
   if (!path && !productId && !rawTitle) return null;
 
   const badge = resolveStatusBadge(tool.status, verificationStatus);
+  const inlineKindLabels: Record<string, string> = {
+    implementation_plan: '实施计划',
+    walkthrough: '走查文档',
+    task_list: '任务清单'
+  };
+  const kindLabel = inlineKindLabels[kind] ?? resolveArtifactKindLabel(path, filename, mediaType);
   return {
     key: path ? `path:${path.toLowerCase()}` : productId ? `product:${productId}` : `call:${tool.callId || title}`,
     productId: productId || matchedProduct?.id,
@@ -241,11 +256,12 @@ export function parsePublishArtifactTool(
     filename: filename || basenameOf(path) || title,
     mediaType: mediaType || undefined,
     bytes,
-    kindLabel: resolveArtifactKindLabel(path, filename, mediaType),
+    kindLabel,
     statusLabel: badge.label,
     statusTone: badge.tone,
     source: 'publish',
-    running: badge.running
+    running: badge.running,
+    isInline
   };
 }
 
@@ -555,7 +571,7 @@ export function InlineArtifactCard({ item }: { item: TurnArtifactItem }) {
 
   const openInPreview = () => {
     const state = useStore.getState();
-    if (item.path) {
+    if (item.path && !item.isInline) {
       void state.openPreview(item.path);
       return;
     }

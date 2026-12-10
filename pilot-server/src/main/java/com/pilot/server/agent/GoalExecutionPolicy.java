@@ -86,6 +86,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     private final BooleanSupplier cancelled;
     private final InvestigationTracker investigation = new InvestigationTracker();
     private boolean readOnlySession;
+    private BooleanSupplier allowEditNudge = () -> true;
     private boolean explicitGoal;
     private String explicitGoalText = "";
     private final int requestBudget;
@@ -183,6 +184,12 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     /** 标记本轮为只读/审查会话：纯调研隔离，绝不催促修改代码。 */
     GoalExecutionPolicy withReadOnlySession(boolean readOnly) {
         this.readOnlySession = readOnly;
+        return this;
+    }
+
+    /** 仅在明确获准进入编码实施阶段时允许防停滞催改代码，杜绝非编码任务被反催写文件。 */
+    GoalExecutionPolicy withAllowEditNudge(BooleanSupplier allow) {
+        this.allowEditNudge = allow == null ? () -> true : allow;
         return this;
     }
 
@@ -294,6 +301,9 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private String investigationGuidance(TaskControlService.Execution state) {
+        if (!allowEditNudge.getAsBoolean()) {
+            return null;
+        }
         InvestigationTracker.Nudge nudge = investigation.nextNudge(researchOnlyGoal());
         if (nudge == null) {
             return null;

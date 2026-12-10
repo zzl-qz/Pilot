@@ -1,7 +1,9 @@
 package com.pilot.core.tool.file;
 
+import java.util.Map;
 import java.util.Objects;
 
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.WritesFiles;
@@ -24,5 +26,23 @@ abstract class FileWriteTool<T> extends BoundTool<T> implements WritesFiles {
     @Override
     public String execute(T args) {
         return executeResult(args).text();
+    }
+
+    /** 修改、创建、删除或移动敏感凭据/私钥文件时，即便在 AUTO 模式下也要求用户明确审批确认。 */
+    @Override
+    public boolean confirm(Map<String, Object> args) {
+        if (SensitiveFileGuard.containsSensitivePath(writtenPaths(args))) {
+            return true;
+        }
+        if (args == null) {
+            return false;
+        }
+        for (String key : java.util.List.of("path", "from", "to", "source", "target")) {
+            Object raw = args.get(key);
+            if (raw instanceof String value && SensitiveFileGuard.isSensitivePath(value)) {
+                return true;
+            }
+        }
+        return false;
     }
 }

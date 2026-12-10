@@ -1,5 +1,6 @@
 package com.pilot.server.memory;
 
+import java.util.List;
 import java.util.Map;
 
 import org.springframework.http.ResponseEntity;
@@ -34,6 +35,13 @@ public class MemoryController {
     @GetMapping
     public MemoryService.Overview overview(@RequestParam(name = "workspace", required = false) String workspace) {
         return memories.overview(workspace);
+    }
+
+    @GetMapping("/search")
+    public List<MemoryIndexStore.MemoryHit> search(@RequestParam(name = "q", required = false) String query,
+        @RequestParam(name = "workspace", required = false) String workspace,
+        @RequestParam(name = "limit", defaultValue = "8") int limit) {
+        return memories.search(workspace, query, limit);
     }
 
     @GetMapping("/drafts/count")

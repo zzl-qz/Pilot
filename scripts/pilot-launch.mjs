@@ -5,7 +5,8 @@
  *
  * 用法：
  *   node scripts/pilot-launch.mjs [--jar <path>] [--runtime <dir>] [--cds <path>]
- *                                 [--build-cds] [--no-cds] [--port <n>] [--data-dir <dir>]
+ *                                 [--build-cds] [--no-cds] [--headless] [--host <addr>]
+ *                                 [--port <n>] [--token <secret>] [--data-dir <dir>]
  *                                 [--dry-run] [-- <extra spring args>]
  */
 import { execFileSync, spawn } from 'node:child_process';
@@ -24,7 +25,10 @@ export function parseLaunchArgs(argv) {
     cds: '',
     buildCds: false,
     noCds: false,
+    headless: false,
+    host: '127.0.0.1',
     port: '',
+    token: '',
     dataDir: process.env.PILOT_DATA_DIR || path.join(os.homedir(), '.pilot'),
     dryRun: false,
     extraArgs: [],
@@ -40,7 +44,10 @@ export function parseLaunchArgs(argv) {
     else if (arg === '--cds') opts.cds = path.resolve(argv[++i] || '');
     else if (arg === '--build-cds') opts.buildCds = true;
     else if (arg === '--no-cds') opts.noCds = true;
+    else if (arg === '--headless') opts.headless = true;
+    else if (arg === '--host') opts.host = argv[++i] || opts.host;
     else if (arg === '--port') opts.port = argv[++i] || '';
+    else if (arg === '--token') opts.token = argv[++i] || '';
     else if (arg === '--data-dir') opts.dataDir = path.resolve(argv[++i] || opts.dataDir);
     else if (arg === '--dry-run') opts.dryRun = true;
     else opts.extraArgs.push(arg);
@@ -76,8 +83,15 @@ export function buildLaunchCommand(opts, { javaBin, hasCds = false } = {}) {
   if (!opts.noCds && hasCds && opts.cds) {
     jvmArgs.push(`-XX:SharedArchiveFile=${opts.cds}`);
   }
-  const appArgs = ['--server.address=127.0.0.1'];
+  const host = opts.host || '127.0.0.1';
+  const appArgs = [`--server.address=${host}`];
   if (opts.port) appArgs.push(`--server.port=${opts.port}`);
+  if (opts.headless) {
+    appArgs.push('--pilot.desktop.launch=false', '--pilot.desktop.provision=false');
+  }
+  if (opts.token) {
+    appArgs.push('--pilot.security.mode=token', `--pilot.security.token=${opts.token}`);
+  }
   appArgs.push(...opts.extraArgs);
   return {
     javaBin,

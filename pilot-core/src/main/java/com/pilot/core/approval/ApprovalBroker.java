@@ -3,6 +3,7 @@ package com.pilot.core.approval;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 
 /**
@@ -40,6 +41,14 @@ public interface ApprovalBroker {
 
     default List<PendingApproval> pending() {
         return List.of();
+    }
+
+    /** 查找指定 callId 的待审批项，供审批入口在放行前读取结构化绑定信息（如目标域名）。 */
+    default Optional<PendingApproval> find(String callId) {
+        if (callId == null || callId.isBlank()) {
+            return Optional.empty();
+        }
+        return pending().stream().filter(item -> callId.equals(item.callId())).findFirst();
     }
 
     /** 为特定会话绑定所属 sessionId 的轻量包装器。 */
@@ -82,6 +91,11 @@ public interface ApprovalBroker {
             @Override
             public List<PendingApproval> pending() {
                 return delegate.pending();
+            }
+
+            @Override
+            public Optional<PendingApproval> find(String callId) {
+                return delegate.find(callId);
             }
         };
     }

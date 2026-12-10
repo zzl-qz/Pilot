@@ -1,0 +1,284 @@
+package com.pilot.core.quality;
+
+import java.util.ArrayList;
+import java.util.Collection;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.function.BooleanSupplier;
+import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.ModelResponse;
+import com.pilot.core.prompt.PromptLibrary;
+import com.pilot.core.util.Texts;
+import com.pilot.kit.wire.Jsons;
+
+import tools.jackson.databind.JsonNode;
+
+/**
+ * 异步对抗性审查 Agent（Devil's Advocate）：
+ * 在复杂调试、架构决策与生产排查场景下，脱离主对话历史异步启动，
+ * 仅接收「任务目标 + 主 Agent 推理结论摘要 + 客观工具结果」，专门排查相关性当因果、
+ * 忽略反证、症状当根因、确认偏误与证据缺口，并以结构化“质疑”回传要求主 Agent 正面回应或修正。
+ */
+public final class AdversarialReasoningReviewer {
+    private static final Logger LOGGER = LoggerFactory.getLogger(AdversarialReasoningReviewer.class);
+    private static final ExecutorService ASYNC_POOL =
+        Executors.newThreadPerTaskExecutor(Thread.ofVirtual().name("pilot-adversarial-review-", 0).factory());
+    private static final String SYSTEM_PROMPT =
+        PromptLibrary.classpathOnly().get("completion/adversarial-reasoning").strip();
+
+    private static final int MAX_GOAL_CHARS = 1_200;
+    private static final int MAX_REASONING_CHARS = 3_500;
+    private static final int MAX_TOOL_ENTRIES = 16;
+    private static final int MAX_SINGLE_TOOL_CHARS = 900;
+    private static final int MAX_TOTAL_TOOL_CHARS = 8_000;
+    private static final int MAX_CHALLENGES = 3;
+
+    private static final Pattern COMPLEX_DIAGNOSTIC_SIGNAL =
+        Pattern.compile("(排查|根因|定位|诊断|线上|生产|事故|故障|崩溃|死锁|内存泄漏|泄漏|性能瓶颈|慢查询|架构|方案设计|技术选型|重构方案|权衡|复盘|"
+            + "debug|root\\s*cause|incident|outage|deadlock|memory\\s*leak|architecture|design\\s*decision|"
+            + "trade[-\\s]?off|postmortem|troubleshoot|diagnos)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern HIGH_STAKES_DECISION_SIGNAL = Pattern.compile(
+        "(架构决策|技术选型|根因分析|故障复盘|生产事故|postmortem|architecture\\s*decision|root\\s*cause)", Pattern.CASE_INSENSITIVE);
+
+    public enum Verdict {
+        PASSED, CHALLENGE_REQUIRED, SKIPPED, FAILED
+    }
+
+    public record Challenge(String fallacy, String claim, String challenge, String requiredAction) {
+    }
+
+    public record ReviewOutcome(Verdict verdict, List<Challenge> challenges, String formattedGuidance,
+        String errorDetail) {
+        public static ReviewOutcome passed() {
+            return new ReviewOutcome(Verdict.PASSED, List.of(), "", "");
+        }
+
+        public static ReviewOutcome skipped(String reason) {
+            return new ReviewOutcome(Verdict.SKIPPED, List.of(), "", reason == null ? "" : reason);
+        }
+
+        public static ReviewOutcome failed(String error) {
+            return new ReviewOutcome(Verdict.FAILED, List.of(), "", error == null ? "" : error);
+        }
+    }
+
+    /** 剥离主对话历史后的纯净客观证据包。 */
+    public record EvidencePacket(String goal, String reasoningSummary, List<String> toolResults,
+        List<String> changedFiles, List<String> checks) {
+    }
+
+    private final ModelClient modelClient;
+    private final BooleanSupplier cancelled;
+
+    public AdversarialReasoningReviewer(ModelClient modelClient, BooleanSupplier cancelled) {
+        this.modelClient = Objects.requireNonNull(modelClient, "modelClient must not be null");
+        this.cancelled = cancelled == null ? () -> false : cancelled;
+    }
+
+    /** 判断本轮任务是否属于复杂调试、架构决策或生产排查场景，避免对简单问答增加额外耗时。 */
+    public static boolean shouldReview(String goal, int toolCalls, String candidateAnswer) {
+        String text = candidateAnswer == null ? "" : candidateAnswer.strip();
+        if (text.length() < 120) {
+            return false;
+        }
+        String normalizedGoal = goal == null ? "" : goal.strip();
+        if (HIGH_STAKES_DECISION_SIGNAL.matcher(normalizedGoal).find() && text.length() >= 180) {
+            return true;
+        }
+        if (COMPLEX_DIAGNOSTIC_SIGNAL.matcher(normalizedGoal).find() && toolCalls >= 2 && text.length() >= 160) {
+            return true;
+        }
+        return toolCalls >= 5 && text.length() >= 240;
+    }
+
+    /**
+     * 从本轮消息中仅提取「任务目标 + 主 Agent 推理/结论摘要 + 客观工具调用与结果」，
+     * 绝不把主对话历史或历史闲聊塞进审查 Agent 的上下文。
+     */
+    public static EvidencePacket buildPacket(String goal, String candidateAnswer, String reasoning,
+        List<Message> runMessages, Collection<String> changedFiles, Collection<String> checks) {
+        String cleanGoal = clip(goal, MAX_GOAL_CHARS);
+        StringBuilder reasoningBuilder = new StringBuilder();
+        if (reasoning != null && !reasoning.isBlank()) {
+            reasoningBuilder.append("### 推理摘要\n").append(clip(reasoning.strip(), 1_400)).append("\n\n");
+        }
+        reasoningBuilder.append("### 待交付结论\n").append(clip(candidateAnswer, 2_100));
+
+        List<String> toolResults = extractObjectiveToolResults(runMessages);
+        List<String> files = changedFiles == null ? List.of() : List.copyOf(changedFiles);
+        List<String> checkList = checks == null ? List.of() : List.copyOf(checks);
+        return new EvidencePacket(cleanGoal, clip(reasoningBuilder.toString().strip(), MAX_REASONING_CHARS),
+            toolResults, files, checkList);
+    }
+
+    /** 在独立虚拟线程上异步执行干净上下文对抗审查，失败或取消时安全降级（fail-open）。 */
+    public CompletableFuture<ReviewOutcome> reviewAsync(EvidencePacket packet) {
+        if (packet == null || cancelled.getAsBoolean()) {
+            return CompletableFuture.completedFuture(ReviewOutcome.skipped("cancelled_or_empty"));
+        }
+        return CompletableFuture.supplyAsync(() -> review(packet), ASYNC_POOL);
+    }
+
+    public ReviewOutcome review(EvidencePacket packet) {
+        if (packet == null || cancelled.getAsBoolean()) {
+            return ReviewOutcome.skipped("cancelled_or_empty");
+        }
+        try {
+            List<Message> cleanMessages = List.of(Message.system(SYSTEM_PROMPT), Message.user(renderPacket(packet)));
+            ModelResponse response = modelClient.chat(cleanMessages, List.of());
+            if (cancelled.getAsBoolean()) {
+                return ReviewOutcome.skipped("cancelled");
+            }
+            return parseResponse(response == null ? "" : response.content());
+        } catch (RuntimeException e) {
+            LOGGER.warn("对抗性审查 Agent 调用失败，已安全放行: {}", e.getMessage());
+            return ReviewOutcome.failed(e.getMessage());
+        }
+    }
+
+    static String renderPacket(EvidencePacket packet) {
+        StringBuilder out = new StringBuilder();
+        out.append("<task_goal>\n").append(packet.goal().isBlank() ? "（无）" : packet.goal())
+            .append("\n</task_goal>\n\n");
+        out.append("<main_agent_reasoning_and_conclusion>\n").append(packet.reasoningSummary())
+            .append("\n</main_agent_reasoning_and_conclusion>\n\n");
+        out.append("<objective_tool_results>\n");
+        if (packet.toolResults().isEmpty()) {
+            out.append("（本轮未产生工具输出）\n");
+        } else {
+            for (String item : packet.toolResults()) {
+                out.append(item).append("\n---\n");
+            }
+        }
+        out.append("</objective_tool_results>\n");
+        if (!packet.changedFiles().isEmpty()) {
+            out.append("\n<changed_files>\n").append(String.join("\n", packet.changedFiles()))
+                .append("\n</changed_files>\n");
+        }
+        if (!packet.checks().isEmpty()) {
+            out.append("\n<verification_checks>\n").append(String.join("\n", packet.checks()))
+                .append("\n</verification_checks>\n");
+        }
+        return out.toString().strip();
+    }
+
+    static ReviewOutcome parseResponse(String rawContent) {
+        if (rawContent == null || rawContent.isBlank()) {
+            return ReviewOutcome.failed("empty_response");
+        }
+        String candidate = extractJsonObject(rawContent);
+        if (candidate == null) {
+            return ReviewOutcome.failed("non_json_response");
+        }
+        try {
+            JsonNode root = Jsons.readTree(candidate);
+            if (root == null || !root.isObject()) {
+                return ReviewOutcome.failed("invalid_json_object");
+            }
+            String verdictText = root.path("verdict").asString("").strip().toUpperCase(Locale.ROOT);
+            List<Challenge> challenges = new ArrayList<>();
+            JsonNode list = root.path("challenges");
+            if (list.isArray()) {
+                for (JsonNode item : list) {
+                    if (challenges.size() >= MAX_CHALLENGES) {
+                        break;
+                    }
+                    String challengeText = item.path("challenge").asString("").strip();
+                    if (challengeText.isEmpty()) {
+                        continue;
+                    }
+                    challenges.add(new Challenge(item.path("fallacy").asString("逻辑漏洞").strip(),
+                        item.path("claim").asString("").strip(), challengeText,
+                        item.path("required_action").asString("请补充客观证据验证或修正原结论").strip()));
+                }
+            }
+            if ("CHALLENGE_REQUIRED".equals(verdictText) && !challenges.isEmpty()) {
+                return new ReviewOutcome(Verdict.CHALLENGE_REQUIRED, List.copyOf(challenges),
+                    formatGuidance(challenges), "");
+            }
+            return ReviewOutcome.passed();
+        } catch (RuntimeException e) {
+            return ReviewOutcome.failed("parse_error: " + e.getMessage());
+        }
+    }
+
+    private static String formatGuidance(List<Challenge> challenges) {
+        StringBuilder out = new StringBuilder();
+        out.append("【对抗性审查质疑】独立审查 Agent 审核了你的推理摘要与客观工具结果，发现以下逻辑或证据漏洞：\n");
+        for (int i = 0; i < challenges.size(); i++) {
+            Challenge item = challenges.get(i);
+            out.append(i + 1).append(". [").append(item.fallacy()).append("] ");
+            if (!item.claim().isEmpty()) {
+                out.append("针对「").append(Texts.oneLine(item.claim(), 120)).append("」：");
+            }
+            out.append(item.challenge()).append("\n   → 必须动作：").append(item.requiredAction()).append('\n');
+        }
+        out.append("\n请你在最终答复前必须逐条处理上述质疑：若质疑成立，立即调用工具补充验证并修正结论或代码；").append("若质疑不成立，请给出基于具体工具证据的直接反驳，禁止忽略质疑直接复述原结论。");
+        return out.toString().strip();
+    }
+
+    private static List<String> extractObjectiveToolResults(List<Message> messages) {
+        if (messages == null || messages.isEmpty()) {
+            return List.of();
+        }
+        Map<String, ToolCall> callsById = new LinkedHashMap<>();
+        for (Message msg : messages) {
+            if ("assistant".equals(msg.role()) && msg.toolCalls() != null) {
+                for (ToolCall call : msg.toolCalls()) {
+                    if (call.callId() != null) {
+                        callsById.put(call.callId(), call);
+                    }
+                }
+            }
+        }
+        List<String> items = new ArrayList<>();
+        int totalChars = 0;
+        for (Message msg : messages) {
+            if (!"tool".equals(msg.role())) {
+                continue;
+            }
+            ToolCall call = callsById.get(msg.toolCallId());
+            String toolHeader =
+                call == null ? "tool" : call.name() + "(" + Texts.oneLine(String.valueOf(call.args()), 160) + ")";
+            String body = clip(msg.content(), MAX_SINGLE_TOOL_CHARS);
+            String entry = toolHeader + "\n" + body;
+            if (totalChars + entry.length() > MAX_TOTAL_TOOL_CHARS || items.size() >= MAX_TOOL_ENTRIES) {
+                break;
+            }
+            items.add(entry);
+            totalChars += entry.length();
+        }
+        return List.copyOf(items);
+    }
+
+    private static String extractJsonObject(String raw) {
+        String trimmed = raw.strip();
+        int start = trimmed.indexOf('{');
+        int end = trimmed.lastIndexOf('}');
+        if (start < 0 || end <= start) {
+            return null;
+        }
+        return trimmed.substring(start, end + 1);
+    }
+
+    private static String clip(String text, int max) {
+        if (text == null) {
+            return "";
+        }
+        String trimmed = text.strip();
+        return trimmed.length() <= max ? trimmed : trimmed.substring(0, max) + "\n…（已截断）";
+    }
+}

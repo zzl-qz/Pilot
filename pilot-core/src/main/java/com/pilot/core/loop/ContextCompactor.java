@@ -501,10 +501,8 @@ public final class ContextCompactor {
             droppedPins = ContextPins.limit(droppedPins, effectivePinCap);
             PinnedAttachments pinned = boundedAttachments(List.copyOf(pinnedAttachments.values()));
             String unarchivedNote = droppedUnarchived ? "（其中包含未归档的工具输出）" : "";
-            messages.add(1,
-                Message.user(
-                    "[更早的 " + dropped + " 条消息已因上下文超限丢弃" + unarchivedNote + "]" + pinned.omittedNote() + droppedPins,
-                    pinned.kept()));
+            messages.add(1, Message.user("[更早的 " + dropped + " 条消息已因上下文超限丢弃" + unarchivedNote + "] "
+                + CONTINUATION_NOTICE + "。" + pinned.omittedNote() + droppedPins, pinned.kept()));
         }
         return dropped;
     }
@@ -527,8 +525,11 @@ public final class ContextCompactor {
         return total;
     }
 
+    /** 压缩后显式告知模型本对话为延续会话，避免把摘要误读为全新对话。 */
+    public static final String CONTINUATION_NOTICE = "此会话是之前对话的继续，上下文已压缩";
+
     private static String header(int covered) {
-        return "[上下文交接摘要（自动生成，已折叠 " + covered + " 条较早消息）]\n";
+        return "[上下文交接摘要] " + CONTINUATION_NOTICE + "（自动生成，已折叠 " + covered + " 条较早消息）\n";
     }
 
     private String summarize(List<Message> history, int foldEnd, String transcript, String focusInstruction) {

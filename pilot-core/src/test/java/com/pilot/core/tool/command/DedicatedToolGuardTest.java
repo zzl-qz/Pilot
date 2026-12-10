@@ -1,0 +1,64 @@
+package com.pilot.core.tool.command;
+
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.nio.file.Path;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.workspace.PathValidator;
+
+class DedicatedToolGuardTest {
+    @TempDir
+    Path workspace;
+
+    @Test
+    void interceptsShellReadEditSearchAndDiscoveryCommandsAcrossPlatforms() {
+        for (String readCmd : new String[] {"cat README.md", "head -n 20 pom.xml", "tail -n 50 app.log",
+            "Get-Content README.md", "type pom.xml", "cd sub && cat a.java"}) {
+            String msg = DedicatedToolGuard.check(readCmd);
+            assertNotNull(msg, "应拦截读文件命令: " + readCmd);
+            assertTrue(msg.contains("read_file"), readCmd + " -> " + msg);
+        }
+        for (String editCmd : new String[] {"sed -i 's/foo/bar/g' a.txt", "sed 's/a/b/' a.txt",
+            "awk '{print $1}' a.txt", "perl -pi -e 's/a/b/' a.txt"}) {
+            String msg = DedicatedToolGuard.check(editCmd);
+            assertNotNull(msg, "应拦截改文件命令: " + editCmd);
+            assertTrue(msg.contains("edit_file") && msg.contains("apply_patch"), editCmd + " -> " + msg);
+        }
+        for (String searchCmd : new String[] {"grep -rn TODO src", "rg Pattern src", "Select-String foo README.md",
+            "findstr /s foo *.java"}) {
+            String msg = DedicatedToolGuard.check(searchCmd);
+            assertNotNull(msg, "应拦截搜索命令: " + searchCmd);
+            assertTrue(msg.contains("search_text"), searchCmd + " -> " + msg);
+        }
+        for (String findCmd : new String[] {"find . -name '*.java'", "ls -la src", "Get-ChildItem src", "tree src"}) {
+            String msg = DedicatedToolGuard.check(findCmd);
+            assertNotNull(msg, "应拦截查找/列举命令: " + findCmd);
+            assertTrue(msg.contains("glob_files") && msg.contains("list_dir"), findCmd + " -> " + msg);
+        }
+    }
+
+    @Test
+    void allowsLegitimateBuildGitProcessPipelinesAndHeredoc() {
+        for (String allowed : new String[] {"mvn -q test", "git status --porcelain", "git diff --stat | head -20",
+            "git log --oneline -10 | grep fix", "ps aux | grep java", "node --version", "cat <<'EOF'\nhello\nEOF"}) {
+            assertNull(DedicatedToolGuard.check(allowed), "不应误拦合理命令: " + allowed);
+        }
+    }
+
+    @Test
+    void runCommandToolBlocksWhenEnforcementEnabledAndDoesNotAdvertiseCoveredCommands() {
+        RunCommandTool tool = new RunCommandTool(new PathValidator(workspace)).withDedicatedToolEnforcement(true);
+        String blocked = tool.execute(Map.of("command", "rg secret src"));
+        assertTrue(blocked.startsWith("ERROR:") && blocked.contains("search_text"), blocked);
+
+        String desc = tool.description();
+        assertTrue(desc.contains("专用工具优先"), desc);
+        assertTrue(desc.contains("read_file") && desc.contains("edit_file") && desc.contains("search_text"), desc);
+    }
+}

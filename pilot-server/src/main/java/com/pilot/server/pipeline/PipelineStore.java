@@ -1,0 +1,248 @@
+package com.pilot.server.pipeline;
+
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Stream;
+
+import org.springframework.stereotype.Service;
+import org.yaml.snakeyaml.DumperOptions;
+import org.yaml.snakeyaml.LoaderOptions;
+import org.yaml.snakeyaml.Yaml;
+import org.yaml.snakeyaml.constructor.SafeConstructor;
+import org.yaml.snakeyaml.representer.Representer;
+
+import com.pilot.kit.util.Checks;
+import com.pilot.server.store.PilotDataDir;
+
+import lombok.extern.slf4j.Slf4j;
+
+/**
+ * 流水线目录与 YAML 持久化服务：按「项目 `.pilot/pipelines/` > 用户 `<dataDir>/pipelines/` > 内置模板」顺序加载。
+ */
+@Service
+@Slf4j
+public class PipelineStore {
+    private final Path userRoot;
+
+    public PipelineStore(PilotDataDir dataDir) {
+        this.userRoot = dataDir.file("pipelines").toAbsolutePath().normalize();
+    }
+
+    public List<PipelineDefinition> list(Path workspace) {
+        Map<String, PipelineDefinition> merged = new LinkedHashMap<>();
+        for (PipelineDefinition builtin : builtins()) {
+            merged.put(builtin.name(), builtin);
+        }
+        loadDir(userRoot, "user", merged);
+        if (workspace != null) {
+            loadDir(projectRoot(workspace), "project", merged);
+        }
+        return merged.values().stream().sorted(Comparator.comparing(PipelineDefinition::name)).toList();
+    }
+
+    public Optional<PipelineDefinition> find(Path workspace, String name) {
+        if (name == null || name.isBlank()) {
+            return Optional.empty();
+        }
+        String key = name.strip().toLowerCase(Locale.ROOT);
+        return list(workspace).stream().filter(item -> item.name().equals(key)).findFirst();
+    }
+
+    /** 将自定义流水线保存为 YAML，支持跨任务与团队复用。 */
+    public PipelineDefinition save(Path workspace, String rawScope, PipelineDefinition definition) {
+        String scope = "user".equalsIgnoreCase(rawScope) ? "user" : "project";
+        Path root = "user".equals(scope) ? userRoot : projectRoot(workspace);
+        Checks.isNotNull(root, () -> new IllegalArgumentException("保存项目级流水线需要有效的工作区路径"));
+        PipelineDefinition normalized =
+            new PipelineDefinition(definition.name(), definition.description(), scope, definition.steps());
+        try {
+            Files.createDirectories(root);
+            Path target = root.resolve(normalized.name() + ".yaml").normalize();
+            Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("非法流水线文件名"));
+            Files.writeString(target, toYaml(normalized), StandardCharsets.UTF_8);
+            return normalized;
+        } catch (IOException e) {
+            throw new UncheckedIOException("保存流水线失败：" + e.getMessage(), e);
+        }
+    }
+
+    public boolean delete(Path workspace, String rawScope, String rawName) {
+        String name = Checks.isNotBlank(rawName, () -> new IllegalArgumentException("流水线名称不能为空")).strip()
+            .toLowerCase(Locale.ROOT);
+        Checks.isTrue(name.matches("[a-z0-9][a-z0-9_-]{0,63}"), () -> new IllegalArgumentException("非法流水线名称"));
+        Path root = "user".equalsIgnoreCase(rawScope) ? userRoot : projectRoot(workspace);
+        if (root == null) {
+            return false;
+        }
+        try {
+            boolean removedYaml = Files.deleteIfExists(root.resolve(name + ".yaml"));
+            boolean removedYml = Files.deleteIfExists(root.resolve(name + ".yml"));
+            return removedYaml || removedYml;
+        } catch (IOException e) {
+            throw new UncheckedIOException("删除流水线失败：" + e.getMessage(), e);
+        }
+    }
+
+    public static List<PipelineDefinition> builtins() {
+        return List.of(
+            new PipelineDefinition("per-file-review", "按当前改动文件并发派生多个只读 reviewer 子代理（每个变更文件一位审查者），按 P0/P1/P2 汇总缺陷。",
+                "builtin",
+                List.of(new PipelineDefinition.Step("review", PipelineDefinition.KIND_PER_FILE_REVIEW, "逐文件并行审查", "",
+                    "reviewer", "检查该文件改动的正确性、边界条件、跨平台兼容性、安全性与未覆盖测试，仅输出 P0/P1/P2 问题或 PASS。", 1, true))),
+            new PipelineDefinition("test-then-fix", "自动运行构建与测试；若失败则解析编译器/测试错误流、派发修复并重试，直到通过或触及重试上限。", "builtin",
+                List.of(new PipelineDefinition.Step("verify-fix", PipelineDefinition.KIND_TEST_THEN_FIX, "先测后修闭环", "",
+                    "worker", "根据结构化错误定位修复根因，严禁跳过或弱化断言。", 3, false))),
+            new PipelineDefinition("full-delivery", "完整交付流水线：逐文件并行审查 → 先测后修验证闭环 → 生成走查文档（Walkthrough）。", "builtin",
+                List.of(
+                    new PipelineDefinition.Step("review", PipelineDefinition.KIND_PER_FILE_REVIEW, "逐文件并行审查", "",
+                        "reviewer", "审阅该文件改动是否存在高/中危缺陷或遗漏边界。", 1, true),
+                    new PipelineDefinition.Step("verify-fix", PipelineDefinition.KIND_TEST_THEN_FIX, "构建测试与自修正", "",
+                        "worker", "修复所有测试与编译失败并保证回归全绿。", 3, false),
+                    new PipelineDefinition.Step("walkthrough", PipelineDefinition.KIND_WALKTHROUGH, "生成走查文档", "", "",
+                        "", 1, false))));
+    }
+
+    private static Path projectRoot(Path workspace) {
+        return workspace == null ? null : workspace.toAbsolutePath().normalize().resolve(".pilot").resolve("pipelines");
+    }
+
+    private static void loadDir(Path dir, String source, Map<String, PipelineDefinition> target) {
+        if (dir == null || !Files.isDirectory(dir)) {
+            return;
+        }
+        Yaml yaml = new Yaml(new SafeConstructor(new LoaderOptions()));
+        try (Stream<Path> stream = Files.list(dir)) {
+            for (Path file : stream.filter(Files::isRegularFile).sorted().toList()) {
+                String filename = file.getFileName().toString().toLowerCase(Locale.ROOT);
+                if (!filename.endsWith(".yaml") && !filename.endsWith(".yml")) {
+                    continue;
+                }
+                try {
+                    PipelineDefinition parsed =
+                        parseYaml(yaml, Files.readString(file, StandardCharsets.UTF_8), stripExt(filename), source);
+                    if (parsed != null) {
+                        target.put(parsed.name(), parsed);
+                    }
+                } catch (RuntimeException | IOException e) {
+                    log.warn("跳过损坏的流水线配置文件 {}: {}", file, e.getMessage());
+                }
+            }
+        } catch (IOException e) {
+            log.debug("读取流水线目录 {} 失败: {}", dir, e.getMessage());
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static PipelineDefinition parseYaml(Yaml yaml, String text, String fallbackName, String source) {
+        Object loaded = yaml.load(text);
+        if (!(loaded instanceof Map<?, ?> rawMap)) {
+            return null;
+        }
+        String name = stringField(rawMap, "name", fallbackName);
+        String desc = stringField(rawMap, "description", "");
+        Object rawSteps = rawMap.get("steps");
+        if (!(rawSteps instanceof List<?> list) || list.isEmpty()) {
+            return null;
+        }
+        List<PipelineDefinition.Step> steps = new ArrayList<>();
+        int idx = 1;
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> stepMap)) {
+                continue;
+            }
+            String id = stringField(stepMap, "id", "step_" + idx++);
+            String kind = stringField(stepMap, "kind", "");
+            String title = stringField(stepMap, "title", id);
+            String command = stringField(stepMap, "command", "");
+            String role = stringField(stepMap, "role", "");
+            String prompt = stringField(stepMap, "prompt", "");
+            int maxRetries = intField(stepMap, "maxRetries", intField(stepMap, "max_retries", 3));
+            boolean parallel = boolField(stepMap, "parallel", PipelineDefinition.KIND_PER_FILE_REVIEW.equals(kind));
+            steps.add(new PipelineDefinition.Step(id, kind, title, command, role, prompt, maxRetries, parallel));
+        }
+        return steps.isEmpty() ? null : new PipelineDefinition(name, desc, source, steps);
+    }
+
+    private static String toYaml(PipelineDefinition definition) {
+        DumperOptions options = new DumperOptions();
+        options.setDefaultFlowStyle(DumperOptions.FlowStyle.BLOCK);
+        options.setPrettyFlow(true);
+        Yaml yaml = new Yaml(new Representer(options), options);
+        Map<String, Object> root = new LinkedHashMap<>();
+        root.put("name", definition.name());
+        root.put("description", definition.description());
+        List<Map<String, Object>> stepMaps = new ArrayList<>();
+        for (PipelineDefinition.Step step : definition.steps()) {
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("id", step.id());
+            item.put("kind", step.kind());
+            if (!step.title().isEmpty()) {
+                item.put("title", step.title());
+            }
+            if (!step.command().isEmpty()) {
+                item.put("command", step.command());
+            }
+            if (!step.role().isEmpty()) {
+                item.put("role", step.role());
+            }
+            if (!step.prompt().isEmpty()) {
+                item.put("prompt", step.prompt());
+            }
+            if (step.maxRetries() != 3) {
+                item.put("maxRetries", step.maxRetries());
+            }
+            if (step.parallel()) {
+                item.put("parallel", true);
+            }
+            stepMaps.add(item);
+        }
+        root.put("steps", stepMaps);
+        return yaml.dump(root);
+    }
+
+    private static String stripExt(String filename) {
+        int dot = filename.lastIndexOf('.');
+        return dot > 0 ? filename.substring(0, dot) : filename;
+    }
+
+    private static String stringField(Map<?, ?> map, String key, String fallback) {
+        Object value = map.get(key);
+        return value == null || value.toString().isBlank() ? fallback : value.toString().strip();
+    }
+
+    private static int intField(Map<?, ?> map, String key, int fallback) {
+        return parseInt(map.get(key), fallback);
+    }
+
+    static int parseInt(Object value, int fallback) {
+        if (value instanceof Number n) {
+            return n.intValue();
+        }
+        if (value instanceof String s && !s.isBlank()) {
+            try {
+                return Integer.parseInt(s.strip());
+            } catch (NumberFormatException ignored) {
+                return fallback;
+            }
+        }
+        return fallback;
+    }
+
+    private static boolean boolField(Map<?, ?> map, String key, boolean fallback) {
+        Object value = map.get(key);
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        return value == null ? fallback : Boolean.parseBoolean(value.toString().strip());
+    }
+}

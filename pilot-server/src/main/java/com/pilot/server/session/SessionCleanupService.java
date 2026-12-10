@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.multi.swarm.SwarmBoardService;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.session.repository.ConversationRepository;
@@ -17,6 +18,7 @@ import com.pilot.core.session.repository.RunRepository;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.AttachmentService;
+import com.pilot.server.browser.BrowserDomainTrustStore;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.SubagentService;
@@ -29,6 +31,7 @@ import com.pilot.server.store.ToolCallJournalFactory;
 import com.pilot.server.validation.ValidationLedger;
 import com.pilot.server.work.files.DocumentService;
 import com.pilot.server.work.files.FileWorkbenchService;
+import com.pilot.server.work.products.ArtifactCommentService;
 import com.pilot.server.work.products.SkillDraftService;
 import com.pilot.server.work.products.WorkProductService;
 
@@ -62,13 +65,26 @@ public class SessionCleanupService {
     private final StorageHealthService storageHealth;
     private BrowserHandoffBroker browserHandoffs;
     private BrowserEvidenceService browserEvidence;
+    private BrowserDomainTrustStore browserDomainTrust;
     private GitWorktrees worktrees;
     private SubagentService subagents;
+    private SwarmBoardService swarmBoard;
+    private ArtifactCommentService artifactComments;
+
+    @Autowired(required = false)
+    public void setArtifactComments(ArtifactCommentService artifactComments) {
+        this.artifactComments = artifactComments;
+    }
 
     @Autowired(required = false)
     public void setBrowserServices(BrowserHandoffBroker browserHandoffs, BrowserEvidenceService browserEvidence) {
         this.browserHandoffs = browserHandoffs;
         this.browserEvidence = browserEvidence;
+    }
+
+    @Autowired(required = false)
+    public void setBrowserDomainTrust(BrowserDomainTrustStore browserDomainTrust) {
+        this.browserDomainTrust = browserDomainTrust;
     }
 
     @Autowired(required = false)
@@ -79,6 +95,11 @@ public class SessionCleanupService {
     @Autowired(required = false)
     public void setSubagents(SubagentService subagents) {
         this.subagents = subagents;
+    }
+
+    @Autowired(required = false)
+    public void setSwarmBoard(SwarmBoardService swarmBoard) {
+        this.swarmBoard = swarmBoard;
     }
 
     public SessionCleanupService(SessionService sessions, ConversationRepository conversations, PlanRepository plans,
@@ -132,6 +153,9 @@ public class SessionCleanupService {
         if (subagents != null) {
             subagents.deleteByParentSession(sessionId);
         }
+        if (swarmBoard != null) {
+            swarmBoard.clearSession(sessionId);
+        }
         // 子会话不在主列表里，不能依赖某个浏览器的本地标签替服务器做清理。
         for (Session child : sessions.list()) {
             if (sessionId.equals(child.parentSessionId())) {
@@ -149,10 +173,16 @@ public class SessionCleanupService {
         if (browserEvidence != null) {
             browserEvidence.deleteBySession(sessionId);
         }
+        if (browserDomainTrust != null) {
+            browserDomainTrust.clearSession(sessionId);
+        }
         runStarter.activeRun(sessionId).ifPresent(runStarter::cancel);
         products.deleteBySession(sessionId);
         skillDrafts.deleteBySession(sessionId);
         // 文件工作台的批注、快照索引与预览缓存都属于会话；工作区里的真实文件保留给用户。
+        if (artifactComments != null) {
+            artifactComments.deleteBySession(sessionId);
+        }
         fileWorkbench.deleteBySession(sessionId);
         // 文档工作台的文档、版本、导出索引和 studio/<docId> 导出目录同样属于会话。
         documents.deleteBySession(sessionId);

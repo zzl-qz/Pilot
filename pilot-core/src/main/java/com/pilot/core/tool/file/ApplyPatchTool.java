@@ -17,6 +17,7 @@ import java.util.function.UnaryOperator;
 
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.SensitiveFileGuard;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolPaths;
@@ -663,6 +664,11 @@ public final class ApplyPatchTool extends BoundTool<ApplyPatchTool.Args> impleme
     public List<String> writtenPaths(Map<String, Object> args) {
         Object patch = args == null ? null : args.get("patch");
         return patch instanceof String value ? ToolPaths.fromPatch(value) : List.of();
+    }
+
+    @Override
+    public boolean confirm(Map<String, Object> args) {
+        return SensitiveFileGuard.containsSensitivePath(writtenPaths(args));
     }
 
 }

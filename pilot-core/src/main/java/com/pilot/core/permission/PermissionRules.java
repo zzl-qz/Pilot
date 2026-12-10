@@ -152,6 +152,28 @@ public final class PermissionRules {
         return false;
     }
 
+    /** 检查用户权限规则中是否已为指定外网主机配置了通用站点放行规则（如 {@code browser(example.com)} 或 {@code browser(https://example.com)}）。 */
+    public boolean allowsBrowserDomain(String host) {
+        String normalized = host == null ? "" : host.strip().toLowerCase(Locale.ROOT);
+        if (normalized.isEmpty() || allow.isEmpty()) {
+            return false;
+        }
+        String probeUrl = "https://" + normalized + "/";
+        for (Rule rule : allow) {
+            if (!ToolNames.BROWSER.equalsIgnoreCase(rule.tool()) && !"*".equals(rule.tool())) {
+                continue;
+            }
+            String spec = rule.specifier() == null ? "" : rule.specifier().strip().toLowerCase(Locale.ROOT);
+            if (spec.isEmpty() || (!spec.startsWith("http://") && !spec.startsWith("https://") && spec.contains(":"))) {
+                continue;
+            }
+            if (siteMatches(spec, probeUrl)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private static boolean matches(List<Rule> rules, ToolCall call, boolean allowRules) {
         if (rules.isEmpty()) {
             return false;

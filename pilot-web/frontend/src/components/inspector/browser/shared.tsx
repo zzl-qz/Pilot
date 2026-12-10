@@ -500,6 +500,8 @@ export function QuickLocalPortChips({ onSelectUrl }: { onSelectUrl: (url: string
   );
 }
 
+const PULSE_ACTION_KINDS = new Set(['click', 'dblclick', 'right_click', 'check', 'uncheck', 'drag', 'fill', 'select']);
+
 export function AgentTargetOverlay(props: {
   box?: { x: number; y: number; width: number; height: number } | null;
   x?: number | null;
@@ -507,9 +509,17 @@ export function AgentTargetOverlay(props: {
   stageWidth: number;
   stageHeight: number;
   minBoxPct?: number;
+  actionKind?: string;
+  actionLabel?: string;
+  actionTs?: number;
 }) {
-  const { box, x, y, stageWidth, stageHeight, minBoxPct = 0 } = props;
+  const { box, x, y, stageWidth, stageHeight, minBoxPct = 0, actionKind, actionLabel, actionTs } = props;
   if (stageWidth <= 0 || stageHeight <= 0) return null;
+  const hasPointer = typeof x === 'number' && typeof y === 'number';
+  const leftPct = hasPointer ? `${(x / stageWidth) * 100}%` : '0%';
+  const topPct = hasPointer ? `${(y / stageHeight) * 100}%` : '0%';
+  const showRipple = hasPointer && Boolean(actionKind && PULSE_ACTION_KINDS.has(actionKind));
+  const pillText = (actionLabel || (actionKind ? ACTION_TEXT[actionKind] || actionKind : '')).trim();
   return (
     <>
       {box && (
@@ -523,11 +533,33 @@ export function AgentTargetOverlay(props: {
           }}
         />
       )}
-      {typeof x === 'number' && typeof y === 'number' && (
+      {showRipple && (
         <div
-          className="browser-agent-cursor-dot"
-          style={{ left: `${(x / stageWidth) * 100}%`, top: `${(y / stageHeight) * 100}%` }}
+          key={`ripple-${actionTs ?? 0}`}
+          className="browser-agent-ripple"
+          style={{ left: leftPct, top: topPct }}
+          aria-hidden="true"
         />
+      )}
+      {hasPointer && (
+        <div
+          className="browser-agent-cursor"
+          style={{ left: leftPct, top: topPct }}
+          aria-hidden="true"
+        >
+          <svg className="browser-agent-cursor-svg" width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path
+              d="M4.5 3.2L19.2 10.6L12.3 12.7L9.7 19.6L4.5 3.2Z"
+              fill="var(--accent-primary)"
+              stroke="var(--ink-inverse)"
+              strokeWidth="1.8"
+              strokeLinejoin="round"
+            />
+          </svg>
+          {pillText && (
+            <span className="browser-agent-cursor-label">{pillText}</span>
+          )}
+        </div>
       )}
     </>
   );

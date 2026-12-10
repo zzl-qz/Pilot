@@ -115,11 +115,15 @@ pilot:
     # AUTO_EDIT 写入直接生效、命令仍批准；AUTO 全部放行（Pilot 默认，工作区边界仍生效）
     permission-mode: ${PILOT_PERMISSION_MODE:AUTO}
     # PILOT_AGENT_APPROVAL_TIMEOUT_SECONDS 可覆盖审批等待时限，默认 300 秒。
-    # 通用严格收尾门禁默认关闭（普通对话完成后直接交付，不撤回流式草稿，编辑时即时内联诊断仍保留）。
-    # Goal 模式独立核验与用户显式配置的 Stop 钩子始终生效；可在设置页或设 true 手动开启严格收尾门禁。
-    completion-checks: ${PILOT_AGENT_COMPLETION_CHECKS:}
+    # 通用严格收尾门禁默认开启：确保代码改动后必须经过验证检查方可标记完成；可在设置页或设 false 覆盖。
+    completion-checks: ${PILOT_AGENT_COMPLETION_CHECKS:true}
     # 同时能跑的任务数。一个任务卡住时，不要把后面的任务全堵死
     # PILOT_AGENT_RUN_THREADS 可覆盖默认的 4 个运行线程。
+  workflow:
+    # 强约束研发工作流守卫默认开启：入口强制分流 → 编码前计划审批卡点 → 独立验证门禁与有界自动修复。
+    enabled: ${PILOT_WORKFLOW_ENABLED:true}
+    max-verify-retries: ${PILOT_WORKFLOW_MAX_VERIFY_RETRIES:3}
+    same-failure-limit: ${PILOT_WORKFLOW_SAME_FAILURE_LIMIT:2}
   web-search:
     # 搜索提供商：auto（API 优先 → SearXNG → 公开只读源）、bocha、tavily、brave、serper、exa、searxng、public
     provider: ${PILOT_WEB_SEARCH_PROVIDER:auto}

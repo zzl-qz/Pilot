@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.attachment.AttachmentLimits;
@@ -68,6 +69,14 @@ public class SettingsController {
         return current();
     }
 
+    @PutMapping("/sandbox")
+    public SettingsResponse updateSandbox(@RequestBody(required = false) SandboxRequest request) {
+        Boolean enabled = Checks.isNotNull(request == null ? null : request.enabled(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "enabled must not be null"));
+        permissions.updateSandboxEnabled(enabled);
+        return current();
+    }
+
     /**
      * 修改模型配置：字段留空表示保持原值，因此只改模型名时不必重填端点与 Key。
      * 保存后下一次模型调用即生效。
@@ -80,6 +89,12 @@ public class SettingsController {
         models.updateWindow(request.contextTokens(), request.maxOutputTokens());
         if (request.childModel() != null) {
             models.updateChild(request.childModel());
+        }
+        if (request.browserModel() != null) {
+            models.updateBrowserModel(request.browserModel());
+        }
+        if (request.planningModel() != null || request.executionModel() != null) {
+            models.updatePhaseModels(request.planningModel(), request.executionModel());
         }
         return current();
     }
@@ -121,13 +136,18 @@ public class SettingsController {
             Arrays.stream(PermissionMode.values()).map(Enum::name).toList(), snapshot.model(), snapshot.endpoint(),
             snapshot.hasApiKey(), snapshot.maskedApiKey(), models.options(), attachmentLimits.budget(),
             voiceLimits.budget(), snapshot.contextTokens(), snapshot.maxOutputTokens(),
-            snapshot.childModel() == null ? "" : snapshot.childModel(), completionGate.enabled());
+            snapshot.childModel() == null ? "" : snapshot.childModel(),
+            snapshot.browserModel() == null ? "" : snapshot.browserModel(),
+            snapshot.planningModel() == null ? "" : snapshot.planningModel(),
+            snapshot.executionModel() == null ? "" : snapshot.executionModel(), completionGate.enabled(),
+            permissions.sandboxEnabled(), OsSandbox.platformSandboxSummary());
     }
 
     public record SettingsResponse(String permissionMode, List<String> permissionModes, String model,
         String modelEndpoint, boolean modelApiKeySet, String modelApiKeyMasked, List<String> modelOptions,
         AttachmentLimits.Budget attachmentLimits, VoiceLimits.Budget voiceLimits, Long contextTokens,
-        Integer maxOutputTokens, String childModel, boolean completionChecks) {
+        Integer maxOutputTokens, String childModel, String browserModel, String planningModel, String executionModel,
+        boolean completionChecks, boolean sandboxEnabled, String sandboxStatus) {
     }
 
     public record PermissionRequest(String mode) {
@@ -136,12 +156,19 @@ public class SettingsController {
     public record CompletionChecksRequest(Boolean enabled) {
     }
 
+    public record SandboxRequest(Boolean enabled) {
+    }
+
     /**
      * Jackson 3 对「缺失字段 + 基本类型」会按 null 处理并报错，
      * 所以 {@code clearApiKey} 用包装类型，缺省视为不清理。
      */
     public record ModelRequest(String endpoint, String model, String apiKey, Boolean clearApiKey, Long contextTokens,
-        Integer maxOutputTokens, String childModel) {
+        Integer maxOutputTokens, String childModel, String browserModel, String planningModel, String executionModel) {
+        public ModelRequest(String endpoint, String model, String apiKey, Boolean clearApiKey, Long contextTokens,
+            Integer maxOutputTokens, String childModel) {
+            this(endpoint, model, apiKey, clearApiKey, contextTokens, maxOutputTokens, childModel, null, null, null);
+        }
     }
 
     /**

@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 /** 跨平台解析 java 可执行文件路径；未设 JAVA_HOME 时交由 PATH 解析。 */
 export function resolveJava(javaHome = process.env.JAVA_HOME, platform = process.platform) {
   if (!javaHome) return 'java';
-  return path.join(javaHome, 'bin', platform === 'win32' ? 'java.exe' : 'java');
+  const pathApi = platform === 'win32' ? path.win32 : path.posix;
+  return pathApi.join(javaHome, 'bin', platform === 'win32' ? 'java.exe' : 'java');
 }
 
 /** 从 `java -version` 输出校验 JDK 主版本号，不满足时抛出可执行提示。 */

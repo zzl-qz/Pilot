@@ -9,6 +9,7 @@ export function createInteractHandlers(ctx) {
   const captureActionBaseline = (...a) => ctx.captureActionBaseline(...a);
   const describePage = (...a) => ctx.describePage(...a);
   const desktopClipboardBridge = (...a) => ctx.desktopClipboardBridge(...a);
+  const emitActionEvent = (...a) => ctx.emitActionEvent(...a);
   const fillOnLocator = (...a) => ctx.fillOnLocator(...a);
   const frameScopeFor = (...a) => ctx.frameScopeFor(...a);
   const headlessMode = (...a) => ctx.headlessMode(...a);
@@ -428,7 +429,13 @@ export function createInteractHandlers(ctx) {
         maxY: Math.max(0, Math.round(document.documentElement.scrollHeight - window.innerHeight))
       };
     }, { dx, dy });
-    if (current.agentControlled) await syncControlOverlay(current, page);
+    if (current.agentControlled) {
+      const cx = Math.round(vp.width / 2);
+      const cy = Math.round(vp.height / 2);
+      const scrollStatus = `向 ${dir} 滚动（${pos.scrollY}/${pos.maxY}）`;
+      await syncControlOverlay(current, page, { x: cx, y: cy, box: null, status: scrollStatus, pulse: false });
+      await emitActionEvent(current, page, { kind: 'scroll', status: scrollStatus, x: cx, y: cy, box: null, ref: '', viewport: vp });
+    }
     await settle(page, current);
     return attachObserveAfter(current, args, {
       text: `已向 ${dir} 滚动（scrollY=${pos.scrollY}/${pos.maxY}）\n${await describePage(current)}`
@@ -492,6 +499,7 @@ export function createInteractHandlers(ctx) {
 
     const steps = Math.min(40, Math.max(2, Math.round(Number(args.steps) || 12)));
     try {
+      await movePointerSmoothly(page, sx, sy, current, { stepDelayMs: 2 }).catch(() => {});
       await stopIfPageGone(page, async () => {
         if (srcLoc && dstLoc && draggableAttr) {
           await srcLoc.dragTo(dstLoc, { timeout: ACTION_TIMEOUT_MS });
@@ -502,6 +510,7 @@ export function createInteractHandlers(ctx) {
           await page.mouse.up();
         }
       }, current);
+      current.lastPointer = { x: tx, y: ty };
     } catch (error) {
       throw await elementMissing(error, args);
     }

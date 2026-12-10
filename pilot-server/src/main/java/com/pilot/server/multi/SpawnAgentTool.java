@@ -72,10 +72,11 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     static final int DEFAULT_MAX_SUBAGENT_REQUESTS_PER_RUN = 54;
     /** 同一轮子代理同时运行的上限。第 5 个等待空位，而不是失败。 */
     static final int MAX_PARALLEL_SUBAGENTS = 4;
-    private static final Set<String> FORBIDDEN_TOOLS = Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE,
-        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
-        ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN, ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL,
-        ToolNames.RECORD_RESEARCH, ToolNames.ASK_USER, ToolNames.BROWSER_AGENT);
+    private static final Set<String> FORBIDDEN_TOOLS =
+        Set.of(ToolNames.SPAWN_AGENT, ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
+            ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION, ToolNames.PROMOTE_GOAL, ToolNames.UPDATE_PLAN,
+            ToolNames.STOP_COMMAND, ToolNames.WAIT_UNTIL, ToolNames.RECORD_RESEARCH, ToolNames.ASK_USER,
+            ToolNames.BROWSER_AGENT, ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE);
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
 
     /** 子代理单轮预算：支持大型多模块仓库按需调优，同时测试可压小步数快速验证边界。 */

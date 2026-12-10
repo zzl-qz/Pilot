@@ -7,8 +7,8 @@ import { countBusinessInflight, predictiveSettle, resilientGoto } from './settle
 import {
   AGENT_OVERLAY_STYLE, CAPTCHA_FRAME_URL_RE, DEFAULT_VIEWPORT, NAVIGATION_TIMEOUT_MS, cleanPageTitle,
   computeHistoryFlags, framePolicy, isTopLevelNavigationRequest, pushLimited, recordBlockedOrigin,
-  recordFallbackHistory, redirectChainOf, registerLocalTab, safeRequestFrame, sessionDiagnostics,
-  syncExternalTabs
+  recordFallbackHistory, redirectChainOf, registerLocalTab, safeRequestFrame, sessionBackendMode,
+  sessionDiagnostics, syncExternalTabs
 } from './sidecar-helpers.mjs';
 
 export function createSessionPageTools(ctx) {
@@ -129,6 +129,8 @@ export function createSessionPageTools(ctx) {
       if (!session.dead && popup) {
         session.ownedPages.add(popup);
         attachPage(session, popup, { owned: true });
+        reportTabs(session).catch(() => {});
+        scheduleMirrorRefresh(session, 40);
       }
     });
     page.on('close', () => {
@@ -150,6 +152,7 @@ export function createSessionPageTools(ctx) {
             if (!session.dead) {
               if (session.mirror && session.capture !== false) ensureScreencast(session).catch(() => {});
               reportNavigation(session, nextPage.url()).catch(() => {});
+              reportTabs(session).catch(() => {});
               scheduleMirrorRefresh(session);
             }
           } else {
@@ -158,6 +161,7 @@ export function createSessionPageTools(ctx) {
             if (!session.dead) {
               stopScreencast(session).catch(() => {});
               reportNavigation(session, '').catch(() => {});
+              reportTabs(session).catch(() => {});
             }
           }
         }
@@ -392,6 +396,21 @@ export function createSessionPageTools(ctx) {
       canGoForward: meta.canGoForward,
       embed: session.embed !== false,
       frameOptions: session.frameOptions || '',
+      backendMode: sessionBackendMode(session),
+      ts: Date.now()
+    });
+  }
+
+  async function reportTabs(session, precomputed = null) {
+    if (!session || session.dead) return;
+    const snap = precomputed || await collectTabsSnapshot(session).catch(() => null);
+    if (!snap || session.dead) return;
+    send({
+      event: 'tabs',
+      session: session.id,
+      activeTabId: snap.activeTabId || '',
+      tabs: snap.tabs || [],
+      backendMode: sessionBackendMode(session),
       ts: Date.now()
     });
   }
@@ -563,7 +582,7 @@ export function createSessionPageTools(ctx) {
 
   return {
     ENGINE_CAPABILITIES, recordActionMarker, appendRecordingFrameData, captureRecordingFrame, attachPage,
-    navigationState, pageTitleFast, pageMetadata, reportNavigation, sessionLogPath, appendLog,
+    navigationState, pageTitleFast, pageMetadata, reportNavigation, reportTabs, sessionLogPath, appendLog,
     stopIfPageGone, smartGoto, activeShortInflightCount, settle, describePage, pageTitle,
     detectHumanGate, collectTabsSnapshot, stealthSessionOf, desktopClipboardBridge, allowedFetchSaveRoots
   };

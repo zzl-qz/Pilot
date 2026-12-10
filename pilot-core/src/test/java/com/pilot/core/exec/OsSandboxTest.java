@@ -85,8 +85,11 @@ class OsSandboxTest {
             assertTrue(
                 profile.contains("(deny file-write* (subpath \"" + escaped(OsSandbox.profileDirectory()) + "\"))"),
                 profile);
-            assertEquals("rwx------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file.getParent())));
-            assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+            if (file.getFileSystem().supportedFileAttributeViews().contains("posix")) {
+                assertEquals("rwx------",
+                    PosixFilePermissions.toString(Files.getPosixFilePermissions(file.getParent())));
+                assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(file)));
+            }
         } finally {
             if (previous == null) {
                 System.clearProperty("user.home");

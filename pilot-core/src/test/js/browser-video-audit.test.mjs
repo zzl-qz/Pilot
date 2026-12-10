@@ -9,6 +9,7 @@ import {
   scopedDiagnosticEntries,
   sessionDiagnostics
 } from '../../main/resources/browser/browser-sidecar.mjs';
+import { sessionBackendMode } from '../../main/resources/browser/sidecar-helpers.mjs';
 
 /** 最小合法 JPEG 头：SOI + SOF0（只含尺寸，足够被解析）。 */
 function fakeJpeg(width, height) {
@@ -65,4 +66,12 @@ test('sidecar 在 domcontentloaded 时尽早结束加载态，且顶层整页文
     /request\.isNavigationRequest\(\)\s*&&\s*safeRequestFrame\(request\)\s*===\s*page\.mainFrame\(\)\)\s*\{[\s\S]*?page\.__pilotDiagSince\s*=\s*now;/
   );
   assert.doesNotMatch(src, /if\s*\(crossSite\)\s*page\.__pilotDiagSince\s*=\s*now;/);
+});
+
+test('sessionBackendMode 准确区分 desktop / isolated / external-cdp / local', () => {
+  assert.equal(sessionBackendMode(null), '');
+  assert.equal(sessionBackendMode({ external: true, desktop: false }), 'external-cdp');
+  assert.equal(sessionBackendMode({ desktop: true }), 'desktop');
+  assert.equal(sessionBackendMode({ externalOrigin: 'https://demo.playwright.dev' }), 'isolated');
+  assert.equal(sessionBackendMode({}), 'local');
 });

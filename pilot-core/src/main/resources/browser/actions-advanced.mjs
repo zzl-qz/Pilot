@@ -338,6 +338,22 @@ export function createAdvancedHandlers(ctx) {
         return handlers.press({ key: String(targetOrKey) }, current);
       },
       scroll: async (direction = 'down', amount) => { ensureNotAborted(); return handlers.scroll({ direction, amount }, current); },
+      drag: async (source, target, opts = {}) => {
+        ensureNotAborted();
+        const dragArgs = makeTargetArgs(source, { frame: opts.frame, steps: opts.steps, label: opts.label });
+        if (typeof target === 'string') {
+          const raw = target.trim();
+          if (/^@?e\d+$/i.test(raw)) dragArgs.targetRef = raw.replace(/^@/, '');
+          else dragArgs.targetSelector = raw;
+        } else if (target && typeof target === 'object') {
+          if (target.ref) dragArgs.targetRef = target.ref;
+          if (target.selector) dragArgs.targetSelector = target.selector;
+          if (target.x !== undefined) dragArgs.targetX = target.x;
+          if (target.y !== undefined) dragArgs.targetY = target.y;
+          if (target.frame) dragArgs.targetFrame = target.frame;
+        }
+        return handlers.drag(dragArgs, current);
+      },
       waitForURL: async (url, opts = {}) => { ensureNotAborted(); return handlers.wait({ url: String(url), ms: opts.timeout || 10_000 }, current); },
       waitForSelector: async (selector, opts = {}) => { ensureNotAborted(); return handlers.wait({ selector: String(selector), state: opts.state || 'visible', ms: opts.timeout || 10_000 }, current); },
       waitForLoadState: async (loadState = 'load', opts = {}) => { ensureNotAborted(); return handlers.wait({ loadState, ms: opts.timeout || 10_000 }, current); },
@@ -358,6 +374,8 @@ export function createAdvancedHandlers(ctx) {
       dismissDialog: async () => handlers.dialog({ accept: false }, current),
       mouse: {
         move: async (x, y) => { ensureNotAborted(); refuseOffAllowlist(current); await movePointerSmoothly(pageOf(current), x, y, current, { stepDelayMs: 2 }); },
+        down: async (opts = {}) => { ensureNotAborted(); refuseOffAllowlist(current); await pageOf(current).mouse.down({ button: opts.button || 'left', clickCount: opts.clickCount || 1 }); },
+        up: async (opts = {}) => { ensureNotAborted(); refuseOffAllowlist(current); await pageOf(current).mouse.up({ button: opts.button || 'left', clickCount: opts.clickCount || 1 }); },
         click: async (x, y, opts = {}) => { ensureNotAborted(); return handlers.click({ x, y, button: opts.button, clickCount: opts.clickCount, label: opts.label }, current); },
         wheel: async (dx, dy) => { ensureNotAborted(); refuseOffAllowlist(current); await pageOf(current).mouse.wheel(Number(dx) || 0, Number(dy) || 0); }
       },

@@ -7,9 +7,11 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.ConcurrentHashMap;
@@ -23,6 +25,7 @@ import java.util.concurrent.atomic.AtomicLong;
 
 import jakarta.annotation.PreDestroy;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.context.event.ContextClosedEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
@@ -35,8 +38,11 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.core.tool.runtime.QuestionBroker.PendingQuestion;
+import com.pilot.server.notifications.DeliveryService;
 
 import tools.jackson.databind.ObjectMapper;
+
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * 全局交互中心：实时汇集所有会话的待审批、待选择与运行注意力信号（完成/失败/需介入），
@@ -46,6 +52,7 @@ import tools.jackson.databind.ObjectMapper;
  * 绝不在 Agent 主循环或审批/提问回调线程上同步阻塞写网络；同时维护有界事件缓冲支持 {@code Last-Event-ID} 断线补发。
  */
 @Service
+@Slf4j
 public class InteractionHub {
     static final int DEFAULT_MAX_SUBSCRIBERS = 64;
     static final int DEFAULT_QUEUE_CAPACITY = 128;
@@ -67,6 +74,13 @@ public class InteractionHub {
     private final ExecutorService delivery;
     private final ScheduledExecutorService heartbeat;
     private final Runnable brokerListener = this::broadcastSnapshot;
+    private final Set<String> notifiedInteractionKeys = ConcurrentHashMap.newKeySet();
+    private volatile DeliveryService deliveryService;
+
+    @Autowired(required = false)
+    public void setDeliveryService(DeliveryService deliveryService) {
+        this.deliveryService = deliveryService;
+    }
 
     @org.springframework.beans.factory.annotation.Autowired
     public InteractionHub(ApprovalBroker approvals, QuestionBroker questions, SessionService sessions,
@@ -163,12 +177,52 @@ public class InteractionHub {
     }
 
     public void broadcastSnapshot() {
-        if (closed.get() || subscribers.isEmpty()) {
+        if (closed.get()) {
             return;
         }
-        String payload = toJson(snapshot());
+        DeliveryService notifier = this.deliveryService;
+        if (subscribers.isEmpty() && notifier == null) {
+            return;
+        }
+        PendingSnapshot current = snapshot();
+        if (notifier != null) {
+            notifyDeliveryForPending(notifier, current);
+        }
+        if (subscribers.isEmpty()) {
+            return;
+        }
+        String payload = toJson(current);
         long watermark = eventIds.get();
         enqueueAll(SseFrame.event(watermark, "interactions.snapshot", payload));
+    }
+
+    private void notifyDeliveryForPending(DeliveryService notifier, PendingSnapshot current) {
+        try {
+            Set<String> activeKeys = new HashSet<>();
+            for (PendingApprovalView item : current.approvals()) {
+                String key = "approval:" + clean(item.callId());
+                activeKeys.add(key);
+                if (notifiedInteractionKeys.add(key)) {
+                    String scope = item.sessionTitle().isBlank() ? "后台任务" : item.sessionTitle();
+                    String detail = item.argsSummary().isBlank() ? "等待批准调用工具 " + item.toolName()
+                        : "工具 " + item.toolName() + "：" + item.argsSummary();
+                    notifier.notifyAttention(key, "需要审批 · " + scope, detail, "NEED_APPROVAL");
+                }
+            }
+            for (PendingQuestionView item : current.questions()) {
+                String key = "question:" + clean(item.callId());
+                activeKeys.add(key);
+                if (notifiedInteractionKeys.add(key)) {
+                    String scope = item.sessionTitle().isBlank() ? "后台任务" : item.sessionTitle();
+                    String opts = item.options() == null || item.options().isEmpty() ? ""
+                        : "（可选：" + String.join(" / ", item.options()) + "）";
+                    notifier.notifyAttention(key, "需要输入 · " + scope, item.question() + opts, "NEED_INPUT");
+                }
+            }
+            notifiedInteractionKeys.retainAll(activeKeys);
+        } catch (RuntimeException e) {
+            log.warn("待处理审批/提问写入外发通知队列失败", e);
+        }
     }
 
     public void publishRunAttention(String sessionId, String runId, String kind, String outcome, String title,
@@ -179,8 +233,11 @@ public class InteractionHub {
         String sid = clean(sessionId);
         String resolvedTitle = title != null && !title.isBlank() ? title.strip()
             : sid.isEmpty() ? "当前对话" : sessions.find(sid).map(Session::title).orElse("当前对话");
-        RunAttentionEvent payload = new RunAttentionEvent(sid, clean(runId), clean(kind), clean(outcome), resolvedTitle,
-            summary == null ? "" : summary.strip(), Instant.now());
+        String cleanedKind = clean(kind);
+        String cleanedOutcome = clean(outcome);
+        String cleanedSummary = summary == null ? "" : summary.strip();
+        RunAttentionEvent payload = new RunAttentionEvent(sid, clean(runId), cleanedKind, cleanedOutcome, resolvedTitle,
+            cleanedSummary, Instant.now());
         String json = toJson(payload);
         SseFrame frame;
         List<Subscriber> targets;
@@ -196,6 +253,20 @@ public class InteractionHub {
         for (Subscriber subscriber : targets) {
             enqueue(subscriber, frame);
         }
+        DeliveryService notifier = this.deliveryService;
+        if (notifier != null && requiresInputAttention(cleanedKind, cleanedOutcome) && !clean(runId).isEmpty()) {
+            try {
+                notifier.notifyAttention("attention:" + clean(runId) + ":" + cleanedKind, "需要介入 · " + resolvedTitle,
+                    cleanedSummary, cleanedOutcome.isEmpty() ? "NEED_INPUT" : cleanedOutcome);
+            } catch (RuntimeException e) {
+                log.warn("运行需介入信号写入外发通知队列失败", e);
+            }
+        }
+    }
+
+    private static boolean requiresInputAttention(String kind, String outcome) {
+        return "attention".equalsIgnoreCase(kind) || "handoff".equalsIgnoreCase(kind)
+            || "NEED_INPUT".equalsIgnoreCase(outcome) || "HANDOFF".equalsIgnoreCase(outcome);
     }
 
     String sessionTitle(String sessionId) {

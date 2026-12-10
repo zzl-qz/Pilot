@@ -62,7 +62,11 @@ export function browserCdpBadgeInfo(status: {
   };
 }
 
-export function WebBrowserPanel() {
+export function WebBrowserPanel({
+  desktopSwitch
+}: {
+  desktopSwitch?: { onSwitchToDesktop: () => void };
+} = {}) {
   const sessionId = useStore((state) => state.sessionId);
   const settingsOpen = useStore((state) => state.ui.settingsOpen);
   const mirror = useStore((state) => state.ui.mirror);
@@ -299,6 +303,28 @@ export function WebBrowserPanel() {
     }
   }, [mirror.mode, externalCdp, settingsOpen]);
 
+  // 按需懒启动完成后若本地状态仍停留在旧的 capable=false / available=false，立刻刷新解锁实时画面流。
+  useEffect(() => {
+    if (!sessionId) return;
+    const isStaleUnavailable = browserStatus?.capable === false || browserStatus?.available === false;
+    if (isStaleUnavailable && (mirror.agentControlled || mirror.mode === 'live')) {
+      void useStore.getState().loadBrowserStatus();
+    }
+  }, [sessionId, mirror.agentControlled, mirror.mode, browserStatus?.capable, browserStatus?.available]);
+
+  // 侧车通过 SSE 主动推送标签变化时立即同步标签栏，避免轮询延迟。
+  useEffect(() => {
+    if (Array.isArray(mirror.tabs) && mirror.tabs.length > 0) {
+      setTabs(mirror.tabs);
+      if (mirror.activeTabId) {
+        setActiveTabId(mirror.activeTabId);
+      } else {
+        const current = mirror.tabs.find((item) => item.active);
+        if (current) setActiveTabId(current.id);
+      }
+    }
+  }, [mirror.tabs, mirror.activeTabId]);
+
   const mirrorIncapable = browserStatus?.capable === false;
 
   useEffect(() => {
@@ -335,7 +361,7 @@ export function WebBrowserPanel() {
         }
       } catch { /* 忽略格式异常帧 */ }
     };
-    const stateKinds = ['nav', 'state', 'status', 'action', 'control-state', 'control-stopped', 'handoff', 'evidence', 'closed'] as const;
+    const stateKinds = ['nav', 'state', 'status', 'action', 'tabs', 'control-state', 'control-stopped', 'handoff', 'evidence', 'closed'] as const;
     const stateListeners: Array<[string, EventListener]> = stateKinds.map((kind) => [
       kind,
       ((message: MessageEvent<string>) => {
@@ -1308,7 +1334,21 @@ export function WebBrowserPanel() {
             </StatusPill>
           )}
         </div>
-        <BrowserViewSwitch viewMode={viewMode} evidenceCount={mirror.evidenceCount} onChange={setViewMode} />
+        <div className="browser-topbar-right">
+          {desktopSwitch && (
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              className="browser-desktop-mode-btn"
+              label="切回桌面标签"
+              title="切换回桌面端原生浏览器标签页"
+              onClick={desktopSwitch.onSwitchToDesktop}
+            >
+              <span>桌面标签</span>
+            </ActionButton>
+          )}
+          <BrowserViewSwitch viewMode={viewMode} evidenceCount={mirror.evidenceCount} onChange={setViewMode} />
+        </div>
       </div>
 
       {viewMode === 'stage' && (
@@ -1567,7 +1607,16 @@ export function WebBrowserPanel() {
                         draggable={false}
                       />
                       {mirror.agentControlled && (
-                        <AgentTargetOverlay box={actionBox} x={cursorX} y={cursorY} stageWidth={vpW} stageHeight={vpH} />
+                        <AgentTargetOverlay
+                          box={actionBox}
+                          x={cursorX}
+                          y={cursorY}
+                          stageWidth={vpW}
+                          stageHeight={vpH}
+                          actionKind={mirror.lastAction?.action || mirror.lastAction?.kind}
+                          actionLabel={mirror.lastAction?.summary || mirror.lastAction?.status}
+                          actionTs={mirror.lastAction?.ts}
+                        />
                       )}
                     </div>
                   </div>

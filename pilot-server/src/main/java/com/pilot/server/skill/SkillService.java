@@ -68,8 +68,9 @@ public class SkillService {
 
     private List<Path> projectRootsFor(String workspace) {
         Path root = resolve(workspace);
-        return List.of(root.resolve(".pilot").resolve("skills"), root.resolve(".agents").resolve("skills"),
-            root.resolve(".claude").resolve("skills"), root.resolve(".cursor").resolve("skills"));
+        return List.of(root.resolve(".pilot").resolve("skills"), root.resolve(".agent").resolve("skills"),
+            root.resolve(".agents").resolve("skills"), root.resolve(".claude").resolve("skills"),
+            root.resolve(".cursor").resolve("skills"));
     }
 
     private Path resolve(String workspace) {
@@ -236,6 +237,14 @@ public class SkillService {
         if (skill == null) {
             return null;
         }
-        return PROMPTS.render("skills/activate", Map.of("name", name, "body", skill.body())).strip();
+        StringBuilder body = new StringBuilder();
+        body.append("技能目录：").append(skill.manifest().directory()).append("\n\n").append(skill.body());
+        if (!skill.files().isEmpty()) {
+            body.append("\n\n本技能附属资源（可用 use_skill(name=\"").append(name).append("\", file=\"...\") 按需读取）：\n");
+            for (String file : skill.files()) {
+                body.append("- ").append(file).append('\n');
+            }
+        }
+        return PROMPTS.render("skills/activate", Map.of("name", name, "body", body.toString().strip())).strip();
     }
 }

@@ -3,6 +3,7 @@ import { commandStatusLabel, commandTaskTone, stripAnsi } from './command-tasks.
 import { normalizePath } from './diff.js';
 
 export type SmartContextId = 'diff' | 'errors' | 'browser' | 'plan';
+type ReferenceContextId = SmartContextId | 'rules' | 'history';
 
 export interface SmartContextChangeFile {
   path: string;
@@ -50,8 +51,8 @@ export interface SmartMentionSnapshot {
 }
 
 export interface SmartContextSpec {
-  id: SmartContextId;
-  token: `@${SmartContextId}`;
+  id: ReferenceContextId;
+  token: `@${ReferenceContextId}`;
   label: string;
   description: string;
   keywords: readonly string[];
@@ -94,7 +95,25 @@ export const SMART_CONTEXT_SPECS: readonly SmartContextSpec[] = [
   }
 ];
 
-const DEFAULT_FALLBACK_IDS: ReadonlySet<SmartContextId> = new Set(['diff', 'errors']);
+/** 服务端按需解析的规则与历史对话引用令牌（不改动 SMART_CONTEXT_SPECS 的 4 项客户端实时上下文契约）。 */
+export const SERVER_REFERENCE_SPECS: readonly SmartContextSpec[] = [
+  {
+    id: 'rules',
+    token: '@rules',
+    label: '项目规则',
+    description: '引用工作区 AGENTS.md / .pilot/rules 规范文件',
+    keywords: ['rules', 'rule', 'agents', 'convention', '规则', '规范', '约定']
+  },
+  {
+    id: 'history',
+    token: '@history',
+    label: '历史对话',
+    description: '引用近期或指定关键词的历史对话精炼摘要（支持 @history:关键词）',
+    keywords: ['history', 'session', 'past', 'chat', '历史', '对话', '会话']
+  }
+];
+
+const DEFAULT_FALLBACK_IDS: ReadonlySet<ReferenceContextId> = new Set(['diff', 'errors']);
 const SMART_TOKEN_PATTERN = /@(diff|errors|browser|plan)(?![A-Za-z0-9_/@\\-]|\.[A-Za-z0-9_])/gi;
 const INVALID_PREFIX_CHAR = /[A-Za-z0-9_./\\@-]/;
 const MAX_DIFF_FILES = 20;
@@ -333,6 +352,35 @@ export function filterSmartContextMentions(
   });
   scored.sort((a, b) => a.score - b.score || Number(b.item.active) - Number(a.item.active) || a.order - b.order);
   return scored.map((entry) => entry.item);
+}
+
+/** 过滤 `@rules` / `@history` 服务端引用项，仅在显式匹配关键词时插入候选列表。 */
+export function filterServerReferenceMentions(query: unknown): SmartContextMention[] {
+  const needle = String(query || '').trim().replace(/^@+/, '').toLowerCase();
+  if (!needle) return [];
+  const scored: { item: SmartContextMention; score: number; order: number }[] = [];
+  SERVER_REFERENCE_SPECS.forEach((spec, order) => {
+    const item: SmartContextMention = { ...spec, kind: 'context', active: true, status: '服务端解析' };
+    const score = matchSmartContextScore(item, needle);
+    if (score !== null) scored.push({ item, score, order });
+  });
+  scored.sort((a, b) => a.score - b.score || a.order - b.order);
+  return scored.map((entry) => entry.item);
+}
+
+/** 从工作区文件索引提取目录候选（以 `/` 结尾），便于 `@folder/` 直接引用整个目录。 */
+export function extractWorkspaceFolders(paths: readonly string[] | null | undefined): string[] {
+  const folders = new Set<string>();
+  for (const raw of Array.isArray(paths) ? paths : []) {
+    if (!raw || !raw.includes('/')) continue;
+    const parts = raw.split('/');
+    let acc = '';
+    for (let i = 0; i < parts.length - 1; i += 1) {
+      acc = acc ? `${acc}/${parts[i]}` : parts[i];
+      folders.add(`${acc}/`);
+    }
+  }
+  return Array.from(folders);
 }
 
 /** 提取消息正文中独立出现的智能上下文令牌，排除邮箱（如 a@diff.com）与路径（如 src/@diff/a.ts）。 */

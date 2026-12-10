@@ -1,0 +1,118 @@
+package com.pilot.server.pipeline;
+
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+import com.pilot.core.message.ToolNames;
+import com.pilot.core.tool.BoundTool;
+import com.pilot.kit.schema.Param;
+import com.pilot.kit.tool.ToolMeta;
+
+/**
+ * {@code run_pipeline}：列出、执行或保存可复用的多 Agent 审查与先测后修流水线。
+ */
+@ToolMeta(name = ToolNames.RUN_PIPELINE)
+public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
+    public record Args(@Param(desc = "操作：list（列出可用流水线）、run（执行流水线）、save（保存可复用 YAML 流水线）") String action,
+        @Param(desc = "流水线名称（如 per-file-review / test-then-fix / full-delivery 或自定义名称）", required = false) String name,
+        @Param(desc = "run 时可选：指定目标文件列表；留空则自动检查当前工作区改动文件", required = false) List<String> files,
+        @Param(desc = "run 时可选：覆盖测试/构建命令（如 mvn test / npm test）", required = false) String command,
+        @Param(desc = "run 时可选：最大自动修正重试次数（默认 3，最大 5）", required = false) Integer max_retries,
+        @Param(desc = "save 时的流水线描述", required = false) String description,
+        @Param(desc = "save 时的作用域：project（默认，写入 .pilot/pipelines/）或 user", required = false) String scope,
+        @Param(desc = "save 时的步骤列表，每项含 id/kind/title/command/role/prompt/maxRetries", required = false) List<
+            Map<String, Object>> steps) {
+    }
+
+    private final PipelineStore store;
+    private final PipelineRunner runner;
+    private final String sessionId;
+    private final String runId;
+    private final Path workspace;
+    private final PipelineRunner.SubagentDispatcher dispatcher;
+
+    public RunPipelineTool(PipelineStore store, PipelineRunner runner, String sessionId, String runId, Path workspace,
+        PipelineRunner.SubagentDispatcher dispatcher) {
+        super(Args.class);
+        this.store = store;
+        this.runner = runner;
+        this.sessionId = sessionId;
+        this.runId = runId;
+        this.workspace = workspace;
+        this.dispatcher = dispatcher;
+    }
+
+    @Override
+    public String execute(Args args) {
+        String action = args == null || args.action() == null ? "list" : args.action().strip().toLowerCase(Locale.ROOT);
+        try {
+            return switch (action) {
+                case "list" -> formatList(store.list(workspace));
+                case "run" -> runPipeline(args);
+                case "save" -> savePipeline(args);
+                default -> "ERROR: 不支持的 run_pipeline action：" + action + "；可用：list / run / save";
+            };
+        } catch (RuntimeException e) {
+            return "ERROR: " + e.getMessage();
+        }
+    }
+
+    private String runPipeline(Args args) {
+        if (args.name() == null || args.name().isBlank()) {
+            return "ERROR: 执行流水线必须提供 name（可先用 action=\"list\" 查看可用流水线）";
+        }
+        PipelineDefinition definition = store.find(workspace, args.name()).orElse(null);
+        if (definition == null) {
+            return "ERROR: 未找到流水线 `" + args.name() + "`，请先用 action=\"list\" 查看或用 action=\"save\" 创建";
+        }
+        PipelineRunner.PipelineReport report = runner.execute(new PipelineRunner.ExecutionRequest(definition, sessionId,
+            runId, workspace, args.files(), args.command(), args.max_retries(), dispatcher));
+        return report.summary();
+    }
+
+    private String savePipeline(Args args) {
+        if (args.name() == null || args.name().isBlank()) {
+            return "ERROR: 保存流水线必须提供 name";
+        }
+        if (args.steps() == null || args.steps().isEmpty()) {
+            return "ERROR: 保存流水线必须提供至少 1 个 steps 定义";
+        }
+        List<PipelineDefinition.Step> parsedSteps = new ArrayList<>();
+        int index = 1;
+        for (Map<String, Object> raw : args.steps()) {
+            String id = str(raw.get("id"), "step_" + index++);
+            String kind = str(raw.get("kind"), "");
+            String title = str(raw.get("title"), id);
+            String command = str(raw.get("command"), "");
+            String role = str(raw.get("role"), "");
+            String prompt = str(raw.get("prompt"), "");
+            int maxRetries =
+                PipelineStore.parseInt(raw.get("maxRetries"), PipelineStore.parseInt(raw.get("max_retries"), 3));
+            boolean parallel =
+                Boolean.TRUE.equals(raw.get("parallel")) || PipelineDefinition.KIND_PER_FILE_REVIEW.equals(kind);
+            parsedSteps.add(new PipelineDefinition.Step(id, kind, title, command, role, prompt, maxRetries, parallel));
+        }
+        PipelineDefinition saved = store.save(workspace, args.scope(),
+            new PipelineDefinition(args.name(), args.description(), args.scope(), parsedSteps));
+        return "已保存可复用流水线 `" + saved.name() + "`（scope=" + saved.source() + "，共 " + saved.steps().size() + " 步）。";
+    }
+
+    private static String formatList(List<PipelineDefinition> list) {
+        if (list.isEmpty()) {
+            return "当前没有可用流水线。";
+        }
+        StringBuilder out = new StringBuilder("## 可复用流水线列表\n");
+        for (PipelineDefinition item : list) {
+            out.append("- `").append(item.name()).append("` [").append(item.source()).append("]（")
+                .append(item.steps().size()).append(" 步）：").append(item.description()).append('\n');
+        }
+        return out.toString().strip();
+    }
+
+    private static String str(Object value, String fallback) {
+        return value == null || value.toString().isBlank() ? fallback : value.toString().strip();
+    }
+}

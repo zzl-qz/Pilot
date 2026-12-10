@@ -649,6 +649,7 @@ export interface PlanItem {
   step: string;
   status: string;
   note?: string;
+  verification: string;
 }
 
 /** PlanUpdated.java / PlanItemPayload */
@@ -656,6 +657,7 @@ export interface PlanUpdatedPlanItemPayload {
   step: string;
   status: string;
   note: string;
+  verification: string;
 }
 
 /** PlanUpdated.java / PlanUpdated */
@@ -1091,6 +1093,9 @@ export interface SettingsControllerModelRequest {
   contextTokens?: number | null;
   maxOutputTokens?: number | null;
   childModel?: string;
+  browserModel: string;
+  planningModel: string;
+  executionModel: string;
 }
 
 /** SettingsController.java / ModelsRequest */
@@ -1126,7 +1131,12 @@ export interface SettingsControllerSettingsResponse {
   contextTokens?: number | null;
   maxOutputTokens?: number | null;
   childModel?: string;
+  browserModel: string;
+  planningModel: string;
+  executionModel: string;
   completionChecks?: boolean;
+  sandboxEnabled: boolean;
+  sandboxStatus: string;
 }
 
 /** PermissionRulesController.java / InheritedRules */
@@ -1634,6 +1644,7 @@ export interface WorkProductServiceProduct {
   sources: (WorkProductServiceSource)[];
   createdAt: string;
   verification: WorkProductServiceValidationSnapshot;
+  kind: string;
 }
 
 /** ValidationSnapshot.java / ValidationSnapshot */

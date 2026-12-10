@@ -4,6 +4,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -27,40 +28,19 @@ import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.util.Texts;
 
-/**
- * 收尾门：模型说「做完了」时，先检查它是不是真的做完了。
- *
- * <p>两道门，各最多催几次：
- * <ol>
- *   <li>验证：改了代码，却没有任何退出码为 0 的构建 / 测试记录；</li>
- *   <li>自审：没有独立审查时，有文件改动（或只读任务读得太少），让模型核对原始目标。</li>
- * </ol>
- *
- * <p>抽成独立类是因为它有自己的状态（催了几次、看过哪些路径、调了几次工具），
- * 和 AgentLoop 的主循环没有耦合；单独拿出来也能直接测「什么时候该催、什么时候该放行」。
- */
+/** 收尾门：在模型声称完成时校验验证、计划、临时残留、证据与自审状态。 */
 final class CompletionGate {
     private static final Logger LOGGER = LoggerFactory.getLogger(CompletionGate.class);
-    /** 改了代码却没有验证时，最多催几次。 */
     private static final int MAX_VERIFY_PROMPTS = 2;
-    /** 收尾自审只做一次，再多就变成来回客套。 */
     private static final int MAX_REVIEW_PROMPTS = 1;
-    /** 实现类目标却没有任何改动就想收尾时，只推一次让它直接动手。 */
     private static final int MAX_ACTION_PROMPTS = 1;
     private static final int MAX_EVIDENCE_PROMPTS = 1;
-    /** 本轮产生的临时/备份文件残留最多提醒清理一次，避免误拦用户明确要求的产物。 */
     private static final int MAX_SCRATCH_PROMPTS = 1;
 
-    /** 收尾门禁硬停止的具体原因分类，供 {@link RunFinisher} 精准区分 PARTIAL 与 BLOCKED 及下一步建议。 */
     enum HaltKind {
         NONE, LINT_BLOCKED, LINT_STOP, VERIFICATION_FAILED, VERIFICATION_MISSING
     }
 
-    /**
-     * @param attempt  第几次提醒
-     * @param max      这类提醒的上限
-     * @param haltKind 非 {@link HaltKind#NONE} 时不再交回模型打补丁，直接按对应终态收口
-     */
     record Nudge(String prompt, String reason, int attempt, int max, HaltKind haltKind) {
         Nudge(String prompt, String reason, int attempt, int max) {
             this(prompt, reason, attempt, max, HaltKind.NONE);
@@ -92,8 +72,13 @@ final class CompletionGate {
     private boolean independentCodeReviewed;
     /** 记录最近一次通过的构建/测试之后是否又改了代码，防止收尾重构改坏原有功能却漏跑验证。 */
     private boolean codeDirtySincePassingCheck;
+    /** 按命令键追踪最近一次代码修改后的最新通过/失败状态，避免运行另一条无关命令掩盖前序失败测试。 */
+    private final Map<String, Boolean> latestCheckPassedByCommand = new LinkedHashMap<>();
     /** 记录最近一次代码修改之后是否出现过失败的构建/测试，避免旧版本已修复的失败记录污染最新版本的分类。 */
     private boolean failingCheckSinceLastCodeChange;
+    private String lastFailureDigest = "";
+    private String lastFailureSignature = "";
+    private int sameFailureSignatureCount;
     private boolean observedAnyOutcome;
     private int toolCalls;
     private final Set<String> inspected = new LinkedHashSet<>();
@@ -168,16 +153,35 @@ final class CompletionGate {
         if (codeChanged) {
             codeDirtySincePassingCheck = true;
             failingCheckSinceLastCodeChange = false;
+            latestCheckPassedByCommand.clear();
         }
         boolean passedNow = !nestedSandboxFailure && outcomeChecks != null && hasPassingCheck(outcomeChecks);
         boolean failedNow = !nestedSandboxFailure && outcomeChecks != null && hasFailingCheck(outcomeChecks);
-        // 只要出现失败即令当前版本失效（即便同批混合通过与失败，也绝不静默吞掉失败）；
-        // 同一工具结果无法证明检查发生在变更之后；仅在无失败且未同时改代码时清除 dirty 与失败标记。
-        if (failedNow) {
+        boolean unresolvedFailure =
+            !nestedSandboxFailure && VerificationCheck.updateCommandStatuses(latestCheckPassedByCommand, outcomeChecks);
+        if (failedNow || unresolvedFailure) {
             failingCheckSinceLastCodeChange = true;
         } else if (passedNow && !codeChanged) {
             codeDirtySincePassingCheck = false;
             failingCheckSinceLastCodeChange = false;
+            lastFailureDigest = "";
+            lastFailureSignature = "";
+            sameFailureSignatureCount = 0;
+        }
+    }
+
+    /** 记录结构化构建/测试失败摘要与归一化签名，供自修正催办精准定位与停滞预警。 */
+    void recordVerificationFailure(String digest, String signature) {
+        if (digest == null || digest.isBlank()) {
+            return;
+        }
+        lastFailureDigest = digest.strip();
+        String sig = signature == null ? "" : signature.strip();
+        if (!sig.isEmpty() && sig.equals(lastFailureSignature)) {
+            sameFailureSignatureCount++;
+        } else {
+            lastFailureSignature = sig;
+            sameFailureSignatureCount = sig.isEmpty() ? 0 : 1;
         }
     }
 
@@ -460,10 +464,17 @@ final class CompletionGate {
         if (checks.isEmpty()) {
             return "（本轮没有跑过构建或测试）";
         }
+        String base = bullets(checks);
         if (codeDirtySincePassingCheck && hasPassingCheck(checks)) {
-            return bullets(checks) + "\n（注意：上述验证早于最近一次代码修改，请对最新代码重跑验证）";
+            base += "\n（注意：上述验证早于最近一次代码修改，请对最新代码重跑验证）";
         }
-        return bullets(checks);
+        if (failingCheckSinceLastCodeChange && !lastFailureDigest.isBlank()) {
+            base += "\n\n" + lastFailureDigest;
+            if (sameFailureSignatureCount >= 2) {
+                base += "\n（停滞预警：同一错误签名已连续出现 " + sameFailureSignatureCount + " 次，请勿重复相同补丁，先重读根因并更换修复方案。）";
+            }
+        }
+        return base;
     }
 
     private Nudge checkEvidence(GateContext ctx, boolean readOnlyTask, boolean needsVerify) {
@@ -539,10 +550,7 @@ final class CompletionGate {
         Path root = workspace == null ? null : workspace.toAbsolutePath().normalize();
         return changedFiles.stream().filter(path -> {
             String token = scratchToken(path);
-            if (token == null) {
-                return false;
-            }
-            if (!lowerGoal.isEmpty() && lowerGoal.contains(token)) {
+            if (token == null || (!lowerGoal.isEmpty() && lowerGoal.contains(token))) {
                 return false;
             }
             if (root == null) {
@@ -553,7 +561,6 @@ final class CompletionGate {
         }).sorted().toList();
     }
 
-    /** 命中隐藏临时/草稿目录段（.tmp/.scratch 及其前后缀变体，如 .pilot-tmp）或备份后缀（.tmp/.bak/.orig/.rej）时返回对应标识词。 */
     static String scratchToken(String rawPath) {
         return VerificationCheck.scratchToken(rawPath);
     }

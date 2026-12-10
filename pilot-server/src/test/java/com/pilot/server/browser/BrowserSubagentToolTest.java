@@ -11,6 +11,8 @@ import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
@@ -68,14 +70,14 @@ class BrowserSubagentToolTest {
             ApprovalBroker.denyAll(), new AgentLoop.Config(10, 4, "parent"), events::add, () -> false,
             SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), evidence));
 
-        ToolResult result =
-            subagent.executeResult(Map.of("task", "检查首页并截图", "url", "http://127.0.0.1:5173/", "label", "首页巡检"));
+        ToolResult result = subagent.executeResult(Map.of("task", "检查首页并截图", "url", "http://127.0.0.1:5173/",
+            "background", "当前测试账号为 demo@pilot.local", "label", "首页巡检"));
 
         assertTrue(result.text().contains("已完成移动端验收"), result.text());
         assertTrue(result.text().contains("<browser_host_facts>"), result.text());
         assertTrue(result.text().contains("visited_origins: [http://127.0.0.1:5173]"), result.text());
-        assertEquals(1, result.images().size(), "最新截图必须作为真实附件随结果交回");
-        assertTrue(Files.isRegularFile(Path.of(result.images().getFirst().path())));
+        assertTrue(result.text().contains("screenshots_saved_in_evidence: 1"), result.text());
+        assertTrue(result.images().isEmpty(), "主代理上下文不得混入原始页面截图附件（截图保存在证据面板中）");
         assertEquals(1, backend.commands.size(), "evaluate 被禁用后不得发往后端，只有 screenshot 到达后端");
         assertEquals("screenshot", backend.commands.getFirst().get("op"));
         assertTrue(backend.sessions.getFirst().startsWith("ses_main::browser::bagent_"));
@@ -83,6 +85,59 @@ class BrowserSubagentToolTest {
         assertTrue(events.stream().anyMatch(e -> e instanceof ToolStarted ts && !ts.agentId().isBlank()));
         assertTrue(events.stream().anyMatch(e -> e instanceof SubagentFinished sf && sf.ok()));
         assertFalse(evidence.list("ses_main", "run_1", 10).isEmpty());
+        assertTrue(Files.isRegularFile(Path.of(evidence.list("ses_main", "run_1", 10).getFirst().screenshotPath())));
+    }
+
+    @Test
+    void usesCleanContextRoutesLightBrowserModelStripsRawHtmlAndSupportsParallelRuns() throws Exception {
+        Path workspace = Files.createDirectories(temp.resolve("workspace-light"));
+        FakeBackend backend = new FakeBackend();
+        List<String> routedModelsUsed = new CopyOnWriteArrayList<>();
+        List<Integer> historySizes = new CopyOnWriteArrayList<>();
+        List<String> promptsSeen = new CopyOnWriteArrayList<>();
+
+        ModelClient heavyMainClient = (request, definitions) -> {
+            throw new AssertionError("配置了轻量浏览器模型时，不应回退调用主模型");
+        };
+        ModelClient lightBrowserClient = (request, definitions) -> {
+            routedModelsUsed.add("gemini-2.5-flash");
+            historySizes.add(request.size());
+            promptsSeen.add(request.getLast().content());
+            return new ModelResponse("注册流程可走通，但第 3 步提交后控制台出现 1 条 401 错误。\n<!DOCTYPE html><html><body>raw</body></html>",
+                List.of());
+        };
+
+        BrowserSubagentTool subagent = new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(backend, "ses_par",
+            "run_par", new PathValidator(workspace), heavyMainClient, new PolicyPermissionGate(PermissionMode.AUTO),
+            ApprovalBroker.denyAll(), new AgentLoop.Config(6, 4, "parent"), event -> {
+            }, () -> false, SpawnAgentTool.UsageSink.none(), new BrowserHandoffBroker(), null)).withChildRoute(
+                () -> "gemini-2.5-flash", name -> "gemini-2.5-flash".equals(name) ? lightBrowserClient : null);
+
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var first = pool.submit(() -> subagent
+                .executeResult(Map.of("task", "验证注册流程", "background", "使用测试邮箱 test@example.com", "label", "注册验证")));
+            var second = pool.submit(() -> subagent
+                .executeResult(Map.of("task", "检查定价页控制台报错", "background", "关注 4xx/5xx 请求", "label", "定价巡检")));
+            ToolResult r1 = first.get();
+            ToolResult r2 = second.get();
+
+            assertTrue(r1.images().isEmpty());
+            assertTrue(r2.images().isEmpty());
+            assertTrue(r1.text().contains("注册流程可走通"), r1.text());
+            assertTrue(r1.text().contains("model: gemini-2.5-flash"), r1.text());
+            assertFalse(r1.text().contains("<!DOCTYPE html>"), "原始 HTML 不得泄漏进主代理上下文");
+            assertEquals(2, routedModelsUsed.size());
+            assertTrue(historySizes.stream().allMatch(size -> size == 2),
+                "每个新建浏览器子代理必须从干净上下文启动（仅 system + 本次任务），不得继承主对话历史");
+            assertTrue(promptsSeen.stream().anyMatch(p -> p.contains("使用测试邮箱 test@example.com")));
+            assertTrue(promptsSeen.stream().anyMatch(p -> p.contains("关注 4xx/5xx 请求")));
+            String id1 = r1.text().lines().filter(l -> l.startsWith("agent_id: ")).findFirst().orElseThrow();
+            String id2 = r2.text().lines().filter(l -> l.startsWith("agent_id: ")).findFirst().orElseThrow();
+            assertFalse(id1.equals(id2), "并行派发的浏览器子代理必须拥有独立 agent_id 与浏览器上下文");
+        } finally {
+            pool.shutdownNow();
+        }
     }
 
     @Test

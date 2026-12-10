@@ -18,6 +18,8 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.BiPredicate;
+import java.util.function.BooleanSupplier;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 
 import com.pilot.core.message.Attachment;
@@ -87,6 +89,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private BrowserEvidenceRecorder evidenceRecorder = BrowserEvidenceRecorder.none();
     private BrowserHandoffBroker handoffBroker;
     private BiPredicate<String, Map<String, Object>> siteTrust = (action, args) -> false;
+    private Predicate<String> domainAllowed = host -> false;
+    private BooleanSupplier autoApprove = () -> false;
     private boolean allowEvaluate = true;
     private Duration handoffTimeout = HANDOFF_TIMEOUT;
 
@@ -124,6 +128,24 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
      */
     public BrowserTool withSiteTrust(BiPredicate<String, Map<String, Object>> trust) {
         this.siteTrust = trust == null ? (action, args) -> false : trust;
+        return this;
+    }
+
+    /**
+     * 外网域名白名单断言：返回 true 表示该域名已在本会话或永久白名单内，普通页面访问免重复弹窗审批。
+     * 登录/支付页、文件上传与特定类型文件下载不受域名白名单豁免，仍会暂停确认。
+     */
+    public BrowserTool withDomainAllowlist(Predicate<String> allowed) {
+        this.domainAllowed = allowed == null ? host -> false : allowed;
+        return this;
+    }
+
+    /**
+     * 完全放行（AUTO）模式断言：为 true 时免除 evaluate / script / 非清档 cdp / 外网安全下载的逐次弹窗审批；
+     * 整档清理 CDP、敏感凭证文件上传以及登录/支付页交互仍保留安全底线。
+     */
+    public BrowserTool withAutoApprove(BooleanSupplier autoApprove) {
+        this.autoApprove = autoApprove == null ? () -> false : autoApprove;
         return this;
     }
 
@@ -274,7 +296,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
 
     @Override
     public boolean localInteraction(Map<String, Object> args) {
-        if (external(args)) {
+        if (isExternalCall(args)) {
             return false;
         }
         String action = action(args);
@@ -289,28 +311,46 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     @Override
     public boolean confirm(Map<String, Object> args) {
         String action = action(args);
+        if ("cdp".equals(action) && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
+            return true;
+        }
+        if ("upload".equals(action)) {
+            return true;
+        }
+        String targetUrl = effectiveTargetUrl(args);
+        if ("download".equals(action) && BrowserCommand.isSensitiveDownloadTarget(args, targetUrl)) {
+            return true;
+        }
+        boolean isNavigation = "navigate".equals(action) || "new_tab".equals(action);
+        if (action != null && (INTERACTIONS.contains(action) || isNavigation)
+            && (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl))) {
+            return true;
+        }
+        if (isNavigation && isNonAllowlistedExternalTarget(targetUrl)) {
+            return true;
+        }
+        if (autoApprove.getAsBoolean()) {
+            return false;
+        }
         if ("evaluate".equals(action)) {
             // 用户为「这个动作 + 这个站点」记住过授权时不再逐次审批
             return !trustedFor(action, args);
         }
         if ("cdp".equals(action)) {
-            if (Boolean.TRUE.equals(args.get("allowProfileClear"))) {
-                return true;
-            }
             return !trustedFor("evaluate", args);
         }
         if ("script".equals(action) && scriptUsesUnsafeApi(args)) {
             return !trustedFor("evaluate", args);
         }
-        if ("download".equals(action) && external(args)) {
-            return true;
+        return "download".equals(action) && isExternalCall(args);
+    }
+
+    private boolean isNonAllowlistedExternalTarget(String targetUrl) {
+        if (!BrowserCommand.isExternalUrl(targetUrl)) {
+            return false;
         }
-        if ("upload".equals(action) && BrowserCommand.hasSensitiveUploadFile(args)) {
-            return true;
-        }
-        String targetUrl = targetUrl(args);
-        return action != null && INTERACTIONS.contains(action)
-            && (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl));
+        String host = BrowserCommand.hostOf(targetUrl);
+        return !host.isEmpty() && !domainAllowed.test(host);
     }
 
     /** 站点信任只作用于显式记住的动作；没有站点信息时一律按需审批。 */
@@ -342,6 +382,11 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         return args != null && Boolean.TRUE.equals(args.get("external"));
     }
 
+    /** 显式声明 external=true，或目标/当前活跃页面本身已是外网地址。 */
+    private boolean isExternalCall(Map<String, Object> args) {
+        return external(args) || BrowserCommand.isExternalUrl(effectiveTargetUrl(args));
+    }
+
     @Override
     public String approvalDescription(Map<String, Object> args) {
         String action = action(args);
@@ -370,6 +415,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             }
             if (BrowserCommand.hasSensitiveUploadFile(args)) {
                 sb.append("- 风险提示：包含疑似敏感本地文件（如环境变量或密钥文件），确认是否允许上传。\n");
+            } else {
+                sb.append("- 风险提示：文件上传属于敏感操作，即使在自动模式下也需要人工确认。\n");
             }
         }
         if ("evaluate".equals(action)) {
@@ -377,10 +424,14 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             if (BrowserCommand.originOf(targetUrl) != null) {
                 sb.append("- 如果这个站点可以长期信任，选「允许在此站点执行脚本」，之后同站点不再逐次确认。\n");
             }
-        } else if (external(args) && "download".equals(action)) {
-            sb.append("- 风险提示：外网下载将写入任务临时目录并做安全审查。\n");
+        } else if ("download".equals(action) && BrowserCommand.isSensitiveDownloadTarget(args, targetUrl)) {
+            sb.append("- 风险提示：将下载特定类型或来源未验证的文件，请确认后继续（落盘前还会做扩展名与内容签名审查）。\n");
         } else if (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl)) {
-            sb.append("- 风险提示：目标属于敏感登录或支付页面，建议由用户接管完成。\n");
+            sb.append("- 风险提示：目标属于敏感登录或支付页面，即使在自动模式下也需要确认，建议由用户接管完成。\n");
+        } else if (("navigate".equals(action) || "new_tab".equals(action))
+            && isNonAllowlistedExternalTarget(targetUrl)) {
+            String domain = BrowserCommand.hostOf(targetUrl);
+            sb.append("- 放行选项：站点 ").append(domain).append(" 尚未加入白名单，可选择「仅本次允许 / 本次对话允许该域名 / 始终允许」。\n");
         }
         return sb.toString().stripTrailing();
     }
@@ -390,6 +441,10 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         String action = action(args);
         String targetUrl = effectiveTargetUrl(args);
         String origin = BrowserCommand.originOf(targetUrl);
+        String domain = BrowserCommand.hostOf(targetUrl);
+        boolean isNavigation = "navigate".equals(action) || "new_tab".equals(action);
+        boolean isSensitivePage = BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl);
+        boolean isUnlistedDomain = isNavigation && isNonAllowlistedExternalTarget(targetUrl);
         Map<String, Object> binding = new LinkedHashMap<>();
         if (action != null) {
             binding.put("browserAction", action);
@@ -397,9 +452,37 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if (origin != null) {
             binding.put("browserOrigin", origin);
         }
-        boolean highRisk = confirm(args) || external(args) || "upload".equals(action) || "download".equals(action);
+        if (!domain.isEmpty()) {
+            binding.put("browserDomain", domain);
+        }
+        if (isUnlistedDomain && !isSensitivePage) {
+            binding.put("browserDomainApproval", true);
+        }
+        String sensitiveReason = sensitiveReasonOf(action, targetUrl, args, isUnlistedDomain);
+        if (!sensitiveReason.isEmpty()) {
+            binding.put("browserSensitiveReason", sensitiveReason);
+        }
+        boolean highRisk =
+            confirm(args) || isExternalCall(args) || "upload".equals(action) || "download".equals(action);
         binding.put("highRisk", highRisk);
         return Map.copyOf(binding);
+    }
+
+    private static String sensitiveReasonOf(String action, String targetUrl, Map<String, Object> args,
+        boolean isUnlistedDomain) {
+        if ("upload".equals(action)) {
+            return "upload";
+        }
+        if ("download".equals(action) && BrowserCommand.isSensitiveDownloadTarget(args, targetUrl)) {
+            return "download";
+        }
+        if (BrowserCommand.isPaymentUrl(targetUrl)) {
+            return "payment";
+        }
+        if (BrowserCommand.isAuthUrl(targetUrl)) {
+            return "auth";
+        }
+        return isUnlistedDomain ? "unlisted_domain" : "";
     }
 
     @Override
@@ -444,7 +527,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if (!allowEvaluate && ("evaluate".equals(action) || "cdp".equals(action))) {
             return ToolResult.text("ERROR: 当前浏览器子代理不允许执行 " + action + "；请使用 observe / snapshot / script 等结构化动作。");
         }
-        String targetUrl = targetUrl(args);
+        String targetUrl = effectiveTargetUrl(args);
         if ((INTERACTIONS.contains(action) || "evaluate".equals(action)) && BrowserCommand.isPaymentUrl(targetUrl)) {
             String blocked = "已拦截支付或结账页面上的自动操作（" + targetUrl
                 + "）。请改用 browser(action=\"handoff\", kind=\"payment\", reason=\"请用户在页面上亲自完成支付或确认订单\") 交由用户完成。";
@@ -469,6 +552,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if (error != null) {
             return ToolResult.text("ERROR: " + error);
         }
+        bindActiveExternalScope(action, args, command);
 
         if ("screenshot".equals(action) || "observe".equals(action)) {
             command.put("path", nextScreenshot().toString());
@@ -517,6 +601,27 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         recordEvidence(action, "ok", url, title, reply.text(), file.toString(), meta, gateKind);
         return ToolResult.withImages(reply.text() + "\n截图文件: " + file,
             List.of(new Attachment(file.getFileName().toString(), mime, file.toString())));
+    }
+
+    /**
+     * 对已打开的外网页面执行后续非导航动作时，调用经 PermissionGate 放行后由宿主补齐外网确认与页面绑定，
+     * 避免模型仅传 expected_url 或省略重复 external=true 时被 sidecar 误拒。
+     */
+    private void bindActiveExternalScope(String action, Map<String, Object> args, Map<String, Object> command) {
+        if (Boolean.TRUE.equals(command.get("approvedExternal")) || "navigate".equals(action)
+            || "new_tab".equals(action)) {
+            return;
+        }
+        String declaredExpected = ToolSupport.stringArg(args, "expected_url");
+        String liveUrl = backend.currentUrl(sessionId);
+        if (!BrowserCommand.isExternalUrl(declaredExpected) && !BrowserCommand.isExternalUrl(liveUrl)) {
+            return;
+        }
+        command.put("approvedExternal", true);
+        String boundUrl = declaredExpected != null ? declaredExpected : liveUrl.strip();
+        if (!boundUrl.isBlank()) {
+            command.put("expected_url", boundUrl);
+        }
     }
 
     private ToolResult handleHandoff(Map<String, Object> args) {

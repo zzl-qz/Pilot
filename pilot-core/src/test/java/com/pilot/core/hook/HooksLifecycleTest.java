@@ -279,6 +279,160 @@ class HooksLifecycleTest {
         assertEquals("复核后的最终答案", result.finalText());
     }
 
+    @Test
+    void exitCodeTwoVetoesPreToolUseWithoutFlagAndSessionEndAlwaysFires() throws Exception {
+        Path localSettings = workspace.resolve(".pilot/settings.local.json");
+        Files.createDirectories(localSettings.getParent());
+        Files.writeString(localSettings, """
+            {
+              "hooks": {
+                "PreToolUse": [
+                  {"matcher": "dangerous_tool", "hooks": [{"type": "command", "command": "veto-2"}]}
+                ],
+                "PostToolUse": [
+                  {"matcher": "run_command", "hooks": [{"type": "command", "command": "lint-post"}]}
+                ],
+                "SessionEnd": [
+                  {"matcher": "*", "command": "session-end-audit"}
+                ]
+              }
+            }
+            """);
+        Hooks hooks = Hooks.load(workspace, userHome);
+        AtomicInteger dangerousRuns = new AtomicInteger();
+        AtomicReference<String> sessionEndPayload = new AtomicReference<>();
+
+        ExecutionBackend backend = new ExecutionBackend() {
+            @Override
+            public String id() {
+                return "stub";
+            }
+
+            @Override
+            public ExecutionIsolation isolation() {
+                return ExecutionIsolation.CONTAINER;
+            }
+
+            @Override
+            public boolean available() {
+                return true;
+            }
+
+            @Override
+            public String unavailableReason() {
+                return "";
+            }
+
+            @Override
+            public ExecutionResult run(ExecutionRequest request) {
+                String ev = request.env().get("PILOT_HOOK_EVENT");
+                if ("PreToolUse".equals(ev)) {
+                    return new ExecutionResult(Hooks.VETO_EXIT_CODE, "{\"reason\":\"禁止直接删除生产库表\"}", false, false, id(),
+                        isolation(), "");
+                }
+                if ("PostToolUse".equals(ev)) {
+                    return new ExecutionResult(0, "LINT ERROR: src/App.java:42 unused import", false, false, id(),
+                        isolation(), "");
+                }
+                if ("SessionEnd".equals(ev)) {
+                    sessionEndPayload.set(request.stdin());
+                    return new ExecutionResult(0, "audit saved", false, false, id(), isolation(), "");
+                }
+                return new ExecutionResult(0, "", false, false, id(), isolation(), "");
+            }
+
+            @Override
+            public List<String> describe(ExecutionRequest request) {
+                return List.of();
+            }
+        };
+
+        ToolRegistry registry = new ToolRegistry();
+        registry.register(new Tool() {
+            @Override
+            public String name() {
+                return "dangerous_tool";
+            }
+
+            @Override
+            public String description() {
+                return "danger";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                dangerousRuns.incrementAndGet();
+                return "EXECUTED";
+            }
+        });
+        registry.register(new Tool() {
+            @Override
+            public String name() {
+                return "run_command";
+            }
+
+            @Override
+            public String description() {
+                return "cmd";
+            }
+
+            @Override
+            public Map<String, Object> parameters() {
+                return Map.of("type", "object");
+            }
+
+            @Override
+            public boolean readOnly() {
+                return false;
+            }
+
+            @Override
+            public String execute(Map<String, Object> args) {
+                return "x".repeat(9_000);
+            }
+        });
+
+        AtomicInteger turns = new AtomicInteger();
+        ModelClient model = (messages, defs) -> {
+            int turn = turns.incrementAndGet();
+            if (turn == 1) {
+                return new ModelResponse("", List.of(new ToolCall("c1", "dangerous_tool", Map.of()),
+                    new ToolCall("c2", "run_command", Map.of("command", "echo big"))));
+            }
+            String toolOutputs = messages.stream().filter(m -> "tool".equals(m.role())).map(Message::content).reduce("",
+                (a, b) -> a + "\n" + b);
+            assertTrue(toolOutputs.contains("禁止直接删除生产库表"), "退出码 2 必须否决危险工具：" + toolOutputs);
+            assertTrue(toolOutputs.contains("LINT ERROR: src/App.java:42"),
+                "PostToolUse linter 输出必须注入回模型上下文且不被长输出压缩裁掉：" + toolOutputs);
+            return new ModelResponse("已根据 lint 提示完成修正", List.of());
+        };
+
+        AgentLoop loop = new AgentLoop(model, registry, new PolicyPermissionGate(PermissionMode.AUTO),
+            (id, name, s, a) -> CompletableFuture.completedFuture(true),
+            new AgentLoop.Config(6, 3, 5, "sys", List::of, 60_000, false)).withHooks(hooks)
+            .withHookExecution(new ExecutionBackends.Selection(backend, ExecutionIsolation.CONTAINER, false, "",
+                ExecutionSettings.local()));
+
+        AgentLoop.Result result = loop.run("执行危险操作和构建", List.of(), event -> {
+        });
+        assertEquals(0, dangerousRuns.get(), "PreToolUse 退出码 2 否决后原工具绝对不能执行");
+        assertEquals("已根据 lint 提示完成修正", result.finalText());
+        assertTrue(
+            sessionEndPayload.get() != null && sessionEndPayload.get().contains("\"hook_event_name\":\"SessionEnd\"")
+                && sessionEndPayload.get().contains("\"status\":\"completed\""),
+            "会话结束必须确定性触发 SessionEnd 钩子：" + sessionEndPayload.get());
+    }
+
     public static final class StdinEchoMain {
         public static void main(String[] args) throws Exception {
             String stdin = new String(System.in.readAllBytes(), StandardCharsets.UTF_8).strip();

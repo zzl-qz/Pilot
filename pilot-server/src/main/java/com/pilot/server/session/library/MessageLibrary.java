@@ -174,7 +174,65 @@ public class MessageLibrary {
         }
         List<Hit> rows = store == null ? searchMemory(term, session, saved, offset, roleFilter, projectFilter)
             : searchSqlite(term, session, saved, offset, roleFilter, projectFilter);
+        if (!saved && (session == null || session.isBlank()) && roleFilter.isEmpty() && offset == 0
+            && !term.isEmpty()) {
+            rows = appendTitleMatches(rows, term, projectFilter);
+        }
         return new Page(rows.stream().limit(50).toList(), rows.size() > 50, offset + Math.min(rows.size(), 50));
+    }
+
+    /** 按标题、项目路径与消息全文联合检索历史主会话（过滤侧边/子代理会话）。 */
+    public List<Session> searchSessions(String query, String projectId, int limit) {
+        String term = query == null ? "" : query.strip();
+        String lowerTerm = term.toLowerCase(Locale.ROOT);
+        String projectFilter = projectId == null ? "" : projectId.strip();
+        int max = limit <= 0 ? 20 : Math.min(limit, 100);
+        Set<String> matchedByBody = new HashSet<>();
+        if (!term.isEmpty()) {
+            Page page = search(term, null, false, 0, null, projectFilter.isEmpty() ? null : projectFilter);
+            for (Hit hit : page.items()) {
+                matchedByBody.add(hit.sessionId());
+            }
+        }
+        List<Session> source = projectFilter.isEmpty() ? sessions.list()
+            : ("none".equals(projectFilter) ? sessions.listByProject(null) : sessions.listByProject(projectFilter));
+        List<Session> result = new ArrayList<>();
+        for (Session item : source) {
+            if (item.isSide()) {
+                continue;
+            }
+            if (lowerTerm.isEmpty() || matchesSessionMeta(item, lowerTerm) || matchedByBody.contains(item.id())) {
+                result.add(item);
+                if (result.size() >= max) {
+                    break;
+                }
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    private List<Hit> appendTitleMatches(List<Hit> bodyHits, String term, String projectFilter) {
+        String lower = term.toLowerCase(Locale.ROOT);
+        Set<String> seenSessions = bodyHits.stream().map(Hit::sessionId).collect(Collectors.toSet());
+        List<Hit> merged = new ArrayList<>(bodyHits);
+        for (Session item : sessions.list()) {
+            if (item.isSide() || seenSessions.contains(item.id())) {
+                continue;
+            }
+            if (!projectFilter.isEmpty() && !projectFilter.equals(item.projectId())) {
+                continue;
+            }
+            if (matchesSessionMeta(item, lower)) {
+                merged.add(new Hit(item.id(), item.title(), 0L, 0L, "session", "标题匹配：" + item.title(), false, null));
+            }
+        }
+        return merged;
+    }
+
+    private static boolean matchesSessionMeta(Session session, String lowerTerm) {
+        String title = session.title() == null ? "" : session.title().toLowerCase(Locale.ROOT);
+        String workspace = session.workspace() == null ? "" : session.workspace().toLowerCase(Locale.ROOT);
+        return title.contains(lowerTerm) || workspace.contains(lowerTerm);
     }
 
     private record MemoryQuery(String term, String lowerTerm, boolean saved, String roleFilter) {

@@ -13,6 +13,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.multi.swarm.SwarmBoardService;
 import com.pilot.core.session.SessionService;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
@@ -84,7 +85,46 @@ public class SubagentController {
         }
     }
 
+    @PostMapping("/{agentId}/message")
+    public SteerResponse message(@PathVariable String id, @PathVariable String agentId,
+        @RequestBody(required = false) SteerRequest request) {
+        SessionLookup.require(sessions, id);
+        String text = Checks.isNotBlank(request == null ? null : request.message(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "message 不能为空"));
+        boolean delivered = subagents.steerLiveAgent(id, agentId, text);
+        Checks.isTrue(delivered,
+            () -> new ResponseStatusException(HttpStatus.CONFLICT, "子代理 " + agentId + " 当前未在运行，无法投递实时纠偏消息"));
+        return new SteerResponse(agentId, true, "已投递实时纠偏消息，将在下一步生效");
+    }
+
+    @GetMapping("/swarm")
+    public SwarmBoardService.BoardSnapshot swarmBoard(@PathVariable String id) {
+        SessionLookup.require(sessions, id);
+        SwarmBoardService board = subagents.swarmBoard();
+        return board == null ? new SwarmBoardService.BoardSnapshot(id, List.of(), List.of()) : board.snapshot(id);
+    }
+
+    @PostMapping("/swarm/messages")
+    public SwarmBoardService.SwarmMessage postSwarmMessage(@PathVariable String id,
+        @RequestBody(required = false) SwarmPostRequest request) {
+        SessionLookup.require(sessions, id);
+        SwarmBoardService board = Checks.isNotNull(subagents.swarmBoard(),
+            () -> new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE, "蜂群消息板未启用"));
+        String content = Checks.isNotBlank(request == null ? null : request.content(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "content 不能为空"));
+        return board.post(id, "user", request.topic(), content);
+    }
+
     public record MergeRequest(Boolean allowConflicts, Boolean deleteBranch) {
+    }
+
+    public record SteerRequest(String message) {
+    }
+
+    public record SteerResponse(String agentId, boolean delivered, String message) {
+    }
+
+    public record SwarmPostRequest(String content, String topic) {
     }
 
     public record CancelResponse(String agentId, String message, SubagentService.SubagentSummary agent) {

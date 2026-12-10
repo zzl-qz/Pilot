@@ -24,7 +24,6 @@ import org.springframework.stereotype.Component;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.browser.BrowserHandoffBroker;
-import com.pilot.core.browser.BrowserTool;
 import com.pilot.core.coordination.CoordinationClaim;
 import com.pilot.core.coordination.CoordinationClaimKind;
 import com.pilot.core.coordination.CoordinationRefusedException;
@@ -34,6 +33,9 @@ import com.pilot.core.coordination.CoordinationSnapshot;
 import com.pilot.core.coordination.SessionCoordinationService;
 import com.pilot.core.event.ExecutionUpdated;
 import com.pilot.core.event.SessionEvent;
+import com.pilot.core.flow.ClassifyRequestTool;
+import com.pilot.core.flow.RequestPlanApprovalTool;
+import com.pilot.core.flow.WorkflowGuard;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.mcp.McpNativeToolAdapter;
 import com.pilot.core.message.Message;
@@ -43,8 +45,10 @@ import com.pilot.core.model.ContextComposition;
 import com.pilot.core.model.MeteredModelClient;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.NativeCapability;
+import com.pilot.core.model.PhaseRoutingModelClient;
 import com.pilot.core.model.RequestReport;
 import com.pilot.core.multi.profile.AgentProfileCatalog;
+import com.pilot.core.multi.swarm.SwarmBoardService;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionMode;
@@ -80,6 +84,7 @@ import com.pilot.core.tool.runtime.ReadGuard;
 import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.core.workspace.WorkspaceViolationException;
+import com.pilot.server.browser.BrowserDomainTrustStore;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.browser.BrowserRuntime;
 import com.pilot.server.config.AgentProperties;
@@ -87,6 +92,8 @@ import com.pilot.server.config.CompletionGateSettings;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.git.GitWorktrees.Created;
 import com.pilot.server.git.GitWorktrees.Handoff;
+import com.pilot.server.memory.MemoryService;
+import com.pilot.server.memory.SearchMemoryTool;
 import com.pilot.server.model.ModelClientProvider;
 import com.pilot.server.model.ModelSettings;
 import com.pilot.server.multi.BrowserSubagentTool;
@@ -98,14 +105,27 @@ import com.pilot.server.multi.SpawnAgentTool;
 import com.pilot.server.multi.SubagentCheckouts;
 import com.pilot.server.multi.SubagentCheckouts.Opened;
 import com.pilot.server.multi.SubagentService;
+import com.pilot.server.multi.SwarmBoardTool;
 import com.pilot.server.multi.WaitAgentsTool;
 import com.pilot.server.multi.WorkspaceOverviewService;
+import com.pilot.server.permission.PermissionSettings;
+import com.pilot.server.pipeline.AgenticMapReduceRunner;
+import com.pilot.server.pipeline.DeterministicSelectorEngine;
+import com.pilot.server.pipeline.MapReduceTool;
+import com.pilot.server.pipeline.PipelineRunner;
+import com.pilot.server.pipeline.PipelineStore;
+import com.pilot.server.pipeline.RunPipelineTool;
+import com.pilot.server.pipeline.SelectorStore;
 import com.pilot.server.run.BrowserMode;
 import com.pilot.server.run.GoalMode;
+import com.pilot.server.run.PipelineMode;
 import com.pilot.server.run.PlanSlashMode;
 import com.pilot.server.run.ReviewMode;
 import com.pilot.server.run.RunRegistry;
+import com.pilot.server.run.SwarmMode;
 import com.pilot.server.run.TaskControlService;
+import com.pilot.server.run.TeamworkMode;
+import com.pilot.server.session.library.MessageLibrary;
 import com.pilot.server.skill.InstallSkillTool;
 import com.pilot.server.skill.SkillInstallService;
 import com.pilot.server.skill.SkillService;
@@ -126,10 +146,10 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public final class AgentRunPreparation {
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
-    /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具。 */
-    private static final Set<String> PLAN_EXCLUDED_TOOLS = Set.of("publish_artifact", "propose_skill", "install_skill",
+    /** 只读分析/规划模式（mode="plan"）下除 WritesFiles 外一并剥离的副作用工具（保留 publish_artifact 以便发布内联实施计划）。 */
+    private static final Set<String> PLAN_EXCLUDED_TOOLS = Set.of("propose_skill", "install_skill",
         ToolNames.PREPARE_RUNTIME, "stop_command", "command_input", ToolNames.MERGE_AGENT_WORKTREE,
-        ToolNames.BROWSER_AGENT, ToolNames.OFFICE, "browser", "mcp_call");
+        ToolNames.BROWSER_AGENT, ToolNames.RUN_PIPELINE, ToolNames.OFFICE, "browser", "mcp_call");
 
     private final SessionService sessions;
     private final WorkspaceToolFactory toolFactory;
@@ -153,11 +173,22 @@ public final class AgentRunPreparation {
     private BrowserRuntime browserRuntime;
     private BrowserEvidenceService browserEvidence;
     private BrowserHandoffBroker browserHandoffs;
+    private BrowserDomainTrustStore browserDomainTrust;
     private GitWorktrees worktrees;
     private SubagentService subagents;
+    private SwarmBoardService swarmBoard;
+    private PipelineStore pipelineStore;
+    private PipelineRunner pipelineRunner;
+    private SelectorStore selectorStore;
+    private DeterministicSelectorEngine selectorEngine;
+    private AgenticMapReduceRunner mapReduceRunner;
+    private MessageLibrary messageLibrary;
+    private ContextMentionResolver contextMentions;
+    private MemoryService memoryService;
     private SessionCoordinationService coordination;
     private RunRegistry runRegistry;
     private volatile CompletionGateSettings completionGateSettings;
+    private volatile PermissionSettings permissionSettings;
     private final CoordinateSessionTool.NegotiationGuard negotiationGuard =
         new CoordinateSessionTool.NegotiationGuard();
 
@@ -178,6 +209,16 @@ public final class AgentRunPreparation {
     @Autowired
     public void setSkillInstaller(SkillInstallService skillInstaller) {
         this.skillInstaller = skillInstaller;
+    }
+
+    @Autowired(required = false)
+    public void setPermissionSettings(PermissionSettings permissionSettings) {
+        this.permissionSettings = permissionSettings;
+    }
+
+    private boolean isAutoPermissionMode() {
+        PermissionMode mode = permissionSettings != null ? permissionSettings.mode() : properties.permissionMode();
+        return mode == PermissionMode.AUTO;
     }
 
     @Autowired
@@ -218,6 +259,36 @@ public final class AgentRunPreparation {
     }
 
     @Autowired(required = false)
+    public void setSwarmBoard(SwarmBoardService swarmBoard) {
+        this.swarmBoard = swarmBoard;
+    }
+
+    @Autowired(required = false)
+    public void setPipelines(PipelineStore pipelineStore, PipelineRunner pipelineRunner) {
+        this.pipelineStore = pipelineStore;
+        this.pipelineRunner = pipelineRunner;
+    }
+
+    @Autowired(required = false)
+    public void setMapReduce(SelectorStore selectorStore, DeterministicSelectorEngine selectorEngine,
+        AgenticMapReduceRunner mapReduceRunner) {
+        this.selectorStore = selectorStore;
+        this.selectorEngine = selectorEngine;
+        this.mapReduceRunner = mapReduceRunner;
+    }
+
+    @Autowired(required = false)
+    public void setHistorySearch(MessageLibrary messageLibrary, ContextMentionResolver contextMentions) {
+        this.messageLibrary = messageLibrary;
+        this.contextMentions = contextMentions;
+    }
+
+    @Autowired(required = false)
+    public void setMemoryService(MemoryService memoryService) {
+        this.memoryService = memoryService;
+    }
+
+    @Autowired(required = false)
     public void setCoordination(SessionCoordinationService coordination) {
         this.coordination = coordination;
     }
@@ -244,6 +315,11 @@ public final class AgentRunPreparation {
         this.browserHandoffs = browserHandoffs;
     }
 
+    @Autowired(required = false)
+    public void setBrowserDomainTrust(BrowserDomainTrustStore browserDomainTrust) {
+        this.browserDomainTrust = browserDomainTrust;
+    }
+
     /** 运行彻底结束时释放该会话及子通道残留的浏览器智能体控制态。 */
     void releaseBrowserControl(String sessionId) {
         BrowserRuntime runtime = this.browserRuntime;
@@ -261,6 +337,27 @@ public final class AgentRunPreparation {
 
     public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
         Consumer<RequestReport> reports) {
+        return meteredMainClient(prepared, delegate, sessionId, runId, reports, null);
+    }
+
+    public ModelClient meteredMainClient(PreparedRun prepared, ModelClient delegate, String sessionId, String runId,
+        Consumer<RequestReport> reports, ModelSettings modelSettings) {
+        if (delegate instanceof ModelClientProvider provider && modelSettings != null) {
+            ModelSettings.Snapshot snap = modelSettings.snapshot();
+            if (prepared.planMode() && !snap.planningModel().isBlank()) {
+                return new MeteredModelClient(provider.forRunModel(snap.planningModel()), sessionId + ":planning",
+                    "planning", prepared.promptSources(), reports).withRunContext(sessionId, runId);
+            }
+            if (!prepared.review().active() && !prepared.planMode() && snap.hasDualModelRouting()) {
+                ModelClient planner =
+                    new MeteredModelClient(provider.forRunModel(snap.effectivePlanningModel()), sessionId + ":planning",
+                        "planning", prepared.promptSources(), reports).withRunContext(sessionId, runId);
+                ModelClient executor = new MeteredModelClient(provider.forRunModel(snap.effectiveExecutionModel()),
+                    sessionId + ":execution", "execution", prepared.promptSources(), reports)
+                    .withRunContext(sessionId, runId);
+                return new PhaseRoutingModelClient(planner, executor);
+            }
+        }
         ModelClient runScoped = delegate instanceof ModelClientProvider provider ? provider.forRun() : delegate;
         return new MeteredModelClient(runScoped, sessionId, "main", prepared.promptSources(), reports)
             .withRunContext(sessionId, runId);
@@ -282,6 +379,38 @@ public final class AgentRunPreparation {
             sessionId + ":subagent:" + name, "subagent", List.of(), reports).withRunContext(sessionId, runId));
     }
 
+    /** 返回当前运行时生效的权限模式（优先使用用户在线切换的 PermissionSettings，避免陈旧启动值）。 */
+    PermissionMode effectivePermissionMode() {
+        return permissionSettings != null ? permissionSettings.mode() : properties.permissionMode();
+    }
+
+    /** 将编码前实施计划以只读内联产物发布到会话产物栏，便于前端浏览与评论。 */
+    void publishInlinePlanArtifact(String sessionId, String runId, String title, String markdown) {
+        if (workProducts == null || markdown == null || markdown.isBlank()) {
+            return;
+        }
+        try {
+            workProducts.publishInline(sessionId, runId, null, title == null || title.isBlank() ? "实施计划" : title,
+                "编码前待确认/已确认实施计划（含任务分解与每步验证方式）", WorkProductService.ARTIFACT_IMPLEMENTATION_PLAN, markdown);
+        } catch (RuntimeException e) {
+            log.debug("发布内联实施计划产物跳过: {}", e.getMessage());
+        }
+    }
+
+    /** 注册入口强制分流与编码前计划审批卡点工具（核心首轮可见，不延迟隐藏）。 */
+    void registerWorkflowTools(ToolRegistry tools, WorkflowGuard guard, PlanSink planSink,
+        Supplier<List<PlanItem>> planSupplier) {
+        if (tools == null || guard == null || !guard.enabled()) {
+            return;
+        }
+        if (tools.find(ToolNames.CLASSIFY_REQUEST).isEmpty()) {
+            tools.register(new ClassifyRequestTool(guard));
+        }
+        if (tools.find(ToolNames.REQUEST_PLAN_APPROVAL).isEmpty()) {
+            tools.register(new RequestPlanApprovalTool(guard, planSink, planSupplier));
+        }
+    }
+
     public AgentProfileCatalog profilesFor(String workspace) {
         return agentProfiles == null ? AgentProfileCatalog.EMPTY : agentProfiles.catalogFor(workspace);
     }
@@ -300,10 +429,16 @@ public final class AgentRunPreparation {
         ReviewMode review = ReviewMode.parse(rawInput);
         PlanSlashMode planSlash = PlanSlashMode.parse(rawInput);
         BrowserMode browserMode = BrowserMode.parse(rawInput);
+        TeamworkMode teamworkMode = TeamworkMode.parse(rawInput);
+        SwarmMode swarmMode = SwarmMode.parse(rawInput);
+        PipelineMode pipelineMode = PipelineMode.parse(rawInput);
         String goalSource = rawInput != null ? rawInput : (input.continuation() ? input.automationGoal() : null);
         GoalMode parsedGoal = GoalMode.parse(goalSource);
         boolean planMode = (requestedPlanMode || planSlash.active()) && !review.active();
         boolean browserModeActive = browserMode.active() && !review.active() && !planMode;
+        boolean teamworkModeActive = teamworkMode.active() && !review.active() && !planMode;
+        boolean swarmModeActive = swarmMode.active() && !review.active() && !planMode;
+        boolean pipelineModeActive = pipelineMode.active() && !review.active() && !planMode;
         if (browserModeActive && browserRuntime != null) {
             browserRuntime.ensurePrepared();
         }
@@ -316,11 +451,25 @@ public final class AgentRunPreparation {
         List<String> inheritedDeferred = baseDeferred;
         if (browserModeActive) {
             ArrayList<String> combined = new ArrayList<>(baseDeferred);
-            if (!combined.contains(ToolNames.BROWSER)) {
-                combined.add(ToolNames.BROWSER);
-            }
             if (!combined.contains(ToolNames.BROWSER_AGENT)) {
                 combined.add(ToolNames.BROWSER_AGENT);
+            }
+            inheritedDeferred = List.copyOf(combined);
+        }
+        if (teamworkModeActive || swarmModeActive) {
+            ArrayList<String> combined = new ArrayList<>(inheritedDeferred);
+            for (String toolName : List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
+                ToolNames.MERGE_AGENT_WORKTREE, ToolNames.SWARM_BOARD)) {
+                if (!combined.contains(toolName)) {
+                    combined.add(toolName);
+                }
+            }
+            inheritedDeferred = List.copyOf(combined);
+        }
+        if (pipelineModeActive) {
+            ArrayList<String> combined = new ArrayList<>(inheritedDeferred);
+            if (!combined.contains(ToolNames.RUN_PIPELINE)) {
+                combined.add(ToolNames.RUN_PIPELINE);
             }
             inheritedDeferred = List.copyOf(combined);
         }
@@ -351,11 +500,18 @@ public final class AgentRunPreparation {
         Set<String> promptTools =
             review.active() ? availableTools : stablePromptTools(tools, planMode, browserModeActive);
         List<ContextComposition.Source> promptSources = systemPromptParts(input.sessionId(), workspace, promptTools,
-            catalog, review, planMode, browserModeActive, goalModeActive);
+            catalog, review, planMode, browserModeActive, goalModeActive, teamworkModeActive, swarmModeActive);
+        if (!review.active() && memoryService != null) {
+            String recalled = memoryService.recallForTask(resolvedWorkspace, rawInput, 5);
+            if (!recalled.isEmpty()) {
+                promptSources = appendDynamicSource(promptSources, "rules", recalled);
+            }
+        }
         String systemPrompt =
             promptSources.stream().map(ContextComposition.Source::text).collect(Collectors.joining("\n\n"));
         return new PreparedRun(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools,
-            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, goalMode);
+            promptSources, systemPrompt, inheritedDeferred, planMode, browserModeActive, goalMode, teamworkModeActive,
+            swarmModeActive);
     }
 
     record ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
@@ -391,9 +547,8 @@ public final class AgentRunPreparation {
         List<Path> extraRoots = projectFolders(sessionId, toolFactory.resolve(workspace),
             ctx.worktrees() != null ? ctx.worktrees() : this.worktrees);
         if (goalPolicy != null) {
-            boolean readOnlySession =
-                planMode || reviewActive || properties.permissionMode() == PermissionMode.READ_ONLY
-                    || tools.availableTools().stream().noneMatch(t -> t instanceof WritesFiles);
+            boolean readOnlySession = planMode || reviewActive || effectivePermissionMode() == PermissionMode.READ_ONLY
+                || tools.availableTools().stream().noneMatch(t -> t instanceof WritesFiles);
             goalPolicy.withCommandLookup(id -> commandTasks.get(sessionId, id)).withReadOnlySession(readOnlySession);
             goalPolicy.withAvailableTools(availableTools).withUpdates(state -> ctx.sink().accept(
                 new ExecutionUpdated(state.mode(), state.phase(), state.requests(), state.reason(), state.gap())));
@@ -407,7 +562,11 @@ public final class AgentRunPreparation {
         }
         tools.enable(inheritedDeferred);
         if (prepared.browserMode() && !planMode && !reviewActive) {
-            tools.enable(List.of(ToolNames.BROWSER, ToolNames.BROWSER_AGENT));
+            tools.enable(List.of(ToolNames.BROWSER_AGENT));
+        }
+        if ((prepared.teamworkMode() || prepared.swarmMode()) && !planMode && !reviewActive) {
+            tools.enable(List.of(ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT,
+                ToolNames.MERGE_AGENT_WORKTREE, ToolNames.SWARM_BOARD));
         }
     }
 
@@ -426,12 +585,15 @@ public final class AgentRunPreparation {
         if (subagents != null) {
             Path resolvedWorkspace = toolFactory.resolve(workspace);
             PathValidator.WriteGuard childGuard = collaborativeWriteGuard(sessionId, resolvedWorkspace);
+            Consumer<String> parentNotifier =
+                ctx.peerNotifier() == null ? null : notice -> ctx.peerNotifier().notifyPeer(sessionId, notice);
             SubagentService.RunContext runContext =
                 new SubagentService.RunContext(sessionId, runId, workspace, extraRoots, planMode, ctx.measuredChild(),
                     Map.of(), ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
                     ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(),
                     ctx.approvals(), ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(),
-                    ctx.cancelled(), ctx.childUsage(), ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard);
+                    ctx.cancelled(), ctx.childUsage(), ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard,
+                    SubagentService.Nesting.root(parentNotifier));
             spawnAgent.withRuntime(subagents, runContext);
             tools.register(spawnAgent);
             tools.register(new SendAgentMessageTool(subagents, runContext));
@@ -446,21 +608,46 @@ public final class AgentRunPreparation {
             }
             tools.register(spawnAgent);
         }
+        if (swarmBoard != null) {
+            tools.register(new SwarmBoardTool(swarmBoard, sessionId, "coordinator"));
+        }
+        if (!planMode && pipelineStore != null && pipelineRunner != null) {
+            tools.register(
+                new RunPipelineTool(pipelineStore, pipelineRunner, sessionId, runId, toolFactory.resolve(workspace),
+                    (role, name, task, writeMode) -> spawnAgent.execute(new SpawnAgentTool.Args(task, role, name,
+                        writeMode ? "write" : "read", "none", List.of(), false, "none", null, null))));
+        }
+        if (selectorStore != null && selectorEngine != null && mapReduceRunner != null) {
+            tools.register(new MapReduceTool(selectorStore, selectorEngine, mapReduceRunner,
+                toolFactory.resolve(workspace), ctx.measuredChild(), ctx.cancelled()));
+        }
         if (coordination != null) {
             tools.register(new CoordinateSessionTool(coordination, workspaceOverview, sessions,
                 toolFactory.resolve(workspace), sessionId, ctx.peerNotifier(), negotiationGuard));
         }
         if (!planMode && browserRuntime != null) {
+            Path resolvedWorkspace = toolFactory.resolve(workspace);
+            Supplier<PermissionRules> workspaceRules = PermissionRuleStore.cachedRules(resolvedWorkspace);
             BrowserSubagentTool browserTool =
                 new BrowserSubagentTool(new BrowserSubagentTool.Dependencies(browserRuntime, sessionId, runId,
-                    new PathValidator(toolFactory.resolve(workspace), extraRoots), ctx.measuredChild(),
-                    ctx.sessionGate(), ctx.approvals(), ctx.config(), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
-                    browserHandoffs, browserEvidence));
+                    new PathValidator(resolvedWorkspace, extraRoots), ctx.measuredChild(), ctx.sessionGate(),
+                    ctx.approvals(), ctx.config(), ctx.sink(), ctx.cancelled(), ctx.childUsage(), browserHandoffs,
+                    browserEvidence)).withAutoApprove(this::isAutoPermissionMode)
+                    .withSiteTrust((action, args) -> workspaceRules.get().allowsBrowserAction(action, args))
+                    .withDomainAllowlist(host -> isBrowserDomainAllowed(sessionId, workspaceRules, host));
             if (ctx.routedChild() != null) {
-                browserTool.withChildRoute(() -> ctx.modelSettings().snapshot().childModel(), ctx.routedChild());
+                browserTool.withChildRoute(() -> ctx.modelSettings().snapshot().effectiveBrowserModel(),
+                    ctx.routedChild());
             }
             tools.register(browserTool);
         }
+    }
+
+    private boolean isBrowserDomainAllowed(String sessionId, Supplier<PermissionRules> rules, String host) {
+        if (browserDomainTrust != null && browserDomainTrust.isDomainAllowed(sessionId, host)) {
+            return true;
+        }
+        return rules != null && rules.get().allowsBrowserDomain(host);
     }
 
     private void attachWorktreeCheckouts(ExecutionToolsContext ctx, SpawnAgentTool spawnAgent, List<Path> extraRoots) {
@@ -779,35 +966,72 @@ public final class AgentRunPreparation {
 
     private List<ContextComposition.Source> systemPromptParts(String sessionId, String workspace,
         Set<String> availableTools, SkillCatalog catalog, ReviewMode review, boolean planMode, boolean browserMode,
-        boolean goalMode) {
+        boolean goalMode, boolean teamworkMode, boolean swarmMode) {
         Map<String, String> variables = new LinkedHashMap<>(PromptLibrary.environment(workspace));
         variables.put("skills", skills.catalogText(catalog));
-        List<ContextComposition.Source> parts = new ArrayList<>(PROMPTS.systemParts(variables, availableTools));
+        List<ContextComposition.Source> staticParts = new ArrayList<>();
+        List<ContextComposition.Source> dynamicParts = new ArrayList<>();
+        for (ContextComposition.Source source : PROMPTS.systemParts(variables, availableTools)) {
+            if ("skills".equals(source.category())) {
+                dynamicParts.add(source);
+            } else {
+                staticParts.add(source);
+            }
+        }
         String rules = projectRules(workspace);
         if (!rules.isEmpty()) {
-            parts.add(new ContextComposition.Source("rules", rules));
+            staticParts.add(new ContextComposition.Source("rules", rules));
+        }
+        if (review.active()) {
+            staticParts.add(new ContextComposition.Source("system",
+                PROMPTS.render("review/protocol", Map.of("scope", review.scopeText())).strip()));
+        } else if (planMode) {
+            staticParts.add(new ContextComposition.Source("system",
+                "当前处于只读分析与规划模式（plan）：只读代码、分析问题与制定可执行方案或计划；写工具已剥离，不得修改工作区文件或运行写命令。"));
+        } else {
+            if (browserMode) {
+                staticParts
+                    .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
+            }
+            if (teamworkMode) {
+                staticParts.add(
+                    new ContextComposition.Source("system", PROMPTS.render("teamwork/protocol", Map.of()).strip()));
+            }
+            if (swarmMode) {
+                staticParts
+                    .add(new ContextComposition.Source("system", PROMPTS.render("swarm/protocol", Map.of()).strip()));
+            }
+            if (goalMode) {
+                staticParts
+                    .add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
+            }
         }
         String memory = ProjectRuleLoader.loadMemory(toolFactory.resolve(workspace),
             dataDir == null ? null : dataDir.file("memory"), PROMPTS);
         if (!memory.isEmpty()) {
-            parts.add(new ContextComposition.Source("rules", memory));
+            dynamicParts.add(new ContextComposition.Source("rules", memory));
         }
-        if (review.active()) {
-            parts.add(new ContextComposition.Source("system",
-                PROMPTS.render("review/protocol", Map.of("scope", review.scopeText())).strip()));
-        } else if (planMode) {
-            parts.add(new ContextComposition.Source("system",
-                "当前处于只读分析与规划模式（plan）：只读代码、分析问题与制定可执行方案或计划；写工具已剥离，不得修改工作区文件或运行写命令。"));
-        } else {
-            if (browserMode) {
-                parts
-                    .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
-            }
-            if (goalMode) {
-                parts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
+        List<ContextComposition.Source> parts = new ArrayList<>(staticParts);
+        if (!dynamicParts.isEmpty()) {
+            // 在静态前缀与动态会话段之间插入明确缓存边界，确保记忆或技能变更不击穿静态系统提示缓存。
+            ContextComposition.Source first = dynamicParts.getFirst();
+            parts.add(new ContextComposition.Source(first.category(),
+                ContextComposition.DYNAMIC_SYSTEM_BOUNDARY + "\n" + first.text()));
+            for (int i = 1; i < dynamicParts.size(); i++) {
+                parts.add(dynamicParts.get(i));
             }
         }
         return List.copyOf(parts);
+    }
+
+    private static List<ContextComposition.Source> appendDynamicSource(List<ContextComposition.Source> existing,
+        String category, String text) {
+        boolean hasBoundary = existing.stream()
+            .anyMatch(part -> part.text() != null && part.text().contains(ContextComposition.DYNAMIC_SYSTEM_BOUNDARY));
+        List<ContextComposition.Source> updated = new ArrayList<>(existing);
+        String payload = hasBoundary ? text : ContextComposition.DYNAMIC_SYSTEM_BOUNDARY + "\n" + text;
+        updated.add(new ContextComposition.Source(category, payload));
+        return List.copyOf(updated);
     }
 
     private static void addNativeToolNames(Set<String> names, Set<NativeCapability> capabilities) {
@@ -872,8 +1096,7 @@ public final class AgentRunPreparation {
         if (!planMode && base.find("publish_artifact").isPresent()) {
             names.add("publish_artifact");
         }
-        if (browserMode && !planMode) {
-            names.add(ToolNames.BROWSER);
+        if (!planMode && ((browserRuntime != null && browserRuntime.availability().available()) || browserMode)) {
             names.add(ToolNames.BROWSER_AGENT);
         }
         return Set.copyOf(names);
@@ -889,6 +1112,9 @@ public final class AgentRunPreparation {
             if (!planMode) {
                 names.add(ToolNames.MERGE_AGENT_WORKTREE);
             }
+        }
+        if (swarmBoard != null) {
+            names.add(ToolNames.SWARM_BOARD);
         }
         if (coordination != null) {
             names.add(ToolNames.COORDINATE_SESSION);
@@ -949,7 +1175,7 @@ public final class AgentRunPreparation {
         }
         tools.register(new EnableToolsTool(tools));
         RunCommandTool commands = new RunCommandTool(new PathValidator(toolFactory.resolve(workspace), extraRoots),
-            commandTasks, sessionId, snapshots);
+            commandTasks, sessionId, snapshots).withDedicatedToolEnforcement(true);
         for (Tool tool : tools.tools()) {
             if (tool instanceof ReadFileTool read) {
                 commands.withReads(read.guard());
@@ -962,6 +1188,12 @@ public final class AgentRunPreparation {
         tools.register(new CommandInputTool(commandTasks, sessionId));
         tools.register(new StopCommandTool(commandTasks, sessionId));
         tools.register(new ReadTaskHistoryTool(sessions, sessionId));
+        if (messageLibrary != null && contextMentions != null) {
+            tools.register(new SearchHistoryTool(sessions, messageLibrary, contextMentions));
+        }
+        if (memoryService != null) {
+            tools.register(new SearchMemoryTool(memoryService, resolvedWorkspace));
+        }
         if (workspaceOverview != null) {
             tools.register(new WorkspaceOverviewTool(workspaceOverview, toolFactory.resolve(workspace)));
         }
@@ -975,9 +1207,6 @@ public final class AgentRunPreparation {
             tools.register(new InstallSkillTool(skillInstaller, skills, objectMapper, workspace));
         }
         toolFactory.sessionExtras(sessionId, workspace).forEach(extra -> {
-            if (extra instanceof BrowserTool browserTool) {
-                browserTool.withRunContext(sessionId, runId, "");
-            }
             if (extra instanceof McpNativeToolAdapter || extra instanceof ExternalPluginTool) {
                 if (tools.find(extra.name()).isEmpty()) {
                     tools.registerDeferred(extra);
@@ -1045,7 +1274,7 @@ public final class AgentRunPreparation {
     public record PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
         ReviewMode review, ToolRegistry tools, Set<String> availableTools,
         List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
-        boolean planMode, boolean browserMode, GoalMode goalMode) {
+        boolean planMode, boolean browserMode, GoalMode goalMode, boolean teamworkMode, boolean swarmMode) {
         public PreparedRun {
             availableTools = Set.copyOf(availableTools);
             promptSources = List.copyOf(promptSources);
@@ -1058,7 +1287,7 @@ public final class AgentRunPreparation {
             List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
             boolean planMode) {
             this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
-                systemPrompt, inheritedDeferredTools, planMode, false, new GoalMode(false, ""));
+                systemPrompt, inheritedDeferredTools, planMode, false, new GoalMode(false, ""), false, false);
         }
 
         public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
@@ -1066,7 +1295,15 @@ public final class AgentRunPreparation {
             List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
             boolean planMode, boolean browserMode) {
             this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
-                systemPrompt, inheritedDeferredTools, planMode, browserMode, new GoalMode(false, ""));
+                systemPrompt, inheritedDeferredTools, planMode, browserMode, new GoalMode(false, ""), false, false);
+        }
+
+        public PreparedRun(String workspace, Path resolvedWorkspace, PathValidator workspaceValidator,
+            ReviewMode review, ToolRegistry tools, Set<String> availableTools,
+            List<ContextComposition.Source> promptSources, String systemPrompt, List<String> inheritedDeferredTools,
+            boolean planMode, boolean browserMode, GoalMode goalMode) {
+            this(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools, promptSources,
+                systemPrompt, inheritedDeferredTools, planMode, browserMode, goalMode, false, false);
         }
     }
 }

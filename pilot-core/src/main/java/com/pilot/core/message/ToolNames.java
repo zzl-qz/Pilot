@@ -36,6 +36,8 @@ public final class ToolNames {
     public static final String WEB_FETCH = "web_fetch";
 
     public static final String UPDATE_PLAN = "update_plan";
+    public static final String CLASSIFY_REQUEST = "classify_request";
+    public static final String REQUEST_PLAN_APPROVAL = "request_plan_approval";
     public static final String USE_SKILL = "use_skill";
     public static final String READ_TOOL_OUTPUT = "read_tool_output";
     public static final String ASK_USER = "ask_user";
@@ -51,6 +53,11 @@ public final class ToolNames {
     public static final String CLOSE_AGENT = "close_agent";
     public static final String MERGE_AGENT_WORKTREE = "merge_agent_worktree";
     public static final String COORDINATE_SESSION = "coordinate_session";
+    public static final String SWARM_BOARD = "swarm_board";
+    public static final String RUN_PIPELINE = "run_pipeline";
+    public static final String MAP_REDUCE = "map_reduce";
+    public static final String SEARCH_HISTORY = "search_history";
+    public static final String SEARCH_MEMORY = "search_memory";
     public static final String PROMOTE_GOAL = "promote_goal";
     public static final String RECORD_RESEARCH = "record_research";
     public static final String WAIT_UNTIL = "wait_until";

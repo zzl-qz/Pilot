@@ -1,5 +1,6 @@
 import { isImeComposing } from './ime-guard.js';
-import type { BrowserActionEvent, BrowserHandoff, BrowserLane } from '../types/api.js';
+import type { BrowserTabItem } from '../api.js';
+import type { BrowserActionEvent, BrowserHandoff, BrowserLane, BrowserStatus } from '../types/api.js';
 import type { ChangeFile } from '../types/core.js';
 import type { CommandTask, MirrorState, UiState } from '../types/store.js';
 
@@ -420,7 +421,7 @@ export function browserStateUpdate(
   current?: Partial<MirrorState>
 ): Partial<MirrorState> {
   if (kind === 'closed') {
-    return {
+    const reset: Partial<MirrorState> = {
       mode: 'closed',
       paused: false,
       agentControlled: false,
@@ -430,23 +431,37 @@ export function browserStateUpdate(
       canGoForward: false,
       title: ''
     };
+    if (current?.backendMode) reset.backendMode = '';
+    if (current?.tabs?.length) reset.tabs = [];
+    if (current?.activeTabId) reset.activeTabId = '';
+    return reset;
   }
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return {};
   }
   const data = payload as Record<string, unknown>;
+  const modePatch: Partial<MirrorState> = typeof data.backendMode === 'string' && data.backendMode
+    ? { backendMode: data.backendMode }
+    : {};
   if (kind === 'action') {
-    return { lastAction: data as unknown as BrowserActionEvent };
+    return { ...modePatch, lastAction: data as unknown as BrowserActionEvent };
+  }
+  if (kind === 'tabs') {
+    const update: Partial<MirrorState> = { ...modePatch };
+    if (Array.isArray(data.tabs)) update.tabs = data.tabs as BrowserTabItem[];
+    if (typeof data.activeTabId === 'string') update.activeTabId = data.activeTabId;
+    return update;
   }
   if (kind === 'control-state') {
     const active = Boolean(data.agentControlled);
     return {
+      ...modePatch,
       agentControlled: active,
       controlStatus: active && typeof data.controlStatus === 'string' ? data.controlStatus : ''
     };
   }
   if (kind === 'control-stopped') {
-    return { agentControlled: false, controlStatus: '', paused: true };
+    return { ...modePatch, agentControlled: false, controlStatus: '', paused: true };
   }
   if (kind === 'evidence') {
     return {
@@ -466,7 +481,7 @@ export function browserStateUpdate(
   if (!['nav', 'state', 'status'].includes(kind)) {
     return {};
   }
-  const update: Partial<MirrorState> = {};
+  const update: Partial<MirrorState> = { ...modePatch };
   if (typeof data.url === 'string' && data.url) {
     update.url = data.url;
   }
@@ -488,6 +503,44 @@ export function browserStateUpdate(
     if (typeof data.evidenceCount === 'number') update.evidenceCount = data.evidenceCount;
   }
   return update;
+}
+
+export type DesktopBrowserViewPreference = 'auto' | 'desktop' | 'mirror';
+
+interface DesktopLiveMirrorDecisionInput {
+  mirror?: Partial<MirrorState> | null;
+  browserStatus?: Partial<BrowserStatus> | null;
+  activeDesktopControlled?: boolean;
+  activeDesktopHasPage?: boolean;
+  sessionId?: string | null;
+  preference?: DesktopBrowserViewPreference;
+}
+
+/** 判断是否存在活跃的非桌面 Playwright 实时镜像会话（如外网隔离会话、子代理泳道、外部 Chrome CDP 或无 CDP 本地会话）。 */
+export function hasLiveMirrorSession(input: Omit<DesktopLiveMirrorDecisionInput, 'preference'>): boolean {
+  const mirror = input.mirror;
+  if (!mirror || mirror.mode === 'closed') return Boolean(input.browserStatus?.externalCdp);
+  if (input.browserStatus?.externalCdp) return true;
+  const backendMode = String(mirror.backendMode || '');
+  if (backendMode === 'desktop') return false;
+  const activeLane = String(mirror.activeLane || '');
+  const sessionId = String(input.sessionId || '');
+  if (activeLane && sessionId && activeLane !== sessionId) return true;
+  const hasRealUrl = Boolean(mirror.url && mirror.url !== 'about:blank' && !isInternalMarkerUrl(mirror.url));
+  if (backendMode && backendMode !== 'desktop') {
+    return Boolean(mirror.agentControlled || mirror.mode === 'live' || hasRealUrl);
+  }
+  return Boolean(mirror.agentControlled && !input.activeDesktopControlled);
+}
+
+/** 决定桌面端浏览器面板应展示实时镜像画布还是 Electron 原生 WebContentsView 标签。 */
+export function shouldUseDesktopLiveMirror(input: DesktopLiveMirrorDecisionInput): boolean {
+  const preference = input.preference || 'auto';
+  if (preference === 'desktop') return false;
+  if (preference === 'mirror') return true;
+  // 用户正在桌面标签浏览真实页面时，后台子代理不得打断或抢走当前画面；仅保留顶栏状态按钮供随时切换旁观。
+  if (input.activeDesktopHasPage && !input.activeDesktopControlled) return false;
+  return hasLiveMirrorSession(input);
 }
 
 export interface ScreenshotFeedbackInput {

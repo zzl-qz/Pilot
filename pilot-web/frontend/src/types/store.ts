@@ -1,4 +1,4 @@
-import type { ApiClient } from '../api.js';
+import type { ApiClient, BrowserTabItem } from '../api.js';
 import type { ApiResults, BrowserActionEvent, BrowserHandoff, BrowserLane, BrowserStatus, ConflictPolicy, ExecutionMode, GlobalPendingApproval, GlobalPendingQuestion, PendingInteractionsSnapshot, UniversalFileResponse, WorkspaceConflictInfo } from './api.js';
 import type * as S from './server.js';
 import type { ProjectSummary, SessionSummary, ChangeFile } from './core.js';
@@ -37,10 +37,13 @@ export interface MirrorState {
   paused: boolean;
   agentControlled: boolean;
   controlStatus: string;
+  backendMode?: string;
   activeLane: string;
   lanes: BrowserLane[];
   handoffs: BrowserHandoff[];
   lastAction: BrowserActionEvent | null;
+  tabs?: BrowserTabItem[];
+  activeTabId?: string;
   evidenceCount: number;
   evidenceVersion: number;
   canGoBack?: boolean;
@@ -127,7 +130,7 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   settingsData: S.SettingsControllerSettingsResponse | null; modelSave: { busy: boolean; message: string; error: boolean };
   notifyEnabled: boolean; alertPrefs: AlertPreferences; desktopFocused: boolean | null;
   globalPendingApprovals: GlobalPendingApproval[]; globalPendingQuestions: GlobalPendingQuestion[];
-  permissionMode: string; completionChecks: boolean; usageData: S.UsageServiceUsageReport | null;
+  permissionMode: string; completionChecks: boolean; sandboxEnabled: boolean; sandboxStatus: string; usageData: S.UsageServiceUsageReport | null;
   fileIndex: { key?: string; items: string[]; sessionId: string | null; loading: boolean };
   commandTasks: CommandTask[]; commandTasksError: string; commandDetail: CommandTask | null; commandLog: CommandLog | null; commandLogError: string; commandLogTaskId: string | null;
   capabilities: S.CapabilitiesControllerCapabilitiesResponse | null; capabilitiesState: string;
@@ -160,7 +163,7 @@ export interface StoreActions {
   submitInput(text: string, attachments?: DraftAttachment[], imagePositions?: number[], options?: { conflictPolicy?: ConflictPolicy; mode?: ExecutionMode }): Promise<boolean>;
   steer(text: string, attachments?: DraftAttachment[]): Promise<boolean>; pauseRun(): Promise<void>; cancelRun(): Promise<void>;
   continueRun(): Promise<boolean>; resendMessage(sequence: number, text: string, attachments?: DraftAttachment[]): Promise<boolean>;
-  resolveApproval(id: string, approved: boolean, sessionId?: string, reason?: string): Promise<boolean>;
+  resolveApproval(id: string, approved: boolean, sessionId?: string, reason?: string, trustScope?: 'once' | 'session_domain' | 'always_domain'): Promise<boolean>;
   resolveApprovalWithTrust(id: string, approved: boolean, trust: { action: string; server: string; tool?: string; configHash?: string; toolHash?: string }): Promise<void>;
   resolveApprovalWithRule(callId: string, rule: string): Promise<void>;
   answerQuestion(callId: string, choice: string, sessionId?: string): Promise<boolean>;
@@ -191,6 +194,7 @@ export interface StoreActions {
   archiveSession(id: string, archived?: boolean): Promise<boolean>; deleteSession(id: string): Promise<boolean>; regenerate(): Promise<void>;
   askConfirm(options: ConfirmDialog): Promise<boolean>; loadSettings(): Promise<void>; savePermissionMode(mode: string): Promise<void>;
   saveCompletionChecks(enabled: boolean): Promise<boolean>;
+  saveSandboxEnabled(enabled: boolean): Promise<boolean>;
   clearModelKey(): Promise<boolean>; resetModelFeedback(): void;
   saveModel(body: Parameters<ApiClient['saveModel']>[0], options?: { clearKey?: boolean }): Promise<boolean>;
   probeModels(body: Parameters<ApiClient['probeModels']>[0]): ReturnType<ApiClient['probeModels']>;

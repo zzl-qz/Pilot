@@ -109,7 +109,7 @@ public final class HookCommandTool implements Tool {
         String rawStdout = executed.output() == null ? "" : executed.output().strip();
         String output = executed.ok() ? rawStdout : "ERROR: 钩子退出码 " + executed.exitCode()
             + (executed.timedOut() ? "（超时）" : "") + "：" + executed.error() + "\n" + executed.output();
-        result = new Hooks.CommandResult(output + sandboxLabel, executed.ok(), true, rawStdout);
+        result = new Hooks.CommandResult(output + sandboxLabel, executed.ok(), true, rawStdout, executed.exitCode());
         return result.output();
     }
 

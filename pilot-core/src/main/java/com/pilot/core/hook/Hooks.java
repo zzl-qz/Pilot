@@ -44,8 +44,9 @@ public final class Hooks {
 
     public enum Event {
         PRE_TOOL_USE("PreToolUse"), POST_TOOL_USE("PostToolUse"), POST_TOOL_USE_FAILURE("PostToolUseFailure"),
-        USER_PROMPT_SUBMIT("UserPromptSubmit"), STOP("Stop"), PRE_COMPACT("PreCompact"),
-        SUBAGENT_START("SubagentStart"), SUBAGENT_STOP("SubagentStop"), NOTIFICATION("Notification");
+        USER_PROMPT_SUBMIT("UserPromptSubmit"), STOP("Stop"), PRE_COMPACT("PreCompact"), SESSION_START("SessionStart"),
+        SESSION_END("SessionEnd"), SUBAGENT_START("SubagentStart"), SUBAGENT_STOP("SubagentStop"),
+        NOTIFICATION("Notification");
 
         private final String wireName;
 
@@ -152,8 +153,10 @@ public final class Hooks {
         Map<Event, List<Command>> merged = new LinkedHashMap<>();
         List<Skipped> skipped = new ArrayList<>();
         merge(merged, userHome.resolve(".pilot").resolve("settings.json"), workspace, false, skipped);
+        merge(merged, userHome.resolve(".pilot").resolve("settings.local.json"), workspace, false, skipped);
         if (workspace != null) {
             merge(merged, workspace.resolve(".pilot").resolve("settings.json"), workspace, true, skipped);
+            merge(merged, workspace.resolve(".pilot").resolve("settings.local.json"), workspace, true, skipped);
         }
         return merged.isEmpty() && skipped.isEmpty() ? none() : new Hooks(merged, skipped);
     }
@@ -226,7 +229,11 @@ public final class Hooks {
                     if (hook instanceof Map<?, ?> entry) {
                         String command = Jsons.asText(entry.get("command"));
                         if (!command.isBlank()) {
-                            specs.add(new Spec(matcher, command, timeout, block));
+                            long itemTimeout = entry.containsKey("timeoutSeconds")
+                                ? Jsons.asLong(entry.get("timeoutSeconds"), timeout) : timeout;
+                            boolean itemBlock = entry.containsKey("blockOnFailure")
+                                ? Boolean.parseBoolean(Jsons.asText(entry.get("blockOnFailure"))) : block;
+                            specs.add(new Spec(matcher, command, itemTimeout, itemBlock));
                         }
                     }
                 }
@@ -262,9 +269,16 @@ public final class Hooks {
         }
     }
 
-    public record CommandResult(String output, boolean ok, boolean executed, String rawStdout) {
+    /** 约定退出码 2 为显式否决码（兼容 Antigravity / Claude Code），无论是否声明 blockOnFailure 均强制阻断。 */
+    public static final int VETO_EXIT_CODE = 2;
+
+    public record CommandResult(String output, boolean ok, boolean executed, String rawStdout, int exitCode) {
+        public CommandResult(String output, boolean ok, boolean executed, String rawStdout) {
+            this(output, ok, executed, rawStdout, ok ? 0 : 1);
+        }
+
         public CommandResult(String output, boolean ok, boolean executed) {
-            this(output, ok, executed, output == null ? "" : output);
+            this(output, ok, executed, output == null ? "" : output, ok ? 0 : 1);
         }
     }
 
@@ -294,17 +308,19 @@ public final class Hooks {
         boolean canBlockEvent = event == Event.PRE_TOOL_USE || event == Event.USER_PROMPT_SUBMIT || event == Event.STOP;
         for (Command command : matched) {
             CommandResult result = runner.run(command);
-            Decision decision = result.executed() && result.ok() ? parseDecision(result.rawStdout()) : Decision.NONE;
-            boolean blocking = (event == Event.PRE_TOOL_USE && !result.executed())
-                || (canBlockEvent && ((command.spec().blockOnFailure() && !result.ok()) || decision.blocks()));
+            boolean vetoByExitCode = result.executed() && result.exitCode() == VETO_EXIT_CODE;
+            Decision decision = result.executed() && (result.ok() || vetoByExitCode) ? parseDecision(result.rawStdout())
+                : Decision.NONE;
+            boolean blocking = (event == Event.PRE_TOOL_USE && !result.executed()) || (canBlockEvent
+                && (vetoByExitCode || (command.spec().blockOnFailure() && !result.ok()) || decision.blocks()));
             if (!decision.additionalContext().isBlank()) {
                 appendLine(extraContext, decision.additionalContext());
             }
             if (event == Event.PRE_TOOL_USE && !decision.updatedInput().isEmpty()) {
                 updatedInput.putAll(decision.updatedInput());
             }
-            String displayText = decision.blocks() && !decision.reason().isBlank() ? decision.reason()
-                : !decision.additionalContext().isBlank() && isPureJsonObject(result.rawStdout())
+            String displayText = (decision.blocks() || vetoByExitCode) && !decision.reason().isBlank()
+                ? decision.reason() : !decision.additionalContext().isBlank() && isPureJsonObject(result.rawStdout())
                     ? decision.additionalContext() : result.output();
             if (displayText != null && !displayText.isBlank()) {
                 appendLine(out, displayText);

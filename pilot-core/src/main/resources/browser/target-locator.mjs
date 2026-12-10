@@ -1,7 +1,7 @@
 // 跨帧定位器解析、三段重锚定自愈与动作坐标准备（从 browser-sidecar 拆出）。
 import { COORDINATE_HEAL_FN, COORDINATE_HIT_FN, REF_IDENTITY_FN, TARGET_PROBE_FN, TOP_OCCLUSION_FN } from './control-overlay.mjs';
 import { wheelScrollTargetIntoView } from './input-clipboard.mjs';
-import { DEFAULT_VIEWPORT, escapeAttrValue, refFingerprintDrifted } from './sidecar-helpers.mjs';
+import { DEFAULT_VIEWPORT, escapeAttrValue, refFingerprintDrifted, sessionBackendMode } from './sidecar-helpers.mjs';
 import { pickDeterministicReanchor, reanchorScanInPage } from './trimodal-anchor.mjs';
 
 export function createTargetLocator(ctx) {
@@ -19,9 +19,10 @@ export function createTargetLocator(ctx) {
     send({
       event: 'agent-action',
       session: session.id,
-      kind, status, x, y, box,
+      kind, action: kind, status, summary: status, x, y, box,
       viewportWidth: vp.width,
       viewportHeight: vp.height,
+      backendMode: sessionBackendMode(session),
       ref,
       ts: Date.now()
     });
@@ -74,7 +75,8 @@ export function createTargetLocator(ctx) {
     const verbs = { click: '坐标点击', dblclick: '坐标双击', right_click: '坐标右键', hover: '坐标悬停', drag: '拖拽', scroll: '坐标滚动' };
     const suffixText = labelText || hitSummary;
     const status = `${verbs[kind] || kind} (${x}, ${y})${suffixText ? ` · ${suffixText}` : ''}`;
-    if (current.agentControlled) await syncControlOverlay(current, page, { x, y, box, status });
+    const pulse = ['click', 'dblclick', 'right_click', 'drag'].includes(kind);
+    if (current.agentControlled) await syncControlOverlay(current, page, { x, y, box, status, pulse });
     await emitActionEvent(current, page, { kind, status, x, y, box, ref: `(${x},${y})`, viewport: vp });
     return { page, x, y, box, hitSummary, status };
   }

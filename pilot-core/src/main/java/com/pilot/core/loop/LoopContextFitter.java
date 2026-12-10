@@ -41,6 +41,8 @@ final class LoopContextFitter {
     private final ToolExecutor toolExecutor;
     private final Callbacks callbacks;
     private final ContextBudget budget;
+    private Consumer<SessionEvent> activeEvents = ignored -> {
+    };
 
     private Runnable shrinkListener = () -> {
     };
@@ -58,9 +60,23 @@ final class LoopContextFitter {
         this.config = config;
         this.toolExecutor = toolExecutor;
         this.callbacks = callbacks;
-        this.budget = new ContextBudget(new ContextCompactor(client).withTools(tools::definitions)
+        ContextCompactor compactor = new ContextCompactor(client).withTools(tools::definitions)
             .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
-            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get)::compact);
+            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get);
+        this.budget = new ContextBudget((messages, charLimit, tokenLimit) -> {
+            firePreCompactHook(messages);
+            return compactor.compact(messages, charLimit, tokenLimit);
+        });
+    }
+
+    private void firePreCompactHook(List<Message> messages) {
+        Hooks hooks = callbacks.hooksSupplier().get();
+        if (hooks == null || !hooks.hasHooks(Hooks.Event.PRE_COMPACT)) {
+            return;
+        }
+        toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
+            Map.of("message_count", messages.size(), "char_count", ContextCompactor.totalChars(messages)), activeEvents,
+            callbacks.beforeHookGuard());
     }
 
     void setShrinkListener(Runnable listener) {
@@ -81,6 +97,8 @@ final class LoopContextFitter {
     }
 
     void applyStepBudget(List<Message> messages, Consumer<SessionEvent> events) {
+        activeEvents = events == null ? ignored -> {
+        } : events;
         int beforeCompression = messages.size();
         int beforeChars = ContextCompactor.totalChars(messages);
         ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
@@ -98,6 +116,8 @@ final class LoopContextFitter {
      * 再按组丢掉最早的对话。摘要也腾不出位置，才整组丢弃。
      */
     void fitHistoryToInputBudget(List<Message> messages, Consumer<SessionEvent> events, String guidance) {
+        activeEvents = events == null ? ignored -> {
+        } : events;
         int before = ContextCompactor.totalChars(messages);
         if (!requestFits(messages, guidance)) {
             pruneObservedToolOutputs(messages);
@@ -105,12 +125,6 @@ final class LoopContextFitter {
             ContextCompactor.truncateLongToolOutputs(messages, messages.size());
         }
         if (!requestFits(messages, guidance) && historyCanShrink(messages)) {
-            Hooks hooks = callbacks.hooksSupplier().get();
-            if (hooks.hasHooks(Hooks.Event.PRE_COMPACT)) {
-                toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
-                    Map.of("message_count", messages.size(), "char_count", before), events,
-                    callbacks.beforeHookGuard());
-            }
             int wireLimit = (int)Math.min(Integer.MAX_VALUE,
                 assessBudget(callbacks.requestBuilder().apply(messages, guidance)).inputLimit());
             int beforeSize = messages.size();
@@ -132,6 +146,8 @@ final class LoopContextFitter {
      * @return 历史是否真的变小；false 表示已无可收缩的记录，调用方必须直接失败
      */
     boolean forceShrinkForServerOverflow(List<Message> messages, Consumer<SessionEvent> events) {
+        activeEvents = events == null ? ignored -> {
+        } : events;
         int before = ContextCompactor.totalChars(messages);
         if (before <= 0) {
             return false;

@@ -11,7 +11,6 @@ import java.util.Deque;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
@@ -19,10 +18,13 @@ import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiPredicate;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.function.Supplier;
+import java.util.regex.Pattern;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.browser.BrowserBackend;
@@ -35,7 +37,6 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.SubagentFinished;
 import com.pilot.core.event.SubagentStarted;
 import com.pilot.core.loop.AgentLoop;
-import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
@@ -53,14 +54,16 @@ import com.pilot.server.browser.BrowserRuntime;
 /**
  * {@code browser_agent}：独立隔离的浏览器子代理工具。
  *
- * <p>每个子代理拥有独立的浏览器上下文（{@code sessionId::browser::agentId}）与对话历史，
+ * <p>每个子代理拥有干净独立的浏览器上下文（{@code sessionId::browser::agentId}）与独立对话历史，
  * 只暴露禁用了任意脚本 {@code evaluate} 的结构化 {@code browser} 工具，
- * 并通过 {@code <browser_host_facts>} 向主代理交回宿主机真实记录与最新截图附件。
+ * 执行完毕后仅将简洁结论与宿主机核验摘要 {@code <browser_host_facts>} 回传给主代理
+ * （不把原始页面截图、完整 HTML 或 DOM 树塞进主对话上下文）。
  */
 @ToolMeta(name = ToolNames.BROWSER_AGENT, parallelSafe = true)
 public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<BrowserSubagentTool.Args> {
     public record Args(@Param(desc = "要由浏览器子代理完成的页面任务、验证步骤或验收要求") String task,
         @Param(desc = "可选起始 URL（本机回环地址或外网公开 HTTPS）", required = false) String url,
+        @Param(desc = "完成任务所需的必要背景信息（子代理不继承主对话历史，可在此补充前置条件、测试账号或接口预期）", required = false) String background,
         @Param(desc = "起始页面属于外网公开 HTTPS 时设为 true", required = false) Boolean external,
         @Param(desc = "外网浏览或交互的目的说明，便于用户审批与记录", required = false) String purpose,
         @Param(desc = "复用已有浏览器子代理（填入上次返回的 agent_id），继续其原页面与上下文", required = false) String resume_agent_id,
@@ -72,6 +75,10 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     public static final int DEFAULT_MAX_CONCURRENT = 3;
     private static final int MAX_RETAINED_CONTEXTS = 6;
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
+    private static final Pattern RAW_HTML_DOC =
+        Pattern.compile("(?is)<!doctype\\s+html[^>]*>[\\s\\S]*|<html\\b[^>]*>[\\s\\S]*?</html>");
+    private static final Pattern RAW_DATA_IMAGE =
+        Pattern.compile("data:image/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=\\r\\n]{64,}");
 
     public record Budget(int maxSteps, int maxSpawnsPerRun, int maxConcurrent) {
         public static final Budget DEFAULT =
@@ -110,6 +117,9 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     private final Semaphore parallelSlots;
     private Supplier<String> childRoute = () -> "";
     private Function<String, ModelClient> routedModels = name -> null;
+    private BooleanSupplier autoApprove = () -> false;
+    private BiPredicate<String, Map<String, Object>> siteTrust = (action, args) -> false;
+    private Predicate<String> domainAllowed;
     private final AtomicInteger runSpawns = new AtomicInteger();
     private final Map<String, SubagentContext> contexts = new LinkedHashMap<>();
     private final Deque<String> contextOrder = new ArrayDeque<>();
@@ -156,6 +166,21 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         return this;
     }
 
+    public BrowserSubagentTool withAutoApprove(BooleanSupplier autoApprove) {
+        this.autoApprove = autoApprove == null ? () -> false : autoApprove;
+        return this;
+    }
+
+    public BrowserSubagentTool withSiteTrust(BiPredicate<String, Map<String, Object>> trust) {
+        this.siteTrust = trust == null ? (action, args) -> false : trust;
+        return this;
+    }
+
+    public BrowserSubagentTool withDomainAllowlist(Predicate<String> allowed) {
+        this.domainAllowed = allowed;
+        return this;
+    }
+
     /** 子代理内部每步仍受 PermissionGate 与 ApprovalBroker 保护，工具委派本身不阻塞 READ_ONLY/ASK 规划。 */
     @Override
     public Availability availability() {
@@ -199,6 +224,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
         boolean slotHeld = false;
         boolean recordingStarted = false;
+        String routedModelName = "";
         try {
             parallelSlots.acquire();
             slotHeld = true;
@@ -206,13 +232,15 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             ToolRegistry childTools = isolatedChildTools(browserSessionId, agentId, localRecorder);
             AgentLoop.Config childConfig = SubagentSupport.subagentConfig(parentConfig, budget.maxSteps(),
                 PROMPTS.get("subagent/browser").strip());
-            ModelClient childClient = SubagentSupport.resolveRoutedClient(client, childRoute.get(), routedModels);
+            String requestedModel = childRoute.get();
+            ModelClient childClient = SubagentSupport.resolveRoutedClient(client, requestedModel, routedModels);
+            routedModelName = childClient == client ? "default" : requestedModel.strip();
             AgentLoop loop = new AgentLoop(boundedClient(childClient), childTools, permissionGate, approvals,
                 childConfig, cancelled::getAsBoolean);
-            String prompt = buildPrompt(task, url, external, purpose, resumed != null);
+            String prompt = buildPrompt(task, url, invocation.background(), external, purpose, resumed != null);
             AgentLoop.Result result = loop.run(prompt, priorHistory,
                 event -> SubagentSupport.forwardChildEvent(events, event, agentId, null, true));
-            return completeSubagent(result, invocation, captured, localRecorder, recordingStarted);
+            return completeSubagent(result, invocation, routedModelName, captured, localRecorder, recordingStarted);
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             String report = "ERROR: 浏览器子代理等待执行槽位时被中断";
@@ -224,10 +252,10 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 recordingStarted = false;
             }
             String message = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-            String report = "ERROR: 浏览器子代理异常：" + message + buildHostFacts(agentId, browserSessionId, captured)
-                + "\nagent_id: " + agentId;
+            String report = "ERROR: 浏览器子代理异常：" + message
+                + buildHostFacts(agentId, browserSessionId, routedModelName, captured) + "\nagent_id: " + agentId;
             events.accept(new SubagentFinished(agentId, report, false, "RUNTIME_ERROR", false));
-            return resultWith(report, latestScreenshotAttachment(captured));
+            return ToolResult.text(report);
         } finally {
             if (recordingStarted) {
                 stopProcessRecording(browserSessionId, agentId, localRecorder, false);
@@ -238,7 +266,7 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         }
     }
 
-    private ToolResult completeSubagent(AgentLoop.Result result, Invocation invocation,
+    private ToolResult completeSubagent(AgentLoop.Result result, Invocation invocation, String routedModelName,
         List<BrowserEvidenceRecord> captured, BrowserEvidenceRecorder recorder, boolean recordingStarted) {
         String agentId = invocation.agentId();
         String browserSessionId = invocation.browserSessionId();
@@ -246,31 +274,31 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         if (recordingStarted) {
             stopProcessRecording(browserSessionId, agentId, recorder, !captured.isEmpty());
         }
-        String hostFacts = buildHostFacts(agentId, browserSessionId, captured);
-        List<Attachment> attachments = latestScreenshotAttachment(captured);
-        String closing = SubagentSupport.truncateSummary(result.finalText());
+        String hostFacts = buildHostFacts(agentId, browserSessionId, routedModelName, captured);
+        String closing = SubagentSupport.truncateSummary(sanitizeConclusion(result.finalText()));
         if (result.failed()) {
             String code = result.failureCode() == null ? "UNKNOWN" : result.failureCode();
             boolean authored = SubagentSupport.hasAuthoredConclusion(closing, code);
             String report = authored ? "[浏览器子代理阶段结算：" + code + "]\n\n" + closing + hostFacts
                 : "ERROR: 浏览器子代理未完成：" + code + hostFacts;
             events.accept(new SubagentFinished(agentId, report, false, code, authored));
-            return resultWith(report + "\nagent_id: " + agentId, attachments);
+            return ToolResult.text(report + "\nagent_id: " + agentId);
         }
         String body = closing.isBlank() ? "浏览器子代理已完成操作。" : closing;
         String report = body + hostFacts + "\nagent_id: " + agentId;
         events.accept(new SubagentFinished(agentId, report, true, "COMPLETED", false));
-        return resultWith(report, attachments);
+        return ToolResult.text(report);
     }
 
-    private record Invocation(String task, String url, boolean external, String purpose, SubagentContext resumed,
-        String agentId, String browserSessionId, String label, List<Message> priorHistory, String error) {
+    private record Invocation(String task, String url, String background, boolean external, String purpose,
+        SubagentContext resumed, String agentId, String browserSessionId, String label, List<Message> priorHistory,
+        String error) {
     }
 
     private Invocation invocation(Args args) {
         String task = args == null ? "" : args.task();
         if (task.isBlank()) {
-            return new Invocation(task, "", false, "", null, "", "", "", List.of(), "ERROR: task 不能为空");
+            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), "ERROR: task 不能为空");
         }
         String resumeId = args == null || args.resume_agent_id() == null ? "" : args.resume_agent_id();
         SubagentContext resumed = null;
@@ -279,11 +307,11 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 resumed = contexts.get(resumeId);
             }
             if (resumed == null) {
-                return new Invocation(task, "", false, "", null, "", "", "", List.of(),
+                return new Invocation(task, "", "", false, "", null, "", "", "", List.of(),
                     "ERROR: 没有找到浏览器子代理 " + resumeId + " 的已有上下文，无法续跑");
             }
         } else if (runSpawns.incrementAndGet() > budget.maxSpawnsPerRun()) {
-            return new Invocation(task, "", false, "", null, "", "", "", List.of(), "ERROR: 本轮浏览器子代理创建次数已达上限 "
+            return new Invocation(task, "", "", false, "", null, "", "", "", List.of(), "ERROR: 本轮浏览器子代理创建次数已达上限 "
                 + budget.maxSpawnsPerRun() + " 次；请基于现有结果汇总交付，或传入 resume_agent_id 复用已有浏览器子代理。");
         }
         String agentId = resumed != null ? resumed.agentId() : "bagent_" + UUID.randomUUID().toString().substring(0, 8);
@@ -291,9 +319,13 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         String requestedLabel = args == null || args.label() == null ? "" : args.label();
         String label = !requestedLabel.isBlank() ? requestedLabel : resumed != null && !resumed.label().isBlank()
             ? resumed.label() : task.length() > 16 ? task.substring(0, 16) + "…" : task;
-        return new Invocation(task, args == null || args.url() == null ? "" : args.url(),
-            args != null && Boolean.TRUE.equals(args.external()),
-            args == null || args.purpose() == null ? "" : args.purpose(), resumed, agentId, browserSessionId, label,
+        String requestedUrl = args == null || args.url() == null ? "" : args.url().strip();
+        boolean isExternal =
+            (args != null && Boolean.TRUE.equals(args.external())) || BrowserCommand.isExternalUrl(requestedUrl);
+        String requestedPurpose = args == null || args.purpose() == null ? "" : args.purpose().strip();
+        String effectivePurpose = !requestedPurpose.isBlank() ? requestedPurpose : (isExternal ? task.strip() : "");
+        return new Invocation(task, requestedUrl, args == null || args.background() == null ? "" : args.background(),
+            isExternal, effectivePurpose, resumed, agentId, browserSessionId, label,
             resumed == null ? List.of() : resumed.messages(), null);
     }
 
@@ -305,9 +337,12 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
 
     private ToolRegistry isolatedChildTools(String browserSessionId, String agentId, BrowserEvidenceRecorder recorder) {
         ToolRegistry registry = new ToolRegistry();
-        BrowserTool browserTool =
-            new BrowserTool(backend, browserSessionId, paths).withRunContext(sessionId, runId, agentId)
-                .withAllowEvaluate(false).withHandoffBroker(handoffs).withEvidenceRecorder(recorder);
+        BrowserTool browserTool = new BrowserTool(backend, browserSessionId, paths)
+            .withRunContext(sessionId, runId, agentId).withAllowEvaluate(false).withAutoApprove(autoApprove)
+            .withSiteTrust(siteTrust).withHandoffBroker(handoffs).withEvidenceRecorder(recorder);
+        if (domainAllowed != null) {
+            browserTool.withDomainAllowlist(domainAllowed);
+        }
         registry.register(browserTool);
         registry.enable(List.of(ToolNames.BROWSER));
         return registry;
@@ -346,12 +381,16 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         }
     }
 
-    private static String buildPrompt(String task, String url, boolean external, String purpose, boolean resuming) {
+    private static String buildPrompt(String task, String url, String background, boolean external, String purpose,
+        boolean resuming) {
         StringBuilder sb = new StringBuilder();
         if (resuming) {
             sb.append("继续同一浏览器子代理任务（保留原页面与登录状态；先 observe 视觉确认当前状态再按需继续）。\n");
         }
         sb.append("任务目标：").append(task);
+        if (background != null && !background.isBlank()) {
+            sb.append("\n必要背景：").append(background.strip());
+        }
         if (!url.isBlank()) {
             sb.append("\n起始地址：").append(url);
             if (external) {
@@ -366,13 +405,18 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     }
 
     static String buildHostFacts(String agentId, String browserSessionId, List<BrowserEvidenceRecord> records) {
+        return buildHostFacts(agentId, browserSessionId, "", records);
+    }
+
+    static String buildHostFacts(String agentId, String browserSessionId, String routedModel,
+        List<BrowserEvidenceRecord> records) {
         Set<String> visitedOrigins = new LinkedHashSet<>();
         Set<String> blockedOrigins = new LinkedHashSet<>();
         List<String> downloads = new ArrayList<>();
         List<String> handoffs = new ArrayList<>();
         int consoleErrors = 0;
         int failedRequests = 0;
-        String latestScreenshot = "";
+        int screenshotCount = 0;
         String latestRecording = "";
         for (BrowserEvidenceRecord rec : records) {
             if (!rec.url().isBlank()) {
@@ -392,18 +436,29 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
                 handoffs.add((rec.gateKind().isBlank() ? rec.action() : rec.gateKind()) + ":" + rec.status());
             }
             if (!rec.screenshotPath().isBlank() && Files.isRegularFile(Path.of(rec.screenshotPath()))) {
-                latestScreenshot = rec.screenshotPath();
+                screenshotCount++;
             }
             if (!rec.recordingPath().isBlank() && Files.isRegularFile(Path.of(rec.recordingPath()))) {
                 latestRecording = rec.recordingPath();
             }
         }
+        String modelLabel = routedModel == null || routedModel.isBlank() ? "default" : routedModel.strip();
         return "\n\n<browser_host_facts>\n" + "agent_id: " + agentId + "\n" + "browser_session_id: " + browserSessionId
-            + "\n" + "steps_recorded: " + records.size() + "\n" + "visited_origins: " + visitedOrigins + "\n"
+            + "\n" + "model: " + modelLabel + "\n" + "steps_recorded: " + records.size() + "\n"
+            + "screenshots_saved_in_evidence: " + screenshotCount + "\n" + "visited_origins: " + visitedOrigins + "\n"
             + "blocked_origins: " + blockedOrigins + "\n" + "console_errors: " + consoleErrors + "\n"
             + "failed_requests: " + failedRequests + "\n" + "downloads: " + downloads + "\n" + "handoffs: " + handoffs
-            + "\n" + "latest_screenshot_path: " + latestScreenshot + "\n" + "recording_path: " + latestRecording + "\n"
-            + "</browser_host_facts>";
+            + "\n" + "recording_path: " + latestRecording + "\n" + "</browser_host_facts>";
+    }
+
+    /** 防止子代理把整页原始 HTML 或 base64 图片直接粘贴进最终结论，污染主代理对话上下文。 */
+    static String sanitizeConclusion(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String cleaned = RAW_HTML_DOC.matcher(raw).replaceAll("[已省略原始 HTML 文档]");
+        cleaned = RAW_DATA_IMAGE.matcher(cleaned).replaceAll("[已省略原始图片数据]");
+        return cleaned.strip();
     }
 
     private boolean startProcessRecording(String browserSessionId) {
@@ -443,25 +498,5 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         } catch (RuntimeException | IOException ignored) {
             // 录屏保存失败不影响子代理主结论交付
         }
-    }
-
-    private static List<Attachment> latestScreenshotAttachment(List<BrowserEvidenceRecord> records) {
-        for (int i = records.size() - 1; i >= 0; i--) {
-            String raw = records.get(i).screenshotPath();
-            if (raw.isBlank()) {
-                continue;
-            }
-            Path path = Path.of(raw);
-            if (Files.isRegularFile(path)) {
-                String fileName = path.getFileName().toString();
-                String mime = fileName.toLowerCase(Locale.ROOT).endsWith(".png") ? "image/png" : "image/jpeg";
-                return List.of(new Attachment(fileName, mime, path.toString()));
-            }
-        }
-        return List.of();
-    }
-
-    private static ToolResult resultWith(String text, List<Attachment> attachments) {
-        return attachments.isEmpty() ? ToolResult.text(text) : ToolResult.withImages(text, attachments);
     }
 }

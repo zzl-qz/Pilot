@@ -19,7 +19,9 @@ export function AgentControlBar() {
   }
 
   const lastAction = mirror.lastAction;
-  const actionLabel = lastAction?.action ? ACTION_TEXT[lastAction.action] || lastAction.action : '';
+  const rawActionKind = lastAction?.action || lastAction?.kind || '';
+  const actionLabel = rawActionKind ? ACTION_TEXT[rawActionKind] || rawActionKind : '';
+  const actionSummary = lastAction?.summary || lastAction?.status || '';
   const activeLane = mirror.activeLane || sessionId || '';
 
   async function togglePause() {
@@ -61,8 +63,16 @@ export function AgentControlBar() {
   }
 
   const summaryDetail = mirror.controlStatus
-    || (lastAction ? [actionLabel, lastAction.summary].filter(Boolean).join(' · ') : '');
-  const barTone = mirror.paused ? 'is-paused' : mirror.agentControlled ? 'is-controlled' : 'is-lanes';
+    || (lastAction ? [actionLabel, actionSummary].filter(Boolean).join(' · ') : '');
+  const childLaneCount = lanes.filter((lane) => Boolean(lane.agentId)).length;
+  let barTone = 'is-lanes';
+  if (mirror.paused) barTone = 'is-paused';
+  else if (mirror.agentControlled) barTone = 'is-controlled';
+  let statusTitle = childLaneCount > 1 ? `并行子代理 (${childLaneCount})` : `执行泳道 (${lanes.length})`;
+  if (mirror.paused) statusTitle = '已接管（暂停自动化）';
+  else if (mirror.agentControlled) {
+    statusTitle = childLaneCount > 1 ? `并行子代理控制中 (${childLaneCount})` : '智能体控制中';
+  }
 
   return (
     <div className={`browser-agent-bar ${barTone}`} role="status">
@@ -72,11 +82,7 @@ export function AgentControlBar() {
           aria-hidden="true"
         />
         <span className="browser-agent-title">
-          {mirror.paused
-            ? '已接管（暂停自动化）'
-            : mirror.agentControlled
-              ? '智能体控制中'
-              : `执行泳道 (${lanes.length})`}
+          {statusTitle}
         </span>
         {summaryDetail && (
           <span className="browser-action-badge" title={summaryDetail}>

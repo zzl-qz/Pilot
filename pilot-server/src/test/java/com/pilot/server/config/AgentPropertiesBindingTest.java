@@ -25,7 +25,7 @@ class AgentPropertiesBindingTest {
     void applicationConfigurationUsesAgentPropertiesDefaults() {
         runner.run(context -> {
             var properties = context.getBean(AgentProperties.class);
-            assertFalse(properties.completionChecksEnabled(), "默认关闭严格收尾门禁");
+            assertTrue(properties.completionChecksEnabled(), "生产配置默认开启严格收尾门禁");
             assertFalse(properties.lintGateEnabledValue(), "默认关闭收尾规范检查门禁");
             // application.yaml 里 direct-max-requests 留空，取 AgentProperties 自己的默认值，不再跟随 max-steps
             assertEquals(500, properties.directMaxRequests());

@@ -112,7 +112,7 @@ function ApprovalCard({
   total: number;
   now: number;
   workspace: string;
-  resolve: (id: string, approved: boolean, sessionId?: string, reason?: string) => Promise<boolean>;
+  resolve: (id: string, approved: boolean, sessionId?: string, reason?: string, trustScope?: 'once' | 'session_domain' | 'always_domain') => Promise<boolean>;
   resolveWithTrust: (id: string, approved: boolean, trust: { action: string; server: string; tool?: string; configHash?: string; toolHash?: string }) => Promise<void>;
   resolveWithRule: (callId: string, rule: string) => Promise<void>;
 }) {
@@ -130,9 +130,14 @@ function ApprovalCard({
   const toolName = item.name || (item as { tool?: string }).tool || '';
   const formattedArgs = formatApprovalArgs(toolName, item.args);
   const isMcp = toolName === 'mcp_tools' || toolName === 'mcp_call';
+  const browserDomain = typeof item.structuredArgs?.browserDomain === 'string' ? item.structuredArgs.browserDomain : '';
+  const isBrowserDomainApproval = toolName === 'browser' && Boolean(item.structuredArgs?.browserDomainApproval) && Boolean(browserDomain);
   const isUnsandboxedOnce = Boolean(item.structuredArgs?.unsandboxed) || item.structuredArgs?.sandboxMode === 'unsandboxed_once';
+  let approveLabel = '批准';
+  if (isUnsandboxedOnce) approveLabel = '允许本次出沙箱执行';
+  else if (isBrowserDomainApproval) approveLabel = '仅本次允许';
   const risk = classifyApprovalRisk(toolName, item.args, item.structuredArgs);
-  const allowSuggestion = !isMcp && !isUnsandboxedOnce && workspace ? suggestAllowRule(toolName, item.args, item.structuredArgs) : null;
+  const allowSuggestion = !isMcp && !isBrowserDomainApproval && !isUnsandboxedOnce && workspace ? suggestAllowRule(toolName, item.args, item.structuredArgs) : null;
 
   const submitRejectWithReason = () => {
     if (ime.composingRef.current || item.busy) return;
@@ -208,13 +213,13 @@ function ApprovalCard({
             onClick={() => resolve(item.callId, false)}
           />
           <ActionButton
-            label={isUnsandboxedOnce ? '允许本次出沙箱执行' : '批准'}
+            label={approveLabel}
             size="sm"
             variant="primary"
             disabled={item.busy}
             title={index === 0 ? `批准 (${altShortcut('Y')})` : undefined}
             aria-keyshortcuts={index === 0 ? 'Alt+Y' : undefined}
-            onClick={() => resolve(item.callId, true)}
+            onClick={() => resolve(item.callId, true, undefined, undefined, isBrowserDomainApproval ? 'once' : undefined)}
           />
         </div>
         <div className="approval-actions-secondary">
@@ -225,6 +230,26 @@ function ApprovalCard({
             disabled={item.busy}
             onClick={() => setRejectOpen((open) => !open)}
           />
+          {isBrowserDomainApproval && (
+            <>
+              <ActionButton
+                label="本次对话允许该域名"
+                size="sm"
+                variant="subtle"
+                disabled={item.busy}
+                title={`批准本次，并在当前对话内放行 ${browserDomain}（新对话后重新询问）`}
+                onClick={() => resolve(item.callId, true, undefined, undefined, 'session_domain')}
+              />
+              <ActionButton
+                label="始终允许"
+                size="sm"
+                variant="subtle"
+                disabled={item.busy}
+                title={`批准本次，并将 ${browserDomain} 加入永久白名单（登录/支付页、上传与敏感下载仍会确认）`}
+                onClick={() => resolve(item.callId, true, undefined, undefined, 'always_domain')}
+              />
+            </>
+          )}
           {allowSuggestion && (
             <ActionButton
               label={allowSuggestion.label}

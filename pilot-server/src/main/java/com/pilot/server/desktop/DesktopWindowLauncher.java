@@ -9,6 +9,7 @@ import java.security.MessageDigest;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
@@ -149,6 +150,7 @@ public class DesktopWindowLauncher {
             }
             builder.environment().put("PILOT_BROWSER_HOME", browserHome.directory().toString());
             builder.environment().put("PILOT_DESKTOP_ENDPOINT", browserHome.desktopEndpoint().toString());
+            applyCdpEnvironment(builder.environment(), environment);
             builder.redirectErrorStream(true);
             builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
             Process process = builder.start();
@@ -227,6 +229,20 @@ public class DesktopWindowLauncher {
 
     private String port() {
         return environment.getProperty("local.server.port", environment.getProperty("server.port", "9999"));
+    }
+
+    /**
+     * 为由 Pilot 自身拉起的桌面壳启用仅限回环（127.0.0.1）的 CDP 端口，使内置浏览器与智能体实时同步；
+     * 若用户通过 {@code pilot.desktop.cdp.enabled=false} 或 {@code PILOT_DESKTOP_DISABLE_CDP=1} 显式禁用，则保持关闭。
+     */
+    static void applyCdpEnvironment(Map<String, String> processEnv, Environment springEnv) {
+        if ("1".equals(processEnv.get("PILOT_DESKTOP_DISABLE_CDP"))) {
+            return;
+        }
+        boolean enabled = springEnv == null || springEnv.getProperty("pilot.desktop.cdp.enabled", Boolean.class, true);
+        if (enabled) {
+            processEnv.put("PILOT_DESKTOP_ENABLE_CDP", "1");
+        }
     }
 
     static Path repositoryRoot() {

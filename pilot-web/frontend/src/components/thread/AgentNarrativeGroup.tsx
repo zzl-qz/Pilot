@@ -70,9 +70,10 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
   const [showDetail, setShowDetail] = useState(false);
   const [detail, setDetail] = useState<S.SubagentServiceDetail | null>(null);
   const [detailError, setDetailError] = useState('');
-  const [busy, setBusy] = useState<'' | 'detail' | 'cancel' | 'merge' | 'discard'>('');
+  const [busy, setBusy] = useState<'' | 'detail' | 'cancel' | 'merge' | 'discard' | 'steer'>('');
   const [worktreeCleared, setWorktreeCleared] = useState(false);
   const [actionNote, setActionNote] = useState('');
+  const [steerText, setSteerText] = useState('');
 
   const worktreeBranch = worktreeCleared ? '' : (detail?.agent?.worktreeBranch ?? agent.worktreeBranch ?? '');
   const hasUnmergedWorktree = !worktreeCleared && (
@@ -163,6 +164,25 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
         setActionNote(errMsg || '合入失败');
         useStore.getState().showNotice(`合入失败：${errMsg || '未知错误'}`);
       }
+    } finally {
+      setBusy('');
+    }
+  };
+
+  const handleSteer = async () => {
+    const trimmed = steerText.trim();
+    if (!sessionId || !trimmed || busy) return;
+    setBusy('steer');
+    try {
+      const res = await api.subagentSteer(sessionId, agent.id, trimmed);
+      setSteerText('');
+      const msg = res?.message || '已投递实时纠偏消息';
+      setActionNote(msg);
+      useStore.getState().showNotice(msg);
+    } catch (error) {
+      const msg = errorInfo(error).message || '纠偏投递失败';
+      setActionNote(msg);
+      useStore.getState().showNotice(`纠偏失败：${msg}`);
     } finally {
       setBusy('');
     }
@@ -272,6 +292,31 @@ const AgentCard = memo(function AgentCard({ agent }: { agent: AgentView }) {
             )}
             {actionNote && <span className="agent-action-note" role="status">{actionNote}</span>}
           </div>
+          {live && sessionId && (
+            <form
+              className="agent-steer-form"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void handleSteer();
+              }}
+            >
+              <input
+                type="text"
+                className="agent-steer-input"
+                placeholder="给该运行中的子代理发一条实时纠偏指令…"
+                value={steerText}
+                onChange={(event) => setSteerText(event.target.value)}
+                disabled={busy === 'steer'}
+              />
+              <ActionButton
+                variant="secondary"
+                size="sm"
+                label={busy === 'steer' ? '发送中…' : '发送纠偏'}
+                disabled={Boolean(busy) || !steerText.trim()}
+                onClick={() => void handleSteer()}
+              />
+            </form>
+          )}
           {tools > 0 && (
             <div className="tool-group-list agent-tools">
               {(agent.tools || []).map((tool, index) => {

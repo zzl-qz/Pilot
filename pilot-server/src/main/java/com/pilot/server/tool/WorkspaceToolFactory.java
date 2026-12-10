@@ -16,9 +16,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
-import com.pilot.core.browser.BrowserBackend;
-import com.pilot.core.browser.BrowserHandoffBroker;
-import com.pilot.core.browser.BrowserTool;
 import com.pilot.core.exec.ExecutionBackends.Selection;
 import com.pilot.core.index.CodeIndex;
 import com.pilot.core.mcp.McpCallTool;
@@ -26,7 +23,6 @@ import com.pilot.core.mcp.McpManager;
 import com.pilot.core.mcp.McpToolsTool;
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.tool.SnapshotSink;
@@ -76,7 +72,6 @@ import com.pilot.core.workspace.AgentScope;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.server.attachment.AttachmentReferences;
 import com.pilot.server.attachment.ReadAttachmentTool;
-import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.capability.LocalResourcesTool;
 import com.pilot.server.compat.WorkspaceToolLookup;
 import com.pilot.server.config.AgentProperties;
@@ -130,15 +125,12 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
             }
         });
     /** 可选能力：测试里手工构造本工厂时不注入，对应工具就不存在。 */
-    private BrowserBackend browser;
     private McpManager mcp;
     private ExternalPluginService externalPlugins;
     private Selection execution;
     private ObjectProvider<AttachmentReferences> attachmentReferences;
     private QuestionBroker questions;
     private PilotDataDir dataDir;
-    private BrowserEvidenceService browserEvidence;
-    private BrowserHandoffBroker browserHandoffs;
     private WebSearchSettings webSearchSettings;
     private ObjectProvider<LocalSearchRuntime> localSearchRuntime;
     private volatile WebSearchTool sharedSearchTool;
@@ -156,11 +148,6 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
 
     public Selection executionSelection() {
         return execution;
-    }
-
-    @Autowired(required = false)
-    public void setBrowser(BrowserBackend browser) {
-        this.browser = browser;
     }
 
     @Autowired(required = false)
@@ -190,16 +177,6 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     }
 
     @Autowired(required = false)
-    public void setBrowserEvidence(BrowserEvidenceService browserEvidence) {
-        this.browserEvidence = browserEvidence;
-    }
-
-    @Autowired(required = false)
-    public void setBrowserHandoffs(BrowserHandoffBroker browserHandoffs) {
-        this.browserHandoffs = browserHandoffs;
-    }
-
-    @Autowired(required = false)
     public synchronized void setWebSearchSettings(WebSearchSettings webSearchSettings) {
         this.webSearchSettings = webSearchSettings;
         this.sharedSearchTool = webSearchSettings == null ? null : new WebSearchTool(webSearchSettings::httpClient,
@@ -224,25 +201,12 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     }
 
     /**
-     * 只在「某个会话的某次运行」里才有意义的外部能力：浏览器按会话隔离，MCP 按工作区查配置。
-     * 工具本身始终注册，是否对模型可见由各自的 {@code availability()} 在运行时决定——
-     * 浏览器没装好、没有配置 MCP 服务器时，模型看不到它们。
+     * 只在「某个会话的某次运行」里才有意义的外部能力：MCP 与插件按工作区查配置，附件按会话授权。
+     * 浏览器能力完全封装在独立子代理 {@code browser_agent} 内部，不再作为裸工具直接暴露给主代理。
      */
     public List<Tool> sessionExtras(String sessionId, String workspace) {
         List<Tool> extras = new ArrayList<>();
         Path root = resolve(workspace);
-        if (browser != null) {
-            var rules = PermissionRuleStore.cachedRules(root);
-            BrowserTool tool = new BrowserTool(browser, sessionId, new PathValidator(root))
-                .withSiteTrust((action, args) -> rules.get().allowsBrowserAction(action, args));
-            if (browserEvidence != null) {
-                tool.withEvidenceRecorder(browserEvidence);
-            }
-            if (browserHandoffs != null) {
-                tool.withHandoffBroker(browserHandoffs);
-            }
-            extras.add(tool);
-        }
         if (mcp != null) {
             extras.add(new McpToolsTool(mcp, root));
             extras.add(new McpCallTool(mcp, root));
@@ -482,7 +446,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         // 只读验证角色（声明了 commands 白名单）或可写子代理均可运行受 AgentScope + CommandPolicy 约束的本地命令
         if ((view.writable() || !view.allowCommands().isEmpty()) && view.allowsTool(ToolNames.RUN_COMMAND)) {
             RunCommandTool cmd =
-                new RunCommandTool(validator, isolatedSnapshots ? CommandChangeTracker.none() : commandChanges());
+                new RunCommandTool(validator, isolatedSnapshots ? CommandChangeTracker.none() : commandChanges())
+                    .withDedicatedToolEnforcement(true);
             if (readFile != null) {
                 cmd.withReads(readFile.guard());
             }
@@ -572,7 +537,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         registry.register(new OfficeTool(validator, snapshots));
         registry.register(new PrepareRuntimeTool(validator));
         registry.register(new LocalResourcesTool());
-        registry.register(new RunCommandTool(validator, commandChanges()));
+        registry.register(new RunCommandTool(validator, commandChanges()).withDedicatedToolEnforcement(true));
         registry.register(new ProcessListTool());
         if (planSink != null) {
             registry.register(new UpdatePlanTool(planSink, plans.get()));

@@ -101,6 +101,8 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     private record CachedReadOnly(int revision, long at) {
     }
 
+    private boolean enforceDedicatedTools;
+
     public RunCommandTool(PathValidator paths) {
         this(paths, null, null, CommandChangeTracker.none());
     }
@@ -112,6 +114,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
     /** 和读文件共用一份观察记录，文件改过之后只读命令会重新执行。 */
     public RunCommandTool withReads(ReadGuard reads) {
         this.reads = reads == null ? ReadGuard.allowAll() : reads;
+        return this;
+    }
+
+    /** 启用「专用工具优先」硬拦截：阻止用 cat/head/tail/sed/awk/grep/rg/find 替代专用文件/搜索工具。 */
+    public RunCommandTool withDedicatedToolEnforcement(boolean enabled) {
+        this.enforceDedicatedTools = enabled;
         return this;
     }
 
@@ -324,6 +332,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
                 "ERROR: 该命令需要临时脱离 OS 沙箱在宿主机执行（" + prepared.unsandboxedReason() + "），必须经过用户逐次明确审批；当前调用未获得用户批准，已拒绝执行。");
         }
         String raw = commandArgs.command();
+        if (enforceDedicatedTools) {
+            String dedicatedRedirect = DedicatedToolGuard.check(raw);
+            if (dedicatedRedirect != null) {
+                return ToolResult.text(dedicatedRedirect);
+            }
+        }
         String cacheKey = raw + "\n" + prepared.workdir();
         String repeated = repeatedLook(raw);
         if (repeated != null) {
@@ -1094,10 +1108,12 @@ public final class RunCommandTool implements Tool, ProducesCheck {
         return "这条命令很快就失败了，多半是调用方式不对。先根据下面的错误改命令，不要当成还在运行。\n";
     }
 
-    /** 可用命令清单；Windows 上不把 Unix 文件命令写成可用。 */
+    /** 可用命令清单；过滤已被 read_file/search_text/glob_files/list_dir 覆盖的文件命令。 */
     private static String inspectionList() {
-        return String.join("/", CommandPolicy.INSPECTION.stream()
-            .filter(name -> !WINDOWS || !UNIX_FILE_COMMANDS.contains(name)).sorted().toList());
+        return String.join("/",
+            CommandPolicy.INSPECTION.stream()
+                .filter(name -> !DedicatedToolGuard.COVERED_INSPECTION_COMMANDS.contains(name))
+                .filter(name -> !WINDOWS || !UNIX_FILE_COMMANDS.contains(name)).sorted().toList());
     }
 
     /** Windows 上没有这些 Unix 文件命令，工具描述里直接给出替代工具。 */

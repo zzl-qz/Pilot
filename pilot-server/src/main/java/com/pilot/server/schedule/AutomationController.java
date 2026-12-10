@@ -4,6 +4,7 @@ import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -25,6 +26,21 @@ public class AutomationController {
     @PostMapping("/series")
     public Object create(@RequestBody RecurringScheduleService.Create input) {
         return service.create(input);
+    }
+
+    public record UpdateInput(long version, ScheduleService.Create task, String cron, String misfire,
+        String workspace) {
+    }
+
+    @PutMapping("/series/{id}")
+    public Object update(@PathVariable String id, @RequestBody UpdateInput input) {
+        return service.update(id, input.version(),
+            new RecurringScheduleService.Create(input.task(), input.cron(), input.misfire(), input.workspace()));
+    }
+
+    @GetMapping("/starters")
+    public Object starters() {
+        return service.starterTemplates();
     }
 
     public record Control(long version, String action) {

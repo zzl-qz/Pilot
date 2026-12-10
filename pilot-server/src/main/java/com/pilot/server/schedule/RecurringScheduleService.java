@@ -37,7 +37,14 @@ public class RecurringScheduleService {
         String sourceWorkspace) {
     }
 
-    public record Create(ScheduleService.Create task, String cron, String misfire) {
+    public record Create(ScheduleService.Create task, String cron, String misfire, String workspace) {
+        public Create(ScheduleService.Create task, String cron, String misfire) {
+            this(task, cron, misfire, null);
+        }
+    }
+
+    public record StarterTemplate(String id, String name, String description, String cron, String misfire,
+        String prompt, boolean isolated, boolean requireResearch) {
     }
 
     public record Template(String id, String name, long version, ScheduleService.Create task, Instant updatedAt) {
@@ -91,22 +98,107 @@ public class RecurringScheduleService {
 
     public synchronized Series create(Create input) {
         Checks.isNotNull(input, () -> new IllegalArgumentException("缺少周期配置"));
-        validateTask(input.task());
-        Checks.isTrue(input.task().runAt() != null && input.task().runAt().isAfter(clock.instant()),
-            () -> new IllegalArgumentException("首次时间必须在未来"));
+        ScheduleService.Create resolvedTask = resolveSourceTask(input);
+        validateTask(resolvedTask);
         ZoneId zone =
-            ZoneId.of(input.task().timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : input.task().timezone());
-        Checks.isTrue(!repeatedTime(input.task().runAt().atZone(zone)),
-            () -> new IllegalArgumentException("夏令时重复时刻只执行第一次，请重新预览首次时间"));
-        String cron = validateCron(input.cron(), input.task().runAt(), zone);
+            ZoneId.of(resolvedTask.timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : resolvedTask.timezone());
+        Instant firstRunAt = resolvedTask.runAt();
+        String cron;
+        if (firstRunAt == null) {
+            // 未显式指定首次时刻时，直接按 cron 推导下一次触发时刻，支持从模板一键创建周期任务。
+            cron = validateCron(input.cron(), clock.instant(), zone);
+            var next = nextTime(CronExpression.parse(cron), clock.instant().atZone(zone));
+            Checks.isNotNull(next, () -> new IllegalArgumentException("表达式没有后续执行时间"));
+            firstRunAt = next.toInstant();
+            resolvedTask = withRunAt(resolvedTask, firstRunAt);
+        } else {
+            Checks.isTrue(firstRunAt.isAfter(clock.instant()), () -> new IllegalArgumentException("首次时间必须在未来"));
+            Checks.isTrue(!repeatedTime(firstRunAt.atZone(zone)),
+                () -> new IllegalArgumentException("夏令时重复时刻只执行第一次，请重新预览首次时间"));
+            cron = validateCron(input.cron(), firstRunAt, zone);
+        }
         Checks.isTrue(WireEnum.in(input.misfire(), MisfirePolicy.values()),
             () -> new IllegalArgumentException("请选择错过执行策略"));
-        Series row = new Series(SERIES_ID_PREFIX + UUID.randomUUID(), input.task().name(), input.task(), cron,
-            zone.getId(), input.misfire(), SeriesState.ACTIVE.name(), input.task().runAt(), null, 0, "等待首次执行", 1,
-            sessions.find(input.task().sourceSessionId()).orElseThrow().workspace());
+        Series row = new Series(SERIES_ID_PREFIX + UUID.randomUUID(), resolvedTask.name(), resolvedTask, cron,
+            zone.getId(), input.misfire(), SeriesState.ACTIVE.name(), firstRunAt, null, 0, "等待首次执行", 1,
+            sessions.find(resolvedTask.sourceSessionId()).orElseThrow().workspace());
         Checks.isTrue(store.put(SERIES_KIND, row.id(), 0, mapper.writeValueAsString(row)),
             () -> new IllegalStateException("周期计划已存在"));
         return row;
+    }
+
+    /** 原地更新周期任务的表达式、任务指令与错过策略，无需删除重建。 */
+    public synchronized Series update(String id, long version, Create input) {
+        var old = get(id);
+        Checks.isTrue(old.version() == version, () -> new IllegalStateException("周期计划已变化，请刷新"));
+        Checks.isTrue(!SeriesState.CANCELLED.is(old.state()), () -> new IllegalStateException("计划已取消"));
+        Checks.isNotNull(input, () -> new IllegalArgumentException("缺少周期配置"));
+        Checks.isNotNull(input.task(), () -> new IllegalArgumentException("请填写有效任务目标"));
+        String sourceSessionId = input.task().sourceSessionId() == null || input.task().sourceSessionId().isBlank()
+            ? old.task().sourceSessionId() : input.task().sourceSessionId();
+        ScheduleService.Create mergedTask = withSourceSession(input.task(), sourceSessionId);
+        validateTask(mergedTask);
+        ZoneId zone = ZoneId.of(mergedTask.timezone() == null ? old.timezone() : mergedTask.timezone());
+        Instant nextAt = mergedTask.runAt();
+        String cron;
+        if (nextAt == null) {
+            cron = validateCron(input.cron(), clock.instant(), zone);
+            var next = nextTime(CronExpression.parse(cron), clock.instant().atZone(zone));
+            Checks.isNotNull(next, () -> new IllegalArgumentException("表达式没有后续执行时间"));
+            nextAt = next.toInstant();
+            mergedTask = withRunAt(mergedTask, nextAt);
+        } else {
+            Checks.isTrue(nextAt.isAfter(clock.instant()), () -> new IllegalArgumentException("首次时间必须在未来"));
+            Checks.isTrue(!repeatedTime(nextAt.atZone(zone)),
+                () -> new IllegalArgumentException("夏令时重复时刻只执行第一次，请重新预览首次时间"));
+            cron = validateCron(input.cron(), nextAt, zone);
+        }
+        Checks.isTrue(WireEnum.in(input.misfire(), MisfirePolicy.values()),
+            () -> new IllegalArgumentException("请选择错过执行策略"));
+        String workspace = sessions.find(mergedTask.sourceSessionId()).orElseThrow().workspace();
+        Series updated = new Series(old.id(), mergedTask.name(), mergedTask, cron, zone.getId(), input.misfire(),
+            old.state(), nextAt, old.activeId(), old.occurrences(), "周期配置已更新", old.version() + 1, workspace);
+        Checks.isTrue(store.put(SERIES_KIND, updated.id(), old.version(), mapper.writeValueAsString(updated)),
+            () -> new IllegalStateException("周期计划已变化，请刷新"));
+        return updated;
+    }
+
+    /** 内置常用研发周期任务模板（如每日分拣 issue、起草 PR、夜间回归），可直接实例化为工作区 Cron 任务。 */
+    public List<StarterTemplate> starterTemplates() {
+        return List.of(
+            new StarterTemplate("daily-issue-triage", "每日 Issue 与待办分拣",
+                "每个工作日早上扫描仓库未解决的问题、TODO/FIXME 与最近失败记录，按优先级与模块输出分拣摘要。", "0 9 * * 1-5", MisfirePolicy.SKIP.name(),
+                "请扫描当前工作区最近的变更、未处理的 TODO/FIXME 与错误日志（如仓库配置了 gh/git 历史也一并检查），按 P0/P1/P2 优先级分拣并输出今日待处理清单。", false, false),
+            new StarterTemplate("daily-pr-draft", "每日变更汇总与 PR 草稿", "每个工作日傍晚汇总当日提交与改动，运行核心验证并生成结构化 PR 描述草稿与风险检查项。",
+                "0 18 * * 1-5", MisfirePolicy.SKIP.name(),
+                "请检查当前分支自上次同步以来的变更与测试状态，运行核心构建/测试验证，输出一份可直接用于提交的 PR 描述草稿（包含背景、改动清单、测试结果与潜在风险）。", true, false),
+            new StarterTemplate("nightly-regression", "夜间回归测试与修复建议", "每日凌晨在隔离工作区执行构建与自动化回归测试，归类失败用例并给出根因分析与修复建议。",
+                "0 2 * * *", MisfirePolicy.SKIP.name(), "请在隔离工作区执行仓库的构建与核心测试套件；若全部通过请汇报简洁摘要，若有失败请提取报错流、定位根因并给出具体修复方案。",
+                true, false));
+    }
+
+    private ScheduleService.Create resolveSourceTask(Create input) {
+        var task = input.task();
+        if (task == null) {
+            return null;
+        }
+        boolean hasSource = task.sourceSessionId() != null && !task.sourceSessionId().isBlank();
+        if (hasSource || input.workspace() == null || input.workspace().isBlank()) {
+            return task;
+        }
+        String title = task.name() == null || task.name().isBlank() ? "周期任务" : task.name().strip();
+        var dedicated = sessions.createSession(title, input.workspace().strip());
+        return withSourceSession(task, dedicated.id());
+    }
+
+    private static ScheduleService.Create withSourceSession(ScheduleService.Create task, String sourceSessionId) {
+        return new ScheduleService.Create(task.name(), sourceSessionId, task.content(), task.runAt(), task.timezone(),
+            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch());
+    }
+
+    private static ScheduleService.Create withRunAt(ScheduleService.Create task, Instant runAt) {
+        return new ScheduleService.Create(task.name(), task.sourceSessionId(), task.content(), runAt, task.timezone(),
+            task.requirements(), task.skill(), task.fullAccess(), task.isolated(), task.requireResearch());
     }
 
     private void validateTask(ScheduleService.Create task) {

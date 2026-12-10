@@ -13,11 +13,12 @@ import com.pilot.kit.util.Checks;
  * 要么被完成门判成任务失败。{@code blocked/skipped} 就是给这种情况的合法出口，
  * 并强制带一句原因，便于界面和后续轮次直接展示。
  *
- * @param step   步骤描述
- * @param status {@code pending} / {@code in_progress} / {@code completed} / {@code blocked} / {@code skipped}
- * @param note   状态说明；blocked/skipped 时必须非空，其他状态可为空
+ * @param step         步骤描述
+ * @param status       {@code pending} / {@code in_progress} / {@code completed} / {@code blocked} / {@code skipped}
+ * @param note         状态说明；blocked/skipped 时必须非空，其他状态可为空
+ * @param verification 该步骤完成后的明确验证方式（单测/命令/可观测断言）；编码任务提交计划审批时必填
  */
-public record PlanItem(String step, String status, String note) {
+public record PlanItem(String step, String status, String note, String verification) {
     public static final String PENDING = "pending";
     public static final String IN_PROGRESS = "in_progress";
     public static final String COMPLETED = "completed";
@@ -32,6 +33,7 @@ public record PlanItem(String step, String status, String note) {
         String invalidStatus = "status 必须是 pending / in_progress / completed / blocked / skipped: " + status;
         Checks.isTrue(STATUSES.contains(status), () -> new IllegalArgumentException(invalidStatus));
         note = note == null ? "" : note.strip();
+        verification = verification == null ? "" : verification.strip();
         Checks.isTrue(!((BLOCKED.equals(status) || SKIPPED.equals(status)) && note.isBlank()),
             () -> new IllegalArgumentException("blocked/skipped 必须在 note 中写明原因"));
         step = step.strip();
@@ -39,7 +41,12 @@ public record PlanItem(String step, String status, String note) {
 
     /** 历史调用方与旧事件只有 step/status。 */
     public PlanItem(String step, String status) {
-        this(step, status, "");
+        this(step, status, "", "");
+    }
+
+    /** 历史调用方只有 step/status/note。 */
+    public PlanItem(String step, String status, String note) {
+        this(step, status, note, "");
     }
 
     public boolean done() {

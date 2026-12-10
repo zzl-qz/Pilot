@@ -804,8 +804,29 @@ export function BrowserSettings() {
             }}
           />
           <p className="settings-status">
-            本机回环地址（localhost / 127.0.0.1）默认放行；外部已登录站点需在此显式填写域名才允许智能体操作。
+            本机回环地址（localhost / 127.0.0.1）默认放行；外部站点在审批时点击「始终允许」会自动加入永久白名单，可在此管理。
           </p>
+          {Array.isArray(view?.trustedDomains) && view.trustedDomains.length > 0 && (
+            <div className="settings-template-bar" role="region" aria-label="已永久允许的浏览器域名">
+              <span className="settings-template-label">已永久允许的域名：</span>
+              {view.trustedDomains.map((domain) => (
+                <ActionButton
+                  key={domain}
+                  type="button"
+                  size="xs"
+                  variant="subtle"
+                  label={`${domain} ×`}
+                  disabled={saving || probing || launching}
+                  title={`从永久白名单移除 ${domain}`}
+                  onClick={async () => {
+                    const remaining = (view.trustedDomains || []).filter((item) => item !== domain).join(',');
+                    const saved = await api.saveBrowserSettings({ trustedDomains: remaining });
+                    if (saved) applyView(saved, false);
+                  }}
+                />
+              ))}
+            </div>
+          )}
 
           <div className="settings-form-actions">
             {hasSavedCdp && (

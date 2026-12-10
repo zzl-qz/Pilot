@@ -11,6 +11,7 @@ import { EmptyState } from '../ui/EmptyState.js';
 import { StatusPill } from '../ui/StatusPill.js';
 import { ChangeFilesSection } from './changes/ChangeRow.jsx';
 import { DiffView } from './changes/DiffView.jsx';
+import { MultiFileDiffView } from './changes/MultiFileDiffView.jsx';
 import { GitCommitBar, GitHistoryDrawer, GitToolsDrawer, useGitTools } from './changes/GitPanels.jsx';
 import { readReviewedSet, useChangesKeyboard, writeReviewedSet, type ReviewReport } from './changes/shared.jsx';
 import './inspector.css';
@@ -52,7 +53,11 @@ export function ChangesPanel() {
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [selectionTouched, setSelectionTouched] = useState(false);
   const [committing, setCommitting] = useState(false);
-  const [diffMode, setDiffMode] = useState<'unified' | 'split'>(() => (safeLocalStorage().getItem('pilot.diffMode') === 'split' ? 'split' : 'unified'));
+  const [diffMode, setDiffMode] = useState<'unified' | 'split' | 'all'>(() => {
+    const saved = safeLocalStorage().getItem('pilot.diffMode');
+    if (saved === 'split' || saved === 'all') return saved;
+    return 'unified';
+  });
   const contextKey = `${sessionId || ''}:${sessionEpoch}:${scope}:${runId || ''}`;
   const [dismissedContext, setDismissedContext] = useState<string | null>(null);
   const {
@@ -83,7 +88,7 @@ export function ChangesPanel() {
     });
   }, [sessionId]);
 
-  const toggleDiffMode = useCallback((next: 'unified' | 'split') => {
+  const toggleDiffMode = useCallback((next: 'unified' | 'split' | 'all') => {
     setDiffMode(next);
     safeLocalStorage().setItem('pilot.diffMode', next);
   }, []);
@@ -336,6 +341,7 @@ export function ChangesPanel() {
             <div className="diff-mode-switch" role="group" aria-label="差异展示模式">
               <ActionButton size="xs" variant="ghost" label="统一" active={diffMode === 'unified'} onClick={() => toggleDiffMode('unified')} />
               <ActionButton size="xs" variant="ghost" label="分栏" active={diffMode === 'split'} onClick={() => toggleDiffMode('split')} />
+              <ActionButton size="xs" variant="ghost" label="全部统一" active={diffMode === 'all'} onClick={() => toggleDiffMode('all')} />
             </div>
           )}
           <ActionButton
@@ -380,28 +386,42 @@ export function ChangesPanel() {
           onSelectAll={handleSelectAll} onClearSelection={handleClearSelection} onCommitted={handleCommitted} onBusyChange={setCommitting}
         />
       )}
-      <ChangeFilesSection
-        sessionId={sessionId} tracked={tracked} untracked={untracked} empty={empty} loading={loading}
-        hasError={Boolean(scoped ? runError : state === 'error')} scoped={scoped} runActive={runActive}
-        changesState={state} emptyMessage={emptyMessage} view={view} reviewedPaths={reviewedPaths}
-        canCommit={canCommit} selectedSet={selectedSet} onToggleSelect={toggleSelected}
-        confirmPath={confirm?.type === 'one' ? confirm.path : null} canUndo={canUndo}
-        busy={restoring || committing || gitBusy} showUntracked={showUntracked} onToggleUntracked={toggleUntracked}
-        onAskUndo={handleAskUndo} onCancelUndo={handleCancelUndo} onUndo={handleUndoFile}
-      >
-        {view ? (
-          <DiffView
-            key={`${sessionId}:${scope}:${runId}:${view}`}
-            report={report} scoped={scoped} path={view} change={activeChange}
-            preParsedFile={preParsed} preParsedTruncated={preParsedTruncated}
-            prevPath={viewIndex > 0 ? navPaths[viewIndex - 1] : null}
-            nextPath={viewIndex >= 0 && viewIndex < navPaths.length - 1 ? navPaths[viewIndex + 1] : null}
-            index={viewIndex >= 0 ? viewIndex + 1 : 0} total={navPaths.length}
-            diffMode={diffMode} reviewed={reviewedPaths.has(view)} onToggleReviewed={toggleReviewed}
-            canUndo={canUndo} busy={restoring || gitBusy} onUndo={handleUndoFile} onClose={handleCloseView}
-          />
-        ) : null}
-      </ChangeFilesSection>
+      {diffMode === 'all' ? (
+        <MultiFileDiffView
+          report={report}
+          files={files}
+          scoped={scoped}
+          reviewedPaths={reviewedPaths}
+          onToggleReviewed={toggleReviewed}
+          onSelectSingleFile={(targetPath) => {
+            toggleDiffMode('unified');
+            useStore.getState().setUi({ changeView: targetPath });
+          }}
+        />
+      ) : (
+        <ChangeFilesSection
+          sessionId={sessionId} tracked={tracked} untracked={untracked} empty={empty} loading={loading}
+          hasError={Boolean(scoped ? runError : state === 'error')} scoped={scoped} runActive={runActive}
+          changesState={state} emptyMessage={emptyMessage} view={view} reviewedPaths={reviewedPaths}
+          canCommit={canCommit} selectedSet={selectedSet} onToggleSelect={toggleSelected}
+          confirmPath={confirm?.type === 'one' ? confirm.path : null} canUndo={canUndo}
+          busy={restoring || committing || gitBusy} showUntracked={showUntracked} onToggleUntracked={toggleUntracked}
+          onAskUndo={handleAskUndo} onCancelUndo={handleCancelUndo} onUndo={handleUndoFile}
+        >
+          {view ? (
+            <DiffView
+              key={`${sessionId}:${scope}:${runId}:${view}`}
+              report={report} scoped={scoped} path={view} change={activeChange}
+              preParsedFile={preParsed} preParsedTruncated={preParsedTruncated}
+              prevPath={viewIndex > 0 ? navPaths[viewIndex - 1] : null}
+              nextPath={viewIndex >= 0 && viewIndex < navPaths.length - 1 ? navPaths[viewIndex + 1] : null}
+              index={viewIndex >= 0 ? viewIndex + 1 : 0} total={navPaths.length}
+              diffMode={diffMode} reviewed={reviewedPaths.has(view)} onToggleReviewed={toggleReviewed}
+              canUndo={canUndo} busy={restoring || gitBusy} onUndo={handleUndoFile} onClose={handleCloseView}
+            />
+          ) : null}
+        </ChangeFilesSection>
+      )}
       {!scoped && isGit && (
         <div className="git-drawers-footer">
           <GitToolsDrawer

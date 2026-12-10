@@ -69,13 +69,14 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
 
   return {
     /* ---------- 审批 / 仲裁 / 提问 ---------- */
-    async resolveApproval(callId, approved, targetSessionId, reason) {
+    async resolveApproval(callId, approved, targetSessionId, reason, trustScope) {
       const { sessionId, sessionEpoch, pendingApprovals, globalPendingApprovals } = get();
       const entry = pendingApprovals[callId];
       if (entry?.busy) return false;
       const isBackground = Boolean(targetSessionId && targetSessionId !== sessionId);
       const hasGlobal = globalPendingApprovals.some((item) => item.callId === callId);
       if (!isBackground && !entry && !hasGlobal) return false;
+      const domain = typeof entry?.structuredArgs?.browserDomain === 'string' ? entry.structuredArgs.browserDomain : '';
       if (entry) {
         set((draft) => {
           if (draft.pendingApprovals[callId]) {
@@ -85,11 +86,13 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
         });
       }
       try {
-        await (reason && reason.trim()
-          ? api.approval(callId, approved, reason.trim())
-          : api.approval(callId, approved));
+        await api.approval(callId, approved, reason && reason.trim() ? reason.trim() : undefined, trustScope);
         clearPendingEntry('approval', callId, sessionId, sessionEpoch, false);
-        if (isBackground) {
+        if (approved && trustScope === 'session_domain' && domain) {
+          get().showNotice(`已在本对话内允许访问 ${domain}`);
+        } else if (approved && trustScope === 'always_domain' && domain) {
+          get().showNotice(`已将 ${domain} 加入浏览器永久白名单`);
+        } else if (isBackground) {
           get().showNotice(approved ? '已在后台会话批准操作' : '已在后台会话拒绝操作');
         }
         return true;

@@ -138,15 +138,31 @@ export function sameSiteHost(hostA, hostB) {
 }
 
 export async function externalRequestAllowed({
-  url, method, navigation, origin, actionApproved, hosts,
+  url, method, navigation, origin, allowedOrigins = null, actionApproved, hosts,
   allowCrossSubdomain = true, allowedRedirectHosts = [],
   allowSameSiteApi = true
 }, resolve = lookup) {
   if (!await publicHttps(url, resolve, hosts)) return false;
   const target = new URL(url);
-  const originUrl = origin ? new URL(origin) : null;
-  const exactOrigin = originUrl ? target.origin === originUrl.origin : false;
-  const sameSite = allowCrossSubdomain && originUrl ? sameSiteHost(target.hostname, originUrl.hostname) : false;
+  const candidates = [];
+  if (origin) candidates.push(origin);
+  if (allowedOrigins) {
+    for (const item of allowedOrigins) {
+      if (item && item !== origin) candidates.push(item);
+    }
+  }
+  let exactOrigin = false;
+  let sameSite = false;
+  for (const candidate of candidates) {
+    try {
+      const originUrl = new URL(candidate);
+      if (target.origin === originUrl.origin) exactOrigin = true;
+      if (allowCrossSubdomain && sameSiteHost(target.hostname, originUrl.hostname)) sameSite = true;
+      if (exactOrigin) break;
+    } catch (ignored) {
+      void ignored;
+    }
+  }
   const explicitRedirect = Array.isArray(allowedRedirectHosts) && allowedRedirectHosts.length > 0
     && hostDecision(target.hostname, { allow: allowedRedirectHosts, deny: hosts?.deny || [] }) === 'allow';
   const trustedTarget = exactOrigin || sameSite || explicitRedirect;
@@ -485,8 +501,8 @@ export function inspectDownloadSafety({
 }
 
 export const externalMutations = new Set(['click', 'dblclick', 'right_click', 'fill', 'fill_form', 'type', 'press',
-  'select', 'check', 'uncheck', 'drag', 'dialog', 'batch', 'upload', 'download', 'evaluate', 'reload',
-  'back', 'forward']);
+  'paste', 'select', 'check', 'uncheck', 'drag', 'dialog', 'batch', 'script', 'upload', 'download', 'evaluate',
+  'reload', 'back', 'forward']);
 
 function stripUrlHash(raw) {
   try {

@@ -39,3 +39,22 @@ test('buildLaunchCommand toggles AppCDS flag cleanly', () => {
   const withoutCds = buildLaunchCommand({ ...opts, noCds: true }, { javaBin: '/opt/jre/bin/java', hasCds: true });
   assert.ok(!withoutCds.args.some(a => a.startsWith('-XX:SharedArchiveFile=')));
 });
+
+test('parseLaunchArgs and buildLaunchCommand support headless remote token mode', () => {
+  const opts = parseLaunchArgs([
+    '--jar', '/opt/pilot/app.jar',
+    '--headless',
+    '--host', '0.0.0.0',
+    '--port', '19999',
+    '--token', 'secret-token-123',
+  ]);
+  assert.equal(opts.headless, true);
+  assert.equal(opts.host, '0.0.0.0');
+  assert.equal(opts.token, 'secret-token-123');
+  const cmd = buildLaunchCommand(opts, { javaBin: '/opt/jre/bin/java', hasCds: false });
+  assert.ok(cmd.args.includes('--server.address=0.0.0.0'));
+  assert.ok(cmd.args.includes('--server.port=19999'));
+  assert.ok(cmd.args.includes('--pilot.desktop.launch=false'));
+  assert.ok(cmd.args.includes('--pilot.security.mode=token'));
+  assert.ok(cmd.args.includes('--pilot.security.token=secret-token-123'));
+});

@@ -36,6 +36,7 @@ export interface BrowserHandoff {
 export interface BrowserActionEvent {
   event?: string;
   action?: string;
+  kind?: string;
   status?: string;
   summary?: string;
   url?: string;
@@ -43,6 +44,7 @@ export interface BrowserActionEvent {
   selector?: string;
   ref?: string;
   browserSessionId?: string;
+  backendMode?: string;
   x?: number;
   y?: number;
   width?: number;
@@ -126,6 +128,10 @@ export interface BrowserStatus {
   agentControlled?: boolean;
   controlStatus?: string;
   headless?: boolean;
+  backendMode?: string;
+  externalCdp?: boolean;
+  cdpEndpoint?: string;
+  engineMode?: 'builtin' | 'cdp' | 'ego';
   activeLane?: string;
   lanes?: BrowserLane[];
   handoffs?: BrowserHandoff[];
@@ -281,6 +287,17 @@ export interface GitDraftMessageResult {
   fileCount: number;
 }
 
+interface ArtifactCommentRecord {
+  id: string;
+  sessionId: string;
+  productId: string;
+  anchor: string;
+  quote: string;
+  body: string;
+  status: string;
+  createdAt: string;
+}
+
 export interface ApiResults {
   workProducts: S.WorkProductServiceProduct[];
   workbenchFiles: WorkbenchFile[];
@@ -293,6 +310,14 @@ export interface ApiResults {
   workbenchOpen: WorkbenchOpenResult;
   workbenchChangeRequest: { prompt: string };
   productPreview: S.WorkProductServicePreview;
+  generateWalkthrough: S.WorkProductServiceProduct;
+  artifactComments: ArtifactCommentRecord[];
+  artifactComment: ArtifactCommentRecord;
+  submitArtifactComments: {
+    count: number;
+    prompt: string;
+    comments: Array<{ id: string; status: string }>;
+  };
   skillDrafts: S.SkillDraftServiceDraft[];
   decideSkill: S.SkillDraftServiceDraft;
   recurring: S.RecurringScheduleServiceSeries[];
@@ -354,6 +379,13 @@ export interface ApiResults {
   subagentCancel: S.SubagentControllerCancelResponse;
   subagentMerge: S.SubagentServiceMergeResult;
   subagentDiscard: S.SubagentServiceSummary;
+  subagentSteer: { agentId: string; delivered: boolean; message: string };
+  swarmBoard: {
+    sessionId: string;
+    tasks: Array<{ id: string; title: string; owner: string; status: string; summary: string; ownedPaths: string[]; updatedAt: string }>;
+    messages: Array<{ seq: number; sender: string; topic: string; content: string; mentions: string[]; createdAt: string }>;
+  };
+  swarmPost: { seq: number; sender: string; topic: string; content: string; mentions: string[]; createdAt: string };
   /** 工作区看板：该目录下所有会话的当前状态（只读）。 */
   workspaceOverview: S.WorkspaceOverviewServiceOverview;
   /** 会话间协调：看板一次拉齐协调快照与工作区概览。 */
@@ -412,6 +444,7 @@ export interface ApiResults {
   settings: S.SettingsControllerSettingsResponse;
   savePermissionMode: S.SettingsControllerSettingsResponse;
   saveCompletionChecks: S.SettingsControllerSettingsResponse;
+  saveSandboxEnabled: S.SettingsControllerSettingsResponse;
   permissionRules: S.PermissionRulesControllerRulesResponse;
   savePermissionRules: S.PermissionRulesControllerRulesResponse;
   saveModel: S.SettingsControllerSettingsResponse;

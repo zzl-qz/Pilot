@@ -6,9 +6,14 @@ import java.util.Collection;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BiConsumer;
 import java.util.function.BooleanSupplier;
@@ -17,6 +22,8 @@ import java.util.function.Function;
 import java.util.function.LongSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+
+import org.slf4j.LoggerFactory;
 
 import com.pilot.core.approval.ApprovalBroker;
 import com.pilot.core.block.assembly.AssistantBlockAssembler;
@@ -34,6 +41,7 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.exec.ExecutionBackends.Selection;
+import com.pilot.core.flow.WorkflowGuard;
 import com.pilot.core.hook.HookTrustStore;
 import com.pilot.core.hook.Hooks;
 import com.pilot.core.lint.LintGate;
@@ -45,15 +53,19 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
+import com.pilot.core.model.PhaseRoutingModelClient;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.plan.PlanItem;
+import com.pilot.core.quality.AdversarialReasoningReviewer;
 import com.pilot.core.quality.IndependentCodeReviewer;
 import com.pilot.core.quality.TextChange;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResults;
 import com.pilot.core.tool.ToolSupport;
 import com.pilot.core.tool.agent.ReadToolOutputTool;
+import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.trace.TraceRecorder;
 import com.pilot.core.util.Texts;
@@ -187,10 +199,36 @@ public final class AgentLoop {
     private int idleDedupRounds;
     private Function<List<String>, String> scopedRules = paths -> "";
     private ExecutionPolicy executionPolicy;
+    private PhaseRoutingModelClient phaseRouter;
+    private AdversarialReasoningReviewer adversarialReviewer;
+    private WorkflowGuard workflowGuard = WorkflowGuard.disabled();
+    private IndependentVerificationGate independentVerificationGate = IndependentVerificationGate.disabled();
+    private int lastCompletedPlanSteps;
+    private int adversarialChallengeRounds;
+    private String activeGoal = "";
     private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
     private Hooks hooks = Hooks.none();
     private volatile PhaseHint phaseHint;
     private Function<String, String> steeringHintProvider;
+
+    /** 绑定规划/执行双模型阶段路由器：工具产出与卡住/验证失败事件自动驱动阶段切换与回退。 */
+    public AgentLoop withPhaseRouter(PhaseRoutingModelClient phaseRouter) {
+        this.phaseRouter = phaseRouter;
+        return this;
+    }
+
+    /** 绑定强约束工作流守卫（入口分流、非编码只读隔离、编码前计划审批与编码中阶段检查点）。 */
+    public AgentLoop withWorkflowGuard(WorkflowGuard guard) {
+        this.workflowGuard = guard == null ? WorkflowGuard.disabled() : guard;
+        this.toolExecutor.withWorkflowGuard(this.workflowGuard);
+        return this;
+    }
+
+    /** 绑定独立于执行者的编码后验证门禁（自动探测测试命令、真实运行输出与有界自动修复循环）。 */
+    public AgentLoop withIndependentVerificationGate(IndependentVerificationGate gate) {
+        this.independentVerificationGate = gate == null ? IndependentVerificationGate.disabled() : gate;
+        return this;
+    }
 
     /** 工具调用产生结果时通知宿主机追踪器（用于实时绑定验证证据，不改变循环语义）。 */
     public AgentLoop withOutcomeListener(BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener) {
@@ -311,6 +349,12 @@ public final class AgentLoop {
     /** 接入轻量独立语义代码审查器，仅在改动达到阈值且测试通过后最多运行一次。 */
     public AgentLoop withIndependentCodeReviewer(IndependentCodeReviewer reviewer) {
         independentCodeReviewer = reviewer;
+        return this;
+    }
+
+    /** 接入复杂调试/架构决策/生产排查异步对抗性审查 Agent（不继承主对话历史）。 */
+    public AgentLoop withAdversarialReviewer(AdversarialReasoningReviewer reviewer) {
+        this.adversarialReviewer = reviewer;
         return this;
     }
 
@@ -533,7 +577,9 @@ public final class AgentLoop {
         Objects.requireNonNull(events, "events must not be null");
         Objects.requireNonNull(checkpoint, "checkpoint must not be null");
         String goal = Checks.isNotBlank(userInput, () -> new IllegalArgumentException("userInput must not be blank"));
+        this.activeGoal = goal;
         List<Message> messages = seed(history);
+        this.activeGoal = goal == null ? "" : goal;
         this.completionGate =
             new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
@@ -577,6 +623,7 @@ public final class AgentLoop {
         List<Message> messages = seed(history);
         RequestBudget.closeDanglingToolCalls(messages);
         Checks.isTrue(messages.size() > 1, () -> new IllegalArgumentException("history is empty, nothing to resume"));
+        this.activeGoal = goal == null ? "" : goal;
         this.completionGate =
             new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
@@ -608,8 +655,20 @@ public final class AgentLoop {
         DynamicPollTracker dynamicPolls = new DynamicPollTracker(config.repeatRemindAt(), config.repeatAbortAt());
         LoopContext context = initLoopContext(messages, events, checkpoint);
         stopHookBlocks = 0;
+        adversarialChallengeRounds = 0;
 
+        Result loopOutcome = null;
         try {
+            // 新会话首轮启动钩子（SessionStart）：允许注入强制环境/规则上下文
+            if (hooks.hasHooks(Hooks.Event.SESSION_START) && messages.size() <= 3) {
+                Hooks.Result startHook = toolExecutor.runLifecycleHook(Hooks.Event.SESSION_START, "session",
+                    Map.of("message_count", messages.size()), events, this::beforeHookGuard);
+                String startContext =
+                    !startHook.additionalContext().isBlank() ? startHook.additionalContext() : startHook.output();
+                if (!startContext.isBlank()) {
+                    context.runtimeGuidance().add("[SessionStart]\n" + startContext);
+                }
+            }
             // 用户提示词提交钩子：被拦下就直接结束运行，否则把它补充的内容当作本轮指引交给模型
             if (hooks.hasHooks(Hooks.Event.USER_PROMPT_SUBMIT)) {
                 int lastUserIdx = Message.lastRealUserTurnIndex(messages);
@@ -617,8 +676,9 @@ public final class AgentLoop {
                 Hooks.Result submitHook = toolExecutor.runLifecycleHook(Hooks.Event.USER_PROMPT_SUBMIT, "prompt",
                     Map.of("prompt", promptText), events, this::beforeHookGuard);
                 if (submitHook.blocked()) {
-                    return finalizeFailure(context, usage, "HOOK_BLOCKED",
+                    loopOutcome = finalizeFailure(context, usage, "HOOK_BLOCKED",
                         "UserPromptSubmit 钩子阻止了本次运行：" + submitHook.output(), false);
+                    return loopOutcome;
                 }
                 if (!submitHook.additionalContext().isBlank()) {
                     context.runtimeGuidance().add("[UserPromptSubmit]\n" + submitHook.additionalContext());
@@ -629,7 +689,8 @@ public final class AgentLoop {
             // 一步 = 一次模型调用 + 它要求的这批工具调用
             for (int step = 1; step <= config.maxSteps(); step++) {
                 if (cancellation.cancelled()) {
-                    return stopForCancellation(messages, events);
+                    loopOutcome = stopForCancellation(messages, events);
+                    return loopOutcome;
                 }
                 // 发请求前先整理上下文：压缩历史、接入用户中途插话、提醒剩余步数
                 prepareStep(step, context);
@@ -637,11 +698,13 @@ public final class AgentLoop {
                 // 真实调用模型，并判断处理stop和response，stop（cancel、上下文爆了、达到重试次数上限）
                 LoopModelCaller.ModelTurn turn = modelCaller.call(messages, events, usage, context.runtimeGuidance());
                 if (turn.stop() != null) {
-                    return handleModelStop(turn.stop(), context, usage);
+                    loopOutcome = handleModelStop(turn.stop(), context, usage);
+                    return loopOutcome;
                 }
                 ModelResponse response = turn.response();
                 if (cancellation.cancelled()) {
-                    return stopForCancellation(messages, events);
+                    loopOutcome = stopForCancellation(messages, events);
+                    return loopOutcome;
                 }
                 requireValidFinishReason(response);
 
@@ -667,6 +730,7 @@ public final class AgentLoop {
                 if (calls.isEmpty()) {
                     Result completed = completeTurn(content, reasoning, context);
                     if (completed != null) {
+                        loopOutcome = completed;
                         return completed;
                     }
                     continue;
@@ -682,22 +746,48 @@ public final class AgentLoop {
                 // 每步落盘，进程被打断时最多丢当前这一步
                 safeCheckpoint(checkpoint, messages);
                 if (cancellation.cancelled()) {
-                    return stopForCancellation(messages, events);
+                    loopOutcome = stopForCancellation(messages, events);
+                    return loopOutcome;
                 }
             }
 
             // 步数用完还没收尾：按失败返回，历史保留所以可以直接续跑
-            return finalizeFailure(context, usage, RunFailureCode.MAX_STEPS.name(),
+            loopOutcome = finalizeFailure(context, usage, RunFailureCode.MAX_STEPS.name(),
                 "已达到本轮步数上限 " + config.maxSteps() + "，历史已保留，可以继续执行。", true);
+            return loopOutcome;
         } catch (ExecutionPolicy.Stop stop) {
             // 循环里的各种熔断/中止都以 Stop 抛出，这里统一转成失败结果
             if (cancellation.cancelled()) {
-                return stopForCancellation(messages, events);
+                loopOutcome = stopForCancellation(messages, events);
+                return loopOutcome;
             }
-            return finalizeFailure(context, usage, stop.code(), stop.getMessage(), true);
+            loopOutcome = finalizeFailure(context, usage, stop.code(), stop.getMessage(), true);
+            return loopOutcome;
         } finally {
-            // 不管从哪条路退出，都再落一次盘
+            // 不管从哪条路退出，都先落盘并确定性触发 SessionEnd 生命周期钩子
             safeCheckpoint(checkpoint, messages);
+            fireSessionEndHook(context, loopOutcome);
+        }
+    }
+
+    private void fireSessionEndHook(LoopContext context, Result outcome) {
+        if (hooks == null || !hooks.hasHooks(Hooks.Event.SESSION_END)) {
+            return;
+        }
+        String failureCode = outcome == null ? (cancellation.cancelled() ? RunFailureCode.CANCELLED.name() : "")
+            : (outcome.failureCode() == null ? "" : outcome.failureCode());
+        String status = failureCode.isEmpty() ? "completed" : failureCode.toLowerCase(Locale.ROOT);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("status", status);
+        payload.put("failure_code", failureCode);
+        payload.put("message_count", context.messages().size());
+        payload.put("changed_files", List.copyOf(context.changedFiles()));
+        payload.put("checks", List.copyOf(context.checks()));
+        try {
+            // SessionEnd 属于收尾生命周期钩子，即便用户已取消主循环也必须允许清理/审计脚本完成。
+            toolExecutor.runLifecycleHook(Hooks.Event.SESSION_END, "session", payload, context.events(), () -> "");
+        } catch (RuntimeException e) {
+            LoggerFactory.getLogger(AgentLoop.class).warn("SessionEnd 钩子执行失败: {}", e.getMessage());
         }
     }
 
@@ -800,7 +890,7 @@ public final class AgentLoop {
         if (batch.cancelled() != null) {
             return batch.cancelled();
         }
-        if (batch.outcomes().stream().anyMatch(o -> !ToolResults.isSkipped(o.result()))) {
+        if (!workflowGuard.enabled() && batch.outcomes().stream().anyMatch(o -> !ToolResults.isSkipped(o.result()))) {
             planGate.observeToolTurn();
         }
         if (!batch.interrupted()) {
@@ -816,6 +906,9 @@ public final class AgentLoop {
                         + " 次以相同参数返回相同" + (allFailed ? "错误" : "结果") + "，已熔断停止以避免空转消耗；请调整思路或补充缺失条件后继续。");
                 });
                 if (config.repeatRemindAt() > 0 && repeated >= config.repeatRemindAt()) {
+                    if (phaseRouter != null) {
+                        phaseRouter.escalateToPlanner("执行阶段连续 " + repeated + " 次重复调用无进展");
+                    }
                     context.runtimeGuidance().add(repeatReminder(calls, repeated));
                     context.events().accept(new RunContinued(1, 1, "重复调用提醒：连续第 " + repeated + " 次无新结果"));
                 }
@@ -823,6 +916,7 @@ public final class AgentLoop {
                 repeatState.reset();
             }
             checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
+            runMidCodingCheckpointIfDue(context);
         }
         return null;
     }
@@ -867,6 +961,18 @@ public final class AgentLoop {
             return reverifyCandidate(reverification, context);
         }
         pruneRestoredPaths(context);
+        // 阶段 0/1/2 硬约束：入口分类未完成或编码计划未获批准时，严禁跳过收尾；需澄清则直接进入 NEED_INPUT 等待用户回复。
+        WorkflowGateOutcome wfOutcome = handleWorkflowGateBeforeVerify(content, reasoning, planSummary, context);
+        if (wfOutcome.handled()) {
+            return wfOutcome.result();
+        }
+        // 阶段 4 独立验证门禁：代码有实质改动时由运行时自动探测并执行真实项目测试（无测试先补测、失败有界自修）。
+        VerifyGateOutcome verifyOutcome = handleIndependentVerification(content, reasoning, planSummary, context);
+        if (verifyOutcome.handled()) {
+            return verifyOutcome.result();
+        }
+        content = verifyOutcome.updatedContent();
+        summary = content.isBlank() ? "任务完成（模型未返回文本）" : content;
         // 通用验证先于模式级 reviewer；有独立审查时跳过重复的模型自审，并仅在真正触发审查时惰性构造剥离作者话术的本轮客观证据包。
         IndependentCodeReviewer turnReviewer = independentCodeReviewer == null ? null
             : independentCodeReviewer.withEvidence(() -> IndependentCodeReviewer.ReviewEvidence
@@ -883,7 +989,34 @@ public final class AgentLoop {
             }
         }
         if (nudge != null) {
+            if (!nudge.halt() && phaseRouter != null) {
+                phaseRouter.escalateToPlanner("收尾门禁打回：" + nudge.reason());
+            }
             return finisher(context).nudge(nudge, content, reasoning, planSummary.plan(), context);
+        }
+        // 复杂调试、架构决策与生产排查：异步启动不继承主对话历史的对抗性审查 Agent，质疑成立时要求主 Agent 回应或修正。
+        List<Message> runSlice = contextFitter.runMessagesSlice(messages);
+        int runToolCalls = (int)runSlice.stream().filter(msg -> "tool".equals(msg.role())).count();
+        if (adversarialReviewer != null && adversarialChallengeRounds < 1
+            && AdversarialReasoningReviewer.shouldReview(activeGoal, runToolCalls, content)) {
+            AdversarialReasoningReviewer.ReviewOutcome challengeOutcome =
+                runAsyncAdversarialReview(content, reasoning, runSlice, context);
+            if (cancellation.cancelled()) {
+                return stopForCancellation(messages, events);
+            }
+            if (challengeOutcome.verdict() == AdversarialReasoningReviewer.Verdict.CHALLENGE_REQUIRED
+                && !challengeOutcome.formattedGuidance().isBlank()) {
+                adversarialChallengeRounds++;
+                if (phaseRouter != null) {
+                    phaseRouter.escalateToPlanner("对抗性审查提出逻辑质疑，交回规划模型重新核验");
+                }
+                rejectDraftForContinuation(events);
+                context.runtimeGuidance().add(challengeOutcome.formattedGuidance());
+                events.accept(
+                    new RunContinued(1, 1, "对抗性审查提出 " + challengeOutcome.challenges().size() + " 条逻辑质疑，要求回应或修正"));
+                safeCheckpoint(context.checkpoint(), messages);
+                return null;
+            }
         }
         // 模式级核验只在共同完成门之后运行；Goal 可继续跨轮，Direct 可增加
         // 针对性缺口，但都不得篡改上面的计划快照。
@@ -923,9 +1056,171 @@ public final class AgentLoop {
                 return null;
             }
         }
-        return finisher(context).finish(content, reasoning, summary, planSummary, context,
-            completionGate.isReadOnlySession(),
+        Result finished = finisher(context).finish(content, reasoning, summary, planSummary, context,
+            completionGate.isReadOnlySession()
+                || (workflowGuard.enabled() && workflowGuard.phase() == WorkflowGuard.Phase.READ_ONLY_ANSWER),
             completionGate.isVerifiedDelivery(context.changedFiles(), context.checks()));
+        if (finished != null && finished.failureCode() == null) {
+            workflowGuard.markDelivered();
+        }
+        return finished;
+    }
+
+    private record WorkflowGateOutcome(boolean handled, Result result) {
+        static WorkflowGateOutcome pass() {
+            return new WorkflowGateOutcome(false, null);
+        }
+
+        static WorkflowGateOutcome continueLoop() {
+            return new WorkflowGateOutcome(true, null);
+        }
+
+        static WorkflowGateOutcome stop(Result result) {
+            return new WorkflowGateOutcome(true, result);
+        }
+    }
+
+    private record VerifyGateOutcome(boolean handled, Result result, String updatedContent) {
+        static VerifyGateOutcome pass(String content) {
+            return new VerifyGateOutcome(false, null, content);
+        }
+
+        static VerifyGateOutcome continueLoop() {
+            return new VerifyGateOutcome(true, null, "");
+        }
+
+        static VerifyGateOutcome stop(Result result) {
+            return new VerifyGateOutcome(true, result, "");
+        }
+    }
+
+    private WorkflowGateOutcome handleWorkflowGateBeforeVerify(String content, String reasoning,
+        PlanSummary planSummary, LoopContext context) {
+        if (!workflowGuard.enabled()) {
+            return WorkflowGateOutcome.pass();
+        }
+        WorkflowGuard.GateAction action =
+            workflowGuard.checkCompletionBeforeVerify(context.changedFiles(), planSummary.plan());
+        if (action.type() == WorkflowGuard.GateActionType.ALLOW) {
+            return WorkflowGateOutcome.pass();
+        }
+        if (action.type() == WorkflowGuard.GateActionType.NUDGE) {
+            rejectDraftForContinuation(context.events());
+            context.runtimeGuidance().add(action.guidance());
+            context.events().accept(new RunContinued(1, 2, action.reason()));
+            safeCheckpoint(context.checkpoint(), context.messages());
+            return WorkflowGateOutcome.continueLoop();
+        }
+        List<String> changed = List.copyOf(context.changedFiles());
+        List<String> checksOut = List.copyOf(context.checks());
+        if (action.type() == WorkflowGuard.GateActionType.HALT_CLARIFYING) {
+            emitFinalTextBlock(content, reasoning, context.events());
+            context.events().accept(RunEnded.of(RunOutcome.NEED_INPUT, RunFailureCode.NEED_INPUT.name(), content,
+                changed, checksOut, planSummary.plan(), List.of("补充澄清信息后继续")));
+            return WorkflowGateOutcome.stop(new Result(content, RunFailureCode.NEED_INPUT.name(),
+                conversation(context.messages()), changed, checksOut, planSummary.plan()));
+        }
+        String blockedText = content.isBlank() ? action.reason() : content + "\n\n> [!WARNING]\n> " + action.reason();
+        context.messages().set(context.messages().size() - 1, Message.assistant(blockedText, List.of(), reasoning));
+        emitFinalTextBlock(blockedText, reasoning, context.events());
+        context.events().accept(RunEnded.of(RunOutcome.BLOCKED, RunFailureCode.BLOCKED.name(), blockedText, changed,
+            checksOut, planSummary.plan(), List.of("确认计划或重新发起请求")));
+        return WorkflowGateOutcome.stop(new Result(blockedText, RunFailureCode.BLOCKED.name(),
+            conversation(context.messages()), changed, checksOut, planSummary.plan()));
+    }
+
+    private VerifyGateOutcome handleIndependentVerification(String content, String reasoning, PlanSummary planSummary,
+        LoopContext context) {
+        if (!independentVerificationGate.enabled()
+            || !VerificationCheck.touchesVerifiableCode(context.changedFiles())) {
+            return VerifyGateOutcome.pass(content);
+        }
+        workflowGuard.enterVerifying();
+        IndependentVerificationGate.Outcome outcome =
+            independentVerificationGate.evaluate(context.changedFiles(), context.checks());
+        if (!outcome.executedCheckLine().isBlank() && !context.checks().contains(outcome.executedCheckLine())) {
+            context.checks().add(outcome.executedCheckLine());
+            completionGate.recordOutcome(List.of(), List.of(outcome.executedCheckLine()), false);
+        }
+        if (outcome.status() == IndependentVerificationGate.Status.RETRY_FIX) {
+            workflowGuard.returnToImplementingForFix();
+            if (phaseRouter != null) {
+                phaseRouter.escalateToPlanner("独立验证门禁失败，交回规划模型定位根因：" + outcome.reason());
+            }
+            rejectDraftForContinuation(context.events());
+            context.runtimeGuidance().add(outcome.guidance());
+            context.events()
+                .accept(new RunContinued(1, IndependentVerificationGate.DEFAULT_MAX_RETRIES, outcome.reason()));
+            safeCheckpoint(context.checkpoint(), context.messages());
+            return VerifyGateOutcome.continueLoop();
+        }
+        if (outcome.status() == IndependentVerificationGate.Status.HALT_FAILED) {
+            workflowGuard.markVerificationFailed();
+            List<String> changed = List.copyOf(context.changedFiles());
+            List<String> checksOut = List.copyOf(context.checks());
+            String failedText = (content.isBlank() ? "" : content + "\n\n") + outcome.reportSummary();
+            context.messages().set(context.messages().size() - 1, Message.assistant(failedText, List.of(), reasoning));
+            emitFinalTextBlock(failedText, reasoning, context.events());
+            context.events()
+                .accept(RunEnded.of(RunOutcome.VERIFICATION_FAILED, RunFailureCode.VERIFICATION_FAILED.name(),
+                    failedText, changed, checksOut, planSummary.plan(), List.of("查看验证记录并排查失败测试", "修复后重新验证")));
+            return VerifyGateOutcome.stop(new Result(failedText, RunFailureCode.VERIFICATION_FAILED.name(),
+                conversation(context.messages()), changed, checksOut, planSummary.plan()));
+        }
+        String updated = content;
+        if (!outcome.reportSummary().isBlank()
+            && (outcome.verificationPath().isBlank() || !content.contains(outcome.verificationPath()))) {
+            updated = (content.isBlank() ? "" : content + "\n\n") + outcome.reportSummary();
+            context.messages().set(context.messages().size() - 1, Message.assistant(updated, List.of(), reasoning));
+        }
+        return VerifyGateOutcome.pass(updated);
+    }
+
+    private void runMidCodingCheckpointIfDue(LoopContext context) {
+        if (!workflowGuard.enabled() || qualityWorkspace == null || !workflowGuard.consumeMidCodingCheckpointDue()) {
+            return;
+        }
+        try {
+            LocalCodeChecker checker = LocalCodeChecker.installed(qualityWorkspace);
+            if (!checker.available()) {
+                return;
+            }
+            String diagnostic = checker.diagnose(null);
+            if (diagnostic != null && !diagnostic.isBlank() && !diagnostic.startsWith("ERROR: 没有可用")
+                && !diagnostic.contains("0 errors")) {
+                context.runtimeGuidance()
+                    .add("[编码中途检查点] 阶段性编译/类型诊断发现以下问题，请先就地修复再继续下一改动：\n" + Texts.oneLine(diagnostic, 900));
+            }
+        } catch (RuntimeException e) {
+            LoggerFactory.getLogger(AgentLoop.class).debug("编码中途检查点跳过: {}", e.getMessage());
+        }
+    }
+
+    private AdversarialReasoningReviewer.ReviewOutcome runAsyncAdversarialReview(String content, String reasoning,
+        List<Message> runSlice, LoopContext context) {
+        AdversarialReasoningReviewer.EvidencePacket packet = AdversarialReasoningReviewer.buildPacket(activeGoal,
+            content, reasoning, runSlice, context.changedFiles(), context.checks());
+        CompletableFuture<AdversarialReasoningReviewer.ReviewOutcome> future = adversarialReviewer.reviewAsync(packet);
+        long deadlineNanos = System.nanoTime() + TimeUnit.SECONDS.toNanos(25);
+        while (!future.isDone()) {
+            if (cancellation.cancelled() || System.nanoTime() >= deadlineNanos) {
+                future.cancel(true);
+                return AdversarialReasoningReviewer.ReviewOutcome.skipped("cancelled_or_timeout");
+            }
+            try {
+                future.get(50, TimeUnit.MILLISECONDS);
+            } catch (TimeoutException timeout) {
+                // 短超时轮询以保证用户取消时立即退出
+                LoggerFactory.getLogger(AgentLoop.class).trace("对抗性审查等待中: {}", timeout.getClass().getSimpleName());
+            } catch (InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                future.cancel(true);
+                return AdversarialReasoningReviewer.ReviewOutcome.skipped("interrupted");
+            } catch (ExecutionException error) {
+                return AdversarialReasoningReviewer.ReviewOutcome.failed(error.getMessage());
+            }
+        }
+        return future.getNow(AdversarialReasoningReviewer.ReviewOutcome.skipped("empty"));
     }
 
     private boolean isGoalActive() {
@@ -1097,9 +1392,35 @@ public final class AgentLoop {
             completionGate.countToolCall();
             completionGate.recordOutcome(outcome.changedPaths(), outcome.checks(),
                 ToolResults.isNestedSandboxFailure(outcome.result()));
+            if (!outcome.failureDigest().isBlank()) {
+                completionGate.recordVerificationFailure(outcome.failureDigest(), outcome.failureSignature());
+            }
+            if (phaseRouter != null) {
+                phaseRouter.onToolOutcome(call.name(), ToolResults.isError(outcome.result()),
+                    !outcome.changedPaths().isEmpty(), !outcome.failureDigest().isBlank());
+                if (ToolNames.REQUEST_PLAN_APPROVAL.equals(call.name())
+                    && workflowGuard.phase() == WorkflowGuard.Phase.IMPLEMENTING) {
+                    phaseRouter.switchToExecution("编码计划已获用户批准，切换至执行模型");
+                }
+            }
+            if (!outcome.changedPaths().isEmpty() && VerificationCheck.touchesVerifiableCode(outcome.changedPaths())) {
+                workflowGuard.recordCodeEdit(outcome.changedPaths());
+                independentVerificationGate.onCodeChanged();
+            }
+            if (ToolNames.UPDATE_PLAN.equals(call.name()) && !ToolResults.isError(outcome.result())) {
+                List<PlanItem> latestPlan = planSnapshot();
+                int completedNow = (int)latestPlan.stream().filter(PlanItem::done).count();
+                if (completedNow > lastCompletedPlanSteps) {
+                    workflowGuard.onPlanStepCompleted();
+                }
+                lastCompletedPlanSteps = completedNow;
+                workflowGuard.syncPlanProgress(latestPlan);
+            }
         }
         changedFiles.addAll(outcome.changedPaths());
-        planGate.observeChangedFiles(changedFiles.size());
+        if (!workflowGuard.enabled()) {
+            planGate.observeChangedFiles(changedFiles.size());
+        }
         synchronized (touchedPaths) {
             touchedPaths.addAll(outcome.changedPaths());
             Object readPath = call.args() == null ? null : call.args().get("path");

@@ -27,7 +27,8 @@ public final class UpdatePlanTool extends BoundTool.ReadOnly<UpdatePlanTool.Args
         @Param(desc = "步骤状态；blocked/skipped 必须同时在 note 写原因", enumValues = {
             PlanItem.PENDING, PlanItem.IN_PROGRESS, PlanItem.COMPLETED, PlanItem.BLOCKED,
             PlanItem.SKIPPED}) String status,
-        @Param(desc = "可选说明；blocked/skipped 时必填原因", required = false) String note){
+        @Param(desc = "可选说明；blocked/skipped 时必填原因", required = false) String note,
+        @Param(desc = "该步骤完成后的明确验证方式（测试命令、单测类名或可观测验收标准）；编码任务提交计划审批时每步必填", required = false) String verification){
     }
 
     public record Args(@Param(desc = "本次更新的原因（可选）", required = false) String explanation,
@@ -53,7 +54,8 @@ public final class UpdatePlanTool extends BoundTool.ReadOnly<UpdatePlanTool.Args
         ArrayList<PlanItem> items = new ArrayList<>();
         for (StepArg entry : args.plan()) {
             try {
-                items.add(new PlanItem(entry.step(), entry.status(), entry.note() == null ? "" : entry.note()));
+                items.add(new PlanItem(entry.step(), entry.status(), entry.note() == null ? "" : entry.note(),
+                    entry.verification() == null ? "" : entry.verification()));
             } catch (IllegalArgumentException e) {
                 return "ERROR: " + e.getMessage();
             }
@@ -70,6 +72,9 @@ public final class UpdatePlanTool extends BoundTool.ReadOnly<UpdatePlanTool.Args
             new StringBuilder("Plan updated（").append(done).append("/").append(items.size()).append(" 已完成）\n");
         for (PlanItem item : items) {
             detail.append("- [").append(item.status()).append("] ").append(item.step());
+            if (!item.verification().isBlank()) {
+                detail.append(" [验证: ").append(item.verification()).append(']');
+            }
             if (!item.note().isBlank()) {
                 detail.append("（").append(item.note()).append("）");
             }
@@ -87,7 +92,7 @@ public final class UpdatePlanTool extends BoundTool.ReadOnly<UpdatePlanTool.Args
         LinkedHashMap<String, PlanItem> kept = new LinkedHashMap<>();
         for (PlanItem old : previous) {
             if (old.done()) {
-                kept.put(old.step(), new PlanItem(old.step(), PlanItem.COMPLETED, old.note()));
+                kept.put(old.step(), new PlanItem(old.step(), PlanItem.COMPLETED, old.note(), old.verification()));
             }
         }
         ArrayList<PlanItem> merged = new ArrayList<>();

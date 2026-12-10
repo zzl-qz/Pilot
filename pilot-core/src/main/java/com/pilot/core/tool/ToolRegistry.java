@@ -33,11 +33,12 @@ public final class ToolRegistry {
      * 模型需要时可调用 enable_tools，或直接点名调用，执行层通过 {@link #enableIfDeferred} 当场激活并照常执行。
      * 名字放在这里作为静态单一真源，复制到新注册表后仍然生效。
      */
-    private static final Set<String> DEFERRED = Set.of(ToolNames.OFFICE, ToolNames.BROWSER, ToolNames.BROWSER_AGENT,
-        ToolNames.PREPARE_RUNTIME, "local_resources", "publish_artifact", "mcp_tools", "mcp_call", "remember",
-        "read_memory", "lsp", ToolNames.COMMAND_STATUS, "command_tasks", ToolNames.COMMAND_LOGS,
-        ToolNames.COMMAND_INPUT, ToolNames.STOP_COMMAND, "propose_skill", "install_skill", ToolNames.SEND_AGENT_MESSAGE,
-        ToolNames.WAIT_AGENTS, ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION,
+    private static final Set<String> DEFERRED = Set.of(ToolNames.OFFICE, ToolNames.BROWSER, ToolNames.PREPARE_RUNTIME,
+        "local_resources", "publish_artifact", "mcp_tools", "mcp_call", "remember", "read_memory", "lsp",
+        ToolNames.COMMAND_STATUS, "command_tasks", ToolNames.COMMAND_LOGS, ToolNames.COMMAND_INPUT,
+        ToolNames.STOP_COMMAND, "propose_skill", "install_skill", ToolNames.SEND_AGENT_MESSAGE, ToolNames.WAIT_AGENTS,
+        ToolNames.CLOSE_AGENT, ToolNames.MERGE_AGENT_WORKTREE, ToolNames.COORDINATE_SESSION, ToolNames.SWARM_BOARD,
+        ToolNames.RUN_PIPELINE, ToolNames.MAP_REDUCE, ToolNames.SEARCH_HISTORY, ToolNames.SEARCH_MEMORY,
         "read_task_history", "workspace_overview", "process_list", ToolNames.READ_TOOL_OUTPUT, "read_attachment");
 
     /**

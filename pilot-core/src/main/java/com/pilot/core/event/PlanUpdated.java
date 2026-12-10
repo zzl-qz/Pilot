@@ -22,13 +22,18 @@ public record PlanUpdated(List<PlanItemPayload> plan, String explanation) implem
     }
 
     /** 事件里的计划项，与 core.plan.PlanItem 字段一致，单独定义避免把内部模型暴露给协议层。 */
-    public record PlanItemPayload(String step, String status, String note) {
+    public record PlanItemPayload(String step, String status, String note, String verification) {
         public PlanItemPayload {
             note = Copies.text(note);
+            verification = Copies.text(verification);
         }
 
         public PlanItemPayload(String step, String status) {
-            this(step, status, "");
+            this(step, status, "", "");
+        }
+
+        public PlanItemPayload(String step, String status, String note) {
+            this(step, status, note, "");
         }
     }
 }

@@ -197,16 +197,16 @@ class PromptLibraryTest {
         }
     }
 
-    /** 浏览器验证段只在 browser 能力可用时注入，避免提示词教模型用不存在的工具。 */
+    /** 浏览器委派段只在 browser_agent 能力可用时注入，避免提示词教模型用不存在的工具。 */
     @Test
     void browserGuidanceFollowsCapability() {
         PromptLibrary prompts = PromptLibrary.classpathOnly();
 
-        String with = prompts.system(VARS, Set.of("read_file", "run_command", "browser"));
+        String with = prompts.system(VARS, Set.of("read_file", "run_command", "browser_agent"));
         String without = prompts.system(VARS, Set.of("read_file", "run_command"));
 
-        assertTrue(with.contains("## 页面验证"));
-        assertFalse(without.contains("## 页面验证"));
+        assertTrue(with.contains("## 浏览器任务委派"));
+        assertFalse(without.contains("## 浏览器任务委派"));
     }
 
     @Test

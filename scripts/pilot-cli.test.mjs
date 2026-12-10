@@ -6,6 +6,7 @@ import path from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import test from 'node:test';
 import { browserOpenCommand, parseCliArgs, resolveBaseUrl, runCli } from './pilot-cli.mjs';
+import { connectUrlForDaemon, readDaemonState } from './pilot-daemon.mjs';
 
 function captureStream() {
   let text = '';
@@ -222,5 +223,94 @@ test('pilot exec 全链路流式输出、管道输入、JSON 模式与失败退�
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(workspace, { recursive: true, force: true });
+  }
+});
+
+test('pilot daemon start / status / stop 支持无头常驻实例、远程自动令牌且不落盘明文密钥', async () => {
+  const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'pilot-daemon-test-'));
+  try {
+    assert.equal(connectUrlForDaemon('0.0.0.0', 9999), 'http://127.0.0.1:9999');
+    assert.equal(connectUrlForDaemon('::', 9999), 'http://127.0.0.1:9999');
+    assert.equal(connectUrlForDaemon('127.0.0.1', 18080), 'http://127.0.0.1:18080');
+
+    const parsed = parseCliArgs(['daemon', 'start', '--host', '0.0.0.0', '--port', '19999', '--data-dir', dataDir, '--json']);
+    assert.equal(parsed.command, 'daemon');
+    assert.equal(parsed.daemonAction, 'start');
+    assert.equal(parsed.host, '0.0.0.0');
+    assert.equal(parsed.port, '19999');
+
+    let alive = false;
+    let launchedArgs = null;
+    let killed = null;
+
+    const startOut = captureStream();
+    const startCode = await runCli(
+      ['daemon', 'start', '--host', '0.0.0.0', '--port', '19999', '--data-dir', dataDir, '--json'],
+      {
+        stdout: startOut.stream,
+        stderr: captureStream().stream,
+        stdin: emptyTtyStdin(),
+        spawnDaemon: ({ launchArgs }) => {
+          launchedArgs = launchArgs;
+          alive = true;
+          return 42424;
+        },
+        isAlive: (pid) => alive && pid === 42424,
+        checkHealth: async () => ({ ok: true, data: { status: 'ok' } }),
+        waitMs: 1000,
+        pollMs: 10,
+      },
+    );
+    assert.equal(startCode, 0);
+    const started = JSON.parse(startOut.text());
+    assert.equal(started.started, true);
+    assert.equal(started.healthy, true);
+    assert.equal(started.remote, true);
+    assert.ok(started.generatedToken && started.generatedToken.length >= 16);
+    assert.ok(launchedArgs.includes('--headless'));
+    assert.ok(launchedArgs.includes('--host'));
+    assert.ok(launchedArgs.includes('0.0.0.0'));
+    assert.ok(launchedArgs.includes('--token'));
+
+    // daemon.json 不得落盘明文 token
+    const persisted = readDaemonState(dataDir);
+    assert.equal(persisted.pid, 42424);
+    assert.equal(persisted.tokenConfigured, true);
+    assert.equal('token' in persisted, false);
+    assert.equal('generatedToken' in persisted, false);
+
+    // status
+    const statusOut = captureStream();
+    const statusCode = await runCli(['daemon', 'status', '--data-dir', dataDir, '--json'], {
+      stdout: statusOut.stream,
+      stderr: captureStream().stream,
+      stdin: emptyTtyStdin(),
+      isAlive: (pid) => alive && pid === 42424,
+      checkHealth: async () => ({ ok: true, data: { status: 'ok' } }),
+    });
+    assert.equal(statusCode, 0);
+    const status = JSON.parse(statusOut.text());
+    assert.equal(status.running, true);
+    assert.equal(status.healthy, true);
+
+    // stop
+    const stopOut = captureStream();
+    const stopCode = await runCli(['daemon', 'stop', '--data-dir', dataDir, '--json'], {
+      stdout: stopOut.stream,
+      stderr: captureStream().stream,
+      stdin: emptyTtyStdin(),
+      isAlive: (pid) => alive && pid === 42424,
+      killProcess: (pid, sig) => {
+        killed = { pid, sig };
+        alive = false;
+      },
+      stopWaitMs: 500,
+    });
+    assert.equal(stopCode, 0);
+    assert.deepEqual(killed, { pid: 42424, sig: 'SIGTERM' });
+    assert.equal(JSON.parse(stopOut.text()).stopped, true);
+    assert.equal(readDaemonState(dataDir), null);
+  } finally {
+    await fs.rm(dataDir, { recursive: true, force: true });
   }
 });

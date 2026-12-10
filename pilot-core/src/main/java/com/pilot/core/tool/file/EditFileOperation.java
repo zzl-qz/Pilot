@@ -77,5 +77,11 @@ abstract class EditFileOperation extends PromptedTool {
         return ApprovalDiffPreview.forEdit(args);
     }
 
+    @Override
+    public boolean confirm(Map<String, Object> args) {
+        Object path = args == null ? null : args.get("path");
+        return path instanceof String value && com.pilot.core.permission.SensitiveFileGuard.isSensitivePath(value);
+    }
+
     abstract String edit(Path file, String rawPath, List<ExactEditBatch.Edit> edits);
 }

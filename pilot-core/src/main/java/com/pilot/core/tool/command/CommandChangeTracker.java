@@ -52,4 +52,9 @@ public interface CommandChangeTracker {
             }
         };
     }
+
+    /** 轻量跨平台文件状态追踪器（用于 Headless CLI 与隔离环境，避免 run_command 改文件逃逸验证门禁）。 */
+    static CommandChangeTracker fileStats() {
+        return new FileStatChangeTracker();
+    }
 }

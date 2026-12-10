@@ -1,8 +1,10 @@
 import './inspector.css';
-import { DesktopBrowserPanel } from './browser/DesktopBrowserPanel.js';
+import { DesktopAwareBrowserPanel } from './browser/DesktopAwareBrowserPanel.js';
 import { WebBrowserPanel } from './browser/WebBrowserPanel.js';
 
 export function BrowserPanel({ toolsMenuOpen }: { toolsMenuOpen: boolean }) {
   const bridge = window.pilotDesktop;
-  return bridge ? <DesktopBrowserPanel desktopBridge={bridge} toolsMenuOpen={toolsMenuOpen} /> : <WebBrowserPanel />;
+  return bridge
+    ? <DesktopAwareBrowserPanel desktopBridge={bridge} toolsMenuOpen={toolsMenuOpen} />
+    : <WebBrowserPanel />;
 }

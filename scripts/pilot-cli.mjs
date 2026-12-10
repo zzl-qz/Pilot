@@ -11,6 +11,7 @@ import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { runDaemonCommand } from './pilot-daemon.mjs';
 
 const DEFAULT_PORT = 9999;
 const DEFAULT_TIMEOUT_SECONDS = 600;
@@ -25,11 +26,15 @@ export function usageText() {
     '  pilot open [dir] [options]         同上',
     '  pilot exec [options] <prompt>      无头模式执行任务并流式输出结果（支持管道 stdin）',
     '  pilot status [options]             检查 Pilot 服务运行状态',
+    '  pilot daemon <start|status|stop>   管理无头常驻后台实例（支持远程令牌访问）',
     '',
     '通用选项:',
     '  --url <http://host:port>           指定 Pilot 服务地址（默认 http://127.0.0.1:9999 或 $PILOT_URL）',
+    '  --host <addr>                      daemon 监听地址（默认 127.0.0.1；远程连接用 0.0.0.0）',
     '  --port <port>                      仅覆盖本机端口（或 $PILOT_PORT）',
     '  --token <token>                    远程令牌模式下的访问令牌（或 $PILOT_SECURITY_TOKEN）',
+    '  --data-dir <dir>                   daemon 数据与日志目录（默认 $PILOT_DATA_DIR 或 ~/.pilot）',
+    '  --jar <path>                       daemon 指定可运行 Jar 路径',
     '  -h, --help                         显示本帮助',
     '',
     'open 选项:',
@@ -67,8 +72,11 @@ export function resolveBaseUrl({ url = '', port = '', env = process.env } = {}) 
 export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = {}) {
   const args = [...argv];
   let url = '';
+  let host = '';
   let port = '';
   let token = String(env?.PILOT_SECURITY_TOKEN || '').trim();
+  let dataDir = '';
+  let jar = '';
   let workspace = '';
   let sessionId = '';
   let mode = 'act';
@@ -87,8 +95,11 @@ export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = 
     }
     if (arg === '-h' || arg === '--help') help = true;
     else if (arg === '--url') url = args[++i] ?? '';
+    else if (arg === '--host') host = args[++i] ?? '';
     else if (arg === '--port') port = args[++i] ?? '';
     else if (arg === '--token') token = args[++i] ?? '';
+    else if (arg === '--data-dir') dataDir = args[++i] ?? '';
+    else if (arg === '--jar') jar = args[++i] ?? '';
     else if (arg === '-C' || arg === '--workspace') workspace = args[++i] ?? '';
     else if (arg === '--session') sessionId = args[++i] ?? '';
     else if (arg === '--plan') mode = 'plan';
@@ -112,7 +123,7 @@ export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = 
   const first = positional[0];
   let command = 'open';
   let rest = positional;
-  if (first === 'open' || first === 'exec' || first === 'status' || first === 'help') {
+  if (first === 'open' || first === 'exec' || first === 'status' || first === 'daemon' || first === 'help') {
     command = first;
     rest = positional.slice(1);
   }
@@ -121,10 +132,16 @@ export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = 
   const baseUrl = resolveBaseUrl({ url, port, env });
   const targetDir = path.resolve(cwd, command === 'open' ? (rest[0] || workspace || '.') : (workspace || '.'));
   const prompt = command === 'exec' ? rest.join(' ').trim() : '';
+  const daemonAction = command === 'daemon' ? (rest[0] || 'status') : '';
 
   return {
     command,
+    daemonAction,
     baseUrl,
+    host: host.trim(),
+    port: port.trim(),
+    dataDir: dataDir.trim(),
+    jar: jar.trim(),
     token: token.trim(),
     workspace: targetDir,
     sessionId: sessionId.trim(),
@@ -279,6 +296,10 @@ export async function runCli(argv, io = {}) {
   if (opts.command === 'help') {
     stdout.write(`${usageText()}\n`);
     return 0;
+  }
+
+  if (opts.command === 'daemon') {
+    return runDaemonCommand(opts, { checkHealth, ...io, stdout, stderr, env });
   }
 
   if (opts.command === 'status') {

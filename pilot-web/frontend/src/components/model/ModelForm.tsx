@@ -5,13 +5,16 @@ import { buildModelUpdate } from '../../lib/model-settings.js';
 import { Icon } from '../Icon.jsx';
 
 /** 两个模型入口共用保存反馈；输入在请求期间锁定，失败保留，成功清空明文密钥。 */
-export function useModelForm({ model = '', endpoint: savedEndpoint = '', contextTokens: savedContext = '', maxOutputTokens: savedOutput = '', childModel: savedChild = '' }: { model?: string; endpoint?: string; contextTokens?: string | number | null; maxOutputTokens?: string | number | null; childModel?: string }) {
+export function useModelForm({ model = '', endpoint: savedEndpoint = '', contextTokens: savedContext = '', maxOutputTokens: savedOutput = '', childModel: savedChild = '', browserModel: savedBrowser = '', planningModel: savedPlanning = '', executionModel: savedExecution = '' }: { model?: string; endpoint?: string; contextTokens?: string | number | null; maxOutputTokens?: string | number | null; childModel?: string; browserModel?: string; planningModel?: string; executionModel?: string }) {
   const [name, updateName] = useState(model);
   const [endpoint, updateEndpoint] = useState(savedEndpoint);
   const [key, updateKey] = useState('');
   const [contextTokens, updateContext] = useState(savedContext == null ? '' : String(savedContext));
   const [maxOutputTokens, updateOutput] = useState(savedOutput == null ? '' : String(savedOutput));
   const [childModel, updateChild] = useState(savedChild);
+  const [browserModel, updateBrowser] = useState(savedBrowser);
+  const [planningModel, updatePlanning] = useState(savedPlanning);
+  const [executionModel, updateExecution] = useState(savedExecution);
   const feedback = useStore(state => state.modelSave);
   const dirty = useRef(false);
   const mounted = useRef(true);
@@ -24,8 +27,11 @@ export function useModelForm({ model = '', endpoint: savedEndpoint = '', context
       updateContext(savedContext == null ? '' : String(savedContext));
       updateOutput(savedOutput == null ? '' : String(savedOutput));
       updateChild(savedChild);
+      updateBrowser(savedBrowser);
+      updatePlanning(savedPlanning);
+      updateExecution(savedExecution);
     }
-  }, [model, savedEndpoint, savedContext, savedOutput, savedChild]);
+  }, [model, savedEndpoint, savedContext, savedOutput, savedChild, savedBrowser, savedPlanning, savedExecution]);
   const edit = (setter: React.Dispatch<React.SetStateAction<string>>) => (value: string) => {
     if (useStore.getState().modelSave.busy) return;
     dirty.current = true;
@@ -43,24 +49,31 @@ export function useModelForm({ model = '', endpoint: savedEndpoint = '', context
       updateContext(settings.contextTokens == null ? '' : String(settings.contextTokens));
       updateOutput(settings.maxOutputTokens == null ? '' : String(settings.maxOutputTokens));
       updateChild(settings.childModel || '');
+      updateBrowser(settings.browserModel || '');
+      updatePlanning(settings.planningModel || '');
+      updateExecution(settings.executionModel || '');
     }
     updateKey('');
     return true;
   };
   return {
     name, endpoint, key, feedback, saving: feedback.busy,
-    contextTokens, maxOutputTokens, childModel,
+    contextTokens, maxOutputTokens, childModel, browserModel, planningModel, executionModel,
     setName: edit(updateName), setEndpoint: edit(updateEndpoint), setKey: edit(updateKey),
-    setContextTokens: edit(updateContext), setMaxOutputTokens: edit(updateOutput), setChildModel: edit(updateChild),
-    save: () => submit(() => useStore.getState().saveModel(buildModelUpdate({ model: name, endpoint, apiKey: key, contextTokens, maxOutputTokens, childModel }))),
+    setContextTokens: edit(updateContext), setMaxOutputTokens: edit(updateOutput), setChildModel: edit(updateChild), setBrowserModel: edit(updateBrowser),
+    setPlanningModel: edit(updatePlanning), setExecutionModel: edit(updateExecution),
+    save: () => submit(() => useStore.getState().saveModel(buildModelUpdate({ model: name, endpoint, apiKey: key, contextTokens, maxOutputTokens, childModel, browserModel, planningModel, executionModel }))),
     clearKey: () => submit(() => useStore.getState().clearModelKey(), false),
-    resetFromSettings: (next: { model?: string; endpoint?: string; contextTokens?: number | null; maxOutputTokens?: number | null; childModel?: string }) => {
+    resetFromSettings: (next: { model?: string; endpoint?: string; contextTokens?: number | null; maxOutputTokens?: number | null; childModel?: string; browserModel?: string; planningModel?: string; executionModel?: string }) => {
       dirty.current = false;
       updateName(next.model || '');
       updateEndpoint(next.endpoint || '');
       updateContext(next.contextTokens == null ? '' : String(next.contextTokens));
       updateOutput(next.maxOutputTokens == null ? '' : String(next.maxOutputTokens));
       updateChild(next.childModel || '');
+      if (next.browserModel !== undefined) updateBrowser(next.browserModel || '');
+      if (next.planningModel !== undefined) updatePlanning(next.planningModel || '');
+      if (next.executionModel !== undefined) updateExecution(next.executionModel || '');
       updateKey('');
     }
   };

@@ -90,7 +90,19 @@ export function classifyApprovalRisk(
   else if (name === 'browser' || name === 'browser_agent') category = '浏览器操作';
   else if (name === 'hook_command') category = '工作区钩子';
   const browserAction = typeof structuredArgs?.browserAction === 'string' ? structuredArgs.browserAction.toLowerCase() : '';
-  const browserHighRisk = name === 'browser' && ['evaluate', 'upload', 'download'].includes(browserAction);
+  const browserSensitiveReason = typeof structuredArgs?.browserSensitiveReason === 'string'
+    ? structuredArgs.browserSensitiveReason.toLowerCase()
+    : '';
+  if (name === 'browser') {
+    if (browserSensitiveReason === 'upload') category = '文件上传确认';
+    else if (browserSensitiveReason === 'download') category = '文件下载确认';
+    else if (browserSensitiveReason === 'payment') category = '支付页确认';
+    else if (browserSensitiveReason === 'auth') category = '登录页确认';
+    else if (browserSensitiveReason === 'unlisted_domain' || structuredArgs?.browserDomainApproval) category = '外网站点白名单';
+  }
+  const browserHighRisk = name === 'browser'
+    && (['evaluate', 'upload', 'download'].includes(browserAction)
+      || ['upload', 'download', 'auth', 'payment'].includes(browserSensitiveReason));
   const textToInspect = `${command}\n${String(argsSummary || '')}`;
   const highRisk = unsandboxedOnce || Boolean(structuredArgs?.highRisk) || browserHighRisk
     || HIGH_RISK_PATTERNS.some((pattern) => pattern.test(textToInspect));
@@ -134,6 +146,12 @@ export function suggestAllowRule(
 
   if (name === 'browser') {
     const action = typeof structuredArgs?.browserAction === 'string' ? structuredArgs.browserAction.toLowerCase() : '';
+    const sensitiveReason = typeof structuredArgs?.browserSensitiveReason === 'string'
+      ? structuredArgs.browserSensitiveReason.toLowerCase()
+      : '';
+    if (structuredArgs?.browserDomainApproval || ['upload', 'download', 'auth', 'payment'].includes(sensitiveReason)) {
+      return null;
+    }
     const origin = typeof structuredArgs?.browserOrigin === 'string' ? structuredArgs.browserOrigin.trim() : '';
     let parsed: URL | null = null;
     try {

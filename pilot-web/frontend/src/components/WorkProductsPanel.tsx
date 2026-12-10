@@ -13,6 +13,7 @@ import { SandboxFrame } from './SandboxFrame.jsx';
 import { StructuredDocumentView, isStructuredDocumentFormat } from './files/StructuredDocumentView.jsx';
 import { formatDateTime } from '../lib/date-format.js';
 import { ActionButton } from './ui/ActionButton.js';
+import { ArtifactCommentsSection } from './ArtifactCommentsSection.js';
 import { EmptyState } from './ui/EmptyState.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { PanelHeader } from './ui/PanelHeader.js';
@@ -33,6 +34,13 @@ function mapVerdictTone(tone: string): StatusPillTone {
   if (tone === 'ok') return 'ok';
   if (tone === 'stale') return 'warn';
   return 'neutral';
+}
+
+function artifactKindLabel(kind: string | null | undefined): string {
+  if (kind === 'implementation_plan') return '实施计划';
+  if (kind === 'walkthrough') return '走查文档';
+  if (kind === 'task_list') return '任务清单';
+  return '';
 }
 
 function VerificationBadge({ status }: { status: string | null | undefined }) {
@@ -142,6 +150,17 @@ function SessionProducts({ session }: { session: string }) {
     window.open(`/api/sessions/${encodeURIComponent(session)}/completion/markdown`, '_blank', 'noopener,noreferrer');
   };
 
+  const generateWalkthrough = async () => {
+    try {
+      const created = await api.generateWalkthrough(session);
+      refresh();
+      if (created?.id) setSelected({ kind: 'product', id: created.id });
+      useStore.getState().showNotice('已生成最新走查文档（Walkthrough）');
+    } catch (err) {
+      setError(errorInfo(err).message || '生成走查文档失败');
+    }
+  };
+
   const exportCapsule = () => {
     const anchor = document.createElement('a');
     anchor.href = `/api/sessions/${encodeURIComponent(session)}/capsule`;
@@ -192,6 +211,7 @@ function SessionProducts({ session }: { session: string }) {
                   />
                 )}
                 items={[
+                  { id: 'walkthrough', label: '生成走查文档', icon: <Icon name="note" />, onClick: () => { void generateWalkthrough(); } },
                   { id: 'completion', label: '查看完成凭证', icon: <Icon name="note" />, onClick: openCompletionDoc },
                   { id: 'capsule', label: '导出任务胶囊', icon: <Icon name="inbox" />, onClick: exportCapsule }
                 ]}
@@ -250,7 +270,11 @@ function SessionProducts({ session }: { session: string }) {
                           label={`${item.title} ${item.filename}`.trim()}
                           onClick={() => setSelected({ kind: 'product', id: item.id })}
                         >
-                          <strong><span>{item.title}</span><VerificationBadge status={item.verification?.status} /></strong>
+                          <strong>
+                            <span>{item.title}</span>
+                            {artifactKindLabel(item.kind) && <StatusPill size="sm" tone="info">{artifactKindLabel(item.kind)}</StatusPill>}
+                            <VerificationBadge status={item.verification?.status} />
+                          </strong>
                           <span>{item.summary || item.filename}</span>
                           <small>{item.filename} · {Math.max(1, Math.round(item.bytes / 1024))} KB · {dateText(item.createdAt)}</small>
                         </ActionButton>
@@ -421,6 +445,7 @@ function ProductDetail({ session, product }: { session: string; product: S.WorkP
           </div>
         </>
       )}
+      <ArtifactCommentsSection session={session} productId={product.id} />
       <h3>引用来源</h3>
       {product.sources?.length ? (
         <ul className="work-sources">

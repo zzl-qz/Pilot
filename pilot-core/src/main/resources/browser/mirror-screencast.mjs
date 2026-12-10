@@ -85,6 +85,8 @@ export function createMirrorController(ctx) {
         maxHeight,
         everyNthFrame: 1
       });
+      // CDP screencast 仅在下次重绘才产帧；已绘好的静态页或刚切换标签时主动补一帧，消除首屏空白。
+      scheduleMirrorRefresh(session, 40);
     } catch (error) {
       await closeScreencast(session);
       process.stderr.write('screencast 启动失败: ' + String(error && error.message || error) + '\n');
@@ -126,11 +128,15 @@ export function createMirrorController(ctx) {
 
   function scheduleMirrorRefresh(session, delayMs = 80) {
     if (!session || !session.mirror || session.capture === false || session.dead) return;
-    clearMirrorRefresh(session);
+    if (session.refreshTimer) return;
+    const waitMs = Math.max(0, Number(delayMs) || 0);
     session.refreshTimer = setTimeout(() => {
       session.refreshTimer = null;
+      if (!session.mirror || session.capture === false || session.dead) return;
+      // 若刚刚已收到真实 screencast 帧（60ms 内），避免重复截图抢占主线程。
+      if (waitMs > 0 && Date.now() - Number(session.lastFrameAt || 0) < 60) return;
       void publishSnapshot(session);
-    }, Math.max(0, delayMs));
+    }, waitMs);
     session.refreshTimer.unref?.();
   }
 

@@ -109,7 +109,7 @@ class BrowserControlServiceTest {
         verify(runtime, timeout(2000)).mirrorControl("s1", true, 960, 55);
         clearInvocations(status, frames);
         service.onEvent("s1", "mirror-frame", event("mirror-frame"));
-        verify(frames).send(any(SseEmitter.SseEventBuilder.class));
+        verify(frames, timeout(2000)).send(any(SseEmitter.SseEventBuilder.class));
         verify(status, never()).send(any(SseEmitter.SseEventBuilder.class));
 
         service.unsubscribe("s1", frames);
@@ -117,7 +117,7 @@ class BrowserControlServiceTest {
         service.onEvent("s1", "mirror-frame", event("mirror-frame"));
         verify(status, never()).send(any(SseEmitter.SseEventBuilder.class));
         service.onEvent("s1", "nav", event("nav"));
-        verify(status).send(any(SseEmitter.SseEventBuilder.class));
+        verify(status, timeout(2000)).send(any(SseEmitter.SseEventBuilder.class));
         service.unsubscribe("s1", status);
         verify(runtime, timeout(2000)).mirrorControl("s1", false, 960, 55);
     }
@@ -502,5 +502,71 @@ class BrowserControlServiceTest {
         Assertions.assertEquals(2, result.get("consoleErrors"));
         Assertions.assertEquals(1, result.get("failedRequests"));
         Assertions.assertEquals(List.of("https://blocked.example"), result.get("blockedOrigins"));
+    }
+
+    @Test
+    void unregisteringActiveChildLaneAutomaticallyReturnsToParentLane() throws IOException {
+        String childLane = "s1::browser::bagent_done";
+        when(runtime.parentSessionOf(childLane)).thenReturn("s1");
+        SseEmitter emitter = mock(SseEmitter.class);
+        service.subscribe("s1", emitter);
+        service.onLaneChanged("s1", new BrowserRuntime.LaneInfo(childLane, "s1", "bagent_done", "子代理", Instant.now()));
+        Assertions.assertEquals(childLane, service.status("s1").get("activeLane"));
+        clearInvocations(runtime, emitter);
+
+        when(runtime.activeLanes("s1"))
+            .thenReturn(List.of(new BrowserRuntime.LaneInfo("s1", "s1", "", "主会话", Instant.EPOCH)));
+        service.onLaneChanged("s1", null);
+
+        Assertions.assertEquals("s1", service.status("s1").get("activeLane"));
+        verify(runtime, timeout(2000)).mirrorControl(childLane, false, 960, 55);
+        verify(runtime, timeout(2000)).mirrorControl("s1", true, 960, 55);
+    }
+
+    @Test
+    void propagatesBackendModeCapableAndTabsEventsAndAutoFollowsActiveLane() throws IOException {
+        when(runtime.mirrorCapable()).thenReturn(true);
+        SseEmitter emitter = mock(SseEmitter.class);
+        service.subscribe("s1", emitter);
+        clearInvocations(emitter);
+
+        service.onEvent("s1", "control-state",
+            MAPPER.readTree("{\"agentControlled\":true,\"controlStatus\":\"打开页面\",\"backendMode\":\"isolated\"}"));
+        Assertions.assertEquals("isolated", service.status("s1").get("backendMode"));
+        Assertions.assertEquals(true, service.status("s1").get("capable"));
+
+        service.onEvent("s1", "tabs", MAPPER.readTree(
+            "{\"activeTabId\":\"tab-2\",\"tabs\":[{\"id\":\"tab-2\",\"title\":\"TodoMVC\",\"url\":\"https://demo.playwright.dev\",\"active\":true}],\"backendMode\":\"isolated\"}"));
+        verify(emitter, timeout(2000).atLeastOnce()).send(any(SseEmitter.SseEventBuilder.class));
+
+        // 晚订阅者应收到缓存的 tabs 事件与状态快照
+        SseEmitter late = mock(SseEmitter.class);
+        service.subscribe("s1", late);
+        verify(late, timeout(2000).atLeast(2)).send(any(SseEmitter.SseEventBuilder.class));
+    }
+
+    @Test
+    void secondParallelChildLaneDoesNotHijackFirstActiveChildLaneAndFallbackPrefersRemainingChild() {
+        String lane1 = "s1::browser::bagent_1";
+        String lane2 = "s1::browser::bagent_2";
+        when(runtime.parentSessionOf(lane1)).thenReturn("s1");
+        when(runtime.parentSessionOf(lane2)).thenReturn("s1");
+        var infoMain = new BrowserRuntime.LaneInfo("s1", "s1", "", "主会话", Instant.EPOCH);
+        var info1 = new BrowserRuntime.LaneInfo(lane1, "s1", "bagent_1", "注册验证", Instant.now());
+        var info2 = new BrowserRuntime.LaneInfo(lane2, "s1", "bagent_2", "定价巡检", Instant.now().plusMillis(10));
+
+        when(runtime.activeLanes("s1")).thenReturn(List.of(infoMain, info1));
+        service.onLaneChanged("s1", info1);
+        Assertions.assertEquals(lane1, service.status("s1").get("activeLane"));
+
+        // 第二个并行子代理启动时，不应抢走用户正在看的第一个子代理泳道
+        when(runtime.activeLanes("s1")).thenReturn(List.of(infoMain, info1, info2));
+        service.onLaneChanged("s1", info2);
+        Assertions.assertEquals(lane1, service.status("s1").get("activeLane"));
+
+        // 第一个子代理结束后，自动切到仍在运行的第二个子代理，而不是跳回空主会话
+        when(runtime.activeLanes("s1")).thenReturn(List.of(infoMain, info2));
+        service.onLaneChanged("s1", null);
+        Assertions.assertEquals(lane2, service.status("s1").get("activeLane"));
     }
 }

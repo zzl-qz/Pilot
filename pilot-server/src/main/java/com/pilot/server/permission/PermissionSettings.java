@@ -1,10 +1,12 @@
 package com.pilot.server.permission;
 
 import java.util.Objects;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
 import org.springframework.stereotype.Component;
 
+import com.pilot.core.exec.OsSandbox;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.store.SettingsStore;
@@ -22,14 +24,18 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 public class PermissionSettings {
     private static final String KEY = "agent.permission-mode";
+    private static final String SANDBOX_KEY = "permission.sandbox-enabled";
 
     private final SettingsStore store;
     private final AtomicReference<PermissionMode> mode;
+    private final AtomicBoolean sandboxEnabled;
     private final AtomicReference<PermissionMode> lastReported = new AtomicReference<>();
 
     public PermissionSettings(AgentProperties properties, SettingsStore store) {
         this.store = store;
         this.mode = new AtomicReference<>(restore(properties.permissionMode()));
+        this.sandboxEnabled = new AtomicBoolean(restoreSandbox());
+        OsSandbox.setEnabledSupplier(this::sandboxEnabled);
     }
 
     public PermissionMode mode() {
@@ -50,6 +56,21 @@ public class PermissionSettings {
         Objects.requireNonNull(next, "mode must not be null");
         store.save(KEY, next.name());
         return mode.getAndSet(next);
+    }
+
+    /** 命令沙箱开关：默认关闭，开启后立即对后续命令执行生效。 */
+    public boolean sandboxEnabled() {
+        return sandboxEnabled.get();
+    }
+
+    /** 保存命令沙箱开关并立即生效；返回切换前的状态。 */
+    public boolean updateSandboxEnabled(boolean enabled) {
+        store.save(SANDBOX_KEY, Boolean.toString(enabled));
+        return sandboxEnabled.getAndSet(enabled);
+    }
+
+    private boolean restoreSandbox() {
+        return store.find(SANDBOX_KEY).map(raw -> Boolean.parseBoolean(raw.strip())).orElse(false);
     }
 
     private PermissionMode restore(PermissionMode fallback) {

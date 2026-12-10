@@ -11,6 +11,7 @@ import com.pilot.core.tool.code.ImpactRadiusTool;
 import com.pilot.core.tool.code.InlineCodeDiagnostics;
 import com.pilot.core.tool.code.LocalCodeChecker;
 import com.pilot.core.tool.code.ReadSymbolTool;
+import com.pilot.core.tool.command.CommandChangeTracker;
 import com.pilot.core.tool.command.RunCommandTool;
 import com.pilot.core.tool.file.AnchoredEditTool;
 import com.pilot.core.tool.file.ApplyPatchTool;
@@ -95,7 +96,8 @@ public final class CoreWorkspaceTools {
         PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(paths, checker, null);
         registerReadTools(registry, paths, reads);
         registerWriteTools(registry, paths, SnapshotSink.none(), reads, inlineDiagnostics);
-        registry.register(new RunCommandTool(paths).withReads(reads));
+        registry.register(new RunCommandTool(paths, CommandChangeTracker.fileStats()).withReads(reads)
+            .withDedicatedToolEnforcement(true));
         registerGitTools(registry, paths);
         registerCodeIndexTools(registry, paths, codeIndex, reads);
         registry.register(new CodeSymbolTool(paths));

@@ -11,13 +11,15 @@ import com.pilot.kit.tool.ToolMeta;
 
 import tools.jackson.databind.ObjectMapper;
 
-/** 将工作区内已生成的交付文件保存为当前运行的独立快照。 */
+/** 将工作区内已生成的交付文件或结构化内联产物（实施计划、走查文档）保存为当前运行的独立快照。 */
 @ToolMeta(name = "publish_artifact")
 public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Args> {
-    public record Args(@Param(required = true, desc = "工作区内已生成的交付文件路径") String path,
+    public record Args(@Param(required = false, desc = "工作区内已生成的交付文件路径；若直接传 content 发布实施计划/走查文档可省略") String path,
         @Param(required = true, desc = "交付成果标题") String title,
         @Param(required = false, desc = "可选：成果摘要") String summary,
-        @Param(required = false, desc = "可选：参考来源网址列表") List<String> sources) {
+        @Param(required = false, desc = "可选：参考来源网址列表") List<String> sources,
+        @Param(required = false, desc = "可选：产物类型（implementation_plan / walkthrough / task_list / general）") String kind,
+        @Param(required = false, desc = "可选：直接发布结构化 Markdown 正文（不向工作区写未跟踪文件）") String content) {
     }
 
     private final WorkProductService products;
@@ -33,12 +35,36 @@ public final class PublishArtifactTool extends BoundTool<PublishArtifactTool.Arg
         this.runId = runId;
     }
 
+    /** 内联发布实施计划、任务清单或走查文档不触碰用户工作区源码，在规划/只读模式中允许放行。 */
+    @Override
+    public boolean readOnly(Map<String, Object> args) {
+        if (args == null) {
+            return false;
+        }
+        Object path = args.get("path");
+        if (path != null && !String.valueOf(path).isBlank()) {
+            return false;
+        }
+        Object content = args.get("content");
+        return content != null && !String.valueOf(content).isBlank();
+    }
+
     @Override
     public String execute(Args args) {
         try {
-            var product = products.publish(sessionId, runId, args.path(), args.title(), args.summary(), args.sources());
+            WorkProductService.Product product;
+            boolean hasPath = args.path() != null && !args.path().isBlank();
+            boolean hasContent = args.content() != null && !args.content().isBlank();
+            if (!hasPath && hasContent) {
+                product = products.publishInline(sessionId, runId, null, args.title(), args.summary(), args.kind(),
+                    args.content());
+            } else {
+                product = products.publish(sessionId, runId, args.path(), args.title(), args.summary(), args.sources(),
+                    args.kind());
+            }
             Map<String, Object> payload = new LinkedHashMap<>();
             payload.put("id", product.id());
+            payload.put("kind", product.kind());
             payload.put("path", product.sourcePath());
             payload.put("filename", product.filename());
             payload.put("mediaType", product.mediaType());

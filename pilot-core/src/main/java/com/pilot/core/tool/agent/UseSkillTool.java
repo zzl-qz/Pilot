@@ -204,12 +204,20 @@ public final class UseSkillTool extends BoundTool.ReadOnly<UseSkillTool.Args> {
         return names.isEmpty() ? "（无）" : String.join(", ", names);
     }
 
-    /** Level 3 的发现入口：正文加载完即告诉模型目录里还有什么可读。 */
+    /** Level 3 的发现入口：正文加载完即告诉模型目录里还有什么可读与可执行的 scripts/ 资源。 */
     private String filesFooter(Skill skill) {
-        if (skill.files().isEmpty()) {
+        List<String> files = skill.files();
+        if (files.isEmpty()) {
             return "";
         }
-        return "\n\n本技能目录内文件（用 file 参数读取）：\n"
-            + skill.files().stream().map(file -> "- " + file).collect(Collectors.joining("\n"));
+        StringBuilder out = new StringBuilder("\n\n本技能目录内文件（用 file 参数按需读取）：\n");
+        for (String file : files) {
+            out.append("- ").append(file);
+            if (file.startsWith("scripts/") && skill.manifest().source() != SkillSource.BUILTIN) {
+                out.append("（脚本路径：").append(skill.manifest().directory().resolve(file).normalize()).append('）');
+            }
+            out.append('\n');
+        }
+        return out.toString().stripTrailing();
     }
 }

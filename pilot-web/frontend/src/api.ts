@@ -16,6 +16,7 @@ export interface BrowserSettingsPayload {
   egoAvailable?: boolean;
   egoVersion?: string;
   egoPath?: string;
+  trustedDomains?: string[];
 }
 
 export interface BrowserEgoProbePayload {
@@ -223,6 +224,14 @@ export const api = {
     apiJson<ApiResults['workbenchFile']>(`${workbenchBase(session)}/${encodeURIComponent(id)}/pdf-operations`, jsonBody('POST', operations), 60000),
   workProducts: (session: string, signal?: AbortSignal) => apiJson<ApiResults['workProducts']>(`${sessionBase(session)}/products`, { signal }),
   productPreview: (session: string, id: string, signal?: AbortSignal) => apiJson<ApiResults['productPreview']>(`${sessionBase(session)}/products/${encodeURIComponent(id)}/preview`, { signal }),
+  generateWalkthrough: (session: string) => apiJson<ApiResults['generateWalkthrough']>(`${sessionBase(session)}/products/walkthrough`, { method: 'POST' }),
+  artifactComments: (session: string, id: string, signal?: AbortSignal) => apiJson<ApiResults['artifactComments']>(`${sessionBase(session)}/products/${encodeURIComponent(id)}/comments`, { signal }),
+  addArtifactComment: (session: string, id: string, body: { anchor?: string; quote?: string; body: string }) =>
+    apiJson<ApiResults['artifactComment']>(`${sessionBase(session)}/products/${encodeURIComponent(id)}/comments`, jsonBody('POST', body)),
+  deleteArtifactComment: (session: string, id: string, commentId: string) =>
+    apiJson<null>(`${sessionBase(session)}/products/${encodeURIComponent(id)}/comments/${encodeURIComponent(commentId)}`, { method: 'DELETE' }),
+  submitArtifactComments: (session: string, id: string) =>
+    apiJson<ApiResults['submitArtifactComments']>(`${sessionBase(session)}/products/${encodeURIComponent(id)}/comments/submit`, { method: 'POST' }),
   skillDrafts: (session: string, signal?: AbortSignal) => apiJson<ApiResults['skillDrafts']>(`${sessionBase(session)}/skill-drafts`, { signal }),
   decideSkill: (session: string, id: string, action: string, version: number) => apiJson<ApiResults['decideSkill']>(`${sessionBase(session)}/skill-drafts/${encodeURIComponent(id)}/${action}`, jsonBody('POST', { version })),
   downloadProduct: async (session: string, id: string, signal?: AbortSignal) => {
@@ -285,10 +294,17 @@ export const api = {
   pauseRun: (runId: string) => apiJson<ApiResults['pauseRun']>(`/api/runs/${encodeURIComponent(runId)}/pause`, { method: 'POST' }),
   cancelRun: (runId: string) => apiJson<ApiResults['cancelRun']>(`/api/runs/${encodeURIComponent(runId)}/cancel`, { method: 'POST' }),
   activeRun: (id: string) => apiJson<ApiResults['activeRun']>(`${sessionBase(id)}/runs/active`),
-  approval: (callId: string, approved: boolean, reason?: string) => apiJson<ApiResults['approval']>(
-    `/api/approvals/${encodeURIComponent(callId)}`,
-    jsonBody('POST', reason && reason.trim() ? { approved, reason: reason.trim() } : { approved })
-  ),
+  approval: (
+    callId: string,
+    approved: boolean,
+    reason?: string,
+    trustScope?: 'once' | 'session_domain' | 'always_domain'
+  ) => {
+    const payload: { approved: boolean; reason?: string; trustScope?: 'once' | 'session_domain' | 'always_domain' } = { approved };
+    if (reason && reason.trim()) payload.reason = reason.trim();
+    if (trustScope) payload.trustScope = trustScope;
+    return apiJson<ApiResults['approval']>(`/api/approvals/${encodeURIComponent(callId)}`, jsonBody('POST', payload));
+  },
   answerQuestion: (id: string, callId: string, choice: string) => apiJson<ApiResults['answerQuestion']>(`${sessionBase(id)}/questions/${encodeURIComponent(callId)}`, jsonBody('POST', { choice })),
   pendingInteractions: () => apiJson<ApiResults['pendingInteractions']>('/api/interactions/pending'),
   history: (id: string, { limit, before, after, around, compactTools, alignTurns, minTurns, includeRunChanges }: {
@@ -332,6 +348,12 @@ export const api = {
     apiJson<ApiResults['subagentMerge']>(`${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}/merge`, jsonBody('POST', options)),
   subagentDiscard: (id: string, agentId: string) =>
     apiJson<ApiResults['subagentDiscard']>(`${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}/discard`, { method: 'POST' }),
+  subagentSteer: (id: string, agentId: string, message: string) =>
+    apiJson<ApiResults['subagentSteer']>(`${sessionBase(id)}/subagents/${encodeURIComponent(agentId)}/message`, jsonBody('POST', { message })),
+  swarmBoard: (id: string) =>
+    apiJson<ApiResults['swarmBoard']>(`${sessionBase(id)}/subagents/swarm`),
+  swarmPost: (id: string, content: string, topic = 'update') =>
+    apiJson<ApiResults['swarmPost']>(`${sessionBase(id)}/subagents/swarm/messages`, jsonBody('POST', { content, topic })),
   diff: (id: string) => apiJson<ApiResults['diff']>(`${sessionBase(id)}/diff`),
   /** 单文件补丁：整份 diff 被截断时按需再取一次。 */
   fileDiff: (id: string, path: string) => apiJson<ApiResults['fileDiff']>(`${sessionBase(id)}/diff/file?path=${encodeURIComponent(path)}`),
@@ -529,6 +551,7 @@ export const api = {
   // 后端是 PUT：之前发 POST 会 405，权限与模型保存点了没反应
   savePermissionMode: (mode: string) => apiJson<ApiResults['savePermissionMode']>('/api/settings/permission-mode', jsonBody('PUT', { mode })),
   saveCompletionChecks: (enabled: boolean) => apiJson<ApiResults['saveCompletionChecks']>('/api/settings/completion-checks', jsonBody('PUT', { enabled })),
+  saveSandboxEnabled: (enabled: boolean) => apiJson<ApiResults['saveSandboxEnabled']>('/api/settings/sandbox', jsonBody('PUT', { enabled })),
   /** 工作区 .pilot/settings.json 的 allow/deny/ask 规则；每次请求都重新读盘，改完立即生效。 */
   permissionRules: (workspace: string, signal?: AbortSignal) =>
     apiJson<ApiResults['permissionRules']>(`/api/permission-rules?workspace=${encodeURIComponent(workspace)}`, { signal }),
@@ -560,7 +583,7 @@ export const api = {
   restartLocalWebSearch: () => apiJson<ApiResults['restartLocalWebSearch']>('/api/settings/web-search/restart-local', { method: 'POST' }, 70000),
   browserSettings: (signal?: AbortSignal) => apiJson<BrowserSettingsPayload>('/api/settings/browser', { signal }),
   prepareBrowserRuntime: () => apiJson<BrowserSettingsPayload>('/api/settings/browser/prepare', { method: 'POST' }),
-  saveBrowserSettings: (body: { cdpEndpoint?: string; persistentProfile?: boolean; cdpAllowHosts?: string; engineMode?: 'builtin' | 'cdp' | 'ego' }) =>
+  saveBrowserSettings: (body: { cdpEndpoint?: string; persistentProfile?: boolean; cdpAllowHosts?: string; engineMode?: 'builtin' | 'cdp' | 'ego'; trustedDomains?: string }) =>
     apiJson<BrowserSettingsPayload>('/api/settings/browser', jsonBody('PUT', body)),
   probeBrowserCdp: (body: { cdpEndpoint: string }) =>
     apiJson<BrowserCdpProbePayload>('/api/settings/browser/probe-cdp', jsonBody('POST', body)),

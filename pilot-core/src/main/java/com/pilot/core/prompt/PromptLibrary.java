@@ -87,7 +87,7 @@ public final class PromptLibrary {
         new SystemSection("system/deliverables", 150, Set.of("publish_artifact")),
         new SystemSection("system/tools", 200),
         new SystemSection("system/tools-spawn", 300, Set.of(ToolNames.SPAWN_AGENT)),
-        new SystemSection("system/browser", 350, Set.of(ToolNames.BROWSER)),
+        new SystemSection("system/browser", 350, Set.of(ToolNames.BROWSER_AGENT)),
         new SystemSection("system/orchestration", 400), new SystemSection("system/output", 9000),
         new SystemSection("system/skills", 9100, Set.of(ToolNames.USE_SKILL)));
 

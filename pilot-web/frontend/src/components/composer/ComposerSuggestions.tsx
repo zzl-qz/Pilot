@@ -4,6 +4,8 @@ import type { ComposerInputHandle } from './useComposerAttachments.js';
 import { api } from '../../api.js';
 import { useStore } from '../../store.js';
 import {
+  extractWorkspaceFolders,
+  filterServerReferenceMentions,
   filterSmartContextMentions,
   isSmartContextMention,
   rankFileMatches,
@@ -26,7 +28,7 @@ export type SuggestionItem = RefSuggestionItem | QuickCommand;
 
 export { isSmartContextMention };
 
-/** 组合 `@` 候选列表：命中的智能实时上下文排在工作区文件之前。 */
+/** 组合 `@` 候选列表：命中的智能实时上下文与规则/历史引用排在工作区文件与目录之前。 */
 export function buildRefSuggestionItems(
   query: string,
   files: readonly string[] | null | undefined,
@@ -34,8 +36,14 @@ export function buildRefSuggestionItems(
   fileLimit = 8
 ): RefSuggestionItem[] {
   const contexts = filterSmartContextMentions(query, snapshot);
+  const serverRefs = filterServerReferenceMentions(query);
+  const needle = String(query || '').trim().replace(/^@+/, '').toLowerCase();
+  const folderCandidates = needle && (needle.startsWith('folder') || needle.includes('/'))
+    ? rankFileMatches(extractWorkspaceFolders(files), needle.replace(/^folder:?/, ''), 4)
+    : [];
   const rankedFiles = rankFileMatches(files, query, fileLimit).slice(0, fileLimit);
-  return [...contexts, ...rankedFiles];
+  const mergedPaths = Array.from(new Set([...folderCandidates, ...rankedFiles])).slice(0, fileLimit);
+  return [...contexts, ...serverRefs, ...mergedPaths];
 }
 
 const EMPTY_ITEMS: readonly SuggestionItem[] = [];

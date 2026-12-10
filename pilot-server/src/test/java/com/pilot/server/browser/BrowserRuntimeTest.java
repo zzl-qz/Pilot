@@ -162,23 +162,22 @@ class BrowserRuntimeTest {
     }
 
     @Test
-    void toolFactoryRegistersSessionExtrasButTheyStayHiddenUntilTheirCapabilityIsReady(@TempDir Path workspace) {
+    void toolFactoryDoesNotExposeRawBrowserToMainAgentWhileMcpStaysHiddenUntilReady(@TempDir Path workspace) {
         BrowserRuntime runtime = new BrowserRuntime(browserHome(""), new ObjectMapper(), RuntimeMirrors.defaults(),
             false, false, false, true, true, "", -1, "", "", "");
         WorkspaceToolFactory factory = new WorkspaceToolFactory(
             new AgentProperties(workspace.toString(), PermissionMode.AUTO, 8, 3, 5, 300, 2, 60_000, true),
             new WebSearchProperties(false, "http://127.0.0.1:9", "", ""), SnapshotSink.none(), new ObjectMapper());
-        factory.setBrowser(runtime);
         factory.setMcp(new McpManager(new ObjectMapper(), null, null, () -> ""));
 
         List<Tool> extras = factory.sessionExtras("s1", workspace.toString());
         ToolRegistry registry = new ToolRegistry();
         extras.forEach(registry::register);
 
-        assertEquals(Set.of("browser", "mcp_tools", "mcp_call"),
-            extras.stream().map(Tool::name).collect(Collectors.toSet()));
-        assertTrue(registry.names().isEmpty(), "没有浏览器、没有 .mcp.json 时模型什么都看不到：" + registry.names());
-        assertTrue(registry.unavailable().get("browser").contains("pilot.browser.enabled=false"));
+        assertEquals(Set.of("mcp_tools", "mcp_call"), extras.stream().map(Tool::name).collect(Collectors.toSet()),
+            "主代理 sessionExtras 不得直接暴露裸 browser 工具（统一由 browser_agent 子代理封装）");
+        assertTrue(registry.names().isEmpty(), "没有 .mcp.json 时模型什么都看不到：" + registry.names());
+        assertTrue(runtime.availability().reason().contains("pilot.browser.enabled=false"));
         assertTrue(registry.unavailable().get("mcp_tools").contains(".mcp.json"));
     }
 

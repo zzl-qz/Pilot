@@ -44,6 +44,12 @@ import tools.jackson.databind.ObjectMapper;
 /** 会话成果的不可变快照；来源阅读记录与结论正确性分开表示。 */
 @Service
 public class WorkProductService {
+    public static final String ARTIFACT_GENERAL = "general";
+    public static final String ARTIFACT_IMPLEMENTATION_PLAN = "implementation_plan";
+    public static final String ARTIFACT_WALKTHROUGH = "walkthrough";
+    public static final String ARTIFACT_TASK_LIST = "task_list";
+    private static final Set<String> ARTIFACT_KINDS =
+        Set.of(ARTIFACT_GENERAL, ARTIFACT_IMPLEMENTATION_PLAN, ARTIFACT_WALKTHROUGH, ARTIFACT_TASK_LIST);
     private static final String KIND = "work-product";
     private static final int MAX_BYTES = 8 * 1024 * 1024;
     private static final int PREVIEW_CHARS = 60_000;
@@ -70,10 +76,19 @@ public class WorkProductService {
      */
     public record Product(String id, String sessionId, String runId, String title, String summary, String filename,
         String sourcePath, String mediaType, long bytes, String sha256, List<Source> sources, Instant createdAt,
-        ValidationSnapshot verification) {
+        ValidationSnapshot verification, String kind) {
         public Product {
             Objects.requireNonNull(verification, "成果验证结论不能为空");
+            kind = normalizeKind(kind);
         }
+    }
+
+    public static String normalizeKind(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return ARTIFACT_GENERAL;
+        }
+        String normalized = raw.strip().toLowerCase(Locale.ROOT).replace('-', '_');
+        return ARTIFACT_KINDS.contains(normalized) ? normalized : ARTIFACT_GENERAL;
     }
 
     public record Preview(String format, String text, boolean truncated, String notice) {
@@ -124,10 +139,11 @@ public class WorkProductService {
      * 存下来的旧结论只适用于审计，不能让面板一直显示一枚过期的「已验证」徽章。
      */
     private Product decorate(Product product, Path workspace) {
-        ValidationSnapshot snapshot = validations.snapshot(product.sessionId(), workspace, product.sourcePath());
+        String target = product.sourcePath() == null || product.sourcePath().isBlank() ? null : product.sourcePath();
+        ValidationSnapshot snapshot = validations.snapshot(product.sessionId(), workspace, target);
         return new Product(product.id(), product.sessionId(), product.runId(), product.title(), product.summary(),
             product.filename(), product.sourcePath(), product.mediaType(), product.bytes(), product.sha256(),
-            product.sources(), product.createdAt(), snapshot);
+            product.sources(), product.createdAt(), snapshot, product.kind());
     }
 
     private Path workspaceOf(Session session) {
@@ -155,10 +171,16 @@ public class WorkProductService {
 
     public synchronized Product publish(String sessionId, String runId, String path, String title, String summary,
         List<String> urls) {
+        return publish(sessionId, runId, path, title, summary, urls, ARTIFACT_GENERAL);
+    }
+
+    public synchronized Product publish(String sessionId, String runId, String path, String title, String summary,
+        List<String> urls, String kind) {
         var session = requireSession(sessionId);
         String label = required(title, "成果标题", 120);
         String description = Copies.trimmed(summary);
         Checks.isTrue(description.length() <= 1_200, () -> new IllegalArgumentException("成果说明最多 1200 字符"));
+        String artifactKind = normalizeKind(kind);
         PathValidator paths = new PathValidator(workspaces.resolve(session.workspace()));
         Path source = paths.resolve(path);
         String filename = source.getFileName().toString();
@@ -172,7 +194,7 @@ public class WorkProductService {
             String hash = Sha256.hex(bytes);
             String relative = paths.display(source);
             String identity = mapper.writeValueAsString(List.of(sessionId, Objects.toString(runId, ""), relative, label,
-                description, hash, sources.stream().map(Source::url).toList()));
+                description, hash, artifactKind, sources.stream().map(Source::url).toList()));
             String id = "art_" + Sha256.hex(identity).substring(0, 32);
             if (store.get(KIND, id).isPresent()) {
                 Product existing = get(sessionId, id);
@@ -181,23 +203,83 @@ public class WorkProductService {
             }
             ValidationSnapshot verification = validations.snapshot(sessionId, paths.root(), relative);
             Product product = new Product(id, sessionId, Objects.toString(runId, ""), label, description, filename,
-                relative, mediaType, bytes.length, hash, sources, Instant.now(), verification);
-            Files.createDirectories(root);
-            Path target = snapshot(id);
-            // 同一内容地址下的孤儿副本可来自上次落库前崩溃；只能复用内容相同的副本。
-            if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-                Checks.isTrue(hash.equals(Sha256.hex(readBounded(target))),
-                    () -> new IllegalStateException("成果快照发生冲突，未覆盖已有文件"));
-            } else {
-                Files.write(target, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
-            }
-            if (!store.put(KIND, id, 0, mapper.writeValueAsString(product))) {
-                return get(sessionId, id);
-            }
-            return product;
+                relative, mediaType, bytes.length, hash, sources, Instant.now(), verification, artifactKind);
+            return storeSnapshot(sessionId, id, bytes, hash, product);
         } catch (IOException e) {
             throw new UncheckedIOException("保存成果失败，未登记为已交付", e);
         }
+    }
+
+    /**
+     * 直接发布结构化内联 Markdown 产物（如实施计划 Implementation Plan / 走查文档 Walkthrough），
+     * 不在用户的 Git 工作区产生未跟踪的临时文件。
+     */
+    public synchronized Product publishInline(String sessionId, String runId, String rawFilename, String title,
+        String summary, String kind, String rawContent) {
+        var session = requireSession(sessionId);
+        String label = required(title, "成果标题", 120);
+        String description = Copies.trimmed(summary);
+        Checks.isTrue(description.length() <= 1_200, () -> new IllegalArgumentException("成果说明最多 1200 字符"));
+        String artifactKind = normalizeKind(kind);
+        String body = Checks.isNotBlank(rawContent, () -> new IllegalArgumentException("成果正文不能为空"));
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        Checks.isTrue(bytes.length > 0 && bytes.length <= MAX_BYTES,
+            () -> new IllegalArgumentException("成果不能为空且不能超过 8 MiB"));
+        String filename = sanitizeInlineFilename(rawFilename, artifactKind);
+        String mediaType = TYPES.getOrDefault(FileNames.extension(filename), "text/markdown");
+        try {
+            String hash = Sha256.hex(bytes);
+            String identity = mapper.writeValueAsString(List.of(sessionId, Objects.toString(runId, ""),
+                "inline:" + filename, label, description, hash, artifactKind));
+            String id = "art_" + Sha256.hex(identity).substring(0, 32);
+            if (store.get(KIND, id).isPresent()) {
+                Product existing = get(sessionId, id);
+                content(existing);
+                return existing;
+            }
+            ValidationSnapshot verification = validations.snapshot(sessionId, workspaceOf(session), null);
+            Product product = new Product(id, sessionId, Objects.toString(runId, ""), label, description, filename, "",
+                mediaType, bytes.length, hash, List.of(), Instant.now(), verification, artifactKind);
+            return storeSnapshot(sessionId, id, bytes, hash, product);
+        } catch (IOException e) {
+            throw new UncheckedIOException("保存内联结构化成果失败", e);
+        }
+    }
+
+    private Product storeSnapshot(String sessionId, String id, byte[] bytes, String hash, Product product)
+        throws IOException {
+        Files.createDirectories(root);
+        Path target = snapshot(id);
+        // 同一内容地址下的孤儿副本可来自上次落库前崩溃；只能复用内容相同的副本。
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+            Checks.isTrue(hash.equals(Sha256.hex(readBounded(target))),
+                () -> new IllegalStateException("成果快照发生冲突，未覆盖已有文件"));
+        } else {
+            Files.write(target, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
+        }
+        if (!store.put(KIND, id, 0, mapper.writeValueAsString(product))) {
+            return get(sessionId, id);
+        }
+        return product;
+    }
+
+    private static String sanitizeInlineFilename(String rawFilename, String artifactKind) {
+        String candidate = rawFilename == null ? "" : rawFilename.strip();
+        if (candidate.isEmpty()) {
+            candidate = switch (artifactKind) {
+                case ARTIFACT_IMPLEMENTATION_PLAN -> "implementation-plan.md";
+                case ARTIFACT_WALKTHROUGH -> "walkthrough.md";
+                case ARTIFACT_TASK_LIST -> "task-list.md";
+                default -> "artifact.md";
+            };
+        }
+        String base = Path.of(candidate.replace('\\', '/')).getFileName().toString();
+        Checks.isTrue(base.chars().noneMatch(Character::isISOControl) && !base.contains(".."),
+            () -> new IllegalArgumentException("文件名非法"));
+        if (!TYPES.containsKey(FileNames.extension(base))) {
+            base = base + ".md";
+        }
+        return base;
     }
 
     public byte[] content(Product product) {

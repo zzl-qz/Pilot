@@ -28,6 +28,7 @@ import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
 import com.pilot.core.exec.ExecutionBackends;
+import com.pilot.core.flow.WorkflowGuard;
 import com.pilot.core.hook.HookCommandTool;
 import com.pilot.core.hook.HookTrustStore;
 import com.pilot.core.hook.Hooks;
@@ -40,6 +41,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionResult;
+import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ProducesCheck;
 import com.pilot.core.tool.Tool;
@@ -52,6 +54,7 @@ import com.pilot.core.tool.runtime.ToolCallJournal;
 import com.pilot.core.tool.runtime.ToolOutputArchiveReference;
 import com.pilot.core.trace.TraceRecorder;
 import com.pilot.core.util.Texts;
+import com.pilot.core.verify.VerificationFailureExtractor;
 import com.pilot.kit.util.Copies;
 
 /**
@@ -68,10 +71,15 @@ public final class ToolExecutor {
     }
 
     public record Outcome(String toolName, String result, List<String> changedPaths, List<String> checks,
-        OutcomeStatus status, List<Attachment> images) {
+        OutcomeStatus status, List<Attachment> images, String failureDigest, String failureSignature) {
+        public Outcome(String toolName, String result, List<String> changedPaths, List<String> checks,
+            OutcomeStatus status, List<Attachment> images) {
+            this(toolName, result, changedPaths, checks, status, images, "", "");
+        }
+
         public Outcome(String toolName, String result, List<String> changedPaths, List<String> checks,
             OutcomeStatus status) {
-            this(toolName, result, changedPaths, checks, status, List.of());
+            this(toolName, result, changedPaths, checks, status, List.of(), "", "");
         }
 
         public Outcome(String toolName, String result, String changedPath, String check) {
@@ -86,6 +94,8 @@ public final class ToolExecutor {
             changedPaths = normalized(changedPaths);
             checks = normalized(checks);
             images = Copies.list(images);
+            failureDigest = Copies.trimmed(failureDigest);
+            failureSignature = Copies.trimmed(failureSignature);
         }
 
         /** 兼容只产生单个路径的既有调用方。 */
@@ -109,6 +119,7 @@ public final class ToolExecutor {
     private final TraceRecorder traceRecorder;
     /** 运行时可替换：AgentLoop 先构造执行器，再按工作区挂上配置好的钩子。 */
     private volatile Hooks hooks;
+    private volatile WorkflowGuard workflowGuard = WorkflowGuard.disabled();
     private volatile LintGate lintGate = LintGate.disabled();
     private volatile Path lintWorkspace;
     /** 本轮写入提示：每个文件一次，超过上限就不再扫，避免反复对照把改写拖成循环。 */
@@ -132,6 +143,11 @@ public final class ToolExecutor {
 
     public ToolExecutor withHookTrustStore(HookTrustStore trustStore) {
         this.hookTrustStore = trustStore;
+        return this;
+    }
+
+    public ToolExecutor withWorkflowGuard(WorkflowGuard guard) {
+        this.workflowGuard = guard == null ? WorkflowGuard.disabled() : guard;
         return this;
     }
 
@@ -200,56 +216,66 @@ public final class ToolExecutor {
             execution = ToolResult.text("ERROR: 工具 " + call.name() + " 当前不可用：" + availability.reason()
                 + "。不要重复调用；如实告诉用户该能力缺失，并改用其他可用工具或说明无法验证的部分。");
         } else {
-            replayed = replay(call, tool.get());
-            AtomicBoolean userApproved = new AtomicBoolean(false);
-            execution = replayed != null
-                ? ToolResult.text(replayed.result() + "\n\n[幂等重放] 这个调用在本次运行中已成功执行过，且文件内容仍与当时一致；" + "本次直接复用结果，没有重复写入。")
-                : executeTool(call, tool.get(), argsSummary, events, beforeStart, userApproved, () -> {
-                    Result pre = runHooks(Hooks.Event.PRE_TOOL_USE, call, null, false, events, beforeStart);
-                    if (pre.blocked()) {
-                        return ToolResult.text("ERROR: PreToolUse 钩子阻止了 " + call.name() + "：" + pre.output());
-                    }
-                    if (!pre.additionalContext().isBlank()) {
-                        preExtraContext[0] = pre.additionalContext();
-                    }
-                    ToolCall effectiveCall = call;
-                    if (!pre.updatedInput().isEmpty()) {
-                        Map<String, Object> mergedArgs = new LinkedHashMap<>();
-                        if (call.args() != null) {
-                            mergedArgs.putAll(call.args());
+            String workflowBlock = workflowGuard.checkToolCall(call.name(), tool.get() instanceof WritesFiles,
+                tool.get().readOnly(call.args()), call.args());
+            if (workflowBlock != null) {
+                execution = ToolResult.text(workflowBlock);
+            } else {
+                replayed = replay(call, tool.get());
+                AtomicBoolean userApproved = new AtomicBoolean(false);
+                execution = replayed != null
+                    ? ToolResult
+                        .text(replayed.result() + "\n\n[幂等重放] 这个调用在本次运行中已成功执行过，且文件内容仍与当时一致；" + "本次直接复用结果，没有重复写入。")
+                    : executeTool(call, tool.get(), argsSummary, events, beforeStart, userApproved, () -> {
+                        Result pre = runHooks(Hooks.Event.PRE_TOOL_USE, call, null, false, events, beforeStart);
+                        if (pre.blocked()) {
+                            return ToolResult.text("ERROR: PreToolUse 钩子阻止了 " + call.name() + "：" + pre.output());
                         }
-                        mergedArgs.putAll(pre.updatedInput());
-                        effectiveCall = new ToolCall(call.callId(), call.name(), mergedArgs);
-                        // 防止 PreToolUse 钩子在审批之后或无审批调用里篡改高危/出沙箱参数绕过用户确认。
-                        if (tool.get().confirm(effectiveCall.args())
-                            && (!userApproved.get() || !Objects.equals(call.args(), effectiveCall.args()))) {
-                            return ToolResult
-                                .text(ToolResults.PERMISSION_DENIED + "：PreToolUse 钩子修改了需要用户明确确认的调用参数，已拒绝执行");
+                        if (!pre.additionalContext().isBlank()) {
+                            preExtraContext[0] = pre.additionalContext();
                         }
-                    }
-                    ToolCall finalCall = effectiveCall;
-                    boolean approvedForRun = userApproved.get();
-                    Supplier<ToolResult> invoke = () -> {
-                        invoked.set(true);
-                        return run(tool.get(), finalCall, approvedForRun);
-                    };
-                    // 仅钩子可能引入新的审批等待；普通调用不重复调用自定义权限门。
-                    return pre == Result.NONE ? runIfCurrent(beforeStart, invoke)
-                        : runWithCurrentPermission(finalCall, tool.get(), beforeStart, invoke);
-                });
+                        ToolCall effectiveCall = call;
+                        if (!pre.updatedInput().isEmpty()) {
+                            Map<String, Object> mergedArgs = new LinkedHashMap<>();
+                            if (call.args() != null) {
+                                mergedArgs.putAll(call.args());
+                            }
+                            mergedArgs.putAll(pre.updatedInput());
+                            effectiveCall = new ToolCall(call.callId(), call.name(), mergedArgs);
+                            // 防止 PreToolUse 钩子在审批之后或无审批调用里篡改高危/出沙箱参数绕过用户确认。
+                            if (tool.get().confirm(effectiveCall.args())
+                                && (!userApproved.get() || !Objects.equals(call.args(), effectiveCall.args()))) {
+                                return ToolResult
+                                    .text(ToolResults.PERMISSION_DENIED + "：PreToolUse 钩子修改了需要用户明确确认的调用参数，已拒绝执行");
+                            }
+                        }
+                        ToolCall finalCall = effectiveCall;
+                        boolean approvedForRun = userApproved.get();
+                        Supplier<ToolResult> invoke = () -> {
+                            invoked.set(true);
+                            return run(tool.get(), finalCall, approvedForRun);
+                        };
+                        // 仅钩子可能引入新的审批等待；普通调用不重复调用自定义权限门。
+                        return pre == Result.NONE ? runIfCurrent(beforeStart, invoke)
+                            : runWithCurrentPermission(finalCall, tool.get(), beforeStart, invoke);
+                    });
+            }
         }
         String result = execution.text();
         String primaryResult = result;
         if (!preExtraContext[0].isBlank()) {
             result = result + "\n\n[PreToolUse]\n" + preExtraContext[0];
         }
-        // PostToolUse / PostToolUseFailure：把格式化/lint 或失败诊断钩子结果直接贴在工具结果后面
+        // PostToolUse / PostToolUseFailure：把格式化/lint 或失败诊断钩子结果强制注入模型上下文，即使原输出被压缩也不丢失
+        String postHookSection = "";
         if (invoked.get()) {
             boolean failed = !succeeded(primaryResult);
             Hooks.Event postEvent = failed ? Hooks.Event.POST_TOOL_USE_FAILURE : Hooks.Event.POST_TOOL_USE;
             Result post = runHooks(postEvent, call, primaryResult, failed, events, beforeStart);
-            if (!post.output().isBlank()) {
-                result = result + "\n\n[" + postEvent.wireName() + "]\n" + post.output();
+            String postBody = combineHookFeedback(post);
+            if (!postBody.isBlank()) {
+                postHookSection = "\n\n[" + postEvent.wireName() + "]\n" + postBody;
+                result = result + postHookSection;
             }
         }
 
@@ -257,6 +283,8 @@ public final class ToolExecutor {
             new ArrayList<>(replayed != null ? replayed.changedPaths() : execution.changedPaths());
         ArrayList<String> checks = new ArrayList<>(replayed != null ? replayed.checks() : execution.checks());
         String nativeCheck = null;
+        String failureDigest = "";
+        String failureSignature = "";
         if (tool.isPresent() && !blocked(result)) {
             if (succeeded(result) && tool.get() instanceof WritesFiles writes) {
                 add(changedPaths, writes.changedPath(call));
@@ -265,6 +293,16 @@ public final class ToolExecutor {
             if (replayed == null && tool.get() instanceof ProducesCheck produces) {
                 nativeCheck = produces.checkSummary(call, result);
                 add(checks, nativeCheck);
+                if (nativeCheck != null && VerificationCheck.isFailing(nativeCheck)
+                    && !ToolResults.isNestedSandboxFailure(primaryResult)) {
+                    VerificationFailureExtractor.FailureDigest extracted =
+                        VerificationFailureExtractor.extract(lintWorkspace, nativeCheck, primaryResult);
+                    if (extracted.hasDetails()) {
+                        failureDigest = extracted.formatted();
+                        failureSignature = extracted.signature();
+                        result = result + "\n\n" + failureDigest;
+                    }
+                }
             }
         }
         if (invoked.get() && succeeded(result) && !changedPaths.isEmpty()) {
@@ -301,6 +339,9 @@ public final class ToolExecutor {
                         + "；使用 read_tool_output 分页读取，禁止重放原操作]";
                     if (result.length() > compactTrigger) {
                         result = ToolOutputPresenter.compactCommandOutput(result, archiveRef);
+                        if (!postHookSection.isBlank() && !result.contains(postHookSection.strip())) {
+                            result = result + postHookSection;
+                        }
                     } else if (!archiveReader
                         && (result.length() >= 4_000 || result.contains("已截断") || result.contains("后续日志使用"))) {
                         // 短结果第一屏已经看全，不再提示去读存档。长结果被压缩裁掉时仍靠这句找回原文。
@@ -318,7 +359,22 @@ public final class ToolExecutor {
         events.accept(new ToolCompleted(call.callId(), Texts.oneLine(result, 120), latencyMs));
         // 结构化子结果里的历史检查不决定外层工具本身成败；外层状态只看正文与本工具自产检查。
         List<Attachment> images = succeeded(result) && !blocked(result) ? execution.images() : List.of();
-        return new Outcome(call.name(), result, changedPaths, checks, status, images);
+        return new Outcome(call.name(), result, changedPaths, checks, status, images, failureDigest, failureSignature);
+    }
+
+    private static String combineHookFeedback(Result hookResult) {
+        if (hookResult == null) {
+            return "";
+        }
+        String output = hookResult.output().strip();
+        String extra = hookResult.additionalContext().strip();
+        if (output.isEmpty()) {
+            return extra;
+        }
+        if (extra.isEmpty() || output.contains(extra)) {
+            return output;
+        }
+        return output + "\n" + extra;
     }
 
     /** 跟踪同一路径的连续编辑失配；读文件或写入成功后立即清零，连错 >=2 次主动提醒先精确读取行段再改。 */

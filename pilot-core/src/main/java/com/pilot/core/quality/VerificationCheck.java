@@ -5,6 +5,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.regex.Matcher;
@@ -90,6 +91,38 @@ public final class VerificationCheck {
     private VerificationCheck() {
     }
 
+    /** 提取归一化后的验证命令键，用于按命令维度追踪最新通过/失败状态，避免不相关命令掩盖失败测试。 */
+    public static String commandKey(String checkLine) {
+        if (checkLine == null || checkLine.isBlank()) {
+            return "";
+        }
+        String text = checkLine.strip();
+        int arrow = text.indexOf('→');
+        if (arrow < 0) {
+            arrow = text.indexOf("->");
+        }
+        String cmd = arrow >= 0 ? text.substring(0, arrow).strip() : text;
+        return cmd.replaceAll("\\s+", " ").toLowerCase(Locale.ROOT);
+    }
+
+    /** 按命令维度更新最新通过/失败状态，返回是否仍存在未恢复的失败命令。 */
+    public static boolean updateCommandStatuses(Map<String, Boolean> statusByCommand, Collection<String> checks) {
+        if (checks != null) {
+            for (String line : checks) {
+                String key = commandKey(line);
+                if (key.isEmpty()) {
+                    continue;
+                }
+                if (isFailing(line)) {
+                    statusByCommand.put(key, false);
+                } else if (passingKind(line).qualifies()) {
+                    statusByCommand.put(key, true);
+                }
+            }
+        }
+        return statusByCommand.values().stream().anyMatch(passed -> !passed);
+    }
+
     /** 改动里是否包含需要构建/测试验证的代码文件；纯文档、元信息、非代码资源、独立静态展示 HTML 与临时文件不强制校验。 */
     public static boolean touchesVerifiableCode(Collection<String> changedFiles) {
         if (changedFiles == null || changedFiles.isEmpty()) {
@@ -106,7 +139,8 @@ public final class VerificationCheck {
         while (normalized.startsWith("./")) {
             normalized = normalized.substring(2);
         }
-        if (normalized.isEmpty()) {
+        if (normalized.isEmpty() || normalized.startsWith(".pilot/workflows/")
+            || normalized.contains("/.pilot/workflows/")) {
             return false;
         }
         int slash = normalized.lastIndexOf('/');

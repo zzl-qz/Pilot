@@ -497,7 +497,7 @@ public final class AnthropicMessagesModelClient implements ModelClient {
         if (marker == null) {
             return topSystem;
         }
-        int boundary = topSystem.indexOf("\n\n[Runtime task context]");
+        int boundary = ContextComposition.dynamicBoundaryIndex(topSystem);
         if (boundary > 0) {
             return List.of(cacheTextBlock(topSystem.substring(0, boundary), marker),
                 textBlock(topSystem.substring(boundary)));

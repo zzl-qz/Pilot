@@ -477,6 +477,11 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
             } else {
                 controlledSessions.remove(sessionId);
             }
+        } else if ("navigation".equals(kind)) {
+            String navUrl = node.path("url").asString("");
+            if (!sessionId.isBlank() && !navUrl.isBlank()) {
+                lastUrls.put(sessionId, navUrl);
+            }
         }
         if (listener == null) {
             return;

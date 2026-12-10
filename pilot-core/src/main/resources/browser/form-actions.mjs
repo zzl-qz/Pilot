@@ -17,6 +17,7 @@ export function createFormActions(ctx) {
   const describePage = (...a) => ctx.describePage(...a);
   const detectHumanGate = (...a) => ctx.detectHumanGate(...a);
   const reportNavigation = (...a) => ctx.reportNavigation(...a);
+  const reportTabs = (...a) => ctx.reportTabs(...a);
   const publishSnapshot = (...a) => ctx.publishSnapshot(...a);
   const scheduleMirrorRefresh = (...a) => ctx.scheduleMirrorRefresh(...a);
   const settle = (...a) => ctx.settle(...a);
@@ -223,6 +224,7 @@ export function createFormActions(ctx) {
     const diag = sessionDiagnostics(current);
     if (current.agentControlled) await syncControlOverlay(current, page);
     await reportNavigation(current, page.url());
+    await reportTabs(current);
     await publishSnapshot(current);
     scheduleMirrorRefresh(current);
     const meta = await pageMetadata(current);

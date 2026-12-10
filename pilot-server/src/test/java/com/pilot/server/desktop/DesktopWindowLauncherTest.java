@@ -13,6 +13,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.FileTime;
 import java.security.MessageDigest;
 import java.time.Instant;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -303,6 +304,25 @@ class DesktopWindowLauncherTest {
         assertTrue(result.message().contains("http://127.0.0.1:10001"));
         assertTrue(result.message().contains("Web 工作台"));
         assertFalse(result.message().contains("不是从源码启动"), "官方脚本 / fat jar 不应再被路径嗅探拦截");
+    }
+
+    @Test
+    void applyCdpEnvironmentEnablesLoopbackCdpByDefaultAndHonorsOptOut() {
+        HashMap<String, String> defaultEnv = new HashMap<>();
+        DesktopWindowLauncher.applyCdpEnvironment(defaultEnv, new StandardEnvironment());
+        assertEquals("1", defaultEnv.get("PILOT_DESKTOP_ENABLE_CDP"));
+
+        ConfigurableEnvironment disabledProp = new StandardEnvironment();
+        disabledProp.getPropertySources()
+            .addFirst(new MapPropertySource("test", Map.of("pilot.desktop.cdp.enabled", "false")));
+        HashMap<String, String> propOptOut = new HashMap<>();
+        DesktopWindowLauncher.applyCdpEnvironment(propOptOut, disabledProp);
+        assertFalse(propOptOut.containsKey("PILOT_DESKTOP_ENABLE_CDP"));
+
+        HashMap<String, String> envOptOut = new HashMap<>();
+        envOptOut.put("PILOT_DESKTOP_DISABLE_CDP", "1");
+        DesktopWindowLauncher.applyCdpEnvironment(envOptOut, new StandardEnvironment());
+        assertFalse(envOptOut.containsKey("PILOT_DESKTOP_ENABLE_CDP"));
     }
 
     private static long currentStartMillis() {
