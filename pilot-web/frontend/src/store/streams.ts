@@ -43,12 +43,21 @@ export function createSessionStreams(
   let mirrorSource: EventSource | null = null;
   let mirrorReconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let mirrorAttempt = 0;
+  let externalMirrorStreamActive = false;
   let commandTimer: ReturnType<typeof setTimeout> | undefined;
   let commandPollInFlight = false;
   let commandPollSession: string | null = null;
   let globalSource: EventSource | null = null;
   let globalReconnectTimer: ReturnType<typeof setTimeout> | undefined;
   let globalAttempt = 0;
+  let globalWanted = false;
+  let globalChannel: BroadcastChannel | null = null;
+  let globalLeaderAbort: AbortController | null = null;
+  let globalLeaderRelease: (() => void) | null = null;
+  let globalLeaderActive = false;
+  let lastGlobalSnapshot: PendingInteractionsSnapshot | null = null;
+  let visibilityBound = false;
+  const isDocHidden = () => typeof document !== 'undefined' && Boolean(document.hidden);
   let taskRefreshTimer: ReturnType<typeof setTimeout> | undefined;
   let lastTaskRefreshAt = 0;
   const TASK_REFRESH_THROTTLE_MS = 1500;
@@ -206,16 +215,81 @@ export function createSessionStreams(
 
   function closeAllStreams() {
     closeStreams();
+    globalWanted = false;
+    externalMirrorStreamActive = false;
+    globalLeaderActive = false;
+    globalLeaderAbort?.abort();
+    globalLeaderAbort = null;
+    globalLeaderRelease?.();
+    globalLeaderRelease = null;
+    globalChannel?.close();
+    globalChannel = null;
+    lastGlobalSnapshot = null;
     globalSource?.close();
     globalSource = null;
     globalAttempt = 0;
     clearTimeout(globalReconnectTimer);
     globalReconnectTimer = undefined;
+    if (visibilityBound && typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', onDocumentVisibility);
+      visibilityBound = false;
+    }
+  }
+
+  function onDocumentVisibility() {
+    if (isDocHidden()) {
+      clearTimeout(mirrorReconnectTimer);
+      mirrorReconnectTimer = undefined;
+      if (mirrorSource) {
+        mirrorSource.close();
+        mirrorSource = null;
+      }
+      return;
+    }
+    if (!externalMirrorStreamActive && get().sessionId && !mirrorSource) connectMirror();
+  }
+
+  function ensureVisibilityHook() {
+    if (visibilityBound || typeof document === 'undefined' || typeof document.addEventListener !== 'function') return;
+    document.addEventListener('visibilitychange', onDocumentVisibility);
+    visibilityBound = true;
+  }
+
+  function applyMirrorEvent(kind: string, rawData: string) {
+    let payload: unknown;
+    try { payload = kind === 'closed' ? null : JSON.parse(rawData); }
+    catch { return; }
+    const update = browserStateUpdate(kind, payload, get().ui.mirror);
+    set(draft => {
+      Object.assign(draft.ui.mirror, update);
+      if (kind === 'handoff') {
+        const data = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+        if (data?.event === 'requested') {
+          draft.ui.browserDot = true;
+          draft.ui.attentionKind = 'attention';
+        }
+      }
+    });
+    if (kind === 'control-stopped') {
+      get().showNotice('已停止浏览器自动控制，页面控制权已交回给你。');
+    }
+    if (kind === 'handoff') {
+      const data = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
+      if (data?.event === 'requested') {
+        const h = data.handoff && typeof data.handoff === 'object' ? (data.handoff as Record<string, unknown>) : null;
+        const reason = typeof h?.reason === 'string' && h.reason ? h.reason : '需要你在浏览器页面亲自完成登录、验证或支付';
+        get().showNotice(`浏览器请求接管：${reason}`, {
+          label: '查看浏览器',
+          onAction: () => get().setUi({ inspectorOpen: true, inspectorTab: 'browser' })
+        });
+      }
+    }
   }
 
   function connectMirror() {
     const { sessionId, sessionEpoch } = get();
-    if (!sessionId) return;
+    if (!sessionId || externalMirrorStreamActive || isDocHidden()) return;
+    ensureVisibilityHook();
     mirrorSource?.close();
     const source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/browser/state-stream`);
     mirrorSource = source;
@@ -223,34 +297,7 @@ export function createSessionStreams(
     for (const kind of ['nav', 'state', 'status', 'action', 'control-state', 'control-stopped', 'handoff', 'evidence', 'closed']) {
       source.addEventListener(kind, (message) => {
         if (!current()) return;
-        let payload: unknown;
-        try { payload = kind === 'closed' ? null : JSON.parse(message.data); }
-        catch { return; }
-        const update = browserStateUpdate(kind, payload, get().ui.mirror);
-        set(draft => {
-          Object.assign(draft.ui.mirror, update);
-          if (kind === 'handoff') {
-            const data = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
-            if (data?.event === 'requested') {
-              draft.ui.browserDot = true;
-              draft.ui.attentionKind = 'attention';
-            }
-          }
-        });
-        if (kind === 'control-stopped') {
-          get().showNotice('已停止浏览器自动控制，页面控制权已交回给你。');
-        }
-        if (kind === 'handoff') {
-          const data = payload && typeof payload === 'object' ? (payload as Record<string, unknown>) : null;
-          if (data?.event === 'requested') {
-            const h = data.handoff && typeof data.handoff === 'object' ? (data.handoff as Record<string, unknown>) : null;
-            const reason = typeof h?.reason === 'string' && h.reason ? h.reason : '需要你在浏览器页面亲自完成登录、验证或支付';
-            get().showNotice(`浏览器请求接管：${reason}`, {
-              label: '查看浏览器',
-              onAction: () => get().setUi({ inspectorOpen: true, inspectorTab: 'browser' })
-            });
-          }
-        }
+        applyMirrorEvent(kind, message.data);
       });
     }
     source.onopen = () => {
@@ -377,7 +424,7 @@ export function createSessionStreams(
     scheduleFlush();
   }
 
-  const actions: StoreSlice<'connectSse' | 'scheduleReconnect' | 'handleEvent' | 'flushEvents' | 'settleEvent' | 'ensureMirror' | 'connectGlobalInteractions'> = {
+  const actions: StoreSlice<'connectSse' | 'scheduleReconnect' | 'handleEvent' | 'flushEvents' | 'settleEvent' | 'ensureMirror' | 'handleMirrorEvent' | 'setMirrorStreamActive' | 'connectGlobalInteractions'> = {
     /* ---------- SSE ---------- */
     connectSse(sessionId, cursor) {
       if (get().sessionId !== sessionId) return;
@@ -650,7 +697,7 @@ export function createSessionStreams(
      */
     ensureMirror() {
       const { sessionId, ui } = get();
-      if (!sessionId || !ui.mirror) {
+      if (!sessionId || !ui.mirror || externalMirrorStreamActive || isDocHidden()) {
         return;
       }
       if (mirrorSource && mirrorSource.readyState !== 2) {
@@ -659,49 +706,124 @@ export function createSessionStreams(
       connectMirror();
     },
 
+    handleMirrorEvent(kind, rawData) {
+      applyMirrorEvent(kind, rawData);
+    },
+
+    setMirrorStreamActive(active) {
+      externalMirrorStreamActive = active;
+      if (active) {
+        clearTimeout(mirrorReconnectTimer);
+        mirrorReconnectTimer = undefined;
+        if (mirrorSource) {
+          mirrorSource.close();
+          mirrorSource = null;
+        }
+        return;
+      }
+      if (!isDocHidden() && get().sessionId && !mirrorSource) {
+        connectMirror();
+      }
+    },
+
     connectGlobalInteractions() {
       if (typeof EventSource !== 'function') return;
-      if (globalSource && globalSource.readyState !== 2) return;
-      clearTimeout(globalReconnectTimer);
-      globalReconnectTimer = undefined;
-      const source = new EventSource('/api/interactions/events');
-      globalSource = source;
-      const active = () => globalSource === source;
-      source.addEventListener('interactions.snapshot', (message: MessageEvent<string>) => {
-        if (!active()) return;
-        try {
-          const snapshot = JSON.parse(message.data) as PendingInteractionsSnapshot;
-          if (snapshot && typeof snapshot === 'object') {
-            get().syncPendingInteractions(snapshot);
-          }
-        } catch { /* 忽略格式异常的全局交互快照 */ }
-      });
-      source.addEventListener('run.attention', (message: MessageEvent<string>) => {
-        if (!active()) return;
-        try {
-          const payload = JSON.parse(message.data) as RunAttentionPayload;
-          if (payload && typeof payload === 'object') {
-            onRunAttention?.(payload);
-          }
-        } catch { /* 忽略格式异常的运行提醒事件 */ }
-      });
-      source.onopen = () => {
-        if (active()) globalAttempt = 0;
+      globalWanted = true;
+      ensureVisibilityHook();
+
+      const openGlobalSse = () => {
+        if (!globalWanted) return;
+        if (globalSource && globalSource.readyState !== 2) return;
+        clearTimeout(globalReconnectTimer);
+        globalReconnectTimer = undefined;
+        const source = new EventSource('/api/interactions/events');
+        globalSource = source;
+        const active = () => globalSource === source;
+        source.addEventListener('interactions.snapshot', (message: MessageEvent<string>) => {
+          if (!active()) return;
+          try {
+            const snapshot = JSON.parse(message.data) as PendingInteractionsSnapshot;
+            if (snapshot && typeof snapshot === 'object') {
+              lastGlobalSnapshot = snapshot;
+              get().syncPendingInteractions(snapshot);
+              globalChannel?.postMessage({ type: 'snapshot', payload: snapshot });
+            }
+          } catch { /* 忽略格式异常的全局交互快照 */ }
+        });
+        source.addEventListener('run.attention', (message: MessageEvent<string>) => {
+          if (!active()) return;
+          try {
+            const payload = JSON.parse(message.data) as RunAttentionPayload;
+            if (payload && typeof payload === 'object') {
+              onRunAttention?.(payload);
+              globalChannel?.postMessage({ type: 'attention', payload });
+            }
+          } catch { /* 忽略格式异常的运行提醒事件 */ }
+        });
+        source.onopen = () => {
+          if (active()) globalAttempt = 0;
+        };
+        source.onerror = () => {
+          if (!active()) return;
+          source.close();
+          if (globalSource === source) globalSource = null;
+          if (!globalWanted || globalReconnectTimer != null) return;
+          const attempt = ++globalAttempt;
+          const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(attempt - 1, 5));
+          const delay = base + Math.round(base * 0.2 * Math.random());
+          globalReconnectTimer = setTimeout(() => {
+            globalReconnectTimer = undefined;
+            if (globalWanted && (!globalChannel || globalLeaderActive)) openGlobalSse();
+          }, delay);
+          unrefTimer(globalReconnectTimer);
+        };
       };
-      source.onerror = () => {
-        if (!active()) return;
-        source.close();
-        if (globalSource === source) globalSource = null;
-        if (globalReconnectTimer != null) return;
-        const attempt = ++globalAttempt;
-        const base = Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** Math.min(attempt - 1, 5));
-        const delay = base + Math.round(base * 0.2 * Math.random());
-        globalReconnectTimer = setTimeout(() => {
-          globalReconnectTimer = undefined;
-          get().connectGlobalInteractions();
-        }, delay);
-        unrefTimer(globalReconnectTimer);
-      };
+
+      // 多标签页共用同一条全局交互 SSE（Web Locks 选主 + BroadcastChannel 广播），避免打满 HTTP/1.1 单源 6 连接上限。
+      const supportsLeaderShare = typeof BroadcastChannel === 'function'
+        && typeof navigator !== 'undefined'
+        && typeof navigator.locks?.request === 'function';
+      if (!supportsLeaderShare) {
+        openGlobalSse();
+        return;
+      }
+      if (!globalChannel) {
+        const channel = new BroadcastChannel('pilot-interactions-sse');
+        globalChannel = channel;
+        channel.onmessage = (event: MessageEvent<{ type?: string; payload?: unknown }>) => {
+          const msg = event.data;
+          if (!msg || typeof msg !== 'object') return;
+          if (msg.type === 'snapshot' && msg.payload && typeof msg.payload === 'object') {
+            lastGlobalSnapshot = msg.payload as PendingInteractionsSnapshot;
+            get().syncPendingInteractions(lastGlobalSnapshot);
+          } else if (msg.type === 'attention' && msg.payload && typeof msg.payload === 'object') {
+            onRunAttention?.(msg.payload as RunAttentionPayload);
+          } else if (msg.type === 'request-snapshot' && globalLeaderActive && lastGlobalSnapshot) {
+            channel.postMessage({ type: 'snapshot', payload: lastGlobalSnapshot });
+          }
+        };
+        channel.postMessage({ type: 'request-snapshot' });
+      }
+      if (!globalLeaderAbort) {
+        const controller = new AbortController();
+        globalLeaderAbort = controller;
+        void navigator.locks.request('pilot-interactions-sse-leader', { signal: controller.signal }, () => (
+          new Promise<void>((resolve) => {
+            if (!globalWanted || controller.signal.aborted) {
+              resolve();
+              return;
+            }
+            globalLeaderActive = true;
+            globalLeaderRelease = () => {
+              globalLeaderActive = false;
+              resolve();
+            };
+            openGlobalSse();
+          })
+        )).catch(() => {
+          // 中止选主或当前上下文不支持锁时静默退出
+        });
+      }
     },
 
   };

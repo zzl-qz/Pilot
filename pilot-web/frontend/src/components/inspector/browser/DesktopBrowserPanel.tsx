@@ -466,7 +466,13 @@ export function DesktopBrowserPanel({
               value={address}
               placeholder="搜索或输入网址"
               loading={pageLoading}
-              badge={localPage && !editing && !freshTab ? <span className="browser-address-lock">本机</span> : null}
+              badge={!editing && !freshTab
+                ? (localPage
+                  ? <span className="browser-address-lock">本机</span>
+                  : /^https:\/\//i.test(desktopState?.url || '')
+                    ? <span className="browser-address-lock is-https">HTTPS</span>
+                    : null)
+                : null}
               shortcutHint={omniboxShortcut}
               onChange={setAddress}
               onEditingChange={setEditing}

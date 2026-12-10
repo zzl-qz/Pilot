@@ -54,6 +54,7 @@ export function PetCompanion() {
   const planTotal = useStore((state) => state.planItems?.length ?? 0);
   const planDone = useStore((state) => (state.planItems || []).filter((item) => item.status === 'completed').length);
   const connected = useStore((state) => state.ui.connection.status === 'ok');
+  const browserPanelActive = useStore((state) => Boolean(state.ui.inspectorOpen && state.ui.inspectorTab === 'browser'));
   // 只在真的跑起来时才算阶段文案，避免空闲时也反复扫对话行。
   const phase = useStore((state) => (state.running ? runPhase({
     running: state.running,
@@ -178,6 +179,9 @@ export function PetCompanion() {
     setPlacement(next);
     persist(next);
   };
+
+  // 打开内置浏览器工作台时暂时避让，防止右下角桌宠遮挡远端页面交互区与底部诊断抽屉按钮。
+  if (browserPanelActive) return null;
 
   return (
     <div

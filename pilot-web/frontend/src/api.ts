@@ -360,8 +360,11 @@ export const api = {
     `${sessionBase(id)}/browser/evidence/${encodeURIComponent(evidenceId)}/image`,
   browserEvidenceRecording: (id: string, evidenceId: string) =>
     apiJson<BrowserRecordingReplay>(`${sessionBase(id)}/browser/evidence/${encodeURIComponent(evidenceId)}/recording`),
-  browserNavigate: (id: string, url: string, browserSessionId?: string) =>
-    apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/navigate`, jsonBody('POST', browserSessionId ? { url, browserSessionId } : { url })),
+  browserNavigate: (id: string, url: string, browserSessionId?: string, signal?: AbortSignal) =>
+    apiJson<ActionResponse & { text?: string }>(
+      `${sessionBase(id)}/browser/navigate`,
+      { ...jsonBody('POST', browserSessionId ? { url, browserSessionId } : { url }), signal }
+    ),
   browserBack: (id: string, browserSessionId?: string) =>
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/back`, jsonBody('POST', browserSessionId ? { browserSessionId } : {})),
   browserForward: (id: string, browserSessionId?: string) =>

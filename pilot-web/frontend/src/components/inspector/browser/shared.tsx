@@ -23,6 +23,7 @@ export const ACTION_TEXT: Record<string, string> = {
   right_click: '右键',
   hover: '悬停',
   fill: '填写',
+  fill_form: '批量填表',
   type: '输入',
   press: '按键',
   select: '选择',
@@ -45,7 +46,9 @@ export const ACTION_TEXT: Record<string, string> = {
   evaluate: '执行脚本',
   handoff: '请求接管',
   resize: '调整视口',
-  emulate: '环境模拟'
+  emulate: '环境模拟',
+  storage_state: '状态存档',
+  mock_route: '接口模拟'
 };
 
 export const QUICK_LOCAL_PORTS: { label: string; url: string }[] = [

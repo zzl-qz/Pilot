@@ -591,3 +591,40 @@ test('BrowserSettings helpers, SSR controls, and frontend CSS/button hygiene pas
   assert.match(webSrc, /恢复跟随系统/);
   assert.match(webSrc, /开启离线模式/);
 });
+
+test('WebBrowserPanel supports CJK IME composition, clipboard paste, last-tab clear, closed recovery, HTTPS badge, and ACTION_TEXT parity', async () => {
+  const { ACTION_TEXT } = await import('../src/components/inspector/browser/shared.tsx');
+  assert.equal(ACTION_TEXT.fill_form, '批量填表');
+  assert.equal(ACTION_TEXT.emulate, '环境模拟');
+  assert.equal(ACTION_TEXT.storage_state, '状态存档');
+  assert.equal(ACTION_TEXT.mock_route, '接口模拟');
+
+  const webSrc = readRel('src/components/inspector/browser/WebBrowserPanel.tsx');
+  const desktopSrc = readRel('src/components/inspector/browser/DesktopBrowserPanel.tsx');
+  const panelCss = readRel('src/components/inspector/browser/browser-panel.css');
+
+  // IME proxy textarea + paste + composition handlers
+  assert.match(webSrc, /className="mirror-ime-proxy"/);
+  assert.match(webSrc, /onCompositionStart=\{handleImeCompositionStart\}/);
+  assert.match(webSrc, /onCompositionEnd=\{handleImeCompositionEnd\}/);
+  assert.match(webSrc, /onInput=\{handleImeInput\}/);
+  assert.match(webSrc, /onPaste=\{handleImePaste\}/);
+  assert.match(webSrc, /clipboardData\?\.getData\('text\/plain'\)/);
+
+  // Closing last tab clears stale frame; closed mode clears frame, surfaces disconnect message, and refreshes status on closed->live
+  assert.match(webSrc, /if \(res\.tabs\.length === 0\)/);
+  assert.match(webSrc, /if \(mirror\.mode === 'closed'\)/);
+  assert.match(webSrc, /prevMode === 'closed' && mirror\.mode === 'live'/);
+
+  // Draft new-tab ensures session and focuses address bar
+  assert.match(webSrc, /handleNewTab[\s\S]*ensureSession\(\)/);
+
+  // HTTPS badge in both Web & Desktop panels + clean CSS token rules + PetCompanion avoids covering browser stage/drawer
+  assert.match(webSrc, /browser-address-lock is-https/);
+  assert.match(desktopSrc, /browser-address-lock is-https/);
+  assert.match(panelCss, /#panel-browser \.mirror-ime-proxy\s*\{/);
+  assert.match(panelCss, /#panel-browser \.browser-address-lock\.is-https\s*\{/);
+  const petSrc = readRel('src/components/PetCompanion.tsx');
+  assert.match(petSrc, /inspectorTab === 'browser'/);
+  assert.match(petSrc, /if \(browserPanelActive\) return null;/);
+});

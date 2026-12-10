@@ -89,11 +89,15 @@ export function WebBrowserPanel() {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const stageRef = useRef<HTMLDivElement>(null);
+  const imeRef = useRef<HTMLTextAreaElement>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
+  const imeComposingRef = useRef(false);
+  const lastCompositionRef = useRef<{ text: string; at: number } | null>(null);
   const tabsSeqRef = useRef(0);
   const logsSeqRef = useRef(0);
+  const navAbortRef = useRef<AbortController | null>(null);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
   const wheelTimerRef = useRef<number | null>(null);
@@ -150,12 +154,18 @@ export function WebBrowserPanel() {
 
   useEffect(() => {
     mountedRef.current = true;
-    return () => { mountedRef.current = false; };
+    return () => {
+      mountedRef.current = false;
+      navAbortRef.current?.abort();
+      navAbortRef.current = null;
+    };
   }, []);
 
   useEffect(() => clearWheelBatch, [clearWheelBatch, sessionId, activeLane]);
 
   useEffect(() => {
+    navAbortRef.current?.abort();
+    navAbortRef.current = null;
     tabsSeqRef.current += 1;
     logsSeqRef.current += 1;
     setFrameSrc('');
@@ -247,6 +257,27 @@ export function WebBrowserPanel() {
     }
   }, [mirror.url, editing]);
 
+  const prevMirrorModeRef = useRef(mirror.mode);
+  useEffect(() => {
+    const prevMode = prevMirrorModeRef.current;
+    prevMirrorModeRef.current = mirror.mode;
+    if (mirror.mode === 'closed') {
+      setFrameSrc('');
+      setFrameSize({ width: 0, height: 0 });
+      setNaturalSize({ width: 0, height: 0 });
+      setTabs([]);
+      setActiveTabId('');
+      if (externalCdp && !settingsOpen) {
+        setActionError('本机 Chrome (CDP) 连接已断开，请重新启动或在浏览器设置中切回内置浏览器。');
+      }
+      void useStore.getState().loadBrowserStatus();
+      return;
+    }
+    if (prevMode === 'closed' && mirror.mode === 'live') {
+      void useStore.getState().loadBrowserStatus();
+    }
+  }, [mirror.mode, externalCdp, settingsOpen]);
+
   const mirrorIncapable = browserStatus?.capable === false;
 
   useEffect(() => {
@@ -283,21 +314,41 @@ export function WebBrowserPanel() {
         }
       } catch { /* 忽略格式异常帧 */ }
     };
+    const stateKinds = ['nav', 'state', 'status', 'action', 'control-state', 'control-stopped', 'handoff', 'evidence', 'closed'] as const;
+    const stateListeners: Array<[string, EventListener]> = stateKinds.map((kind) => [
+      kind,
+      ((message: MessageEvent<string>) => {
+        setStreamError(false);
+        useStore.getState().handleMirrorEvent?.(kind, message.data);
+      }) as EventListener
+    ]);
     const openStream = () => {
       if (source || document.hidden) return;
       setStreamError(false);
+      // 全量 /browser/stream 已包含全部状态事件与实时画面帧，暂停冗余的 /browser/state-stream 释放 HTTP/1.1 连接。
+      useStore.getState().setMirrorStreamActive?.(true);
       source = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/browser/stream`);
       source.onopen = onOpen;
       source.onerror = onError;
       source.addEventListener('frame', onFrame as EventListener);
+      for (const [kind, listener] of stateListeners) {
+        source.addEventListener(kind, listener);
+      }
     };
     const closeStream = () => {
-      if (!source) return;
+      if (!source) {
+        useStore.getState().setMirrorStreamActive?.(false);
+        return;
+      }
       source.onopen = null;
       source.onerror = null;
       source.removeEventListener('frame', onFrame as EventListener);
+      for (const [kind, listener] of stateListeners) {
+        source.removeEventListener(kind, listener);
+      }
       source.close();
       source = null;
+      useStore.getState().setMirrorStreamActive?.(false);
     };
     const onVisibility = () => {
       if (document.hidden) closeStream();
@@ -319,6 +370,12 @@ export function WebBrowserPanel() {
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && pickMode && !event.isComposing && event.keyCode !== 229) {
+        event.preventDefault();
+        event.stopPropagation();
+        setPickMode(false);
+        return;
+      }
       if (isModalBlockingShortcuts() || !isShortcutModifier(event) || event.key.toLowerCase() !== 'l') return;
       event.preventDefault();
       if (viewMode !== 'stage') setViewMode('stage');
@@ -327,7 +384,7 @@ export function WebBrowserPanel() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [viewMode]);
+  }, [viewMode, pickMode]);
 
   const navigateTo = useCallback(async (rawUrl: string) => {
     const page = userPageUrl(rawUrl);
@@ -349,12 +406,16 @@ export function WebBrowserPanel() {
       }
     }
     const targetLane = targetSessionId === sessionId ? activeLane : targetSessionId;
+    navAbortRef.current?.abort();
+    const navController = new AbortController();
+    navAbortRef.current = navController;
     setActionError('');
     setAddress(page);
     setEditing(false);
     setNavPending(true);
     try {
-      const res = await api.browserNavigate(targetSessionId, page, targetLane);
+      const res = await api.browserNavigate(targetSessionId, page, targetLane, navController.signal);
+      if (navController.signal.aborted || !mountedRef.current) return;
       if (!res?.ok) {
         setActionError(res?.error || '导航失败');
       } else {
@@ -365,9 +426,13 @@ export function WebBrowserPanel() {
         }
       }
     } catch (failure) {
+      if (navController.signal.aborted || !mountedRef.current) return;
       setActionError(humanizeError(failure, { fallback: '导航失败，请重试' }).message);
     } finally {
-      setNavPending(false);
+      if (navAbortRef.current === navController) {
+        navAbortRef.current = null;
+        if (mountedRef.current) setNavPending(false);
+      }
     }
   }, [sessionId, activeLane]);
 
@@ -393,6 +458,14 @@ export function WebBrowserPanel() {
     }
     await navigateTo(trimmed);
   }
+
+  const focusMirrorInput = useCallback(() => {
+    if (!pickMode && !mirror.agentControlled && imeRef.current) {
+      imeRef.current.focus({ preventScroll: true });
+      return;
+    }
+    stageRef.current?.focus({ preventScroll: true });
+  }, [pickMode, mirror.agentControlled]);
 
   function pointerCoords(clientX: number, clientY: number) {
     const img = imgRef.current;
@@ -448,7 +521,8 @@ export function WebBrowserPanel() {
     const dist = Math.hypot(end.x - start.x, end.y - start.y);
     if (dist < 8) return;
     suppressClickRef.current = true;
-    stageRef.current?.focus({ preventScroll: true });
+    window.setTimeout(() => { suppressClickRef.current = false; }, 120);
+    focusMirrorInput();
     setActionError('');
     try {
       const res = await api.browserPointer(sessionId, {
@@ -466,7 +540,7 @@ export function WebBrowserPanel() {
   }
 
   async function handleStageClick(event: React.MouseEvent<HTMLImageElement>) {
-    stageRef.current?.focus({ preventScroll: true });
+    focusMirrorInput();
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
       return;
@@ -499,6 +573,7 @@ export function WebBrowserPanel() {
 
   async function handleStageDoubleClick(event: React.MouseEvent<HTMLImageElement>) {
     if (!sessionId || !frameSrc || mirror.agentControlled || pickMode) return;
+    focusMirrorInput();
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
     setActionError('');
@@ -515,7 +590,7 @@ export function WebBrowserPanel() {
     const coords = pointerCoords(event.clientX, event.clientY);
     if (!coords) return;
     event.preventDefault();
-    stageRef.current?.focus({ preventScroll: true });
+    focusMirrorInput();
     setActionError('');
     try {
       const res = await api.browserPointer(sessionId, {
@@ -577,8 +652,59 @@ export function WebBrowserPanel() {
     }
   }
 
+  const sendMirrorKeyCommand = useCallback(async (cmd: { key?: string; text?: string }) => {
+    if (!sessionId || !frameSrc || mirror.agentControlled) return;
+    try {
+      const res = await api.browserKeys(sessionId, { ...cmd, browserSessionId: activeLane });
+      if (mountedRef.current && res && res.ok === false) setActionError(res.error || '按键未生效');
+    } catch (failure) {
+      if (mountedRef.current) {
+        setActionError(humanizeError(failure, { fallback: '发送按键失败，请重试' }).message);
+      }
+    }
+  }, [sessionId, frameSrc, mirror.agentControlled, activeLane]);
+
+  function handleImeCompositionStart() {
+    imeComposingRef.current = true;
+  }
+
+  function handleImeCompositionEnd(event: React.CompositionEvent<HTMLTextAreaElement>) {
+    imeComposingRef.current = false;
+    const el = event.currentTarget;
+    const committed = event.data || el.value;
+    el.value = '';
+    if (!committed) return;
+    lastCompositionRef.current = { text: committed, at: Date.now() };
+    void sendMirrorKeyCommand({ text: committed });
+  }
+
+  function handleImeInput(event: React.FormEvent<HTMLTextAreaElement>) {
+    if (imeComposingRef.current || (event.nativeEvent as InputEvent)?.isComposing) return;
+    const el = event.currentTarget;
+    const text = el.value;
+    el.value = '';
+    if (!text) return;
+    const recent = lastCompositionRef.current;
+    if (recent && recent.text === text && Date.now() - recent.at < 80) {
+      lastCompositionRef.current = null;
+      return;
+    }
+    void sendMirrorKeyCommand({ text });
+  }
+
+  function handleImePaste(event: React.ClipboardEvent<HTMLTextAreaElement>) {
+    event.preventDefault();
+    event.currentTarget.value = '';
+    const pasted = event.clipboardData?.getData('text/plain') || '';
+    if (pasted) {
+      void sendMirrorKeyCommand({ text: pasted });
+      return;
+    }
+    void sendMirrorKeyCommand({ key: 'ControlOrMeta+v' });
+  }
+
   async function handleKeyDown(event: React.KeyboardEvent<HTMLDivElement>) {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (imeComposingRef.current || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && pickMode) {
       event.preventDefault();
       event.stopPropagation();
@@ -586,8 +712,16 @@ export function WebBrowserPanel() {
       return;
     }
     if (!sessionId || !frameSrc || mirror.agentControlled) return;
-    if (document.activeElement !== stageRef.current || isModalBlockingShortcuts()) return;
+    const active = document.activeElement;
+    const stageFocused = active === stageRef.current || active === imeRef.current;
+    if (!stageFocused || isModalBlockingShortcuts()) return;
     if (isShortcutModifier(event) && event.key.toLowerCase() === 'l') return;
+
+    const fromImeProxy = event.target === imeRef.current;
+    // 在 IME 代理输入域上放行系统粘贴快捷键，让原生 paste 事件把本机剪贴板文本写入远端页面。
+    if (fromImeProxy && (event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'v') {
+      return;
+    }
 
     const cmd = resolveMirrorKeyCommand({
       key: event.key,
@@ -601,14 +735,11 @@ export function WebBrowserPanel() {
       getModifierState: (k) => event.getModifierState?.(k) ?? false
     });
     if (!cmd) return;
+    // 普通可打印字符交给 IME 代理的 onInput / onCompositionEnd 统一处理，支持中文输入法、死键与 AltGr 且避免双发。
+    if (fromImeProxy && 'text' in cmd) return;
     event.preventDefault();
     event.stopPropagation();
-    try {
-      const res = await api.browserKeys(sessionId, { ...cmd, browserSessionId: activeLane });
-      if (res && res.ok === false) setActionError(res.error || '按键未生效');
-    } catch (failure) {
-      setActionError(humanizeError(failure, { fallback: '发送按键失败，请重试' }).message);
-    }
+    await sendMirrorKeyCommand(cmd);
   }
 
   const syncTabs = useCallback(async (opts?: { silent?: boolean }) => {
@@ -634,7 +765,7 @@ export function WebBrowserPanel() {
   }, [sessionId, activeLane]);
 
   useEffect(() => {
-    if (!sessionId || viewMode !== 'stage' || mirrorIncapable || (!hasActivePage && !externalCdp)) return undefined;
+    if (!sessionId || viewMode !== 'stage' || mirrorIncapable || isLoading || (!hasActivePage && !externalCdp)) return undefined;
     const timer = setTimeout(() => {
       void syncTabs({ silent: true });
     }, 220);
@@ -642,7 +773,7 @@ export function WebBrowserPanel() {
       clearTimeout(timer);
       tabsSeqRef.current += 1;
     };
-  }, [sessionId, viewMode, mirrorIncapable, hasActivePage, externalCdp, mirror.url, mirror.title, syncTabs]);
+  }, [sessionId, viewMode, mirrorIncapable, isLoading, hasActivePage, externalCdp, mirror.url, mirror.title, syncTabs]);
 
   const applyTabResponse = useCallback((res: {
     ok?: boolean;
@@ -658,6 +789,12 @@ export function WebBrowserPanel() {
     if (res && Array.isArray(res.tabs)) {
       setTabs(res.tabs);
       setActiveTabId(res.activeTabId || res.tabs.find((item) => item.active)?.id || '');
+      if (res.tabs.length === 0) {
+        setFrameSrc('');
+        setFrameSize({ width: 0, height: 0 });
+        setNaturalSize({ width: 0, height: 0 });
+        if (!editing) setAddress('');
+      }
     } else {
       void syncTabs({ silent: true });
     }
@@ -681,12 +818,31 @@ export function WebBrowserPanel() {
   }, [sessionId, mirror.agentControlled, tabsBusy, activeLane, applyTabResponse]);
 
   const handleNewTab = useCallback(async () => {
-    if (!sessionId || mirror.agentControlled || tabsBusy) return;
+    if (mirror.agentControlled || tabsBusy) return;
+    let targetSessionId = sessionId;
+    if (!targetSessionId) {
+      try {
+        targetSessionId = await useStore.getState().ensureSession();
+      } catch (failure) {
+        if (mountedRef.current) {
+          setActionError(humanizeError(failure, { fallback: '未能创建浏览器会话，请先选择工作区后重试' }).message);
+        }
+        return;
+      }
+      if (!targetSessionId) return;
+    }
+    const targetLane = targetSessionId === sessionId ? (activeLane || undefined) : targetSessionId;
     setTabsBusy(true);
     setActionError('');
     try {
-      const res = await api.browserNewTab(sessionId, { browserSessionId: activeLane || undefined });
-      if (mountedRef.current) applyTabResponse(res, '新建标签失败');
+      const res = await api.browserNewTab(targetSessionId, { browserSessionId: targetLane });
+      if (mountedRef.current) {
+        applyTabResponse(res, '新建标签失败');
+        if (res?.ok && (!res.url || res.url === 'about:blank')) {
+          setAddress('');
+          addressRef.current?.focus();
+        }
+      }
     } catch (failure) {
       if (mountedRef.current) setActionError(humanizeError(failure, { fallback: '新建标签失败，请重试' }).message);
     } finally {
@@ -776,14 +932,14 @@ export function WebBrowserPanel() {
     }
   }, [sessionId, activeLane]);
 
-  // 页面导航或新证据产生后静默探测一次诊断计数，及时点亮工具栏报错徽标。
+  // 页面导航或新证据产生后静默探测一次诊断计数，及时点亮工具栏报错徽标（加载中不抢占 HTTP/1.1 连接）。
   useEffect(() => {
-    if (!sessionId || viewMode !== 'stage' || mirrorIncapable || !hasActivePage || consoleOpen) return undefined;
+    if (!sessionId || viewMode !== 'stage' || mirrorIncapable || isLoading || !hasActivePage || consoleOpen) return undefined;
     const timer = setTimeout(() => {
       void fetchLogs({ network: false, errorsOnly: true, silent: true });
     }, 450);
     return () => clearTimeout(timer);
-  }, [sessionId, viewMode, mirrorIncapable, hasActivePage, consoleOpen, mirror.url, mirror.evidenceVersion, fetchLogs]);
+  }, [sessionId, viewMode, mirrorIncapable, isLoading, hasActivePage, consoleOpen, mirror.url, mirror.evidenceVersion, fetchLogs]);
 
   const openLogsMode = useCallback(async (network: boolean) => {
     if (!sessionId) return;
@@ -1108,6 +1264,8 @@ export function WebBrowserPanel() {
               }}
               onStop={() => {
                 if (!sessionId) return;
+                navAbortRef.current?.abort();
+                navAbortRef.current = null;
                 setNavPending(false);
                 void runNavAction(() => api.browserStop(sessionId, activeLane), '停止加载失败');
               }}
@@ -1117,8 +1275,12 @@ export function WebBrowserPanel() {
               value={address}
               placeholder="输入 http(s):// 或 localhost:端口"
               loading={isLoading}
-              badge={hasValidUrl && !editing && /^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(mirror.url || '')
-                ? <span className="browser-address-lock">本机</span>
+              badge={hasValidUrl && !editing
+                ? (/^https?:\/\/(?:localhost|127\.0\.0\.1|\[::1\])(?::|\/|$)/i.test(mirror.url || '')
+                  ? <span className="browser-address-lock">本机</span>
+                  : /^https:\/\//i.test(mirror.url || '')
+                    ? <span className="browser-address-lock is-https">HTTPS</span>
+                    : null)
                 : null}
               shortcutHint={omniboxShortcut}
               onChange={setAddress}
@@ -1272,6 +1434,20 @@ export function WebBrowserPanel() {
               onWheel={handleWheel}
               onKeyDown={handleKeyDown}
             >
+              <textarea
+                ref={imeRef}
+                className="mirror-ime-proxy"
+                tabIndex={-1}
+                aria-hidden="true"
+                autoComplete="off"
+                autoCorrect="off"
+                autoCapitalize="off"
+                spellCheck={false}
+                onCompositionStart={handleImeCompositionStart}
+                onCompositionEnd={handleImeCompositionEnd}
+                onInput={handleImeInput}
+                onPaste={handleImePaste}
+              />
               {frameSrc
                 ? (
                   <div ref={viewportRef} className="mirror-stage-viewport">
