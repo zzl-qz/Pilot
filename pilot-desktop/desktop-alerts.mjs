@@ -172,6 +172,7 @@ export function createDesktopAlertManager({
   const queue = [];
   const autoTimers = new Map();
   let floatingWindow = null;
+  let anchoredArea = null;
   let floatingReady = false;
   let floatingTheme = 'dark';
   let pendingHeight = 220;
@@ -192,15 +193,24 @@ export function createDesktopAlertManager({
     }
   }
 
-  function workAreaNearShell() {
+  /**
+   * 悬浮卡属于主窗口，锚在主窗口所在显示器的角落。
+   *
+   * <p>不能按鼠标位置取屏幕：鼠标一挪到副屏，卡片就跨屏跳走，用户还没点就找不到了。
+   */
+  function anchorWorkArea() {
     const shell = getShell?.();
     try {
-      if (screen?.getCursorScreenPoint && screen?.getDisplayNearestPoint) {
-        return screen.getDisplayNearestPoint(screen.getCursorScreenPoint()).workArea;
+      if (shell && !shell.isDestroyed?.() && screen?.getDisplayMatching) {
+        const bounds = shell.getBounds?.();
+        if (bounds && Number.isFinite(bounds.x) && Number.isFinite(bounds.width)) {
+          return screen.getDisplayMatching(bounds).workArea;
+        }
       }
-      if (shell && !shell.isDestroyed() && screen?.getDisplayMatching) {
-        return screen.getDisplayMatching(shell.getBounds()).workArea;
-      }
+    } catch {
+      // 窗口刚销毁或屏幕信息不可用：退回主显示器
+    }
+    try {
       if (screen?.getPrimaryDisplay) {
         return screen.getPrimaryDisplay().workArea;
       }
@@ -210,10 +220,12 @@ export function createDesktopAlertManager({
     return { ...DEFAULT_WORK_AREA };
   }
 
+  /** 一轮提醒只在首次显示时定锚；之后高度变化沿用同一显示器，卡片不会重新找位置。 */
   function applyWindowBounds(height) {
     if (!floatingWindow || floatingWindow.isDestroyed?.()) return;
+    if (!anchoredArea) anchoredArea = anchorWorkArea();
     const bounds = computeAlertBounds({
-      workArea: workAreaNearShell(),
+      workArea: anchoredArea,
       width: ALERT_WIDTH,
       height: height || pendingHeight,
       platform
@@ -256,6 +268,7 @@ export function createDesktopAlertManager({
     }
     floatingReady = false;
     floatingTheme = nextTheme;
+    anchoredArea = null;
     const options = floatingWindowOptions({
       width: ALERT_WIDTH,
       height: pendingHeight,
@@ -280,6 +293,7 @@ export function createDesktopAlertManager({
     });
     floatingWindow.on?.('closed', () => {
       floatingWindow = null;
+      anchoredArea = null;
       floatingReady = false;
     });
     const htmlUrl = `data:text/html;charset=utf-8,${encodeURIComponent(alertWindowHtml(nextTheme))}`;
@@ -290,6 +304,8 @@ export function createDesktopAlertManager({
   function hideFloatingIfEmpty() {
     if (queue.length === 0 && floatingWindow && !floatingWindow.isDestroyed?.()) {
       floatingWindow.hide?.();
+      // 下一次提醒重新按主窗口当前所在显示器定锚
+      anchoredArea = null;
     }
   }
 
@@ -332,7 +348,8 @@ export function createDesktopAlertManager({
       applyWindowBounds(pendingHeight);
       if (floatingReady) {
         pushStateToFloating();
-        showWindowInactive(win);
+        // 已经摆在屏幕上的卡片不再重复 showInactive，避免每次新提醒都闪一下
+        if (!win.isVisible?.()) showWindowInactive(win);
       }
     }
     return { ok: true, id: item.id, count: queue.length };

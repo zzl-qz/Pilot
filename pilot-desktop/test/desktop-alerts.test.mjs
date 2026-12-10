@@ -217,6 +217,75 @@ test('alert manager prioritizes urgent items, respects focus, and drives macOS d
   winManager.destroy();
 });
 
+test('floating card stays on the shell display and keeps its anchor across height changes', async () => {
+  const createdWindows = [];
+  const matchingCalls = [];
+  const cursorCalls = [];
+  let finishLoadCb = null;
+  const shellDisplay = { workArea: { x: 1440, y: 0, width: 1440, height: 1080 } };
+  const cursorDisplay = { workArea: { x: 0, y: 0, width: 1440, height: 900 } };
+  const shellBounds = { x: 1440, y: 0, width: 1440, height: 1080 };
+
+  class FakeWindow {
+    constructor(options) {
+      this.options = options;
+      this.bounds = null;
+      this.visible = false;
+      this.shownInactive = 0;
+      this.webContents = {
+        send: () => {},
+        once: (ev, cb) => { if (ev === 'did-finish-load') finishLoadCb = cb; }
+      };
+      createdWindows.push(this);
+    }
+    setAlwaysOnTop() {}
+    setVisibleOnAllWorkspaces() {}
+    setBounds(b) { this.bounds = b; }
+    showInactive() { this.visible = true; this.shownInactive++; }
+    hide() { this.visible = false; }
+    isVisible() { return this.visible; }
+    isDestroyed() { return false; }
+    destroy() {}
+    on() {}
+    loadURL() { return Promise.resolve(); }
+  }
+
+  const manager = createDesktopAlertManager({
+    BrowserWindow: FakeWindow,
+    screen: {
+      getDisplayMatching: (bounds) => { matchingCalls.push(bounds); return shellDisplay; },
+      getDisplayNearestPoint: () => { cursorCalls.push(true); return cursorDisplay; },
+      getPrimaryDisplay: () => cursorDisplay
+    },
+    getShell: () => ({ isDestroyed: () => false, getBounds: () => shellBounds }),
+    platform: 'win32',
+    preloadPath: '/tmp/alert-preload.cjs'
+  });
+
+  manager.show({ id: 'approval:c1', kind: 'approval', title: '需要批准' });
+  finishLoadCb?.();
+  const win = createdWindows[0];
+  assert.deepEqual(matchingCalls, [shellBounds], '按主窗口边界找显示器');
+  assert.deepEqual(cursorCalls, [], '不再跟着鼠标所在显示器走');
+  assert.equal(win.bounds.x, 1440 + 1440 - ALERT_WIDTH - 16);
+  assert.equal(win.bounds.y, 0 + 1080 - win.bounds.height - 16);
+
+  const xBefore = win.bounds.x;
+  manager.handleAlertResize(420);
+  assert.equal(win.bounds.x, xBefore, '高度变化后仍在同一显示器同一角落');
+  assert.equal(win.bounds.y, 0 + 1080 - 420 - 16);
+
+  const showsBefore = win.shownInactive;
+  manager.show({ id: 'approval:c2', kind: 'approval', title: '第二条审批' });
+  assert.equal(win.shownInactive, showsBefore, '卡片已在屏幕上时不重复 showInactive');
+  assert.equal(matchingCalls.length, 1, '可见期间不重新定锚');
+
+  manager.dismiss('*');
+  manager.show({ id: 'approval:c3', kind: 'approval', title: '第三条审批' });
+  assert.equal(matchingCalls.length, 2, '收起后重新显示按主窗口当前所在显示器定锚');
+  manager.destroy();
+});
+
 test('alert manager live-switches background color and theme when reusing floating window or calling setTheme', () => {
   const sentStates = [];
   const createdWindows = [];
