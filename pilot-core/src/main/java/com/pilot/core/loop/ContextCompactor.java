@@ -23,6 +23,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.model.ModelProfile;
 import com.pilot.core.model.ModelResponse;
+import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestBudget;
 import com.pilot.core.model.TokenEstimate;
 import com.pilot.core.model.ToolDefinition;
@@ -54,6 +55,8 @@ import com.pilot.kit.util.Checks;
  * 避免把一对调用与结果切开导致协议非法。
  */
 public final class ContextCompactor {
+
+    private static final System.Logger LOG = System.getLogger(ContextCompactor.class.getName());
 
     /** @param coveredMessages 被折叠的消息条数；0 表示未压缩 */
     public record Outcome(int coveredMessages, int charactersBefore, int charactersAfter, String summary) {
@@ -541,9 +544,9 @@ public final class ContextCompactor {
         // 这样 DeepSeek 一类的前缀缓存还能命中。本地或未开 prefix 的端点仍走短摘录，
         // 避免把整段历史再送一遍。容量分别按 token 预算与字符上限判定：英文长对话常常
         // 字符数远超 token 数，拿字符总数去比 token 预算会把它误判成「放不下」。
-        boolean prefix = prefixEligible(profile) && !history.isEmpty() && tokenBudget > 0 && charBudget > 0
-            && input + estimateTokens(instruction) + PREFIX_TOKEN_SAFETY < tokenBudget
-            && totalChars(history) + instruction.length() + PREFIX_CHAR_SAFETY < charBudget;
+        PrefixDecision decision =
+            prefixDecision(profile, history, instruction, input, tokenBudget, charBudget);
+        boolean prefix = decision.eligible();
         if (prefix) {
             List<Message> request = new ArrayList<>(history);
             request.add(Message.user(instruction));
@@ -553,17 +556,26 @@ public final class ContextCompactor {
                 List<Message> admittedRequest = List.copyOf(request);
                 ModelResponse response =
                     ModelRequestScope.within("compaction", null, true, () -> client.chat(admittedRequest, definitions));
+                warnIfPrefixMissed(response, admittedRequest);
                 if (response.toolCalls().isEmpty() && response.content() != null && !response.content().isBlank()) {
                     String extracted = extractSummary(response.content());
                     if (!extracted.isBlank()) {
                         return extracted;
                     }
                 }
-            } catch (RuntimeException ignored) {
+            } catch (RuntimeException failure) {
                 if (Thread.currentThread().isInterrupted()) {
-                    throw ignored;
+                    throw failure;
                 }
+                LOG.log(System.Logger.Level.WARNING,
+                    "前缀复用压缩请求失败，回落到短摘录（历史 " + history.size() + " 条 / 输入约 " + input + " token）",
+                    failure);
             }
+        } else {
+            LOG.log(System.Logger.Level.DEBUG,
+                "压缩未复用会话前缀：" + decision.reason() + "（历史 " + history.size() + " 条 / 约 " + input
+                    + " token，token 预算 " + tokenBudget + "，字符上限 " + charBudget + "，实际 "
+                    + totalChars(history) + " 字符）");
         }
         List<Message> request = List.of(Message.system(SUMMARY_PROMPT + focus), Message.user(transcript));
         if (!RequestBudget.assessRequest(request, List.of(), tokenBudget, client.capacity()).fits()) {
@@ -575,6 +587,70 @@ public final class ContextCompactor {
             return "";
         }
         return extractSummary(response.content());
+    }
+
+    /**
+     * 前缀复用的判定结果。命中不了缓存时压缩要多花一整段历史的钱，
+     * 所以每条否决理由都要能说出名字，不能只回一个 false。
+     */
+    enum PrefixDecision {
+        ELIGIBLE("可以复用", true),
+        MODE_SHORT("端点未开前缀缓存", false),
+        EMPTY_HISTORY("没有历史可复用", false),
+        NO_BUDGET("拿不到预算", false),
+        OVER_TOKEN_BUDGET("超过 token 预算", false),
+        OVER_CHAR_BUDGET("超过字符上限", false);
+
+        private final String reason;
+        private final boolean eligible;
+
+        PrefixDecision(String reason, boolean eligible) {
+            this.reason = reason;
+            this.eligible = eligible;
+        }
+
+        String reason() {
+            return reason;
+        }
+
+        boolean eligible() {
+            return eligible;
+        }
+    }
+
+    PrefixDecision prefixDecision(ModelProfile profile, List<Message> history, String instruction, int input,
+        int tokenBudget, int charBudget) {
+        if (!prefixEligible(profile)) return PrefixDecision.MODE_SHORT;
+        if (history == null || history.isEmpty()) return PrefixDecision.EMPTY_HISTORY;
+        if (tokenBudget <= 0 || charBudget <= 0) return PrefixDecision.NO_BUDGET;
+        if (input + estimateTokens(instruction) + PREFIX_TOKEN_SAFETY >= tokenBudget) {
+            return PrefixDecision.OVER_TOKEN_BUDGET;
+        }
+        if (totalChars(history) + instruction.length() + PREFIX_CHAR_SAFETY >= charBudget) {
+            return PrefixDecision.OVER_CHAR_BUDGET;
+        }
+        return PrefixDecision.ELIGIBLE;
+    }
+
+    /**
+     * 前缀复用只有在端点真的报出缓存命中时才算省了钱。
+     *
+     * <p>历史里任何一处与上一轮主请求不同都会让整段前缀重算，而用量报告里
+     * 只会表现为「命中量很小」。这里把「送了多少、命中多少」记下来，
+     * 免得下次再靠翻数据库猜。
+     */
+    private void warnIfPrefixMissed(ModelResponse response, List<Message> request) {
+        ModelUsage usage = response == null ? null : response.usage();
+        if (usage == null || !usage.exact() || usage.inputTokens() <= 0) {
+            return;
+        }
+        long cached = usage.cachedInputTokens();
+        if (cached * 2 >= usage.inputTokens()) {
+            return;
+        }
+        LOG.log(System.Logger.Level.WARNING,
+            "压缩复用了会话前缀但缓存基本没命中：输入 " + usage.inputTokens() + " token，命中 " + cached
+                + " token，消息 " + request.size() + " 条；历史与上一轮主请求应当逐字节一致");
     }
 
     /** 剥离双阶段压缩中的 &lt;analysis&gt; 思维草稿，只保留 &lt;summary&gt; 正文；无标签模型原样放行。 */
