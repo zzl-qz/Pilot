@@ -390,6 +390,11 @@ export function DesktopBrowserPanel({
           {(desktopState?.tabs || []).map((tab) => {
             const tabTitle = tab.label || tab.title || '新标签';
             const isSelected = tab.id === desktopState?.activeId;
+            const tabUrlTip = !tab.url || isInternalMarkerUrl(tab.url) ? tabTitle : tab.url;
+            const metaParts = [tabUrlTip];
+            if (tab.openedBy === 'agent') metaParts.push('智能体创建');
+            else if (tab.openedBy === 'user') metaParts.push('用户创建');
+            if (tab.profileId && tab.profileId !== 'default') metaParts.push(`档案: ${tab.profileId}`);
             return (
               <div key={tab.id} className={`browser-tab${isSelected ? ' is-on' : ''}`}>
                 <ActionButton
@@ -399,7 +404,7 @@ export function DesktopBrowserPanel({
                   aria-selected={isSelected}
                   className="browser-tab-label"
                   label={tabTitle}
-                  title={!tab.url || isInternalMarkerUrl(tab.url) ? tabTitle : tab.url}
+                  title={metaParts.join(' · ')}
                   onClick={() => {
                     submittedUrlRef.current = null;
                     setEditing(false);
@@ -413,6 +418,9 @@ export function DesktopBrowserPanel({
                     : (tab.favicon ? <img className="browser-tab-icon" src={tab.favicon} alt="" /> : null)}
                   {tab.agentControlled && <span className="browser-tab-control-dot" title="智能体正在控制此标签" />}
                   {tab.agentId && <span className="browser-tab-agent">子代理</span>}
+                  {!tab.agentId && tab.profileId && tab.profileId !== 'default' && (
+                    <span className="browser-tab-agent">{tab.profileId}</span>
+                  )}
                   <span className="browser-tab-label-text">{tabTitle}</span>
                 </ActionButton>
                 <IconActionButton

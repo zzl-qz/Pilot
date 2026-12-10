@@ -12,6 +12,7 @@ import {
   isRegularFileStat,
   isWindowsUncPath,
   markerPath,
+  normalizeDesktopUserAgent,
   parseClipboardFilePaths,
   partitionName,
   sanitizeDownloadFilename,
@@ -39,10 +40,19 @@ test('isLoopback 统一识别本机回环主机名并拒绝外网主机', () => 
   assert.equal(isLoopback('10.0.0.1'), false);
 });
 
-test('工作区分区稳定且彼此不同', () => {
+test('工作区分区稳定且彼此不同，支持命名档案与桌面隐身 UA 规范化', () => {
   assert.equal(partitionName('/work/a'), partitionName('/work/a'));
+  assert.equal(partitionName('/work/a', 'default'), partitionName('/work/a'));
   assert.notEqual(partitionName('/work/a'), partitionName('/work/b'));
+  assert.notEqual(partitionName('/work/a', 'work'), partitionName('/work/a', 'personal'));
   assert.match(partitionName(''), /^persist:pilot-[0-9a-f]{16}$/);
+  assert.match(partitionName('/work/a', 'work'), /^persist:pilot-[0-9a-f]{16}-work$/);
+  // 非法档案名安全回退到默认分区
+  assert.equal(partitionName('/work/a', '../evil'), partitionName('/work/a'));
+  assert.equal(
+    normalizeDesktopUserAgent('Mozilla/5.0 AppleWebKit/537.36 Pilot/0.1.0 Chrome/136.0.0.0 Electron/45.2.1 Safari/537.36'),
+    'Mozilla/5.0 AppleWebKit/537.36 Chrome/136.0.0.0 Safari/537.36'
+  );
 });
 
 test('视口按像素对齐，盖住或太小时隐藏', () => {
@@ -301,6 +311,50 @@ test('桌面浏览器控制接口：非法 JSON、非对象 JSON、异步动作�
     });
     assert.equal(ok.status, 200);
     assert.deepEqual(await ok.json(), { ok: true, activeId: 'tab-2' });
+  } finally {
+    await new Promise((resolve) => server?.close(resolve));
+  }
+});
+
+test('桌面控制端口支持事务型剪贴板与命名档案路由及鉴权保护', async () => {
+  let server;
+  let clip = { text: '原剪贴板', html: '<b>原</b>' };
+  let activeProfile = 'default';
+  const profiles = new Set(['default']);
+  const port = await startBrowserControl('clip-token', {
+    state: () => ({ tabs: [] }),
+    clipboardRead: () => ({ ...clip }),
+    clipboardWrite: (body) => { clip = { text: body.text || '', html: body.html || '' }; return { ok: true }; },
+    clipboardRestore: (body) => { clip = { text: body.text || '', html: body.html || '' }; return { ok: true }; },
+    profiles: () => ({ activeProfileId: activeProfile, profiles: [...profiles] }),
+    selectProfile: (body) => {
+      activeProfile = String(body.profileId || 'default');
+      profiles.add(activeProfile);
+      return { ok: true, activeProfileId: activeProfile, profiles: [...profiles] };
+    }
+  }, { onServer: (s) => { server = s; } });
+
+  try {
+    assert.equal((await fetch(`http://127.0.0.1:${port}/clipboard/read`)).status, 401);
+    const headers = { 'content-type': 'application/json', 'x-pilot-token': 'clip-token' };
+    const saved = await (await fetch(`http://127.0.0.1:${port}/clipboard/read`, { headers })).json();
+    assert.equal(saved.text, '原剪贴板');
+    assert.equal((await fetch(`http://127.0.0.1:${port}/clipboard/write`, {
+      method: 'POST', headers, body: JSON.stringify({ text: '临时内容', html: '<i>临时</i>' })
+    })).status, 200);
+    assert.equal(clip.text, '临时内容');
+    assert.equal((await fetch(`http://127.0.0.1:${port}/clipboard/restore`, {
+      method: 'POST', headers, body: JSON.stringify(saved)
+    })).status, 200);
+    assert.equal(clip.text, '原剪贴板');
+
+    const sel = await (await fetch(`http://127.0.0.1:${port}/profiles/select`, {
+      method: 'POST', headers, body: JSON.stringify({ profileId: 'work' })
+    })).json();
+    assert.equal(sel.activeProfileId, 'work');
+    assert.ok(sel.profiles.includes('work'));
+    const list = await (await fetch(`http://127.0.0.1:${port}/profiles`, { headers })).json();
+    assert.equal(list.activeProfileId, 'work');
   } finally {
     await new Promise((resolve) => server?.close(resolve));
   }

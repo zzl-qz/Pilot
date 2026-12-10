@@ -15,10 +15,14 @@ export interface DesktopBrowserTab extends BrowserRecent {
   emulated?: BrowserEmulation | null;
   agentControlled?: boolean;
   controlStatus?: string;
+  openedBy?: 'agent' | 'user' | 'unknown';
+  profileId?: string;
 }
 export interface DesktopBrowserState {
   tabs: DesktopBrowserTab[]; activeId: string | null; url: string; canGoBack: boolean; canGoForward: boolean;
   loading: boolean; cover: string | null; emulated: BrowserEmulation | null; error: string; recents: BrowserRecent[];
+  activeProfileId?: string;
+  profiles?: string[];
 }
 /** 桌面桥从系统剪贴板读出的文件；内容已经是 data URL，不需要再经过 FileReader。 */
 export interface DesktopClipboardFile { name: string; mimeType: string; size: number; dataBase64: string }
@@ -93,6 +97,7 @@ export interface DesktopBridge {
   clearRecents?: () => Promise<void> | void;
   setBounds(bounds: { x: number; y: number; width: number; height: number; visible: boolean }): void;
   setWorkspace(workspace: string): void;
+  selectProfile?(profileId: string): Promise<DesktopAction & { activeProfileId?: string; profiles?: string[] }>;
   onState(callback: (state: DesktopBrowserState) => void): () => void;
   focusAddress(callback: () => void): () => void;
 }

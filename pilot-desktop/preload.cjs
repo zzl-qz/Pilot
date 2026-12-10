@@ -65,6 +65,7 @@ if (window === window.top && ['http:', 'https:'].includes(location.protocol) && 
     clearRecents: () => ipcRenderer.invoke('pilot-browser-clear-recents'),
     setBounds: (bounds) => ipcRenderer.send('pilot-browser-bounds', bounds),
     setWorkspace: (workspace) => ipcRenderer.send('pilot-browser-workspace', workspace),
+    selectProfile: (profileId) => ipcRenderer.invoke('pilot-browser-select-profile', profileId),
     onState: (callback) => subscribe('pilot-browser-state', callback),
     focusAddress: (callback) => subscribe('pilot-browser-focus-address', callback, false)
   });

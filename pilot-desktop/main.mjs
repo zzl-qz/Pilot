@@ -42,6 +42,7 @@ import {
   isDangerousDownloadExtension,
   isMarkerUrl,
   markerPath,
+  normalizeDesktopUserAgent,
   partitionName,
   sanitizeDiagnosticUrl,
   sanitizeDownloadFilename,
@@ -187,6 +188,8 @@ const sessionTabs = new Map();
 let shell = null;
 let activeId = null;
 let workspace = '';
+let activeProfileId = 'default';
+const knownProfiles = new Set(['default', 'work', 'personal']);
 let endpointFile = '';
 let latestStageBounds = null;
 let recentsMutated = false;
@@ -301,7 +304,9 @@ function tabSummary(tab) {
     detached: Boolean(tab.detached),
     emulated: tab.emulated || null,
     agentControlled: Boolean(tab.agentControlled),
-    controlStatus: tab.controlStatus || ''
+    controlStatus: tab.controlStatus || '',
+    openedBy: tab.openedBy || 'unknown',
+    profileId: tab.profileId || activeProfileId
   };
 }
 
@@ -320,7 +325,9 @@ function state() {
     cover: current && !current.attached ? current.cover || null : null,
     emulated: current?.emulated || null,
     error: current?.loadError || '',
-    recents: recents.slice(0, 8)
+    recents: recents.slice(0, 8),
+    activeProfileId,
+    profiles: [...knownProfiles]
   };
 }
 
@@ -561,7 +568,15 @@ function wire(tab) {
     if (!shell || shell.isDestroyed()) return { action: 'deny' };
     const next = userPageUrl(url);
     if (next) {
-      try { createTab({ url: next, sessionId: null }); } catch { /* 窗口关闭期间忽略弹窗新建标签 */ }
+      try {
+        createTab({
+          url: next,
+          sessionId: tab.agentControlled ? tab.sessionId : null,
+          ownerSessionId: tab.ownerSessionId || tab.sessionId || null,
+          openedBy: tab.agentControlled ? 'agent' : 'user',
+          profileId: tab.profileId || activeProfileId
+        });
+      } catch { /* 窗口关闭期间忽略弹窗新建标签 */ }
     }
     return { action: 'deny' };
   });
@@ -583,18 +598,25 @@ function wire(tab) {
   });
 }
 
-function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label = '', background = false }) {
+function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label = '', background = false, openedBy = '', profileId = '' }) {
   if (!shell || shell.isDestroyed()) throw new Error('窗口还没准备好');
   const id = randomBytes(8).toString('hex');
+  const effectiveProfile = String(profileId || activeProfileId || 'default').trim().toLowerCase() || 'default';
+  if (/^[a-z0-9_-]{1,32}$/.test(effectiveProfile)) knownProfiles.add(effectiveProfile);
+  const tabSession = session.fromPartition(partitionName(workspace, effectiveProfile));
   const view = new WebContentsView({
     webPreferences: {
-      session: session.fromPartition(partitionName(workspace)),
+      session: tabSession,
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       plugins: true
     }
   });
+  const cleanUa = normalizeDesktopUserAgent(view.webContents.getUserAgent?.());
+  if (cleanUa) {
+    try { view.webContents.setUserAgent(cleanUa); } catch { /* 忽略不支持的环境 */ }
+  }
   view.setBackgroundColor(themeController.current().chrome.backgroundColor);
   view.setVisible(false);
   // 隐藏标签也保留有效布局；0×0 会使首次截图与 DOM 可见性检查失败。
@@ -604,6 +626,8 @@ function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label 
     ownerSessionId: ownerSessionId || sessionId || null,
     agentId: agentId ? String(agentId) : '',
     label: label ? String(label) : '',
+    openedBy: openedBy || (sessionId ? 'agent' : 'user'),
+    profileId: effectiveProfile,
     bounds: latestStageBounds, detached: false, window: null,
     attached: false, cover: null, coverSeq: 0, emulated: null, covering: false,
     agentControlled: false, controlStatus: '',
@@ -611,7 +635,7 @@ function createTab({ url, sessionId, ownerSessionId = null, agentId = '', label 
   };
   tabs.set(id, tab);
   if (sessionId) sessionTabs.set(sessionId, id);
-  hookPageSession(session.fromPartition(partitionName(workspace)));
+  hookPageSession(tabSession);
   wire(tab);
   const keepCurrent = Boolean(background && activeId && tabs.has(activeId));
   if (!keepCurrent) {
@@ -837,6 +861,45 @@ async function startControl() {
       }
       broadcast();
       return { ok: true, agentControlled: active, controlStatus: status };
+    },
+    clipboardRead() {
+      const img = clipboard.readImage();
+      return {
+        text: clipboard.readText() || '',
+        html: clipboard.readHTML() || '',
+        rtf: clipboard.readRTF() || '',
+        imagePng: img && !img.isEmpty() ? img.toPNG().toString('base64') : ''
+      };
+    },
+    clipboardWrite(body) {
+      const payload = {};
+      if (typeof body?.text === 'string' && body.text) payload.text = body.text;
+      if (typeof body?.html === 'string' && body.html) payload.html = body.html;
+      clipboard.write(payload);
+      return { ok: true };
+    },
+    clipboardRestore(body) {
+      const payload = {};
+      if (typeof body?.text === 'string' && body.text) payload.text = body.text;
+      if (typeof body?.html === 'string' && body.html) payload.html = body.html;
+      if (typeof body?.rtf === 'string' && body.rtf) payload.rtf = body.rtf;
+      if (typeof body?.imagePng === 'string' && body.imagePng) {
+        try { payload.image = nativeImage.createFromBuffer(Buffer.from(body.imagePng, 'base64')); } catch { /* 忽略损坏图像 */ }
+      }
+      if (Object.keys(payload).length === 0) clipboard.clear();
+      else clipboard.write(payload);
+      return { ok: true };
+    },
+    profiles() {
+      return { activeProfileId, profiles: [...knownProfiles] };
+    },
+    selectProfile(body) {
+      const next = String(body?.profileId || 'default').trim().toLowerCase();
+      if (!/^[a-z0-9_-]{1,32}$/.test(next)) throw Object.assign(new Error('档案名仅支持 1-32 位字母数字下划线或连字符'), { statusCode: 400 });
+      activeProfileId = next;
+      knownProfiles.add(next);
+      broadcast();
+      return { ok: true, activeProfileId, profiles: [...knownProfiles] };
     }
   }, {
     onServer: (server) => { controlServer = server; }
@@ -944,6 +1007,17 @@ workbench.handle('pilot-browser-menu', (event) => new Promise((resolve) => {
   const contents = tab?.view?.webContents;
   const hasUserPage = Boolean(contents && !contents.isDestroyed() && !isBlankOrMarkerUrl(contents.getURL()));
   const choose = (action, effect) => { if (!workbench.trusted(event)) return finish(''); effect?.(); finish(action); };
+  const profileLabel = (id) => (id === 'default' ? '默认档案' : id === 'work' ? '工作档案' : id === 'personal' ? '个人档案' : id);
+  const profileItems = [...new Set(['default', 'work', 'personal', ...knownProfiles])].map((id) => ({
+    label: profileLabel(id),
+    type: 'radio',
+    checked: activeProfileId === id,
+    click: () => choose('profile', () => {
+      activeProfileId = id;
+      knownProfiles.add(id);
+      broadcast();
+    })
+  }));
   const menu = Menu.buildFromTemplate([
     { label: '页内查找', enabled: hasUserPage, click: () => choose('find') },
     { label: '放大', click: () => choose('zoom', () => zoomBy(0.1)) },
@@ -956,6 +1030,7 @@ workbench.handle('pilot-browser-menu', (event) => new Promise((resolve) => {
       })
     },
     { type: 'separator' },
+    { label: `登录档案（${profileLabel(activeProfileId)}）`, submenu: profileItems },
     { label: '选择页面元素', enabled: hasUserPage, click: () => choose('pick') },
     { label: '在独立窗口打开', enabled: hasUserPage && !tab?.detached, click: () => choose('detach', detachActive) },
     {
@@ -1021,6 +1096,16 @@ workbench.on('pilot-browser-bounds', (_event, bounds) => {
 });
 workbench.on('pilot-browser-workspace', (_event, value) => {
   workspace = String(value || '');
+});
+workbench.handle('pilot-browser-select-profile', (_event, profileId) => {
+  const next = String(profileId || 'default').trim().toLowerCase();
+  if (!/^[a-z0-9_-]{1,32}$/.test(next)) {
+    return { ok: false, error: '档案名仅支持 1-32 位字母数字下划线或连字符' };
+  }
+  activeProfileId = next;
+  knownProfiles.add(next);
+  broadcast();
+  return { ok: true, activeProfileId, profiles: [...knownProfiles] };
 });
 
 function appIconFile() {

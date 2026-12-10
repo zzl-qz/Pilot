@@ -37,10 +37,23 @@ export function userPageUrl(input) {
   return url.href;
 }
 
-/** 工作区一个持久分区，cookie 不串到另一个工作区，也不读系统浏览器。 */
-export function partitionName(workspace) {
+/** 工作区与命名档案持久分区：默认档案保持原有分区名零迁移成本，命名档案按 profileId 隔离登录态。 */
+export function partitionName(workspace, profileId = 'default') {
   const digest = createHash('sha256').update(String(workspace || 'default')).digest('hex').slice(0, 16);
-  return `persist:pilot-${digest}`;
+  const cleanProfile = String(profileId || 'default').trim().toLowerCase();
+  if (!cleanProfile || cleanProfile === 'default' || !/^[a-z0-9_-]{1,32}$/.test(cleanProfile)) {
+    return `persist:pilot-${digest}`;
+  }
+  return `persist:pilot-${digest}-${cleanProfile}`;
+}
+
+/** 清理 Electron / Pilot 品牌 UA 特征，防止站点将内嵌 WebContentsView 误判为非常规浏览器。 */
+export function normalizeDesktopUserAgent(rawUa) {
+  return String(rawUa || '')
+    .replace(/\s+Electron\/[0-9.]+/g, '')
+    .replace(/\s+Pilot\/[0-9.]+/g, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
 }
 
 /** 占位矩形换成物理像素对齐的视口。太小或标成不可见时把原生页面藏起来。 */

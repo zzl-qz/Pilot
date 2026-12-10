@@ -49,7 +49,12 @@ export function startBrowserControl(token, actions, options = {}) {
     ['POST /tabs/select', actions.select],
     ['POST /tabs/close', actions.close],
     ['POST /emulate', actions.emulate],
-    ['POST /control', actions.control]
+    ['POST /control', actions.control],
+    ...(actions.clipboardRead ? [['GET /clipboard/read', actions.clipboardRead]] : []),
+    ...(actions.clipboardWrite ? [['POST /clipboard/write', actions.clipboardWrite]] : []),
+    ...(actions.clipboardRestore ? [['POST /clipboard/restore', actions.clipboardRestore]] : []),
+    ...(actions.profiles ? [['GET /profiles', actions.profiles]] : []),
+    ...(actions.selectProfile ? [['POST /profiles/select', actions.selectProfile]] : [])
   ]);
   const server = createServer(async (request, response) => {
     let url;
