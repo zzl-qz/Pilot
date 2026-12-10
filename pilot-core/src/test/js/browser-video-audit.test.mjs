@@ -58,7 +58,7 @@ test('诊断计数只统计当前标签页，且跨站导航后清零', () => {
 });
 
 test('sidecar 在 domcontentloaded 时尽早结束加载态，且顶层整页文档导航（含同源）都会重置诊断窗口', () => {
-  const src = readFileSync(new URL('../../main/resources/browser/browser-sidecar.mjs', import.meta.url), 'utf8');
+  const src = readFileSync(new URL('../../main/resources/browser/session-page.mjs', import.meta.url), 'utf8');
   assert.match(src, /page\.on\('domcontentloaded',\s*\(\)\s*=>\s*\{[\s\S]*?page\.__pilotLoading\s*=\s*false;/);
   assert.match(
     src,

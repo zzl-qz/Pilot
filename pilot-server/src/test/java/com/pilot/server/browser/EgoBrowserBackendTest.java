@@ -74,8 +74,8 @@ class EgoBrowserBackendTest {
         assertEquals("ego-browser 0.6.4.31 · chromium 158.0.8127.89 · node v26.13.0", probe.version());
         assertTrue(backend.availability().available());
 
-        BrowserBackend.Reply nav = backend.execute("sess-1", Map.of("op", "navigate", "url", "https://example.com"),
-            Duration.ofSeconds(15));
+        BrowserBackend.Reply nav =
+            backend.execute("sess-1", Map.of("op", "navigate", "url", "https://example.com"), Duration.ofSeconds(15));
         assertEquals("已打开", nav.text());
         assertEquals("ego", nav.metadata().get("engine"));
         assertEquals("https://example.com", nav.metadata().get("url"));
@@ -97,14 +97,14 @@ class EgoBrowserBackendTest {
         Files.writeString(fakeBin, "stub");
         fakeBin.toFile().setExecutable(true);
 
-        EgoBrowserBackend backend = new EgoBrowserBackend(mapper, (cmd, stdin, timeout) ->
-            new EgoBrowserBackend.CommandOutput(0, "",
-                "[ego-browser:notice] Ego Lite update is available\n" + EgoBrowserBackend.RESULT_MARKER
-                    + "{\"ok\":true,\"text\":\"stderr结果\",\"url\":\"http://127.0.0.1:8080/\",\"title\":\"Demo\",\"spaceId\":99,\"activePageLabel\":\"p1\"}\n"),
+        EgoBrowserBackend backend = new EgoBrowserBackend(mapper, (cmd, stdin,
+            timeout) -> new EgoBrowserBackend.CommandOutput(0, "", "[ego-browser:notice] Ego Lite update is available\n"
+                + EgoBrowserBackend.RESULT_MARKER
+                + "{\"ok\":true,\"text\":\"stderr结果\",\"url\":\"http://127.0.0.1:8080/\",\"title\":\"Demo\",\"spaceId\":99,\"activePageLabel\":\"p1\"}\n"),
             fakeBin);
 
-        BrowserBackend.Reply reply = backend.execute("sess-err", Map.of("op", "navigate", "url", "http://127.0.0.1:8080/"),
-            Duration.ofSeconds(10));
+        BrowserBackend.Reply reply = backend.execute("sess-err",
+            Map.of("op", "navigate", "url", "http://127.0.0.1:8080/"), Duration.ofSeconds(10));
         assertEquals("stderr结果", reply.text());
         assertEquals(99L, reply.metadata().get("spaceId"));
         assertEquals("http://127.0.0.1:8080/", backend.currentUrl("sess-err"));
@@ -120,15 +120,12 @@ class EgoBrowserBackendTest {
             throw new AssertionError("被安全守卫拦下的命令绝不应启动 ego-browser 子进程");
         }, fakeBin);
 
-        assertThrows(BrowserBackend.BrowserException.class,
-            () -> backend.execute("s1", Map.of("op", "cdp", "method", "Network.clearBrowserCookies"),
-                Duration.ofSeconds(5)));
-        assertThrows(BrowserBackend.BrowserException.class,
-            () -> backend.execute("s1", Map.of("op", "cdp", "method", "Network.clearBrowserCache"),
-                Duration.ofSeconds(5)));
-        assertThrows(BrowserBackend.BrowserException.class,
-            () -> backend.execute("s1", Map.of("op", "cdp", "method", "Storage.clearCookies", "params", Map.of()),
-                Duration.ofSeconds(5)));
+        assertThrows(BrowserBackend.BrowserException.class, () -> backend.execute("s1",
+            Map.of("op", "cdp", "method", "Network.clearBrowserCookies"), Duration.ofSeconds(5)));
+        assertThrows(BrowserBackend.BrowserException.class, () -> backend.execute("s1",
+            Map.of("op", "cdp", "method", "Network.clearBrowserCache"), Duration.ofSeconds(5)));
+        assertThrows(BrowserBackend.BrowserException.class, () -> backend.execute("s1",
+            Map.of("op", "cdp", "method", "Storage.clearCookies", "params", Map.of()), Duration.ofSeconds(5)));
         assertThrows(BrowserBackend.BrowserException.class,
             () -> backend.execute("s1", Map.of("op", "cdp", "method", "Browser.close"), Duration.ofSeconds(5)));
         assertThrows(BrowserBackend.BrowserException.class,
@@ -153,5 +150,6 @@ class EgoBrowserBackendTest {
         assertTrue(probe.ok(), probe.error());
         assertNotNull(probe.version());
         assertFalse(probe.version().isBlank());
+        assertFalse("unknown".equals(probe.version()), "实机 ego-browser --version 不应回退为 unknown");
     }
 }

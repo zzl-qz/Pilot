@@ -11,6 +11,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BooleanSupplier;
 
 import org.junit.jupiter.api.Assumptions;
@@ -124,6 +127,81 @@ class PlaywrightBackendTest {
             assertTrue(
                 lines.stream().anyMatch(line -> line.startsWith("ENV_NODE_PATH=") && line.contains("extra_modules")));
             assertFalse(lines.isEmpty());
+        } finally {
+            backend.close();
+        }
+    }
+
+    @Test
+    void coalescesBurstMirrorFramesLatestWinsWithoutDroppingControlEvents() throws Exception {
+        Path node = findNode();
+        Assumptions.assumeTrue(node != null, "当前环境缺少 Node.js，跳过镜像背压单测");
+
+        Path home = Files.createDirectories(temp.resolve("mirror-home"));
+        Path script = temp.resolve("burst-mirror-sidecar.mjs");
+        Files.writeString(script,
+            """
+                import readline from 'node:readline';
+                process.stdout.write(JSON.stringify({ id: 0, ok: true }) + '\\n');
+                const rl = readline.createInterface({ input: process.stdin });
+                rl.on('line', (line) => {
+                  if (!line.trim()) return;
+                  const req = JSON.parse(line);
+                  if (req.op === 'probe') {
+                    process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: 'ready', capabilities: ['mirror'] }) + '\\n');
+                    return;
+                  }
+                  if (req.op === 'burst') {
+                    for (let i = 1; i <= 40; i++) {
+                      process.stdout.write(JSON.stringify({ event: 'mirror-frame', session: req.session, frame: 'frame-' + i, w: 800, h: 600 }) + '\\n');
+                    }
+                    process.stdout.write(JSON.stringify({ event: 'nav', session: req.session, url: 'http://localhost/done' }) + '\\n');
+                    process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: 'sent' }) + '\\n');
+                    return;
+                  }
+                  process.stdout.write(JSON.stringify({ id: req.id, ok: true, text: 'ok' }) + '\\n');
+                });
+                """,
+            StandardCharsets.UTF_8);
+
+        PlaywrightBackend backend = new PlaywrightBackend(node, script, home, MAPPER, 0L, Map.of());
+        try {
+            assertTrue(backend.probe().available());
+            List<String> frames = new CopyOnWriteArrayList<>();
+            List<String> navs = new CopyOnWriteArrayList<>();
+            CountDownLatch firstFrameStarted = new CountDownLatch(1);
+            CountDownLatch releaseFirstFrame = new CountDownLatch(1);
+            CountDownLatch navReceived = new CountDownLatch(1);
+
+            backend.setEventListener((sessionId, event, payload) -> {
+                if ("mirror-frame".equals(event)) {
+                    frames.add(payload.path("frame").asString(""));
+                    if (frames.size() == 1) {
+                        firstFrameStarted.countDown();
+                        try {
+                            releaseFirstFrame.await(3, TimeUnit.SECONDS);
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                        }
+                    }
+                } else if ("nav".equals(event)) {
+                    navs.add(payload.path("url").asString(""));
+                    navReceived.countDown();
+                }
+            });
+
+            BrowserBackend.Reply reply = backend.execute("s-burst", Map.of("op", "burst"), Duration.ofSeconds(5));
+            assertEquals("sent", reply.text());
+            assertTrue(firstFrameStarted.await(3, TimeUnit.SECONDS), "应收到首帧");
+            // 留出时间让 40 帧全部被 reader 线程读完并在最新帧槽位合并
+            Thread.sleep(150);
+            releaseFirstFrame.countDown();
+            assertTrue(navReceived.await(3, TimeUnit.SECONDS), "非镜像事件 nav 不能被丢弃");
+            waitFor(() -> frames.contains("frame-40"));
+
+            assertEquals(List.of("http://localhost/done"), navs);
+            assertEquals("frame-40", frames.get(frames.size() - 1), "必须保留最新一帧");
+            assertTrue(frames.size() < 20, "突发 40 帧在慢消费者下应被合并，实际投递数=" + frames.size());
         } finally {
             backend.close();
         }

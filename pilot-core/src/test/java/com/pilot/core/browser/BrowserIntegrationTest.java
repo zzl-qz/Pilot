@@ -104,8 +104,10 @@ class BrowserIntegrationTest {
         Path node = findNode();
         Assumptions.assumeTrue(node != null, "没有找到 Node.js");
         Path script = home.resolve("browser-sidecar.mjs");
-        for (String name : List.of("browser-sidecar.mjs", "browser-policy.mjs", "trimodal-anchor.mjs",
-            "settle-engine.mjs", "input-clipboard.mjs", "cdp-stealth-engine.mjs", "script-runner.mjs")) {
+        List<String> files = new ArrayList<>();
+        files.add("browser-sidecar.mjs");
+        files.addAll(PlaywrightBackend.SIDECAR_SUPPORT_FILES);
+        for (String name : files) {
             try (InputStream in = getClass().getResourceAsStream("/browser/" + name)) {
                 Files.copy(in, home.resolve(name), StandardCopyOption.REPLACE_EXISTING);
             }
@@ -113,8 +115,8 @@ class BrowserIntegrationTest {
         // 测试只操作独立浏览器，不能捡到真实桌面壳遗留的 CDP 连接信息。
         backend = new PlaywrightBackend(node, script, artifacts, new ObjectMapper(), 120_000,
             Map.of("PILOT_DESKTOP_ENDPOINT", artifacts.resolve("no-desktop.json").toString(),
-                "PILOT_BROWSER_PREFER_BUNDLED", "false", "PILOT_BROWSER_HEADLESS", "true",
-                "PILOT_BROWSER_SAVE_ROOTS", workspace.toAbsolutePath().normalize().toString()));
+                "PILOT_BROWSER_PREFER_BUNDLED", "false", "PILOT_BROWSER_HEADLESS", "true", "PILOT_BROWSER_SAVE_ROOTS",
+                workspace.toAbsolutePath().normalize().toString()));
         Assumptions.assumeTrue(backend.probe().available(), "本机没有可用的 Chrome：" + backend.availability().reason());
 
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -211,8 +213,7 @@ class BrowserIntegrationTest {
 
         String console = run("console");
         assertTrue(console.contains("[error] boot-warning"), console);
-        assertTrue(run("network", "failedOnly", true).contains("没有匹配的网络请求"),
-            "刷新整页后应清空上一页遗留的失败请求诊断窗口");
+        assertTrue(run("network", "failedOnly", true).contains("没有匹配的网络请求"), "刷新整页后应清空上一页遗留的失败请求诊断窗口");
 
         assertEquals("Pilot Demo", run("evaluate", "expression", "document.title"));
     }
@@ -1035,8 +1036,8 @@ class BrowserIntegrationTest {
         String stealthStatus = run("cdp", "method", "pilotStealth.status");
         assertTrue(stealthStatus.contains("\"stealth\": true"), stealthStatus);
         assertTrue(stealthStatus.contains("\"runtimeEnabled\": false"), stealthStatus);
-        String isoEval = run("cdp", "method", "pilotStealth.evaluateIsolated", "params",
-            Map.of("expression", "(() => { window.__pilotIsoOnly = 1; return document.title + '|' + document.getElementById('out').textContent; })()"));
+        String isoEval = run("cdp", "method", "pilotStealth.evaluateIsolated", "params", Map.of("expression",
+            "(() => { window.__pilotIsoOnly = 1; return document.title + '|' + document.getElementById('out').textContent; })()"));
         assertTrue(isoEval.contains("Engine V2 Lab|added:单轮编排验证"), isoEval);
         assertTrue(isoEval.contains("\"runtimeEnabled\": false"), isoEval);
         assertEquals("undefined", run("evaluate", "expression", "typeof window.__pilotIsoOnly"),

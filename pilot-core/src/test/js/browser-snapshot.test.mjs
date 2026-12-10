@@ -196,9 +196,9 @@ test('快照深入可访问同源 iframe 并标记 frame 链路，跨域 iframe 
 });
 
 test('browser-sidecar 页内受控悬浮胶囊按钮文案统一为「停止控制」', () => {
-  const sidecarSource = readFileSync(new URL('../../main/resources/browser/browser-sidecar.mjs', import.meta.url), 'utf8');
-  assert.match(sidecarSource, /stopBtn\.textContent\s*=\s*'停止控制'/);
-  assert.doesNotMatch(sidecarSource, /停止控制\s*\(Stop\)/);
+  const overlaySource = readFileSync(new URL('../../main/resources/browser/control-overlay.mjs', import.meta.url), 'utf8');
+  assert.match(overlaySource, /stopBtn\.textContent\s*=\s*'停止控制'/);
+  assert.doesNotMatch(overlaySource, /停止控制\s*\(Stop\)/);
 });
 
 test('快照识别 React/Vue cursor:pointer 卡片与图标 title，并跳过 SoM 覆盖层与按钮内冗余子节点', () => {
@@ -1012,7 +1012,12 @@ test('isTopLevelNavigationRequest 安全处理弹窗首次导航 request.frame()
 });
 
 test('browser-sidecar 覆盖外网切回本机、人工点击外链窗口隔离、外部 Chrome 断线清理、抢占式停止加载与真实视口坐标回退', () => {
-  const sidecarSource = readFileSync(new URL('../../main/resources/browser/browser-sidecar.mjs', import.meta.url), 'utf8');
+  const dir = new URL('../../main/resources/browser/', import.meta.url);
+  const sidecarSource = ['browser-sidecar.mjs', 'mirror-screencast.mjs', 'browser-launcher.mjs',
+    'session-page.mjs', 'actions-lifecycle.mjs', 'actions-observe.mjs', 'actions-interact.mjs', 'actions-advanced.mjs']
+    .map((file) => {
+      try { return readFileSync(new URL(file, dir), 'utf8'); } catch { return ''; }
+    }).join('\n');
   assert.match(sidecarSource, /browser\.on\('disconnected',[\s\S]*event:\s*'browser-closed',\s*reason:\s*'external-disconnected'/);
   assert.match(sidecarSource, /switchingBackToLocal/);
   assert.match(sidecarSource, /if\s*\(switchingToExternal\s*&&\s*!await\s+publicHttps/);

@@ -304,6 +304,21 @@ try {
   const resolved = await resolveEgoPage(task, __PILOT_REQ__.pageLabel);
   const out = await dispatchEgoOp(task, resolved.page, __PILOT_REQ__.command || {}, __PILOT_REQ__);
   const activeLabel = out.activePageLabel || resolved.label;
+  let finalText = String(out.text ?? '');
+  let finalShot = out.screenshot || null;
+  if (__PILOT_REQ__.command?.observeAfter && __PILOT_REQ__.command?.op !== 'close') {
+    try {
+      const obsPage = task.page(activeLabel);
+      const afterSnap = await obsPage.snapshot();
+      if (afterSnap) finalText += `\n\n[操作后页面观测]\n${afterSnap}`;
+      if (!finalShot && __PILOT_REQ__.command?.observeAfterScreenshotPath) {
+        finalShot = await obsPage.screenshot({ path: String(__PILOT_REQ__.command.observeAfterScreenshotPath) });
+      }
+    } catch (obsError) {
+      // 页面已关闭或导航中断时跳过操作后观测
+      process.stderr.write(`[ego-bridge] observeAfter skipped: ${obsError?.message || obsError}\n`);
+    }
+  }
   let url = out.url ?? '';
   let title = out.title ?? '';
   if (!url && __PILOT_REQ__.command?.op !== 'close') {
@@ -314,8 +329,8 @@ try {
   }
   console.log('__PILOT_EGO_RESULT__:' + JSON.stringify({
     ok: true,
-    text: String(out.text ?? ''),
-    screenshot: out.screenshot || null,
+    text: finalText,
+    screenshot: finalShot,
     url,
     title,
     spaceId: task.spaceId,

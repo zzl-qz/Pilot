@@ -1,0 +1,357 @@
+// 页面观测、快照、布局审计、截图、控制台/网络与录屏处理器（从 browser-sidecar 拆出）。
+import { mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { sanitizeDiagnosticText, sanitizeDiagnosticUrl, sensitivePageUrl } from './browser-policy.mjs';
+import { PAGE_TEXT_FN } from './control-overlay.mjs';
+import { auditPageLayout, collectRuntimeAudit, summarizeLayoutAudit } from './layout-audit.mjs';
+import { AGENT_OVERLAY_STYLE, DEFAULT_VIEWPORT, MAX_AUDIT_ISSUES_PER_CATEGORY, MAX_AUDIT_NODES, MAX_SCREENSHOT_BYTES, SENSITIVE_MASK_COLOR, scopedDiagnosticEntries, sensitiveMessage, sessionDiagnostics } from './sidecar-helpers.mjs';
+
+export function createObserveHandlers(ctx) {
+  const { PICK_FN, SENSITIVE_RULES } = ctx;
+  const captureRecordingFrame = (...a) => ctx.captureRecordingFrame(...a);
+  const clearSomMarks = (...a) => ctx.clearSomMarks(...a);
+  const describePage = (...a) => ctx.describePage(...a);
+  const detectHumanGate = (...a) => ctx.detectHumanGate(...a);
+  const drawSomMarks = (...a) => ctx.drawSomMarks(...a);
+  const locatorFor = (...a) => ctx.locatorFor(...a);
+  const pageOf = (...a) => ctx.pageOf(...a);
+  const pageTitle = (...a) => ctx.pageTitle(...a);
+  const screenshotMasks = (...a) => ctx.screenshotMasks(...a);
+  const sessionLogPath = (...a) => ctx.sessionLogPath(...a);
+  const snapshot = (...a) => ctx.snapshot(...a);
+  const snapshotData = (...a) => ctx.snapshotData(...a);
+
+  return {
+  async snapshot(args, current) {
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已隐藏页面内容');
+    const gate = await detectHumanGate(page);
+    return {
+      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria === true, args?.viewportOnly === true, args?.diff === true, { scope: args?.scope, root: args?.root })),
+      url: page.url(),
+      title: await pageTitle(page),
+      gate,
+      ...sessionDiagnostics(current)
+    };
+  },
+
+  async observe(args, current) {
+    if (!args.path) throw new Error('observe 需要 path。');
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已隐藏页面内容');
+    const gate = await detectHumanGate(page);
+    const sensitive = Boolean(blocked);
+    let snapText = blocked;
+    let marks = [];
+    if (!sensitive) {
+      const snap = await snapshotData(current, {
+        includeAria: args?.aria === true,
+        viewportOnly: args?.viewportOnly !== false,
+        diff: args?.diff === true,
+        scope: args?.scope,
+        root: args?.root
+      });
+      snapText = sanitizeDiagnosticText(snap.text);
+      marks = snap.raw?.marks || [];
+    }
+    mkdirSync(dirname(args.path), { recursive: true });
+    let shotPath = String(args.path);
+    const masks = sensitive ? [page.locator('body')] : await screenshotMasks(page);
+    const shotOpts = {
+      path: shotPath,
+      type: 'png',
+      fullPage: Boolean(args.fullPage),
+      mask: masks,
+      maskColor: SENSITIVE_MASK_COLOR,
+      style: AGENT_OVERLAY_STYLE
+    };
+    const drawMarks = !sensitive && args.annotate !== false && marks.length > 0;
+    try {
+      if (drawMarks) await drawSomMarks(page, marks);
+      await page.screenshot(shotOpts);
+      if (statSync(shotPath).size > MAX_SCREENSHOT_BYTES) {
+        shotPath = shotPath.replace(/\.png$/i, '') + '.jpg';
+        await page.screenshot({ ...shotOpts, path: shotPath, type: 'jpeg', quality: 72 });
+      }
+    } finally {
+      if (drawMarks) await clearSomMarks(page);
+    }
+    const somHint = drawMarks
+      ? `\n[视觉标注] 截图已用彩色编号标出视口内 ${marks.length} 个可交互元素（e1..e${marks.length}），编号与下方 [ref=eN] 一一对应。`
+      : '';
+    return {
+      text: `${snapText}${somHint}${gate ? `\n门控提示：${gate.reason}` : ''}`,
+      screenshot: shotPath,
+      url: page.url(),
+      title: await pageTitle(page),
+      sensitive,
+      gate,
+      ...sessionDiagnostics(current)
+    };
+  },
+
+  async inspect(args, current) {
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已隐藏布局和元素信息');
+    if (blocked) return { text: blocked, url: page.url() };
+    const overview = await page.evaluate(() => {
+      const candidates = [...document.querySelectorAll('main,aside,header,footer,nav,[role="main"],[data-pilot-ref],button,input,textarea,select')]
+        .filter((el) => !el.closest('[data-pilot-agent-overlay]'));
+      const visible = candidates.filter(el => {
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+      });
+      return {
+        viewport: { width: innerWidth, height: innerHeight, devicePixelRatio,
+          scrollWidth: document.documentElement.scrollWidth, scrollHeight: document.documentElement.scrollHeight },
+        elements: visible.slice(0, 30).map(el => {
+          const rect = el.getBoundingClientRect();
+          return { tag: el.tagName.toLowerCase(), id: el.id, ref: el.getAttribute('data-pilot-ref'),
+            label: (el.getAttribute('aria-label') || el.getAttribute('placeholder') || (el.matches('button,a') ? el.textContent : '') || '').trim().slice(0, 80),
+            rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height } };
+        }),
+        truncated: visible.length > 30
+      };
+    });
+    let element = null;
+    if (args.ref || args.selector) {
+      element = await locatorFor(current, args).evaluate(el => {
+        const rect = el.getBoundingClientRect(), style = getComputedStyle(el);
+        const properties = ['display', 'visibility', 'position', 'z-index', 'overflow-x', 'overflow-y',
+          'color', 'background-color', 'font-size', 'line-height', 'padding', 'margin', 'transform'];
+        return { tag: el.tagName.toLowerCase(), rect: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          style: Object.fromEntries(properties.map(key => [key, style.getPropertyValue(key)])) };
+      });
+    }
+    const cleanUrl = sanitizeDiagnosticUrl(page.url());
+    const cleanTitle = await pageTitle(page);
+    const payload = {
+      url: cleanUrl,
+      title: cleanTitle,
+      ...overview,
+      element
+    };
+    if (args.layout === true) {
+      const rawAudit = await page.evaluate(auditPageLayout, {
+        maxNodes: MAX_AUDIT_NODES,
+        maxPerCategory: MAX_AUDIT_ISSUES_PER_CATEGORY
+      });
+      const { summary, layoutAudit } = summarizeLayoutAudit(rawAudit, collectRuntimeAudit(current));
+      payload.summary = summary;
+      payload.layoutAudit = layoutAudit;
+      payload.hint = '需要具体元素的计算样式时继续 inspect(ref 或 selector)；建议结合 screenshot 视觉目检完成 Look-and-Fix 闭环，无需 evaluate。';
+    } else {
+      payload.hint = '需要具体元素的计算样式时继续 inspect(ref 或 selector)；位置和尺寸不需要 evaluate。';
+    }
+    return {
+      text: JSON.stringify(payload),
+      url: cleanUrl,
+      title: cleanTitle
+    };
+  },
+
+  async text(args, current) {
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已隐藏页面文本');
+    if (blocked) return { text: blocked, url: sanitizeDiagnosticUrl(page.url()) };
+    const text = await page.evaluate(PAGE_TEXT_FN).catch(() => '');
+    const clipped = text.length > 8000 ? text.slice(0, 8000) + '\n…（已截断）' : text;
+    return { text: sanitizeDiagnosticText(clipped || '页面没有可读文本'), url: sanitizeDiagnosticUrl(page.url()), title: await pageTitle(page) };
+  },
+
+  async links(args, current) {
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已隐藏链接');
+    if (blocked) return { text: blocked, url: sanitizeDiagnosticUrl(page.url()) };
+    const links = await page.evaluate(() => Array.from(document.querySelectorAll('a[href]')).slice(0, 80).map((node) => ({
+      text: (node.innerText || '').replace(/\s+/g, ' ').trim().slice(0, 80),
+      href: node.href
+    })));
+    const lines = links.map((link) => `${sanitizeDiagnosticText(link.text) || '(无文本)'}  ${sanitizeDiagnosticUrl(link.href)}`);
+    return { text: lines.length ? lines.join('\n') : '页面上没有链接', url: sanitizeDiagnosticUrl(page.url()), title: await pageTitle(page) };
+  },
+
+  async pick(args, current) {
+    const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
+    const blocked = sensitiveMessage(page, '已隐藏元素详情', '');
+    if (blocked) throw new Error(blocked);
+    const info = await page.evaluate(PICK_FN, { x: Math.round(Number(args.x) || 0), y: Math.round(Number(args.y) || 0) });
+    if (!info) throw new Error('这个位置没有取到元素');
+    const attrs = Object.entries(info.attrs || {}).map(([name, value]) => `${name}=${JSON.stringify(value)}`).join(' ');
+    const lines = [
+      `页面元素：${info.tag}${info.role ? `（role=${info.role}）` : ''}${info.text ? ` 文本 ${JSON.stringify(info.text)}` : ''}`,
+      `选择器：${info.selector}`
+    ];
+    if (info.rect) lines.push(`位置与尺寸：(${info.rect.x}, ${info.rect.y}) ${info.rect.w}×${info.rect.h}`);
+    if (attrs) lines.push(`属性：${attrs}`);
+    return { text: lines.join('\n') };
+  },
+
+  async screenshot(args, current) {
+    if (!args.path) throw new Error('screenshot 需要 path。');
+    const page = pageOf(current);
+    mkdirSync(dirname(args.path), { recursive: true });
+    let path = String(args.path);
+    const sensitive = sensitivePageUrl(page.url(), SENSITIVE_RULES);
+    const masks = sensitive
+      ? [page.locator('body'), ...(args.ref || args.selector ? [locatorFor(current, args)] : [])]
+      : await screenshotMasks(page);
+    const options = { path, type: 'png', fullPage: Boolean(args.fullPage), mask: masks,
+      maskColor: SENSITIVE_MASK_COLOR, style: AGENT_OVERLAY_STYLE };
+    const capture = (opts) => {
+      if (args.ref || args.selector || args.targetText || args.role) {
+        const { fullPage: _ignored, ...elementOpts } = opts;
+        return locatorFor(current, args).screenshot(elementOpts);
+      }
+      return page.screenshot(opts);
+    };
+    const drawMarks = Boolean(args.annotate) && !sensitive && !args.ref && !args.selector && !args.targetText && !args.role;
+    let markCount = 0;
+    try {
+      if (drawMarks) {
+        const snap = await snapshotData(current, { includeAria: false, viewportOnly: true });
+        const marks = snap.raw?.marks || [];
+        markCount = marks.length;
+        if (markCount > 0) await drawSomMarks(page, marks);
+      }
+      await capture(options);
+      if (statSync(path).size > MAX_SCREENSHOT_BYTES) {
+        path = path.replace(/\.png$/i, '') + '.jpg';
+        await capture({ ...options, path, type: 'jpeg', quality: 70 });
+      }
+    } finally {
+      if (drawMarks && markCount > 0) await clearSomMarks(page);
+    }
+    let shotNote = '';
+    if (sensitive) shotNote = '（敏感登录/支付页已整页遮挡）';
+    else if (markCount > 0) shotNote = `（已叠加 ${markCount} 个元素编号标注）`;
+    return {
+      text: `已截图${shotNote}\n${await describePage(current)}`,
+      screenshot: path,
+      url: page.url(),
+      title: await pageTitle(page),
+      sensitive,
+      ...sessionDiagnostics(current)
+    };
+  },
+
+  async console(args, current) {
+    const entries = scopedDiagnosticEntries(current, current.console);
+    if (args.clear) current.console.length = 0;
+    const filtered = args.level ? entries.filter((entry) => entry.type === args.level) : entries;
+    const file = sessionLogPath(current);
+    const diag = sessionDiagnostics(current);
+    if (filtered.length === 0) return { text: `控制台没有记录。\n完整日志: ${file}`, ...diag };
+    const shown = filtered.slice(-100);
+    return {
+      text: `控制台记录 ${filtered.length} 条（显示最近 ${shown.length} 条）。完整日志: ${file}\n`
+        + shown.map((entry) => `[${entry.type}] ${sanitizeDiagnosticText(entry.text)}${entry.at ? ' @ ' + sanitizeDiagnosticUrl(entry.at) : ''}`).join('\n'),
+      ...diag
+    };
+  },
+
+  async network(args, current) {
+    let entries = scopedDiagnosticEntries(current, current.network);
+    if (args.failedOnly) entries = entries.filter((entry) => entry.failure || (entry.status && entry.status >= 400));
+    if (args.filter) {
+      const needle = String(args.filter).toLowerCase();
+      entries = entries.filter((entry) => entry.url.toLowerCase().includes(needle));
+    }
+    if (args.clear) current.network.length = 0;
+    const includeBody = Boolean(args.includeBody);
+    const file = sessionLogPath(current);
+    const diag = sessionDiagnostics(current);
+    if (entries.length === 0) return { text: `没有匹配的网络请求。\n完整日志: ${file}`, ...diag };
+    const shown = entries.slice(-100);
+    return {
+      text: `网络请求 ${entries.length} 条（显示最近 ${shown.length} 条）。完整日志: ${file}\n`
+        + shown.map((entry) => {
+          const timing = entry.durationMs != null ? ` ${entry.durationMs}ms` : '';
+          let status = entry.status;
+          if (entry.failure) status = 'FAILED ' + sanitizeDiagnosticText(entry.failure);
+          else if (entry.status === null) status = '(等待响应)';
+          const line = `${entry.method} ${sanitizeDiagnosticUrl(entry.url)} → ${status}${timing} [${entry.type}]`;
+          return includeBody && entry.bodyPreview ? `${line}\n    body: ${entry.bodyPreview}` : line;
+        }).join('\n'),
+      ...diag
+    };
+  },
+
+  async record(args, current) {
+    const mode = String(args.mode || 'status').toLowerCase();
+    const page = current.page && !current.page.isClosed() ? current.page : null;
+    if (mode === 'start') {
+      const vp = page?.viewportSize() || DEFAULT_VIEWPORT;
+      current.recording = {
+        startedAt: Date.now(),
+        width: vp.width,
+        height: vp.height,
+        quality: Math.min(75, Math.max(30, Math.round(Number(args.quality) || 55))),
+        maxFrames: 180,
+        minIntervalMs: 250,
+        lastFrameAt: 0,
+        capturing: false,
+        frames: [],
+        actions: []
+      };
+      if (page) {
+        await captureRecordingFrame(current, 'record-start', true);
+      }
+      return {
+        text: '已开始录制浏览器操作过程。',
+        url: page ? page.url() : '',
+        title: page ? await pageTitle(page) : ''
+      };
+    }
+    if (mode === 'stop') {
+      const rec = current.recording;
+      if (!rec) {
+        return { text: '当前没有进行中的浏览器录屏。' };
+      }
+      for (let wait = 0; wait < 16 && rec.capturing; wait += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      }
+      if (page) {
+        await captureRecordingFrame(current, 'record-stop', true);
+      }
+      current.recording = null;
+      const endedAt = Date.now();
+      let frames = rec.frames.slice();
+      const buildPayload = (frameList) => JSON.stringify({
+        version: 1,
+        startedAt: rec.startedAt,
+        endedAt,
+        durationMs: Math.max(0, endedAt - rec.startedAt),
+        viewport: { width: rec.width, height: rec.height },
+        frames: frameList,
+        actions: rec.actions
+      });
+      let serialized = buildPayload(frames);
+      while (Buffer.byteLength(serialized, 'utf8') > 8 * 1024 * 1024 && frames.length > 2) {
+        frames = frames.filter((_, idx) => idx === 0 || idx === frames.length - 1 || idx % 2 === 0);
+        serialized = buildPayload(frames);
+      }
+      const outPath = args.path ? String(args.path) : join(process.cwd(), 'browser-recordings', `rec-${rec.startedAt}.replay.json`);
+      mkdirSync(dirname(outPath), { recursive: true });
+      writeFileSync(outPath, serialized, 'utf8');
+      return {
+        text: `已保存过程录像（${frames.length} 帧，${rec.actions.length} 条动作，耗时 ${Math.max(0, endedAt - rec.startedAt)}ms）\n录像文件: ${outPath}`,
+        recording: {
+          path: outPath,
+          frames: frames.length,
+          actions: rec.actions.length,
+          durationMs: Math.max(0, endedAt - rec.startedAt)
+        },
+        url: page ? page.url() : '',
+        title: page ? await pageTitle(page) : '',
+        ...sessionDiagnostics(current)
+      };
+    }
+    if (!current.recording) {
+      return { text: '当前未在录制过程录像。' };
+    }
+    const rec = current.recording;
+    return { text: `正在录制中（已采集 ${rec.frames.length} 帧，${rec.actions.length} 条动作）` };
+  }
+  };
+}

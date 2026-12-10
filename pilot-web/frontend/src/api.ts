@@ -74,6 +74,7 @@ declare module './types/api.js' {
   interface BrowserStatus {
     externalCdp?: boolean;
     cdpEndpoint?: string;
+    engineMode?: 'builtin' | 'cdp' | 'ego';
     consoleErrors?: number;
     failedRequests?: number;
   }

@@ -1,20 +1,8 @@
 package com.pilot.server.browser;
 
-import java.io.BufferedReader;
-import java.io.File;
 import java.io.IOException;
-import java.io.InputStream;
-import java.net.ConnectException;
-import java.net.ProxySelector;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardCopyOption;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -27,29 +15,22 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.BiConsumer;
-import java.util.stream.Stream;
 
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
-import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
 
 import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.browser.BrowserEventListener;
 import com.pilot.core.browser.PlaywrightBackend;
-import com.pilot.core.exec.ProcessSupport;
-import com.pilot.core.runtime.ExecutablePath;
-import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.runtime.BundledRuntime;
-import com.pilot.server.runtime.NpmInstall;
 import com.pilot.server.runtime.RuntimeMirrors;
 import com.pilot.server.runtime.SourceLayout;
 
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -81,32 +62,14 @@ import lombok.extern.slf4j.Slf4j;
 @Component
 @Slf4j
 public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
-    private static final Duration NPM_INSTALL_TIMEOUT = Duration.ofMinutes(5);
-    /** 下载 Chromium，体积大，官方源和镜像各试一次。 */
-    private static final Duration CHROMIUM_INSTALL_TIMEOUT = Duration.ofMinutes(15);
-    /** 探测本机外部 Chrome CDP 端点的连接与请求超时。 */
-    private static final Duration CDP_PROBE_TIMEOUT = Duration.ofSeconds(2);
-    /** 自动扫描本机常用调试端口时的短超时，避免多个空端口拖慢响应。 */
-    private static final Duration CDP_DISCOVER_TIMEOUT = Duration.ofMillis(400);
-    static final int DEFAULT_CDP_PORT = 9222;
-    private static final int MIN_CDP_PORT = 1024;
-    private static final int MAX_CDP_PORT = 65535;
-    private static final long CDP_LAUNCH_POLL_INTERVAL_MS = 250L;
-    private static final long CDP_LAUNCH_TIMEOUT_MS = 6_000L;
-    private static final List<String> DEFAULT_CDP_SCAN_ENDPOINTS = List.of("http://127.0.0.1:9222",
-        "http://127.0.0.1:9223", "http://127.0.0.1:9224", "http://127.0.0.1:9229", "http://127.0.0.1:9333");
-    /** 直连本机回环调试端口：显式绕过外部代理且不跟随重定向，防止代理干扰或 SSRF。 */
-    private static final HttpClient CDP_PROBE_CLIENT =
-        HttpClient.newBuilder().proxy(ProxySelector.of(null)).followRedirects(HttpClient.Redirect.NEVER)
-            .version(HttpClient.Version.HTTP_1_1).connectTimeout(CDP_PROBE_TIMEOUT).build();
+    static final int DEFAULT_CDP_PORT = BrowserCdpDiscovery.DEFAULT_CDP_PORT;
     /** 固定版本：sidecar 协议与快照脚本只针对这个版本验证过。 */
-    static final String PLAYWRIGHT_VERSION = "1.64.1";
-    private static final String SCRIPT_RESOURCE = "browser/browser-sidecar.mjs";
-    private static final String SCRIPT_NAME = "browser-sidecar.mjs";
+    static final String PLAYWRIGHT_VERSION = BrowserProvisioner.PLAYWRIGHT_VERSION;
 
     private final BrowserHome browserHome;
     private final ObjectMapper mapper;
     private final RuntimeMirrors mirrors;
+    private final BrowserCdpDiscovery cdpDiscovery;
     private final boolean enabled;
     private final boolean provision;
     private final boolean downloadChromium;
@@ -255,6 +218,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.browserHome = browserHome;
         this.mapper = mapper;
         this.mirrors = mirrors;
+        this.cdpDiscovery = new BrowserCdpDiscovery(mapper);
         this.enabled = enabled;
         this.provision = provision;
         this.downloadChromium = downloadChromium;
@@ -592,8 +556,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             return browserSettings.engineMode();
         }
         return engineMode == null || engineMode.isBlank()
-            ? (activeCdpEndpoint().isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP)
-            : engineMode;
+            ? (activeCdpEndpoint().isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP) : engineMode;
     }
 
     /** 是否已配置外部本机 Chrome CDP 接管模式。 */
@@ -704,286 +667,48 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
         pendingReason = switch (nextMode) {
             case BrowserSettings.MODE_CDP -> "正在连接外部 Chrome（" + effectiveEndpoint + "），请稍候…";
-            default -> !BrowserSettings.MODE_BUILTIN.equals(previousMode)
-                ? "正在切回内置 Stealth 浏览器，请稍候…" : "正在重新加载浏览器配置，请稍候…";
+            default ->
+                !BrowserSettings.MODE_BUILTIN.equals(previousMode) ? "正在切回内置 Stealth 浏览器，请稍候…" : "正在重新加载浏览器配置，请稍候…";
         };
         long generation = launchPrepareLocked(effectiveEndpoint, persistentProfile, nextAllowHosts, true);
-        log.info("浏览器运行时已触发热切换（generation={}，mode={}，persistentProfile={}）", generation, nextMode,
-            persistentProfile);
+        log.info("浏览器运行时已触发热切换（generation={}，mode={}，persistentProfile={}）", generation, nextMode, persistentProfile);
     }
 
     /** 探测本机 Chrome/Edge CDP 调试端口是否可达，返回浏览器版本与协议版本。 */
     public CdpProbeResult probeCdpEndpoint(String rawEndpoint) {
-        return probeCdpEndpoint(rawEndpoint, CDP_PROBE_TIMEOUT);
-    }
-
-    private CdpProbeResult probeCdpEndpoint(String rawEndpoint, Duration timeout) {
-        String normalized;
-        try {
-            normalized = BrowserSettings.normalizeCdpEndpoint(rawEndpoint);
-        } catch (IllegalArgumentException e) {
-            return new CdpProbeResult(false, "", "", "", e.getMessage());
-        }
-        if (normalized.isEmpty()) {
-            return new CdpProbeResult(false, "", "", "", "请先填写本机 Chrome CDP 端点地址（例如 http://127.0.0.1:9222）");
-        }
-        URI target = URI.create(normalized + "/json/version");
-        HttpRequest request =
-            HttpRequest.newBuilder(target).timeout(timeout).header("Accept", "application/json").GET().build();
-        try {
-            HttpResponse<String> response =
-                CDP_PROBE_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() != 200) {
-                return new CdpProbeResult(false, normalized, "", "", "端点返回 HTTP " + response.statusCode()
-                    + "，请确认填写的是 Chrome/Edge 远程调试端口（如 --remote-debugging-port=9222）");
-            }
-            JsonNode root = mapper.readTree(response.body());
-            if (root == null || !root.isObject()) {
-                return new CdpProbeResult(false, normalized, "", "", "端点响应不是有效的 CDP JSON，请确认该端口为 Chrome/Edge 调试服务");
-            }
-            String browser = root.path("Browser").asString("").strip();
-            String protocolVersion = root.path("Protocol-Version").asString("").strip();
-            if (browser.isEmpty() && protocolVersion.isEmpty()) {
-                return new CdpProbeResult(false, normalized, "", "",
-                    "端点响应缺少 Browser / Protocol-Version 字段，该端口可能不是 Chrome/Edge CDP 调试服务");
-            }
-            return new CdpProbeResult(true, normalized, browser, protocolVersion, "");
-        } catch (HttpTimeoutException e) {
-            return new CdpProbeResult(false, normalized, "", "",
-                "连接 " + normalized + " 超时，请确认本机 Chrome/Edge 已使用 --remote-debugging-port=9222 启动且端口畅通");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return new CdpProbeResult(false, normalized, "", "", "探测本机 CDP 端点被中断");
-        } catch (IOException e) {
-            if (hasCause(e, ConnectException.class)) {
-                return new CdpProbeResult(false, normalized, "", "",
-                    "无法连接到 " + normalized + "（连接被拒绝）。请先用 --remote-debugging-port=9222 启动本机 Chrome 或 Edge 后重试");
-            }
-            String detail =
-                e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage();
-            return new CdpProbeResult(false, normalized, "", "",
-                "探测 " + normalized + " 失败：" + detail + "。请确认已用 --remote-debugging-port=9222 启动 Chrome/Edge");
-        } catch (RuntimeException e) {
-            return new CdpProbeResult(false, normalized, "", "", "端点响应解析失败，请确认该端口为 Chrome/Edge CDP 调试服务");
-        }
+        return cdpDiscovery.probe(rawEndpoint);
     }
 
     /** 自动扫描本机常见调试端口与 Chrome/Edge 的 DevToolsActivePort，返回存活的 CDP 候选列表。 */
     public List<CdpDiscoveryCandidate> discoverCdpEndpoints() {
-        Map<String, String> candidates = new LinkedHashMap<>();
-        Path userHome = Path.of(System.getProperty("user.home", "."));
-        for (Path activePortFile : devToolsActivePortFiles(HostOs.name(), userHome, System.getenv(),
-            browserHome.directory())) {
-            int port = parseDevToolsActivePort(activePortFile);
-            if (port >= MIN_CDP_PORT && port <= MAX_CDP_PORT) {
-                candidates.putIfAbsent("http://127.0.0.1:" + port, "devtools-active-port");
-            }
-        }
-        for (String endpoint : DEFAULT_CDP_SCAN_ENDPOINTS) {
-            candidates.putIfAbsent(endpoint, "port-scan");
-        }
-        return discoverCdpEndpoints(candidates);
+        return cdpDiscovery.discover(browserHome.directory());
     }
 
     List<CdpDiscoveryCandidate> discoverCdpEndpoints(Map<String, String> candidates) {
-        if (candidates == null || candidates.isEmpty()) {
-            return List.of();
-        }
-        List<CdpDiscoveryCandidate> found = new ArrayList<>();
-        for (Map.Entry<String, String> entry : candidates.entrySet()) {
-            CdpProbeResult probe = probeCdpEndpoint(entry.getKey(), CDP_DISCOVER_TIMEOUT);
-            if (probe.ok()) {
-                int tabCount = countCdpPageTabs(probe.endpoint());
-                found.add(new CdpDiscoveryCandidate(probe.endpoint(), probe.browser(), probe.protocolVersion(),
-                    tabCount, entry.getValue()));
-            }
-        }
-        return List.copyOf(found);
-    }
-
-    private int countCdpPageTabs(String endpoint) {
-        URI target = URI.create(endpoint + "/json/list");
-        HttpRequest request = HttpRequest.newBuilder(target).timeout(CDP_DISCOVER_TIMEOUT)
-            .header("Accept", "application/json").GET().build();
-        try {
-            HttpResponse<String> response =
-                CDP_PROBE_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
-            if (response.statusCode() != 200) {
-                return 0;
-            }
-            JsonNode list = mapper.readTree(response.body());
-            if (list == null || !list.isArray()) {
-                return 0;
-            }
-            int count = 0;
-            for (JsonNode item : list) {
-                if ("page".equals(item.path("type").asString(""))) {
-                    count++;
-                }
-            }
-            return count;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return 0;
-        } catch (IOException | RuntimeException e) {
-            log.debug("统计 {} 标签页数量失败：{}", endpoint, e.getMessage());
-            return 0;
-        }
+        return cdpDiscovery.discover(candidates);
     }
 
     /** 按操作系统枚举 Chrome/Edge/Brave/Chromium 的 DevToolsActivePort 标准位置。 */
     static List<Path> devToolsActivePortFiles(String osName, Path userHome, Map<String, String> environment,
         Path browserHomeDir) {
-        Set<Path> files = new LinkedHashSet<>();
-        if (browserHomeDir != null) {
-            files.add(browserHomeDir.resolve("chrome-debug-profile").resolve("DevToolsActivePort"));
-        }
-        Path home = userHome == null ? Path.of(".") : userHome;
-        if (HostOs.isMac(osName)) {
-            Path appSupport = home.resolve("Library").resolve("Application Support");
-            files.add(appSupport.resolve("Google").resolve("Chrome").resolve("DevToolsActivePort"));
-            files.add(appSupport.resolve("Google").resolve("Chrome Canary").resolve("DevToolsActivePort"));
-            files.add(appSupport.resolve("Microsoft Edge").resolve("DevToolsActivePort"));
-            files.add(appSupport.resolve("BraveSoftware").resolve("Brave-Browser").resolve("DevToolsActivePort"));
-            files.add(appSupport.resolve("Chromium").resolve("DevToolsActivePort"));
-        } else if (HostOs.isWindows(osName)) {
-            String localAppData = envIgnoreCase(environment, "LOCALAPPDATA");
-            Path base = nonBlank(localAppData) ? Path.of(localAppData) : home.resolve("AppData").resolve("Local");
-            files.add(base.resolve("Google").resolve("Chrome").resolve("User Data").resolve("DevToolsActivePort"));
-            files.add(base.resolve("Microsoft").resolve("Edge").resolve("User Data").resolve("DevToolsActivePort"));
-            files.add(base.resolve("BraveSoftware").resolve("Brave-Browser").resolve("User Data")
-                .resolve("DevToolsActivePort"));
-            files.add(base.resolve("Chromium").resolve("User Data").resolve("DevToolsActivePort"));
-        } else {
-            String xdgConfig = envIgnoreCase(environment, "XDG_CONFIG_HOME");
-            Path configBase = nonBlank(xdgConfig) ? Path.of(xdgConfig) : home.resolve(".config");
-            files.add(configBase.resolve("google-chrome").resolve("DevToolsActivePort"));
-            files.add(configBase.resolve("microsoft-edge").resolve("DevToolsActivePort"));
-            files.add(configBase.resolve("BraveSoftware").resolve("Brave-Browser").resolve("DevToolsActivePort"));
-            files.add(configBase.resolve("chromium").resolve("DevToolsActivePort"));
-            files.add(home.resolve("snap").resolve("chromium").resolve("common").resolve("chromium")
-                .resolve("DevToolsActivePort"));
-        }
-        return List.copyOf(files);
+        return BrowserCdpDiscovery.devToolsActivePortFiles(osName, userHome, environment, browserHomeDir);
     }
 
     static int parseDevToolsActivePort(Path file) {
-        if (file == null || !Files.isRegularFile(file)) {
-            return -1;
-        }
-        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-            String firstLine = reader.readLine();
-            if (firstLine == null || firstLine.isBlank()) {
-                return -1;
-            }
-            int port = Integer.parseInt(firstLine.strip());
-            return port >= MIN_CDP_PORT && port <= MAX_CDP_PORT ? port : -1;
-        } catch (IOException | NumberFormatException e) {
-            log.debug("忽略无效的 DevToolsActivePort 文件（{}）：{}", file, e.getMessage());
-            return -1;
-        }
+        return BrowserCdpDiscovery.parseDevToolsActivePort(file);
     }
 
     /** 跨平台一键拉起本机带远程调试端口的 Chrome/Edge 进程，使用独立可持久化调试档案目录。 */
     public LaunchCdpResult launchLocalDebugChrome(int requestedPort) {
-        if (requestedPort < MIN_CDP_PORT || requestedPort > MAX_CDP_PORT) {
-            return new LaunchCdpResult(false, "", "", "", false,
-                "调试端口必须在 " + MIN_CDP_PORT + " 到 " + MAX_CDP_PORT + " 之间");
-        }
-        String endpoint = "http://127.0.0.1:" + requestedPort;
-        if (!isDesktopAvailable()) {
-            return new LaunchCdpResult(false, endpoint, "", "", false, "当前运行环境没有交互式桌面会话，无法直接拉起本机 Chrome 窗口。");
-        }
-        CdpProbeResult existing = probeCdpEndpoint(endpoint, CDP_DISCOVER_TIMEOUT);
-        if (existing.ok()) {
-            return new LaunchCdpResult(true, endpoint, existing.browser(), existing.protocolVersion(), true, "");
-        }
-        Path executable = resolveLocalBrowserExecutable();
-        if (executable == null) {
-            return new LaunchCdpResult(false, endpoint, "", "", false,
-                "未在本机找到 Chrome、Edge、Brave 或 Chromium 可执行文件。请先安装浏览器，或使用下方命令手动启动调试端口。");
-        }
-        Path profileDir = browserHome.directory().resolve("chrome-debug-profile").toAbsolutePath().normalize();
-        try {
-            Files.createDirectories(profileDir);
-            List<String> command = List.of(executable.toString(), "--remote-debugging-port=" + requestedPort,
-                "--user-data-dir=" + profileDir, "--no-first-run", "--no-default-browser-check");
-            startDetachedProcess(command);
-            log.info("已启动本机调试浏览器: executable={}, port={}, profileDir={}", executable, requestedPort, profileDir);
-        } catch (IOException e) {
-            String detail =
-                e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage();
-            return new LaunchCdpResult(false, endpoint, "", "", false, "启动本机调试浏览器失败：" + detail + "。请检查权限或使用下方命令手动启动。");
-        }
-
-        long pollIntervalMs = Math.max(10L, cdpLaunchPollIntervalMs());
-        long deadline = System.currentTimeMillis() + Math.max(pollIntervalMs, cdpLaunchTimeoutMs());
-        while (true) {
-            CdpProbeResult probe = probeCdpEndpoint(endpoint, CDP_DISCOVER_TIMEOUT);
-            if (probe.ok()) {
-                return new LaunchCdpResult(true, endpoint, probe.browser(), probe.protocolVersion(), false, "");
-            }
-            long remaining = deadline - System.currentTimeMillis();
-            if (remaining <= 0) {
-                break;
-            }
-            try {
-                Thread.sleep(Math.min(pollIntervalMs, remaining));
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return new LaunchCdpResult(false, endpoint, "", "", false, "等待本机 Chrome 调试端口启动被中断");
-            }
-        }
-        return new LaunchCdpResult(false, endpoint, "", "", false,
-            "已启动本机浏览器（" + executable.getFileName() + "），但未能连接到 " + endpoint + "。请确认端口未被占用或尝试使用下方命令手动启动。");
+        BrowserCdpDiscovery.LaunchHooks hooks =
+            new BrowserCdpDiscovery.LaunchHooks(this::isDesktopAvailable, this::resolveLocalBrowserExecutable,
+                this::startDetachedProcess, this::cdpLaunchPollIntervalMs, this::cdpLaunchTimeoutMs);
+        return cdpDiscovery.launchLocalDebugChrome(requestedPort, browserHome.directory(), hooks);
     }
 
     /** 枚举当前操作系统下 Chrome / Edge / Brave / Chromium 的标准可执行文件候选路径。 */
     static List<Path> localBrowserExecutableCandidates(String osName, Map<String, String> environment) {
-        Set<Path> candidates = new LinkedHashSet<>();
-        if (HostOs.isMac(osName)) {
-            candidates.add(Path.of("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
-            candidates.add(Path.of("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
-            candidates.add(Path.of("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"));
-            candidates.add(Path.of("/Applications/Chromium.app/Contents/MacOS/Chromium"));
-        } else if (HostOs.isWindows(osName)) {
-            List<String> roots = new ArrayList<>();
-            for (String key : List.of("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")) {
-                String value = envIgnoreCase(environment, key);
-                if (nonBlank(value)) {
-                    roots.add(value.strip());
-                }
-            }
-            String[][] relativePaths =
-                {{"Google", "Chrome", "Application", "chrome.exe"}, {"Microsoft", "Edge", "Application", "msedge.exe"},
-                    {"BraveSoftware", "Brave-Browser", "Application", "brave.exe"}};
-            for (String[] rel : relativePaths) {
-                for (String root : roots) {
-                    candidates.add(Path.of(root, rel));
-                }
-            }
-        } else {
-            Set<Path> dirs = new LinkedHashSet<>();
-            String pathEnv = envIgnoreCase(environment, "PATH");
-            if (nonBlank(pathEnv)) {
-                for (String part : pathEnv.split(":")) {
-                    if (nonBlank(part)) {
-                        dirs.add(Path.of(part.strip()));
-                    }
-                }
-            }
-            dirs.add(Path.of("/usr/bin"));
-            dirs.add(Path.of("/usr/local/bin"));
-            dirs.add(Path.of("/snap/bin"));
-            List<String> names =
-                List.of("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge");
-            for (String name : names) {
-                for (Path dir : dirs) {
-                    candidates.add(dir.resolve(name));
-                }
-            }
-        }
-        return List.copyOf(candidates);
+        return BrowserCdpDiscovery.localBrowserExecutableCandidates(osName, environment);
     }
 
     boolean isDesktopAvailable() {
@@ -991,33 +716,19 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     }
 
     Path resolveLocalBrowserExecutable() {
-        for (Path candidate : localBrowserExecutableCandidates(HostOs.name(), System.getenv())) {
-            if (Files.isRegularFile(candidate) && (HostOs.isWindows() || Files.isExecutable(candidate))) {
-                return candidate;
-            }
-        }
-        return null;
+        return BrowserCdpDiscovery.resolveLocalBrowserExecutable();
     }
 
     void startDetachedProcess(List<String> command) throws IOException {
-        ProcessBuilder builder = new ProcessBuilder(command);
-        builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
-        builder.redirectError(ProcessBuilder.Redirect.DISCARD);
-        Process process = builder.start();
-        // 关闭标准输入管道，彻底解耦父子进程 stdio，避免父进程等待或子进程挂起。
-        try {
-            process.getOutputStream().close();
-        } catch (IOException e) {
-            log.debug("关闭本机调试浏览器标准输入失败：{}", e.getMessage());
-        }
+        BrowserCdpDiscovery.startDetachedProcess(command);
     }
 
     long cdpLaunchTimeoutMs() {
-        return CDP_LAUNCH_TIMEOUT_MS;
+        return BrowserCdpDiscovery.CDP_LAUNCH_TIMEOUT_MS;
     }
 
     long cdpLaunchPollIntervalMs() {
-        return CDP_LAUNCH_POLL_INTERVAL_MS;
+        return BrowserCdpDiscovery.CDP_LAUNCH_POLL_INTERVAL_MS;
     }
 
     /** sidecar 是否声明了镜像事件能力（握手协商结果；未就绪时为 false）。 */
@@ -1083,13 +794,13 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         if (!hasPlaywright) {
             return false;
         }
-        if (!browsersDir.isEmpty() && hasChromium(Path.of(browsersDir))) {
+        if (!browsersDir.isEmpty() && BrowserProvisioner.hasChromium(Path.of(browsersDir))) {
             return true;
         }
-        if (hasChromium(home.resolve("browsers"))) {
+        if (BrowserProvisioner.hasChromium(home.resolve("browsers"))) {
             return true;
         }
-        return sharedRuntime != null && hasChromium(sharedRuntime.resolve("browsers"));
+        return sharedRuntime != null && BrowserProvisioner.hasChromium(sharedRuntime.resolve("browsers"));
     }
 
     @Override
@@ -1145,9 +856,9 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             try {
                 Path home = browserHome.directory();
                 Files.createDirectories(home);
-                Path script = home.resolve(SCRIPT_NAME);
-                writeIfChanged(script);
-                writePackageJson(home);
+                Path script = home.resolve(BrowserProvisioner.SCRIPT_NAME);
+                BrowserProvisioner.writeSidecarScripts(script);
+                BrowserProvisioner.writePackageJson(home);
                 Path node = resolveNodeExecutable();
                 if (node == null && bundledRuntime != null && provision) {
                     updatePendingReason(targetGeneration, "正在按需准备内置 Node.js 运行时，请稍候…");
@@ -1167,8 +878,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
                     Path sharedRuntime = sharedRepositoryRuntime(home, SourceLayout.workingDirectory());
                     if (sharedRuntime != null) {
                         sharedNodeModules = sharedRuntime.resolve("node_modules");
-                        if (browsersDir.isEmpty() && !hasChromium(home.resolve("browsers"))
-                            && hasChromium(sharedRuntime.resolve("browsers"))) {
+                        if (browsersDir.isEmpty() && !BrowserProvisioner.hasChromium(home.resolve("browsers"))
+                            && BrowserProvisioner.hasChromium(sharedRuntime.resolve("browsers"))) {
                             sharedBrowsers = sharedRuntime.resolve("browsers");
                         }
                         log.info("隔离目录 {} 未安装 playwright-core，只读复用主仓库共享运行时 {}（日志与会话端点仍保持隔离）", home, sharedRuntime);
@@ -1228,7 +939,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     }
 
     Path resolveNodeExecutable() {
-        return findNode();
+        return BrowserProvisioner.findNode();
     }
 
     private synchronized boolean isCurrentGeneration(long targetGeneration) {
@@ -1299,76 +1010,13 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
     }
 
-    private static boolean hasCause(Throwable error, Class<? extends Throwable> type) {
-        Throwable current = error;
-        while (current != null) {
-            if (type.isInstance(current)) {
-                return true;
-            }
-            current = current.getCause();
-        }
-        return false;
-    }
-
     boolean install(Path home, Path node) {
-        Path npm = sibling(node, "npm");
-        if (npm == null) {
-            log.warn("没有找到 npm，无法安装 playwright-core");
-            return false;
-        }
-        log.info("第一次使用浏览器验证，正在安装 playwright-core@{}", PLAYWRIGHT_VERSION);
-        List<String> command = NpmInstall.command(npm, List.of("--omit=dev"));
-        for (Map<String, String> environment : mirrors.npmAttempts(Map.of())) {
-            if (run(home, node, NPM_INSTALL_TIMEOUT, command, environment) == 0
-                && Files.isDirectory(home.resolve("node_modules").resolve("playwright-core"))) {
-                return true;
-            }
-            if (environment.isEmpty()) {
-                log.info("首次安装未成功，使用备用 npm 源重试");
-            }
-        }
-        return false;
+        return BrowserProvisioner.installPlaywright(home, node, mirrors, this::run);
     }
 
     boolean installChromium(Path home, Path node) {
-        Path cli = home.resolve("node_modules").resolve("playwright-core").resolve("cli.js");
-        if (!Files.isRegularFile(cli)) {
-            return false;
-        }
-        Path browsers = browsersPath(home);
-        log.info("本机没有可用的浏览器，正在下载内置 Chromium（完整版约 400MB，仅此一次，落盘 {}）", browsers);
-        // 只装完整版：sidecar 一律显式传 executablePath（无头降级也是完整版跑无头模式），
-        // playwright 1.49+ 附带的 headless-shell 用不上，--no-shell 省掉这份下载。
-        // 首次下载失败后使用配置的备用镜像。
-        List<String> command = List.of(node.toString(), cli.toString(), "install", "chromium", "--no-shell");
-        Map<String, String> base = chromiumDownloadEnvironment(browsers);
-        if (run(home, node, CHROMIUM_INSTALL_TIMEOUT, command, base) == 0 && hasChromium(browsers)) {
-            return true;
-        }
-        log.info("首次下载未成功，使用备用 Chromium 镜像重试");
-        Map<String, String> mirror = new LinkedHashMap<>(base);
-        mirror.putAll(mirrors.chromiumEnvironment());
-        return run(home, node, CHROMIUM_INSTALL_TIMEOUT, command, mirror) == 0 && hasChromium(browsers);
-    }
-
-    /** Chromium 下载/安装命令的环境变量：落盘目录收进 .pilot，不污染全局缓存。 */
-    private Map<String, String> chromiumDownloadEnvironment(Path browsers) {
-        Map<String, String> env = new LinkedHashMap<>();
-        env.put("PLAYWRIGHT_BROWSERS_PATH", browsers.toString());
-        return env;
-    }
-
-    /** @return PLAYWRIGHT_BROWSERS_PATH 下是否已有 chromium-* 目录（安装成功的粗校验） */
-    private static boolean hasChromium(Path browsers) {
-        if (!Files.isDirectory(browsers)) {
-            return false;
-        }
-        try (java.util.stream.Stream<Path> entries = Files.list(browsers)) {
-            return entries
-                .anyMatch(path -> Files.isDirectory(path) && path.getFileName().toString().startsWith("chromium-"));
-        } catch (IOException e) {
-            return false;
-        }
+        return BrowserProvisioner.installChromium(home, node, BrowserProvisioner.browsersPath(home, browsersDir),
+            mirrors, this::run);
     }
 
     /** 有头/无头的实际生效值：配置值叠加无桌面降级。 */
@@ -1385,49 +1033,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return desktopAvailable(HostOs.name(), System.getenv());
     }
 
-    /**
-     * 有没有可用的桌面会话——有头窗口能不能真开出来只取决于操作系统层面。
-     *
-     * <p><b>不能用 {@code GraphicsEnvironment.isHeadless()}：</b>Spring Boot 启动时会把
-     * {@code java.awt.headless} 统一设成 {@code true}（Web 应用的标准做法，防止 AWT 意外初始化），
-     * 该标志只约束 JVM 内的 AWT，与子进程 Chromium 能否开窗口无关——用它判断会在
-     * 所有 Spring Boot 部署里误降级，本地有桌面的 Windows 也一样中招（实测踩过）。
-     *
-     * <p>真实信号：Windows 服务会话（Session 0，{@code SESSIONNAME=Services}）没有交互桌面，
-     * 控制台与 RDP 会话都有，变量缺失时按有桌面处理（本地 Web 应用是主流形态）；
-     * Linux 看非空 {@code DISPLAY} / {@code WAYLAND_DISPLAY}（CI、纯 SSH 环境正确降级）；
-     * macOS 在纯 SSH 会话（{@code SSH_CONNECTION} 或 {@code SSH_TTY} 非空）时视为无本地桌面。
-     */
     static boolean desktopAvailable(String osName, Map<String, String> environment) {
-        Map<String, String> env = environment == null ? Map.of() : environment;
-        if (HostOs.isWindows(osName)) {
-            String session = env.get("SESSIONNAME");
-            return !"Services".equalsIgnoreCase(session) && !"Service".equalsIgnoreCase(session);
-        }
-        if (HostOs.isMac(osName)) {
-            return !nonBlank(env.get("SSH_CONNECTION")) && !nonBlank(env.get("SSH_TTY"));
-        }
-        return nonBlank(env.get("DISPLAY")) || nonBlank(env.get("WAYLAND_DISPLAY"));
-    }
-
-    private static boolean nonBlank(String value) {
-        return value != null && !value.isBlank();
-    }
-
-    private static String envIgnoreCase(Map<String, String> env, String key) {
-        if (env == null || env.isEmpty()) {
-            return null;
-        }
-        String direct = env.get(key);
-        if (direct != null) {
-            return direct;
-        }
-        for (Map.Entry<String, String> entry : env.entrySet()) {
-            if (key.equalsIgnoreCase(entry.getKey())) {
-                return entry.getValue();
-            }
-        }
-        return null;
+        return BrowserProvisioner.desktopAvailable(osName, environment);
     }
 
     /** 空闲回收策略：显式秒数优先；自动模式下无头 10 分钟，有头不回收（用户可能正看着窗口）。 */
@@ -1458,7 +1065,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers,
         String targetCdpEndpoint, boolean targetPersistentProfile, String targetCdpAllowHosts) {
         Map<String, String> env = new LinkedHashMap<>();
-        Path effectiveBrowsers = sharedBrowsers != null ? sharedBrowsers : browsersPath(home);
+        Path effectiveBrowsers =
+            sharedBrowsers != null ? sharedBrowsers : BrowserProvisioner.browsersPath(home, browsersDir);
         env.put("PLAYWRIGHT_BROWSERS_PATH", effectiveBrowsers.toString());
         env.put("PILOT_BROWSER_HEADLESS", headless ? "true" : "false");
         if (sharedNodeModules != null) {
@@ -1515,113 +1123,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     /** 仅当未显式指定 pilot.browser.home 且隔离数据目录缺依赖时，才只读探测主仓库 .pilot/browser。 */
     Path sharedRepositoryRuntime(Path home, Path workingDirectory) {
-        if (browserHome.explicitlyConfigured() || workingDirectory == null) {
-            return null;
-        }
-        Path root = SourceLayout.serverRoot(workingDirectory);
-        if (root == null) {
-            return null;
-        }
-        Path candidate = SourceLayout.localData(root).resolve("browser").toAbsolutePath().normalize();
-        Path normalizedHome = home.toAbsolutePath().normalize();
-        if (candidate.equals(normalizedHome)) {
-            return null;
-        }
-        return Files.isDirectory(candidate.resolve("node_modules").resolve("playwright-core")) ? candidate : null;
-    }
-
-    /** 内置 Chromium 落盘目录：默认在运行时目录下的 browsers/，可用配置改到别处。 */
-    private Path browsersPath(Path home) {
-        if (browsersDir.isEmpty()) {
-            return home.resolve("browsers");
-        }
-        Path configured = Path.of(browsersDir);
-        return configured.isAbsolute() ? configured.normalize()
-            : SourceLayout.workingDirectory().resolve(configured).normalize();
+        return BrowserProvisioner.sharedRepositoryRuntime(browserHome, home, workingDirectory);
     }
 
     int run(Path home, Path node, Duration timeout, List<String> command, Map<String, String> environment) {
-        ProcessBuilder builder = new ProcessBuilder(command);
-        builder.directory(home.toFile());
-        String path = builder.environment().getOrDefault("PATH", "");
-        builder.environment().put("PATH", node.getParent() + File.pathSeparator + path);
-        RuntimeMirrors.applyEnvironment(builder.environment(), environment);
-        return ProcessSupport.runLogged(builder, home.resolve("install.log"), timeout, log);
-    }
-
-    private static final List<String> SIDECAR_SUPPORT_FILES = List.of("browser-policy.mjs", "trimodal-anchor.mjs",
-        "settle-engine.mjs", "input-clipboard.mjs", "cdp-stealth-engine.mjs", "script-runner.mjs");
-
-    private void writeIfChanged(Path script) throws IOException {
-        for (String name : SIDECAR_SUPPORT_FILES) {
-            Path target = script.resolveSibling(name);
-            try (InputStream input = new ClassPathResource("browser/" + name).getInputStream()) {
-                byte[] bytes = input.readAllBytes();
-                if (!Files.isRegularFile(target) || !java.util.Arrays.equals(Files.readAllBytes(target), bytes)) {
-                    Files.write(target, bytes);
-                }
-            }
-        }
-        byte[] bundled;
-        try (InputStream in = new ClassPathResource(SCRIPT_RESOURCE).getInputStream()) {
-            bundled = in.readAllBytes();
-        }
-        if (Files.isRegularFile(script) && java.util.Arrays.equals(Files.readAllBytes(script), bundled)) {
-            return;
-        }
-        Files.copy(new java.io.ByteArrayInputStream(bundled), script, StandardCopyOption.REPLACE_EXISTING);
-    }
-
-    private void writePackageJson(Path home) throws IOException {
-        String json = """
-            {
-              "name": "pilot-browser-sidecar",
-              "private": true,
-              "type": "module",
-              "dependencies": {
-                "playwright-core": "%s"
-              }
-            }
-            """.formatted(PLAYWRIGHT_VERSION);
-        Path file = home.resolve("package.json");
-        if (Files.isRegularFile(file) && Files.readString(file).equals(json)) {
-            return;
-        }
-        Files.writeString(file, json, StandardCharsets.UTF_8);
-    }
-
-    /** 内置运行时优先，其次 PATH，最后各平台常见安装位置。 */
-    private static Path findNode() {
-        var bundled = ExecutablePath.directories(RuntimeEnvironment.bundledBinPath());
-        var inherited = ExecutablePath.directories(System.getenv("PATH"));
-        List<Path> platformFallback = new ArrayList<>();
-        if (HostOs.isWindows()) {
-            addIfNonBlank(platformFallback, System.getenv("ProgramFiles"), "nodejs");
-            addIfNonBlank(platformFallback, System.getenv("ProgramFiles(x86)"), "nodejs");
-            addIfNonBlank(platformFallback, System.getenv("LOCALAPPDATA"), "Programs", "nodejs");
-        } else {
-            platformFallback.add(Path.of("/opt/homebrew/bin"));
-            platformFallback.add(Path.of("/usr/local/bin"));
-            platformFallback.add(Path.of("/usr/bin"));
-        }
-        return executable(Stream.concat(Stream.concat(bundled, inherited), platformFallback.stream()), "node");
-    }
-
-    private static void addIfNonBlank(List<Path> target, String root, String... rest) {
-        if (root != null && !root.isBlank()) {
-            target.add(Path.of(root, rest));
-        }
-    }
-
-    private static Path sibling(Path node, String name) {
-        return executable(Stream.concat(Stream.of(node.getParent()), ExecutablePath.directories(System.getenv("PATH"))),
-            name);
-    }
-
-    private static Path executable(Stream<Path> directories, String name) {
-        boolean windows = HostOs.isWindows();
-        String[] names = windows ? new String[] {name + ".exe", name + ".cmd"} : new String[] {name};
-        return ExecutablePath.candidates(directories, names).filter(Files::isRegularFile).filter(Files::isExecutable)
-            .findFirst().orElse(null);
+        return BrowserProvisioner.runCommand(home, node, timeout, command, environment);
     }
 }

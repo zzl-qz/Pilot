@@ -53,12 +53,14 @@ export function buildStealthUserAgentMetadata(cleanUa, platform = process.platfo
   };
 }
 
-/** 注入文档初始化脚本：安全清理 navigator.webdriver 与残余 cdc_ 自动化标记，不破坏 Playwright 控制绑定与原型链。 */
+/** 注入文档初始化脚本：仅当 Blink 未原生关闭 navigator.webdriver 时在原型链修正，避免在 navigator 实例留下自有属性篡改痕迹；同时清理残余 cdc_ 标记。 */
 export const STEALTH_INIT_SCRIPT = `(() => {
   try {
-    const proto = Object.getPrototypeOf(navigator);
-    if (proto && Object.prototype.hasOwnProperty.call(proto, 'webdriver')) {
-      Object.defineProperty(proto, 'webdriver', { get: () => false, configurable: true });
+    if (navigator.webdriver === true) {
+      const proto = Object.getPrototypeOf(navigator);
+      if (proto && Object.prototype.hasOwnProperty.call(proto, 'webdriver')) {
+        Object.defineProperty(proto, 'webdriver', { get: () => false, configurable: true });
+      }
     }
   } catch {}
   try {

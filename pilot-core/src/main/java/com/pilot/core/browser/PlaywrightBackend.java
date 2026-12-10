@@ -11,7 +11,9 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
@@ -61,6 +63,14 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     private static final long REPROBE_INTERVAL_MS = 60_000L;
     private static final long IDLE_SHUTDOWN_MS = 10 * 60_000L;
 
+    /** {@code browser-sidecar.mjs} 运行所需的全部同目录 ES 模块清单（单一事实源，供运行期解包与测试复用）。 */
+    public static final List<String> SIDECAR_SUPPORT_FILES = List.of("browser-policy.mjs", "trimodal-anchor.mjs",
+        "settle-engine.mjs", "input-clipboard.mjs", "cdp-stealth-engine.mjs", "script-runner.mjs",
+        "sidecar-helpers.mjs", "layout-audit.mjs", "control-overlay.mjs", "snapshot-script.mjs",
+        "mirror-screencast.mjs", "snapshot-engine.mjs", "target-locator.mjs", "form-actions.mjs",
+        "browser-launcher.mjs", "session-page.mjs", "session-lifecycle.mjs", "actions-lifecycle.mjs",
+        "actions-observe.mjs", "actions-interact.mjs", "actions-transfer.mjs", "actions-advanced.mjs");
+
     private final Path node;
     private final Path script;
     private final Path home;
@@ -91,7 +101,10 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     /** 每个会话最近一次观测到的页面地址，供审批判断「这个站点是否已被记住」。 */
     private final ConcurrentMap<String, String> lastUrls = new ConcurrentHashMap<>();
     /** 智能体正在持续控制页面覆盖层的会话集合。 */
-    private final java.util.Set<String> controlledSessions = ConcurrentHashMap.newKeySet();
+    private final Set<String> controlledSessions = ConcurrentHashMap.newKeySet();
+    /** 镜像帧按会话保留最新一帧，防止慢消费者在事件执行器队列堆积大量 Base64 帧导致内存膨胀。 */
+    private final ConcurrentMap<String, JsonNode> latestMirrorFrames = new ConcurrentHashMap<>();
+    private final Set<String> mirrorDrainScheduled = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean probing = new AtomicBoolean();
 
     private Process process;
@@ -304,6 +317,9 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         mirroredSessions.remove(sessionId);
         controlledSessions.remove(sessionId);
         lastUrls.remove(sessionId);
+        if (sessionId != null) {
+            latestMirrorFrames.remove(sessionId);
+        }
         synchronized (lifecycle) {
             if (process == null || !process.isAlive()) {
                 return;
@@ -319,6 +335,8 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     @Override
     public void close() {
         closed = true;
+        latestMirrorFrames.clear();
+        mirrorDrainScheduled.clear();
         events.shutdownNow();
         stopProcess();
     }
@@ -447,7 +465,7 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         }
     }
 
-    /** sidecar 的主动事件：从协议读取线程转交到单线程事件流，不阻塞 req/resp。 */
+    /** sidecar 的主动事件：从协议读取线程转交到单线程事件流，不阻塞 req/resp；镜像帧按会话 latest-wins 合并。 */
     private void dispatchEvent(JsonNode node) {
         String sessionId = node.path("session").asString("");
         String kind = node.path("event").asString("");
@@ -460,20 +478,51 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
                 controlledSessions.remove(sessionId);
             }
         }
+        if (listener == null) {
+            return;
+        }
+        if ("mirror-frame".equals(kind)) {
+            latestMirrorFrames.put(sessionId, node);
+            if (mirrorDrainScheduled.add(sessionId)) {
+                try {
+                    events.execute(() -> drainMirrorFrames(sessionId));
+                } catch (RejectedExecutionException ignored) {
+                    mirrorDrainScheduled.remove(sessionId);
+                }
+            }
+            return;
+        }
+        try {
+            events.execute(() -> deliverEvent(sessionId, kind, node));
+        } catch (RejectedExecutionException ignored) {
+            // close 之后进程退出前的尾随事件：随运行时一起丢弃
+        }
+    }
+
+    private void drainMirrorFrames(String sessionId) {
+        while (!closed) {
+            JsonNode frame = latestMirrorFrames.remove(sessionId);
+            if (frame == null) {
+                mirrorDrainScheduled.remove(sessionId);
+                if (!latestMirrorFrames.containsKey(sessionId) || !mirrorDrainScheduled.add(sessionId)) {
+                    return;
+                }
+                continue;
+            }
+            deliverEvent(sessionId, "mirror-frame", frame);
+        }
+        mirrorDrainScheduled.remove(sessionId);
+    }
+
+    private void deliverEvent(String sessionId, String kind, JsonNode node) {
         BrowserEventListener current = listener;
         if (current == null) {
             return;
         }
         try {
-            events.execute(() -> {
-                try {
-                    current.onEvent(sessionId, kind, node);
-                } catch (RuntimeException e) {
-                    log.debug("浏览器事件处理失败：{}", e.getMessage());
-                }
-            });
-        } catch (RejectedExecutionException ignored) {
-            // close 之后进程退出前的尾随事件：随运行时一起丢弃
+            current.onEvent(sessionId, kind, node);
+        } catch (RuntimeException e) {
+            log.debug("浏览器事件处理失败：{}", e.getMessage());
         }
     }
 

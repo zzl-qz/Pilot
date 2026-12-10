@@ -662,6 +662,7 @@ public class BrowserControlService implements BrowserEventListener {
         String cdpEndpoint = runtime.activeCdpEndpoint();
         map.put("externalCdp", runtime.usingExternalCdp());
         map.put("cdpEndpoint", cdpEndpoint == null ? "" : cdpEndpoint);
+        map.put("engineMode", runtime.activeEngineMode());
         map.put("activeLane", activeLane);
         map.put("lanes", runtime.activeLanes(sessionId));
         map.put("handoffs", pending);

@@ -39,7 +39,18 @@ import './browser-panel.css';
 
 const WHEEL_BATCH_MS = 60;
 
-export function browserCdpBadgeInfo(status: { externalCdp?: boolean; cdpEndpoint?: string } | null | undefined) {
+export function browserCdpBadgeInfo(status: {
+  externalCdp?: boolean;
+  cdpEndpoint?: string;
+  engineMode?: 'builtin' | 'cdp' | 'ego';
+} | null | undefined) {
+  if (status?.engineMode === 'ego') {
+    return {
+      label: 'Ego Lite',
+      endpoint: '',
+      title: '当前由本机 Ego Lite 外部引擎执行，点击打开浏览器引擎设置'
+    };
+  }
   if (!status?.externalCdp) return null;
   const endpoint = (status.cdpEndpoint || '').trim();
   return {
@@ -58,7 +69,7 @@ export function WebBrowserPanel() {
   const browserStatus = useStore((state) => state.ui.browserStatus);
   const commandTasks = useStore((state) => state.commandTasks);
   const changedFiles = useStore((state) => state.changedFiles);
-  const [globalCdp, setGlobalCdp] = useState<{ externalCdp: boolean; cdpEndpoint: string } | null>(null);
+  const [globalCdp, setGlobalCdp] = useState<{ externalCdp: boolean; cdpEndpoint: string; engineMode?: 'builtin' | 'cdp' | 'ego' } | null>(null);
   const [viewMode, setViewMode] = useState<'stage' | 'evidence'>('stage');
   const [address, setAddress] = useState(mirror.url || '');
   const [editing, setEditing] = useState(false);
@@ -125,12 +136,16 @@ export function WebBrowserPanel() {
     title?: string;
     externalCdp?: boolean;
     cdpEndpoint?: string;
+    engineMode?: 'builtin' | 'cdp' | 'ego';
     consoleErrors?: number;
     failedRequests?: number;
   }) | null;
 
-  const cdpBadge = browserCdpBadgeInfo(statusMeta?.externalCdp !== undefined ? statusMeta : globalCdp);
-  const externalCdp = Boolean(cdpBadge);
+  const cdpBadge = browserCdpBadgeInfo(
+    statusMeta?.externalCdp !== undefined || statusMeta?.engineMode ? statusMeta : globalCdp
+  );
+  const externalCdp = Boolean(cdpBadge && cdpBadge.label !== 'Ego Lite');
+  const egoEngineActive = statusMeta?.engineMode === 'ego' || (!statusMeta?.engineMode && globalCdp?.engineMode === 'ego');
   const openBrowserSettings = useCallback(() => {
     useStore.getState().setUi({ settingsOpen: true, settingsSection: 'browser' });
   }, []);
@@ -215,7 +230,7 @@ export function WebBrowserPanel() {
     const controller = new AbortController();
     void api.browserSettings(controller.signal).then((info) => {
       if (!controller.signal.aborted && info) {
-        setGlobalCdp({ externalCdp: info.activeMode === 'cdp', cdpEndpoint: info.cdpEndpoint || '' });
+        setGlobalCdp({ externalCdp: info.activeMode === 'cdp', cdpEndpoint: info.cdpEndpoint || '', engineMode: info.activeMode });
       }
     }).catch(() => {});
     return () => controller.abort();
@@ -1238,6 +1253,20 @@ export function WebBrowserPanel() {
   }, [sessionId, hasActivePage, mirror.agentControlled, viewportPreset, emulatedScheme, emulatedOffline, consoleOpen, networkLog, launching, externalUrl, resizeViewport, applyEmulation, toggleLogs, openDesktopWindow, openBrowserSettings]);
 
   const diagIssueCount = diagCounts.consoleErrors + diagCounts.failedRequests;
+  let emptyStageTitle = externalCdp ? '本机 Chrome 已就绪' : '内置浏览器就绪';
+  let emptyStageDesc = '输入网址即可远程浏览与交互；也可点击常用本机端口快速打开。';
+  if (streamError) {
+    emptyStageTitle = '实时画面连接中断';
+    emptyStageDesc = '实时画面流连接已断开，请点击重连或刷新页面。';
+  } else if (egoEngineActive) {
+    emptyStageTitle = 'Ego Lite 桥接引擎已就绪';
+    emptyStageDesc = '浏览器任务由本机 Ego Lite 独立窗口执行，可直接在 Ego 窗口查看或接管，点击顶部「Ego Lite」标签可随时切回内置引擎。';
+  } else if (hasValidUrl) {
+    emptyStageTitle = '正在等待实时画面';
+    emptyStageDesc = `当前地址：${mirror.url}`;
+  } else if (mirror.url === 'about:blank') {
+    emptyStageTitle = '新标签页';
+  }
   const showTabStrip = Boolean(sessionId && (hasActivePage || tabs.length > 0 || externalCdp));
   // 标签列表同步有延迟：当前标签的标题与地址以实时导航事件为准，避免页面已加载完标签仍停在临时标题。
   const stripTabs = useMemo(() => tabs.map((tab) => (tab.id === activeTabId && liveTitle && hasValidUrl
@@ -1549,18 +1578,8 @@ export function WebBrowserPanel() {
                       borderless
                       compact
                       icon={<Icon name="search" />}
-                      title={streamError
-                        ? '实时画面连接中断'
-                        : hasValidUrl
-                          ? '正在等待实时画面'
-                          : mirror.url === 'about:blank'
-                            ? '新标签页'
-                            : (externalCdp ? '本机 Chrome 已就绪' : '内置浏览器就绪')}
-                      description={streamError
-                        ? '实时画面流连接已断开，请点击重连或刷新页面。'
-                        : hasValidUrl
-                          ? `当前地址：${mirror.url}`
-                          : '输入网址即可远程浏览与交互；也可点击常用本机端口快速打开。'}
+                      title={emptyStageTitle}
+                      description={emptyStageDesc}
                       action={streamError
                         ? (
                           <ActionButton

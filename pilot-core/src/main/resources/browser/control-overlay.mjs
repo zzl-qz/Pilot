@@ -1,0 +1,466 @@
+// 页面注入 DOM 工具脚本与受控覆盖层/动作提示（从 browser-sidecar 拆出）。
+import { SENSITIVE_FIELD_SELECTOR } from './sidecar-helpers.mjs';
+
+const WITH_HIDDEN_OVERLAY_SOURCE = `const withHiddenOverlay = (fn) => {
+  const overlays = Array.from(document.querySelectorAll('[data-pilot-agent-overlay], [data-pilot-som-overlay]'));
+  const saved = overlays.map((node) => [node, node.style.visibility, node.style.pointerEvents]);
+  for (const node of overlays) {
+    node.style.visibility = 'hidden';
+    node.style.pointerEvents = 'none';
+  }
+  try {
+    return fn();
+  } finally {
+    for (const [node, prevVis, prevPtr] of saved) {
+      node.style.visibility = prevVis;
+      node.style.pointerEvents = prevPtr;
+    }
+  }
+};`;
+
+const DEEP_ELEMENT_FROM_POINT_SOURCE = `const deepElementFromPoint = (startRoot, px, py, pierceIframes = false) => {
+  let root = startRoot;
+  let gx = px;
+  let gy = py;
+  let hit = null;
+  for (let guard = 0; guard < 12; guard += 1) {
+    const next = typeof root?.elementFromPoint === 'function' ? root.elementFromPoint(gx, gy) : null;
+    if (!next || next === hit) break;
+    hit = next;
+    if (next.shadowRoot) {
+      root = next.shadowRoot;
+      continue;
+    }
+    if (pierceIframes && String(next.tagName).toUpperCase() === 'IFRAME') {
+      try {
+        const childDoc = next.contentDocument;
+        if (childDoc) {
+          const r = next.getBoundingClientRect();
+          gx -= r.left;
+          gy -= r.top;
+          root = childDoc;
+          continue;
+        }
+      } catch { /* 跨域 iframe */ }
+    }
+    break;
+  }
+  return hit;
+};`;
+
+const ELEMENT_LABEL_SOURCE = `const accessibleLabel = (el, max = 48, fallbackSelector = 'button,a,[role="button"],summary') => (
+  el.getAttribute?.('aria-label')
+  || (el.labels && el.labels[0] && (el.labels[0].innerText || el.labels[0].textContent))
+  || el.getAttribute?.('placeholder')
+  || (fallbackSelector && el.matches?.(fallbackSelector) ? el.innerText : '')
+  || ''
+).replace(/\\s+/g, ' ').trim().slice(0, max);`;
+
+const DESCRIBE_HIT_SOURCE = `const describeHit = (node, includeRole = false) => {
+  if (!node) return '';
+  const tag = String(node.tagName || '').toLowerCase();
+  const id = node.id ? '#' + node.id : '';
+  const role = includeRole && node.getAttribute?.('role') ? '[role="' + node.getAttribute('role') + '"]' : '';
+  const txt = String(node.innerText || node.getAttribute?.('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 32);
+  return tag + id + role + (txt ? ' "' + txt + '"' : '');
+};`;
+
+const CLEAR_REFS_SOURCE = `const clearRefsInTree = (node) => {
+  if (!node) return;
+  if (typeof node.removeAttribute === 'function') {
+    node.removeAttribute('data-pilot-ref');
+    node.removeAttribute('data-pilot-frame');
+  }
+  if (node.tagName && String(node.tagName).toUpperCase() === 'IFRAME') {
+    try {
+      const childDoc = node.contentDocument;
+      if (childDoc && childDoc.body) clearRefsInTree(childDoc.body);
+    } catch { /* 跨域 iframe 跳过 */ }
+  }
+  if (node.shadowRoot && node.shadowRoot.children) {
+    for (const child of node.shadowRoot.children) clearRefsInTree(child);
+  }
+  if (node.children) {
+    for (const child of node.children) clearRefsInTree(child);
+  }
+};
+document.querySelectorAll('[data-pilot-ref]').forEach((node) => node.removeAttribute('data-pilot-ref'));
+if (document.body) clearRefsInTree(document.body);`;
+
+const ACTION_LABEL_FN = new Function('el', `${ELEMENT_LABEL_SOURCE}\nreturn accessibleLabel(el, 48, 'button,a,[role="button"]');`);
+
+/**
+ * 快照时给每个 ref 记的身份；动作前用它确认「这个 ref 还是快照里那个元素」。
+ *
+ * <p>页面自己克隆/移动节点时会把 {@code data-pilot-ref} 一起带走，ref 仍然解析得到，
+ * 但指向的已经是另一个元素——不校验就会静默点错位置。
+ */
+const REF_IDENTITY_FN = new Function('el', `
+  ${ELEMENT_LABEL_SOURCE}
+  const tag = String(el.tagName || '').toLowerCase();
+  const explicitRole = el.getAttribute('role');
+  return {
+    tag,
+    role: explicitRole ? String(explicitRole).toLowerCase() : tag === 'button' ? 'button' : tag === 'a' ? 'link' : '',
+    label: accessibleLabel(el, 48, 'button,a,[role="button"],summary'),
+    id: el.id ? String(el.id) : '',
+    testId: el.getAttribute('data-testid') || '',
+    name: el.getAttribute('name') || (el.name ? String(el.name) : ''),
+    type: el.type ? String(el.type).toLowerCase() : (el.getAttribute('type') || '').toLowerCase(),
+    placeholder: el.placeholder ? String(el.placeholder) : (el.getAttribute('placeholder') || '')
+  };
+`);
+
+const COORDINATE_HEAL_FN = new Function('arg', `
+  const { px, py, ref, expected, pierceIframes } = arg;
+  ${WITH_HIDDEN_OVERLAY_SOURCE}
+  ${DEEP_ELEMENT_FROM_POINT_SOURCE}
+  ${ELEMENT_LABEL_SOURCE}
+  return withHiddenOverlay(() => {
+    const hit = deepElementFromPoint(document, px, py, Boolean(pierceIframes));
+    if (!hit) return false;
+    const inspect = (el) => {
+      const tag = String(el.tagName || '').toLowerCase();
+      const explicitRole = el.getAttribute?.('role');
+      return {
+        tag,
+        role: explicitRole ? String(explicitRole).toLowerCase() : tag === 'button' ? 'button' : tag === 'a' ? 'link' : '',
+        label: accessibleLabel(el, 48, 'button,a,[role="button"],summary'),
+        id: el.id ? String(el.id) : '',
+        testId: el.getAttribute?.('data-testid') || '',
+        name: el.getAttribute?.('name') || (el.name ? String(el.name) : ''),
+        placeholder: el.placeholder ? String(el.placeholder) : (el.getAttribute?.('placeholder') || '')
+      };
+    };
+    const matches = (actual) => {
+      if (expected.tag && actual.tag && expected.tag !== actual.tag) return false;
+      if (expected.id && actual.id && expected.id !== actual.id) return false;
+      if (expected.testId && actual.testId && expected.testId !== actual.testId) return false;
+      if (expected.name && actual.name && expected.name !== actual.name) return false;
+      if (expected.role && actual.role && expected.role !== actual.role) return false;
+      if (expected.label && actual.label && expected.label !== actual.label) return false;
+      if (expected.placeholder && actual.placeholder && expected.placeholder !== actual.placeholder) return false;
+      if (!expected.tag || actual.tag !== expected.tag) return false;
+      if (expected.role && actual.role !== expected.role) return false;
+      if (expected.label && actual.label && actual.label !== expected.label) return false;
+      return true;
+    };
+    let cur = hit;
+    for (let depth = 0; depth < 5 && cur && cur.nodeType === 1; depth += 1) {
+      if (matches(inspect(cur))) {
+        cur.setAttribute('data-pilot-ref', ref);
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  });
+`);
+
+/**
+ * 同一个 ref 现在是否指向了快照之外的另一个元素。
+ *
+ * <p>只比两边都有的身份信息：一边缺失就算匹配，避免页面正常补全属性时误报；
+ * 两边都有且不同，说明用户看到的 ref 已经不可靠，应当拒绝动作并让模型重新 snapshot。
+ */
+const PAGE_TEXT_FN = new Function(`${WITH_HIDDEN_OVERLAY_SOURCE}\nreturn withHiddenOverlay(() => (document.body && document.body.innerText) || '');`);
+const INVALIDATE_REFS_FN = new Function(CLEAR_REFS_SOURCE);
+const COORDINATE_HIT_FN = new Function('arg', `
+  const { px, py } = arg;
+  ${WITH_HIDDEN_OVERLAY_SOURCE}
+  ${DEEP_ELEMENT_FROM_POINT_SOURCE}
+  ${DESCRIBE_HIT_SOURCE}
+  return withHiddenOverlay(() => describeHit(deepElementFromPoint(document, px, py, true)));
+`);
+const TOP_OCCLUSION_FN = new Function('arg', `
+  const { px, py, topFrameId } = arg;
+  ${WITH_HIDDEN_OVERLAY_SOURCE}
+  ${DESCRIBE_HIT_SOURCE}
+  return withHiddenOverlay(() => {
+    const hit = document.elementFromPoint(px, py);
+    if (!hit) return null;
+    if (hit.getAttribute && hit.getAttribute('data-pilot-frame') === topFrameId) return null;
+    if (hit.closest && hit.closest('iframe[data-pilot-frame="' + topFrameId + '"]')) return null;
+    return describeHit(hit);
+  });
+`);
+const TARGET_PROBE_FN = new Function('el', `
+  const doc = el.ownerDocument || document;
+  const win = doc.defaultView || window;
+  ${WITH_HIDDEN_OVERLAY_SOURCE}
+  ${DEEP_ELEMENT_FROM_POINT_SOURCE}
+  ${ELEMENT_LABEL_SOURCE}
+  ${DESCRIBE_HIT_SOURCE}
+  return withHiddenOverlay(() => {
+    const rect = el.getBoundingClientRect();
+    const label = accessibleLabel(el, 48, 'button,a,[role="button"],summary');
+    const visLeft = Math.max(0, rect.left);
+    const visTop = Math.max(0, rect.top);
+    const visRight = Math.min(win.innerWidth, rect.right);
+    const visBottom = Math.min(win.innerHeight, rect.bottom);
+    const visWidth = visRight - visLeft;
+    const visHeight = visBottom - visTop;
+    if (visWidth <= 0 || visHeight <= 0) {
+      return { offscreen: true, label, rect: { left: rect.left, top: rect.top, width: rect.width, height: rect.height } };
+    }
+    const containsDeep = (container, node) => {
+      let cur = node;
+      while (cur) {
+        if (cur === container) return true;
+        cur = cur.parentNode || cur.host || null;
+      }
+      return false;
+    };
+    const INTERACTIVE_HOST = 'button,a,label,[role="button"],[role="checkbox"],[role="switch"],[role="radio"],[role="tab"],[role="menuitem"],[role="option"]';
+    const hitBelongs = (hit) => {
+      if (!hit) return false;
+      if (containsDeep(el, hit)) return true;
+      if (el.labels && Array.from(el.labels).some((lbl) => containsDeep(lbl, hit))) return true;
+      const elHost = typeof el.closest === 'function' ? el.closest(INTERACTIVE_HOST) : null;
+      const hitHost = typeof hit.closest === 'function' ? hit.closest(INTERACTIVE_HOST) : null;
+      if (elHost && hitHost && elHost === hitHost) return true;
+      if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio') && el.parentElement && containsDeep(el.parentElement, hit)) {
+        const hitRect = hit.getBoundingClientRect();
+        if (hitRect.width <= Math.max(rect.width * 4, 96) && hitRect.height <= Math.max(rect.height * 4, 64)) return true;
+      }
+      return false;
+    };
+    const insetX = Math.min(4, Math.max(1, visWidth * 0.15));
+    const insetY = Math.min(4, Math.max(1, visHeight * 0.15));
+    const cx = visLeft + visWidth / 2;
+    const cy = visTop + visHeight / 2;
+    const candidates = [
+      [cx, cy], [visLeft + insetX, cy], [visRight - insetX, cy],
+      [cx, visTop + insetY], [cx, visBottom - insetY],
+      [visLeft + insetX, visTop + insetY], [visRight - insetX, visBottom - insetY]
+    ];
+    let firstBlocker = null;
+    for (const [px, py] of candidates) {
+      const hit = deepElementFromPoint(doc, px, py, false);
+      if (hitBelongs(hit)) {
+        return {
+          ok: true, label, hitX: px, hitY: py,
+          relX: Math.max(1, Math.min(Math.max(1, rect.width - 1), px - rect.left)),
+          relY: Math.max(1, Math.min(Math.max(1, rect.height - 1), py - rect.top))
+        };
+      }
+      if (!firstBlocker && hit) firstBlocker = describeHit(hit, true) || '未知元素';
+    }
+    return { ok: false, occludedBy: firstBlocker || '未知遮罩层', label, cx, cy };
+  });
+`);
+
+
+export function createControlOverlay({ readDesktop, desktopRequest, emitControlState }) {
+  async function notifyDesktopControl(session) {
+    if (!session || !session.desktop) return;
+    const desktop = readDesktop();
+    if (!desktop) return;
+    await desktopRequest(desktop, '/control', {
+      method: 'POST',
+      body: {
+        sessionId: session.id,
+        agentControlled: Boolean(session.agentControlled),
+        controlStatus: String(session.controlStatus || '')
+      }
+    }).catch(() => {});
+  }
+
+  async function removeControlOverlay(page) {
+    if (!page || page.isClosed()) return;
+    await page.evaluate(() => {
+      document.querySelectorAll('[data-pilot-agent-overlay]').forEach((node) => node.remove());
+    }).catch(() => {});
+  }
+
+  async function triggerControlStop(session, source = 'page') {
+    if (!session) return;
+    session.controlAborted = true;
+    session.agentControlled = false;
+    session.controlStatus = '';
+    await removeControlOverlay(session.page);
+    await notifyDesktopControl(session);
+    emitControlState(session, 'control-stopped', { source });
+  }
+
+  async function ensureStopBinding(session, page) {
+    if (!session || !page || page.isClosed()) return;
+    session.stopBindingInstalled ||= new WeakSet();
+    session.stopBindingPromises ||= new WeakMap();
+    if (session.stopBindingInstalled.has(page)) return;
+    if (session.stopBindingPromises.has(page)) return session.stopBindingPromises.get(page);
+    const pending = (async () => {
+      try {
+        await page.exposeBinding('__pilotStopControl', async (_source, token) => {
+          if (token !== session.controlToken) return false;
+          await triggerControlStop(session, 'page');
+          return true;
+        });
+        session.stopBindingInstalled.add(page);
+      } catch (error) {
+        if (/already.*registered/i.test(String(error && error.message || error))) {
+          session.stopBindingInstalled.add(page);
+        }
+      } finally {
+        session.stopBindingPromises.delete(page);
+      }
+    })();
+    session.stopBindingPromises.set(page, pending);
+    return pending;
+  }
+
+  async function syncControlOverlay(session, page, cursorInfo = null) {
+    if (!session || !page || page.isClosed()) return;
+    if (!session.agentControlled) {
+      await removeControlOverlay(page);
+      return;
+    }
+    await ensureStopBinding(session, page);
+    const status = String(cursorInfo?.status || session.controlStatus || '正在自动执行操作');
+    session.controlStatus = status;
+    await page.evaluate(({ status: statusText, token, cursor }) => {
+      const root = document.documentElement || document.body;
+      if (!root) return;
+      let overlay = document.querySelector('[data-pilot-agent-overlay]');
+      if (!overlay) {
+        overlay = document.createElement('div');
+        overlay.dataset.pilotAgentOverlay = 'true';
+        overlay.setAttribute('aria-hidden', 'true');
+        overlay.style.cssText = [
+          'position:fixed', 'inset:0', 'z-index:2147483647', 'pointer-events:none', 'user-select:none',
+          'box-shadow:inset 0 0 0 3px #3b82f6, inset 0 0 18px rgba(59,130,246,.36)'
+        ].join(';');
+
+        const boxEl = document.createElement('div');
+        boxEl.dataset.pilotAgentTargetBox = 'true';
+        boxEl.style.cssText = [
+          'position:fixed', 'display:none', 'pointer-events:none',
+          'border:2px solid #3b82f6', 'background:rgba(59,130,246,.12)',
+          'border-radius:6px', 'box-shadow:0 0 0 2px rgba(255,255,255,.7)',
+          'transition:left 120ms ease,top 120ms ease,width 120ms ease,height 120ms ease'
+        ].join(';');
+
+        const cursorEl = document.createElement('div');
+        cursorEl.dataset.pilotAgentCursor = 'true';
+        cursorEl.style.cssText = [
+          'position:fixed', 'display:none', 'width:18px', 'height:18px', 'margin:-9px 0 0 -9px',
+          'border-radius:50%', 'border:2px solid #fff', 'background:#2563eb',
+          'box-shadow:0 0 0 4px rgba(59,130,246,.35), 0 3px 10px rgba(0,0,0,.3)',
+          'pointer-events:none', 'transition:left 120ms ease,top 120ms ease'
+        ].join(';');
+
+        const bar = document.createElement('div');
+        bar.dataset.pilotControlBar = 'true';
+        bar.style.cssText = [
+          'position:fixed', 'left:50%', 'bottom:14px', 'transform:translateX(-50%)',
+          'display:flex', 'align-items:center', 'gap:10px', 'padding:6px 10px 6px 12px',
+          'border-radius:999px', 'background:rgba(15,23,42,.92)', 'color:#f8fafc',
+          'border:1px solid rgba(96,165,250,.55)', 'box-shadow:0 8px 24px rgba(15,23,42,.35)',
+          'font:600 12px/1.3 system-ui,-apple-system,sans-serif', 'pointer-events:auto'
+        ].join(';');
+
+        const dot = document.createElement('span');
+        dot.style.cssText = 'width:8px;height:8px;border-radius:50%;background:#60a5fa;box-shadow:0 0 0 3px rgba(96,165,250,.28);flex-shrink:0';
+
+        const textEl = document.createElement('span');
+        textEl.dataset.pilotAgentStatus = 'true';
+        textEl.style.cssText = 'max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+
+        const stopBtn = document.createElement('button');
+        stopBtn.type = 'button';
+        stopBtn.dataset.pilotStopBtn = 'true';
+        stopBtn.textContent = '停止控制';
+        stopBtn.style.cssText = [
+          'border:none', 'border-radius:999px', 'padding:4px 12px', 'cursor:pointer',
+          'background:#dc2626', 'color:#fff', 'font:600 12px/1.2 system-ui,-apple-system,sans-serif',
+          'flex-shrink:0'
+        ].join(';');
+        stopBtn.addEventListener('click', (event) => {
+          if (!event.isTrusted) return;
+          event.preventDefault();
+          event.stopPropagation();
+          stopBtn.disabled = true;
+          stopBtn.textContent = '正在停止…';
+          if (typeof window.__pilotStopControl === 'function') {
+            window.__pilotStopControl(overlay.dataset.pilotToken || '');
+          }
+        });
+
+        bar.append(dot, textEl, stopBtn);
+        overlay.append(boxEl, cursorEl, bar);
+        root.appendChild(overlay);
+      }
+
+      overlay.dataset.pilotToken = token;
+      const textEl = overlay.querySelector('[data-pilot-agent-status]');
+      if (textEl) textEl.textContent = `Pilot 正在控制 · ${statusText}`;
+      const stopBtn = overlay.querySelector('[data-pilot-stop-btn]');
+      if (stopBtn && stopBtn.disabled) {
+        stopBtn.disabled = false;
+        stopBtn.textContent = '停止控制';
+      }
+
+      const bar = overlay.querySelector('[data-pilot-control-bar]');
+      if (bar) {
+        const targetBottom = cursor?.box ? (cursor.box.y + cursor.box.height) : 0;
+        const targetTop = cursor?.box ? cursor.box.y : 0;
+        if (cursor?.box && targetBottom > innerHeight - 96 && targetTop > 96) {
+          bar.style.top = '14px';
+          bar.style.bottom = 'auto';
+        } else {
+          bar.style.bottom = '14px';
+          bar.style.top = 'auto';
+        }
+      }
+
+      const boxEl = overlay.querySelector('[data-pilot-agent-target-box]');
+      if (boxEl) {
+        if (cursor?.box) {
+          boxEl.style.display = 'block';
+          boxEl.style.left = `${Math.round(cursor.box.x)}px`;
+          boxEl.style.top = `${Math.round(cursor.box.y)}px`;
+          boxEl.style.width = `${Math.max(4, Math.round(cursor.box.width))}px`;
+          boxEl.style.height = `${Math.max(4, Math.round(cursor.box.height))}px`;
+        } else {
+          boxEl.style.display = 'none';
+        }
+      }
+
+      const cursorEl = overlay.querySelector('[data-pilot-agent-cursor]');
+      if (cursorEl) {
+        if (cursor && typeof cursor.x === 'number' && typeof cursor.y === 'number') {
+          cursorEl.style.display = 'block';
+          cursorEl.style.left = `${Math.round(cursor.x)}px`;
+          cursorEl.style.top = `${Math.round(cursor.y)}px`;
+        } else {
+          cursorEl.style.display = 'none';
+        }
+      }
+    }, { status, token: session.controlToken, cursor: cursorInfo }).catch(() => {});
+  }
+
+
+  async function showAgentAction(session, page, locator, kind, precomputed = null) {
+    const box = precomputed?.box || await locator.boundingBox().catch(() => null);
+    if (!box) return null;
+    const x = precomputed?.x ?? Math.round(box.x + box.width / 2);
+    const y = precomputed?.y ?? Math.round(box.y + box.height / 2);
+    const verbs = {
+      click: '点击', hover: '查看', fill: '填写', type: '输入',
+      select: '选择', check: '勾选', uncheck: '取消勾选', scroll: '滚动',
+      upload: '选择文件', download: '下载'
+    };
+    const target = precomputed?.label ?? await locator.evaluate(ACTION_LABEL_FN).catch(() => '');
+    const status = `${verbs[kind] || '操作'}${target ? `：${String(target).replace(/\s+/g, ' ').trim().slice(0, 48)}` : ''}`;
+    await syncControlOverlay(session, page, { x, y, box, status });
+    return { status, box, x, y };
+  }
+
+  return { notifyDesktopControl, removeControlOverlay, triggerControlStop, ensureStopBinding, syncControlOverlay, showAgentAction };
+}
+
+export {
+  ACTION_LABEL_FN, CLEAR_REFS_SOURCE, COORDINATE_HEAL_FN, COORDINATE_HIT_FN, DEEP_ELEMENT_FROM_POINT_SOURCE,
+  DESCRIBE_HIT_SOURCE, ELEMENT_LABEL_SOURCE, INVALIDATE_REFS_FN, PAGE_TEXT_FN, REF_IDENTITY_FN,
+  TARGET_PROBE_FN, TOP_OCCLUSION_FN, WITH_HIDDEN_OVERLAY_SOURCE
+};

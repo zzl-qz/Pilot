@@ -43,10 +43,10 @@ public class EgoBrowserBackend implements BrowserBackend {
     private static final String TEMPLATE_RESOURCE = "browser/ego-bridge-template.mjs";
     private static final Duration PROBE_TIMEOUT = Duration.ofSeconds(3);
     private static final long PROBE_CACHE_TTL_MS = 15_000L;
-    private static final Set<String> PROFILE_CLEAR_CDP_METHODS = Set.of(
-        "Network.clearBrowserCookies", "Network.clearBrowserCache");
-    private static final Set<String> FORBIDDEN_CDP_METHODS = Set.of(
-        "Browser.close", "Browser.crash", "Browser.crashGpuProcess");
+    private static final Set<String> PROFILE_CLEAR_CDP_METHODS =
+        Set.of("Network.clearBrowserCookies", "Network.clearBrowserCache");
+    private static final Set<String> FORBIDDEN_CDP_METHODS =
+        Set.of("Browser.close", "Browser.crash", "Browser.crashGpuProcess");
 
     /** 外部命令执行抽象，便于离线单元测试注入假实现。 */
     @FunctionalInterface
@@ -94,8 +94,8 @@ public class EgoBrowserBackend implements BrowserBackend {
     public EgoProbeResult probe() {
         Path bin = resolveExecutable();
         if (bin == null) {
-            return cacheProbe(new EgoProbeResult(false, "", "",
-                "未检测到本机 ego-browser 可执行程序，请安装 Ego Lite 或继续使用 Pilot 内置 Stealth 引擎"));
+            return cacheProbe(
+                new EgoProbeResult(false, "", "", "未检测到本机 ego-browser 可执行程序，请安装 Ego Lite 或继续使用 Pilot 内置 Stealth 引擎"));
         }
         try {
             CommandOutput out = runner.run(List.of(bin.toString(), "--version"), "", PROBE_TIMEOUT);
@@ -103,7 +103,7 @@ public class EgoBrowserBackend implements BrowserBackend {
                 String msg = firstNonBlank(out.stderr(), out.stdout(), "exitCode=" + out.exitCode());
                 return cacheProbe(new EgoProbeResult(false, bin.toString(), "", "ego-browser 探测失败：" + msg));
             }
-            String version = extractVersionSummary(out.stdout());
+            String version = extractVersionSummary(firstNonBlank(out.stdout(), out.stderr()));
             return cacheProbe(new EgoProbeResult(true, bin.toString(), version, ""));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
@@ -140,8 +140,8 @@ public class EgoBrowserBackend implements BrowserBackend {
         if (bin == null) {
             throw new BrowserException("未检测到本机 ego-browser 可执行程序，请在设置中切回 Pilot 内置引擎。");
         }
-        EgoSessionState state = sessions.computeIfAbsent(sid,
-            k -> new EgoSessionState("pilot-" + shortHash(k), null, "p1", ""));
+        EgoSessionState state =
+            sessions.computeIfAbsent(sid, k -> new EgoSessionState("pilot-" + shortHash(k), null, "p1", ""));
         String script = buildRunnerScript(state, safeCommand);
         Duration effectiveTimeout = timeout == null || timeout.isNegative() ? Duration.ofSeconds(45) : timeout;
         try {
@@ -197,8 +197,7 @@ public class EgoBrowserBackend implements BrowserBackend {
         if (explicit != null && isRunnableFile(explicit)) {
             return explicit.toAbsolutePath().normalize();
         }
-        List<String> names = HostOs.isWindows(osName)
-            ? List.of("ego-browser.exe", "ego-browser.cmd", "ego-browser")
+        List<String> names = HostOs.isWindows(osName) ? List.of("ego-browser.exe", "ego-browser.cmd", "ego-browser")
             : List.of("ego-browser");
         String pathVar = envIgnoreCase(env, "PATH");
         if (!pathVar.isBlank()) {
