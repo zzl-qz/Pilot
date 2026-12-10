@@ -229,6 +229,27 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         if (reply.has("tabId") && reply.get("tabId").isString()) {
             metadata.put("tabId", reply.get("tabId").asString());
         }
+        if (reply.has("activeTabId") && reply.get("activeTabId").isString()) {
+            metadata.put("activeTabId", reply.get("activeTabId").asString());
+        }
+        JsonNode tabsNode = reply.get("tabs");
+        if (tabsNode != null && tabsNode.isArray()) {
+            java.util.List<Map<String, Object>> tabList = new java.util.ArrayList<>();
+            for (JsonNode item : tabsNode) {
+                if (item != null && item.isObject()) {
+                    String id = item.path("id").asString("");
+                    if (!id.isBlank()) {
+                        Map<String, Object> tab = new LinkedHashMap<>();
+                        tab.put("id", id);
+                        tab.put("title", item.path("title").asString(""));
+                        tab.put("url", item.path("url").asString(""));
+                        tab.put("active", item.path("active").asBoolean(false));
+                        tabList.add(Map.copyOf(tab));
+                    }
+                }
+            }
+            metadata.put("tabs", java.util.List.copyOf(tabList));
+        }
         JsonNode blocked = reply.get("blockedOrigins");
         if (blocked != null && blocked.isArray() && !blocked.isEmpty()) {
             java.util.List<String> list = new java.util.ArrayList<>();

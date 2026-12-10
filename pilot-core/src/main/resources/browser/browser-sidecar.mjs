@@ -19,7 +19,8 @@ import { createRequire } from 'node:module';
 import { publicHttps, externalRequestAllowed, externalMutations, requireExternalApproval, hostDecision,
   hostRulesFromEnv, cdpEndpoint, externalAgentHostAllowed, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
   sensitivePageUrl, classifySensitivePage, sensitiveRulesFromEnv, loopbackOrigin, parseHosts, sameSiteHost,
-  buildChromiumLaunchArgs, inspectDownloadSafety, maxDownloadBytesFromEnv, sanitizeDownloadFilename } from './browser-policy.mjs';
+  buildChromiumLaunchArgs, resolvePersistentProfileDir, inspectDownloadSafety, maxDownloadBytesFromEnv,
+  sanitizeDownloadFilename } from './browser-policy.mjs';
 import { writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -58,6 +59,20 @@ const AGENT_OVERLAY_STYLE = '[data-pilot-agent-overlay] { visibility: hidden !im
 const DEFAULT_VIEWPORT = Object.freeze({ width: 1280, height: 800 });
 const DEFAULT_MIRROR_WIDTH = 1280;
 const DEFAULT_MIRROR_QUALITY = 72;
+const CAPTCHA_FRAME_URL_RE = /recaptcha|hcaptcha|challenges\.cloudflare\.com|turnstile|arkoselabs|funcaptcha|geetest|altcha/i;
+const CUSTOM_OPTION_SELECTOR = [
+  '[role="option"]',
+  '[role="menuitem"]',
+  '[role="listbox"] li',
+  '.ant-select-item-option',
+  '.el-select-dropdown__item',
+  '[data-radix-collection-item]'
+].join(', ');
+const DEVICE_VIEWPORTS = Object.freeze({
+  desktop: Object.freeze({ width: 1440, height: 840 }),
+  tablet: Object.freeze({ width: 768, height: 840 }),
+  mobile: Object.freeze({ width: 390, height: 840 })
+});
 // 外网主机清单由 Java 侧配置写入环境变量；进程启动时读一次，改配置后重启 sidecar 即生效。
 const HOST_RULES = hostRulesFromEnv();
 const OAUTH_REDIRECT_HOSTS = parseHosts(process.env.PILOT_BROWSER_OAUTH_HOSTS);
@@ -69,6 +84,7 @@ const EXTERNAL_CDP = cdpEndpoint(process.env.PILOT_BROWSER_CDP);
 
 let playwright;
 const managedBrowsers = { default: null, headed: null };
+let persistentContextState = null;
 let desktopPromise = null;
 let externalPromise = null;
 const sessions = new Map();
@@ -227,7 +243,13 @@ async function launchManagedBrowser({ headless, onDisconnect }) {
       : [initialArgs, launchArgs(true)];
     for (let idx = 0; idx < attempts.length; idx++) {
       try {
-        const browser = await chromium.launch({ executablePath, headless, args: attempts[idx], timeout: 20000 });
+        const browser = await chromium.launch({
+          executablePath,
+          headless,
+          args: attempts[idx],
+          ignoreDefaultArgs: ['--enable-automation'],
+          timeout: 20000
+        });
         browser.__executable = executablePath;
         browser.__headless = headless;
         browser.on('disconnected', () => {
@@ -273,23 +295,76 @@ const getHeadedBrowser = () => cachedBrowser('headed', () => launchManagedBrowse
   onDisconnect: () => { managedBrowsers.headed = null; presentHeaded = false; }
 }));
 
+function safeRequestFrame(request) {
+  try {
+    return typeof request?.frame === 'function' ? request.frame() : null;
+  } catch {
+    return null;
+  }
+}
+
+function isTopLevelNavigationRequest(request, currentSession) {
+  if (!request || typeof request.isNavigationRequest !== 'function' || !request.isNavigationRequest()) {
+    return false;
+  }
+  const frame = safeRequestFrame(request);
+  // Playwright 对新建弹窗/target="_blank" 首次导航请求调用 request.frame() 会抛错（帧尚未创建），此时必然属于顶层导航。
+  if (!frame) return true;
+  if (frame === currentSession?.page?.mainFrame?.()) return true;
+  return typeof frame.parentFrame === 'function' && frame.parentFrame() === null;
+}
+
 function pushLimited(list, entry) {
   list.push(entry);
   if (list.length > MAX_LOG_ENTRIES) list.shift();
 }
 
-function registerLocalTab(session, page) {
+function registerLocalTab(session, page, { activate = true } = {}) {
   if (!session || session.desktop || !page) return null;
   session.tabs ||= new Map();
   session.pageToTabId ||= new WeakMap();
   const existingId = session.pageToTabId.get(page);
-  if (existingId && session.tabs.has(existingId)) return existingId;
+  if (existingId && session.tabs.has(existingId)) {
+    if (activate) session.activeTabId = existingId;
+    return existingId;
+  }
   session.tabSeq = (session.tabSeq || 0) + 1;
   const tabId = `tab-${session.tabSeq}`;
   session.tabs.set(tabId, page);
   session.pageToTabId.set(page, tabId);
-  session.activeTabId = tabId;
+  if (activate || !session.activeTabId) session.activeTabId = tabId;
   return tabId;
+}
+
+function isHttpPage(page) {
+  if (!page || page.isClosed()) return false;
+  try {
+    const parsed = new URL(String(page.url() || ''));
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function syncExternalTabs(session) {
+  if (!session || !session.external || !session.context) return;
+  const pages = typeof session.context.pages === 'function' ? session.context.pages() : [];
+  session.adoptedPages ||= new WeakSet();
+  for (const p of pages) {
+    if (!p || p.isClosed()) continue;
+    if (isHttpPage(p) || p === session.page) {
+      const existingId = session.pageToTabId?.get(p);
+      if (!existingId || !session.tabs?.has(existingId)) {
+        if (!session.ownedPages?.has(p)) session.adoptedPages.add(p);
+        registerLocalTab(session, p, { activate: p === session.page || !session.activeTabId });
+      }
+    }
+  }
+  if (session.tabs) {
+    for (const [tid, p] of [...session.tabs.entries()]) {
+      if (!p || p.isClosed()) session.tabs.delete(tid);
+    }
+  }
 }
 
 function recordBlockedOrigin(session, fromUrl, toUrl, reason) {
@@ -389,12 +464,21 @@ async function captureRecordingFrame(session, reason = '', force = false) {
   }
 }
 
-function attachPage(session, page) {
+function attachPage(session, page, { owned = true } = {}) {
+  const switchedPage = session.page && session.page !== page;
   session.page = page;
+  if (switchedPage) {
+    session.lastSnapshotUrl = null;
+    session.lastSnapshotItems = null;
+  }
   session.ownedPages ||= new Set();
-  session.ownedPages.add(page);
+  session.adoptedPages ||= new WeakSet();
+  if (owned && !session.adoptedPages.has(page)) {
+    session.ownedPages.add(page);
+  }
+  session.inflightRequests ||= new Map();
   if (!session.desktop) {
-    const tabId = registerLocalTab(session, page);
+    const tabId = registerLocalTab(session, page, { activate: true });
     if (tabId) session.activeTabId = tabId;
   }
   session.attachedPages ||= new WeakSet();
@@ -408,11 +492,16 @@ function attachPage(session, page) {
   page.on('popup', (popup) => {
     if (!session.dead && popup) {
       session.ownedPages.add(popup);
-      attachPage(session, popup);
+      attachPage(session, popup, { owned: true });
     }
   });
   page.on('close', () => {
     session.ownedPages?.delete(page);
+    if (session.inflightRequests) {
+      for (const [req, info] of session.inflightRequests) {
+        if (info?.page === page) session.inflightRequests.delete(req);
+      }
+    }
     if (session.tabs && session.pageToTabId) {
       const closedTabId = session.pageToTabId.get(page);
       if (closedTabId) session.tabs.delete(closedTabId);
@@ -433,6 +522,7 @@ function attachPage(session, page) {
     if (frame !== page.mainFrame() || session.page !== page) return;
     session.refFrames = {};
     session.refFingerprints = {};
+    session.crossFrames = {};
     page.__pilotNavStack = recordFallbackHistory(page.__pilotNavStack, frame.url(), Boolean(session.historyNavigating));
     reportNavigation(session, frame.url()).catch(() => {});
     if (session.agentControlled) syncControlOverlay(session, page).catch(() => {});
@@ -483,11 +573,13 @@ function attachPage(session, page) {
     }
   });
   page.on('request', (request) => {
+    const resourceType = request.resourceType();
+    const now = Date.now();
     const entry = {
       method: request.method(),
       url: sanitizeDiagnosticUrl(request.url()),
-      type: request.resourceType(),
-      startedAt: Date.now(),
+      type: resourceType,
+      startedAt: now,
       durationMs: null,
       contentType: '',
       bodyPreview: '',
@@ -496,7 +588,16 @@ function attachPage(session, page) {
     };
     request.__entry = entry;
     pushLimited(session.network, entry);
-    if (session.page === page && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'document') {
+      session.inflightRequests.set(request, { type: resourceType, startedAt: now, page });
+      if (session.inflightRequests.size > 64) {
+        const cutoff = now - 15000;
+        for (const [req, info] of session.inflightRequests) {
+          if (!info || info.startedAt < cutoff) session.inflightRequests.delete(req);
+        }
+      }
+    }
+    if (session.page === page && request.isNavigationRequest() && safeRequestFrame(request) === page.mainFrame()) {
       page.__pilotLoading = true;
       reportNavigation(session, page.url()).catch(() => {});
     }
@@ -532,16 +633,20 @@ function attachPage(session, page) {
       const oldest = session.downloadResponses.keys().next().value;
       if (oldest !== undefined) session.downloadResponses.delete(oldest);
     }
-    if (session.page === page && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (session.page === page && request.isNavigationRequest() && safeRequestFrame(request) === page.mainFrame()) {
       const policy = framePolicy(headers);
       session.embed = policy.embed;
       session.frameOptions = policy.frameOptions;
     }
   });
+  page.on('requestfinished', (request) => {
+    session.inflightRequests.delete(request);
+  });
   page.on('requestfailed', (request) => {
+    session.inflightRequests.delete(request);
     const entry = request.__entry;
     if (entry) entry.failure = request.failure() ? request.failure().errorText : 'failed';
-    if (session.page === page && request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+    if (session.page === page && request.isNavigationRequest() && safeRequestFrame(request) === page.mainFrame()) {
       page.__pilotLoading = false;
       reportNavigation(session, page.url()).catch(() => {});
     }
@@ -751,20 +856,21 @@ async function waitForDesktopPage(browser, tabId, targetId) {
 }
 
 function createSessionState(id, context, page, overrides = {}) {
-  context.setDefaultTimeout(ACTION_TIMEOUT_MS);
-  context.setDefaultNavigationTimeout(NAVIGATION_TIMEOUT_MS);
+  context?.setDefaultTimeout?.(ACTION_TIMEOUT_MS);
+  context?.setDefaultNavigationTimeout?.(NAVIGATION_TIMEOUT_MS);
   return {
     id, context, page, browser: null, console: [], network: [], dead: false,
-    desktop: false, external: false, desktopTabId: null,
-    ownedPages: new Set(page ? [page] : []), mockRoutes: [],
+    desktop: false, external: false, persistent: false, desktopTabId: null,
+    ownedPages: new Set(page ? [page] : []), adoptedPages: new WeakSet(), mockRoutes: [],
     tabs: new Map(), pageToTabId: new WeakMap(), activeTabId: null, tabSeq: 0,
     allowedLoopbackOrigins: new Set(), currentLoopbackOrigin: null, blockedOrigins: [], downloadResponses: new Map(),
+    inflightRequests: new Map(), lastSnapshotUrl: null, lastSnapshotItems: null,
     mirror: false, capture: false,
     embed: true, frameOptions: '', mirrorWidth: DEFAULT_MIRROR_WIDTH, mirrorQuality: DEFAULT_MIRROR_QUALITY,
     cdp: null, cdpPage: null, lastFrameAt: 0, historyCdp: null, historyCdpPage: null,
-    refFrames: {}, refFingerprints: {}, nextDialog: null, dialogs: [], recording: null,
+    refFrames: {}, refFingerprints: {}, crossFrames: {}, nextDialog: null, dialogs: [], recording: null,
     agentControlled: false, controlStatus: '', controlToken: randomUUID(), controlAborted: false,
-    stopBindingInstalled: new WeakSet(),
+    stopBindingInstalled: new WeakSet(), externalPageListener: null,
     ...overrides
   };
 }
@@ -815,10 +921,11 @@ async function createDesktopSession(id, desktop) {
 }
 
 /**
- * 外部 CDP 会话：连用户真实浏览器。沿用已有 Context（登录态就在里面），只开一个新标签。
+ * 外部 CDP 会话：连用户真实浏览器。沿用已有 Context（登录态就在里面），收录已打开的 http(s) 标签，
+ * 优先附着用户当前最后一个有效标签；完全没有非空白页时才新建标签。
  *
  * <p>不能给这个 Context 装 route：它属于用户全部标签，拦一个请求会连带影响人自己打开的页面。
- * 所以这一类的边界放在动作层：只允许操作放行清单里的主机。
+ * 所以这一类的边界放在动作层：本机回环默认可用，外网只允许操作放行清单里的主机。
  */
 async function createExternalSession(id) {
   const browser = await connectExternal();
@@ -827,9 +934,25 @@ async function createExternalSession(id) {
     throw new Error(`外部浏览器已断开（${EXTERNAL_CDP}）。重新启动 Chrome 的调试端口后再试。`);
   }
   const context = browser.contexts()[0] || await browser.newContext();
-  const page = await context.newPage();
-  const session = createSessionState(id, context, page, { external: true });
-  attachPage(session, page);
+  const existingHttpPages = context.pages().filter((p) => isHttpPage(p));
+  const createdNew = existingHttpPages.length === 0;
+  const targetPage = createdNew ? await context.newPage() : existingHttpPages[existingHttpPages.length - 1];
+  const session = createSessionState(id, context, targetPage, {
+    external: true,
+    ownedPages: new Set(createdNew ? [targetPage] : [])
+  });
+  for (const p of existingHttpPages) {
+    session.adoptedPages.add(p);
+    registerLocalTab(session, p, { activate: false });
+  }
+  attachPage(session, targetPage, { owned: createdNew });
+  const onNewPage = (newPage) => {
+    if (session.dead || !newPage || newPage.isClosed()) return;
+    if (!session.ownedPages.has(newPage)) session.adoptedPages.add(newPage);
+    registerLocalTab(session, newPage, { activate: !session.page || session.page.isClosed() });
+  };
+  context.on('page', onNewPage);
+  session.externalPageListener = onNewPage;
   sessions.set(id, session);
   return session;
 }
@@ -1174,8 +1297,56 @@ const REF_IDENTITY_FN = new Function('el', `
     label: accessibleLabel(el, 48, 'button,a,[role="button"],summary'),
     id: el.id ? String(el.id) : '',
     testId: el.getAttribute('data-testid') || '',
-    placeholder: el.placeholder ? String(el.placeholder) : ''
+    name: el.getAttribute('name') || (el.name ? String(el.name) : ''),
+    type: el.type ? String(el.type).toLowerCase() : (el.getAttribute('type') || '').toLowerCase(),
+    placeholder: el.placeholder ? String(el.placeholder) : (el.getAttribute('placeholder') || '')
   };
+`);
+
+const COORDINATE_HEAL_FN = new Function('arg', `
+  const { px, py, ref, expected, pierceIframes } = arg;
+  ${WITH_HIDDEN_OVERLAY_SOURCE}
+  ${DEEP_ELEMENT_FROM_POINT_SOURCE}
+  ${ELEMENT_LABEL_SOURCE}
+  return withHiddenOverlay(() => {
+    const hit = deepElementFromPoint(document, px, py, Boolean(pierceIframes));
+    if (!hit) return false;
+    const inspect = (el) => {
+      const tag = String(el.tagName || '').toLowerCase();
+      const explicitRole = el.getAttribute?.('role');
+      return {
+        tag,
+        role: explicitRole ? String(explicitRole).toLowerCase() : tag === 'button' ? 'button' : tag === 'a' ? 'link' : '',
+        label: accessibleLabel(el, 48, 'button,a,[role="button"],summary'),
+        id: el.id ? String(el.id) : '',
+        testId: el.getAttribute?.('data-testid') || '',
+        name: el.getAttribute?.('name') || (el.name ? String(el.name) : ''),
+        placeholder: el.placeholder ? String(el.placeholder) : (el.getAttribute?.('placeholder') || '')
+      };
+    };
+    const matches = (actual) => {
+      if (expected.tag && actual.tag && expected.tag !== actual.tag) return false;
+      if (expected.id && actual.id && expected.id !== actual.id) return false;
+      if (expected.testId && actual.testId && expected.testId !== actual.testId) return false;
+      if (expected.name && actual.name && expected.name !== actual.name) return false;
+      if (expected.role && actual.role && expected.role !== actual.role) return false;
+      if (expected.label && actual.label && expected.label !== actual.label) return false;
+      if (expected.placeholder && actual.placeholder && expected.placeholder !== actual.placeholder) return false;
+      if (!expected.tag || actual.tag !== expected.tag) return false;
+      if (expected.role && actual.role !== expected.role) return false;
+      if (expected.label && actual.label && actual.label !== expected.label) return false;
+      return true;
+    };
+    let cur = hit;
+    for (let depth = 0; depth < 5 && cur && cur.nodeType === 1; depth += 1) {
+      if (matches(inspect(cur))) {
+        cur.setAttribute('data-pilot-ref', ref);
+        return true;
+      }
+      cur = cur.parentElement;
+    }
+    return false;
+  });
 `);
 
 /**
@@ -1310,9 +1481,81 @@ function appendLog(session, line) {
   }
 }
 
+async function launchPersistentContextManaged(profileDir, { headless, contextOptions }) {
+  const { chromium } = loadPlaywright();
+  const executables = candidateExecutables();
+  if (executables.length === 0) {
+    let expected = '';
+    try { expected = chromium.executablePath(); } catch { /* playwright-core 不可用时不强求给出期望路径 */ }
+    throw new Error(`没有找到可用的内置 Chromium${expected ? `（期望位置：${expected}）` : ''}。`);
+  }
+  mkdirSync(profileDir, { recursive: true });
+  const failures = [];
+  for (const executablePath of executables) {
+    const initialArgs = launchArgs(false);
+    const attempts = initialArgs.includes('--no-sandbox')
+      ? [initialArgs]
+      : [initialArgs, launchArgs(true)];
+    for (let idx = 0; idx < attempts.length; idx++) {
+      try {
+        const context = await chromium.launchPersistentContext(profileDir, {
+          executablePath,
+          headless,
+          args: attempts[idx],
+          ignoreDefaultArgs: ['--enable-automation'],
+          timeout: 20000,
+          ...contextOptions
+        });
+        context.on('close', () => {
+          if (persistentContextState?.context === context) {
+            persistentContextState = null;
+          }
+          for (const [sid, current] of sessions) {
+            if (current.persistent && current.context === context) {
+              current.dead = true;
+              sessions.delete(sid);
+            }
+          }
+        });
+        return context;
+      } catch (error) {
+        if (idx === 0 && attempts.length > 1 && isSandboxLaunchFailure(error)) {
+          continue;
+        }
+        failures.push(`${executablePath}: ${String(error.message || error).split('\n')[0]}`);
+        break;
+      }
+    }
+  }
+  throw new Error('持久档案上下文启动失败：' + failures.join('；'));
+}
+
+function buildLocalContextOptions({ externalSession = false, persistent = false } = {}) {
+  const contextOptions = {
+    viewport: DEFAULT_VIEWPORT,
+    acceptDownloads: true
+  };
+  const blockSw = Boolean(externalSession) || String(process.env.PILOT_BROWSER_BLOCK_SW || '').trim().toLowerCase() === 'true';
+  if (blockSw) {
+    contextOptions.serviceWorkers = 'block';
+  }
+  if (!persistent) {
+    const preloadState = process.env.PILOT_BROWSER_STORAGE_STATE;
+    if (preloadState && existsSync(preloadState)) {
+      contextOptions.storageState = preloadState;
+    }
+  }
+  return contextOptions;
+}
+
 async function createSession(id) {
   // 网页上点过「打开内置浏览器」之后，新会话用那个有头窗口。没点过时桌面壳照旧。
   if (presentHeaded) {
+    const profileDir = resolvePersistentProfileDir(id, { env: process.env, external: false, desktop: false, externalSession: false });
+    if (profileDir) {
+      const persistent = await tryCreatePersistentSession(id, profileDir, false);
+      if (persistent) return persistent;
+    }
     const browser = await getHeadedBrowser();
     return createLocalSession(id, browser);
   }
@@ -1320,8 +1563,34 @@ async function createSession(id) {
   if (EXTERNAL_CDP) return createExternalSession(id);
   const desktop = readDesktop();
   if (desktop) return createDesktopSession(id, desktop);
+  const profileDir = resolvePersistentProfileDir(id, { env: process.env, external: false, desktop: false, externalSession: false });
+  if (profileDir) {
+    const persistent = await tryCreatePersistentSession(id, profileDir, headlessMode());
+    if (persistent) return persistent;
+  }
   const browser = await getBrowser();
   return createLocalSession(id, browser);
+}
+
+async function tryCreatePersistentSession(id, profileDir, headless) {
+  try {
+    if (persistentContextState?.context
+      && persistentContextState.profileDir === profileDir
+      && persistentContextState.headless === headless
+      && !persistentContextState.inUse) {
+      const ctx = persistentContextState.context;
+      persistentContextState.inUse = true;
+      return setupLocalSessionOnContext(id, ctx, { browser: null, persistent: true, externalSession: false });
+    }
+    const contextOptions = buildLocalContextOptions({ externalSession: false, persistent: true });
+    const context = await launchPersistentContextManaged(profileDir, { headless, contextOptions });
+    persistentContextState = { context, profileDir, headless, inUse: true };
+    return setupLocalSessionOnContext(id, context, { browser: null, persistent: true, externalSession: false });
+  } catch (error) {
+    const reason = String(error && error.message ? error.message : error).split('\n')[0];
+    process.stderr.write(`[browser-sidecar] 持久浏览器档案启动失败（目录可能被其他进程锁定：${profileDir}），已自动降级为普通独立上下文：${reason}\n`);
+    return null;
+  }
 }
 
 function sameLoopbackPort(originA, originB) {
@@ -1346,103 +1615,121 @@ function matchMockRoute(routes, url, method) {
   return null;
 }
 
-async function createLocalSession(id, browser) {
-  const contextOptions = {
-    viewport: DEFAULT_VIEWPORT,
-    acceptDownloads: true,
-    serviceWorkers: 'block'
-  };
-  const preloadState = process.env.PILOT_BROWSER_STORAGE_STATE;
-  if (preloadState && existsSync(preloadState)) {
-    contextOptions.storageState = preloadState;
-  }
-  const context = await browser.newContext(contextOptions);
+async function setupLocalSessionOnContext(id, context, { browser = null, persistent = false, externalSession = false } = {}) {
   const session = createSessionState(id, context, null, {
     browser,
+    persistent,
     mirror: mirrorRequested.has(id),
     capture: mirrorCapture.get(id) !== false
   });
-  // 主框架导航只允许当前已授权的本机源或外网 origin；支持同站子域/OAuth 放行与本地 mock_route。
-  await context.route('**/*', async (route) => {
-    const request = route.request();
-    const reqUrl = request.url();
-    if (!session.externalOrigin && session.mockRoutes?.length > 0 && loopbackOrigin(reqUrl)) {
-      const matched = matchMockRoute(session.mockRoutes, reqUrl, request.method());
-      if (matched) {
-        return route.fulfill({
-          status: matched.status,
-          contentType: matched.contentType,
-          headers: matched.headers || {},
-          body: matched.body
-        });
+  context.__pilotSession = session;
+  if (!context.__pilotCompatInstalled) {
+    context.__pilotCompatInstalled = true;
+    await context.addInitScript(() => {
+      try {
+        Object.defineProperty(navigator, 'webdriver', { get: () => undefined, configurable: true });
+      } catch {
+        // 个别严格环境不可覆写时静默忽略
       }
-    }
-    if (session.externalOrigin) {
-      const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
-      const allowed = await externalRequestAllowed({ url: reqUrl, method: request.method(),
-        navigation: request.isNavigationRequest(), origin: session.externalOrigin,
-        actionApproved: Boolean(session.actionApproved), hosts: HOST_RULES,
-        allowCrossSubdomain: true, allowedRedirectHosts: OAUTH_REDIRECT_HOSTS,
-        allowSameSiteApi: resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'ping' });
-      if (!allowed) {
-        if (request.isNavigationRequest() && request.frame() === session.page?.mainFrame()) {
-          recordBlockedOrigin(session, session.page?.url(), reqUrl, 'cross_origin_redirect');
+    });
+    // 主框架导航只允许当前已授权的本机源或外网 origin；支持同站子域/OAuth 放行与本地 mock_route。
+    await context.route('**/*', async (route) => {
+      const currentSession = context.__pilotSession;
+      if (!currentSession) return route.continue();
+      const request = route.request();
+      const reqUrl = request.url();
+      if (!currentSession.externalOrigin && currentSession.mockRoutes?.length > 0 && loopbackOrigin(reqUrl)) {
+        const matched = matchMockRoute(currentSession.mockRoutes, reqUrl, request.method());
+        if (matched) {
+          return route.fulfill({
+            status: matched.status,
+            contentType: matched.contentType,
+            headers: matched.headers || {},
+            body: matched.body
+          });
         }
-        pushLimited(session.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截未授权请求：${request.method()} ${reqUrl}`), at: '' });
-        return route.abort('blockedbyclient');
       }
-      return route.continue();
-    }
-    if (request.isNavigationRequest() && request.frame() === session.page?.mainFrame()) {
-      if (reqUrl === 'about:blank') return route.continue();
-      const targetOrigin = loopbackOrigin(reqUrl);
-      if (!targetOrigin) {
-        recordBlockedOrigin(session, session.page?.url(), reqUrl, 'non_loopback');
-        pushLimited(session.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截对非本机地址的导航：${reqUrl}`), at: '' });
-        return route.abort('blockedbyclient');
-      }
-      if (ALLOW_LOCAL_CROSS_PORT) {
-        session.allowedLoopbackOrigins.add(targetOrigin);
-        return route.continue();
-      }
-      const allowedByOrigin = sameLoopbackPort(targetOrigin, session.currentLoopbackOrigin)
-        || session.allowedLoopbackOrigins.has(targetOrigin);
-      if (session.historyNavigating) {
-        if (session.allowedLoopbackOrigins.size > 0 && !allowedByOrigin) {
-          recordBlockedOrigin(session, session.page?.url(), reqUrl, 'cross_port_redirect');
-          pushLimited(session.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口导航：${reqUrl}`), at: '' });
+      if (currentSession.externalOrigin) {
+        const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
+        const allowed = await externalRequestAllowed({ url: reqUrl, method: request.method(),
+          navigation: request.isNavigationRequest(), origin: currentSession.externalOrigin,
+          actionApproved: Boolean(currentSession.actionApproved), hosts: HOST_RULES,
+          allowCrossSubdomain: true, allowedRedirectHosts: OAUTH_REDIRECT_HOSTS,
+          allowSameSiteApi: resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'ping' });
+        if (!allowed) {
+          if (isTopLevelNavigationRequest(request, currentSession)) {
+            recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'cross_origin_redirect');
+          }
+          pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截未授权请求：${request.method()} ${reqUrl}`), at: '' });
           return route.abort('blockedbyclient');
         }
-      } else if (session.currentLoopbackOrigin && !allowedByOrigin) {
-        recordBlockedOrigin(session, session.page?.url(), reqUrl, 'cross_port_redirect');
-        pushLimited(session.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口重定向：${reqUrl}`), at: '' });
-        return route.abort('blockedbyclient');
+        return route.continue();
       }
-    }
-    return route.continue();
-  });
-  // WebSocket 不经过 HTTP route；外网仅放行同站 wss:// 通道（防止跨站外泄），本地开发 HMR 仍可用。
-  await context.routeWebSocket('**/*', (socket) => {
-    if (!session.externalOrigin) {
-      socket.connectToServer();
-      return;
-    }
-    try {
-      const wsUrl = new URL(socket.url());
-      const originUrl = new URL(session.externalOrigin);
-      if (wsUrl.protocol === 'wss:' && sameSiteHost(wsUrl.hostname, originUrl.hostname)
-        && hostDecision(wsUrl.hostname, HOST_RULES) === 'allow') {
+      if (isTopLevelNavigationRequest(request, currentSession)) {
+        if (reqUrl === 'about:blank') return route.continue();
+        const targetOrigin = loopbackOrigin(reqUrl);
+        if (!targetOrigin) {
+          recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'non_loopback');
+          pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截对非本机地址的导航：${reqUrl}`), at: '' });
+          return route.abort('blockedbyclient');
+        }
+        if (ALLOW_LOCAL_CROSS_PORT) {
+          currentSession.allowedLoopbackOrigins.add(targetOrigin);
+          return route.continue();
+        }
+        const allowedByOrigin = sameLoopbackPort(targetOrigin, currentSession.currentLoopbackOrigin)
+          || currentSession.allowedLoopbackOrigins.has(targetOrigin);
+        if (currentSession.historyNavigating) {
+          if (currentSession.allowedLoopbackOrigins.size > 0 && !allowedByOrigin) {
+            recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'cross_port_redirect');
+            pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口导航：${reqUrl}`), at: '' });
+            return route.abort('blockedbyclient');
+          }
+        } else if (currentSession.currentLoopbackOrigin && !allowedByOrigin) {
+          recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'cross_port_redirect');
+          pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截跨端口重定向：${reqUrl}`), at: '' });
+          return route.abort('blockedbyclient');
+        }
+      }
+      return route.continue();
+    });
+    // WebSocket 不经过 HTTP route；外网仅放行同站 wss:// 通道（防止跨站外泄），本地开发 HMR 仍可用。
+    await context.routeWebSocket('**/*', (socket) => {
+      const currentSession = context.__pilotSession;
+      if (!currentSession || !currentSession.externalOrigin) {
         socket.connectToServer();
         return;
       }
-    } catch { /* 异常地址直接关闭 */ }
-    socket.close();
-  });
-  context.on('page', (page) => attachPage(session, page));
+      try {
+        const wsUrl = new URL(socket.url());
+        const originUrl = new URL(currentSession.externalOrigin);
+        if (wsUrl.protocol === 'wss:' && sameSiteHost(wsUrl.hostname, originUrl.hostname)
+          && hostDecision(wsUrl.hostname, HOST_RULES) === 'allow') {
+          socket.connectToServer();
+          return;
+        }
+      } catch { /* 异常地址直接关闭 */ }
+      socket.close();
+    });
+    context.on('page', (page) => {
+      if (context.__pilotSession && !context.__pilotSession.dead) {
+        attachPage(context.__pilotSession, page);
+      }
+    });
+  }
+  // 持久上下文启动时自带初始页，直接复用避免多余空白标签。
+  const existingPages = typeof context.pages === 'function' ? context.pages().filter((p) => p && !p.isClosed()) : [];
+  const initialPage = (persistent && existingPages.length > 0) ? existingPages[0] : await context.newPage();
   // attachPage 会在 mirror 开启时自动挂 screencast（含首个页面）。
-  attachPage(session, await context.newPage());
+  attachPage(session, initialPage);
   sessions.set(id, session);
   return session;
+}
+
+async function createLocalSession(id, browser, { externalSession = false } = {}) {
+  const contextOptions = buildLocalContextOptions({ externalSession, persistent: false });
+  const context = await browser.newContext(contextOptions);
+  return setupLocalSessionOnContext(id, context, { browser, persistent: false, externalSession });
 }
 
 // ---- 镜像（CDP screencast 事件通道）----------------------------------------------------
@@ -1650,6 +1937,53 @@ async function assertRefIdentity(current, args, locator) {
     + '页面重新渲染过，请重新 snapshot 后再操作。');
 }
 
+function escapeAttrValue(value) {
+  return String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+async function pickHealedCandidate(pool, fp) {
+  const total = await pool.count().catch(() => 0);
+  if (total === 0) return null;
+  if (total === 1) {
+    const single = pool.first();
+    const actual = await single.evaluate(REF_IDENTITY_FN).catch(() => null);
+    if (actual && refFingerprintDrifted(fp, actual)) return null;
+    return single;
+  }
+  const limit = Math.min(total, 8);
+  const visibleMatches = [];
+  for (let i = 0; i < limit; i += 1) {
+    const item = pool.nth(i);
+    const visible = await item.isVisible().catch(() => false);
+    if (!visible) continue;
+    const actual = await item.evaluate(REF_IDENTITY_FN).catch(() => null);
+    if (actual && refFingerprintDrifted(fp, actual)) continue;
+    if (fp.tag && actual?.tag && actual.tag !== fp.tag) continue;
+    visibleMatches.push(item);
+  }
+  if (visibleMatches.length === 1) return visibleMatches[0];
+  if (visibleMatches.length > 1) {
+    const hitMatches = [];
+    for (const item of visibleMatches) {
+      const probe = await item.evaluate(TARGET_PROBE_FN).catch(() => null);
+      if (probe?.ok) hitMatches.push({ item, probe });
+    }
+    if (hitMatches.length === 1) return hitMatches[0].item;
+    if (hitMatches.length > 1 && Number.isFinite(fp.cx) && Number.isFinite(fp.cy)) {
+      const scored = hitMatches
+        .map(({ item, probe }) => ({
+          item,
+          dist: Math.hypot((probe.hitX ?? fp.cx) - fp.cx, (probe.hitY ?? fp.cy) - fp.cy)
+        }))
+        .sort((a, b) => a.dist - b.dist);
+      if (scored[0].dist <= 28 && (scored[1].dist - scored[0].dist) >= 20) {
+        return scored[0].item;
+      }
+    }
+  }
+  return null;
+}
+
 async function resolveTargetLocator(current, args) {
   const targetLabel = args.ref || args.selector || (args.role ? `${args.role}:${args.targetText || ''}` : args.targetText) || '(未指定)';
   if (!args.ref && !args.selector && (args.role || args.targetText)) {
@@ -1702,29 +2036,65 @@ async function resolveTargetLocator(current, args) {
     await assertRefIdentity(current, args, locator);
     return { locator, targetLabel, recovered: false };
   }
+  // 多级自愈：React/Vue 重渲染清除了 data-pilot-ref 时，按稳定属性、语义和原坐标重定位。
   if (args.ref && current?.refFingerprints && current.refFingerprints[args.ref]) {
     const fp = current.refFingerprints[args.ref];
     const scope = frameScopeFor(current, args);
     const candidates = [];
-    if (fp.id) candidates.push(scope.locator(`[id="${String(fp.id).replace(/"/g, '\\"')}"]`));
-    if (fp.testId) candidates.push(scope.locator(`[data-testid="${String(fp.testId).replace(/"/g, '\\"')}"]`));
+    if (fp.id) candidates.push(scope.locator(`[id="${escapeAttrValue(fp.id)}"]`));
+    if (fp.testId) candidates.push(scope.locator(`[data-testid="${escapeAttrValue(fp.testId)}"]`));
+    if (fp.name) {
+      const tagPrefix = fp.tag && /^[a-z][a-z0-9-]*$/i.test(fp.tag) ? fp.tag : '';
+      const typeSuffix = fp.type && /^[a-z0-9_-]+$/i.test(fp.type) ? `[type="${escapeAttrValue(fp.type)}"]` : '';
+      if (tagPrefix && typeSuffix) {
+        candidates.push(scope.locator(`${tagPrefix}[name="${escapeAttrValue(fp.name)}"]${typeSuffix}`));
+      }
+      candidates.push(scope.locator(`${tagPrefix}[name="${escapeAttrValue(fp.name)}"]`));
+    }
     if (fp.role && fp.label && typeof scope.getByRole === 'function') {
       candidates.push(scope.getByRole(fp.role, { name: fp.label, exact: true }));
+    }
+    if (fp.label && typeof scope.getByLabel === 'function') {
+      candidates.push(scope.getByLabel(fp.label, { exact: true }));
     }
     if (fp.placeholder && typeof scope.getByPlaceholder === 'function') {
       candidates.push(scope.getByPlaceholder(fp.placeholder, { exact: true }));
     }
-    for (const candidate of candidates) {
-      if (await candidate.count().catch(() => 0) === 1) {
-        await candidate.first().evaluate((el, ref) => el.setAttribute('data-pilot-ref', ref), args.ref).catch(() => {});
-        return { locator: candidate.first(), targetLabel, recovered: true };
+    if (fp.label && typeof scope.getByText === 'function') {
+      candidates.push(scope.getByText(fp.label, { exact: true }));
+    }
+    for (const pool of candidates) {
+      const picked = await pickHealedCandidate(pool, fp);
+      if (picked) {
+        await picked.evaluate((el, ref) => el.setAttribute('data-pilot-ref', ref), args.ref).catch(() => {});
+        return { locator: picked, targetLabel, recovered: true };
+      }
+    }
+    if (Number.isFinite(fp.cx) && Number.isFinite(fp.cy)) {
+      const chain = frameChainFor(current, args);
+      const isCross = chain.length > 0 && /^x\d+$/.test(chain[0]);
+      const evalTarget = isCross ? scope : pageOf(current);
+      if (typeof evalTarget.evaluate === 'function') {
+        const stamped = await evalTarget.evaluate(COORDINATE_HEAL_FN, {
+          px: fp.cx,
+          py: fp.cy,
+          ref: args.ref,
+          expected: fp,
+          pierceIframes: !isCross
+        }).catch(() => false);
+        if (stamped) {
+          const refreshed = locatorFor(current, args);
+          if (await refreshed.count().catch(() => 0) > 0) {
+            return { locator: refreshed, targetLabel, recovered: true };
+          }
+        }
       }
     }
   }
   throw new Error(`找不到目标元素（${targetLabel}）：页面上已不存在，请重新 observe 或 snapshot。`);
 }
 
-/** 居中滚动、稳定布局并做穿透 Shadow DOM / 同源 iframe 的遮挡与命中点校验，避免点击偏移或误点悬浮头。 */
+/** 居中滚动、稳定布局并做穿透 Shadow DOM / 同源与跨源 iframe 的遮挡与命中点校验，避免点击偏移或误点悬浮头。 */
 async function prepareTarget(current, args, kind, options = {}) {
   const page = pageOf(current);
   const chain = frameChainFor(current, args);
@@ -1734,12 +2104,27 @@ async function prepareTarget(current, args, kind, options = {}) {
     }
   };
   let frameScope = page;
-  for (const fid of chain) {
-    if (!/^f\d+$/.test(fid)) throw new Error(`frame 格式不对：${fid}（应形如 f1 或 f1>f2）`);
-    await frameScope.locator(`iframe[data-pilot-frame="${fid}"]`).first().evaluate(scrollIntoCenter).catch(() => {});
-    frameScope = frameScope.frameLocator(`iframe[data-pilot-frame="${fid}"]`).first();
+  let isCrossFrame = false;
+  for (let i = 0; i < chain.length; i += 1) {
+    const fid = chain[i];
+    if (/^x\d+$/.test(fid)) {
+      if (i !== 0) throw new Error(`跨源帧 ${fid} 只能作为顶层帧标识`);
+      isCrossFrame = true;
+      frameScope = resolveCrossFrame(current, fid);
+      const frameEl = typeof frameScope.frameElement === 'function'
+        ? await frameScope.frameElement().catch(() => null)
+        : null;
+      if (frameEl) {
+        await frameEl.evaluate(scrollIntoCenter).catch(() => {});
+      }
+    } else if (/^f\d+$/.test(fid)) {
+      await frameScope.locator(`iframe[data-pilot-frame="${fid}"]`).first().evaluate(scrollIntoCenter).catch(() => {});
+      frameScope = frameScope.frameLocator(`iframe[data-pilot-frame="${fid}"]`).first();
+    } else {
+      throw new Error(`frame 格式不对：${fid}（应形如 f1、f1>f2 或 x1）`);
+    }
   }
-  const { locator, targetLabel } = await resolveTargetLocator(current, args);
+  const { locator, targetLabel, recovered } = await resolveTargetLocator(current, args);
   await locator.evaluate(scrollIntoCenter).catch(() => {});
   await page.evaluate(() => new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
@@ -1747,7 +2132,7 @@ async function prepareTarget(current, args, kind, options = {}) {
 
   const box = await locator.boundingBox().catch(() => null);
   if (options.skipVisibility) {
-    return { locator, page, box, hitPosition: null, x: null, y: null, label: '' };
+    return { locator, page, box, hitPosition: null, x: null, y: null, label: '', recovered: Boolean(recovered) };
   }
   if (!box || box.width <= 0 || box.height <= 0) {
     throw new Error(`目标元素当前不可见或尺寸为 0（${targetLabel}），请检查是否折叠或先滚动/展开。`);
@@ -1766,7 +2151,7 @@ async function prepareTarget(current, args, kind, options = {}) {
 
   const targetX = probe?.ok ? Math.round(box.x + probe.relX) : Math.round(box.x + box.width / 2);
   const targetY = probe?.ok ? Math.round(box.y + probe.relY) : Math.round(box.y + box.height / 2);
-  if (chain.length > 0 && options.requireHitTest) {
+  if (chain.length > 0 && !isCrossFrame && options.requireHitTest) {
     const topOccluded = await page.evaluate(TOP_OCCLUSION_FN, { px: targetX, py: targetY, topFrameId: chain[0] }).catch(() => null);
     if (topOccluded) {
       throw new Error(`iframe 目标元素（${targetLabel}）当前被主页面元素遮挡（遮挡层：${topOccluded}），请先关闭弹窗/遮罩后再试。`);
@@ -1778,7 +2163,8 @@ async function prepareTarget(current, args, kind, options = {}) {
     x: targetX,
     y: targetY,
     hitPosition: probe?.ok ? { x: probe.relX, y: probe.relY } : null,
-    label: probe?.label || ''
+    label: probe?.label || '',
+    recovered: Boolean(recovered)
   };
   await reportAction(current, kind, args, precomputed);
   return precomputed;
@@ -2407,18 +2793,29 @@ function summarizeLayoutAudit(rawAudit, runtime = {}) {
 }
 
 // ---- DOM 快照 & Set-of-Marks 视觉感知 ------------------------------------------------------
-// 在页面里执行：给可交互元素打上 data-pilot-ref，记录视口坐标/指纹，并输出视口优先的高密度大纲。
-const SNAPSHOT_SCRIPT = `(limits) => {
+// 在页面里执行：给可交互元素打上 data-pilot-ref，做轻量遮挡与模态检测，记录视口坐标/指纹/稳定 diff 键，并输出视口优先的高密度大纲。
+const SNAPSHOT_SCRIPT = `(limits = {}) => {
+  if (limits.skipIfTokenMatches && limits.snapToken && document.documentElement
+    && typeof document.documentElement.getAttribute === 'function'
+    && document.documentElement.getAttribute('data-pilot-snap-token') === String(limits.snapToken)) {
+    return { skipped: true };
+  }
   const INTERACTIVE_TAGS = new Set(['A', 'BUTTON', 'INPUT', 'SELECT', 'TEXTAREA', 'SUMMARY', 'DETAILS', 'OPTION']);
   const INTERACTIVE_ROLES = new Set(['button', 'link', 'checkbox', 'radio', 'tab', 'menuitem', 'switch',
-    'textbox', 'combobox', 'option', 'slider', 'searchbox', 'menuitemcheckbox', 'menuitemradio', 'treeitem']);
-  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK', 'HEAD', 'SVG', 'PATH']);
+    'textbox', 'combobox', 'option', 'slider', 'searchbox', 'menuitemcheckbox', 'menuitemradio', 'treeitem',
+    'listbox', 'spinbutton', 'gridcell', 'row']);
+  const SKIP = new Set(['SCRIPT', 'STYLE', 'NOSCRIPT', 'TEMPLATE', 'META', 'LINK', 'HEAD', 'PATH']);
   const WRAPPER_TAGS = new Set(['BODY', 'HTML', 'MAIN', 'SECTION', 'ARTICLE', 'FORM', 'UL', 'OL',
     'TABLE', 'TBODY', 'TR', 'HEADER', 'FOOTER', 'NAV', 'ASIDE', 'IFRAME', 'LABEL']);
   const LEAF_INTERACTIVE_ROLES = new Set(['button', 'link', 'tab', 'menuitem', 'option', 'switch', 'checkbox', 'radio', 'menuitemcheckbox', 'menuitemradio']);
+  const INTERACTIVE_HOST = 'button,a,label,[role="button"],[role="checkbox"],[role="switch"],[role="radio"],[role="tab"],[role="menuitem"],[role="option"],[role="combobox"],[role="listbox"],[role="spinbutton"],[role="gridcell"],[role="row"]';
   const SENSITIVE_FIELD_RE = new RegExp(${JSON.stringify(SENSITIVE_FIELD_PATTERN_SOURCE)}, 'i');
   ${CLEAR_REFS_SOURCE}
+  ${DEEP_ELEMENT_FROM_POINT_SOURCE}
   const docEl = document.documentElement;
+  if (limits.snapToken && docEl && typeof docEl.setAttribute === 'function') {
+    docEl.setAttribute('data-pilot-snap-token', String(limits.snapToken));
+  }
   const vpW = (docEl && Number(docEl.clientWidth) > 0 ? Number(docEl.clientWidth) : Number(globalThis.innerWidth)) || 1280;
   const vpH = (docEl && Number(docEl.clientHeight) > 0 ? Number(docEl.clientHeight) : Number(globalThis.innerHeight)) || 800;
   const scrollX = Math.round(Number(globalThis.scrollX ?? docEl?.scrollLeft ?? 0) || 0);
@@ -2428,12 +2825,18 @@ const SNAPSHOT_SCRIPT = `(limits) => {
   const maxScrollY = Math.max(0, scrollH - vpH);
   const scrollPercent = maxScrollY > 0 ? Math.min(100, Math.round((scrollY / maxScrollY) * 100)) : 100;
 
-  let counter = 0;
+  const startCounter = Number.isFinite(Number(limits.startCounter)) ? Math.max(0, Math.floor(Number(limits.startCounter))) : 0;
+  const baseFrameChain = limits.frameId ? [String(limits.frameId)] : [];
+  let counter = startCounter;
   let frameCounter = 0;
   const refFrames = {};
   const refFingerprints = {};
   const marks = [];
+  const items = [];
+  const itemKeyCounts = new Map();
+  const modals = [];
   let inViewInteractive = 0;
+  let occludedInteractive = 0;
   let offscreenInteractive = 0;
   let nodes = 0;
   let chars = 0;
@@ -2459,6 +2862,79 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     const text = String(value || '').replace(/\\s+/g, ' ').trim();
     return text.length > max ? text.slice(0, max) + '…' : text;
   };
+  const isModalElement = (el) => {
+    if (!el || typeof el.getAttribute !== 'function') return false;
+    const r = (el.getAttribute('role') || '').toLowerCase();
+    return el.getAttribute('aria-modal') === 'true'
+      || (String(el.tagName || '').toUpperCase() === 'DIALOG' && el.hasAttribute('open'))
+      || r === 'dialog'
+      || r === 'alertdialog';
+  };
+  const modalLabelOf = (el) => {
+    const aria = el.getAttribute('aria-label');
+    if (aria) return clean(aria, 60);
+    const labelled = el.getAttribute('aria-labelledby');
+    if (labelled) {
+      const ownerDoc = el.ownerDocument || document;
+      const key = labelled.split(' ')[0];
+      const target = ownerDoc && typeof ownerDoc.getElementById === 'function' ? ownerDoc.getElementById(key) : null;
+      if (target) return clean(target.textContent, 60);
+    }
+    if (typeof el.querySelector === 'function') {
+      const heading = el.querySelector('h1,h2,h3,h4,[role="heading"]');
+      if (heading && heading.textContent) return clean(heading.textContent, 60);
+    }
+    const text = clean(el.innerText || el.textContent, 48);
+    return text || 'dialog';
+  };
+  const containsDeep = (container, node) => {
+    let cur = node;
+    while (cur) {
+      if (cur === container) return true;
+      cur = cur.parentNode || cur.host || null;
+    }
+    return false;
+  };
+  const hitBelongs = (target, hit, targetRect, activeModal) => {
+    if (!hit) return false;
+    if (containsDeep(target, hit)) return true;
+    if (activeModal && (hit === activeModal || (containsDeep(activeModal, hit) && containsDeep(hit, target)))) return true;
+    if (target.labels && Array.from(target.labels).some((lbl) => containsDeep(lbl, hit))) return true;
+    const elHost = typeof target.closest === 'function' ? target.closest(INTERACTIVE_HOST) : null;
+    const hitHost = typeof hit.closest === 'function' ? hit.closest(INTERACTIVE_HOST) : null;
+    if (elHost && hitHost && elHost === hitHost) return true;
+    if (target.tagName === 'INPUT' && (target.type === 'checkbox' || target.type === 'radio') && target.parentElement && containsDeep(target.parentElement, hit)) {
+      const hitRect = typeof hit.getBoundingClientRect === 'function' ? hit.getBoundingClientRect() : null;
+      if (hitRect && hitRect.width <= Math.max(targetRect.width * 4, 96) && hitRect.height <= Math.max(targetRect.height * 4, 64)) return true;
+    }
+    return false;
+  };
+  const isElementOccluded = (el, rect, visLeft, visTop, visRight, visBottom, activeModal) => {
+    if (typeof document.elementFromPoint !== 'function') return false;
+    const visW = visRight - visLeft;
+    const visH = visBottom - visTop;
+    if (visW < 4 || visH < 4) return false;
+    const cx = visLeft + visW / 2;
+    const cy = visTop + visH / 2;
+    const insetX = Math.min(4, Math.max(1, visW * 0.2));
+    const insetY = Math.min(4, Math.max(1, visH * 0.2));
+    const probePoints = [
+      [cx, cy],
+      [visLeft + insetX, cy],
+      [visRight - insetX, cy],
+      [cx, visTop + insetY],
+      [cx, visBottom - insetY]
+    ];
+    let sawHit = false;
+    for (let i = 0; i < probePoints.length; i += 1) {
+      const [px, py] = probePoints[i];
+      const hit = deepElementFromPoint(document, px, py, true);
+      if (!hit) continue;
+      sawHit = true;
+      if (hitBelongs(el, hit, rect, activeModal)) return false;
+    }
+    return sawHit;
+  };
   const labelOf = (el) => {
     const aria = el.getAttribute('aria-label');
     if (aria) return clean(aria);
@@ -2472,7 +2948,7 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       if (target) return clean(target.textContent);
     }
     if (el.labels && el.labels.length) return clean(el.labels[0].textContent);
-    const titleAttr = el.getAttribute('title') || el.getAttribute('data-tooltip');
+    const titleAttr = el.getAttribute('title') || el.getAttribute('data-tooltip') || el.getAttribute('data-original-title');
     if (titleAttr) return clean(titleAttr);
     if (el.tagName === 'INPUT' && ['button', 'submit', 'reset'].includes(el.type)) return clean(el.value);
     if (el.tagName === 'IMG') return clean(el.alt);
@@ -2481,9 +2957,15 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     if (typeof el.querySelector === 'function') {
       const svgTitle = el.querySelector('svg title');
       if (svgTitle && svgTitle.textContent) return clean(svgTitle.textContent);
+      const nestedAria = el.querySelector('[aria-label]');
+      if (nestedAria && nestedAria.getAttribute('aria-label')) return clean(nestedAria.getAttribute('aria-label'));
       const nestedImg = el.querySelector('img[alt]');
       if (nestedImg && nestedImg.alt) return clean(nestedImg.alt);
+      const nestedIcon = el.querySelector('[data-icon]');
+      if (nestedIcon && nestedIcon.getAttribute('data-icon')) return clean(nestedIcon.getAttribute('data-icon'), 60);
     }
+    const ownIcon = el.getAttribute('data-icon');
+    if (ownIcon) return clean(ownIcon, 60);
     if (el.placeholder) return clean(el.placeholder);
     const testId = el.getAttribute('data-testid');
     if (testId) return clean(testId, 60);
@@ -2505,13 +2987,17 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     return false;
   };
   const hasVisualChild = (el) => {
+    const tagUpper = String(el.tagName || '').toUpperCase();
+    if (tagUpper === 'SVG' || tagUpper === 'I') return true;
+    if (typeof el.className === 'string' && /\\bicon|anticon|el-icon|lucide/i.test(el.className)) return true;
+    if (el.getAttribute('data-icon')) return true;
     if (typeof el.querySelector === 'function') {
-      return Boolean(el.querySelector('svg, img, canvas'));
+      return Boolean(el.querySelector('svg, img, canvas, i[class*="icon" i], span[class*="icon" i], [data-icon]'));
     }
     const kids = el.children || [];
     for (let i = 0; i < kids.length; i++) {
       const t = String(kids[i]?.tagName || '').toUpperCase();
-      if (t === 'SVG' || t === 'IMG' || t === 'CANVAS') return true;
+      if (t === 'SVG' || t === 'IMG' || t === 'CANVAS' || t === 'I') return true;
     }
     return false;
   };
@@ -2576,11 +3062,52 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     lines.push('  '.repeat(Math.min(depth, 12)) + text);
   };
   const categoryOf = (tag, role, isPointer) => {
-    if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'textbox' || role === 'combobox' || role === 'searchbox' || role === 'checkbox' || role === 'switch') return 'input';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'textbox' || role === 'combobox'
+      || role === 'searchbox' || role === 'checkbox' || role === 'switch' || role === 'spinbutton') return 'input';
     if (isPointer) return 'pointer';
     return 'action';
   };
-  const walk = (el, depth, frameChain = [], frameOffset = { x: 0, y: 0 }, hasInteractiveAncestor = false, clip = null) => {
+  const recordItem = (tag, role, isPointer, name, el, frameChain, rawLine) => {
+    const frameKey = frameChain.join('>');
+    const baseKey = [
+      role || (isPointer ? 'clickable' : ''),
+      tag,
+      name,
+      el.id ? String(el.id) : '',
+      el.getAttribute('name') || (el.name ? String(el.name) : ''),
+      el.placeholder ? String(el.placeholder) : (el.getAttribute('placeholder') || ''),
+      frameKey
+    ].join('|');
+    const seenCount = (itemKeyCounts.get(baseKey) || 0) + 1;
+    itemKeyCounts.set(baseKey, seenCount);
+    const key = seenCount === 1 ? baseKey : baseKey + '#' + seenCount;
+    const comparable = rawLine.replace(/ \\[ref=e\\d+\\]/, '').replace(/ @\\(-?\\d+,-?\\d+\\)/, '');
+    items.push({ key, line: rawLine, comparable });
+  };
+  const hideOverlaysForHitTest = () => {
+    if (typeof document.elementFromPoint !== 'function') return () => {};
+    const raw = typeof document.querySelectorAll === 'function'
+      ? Array.from(document.querySelectorAll('[data-pilot-agent-overlay], [data-pilot-som-overlay]'))
+      : [];
+    const overlays = raw.filter((node) => node && typeof node.hasAttribute === 'function'
+      && (node.hasAttribute('data-pilot-agent-overlay') || node.hasAttribute('data-pilot-som-overlay')));
+    const saved = overlays.map((node) => [node, node.style?.visibility, node.style?.pointerEvents]);
+    for (const node of overlays) {
+      if (node.style) {
+        node.style.visibility = 'hidden';
+        node.style.pointerEvents = 'none';
+      }
+    }
+    return () => {
+      for (const [node, prevVis, prevPtr] of saved) {
+        if (node.style) {
+          node.style.visibility = prevVis;
+          node.style.pointerEvents = prevPtr;
+        }
+      }
+    };
+  };
+  const walk = (el, depth, frameChain = [], frameOffset = { x: 0, y: 0 }, hasInteractiveAncestor = false, clip = null, activeModal = null) => {
     if (!el || truncated || SKIP.has(el.tagName.toUpperCase())) return;
     if (inOverlay(el)) return;
     const hide = concealment(el);
@@ -2591,6 +3118,15 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     const hasCoords = Number.isFinite(rect.left) && Number.isFinite(rect.top) && rect.width > 0 && rect.height > 0;
     const gx = hasCoords ? rect.left + frameOffset.x : 0;
     const gy = hasCoords ? rect.top + frameOffset.y : 0;
+    let nextModal = activeModal;
+    if (hide !== 'self' && isModalElement(el) && rect.width > 0 && rect.height > 0) {
+      const modalVisible = !hasCoords || (gx < vpW && gy < vpH && gx + rect.width > 0 && gy + rect.height > 0);
+      if (modalVisible) {
+        nextModal = el;
+        const mLabel = modalLabelOf(el);
+        if (mLabel && !modals.includes(mLabel)) modals.push(mLabel);
+      }
+    }
     let nextClip = clip;
     if (hasCoords && tag !== 'body' && tag !== 'html') {
       const st = styleOf(el);
@@ -2616,6 +3152,9 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       let childDoc = null;
       try { childDoc = el.contentDocument || null; } catch { childDoc = null; }
       if (childDoc && childDoc.body) {
+        if (limits.snapToken && childDoc.documentElement && typeof childDoc.documentElement.setAttribute === 'function') {
+          childDoc.documentElement.setAttribute('data-pilot-snap-token', String(limits.snapToken));
+        }
         frameCounter += 1;
         const fid = 'f' + frameCounter;
         el.setAttribute('data-pilot-frame', fid);
@@ -2631,7 +3170,7 @@ const SNAPSHOT_SCRIPT = `(limits) => {
           right: Math.min(clip ? clip.right : vpW, gx + rect.width),
           bottom: Math.min(clip ? clip.bottom : vpH, gy + rect.height)
         } : clip;
-        walk(childDoc.body, depth + 1, [...frameChain, fid], nextOffset, false, iframeClip);
+        walk(childDoc.body, depth + 1, [...frameChain, fid], nextOffset, false, iframeClip, nextModal);
       } else {
         const blockedTitle = el.getAttribute('title');
         push(depth, '- iframe（跨域或未加载，内容不在快照内）' + (blockedTitle ? ' ' + JSON.stringify(clean(blockedTitle)) : ''));
@@ -2640,6 +3179,7 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     }
     const isNative = hide !== 'self' && nativeInteractive(el);
     const isPointer = !isNative && hide !== 'self' && pointerClickable(el, rect, hasInteractiveAncestor);
+    if (tag === 'svg' && !isNative && !isPointer) return;
     if (isNative || isPointer) {
       let visLeft = gx;
       let visTop = gy;
@@ -2654,7 +3194,9 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       const visW = visRight - visLeft;
       const visH = visBottom - visTop;
       const inView = hasCoords ? (visW >= 4 && visH >= 4) : true;
-      if (inView) inViewInteractive += 1;
+      const occluded = Boolean(hasCoords && inView && isElementOccluded(el, rect, visLeft, visTop, visRight, visBottom, nextModal));
+      if (inView && !occluded) inViewInteractive += 1;
+      else if (inView && occluded) occludedInteractive += 1;
       else offscreenInteractive += 1;
 
       counter += 1;
@@ -2663,15 +3205,21 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       if (frameChain.length) refFrames[ref] = frameChain.slice();
       const name = labelOf(el);
       const kind = role || (isPointer ? 'clickable' : tag);
+      const cx = hasCoords ? Math.round(visLeft + visW / 2) : null;
+      const cy = hasCoords ? Math.round(visTop + visH / 2) : null;
       refFingerprints[ref] = {
         tag,
         role: role || (tag === 'button' ? 'button' : tag === 'a' ? 'link' : ''),
         label: name,
         id: el.id ? String(el.id) : '',
         testId: el.getAttribute('data-testid') || '',
-        placeholder: el.placeholder ? String(el.placeholder) : ''
+        name: el.getAttribute('name') || (el.name ? String(el.name) : ''),
+        type: el.type ? String(el.type).toLowerCase() : (el.getAttribute('type') || '').toLowerCase(),
+        placeholder: el.placeholder ? String(el.placeholder) : (el.getAttribute('placeholder') || ''),
+        cx,
+        cy
       };
-      if (hasCoords && inView && marks.length < 80) {
+      if (hasCoords && inView && !occluded && marks.length < 80) {
         marks.push({
           ref,
           kind,
@@ -2681,27 +3229,30 @@ const SNAPSHOT_SCRIPT = `(limits) => {
           y: Math.round(visTop),
           width: Math.round(visW),
           height: Math.round(visH),
-          cx: Math.round(visLeft + visW / 2),
-          cy: Math.round(visTop + visH / 2)
+          cx,
+          cy
         });
       }
       if (!limits.viewportOnly || inView) {
         const coordHint = hasCoords
-          ? (inView ? ' @(' + Math.round(visLeft + visW / 2) + ',' + Math.round(visTop + visH / 2) + ')' : ' [offscreen]')
+          ? (inView ? ' @(' + cx + ',' + cy + ')' : ' [offscreen]')
           : '';
+        const occludedHint = occluded ? ' [occluded]' : '';
         const attrList = attrs(el);
-        push(depth, '- ' + kind + (name ? ' ' + JSON.stringify(name) : '') + ' [ref=' + ref + ']' + coordHint
-          + (attrList.length ? ' ' + attrList.join(' ') : ''));
+        const rawLine = '- ' + kind + (name ? ' ' + JSON.stringify(name) : '') + ' [ref=' + ref + ']' + coordHint
+          + occludedHint + (attrList.length ? ' ' + attrList.join(' ') : '');
+        push(depth, rawLine);
+        recordItem(tag, role, isPointer, name, el, frameChain, rawLine);
       }
-      if (tag === 'select' || tag === 'option' || tag === 'textarea' || tag === 'input') return;
+      if (tag === 'select' || tag === 'option' || tag === 'textarea' || tag === 'input' || tag === 'svg') return;
       const isLeafControl = isPointer || tag === 'button' || tag === 'a'
         || LEAF_INTERACTIVE_ROLES.has(role) || el.hasAttribute('onclick');
       const hasShadow = Boolean(el.shadowRoot && el.shadowRoot.children && el.shadowRoot.children.length);
       if (isLeafControl && !hasShadow && !hasInteractiveDescendant(el, 3)) return;
       if (hasShadow) {
-        for (const child of el.shadowRoot.children) walk(child, depth + 1, frameChain, frameOffset, true, nextClip);
+        for (const child of el.shadowRoot.children) walk(child, depth + 1, frameChain, frameOffset, true, nextClip, nextModal);
       }
-      for (const child of el.children) walk(child, depth + 1, frameChain, frameOffset, true, nextClip);
+      for (const child of el.children) walk(child, depth + 1, frameChain, frameOffset, true, nextClip, nextModal);
       return;
     }
     if (tag === 'img') {
@@ -2729,12 +3280,17 @@ const SNAPSHOT_SCRIPT = `(limits) => {
     }
     const nestedDepth = (own || heading || ['UL', 'OL', 'TABLE', 'FORM', 'NAV', 'MAIN', 'SECTION', 'ASIDE', 'DIALOG'].includes(el.tagName)) ? depth + 1 : depth;
     if (el.shadowRoot && el.shadowRoot.children) {
-      for (const child of el.shadowRoot.children) walk(child, nestedDepth, frameChain, frameOffset, hasInteractiveAncestor, nextClip);
+      for (const child of el.shadowRoot.children) walk(child, nestedDepth, frameChain, frameOffset, hasInteractiveAncestor, nextClip, nextModal);
     }
-    for (const child of el.children) walk(child, nestedDepth, frameChain, frameOffset, hasInteractiveAncestor, nextClip);
+    for (const child of el.children) walk(child, nestedDepth, frameChain, frameOffset, hasInteractiveAncestor, nextClip, nextModal);
   };
-  walk(document.body, 0, [], { x: 0, y: 0 }, false, null);
-  if (counter === 0 && document.body) {
+  const restoreOverlays = hideOverlaysForHitTest();
+  try {
+    walk(document.body, 0, baseFrameChain, { x: 0, y: 0 }, false, null, null);
+  } finally {
+    restoreOverlays();
+  }
+  if (counter === startCounter && !limits.frameId && document.body) {
     const controls = [];
     const seen = new Set();
     for (const el of document.querySelectorAll('button, a[href], input, textarea, select, summary, [role="button"], [role="textbox"], [role="link"], [contenteditable="true"]')) {
@@ -2762,23 +3318,43 @@ const SNAPSHOT_SCRIPT = `(limits) => {
       const ref = 'e' + counter;
       el.setAttribute('data-pilot-ref', ref);
       const name = labelOf(el);
-      push(0, '- ' + (el.getAttribute('role') || el.tagName.toLowerCase()) + (name ? ' ' + JSON.stringify(name) : '')
-        + ' [ref=' + ref + ']');
+      const tag = el.tagName.toLowerCase();
+      const role = (el.getAttribute('role') || '').toLowerCase();
+      refFingerprints[ref] = {
+        tag,
+        role: role || (tag === 'button' ? 'button' : tag === 'a' ? 'link' : ''),
+        label: name,
+        id: el.id ? String(el.id) : '',
+        testId: el.getAttribute('data-testid') || '',
+        name: el.getAttribute('name') || (el.name ? String(el.name) : ''),
+        type: el.type ? String(el.type).toLowerCase() : (el.getAttribute('type') || '').toLowerCase(),
+        placeholder: el.placeholder ? String(el.placeholder) : (el.getAttribute('placeholder') || ''),
+        cx: Number.isFinite(rect.left) ? Math.round(rect.left + rect.width / 2) : null,
+        cy: Number.isFinite(rect.top) ? Math.round(rect.top + rect.height / 2) : null
+      };
+      const rawLine = '- ' + (role || tag) + (name ? ' ' + JSON.stringify(name) : '') + ' [ref=' + ref + ']';
+      push(0, rawLine);
+      recordItem(tag, role, false, name, el, baseFrameChain, rawLine);
     }
   }
+  const interactiveCount = counter - startCounter;
   const bodyText = document.body ? String(document.body.innerText || '') : '';
   const freshTask = bodyText.includes('从一个任务开始') || bodyText.includes('尚未选择工作区');
   return {
     title: document.title,
     url: location.href,
     lines,
-    interactive: counter,
+    interactive: interactiveCount,
+    nextCounter: counter,
     inViewInteractive,
+    occludedInteractive,
     offscreenInteractive,
+    modals,
+    items,
     marks,
     scroll: { x: scrollX, y: scrollY, width: scrollW, height: scrollH, viewportWidth: vpW, viewportHeight: vpH, percent: scrollPercent },
     truncated,
-    empty: counter === 0,
+    empty: interactiveCount === 0,
     freshTask,
     refFrames,
     refFingerprints
@@ -2951,15 +3527,199 @@ async function clearSomMarks(page) {
   }).catch(() => {});
 }
 
-async function snapshotData(current, { includeAria = false, viewportOnly = false } = {}) {
+function itemsToMap(items) {
+  if (items instanceof Map) return items;
+  const map = new Map();
+  if (Array.isArray(items)) {
+    for (const item of items) {
+      if (!item || !item.key) continue;
+      map.set(item.key, {
+        line: String(item.line || ''),
+        comparable: String(item.comparable ?? item.line ?? '')
+      });
+    }
+    return map;
+  }
+  if (items && typeof items === 'object') {
+    for (const [key, val] of Object.entries(items)) {
+      if (!key) continue;
+      const line = typeof val === 'string' ? val : String(val?.line || '');
+      const comparable = typeof val === 'string'
+        ? val.replace(/ \[ref=e\d+\]/, '').replace(/ @\(-?\d+,-?\d+\)/, '')
+        : String(val?.comparable ?? line);
+      map.set(key, { line, comparable });
+    }
+  }
+  return map;
+}
+
+/** 计算两次同 URL 快照之间的结构增量；变化率超过 50% 或无基线时自动回退完整快照。 */
+function computeSnapshotDiff(prevItems, currentItems) {
+  const prevMap = prevItems instanceof Map ? prevItems : itemsToMap(prevItems);
+  const currentMap = currentItems instanceof Map ? currentItems : itemsToMap(currentItems);
+  const added = [];
+  const removed = [];
+  const changed = [];
+
+  for (const [key, entry] of currentMap) {
+    const prev = prevMap.get(key);
+    if (!prev) {
+      added.push(entry.line);
+    } else if (prev.comparable !== entry.comparable) {
+      changed.push({ before: prev.line, after: entry.line });
+    }
+  }
+  for (const [key, entry] of prevMap) {
+    if (!currentMap.has(key)) {
+      removed.push(entry.line);
+    }
+  }
+
+  const changeCount = added.length + removed.length + changed.length;
+  if (prevMap.size === 0 && currentMap.size > 0) {
+    return { fallback: true, ratio: 1, changeCount, added, removed, changed, currentMap };
+  }
+  const denom = Math.max(prevMap.size, currentMap.size, 1);
+  const ratio = changeCount / denom;
+  if (ratio > 0.5) {
+    return { fallback: true, ratio, changeCount, added, removed, changed, currentMap };
+  }
+  const diffLines = [`[增量变化] +${added.length} 新增 / -${removed.length} 移除 / ~${changed.length} 变更`];
+  if (changeCount === 0) {
+    diffLines.push('（页面可交互元素无变化，当前 ref 已刷新可用）');
+  } else {
+    for (const line of added) diffLines.push(`+ ${line}`);
+    for (const line of removed) diffLines.push(`- ${line}`);
+    for (const item of changed) diffLines.push(`~ ${item.after}`);
+  }
+  return { fallback: false, ratio, changeCount, added, removed, changed, diffLines, currentMap };
+}
+
+async function evaluateFrameWithTimeout(frame, expression, timeoutMs = 1500) {
+  let timer;
+  try {
+    return await Promise.race([
+      frame.evaluate(expression).catch(() => null),
+      new Promise((resolve) => {
+        timer = setTimeout(() => resolve(null), timeoutMs);
+        timer.unref?.();
+      })
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
+async function snapshotData(current, { includeAria = false, viewportOnly = false, diff = false } = {}) {
   const page = pageOf(current);
+  const snapToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
   const result = await page.evaluate(`(${SNAPSHOT_SCRIPT})`.concat(`(${JSON.stringify({
     nodes: MAX_SNAPSHOT_NODES,
     chars: MAX_SNAPSHOT_CHARS,
-    viewportOnly: Boolean(viewportOnly)
+    viewportOnly: Boolean(viewportOnly),
+    snapToken
   })})`));
-  current.refFrames = result && result.refFrames ? result.refFrames : {};
-  current.refFingerprints = result && result.refFingerprints ? result.refFingerprints : {};
+
+  result.lines ||= [];
+  result.marks ||= [];
+  result.items ||= [];
+  result.modals ||= [];
+  result.refFrames ||= {};
+  result.refFingerprints ||= {};
+  result.occludedInteractive = Number(result.occludedInteractive) || 0;
+
+  // 补充扫描未被同源 contentDocument 覆盖的已加载跨源/动态子帧（跳过敏感页与人机验证帧）。
+  const crossFrames = {};
+  const allFrames = typeof page.frames === 'function' ? page.frames() : [];
+  const mainFrame = typeof page.mainFrame === 'function' ? page.mainFrame() : null;
+  let crossIndex = 0;
+  let nextCounter = Number(result.nextCounter ?? result.interactive) || 0;
+  let remainNodes = Math.max(0, MAX_SNAPSHOT_NODES - result.lines.length);
+  let remainChars = Math.max(0, MAX_SNAPSHOT_CHARS - result.lines.reduce((acc, l) => acc + l.length + 1, 0));
+
+  for (const frame of allFrames) {
+    if (!frame || frame === mainFrame || frame.isDetached?.()) continue;
+    if (remainNodes <= 5 || remainChars <= 200) break;
+    const fUrl = String(typeof frame.url === 'function' ? frame.url() : '').trim();
+    if (!fUrl || fUrl === 'about:blank' || fUrl.startsWith('javascript:')) continue;
+    if (sensitivePageUrl(fUrl, SENSITIVE_RULES) || CAPTCHA_FRAME_URL_RE.test(fUrl)) continue;
+    const candidateId = `x${crossIndex + 1}`;
+    const sub = await evaluateFrameWithTimeout(frame, `(${SNAPSHOT_SCRIPT})`.concat(`(${JSON.stringify({
+      nodes: Math.min(120, remainNodes),
+      chars: Math.min(4000, remainChars),
+      viewportOnly: Boolean(viewportOnly),
+      startCounter: nextCounter,
+      frameId: candidateId,
+      snapToken,
+      skipIfTokenMatches: true
+    })})`));
+    if (!sub || sub.skipped) continue;
+    const subInteractive = Number(sub.interactive) || 0;
+    const subLines = Array.isArray(sub.lines) ? sub.lines : [];
+    if (subInteractive === 0 && subLines.length === 0) continue;
+
+    crossIndex += 1;
+    const fName = typeof frame.name === 'function' ? String(frame.name() || '') : '';
+    crossFrames[candidateId] = { id: candidateId, url: fUrl, name: fName };
+    nextCounter = Number(sub.nextCounter) || (nextCounter + subInteractive);
+    result.interactive += subInteractive;
+    result.inViewInteractive = (Number(result.inViewInteractive) || 0) + (Number(sub.inViewInteractive) || 0);
+    result.occludedInteractive += Number(sub.occludedInteractive) || 0;
+    result.offscreenInteractive = (Number(result.offscreenInteractive) || 0) + (Number(sub.offscreenInteractive) || 0);
+    result.empty = result.interactive === 0;
+    Object.assign(result.refFrames, sub.refFrames || {});
+    Object.assign(result.refFingerprints, sub.refFingerprints || {});
+    if (Array.isArray(sub.items) && sub.items.length > 0) {
+      result.items.push(...sub.items);
+    }
+    if (Array.isArray(sub.modals)) {
+      for (const m of sub.modals) {
+        if (m && !result.modals.includes(m)) result.modals.push(m);
+      }
+    }
+    const headerLine = `- iframe [frame=${candidateId}]${fName ? ` ${JSON.stringify(fName)}` : ''} ${JSON.stringify(sanitizeDiagnosticUrl(fUrl))}`;
+    result.lines.push(headerLine);
+    remainNodes -= 1;
+    remainChars -= headerLine.length + 1;
+    for (const line of subLines) {
+      const indented = `  ${line}`;
+      result.lines.push(indented);
+      remainNodes -= 1;
+      remainChars -= indented.length + 1;
+    }
+    if (Array.isArray(sub.marks) && sub.marks.length > 0 && result.marks.length < 80) {
+      const frameEl = typeof frame.frameElement === 'function' ? await frame.frameElement().catch(() => null) : null;
+      const fBox = frameEl ? await frameEl.boundingBox().catch(() => null) : null;
+      if (fBox && fBox.width > 0 && fBox.height > 0) {
+        for (const m of sub.marks) {
+          if (result.marks.length >= 80) break;
+          result.marks.push({
+            ...m,
+            x: Math.round(fBox.x + m.x),
+            y: Math.round(fBox.y + m.y),
+            cx: Math.round(fBox.x + m.cx),
+            cy: Math.round(fBox.y + m.cy)
+          });
+        }
+      }
+    }
+  }
+
+  current.refFrames = result.refFrames;
+  current.refFingerprints = result.refFingerprints;
+  current.crossFrames = crossFrames;
+
+  const currentUrl = String(result.url || page.url() || '');
+  const prevUrl = current.lastSnapshotUrl;
+  const prevItems = current.lastSnapshotItems;
+  const currentItemsMap = itemsToMap(result.items);
+  let diffResult = null;
+  if (diff && prevUrl && prevUrl === currentUrl && prevItems) {
+    diffResult = computeSnapshotDiff(prevItems, currentItemsMap);
+  }
+  current.lastSnapshotUrl = currentUrl;
+  current.lastSnapshotItems = currentItemsMap;
+
   const scroll = result.scroll || {};
   const remainBelow = Math.max(0, (scroll.height || 0) - ((scroll.y || 0) + (scroll.viewportHeight || 0)));
   const scrollInfo = scroll.viewportWidth
@@ -2969,11 +3729,17 @@ async function snapshotData(current, { includeAria = false, viewportOnly = false
   const diagParts = [];
   if (diag.consoleErrors > 0) diagParts.push(`控制台错误=${diag.consoleErrors}`);
   if (diag.failedRequests > 0) diagParts.push(`失败请求=${diag.failedRequests}`);
+  const interactiveBreakdown = [
+    `视口内 ${result.inViewInteractive ?? result.interactive}`,
+    ...(result.occludedInteractive ? [`被遮挡 ${result.occludedInteractive}`] : []),
+    ...(result.offscreenInteractive ? [`视口外 ${result.offscreenInteractive}`] : [])
+  ].join('，');
   const header = [
     `页面: ${result.title || '(无标题)'}`,
     `地址: ${result.url}`,
     ...(scrollInfo ? [scrollInfo + (diagParts.length ? ` | ${diagParts.join('，')}` : '')] : []),
-    `可交互元素: ${result.interactive}（视口内 ${result.inViewInteractive ?? result.interactive}${result.offscreenInteractive ? `，视口外 ${result.offscreenInteractive}` : ''}；用 [ref=eN]、targetText 或 @(x,y) 操作）`
+    ...(result.modals.length > 0 ? [`活动模态框: ${result.modals.map((m) => JSON.stringify(m)).join('、')}（底层页面元素可能被遮挡，优先操作模态框内元素）`] : []),
+    `可交互元素: ${result.interactive}（${interactiveBreakdown}；用 [ref=eN]、targetText 或 @(x,y) 操作）`
   ];
   if (result.empty) {
     header.push('这个页面没有可点击元素。不要重复打开同一地址做验收；说明缺了什么并结束这一步。');
@@ -2981,29 +3747,41 @@ async function snapshotData(current, { includeAria = false, viewportOnly = false
   if (result.freshTask) {
     header.push('这是没有工作区和附件的新任务页。要验收缩略图或删除，先在页面上选好工作区并放入附件，不要回到源码里把同一文件再读一遍。');
   }
-  const sections = header.concat('', result.lines);
+
+  const bodyLines = diffResult && !diffResult.fallback ? diffResult.diffLines : result.lines;
+  const sections = header.concat('', bodyLines);
   if (includeAria) {
     const aria = await captureAriaTree(page);
     if (aria) {
       sections.push('', '[无障碍结构树 (ARIA)]', aria);
     }
   }
-  return { text: sections.join('\n'), raw: result };
+  return { text: sections.join('\n'), raw: result, diffApplied: Boolean(diffResult && !diffResult.fallback) };
 }
 
-async function snapshot(current, includeAria = false, viewportOnly = false) {
-  const { text } = await snapshotData(current, { includeAria, viewportOnly });
+async function snapshot(current, includeAria = false, viewportOnly = false, diff = false) {
+  const { text } = await snapshotData(current, { includeAria, viewportOnly, diff });
   return text;
 }
 
-function captureActionBaseline(current) {
+async function captureActionBaseline(current) {
   const page = current?.page;
   const diag = sessionDiagnostics(current);
+  const tabCount = current?.tabs
+    ? [...current.tabs.values()].filter((p) => p && !p.isClosed()).length
+    : (page && !page.isClosed() ? 1 : 0);
+  let scrollY = null;
+  if (page && !page.isClosed()) {
+    scrollY = await page.evaluate(() => Math.round(window.scrollY || document.documentElement?.scrollTop || 0)).catch(() => null);
+  }
   return {
     url: page && !page.isClosed() ? page.url() : '',
     consoleErrors: diag.consoleErrors,
     failedRequests: diag.failedRequests,
-    dialogCount: (current?.dialogs || []).length
+    dialogCount: (current?.dialogs || []).length,
+    tabCount,
+    activeTabId: current?.activeTabId || null,
+    scrollY
   };
 }
 
@@ -3014,6 +3792,14 @@ async function buildActionDelta(current, baseline) {
   const nextUrl = page.url();
   if (baseline.url && nextUrl && nextUrl !== baseline.url) {
     notes.push(`页面跳转: ${sanitizeDiagnosticUrl(baseline.url)} → ${sanitizeDiagnosticUrl(nextUrl)}`);
+  }
+  const openTabs = current?.tabs
+    ? [...current.tabs.values()].filter((p) => p && !p.isClosed()).length
+    : 1;
+  if (typeof baseline.tabCount === 'number' && openTabs > baseline.tabCount) {
+    notes.push(`新开标签 ${current.activeTabId || `共 ${openTabs} 个`}`);
+  } else if (baseline.activeTabId && current.activeTabId && current.activeTabId !== baseline.activeTabId) {
+    notes.push(`切换标签 ${baseline.activeTabId} → ${current.activeTabId}`);
   }
   const diag = sessionDiagnostics(current);
   if (diag.consoleErrors > baseline.consoleErrors) {
@@ -3029,16 +3815,87 @@ async function buildActionDelta(current, baseline) {
     const latestDlg = dialogs[dialogs.length - 1];
     notes.push(`捕获弹窗 [${latestDlg.type}] ${latestDlg.handled}：${latestDlg.message.slice(0, 80)}`);
   }
-  const modalHint = await page.evaluate(() => {
+  const domState = await page.evaluate(() => {
+    const isVisible = (el) => {
+      if (!el || el.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) return false;
+      const st = getComputedStyle(el);
+      if (st.display === 'none' || st.visibility === 'hidden' || Number(st.opacity) === 0) return false;
+      const r = el.getBoundingClientRect();
+      return r.width > 0 && r.height > 0;
+    };
+    const clean = (v, max = 60) => String(v || '').replace(/\s+/g, ' ').trim().slice(0, max);
+
+    let modalHint = '';
     const modal = document.querySelector('[role="dialog"]:not([hidden]), dialog[open], [aria-modal="true"]:not([hidden])');
-    if (!modal) return '';
-    const r = modal.getBoundingClientRect();
-    if (r.width <= 0 || r.height <= 0) return '';
-    const text = String(modal.getAttribute('aria-label') || modal.querySelector('h1,h2,h3,h4')?.textContent || modal.innerText || '')
-      .replace(/\s+/g, ' ').trim().slice(0, 60);
-    return text;
-  }).catch(() => '');
-  if (modalHint) notes.push(`当前活动弹窗: "${sanitizeDiagnosticText(modalHint)}"`);
+    if (modal && isVisible(modal)) {
+      modalHint = clean(modal.getAttribute('aria-label') || modal.querySelector('h1,h2,h3,h4')?.textContent || modal.innerText, 60);
+    }
+
+    const alerts = [];
+    const seenAlerts = new Set();
+    const alertNodes = document.querySelectorAll('[role="alert"], [role="status"], [aria-live="assertive"], .ant-message-notice, .el-message, [aria-invalid="true"]');
+    for (const el of alertNodes) {
+      if (alerts.length >= 3 || !isVisible(el)) continue;
+      let msg = '';
+      if (el.getAttribute('aria-invalid') === 'true') {
+        const errId = el.getAttribute('aria-errormessage') || el.getAttribute('aria-describedby') || '';
+        const errNode = errId ? document.getElementById(errId.split(' ')[0]) : null;
+        const fieldName = clean(el.getAttribute('aria-label') || el.getAttribute('name') || el.getAttribute('placeholder') || el.tagName.toLowerCase(), 32);
+        const errText = clean(errNode?.textContent || el.validationMessage || '', 60);
+        msg = errText ? `${fieldName}: ${errText}` : `${fieldName} 校验失败`;
+      } else {
+        msg = clean(el.innerText || el.textContent, 80);
+      }
+      if (msg && !seenAlerts.has(msg)) {
+        seenAlerts.add(msg);
+        alerts.push(msg);
+      }
+    }
+
+    const optionSet = new Set();
+    const optionSelectors = '[role="listbox"] [role="option"], .ant-select-dropdown:not(.ant-select-dropdown-hidden) .ant-select-item-option, .el-select-dropdown .el-select-dropdown__item';
+    for (const opt of document.querySelectorAll(optionSelectors)) {
+      if (isVisible(opt)) optionSet.add(opt);
+    }
+
+    let focused = null;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== document.documentElement
+      && !active.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
+      const tag = String(active.tagName || '').toLowerCase();
+      const role = String(active.getAttribute?.('role') || '').toLowerCase();
+      const label = clean(
+        active.getAttribute?.('aria-label')
+        || (active.labels && active.labels[0]?.textContent)
+        || active.getAttribute?.('placeholder')
+        || active.getAttribute?.('name')
+        || (['button', 'a'].includes(tag) ? active.innerText : ''),
+        40
+      );
+      focused = { tag, role, label };
+    }
+
+    const scrollY = Math.round(window.scrollY || document.documentElement?.scrollTop || 0);
+    return { modalHint, alerts, dropdownOptionCount: optionSet.size, focused, scrollY };
+  }).catch(() => null);
+
+  if (domState) {
+    if (domState.modalHint) notes.push(`当前活动弹窗: "${sanitizeDiagnosticText(domState.modalHint)}"`);
+    if (domState.alerts?.length) {
+      notes.push(`页面提示/校验: ${domState.alerts.map((a) => JSON.stringify(sanitizeDiagnosticText(a))).join('、')}`);
+    }
+    if (domState.dropdownOptionCount > 0) {
+      notes.push(`已展开下拉选项 ${domState.dropdownOptionCount} 项`);
+    }
+    if (domState.focused) {
+      const fKind = domState.focused.role || domState.focused.tag;
+      const fLabel = domState.focused.label ? ` "${sanitizeDiagnosticText(domState.focused.label)}"` : '';
+      notes.push(`当前聚焦: ${fKind}${fLabel}`);
+    }
+    if (baseline.scrollY != null && domState.scrollY != null && Math.abs(domState.scrollY - baseline.scrollY) >= 24) {
+      notes.push(`滚动变化: y=${baseline.scrollY} → ${domState.scrollY}px`);
+    }
+  }
   return notes.length ? '\n[动作变化] ' + notes.join('；') : '';
 }
 
@@ -3091,12 +3948,49 @@ function frameChainFor(current, args) {
   return [];
 }
 
+function resolveCrossFrame(current, fid) {
+  const page = pageOf(current);
+  const meta = current?.crossFrames?.[fid];
+  const frames = typeof page.frames === 'function'
+    ? page.frames().filter((f) => f && f !== page.mainFrame?.() && !f.isDetached?.())
+    : [];
+  if (meta) {
+    if (meta.url) {
+      const exactUrl = frames.find((f) => f.url() === meta.url);
+      if (exactUrl) return exactUrl;
+    }
+    if (meta.name) {
+      const byName = frames.find((f) => typeof f.name === 'function' && f.name() === meta.name);
+      if (byName) return byName;
+    }
+    if (meta.url) {
+      try {
+        const parsed = new URL(meta.url);
+        const prefix = parsed.origin + parsed.pathname;
+        const byPrefix = frames.find((f) => String(f.url() || '').startsWith(prefix));
+        if (byPrefix) return byPrefix;
+      } catch {
+        // URL 非标准时跳过前缀匹配
+      }
+    }
+  }
+  throw new Error(`找不到跨源子帧 ${fid}（可能已卸载或重新导航），请重新 snapshot 或 observe。`);
+}
+
 function frameScopeFor(current, args) {
   const page = pageOf(current);
+  const chain = frameChainFor(current, args);
   let scope = page;
-  for (const fid of frameChainFor(current, args)) {
-    if (!/^f\d+$/.test(fid)) throw new Error(`frame 格式不对：${fid}（应形如 f1 或 f1>f2）`);
-    scope = scope.frameLocator(`iframe[data-pilot-frame="${fid}"]`).first();
+  for (let i = 0; i < chain.length; i += 1) {
+    const fid = chain[i];
+    if (/^x\d+$/.test(fid)) {
+      if (i !== 0) throw new Error(`跨源帧 ${fid} 只能作为顶层帧标识`);
+      scope = resolveCrossFrame(current, fid);
+    } else if (/^f\d+$/.test(fid)) {
+      scope = scope.frameLocator(`iframe[data-pilot-frame="${fid}"]`).first();
+    } else {
+      throw new Error(`frame 格式不对：${fid}（应形如 f1、f1>f2 或 x1）`);
+    }
   }
   return scope;
 }
@@ -3157,13 +4051,93 @@ async function smartGoto(page, targetHref) {
   return response;
 }
 
-async function settle(page) {
-  try {
-    await page.waitForLoadState('domcontentloaded', { timeout: 3000 });
-  } catch {
-    // 页面没有发生导航
+/** 统计活跃短周期 fetch/xhr/document 请求数，自动忽略超过 10 秒的 SSE / 长轮询挂起流。 */
+function activeShortInflightCount(session, maxAgeMs = 10000) {
+  const map = session?.inflightRequests;
+  if (!map || map.size === 0) return 0;
+  const now = Date.now();
+  let count = 0;
+  for (const [req, info] of map) {
+    if (!info || now - info.startedAt > maxAgeMs) {
+      map.delete(req);
+      continue;
+    }
+    if (info.type === 'fetch' || info.type === 'xhr' || info.type === 'document') {
+      count += 1;
+    }
   }
-  await page.waitForTimeout(150);
+  return count;
+}
+
+async function settle(page, current = null) {
+  if (!page || page.isClosed?.()) return;
+  if (typeof page.waitForLoadState === 'function') {
+    try {
+      await page.waitForLoadState('domcontentloaded', { timeout: 3000 });
+    } catch {
+      // 页面没有发生导航
+    }
+  }
+  const deadline = Date.now() + 2000;
+  // 给点击/输入触发的异步 fetch/XHR 一点点 CDP 事件到达缓冲，避免在请求刚发出前抢跑。
+  if (current && activeShortInflightCount(current) === 0 && !page.isClosed?.() && !current.controlAborted) {
+    await new Promise((resolve) => setTimeout(resolve, 45));
+  }
+  for (let pass = 0; pass < 2; pass += 1) {
+    if (current && activeShortInflightCount(current) > 0) {
+      const netDeadline = Math.min(deadline, Date.now() + 1500);
+      while (Date.now() < netDeadline && !page.isClosed?.() && !current.controlAborted) {
+        if (activeShortInflightCount(current) === 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 35));
+      }
+    }
+    const remainMs = Math.max(0, deadline - Date.now());
+    const domBudget = Math.min(600, remainMs);
+    if (domBudget < 30 || page.isClosed?.() || current?.controlAborted) return;
+    if (typeof page.evaluate === 'function') {
+      await page.evaluate(({ quietMs, maxMs }) => new Promise((resolve) => {
+        const target = document.body || document.documentElement;
+        if (!target || typeof MutationObserver !== 'function') {
+          setTimeout(resolve, Math.min(quietMs, maxMs));
+          return;
+        }
+        let finished = false;
+        let quietTimer = null;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(quietTimer);
+          clearTimeout(hardTimer);
+          observer.disconnect();
+          resolve();
+        };
+        const arm = () => {
+          clearTimeout(quietTimer);
+          quietTimer = setTimeout(finish, quietMs);
+        };
+        const observer = new MutationObserver((records) => {
+          for (const rec of records) {
+            const node = rec.target;
+            if (node && node.nodeType === 1 && node.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
+              continue;
+            }
+            arm();
+            break;
+          }
+        });
+        const hardTimer = setTimeout(finish, maxMs);
+        observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
+        arm();
+      }), { quietMs: 120, maxMs: domBudget }).catch(async () => {
+        if (!page.isClosed?.()) await page.waitForTimeout(Math.min(120, domBudget)).catch(() => {});
+      });
+    } else if (typeof page.waitForTimeout === 'function') {
+      await page.waitForTimeout(Math.min(120, domBudget)).catch(() => {});
+    }
+    if (!current || activeShortInflightCount(current) === 0 || Date.now() >= deadline - 60) {
+      break;
+    }
+  }
 }
 
 async function describePage(current) {
@@ -3236,36 +4210,245 @@ async function elementMissing(error, args) {
   return error;
 }
 
-async function setCheckedState(current, args, desired) {
-  refuseOffAllowlist(current);
-  const kind = desired ? 'check' : 'uncheck';
-  const { locator, page, hitPosition } = await prepareTarget(current, args, kind);
-  try {
-    const info = await locator.evaluate((el) => {
-      const role = (el.getAttribute('role') || '').toLowerCase();
-      const isNativeOrAria = (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio'))
-        || ['checkbox', 'menuitemcheckbox', 'switch', 'radio'].includes(role);
-      const current = el.tagName === 'INPUT' ? Boolean(el.checked)
-        : (el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-pressed') === 'true');
-      return { isNativeOrAria, current };
-    }).catch(() => ({ isNativeOrAria: true, current: !desired }));
+function healNote(recovered) {
+  return recovered ? '（元素重渲染后已自动重定位）' : '';
+}
 
-    await stopIfPageGone(page, async () => {
-      if (info.isNativeOrAria) {
-        await locator.setChecked(desired, { timeout: ACTION_TIMEOUT_MS });
-      } else if (info.current !== desired) {
-        await locator.click(hitPosition ? { position: hitPosition, timeout: ACTION_TIMEOUT_MS } : { timeout: ACTION_TIMEOUT_MS });
-      }
-    }, current);
-  } catch (error) {
-    throw await elementMissing(error, args);
+function parseBooleanValue(value) {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value !== 0;
+  if (typeof value === 'string') {
+    const normalized = value.trim().toLowerCase();
+    if (['false', '0', 'no', 'off', 'unchecked', ''].includes(normalized)) return false;
+    return true;
   }
-  await settle(page);
-  const actual = await locator.evaluate((el) => {
+  return Boolean(value);
+}
+
+async function collectTabsSnapshot(current) {
+  if (current.desktop) {
+    const desktop = readDesktop();
+    if (!desktop) return { activeTabId: current.desktopTabId || null, tabs: [], desktopConnected: false };
+    const { activeId, tabs: mine } = await desktopTabsForSession(desktop, current.id);
+    const effectiveActive = current.desktopTabId || activeId || null;
+    const tabs = mine.map((tab) => ({
+      id: String(tab.id),
+      title: sanitizeDiagnosticText(tab.title || ''),
+      url: sanitizeDiagnosticUrl(tab.url || ''),
+      active: String(tab.id) === String(effectiveActive)
+    }));
+    return { activeTabId: effectiveActive ? String(effectiveActive) : null, tabs, desktopConnected: true };
+  }
+  if (current.external) {
+    syncExternalTabs(current);
+  }
+  const entries = [...(current.tabs || new Map()).entries()].filter(([, page]) => page && !page.isClosed());
+  const tabs = [];
+  for (const [id, page] of entries) {
+    const title = await pageTitle(page);
+    const active = page === current.page || id === current.activeTabId;
+    tabs.push({
+      id,
+      title: title || '',
+      url: sanitizeDiagnosticUrl(page.url() || ''),
+      active
+    });
+  }
+  const activeEntry = tabs.find((item) => item.active);
+  const activeTabId = activeEntry ? activeEntry.id : (current.activeTabId || null);
+  return { activeTabId, tabs, desktopConnected: true };
+}
+
+async function toggleOnLocator(current, page, locator, desired, { hitPosition } = {}) {
+  const info = await locator.evaluate((el) => {
+    const role = (el.getAttribute('role') || '').toLowerCase();
+    const isNativeOrAria = (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio'))
+      || ['checkbox', 'menuitemcheckbox', 'switch', 'radio'].includes(role);
+    const currentState = el.tagName === 'INPUT' ? Boolean(el.checked)
+      : (el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-pressed') === 'true');
+    return { isNativeOrAria, current: currentState };
+  }).catch(() => ({ isNativeOrAria: true, current: !desired }));
+
+  await stopIfPageGone(page, async () => {
+    if (info.isNativeOrAria && typeof locator.setChecked === 'function') {
+      await locator.setChecked(desired, { timeout: ACTION_TIMEOUT_MS });
+    } else if (info.current !== desired) {
+      await locator.click(hitPosition ? { position: hitPosition, timeout: ACTION_TIMEOUT_MS } : { timeout: ACTION_TIMEOUT_MS });
+    }
+  }, current);
+
+  return locator.evaluate((el) => {
     if (el.tagName === 'INPUT') return Boolean(el.checked);
     return el.getAttribute('aria-checked') === 'true' || el.getAttribute('aria-pressed') === 'true';
   }).catch(() => desired);
-  return { text: `${desired ? '已勾选' : '已取消勾选'} ${args.ref || args.selector}（checked=${actual}）\n${await describePage(current)}` };
+}
+
+async function fillOnLocator(current, page, locator, text, { hitPosition } = {}) {
+  const meta = await locator.evaluate((el, patternSource) => {
+    const sensitive = el.hasAttribute('data-sensitive') || el.type === 'hidden'
+      || new RegExp(patternSource, 'i').test([el.type, el.autocomplete, el.name, el.id].join(' '));
+    return {
+      isNative: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA',
+      inputType: String(el.type || '').toLowerCase(),
+      sensitive
+    };
+  }, SENSITIVE_FIELD_PATTERN_SOURCE).catch(() => ({ isNative: true, inputType: 'text', sensitive: false }));
+
+  const replaceViaKeyboard = () => stopIfPageGone(page, async () => {
+    await locator.click(hitPosition ? { position: hitPosition, timeout: ACTION_TIMEOUT_MS } : { timeout: ACTION_TIMEOUT_MS });
+    await page.keyboard.press('ControlOrMeta+A');
+    await page.keyboard.press('Backspace');
+    if (text) await page.keyboard.insertText(text);
+  }, current);
+
+  if (meta.isNative) {
+    await stopIfPageGone(page, () => locator.fill(text, { timeout: ACTION_TIMEOUT_MS }), current);
+    if (!meta.sensitive && !['number', 'date', 'datetime-local', 'time', 'month', 'week', 'range', 'color'].includes(meta.inputType)) {
+      const readback = await locator.inputValue().catch(() => null);
+      if (readback !== null && readback !== text) await replaceViaKeyboard();
+    }
+  } else {
+    await replaceViaKeyboard();
+  }
+  return meta;
+}
+
+async function inspectVisibleCustomOptions(scope, controlsId = '') {
+  const pools = [];
+  if (controlsId) {
+    const escaped = escapeAttrValue(controlsId);
+    const scopedSelector = CUSTOM_OPTION_SELECTOR.split(', ').map((sel) => `[id="${escaped}"] ${sel}`).join(', ');
+    pools.push(scope.locator(scopedSelector));
+  }
+  pools.push(scope.locator(CUSTOM_OPTION_SELECTOR));
+
+  const readOptions = (elements) => elements.map((el, idx) => {
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    const visible = style.display !== 'none' && style.visibility !== 'hidden'
+      && Number(style.opacity) !== 0 && rect.width > 0 && rect.height > 0;
+    const disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true'
+      || Boolean(el.classList?.contains('ant-select-item-option-disabled'))
+      || Boolean(el.classList?.contains('is-disabled'));
+    const text = String(el.innerText || el.textContent || '').replace(/\s+/g, ' ').trim();
+    const dataVal = String(el.getAttribute('data-value') || el.getAttribute('value') || '').trim();
+    return { idx, visible, disabled, text, dataVal };
+  });
+
+  const collected = [];
+  for (const pool of pools) {
+    const items = await pool.evaluateAll(readOptions).catch(() => []);
+    const visibleOnes = items.filter((item) => item.visible && !item.disabled);
+    if (visibleOnes.length > 0) {
+      collected.push({ pool, options: visibleOnes });
+    }
+  }
+  return collected;
+}
+
+async function findMatchingCustomOption(scope, wantedText, controlsId = '') {
+  const needle = String(wantedText || '').trim();
+  const needleLower = needle.toLowerCase();
+  const groups = await inspectVisibleCustomOptions(scope, controlsId);
+  const allVisibleTexts = [];
+
+  for (const { pool, options } of groups) {
+    for (const opt of options) {
+      if (opt.text && !allVisibleTexts.includes(opt.text)) allVisibleTexts.push(opt.text);
+    }
+    const exact = options.find((opt) => opt.text === needle || (opt.dataVal && opt.dataVal === needle));
+    if (exact) return { option: pool.nth(exact.idx), text: exact.text || needle, visibleTexts: allVisibleTexts };
+    const ciExact = options.find((opt) => opt.text.toLowerCase() === needleLower
+      || (opt.dataVal && opt.dataVal.toLowerCase() === needleLower));
+    if (ciExact) return { option: pool.nth(ciExact.idx), text: ciExact.text || needle, visibleTexts: allVisibleTexts };
+    const ciContains = options.find((opt) => opt.text.toLowerCase().includes(needleLower));
+    if (ciContains) return { option: pool.nth(ciContains.idx), text: ciContains.text || needle, visibleTexts: allVisibleTexts };
+  }
+  return { option: null, text: '', visibleTexts: allVisibleTexts };
+}
+
+async function selectOnLocator(current, page, locator, values, { hitPosition, frameScope } = {}) {
+  const scope = frameScope || page;
+  const meta = await locator.evaluate((el) => {
+    const tag = String(el.tagName || '').toLowerCase();
+    const role = String(el.getAttribute('role') || '').toLowerCase();
+    const expanded = el.getAttribute('aria-expanded') === 'true';
+    const controlsId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns') || '';
+    const isInput = tag === 'input' || tag === 'textarea' || Boolean(el.isContentEditable);
+    const hasNestedInput = !isInput && Boolean(el.querySelector?.('input:not([type="hidden"]):not([disabled])'));
+    return { isNativeSelect: tag === 'select', tag, role, expanded, controlsId, isInput, hasNestedInput };
+  }).catch(() => ({ isNativeSelect: true }));
+
+  if (meta.isNativeSelect) {
+    return stopIfPageGone(page, () => locator.selectOption(values, { timeout: ACTION_TIMEOUT_MS }), current);
+  }
+
+  const chosen = [];
+  for (let i = 0; i < values.length; i += 1) {
+    const wanted = String(values[i]);
+    const isExpanded = i === 0
+      ? Boolean(meta.expanded)
+      : await locator.evaluate((el) => el.getAttribute('aria-expanded') === 'true').catch(() => false);
+
+    if (!isExpanded) {
+      await stopIfPageGone(page, () => locator.click(
+        hitPosition ? { position: hitPosition, timeout: ACTION_TIMEOUT_MS } : { timeout: ACTION_TIMEOUT_MS }
+      ), current);
+      const waitDeadline = Date.now() + 600;
+      while (Date.now() < waitDeadline && !page.isClosed?.() && !current.controlAborted) {
+        const groups = await inspectVisibleCustomOptions(scope, meta.controlsId);
+        if (groups.length > 0) break;
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
+
+    let found = await findMatchingCustomOption(scope, wanted, meta.controlsId);
+    if (!found.option && (meta.isInput || meta.hasNestedInput)) {
+      const searchTarget = meta.isInput
+        ? locator
+        : locator.locator('input:not([type="hidden"]):not([disabled])').first();
+      await stopIfPageGone(page, async () => {
+        if (typeof searchTarget.fill === 'function') {
+          await searchTarget.fill(wanted, { timeout: ACTION_TIMEOUT_MS }).catch(async () => {
+            await searchTarget.click({ timeout: ACTION_TIMEOUT_MS });
+            await page.keyboard.insertText(wanted);
+          });
+        } else {
+          await searchTarget.click({ timeout: ACTION_TIMEOUT_MS });
+          await page.keyboard.insertText(wanted);
+        }
+      }, current);
+      await new Promise((resolve) => setTimeout(resolve, 180));
+      found = await findMatchingCustomOption(scope, wanted, meta.controlsId);
+    }
+
+    if (!found.option) {
+      const preview = found.visibleTexts.slice(0, 8).map((t) => JSON.stringify(t)).join('、');
+      throw new Error(`在自定义下拉框中找不到选项 ${JSON.stringify(wanted)}${preview ? `（当前可见选项：${preview}）` : '（当前未展开可见选项）'}。`);
+    }
+
+    await stopIfPageGone(page, () => found.option.click({ timeout: ACTION_TIMEOUT_MS }), current);
+    chosen.push(found.text || wanted);
+  }
+  return chosen;
+}
+
+async function setCheckedState(current, args, desired) {
+  refuseOffAllowlist(current);
+  const baseline = await captureActionBaseline(current);
+  const kind = desired ? 'check' : 'uncheck';
+  const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, kind);
+  let actual;
+  try {
+    actual = await toggleOnLocator(current, page, locator, desired, { hitPosition });
+  } catch (error) {
+    throw await elementMissing(error, args);
+  }
+  await settle(page, current);
+  const delta = await buildActionDelta(current, baseline);
+  return attachObserveAfter(current, args, {
+    text: `${desired ? '已勾选' : '已取消勾选'} ${args.ref || args.selector || args.targetText || args.role}（checked=${actual}）${healNote(recovered)}\n${await describePage(current)}${delta}`
+  });
 }
 
 async function finishNavigate(current, page, response, args = null) {
@@ -3575,7 +4758,7 @@ const handlers = {
       await ensureScreencast(active);
       await publishSnapshot(active);
     }
-    await settle(page);
+    await settle(page, active);
     return { text: `视口已调整为 ${width}×${height}`, url: page.url() };
   },
 
@@ -3618,7 +4801,7 @@ const handlers = {
     const blocked = sensitiveMessage(page, '已隐藏页面内容');
     const gate = await detectHumanGate(page);
     return {
-      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria === true, args?.viewportOnly === true)),
+      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria === true, args?.viewportOnly === true, args?.diff === true)),
       url: page.url(),
       title: await pageTitle(page),
       gate,
@@ -3638,7 +4821,8 @@ const handlers = {
     if (!sensitive) {
       const snap = await snapshotData(current, {
         includeAria: args?.aria === true,
-        viewportOnly: args?.viewportOnly !== false
+        viewportOnly: args?.viewportOnly !== false,
+        diff: args?.diff === true
       });
       snapText = sanitizeDiagnosticText(snap.text);
       marks = snap.raw?.marks || [];
@@ -3742,7 +4926,7 @@ const handlers = {
 
   async click(args, current) {
     refuseOffAllowlist(current);
-    const baseline = captureActionBaseline(current);
+    const baseline = await captureActionBaseline(current);
     const button = args.button === 'right' ? 'right' : 'left';
     const clickCount = Number(args.clickCount) === 2 ? 2 : 1;
     const hasLocatorArg = Boolean(args.ref || args.selector || args.targetText || args.role);
@@ -3750,13 +4934,13 @@ const handlers = {
       const kind = clickCount === 2 ? 'dblclick' : button === 'right' ? 'right_click' : 'click';
       const { page, x, y, hitSummary } = await prepareCoordinates(current, args.x, args.y, kind);
       await stopIfPageGone(page, () => page.mouse.click(x, y, { button, clickCount }), current);
-      await settle(page);
+      await settle(page, current);
       const delta = await buildActionDelta(current, baseline);
       return attachObserveAfter(current, args, {
         text: `已按坐标点击 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}${delta}`
       });
     }
-    const { locator, page, hitPosition } = await prepareTarget(current, args, 'click', { requireHitTest: true });
+    const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'click', { requireHitTest: true });
     const clickOpts = { timeout: ACTION_TIMEOUT_MS, button, clickCount };
     if (hitPosition) clickOpts.position = hitPosition;
     try {
@@ -3772,8 +4956,8 @@ const handlers = {
     } catch (error) {
       throw await elementMissing(error, args);
     }
-    await settle(page);
-    const state = await locator.evaluate((el) => {
+    await settle(current.page && !current.page.isClosed() ? current.page : page, current);
+    const state = current.page === page ? await locator.evaluate((el) => {
       if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
         return el.checked ? 'checked=true' : 'checked=false';
       }
@@ -3782,11 +4966,11 @@ const handlers = {
       const pressed = el.getAttribute('aria-pressed');
       if (pressed) return `aria-pressed=${pressed}`;
       return '';
-    }).catch(() => '');
+    }).catch(() => '') : '';
     const targetName = args.ref || args.selector || args.targetText || args.role;
     const delta = await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
-      text: `已点击 ${targetName}${state ? `（${state}）` : ''}\n${await describePage(current)}${delta}`
+      text: `已点击 ${targetName}${state ? `（${state}）` : ''}${healNote(recovered)}\n${await describePage(current)}${delta}`
     });
   },
 
@@ -3798,7 +4982,7 @@ const handlers = {
       await stopIfPageGone(page, () => page.mouse.move(x, y), current);
       return { text: `已按坐标悬停 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}` };
     }
-    const { locator, page, hitPosition } = await prepareTarget(current, args, 'hover', { requireHitTest: true });
+    const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'hover', { requireHitTest: true });
     const hoverOpts = { timeout: ACTION_TIMEOUT_MS };
     if (hitPosition) hoverOpts.position = hitPosition;
     try {
@@ -3806,7 +4990,7 @@ const handlers = {
     } catch (error) {
       throw await elementMissing(error, args);
     }
-    return { text: `已悬停 ${args.ref || args.selector || args.targetText || args.role}\n${await describePage(current)}` };
+    return { text: `已悬停 ${args.ref || args.selector || args.targetText || args.role}${healNote(recovered)}\n${await describePage(current)}` };
   },
 
   async text(args, current) {
@@ -3844,37 +5028,34 @@ const handlers = {
       }, { viewport });
       if (args.url) {
         const nav = await handlers.navigate({ ...args, url: args.url }, current);
-        return { ...nav, tabId: created.tabId, text: `已新建标签 ${created.tabId} 并打开\n${await describePage(current)}` };
+        const snap = await collectTabsSnapshot(current);
+        return { ...nav, tabId: created.tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, text: `已新建标签 ${created.tabId} 并打开\n${await describePage(current)}` };
       }
-      return { text: `已新建标签 ${created.tabId}`, tabId: created.tabId, url: page.url() };
+      const snap = await collectTabsSnapshot(current);
+      return { text: `已新建标签 ${created.tabId}`, tabId: created.tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url() };
     }
     const page = await current.context.newPage();
-    attachPage(current, page);
+    attachPage(current, page, { owned: true });
     const tabId = current.activeTabId;
     if (args.url) {
       const nav = await handlers.navigate({ ...args, url: args.url }, current);
-      return { ...nav, tabId, text: `已新建并切换到标签 ${tabId}\n${await describePage(current)}` };
+      const snap = await collectTabsSnapshot(current);
+      return { ...nav, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, text: `已新建并切换到标签 ${tabId}\n${await describePage(current)}` };
     }
-    return { text: `已新建并切换到标签 ${tabId}`, tabId, url: page.url() };
+    const snap = await collectTabsSnapshot(current);
+    return { text: `已新建并切换到标签 ${tabId}`, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url() };
   },
 
   async tabs(args, current) {
-    if (current.desktop) {
-      const desktop = readDesktop();
-      if (!desktop) return { text: '桌面浏览器未连接。' };
-      const { activeId, tabs: mine } = await desktopTabsForSession(desktop, current.id);
-      if (!mine.length) return { text: '还没有标签。' };
-      return { text: mine.map((tab) => `${tab.id}${tab.id === activeId ? '  当前' : ''}  ${sanitizeDiagnosticText(tab.title)}  ${sanitizeDiagnosticUrl(tab.url)}`).join('\n') };
+    const snap = await collectTabsSnapshot(current);
+    if (!snap.desktopConnected) {
+      return { text: '桌面浏览器未连接。', activeTabId: null, tabs: [] };
     }
-    const entries = [...(current.tabs || new Map()).entries()].filter(([, page]) => page && !page.isClosed());
-    if (!entries.length) return { text: '还没有标签。' };
-    const lines = [];
-    for (const [id, page] of entries) {
-      const title = await pageTitle(page);
-      const active = page === current.page ? '  当前' : '';
-      lines.push(`${id}${active}  ${title || '(无标题)'}  ${sanitizeDiagnosticUrl(page.url())}`);
+    if (!snap.tabs.length) {
+      return { text: '还没有标签。', activeTabId: snap.activeTabId, tabs: [] };
     }
-    return { text: lines.join('\n') };
+    const lines = snap.tabs.map((tab) => `${tab.id}${tab.active ? '  当前' : ''}  ${tab.title || '(无标题)'}  ${tab.url}`);
+    return { text: lines.join('\n'), activeTabId: snap.activeTabId, tabs: snap.tabs };
   },
 
   async switch_tab(args, current) {
@@ -3890,17 +5071,34 @@ const handlers = {
       const page = await waitForDesktopPage(browser, tab.id, tab.targetId);
       current.desktopTabId = tab.id;
       attachPage(current, page);
-      return { text: `已在后台使用标签 ${tab.id}。你正在看的页面没有被换掉。`, url: page.url(), title: await pageTitle(page) };
+      const snap = await collectTabsSnapshot(current);
+      return {
+        text: `已在后台使用标签 ${tab.id}。你正在看的页面没有被换掉。`,
+        url: page.url(),
+        title: await pageTitle(page),
+        activeTabId: snap.activeTabId,
+        tabs: snap.tabs
+      };
+    }
+    if (current.external && !current.tabs?.has(tabId)) {
+      syncExternalTabs(current);
     }
     const target = current.tabs?.get(tabId);
     if (!target || target.isClosed()) throw new Error('标签不属于当前会话或已关闭。');
     current.activeTabId = tabId;
-    attachPage(current, target);
+    attachPage(current, target, { owned: !current.adoptedPages?.has(target) });
     const switchedOrigin = loopbackOrigin(target.url());
     if (switchedOrigin && !current.externalOrigin) current.currentLoopbackOrigin = switchedOrigin;
     await reportNavigation(current, target.url());
     await publishSnapshot(current);
-    return { text: `已切换到标签 ${tabId}\n${await describePage(current)}`, url: target.url(), title: await pageTitle(target) };
+    const snap = await collectTabsSnapshot(current);
+    return {
+      text: `已切换到标签 ${tabId}\n${await describePage(current)}`,
+      url: target.url(),
+      title: await pageTitle(target),
+      activeTabId: snap.activeTabId,
+      tabs: snap.tabs
+    };
   },
 
   async close_tab(args, current) {
@@ -3916,7 +5114,11 @@ const handlers = {
         body: { tabId },
         errorPrefix: '关闭桌面标签失败'
       });
-      return { text: `已关闭标签 ${tabId}` };
+      const snap = await collectTabsSnapshot(current);
+      return { text: `已关闭标签 ${tabId}`, activeTabId: snap.activeTabId, tabs: snap.tabs };
+    }
+    if (current.external && !current.tabs?.has(tabId)) {
+      syncExternalTabs(current);
     }
     const target = current.tabs?.get(tabId);
     if (!target) throw new Error('标签不属于当前会话。');
@@ -3927,7 +5129,7 @@ const handlers = {
       if (remaining.length) {
         const [nextId, nextPage] = remaining[remaining.length - 1];
         current.activeTabId = nextId;
-        attachPage(current, nextPage);
+        attachPage(current, nextPage, { owned: !current.adoptedPages?.has(nextPage) });
       } else {
         current.activeTabId = null;
         current.page = null;
@@ -3935,7 +5137,12 @@ const handlers = {
       await reportNavigation(current, current.page ? current.page.url() : '');
       await publishSnapshot(current);
     }
-    return { text: `已关闭标签 ${tabId}${current.activeTabId ? `（当前标签：${current.activeTabId}）` : ''}` };
+    const snap = await collectTabsSnapshot(current);
+    return {
+      text: `已关闭标签 ${tabId}${current.activeTabId ? `（当前标签：${current.activeTabId}）` : ''}`,
+      activeTabId: snap.activeTabId,
+      tabs: snap.tabs
+    };
   },
 
   async download(args, current) {
@@ -3944,7 +5151,7 @@ const handlers = {
     const page = pageOf(current);
     const blocked = sensitiveMessage(page, '已限制自动下载', '请由用户接管后自行检查下载。');
     if (blocked) throw new Error(blocked);
-    const { locator, hitPosition } = await prepareTarget(current, args, 'download', { requireHitTest: true });
+    const { locator, hitPosition, recovered } = await prepareTarget(current, args, 'download', { requireHitTest: true });
     const clickOpts = { timeout: ACTION_TIMEOUT_MS };
     if (hitPosition) clickOpts.position = hitPosition;
     const [download] = await Promise.all([
@@ -4008,7 +5215,7 @@ const handlers = {
 
     const source = sanitizeDiagnosticUrl(page.url());
     const lines = [
-      `已下载文件：${suggested}`,
+      `已下载文件：${suggested}${healNote(recovered)}`,
       `文件大小：${savedSize} 字节`,
       `安全审查依据：${postSafety.basis}`,
       `来源页面：${source}`,
@@ -4033,38 +5240,16 @@ const handlers = {
   async fill(args, current) {
     refuseOffAllowlist(current);
     if (typeof args.text !== 'string') throw new Error('fill 需要 text。');
-    const baseline = captureActionBaseline(current);
-    const { locator, page, hitPosition } = await prepareTarget(current, args, 'fill');
-    const meta = await locator.evaluate((el, patternSource) => {
-      const sensitive = el.hasAttribute('data-sensitive') || el.type === 'hidden'
-        || new RegExp(patternSource, 'i').test([el.type, el.autocomplete, el.name, el.id].join(' '));
-      return {
-        isNative: el.tagName === 'INPUT' || el.tagName === 'TEXTAREA',
-        inputType: String(el.type || '').toLowerCase(),
-        sensitive
-      };
-    }, SENSITIVE_FIELD_PATTERN_SOURCE).catch(() => ({ isNative: true, inputType: 'text', sensitive: false }));
-    const replaceViaKeyboard = () => stopIfPageGone(page, async () => {
-      await locator.click(hitPosition ? { position: hitPosition, timeout: ACTION_TIMEOUT_MS } : { timeout: ACTION_TIMEOUT_MS });
-      await page.keyboard.press('ControlOrMeta+A');
-      await page.keyboard.press('Backspace');
-      if (args.text) await page.keyboard.insertText(args.text);
-    }, current);
+    const baseline = await captureActionBaseline(current);
+    const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'fill');
+    let meta;
     try {
-      if (meta.isNative) {
-        await stopIfPageGone(page, () => locator.fill(args.text, { timeout: ACTION_TIMEOUT_MS }), current);
-        if (!meta.sensitive && !['number', 'date', 'datetime-local', 'time', 'month', 'week', 'range', 'color'].includes(meta.inputType)) {
-          const readback = await locator.inputValue().catch(() => null);
-          if (readback !== null && readback !== args.text) await replaceViaKeyboard();
-        }
-      } else {
-        await replaceViaKeyboard();
-      }
+      meta = await fillOnLocator(current, page, locator, args.text, { hitPosition });
       if (args.submit) await stopIfPageGone(page, () => page.keyboard.press('Enter'), current);
     } catch (error) {
       throw await elementMissing(error, args);
     }
-    await settle(page);
+    await settle(page, current);
     let verifyNote = '';
     if (meta.sensitive) {
       verifyNote = '（敏感值已遮挡）';
@@ -4077,15 +5262,107 @@ const handlers = {
     const targetName = args.ref || args.selector || args.targetText || args.role;
     const delta = await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
-      text: `已填入 ${targetName}${args.submit ? '并提交' : ''}${verifyNote}\n${await describePage(current)}${delta}`
+      text: `已填入 ${targetName}${args.submit ? '并提交' : ''}${verifyNote}${healNote(recovered)}\n${await describePage(current)}${delta}`
+    });
+  },
+
+  async fill_form(args, current) {
+    refuseOffAllowlist(current);
+    const fields = Array.isArray(args.fields) ? args.fields : [];
+    if (fields.length === 0 || fields.length > 50) {
+      throw new Error('fill_form 的 fields 必须是包含 1–50 项字段对象的数组。');
+    }
+    const baseline = await captureActionBaseline(current);
+    const summaries = [];
+    for (let i = 0; i < fields.length; i += 1) {
+      if (current.controlAborted) {
+        throw new Error(`用户已停止自动控制，表单填写在 ${i}/${fields.length} 项后中止。`);
+      }
+      const rawField = fields[i] && typeof fields[i] === 'object' ? fields[i] : {};
+      const fieldArgs = {
+        ref: rawField.ref,
+        selector: rawField.selector,
+        targetText: rawField.targetText ?? rawField.label,
+        role: rawField.role,
+        frame: rawField.frame ?? args.frame,
+        exact: rawField.exact
+      };
+      const fieldName = rawField.label || rawField.targetText || rawField.ref || rawField.selector || `第 ${i + 1} 项`;
+      const { locator, page, hitPosition, recovered } = await prepareTarget(current, fieldArgs, 'fill');
+      const info = await locator.evaluate((el, patternSource) => {
+        const tag = String(el.tagName || '').toLowerCase();
+        const inputType = String(el.type || '').toLowerCase();
+        const role = String(el.getAttribute('role') || '').toLowerCase();
+        const hasPopup = String(el.getAttribute('aria-haspopup') || '').toLowerCase();
+        const sensitive = el.hasAttribute('data-sensitive') || inputType === 'hidden'
+          || new RegExp(patternSource, 'i').test([el.type, el.autocomplete, el.name, el.id].join(' '));
+        const isToggle = (tag === 'input' && (inputType === 'checkbox' || inputType === 'radio'))
+          || ['checkbox', 'radio', 'switch', 'menuitemcheckbox', 'menuitemradio'].includes(role);
+        const isSelect = tag === 'select' || role === 'combobox' || role === 'listbox' || hasPopup === 'listbox';
+        return { tag, inputType, role, sensitive, isToggle, isSelect };
+      }, SENSITIVE_FIELD_PATTERN_SOURCE).catch(() => ({
+        tag: 'input', inputType: 'text', role: '', sensitive: false, isToggle: false, isSelect: false
+      }));
+
+      const explicitKind = String(rawField.kind || '').trim().toLowerCase();
+      const mode = ['checkbox', 'radio', 'switch', 'toggle'].includes(explicitKind) ? 'toggle'
+        : ['select', 'combobox', 'dropdown'].includes(explicitKind) ? 'select'
+        : ['text', 'textarea', 'fill', 'input'].includes(explicitKind) ? 'fill'
+        : info.isToggle ? 'toggle'
+        : info.isSelect ? 'select'
+        : 'fill';
+
+      try {
+        if (mode === 'toggle') {
+          const desired = parseBooleanValue(rawField.value);
+          const actual = await toggleOnLocator(current, page, locator, desired, { hitPosition });
+          summaries.push(`- ${fieldName}: ${actual ? '已勾选' : '已取消勾选'}${healNote(recovered)}`);
+        } else if (mode === 'select') {
+          const vals = Array.isArray(rawField.value) ? rawField.value.map(String) : [String(rawField.value ?? '')];
+          const chosen = await selectOnLocator(current, page, locator, vals, {
+            hitPosition,
+            frameScope: frameScopeFor(current, fieldArgs)
+          });
+          summaries.push(`- ${fieldName}: 已选择 ${info.sensitive ? '[已遮挡]' : JSON.stringify(chosen)}${healNote(recovered)}`);
+        } else {
+          const valStr = rawField.value == null ? '' : String(rawField.value);
+          const meta = await fillOnLocator(current, page, locator, valStr, { hitPosition });
+          const isSensitive = info.sensitive || meta.sensitive;
+          const displayVal = isSensitive
+            ? '[已遮挡]'
+            : JSON.stringify(valStr.length > 40 ? `${valStr.slice(0, 40)}…` : valStr);
+          summaries.push(`- ${fieldName}: 已填入 ${displayVal}${healNote(recovered)}`);
+        }
+      } catch (error) {
+        throw await elementMissing(error, fieldArgs);
+      }
+    }
+
+    let submitNote = '';
+    if (args.submitRef || args.submitSelector) {
+      const submitArgs = { ref: args.submitRef, selector: args.submitSelector, frame: args.frame };
+      const { locator, page, hitPosition, recovered } = await prepareTarget(current, submitArgs, 'click', { requireHitTest: true });
+      const clickOpts = { timeout: ACTION_TIMEOUT_MS };
+      if (hitPosition) clickOpts.position = hitPosition;
+      await stopIfPageGone(page, () => locator.click(clickOpts), current);
+      submitNote = `并点击提交${healNote(recovered)}`;
+    } else if (args.submit === true) {
+      await stopIfPageGone(pageOf(current), () => pageOf(current).keyboard.press('Enter'), current);
+      submitNote = '并按 Enter 提交';
+    }
+
+    await settle(pageOf(current), current);
+    const delta = await buildActionDelta(current, baseline);
+    return attachObserveAfter(current, args, {
+      text: `已完成表单填写（${fields.length} 项${submitNote}）\n${summaries.join('\n')}\n${await describePage(current)}${delta}`
     });
   },
 
   async type(args, current) {
     refuseOffAllowlist(current);
     if (typeof args.text !== 'string') throw new Error('type 需要 text。');
-    const baseline = captureActionBaseline(current);
-    const { locator, page, hitPosition } = await prepareTarget(current, args, 'type');
+    const baseline = await captureActionBaseline(current);
+    const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'type');
     const clickOpts = { timeout: ACTION_TIMEOUT_MS };
     if (hitPosition) clickOpts.position = hitPosition;
     try {
@@ -4106,20 +5383,20 @@ const handlers = {
     } catch (error) {
       throw await elementMissing(error, args);
     }
-    await settle(page);
+    await settle(page, current);
     const targetName = args.ref || args.selector || args.targetText || args.role;
     const delta = await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
-      text: `已逐字输入到 ${targetName}${args.submit ? '并提交' : ''}\n${await describePage(current)}${delta}`
+      text: `已逐字输入到 ${targetName}${args.submit ? '并提交' : ''}${healNote(recovered)}\n${await describePage(current)}${delta}`
     });
   },
 
   async press(args, current) {
     refuseOffAllowlist(current);
     if (!args.key) throw new Error('press 需要 key，例如 Enter、Escape、Control+A。');
-    const baseline = captureActionBaseline(current);
+    const baseline = await captureActionBaseline(current);
     await pageOf(current).keyboard.press(String(args.key));
-    await settle(pageOf(current));
+    await settle(pageOf(current), current);
     const delta = await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
       text: `已按下 ${args.key}\n${await describePage(current)}${delta}`
@@ -4130,19 +5407,77 @@ const handlers = {
     refuseOffAllowlist(current);
     const values = Array.isArray(args.values) ? args.values.map(String) : [];
     if (values.length === 0) throw new Error('select 需要 values。');
-    const baseline = captureActionBaseline(current);
-    const { locator, page } = await prepareTarget(current, args, 'select');
+    const baseline = await captureActionBaseline(current);
+    const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'select');
     try {
-      // 字符串同时匹配 option 的 value 与可见文本。
-      const chosen = await stopIfPageGone(page, () => locator.selectOption(values, { timeout: ACTION_TIMEOUT_MS }), current);
-      await settle(page);
+      const chosen = await selectOnLocator(current, page, locator, values, {
+        hitPosition,
+        frameScope: frameScopeFor(current, args)
+      });
+      await settle(page, current);
       const delta = await buildActionDelta(current, baseline);
       return attachObserveAfter(current, args, {
-        text: `已选择 ${JSON.stringify(chosen)}\n${await describePage(current)}${delta}`
+        text: `已选择 ${JSON.stringify(chosen)}${healNote(recovered)}\n${await describePage(current)}${delta}`
       });
     } catch (error) {
       throw await elementMissing(error, args);
     }
+  },
+
+  async emulate(args, current) {
+    const { current: active, page } = await ensureActivePage(current);
+    const applied = [];
+    const mediaOpts = {};
+
+    if (args.colorScheme !== undefined && args.colorScheme !== null && args.colorScheme !== '') {
+      const scheme = String(args.colorScheme).trim().toLowerCase();
+      if (!['dark', 'light', 'no-preference'].includes(scheme)) {
+        throw new Error(`emulate 的 colorScheme 必须是 dark、light 或 no-preference（收到：${args.colorScheme}）。`);
+      }
+      mediaOpts.colorScheme = scheme;
+      applied.push(`colorScheme=${scheme}`);
+    }
+    if (args.reducedMotion !== undefined && args.reducedMotion !== null && args.reducedMotion !== '') {
+      const motion = String(args.reducedMotion).trim().toLowerCase();
+      if (!['reduce', 'no-preference'].includes(motion)) {
+        throw new Error(`emulate 的 reducedMotion 必须是 reduce 或 no-preference（收到：${args.reducedMotion}）。`);
+      }
+      mediaOpts.reducedMotion = motion;
+      applied.push(`reducedMotion=${motion}`);
+    }
+    if (Object.keys(mediaOpts).length > 0) {
+      await page.emulateMedia(mediaOpts);
+    }
+
+    if (typeof args.offline === 'boolean') {
+      if (active.external || active.desktop) {
+        applied.push('offline 仅支持隔离本地会话（已跳过）');
+      } else {
+        await active.context.setOffline(args.offline);
+        applied.push(`offline=${args.offline}`);
+      }
+    }
+
+    if (args.device !== undefined && args.device !== null && args.device !== '') {
+      const device = String(args.device).trim().toLowerCase();
+      const preset = DEVICE_VIEWPORTS[device];
+      if (!preset) {
+        throw new Error(`emulate 的 device 必须是 desktop、tablet 或 mobile（收到：${args.device}）。`);
+      }
+      await handlers.resize({ width: preset.width, height: preset.height }, active);
+      applied.push(`device=${device}(${preset.width}×${preset.height})`);
+    }
+
+    if (applied.length === 0) {
+      throw new Error('emulate 至少需要指定 colorScheme、reducedMotion、offline 或 device 之一。');
+    }
+
+    await publishSnapshot(active);
+    scheduleMirrorRefresh(active);
+    await settle(page, active);
+    return attachObserveAfter(active, args, {
+      text: `已应用环境模拟：${applied.join('，')}\n${await describePage(active)}`
+    });
   },
 
   async check(args, current) {
@@ -4166,24 +5501,24 @@ const handlers = {
 
     if (args.ref || args.selector) {
       if (!args.direction && args.amount == null) {
-        const { page: targetPage } = await prepareTarget(current, args, 'scroll');
-        await settle(targetPage);
-        return { text: `已滚动至目标元素 ${args.ref || args.selector}\n${await describePage(current)}` };
+        const { page: targetPage, recovered } = await prepareTarget(current, args, 'scroll');
+        await settle(targetPage, current);
+        return { text: `已滚动至目标元素 ${args.ref || args.selector}${healNote(recovered)}\n${await describePage(current)}` };
       }
-      const { locator } = await prepareTarget(current, args, 'scroll');
+      const { locator, recovered } = await prepareTarget(current, args, 'scroll');
       const moved = await locator.evaluate((el, { dx: deltaX, dy: deltaY }) => {
         el.scrollBy({ left: deltaX, top: deltaY, behavior: 'instant' });
         return { scrollTop: Math.round(el.scrollTop), scrollLeft: Math.round(el.scrollLeft) };
       }, { dx, dy });
-      await settle(page);
-      return { text: `已滚动容器 ${args.ref || args.selector}（top=${moved.scrollTop}, left=${moved.scrollLeft}）\n${await describePage(current)}` };
+      await settle(page, current);
+      return { text: `已滚动容器 ${args.ref || args.selector}（top=${moved.scrollTop}, left=${moved.scrollLeft}）${healNote(recovered)}\n${await describePage(current)}` };
     }
 
     if (Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
       const { x, y } = await prepareCoordinates(current, args.x, args.y, 'scroll', `${dir} ${step}px`);
       await page.mouse.move(x, y);
       await page.mouse.wheel(dx, dy);
-      await settle(page);
+      await settle(page, current);
       return { text: `已在 (${x}, ${y}) 处向 ${dir} 滚动 ${step}px\n${await describePage(current)}` };
     }
 
@@ -4196,7 +5531,7 @@ const handlers = {
       };
     }, { dx, dy });
     if (current.agentControlled) await syncControlOverlay(current, page);
-    await settle(page);
+    await settle(page, current);
     return attachObserveAfter(current, args, {
       text: `已向 ${dir} 滚动（scrollY=${pos.scrollY}/${pos.maxY}）\n${await describePage(current)}`
     });
@@ -4214,12 +5549,14 @@ const handlers = {
     let tx;
     let ty;
     let draggableAttr = false;
+    let anyRecovered = false;
 
     if (hasSrcDom) {
       const src = await prepareTarget(current, args, 'drag', { requireHitTest: true });
       srcLoc = src.locator;
       sx = src.x;
       sy = src.y;
+      if (src.recovered) anyRecovered = true;
       draggableAttr = await srcLoc.evaluate((el) => el.getAttribute('draggable') === 'true').catch(() => false);
     } else if (Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
       const coordSrc = await prepareCoordinates(current, args.x, args.y, 'drag', '起点');
@@ -4239,6 +5576,7 @@ const handlers = {
       dstLoc = dst.locator;
       tx = dst.x;
       ty = dst.y;
+      if (dst.recovered) anyRecovered = true;
       if (srcLoc && !draggableAttr) {
         const refreshed = await srcLoc.boundingBox().catch(() => null);
         if (refreshed) {
@@ -4270,8 +5608,8 @@ const handlers = {
       throw await elementMissing(error, args);
     }
     await prepareCoordinates(current, tx, ty, 'drag', '落点');
-    await settle(page);
-    return { text: `已从 (${sx}, ${sy}) 拖拽至 (${tx}, ${ty})\n${await describePage(current)}` };
+    await settle(page, current);
+    return { text: `已从 (${sx}, ${sy}) 拖拽至 (${tx}, ${ty})${healNote(anyRecovered)}\n${await describePage(current)}` };
   },
 
   async dialog(args, current) {
@@ -4297,28 +5635,31 @@ const handlers = {
       if (!existsSync(file)) throw new Error(`文件不存在：${file}`);
     }
     const page = pageOf(current);
-    const locator = locatorFor(current, args);
+    const { locator, recovered: initialRecovered } = await resolveTargetLocator(current, args);
     const isFileInput = await locator.evaluate((el) => el.tagName === 'INPUT' && String(el.type || '').toLowerCase() === 'file')
       .catch(() => false);
+    let recovered = Boolean(initialRecovered);
     try {
       if (isFileInput) {
-        await prepareTarget(current, args, 'upload', { skipVisibility: true });
-        await stopIfPageGone(page, () => locator.setInputFiles(files, { timeout: ACTION_TIMEOUT_MS }), current);
+        const prepared = await prepareTarget(current, args, 'upload', { skipVisibility: true });
+        recovered = recovered || Boolean(prepared.recovered);
+        await stopIfPageGone(page, () => prepared.locator.setInputFiles(files, { timeout: ACTION_TIMEOUT_MS }), current);
       } else {
-        const { hitPosition } = await prepareTarget(current, args, 'upload', { requireHitTest: true });
+        const prepared = await prepareTarget(current, args, 'upload', { requireHitTest: true });
+        recovered = recovered || Boolean(prepared.recovered);
         const clickOpts = { timeout: ACTION_TIMEOUT_MS };
-        if (hitPosition) clickOpts.position = hitPosition;
+        if (prepared.hitPosition) clickOpts.position = prepared.hitPosition;
         const [chooser] = await Promise.all([
           page.waitForEvent('filechooser', { timeout: ACTION_TIMEOUT_MS }),
-          stopIfPageGone(page, () => locator.click(clickOpts), current)
+          stopIfPageGone(page, () => prepared.locator.click(clickOpts), current)
         ]);
         await chooser.setFiles(files);
       }
     } catch (error) {
       throw await elementMissing(error, args);
     }
-    await settle(page);
-    return { text: `已向 ${args.ref || args.selector} 上传 ${files.length} 个文件\n${await describePage(current)}` };
+    await settle(page, current);
+    return { text: `已向 ${args.ref || args.selector} 上传 ${files.length} 个文件${healNote(recovered)}\n${await describePage(current)}` };
   },
 
   async screenshot(args, current) {
@@ -4505,13 +5846,42 @@ const handlers = {
   async wait(args, current) {
     const page = pageOf(current);
     const timeout = Math.min(Math.max(Number(args.ms) || 0, 0), 15000);
+    if (args.loadState) {
+      const state = String(args.loadState).trim().toLowerCase();
+      if (!['domcontentloaded', 'load', 'networkidle'].includes(state)) {
+        throw new Error(`wait 的 loadState 必须是 domcontentloaded、load 或 networkidle（收到：${args.loadState}）。`);
+      }
+      try {
+        await stopIfPageGone(page, () => page.waitForLoadState(state, { timeout: timeout || 8000 }), current);
+      } catch (error) {
+        if (current?.controlAborted) throw error;
+        throw new Error(`等待页面加载状态 ${state} 超时。`);
+      }
+      return { text: `页面加载状态已达成：${state}` };
+    }
+    if (args.responseUrl) {
+      const needle = String(args.responseUrl);
+      let resp;
+      try {
+        resp = await stopIfPageGone(page, () => page.waitForResponse(
+          (r) => String(r.url() || '').includes(needle),
+          { timeout: timeout || 8000 }
+        ), current);
+      } catch (error) {
+        if (current?.controlAborted) throw error;
+        throw new Error(`等待匹配 ${JSON.stringify(needle)} 的响应超时。`);
+      }
+      const status = typeof resp?.status === 'function' ? resp.status() : '';
+      const respUrl = typeof resp?.url === 'function' ? sanitizeDiagnosticUrl(resp.url()) : needle;
+      return { text: `响应已完成：${status ? `HTTP ${status} ` : ''}${respUrl}` };
+    }
     if (args.url) {
       const target = String(args.url);
       try {
         await stopIfPageGone(page, () => page.waitForURL((u) => {
           const href = typeof u === 'string' ? u : u.href;
           return href === target || href.includes(target);
-        }, { timeout: timeout || 8000 }), current, { allowNavigate: true });
+        }, { timeout: timeout || 8000 }), current);
       } catch (error) {
         if (current?.controlAborted) throw error;
         throw new Error(`等待 URL 包含 ${JSON.stringify(target)} 超时（当前：${sanitizeDiagnosticUrl(page.url())}）。`);
@@ -4521,7 +5891,7 @@ const handlers = {
     if (args.text) {
       const state = args.state === 'hidden' ? 'hidden' : 'visible';
       try {
-        await stopIfPageGone(page, () => page.getByText(String(args.text)).first().waitFor({ state, timeout: timeout || 8000 }), current, { allowNavigate: true });
+        await stopIfPageGone(page, () => page.getByText(String(args.text)).first().waitFor({ state, timeout: timeout || 8000 }), current);
       } catch (error) {
         if (current?.controlAborted) throw error;
         throw new Error(`等待文本 ${JSON.stringify(args.text)}（${state}）超时。`);
@@ -4531,14 +5901,14 @@ const handlers = {
     if (args.selector) {
       const state = args.state === 'hidden' ? 'hidden' : 'visible';
       try {
-        await stopIfPageGone(page, () => page.locator(String(args.selector)).first().waitFor({ state, timeout: timeout || 8000 }), current, { allowNavigate: true });
+        await stopIfPageGone(page, () => page.locator(String(args.selector)).first().waitFor({ state, timeout: timeout || 8000 }), current);
       } catch (error) {
         if (current?.controlAborted) throw error;
         throw new Error(`等待元素 ${args.selector}（${state}）超时。`);
       }
       return { text: `元素状态已达成（${state}）：${args.selector}` };
     }
-    await stopIfPageGone(page, () => page.waitForTimeout(timeout || 1000), current, { allowNavigate: true });
+    await stopIfPageGone(page, () => page.waitForTimeout(timeout || 1000), current);
     return { text: `已等待 ${timeout || 1000}ms` };
   },
 
@@ -4737,6 +6107,7 @@ const handlers = {
   async 'invalidate-refs'(args, current) {
     current.refFrames = {};
     current.refFingerprints = {};
+    current.crossFrames = {};
     const page = current.page;
     if (page && !page.isClosed()) {
       await page.evaluate(INVALIDATE_REFS_FN).catch(() => {});
@@ -4779,9 +6150,9 @@ const handlers = {
 };
 
 const AGENT_DRIVING_OPS = new Set([
-  'navigate', 'new_tab', 'reload', 'back', 'forward', 'click', 'hover', 'fill', 'type', 'press',
+  'navigate', 'new_tab', 'reload', 'back', 'forward', 'click', 'hover', 'fill', 'fill_form', 'type', 'press',
   'select', 'check', 'uncheck', 'scroll', 'drag', 'dialog', 'batch', 'upload', 'download',
-  'evaluate', 'switch_tab', 'close_tab', 'resize'
+  'evaluate', 'switch_tab', 'close_tab', 'resize', 'emulate'
 ]);
 
 const CONTROL_ONLY_OPS = new Set([
@@ -4801,6 +6172,7 @@ function controlStatusLabel(op, request) {
     case 'click': return `点击${suffix}`;
     case 'hover': return `悬停${suffix}`;
     case 'fill': return `填写${suffix}`;
+    case 'fill_form': return `填写表单（${Array.isArray(request.fields) ? request.fields.length : 0} 项）`;
     case 'type': return `输入${suffix}`;
     case 'press': return `按键 ${String(request.key || '')}`.trim();
     case 'select': return `选择${suffix}`;
@@ -4816,6 +6188,7 @@ function controlStatusLabel(op, request) {
     case 'switch_tab': return '切换标签';
     case 'close_tab': return '关闭标签';
     case 'resize': return '调整视口';
+    case 'emulate': return `切换模拟环境${request.device ? ` ${String(request.device)}` : ''}`.trim();
     default: return '正在自动执行操作';
   }
 }
@@ -4826,6 +6199,7 @@ async function dispatch(request) {
   if (op === 'close') {
     const existing = sessions.get(request.session);
     if (existing) {
+      existing.dead = true;
       existing.recording = null;
       existing.agentControlled = false;
       existing.controlStatus = '';
@@ -4833,16 +6207,23 @@ async function dispatch(request) {
       await notifyDesktopControl(existing);
       sessions.delete(request.session);
       try {
-        // 外部 CDP 与桌面内置浏览器的 Context 属于共享上下文：关闭本会话拥有的全部页面（含被采纳的 popup 弹窗）。
+        if (existing.external && existing.externalPageListener && typeof existing.context?.off === 'function') {
+          existing.context.off('page', existing.externalPageListener);
+        }
+        // 外部 CDP 与桌面内置浏览器的 Context 属于共享上下文：仅关闭本会话自己创建的页面，绝不误关用户原本打开的标签。
         if (existing.external || existing.desktop) {
           const pages = new Set(existing.ownedPages || []);
-          if (existing.page) pages.add(existing.page);
+          if (existing.desktop && existing.page) pages.add(existing.page);
           for (const owned of pages) {
-            if (owned && !owned.isClosed()) {
+            if (owned && !owned.isClosed() && !existing.adoptedPages?.has(owned)) {
               await owned.close().catch(() => {});
             }
           }
         } else {
+          if (existing.persistent && persistentContextState?.context === existing.context) {
+            persistentContextState.inUse = false;
+            persistentContextState = null;
+          }
           await existing.context.close();
         }
       } catch {
@@ -4889,9 +6270,12 @@ async function dispatch(request) {
     if (existing && !existing.desktop) {
       existing.recording = null;
       clearMirrorRefresh(existing);
+      if (existing.persistent && persistentContextState?.context === existing.context) {
+        persistentContextState = null;
+      }
       await existing.context.close().catch(() => {});
     }
-    current = await createLocalSession(request.session, await getBrowser());
+    current = await createLocalSession(request.session, await getBrowser(), { externalSession: true });
     current.recording = carriedRecording;
     current.mirror = carriedMirror;
     current.capture = carriedCapture;
@@ -4972,15 +6356,32 @@ function enqueue(request) {
 }
 
 export {
+  AGENT_DRIVING_OPS,
   DEFAULT_MIRROR_QUALITY,
   DEFAULT_MIRROR_WIDTH,
   SNAPSHOT_SCRIPT,
+  activeShortInflightCount,
   auditPageLayout,
+  buildActionDelta,
+  captureActionBaseline,
   collectRuntimeAudit,
+  collectTabsSnapshot,
   computeHistoryFlags,
+  computeSnapshotDiff,
+  controlStatusLabel,
+  createSessionState,
+  frameScopeFor,
+  handlers,
+  isTopLevelNavigationRequest,
   normalizePointerCommand,
+  prepareTarget,
   recordFallbackHistory,
-  summarizeLayoutAudit
+  registerLocalTab,
+  resolveTargetLocator,
+  settle,
+  snapshotData,
+  summarizeLayoutAudit,
+  syncExternalTabs
 };
 
 function isInvokedDirectly() {
@@ -5012,6 +6413,10 @@ lines.on('line', (line) => {
 });
 lines.on('close', async () => {
   try {
+    if (persistentContextState?.context) {
+      await persistentContextState.context.close().catch(() => {});
+      persistentContextState = null;
+    }
     for (const slot of ['default', 'headed']) {
       const browser = managedBrowsers[slot] ? await managedBrowsers[slot] : null;
       if (browser) await browser.close();

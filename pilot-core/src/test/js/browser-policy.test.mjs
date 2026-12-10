@@ -3,8 +3,8 @@ import test from 'node:test';
 
 import { buildChromiumLaunchArgs, cdpEndpoint, classifySensitivePage, externalAgentHostAllowed,
   externalMutations, externalRequestAllowed, hostDecision, hostRulesFromEnv, inspectDownloadSafety, loopbackOrigin, parseHosts,
-  publicHttps, registrableSite, requireExternalApproval, sameSiteHost, sanitizeDiagnosticText, sanitizeDiagnosticUrl,
-  sanitizeDownloadFilename, sensitivePageUrl, sensitiveRulesFromEnv } from '../../main/resources/browser/browser-policy.mjs';
+  publicHttps, registrableSite, requireExternalApproval, resolvePersistentProfileDir, sameSiteHost, sanitizeDiagnosticText,
+  sanitizeDiagnosticUrl, sanitizeDownloadFilename, sensitivePageUrl, sensitiveRulesFromEnv } from '../../main/resources/browser/browser-policy.mjs';
 
 test('parseHosts 接受逗号与空白两种分隔，并统一小写去空白', () => {
   assert.deepEqual(parseHosts('a.com, b.com  c.com'), ['a.com', 'b.com', 'c.com']);
@@ -78,15 +78,24 @@ test('cdpEndpoint 只接受回环地址的 http/https 端点', () => {
   assert.equal(cdpEndpoint('不是地址'), null);
 });
 
-test('externalAgentHostAllowed 空清单等于谁都不碰，且 deny 优先', () => {
+test('externalAgentHostAllowed 回环地址默认放行、非本机需显式 allow、deny 始终最优先', () => {
   const hosts = { allow: ['example.com', '*.ok.test'], deny: ['bad.example.com'] };
   assert.equal(externalAgentHostAllowed('https://example.com/a', hosts), true);
   assert.equal(externalAgentHostAllowed('https://a.ok.test/a', hosts), true);
   assert.equal(externalAgentHostAllowed('https://bad.example.com/a', hosts), false);
   assert.equal(externalAgentHostAllowed('https://other.com/a', hosts), false);
-  // 与 publicHttps 相反：空清单不意味着放行
-  assert.equal(externalAgentHostAllowed('http://127.0.0.1:5173/', { allow: [], deny: [] }), false);
-  assert.equal(externalAgentHostAllowed('http://127.0.0.1:5173/', undefined), false);
+  // 本机回环地址即使未配置放行清单也允许操作，避免本地开发被误拦
+  assert.equal(externalAgentHostAllowed('http://127.0.0.1:5173/', { allow: [], deny: [] }), true);
+  assert.equal(externalAgentHostAllowed('http://localhost:3000/app', undefined), true);
+  assert.equal(externalAgentHostAllowed('http://[::1]:8080/', { allow: [], deny: [] }), true);
+  assert.equal(externalAgentHostAllowed('http://web.localhost:5173/', undefined), true);
+  // 但如果回环主机在 deny 清单里，deny 仍最优先拦截
+  assert.equal(externalAgentHostAllowed('http://127.0.0.1:5173/', { allow: ['*'], deny: ['127.0.0.1'] }), false);
+  assert.equal(externalAgentHostAllowed('http://localhost:3000/', { allow: [], deny: ['localhost'] }), false);
+  assert.equal(externalAgentHostAllowed('http://[::1]:8080/', { allow: [], deny: ['::1'] }), false);
+  // 非本机外网地址空清单仍严格拦截，保护用户真实外网登录态
+  assert.equal(externalAgentHostAllowed('https://mail.example.com/', { allow: [], deny: [] }), false);
+  assert.equal(externalAgentHostAllowed('https://mail.example.com/', undefined), false);
   // 外部浏览器只接管网页，about:blank / 非 http(s) 一律不放
   assert.equal(externalAgentHostAllowed('about:blank', hosts), false);
   assert.equal(externalAgentHostAllowed('file:///etc/passwd', { allow: ['*'], deny: [] }), false);
@@ -197,10 +206,20 @@ test('同站子域与显式 OAuth 跳转放行生效，同时阻止跨站越权 
   }, resolve), true);
 });
 
-test('buildChromiumLaunchArgs 按平台与能力按需附加 --no-sandbox', () => {
-  // macOS 与 Windows 默认不无条件关闭 Chromium 沙箱
-  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'darwin', isRoot: false }).includes('--no-sandbox'), false);
-  assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'win32', isRoot: false }).includes('--no-sandbox'), false);
+test('buildChromiumLaunchArgs 按平台与能力按需附加 --no-sandbox，并附带真实兼容参数', () => {
+  // macOS 与 Windows 默认不无条件关闭 Chromium 沙箱，且附带兼容参数
+  const darwinArgs = buildChromiumLaunchArgs({ env: {}, platform: 'darwin', isRoot: false });
+  assert.equal(darwinArgs.includes('--no-sandbox'), false);
+  assert.equal(darwinArgs.includes('--disable-blink-features=AutomationControlled'), true);
+  const winArgs = buildChromiumLaunchArgs({ env: {}, platform: 'win32', isRoot: false });
+  assert.equal(winArgs.includes('--no-sandbox'), false);
+  assert.equal(winArgs.includes('--disable-blink-features=AutomationControlled'), true);
+  // 额外参数已显式提供时不重复拼接
+  const dedupArgs = buildChromiumLaunchArgs({
+    env: { PILOT_BROWSER_ARGS: '--disable-blink-features=AutomationControlled --lang=zh-CN' },
+    platform: 'linux'
+  });
+  assert.equal(dedupArgs.filter((a) => a === '--disable-blink-features=AutomationControlled').length, 1);
   // Linux 常规非 root 桌面默认保留沙箱；root / 容器 / userns 禁用时自动加 --no-sandbox
   assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'linux', isRoot: false, inContainer: false, usernsDisabled: false }).includes('--no-sandbox'), false);
   assert.equal(buildChromiumLaunchArgs({ env: {}, platform: 'linux', isRoot: true }).includes('--no-sandbox'), true);
@@ -209,6 +228,19 @@ test('buildChromiumLaunchArgs 按平台与能力按需附加 --no-sandbox', () =
   // 显式环境变量可覆盖默认策略
   assert.equal(buildChromiumLaunchArgs({ env: { PILOT_BROWSER_NO_SANDBOX: 'true' }, platform: 'darwin' }).includes('--no-sandbox'), true);
   assert.equal(buildChromiumLaunchArgs({ env: { PILOT_BROWSER_NO_SANDBOX: 'false' }, platform: 'linux', isRoot: true }).includes('--no-sandbox'), false);
+});
+
+test('externalMutations 包含 fill_form，持久档案模式仅对本地主会话生效', () => {
+  assert.equal(externalMutations.has('fill_form'), true);
+  const envEnabled = { PILOT_BROWSER_PERSISTENT_PROFILE: 'true', PILOT_BROWSER_PROFILE_DIR: '/data/pilot-profile' };
+  assert.equal(resolvePersistentProfileDir('session-main', { env: envEnabled }), '/data/pilot-profile');
+  // 子代理隔离会话（含 ::browser::）、外部 CDP、桌面壳、外网隔离上下文与未开启时均不启用持久档案
+  assert.equal(resolvePersistentProfileDir('session-main::browser::sub1', { env: envEnabled }), null);
+  assert.equal(resolvePersistentProfileDir('session-main', { env: envEnabled, external: true }), null);
+  assert.equal(resolvePersistentProfileDir('session-main', { env: envEnabled, desktop: true }), null);
+  assert.equal(resolvePersistentProfileDir('session-main', { env: envEnabled, externalSession: true }), null);
+  assert.equal(resolvePersistentProfileDir('session-main', { env: { PILOT_BROWSER_PERSISTENT_PROFILE: 'false', PILOT_BROWSER_PROFILE_DIR: '/data/p' } }), null);
+  assert.equal(resolvePersistentProfileDir('session-main', { env: { PILOT_BROWSER_PERSISTENT_PROFILE: 'true', PILOT_BROWSER_PROFILE_DIR: '   ' } }), null);
 });
 
 test('同站 SPA 异步 API POST 放行且 scroll/hover 不被误判为高危变更，URL 校验忽略纯 hash 波动', async () => {

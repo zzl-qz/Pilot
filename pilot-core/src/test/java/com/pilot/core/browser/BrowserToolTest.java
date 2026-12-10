@@ -13,6 +13,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -45,7 +46,7 @@ class BrowserToolTest {
     @Test
     void evaluateSkipsApprovalOnlyForRememberedSite() throws IOException {
         PermissionRules remembered = rules("browser(evaluate:https://example.com)");
-        BrowserTool trusted = tool().withSiteTrust(() -> remembered);
+        BrowserTool trusted = tool().withSiteTrust(remembered::allowsBrowserAction);
 
         assertFalse(trusted.confirm(Map.of("action", "evaluate", "url", "https://example.com/app")));
         assertTrue(trusted.confirm(Map.of("action", "evaluate", "url", "https://other.test/app")), "没记住的站点仍要逐次审批");
@@ -65,7 +66,7 @@ class BrowserToolTest {
     @Test
     void genericBrowserSiteRuleDoesNotUnlockEvaluate() throws IOException {
         PermissionRules siteOnly = rules("browser(https://example.com)");
-        BrowserTool tool = tool().withSiteTrust(() -> siteOnly);
+        BrowserTool tool = tool().withSiteTrust(siteOnly::allowsBrowserAction);
 
         assertTrue(tool.confirm(Map.of("action", "evaluate", "url", "https://example.com/app")));
         assertFalse(tool.confirm(Map.of("action", "click", "ref", "e3", "url", "https://example.com/app")),
@@ -217,8 +218,8 @@ class BrowserToolTest {
             assertTrue(tool.readOnly(Map.of("action", action)), action);
             assertFalse(tool.localInteraction(Map.of("action", action)), action);
         }
-        for (String action : List.of("click", "dblclick", "right_click", "hover", "fill", "type", "press", "select",
-            "upload", "download", "switch_tab", "close_tab")) {
+        for (String action : List.of("click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press",
+            "select", "upload", "download", "switch_tab", "close_tab", "emulate")) {
             assertFalse(tool.readOnly(Map.of("action", action)), action);
             assertTrue(tool.localInteraction(Map.of("action", action)), action);
         }
@@ -235,9 +236,9 @@ class BrowserToolTest {
         backend.paused = true;
         BrowserTool tool = tool();
 
-        for (String action : List.of("click", "dblclick", "right_click", "hover", "fill", "type", "press", "select",
-            "upload", "download", "switch_tab", "close_tab", "navigate", "reload", "back", "forward", "close",
-            "evaluate", "resize")) {
+        for (String action : List.of("click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press",
+            "select", "upload", "download", "switch_tab", "close_tab", "navigate", "reload", "back", "forward", "close",
+            "evaluate", "resize", "emulate")) {
             String result = tool.execute(Map.of("action", action, "url", "http://localhost:1", "ref", "e1", "text", "x",
                 "key", "Enter", "values", List.of("a"), "files", List.of("a.txt"), "expression", "1"));
             assertTrue(result.startsWith("用户已接管浏览器"), action + " 应被拦截：" + result);
@@ -603,6 +604,193 @@ class BrowserToolTest {
             assertEquals("ok",
                 tool.execute(Map.of("action", "scroll", "direction", "down", "external", true, "purpose", "向下浏览页面")));
             assertEquals("ok", tool.execute(Map.of("action", "observe", "external", true, "purpose", "查看页面元素")));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", previous);
+            }
+        }
+    }
+
+    @Test
+    void validatesAndForwardsFillFormWithTimeoutExternalScopeAndControlLabel() {
+        String previous = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            BrowserTool tool = tool();
+            List<Map<String, Object>> fields = List.of(Map.of("ref", "e1", "value", "张三", "frame", "f1"),
+                Map.of("selector", "#age", "value", 28), Map.of("label", "同意协议", "value", true, "kind", "Checkbox"),
+                Map.of("role", "combobox", "targetText", "城市", "value", "上海", "exact", true),
+                Map.of("selector", "#note", "value", ""), Map.of("selector", "#subscribe", "value", false));
+            assertEquals("ok", tool.execute(Map.of("action", "fill_form", "fields", fields, "submit", true, "submitRef",
+                "e9", "submitSelector", "#submit-btn", "observeAfter", true)));
+
+            Map<String, Object> cmd = backend.commands.getLast();
+            assertEquals("fill_form", cmd.get("op"));
+            assertEquals(true, cmd.get("submit"));
+            assertEquals("e9", cmd.get("submitRef"));
+            assertEquals("#submit-btn", cmd.get("submitSelector"));
+            assertEquals(true, cmd.get("observeAfter"));
+            assertTrue(String.valueOf(cmd.get("observePath")).endsWith(".png"));
+            assertEquals("批量填写表单", backend.controlStatus);
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> sent = (List<Map<String, Object>>)cmd.get("fields");
+            assertEquals(6, sent.size());
+            assertEquals(Map.of("ref", "e1", "value", "张三", "frame", "f1"), sent.get(0));
+            assertEquals(Map.of("selector", "#age", "value", "28"), sent.get(1));
+            assertEquals(Map.of("label", "同意协议", "value", true, "kind", "checkbox"), sent.get(2));
+            assertEquals(Map.of("targetText", "城市", "role", "combobox", "value", "上海", "exact", true), sent.get(3));
+            assertEquals(Map.of("selector", "#note", "value", ""), sent.get(4));
+            assertEquals(Map.of("selector", "#subscribe", "value", false), sent.get(5));
+
+            assertEquals(Duration.ofSeconds(30), BrowserTool.timeout("fill_form", Map.of("fields", List.of(Map.of()))));
+            assertEquals(Duration.ofSeconds(45),
+                BrowserTool.timeout("fill_form", Map.of("fields", Collections.nCopies(5, Map.of()))));
+            assertEquals(Duration.ofSeconds(120),
+                BrowserTool.timeout("fill_form", Map.of("fields", Collections.nCopies(20, Map.of()))));
+            assertEquals(Duration.ofSeconds(120),
+                BrowserTool.timeout("fill_form", Map.of("fields", Collections.nCopies(40, Map.of()))));
+
+            int countBeforeErrors = backend.commands.size();
+            assertTrue(tool.execute(Map.of("action", "fill_form")).startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "fill_form", "fields", List.of())).startsWith("ERROR:"));
+            assertTrue(tool
+                .execute(
+                    Map.of("action", "fill_form", "fields", Collections.nCopies(41, Map.of("ref", "e1", "value", "x"))))
+                .startsWith("ERROR:"));
+            assertTrue(
+                tool.execute(Map.of("action", "fill_form", "fields", List.of("not-an-object"))).startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "fill_form", "fields", List.of(Map.of("value", "缺定位"))))
+                .startsWith("ERROR:"));
+            assertTrue(
+                tool.execute(Map.of("action", "fill_form", "fields", List.of(Map.of("ref", "   ", "value", "x"))))
+                    .startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "fill_form", "fields", List.of(Map.of("ref", "e1"))))
+                .startsWith("ERROR:"));
+            assertTrue(tool
+                .execute(Map.of("action", "fill_form", "fields", List.of(Map.of("ref", "e1", "value", List.of("a")))))
+                .startsWith("ERROR:"));
+            assertTrue(
+                tool.execute(Map.of("action", "fill_form", "fields", List.of(Map.of("ref", "e1", "value", Double.NaN))))
+                    .startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "fill_form", "fields", List.of(Map.of("ref", "e1", "value", "x")),
+                "external", true, "purpose", "提交公开表单")).contains("外网交互需要 expected_url"));
+            assertEquals(countBeforeErrors, backend.commands.size());
+
+            assertEquals("ok",
+                tool.execute(Map.of("action", "fill_form", "fields", List.of(Map.of("ref", "e1", "value", "x")),
+                    "external", true, "purpose", "提交公开表单", "expected_url", "https://example.com/form")));
+            assertEquals(true, backend.commands.getLast().get("approvedExternal"));
+            assertEquals("https://example.com/form", backend.commands.getLast().get("expected_url"));
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", previous);
+            }
+        }
+    }
+
+    @Test
+    void validatesAndForwardsEmulateOptionsAndRejectsInvalidOrEmptyArgs() {
+        String previous = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            BrowserTool tool = tool();
+            assertEquals("ok", tool.execute(Map.of("action", "emulate", "colorScheme", "DARK", "reducedMotion",
+                "reduce", "offline", true, "device", "Mobile", "observeAfter", true)));
+            Map<String, Object> cmd = backend.commands.getLast();
+            assertEquals("emulate", cmd.get("op"));
+            assertEquals("dark", cmd.get("colorScheme"));
+            assertEquals("reduce", cmd.get("reducedMotion"));
+            assertEquals(true, cmd.get("offline"));
+            assertEquals("mobile", cmd.get("device"));
+            assertEquals(true, cmd.get("observeAfter"));
+            assertTrue(String.valueOf(cmd.get("observePath")).endsWith(".png"));
+            assertEquals("模拟设备/主题", backend.controlStatus);
+
+            // offline=false 必须保留转发，以便恢复联机
+            assertEquals("ok", tool.execute(Map.of("action", "emulate", "offline", false)));
+            assertEquals(Map.of("op", "emulate", "offline", false), backend.commands.getLast());
+
+            assertEquals("ok", tool.execute(Map.of("action", "emulate", "colorScheme", "no-preference", "reducedMotion",
+                "no-preference", "device", "tablet")));
+            assertEquals(Map.of("op", "emulate", "colorScheme", "no-preference", "reducedMotion", "no-preference",
+                "device", "tablet"), backend.commands.getLast());
+
+            int countBeforeErrors = backend.commands.size();
+            assertTrue(tool.execute(Map.of("action", "emulate")).contains("至少需要提供"));
+            assertTrue(tool.execute(Map.of("action", "emulate", "observeAfter", true)).contains("至少需要提供"));
+            assertTrue(tool.execute(Map.of("action", "emulate", "colorScheme", "sepia")).startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "emulate", "colorScheme", "")).startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "emulate", "reducedMotion", "fast")).startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "emulate", "offline", "true")).startsWith("ERROR:"));
+            assertTrue(tool.execute(Map.of("action", "emulate", "device", "watch")).startsWith("ERROR:"));
+            assertEquals(countBeforeErrors, backend.commands.size());
+        } finally {
+            if (previous == null) {
+                System.clearProperty("pilot.artifacts.dir");
+            } else {
+                System.setProperty("pilot.artifacts.dir", previous);
+            }
+        }
+    }
+
+    @Test
+    void validatesAndForwardsWaitLoadStateResponseUrlDiffSnapshotsAndSchema() {
+        String previous = System.getProperty("pilot.artifacts.dir");
+        System.setProperty("pilot.artifacts.dir", artifacts.toString());
+        try {
+            BrowserTool tool = tool();
+            for (String state : List.of("domcontentloaded", "load", "networkidle", "NETWORKIDLE")) {
+                assertEquals("ok", tool.execute(Map.of("action", "wait", "loadState", state)));
+                assertEquals(state.toLowerCase(Locale.ROOT), backend.commands.getLast().get("loadState"));
+            }
+            assertEquals("ok",
+                tool.execute(Map.of("action", "wait", "responseUrl", " /api/orders ", "loadState", "networkidle")));
+            assertEquals(Map.of("op", "wait", "responseUrl", "/api/orders", "loadState", "networkidle"),
+                backend.commands.getLast());
+
+            assertEquals("ok", tool.execute(Map.of("action", "batch", "steps",
+                List.of(Map.of("action", "wait", "loadState", "networkidle", "responseUrl", "/api/ready")))));
+            @SuppressWarnings("unchecked")
+            List<Map<String, Object>> steps = (List<Map<String, Object>>)backend.commands.getLast().get("steps");
+            assertEquals(Map.of("op", "wait", "responseUrl", "/api/ready", "loadState", "networkidle"),
+                steps.getFirst());
+
+            int countBeforeErrors = backend.commands.size();
+            for (Object badState : List.of("complete", "", 123)) {
+                assertTrue(tool.execute(Map.of("action", "wait", "loadState", badState)).startsWith("ERROR:"));
+            }
+            for (Object badResponseUrl : List.of("", "   ", 123)) {
+                assertTrue(tool.execute(Map.of("action", "wait", "responseUrl", badResponseUrl)).startsWith("ERROR:"));
+            }
+            assertTrue(
+                tool.execute(Map.of("action", "batch", "steps", List.of(Map.of("action", "wait", "loadState", "bad"))))
+                    .startsWith("ERROR:"));
+            assertEquals(countBeforeErrors, backend.commands.size());
+
+            assertEquals("ok", tool.execute(Map.of("action", "snapshot", "diff", true)));
+            assertEquals(Map.of("op", "snapshot", "diff", true), backend.commands.getLast());
+            assertEquals("ok", tool.execute(Map.of("action", "snapshot", "diff", false)));
+            assertFalse(backend.commands.getLast().containsKey("diff"));
+
+            assertEquals("ok", tool.execute(Map.of("action", "observe", "diff", true)));
+            assertEquals(true, backend.commands.getLast().get("diff"));
+            assertEquals("ok", tool.execute(Map.of("action", "observe", "diff", false)));
+            assertFalse(backend.commands.getLast().containsKey("diff"));
+
+            @SuppressWarnings("unchecked")
+            Map<String, Object> properties = (Map<String, Object>)tool.parameters().get("properties");
+            for (String key : List.of("diff", "loadState", "responseUrl", "fields", "submitRef", "submitSelector",
+                "colorScheme", "reducedMotion", "offline", "device")) {
+                assertTrue(properties.containsKey(key), "schema 缺少参数: " + key);
+            }
+            @SuppressWarnings("unchecked")
+            List<String> actionEnum = (List<String>)((Map<String, Object>)properties.get("action")).get("enum");
+            assertTrue(actionEnum.contains("fill_form"));
+            assertTrue(actionEnum.contains("emulate"));
         } finally {
             if (previous == null) {
                 System.clearProperty("pilot.artifacts.dir");

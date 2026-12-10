@@ -200,8 +200,9 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         List<Tool> extras = new ArrayList<>();
         Path root = resolve(workspace);
         if (browser != null) {
+            var rules = PermissionRuleStore.cachedRules(root);
             BrowserTool tool = new BrowserTool(browser, sessionId, new PathValidator(root))
-                .withSiteTrust(PermissionRuleStore.cachedRules(root));
+                .withSiteTrust((action, args) -> rules.get().allowsBrowserAction(action, args));
             if (browserEvidence != null) {
                 tool.withEvidenceRecorder(browserEvidence);
             }

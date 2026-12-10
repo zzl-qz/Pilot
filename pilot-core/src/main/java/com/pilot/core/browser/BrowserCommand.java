@@ -35,12 +35,17 @@ public final class BrowserCommand {
         Pattern.compile("/(?:login|log-in|sign-?in|oauth|authorize)(?:/|$)", Pattern.CASE_INSENSITIVE);
 
     private static final int MAX_BATCH_STEPS = 50;
+    private static final int MAX_FILL_FORM_FIELDS = 40;
+    private static final Set<String> WAIT_LOAD_STATES = Set.of("domcontentloaded", "load", "networkidle");
+    private static final Set<String> EMULATE_COLOR_SCHEMES = Set.of("dark", "light", "no-preference");
+    private static final Set<String> EMULATE_REDUCED_MOTIONS = Set.of("reduce", "no-preference");
+    private static final Set<String> EMULATE_DEVICES = Set.of("desktop", "tablet", "mobile");
     private static final Set<String> BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
         "press", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
     private static final Set<String> EXTERNAL_NO_EXPECTED_URL = Set.of("navigate", "new_tab", "observe", "snapshot",
         "screenshot", "inspect", "console", "network", "text", "links", "tabs", "wait", "scroll", "hover", "close");
     private static final Set<String> OBSERVE_AFTER_ACTIONS = Set.of("navigate", "click", "dblclick", "right_click",
-        "fill", "type", "press", "select", "check", "uncheck", "scroll", "drag", "batch");
+        "fill", "fill_form", "type", "press", "select", "check", "uncheck", "scroll", "drag", "batch", "emulate");
 
     private BrowserCommand() {
     }
@@ -105,6 +110,7 @@ public final class BrowserCommand {
             case "hover" -> targetOrCoords(args, command, "x", "y");
             case "switch_tab", "close_tab", "press", "evaluate" -> requiredArgument(action, args, command);
             case "fill", "type" -> text(action, args, command);
+            case "fill_form" -> fillForm(args, command);
             case "select" -> select(args, command);
             case "scroll" -> scroll(args, command);
             case "drag" -> drag(args, command);
@@ -115,11 +121,13 @@ public final class BrowserCommand {
             case "mock_route" -> mockRoute(args, command);
             case "upload" -> upload(args, command, paths);
             case "resize" -> resize(args, command);
+            case "emulate" -> emulate(args, command);
             case "snapshot" -> {
                 if (args.get("aria") instanceof Boolean aria) {
                     command.put("aria", aria);
                 }
                 copyFlag(args, command, "viewportOnly");
+                copyFlag(args, command, "diff");
                 yield null;
             }
             case "observe" -> {
@@ -133,6 +141,7 @@ public final class BrowserCommand {
                     command.put("annotate", annotate);
                 }
                 copyFlag(args, command, "fullPage");
+                copyFlag(args, command, "diff");
                 yield null;
             }
             case "screenshot" -> {
@@ -204,6 +213,60 @@ public final class BrowserCommand {
         copyFlag(args, command, "submit");
         copyFlag(args, command, "clear");
         return null;
+    }
+
+    private static String fillForm(Map<String, Object> args, Map<String, Object> command) {
+        Object rawFields = args.get("fields");
+        if (!(rawFields instanceof List<?> list) || list.isEmpty() || list.size() > MAX_FILL_FORM_FIELDS) {
+            return "fill_form 的 fields 必须是包含 1–" + MAX_FILL_FORM_FIELDS + " 项字段对象的数组";
+        }
+        List<Map<String, Object>> normalizedFields = new ArrayList<>();
+        for (int i = 0; i < list.size(); i++) {
+            Object rawItem = list.get(i);
+            if (!(rawItem instanceof Map<?, ?> rawMap)) {
+                return "fill_form 第 " + (i + 1) + " 项必须是对象";
+            }
+            Map<String, Object> fieldArgs = new LinkedHashMap<>();
+            rawMap.forEach((k, v) -> {
+                if (k != null) {
+                    fieldArgs.put(String.valueOf(k), v);
+                }
+            });
+            Map<String, Object> field = normalizeFormField(fieldArgs);
+            if (field == null) {
+                return "fill_form 第 " + (i + 1) + " 项缺少定位键（ref / selector / targetText / role / label）";
+            }
+            Object rawValue = fieldArgs.get("value");
+            if (rawValue instanceof String || rawValue instanceof Boolean) {
+                field.put("value", rawValue);
+            } else if (rawValue instanceof Number n && Double.isFinite(n.doubleValue())) {
+                field.put("value", String.valueOf(n));
+            } else {
+                return "fill_form 第 " + (i + 1) + " 项缺少有效 value（支持文本、布尔或数字）";
+            }
+            String kind = ToolSupport.stringArg(fieldArgs, "kind");
+            if (kind != null) {
+                field.put("kind", kind.toLowerCase(Locale.ROOT));
+            }
+            copy(fieldArgs, field, "frame");
+            copyFlag(fieldArgs, field, "exact");
+            normalizedFields.add(field);
+        }
+        command.put("fields", List.copyOf(normalizedFields));
+        copyFlag(args, command, "submit");
+        copy(args, command, "submitRef");
+        copy(args, command, "submitSelector");
+        return null;
+    }
+
+    private static Map<String, Object> normalizeFormField(Map<String, Object> fieldArgs) {
+        Map<String, Object> field = new LinkedHashMap<>();
+        copy(fieldArgs, field, "ref");
+        copy(fieldArgs, field, "selector");
+        copy(fieldArgs, field, "targetText");
+        copy(fieldArgs, field, "role");
+        copy(fieldArgs, field, "label");
+        return field.isEmpty() ? null : field;
     }
 
     private static String select(Map<String, Object> args, Map<String, Object> command) {
@@ -478,6 +541,53 @@ public final class BrowserCommand {
         return problem != null ? problem : dimension(args, command, "height", 220, 1600);
     }
 
+    private static String emulate(Map<String, Object> args, Map<String, Object> command) {
+        boolean provided = false;
+        Object rawColorScheme = args.get("colorScheme");
+        if (rawColorScheme != null) {
+            String normalized = normalizeOption(rawColorScheme);
+            if (!EMULATE_COLOR_SCHEMES.contains(normalized)) {
+                return "emulate 的 colorScheme 必须是 dark、light 或 no-preference";
+            }
+            command.put("colorScheme", normalized);
+            provided = true;
+        }
+        Object rawReducedMotion = args.get("reducedMotion");
+        if (rawReducedMotion != null) {
+            String normalized = normalizeOption(rawReducedMotion);
+            if (!EMULATE_REDUCED_MOTIONS.contains(normalized)) {
+                return "emulate 的 reducedMotion 必须是 reduce 或 no-preference";
+            }
+            command.put("reducedMotion", normalized);
+            provided = true;
+        }
+        Object rawOffline = args.get("offline");
+        if (rawOffline != null) {
+            if (!(rawOffline instanceof Boolean offline)) {
+                return "emulate 的 offline 必须是布尔值 true/false";
+            }
+            command.put("offline", offline);
+            provided = true;
+        }
+        Object rawDevice = args.get("device");
+        if (rawDevice != null) {
+            String normalized = normalizeOption(rawDevice);
+            if (!EMULATE_DEVICES.contains(normalized)) {
+                return "emulate 的 device 必须是 desktop、tablet 或 mobile";
+            }
+            command.put("device", normalized);
+            provided = true;
+        }
+        if (!provided) {
+            return "emulate 至少需要提供 colorScheme、reducedMotion、offline 或 device 之一";
+        }
+        return null;
+    }
+
+    private static String normalizeOption(Object raw) {
+        return raw instanceof String s ? s.strip().toLowerCase(Locale.ROOT) : "";
+    }
+
     private static String dimension(Map<String, Object> args, Map<String, Object> command, String key, int min,
         int max) {
         Integer value = intInRange(args.get(key), min, max);
@@ -511,11 +621,18 @@ public final class BrowserCommand {
         copyFlag(args, command, "clear");
     }
 
-    /** wait：ms 收敛到 0–15000，支持 text / selector / url 与 state(visible/hidden)。 */
+    /** wait：ms 收敛到 0–15000，支持 text / selector / url / responseUrl / loadState 与 state(visible/hidden)。 */
     private static String waitFor(Map<String, Object> args, Map<String, Object> command) {
         copy(args, command, "text");
         copy(args, command, "selector");
         copy(args, command, "url");
+        Object rawResponseUrl = args.get("responseUrl");
+        if (rawResponseUrl != null) {
+            if (!(rawResponseUrl instanceof String raw) || raw.isBlank()) {
+                return "wait 的 responseUrl 必须是非空字符串";
+            }
+            command.put("responseUrl", raw.strip());
+        }
         String state = ToolSupport.stringArg(args, "state");
         if (state != null) {
             String normalized = state.toLowerCase(Locale.ROOT);
@@ -523,6 +640,14 @@ public final class BrowserCommand {
                 return "wait 的 state 必须是 visible 或 hidden";
             }
             command.put("state", normalized);
+        }
+        Object rawLoadState = args.get("loadState");
+        if (rawLoadState != null) {
+            String normalized = normalizeOption(rawLoadState);
+            if (!WAIT_LOAD_STATES.contains(normalized)) {
+                return "wait 的 loadState 必须是 domcontentloaded、load 或 networkidle";
+            }
+            command.put("loadState", normalized);
         }
         if (args.get("ms") instanceof Number ms) {
             command.put("ms", Math.max(0, Math.min(15_000, ms.longValue())));

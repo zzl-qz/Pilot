@@ -169,6 +169,9 @@ export function buildChromiumLaunchArgs({
 } = {}) {
   const extra = String(env.PILOT_BROWSER_ARGS || '').split(/\s+/).filter(Boolean);
   const args = ['--disable-dev-shm-usage', '--no-first-run', '--no-default-browser-check'];
+  if (!extra.includes('--disable-blink-features=AutomationControlled')) {
+    args.push('--disable-blink-features=AutomationControlled');
+  }
   const explicit = String(env.PILOT_BROWSER_NO_SANDBOX || 'auto').trim().toLowerCase();
   const needNoSandbox = forceNoSandbox
     || explicit === 'true'
@@ -178,6 +181,23 @@ export function buildChromiumLaunchArgs({
     args.push('--no-sandbox');
   }
   return [...args, ...extra];
+}
+
+/**
+ * 判断是否启用持久浏览器档案目录：仅主本地会话生效，排除外部 CDP、桌面壳、外网隔离上下文及子代理会话。
+ */
+export function resolvePersistentProfileDir(sessionId, {
+  env = process.env,
+  external = false,
+  desktop = false,
+  externalSession = false
+} = {}) {
+  if (external || desktop || externalSession) return null;
+  if (String(env.PILOT_BROWSER_PERSISTENT_PROFILE || '').trim().toLowerCase() !== 'true') return null;
+  const dir = String(env.PILOT_BROWSER_PROFILE_DIR || '').trim();
+  if (!dir) return null;
+  if (String(sessionId || '').includes('::browser::')) return null;
+  return dir;
 }
 
 /** 判断主机名是否为本机回环地址（localhost / *.localhost / 127.0.0.0/8 / ::1）。 */
@@ -211,9 +231,10 @@ export function cdpEndpoint(value) {
 }
 
 /**
- * 外部 CDP 会话碰的是用户真实浏览器和登录态，所以必须显式写放行清单，且只认清单内主机。
- *
- * <p>与 {@link publicHttps} 的空清单语义相反：这里空清单表示「谁都不碰」。
+ * 外部 CDP 会话碰的是用户真实浏览器和登录态：
+ * 1. deny 清单始终最优先拦截；
+ * 2. 本机回环地址直接放行（方便本地开发调试，不被空放行清单误伤）；
+ * 3. 非本机外网地址必须命中显式 allow 清单，空清单表示不碰用户真实外网站点。
  */
 export function externalAgentHostAllowed(value, hosts) {
   let parsed;
@@ -221,8 +242,16 @@ export function externalAgentHostAllowed(value, hosts) {
     parsed = new URL(String(value));
   } catch { return false; }
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return false;
+  const rawHost = parsed.hostname.toLowerCase();
+  const bareHost = rawHost.replace(/^\[|\]$/g, '');
+  const deny = Array.isArray(hosts?.deny) ? hosts.deny : [];
+  if (deny.length > 0 && (hostDecision(rawHost, { allow: [], deny }) === 'deny'
+    || (bareHost !== rawHost && hostDecision(bareHost, { allow: [], deny }) === 'deny'))) {
+    return false;
+  }
+  if (isLoopbackHost(parsed.hostname)) return true;
   const allow = Array.isArray(hosts?.allow) ? hosts.allow : [];
-  return allow.length > 0 && hostDecision(parsed.hostname.toLowerCase(), hosts) === 'allow';
+  return allow.length > 0 && hostDecision(rawHost, hosts) === 'allow';
 }
 
 const SENSITIVE_QUERY_NAMES = 'access[_-]?token|refresh[_-]?token|id[_-]?token|oauth[_-]?token|token|secret|password|passwd|authorization|auth|credential|session|sessionid|sid|cookie|api[_-]?key|client[_-]?secret|code|otp|state|jwt|sig|signature|key';
@@ -455,7 +484,7 @@ export function inspectDownloadSafety({
   return { allowed: true, extension, mimeType: normalizedMime, signature, basis, reason: '' };
 }
 
-export const externalMutations = new Set(['click', 'dblclick', 'right_click', 'fill', 'type', 'press',
+export const externalMutations = new Set(['click', 'dblclick', 'right_click', 'fill', 'fill_form', 'type', 'press',
   'select', 'check', 'uncheck', 'drag', 'dialog', 'batch', 'upload', 'download', 'evaluate', 'reload',
   'back', 'forward']);
 

@@ -73,7 +73,9 @@ class PlaywrightBackendTest {
                       title: 'Demo Title',
                       loading: false,
                       canGoBack: true,
-                      canGoForward: false
+                      canGoForward: false,
+                      activeTabId: 'tab-1',
+                      tabs: [{ id: 'tab-1', title: 'Demo Title', url: req.url, active: true }]
                     }) + '\\n');
                     return;
                   }
@@ -98,6 +100,10 @@ class PlaywrightBackendTest {
             assertEquals(false, first.metadata().get("loading"));
             assertEquals(true, first.metadata().get("canGoBack"));
             assertEquals(false, first.metadata().get("canGoForward"));
+            assertEquals("tab-1", first.metadata().get("activeTabId"));
+            assertEquals(
+                List.of(Map.of("id", "tab-1", "title", "Demo Title", "url", "https://example.org/a", "active", true)),
+                first.metadata().get("tabs"));
 
             // 触发 sidecar 意外退出并等待 OS 确认进程终止，不提前触发重启以免消耗重启提示与状态
             backend.execute("s1", Map.of("op", "crash"), Duration.ofSeconds(5));

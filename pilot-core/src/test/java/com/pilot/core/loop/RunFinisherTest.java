@@ -28,7 +28,8 @@ class RunFinisherTest {
         RunFinisher finisher = finisher(emittedFinal);
         List<String> checks = List.of("lsof -i :5185 → exit 1",
             "node -e \"const fs=require('fs');console.log(fs.existsSync('docs/a.html'))\" → exit 0");
-        LoopContext context = context(events, Set.of("src/A.java", "src/B.java"), checks, "已完成修改。");
+        LoopContext context =
+            context(events, new LinkedHashSet<>(List.of("src/A.java", "src/B.java")), checks, "已完成修改。");
 
         CompletionGate.Nudge nudge =
             new CompletionGate.Nudge("prompt", "达到验证提醒上限仍未验证，已停止", 2, 2, CompletionGate.HaltKind.VERIFICATION_MISSING);
