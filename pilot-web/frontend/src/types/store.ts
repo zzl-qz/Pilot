@@ -159,7 +159,7 @@ export interface StoreActions {
   registerComposer(bridge: ComposerBridge | null): void; modelReady(): boolean;
   submitInput(text: string, attachments?: DraftAttachment[], imagePositions?: number[], options?: { conflictPolicy?: ConflictPolicy; mode?: ExecutionMode }): Promise<boolean>;
   steer(text: string, attachments?: DraftAttachment[]): Promise<boolean>; pauseRun(): Promise<void>; cancelRun(): Promise<void>;
-  continueRun(): Promise<false | void>; resendMessage(sequence: number, text: string, attachments?: DraftAttachment[]): Promise<boolean>;
+  continueRun(): Promise<boolean>; resendMessage(sequence: number, text: string, attachments?: DraftAttachment[]): Promise<boolean>;
   resolveApproval(id: string, approved: boolean, sessionId?: string, reason?: string): Promise<boolean>;
   resolveApprovalWithTrust(id: string, approved: boolean, trust: { action: string; server: string; tool?: string; configHash?: string; toolHash?: string }): Promise<void>;
   resolveApprovalWithRule(callId: string, rule: string): Promise<void>;

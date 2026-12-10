@@ -3,6 +3,7 @@ package com.pilot.kit.provider;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -10,6 +11,8 @@ import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -24,6 +27,7 @@ import com.pilot.kit.util.Copies;
  */
 public final class WireClient {
     private static final int ERROR_BYTES = 64 * 1024;
+    private static final ConcurrentHashMap<Thread, Set<InputStream>> ACTIVE_STREAMS = new ConcurrentHashMap<>();
     private static final ScheduledExecutorService IDLE_WATCHDOG = Executors
         .newSingleThreadScheduledExecutor(Thread.ofPlatform().daemon().name("pilot-wire-idle-watchdog").factory());
 
@@ -69,30 +73,72 @@ public final class WireClient {
         return chain.proceed(request, sink);
     }
 
+    /** 立即关闭指定工作线程上正在读取的模型响应流，配合线程中断加速取消收尾。 */
+    public static void abortThread(Thread thread) {
+        if (thread == null) {
+            return;
+        }
+        Set<InputStream> streams = ACTIVE_STREAMS.get(thread);
+        if (streams == null) {
+            return;
+        }
+        for (InputStream stream : List.copyOf(streams)) {
+            try {
+                stream.close();
+            } catch (IOException ignored) {
+                // 主动中断读取流以唤醒阻塞线程
+            }
+        }
+    }
+
     private WireResponse execute(WireRequest request, WireResponse.DeltaSink sink, boolean stream) {
         HttpRequest httpRequest = adapter.buildRequest(request, stream);
+        Thread caller = Thread.currentThread();
         try {
             HttpResponse<InputStream> response =
                 httpClient.send(httpRequest, HttpResponse.BodyHandlers.ofInputStream());
             Duration idleTimeout = request.idleTimeout();
             try (IdleGuardedStream body = new IdleGuardedStream(response.body(), idleTimeout)) {
-                if (response.statusCode() < 200 || response.statusCode() >= 300) {
-                    String raw = new String(body.readNBytes(ERROR_BYTES), StandardCharsets.UTF_8);
-                    throw adapter.translateHttpError(response.statusCode(), response.headers(), raw);
+                registerStream(caller, body);
+                try {
+                    if (response.statusCode() < 200 || response.statusCode() >= 300) {
+                        String raw = new String(body.readNBytes(ERROR_BYTES), StandardCharsets.UTF_8);
+                        throw adapter.translateHttpError(response.statusCode(), response.headers(), raw);
+                    }
+                    if (!stream || SseReader.isJsonContentType(response.headers())) {
+                        return emitParsedJson(SseReader.readLimitedJson(body, limits.maxJsonBytes()), request, sink);
+                    }
+                    WireAdapter.StreamDecoder decoder = adapter.openStream(request, sink);
+                    return SseReader.readEventStream(body, limits, decoder::onFrame,
+                        raw -> emitParsedJson(raw, request, sink), decoder::finish);
+                } finally {
+                    unregisterStream(caller, body);
                 }
-                if (!stream || SseReader.isJsonContentType(response.headers())) {
-                    return emitParsedJson(SseReader.readLimitedJson(body, limits.maxJsonBytes()), request, sink);
-                }
-                WireAdapter.StreamDecoder decoder = adapter.openStream(request, sink);
-                return SseReader.readEventStream(body, limits, decoder::onFrame,
-                    raw -> emitParsedJson(raw, request, sink), decoder::finish);
             }
-        } catch (InterruptedException e) {
+        } catch (InterruptedException | InterruptedIOException e) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("模型请求被中断", e);
         } catch (IOException e) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new IllegalStateException("模型请求被中断", e);
+            }
             throw new IllegalStateException("模型流式传输失败：" + e.getMessage(), e);
         }
+    }
+
+    private static void registerStream(Thread thread, InputStream stream) {
+        ACTIVE_STREAMS.compute(thread, (key, existing) -> {
+            Set<InputStream> set = existing == null ? ConcurrentHashMap.newKeySet() : existing;
+            set.add(stream);
+            return set;
+        });
+    }
+
+    private static void unregisterStream(Thread thread, InputStream stream) {
+        ACTIVE_STREAMS.computeIfPresent(thread, (key, existing) -> {
+            existing.remove(stream);
+            return existing.isEmpty() ? null : existing;
+        });
     }
 
     private WireResponse emitParsedJson(String rawJson, WireRequest request, WireResponse.DeltaSink sink) {
@@ -135,6 +181,10 @@ public final class WireClient {
 
         @Override
         public int read() throws IOException {
+            if (Thread.currentThread().isInterrupted()) {
+                close();
+                throw new InterruptedIOException("模型请求被中断");
+            }
             try {
                 int b = super.read();
                 lastActivity.set(System.nanoTime());
@@ -146,6 +196,10 @@ public final class WireClient {
 
         @Override
         public int read(byte[] b, int off, int len) throws IOException {
+            if (Thread.currentThread().isInterrupted()) {
+                close();
+                throw new InterruptedIOException("模型请求被中断");
+            }
             try {
                 int n = super.read(b, off, len);
                 lastActivity.set(System.nanoTime());

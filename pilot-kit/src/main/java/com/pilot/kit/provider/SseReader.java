@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.io.InterruptedIOException;
 import java.net.http.HttpHeaders;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -82,6 +83,7 @@ public final class SseReader {
 
     /** 与 BufferedReader.readLine 一致的换行规则，但在超长行分配完成前立即拒绝。 */
     public static String readLine(BufferedReader reader, int maxChars) throws IOException {
+        Checks.isTrue(!Thread.currentThread().isInterrupted(), () -> new InterruptedIOException("SSE 读取被中断"));
         StringBuilder result = new StringBuilder();
         int value;
         while ((value = reader.read()) != -1) {

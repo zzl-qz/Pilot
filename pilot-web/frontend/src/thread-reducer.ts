@@ -219,6 +219,7 @@ function settleRun(draft: ReducerState, event: EventMetadata) {
   draft.lastRunId = event.runId || draft.lastRunId;
   draft.running = false;
   draft.cancelling = false;
+  draft.pausing = false;
   draft.runStartedAt = 0;
   draft.modelRetryUntil = 0;
   draft.modelRetry = null;
@@ -480,6 +481,7 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       draft.runStartedAt = startedAt;
       draft.requestReports = [];
       draft.cancelling = false;
+      draft.pausing = false;
       draft.runId = event.runId || draft.runId;
       draft.turnRuns = event.runId ? [event.runId] : [];
       draft.runUsage = {

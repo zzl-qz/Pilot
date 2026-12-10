@@ -4,6 +4,7 @@ import java.io.BufferedReader;
 import java.io.FilterInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
 import java.net.http.HttpRequest;
@@ -11,8 +12,11 @@ import java.net.http.HttpResponse;
 import java.net.http.HttpTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
+import java.util.List;
+import java.util.Set;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -27,6 +31,7 @@ public final class BoundedHttp {
     public static final int JSON_BYTES = 32 * 1024 * 1024;
     public static final int STREAM_BYTES = 64 * 1024 * 1024;
     public static final int SSE_LINE_CHARS = 1024 * 1024;
+    private static final ConcurrentHashMap<Thread, Set<Exchange>> ACTIVE_BY_THREAD = new ConcurrentHashMap<>();
     private static final ScheduledThreadPoolExecutor DEADLINES = deadlines();
 
     private BoundedHttp() {
@@ -39,12 +44,28 @@ public final class BoundedHttp {
         return executor;
     }
 
+    /** 立即中止指定工作线程上所有未结束的 HTTP 请求与流式响应，消除取消等待延迟。 */
+    public static void abortThread(Thread thread) {
+        if (thread == null) {
+            return;
+        }
+        Set<Exchange> active = ACTIVE_BY_THREAD.get(thread);
+        if (active == null) {
+            return;
+        }
+        for (Exchange exchange : List.copyOf(active)) {
+            exchange.abortForCancel();
+        }
+    }
+
     public static Exchange open(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
         throws IOException, InterruptedException {
         Duration timeout = request.timeout().orElseThrow(() -> new IllegalArgumentException("请求必须设置总超时"));
         Checks.isTrue(!idleTimeout.isNegative() && !idleTimeout.isZero() && maxBytes > 0,
             () -> new IllegalArgumentException("空闲超时和响应大小上限必须为正数"));
-        var exchange = new Exchange(idleTimeout.toNanos(), maxBytes);
+        Thread owner = Thread.currentThread();
+        var exchange = new Exchange(owner, idleTimeout.toNanos(), maxBytes);
+        registerExchange(owner, exchange);
         try {
             exchange.start(client, request, timeout);
             exchange.awaitHeaders();
@@ -53,6 +74,21 @@ public final class BoundedHttp {
             exchange.close();
             throw e;
         }
+    }
+
+    private static void registerExchange(Thread owner, Exchange exchange) {
+        ACTIVE_BY_THREAD.compute(owner, (key, existing) -> {
+            Set<Exchange> set = existing == null ? ConcurrentHashMap.newKeySet() : existing;
+            set.add(exchange);
+            return set;
+        });
+    }
+
+    private static void unregisterExchange(Thread owner, Exchange exchange) {
+        ACTIVE_BY_THREAD.computeIfPresent(owner, (key, existing) -> {
+            existing.remove(exchange);
+            return existing.isEmpty() ? null : existing;
+        });
     }
 
     public static TextResponse text(HttpClient client, HttpRequest request, Duration idleTimeout, int maxBytes)
@@ -84,6 +120,7 @@ public final class BoundedHttp {
     }
 
     public static final class Exchange implements AutoCloseable {
+        private final Thread owner;
         private final long idleNanos;
         private final int maxBytes;
         private long lastProgress = System.nanoTime();
@@ -95,7 +132,8 @@ public final class BoundedHttp {
         private ScheduledFuture<?> totalTimer;
         private ScheduledFuture<?> idleTimer;
 
-        private Exchange(long idleNanos, int maxBytes) {
+        private Exchange(Thread owner, long idleNanos, int maxBytes) {
+            this.owner = owner;
             this.idleNanos = idleNanos;
             this.maxBytes = maxBytes;
         }
@@ -159,6 +197,9 @@ public final class BoundedHttp {
                         if (length == 0) {
                             return 0;
                         }
+                        if (Thread.currentThread().isInterrupted()) {
+                            abortForCancel();
+                        }
                         checkFailure();
                         int count;
                         try {
@@ -201,6 +242,18 @@ public final class BoundedHttp {
                 }
             }
             expire("HTTP 响应空闲超时");
+        }
+
+        private void abortForCancel() {
+            synchronized (this) {
+                if (closed) {
+                    return;
+                }
+                if (failure == null) {
+                    failure = new InterruptedIOException("HTTP 请求被中断");
+                }
+            }
+            close();
         }
 
         private void expire(String message) {
@@ -250,6 +303,7 @@ public final class BoundedHttp {
             if (current != null) {
                 closeBody(current.body());
             }
+            unregisterExchange(owner, this);
         }
 
         private static void closeBody(InputStream stream) {

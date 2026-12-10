@@ -9,6 +9,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.io.StringReader;
 import java.net.InetSocketAddress;
 import java.net.URI;
@@ -143,6 +144,51 @@ class BoundedHttpTest {
                 assertFalse(worker.isAlive());
                 assertInstanceOf(InterruptedException.class, failure.get());
             } finally {
+                worker.interrupt();
+            }
+        }
+    }
+
+    @Test
+    void abortThreadUnblocksActiveStreamingBodyImmediately() throws Exception {
+        CountDownLatch firstByteRead = new CountDownLatch(1);
+        CountDownLatch releaseServer = new CountDownLatch(1);
+        try (Endpoint server = new Endpoint(exchange -> {
+            exchange.sendResponseHeaders(200, 0);
+            try (var out = exchange.getResponseBody()) {
+                out.write('x');
+                out.flush();
+                try {
+                    releaseServer.await(10, TimeUnit.SECONDS);
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }
+        })) {
+            AtomicReference<Throwable> failure = new AtomicReference<>();
+            var worker = Thread.ofVirtual().start(() -> {
+                var request =
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + server.server.getAddress().getPort()))
+                        .timeout(Duration.ofSeconds(20)).build();
+                try (var exchange = BoundedHttp.open(server.client, request, Duration.ofSeconds(20), 1024)) {
+                    assertEquals('x', exchange.body().read());
+                    firstByteRead.countDown();
+                    exchange.body().read();
+                } catch (Throwable e) {
+                    failure.set(e);
+                }
+            });
+            try {
+                assertTrue(firstByteRead.await(2, TimeUnit.SECONDS));
+                long start = System.nanoTime();
+                worker.interrupt();
+                BoundedHttp.abortThread(worker);
+                worker.join(1500);
+                assertFalse(worker.isAlive(), "取消流式响应时工作线程应立即退出");
+                assertInstanceOf(InterruptedIOException.class, failure.get());
+                assertTrue(Duration.ofNanos(System.nanoTime() - start).toMillis() < 1500);
+            } finally {
+                releaseServer.countDown();
                 worker.interrupt();
             }
         }

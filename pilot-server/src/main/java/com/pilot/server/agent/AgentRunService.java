@@ -42,6 +42,7 @@ import com.pilot.core.event.RunUsageUpdated;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
 import com.pilot.core.event.ToolStarted;
+import com.pilot.core.http.BoundedHttp;
 import com.pilot.core.loop.AgentLoop;
 import com.pilot.core.loop.ContextCompactor;
 import com.pilot.core.message.Attachment;
@@ -69,6 +70,7 @@ import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.core.trace.JsonlTraceRecorder;
 import com.pilot.core.util.WireEnum;
 import com.pilot.core.workspace.PathValidator;
+import com.pilot.kit.provider.WireClient;
 import com.pilot.kit.util.Checks;
 import com.pilot.kit.util.Copies;
 import com.pilot.server.config.AgentProperties;
@@ -756,8 +758,14 @@ public class AgentRunService implements RunStarter {
     /** 工作线程主体：无论怎么结束都要注销槽位，否则 /continue 会永久 409。 */
     private void runOnWorker(String sessionId, String runId, String input, List<Attachment> attachments,
         List<Integer> imagePositions, RunHandle handle, boolean continuation) {
+        boolean alreadyCancelled;
         synchronized (handle) {
             handle.workerThread = Thread.currentThread();
+            alreadyCancelled = handle.cancelled.get();
+        }
+        if (alreadyCancelled) {
+            // 若取消请求在工作线程绑定前已到达，立即置位中断标记使后续步骤零延迟退出。
+            Thread.currentThread().interrupt();
         }
         long startedAt = System.currentTimeMillis();
         String status = TaskControlStatus.FAILED.name();
@@ -1265,16 +1273,24 @@ public class AgentRunService implements RunStarter {
         if (handle == null) {
             return false;
         }
+        boolean firstCancel;
+        Thread worker;
         synchronized (handle) {
             handle.accepting = false;
-            handle.cancelled.set(true);
-            Thread worker = handle.workerThread;
-            if (worker != null) {
-                worker.interrupt();
-            }
+            firstCancel = !handle.cancelled.getAndSet(true);
+            worker = handle.workerThread;
+        }
+        if (worker != null) {
+            worker.interrupt();
+            BoundedHttp.abortThread(worker);
+            WireClient.abortThread(worker);
         }
         releaseWaiters(handle, "运行已取消");
-        log.info("Run {} cancel requested", runId);
+        if (firstCancel) {
+            log.info("Run {} cancel requested", runId);
+        } else {
+            log.debug("Run {} duplicate cancel requested", runId);
+        }
         return true;
     }
 
@@ -1764,7 +1780,15 @@ public class AgentRunService implements RunStarter {
         // 而不是被记成 MODEL_ERROR「模型调用失败」。进度仍会落盘，重启后可继续。
         for (RunHandle handle : runs.values()) {
             handle.interruptedReason = "Pilot 服务正在重启或关闭，本轮已中断；进度已保存，恢复后可继续执行。";
-            handle.cancelled.set(true);
+            Thread worker;
+            synchronized (handle) {
+                handle.cancelled.set(true);
+                worker = handle.workerThread;
+            }
+            if (worker != null) {
+                BoundedHttp.abortThread(worker);
+                WireClient.abortThread(worker);
+            }
             releaseWaiters(handle, null);
         }
         executor.shutdownNow();

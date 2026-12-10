@@ -7,6 +7,7 @@ import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpHeaders;
@@ -141,7 +142,8 @@ final class ModelHttp {
     static ModelClientException wrapIo(IOException e, String message) {
         boolean limitHit =
             e instanceof BoundedHttp.ResponseLimitException || e instanceof SseReader.LimitExceededException;
-        ModelFailureKind kind = Thread.currentThread().isInterrupted() ? ModelFailureKind.INTERRUPTED
+        boolean interrupted = Thread.currentThread().isInterrupted() || e instanceof InterruptedIOException;
+        ModelFailureKind kind = interrupted ? ModelFailureKind.INTERRUPTED
             : limitHit ? ModelFailureKind.PERMANENT : ModelFailureKind.NETWORK;
         return new ModelClientException(kind, message, e);
     }

@@ -31,7 +31,7 @@ for (const [action, busy] of [['pauseRun', 'pausing'], ['cancelRun', 'cancelling
     const gate = deferred();
     let calls = 0;
     api[action] = () => { calls++; return gate.promise; };
-    useStore.setState({ runId: 'current' });
+    useStore.setState({ runId: 'current', running: true });
     const first = useStore.getState()[action]();
     await useStore.getState()[action]();
     assert.equal(calls, 1);
@@ -42,13 +42,31 @@ for (const [action, busy] of [['pauseRun', 'pausing'], ['cancelRun', 'cancelling
     api[action] = async () => { calls++; };
     await useStore.getState()[action]();
     assert.equal(calls, 2);
+    // 控制请求成功后在收到结束事件前保持忙碌态，拦截重复点击，收到结束事件后再复位。
+    assert.equal(useStore.getState()[busy], true);
+    await useStore.getState()[action]();
+    assert.equal(calls, 2);
+    useStore.getState().handleEvent({ sessionId: 'a', runId: 'current', sequence: 2, type: 'run.cancelled', payload: {} });
+    useStore.getState().flushEvents();
+    assert.equal(useStore.getState().running, false);
+    assert.equal(useStore.getState()[busy], false);
+  });
+  test(`${action} 收到 404 时主动对账并收尾，不弹出错误提示`, async () => {
+    api[action] = async () => { const err = Error('HTTP 404'); err.status = 404; throw err; };
+    api.activeRun = async () => ({ runId: null });
+    useStore.setState({ runId: 'gone', running: true });
+    await useStore.getState()[action]();
+    await tick();
+    assert.equal(useStore.getState().running, false);
+    assert.equal(useStore.getState()[busy], false);
+    assert.deepEqual(notices, []);
   });
   for (const fails of [false, true]) test(`${action} 的迟到${fails ? '失败' : '成功'}不能清除新运行的忙碌状态`, async () => {
     const old = deferred(), current = deferred();
     api[action] = runId => runId === 'old' ? old.promise : current.promise;
-    useStore.setState({ runId: 'old' });
+    useStore.setState({ runId: 'old', running: true });
     const first = useStore.getState()[action]();
-    useStore.setState({ sessionEpoch: 2, runId: 'new', [busy]: false });
+    useStore.setState({ sessionEpoch: 2, runId: 'new', running: true, [busy]: false });
     const second = useStore.getState()[action]();
     try {
       if (fails) old.reject(Error('旧运行失败')); else old.resolve({});
@@ -56,6 +74,9 @@ for (const [action, busy] of [['pauseRun', 'pausing'], ['cancelRun', 'cancelling
       assert.equal(useStore.getState()[busy], true);
       assert.deepEqual(notices, []);
     } finally { current.resolve({}); await second; }
+    assert.equal(useStore.getState()[busy], true);
+    useStore.getState().handleEvent({ sessionId: 'a', runId: 'new', sequence: 3, type: 'run.cancelled', payload: {} });
+    useStore.getState().flushEvents();
     assert.equal(useStore.getState()[busy], false);
   });
 }

@@ -116,7 +116,10 @@ test('各运行入口通过真实 API 封装发送独立凭据并正确处理成
   useStore.setState({running:false,modelReady:()=>true,showNotice:()=>{}});
   try {
     assert.equal(await useStore.getState().steer('新的引导'),true);
-    await useStore.getState().continueRun();
+    assert.equal(await useStore.getState().continueRun(),true);
+    assert.equal(useStore.getState().running,true);
+    assert.equal(useStore.getState().runId,'accepted-run');
+    useStore.setState({running:false,runId:null});
     assert.equal(await useStore.getState().resendMessage(1,'新的内容'),true);
     await useStore.getState().regenerate();
     assert.deepEqual(writes.map(r=>r.url.split('/').at(-1)),['steer','continue','resend','regenerate']);

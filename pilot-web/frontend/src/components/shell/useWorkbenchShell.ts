@@ -302,7 +302,7 @@ export function useWorkbenchShortcuts() {
        * Esc 优先级：弹层 > 窄屏抽屉 > 展开审阅 > 取消运行。
        * 弹层各自监听 Esc，这里只在无弹层时向下处理，避免关闭弹层的同时误中止 Agent。
        */
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape' || event.repeat || event.isComposing || event.keyCode === 229) return;
       const state = useStore.getState();
       const overlayOpen = Boolean(
         state.ui.picker || state.ui.projectEditor || state.ui.settingsOpen
@@ -323,7 +323,7 @@ export function useWorkbenchShortcuts() {
         state.setUi({ reviewExpanded: false });
         return;
       }
-      if (state.running) {
+      if (state.running && !state.cancelling) {
         event.preventDefault();
         state.cancelRun();
       }

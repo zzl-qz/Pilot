@@ -24,6 +24,7 @@ import { ActionButton } from '../ui/index.js';
 export function ResumeBar() {
   const running = useStore((state) => state.running);
   const lastOutcome = useStore((state) => state.lastOutcome);
+  const [resuming, setResuming] = useState(false);
   // 运行中直接短路，避免高频流式 delta 触发扫描与重渲染。
   const resumeState = useStore((state) => {
     if (state.running) return '';
@@ -36,12 +37,16 @@ export function ResumeBar() {
   const bar = resumeBar({ running, needInput, resumable, outcome: resumeState === 'RESUMABLE' ? '' : resumeState });
   const barKey = bar ? bar.label : '';
   useEffect(() => {
+    if (running) setResuming(false);
+  }, [running]);
+  useEffect(() => {
     document.body.classList.toggle('has-resume-bar', Boolean(barKey));
     return () => document.body.classList.remove('has-resume-bar');
   }, [barKey]);
   if (!bar) return null;
 
-  const onAction = () => {
+  const onAction = async () => {
+    if (resuming) return;
     const state = useStore.getState();
     if (needInput) {
       const draftText = state.composerApi?.getText?.().trim() || '';
@@ -53,16 +58,34 @@ export function ResumeBar() {
       }
       // 有补充草稿或附件时走完整发送链路，避免 continueRun 丢弃用户输入。
       if (state.composerApi?.submit) {
-        void state.composerApi.submit();
+        setResuming(true);
+        try {
+          await state.composerApi.submit();
+        } finally {
+          setResuming(false);
+        }
         return;
       }
     }
-    void state.continueRun();
+    setResuming(true);
+    try {
+      await state.continueRun();
+    } finally {
+      setResuming(false);
+    }
   };
   return (
     <div id="task-resume-controls" className="task-live-controls" role="status">
       <span>{bar.text}</span>
-      <ActionButton id="task-resume" size="xs" variant="primary" label={bar.label} onClick={onAction} />
+      <ActionButton
+        id="task-resume"
+        size="xs"
+        variant="primary"
+        label={resuming ? '正在继续…' : bar.label}
+        disabled={resuming}
+        aria-busy={resuming || undefined}
+        onClick={() => void onAction()}
+      />
     </div>
   );
 }

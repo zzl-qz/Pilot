@@ -286,6 +286,9 @@ function PetActions({ mood }: { mood: PetMood }) {
   const continueRun = useStore((state) => state.continueRun);
   const regenerate = useStore((state) => state.regenerate);
   const resolveApproval = useStore((state) => state.resolveApproval);
+  const cancelling = useStore((state) => state.cancelling);
+  const pausing = useStore((state) => state.pausing);
+  const [resuming, setResuming] = useState(false);
   const changedFiles = useStore((state) => state.changedFiles?.length ?? 0);
   const firstApproval = useStore((state) => Object.values(state.pendingApprovals || {})[0] ?? null);
   // 其他会话在等：点了先切过去，审批还得那边当面点，不在后台替用户拍板。
@@ -332,8 +335,20 @@ function PetActions({ mood }: { mood: PetMood }) {
   if (mood === 'working' || mood === 'thinking') {
     return (
       <div className="pet-actions">
-        <ActionButton size="xs" variant="ghost" label="暂停" onClick={() => void pauseRun()} />
-        <ActionButton size="xs" variant="secondary" label="停下" onClick={() => void cancelRun()} />
+        <ActionButton
+          size="xs"
+          variant="ghost"
+          label={pausing ? '暂停中…' : '暂停'}
+          disabled={pausing || cancelling}
+          onClick={() => void pauseRun()}
+        />
+        <ActionButton
+          size="xs"
+          variant="secondary"
+          label={cancelling ? '停止中…' : '停下'}
+          disabled={cancelling}
+          onClick={() => void cancelRun()}
+        />
       </div>
     );
   }
@@ -370,7 +385,22 @@ function PetActions({ mood }: { mood: PetMood }) {
           onClick={() => useStore.getState().setUi({ inspectorOpen: true, inspectorTab: 'changes' })}
         />
       )}
-      <ActionButton size="xs" variant="ghost" label="继续上次" onClick={() => void continueRun()} />
+      <ActionButton
+        size="xs"
+        variant="ghost"
+        label={resuming ? '正在继续…' : '继续上次'}
+        disabled={resuming}
+        aria-busy={resuming || undefined}
+        onClick={async () => {
+          if (resuming) return;
+          setResuming(true);
+          try {
+            await continueRun();
+          } finally {
+            setResuming(false);
+          }
+        }}
+      />
     </div>
   );
 }

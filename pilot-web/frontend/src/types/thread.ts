@@ -125,6 +125,7 @@ export interface ReducerState {
   ui: { attentionKind?: string; notice: Notice | null; browserDot?: boolean };
   running?: boolean;
   cancelling?: boolean;
+  pausing?: boolean;
   runStartedAt?: number;
   runId?: string | null;
   lastRunId?: string | null;

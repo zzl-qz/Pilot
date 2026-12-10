@@ -8,7 +8,7 @@ export function resolveComposerAction({ running = false, editing = false, hasTex
   const label = { save: '重新发送', queue: '加入队列', stop: cancelling ? '停止中…' : '停止当前任务', send: '发送任务' }[mode];
   return { mode, stop: mode === 'stop', label, ariaLabel: label,
     title: mode === 'stop' ? '停止当前任务 (Esc)' : modelSaving ? '模型配置保存中，请稍候再发送' : `${label} (Enter)`,
-    disabled: cancelling || pausing || steering || (!running && !composerEnabled) || (mode !== 'stop' && (!hasDraft || modelSaving)) };
+    disabled: cancelling || (mode !== 'stop' && pausing) || steering || (!running && !composerEnabled) || (mode !== 'stop' && (!hasDraft || modelSaving)) };
 }
 
 /**

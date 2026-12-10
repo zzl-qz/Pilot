@@ -5,6 +5,7 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import java.io.ByteArrayInputStream;
+import java.io.InterruptedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.nio.charset.StandardCharsets;
@@ -44,6 +45,17 @@ class ProviderKitTest {
         assertThrows(SseReader.LimitExceededException.class,
             () -> SseReader.readEventStream(new ByteArrayInputStream("1234567890\n".getBytes(StandardCharsets.UTF_8)),
                 new SseReader.Limits(5, 100), frames::add, raw -> raw, () -> "ok"));
+
+        // 线程已置中断位时，SSE 读行应立刻抛 InterruptedIOException 而不是继续消费缓冲行
+        Thread.currentThread().interrupt();
+        try {
+            assertThrows(InterruptedIOException.class,
+                () -> SseReader.readEventStream(
+                    new ByteArrayInputStream("data: still-here\n\n".getBytes(StandardCharsets.UTF_8)),
+                    SseReader.DEFAULT_LIMITS, frames::add, raw -> raw, () -> "ok"));
+        } finally {
+            Thread.interrupted();
+        }
     }
 
     @Test
