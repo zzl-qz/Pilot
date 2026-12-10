@@ -32,6 +32,13 @@ export function SelectionQuote() {
         setMenu(null);
         return;
       }
+      const threadRect = thread.getBoundingClientRect();
+      if (threadRect.height > 0 && (rect.bottom <= threadRect.top || rect.top >= threadRect.bottom)) {
+        setMenu(null);
+        return;
+      }
+      const minTop = Math.max(8, Math.ceil(threadRect.top) + 8);
+      const preferredTop = rect.top - 52 >= minTop ? rect.top - 52 : rect.bottom + 8;
       const start = range.startContainer.nodeType === Node.ELEMENT_NODE
         ? range.startContainer as Element
         : range.startContainer.parentElement;
@@ -42,7 +49,7 @@ export function SelectionQuote() {
         sequence: row && Number.isFinite(sequence) ? sequence : null,
         role: row?.classList.contains('msg-user') ? 'user' : 'assistant',
         left: Math.max(8, Math.min(window.innerWidth - 232, rect.left + rect.width / 2 - 112)),
-        top: Math.max(8, Math.min(window.innerHeight - 56, rect.top >= 64 ? rect.top - 52 : rect.bottom + 8))
+        top: Math.max(minTop, Math.min(window.innerHeight - 56, preferredTop))
       });
     };
     let frame = 0;
@@ -50,11 +57,13 @@ export function SelectionQuote() {
     document.addEventListener('mouseup', update);
     document.addEventListener('keyup', update);
     document.addEventListener('selectionchange', schedule);
+    document.addEventListener('scroll', schedule, { capture: true, passive: true });
     return () => {
       cancelAnimationFrame(frame);
       document.removeEventListener('mouseup', update);
       document.removeEventListener('keyup', update);
       document.removeEventListener('selectionchange', schedule);
+      document.removeEventListener('scroll', schedule, { capture: true });
     };
   }, []);
 

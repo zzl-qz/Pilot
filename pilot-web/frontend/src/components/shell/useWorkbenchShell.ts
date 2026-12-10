@@ -269,7 +269,11 @@ export function useWorkbenchShortcuts() {
       }
       if (mod && !event.shiftKey && !event.altKey && !event.repeat && event.key.toLowerCase() === 'j') {
         event.preventDefault();
-        useStore.getState().setUi({ inspectorOpen: !useStore.getState().ui.inspectorOpen });
+        useStore.getState().setUi((ui) => (
+          ui.inspectorOpen
+            ? { inspectorOpen: false, reviewExpanded: false }
+            : { inspectorOpen: true, inspectorTab: ui.inspectorTab || 'changes' }
+        ));
         return;
       }
       // Ctrl/⌘+N：新任务并聚焦输入框

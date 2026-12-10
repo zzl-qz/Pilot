@@ -174,10 +174,27 @@ html[data-theme] body .app > .topbar .workbench-agents.pilot-btn {
 
 html[data-theme] body .app > .topbar .workbench-review.pilot-btn {
   position: relative;
-  height: var(--control-sm);
-  min-height: var(--control-sm);
-  padding-inline: var(--space-2);
+  height: var(--control-md);
+  min-height: var(--control-md);
+  padding-inline: 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--ink-secondary);
   font-size: var(--text-sm);
+  font-weight: 500;
+}
+
+html[data-theme] body .app > .topbar .workbench-review.pilot-btn:hover {
+  border-color: var(--border-default);
+  background: var(--surface-hover);
+  color: var(--ink-primary);
+}
+
+html[data-theme] body .app > .topbar .workbench-review.pilot-btn[aria-pressed="true"] {
+  border-color: var(--border-default);
+  background: var(--surface-active);
+  color: var(--ink-primary);
 }
 
 html[data-theme] body .app > .topbar .workbench-review .review-count-badge {
@@ -793,8 +810,12 @@ html[data-desktop-chrome] body .app > .window-chrome .window-chrome-title {
   color: var(--ink-tertiary);
 }
 
+/*
+ * 窗口拖拽只交给顶部独立 .window-chrome，应用顶栏整条保持 no-drag：
+ * 避免 macOS/Windows Electron 下动态宽度控件或弹层触发 DraggableRegions 滞后而吞掉点击。
+ */
 html[data-desktop-chrome] body .app > .topbar {
-  -webkit-app-region: drag;
+  -webkit-app-region: no-drag;
   user-select: none;
 }
 

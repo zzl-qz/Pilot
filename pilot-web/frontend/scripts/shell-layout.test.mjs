@@ -118,6 +118,17 @@ test('关键 DOM ID、ARIA、桌面安全区与原语防坑契约', async () => 
     /html\[data-desktop-chrome="win32"\] body \.app > \.window-chrome \{[\s\S]*padding-right:\s*140px/.test(shellCss),
     'Windows 原生窗口按钮安全区必须落在独立窗口标题带上'
   );
+  assert.match(
+    shellCss,
+    /html\[data-desktop-chrome\] body \.app > \.window-chrome \{[\s\S]*?-webkit-app-region:\s*drag;/,
+    '窗口拖拽区必须落在独立 .window-chrome 标题带上'
+  );
+  assert.match(
+    shellCss,
+    /html\[data-desktop-chrome\] body \.app > \.topbar \{[\s\S]*?-webkit-app-region:\s*no-drag;/,
+    '应用顶栏整条必须为 no-drag，避免 Electron 拖拽区滞后吞掉审阅等顶栏按钮点击'
+  );
+  assert.equal(/\btooltip=/.test(topbar), false, 'WorkbenchTopbar 应使用原生 title 而不是 Astryx popover tooltip，避免顶层弹层干扰点击');
   assert.ok(shellCss.includes('prefers-reduced-motion: reduce'), 'workbench-shell.css 必须保留 reduced-motion 守卫');
 
   assert.ok(app.includes('<WindowChrome />'), 'App.tsx 必须渲染窗口标题带容器');

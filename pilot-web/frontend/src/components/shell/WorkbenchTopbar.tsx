@@ -66,7 +66,7 @@ export function WorkbenchTopbar({
           size="sm"
           label={sidebarOpen ? '收起侧栏' : '展开侧栏'}
           icon={<Icon name="sidebar" />}
-          tooltip={`${sidebarOpen ? '收起侧栏' : '展开侧栏'} (${shortcut('B')})`}
+          title={`${sidebarOpen ? '收起侧栏' : '展开侧栏'} (${shortcut('B')})`}
           aria-expanded={sidebarOpen}
           aria-controls="sidebar"
           onClick={() => useStore.getState().setUi((ui) => ({ sidebarOpen: !ui.sidebarOpen }))}
@@ -82,7 +82,7 @@ export function WorkbenchTopbar({
           label={workspace ? `切换工作区：${workspaceShort}` : '选择工作区'}
           icon={<Icon name="folder" />}
           isIconOnly={viewportWidth <= 600}
-          tooltip={workspace || '选择工作区'}
+          title={workspace || '选择工作区'}
           aria-haspopup="dialog"
           aria-expanded={workspaceOpen}
           onClick={onOpenWorkspace}
@@ -101,7 +101,7 @@ export function WorkbenchTopbar({
             variant="subtle"
             size="sm"
             label={`子智能体 · ${agentCount}`}
-            tooltip="查看本对话的子智能体"
+            title="查看本对话的子智能体"
             aria-expanded={agentsDockOpen}
             aria-controls="agents-dock"
             onClick={() => useStore.getState().setUi({ agentsDockOpen: !useStore.getState().ui.agentsDockOpen })}
@@ -129,7 +129,7 @@ export function WorkbenchTopbar({
           icon={<Icon name="refresh" />}
           aria-busy={Boolean(refreshing)}
           isDisabled={Boolean(refreshing)}
-          tooltip={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
+          title={syncError ? `同步失败：${syncError}，点击重试` : '刷新工作台数据，保留草稿与附件 (F5)'}
           onClick={() => useStore.getState().refreshWorkbench()}
         />
         <RunStatus />
@@ -143,10 +143,13 @@ export function WorkbenchTopbar({
           endContent={!narrowViewport ? reviewBadge : undefined}
           isIconOnly={narrowViewport}
           aria-pressed={inspectorOpen}
-          tooltip={reviewTooltip}
+          title={reviewTooltip}
           onClick={() => useStore.getState().setUi((ui) => {
-            if (!ui.inspectorOpen && changeCount > 0) return { inspectorOpen: true, inspectorTab: 'changes' };
-            return { inspectorOpen: !ui.inspectorOpen };
+            if (ui.inspectorOpen) return { inspectorOpen: false, reviewExpanded: false };
+            const inspectorTab = changeCount > 0 ? 'changes' : (ui.inspectorTab || 'changes');
+            return narrowViewport
+              ? { inspectorOpen: true, inspectorTab, sidebarOpen: false }
+              : { inspectorOpen: true, inspectorTab };
           })}
         >
           审阅

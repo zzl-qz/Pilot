@@ -368,6 +368,108 @@ try {
   assert.equal(await page.evaluate(() => window.calls.some(([name]) => name === 'cancelRun')), false, '关闭命令面板按 Esc 绝不能取消运行中的任务');
   console.log('PASS P0-2 全局 ⌘K/Ctrl+K 命令面板全键盘交互、IME、开关与 Esc 防误取消');
 
+  // 7. 顶栏审阅按钮点击可靠性：三平台 desktop chrome 拖拽区隔离 + 无 popover tooltip 遮挡 + 连点/边界/窄屏互斥
+  for (const platform of ['darwin', 'win32']) {
+    const regions = await page.evaluate((plat) => {
+      document.documentElement.dataset.desktopChrome = plat;
+      const read = (sel) => {
+        const el = document.querySelector(sel);
+        if (!el) return null;
+        const cs = getComputedStyle(el);
+        return cs.getPropertyValue('-webkit-app-region') || cs.appRegion || '';
+      };
+      return {
+        chrome: read('.window-chrome'),
+        topbar: read('.topbar'),
+        topbarRight: read('.topbar-right'),
+        reviewBtn: read('#toggle-activity'),
+        reviewLabel: read('#toggle-activity > span')
+      };
+    }, platform);
+    assert.equal(regions.chrome, 'drag', `${platform} 独立窗口标题带必须保持 drag`);
+    assert.equal(regions.topbar, 'no-drag', `${platform} 应用顶栏必须为 no-drag`);
+    assert.equal(regions.topbarRight, 'no-drag', `${platform} 顶栏右侧容器必须为 no-drag`);
+    assert.equal(regions.reviewBtn, 'no-drag', `${platform} 审阅按钮必须为 no-drag`);
+    assert.equal(regions.reviewLabel, 'no-drag', `${platform} 审阅按钮内部节点必须继承 no-drag`);
+  }
+
+  await page.evaluate(() => {
+    store.setState({ running: true, runStartedAt: Date.now() - 4000 });
+    store.getState().setUi({ inspectorOpen: false, reviewExpanded: false, inspectorTab: 'changes' });
+  });
+  const reviewBtn = page.locator('#toggle-activity');
+  const reviewBox = await reviewBtn.boundingBox();
+  assert.ok(reviewBox && reviewBox.height >= 32, '桌面态审阅按钮高度应不小于 32px 以保证稳定点击热区');
+  // 悬停 300ms 不应挂载会干扰点击的 Astryx tooltip popover，且边缘与中心点击均稳定生效
+  await page.mouse.move(reviewBox.x + reviewBox.width / 2, reviewBox.y + reviewBox.height / 2);
+  await page.waitForTimeout(300);
+  assert.equal(await page.locator('[role="tooltip"]:popover-open').count(), 0, '顶栏审阅按钮不应挂载顶部 popover tooltip');
+  await page.mouse.click(reviewBox.x + reviewBox.width - 4, reviewBox.y + 4);
+  await page.waitForFunction(() => store.getState().ui.inspectorOpen === true);
+  // 全屏展开审阅后再点顶栏审阅按钮，应同步收起审阅面板并清零 reviewExpanded
+  await page.evaluate(() => store.getState().setUi({ reviewExpanded: true }));
+  await page.mouse.click(reviewBox.x + 6, reviewBox.y + reviewBox.height - 4);
+  await page.waitForFunction(() => store.getState().ui.inspectorOpen === false && store.getState().ui.reviewExpanded === false);
+
+  // 窄屏下侧栏抽屉打开时点审阅按钮，应自动收起侧栏避免遮罩盖住审阅面板
+  await page.setViewportSize({ width: 820, height: 800 });
+  await page.waitForTimeout(80);
+  await page.evaluate(() => store.getState().setUi({ sidebarOpen: true, inspectorOpen: false }));
+  await reviewBtn.click();
+  await page.waitForFunction(() => store.getState().ui.inspectorOpen === true && store.getState().ui.sidebarOpen === false);
+  await page.setViewportSize({ width: 1440, height: 900 });
+
+  // 选中靠近消息区顶部的正文时，SelectionQuote 必须落在 .topbar 下方，滚出视口后自动隐藏
+  await page.evaluate(() => {
+    document.documentElement.dataset.desktopChrome = 'darwin';
+    store.getState().setUi({ inspectorOpen: false });
+    const rows = Array.from({ length: 12 }, (_, idx) => ({
+      key: `q-${idx}`,
+      type: 'turn',
+      runIds: [`r-q-${idx}`],
+      start: idx + 1,
+      end: idx + 1,
+      tools: [],
+      toolIndex: {},
+      thinking: null,
+      commentaries: [],
+      reply: { text: `第 ${idx + 1} 段用于验证选中文本浮条不会盖住顶栏或窗口标题带。`.repeat(6), preview: '', live: false },
+      blocks: [{ blockId: `b-q-${idx}`, kind: 'text', text: `第 ${idx + 1} 段用于验证选中文本浮条不会盖住顶栏或窗口标题带。`.repeat(6), settled: true, revision: 1 }],
+      stats: null,
+      agents: {}
+    }));
+    store.setState({ sessionId: 'sess-quote', thread: { ...store.getState().thread, rows, windowEvents: [] } });
+  });
+  await page.locator('.thread .msg-assistant').first().waitFor();
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const quoteTop = await page.evaluate(() => {
+    const thread = document.querySelector('.thread');
+    thread.scrollTop = 0;
+    const p = thread.querySelector('.msg-assistant p') || thread.querySelector('.msg-assistant');
+    const range = document.createRange();
+    range.selectNodeContents(p);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    return { topbarBottom: Math.round(document.querySelector('.topbar').getBoundingClientRect().bottom) };
+  });
+  const quoteBar = page.locator('.selection-actions');
+  await quoteBar.waitFor();
+  const quoteBox = await quoteBar.boundingBox();
+  assert.ok(quoteBox && quoteBox.y >= quoteTop.topbarBottom, `SelectionQuote top (${quoteBox?.y}) 不得盖住顶栏 (bottom=${quoteTop.topbarBottom})`);
+  await page.evaluate(() => {
+    const thread = document.querySelector('.thread');
+    thread.scrollTop = thread.scrollHeight;
+    thread.dispatchEvent(new Event('scroll'));
+  });
+  await quoteBar.waitFor({ state: 'detached' });
+  await page.evaluate(() => {
+    window.getSelection()?.removeAllRanges();
+    delete document.documentElement.dataset.desktopChrome;
+  });
+  console.log('PASS 顶栏审阅按钮拖拽区隔离、边缘点击、状态清零、窄屏互斥与选中浮条防遮挡');
+
   assert.deepEqual(pageErrors, [], '运行全程不允许产生未捕获前端异常');
   console.log('ALL PASS workbench-ux-smoke');
 } finally {
