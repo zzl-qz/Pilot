@@ -13,12 +13,14 @@ import { EmptyState } from '../ui/EmptyState.js';
 export function WorkspacePicker() {
   const picker = useStore((state) => state.ui.picker);
   const workspace = useStore((state) => state.workspace);
+  const sessionId = useStore((state) => state.sessionId);
   const [roots, setRoots] = useState<(S.WorkspaceServiceRootEntry & { name?: string })[]>([]);
   const [path, setPath] = useState(workspace || '');
   const [directory, setDirectory] = useState<ApiResults['workspaceBrowse'] | null>(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(true);
   const [selecting, setSelecting] = useState(false);
+  const [openingNative, setOpeningNative] = useState<'terminal' | 'ide' | null>(null);
   const [retry, setRetry] = useState<(() => void) | null>(null);
   const version = useRef(0);
   const errorRef = useRef<HTMLParagraphElement>(null);
@@ -87,6 +89,22 @@ export function WorkspacePicker() {
     }
   }
 
+  const openNativeDirectory = async (mode: 'terminal' | 'ide') => {
+    const targetDir = directory?.path || '';
+    if (!targetDir || openingNative) return;
+    setOpeningNative(mode);
+    try {
+      const res = await api.openFileNative(sessionId, targetDir, '.', mode);
+      useStore.getState().showNotice(
+        res?.ok ? res.message : [res?.message, res?.alternative].filter(Boolean).join(' ') || '打开外部应用失败'
+      );
+    } catch (failure) {
+      useStore.getState().showNotice(errorInfo(failure).message || '打开外部应用失败');
+    } finally {
+      setOpeningNative(null);
+    }
+  };
+
   const entries = directory?.directories || directory?.entries || [];
   return (
     <Modal
@@ -97,6 +115,24 @@ export function WorkspacePicker() {
       footer={
         <>
           <span id="picker-selected">{directory?.path || '选择一个文件夹'}</span>
+          <ActionButton
+            id="picker-open-terminal"
+            size="sm"
+            variant="ghost"
+            label={openingNative === 'terminal' ? '正在打开…' : '终端'}
+            title="在系统终端中打开当前浏览的目录"
+            disabled={!directory?.path || busy || selecting || Boolean(openingNative)}
+            onClick={() => { void openNativeDirectory('terminal'); }}
+          />
+          <ActionButton
+            id="picker-open-ide"
+            size="sm"
+            variant="ghost"
+            label={openingNative === 'ide' ? '正在打开…' : 'IDE'}
+            title="在外部 IDE 中打开当前浏览的目录"
+            disabled={!directory?.path || busy || selecting || Boolean(openingNative)}
+            onClick={() => { void openNativeDirectory('ide'); }}
+          />
           <ActionButton
             id="picker-confirm"
             label={selecting ? '正在选择…' : '选择此文件夹'}

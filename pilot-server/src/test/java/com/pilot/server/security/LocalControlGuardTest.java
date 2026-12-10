@@ -35,6 +35,7 @@ class LocalControlGuardTest {
 
         for (String[] target : new String[][] {{"POST", "/api/approvals/c1"}, {"PUT", "/api/settings/permission-mode"},
             {"PUT", "/api/settings/browser"}, {"POST", "/api/settings/browser/launch-cdp"},
+            {"POST", "/api/settings/browser/prepare"}, {"POST", "/api/sessions/ses_1/commands/run"},
             {"PUT", "/api/permission-rules"}, {"POST", "/api/permission-rules/allow"},
             {"POST", "/api/skills/install"}}) {
             MockHttpServletRequest req = new MockHttpServletRequest(target[0], target[1]);

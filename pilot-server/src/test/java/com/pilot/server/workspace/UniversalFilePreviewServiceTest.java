@@ -268,5 +268,21 @@ class UniversalFilePreviewServiceTest {
 
         // IDE missing on Linux returns null (triggers user-facing alternative guidance)
         assertEquals(null, NativeWorkspaceLauncher.ideLaunchPlan(file, 1, "Linux", Map.of("PATH", "")));
+
+        // macOS .app fallback prefers bundled CLI for exact file:line jump, falls back to open -a
+        Path appsDir = Files.createDirectories(normalized.resolve("Applications"));
+        Path vscodeCli = appsDir.resolve("Visual Studio Code.app/Contents/Resources/app/bin/code");
+        Files.createDirectories(vscodeCli.getParent());
+        Files.writeString(vscodeCli, "#!/bin/sh\n");
+        var macBundledCli = NativeWorkspaceLauncher.macBundleIdePlan(file, 18, normalized, appsDir);
+        assertNotNull(macBundledCli);
+        assertEquals("VS Code", macBundledCli.label());
+        assertEquals(List.of(vscodeCli.toString(), "--goto", file + ":18"), macBundledCli.command());
+
+        Files.delete(vscodeCli);
+        var macOpenApp = NativeWorkspaceLauncher.macBundleIdePlan(file, 18, normalized, appsDir);
+        assertNotNull(macOpenApp);
+        assertEquals(List.of("open", "-a", appsDir.resolve("Visual Studio Code.app").toString(), "--", file.toString()),
+            macOpenApp.command());
     }
 }

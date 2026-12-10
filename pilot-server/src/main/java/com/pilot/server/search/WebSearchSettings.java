@@ -108,8 +108,8 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
     public record View(String provider, String effectiveProvider, String apiEndpoint, boolean apiKeySet,
         String apiKeyMasked, String searxngEndpoint, boolean fallbackEnabled, boolean preferPilotSearch, String proxy,
         String proxyNotice, int requestTimeoutSeconds, boolean localEnabled, boolean localManaged, boolean localRunning,
-        boolean localPortOpen, boolean localSettingsUpToDate, String localSettingsPath, String localLogPath,
-        String localMessage, boolean nativeWebSearchActive, String nativeWebSearchSummary,
+        boolean localPortOpen, boolean localSettingsUpToDate, boolean localLazyStandby, String localSettingsPath,
+        String localLogPath, String localMessage, boolean nativeWebSearchActive, String nativeWebSearchSummary,
         List<ProviderView> providers) {
     }
 
@@ -395,6 +395,7 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
         boolean localRunning = runtimeStatus != null && runtimeStatus.running();
         boolean localPortOpen = runtimeStatus != null && runtimeStatus.portOpen();
         boolean localSettingsUpToDate = runtimeStatus == null || runtimeStatus.settingsUpToDate();
+        boolean localLazyStandby = runtimeStatus != null && runtimeStatus.lazyStandby();
         String settingsPath = runtimeStatus == null ? "" : runtimeStatus.settingsPath();
         String logPath = runtimeStatus == null ? "" : runtimeStatus.logPath();
         String localMessage = runtimeStatus == null ? "本机搜索运行时未启用" : runtimeStatus.message();
@@ -404,7 +405,7 @@ public class WebSearchSettings implements com.pilot.server.model.SearchPreferenc
             !activeKey.isBlank(), WebSearchConfig.maskSecret(activeKey), snap.searxngEndpoint(), snap.fallbackEnabled(),
             snap.preferPilotSearch(), maskProxy(snap.proxy()), proxyNoticeFor(snap.proxy()),
             (int)snap.timeout().toSeconds(), localEnabled, localManaged, localRunning, localPortOpen,
-            localSettingsUpToDate, settingsPath, logPath, localMessage, nativeActive, nativeSummary,
+            localSettingsUpToDate, localLazyStandby, settingsPath, logPath, localMessage, nativeActive, nativeSummary,
             List.copyOf(providers));
     }
 

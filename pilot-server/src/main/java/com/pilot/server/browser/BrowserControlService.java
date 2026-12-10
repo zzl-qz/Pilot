@@ -120,6 +120,7 @@ public class BrowserControlService implements BrowserEventListener {
         status.put("enabled", enabled);
         status.put("capable", runtime.mirrorCapable());
         status.put("available", availability.available());
+        status.put("lazyDeferred", runtime.isLazyDeferred());
         status.put("reason", availability.reason());
         status.putAll(baseStateMap(sessionId, availability));
         status.put("evidenceCount", evidenceCount);

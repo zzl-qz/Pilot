@@ -256,6 +256,11 @@ public class RetentionService {
         return snapshotsMaxMb;
     }
 
+    /** 当前快照目录的磁盘占用与运行数量统计。 */
+    public RunSnapshotService.SnapshotUsage snapshotUsage() {
+        return snapshots.snapshotUsage();
+    }
+
     /** 附件保留天数；{@code 0} 表示关闭。 */
     public int attachmentsDays() {
         return attachmentsDays;

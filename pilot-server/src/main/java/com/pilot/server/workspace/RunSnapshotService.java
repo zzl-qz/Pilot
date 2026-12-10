@@ -1725,6 +1725,30 @@ public class RunSnapshotService
         return total[0];
     }
 
+    /** 统计当前快照目录的总占用字节数与运行目录数，用于诊断页展示配额使用情况。 */
+    public SnapshotUsage snapshotUsage() {
+        if (!Files.isDirectory(root)) {
+            return new SnapshotUsage(0L, 0);
+        }
+        long totalBytes = 0L;
+        int runs = 0;
+        try (Stream<Path> entries = Files.list(root)) {
+            for (Path dir : entries.toList()) {
+                if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS)) {
+                    continue;
+                }
+                runs++;
+                totalBytes += directorySize(dir);
+            }
+        } catch (IOException e) {
+            log.debug("统计快照占用失败: {}", root, e);
+        }
+        return new SnapshotUsage(totalBytes, runs);
+    }
+
+    public record SnapshotUsage(long bytes, int runCount) {
+    }
+
     private record SnapshotDirEntry(Path directory, String runId, Instant modified, long bytes) {
     }
 

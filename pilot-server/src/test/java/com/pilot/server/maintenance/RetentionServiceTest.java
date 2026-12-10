@@ -165,10 +165,16 @@ class RetentionServiceTest {
 
         assertTrue(service.enabled());
         assertEquals(1L, service.snapshotsMaxMb());
+        RunSnapshotService.SnapshotUsage beforeUsage = service.snapshotUsage();
+        assertEquals(4, beforeUsage.runCount());
+        assertTrue(beforeUsage.bytes() >= 2_400_000L);
         RunSnapshotService.QuotaPurgeResult result = service.purgeSnapshotsToQuota();
 
         assertEquals(2, result.removedRuns());
         assertTrue(result.reclaimedBytes() >= 1_200_000L);
+        RunSnapshotService.SnapshotUsage afterUsage = service.snapshotUsage();
+        assertEquals(2, afterUsage.runCount());
+        assertTrue(afterUsage.bytes() < beforeUsage.bytes());
         assertFalse(Files.exists(data.file("snapshots", "run_old1")));
         assertFalse(Files.exists(data.file("snapshots", "run_old2")));
         assertTrue(Files.exists(data.file("snapshots", "run_active")), "运行中的快照绝不能被配额回收");

@@ -39,8 +39,10 @@ public class MaintenanceController {
     @GetMapping("/status")
     public Status status() {
         BackupService.Status status = backups.status();
-        return new Status(status, retention.retentionDays(), retention.attachmentsDays(), storageHealth.snapshot(),
-            execution.describe(), execution.isolated(), execution.degraded(), execution.reason());
+        var usage = retention.snapshotUsage();
+        return new Status(status, retention.retentionDays(), retention.attachmentsDays(), retention.snapshotsMaxMb(),
+            usage.bytes(), usage.runCount(), storageHealth.snapshot(), execution.describe(), execution.isolated(),
+            execution.degraded(), execution.reason());
     }
 
     /**
@@ -90,8 +92,8 @@ public class MaintenanceController {
         }
     }
 
-    public record Status(BackupService.Status backup, int retentionDays, int attachmentsDays,
-        StorageHealthService.Snapshot storage, String executionIsolation, boolean isolated, boolean degraded,
-        String degradedReason) {
+    public record Status(BackupService.Status backup, int retentionDays, int attachmentsDays, long snapshotsMaxMb,
+        long snapshotBytes, int snapshotRuns, StorageHealthService.Snapshot storage, String executionIsolation,
+        boolean isolated, boolean degraded, String degradedReason) {
     }
 }

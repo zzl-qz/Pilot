@@ -44,7 +44,10 @@ test('参数解析覆盖 open、exec、status、环境变量与非法输入', ()
   assert.equal(execPlan.prompt, '检查 代码');
 
   assert.deepEqual(browserOpenCommand('http://127.0.0.1:9999', 'darwin'), { bin: 'open', args: ['http://127.0.0.1:9999'] });
-  assert.deepEqual(browserOpenCommand('http://127.0.0.1:9999', 'win32'), { bin: 'cmd.exe', args: ['/c', 'start', '', 'http://127.0.0.1:9999'] });
+  assert.deepEqual(browserOpenCommand('http://127.0.0.1:9999/?workspace=a&session=b', 'win32'), {
+    bin: 'cmd.exe',
+    args: ['/c', 'start', '', 'http://127.0.0.1:9999/?workspace=a^&session=b'],
+  });
   assert.deepEqual(browserOpenCommand('http://127.0.0.1:9999', 'linux'), { bin: 'xdg-open', args: ['http://127.0.0.1:9999'] });
 });
 
@@ -100,11 +103,18 @@ test('pilot exec 全链路流式输出、管道输入、JSON 模式与失败退�
   const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'pilot-cli-exec-'));
   let modeUnderTest = 'ok';
   let lastMessageBody = null;
+  let cancelledRuns = [];
 
   const server = http.createServer(async (req, res) => {
     if (req.url === '/api/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
+    if (req.method === 'POST' && req.url?.startsWith('/api/runs/') && req.url.endsWith('/cancel')) {
+      cancelledRuns.push(req.url);
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
       return;
     }
     if (req.url === '/api/submissions/token') {
@@ -131,6 +141,11 @@ test('pilot exec 全链路流式输出、管道输入、JSON 模式与失败退�
         res.write(`event: ${type}\ndata: ${JSON.stringify({ type, runId: 'run_cli_1', payload })}\n\n`);
       };
       emit('run.started', {});
+      if (modeUnderTest === 'hang') {
+        emit('question.required', { question: '需要确认部署环境' });
+        req.once('close', () => res.end());
+        return;
+      }
       emit('tool.started', { tool: 'read_file' });
       emit('tool.completed', { tool: 'read_file', success: true });
       emit('assistant.block.preview', { blockId: 'b1', kind: 'text', text: '已检查' });
@@ -190,6 +205,20 @@ test('pilot exec 全链路流式输出、管道输入、JSON 模式与失败退�
     assert.equal(code3, 0);
     const lines = out3.text().trim().split('\n').map((line) => JSON.parse(line));
     assert.equal(lines.at(-1).type, 'run.completed');
+
+    // 4. question.required 打印直达链接 + 超时自动触发 cancel 并返回 124
+    modeUnderTest = 'hang';
+    cancelledRuns = [];
+    const err4 = captureStream();
+    const code4 = await runCli(['exec', '-C', workspace, '--port', String(port), '--timeout', '1', '等待问答超时'], {
+      stdout: captureStream().stream,
+      stderr: err4.stream,
+      stdin: emptyTtyStdin(),
+    });
+    assert.equal(code4, 124);
+    assert.match(err4.text(), /\[question\] 需要确认部署环境/);
+    assert.match(err4.text(), /\?session=ses_cli_1/);
+    assert.equal(cancelledRuns.includes('/api/runs/run_cli_1/cancel'), true);
   } finally {
     await new Promise((resolve) => server.close(resolve));
     await fs.rm(workspace, { recursive: true, force: true });

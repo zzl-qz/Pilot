@@ -68,8 +68,11 @@ export function isLoopbackCdpEndpoint(raw: string): boolean {
   }
 }
 
-export function isBrowserRuntimeTransitioning(view: Pick<BrowserSettingsPayload, 'available' | 'reason'> | null): boolean {
-  return Boolean(view && !view.available && /正在|准备|连接中|切换/.test(view.reason || ''));
+export function isBrowserRuntimeTransitioning(
+  view: Pick<BrowserSettingsPayload, 'available' | 'reason' | 'lazyDeferred'> | null
+): boolean {
+  if (!view || view.available || view.lazyDeferred) return false;
+  return /正在|准备|连接中|切换/.test(view.reason || '');
 }
 
 /** 归一化外部站点放行域名列表（逗号/分号/换行分隔，自动去空与去重）。 */
@@ -132,6 +135,7 @@ export function BrowserSettings() {
   const [candidates, setCandidates] = useState<BrowserCdpCandidate[]>([]);
   const [discoverError, setDiscoverError] = useState('');
   const [launching, setLaunching] = useState(false);
+  const [preparing, setPreparing] = useState(false);
   const [probeResult, setProbeResult] = useState<BrowserCdpProbePayload | null>(null);
   const [probeError, setProbeError] = useState('');
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -396,11 +400,40 @@ export function BrowserSettings() {
     }
   }
 
+  async function runPrepareBuiltin() {
+    if (preparing || saving || launching) return;
+    setPreparing(true);
+    setFeedback(null);
+    try {
+      const next = await api.prepareBrowserRuntime();
+      if (next) applyView(next);
+      syncSessionBrowserStatus();
+      setFeedback({ text: '已触发内置浏览器后台准备，首次下载 Chromium 完成后将自动就绪。' });
+    } catch (failure) {
+      setFeedback({ text: errorInfo(failure).message || '触发内置浏览器准备失败，请稍后重试。', isError: true });
+    } finally {
+      setPreparing(false);
+    }
+  }
+
   const isCdpActive = view?.activeMode === 'cdp';
   const hasSavedCdp = Boolean(view?.cdpEndpoint || isCdpActive);
   const desktopUnavailable = view?.desktopAvailable === false;
+  const isLazyDeferred = Boolean(view && !view.available && view.lazyDeferred);
   const isTransitioning = isBrowserRuntimeTransitioning(view);
   const guide = CDP_LAUNCH_COMMANDS[platform];
+  let statusPillTone: 'ok' | 'info' | 'warn' | 'neutral' = 'warn';
+  let statusPillLabel = '运行时不可用';
+  if (view?.available) {
+    statusPillTone = 'ok';
+    statusPillLabel = '运行时可用';
+  } else if (isLazyDeferred) {
+    statusPillTone = 'neutral';
+    statusPillLabel = '按需待命';
+  } else if (isTransitioning) {
+    statusPillTone = 'info';
+    statusPillLabel = '准备中…';
+  }
 
   useEffect(() => {
     if (!isTransitioning) return undefined;
@@ -447,11 +480,11 @@ export function BrowserSettings() {
                   {isCdpActive ? '已接管本机 Chrome (CDP)' : '内置 Chromium'}
                 </StatusPill>
                 <StatusPill
-                  tone={view.available ? 'ok' : isTransitioning ? 'info' : 'warn'}
+                  tone={statusPillTone}
                   size="sm"
                   pulse={isTransitioning}
                 >
-                  {view.available ? '运行时可用' : isTransitioning ? '连接中…' : '运行时不可用'}
+                  {statusPillLabel}
                 </StatusPill>
               </>
             )}
@@ -488,11 +521,21 @@ export function BrowserSettings() {
               )}
             </div>
             <div className="settings-inline-actions">
+              {isLazyDeferred && (
+                <ActionButton
+                  id="browser-prepare-builtin"
+                  variant="primary"
+                  size="sm"
+                  label={preparing ? '正在启动准备…' : '立即启用内置浏览器'}
+                  disabled={preparing || loading || saving || launching}
+                  onClick={() => void runPrepareBuiltin()}
+                />
+              )}
               <ActionButton
                 variant="ghost"
                 size="sm"
                 label={loading ? '刷新中…' : '刷新状态'}
-                disabled={loading || saving || launching}
+                disabled={loading || saving || launching || preparing}
                 onClick={() => void load()}
               />
             </div>

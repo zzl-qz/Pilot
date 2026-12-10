@@ -96,9 +96,24 @@ export function WebSearchSettings() {
   const selectedKeyMasked = selectedProvider ? selectedProvider.apiKeyMasked : (view?.apiKeyMasked || '');
   const anyApiKeySet = providers.some(item => item.requiresApiKey && item.apiKeySet);
   const localHealthy = Boolean(view?.localPortOpen && view.localSettingsUpToDate !== false);
-  const localBadge = view?.localPortOpen
-    ? (view.localSettingsUpToDate === false ? '配置可升级' : (view.localRunning ? '运行中' : '外部进程'))
-    : '未运行';
+  const localStandby = Boolean(view?.localLazyStandby && !view?.localPortOpen);
+  let localBadge = '未运行';
+  let localPillTone: 'ok' | 'warn' | 'info' | 'neutral' = 'neutral';
+  if (view?.localPortOpen) {
+    if (view.localSettingsUpToDate === false) {
+      localBadge = '配置可升级';
+      localPillTone = 'warn';
+    } else {
+      localBadge = view.localRunning ? '运行中' : '外部进程';
+      localPillTone = 'ok';
+    }
+  } else if (localStandby) {
+    localBadge = '按需待命';
+    localPillTone = 'info';
+  }
+  let localActionLabel = '同步配置并重启本机 SearXNG';
+  if (restarting) localActionLabel = localStandby ? '正在启动…' : '正在重启…';
+  else if (localStandby) localActionLabel = '立即启动本机 SearXNG';
 
   const savedEndpointForSelected = selectedProvider?.requiresApiKey
     ? (selectedProvider.apiEndpoint || '')
@@ -357,7 +372,7 @@ export function WebSearchSettings() {
       <div className="settings-group-heading">
         <div className="web-search-heading-row">
           <h3>本机 SearXNG 运行状态</h3>
-          <StatusPill tone={localHealthy ? 'ok' : view?.localPortOpen ? 'warn' : 'neutral'} size="sm" dot={localHealthy}>
+          <StatusPill tone={localPillTone} size="sm" dot={localHealthy}>
             {localBadge}
           </StatusPill>
         </div>
@@ -368,7 +383,7 @@ export function WebSearchSettings() {
         {view?.localLogPath && <p className="settings-status">运行日志：{view.localLogPath}</p>}
       </div>
       <div className="settings-inline-actions">
-        <ActionButton variant="secondary" label={restarting ? '正在重启…' : '同步配置并重启本机 SearXNG'}
+        <ActionButton variant="secondary" label={localActionLabel}
           disabled={restarting || !view?.localManaged} onClick={() => void restartLocal()} />
         <ActionButton variant="ghost" label="刷新状态" disabled={loading || restarting} onClick={() => void load()} />
       </div>

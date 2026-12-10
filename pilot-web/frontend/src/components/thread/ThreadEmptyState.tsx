@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { Banner } from '@astryxdesign/core/Banner';
 import type { ApiResults } from '../../types/api.js';
 import { api } from '../../api.js';
+import { errorInfo } from '../../lib/errors.js';
 import { resolveActiveSlashMode, stripSlashCommandPrefix } from '../../lib/commands.js';
 import { DRAFT_STORAGE, writeDraft } from '../../lib/drafts.js';
 import { modifierKey } from '../../lib/interaction.js';
@@ -86,8 +87,7 @@ export function ThreadEmptyState() {
   const [scope, setScope] = useState<ApiResults['worktreeInfo'] | null>(null);
   const [scopeUnavailable, setScopeUnavailable] = useState(false);
 
-  const strictPresetActive = permissionMode === 'ASK' && Boolean(completionChecks);
-  const fastPresetActive = permissionMode === 'AUTO' && !completionChecks;
+  const workflowPreset = permissionMode === 'ASK' && Boolean(completionChecks) ? 'strict' : 'fast';
 
   async function applyWorkflowPreset(preset: 'strict' | 'fast') {
     if (modeBusy) return;
@@ -97,11 +97,15 @@ export function ThreadEmptyState() {
       if (preset === 'strict') {
         await store.savePermissionMode('ASK');
         await store.saveCompletionChecks(true);
+        store.showNotice('已切换为「严谨验收」：写入与命令先审后改，并开启严格收尾门禁');
       } else {
         await store.savePermissionMode('AUTO');
         await store.saveCompletionChecks(false);
+        store.showNotice('已切换为「极速自动」：自动执行读写与命令，减少中途确认');
       }
       safeLocalStorage().setItem('pilot.onboarding.modeChosen', preset);
+    } catch (error) {
+      useStore.getState().showNotice(errorInfo(error).message || '切换默认工作模式失败，请稍后重试');
     } finally {
       setModeBusy(false);
     }
@@ -171,7 +175,7 @@ export function ThreadEmptyState() {
                   <li className={modelConfigured ? 'is-done' : ''}>
                     <span className="onboarding-step-label">
                       <span className="onboarding-step-dot" aria-hidden="true">{modelConfigured ? '✓' : ''}</span>
-                      <span>{modelConfigured ? `对话模型已就绪（${settingsData?.model}）` : '1. 配置对话模型（支持云端 API 或本地 Ollama）'}</span>
+                      <span className="onboarding-step-text">{modelConfigured ? `对话模型已就绪（${settingsData?.model}）` : '1. 配置对话模型（支持云端 API 或本地 Ollama）'}</span>
                     </span>
                     {!modelConfigured && (
                       <ActionButton
@@ -185,7 +189,7 @@ export function ThreadEmptyState() {
                   <li className={workspace ? 'is-done' : ''}>
                     <span className="onboarding-step-label" title={workspace || undefined}>
                       <span className="onboarding-step-dot" aria-hidden="true">{workspace ? '✓' : ''}</span>
-                      <span>{workspace ? `工作区：${workspaceSummary}` : '2. 选择项目代码目录'}</span>
+                      <span className="onboarding-step-text">{workspace ? `工作区：${workspaceSummary}` : '2. 选择项目代码目录'}</span>
                     </span>
                     <ActionButton
                       size="sm"
@@ -198,24 +202,30 @@ export function ThreadEmptyState() {
                 <div className="onboarding-mode" role="group" aria-label="默认工作模式">
                   <span className="onboarding-mode-copy">
                     <strong>默认工作模式</strong>
-                    <span>随时可在输入栏权限按钮或「设置 → 权限」调整</span>
+                    <span>
+                      {workflowPreset === 'strict'
+                        ? '写入与命令前先批准，并启用严格收尾门禁'
+                        : '自动执行读写与命令，随时可在输入栏权限处切换'}
+                    </span>
                   </span>
-                  <div className="onboarding-mode-actions">
+                  <div className="onboarding-mode-switch" role="group" aria-label="选择默认工作模式">
                     <ActionButton
                       id="onboarding-mode-strict"
                       size="xs"
-                      variant={strictPresetActive ? 'primary' : 'subtle'}
-                      label="严谨验收（先审后改 + 严格门禁）"
-                      aria-pressed={strictPresetActive}
+                      variant="ghost"
+                      className={`onboarding-mode-option${workflowPreset === 'strict' ? ' is-selected' : ''}`}
+                      label="严谨验收"
+                      aria-pressed={workflowPreset === 'strict'}
                       disabled={modeBusy}
                       onClick={() => { void applyWorkflowPreset('strict'); }}
                     />
                     <ActionButton
                       id="onboarding-mode-fast"
                       size="xs"
-                      variant={fastPresetActive ? 'primary' : 'subtle'}
-                      label="极速自动（完全放行）"
-                      aria-pressed={fastPresetActive}
+                      variant="ghost"
+                      className={`onboarding-mode-option${workflowPreset === 'fast' ? ' is-selected' : ''}`}
+                      label="极速自动"
+                      aria-pressed={workflowPreset === 'fast'}
                       disabled={modeBusy}
                       onClick={() => { void applyWorkflowPreset('fast'); }}
                     />

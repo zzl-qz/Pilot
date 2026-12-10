@@ -787,27 +787,34 @@ html[data-theme] #panel-commands .commands-stdin-form {
 }
 
 html[data-theme] #panel-commands .commands-runner-prompt {
-  color: var(--accent-ink);
+  color: var(--ink-secondary);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
-  font-weight: 600;
+  font-weight: 700;
+  line-height: 1;
   user-select: none;
 }
 
 html[data-theme] #panel-commands .commands-runner-input {
   flex: 1;
   min-width: 0;
-  height: 28px;
+  height: var(--control-sm);
   padding: 0 var(--space-2);
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
   background: var(--surface-canvas);
   color: var(--ink-primary);
   font-family: var(--font-mono);
   font-size: var(--text-sm);
 }
 
-html[data-theme] #panel-commands .commands-runner-input:focus {
+html[data-theme] #panel-commands .commands-runner-input::placeholder {
+  color: var(--ink-tertiary);
+  font-family: var(--font-sans);
+}
+
+html[data-theme] #panel-commands .commands-runner-input:focus-visible {
   outline: none;
-  border-color: var(--accent-border);
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
 }

@@ -44,6 +44,7 @@ import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.util.HostOs;
 import com.pilot.kit.util.Checks;
+import com.pilot.server.runtime.BundledRuntime;
 import com.pilot.server.runtime.NpmInstall;
 import com.pilot.server.runtime.RuntimeMirrors;
 import com.pilot.server.runtime.SourceLayout;
@@ -135,6 +136,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     private volatile PlaywrightBackend backend;
     private volatile String pendingReason = "浏览器运行时尚未启动";
+    private volatile BundledRuntime bundledRuntime;
     private volatile boolean lazy;
     private volatile boolean lazyDeferred;
     private volatile boolean running;
@@ -256,6 +258,11 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.allowHosts = allowHosts == null ? "" : allowHosts.strip();
         this.denyHosts = denyHosts == null ? "" : denyHosts.strip();
         this.cdpEndpoint = safeNormalizeCdpEndpoint(cdpEndpoint);
+    }
+
+    @Autowired(required = false)
+    public void setBundledRuntime(BundledRuntime bundledRuntime) {
+        this.bundledRuntime = bundledRuntime;
     }
 
     @Autowired(required = false)
@@ -942,8 +949,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.appliedCdpAllowHosts = effectiveAllowHosts;
         if (lazy && !isLocallyReadyWithoutDownload(effectiveCdp)) {
             lazyDeferred = true;
-            pendingReason = "内置浏览器按需待命（首次打开浏览器面板或发起 /browser 任务时自动准备）";
-            log.info("内置浏览器处于按需懒下载模式，尚未下载 Chromium；首次使用时自动准备");
+            pendingReason = "内置浏览器处于按需待命状态（点击「立即启用」或首次发起 /browser 任务时自动下载并启动）";
+            log.info("内置浏览器处于按需懒下载模式，尚未下载 Chromium；首次使用时自动启用");
             return;
         }
         lazyDeferred = false;
@@ -1039,8 +1046,13 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
                 writeIfChanged(script);
                 writePackageJson(home);
                 Path node = resolveNodeExecutable();
+                if (node == null && bundledRuntime != null && provision) {
+                    updatePendingReason(targetGeneration, "正在按需准备内置 Node.js 运行时，请稍候…");
+                    bundledRuntime.ensureNode();
+                    node = resolveNodeExecutable();
+                }
                 if (node == null) {
-                    String reason = "没有找到 Node.js（浏览器验证需要 Node 22）。安装 Node，或让内置运行时下载完成后重启服务。";
+                    String reason = "没有找到 Node.js（浏览器验证需要 Node 22）。安装 Node，或开启内置运行时自动准备后重试。";
                     updatePendingReason(targetGeneration, reason);
                     log.warn(reason);
                     return;

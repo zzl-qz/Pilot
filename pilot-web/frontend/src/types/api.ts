@@ -119,6 +119,7 @@ export interface BrowserStatus {
   enabled: boolean;
   capable: boolean;
   available: boolean;
+  lazyDeferred?: boolean;
   reason?: string;
   paused?: boolean;
   agentControlled?: boolean;
@@ -537,6 +538,7 @@ export interface WebSearchSettingsView {
   localRunning: boolean;
   localPortOpen: boolean;
   localSettingsUpToDate?: boolean;
+  localLazyStandby?: boolean;
   localSettingsPath: string;
   localLogPath: string;
   localMessage: string;

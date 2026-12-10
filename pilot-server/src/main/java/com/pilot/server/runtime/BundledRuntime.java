@@ -43,6 +43,7 @@ public class BundledRuntime implements SmartLifecycle {
     private final boolean provision;
     private final Path runtimeRoot;
     private final AtomicReference<Thread> provisionThread = new AtomicReference<>();
+    private final Object nodeLock = new Object();
     private volatile boolean lazy;
     private volatile boolean running;
 
@@ -64,9 +65,12 @@ public class BundledRuntime implements SmartLifecycle {
 
     @Override
     public void start() {
+        // 启动阶段绝不阻塞主线程做网络下载：只发布本机已有缓存；缺失运行时按 lazy 策略后台或按需准备。
         publish(runtimeRoot);
         running = true;
-        if (provision && !lazy && findBin(runtimeRoot.resolve("python"), "python3", "python.exe") == null) {
+        boolean needPython = findBin(runtimeRoot.resolve("python"), "python3", "python.exe") == null;
+        boolean needNode = !hasLocalNode();
+        if (provision && !lazy && (needPython || needNode)) {
             launchProvisionInBackground();
         }
     }
@@ -77,6 +81,30 @@ public class BundledRuntime implements SmartLifecycle {
             return;
         }
         launchProvisionInBackground();
+    }
+
+    /** 按需同步准备私有 Node.js（供浏览器 sidecar 或技能脚本在系统缺少 Node 22 时调用）。 */
+    public Path ensureNode() {
+        Path existing = localNodeExecutable();
+        if (existing != null) {
+            publish(runtimeRoot);
+            return existing;
+        }
+        if (!provision) {
+            return null;
+        }
+        synchronized (nodeLock) {
+            Path rechecked = localNodeExecutable();
+            if (rechecked != null) {
+                publish(runtimeRoot);
+                return rechecked;
+            }
+            Path installed = managedNode(true);
+            if (installed != null) {
+                publish(runtimeRoot);
+            }
+            return installed;
+        }
     }
 
     /** 按需同步准备私有 Python（供本机 SearXNG 或技能脚本首次需要时调用）。 */
@@ -115,6 +143,16 @@ public class BundledRuntime implements SmartLifecycle {
 
     private void provisionInBackground() {
         try {
+            if (!running) {
+                return;
+            }
+            if (!hasLocalNode()) {
+                synchronized (nodeLock) {
+                    if (running && !hasLocalNode()) {
+                        managedNode(true);
+                    }
+                }
+            }
             if (!running) {
                 return;
             }
@@ -213,6 +251,22 @@ public class BundledRuntime implements SmartLifecycle {
         linkPython(dest);
     }
 
+    private boolean hasLocalNode() {
+        return localNodeExecutable() != null;
+    }
+
+    private Path localNodeExecutable() {
+        Path bootstrap = bootstrapNode();
+        if (bootstrap != null) {
+            return bootstrap;
+        }
+        Path bundled = findBin(runtimeRoot.resolve("node"), "node", "node.exe");
+        if (bundled != null) {
+            return bundled;
+        }
+        return managedNode(false);
+    }
+
     private void publish(Path root) {
         List<String> bins = new ArrayList<>();
         Path bootstrap = bootstrapNode();
@@ -222,7 +276,7 @@ public class BundledRuntime implements SmartLifecycle {
         addBin(bins, root.resolve("python"), "python3", "python.exe");
         Path node = findBin(root.resolve("node"), "node", "node.exe");
         if (node == null && bootstrap == null) {
-            node = managedNode();
+            node = managedNode(false);
         }
         if (node != null) {
             bins.add(node.getParent().toString());
@@ -239,7 +293,7 @@ public class BundledRuntime implements SmartLifecycle {
         return value != null && !value.isBlank() && Files.isRegularFile(Path.of(value)) ? Path.of(value) : null;
     }
 
-    private Path managedNode() {
+    private Path managedNode(boolean allowDownload) {
         Path current = SourceLayout.workingDirectory();
         Path source = SourceLayout.serverRoot(current);
         Path root = source == null ? current : source;
@@ -250,7 +304,7 @@ public class BundledRuntime implements SmartLifecycle {
             var platform = BootstrapPlatform.current();
             var asset = assets.asset("node." + platform.key());
             Path installed = cache.resolve(asset.home());
-            if (provision) {
+            if (allowDownload && provision) {
                 installed = assets.install(asset);
             } else if (!RuntimeAssets.verified(installed, asset)) {
                 return null;
@@ -260,7 +314,7 @@ public class BundledRuntime implements SmartLifecycle {
             Thread.currentThread().interrupt();
             return null;
         } catch (Exception e) {
-            if (provision) {
+            if (allowDownload && provision) {
                 log.warn("未能准备内置 Node.js，将使用系统环境：{}", e.getMessage());
             }
             return null;

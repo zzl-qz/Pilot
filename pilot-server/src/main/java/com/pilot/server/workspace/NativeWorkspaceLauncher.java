@@ -121,14 +121,29 @@ final class NativeWorkspaceLauncher {
             }
         }
         if (HostOs.isMac(osName)) {
-            String[][] macApps = {{"/Applications/Visual Studio Code.app", "VS Code"},
-                {"/Applications/Cursor.app", "Cursor"}, {"/Applications/Windsurf.app", "Windsurf"},
-                {"/Applications/Zed.app", "Zed"}, {"/Applications/IntelliJ IDEA.app", "IntelliJ IDEA"}};
-            for (String[] app : macApps) {
-                if (Files.exists(Path.of(app[0]))) {
-                    return new LaunchPlan(app[1], List.of("open", "-a", app[0], "--", normalized.toString()), workdir);
-                }
+            return macBundleIdePlan(normalized, hasLine ? line : null, workdir, Path.of("/Applications"));
+        }
+        return null;
+    }
+
+    /** macOS 兜底：优先使用编辑器 .app 内自带 CLI（支持精确 file:line 跳转），缺失时回退 open -a。 */
+    static LaunchPlan macBundleIdePlan(Path normalized, Integer line, Path workdir, Path applicationsDir) {
+        String[][] macApps = {{"Visual Studio Code.app", "VS Code", "Contents/Resources/app/bin/code", "goto"},
+            {"Cursor.app", "Cursor", "Contents/Resources/app/bin/cursor", "goto"},
+            {"Windsurf.app", "Windsurf", "Contents/Resources/app/bin/windsurf", "goto"},
+            {"Zed.app", "Zed", "Contents/MacOS/cli", "colon"},
+            {"IntelliJ IDEA.app", "IntelliJ IDEA", "Contents/MacOS/idea", "idea"}};
+        for (String[] app : macApps) {
+            Path bundle = applicationsDir.resolve(app[0]);
+            if (!Files.exists(bundle)) {
+                continue;
             }
+            Path bundledCli = bundle.resolve(app[2]);
+            if (Files.isRegularFile(bundledCli)) {
+                return new LaunchPlan(app[1], ideArgs(bundledCli.toString(), normalized, line, app[3]), workdir);
+            }
+            return new LaunchPlan(app[1], List.of("open", "-a", bundle.toString(), "--", normalized.toString()),
+                workdir);
         }
         return null;
     }

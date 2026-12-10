@@ -121,6 +121,9 @@ export function DiagnosticsSettings() {
   const diagnostics = data?.diagnostics;
   const validation = data?.validation;
   const counters = Object.entries(metrics?.metrics?.counters || {}).sort((a, b) => b[1] - a[1]).slice(0, 8);
+  let retentionSummary = '不自动清理';
+  if ((maintenance?.retentionDays ?? 0) > 0) retentionSummary = `${maintenance?.retentionDays} 天`;
+  else if ((maintenance?.snapshotsMaxMb ?? 0) > 0) retentionSummary = '按快照配额自动回收';
 
   return (
     <div id="settings-diagnostics" className="settings-diagnostics">
@@ -163,7 +166,15 @@ export function DiagnosticsSettings() {
                 <div><dt>数据库</dt><dd>{formatBytes(maintenance.backup?.databaseBytes, '—')}</dd></div>
                 <div><dt>备份</dt><dd>{maintenance.backup?.backups ?? 0} 份</dd></div>
                 <div><dt>上次备份</dt><dd>{maintenance.backup?.lastBackupAt || '从未'}</dd></div>
-                <div><dt>保留策略</dt><dd>{maintenance.retentionDays > 0 ? `${maintenance.retentionDays} 天` : '不自动清理'}</dd></div>
+                <div><dt>保留策略</dt><dd>{retentionSummary}</dd></div>
+                <div>
+                  <dt>快照配额</dt>
+                  <dd>
+                    {(maintenance.snapshotsMaxMb ?? 0) > 0
+                      ? `${formatBytes(maintenance.snapshotBytes, '0 B')} / ${maintenance.snapshotsMaxMb} MB（${maintenance.snapshotRuns ?? 0} 轮）`
+                      : `${formatBytes(maintenance.snapshotBytes, '0 B')}（${maintenance.snapshotRuns ?? 0} 轮 · 不限额）`}
+                  </dd>
+                </div>
                 <div><dt>执行隔离</dt><dd>{maintenance.isolated ? '已启用' : (maintenance.degraded ? '降级运行' : '未启用')}</dd></div>
               </dl>
               {Boolean(maintenance.backup?.workspaces?.length) && (

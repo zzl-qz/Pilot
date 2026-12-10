@@ -221,8 +221,10 @@ export function WebBrowserPanel() {
     return () => controller.abort();
   }, [sessionId, settingsOpen]);
 
+  const lazyDeferred = Boolean(browserStatus && !browserStatus.available && browserStatus.lazyDeferred);
   const runtimeTransitioning = Boolean(
     browserStatus
+    && !browserStatus.lazyDeferred
     && (!browserStatus.available || browserStatus.capable === false)
     && /正在|准备|连接中|切换/.test(browserStatus.reason || '')
   );
@@ -240,6 +242,7 @@ export function WebBrowserPanel() {
       const latest = useStore.getState().ui.browserStatus;
       const stillPending = Boolean(
         latest
+        && !latest.lazyDeferred
         && (!latest.available || latest.capable === false)
         && /正在|准备|连接中|切换/.test(latest.reason || '')
       );
@@ -1066,8 +1069,29 @@ export function WebBrowserPanel() {
     }
   }, []);
 
+  const [preparingBuiltin, setPreparingBuiltin] = useState(false);
+  const triggerBuiltinPrepare = useCallback(async () => {
+    if (preparingBuiltin) return;
+    setPreparingBuiltin(true);
+    setActionError('');
+    try {
+      await api.prepareBrowserRuntime();
+      if (useStore.getState().sessionId) {
+        await useStore.getState().loadBrowserStatus();
+      }
+    } catch (failure) {
+      setActionError(humanizeError(failure, { fallback: '触发内置浏览器准备失败，请重试' }).message);
+    } finally {
+      setPreparingBuiltin(false);
+    }
+  }, [preparingBuiltin]);
+
   const externalUrl = /^https?:\/\//i.test(mirror.url || '') ? mirror.url : null;
   const unavailable = browserStatus && !browserStatus.available;
+  let unavailableTitle = '内置浏览器当前不可用：';
+  if (lazyDeferred) unavailableTitle = '内置浏览器按需待命：';
+  else if (runtimeTransitioning) unavailableTitle = '浏览器运行时准备中：';
+  else if (externalCdp) unavailableTitle = '本机 Chrome (CDP) 当前不可用：';
   const vpW = mirror.lastAction?.viewportWidth || frameSize.width || stageImgWidth || 1280;
   const vpH = mirror.lastAction?.viewportHeight || frameSize.height || stageImgHeight || 800;
   const actionBox = mirror.lastAction?.box;
@@ -1418,17 +1442,26 @@ export function WebBrowserPanel() {
             {unavailable && (
               <div className="browser-unavailable" role="status">
                 <p>
-                  <strong>
-                    {runtimeTransitioning
-                      ? '浏览器运行时切换中：'
-                      : externalCdp
-                        ? '本机 Chrome (CDP) 当前不可用：'
-                        : '内置浏览器当前不可用：'}
-                  </strong>
+                  <strong>{unavailableTitle}</strong>
                   {browserStatus.reason || '运行时未就绪'}
                 </p>
-                <p>可刷新浏览器状态、配置本机 Chrome (CDP) 接入，或在系统浏览器中打开目标网址（兼容 Windows / macOS / Linux）。</p>
+                <p>
+                  {lazyDeferred
+                    ? '为缩短启动时间，内置 Chromium 默认按需下载；点击下方按钮即可开始准备，也可直接接入本机 Chrome (CDP)。'
+                    : '可刷新浏览器状态、配置本机 Chrome (CDP) 接入，或在系统浏览器中打开目标网址（兼容 Windows / macOS / Linux）。'}
+                </p>
                 <div className="browser-unavailable-actions">
+                  {lazyDeferred && (
+                    <ActionButton
+                      variant="primary"
+                      size="xs"
+                      className="browser-ctrl-btn"
+                      disabled={preparingBuiltin}
+                      onClick={() => { void triggerBuiltinPrepare(); }}
+                    >
+                      {preparingBuiltin ? '正在准备…' : '立即启用内置浏览器'}
+                    </ActionButton>
+                  )}
                   <ActionButton
                     variant="secondary"
                     size="xs"

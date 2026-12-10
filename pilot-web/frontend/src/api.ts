@@ -12,6 +12,7 @@ export interface BrowserSettingsPayload {
   persistentProfile?: boolean;
   cdpAllowHosts?: string;
   desktopAvailable?: boolean;
+  lazyDeferred?: boolean;
 }
 
 export interface BrowserCdpProbePayload {
@@ -538,6 +539,7 @@ export const api = {
   testWebSearch: (body: WebSearchTestRequest) => apiJson<ApiResults['testWebSearch']>('/api/settings/web-search/test', jsonBody('POST', body), 35000),
   restartLocalWebSearch: () => apiJson<ApiResults['restartLocalWebSearch']>('/api/settings/web-search/restart-local', { method: 'POST' }, 70000),
   browserSettings: (signal?: AbortSignal) => apiJson<BrowserSettingsPayload>('/api/settings/browser', { signal }),
+  prepareBrowserRuntime: () => apiJson<BrowserSettingsPayload>('/api/settings/browser/prepare', { method: 'POST' }),
   saveBrowserSettings: (body: { cdpEndpoint?: string; persistentProfile?: boolean; cdpAllowHosts?: string }) =>
     apiJson<BrowserSettingsPayload>('/api/settings/browser', jsonBody('PUT', body)),
   probeBrowserCdp: (body: { cdpEndpoint: string }) =>

@@ -68,7 +68,8 @@ public class LocalSearchRuntime implements SmartLifecycle {
     private static final List<String> POSIX_PYTHON_CANDIDATES = List.of("python3", "python");
 
     public record RuntimeStatus(boolean localEnabled, boolean managed, boolean running, boolean portOpen,
-        boolean settingsUpToDate, String endpoint, String settingsPath, String logPath, String message) {
+        boolean settingsUpToDate, String endpoint, String settingsPath, String logPath, String message,
+        boolean lazyStandby) {
     }
 
     private final WebSearchProperties properties;
@@ -239,13 +240,14 @@ public class LocalSearchRuntime implements SmartLifecycle {
             String message = properties.local() ? "当前 SearXNG 地址不是本机回环 HTTP 根地址，由外部服务自行管理"
                 : "本机 SearXNG 自动拉起已关闭（pilot.web-search.local=false）";
             return new RuntimeStatus(properties.local(), false, isRunning(), false, upToDate, properties.endpoint(),
-                settings.toString(), logFile.toString(), message);
+                settings.toString(), logFile.toString(), message, false);
         }
         var address = new InetSocketAddress(host, properties.endpointUri().getPort());
         boolean open = portOpen(address);
         Process current = process;
         boolean ownedAlive = current != null && current.isAlive();
         String message;
+        boolean standby = false;
         if (ownedAlive && open) {
             message = upToDate ? "本机 SearXNG 运行中（由 Pilot 托管）" : "本机 SearXNG 运行中，但托管配置可升级至 v" + MANAGED_SETTINGS_VERSION;
         } else if (current != null && !current.isAlive() && !open) {
@@ -254,12 +256,13 @@ public class LocalSearchRuntime implements SmartLifecycle {
             message = upToDate ? "端口已监听（外部 SearXNG 进程）"
                 : "端口由外部 SearXNG 进程占用，且托管配置为旧版；建议停掉旧进程后重启以升级至 v" + MANAGED_SETTINGS_VERSION;
         } else if (lazy) {
-            message = "本机 SearXNG 按需待命（首次联网搜索或点击重启时自动准备并启动）";
+            standby = true;
+            message = "本机 SearXNG 按需待命（首次联网搜索或点击下方启动按钮时自动准备并启动）";
         } else {
             message = "本机 SearXNG 未运行";
         }
         return new RuntimeStatus(properties.local(), true, isRunning() && open, open, upToDate, properties.endpoint(),
-            settings.toString(), logFile.toString(), message);
+            settings.toString(), logFile.toString(), message, standby);
     }
 
     /** 同步托管 SearXNG 配置并尝试重启由 Pilot 托管的本机进程。 */
@@ -279,7 +282,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
                 RuntimeStatus current = status();
                 return new RuntimeStatus(current.localEnabled(), current.managed(), current.running(),
                     current.portOpen(), current.settingsUpToDate(), current.endpoint(), current.settingsPath(),
-                    current.logPath(), "同步配置失败：" + e.getMessage());
+                    current.logPath(), "同步配置失败：" + e.getMessage(), current.lazyStandby());
             }
             var address = new InetSocketAddress(host, properties.endpointUri().getPort());
             Path source = sourceDir();
@@ -298,7 +301,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
                         + address.getPort() + " 当前由外部进程占用，请重启该 SearXNG 进程或重启 Pilot 使其生效";
                     return new RuntimeStatus(current.localEnabled(), current.managed(), current.running(), true,
                         isSettingsUpToDate(settings), current.endpoint(), current.settingsPath(), current.logPath(),
-                        msg);
+                        msg, false);
                 }
             }
             startManagedLocked();
@@ -307,7 +310,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
                 ? (upgraded ? "已升级配置至 v" + MANAGED_SETTINGS_VERSION + " 并重启本机 SearXNG" : "已重启本机 SearXNG")
                 : "重启本机 SearXNG 未成功，请检查日志：" + after.logPath();
             return new RuntimeStatus(after.localEnabled(), after.managed(), after.running(), after.portOpen(),
-                after.settingsUpToDate(), after.endpoint(), after.settingsPath(), after.logPath(), msg);
+                after.settingsUpToDate(), after.endpoint(), after.settingsPath(), after.logPath(), msg, false);
         }
     }
 

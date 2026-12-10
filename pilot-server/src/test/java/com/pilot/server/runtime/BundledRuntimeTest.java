@@ -127,16 +127,19 @@ class BundledRuntimeTest {
         assertTrue(!runtime.isRunning());
     }
 
-    /** 懒下载模式下即使开启 provision=true，start() 也不会立即下载 Python。 */
+    /** 懒下载模式下即使开启 provision=true，start() 也不会阻塞下载 Node 或 Python。 */
     @Test
     void lazyModeSkipsBackgroundDownloadOnStart() {
         Path dataDir = root.resolve("lazy-start").resolve(".pilot");
         BundledRuntime runtime = new BundledRuntime(new PilotDataDir(dataDir.toString()), true);
         runtime.setLazy(true);
         assertTrue(runtime.isLazy());
+        long startNanos = System.nanoTime();
         runtime.start();
+        long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000L;
         try {
             assertTrue(runtime.isRunning());
+            assertTrue(elapsedMs < 2_000, "lazy start() 绝不能同步下载 Node/Python 阻塞启动，实际耗时 " + elapsedMs + " ms");
             assertTrue(!Files.exists(dataDir.resolve("runtime").resolve("python.download")));
         } finally {
             runtime.stop();

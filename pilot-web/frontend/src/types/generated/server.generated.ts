@@ -499,6 +499,9 @@ export interface MaintenanceControllerStatus {
   backup: BackupServiceStatus;
   retentionDays: number;
   attachmentsDays: number;
+  snapshotsMaxMb: number;
+  snapshotBytes: number;
+  snapshotRuns: number;
   storage: StorageHealthSnapshot;
   executionIsolation: string;
   isolated: boolean;

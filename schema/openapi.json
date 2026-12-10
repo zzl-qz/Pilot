@@ -6805,6 +6805,29 @@
         }
       }
     },
+    "/api/settings/browser/prepare": {
+      "post": {
+        "operationId": "BrowserSettingsController.prepare",
+        "tags": [
+          "BrowserSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/settings/browser/probe-cdp": {
       "post": {
         "operationId": "BrowserSettingsController.probeCdp",

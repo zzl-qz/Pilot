@@ -77,7 +77,9 @@ public class LocalControlGuard {
         }
         String upper = method.toUpperCase(Locale.ROOT);
         if ("POST".equals(upper) && (path.startsWith("/api/approvals/") || "/api/skills/install".equals(path)
-            || path.startsWith("/api/permission-rules/") || "/api/settings/browser/launch-cdp".equals(path))) {
+            || path.startsWith("/api/permission-rules/") || "/api/settings/browser/launch-cdp".equals(path)
+            || "/api/settings/browser/prepare".equals(path)
+            || (path.startsWith("/api/sessions/") && path.endsWith("/commands/run")))) {
             return true;
         }
         return "PUT".equals(upper) && ("/api/settings/permission-mode".equals(path)

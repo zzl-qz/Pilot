@@ -146,6 +146,7 @@ export function CommandsPanel() {
   const logError = useStore((state) => state.commandLogError);
   const sessionId = useStore((state) => state.sessionId);
   const workspace = useStore((state) => state.workspace);
+  const draftWorkspace = useStore((state) => state.draftSession?.workspace || '');
 
   const [filter, setFilter] = useState<CommandTaskFilter>('all');
   const [follow, setFollow] = useState(true);
@@ -162,6 +163,7 @@ export function CommandsPanel() {
   const [historyCursor, setHistoryCursor] = useState(-1);
   const [stdinDraft, setStdinDraft] = useState('');
   const [sendingStdin, setSendingStdin] = useState(false);
+  const [stdinClosedIds, setStdinClosedIds] = useState<Record<string, boolean>>({});
   const [openingExternal, setOpeningExternal] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -169,6 +171,7 @@ export function CommandsPanel() {
   const filterListRef = useRef<HTMLDivElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const fastPollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const matchCursorRef = useRef(0);
 
   const counts = useMemo(() => countCommandTasks(tasks), [tasks]);
@@ -214,6 +217,7 @@ export function CommandsPanel() {
 
   useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
+    if (fastPollTimerRef.current) clearTimeout(fastPollTimerRef.current);
   }, []);
 
   useEffect(() => {
@@ -348,6 +352,17 @@ export function CommandsPanel() {
       await useStore.getState().loadCommandTasks();
       if (created) {
         useStore.getState().loadCommandLog(created);
+        // 短命令通常在几十毫秒内退出，补一次 220ms 快速刷新避免等待 1.5s 轮询周期
+        if (fastPollTimerRef.current) clearTimeout(fastPollTimerRef.current);
+        const createdId = created.taskId;
+        fastPollTimerRef.current = setTimeout(async () => {
+          fastPollTimerRef.current = null;
+          if (useStore.getState().sessionId !== activeSessionId) return;
+          await useStore.getState().loadCommandTasks();
+          const fresh = (useStore.getState().commandTasks || NO_TASKS)
+            .find((task) => (task.taskId || task.id) === createdId);
+          useStore.getState().loadCommandLog(fresh || created);
+        }, 220);
       }
     } catch (error) {
       setCommandRunError(errorInfo(error).message || '执行命令失败');
@@ -371,27 +386,40 @@ export function CommandsPanel() {
     }
   };
 
-  const handleSendStdin = async (event?: FormEvent) => {
-    event?.preventDefault();
+  const sendStdinPayload = async (text: string, endInput: boolean) => {
     if (!sessionId || !visibleDetail || !detailRunning || sendingStdin) return;
     const taskId = visibleDetail.taskId || visibleDetail.id || '';
     if (!taskId) return;
     setSendingStdin(true);
     try {
-      await api.commandInput(sessionId, taskId, `${stdinDraft}\n`, false);
-      setStdinDraft('');
+      await api.commandInput(sessionId, taskId, text, endInput);
+      if (endInput) {
+        setStdinClosedIds((prev) => ({ ...prev, [taskId]: true }));
+        useStore.getState().showNotice('已向命令发送输入结束信号（EOF）');
+      } else {
+        setStdinDraft('');
+      }
       setFollow(true);
       await useStore.getState().loadCommandLog(visibleDetail);
     } catch (error) {
-      useStore.getState().showNotice(errorInfo(error).message || '发送命令输入失败');
+      const info = errorInfo(error);
+      if (info.status === 409) {
+        setStdinClosedIds((prev) => ({ ...prev, [taskId]: true }));
+      }
+      useStore.getState().showNotice(info.message || '发送命令输入失败');
     } finally {
       setSendingStdin(false);
     }
   };
 
+  const handleSendStdin = async (event?: FormEvent) => {
+    event?.preventDefault();
+    await sendStdinPayload(`${stdinDraft}\n`, false);
+  };
+
   const handleOpenExternalTerminal = async () => {
     if (openingExternal) return;
-    const targetWorkspace = effectiveWorkspace || useStore.getState().draftSession?.workspace || '';
+    const targetWorkspace = effectiveWorkspace || draftWorkspace;
     if (!targetWorkspace) {
       useStore.getState().showNotice('请先选择工作区目录');
       return;
@@ -465,7 +493,7 @@ export function CommandsPanel() {
             variant="ghost"
             label="外部终端"
             title="在系统终端中打开当前工作区"
-            disabled={openingExternal || !(effectiveWorkspace || useStore.getState().draftSession?.workspace)}
+            disabled={openingExternal || !(effectiveWorkspace || draftWorkspace)}
             onClick={() => { void handleOpenExternalTerminal(); }}
           />
           <IconActionButton
@@ -836,7 +864,7 @@ export function CommandsPanel() {
               )
               : (detailRunning ? '命令正在运行，等待输出…' : '这条命令没有留下输出。')}
           </pre>
-          {detailRunning && sessionId && (
+          {detailRunning && sessionId && !(selectedId && stdinClosedIds[selectedId]) && (
             <form className="commands-stdin-form" onSubmit={(event) => { void handleSendStdin(event); }}>
               <input
                 id="commands-stdin-input"
@@ -856,6 +884,15 @@ export function CommandsPanel() {
                 variant="subtle"
                 label={sendingStdin ? '发送中…' : '发送'}
                 disabled={sendingStdin}
+              />
+              <ActionButton
+                type="button"
+                size="xs"
+                variant="ghost"
+                label="结束输入"
+                title="向命令发送 EOF（关闭标准输入）"
+                disabled={sendingStdin}
+                onClick={() => { void sendStdinPayload('', true); }}
               />
             </form>
           )}

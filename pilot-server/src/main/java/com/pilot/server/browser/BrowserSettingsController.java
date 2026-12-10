@@ -74,6 +74,13 @@ public class BrowserSettingsController {
             result.alreadyRunning(), result.error());
     }
 
+    /** 手动触发按需待命状态的内置浏览器运行时准备（异步下载并启动 sidecar）。 */
+    @PostMapping("/prepare")
+    public BrowserSettingsResponse prepare() {
+        runtime.ensurePrepared();
+        return current();
+    }
+
     private BrowserSettingsResponse current() {
         String endpoint = settings.cdpEndpoint();
         String activeEndpoint = endpoint == null ? "" : endpoint;
@@ -83,12 +90,14 @@ public class BrowserSettingsController {
         String reason = availability == null ? "" : availability.reason();
         String allowHosts = settings.cdpAllowHosts();
         return new BrowserSettingsResponse(activeEndpoint, activeMode, available, reason, runtime.headless(),
-            settings.persistentProfile(), allowHosts == null ? "" : allowHosts, runtime.isDesktopAvailable());
+            settings.persistentProfile(), allowHosts == null ? "" : allowHosts, runtime.isDesktopAvailable(),
+            runtime.isLazyDeferred());
     }
 
     /** 浏览器运行时设置与状态快照。 */
     public record BrowserSettingsResponse(String cdpEndpoint, String activeMode, boolean available, String reason,
-        boolean headless, boolean persistentProfile, String cdpAllowHosts, boolean desktopAvailable) {
+        boolean headless, boolean persistentProfile, String cdpAllowHosts, boolean desktopAvailable,
+        boolean lazyDeferred) {
     }
 
     /** 更新浏览器运行时设置请求体；为 null 的字段保持原值不变。 */

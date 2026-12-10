@@ -338,6 +338,7 @@ test('BrowserSettings 跨平台启动命令、回环地址校验与 SSR 契约�
 
   // 3b. 连接过渡态识别（避免保存后短暂异步连接期误报为「运行时不可用」）
   assert.equal(isBrowserRuntimeTransitioning({ available: false, reason: '正在连接外部 Chrome (http://127.0.0.1:9222)，请稍候...' }), true);
+  assert.equal(isBrowserRuntimeTransitioning({ available: false, lazyDeferred: true, reason: '内置浏览器按需待命（首次使用自动准备）' }), false);
   assert.equal(isBrowserRuntimeTransitioning({ available: true, reason: '' }), false);
   assert.equal(isBrowserRuntimeTransitioning({ available: false, reason: '浏览器运行时已在配置中关闭' }), false);
 

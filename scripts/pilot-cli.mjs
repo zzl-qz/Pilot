@@ -140,7 +140,7 @@ export function parseCliArgs(argv, { cwd = process.cwd(), env = process.env } = 
 /** 跨平台浏览器打开命令（macOS / Windows / Linux）。 */
 export function browserOpenCommand(targetUrl, platform = process.platform) {
   if (platform === 'darwin') return { bin: 'open', args: [targetUrl] };
-  if (platform === 'win32') return { bin: 'cmd.exe', args: ['/c', 'start', '', targetUrl] };
+  if (platform === 'win32') return { bin: 'cmd.exe', args: ['/c', 'start', '', targetUrl.replaceAll('&', '^&')] };
   return { bin: 'xdg-open', args: [targetUrl] };
 }
 
@@ -367,23 +367,35 @@ export async function runCli(argv, io = {}) {
   let activeBlockId = '';
   let finished = false;
   let timedOut = false;
+  let cancelPromise = null;
+
+  const cancelActiveRun = () => {
+    if (!activeRunId || cancelPromise) return cancelPromise || Promise.resolve();
+    const cancelCtrl = new AbortController();
+    const cancelTimer = setTimeout(() => cancelCtrl.abort(), 1500);
+    cancelPromise = fetch(`${opts.baseUrl}/api/runs/${encodeURIComponent(activeRunId)}/cancel`, {
+      method: 'POST',
+      headers: authHeaders(opts.token),
+      signal: cancelCtrl.signal,
+    }).catch(() => {}).finally(() => clearTimeout(cancelTimer));
+    return cancelPromise;
+  };
 
   const timer = setTimeout(() => {
     timedOut = true;
+    void cancelActiveRun();
     abortController.abort();
   }, opts.timeoutSeconds * 1000);
 
-  const onSigInt = () => {
-    if (activeRunId) {
-      void fetch(`${opts.baseUrl}/api/runs/${encodeURIComponent(activeRunId)}/cancel`, {
-        method: 'POST',
-        headers: authHeaders(opts.token),
-      }).catch(() => {});
-    }
-    exitCode = 130;
+  const onSignal = (code) => () => {
+    void cancelActiveRun();
+    exitCode = code;
     abortController.abort();
   };
+  const onSigInt = onSignal(130);
+  const onSigTerm = onSignal(143);
   process.once('SIGINT', onSigInt);
+  process.once('SIGTERM', onSigTerm);
 
   try {
     const eventsUrl = `${opts.baseUrl}/api/sessions/${encodeURIComponent(sessionId)}/events?cursor=0`;
@@ -461,6 +473,10 @@ export async function runCli(argv, io = {}) {
       } else if (type === 'approval.required' && !opts.json) {
         const sessionUrl = `${opts.baseUrl}/?session=${encodeURIComponent(sessionId)}`;
         stderr.write(`[approval] 需要人工批准（${payload.tool || '操作'}），请打开工作台处理：${sessionUrl}\n`);
+      } else if (type === 'question.required' && !opts.json) {
+        const sessionUrl = `${opts.baseUrl}/?session=${encodeURIComponent(sessionId)}`;
+        const summary = payload.question || payload.title || '需要补充信息';
+        stderr.write(`[question] ${summary}，请打开工作台回复：${sessionUrl}\n`);
       } else if (type === 'run.completed') {
         finished = true;
         exitCode = 0;
@@ -497,16 +513,18 @@ export async function runCli(argv, io = {}) {
     }
     return exitCode;
   } catch (error) {
+    if (cancelPromise) await cancelPromise;
     if (timedOut) {
-      stderr.write(`[pilot] 等待任务超时（${opts.timeoutSeconds}s），会话 ID：${sessionId}\n`);
+      stderr.write(`[pilot] 等待任务超时（${opts.timeoutSeconds}s），已请求中止运行，会话 ID：${sessionId}\n`);
       return 124;
     }
-    if (exitCode === 130) return 130;
+    if (exitCode === 130 || exitCode === 143) return exitCode;
     stderr.write(`[pilot] 执行异常：${error?.message || error}\n`);
     return 1;
   } finally {
     clearTimeout(timer);
     process.removeListener('SIGINT', onSigInt);
+    process.removeListener('SIGTERM', onSigTerm);
   }
 }
 

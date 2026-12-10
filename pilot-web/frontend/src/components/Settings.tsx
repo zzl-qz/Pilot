@@ -352,11 +352,13 @@ function ModelSettings() {
   }, [discovery.hint, discovery.models.length, discovery.probing]);
 
   const capacitySuggestion = recommendModelCapacity(name);
+  const effectiveContext = Number(String(contextTokens || '').trim()) || 128_000;
+  const effectiveOutput = Number(String(maxOutputTokens || '').trim()) || 16_000;
   const showCapacitySuggestion = Boolean(
     capacitySuggestion
     && (
-      String(contextTokens).trim() !== String(capacitySuggestion.contextTokens)
-      || String(maxOutputTokens).trim() !== String(capacitySuggestion.maxOutputTokens)
+      Math.abs(effectiveContext - capacitySuggestion.contextTokens) > 1024
+      || Math.abs(effectiveOutput - capacitySuggestion.maxOutputTokens) > 1024
     )
   );
 

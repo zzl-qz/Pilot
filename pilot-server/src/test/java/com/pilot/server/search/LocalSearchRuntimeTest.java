@@ -63,6 +63,7 @@ class LocalSearchRuntimeTest {
 
         assertFalse(runtime.isRunning());
         assertFalse(Files.exists(dataDir.resolve("searxng").resolve("src")));
+        assertTrue(runtime.status().lazyStandby());
         assertTrue(runtime.status().message().contains("按需待命"), runtime.status().message());
     }
 
