@@ -164,6 +164,11 @@ test('通知条限定在对话列内不遮挡右侧审阅栏，窄屏审阅抽�
     /\.app\s+\.inspector-scrim\.pilot-btn\s*\{[\s\S]*?z-index:\s*31;/,
     'inspector-scrim 应位于审阅抽屉之下并覆盖主对话区'
   );
+  assert.match(
+    shellCss,
+    /@media\s*\(max-width:\s*640px\)\s*\{[\s\S]*?\.activity\.inspector[\s\S]*?width:\s*100vw;/,
+    '640px 以下超窄屏审阅抽屉应铺满 100vw，避免右侧残余细缝'
+  );
 
   const baseCss = await readText('src/styles.css');
   assert.doesNotMatch(baseCss, /\.activity\s*\{[^}]*top:\s*50px/, '窄屏审阅抽屉必须使用 top: var(--shell-top)，不能硬编码 50px 留出缝隙');

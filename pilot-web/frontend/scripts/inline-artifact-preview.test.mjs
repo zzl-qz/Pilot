@@ -453,6 +453,7 @@ test('视频走查回归：预览扩展名只解析文件名且过滤运行时�
   });
   assert.equal(fallback.some((item) => item.path.startsWith('.pilot')), false);
   assert.deepEqual(fallback.slice(0, 3).map((item) => item.path), ['AGENTS.md', 'README.md', 'pom.xml']);
+  assert.equal(fallback[0].subtitle, '根目录 · 工作区文件');
   assert.equal(fallback.some((item) => item.badge.includes('/')), false);
 
   // 3. 草稿态工作区回退、失败清理路径、分栏 diff 不拆断标识符、会话看板在线文案与浏览器工作台回归

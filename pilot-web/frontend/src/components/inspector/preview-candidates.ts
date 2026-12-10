@@ -205,7 +205,7 @@ export function collectPreviewCandidates(options: {
       .sort((a, b) => previewFallbackScore(a) - previewFallbackScore(b) || a.localeCompare(b));
     for (const file of cleanFiles) {
       if (result.length >= 12) break;
-      add(file, 'recent', '工作区文件');
+      add(file, 'recent', '工作区文件', { fallbackTag: '工作区文件' });
     }
   }
 

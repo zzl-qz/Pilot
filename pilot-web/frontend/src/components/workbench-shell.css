@@ -707,6 +707,13 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
   }
 }
 
+@media (max-width: 640px) {
+  html[data-theme] body .app .activity.inspector,
+  html[data-theme] body .app.inspector-preview .activity.inspector {
+    width: 100vw;
+  }
+}
+
 @media (max-width: 600px) {
   html[data-theme] body .app > .topbar {
     padding-inline: var(--space-2);
