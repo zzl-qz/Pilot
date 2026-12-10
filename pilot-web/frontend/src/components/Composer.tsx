@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useRef, useState } from 'react';
 import type { DraftAttachment } from '../types/input.js';
 import type { ThreadRow } from '../types/thread.js';
 import { useStore } from '../store.js';
@@ -19,14 +19,15 @@ import { ComposerSuggestions, useComposerSuggestions } from './composer/Composer
 import { ComposerToolbar } from './composer/ComposerToolbar.js';
 import './conversation.css';
 import './composer/composer.css';
+import { lazyPreloadable } from '../lib/lazy-preload.js';
 
 type ComposerAction = ReturnType<typeof resolveComposerAction>;
 
-const ImagePreview = lazy(() => import('./ImagePreview.jsx').then((m) => ({ default: m.ImagePreview })));
-const MessageQueue = lazy(() => import('./MessageQueue.jsx').then((m) => ({ default: m.MessageQueue })));
-const ComposerTopDocks = lazy(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.ComposerTopDocks })));
-const AgentDock = lazy(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.AgentDock })));
-const ComposerChangesStrip = lazy(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.ComposerChangesStrip })));
+const ImagePreview = lazyPreloadable(() => import('./ImagePreview.jsx').then((m) => ({ default: m.ImagePreview })), { idle: true });
+const MessageQueue = lazyPreloadable(() => import('./MessageQueue.jsx').then((m) => ({ default: m.MessageQueue })), { idle: true });
+const ComposerTopDocks = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.ComposerTopDocks })), { idle: true });
+const AgentDock = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.AgentDock })), { idle: true });
+const ComposerChangesStrip = lazyPreloadable(() => import('./composer/ComposerDocks.js').then((m) => ({ default: m.ComposerChangesStrip })), { idle: true });
 
 function DeferredTopDocks() {
   const active = useStore((state) => Boolean(

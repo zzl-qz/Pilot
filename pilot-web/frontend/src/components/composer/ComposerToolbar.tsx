@@ -1,4 +1,4 @@
-import React, { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import React, { Suspense, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { SettingsControllerSettingsResponse } from '../../types/server.js';
 import { useStore } from '../../store.js';
 import { formatCache, requestContext } from '../../lib/request-usage.js';
@@ -10,11 +10,12 @@ import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
 import { VoiceInput } from '../VoiceInput.jsx';
 import { ActionButton, IconActionButton } from '../ui/index.js';
+import { lazyPreloadable } from '../../lib/lazy-preload.js';
 
 type ComposerAction = ReturnType<typeof resolveComposerAction>;
 
-const ContextUsagePanel = lazy(() => import('../RequestUsage.jsx').then((m) => ({ default: m.ContextUsagePanel })));
-const ModelPicker = lazy(() => import('../model/ModelPicker.jsx').then((m) => ({ default: m.ModelPicker })));
+const ContextUsagePanel = lazyPreloadable(() => import('../RequestUsage.jsx').then((m) => ({ default: m.ContextUsagePanel })), { idle: true });
+const ModelPicker = lazyPreloadable(() => import('../model/ModelPicker.jsx').then((m) => ({ default: m.ModelPicker })), { idle: true });
 
 type ToolbarPanel = 'perm' | 'model' | 'context' | null;
 

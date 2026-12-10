@@ -1,7 +1,7 @@
 import type { SessionSummary } from '../types/core.js';
 import { Kbd } from '@astryxdesign/core/Kbd';
 import { TextInput } from '@astryxdesign/core/TextInput';
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
+import { memo, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { useStore } from '../store.js';
 import { groupSessionsByProject } from '../lib/project/sessions.js';
 import { sideChatsFor } from '../lib/side-chat.js';
@@ -12,9 +12,10 @@ import { ActionButton } from './ui/ActionButton.js';
 import { IconActionButton } from './ui/IconActionButton.js';
 import { StatusPill } from './ui/StatusPill.js';
 import './sidebar.css';
+import { lazyPreloadable } from '../lib/lazy-preload.js';
 
-const WorkspaceTree = lazy(() => import('./files/WorkspaceTree.jsx').then((m) => ({ default: m.WorkspaceTree })));
-const SessionActionDialog = lazy(() => import('./SessionActionDialog.jsx').then((m) => ({ default: m.SessionActionDialog })));
+const WorkspaceTree = lazyPreloadable(() => import('./files/WorkspaceTree.jsx').then((m) => ({ default: m.WorkspaceTree })), { idle: true });
+const SessionActionDialog = lazyPreloadable(() => import('./SessionActionDialog.jsx').then((m) => ({ default: m.SessionActionDialog })), { idle: true });
 
 type SessionFilter = 'all' | 'running' | 'pending' | 'unread';
 

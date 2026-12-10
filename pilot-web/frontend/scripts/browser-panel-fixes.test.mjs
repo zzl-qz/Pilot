@@ -672,10 +672,25 @@ test('懒加载弹窗不再先弹占位再替换：空闲预载 + 占位延迟�
   const src = readRel('src/components/shell/WorkbenchDeferred.tsx');
   assert.match(src, /export function preloadWorkbenchDialogs/);
   assert.match(src, /const Modals = lazyPreloadable\(/);
+  assert.match(src, /export const Inspector = lazyPreloadable\(/, '审阅面板同样不能被 Suspense 节流拖慢 300ms');
+  assert.match(src, /PRELOAD_CHUNKS = \[Modals, Inspector,/);
   assert.match(src, /preloadModalContents\(\)/);
   const modals = readRel('src/components/Modals.tsx');
   for (const name of ['SettingsModal', 'CommandPaletteModal', 'ProjectEditor']) assert.match(modals, new RegExp(`const ${name} = lazyPreloadable\\(`));
   assert.match(src, /preloadWorkbenchDialogs\(\)/);
   assert.match(src, /PLACEHOLDER_DELAY_MS/);
   assert.match(src, /if \(!visible\) return null;/);
+});
+
+test('用户点击即出的懒加载入口都走可预载 lazy，不再被 Suspense 白白拖慢 300ms', () => {
+  const entries = [
+    ['src/components/Sidebar.tsx', ['WorkspaceTree', 'SessionActionDialog']],
+    ['src/components/composer/ComposerToolbar.tsx', ['ModelPicker', 'ContextUsagePanel']],
+    ['src/components/Composer.tsx', ['MessageQueue', 'ComposerTopDocks', 'AgentDock', 'ComposerChangesStrip', 'ImagePreview']]
+  ];
+  for (const [file, names] of entries) {
+    const src = readRel(file);
+    for (const name of names) assert.match(src, new RegExp(`const ${name} = lazyPreloadable\\(.*\\{ idle: true \\}\\);`), `${file} 的 ${name} 需要空闲预载`);
+  }
+  assert.match(readRel('src/lib/lazy-preload.ts'), /export function scheduleIdlePreload/);
 });

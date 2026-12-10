@@ -12,7 +12,7 @@ import { runPaletteAction } from './modals/palette-actions.js';
 
 const ProjectEditor = lazyPreloadable(() => import('./ProjectEditor.jsx').then((m) => ({ default: m.ProjectEditor })));
 const SettingsModal = lazyPreloadable(() => import('./Settings.jsx').then((m) => ({ default: m.SettingsModal })));
-const MobileConnectionContent = lazy(() => import('./MobileConnection.jsx').then((m) => ({ default: m.MobileConnectionContent })));
+const MobileConnectionContent = lazyPreloadable(() => import('./MobileConnection.jsx').then((m) => ({ default: m.MobileConnectionContent })));
 const CommandPaletteModal = lazyPreloadable(() => import('./CommandPaletteModal.jsx').then((m) => ({ default: m.CommandPaletteModal })));
 const SandboxFrame = lazy(() => import('./SandboxFrame.jsx').then((m) => ({ default: m.SandboxFrame })));
 
@@ -20,7 +20,7 @@ export { Modal, TaskContract };
 
 /** 常用弹层的内容块：Modals 加载后顺带拉齐，之后打开设置/命令面板不再挂起。 */
 export function preloadModalContents() {
-  return Promise.all([ProjectEditor.preload(), SettingsModal.preload(), CommandPaletteModal.preload()]).then(() => undefined);
+  return Promise.all([ProjectEditor.preload(), SettingsModal.preload(), CommandPaletteModal.preload(), MobileConnectionContent.preload()]).then(() => undefined);
 }
 
 /** 全部弹层：工作区选择 / 项目编辑 / 设置 / 命令面板 / 检查点 / 冲突 / 快捷键 / 沙箱预览。 */
