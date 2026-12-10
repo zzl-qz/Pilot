@@ -27,20 +27,27 @@ public class BrowserSettings {
     static final String KEY_CDP_ENDPOINT = "browser.cdp-endpoint";
     static final String KEY_PERSISTENT_PROFILE = "browser.persistent-profile";
     static final String KEY_CDP_ALLOW_HOSTS = "browser.cdp-allow-hosts";
+    static final String KEY_ENGINE_MODE = "browser.engine-mode";
+    static final String MODE_BUILTIN = "builtin";
+    static final String MODE_CDP = "cdp";
+    static final String MODE_EGO = "ego";
     private static final int MAX_ALLOW_HOSTS = 64;
 
     private final SettingsStore store;
     private final AtomicReference<String> cdpEndpoint;
     private final AtomicBoolean persistentProfile;
     private final AtomicReference<String> cdpAllowHosts;
+    private final AtomicReference<String> engineMode;
 
     @Autowired
     public BrowserSettings(SettingsStore store, @Value("${pilot.browser.cdp-endpoint:}") String defaultCdpEndpoint,
         @Value("${pilot.browser.persistent-profile:false}") boolean defaultPersistentProfile) {
         this.store = store;
-        this.cdpEndpoint = new AtomicReference<>(restore(defaultCdpEndpoint));
+        String restoredEndpoint = restore(defaultCdpEndpoint);
+        this.cdpEndpoint = new AtomicReference<>(restoredEndpoint);
         this.persistentProfile = new AtomicBoolean(restorePersistentProfile(defaultPersistentProfile));
         this.cdpAllowHosts = new AtomicReference<>(restoreCdpAllowHosts());
+        this.engineMode = new AtomicReference<>(restoreEngineMode(restoredEndpoint));
     }
 
     public BrowserSettings(SettingsStore store, String defaultCdpEndpoint) {
@@ -62,10 +69,28 @@ public class BrowserSettings {
         return cdpAllowHosts.get();
     }
 
+    /** 当前生效的浏览器引擎模式：{@code builtin}、{@code cdp} 或 {@code ego}。 */
+    public String engineMode() {
+        return engineMode.get();
+    }
+
+    /** 校验并归一化浏览器引擎模式；空白或 null 返回 null，非法值抛出异常。 */
+    public static String normalizeEngineMode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String mode = raw.strip().toLowerCase(Locale.ROOT);
+        if (MODE_BUILTIN.equals(mode) || MODE_CDP.equals(mode) || MODE_EGO.equals(mode)) {
+            return mode;
+        }
+        throw new IllegalArgumentException("浏览器引擎模式仅支持 builtin、cdp 或 ego，不支持：" + raw);
+    }
+
     /** 校验、持久化并更新内存态中的外部 CDP 端点；返回归一化后的端点值。 */
     public String updateCdpEndpoint(String raw) {
         String normalized = normalizeCdpEndpoint(raw);
         applyCdpEndpoint(normalized);
+        applyEngineMode(normalized.isEmpty() ? MODE_BUILTIN : MODE_CDP);
         return normalized;
     }
 
@@ -92,8 +117,23 @@ public class BrowserSettings {
      * <p>先校验所有字段再落盘，避免部分写入导致配置不一致。
      */
     public void update(String rawEndpoint, Boolean persistentProfile, String rawAllowHosts) {
+        update(rawEndpoint, persistentProfile, rawAllowHosts, null);
+    }
+
+    /**
+     * 批量更新浏览器设置（含显式多引擎模式 {@code builtin}/{@code cdp}/{@code ego}）。
+     *
+     * <p>先校验所有字段再落盘；未显式传入 {@code rawEngineMode} 时按 {@code rawEndpoint} 自动推断，
+     * 保持与旧客户端 100% 兼容。
+     */
+    public void update(String rawEndpoint, Boolean persistentProfile, String rawAllowHosts, String rawEngineMode) {
         String normalizedEndpoint = rawEndpoint != null ? normalizeCdpEndpoint(rawEndpoint) : null;
         String normalizedAllowHosts = rawAllowHosts != null ? normalizeAllowHosts(rawAllowHosts) : null;
+        String explicitMode = normalizeEngineMode(rawEngineMode);
+        String nextEndpoint = normalizedEndpoint != null ? normalizedEndpoint : cdpEndpoint.get();
+        if (MODE_CDP.equals(explicitMode) && nextEndpoint.isEmpty()) {
+            throw new IllegalArgumentException("切换至本机 Chrome (CDP) 模式前请先填写有效的本机回环 CDP 端点");
+        }
         if (normalizedEndpoint != null) {
             applyCdpEndpoint(normalizedEndpoint);
         }
@@ -102,6 +142,11 @@ public class BrowserSettings {
         }
         if (normalizedAllowHosts != null) {
             applyCdpAllowHosts(normalizedAllowHosts);
+        }
+        if (explicitMode != null) {
+            applyEngineMode(explicitMode);
+        } else if (normalizedEndpoint != null) {
+            applyEngineMode(normalizedEndpoint.isEmpty() ? MODE_BUILTIN : MODE_CDP);
         }
     }
 
@@ -141,6 +186,14 @@ public class BrowserSettings {
         if (!previous.equals(normalized)) {
             log.info("浏览器放行主机清单已更新: {} -> {}", previous.isEmpty() ? "<empty>" : previous,
                 normalized.isEmpty() ? "<empty>" : normalized);
+        }
+    }
+
+    private void applyEngineMode(String normalized) {
+        store.save(KEY_ENGINE_MODE, normalized);
+        String previous = engineMode.getAndSet(normalized);
+        if (!previous.equals(normalized)) {
+            log.info("浏览器引擎模式已更新: {} -> {}", previous, normalized);
         }
     }
 
@@ -259,6 +312,25 @@ public class BrowserSettings {
 
     private String restoreCdpAllowHosts() {
         return store.find(KEY_CDP_ALLOW_HOSTS).map(BrowserSettings::normalizeAllowHosts).orElse("");
+    }
+
+    private String restoreEngineMode(String restoredEndpoint) {
+        String inferred = restoredEndpoint == null || restoredEndpoint.isEmpty() ? MODE_BUILTIN : MODE_CDP;
+        return store.find(KEY_ENGINE_MODE).map(saved -> {
+            try {
+                String mode = normalizeEngineMode(saved);
+                if (mode == null) {
+                    return inferred;
+                }
+                if (MODE_CDP.equals(mode) && (restoredEndpoint == null || restoredEndpoint.isEmpty())) {
+                    return MODE_BUILTIN;
+                }
+                return mode;
+            } catch (IllegalArgumentException e) {
+                log.warn("库中保存的浏览器引擎模式无效（{}），回退到推断值：{}", saved, inferred);
+                return inferred;
+            }
+        }).orElse(inferred);
     }
 
     private static String sanitizeAllowHostToken(String raw) {

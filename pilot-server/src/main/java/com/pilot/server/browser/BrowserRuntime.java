@@ -123,18 +123,22 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private volatile String cdpEndpoint;
     private volatile boolean persistentProfile;
     private volatile String cdpAllowHosts = "";
+    private volatile String engineMode = BrowserSettings.MODE_BUILTIN;
     private volatile BrowserSettings browserSettings;
     private volatile boolean endpointUpdated;
     private volatile boolean persistentProfileUpdated;
     private volatile boolean cdpAllowHostsUpdated;
+    private volatile boolean engineModeUpdated;
     private volatile String appliedCdpEndpoint = "";
     private volatile boolean appliedPersistentProfile;
     private volatile String appliedCdpAllowHosts = "";
+    private volatile String appliedEngineMode = BrowserSettings.MODE_BUILTIN;
     /** 串行化后台准备流程，避免连续热切换并发读写目录或同时拉起多个 sidecar。 */
     private final Object prepareLock = new Object();
     private long prepareGeneration;
 
     private volatile PlaywrightBackend backend;
+    private volatile EgoBrowserBackend egoBackend;
     private volatile String pendingReason = "浏览器运行时尚未启动";
     private volatile BundledRuntime bundledRuntime;
     private volatile boolean lazy;
@@ -222,6 +226,9 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             if (!cdpAllowHostsUpdated) {
                 this.cdpAllowHosts = BrowserSettings.normalizeAllowHosts(browserSettings.cdpAllowHosts());
             }
+            if (!engineModeUpdated) {
+                this.engineMode = browserSettings.engineMode();
+            }
         }
     }
 
@@ -285,12 +292,18 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         if (!enabled) {
             return Availability.unavailable("浏览器运行时已在配置中关闭（pilot.browser.enabled=false）");
         }
+        if (usingEgoEngine()) {
+            return egoBackend().availability();
+        }
         PlaywrightBackend current = backend;
         return current == null ? Availability.unavailable(pendingReason) : current.availability();
     }
 
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+        if (usingEgoEngine()) {
+            return egoBackend().execute(sessionId, command, timeout);
+        }
         ensurePrepared();
         PlaywrightBackend current = backend;
         Checks.isNotNull(current, () -> new BrowserException("浏览器当前不可用：" + availability().reason()));
@@ -302,10 +315,23 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         interactionsPaused.remove(sessionId); // 会话关闭即复位接管开关
         childLanes.remove(sessionId);
         agentControls.remove(sessionId);
+        EgoBrowserBackend ego = egoBackend;
+        if (ego != null) {
+            ego.closeSession(sessionId);
+        }
         PlaywrightBackend current = backend;
         if (current != null) {
             current.closeSession(sessionId);
         }
+    }
+
+    @Override
+    public String currentUrl(String sessionId) {
+        if (usingEgoEngine()) {
+            return egoBackend().currentUrl(sessionId);
+        }
+        PlaywrightBackend current = backend;
+        return current == null ? null : current.currentUrl(sessionId);
     }
 
     @Override
@@ -536,12 +562,12 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
     }
 
-    /** 最近一次装配实际生效的 headless（含无桌面降级）；外部 Chrome 接管模式固定返回 false。 */
+    /** 最近一次装配实际生效的 headless（含无桌面降级）；外部 Chrome CDP 与 Ego Lite 接管模式固定返回 false。 */
     public boolean headless() {
-        return !usingExternalCdp() && lastHeadless;
+        return !usingExternalCdp() && !usingEgoEngine() && lastHeadless;
     }
 
-    /** 当前生效的已归一化外部 CDP 端点；空字符串表示使用内置 Chromium。 */
+    /** 当前生效的已归一化外部 CDP 端点；空字符串表示未配置外部 CDP。 */
     public String activeCdpEndpoint() {
         String current = !endpointUpdated && browserSettings != null ? browserSettings.cdpEndpoint() : this.cdpEndpoint;
         return current == null ? "" : current;
@@ -560,9 +586,47 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return current == null ? "" : current;
     }
 
+    /** 当前生效的浏览器引擎模式：{@code builtin}、{@code cdp} 或 {@code ego}。 */
+    public String activeEngineMode() {
+        if (!engineModeUpdated && browserSettings != null) {
+            return browserSettings.engineMode();
+        }
+        return engineMode == null || engineMode.isBlank()
+            ? (activeCdpEndpoint().isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP)
+            : engineMode;
+    }
+
     /** 是否已配置外部本机 Chrome CDP 接管模式。 */
     public boolean usingExternalCdp() {
-        return !activeCdpEndpoint().isEmpty();
+        return BrowserSettings.MODE_CDP.equals(activeEngineMode()) && !activeCdpEndpoint().isEmpty();
+    }
+
+    /** 是否已切换至 Ego Lite 外部桥接引擎模式。 */
+    public boolean usingEgoEngine() {
+        return BrowserSettings.MODE_EGO.equals(activeEngineMode());
+    }
+
+    /** 只读探测本机 Ego Lite 可用状态与版本。 */
+    public EgoBrowserBackend.EgoProbeResult probeEgo() {
+        return egoBackend().probe();
+    }
+
+    /** 读取缓存的本机 Ego Lite 探测状态（避免每次 GET 设置重复拉起子进程）。 */
+    public EgoBrowserBackend.EgoProbeResult cachedEgoProbe() {
+        return egoBackend().cachedProbe();
+    }
+
+    private EgoBrowserBackend egoBackend() {
+        EgoBrowserBackend current = egoBackend;
+        if (current != null) {
+            return current;
+        }
+        synchronized (this) {
+            if (egoBackend == null) {
+                egoBackend = new EgoBrowserBackend(mapper);
+            }
+            return egoBackend;
+        }
     }
 
     /**
@@ -571,7 +635,9 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
      * <p>运行时已启动时会平稳关闭旧 backend、清理失效会话态，并在后台线程重建连接，无需重启服务。
      */
     public synchronized void updateCdpEndpoint(String normalizedEndpoint) {
-        updateSettings(normalizedEndpoint, activePersistentProfile(), activeCdpAllowHosts());
+        String nextEndpoint = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
+        updateSettings(nextEndpoint, activePersistentProfile(), activeCdpAllowHosts(),
+            nextEndpoint.isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP);
     }
 
     /**
@@ -582,10 +648,26 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     public synchronized void updateSettings(String normalizedEndpoint, boolean persistentProfile,
         String normalizedAllowHosts) {
         String nextEndpoint = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
+        updateSettings(nextEndpoint, persistentProfile, normalizedAllowHosts,
+            nextEndpoint.isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP);
+    }
+
+    /**
+     * 热更新浏览器运行时设置（含多引擎模式 {@code builtin}/{@code cdp}/{@code ego}）。
+     *
+     * <p>无需重启服务即刻生效；切换至 {@code ego} 时平稳关闭旧 sidecar 避免后台资源占用。
+     */
+    public synchronized void updateSettings(String normalizedEndpoint, boolean persistentProfile,
+        String normalizedAllowHosts, String rawEngineMode) {
+        String nextEndpoint = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
         String nextAllowHosts = BrowserSettings.normalizeAllowHosts(normalizedAllowHosts);
-        boolean changed = !appliedCdpEndpoint.equals(nextEndpoint) || appliedPersistentProfile != persistentProfile
-            || !appliedCdpAllowHosts.equals(nextAllowHosts);
-        String previousEndpoint = appliedCdpEndpoint;
+        String explicitMode = BrowserSettings.normalizeEngineMode(rawEngineMode);
+        String nextMode = explicitMode != null ? explicitMode
+            : (nextEndpoint.isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP);
+        String effectiveEndpoint = BrowserSettings.MODE_CDP.equals(nextMode) ? nextEndpoint : "";
+        boolean changed = !appliedCdpEndpoint.equals(effectiveEndpoint) || appliedPersistentProfile != persistentProfile
+            || !appliedCdpAllowHosts.equals(nextAllowHosts) || !appliedEngineMode.equals(nextMode);
+        String previousMode = appliedEngineMode;
 
         this.cdpEndpoint = nextEndpoint;
         this.endpointUpdated = true;
@@ -593,29 +675,41 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.persistentProfileUpdated = true;
         this.cdpAllowHosts = nextAllowHosts;
         this.cdpAllowHostsUpdated = true;
-        this.lastHeadless = nextEndpoint.isEmpty() && resolveHeadless();
+        this.engineMode = nextMode;
+        this.engineModeUpdated = true;
+        this.lastHeadless = BrowserSettings.MODE_BUILTIN.equals(nextMode) && resolveHeadless();
         if (!running || !enabled || !changed) {
             return;
         }
-        this.appliedCdpEndpoint = nextEndpoint;
+        applyRuntimeHotSwitch(effectiveEndpoint, persistentProfile, nextAllowHosts, nextMode, previousMode);
+    }
+
+    private void applyRuntimeHotSwitch(String effectiveEndpoint, boolean persistentProfile, String nextAllowHosts,
+        String nextMode, String previousMode) {
+        this.appliedCdpEndpoint = effectiveEndpoint;
         this.appliedPersistentProfile = persistentProfile;
         this.appliedCdpAllowHosts = nextAllowHosts;
+        this.appliedEngineMode = nextMode;
         this.lazyDeferred = false;
 
         PlaywrightBackend previous = backend;
         backend = null;
         clearRuntimeSessionState();
-        if (!nextEndpoint.isEmpty()) {
-            pendingReason = "正在连接外部 Chrome（" + nextEndpoint + "），请稍候…";
-        } else if (!previousEndpoint.isEmpty()) {
-            pendingReason = "正在切回内置浏览器，请稍候…";
-        } else {
-            pendingReason = "正在重新加载浏览器配置，请稍候…";
-        }
         closeBackendQuietly(previous);
-        long generation = launchPrepareLocked(nextEndpoint, persistentProfile, nextAllowHosts, true);
-        log.info("浏览器运行时已触发热切换（generation={}，mode={}，persistentProfile={}）", generation,
-            nextEndpoint.isEmpty() ? "builtin" : "cdp", persistentProfile);
+        if (BrowserSettings.MODE_EGO.equals(nextMode)) {
+            EgoBrowserBackend.EgoProbeResult probe = egoBackend().probe();
+            pendingReason = probe.ok() ? "" : probe.error();
+            log.info("浏览器运行时已热切换至 Ego Lite 桥接引擎（ok={}，version={}）", probe.ok(), probe.version());
+            return;
+        }
+        pendingReason = switch (nextMode) {
+            case BrowserSettings.MODE_CDP -> "正在连接外部 Chrome（" + effectiveEndpoint + "），请稍候…";
+            default -> !BrowserSettings.MODE_BUILTIN.equals(previousMode)
+                ? "正在切回内置 Stealth 浏览器，请稍候…" : "正在重新加载浏览器配置，请稍候…";
+        };
+        long generation = launchPrepareLocked(effectiveEndpoint, persistentProfile, nextAllowHosts, true);
+        log.info("浏览器运行时已触发热切换（generation={}，mode={}，persistentProfile={}）", generation, nextMode,
+            persistentProfile);
     }
 
     /** 探测本机 Chrome/Edge CDP 调试端口是否可达，返回浏览器版本与协议版本。 */
@@ -938,15 +1032,24 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         if (!enabled) {
             return;
         }
-        String effectiveCdp = activeCdpEndpoint();
+        String effectiveMode = activeEngineMode();
+        String effectiveCdp = BrowserSettings.MODE_CDP.equals(effectiveMode) ? activeCdpEndpoint() : "";
         boolean effectivePersistent = activePersistentProfile();
         String effectiveAllowHosts = activeCdpAllowHosts();
-        this.cdpEndpoint = effectiveCdp;
+        this.cdpEndpoint = activeCdpEndpoint();
         this.persistentProfile = effectivePersistent;
         this.cdpAllowHosts = effectiveAllowHosts;
+        this.engineMode = effectiveMode;
         this.appliedCdpEndpoint = effectiveCdp;
         this.appliedPersistentProfile = effectivePersistent;
         this.appliedCdpAllowHosts = effectiveAllowHosts;
+        this.appliedEngineMode = effectiveMode;
+        if (BrowserSettings.MODE_EGO.equals(effectiveMode)) {
+            lazyDeferred = false;
+            pendingReason = "";
+            log.info("浏览器运行时以 Ego Lite 外部桥接模式启动");
+            return;
+        }
         if (lazy && !isLocallyReadyWithoutDownload(effectiveCdp)) {
             lazyDeferred = true;
             pendingReason = "内置浏览器处于按需待命状态（点击「立即启用」或首次发起 /browser 任务时自动下载并启动）";
@@ -960,7 +1063,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     /** 首次真正打开浏览器面板、发起 /browser 任务或调用浏览器工具时触发按需准备。 */
     public synchronized void ensurePrepared() {
-        if (!running || !enabled || backend != null || !lazyDeferred) {
+        if (!running || !enabled || usingEgoEngine() || backend != null || !lazyDeferred) {
             return;
         }
         lazyDeferred = false;
@@ -1446,12 +1549,17 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return ProcessSupport.runLogged(builder, home.resolve("install.log"), timeout, log);
     }
 
+    private static final List<String> SIDECAR_SUPPORT_FILES = List.of("browser-policy.mjs", "trimodal-anchor.mjs",
+        "settle-engine.mjs", "input-clipboard.mjs", "cdp-stealth-engine.mjs", "script-runner.mjs");
+
     private void writeIfChanged(Path script) throws IOException {
-        Path policy = script.resolveSibling("browser-policy.mjs");
-        try (InputStream input = new ClassPathResource("browser/browser-policy.mjs").getInputStream()) {
-            byte[] bytes = input.readAllBytes();
-            if (!Files.isRegularFile(policy) || !java.util.Arrays.equals(Files.readAllBytes(policy), bytes)) {
-                Files.write(policy, bytes);
+        for (String name : SIDECAR_SUPPORT_FILES) {
+            Path target = script.resolveSibling(name);
+            try (InputStream input = new ClassPathResource("browser/" + name).getInputStream()) {
+                byte[] bytes = input.readAllBytes();
+                if (!Files.isRegularFile(target) || !java.util.Arrays.equals(Files.readAllBytes(target), bytes)) {
+                    Files.write(target, bytes);
+                }
             }
         }
         byte[] bundled;

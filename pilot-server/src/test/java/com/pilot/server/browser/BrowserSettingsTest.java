@@ -156,6 +156,17 @@ class BrowserSettingsTest {
         assertEquals("http://127.0.0.1:9222", settings.cdpEndpoint());
         assertFalse(settings.persistentProfile());
         assertEquals("github.com,*.example.com", settings.cdpAllowHosts());
+        assertEquals("cdp", settings.engineMode());
+
+        // 切换至 Ego 桥接模式并校验重启恢复；拒绝非法模式与无端点的 CDP 模式
+        settings.update(null, null, null, "ego");
+        assertEquals("ego", settings.engineMode());
+        assertEquals("ego", new BrowserSettings(store, "", false).engineMode());
+        assertThrows(IllegalArgumentException.class, () -> settings.update(null, null, null, "firefox"));
+        assertThrows(IllegalArgumentException.class, () -> settings.update("", null, null, "cdp"));
+        assertEquals("ego", settings.engineMode());
+        settings.update(null, null, null, "cdp");
+        assertEquals("cdp", settings.engineMode());
 
         // 重启后全部恢复
         BrowserSettings restored = new BrowserSettings(store, "", true);

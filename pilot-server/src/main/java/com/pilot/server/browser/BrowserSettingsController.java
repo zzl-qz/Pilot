@@ -34,17 +34,26 @@ public class BrowserSettingsController {
         return current();
     }
 
-    /** 保存浏览器运行时设置（CDP 端点、持久化档案、放行主机清单）并立即触发运行时热切换。 */
+    /** 保存浏览器运行时设置（引擎模式、CDP 端点、持久化档案、放行主机清单）并立即触发运行时热切换。 */
     @PutMapping
     public BrowserSettingsResponse update(@RequestBody(required = false) UpdateBrowserSettingsRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
         try {
-            settings.update(request.cdpEndpoint(), request.persistentProfile(), request.cdpAllowHosts());
+            settings.update(request.cdpEndpoint(), request.persistentProfile(), request.cdpAllowHosts(),
+                request.engineMode());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
         }
-        runtime.updateSettings(settings.cdpEndpoint(), settings.persistentProfile(), settings.cdpAllowHosts());
+        runtime.updateSettings(settings.cdpEndpoint(), settings.persistentProfile(), settings.cdpAllowHosts(),
+            settings.engineMode());
         return current();
+    }
+
+    /** 只读探测本机 Ego Lite 可执行程序与版本，不修改当前设置。 */
+    @PostMapping("/probe-ego")
+    public ProbeEgoResponse probeEgo() {
+        EgoBrowserBackend.EgoProbeResult result = runtime.probeEgo();
+        return new ProbeEgoResponse(result.ok(), result.executable(), result.version(), result.error());
     }
 
     /** 只读探测本机 Chrome/Edge CDP 调试端口，不落盘、不修改当前运行时配置。 */
@@ -84,24 +93,30 @@ public class BrowserSettingsController {
     private BrowserSettingsResponse current() {
         String endpoint = settings.cdpEndpoint();
         String activeEndpoint = endpoint == null ? "" : endpoint;
-        String activeMode = activeEndpoint.isEmpty() ? "builtin" : "cdp";
+        String activeMode = settings.engineMode();
         Availability availability = runtime.availability();
         boolean available = availability != null && availability.available();
         String reason = availability == null ? "" : availability.reason();
         String allowHosts = settings.cdpAllowHosts();
+        EgoBrowserBackend.EgoProbeResult ego = runtime.cachedEgoProbe();
         return new BrowserSettingsResponse(activeEndpoint, activeMode, available, reason, runtime.headless(),
             settings.persistentProfile(), allowHosts == null ? "" : allowHosts, runtime.isDesktopAvailable(),
-            runtime.isLazyDeferred());
+            runtime.isLazyDeferred(), ego.ok(), ego.version(), ego.executable());
     }
 
     /** 浏览器运行时设置与状态快照。 */
     public record BrowserSettingsResponse(String cdpEndpoint, String activeMode, boolean available, String reason,
         boolean headless, boolean persistentProfile, String cdpAllowHosts, boolean desktopAvailable,
-        boolean lazyDeferred) {
+        boolean lazyDeferred, boolean egoAvailable, String egoVersion, String egoPath) {
     }
 
     /** 更新浏览器运行时设置请求体；为 null 的字段保持原值不变。 */
-    public record UpdateBrowserSettingsRequest(String cdpEndpoint, Boolean persistentProfile, String cdpAllowHosts) {
+    public record UpdateBrowserSettingsRequest(String cdpEndpoint, Boolean persistentProfile, String cdpAllowHosts,
+        String engineMode) {
+    }
+
+    /** 本机 Ego Lite 只读探测响应体。 */
+    public record ProbeEgoResponse(boolean ok, String executable, String version, String error) {
     }
 
     /** 本机 CDP 端口连通性探测请求体。 */

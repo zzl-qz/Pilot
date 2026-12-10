@@ -106,8 +106,22 @@ class BrowserSettingsControllerTest {
             .contentType(MediaType.APPLICATION_JSON).content("{\"cdpEndpoint\":\"\"}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.cdpEndpoint").value("")).andExpect(jsonPath("$.activeMode").value("builtin"))
             .andExpect(jsonPath("$.persistentProfile").value(true))
-            .andExpect(jsonPath("$.cdpAllowHosts").value("github.com,*.example.com"));
+            .andExpect(jsonPath("$.cdpAllowHosts").value("github.com,*.example.com"))
+            .andExpect(jsonPath("$.egoAvailable").isBoolean());
         assertEquals("", runtime.activeCdpEndpoint());
+
+        // 切换至 Ego Lite 桥接模式与非法引擎模式校验，以及只读 probe-ego 接口
+        mvc.perform(put("/api/settings/browser").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"engineMode\":\"ego\"}")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.activeMode").value("ego")).andExpect(jsonPath("$.headless").value(false));
+        assertEquals("ego", runtime.activeEngineMode());
+        mvc.perform(put("/api/settings/browser").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"engineMode\":\"invalid\"}")).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/settings/browser/probe-ego")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.ok").isBoolean());
+        mvc.perform(put("/api/settings/browser").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"engineMode\":\"builtin\"}")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.activeMode").value("builtin"));
     }
 
     @Test
