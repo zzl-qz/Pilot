@@ -48,18 +48,20 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         Set.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "observe", "snapshot", "screenshot",
             "console", "network", "wait", "close", "text", "links", "tabs", "inspect", "resize", "record");
     private static final Set<String> INTERACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill",
-        "fill_form", "type", "press", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch", "upload",
-        "download", "switch_tab", "close_tab", "storage_state", "mock_route", "emulate");
+        "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch",
+        "script", "upload", "download", "switch_tab", "close_tab", "storage_state", "mock_route", "emulate", "fetch",
+        "task_space", "cdp");
     /** 用户接管（paused）时拦截的动作：交互类 + 会打断用户的导航/新标签/关闭/脚本。观察类与 handoff 放行。 */
     private static final Set<String> PAUSED_BLOCKS =
         union(INTERACTIONS, Set.of("navigate", "new_tab", "reload", "back", "forward", "close", "evaluate", "resize"));
     private static final List<String> ACTIONS = List.of("navigate", "new_tab", "handoff", "reload", "back", "forward",
         "observe", "snapshot", "click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press",
-        "select", "check", "uncheck", "scroll", "drag", "dialog", "batch", "upload", "download", "screenshot", "record",
-        "console", "network", "storage_state", "mock_route", "text", "links", "tabs", "switch_tab", "close_tab", "wait",
-        "evaluate", "close", "inspect", "resize", "emulate");
+        "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch", "script", "upload", "download",
+        "screenshot", "record", "console", "network", "storage_state", "mock_route", "fetch", "cdp", "task_space",
+        "text", "links", "tabs", "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect", "resize",
+        "emulate");
     private static final List<String> ACTIONS_NO_EVALUATE =
-        ACTIONS.stream().filter(action -> !"evaluate".equals(action)).toList();
+        ACTIONS.stream().filter(action -> !"evaluate".equals(action) && !"cdp".equals(action)).toList();
     private static final int MAX_SCREENSHOTS_KEPT = 40;
     private static final int MAX_DOWNLOADS_KEPT = 40;
     private static final int MAX_RECORDINGS_KEPT = 20;
@@ -238,7 +240,25 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         properties.put("level", ToolSchemas.string("console 只看某一类：error、warning、log、pageerror 等"));
         properties.put("clear", ToolSchemas.bool("type 输入前是否清空原内容；或 console / network 读取后清空记录"));
         properties.put("ms", ToolSchemas.integer("wait 的最长等待毫秒数（最大 15000）"));
+        addEngineV2Parameters(properties);
         return ToolSchemas.object(properties, List.of("action"));
+    }
+
+    private static void addEngineV2Parameters(Map<String, Object> properties) {
+        properties.put("label", ToolSchemas.string("指针动作（click/dblclick/right_click/hover/drag）的可选简短语义标签，随光标展示"));
+        properties.put("scope", Map.of("type", "string", "enum", List.of("viewport", "subtree", "full_page"),
+            "description", "observe / snapshot 采集范围：viewport（视口）、subtree（配合 root 定向展开 iframe）或 full_page"));
+        properties.put("root", ToolSchemas.string("scope=subtree 时的根帧标识（如 f1 或 x1）"));
+        properties.put("html", ToolSchemas.string("paste 动作可选的富文本 HTML 内容（与 text 配合走三平台原生剪贴板事务粘贴并还原原剪贴板）"));
+        properties.put("script", ToolSchemas.string("script 动作的单轮多步编排 JS 代码（可使用 task/page/mouse/keyboard/fetch/sleep 等异步 SDK）"));
+        properties.put("timeoutMs", Map.of("type", "integer", "minimum", 500, "maximum", 180000,
+            "description", "script / fetch / evaluate 的超时毫秒数"));
+        properties.put("params", Map.of("type", "object", "description", "cdp 动作的 JSON 参数对象（禁止传入 sessionId）"));
+        properties.put("allowProfileClear", ToolSchemas.bool("cdp 执行整档清理 Cookie/缓存前必须显式用户审批并设 true"));
+        properties.put("headers", Map.of("type", "object", "description", "fetch 页内请求的自定义请求头映射"));
+        properties.put("saveAs", ToolSchemas.string("fetch 将二进制响应直接保存到的工作区相对路径"));
+        properties.put("keep", Map.of("type", "array", "items", Map.of("type", "string"),
+            "description", "task_space(mode=finish) 时要保留的标签 tabId 列表，其余智能体创建的中间标签自动关闭，用户自建标签受保护"));
     }
 
     @Override
@@ -271,6 +291,15 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if ("evaluate".equals(action)) {
             // 用户为「这个动作 + 这个站点」记住过授权时不再逐次审批
             return !trustedFor(action, args);
+        }
+        if ("cdp".equals(action)) {
+            if (Boolean.TRUE.equals(args.get("allowProfileClear"))) {
+                return true;
+            }
+            return !trustedFor("evaluate", args);
+        }
+        if ("script".equals(action) && scriptUsesUnsafeApi(args)) {
+            return !trustedFor("evaluate", args);
         }
         if ("download".equals(action) && external(args)) {
             return true;
@@ -411,8 +440,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         if (!ACTIONS.contains(action)) {
             return ToolResult.text("ERROR: 未知 action: " + action + "；可用：" + String.join(", ", ACTIONS));
         }
-        if (!allowEvaluate && "evaluate".equals(action)) {
-            return ToolResult.text("ERROR: 当前浏览器子代理不允许执行 evaluate 任意脚本；请使用 snapshot / inspect / screenshot 等结构化动作。");
+        if (!allowEvaluate && ("evaluate".equals(action) || "cdp".equals(action))) {
+            return ToolResult.text("ERROR: 当前浏览器子代理不允许执行 " + action + "；请使用 observe / snapshot / script 等结构化动作。");
         }
         String targetUrl = targetUrl(args);
         if ((INTERACTIONS.contains(action) || "evaluate".equals(action)) && BrowserCommand.isPaymentUrl(targetUrl)) {
@@ -442,6 +471,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
 
         if ("screenshot".equals(action) || "observe".equals(action)) {
             command.put("path", nextScreenshot().toString());
+        } else if ("script".equals(action)) {
+            command.put("allowEvaluate", allowEvaluate);
+            command.put("screenshotPath", nextScreenshot().toString());
         } else if ("download".equals(action)) {
             command.put("path", nextDownloadDir().resolve("download-placeholder").toString());
         } else if ("record".equals(action) && "stop".equals(command.get("mode"))) {
@@ -625,11 +657,21 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             long seconds = Math.min(MAX_FILL_FORM_TIMEOUT_SECONDS, Math.max(30L, fields * 6L + 15L));
             return Duration.ofSeconds(seconds);
         }
+        if ("script".equals(action)) {
+            long ms = args != null && args.get("timeoutMs") instanceof Number n ? n.longValue() : 60_000L;
+            long clampedSeconds = Math.max(15L, Math.min(180L, (ms + 999L) / 1000L + 15L));
+            return Duration.ofSeconds(clampedSeconds);
+        }
         return switch (action) {
             case "navigate", "new_tab", "reload", "back", "forward" -> NAVIGATION_TIMEOUT;
             case "observe", "screenshot", "wait", "download" -> CAPTURE_TIMEOUT;
             default -> ACTION_TIMEOUT;
         };
+    }
+
+    private static boolean scriptUsesUnsafeApi(Map<String, Object> args) {
+        String code = ToolSupport.stringArg(args, "script");
+        return code != null && (code.contains(".evaluate(") || code.contains(".cdp("));
     }
 
     private BrowserBackend.Reply describeQuietly() {
@@ -727,6 +769,11 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             case "drag" -> "拖拽" + suffix;
             case "dialog" -> "预设弹窗";
             case "batch" -> "批量操作";
+            case "script" -> "执行编排脚本";
+            case "paste" -> "粘贴内容" + suffix;
+            case "cdp" -> "执行 CDP 指令";
+            case "fetch" -> "执行页内请求";
+            case "task_space" -> "管理任务空间";
             case "record" -> "操作录像";
             case "upload" -> "上传文件" + suffix;
             case "download" -> "下载文件" + suffix;

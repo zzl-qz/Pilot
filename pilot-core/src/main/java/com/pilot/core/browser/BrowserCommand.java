@@ -36,16 +36,21 @@ public final class BrowserCommand {
 
     private static final int MAX_BATCH_STEPS = 50;
     private static final int MAX_FILL_FORM_FIELDS = 40;
+    private static final int MAX_SCRIPT_CHARS = 32_000;
     private static final Set<String> WAIT_LOAD_STATES = Set.of("domcontentloaded", "load", "networkidle");
+    private static final Set<String> SNAPSHOT_SCOPES = Set.of("viewport", "subtree", "full_page");
+    private static final Set<String> TASK_SPACE_MODES = Set.of("status", "adopt", "release", "finish");
     private static final Set<String> EMULATE_COLOR_SCHEMES = Set.of("dark", "light", "no-preference");
     private static final Set<String> EMULATE_REDUCED_MOTIONS = Set.of("reduce", "no-preference");
     private static final Set<String> EMULATE_DEVICES = Set.of("desktop", "tablet", "mobile");
     private static final Set<String> BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
-        "press", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
+        "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
     private static final Set<String> EXTERNAL_NO_EXPECTED_URL = Set.of("navigate", "new_tab", "observe", "snapshot",
-        "screenshot", "inspect", "console", "network", "text", "links", "tabs", "wait", "scroll", "hover", "close");
+        "screenshot", "inspect", "console", "network", "text", "links", "tabs", "wait", "scroll", "hover", "close",
+        "task_space");
     private static final Set<String> OBSERVE_AFTER_ACTIONS = Set.of("navigate", "click", "dblclick", "right_click",
-        "fill", "fill_form", "type", "press", "select", "check", "uncheck", "scroll", "drag", "batch", "emulate");
+        "fill", "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "batch",
+        "emulate");
 
     private BrowserCommand() {
     }
@@ -86,11 +91,11 @@ public final class BrowserCommand {
         return null;
     }
 
-    /** 必须先有 ref、selector 或语义目标的动作；screenshot / inspect / scroll 只在显式指定目标时才要求。 */
+    /** 必须先有 ref、selector 或语义目标的动作；screenshot / inspect / scroll / paste 只在显式指定目标时才要求。 */
     private static boolean needsTarget(String action, Map<String, Object> args) {
         return switch (action) {
             case "download", "fill", "type", "select", "check", "uncheck", "upload" -> true;
-            case "screenshot", "inspect", "scroll" -> hasTargetArg(args);
+            case "screenshot", "inspect", "scroll", "paste" -> hasTargetArg(args);
             default -> false;
         };
     }
@@ -107,9 +112,14 @@ public final class BrowserCommand {
             case "navigate" -> navigateUrl(args, command, true);
             case "new_tab" -> navigateUrl(args, command, false);
             case "click", "dblclick", "right_click" -> click(action, args, command);
-            case "hover" -> targetOrCoords(args, command, "x", "y");
+            case "hover" -> hover(args, command);
             case "switch_tab", "close_tab", "press", "evaluate" -> requiredArgument(action, args, command);
             case "fill", "type" -> text(action, args, command);
+            case "paste" -> paste(args, command);
+            case "cdp" -> cdp(args, command);
+            case "fetch" -> pageFetch(args, command, paths);
+            case "script" -> script(args, command, paths);
+            case "task_space" -> taskSpace(args, command);
             case "fill_form" -> fillForm(args, command);
             case "select" -> select(args, command);
             case "scroll" -> scroll(args, command);
@@ -122,28 +132,8 @@ public final class BrowserCommand {
             case "upload" -> upload(args, command, paths);
             case "resize" -> resize(args, command);
             case "emulate" -> emulate(args, command);
-            case "snapshot" -> {
-                if (args.get("aria") instanceof Boolean aria) {
-                    command.put("aria", aria);
-                }
-                copyFlag(args, command, "viewportOnly");
-                copyFlag(args, command, "diff");
-                yield null;
-            }
-            case "observe" -> {
-                if (args.get("aria") instanceof Boolean aria) {
-                    command.put("aria", aria);
-                }
-                if (args.get("viewportOnly") instanceof Boolean viewportOnly) {
-                    command.put("viewportOnly", viewportOnly);
-                }
-                if (args.get("annotate") instanceof Boolean annotate) {
-                    command.put("annotate", annotate);
-                }
-                copyFlag(args, command, "fullPage");
-                copyFlag(args, command, "diff");
-                yield null;
-            }
+            case "snapshot" -> snapshotOptions(args, command, false);
+            case "observe" -> snapshotOptions(args, command, true);
             case "screenshot" -> {
                 copyFlag(args, command, "fullPage");
                 copyFlag(args, command, "annotate");
@@ -177,7 +167,7 @@ public final class BrowserCommand {
         return null;
     }
 
-    /** click / dblclick / right_click 共用 click op，支持 ref/selector 或坐标 (x, y)。 */
+    /** click / dblclick / right_click 共用 click op，支持 ref/selector 或坐标 (x, y) 与光标标签 label。 */
     private static String click(String action, Map<String, Object> args, Map<String, Object> command) {
         command.put("op", "click");
         if ("dblclick".equals(action)) {
@@ -185,7 +175,138 @@ public final class BrowserCommand {
         } else if ("right_click".equals(action)) {
             command.put("button", "right");
         }
+        copy(args, command, "label");
         return targetOrCoords(args, command, "x", "y");
+    }
+
+    private static String hover(Map<String, Object> args, Map<String, Object> command) {
+        copy(args, command, "label");
+        return targetOrCoords(args, command, "x", "y");
+    }
+
+    private static String snapshotOptions(Map<String, Object> args, Map<String, Object> command, boolean observeMode) {
+        if (args.get("aria") instanceof Boolean aria) {
+            command.put("aria", aria);
+        }
+        if (args.get("viewportOnly") instanceof Boolean viewportOnly) {
+            command.put("viewportOnly", viewportOnly);
+        }
+        if (observeMode && args.get("annotate") instanceof Boolean annotate) {
+            command.put("annotate", annotate);
+        }
+        if (observeMode) {
+            copyFlag(args, command, "fullPage");
+        }
+        copyFlag(args, command, "diff");
+        String scope = ToolSupport.stringArg(args, "scope");
+        if (scope != null) {
+            String normalized = scope.toLowerCase(Locale.ROOT);
+            if (!SNAPSHOT_SCOPES.contains(normalized)) {
+                return "scope 必须是 viewport、subtree 或 full_page";
+            }
+            command.put("scope", normalized);
+        }
+        copy(args, command, "root");
+        return null;
+    }
+
+    private static String paste(Map<String, Object> args, Map<String, Object> command) {
+        String plain = args.get("text") instanceof String s ? s : null;
+        String html = args.get("html") instanceof String s ? s : null;
+        if ((plain == null || plain.isEmpty()) && (html == null || html.isEmpty())) {
+            return "paste 需要 text 或 html";
+        }
+        if (plain != null) {
+            command.put("text", plain);
+        }
+        if (html != null) {
+            command.put("html", html);
+        }
+        return null;
+    }
+
+    private static String cdp(Map<String, Object> args, Map<String, Object> command) {
+        String method = ToolSupport.stringArg(args, "method");
+        if (method == null || !method.matches("[A-Za-z][A-Za-z0-9]*\\.[A-Za-z][A-Za-z0-9]*")) {
+            return "cdp 需要合法 method（形如 Domain.method 或 pilotStealth.status）";
+        }
+        command.put("method", method);
+        if (args.get("params") instanceof Map<?, ?> rawParams) {
+            Map<String, Object> clean = new LinkedHashMap<>();
+            rawParams.forEach((k, v) -> {
+                if (k != null) {
+                    clean.put(String.valueOf(k), v);
+                }
+            });
+            command.put("params", Map.copyOf(clean));
+        }
+        copyFlag(args, command, "allowProfileClear");
+        return null;
+    }
+
+    private static String pageFetch(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
+        String url = ToolSupport.stringArg(args, "url");
+        if (url == null) {
+            return "fetch 需要 url（相对路径或当前站点可访问地址）";
+        }
+        command.put("url", url);
+        copy(args, command, "method");
+        if (args.get("headers") instanceof Map<?, ?> rawHeaders) {
+            Map<String, String> headers = new LinkedHashMap<>();
+            rawHeaders.forEach((k, v) -> {
+                if (k != null && v != null) {
+                    headers.put(String.valueOf(k), String.valueOf(v));
+                }
+            });
+            command.put("headers", Map.copyOf(headers));
+        }
+        if (args.get("body") instanceof String body) {
+            command.put("body", body);
+        }
+        if (args.get("timeoutMs") instanceof Number ms) {
+            command.put("timeoutMs", Math.clamp(ms.intValue(), 500, 30_000));
+        }
+        String saveAs = ToolSupport.stringArg(args, "saveAs");
+        if (saveAs != null) {
+            try {
+                command.put("saveAs", paths.resolve(saveAs).toString());
+            } catch (RuntimeException e) {
+                return "fetch 的 saveAs 必须在工作区内：" + saveAs;
+            }
+        }
+        command.put("workspaceRoot", paths.resolve(".").toString());
+        return null;
+    }
+
+    private static String script(Map<String, Object> args, Map<String, Object> command, PathValidator paths) {
+        String code = ToolSupport.stringArg(args, "script");
+        if (code == null) {
+            return "script 需要非空脚本代码";
+        }
+        if (code.length() > MAX_SCRIPT_CHARS) {
+            return "script 长度超出上限（最大 " + MAX_SCRIPT_CHARS + " 字符）";
+        }
+        command.put("script", code);
+        command.put("workspaceRoot", paths.resolve(".").toString());
+        if (args.get("timeoutMs") instanceof Number ms) {
+            command.put("timeoutMs", Math.clamp(ms.intValue(), 1000, 180_000));
+        }
+        return null;
+    }
+
+    private static String taskSpace(Map<String, Object> args, Map<String, Object> command) {
+        String rawMode = ToolSupport.stringArg(args, "mode");
+        String mode = rawMode == null ? "status" : rawMode.toLowerCase(Locale.ROOT);
+        if (!TASK_SPACE_MODES.contains(mode)) {
+            return "task_space 的 mode 必须是 status、adopt、release 或 finish";
+        }
+        command.put("mode", mode);
+        copy(args, command, "tabId");
+        List<String> keep = strings(args.get("keep"));
+        if (!keep.isEmpty()) {
+            command.put("keep", List.copyOf(keep));
+        }
+        return null;
     }
 
     /** switch_tab / close_tab / press / evaluate：一个必填字符串，键名随动作变化。 */

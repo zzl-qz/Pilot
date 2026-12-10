@@ -21,6 +21,11 @@ import { publicHttps, externalRequestAllowed, externalMutations, requireExternal
   sensitivePageUrl, classifySensitivePage, sensitiveRulesFromEnv, loopbackOrigin, parseHosts, sameSiteHost,
   buildChromiumLaunchArgs, resolvePersistentProfileDir, inspectDownloadSafety, maxDownloadBytesFromEnv,
   sanitizeDownloadFilename } from './browser-policy.mjs';
+import { buildSubtreeHashes, formatFoldHint, pickDeterministicReanchor, reanchorScanInPage } from './trimodal-anchor.mjs';
+import { countBusinessInflight, predictiveSettle, resilientEvaluate, resilientGoto } from './settle-engine.mjs';
+import { createReceiptTracker, executePageFetch, formatReceiptSummary, runSandboxedBrowserScript } from './script-runner.mjs';
+import { movePointerSmoothly, transactionalPaste, wheelScrollTargetIntoView } from './input-clipboard.mjs';
+import { StealthCdpSession } from './cdp-stealth-engine.mjs';
 import { writeFileSync, appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -493,6 +498,11 @@ function attachPage(session, page, { owned = true } = {}) {
   }
   session.ownedPages ||= new Set();
   session.adoptedPages ||= new WeakSet();
+  session.tabOrigins ||= new WeakMap();
+  session.stealthSessions ||= new WeakMap();
+  if (!session.tabOrigins.has(page)) {
+    session.tabOrigins.set(page, owned ? 'agent' : 'unknown');
+  }
   if (owned && !session.adoptedPages.has(page)) {
     session.ownedPages.add(page);
   }
@@ -509,6 +519,12 @@ function attachPage(session, page, { owned = true } = {}) {
     return;
   }
   session.attachedPages.add(page);
+  // 零 Runtime.enable 隐身会话懒绑定，自动修正 Headless/Electron UA 与 webdriver 指纹。
+  if (session.context && typeof session.context.newCDPSession === 'function' && !page.isClosed?.()) {
+    const stealth = new StealthCdpSession(page, session.context, { stealth: true });
+    session.stealthSessions.set(page, stealth);
+    stealth.applyAntiFingerprint().catch(() => {});
+  }
   page.on('popup', (popup) => {
     if (!session.dead && popup) {
       session.ownedPages.add(popup);
@@ -634,7 +650,7 @@ function attachPage(session, page, { owned = true } = {}) {
     }
     pushLimited(session.network, entry);
     if (resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'document') {
-      session.inflightRequests.set(request, { type: resourceType, startedAt: now, page });
+      session.inflightRequests.set(request, { type: resourceType, startedAt: now, page, url: request.url() });
       if (session.inflightRequests.size > 64) {
         const cutoff = now - 15000;
         for (const [req, info] of session.inflightRequests) {
@@ -2188,7 +2204,41 @@ async function resolveTargetLocator(current, args) {
       const picked = await pickHealedCandidate(pool, fp);
       if (picked) {
         await picked.evaluate((el, ref) => el.setAttribute('data-pilot-ref', ref), args.ref).catch(() => {});
-        return { locator: picked, targetLabel, recovered: true };
+        return { locator: picked, targetLabel, recovered: true, reanchor: { from: args.ref, score: 0.95, margin: 0.2 } };
+      }
+    }
+    // 三模态确定性重锚定：融合 AX 角色 + 文本相似度 + 结构属性 + 几何 IoU，满足 Margin 门禁才重绑，歧义直接拒绝。
+    {
+      const chain = frameChainFor(current, args);
+      const isCross = chain.length > 0 && /^x\d+$/.test(chain[0]);
+      const evalTarget = isCross ? scope : pageOf(current);
+      if (chain.length === 0 || isCross) {
+        const scanned = typeof evalTarget.evaluate === 'function'
+          ? await evalTarget.evaluate(reanchorScanInPage, {}).catch(() => null)
+          : null;
+        if (scanned && Array.isArray(scanned.candidates) && scanned.candidates.length > 0) {
+          const decision = pickDeterministicReanchor(fp, scanned.candidates, { viewport: scanned.viewport });
+          if (decision.match) {
+            const stamped = await evalTarget.evaluate(reanchorScanInPage, {
+              stampIndex: decision.match.index,
+              ref: args.ref
+            }).catch(() => false);
+            if (stamped) {
+              const refreshed = locatorFor(current, args);
+              if (await refreshed.count().catch(() => 0) > 0) {
+                return {
+                  locator: refreshed,
+                  targetLabel,
+                  recovered: true,
+                  reanchor: { from: args.ref, score: decision.score, margin: decision.margin }
+                };
+              }
+            }
+          } else if (decision.ambiguous) {
+            const hints = (decision.top2 || []).map((c) => `${c.role || 'el'} "${c.label}" (${c.score})`).join(' vs ');
+            throw new Error(`目标元素（${targetLabel}）已失效且存在多个高度相似候选（${hints}），已拒绝盲猜重锚定，请重新 observe 或传更精确的选择器。`);
+          }
+        }
       }
     }
     if (Number.isFinite(fp.cx) && Number.isFinite(fp.cy)) {
@@ -2206,7 +2256,7 @@ async function resolveTargetLocator(current, args) {
         if (stamped) {
           const refreshed = locatorFor(current, args);
           if (await refreshed.count().catch(() => 0) > 0) {
-            return { locator: refreshed, targetLabel, recovered: true };
+            return { locator: refreshed, targetLabel, recovered: true, reanchor: { from: args.ref, score: 0.82, margin: 0.12 } };
           }
         }
       }
@@ -2245,15 +2295,21 @@ async function prepareTarget(current, args, kind, options = {}) {
       throw new Error(`frame 格式不对：${fid}（应形如 f1、f1>f2 或 x1）`);
     }
   }
-  const { locator, targetLabel, recovered } = await resolveTargetLocator(current, args);
-  await locator.evaluate(scrollIntoCenter).catch(() => {});
+  const { locator, targetLabel, recovered, reanchor } = await resolveTargetLocator(current, args);
+  if (chain.length === 0) {
+    await wheelScrollTargetIntoView(page, locator, current).catch(async () => {
+      await locator.evaluate(scrollIntoCenter).catch(() => {});
+    });
+  } else {
+    await locator.evaluate(scrollIntoCenter).catch(() => {});
+  }
   await page.evaluate(() => new Promise((resolve) => {
     requestAnimationFrame(() => requestAnimationFrame(resolve));
   })).catch(() => {});
 
   const box = await locator.boundingBox().catch(() => null);
   if (options.skipVisibility) {
-    return { locator, page, box, hitPosition: null, x: null, y: null, label: '', recovered: Boolean(recovered) };
+    return { locator, page, box, hitPosition: null, x: null, y: null, label: args?.label || '', recovered: Boolean(recovered), reanchor: reanchor || null };
   }
   if (!box || box.width <= 0 || box.height <= 0) {
     throw new Error(`目标元素当前不可见或尺寸为 0（${targetLabel}），请检查是否折叠或先滚动/展开。`);
@@ -2284,8 +2340,9 @@ async function prepareTarget(current, args, kind, options = {}) {
     x: targetX,
     y: targetY,
     hitPosition: probe?.ok ? { x: probe.relX, y: probe.relY } : null,
-    label: probe?.label || '',
-    recovered: Boolean(recovered)
+    label: args?.label ? String(args.label).slice(0, 48) : (probe?.label || ''),
+    recovered: Boolean(recovered),
+    reanchor: reanchor || null
   };
   await reportAction(current, kind, args, precomputed);
   return precomputed;
@@ -3731,13 +3788,43 @@ async function evaluateFrameWithTimeout(frame, expression, timeoutMs = 1500) {
   }
 }
 
-async function snapshotData(current, { includeAria = false, viewportOnly = false, diff = false } = {}) {
+async function snapshotData(current, { includeAria = false, viewportOnly = false, diff = false, scope = '', root = '' } = {}) {
   const page = pageOf(current);
+  const normalizedScope = ['viewport', 'subtree', 'full_page'].includes(String(scope || '').toLowerCase())
+    ? String(scope).toLowerCase()
+    : (viewportOnly ? 'viewport' : 'full_page');
+  const effectiveViewportOnly = normalizedScope === 'viewport';
   const snapToken = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+
+  // scope="subtree" + root="f1" / "x1" 时直接定向扫描该子帧，免去全页展开开销
+  const cleanRoot = String(root || '').trim().replace(/^@/, '');
+  if (normalizedScope === 'subtree' && cleanRoot && (/^x\d+$/.test(cleanRoot) || /^f\d+(?:>f\d+)*$/.test(cleanRoot))) {
+    let sub = null;
+    if (/^x\d+$/.test(cleanRoot)) {
+      const targetFrame = resolveCrossFrame(current, cleanRoot);
+      sub = await evaluateFrameWithTimeout(targetFrame, `(${SNAPSHOT_SCRIPT})`.concat(`(${JSON.stringify({
+        nodes: MAX_SNAPSHOT_NODES, chars: MAX_SNAPSHOT_CHARS, viewportOnly: false, frameId: cleanRoot, snapToken
+      })})`));
+    } else {
+      const frameLoc = frameScopeFor(current, { frame: cleanRoot });
+      sub = await frameLoc.locator(':root').evaluate((_el, opts) => {
+        // eslint-disable-next-line no-eval
+        return (0, eval)(`(${opts.script})`)(opts.args);
+      }, { script: SNAPSHOT_SCRIPT, args: { nodes: MAX_SNAPSHOT_NODES, chars: MAX_SNAPSHOT_CHARS, viewportOnly: false, frameId: cleanRoot, snapToken } }).catch(() => null);
+    }
+    if (sub) {
+      current.refFrames = { ...(current.refFrames || {}), ...(sub.refFrames || {}) };
+      current.refFingerprints = { ...(current.refFingerprints || {}), ...(sub.refFingerprints || {}) };
+      const lines = Array.isArray(sub.lines) ? sub.lines : [];
+      const header = [`子树快照 [frame=${cleanRoot}]`, `可交互元素: ${Number(sub.interactive) || 0}`];
+      return { text: header.concat('', lines).join('\n'), raw: sub, diffApplied: false };
+    }
+  }
+
   const result = await page.evaluate(`(${SNAPSHOT_SCRIPT})`.concat(`(${JSON.stringify({
     nodes: MAX_SNAPSHOT_NODES,
     chars: MAX_SNAPSHOT_CHARS,
-    viewportOnly: Boolean(viewportOnly),
+    viewportOnly: effectiveViewportOnly,
     snapToken
   })})`));
 
@@ -3840,6 +3927,7 @@ async function snapshotData(current, { includeAria = false, viewportOnly = false
   }
   current.lastSnapshotUrl = currentUrl;
   current.lastSnapshotItems = currentItemsMap;
+  current.lastSubtreeHashes = buildSubtreeHashes(result.items);
 
   const scroll = result.scroll || {};
   const remainBelow = Math.max(0, (scroll.height || 0) - ((scroll.y || 0) + (scroll.viewportHeight || 0)));
@@ -3870,18 +3958,23 @@ async function snapshotData(current, { includeAria = false, viewportOnly = false
   }
 
   const bodyLines = diffResult && !diffResult.fallback ? diffResult.diffLines : result.lines;
-  const sections = header.concat('', bodyLines);
+  const foldHint = formatFoldHint({
+    scroll,
+    offscreenInteractive: result.offscreenInteractive,
+    scope: normalizedScope
+  });
+  const sections = header.concat('', bodyLines, ...(foldHint ? ['', foldHint] : []));
   if (includeAria) {
     const aria = await captureAriaTree(page);
     if (aria) {
       sections.push('', '[无障碍结构树 (ARIA)]', aria);
     }
   }
-  return { text: sections.join('\n'), raw: result, diffApplied: Boolean(diffResult && !diffResult.fallback) };
+  return { text: sections.join('\n'), raw: result, diffApplied: Boolean(diffResult && !diffResult.fallback), subtreeHashes: current.lastSubtreeHashes };
 }
 
-async function snapshot(current, includeAria = false, viewportOnly = false, diff = false) {
-  const { text } = await snapshotData(current, { includeAria, viewportOnly, diff });
+async function snapshot(current, includeAria = false, viewportOnly = false, diff = false, extra = {}) {
+  const { text } = await snapshotData(current, { includeAria, viewportOnly, diff, scope: extra.scope, root: extra.root });
   return text;
 }
 
@@ -4165,121 +4258,17 @@ function stopIfPageGone(page, work, session = null) {
   });
 }
 
-async function smartGoto(page, targetHref) {
-  let abortResolve = null;
-  const abortPromise = new Promise((resolve) => { abortResolve = resolve; });
-  const abortFn = () => abortResolve?.({ aborted: true, response: null });
-  page.__pilotAbortNav = abortFn;
-  try {
-    const gotoPromise = page.goto(targetHref, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS })
-      .then((response) => ({ aborted: false, response }))
-      .catch((error) => {
-        if (page.__pilotStopRequested) return { aborted: true, response: null };
-        throw error;
-      });
-    // 已中止后后台 goto 无论何时收尾都不得抛出未捕获拒绝
-    gotoPromise.catch(() => {});
-    const outcome = await Promise.race([gotoPromise, abortPromise]);
-    if (outcome.aborted || page.__pilotStopRequested) return outcome.response || null;
-    await Promise.race([
-      page.waitForLoadState('load', { timeout: 4000 }).catch(() => {}),
-      abortPromise
-    ]);
-    if (page.__pilotStopRequested) return outcome.response || null;
-    await page.waitForTimeout(120);
-    return outcome.response;
-  } finally {
-    if (page.__pilotAbortNav === abortFn) page.__pilotAbortNav = null;
-  }
+async function smartGoto(page, targetHref, current = null, timeoutMs = NAVIGATION_TIMEOUT_MS) {
+  return resilientGoto(page, targetHref, current, { timeoutMs });
 }
 
-/** 统计活跃短周期 fetch/xhr/document 请求数，自动忽略超过 10 秒的 SSE / 长轮询挂起流。 */
-function activeShortInflightCount(session, maxAgeMs = 10000) {
-  const map = session?.inflightRequests;
-  if (!map || map.size === 0) return 0;
-  const now = Date.now();
-  let count = 0;
-  for (const [req, info] of map) {
-    if (!info || now - info.startedAt > maxAgeMs) {
-      map.delete(req);
-      continue;
-    }
-    if (info.type === 'fetch' || info.type === 'xhr' || info.type === 'document') {
-      count += 1;
-    }
-  }
-  return count;
+/** 统计活跃短周期业务 fetch/xhr/document 请求数，自动过滤埋点、心跳与超长 SSE 挂起流。 */
+function activeShortInflightCount(session, maxAgeMs = 8000) {
+  return countBusinessInflight(session?.inflightRequests, Date.now(), maxAgeMs);
 }
 
 async function settle(page, current = null) {
-  if (!page || page.isClosed?.()) return;
-  if (typeof page.waitForLoadState === 'function') {
-    try {
-      await page.waitForLoadState('domcontentloaded', { timeout: 3000 });
-    } catch {
-      // 页面没有发生导航
-    }
-  }
-  const deadline = Date.now() + 2000;
-  // 给点击/输入触发的异步 fetch/XHR 一点点 CDP 事件到达缓冲，避免在请求刚发出前抢跑。
-  if (current && activeShortInflightCount(current) === 0 && !page.isClosed?.() && !current.controlAborted) {
-    await new Promise((resolve) => setTimeout(resolve, 45));
-  }
-  for (let pass = 0; pass < 2; pass += 1) {
-    if (current && activeShortInflightCount(current) > 0) {
-      const netDeadline = Math.min(deadline, Date.now() + 1500);
-      while (Date.now() < netDeadline && !page.isClosed?.() && !current.controlAborted) {
-        if (activeShortInflightCount(current) === 0) break;
-        await new Promise((resolve) => setTimeout(resolve, 35));
-      }
-    }
-    const remainMs = Math.max(0, deadline - Date.now());
-    const domBudget = Math.min(600, remainMs);
-    if (domBudget < 30 || page.isClosed?.() || current?.controlAborted) return;
-    if (typeof page.evaluate === 'function') {
-      await page.evaluate(({ quietMs, maxMs }) => new Promise((resolve) => {
-        const target = document.body || document.documentElement;
-        if (!target || typeof MutationObserver !== 'function') {
-          setTimeout(resolve, Math.min(quietMs, maxMs));
-          return;
-        }
-        let finished = false;
-        let quietTimer = null;
-        const finish = () => {
-          if (finished) return;
-          finished = true;
-          clearTimeout(quietTimer);
-          clearTimeout(hardTimer);
-          observer.disconnect();
-          resolve();
-        };
-        const arm = () => {
-          clearTimeout(quietTimer);
-          quietTimer = setTimeout(finish, quietMs);
-        };
-        const observer = new MutationObserver((records) => {
-          for (const rec of records) {
-            const node = rec.target;
-            if (node && node.nodeType === 1 && node.closest?.('[data-pilot-agent-overlay], [data-pilot-som-overlay]')) {
-              continue;
-            }
-            arm();
-            break;
-          }
-        });
-        const hardTimer = setTimeout(finish, maxMs);
-        observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
-        arm();
-      }), { quietMs: 120, maxMs: domBudget }).catch(async () => {
-        if (!page.isClosed?.()) await page.waitForTimeout(Math.min(120, domBudget)).catch(() => {});
-      });
-    } else if (typeof page.waitForTimeout === 'function') {
-      await page.waitForTimeout(Math.min(120, domBudget)).catch(() => {});
-    }
-    if (!current || activeShortInflightCount(current) === 0 || Date.now() >= deadline - 60) {
-      break;
-    }
-  }
+  await predictiveSettle(page, current);
 }
 
 async function describePage(current) {
@@ -4670,6 +4659,39 @@ async function navigateHistory(current, method, movedText, emptyText) {
 }
 
 // ---- 操作 -------------------------------------------------------------------------------
+const ENGINE_CAPABILITIES = ['mirror', 'script', 'stealth-cdp', 'trimodal-reanchor', 'transactional-paste', 'task-space'];
+
+function stealthSessionOf(current, page) {
+  if (!current || !page || page.isClosed?.()) throw new Error('当前没有可用页面');
+  current.stealthSessions ||= new WeakMap();
+  let inst = current.stealthSessions.get(page);
+  if (!inst) {
+    inst = new StealthCdpSession(page, current.context, { stealth: true });
+    current.stealthSessions.set(page, inst);
+  }
+  return inst;
+}
+
+function desktopClipboardBridge(current) {
+  if (!current?.desktop) return null;
+  const desktop = readDesktop();
+  if (!desktop) return null;
+  return {
+    read: () => desktopRequest(desktop, '/clipboard/read', { method: 'GET', errorPrefix: '读取桌面剪贴板失败' }),
+    write: (payload) => desktopRequest(desktop, '/clipboard/write', { method: 'POST', body: payload, errorPrefix: '写入桌面剪贴板失败' }),
+    restore: (saved) => desktopRequest(desktop, '/clipboard/restore', { method: 'POST', body: saved || {}, errorPrefix: '还原桌面剪贴板失败' })
+  };
+}
+
+function allowedFetchSaveRoots(extraRoot = '') {
+  const raw = String(process.env.PILOT_BROWSER_SAVE_ROOTS || '').trim();
+  const roots = [];
+  if (extraRoot && typeof extraRoot === 'string') roots.push(extraRoot.trim());
+  if (raw) roots.push(...raw.split(process.platform === 'win32' ? ';' : ':').filter(Boolean));
+  if (roots.length === 0) roots.push(process.cwd());
+  return roots;
+}
+
 const handlers = {
   async open_window() {
     presentHeaded = true;
@@ -4691,8 +4713,8 @@ const handlers = {
     } catch {
       loadPlaywright();
     }
-    // capabilities：让 Java 端协商特性（镜像通道），旧 sidecar 不带此字段即不支持。
-    return { text: 'pong', version, capabilities: ['mirror'] };
+    // capabilities：让 Java 端协商特性（镜像/脚本/隐身 CDP/重锚定/剪贴板），旧 sidecar 不带此字段即不支持。
+    return { text: 'pong', version, capabilities: ENGINE_CAPABILITIES };
   },
 
   async probe() {
@@ -4704,7 +4726,7 @@ const handlers = {
         text: `已接入外部 Chrome（CDP ${EXTERNAL_CDP}）${version ? `，Chromium ${version}` : ''}`,
         version,
         headless: false,
-        capabilities: ['mirror'],
+        capabilities: ENGINE_CAPABILITIES,
         external: true
       };
     }
@@ -4714,7 +4736,7 @@ const handlers = {
       return {
         text: `桌面浏览器可用（CDP ${desktop.cdpPort}）`,
         version: browser.version(),
-        capabilities: ['mirror'],
+        capabilities: ENGINE_CAPABILITIES,
         desktop: true
       };
     }
@@ -4727,7 +4749,7 @@ const handlers = {
     await browser.close();
     managedBrowsers.default = null;
     return { text: `浏览器可用：${executable}（Chromium ${version}${headless ? '' : '，有头'}）`,
-             executable, version, headless, capabilities: ['mirror'] };
+             executable, version, headless, capabilities: ENGINE_CAPABILITIES };
   },
 
   async navigate(args, current) {
@@ -5009,7 +5031,7 @@ const handlers = {
     const blocked = sensitiveMessage(page, '已隐藏页面内容');
     const gate = await detectHumanGate(page);
     return {
-      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria === true, args?.viewportOnly === true, args?.diff === true)),
+      text: blocked || sanitizeDiagnosticText(await snapshot(current, args?.aria === true, args?.viewportOnly === true, args?.diff === true, { scope: args?.scope, root: args?.root })),
       url: page.url(),
       title: await pageTitle(page),
       gate,
@@ -5030,7 +5052,9 @@ const handlers = {
       const snap = await snapshotData(current, {
         includeAria: args?.aria === true,
         viewportOnly: args?.viewportOnly !== false,
-        diff: args?.diff === true
+        diff: args?.diff === true,
+        scope: args?.scope,
+        root: args?.root
       });
       snapText = sanitizeDiagnosticText(snap.text);
       marks = snap.raw?.marks || [];
@@ -5135,20 +5159,28 @@ const handlers = {
   async click(args, current) {
     refuseOffAllowlist(current);
     const baseline = await captureActionBaseline(current);
+    const receiptTracker = createReceiptTracker(current, baseline);
     const button = args.button === 'right' ? 'right' : 'left';
     const clickCount = Number(args.clickCount) === 2 ? 2 : 1;
     const hasLocatorArg = Boolean(args.ref || args.selector || args.targetText || args.role);
     if (!hasLocatorArg && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
       const kind = clickCount === 2 ? 'dblclick' : button === 'right' ? 'right_click' : 'click';
       const { page, x, y, hitSummary } = await prepareCoordinates(current, args.x, args.y, kind);
+      await movePointerSmoothly(page, x, y, current, { stepDelayMs: 2 }).catch(() => {});
       await stopIfPageGone(page, () => page.mouse.click(x, y, { button, clickCount }), current);
       await settle(page, current);
+      const diagAfter = sessionDiagnostics(current);
+      const receipt = await receiptTracker.finish({ afterConsoleErrors: diagAfter.consoleErrors, afterFailedRequests: diagAfter.failedRequests });
       const delta = await buildActionDelta(current, baseline);
       return attachObserveAfter(current, args, {
-        text: `已按坐标点击 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}${delta}`
+        receipt,
+        text: `已按坐标点击 (${x}, ${y})${hitSummary ? `（命中 ${hitSummary}）` : ''}\n${await describePage(current)}${delta}${formatReceiptSummary(receipt)}`
       });
     }
-    const { locator, page, hitPosition, recovered } = await prepareTarget(current, args, 'click', { requireHitTest: true });
+    const { locator, page, hitPosition, recovered, reanchor, x, y } = await prepareTarget(current, args, 'click', { requireHitTest: true });
+    if (Number.isFinite(x) && Number.isFinite(y)) {
+      await movePointerSmoothly(page, x, y, current, { stepDelayMs: 2 }).catch(() => {});
+    }
     const clickOpts = { timeout: ACTION_TIMEOUT_MS, button, clickCount };
     if (hitPosition) clickOpts.position = hitPosition;
     try {
@@ -5162,6 +5194,7 @@ const handlers = {
         }
       }, current);
     } catch (error) {
+      await receiptTracker.finish().catch(() => {});
       throw await elementMissing(error, args);
     }
     await settle(current.page && !current.page.isClosed() ? current.page : page, current);
@@ -5176,9 +5209,16 @@ const handlers = {
       return '';
     }).catch(() => '') : '';
     const targetName = args.ref || args.selector || args.targetText || args.role;
+    const diagAfter = sessionDiagnostics(current);
+    const receipt = await receiptTracker.finish({
+      reanchored: reanchor,
+      afterConsoleErrors: diagAfter.consoleErrors,
+      afterFailedRequests: diagAfter.failedRequests
+    });
     const delta = await buildActionDelta(current, baseline);
     return attachObserveAfter(current, args, {
-      text: `已点击 ${targetName}${state ? `（${state}）` : ''}${healNote(recovered)}\n${await describePage(current)}${delta}`
+      receipt,
+      text: `已点击 ${targetName}${state ? `（${state}）` : ''}${healNote(recovered)}\n${await describePage(current)}${delta}${formatReceiptSummary(receipt)}`
     });
   },
 
@@ -6267,11 +6307,281 @@ const handlers = {
     const page = pageOf(current);
     const blocked = sensitiveMessage(page, '已禁止执行页面脚本', '请由用户接管完成操作后继续。');
     if (blocked) throw new Error(blocked);
-    const value = await page.evaluate(String(args.expression));
+    const value = await resilientEvaluate(page, String(args.expression), undefined, current, {
+      timeoutMs: Number(args.timeoutMs) || 12_000
+    });
     let text = typeof value === 'string' ? value : JSON.stringify(value, null, 2);
     if (text === undefined) text = 'undefined';
     if (text.length > 8000) text = text.slice(0, 8000) + '\n…（已截断）';
     return { text };
+  },
+
+  /** 三平台事务型剪贴板富文本粘贴（备份→写入→平台粘贴→自动还原剪贴板），专治飞书/Notion/在线表格/Canvas。 */
+  async paste(args, current) {
+    refuseOffAllowlist(current);
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已禁止向敏感页粘贴内容', '请由用户亲自完成输入。');
+    if (blocked) throw new Error(blocked);
+    if (args.ref || args.selector || args.targetText || args.role) {
+      const { locator, hitPosition } = await prepareTarget(current, args, 'fill', { requireHitTest: true });
+      await locator.click(hitPosition ? { timeout: ACTION_TIMEOUT_MS, position: hitPosition } : { timeout: ACTION_TIMEOUT_MS });
+    }
+    const res = await transactionalPaste({
+      page,
+      text: args.text ?? '',
+      html: args.html ?? '',
+      desktopClipboard: desktopClipboardBridge(current),
+      headless: Boolean(current.browser?.__headless ?? (headlessMode() && !current.desktop && !current.external))
+    });
+    await settle(page, current);
+    return attachObserveAfter(current, args, {
+      text: `已完成粘贴（通道=${res.mode}${res.restoredClipboard ? '，原剪贴板已还原' : ''}）\n${await describePage(current)}`
+    });
+  },
+
+  /** 受安全护栏保护的直连 Stealth CDP 通道（支持 pilotStealth.status/disable/enable 与普通 CDP 命令）。 */
+  async cdp(args, current) {
+    refuseOffAllowlist(current);
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已禁止在敏感页执行原始 CDP', '请由用户接管完成操作。');
+    if (blocked) throw new Error(blocked);
+    const stealth = stealthSessionOf(current, page);
+    const result = await stealth.sendCdp(args.method, args.params || {}, {
+      allowProfileClear: Boolean(args.allowProfileClear)
+    });
+    let text = result === undefined ? 'ok' : JSON.stringify(result, null, 2);
+    if (text.length > 8000) text = text.slice(0, 8000) + '\n…（已截断）';
+    return { text };
+  },
+
+  /** 页内鉴权 fetch（复用页面 Cookie/CORS/SW，支持 saveAs 直接落盘二进制文件）。 */
+  async fetch(args, current) {
+    refuseOffAllowlist(current);
+    const page = pageOf(current);
+    const blocked = sensitiveMessage(page, '已禁止在敏感页执行页内 fetch', '请由用户接管。');
+    if (blocked) throw new Error(blocked);
+    const res = await executePageFetch(page, args.url, {
+      method: args.method,
+      headers: args.headers,
+      body: args.body,
+      saveAs: args.saveAs,
+      timeout: args.timeoutMs
+    }, allowedFetchSaveRoots(args.workspaceRoot));
+    let text = JSON.stringify(res, null, 2);
+    if (text.length > 8000) text = text.slice(0, 8000) + '\n…（已截断）';
+    return { text };
+  },
+
+  /** TaskSpace 归属状态机：status / adopt / release / finish({ keep })，严格保护用户自建标签不被误关。 */
+  async task_space(args, current) {
+    const mode = String(args.mode || 'status').toLowerCase();
+    current.tabOrigins ||= new WeakMap();
+    current.adoptedPages ||= new WeakSet();
+    current.ownedPages ||= new Set();
+    const snap = await collectTabsSnapshot(current);
+    const listWithOrigin = snap.tabs.map((t) => {
+      const p = current.tabs?.get(t.id);
+      const origin = p ? (current.tabOrigins.get(p) || (current.ownedPages.has(p) ? 'agent' : 'unknown')) : 'unknown';
+      const adopted = Boolean(p && current.adoptedPages.has(p));
+      return { ...t, openedBy: origin, adopted };
+    });
+    if (mode === 'status') {
+      const ownership = current.controlAborted ? 'agentDelegatedToUser' : (current.agentControlled ? 'agent' : 'user');
+      return {
+        text: JSON.stringify({ spaceId: current.id, ownership, activeTabId: snap.activeTabId, tabs: listWithOrigin }, null, 2),
+        tabs: snap.tabs,
+        activeTabId: snap.activeTabId
+      };
+    }
+    if (mode === 'adopt') {
+      const targetId = String(args.tabId || snap.activeTabId || '').trim();
+      const targetPage = current.tabs?.get(targetId);
+      if (!targetPage || targetPage.isClosed?.()) throw new Error(`找不到可接管的标签：${targetId}`);
+      current.adoptedPages.add(targetPage);
+      current.activeTabId = targetId;
+      current.page = targetPage;
+      return { text: `已接管标签 ${targetId}（受用户保护，任务结束不会自动关闭）`, activeTabId: targetId };
+    }
+    if (mode === 'release') {
+      const targetId = String(args.tabId || snap.activeTabId || '').trim();
+      const targetPage = current.tabs?.get(targetId);
+      if (!targetPage) throw new Error(`找不到标签：${targetId}`);
+      current.adoptedPages.delete(targetPage);
+      current.ownedPages.delete(targetPage);
+      current.tabOrigins.set(targetPage, 'user');
+      return { text: `已将标签 ${targetId} 归还用户（保持打开，后续不自动关闭）` };
+    }
+    if (mode === 'finish') {
+      const keepSet = new Set(Array.isArray(args.keep) ? args.keep.map(String) : []);
+      const closed = [];
+      const preserved = [];
+      if (current.tabs) {
+        for (const [id, p] of [...current.tabs.entries()]) {
+          if (!p || p.isClosed?.()) continue;
+          const origin = current.tabOrigins.get(p) || (current.ownedPages.has(p) ? 'agent' : 'unknown');
+          const userOwned = origin !== 'agent' || current.adoptedPages.has(p);
+          if (keepSet.has(id) || userOwned) {
+            preserved.push({ tabId: id, reason: keepSet.has(id) ? 'kept' : 'user-protected' });
+            continue;
+          }
+          if (current.tabs.size <= 1) {
+            preserved.push({ tabId: id, reason: 'last-tab' });
+            continue;
+          }
+          await p.close().catch(() => {});
+          closed.push(id);
+        }
+      }
+      current.agentControlled = false;
+      current.controlStatus = '';
+      await removeControlOverlay(current.page).catch(() => {});
+      await notifyDesktopControl(current).catch(() => {});
+      emitControlState(current);
+      return {
+        text: JSON.stringify({ finished: true, closedTabs: closed, preservedTabs: preserved }, null, 2)
+      };
+    }
+    throw new Error(`未知 task_space mode：${mode}`);
+  },
+
+  /** 单轮多步沙箱脚本编排引擎：在一轮工具调用中执行条件分支、等待、抓取、粘贴与观测。 */
+  async script(args, current) {
+    const allowEval = args.allowEvaluate !== false;
+    let latestShot = null;
+    const ensureNotAborted = () => {
+      if (current.controlAborted) {
+        const err = new Error('用户已停止自动控制，脚本已立即中止。');
+        err.code = 'PILOT_SCRIPT_ABORTED';
+        throw err;
+      }
+    };
+    const makeTargetArgs = (target, extra = {}) => {
+      const base = { ...extra };
+      if (typeof target === 'string') {
+        const raw = target.trim();
+        if (/^@?e\d+$/i.test(raw)) base.ref = raw.replace(/^@/, '');
+        else if (raw.startsWith('text=')) base.targetText = raw.slice(5).replace(/^["']|["']$/g, '');
+        else base.selector = raw;
+      } else if (target && typeof target === 'object') {
+        Object.assign(base, target);
+      }
+      return base;
+    };
+    const pageSdk = {
+      url: async () => sanitizeDiagnosticUrl(pageOf(current).url()),
+      title: async () => pageTitle(pageOf(current)),
+      goto: async (url, opts = {}) => {
+        ensureNotAborted();
+        return handlers.navigate({ url, approvedExternal: Boolean(args.approvedExternal || opts.external) }, current);
+      },
+      reload: async () => { ensureNotAborted(); return handlers.reload({}, current); },
+      snapshot: async (opts = {}) => {
+        ensureNotAborted();
+        const res = await handlers.snapshot({ aria: opts.aria === true, viewportOnly: opts.scope === 'viewport' || opts.viewportOnly === true, diff: opts.diff === true, scope: opts.scope, root: opts.root }, current);
+        return res.text;
+      },
+      screenshot: async (opts = {}) => {
+        ensureNotAborted();
+        const shotPath = opts.path || args.screenshotPath;
+        if (!shotPath) throw new Error('script 内 screenshot 需要可用的截图路径');
+        const res = await handlers.screenshot({ path: shotPath, fullPage: Boolean(opts.fullPage), annotate: Boolean(opts.annotate) }, current);
+        latestShot = res.screenshot || shotPath;
+        return latestShot;
+      },
+      click: async (target, opts = {}) => { ensureNotAborted(); return handlers.click(makeTargetArgs(target, { label: opts.label }), current); },
+      dblclick: async (target, opts = {}) => { ensureNotAborted(); return handlers.click(makeTargetArgs(target, { clickCount: 2, label: opts.label }), current); },
+      hover: async (target, opts = {}) => { ensureNotAborted(); return handlers.hover(makeTargetArgs(target, { label: opts.label }), current); },
+      fill: async (target, text, opts = {}) => { ensureNotAborted(); return handlers.fill(makeTargetArgs(target, { text: String(text ?? ''), submit: Boolean(opts.submit) }), current); },
+      selectOption: async (target, values) => { ensureNotAborted(); return handlers.select(makeTargetArgs(target, { values: Array.isArray(values) ? values : [String(values)] }), current); },
+      press: async (targetOrKey, maybeKey) => {
+        ensureNotAborted();
+        if (maybeKey !== undefined) {
+          await handlers.click(makeTargetArgs(targetOrKey), current);
+          return handlers.press({ key: String(maybeKey) }, current);
+        }
+        return handlers.press({ key: String(targetOrKey) }, current);
+      },
+      scroll: async (direction = 'down', amount) => { ensureNotAborted(); return handlers.scroll({ direction, amount }, current); },
+      waitForURL: async (url, opts = {}) => { ensureNotAborted(); return handlers.wait({ url: String(url), ms: opts.timeout || 10_000 }, current); },
+      waitForSelector: async (selector, opts = {}) => { ensureNotAborted(); return handlers.wait({ selector: String(selector), state: opts.state || 'visible', ms: opts.timeout || 10_000 }, current); },
+      waitForLoadState: async (loadState = 'load', opts = {}) => { ensureNotAborted(); return handlers.wait({ loadState, ms: opts.timeout || 10_000 }, current); },
+      waitForTimeout: async (ms) => { ensureNotAborted(); return handlers.wait({ ms: Number(ms) || 100 }, current); },
+      waitForEvent: async (eventName, opts = {}) => {
+        ensureNotAborted();
+        const name = String(eventName || '');
+        if (!['popup', 'download'].includes(name)) throw new Error(`waitForEvent 仅支持 popup / download，不支持：${name}`);
+        const timeout = Math.max(500, Math.min(30_000, Number(opts.timeout) || 15_000));
+        const ev = await pageOf(current).waitForEvent(name, { timeout });
+        if (name === 'popup') {
+          attachPage(current, ev, { owned: true });
+          return { tabId: current.activeTabId, url: sanitizeDiagnosticUrl(ev.url()) };
+        }
+        return { url: sanitizeDiagnosticUrl(ev.url()), suggestedFilename: ev.suggestedFilename?.() || '' };
+      },
+      acceptDialog: async (promptText) => handlers.dialog({ accept: true, promptText: promptText ?? '' }, current),
+      dismissDialog: async () => handlers.dialog({ accept: false }, current),
+      mouse: {
+        move: async (x, y) => { ensureNotAborted(); refuseOffAllowlist(current); await movePointerSmoothly(pageOf(current), x, y, current, { stepDelayMs: 2 }); },
+        click: async (x, y, opts = {}) => { ensureNotAborted(); return handlers.click({ x, y, button: opts.button, clickCount: opts.clickCount, label: opts.label }, current); },
+        wheel: async (dx, dy) => { ensureNotAborted(); refuseOffAllowlist(current); await pageOf(current).mouse.wheel(Number(dx) || 0, Number(dy) || 0); }
+      },
+      keyboard: {
+        press: async (key) => { ensureNotAborted(); refuseOffAllowlist(current); await pageOf(current).keyboard.press(String(key)); },
+        type: async (text) => { ensureNotAborted(); refuseOffAllowlist(current); await pageOf(current).keyboard.type(String(text)); },
+        insertText: async (text) => { ensureNotAborted(); refuseOffAllowlist(current); await pageOf(current).keyboard.insertText(String(text)); },
+        paste: async (input) => {
+          ensureNotAborted();
+          const payload = typeof input === 'string' ? { text: input } : (input || {});
+          return handlers.paste(payload, current);
+        }
+      },
+      fetch: async (url, opts = {}) => {
+        ensureNotAborted();
+        refuseOffAllowlist(current);
+        const page = pageOf(current);
+        const blocked = sensitiveMessage(page, '已禁止在敏感页执行页内 fetch', '');
+        if (blocked) throw new Error(blocked);
+        return executePageFetch(page, url, opts, allowedFetchSaveRoots(args.workspaceRoot));
+      },
+      evaluate: async (fnOrExpr, arg) => {
+        ensureNotAborted();
+        refuseOffAllowlist(current);
+        if (!allowEval) throw new Error('当前子代理脚本禁止调用 page.evaluate()');
+        const page = pageOf(current);
+        const blocked = sensitiveMessage(page, '已禁止在敏感页执行页面脚本', '');
+        if (blocked) throw new Error(blocked);
+        return resilientEvaluate(page, fnOrExpr, arg, current, { timeoutMs: 12_000 });
+      },
+      cdp: async (method, params = {}) => {
+        ensureNotAborted();
+        refuseOffAllowlist(current);
+        if (!allowEval) throw new Error('当前子代理脚本禁止调用 page.cdp()');
+        const page = pageOf(current);
+        const blocked = sensitiveMessage(page, '已禁止在敏感页执行原始 CDP', '');
+        if (blocked) throw new Error(blocked);
+        return stealthSessionOf(current, page).sendCdp(method, params, { allowProfileClear: false });
+      }
+    };
+    const taskSdk = {
+      spaceId: current.id,
+      tabs: async () => (await collectTabsSnapshot(current)).tabs,
+      newPage: async (url) => handlers.new_tab({ url, approvedExternal: Boolean(args.approvedExternal) }, current),
+      switchTab: async (tabId) => handlers.switch_tab({ tabId }, current),
+      adopt: async (tabId) => handlers.task_space({ mode: 'adopt', tabId }, current),
+      release: async (tabId) => handlers.task_space({ mode: 'release', tabId }, current),
+      finish: async (opts = {}) => handlers.task_space({ mode: 'finish', keep: opts.keep || [] }, current)
+    };
+    const ran = await runSandboxedBrowserScript({
+      script: args.script,
+      task: taskSdk,
+      page: pageSdk,
+      timeoutMs: Number(args.timeoutMs) || 60_000,
+      isAborted: () => Boolean(current.controlAborted || current.dead)
+    });
+    return {
+      text: `${ran.text}\n${await describePage(current)}`,
+      ...(latestShot ? { screenshot: latestShot } : {})
+    };
   },
 
   async describe(args, current) {
@@ -6362,8 +6672,8 @@ const handlers = {
 
 const AGENT_DRIVING_OPS = new Set([
   'navigate', 'new_tab', 'reload', 'back', 'forward', 'click', 'hover', 'fill', 'fill_form', 'type', 'press',
-  'select', 'check', 'uncheck', 'scroll', 'drag', 'dialog', 'batch', 'upload', 'download',
-  'evaluate', 'switch_tab', 'close_tab', 'resize', 'emulate'
+  'paste', 'select', 'check', 'uncheck', 'scroll', 'drag', 'dialog', 'batch', 'script', 'upload', 'download',
+  'evaluate', 'cdp', 'fetch', 'task_space', 'switch_tab', 'close_tab', 'resize', 'emulate'
 ]);
 
 const CONTROL_ONLY_OPS = new Set([
@@ -6393,6 +6703,11 @@ function controlStatusLabel(op, request) {
     case 'drag': return `拖拽${suffix}`;
     case 'dialog': return '预设弹窗处理';
     case 'batch': return `批量执行 ${Array.isArray(request.steps) ? request.steps.length : 0} 步`;
+    case 'script': return '执行编排脚本';
+    case 'paste': return `粘贴内容${suffix}`;
+    case 'cdp': return `执行 CDP ${String(request.method || '').slice(0, 32)}`.trim();
+    case 'fetch': return '执行页内请求';
+    case 'task_space': return `管理任务空间 (${String(request.mode || 'status')})`;
     case 'upload': return `上传文件${suffix}`;
     case 'download': return `下载文件${suffix}`;
     case 'evaluate': return '执行检查脚本';

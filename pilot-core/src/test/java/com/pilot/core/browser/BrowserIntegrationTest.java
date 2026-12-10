@@ -104,16 +104,17 @@ class BrowserIntegrationTest {
         Path node = findNode();
         Assumptions.assumeTrue(node != null, "没有找到 Node.js");
         Path script = home.resolve("browser-sidecar.mjs");
-        try (InputStream in = getClass().getResourceAsStream("/browser/browser-sidecar.mjs")) {
-            Files.copy(in, script, StandardCopyOption.REPLACE_EXISTING);
-        }
-        try (InputStream in = getClass().getResourceAsStream("/browser/browser-policy.mjs")) {
-            Files.copy(in, home.resolve("browser-policy.mjs"), StandardCopyOption.REPLACE_EXISTING);
+        for (String name : List.of("browser-sidecar.mjs", "browser-policy.mjs", "trimodal-anchor.mjs",
+            "settle-engine.mjs", "input-clipboard.mjs", "cdp-stealth-engine.mjs", "script-runner.mjs")) {
+            try (InputStream in = getClass().getResourceAsStream("/browser/" + name)) {
+                Files.copy(in, home.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+            }
         }
         // 测试只操作独立浏览器，不能捡到真实桌面壳遗留的 CDP 连接信息。
         backend = new PlaywrightBackend(node, script, artifacts, new ObjectMapper(), 120_000,
             Map.of("PILOT_DESKTOP_ENDPOINT", artifacts.resolve("no-desktop.json").toString(),
-                "PILOT_BROWSER_PREFER_BUNDLED", "false", "PILOT_BROWSER_HEADLESS", "true"));
+                "PILOT_BROWSER_PREFER_BUNDLED", "false", "PILOT_BROWSER_HEADLESS", "true",
+                "PILOT_BROWSER_SAVE_ROOTS", workspace.toAbsolutePath().normalize().toString()));
         Assumptions.assumeTrue(backend.probe().available(), "本机没有可用的 Chrome：" + backend.availability().reason());
 
         server = HttpServer.create(new InetSocketAddress(InetAddress.getLoopbackAddress(), 0), 0);
@@ -195,8 +196,10 @@ class BrowserIntegrationTest {
         run("click", "ref", sendRef);
         run("wait", "text", "已入队: 你好 Pilot / 图片 2");
 
-        run("wait", "ms", 500); // 让 POST /api/queue 先落定，再刷新
-        // 刷新后从 localStorage 恢复
+        run("wait", "ms", 500); // 让 POST /api/queue 先落定，验证失败请求捕获后再刷新
+        String failed = run("network", "failedOnly", true);
+        assertTrue(failed.contains("POST " + base + "api/queue → 500"), failed);
+        // 刷新后从 localStorage 恢复，同时顶层整页文档刷新重置诊断窗口
         assertTrue(run("reload").startsWith("已刷新"));
         assertTrue(run("snapshot").contains("已恢复: 你好 Pilot / 图片 2"));
 
@@ -208,8 +211,8 @@ class BrowserIntegrationTest {
 
         String console = run("console");
         assertTrue(console.contains("[error] boot-warning"), console);
-        String failed = run("network", "failedOnly", true);
-        assertTrue(failed.contains("POST " + base + "api/queue → 500"), failed);
+        assertTrue(run("network", "failedOnly", true).contains("没有匹配的网络请求"),
+            "刷新整页后应清空上一页遗留的失败请求诊断窗口");
 
         assertEquals("Pilot Demo", run("evaluate", "expression", "document.title"));
     }
@@ -982,6 +985,75 @@ class BrowserIntegrationTest {
         // 5) 直接用语义定位 targetText + role 点击，无需查 ref
         assertTrue(run("click", "role", "button", "targetText", "立即确认").startsWith("已点击"));
         assertEquals("semantic-hit", run("evaluate", "expression", "document.getElementById('sem-res').textContent"));
+    }
+
+    @Test
+    void supportsEngineV2ScriptPasteStealthCdpFetchAndTaskSpace() throws Exception {
+        registerHtml("/v2-lab", """
+            <!doctype html><html><head><meta charset="utf-8"><title>Engine V2 Lab</title></head><body>
+            <input id="item" placeholder="任务名">
+            <button id="add">新增</button>
+            <div id="editor" contenteditable="true" style="min-height:40px;border:1px solid #888"></div>
+            <p id="out"></p>
+            <script>
+              document.getElementById('add').onclick = () => {
+                document.getElementById('out').textContent = 'added:' + document.getElementById('item').value;
+              };
+            </script></body></html>
+            """);
+        server.createContext("/api/v2-echo", exchange -> {
+            byte[] body = "{\"engine\":\"pilot-v2\",\"ok\":true}".getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().add("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+
+        // 1) 单轮脚本编排：一轮内完成导航 + 填表 + 点击 + 页内 fetch + 返回值
+        String scriptOut = run("script", "script", """
+            await page.goto(%s);
+            await page.fill('#item', '单轮编排验证');
+            await page.click('#add', { label: '点击新增按钮' });
+            const apiRes = await page.fetch('/api/v2-echo');
+            const outText = await page.evaluate(() => document.getElementById('out').textContent);
+            return { outText, status: apiRes.status, apiBody: JSON.parse(apiRes.body) };
+            """.formatted("\"" + base + "v2-lab\""));
+        assertTrue(scriptOut.contains("added:单轮编排验证"), scriptOut);
+        assertTrue(scriptOut.contains("pilot-v2"), scriptOut);
+
+        // 2) 事务型富文本粘贴（无头模式自动降级页内富文本 ClipboardEvent）
+        String pasteOut = run("paste", "selector", "#editor", "text", "富文本条目", "html", "<strong>富文本条目</strong>");
+        assertTrue(pasteOut.contains("已完成粘贴"), pasteOut);
+        assertTrue(run("evaluate", "expression", "document.getElementById('editor').textContent").contains("富文本条目"));
+
+        // 3) Stealth CDP 隐身验证：去 webdriver / HeadlessChrome，隔离世界求值主世界零泄漏，且拦下整档清空 cookies 与未解锁 Runtime.enable
+        String uaAndDriver = run("evaluate", "expression",
+            "JSON.stringify({ wd: navigator.webdriver, ua: navigator.userAgent, cdc: Object.keys(window).filter(k => /^cdc_/i.test(k)).length })");
+        assertFalse(uaAndDriver.contains("\"wd\":true"), uaAndDriver);
+        assertFalse(uaAndDriver.contains("HeadlessChrome"), uaAndDriver);
+        assertTrue(uaAndDriver.contains("\"cdc\":0"), uaAndDriver);
+        String stealthStatus = run("cdp", "method", "pilotStealth.status");
+        assertTrue(stealthStatus.contains("\"stealth\": true"), stealthStatus);
+        assertTrue(stealthStatus.contains("\"runtimeEnabled\": false"), stealthStatus);
+        String isoEval = run("cdp", "method", "pilotStealth.evaluateIsolated", "params",
+            Map.of("expression", "(() => { window.__pilotIsoOnly = 1; return document.title + '|' + document.getElementById('out').textContent; })()"));
+        assertTrue(isoEval.contains("Engine V2 Lab|added:单轮编排验证"), isoEval);
+        assertTrue(isoEval.contains("\"runtimeEnabled\": false"), isoEval);
+        assertEquals("undefined", run("evaluate", "expression", "typeof window.__pilotIsoOnly"),
+            "隔离世界写入的全局属性绝不能泄漏到页面主世界");
+        String blockedClear = run("cdp", "method", "Network.clearBrowserCookies");
+        assertTrue(blockedClear.contains("ERROR") && blockedClear.contains("已拦截整档破坏性命令"), blockedClear);
+        String blockedRuntime = run("cdp", "method", "Runtime.enable");
+        assertTrue(blockedRuntime.contains("ERROR") && blockedRuntime.contains("Stealth"), blockedRuntime);
+
+        // 4) fetch saveAs 写入工作区二进制文件 + task_space 状态与收尾
+        String fetchOut = run("fetch", "url", "/api/v2-echo", "saveAs", "v2-echo.json");
+        assertTrue(fetchOut.contains("savedPath"), fetchOut);
+        assertTrue(Files.readString(workspace.resolve("v2-echo.json")).contains("pilot-v2"));
+        String spaceStatus = run("task_space", "mode", "status");
+        assertTrue(spaceStatus.contains("openedBy"), spaceStatus);
+        String finished = run("task_space", "mode", "finish");
+        assertTrue(finished.contains("\"finished\": true"), finished);
     }
 
     private void registerHtml(String path, String html) {
