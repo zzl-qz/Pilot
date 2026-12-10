@@ -92,6 +92,25 @@ class EgoBrowserBackendTest {
     }
 
     @Test
+    void parsesStructuredMarkerEmittedOnStderrByRealEgoLite(@TempDir Path tempDir) throws Exception {
+        Path fakeBin = tempDir.resolve("ego-browser");
+        Files.writeString(fakeBin, "stub");
+        fakeBin.toFile().setExecutable(true);
+
+        EgoBrowserBackend backend = new EgoBrowserBackend(mapper, (cmd, stdin, timeout) ->
+            new EgoBrowserBackend.CommandOutput(0, "",
+                "[ego-browser:notice] Ego Lite update is available\n" + EgoBrowserBackend.RESULT_MARKER
+                    + "{\"ok\":true,\"text\":\"stderr结果\",\"url\":\"http://127.0.0.1:8080/\",\"title\":\"Demo\",\"spaceId\":99,\"activePageLabel\":\"p1\"}\n"),
+            fakeBin);
+
+        BrowserBackend.Reply reply = backend.execute("sess-err", Map.of("op", "navigate", "url", "http://127.0.0.1:8080/"),
+            Duration.ofSeconds(10));
+        assertEquals("stderr结果", reply.text());
+        assertEquals(99L, reply.metadata().get("spaceId"));
+        assertEquals("http://127.0.0.1:8080/", backend.currentUrl("sess-err"));
+    }
+
+    @Test
     void enforcesCdpSecurityGuardrailsBeforeInvokingEgo(@TempDir Path tempDir) throws Exception {
         Path fakeBin = tempDir.resolve("ego-browser");
         Files.writeString(fakeBin, "stub");

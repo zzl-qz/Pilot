@@ -48,10 +48,24 @@ async function dispatchEgoOp(task, page, cmd, req) {
     await page.reload();
     return { text: `已刷新（Ego Lite）\nURL: ${await page.url()}` };
   }
+  if (op === 'back' || op === 'forward') {
+    await page.evaluate((dir) => { if (dir === 'back') history.back(); else history.forward(); }, op);
+    await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+    return { text: `${op === 'back' ? '已后退' : '已前进'}（Ego Lite）\nURL: ${await page.url()}` };
+  }
   if (op === 'describe') {
     const url = await page.url();
     const title = await page.title();
     return { text: `URL: ${url}\n标题: ${title}`, url, title };
+  }
+  if (op === 'text') {
+    const content = await page.evaluate(() => String(document.body?.innerText || '').trim().slice(0, 12000));
+    return { text: content || '(页面无正文文本)' };
+  }
+  if (op === 'links') {
+    const links = await page.evaluate(() => Array.from(document.querySelectorAll('a[href]')).slice(0, 80)
+      .map((a) => `${(a.innerText || a.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60)} -> ${a.href}`));
+    return { text: links.length ? links.join('\n') : '当前页面没有链接' };
   }
   if (op === 'snapshot' || op === 'observe') {
     const opts = {};
@@ -125,6 +139,70 @@ async function dispatchEgoOp(task, page, cmd, req) {
     const vals = Array.isArray(cmd.values) ? cmd.values.map(String) : [];
     await page.selectOption(sel, vals.length === 1 ? vals[0] : vals);
     return { text: `已选择 ${sel}: ${vals.join(', ')}` };
+  }
+  if (op === 'check' || op === 'uncheck') {
+    const desired = op === 'check';
+    await page.click(sel);
+    return { text: `${desired ? '已勾选' : '已取消勾选'} ${sel}` };
+  }
+  if (op === 'drag') {
+    const labelOpt = cmd.label ? { label: String(cmd.label) } : undefined;
+    if (cmd.toRef || cmd.toSelector) {
+      const targetSel = cmd.toRef ? egoSelectorFor({ ref: cmd.toRef }) : String(cmd.toSelector);
+      await page.dragAndDrop(sel, targetSel, labelOpt);
+      return { text: `已拖拽 ${sel} → ${targetSel}` };
+    }
+    await page.mouse.move(Number(cmd.x) || 0, Number(cmd.y) || 0, labelOpt);
+    await page.mouse.down();
+    await page.mouse.move(Number(cmd.toX) || 0, Number(cmd.toY) || 0, labelOpt);
+    await page.mouse.up();
+    return { text: `已坐标拖拽 (${cmd.x},${cmd.y}) → (${cmd.toX},${cmd.toY})` };
+  }
+  if (op === 'upload') {
+    const files = Array.isArray(cmd.files) ? cmd.files.map(String) : [];
+    await page.setInputFiles(sel, files);
+    return { text: `已向 ${sel} 上传 ${files.length} 个文件` };
+  }
+  if (op === 'dialog') {
+    if (cmd.accept === false) await page.dismissDialog();
+    else await page.acceptDialog(cmd.promptText ? String(cmd.promptText) : undefined);
+    return { text: `已处理对话框（${cmd.accept === false ? '取消' : '确认'}）` };
+  }
+  if (op === 'fill_form') {
+    const fields = Array.isArray(cmd.fields) ? cmd.fields : [];
+    const lines = [];
+    for (const f of fields) {
+      const fSel = egoSelectorFor(f);
+      const kind = String(f.kind || '').toLowerCase();
+      if (kind === 'select') {
+        await page.selectOption(fSel, String(f.value ?? ''));
+      } else if (kind === 'checkbox' || kind === 'radio') {
+        if (f.value !== false && f.value !== 'false') await page.click(fSel);
+      } else {
+        await page.fill(fSel, String(f.value ?? ''));
+      }
+      lines.push(`- ${fSel || f.label || 'field'}: ok`);
+    }
+    if (cmd.submitRef || cmd.submitSelector) {
+      await page.click(cmd.submitRef ? egoSelectorFor({ ref: cmd.submitRef }) : String(cmd.submitSelector));
+    } else if (cmd.submit) {
+      await page.keyboard.press('Enter');
+    }
+    return { text: `已填写 ${fields.length} 个表单项（Ego Lite）\n${lines.join('\n')}` };
+  }
+  if (op === 'batch') {
+    const steps = Array.isArray(cmd.steps) ? cmd.steps : [];
+    const summary = [];
+    for (let i = 0; i < steps.length; i += 1) {
+      const raw = steps[i] || {};
+      const stepOp = String(raw.op || raw.action || '').toLowerCase();
+      const normalized = { ...raw, op: stepOp === 'dblclick' || stepOp === 'right_click' ? 'click' : stepOp };
+      if (stepOp === 'dblclick') normalized.clickCount = 2;
+      if (stepOp === 'right_click') normalized.button = 'right';
+      const r = await dispatchEgoOp(task, page, normalized, req);
+      summary.push(`${i + 1}. [OK] ${String(r.text || stepOp).split('\n')[0]}`);
+    }
+    return { text: `已完成批量操作 ${steps.length} 步（Ego Lite）\n${summary.join('\n')}` };
   }
   if (op === 'scroll') {
     const amount = Number(cmd.amount) || 600;
