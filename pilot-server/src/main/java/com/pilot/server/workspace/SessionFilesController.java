@@ -3,18 +3,15 @@ package com.pilot.server.workspace;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AtomicMoveNotSupportedException;
-import java.nio.file.FileVisitOption;
-import java.nio.file.FileVisitResult;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.SimpleFileVisitor;
 import java.nio.file.StandardCopyOption;
-import java.nio.file.attribute.BasicFileAttributes;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.EnumSet;
+import java.util.Deque;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
@@ -57,9 +54,14 @@ import lombok.RequiredArgsConstructor;
 @RequestMapping("/api/sessions")
 @RequiredArgsConstructor
 public class SessionFilesController {
-    /** 构建产物与运行期噪音目录，不进文件树。 */
-    private static final Set<String> NOISY = Set.copyOf(List.of(".git", ".gradle", ".idea", ".vscode", "node_modules",
-        "target", "build", "dist", "out", ".next", ".playwright-cli", ".pilot", "logs"));
+    /** 构建产物、虚拟环境与运行期噪音目录，不进文件树与 @ 引用索引。 */
+    private static final Set<String> NOISY = Set.copyOf(List.of(
+        ".git", ".gradle", ".idea", ".vscode", "node_modules", "target", "build", "dist", "out",
+        ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli", ".pilot",
+        ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".venv", "venv", "__pycache__",
+        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs"));
+    /** 操作系统元数据垃圾文件，不进文件树与 @ 引用索引。 */
+    private static final Set<String> NOISY_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
     private static final int MAX_ENTRIES = 400;
     private static final int MAX_PREVIEW_BYTES = 512 * 1024;
     /** {@code @} 补全用的递归清单：默认 5000 个文件、12 层目录，超出就截断。 */
@@ -88,7 +90,8 @@ public class SessionFilesController {
         List<Entry> entries = new ArrayList<>();
         boolean truncated = false;
         try (Stream<Path> stream = Files.list(directory)) {
-            List<Path> children = stream.filter(child -> !NOISY.contains(name(child).toLowerCase(Locale.ROOT)))
+            List<Path> children = stream
+                .filter(child -> !isNoisyEntry(child, Files.isDirectory(child)))
                 .sorted(Comparator.comparing((Path child) -> !Files.isDirectory(child))
                     .thenComparing(child -> name(child).toLowerCase(Locale.ROOT)))
                 .toList();
@@ -122,47 +125,63 @@ public class SessionFilesController {
         return flatWorkspace(root, limit);
     }
 
-    /** 草稿态与已有会话共用索引规则，不跟随符号链接。 */
+    private static boolean isNoisyEntry(Path entry, boolean directory) {
+        String lower = name(entry).toLowerCase(Locale.ROOT);
+        return directory ? NOISY.contains(lower) : NOISY_FILES.contains(lower);
+    }
+
+    /**
+     * 草稿态与已有会话共用索引规则，不跟随符号链接。
+     * 采用广度优先（BFS）按层枚举：即使超大仓库触发 5000 文件上限，根目录（如 AGENTS.md、README.md、pom.xml）
+     * 与浅层源码文件也必然优先进入索引，不会被某个深层目录提前截断挤掉。
+     */
     static FlatResponse flatWorkspace(Path root, Integer limit) {
         int max = limit == null || limit < 1 ? MAX_FLAT_ENTRIES : Math.min(limit, MAX_FLAT_LIMIT);
         List<String> files = new ArrayList<>();
-        boolean[] truncated = {false};
-        try {
-            Files.walkFileTree(root, EnumSet.noneOf(FileVisitOption.class), MAX_FLAT_DEPTH, new SimpleFileVisitor<>() {
-                @Override
-                public FileVisitResult preVisitDirectory(Path dir, BasicFileAttributes attrs) {
-                    if (!dir.equals(root) && NOISY.contains(fileName(dir))) {
-                        return FileVisitResult.SKIP_SUBTREE;
+        boolean truncated = false;
+        record DirDepth(Path dir, int depth) {}
+        Deque<DirDepth> queue = new ArrayDeque<>();
+        queue.add(new DirDepth(root, 0));
+        while (!queue.isEmpty() && !truncated) {
+            DirDepth current = queue.poll();
+            List<Path> subdirs = new ArrayList<>();
+            List<Path> regularFiles = new ArrayList<>();
+            try (Stream<Path> stream = Files.list(current.dir())) {
+                stream.forEach(child -> {
+                    if (Files.isSymbolicLink(child)) return;
+                    if (Files.isDirectory(child)) {
+                        if (!isNoisyEntry(child, true)) subdirs.add(child);
+                    } else if (Files.isRegularFile(child)) {
+                        if (!isNoisyEntry(child, false)) regularFiles.add(child);
                     }
-                    return FileVisitResult.CONTINUE;
+                });
+            } catch (IOException e) {
+                if (current.dir().equals(root)) {
+                    Checks.isTrue(!files.isEmpty(),
+                        () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取工作区文件", e));
+                    truncated = true;
+                    break;
                 }
-
-                @Override
-                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
-                    if (!attrs.isRegularFile()) {
-                        return FileVisitResult.CONTINUE;
-                    }
-                    if (files.size() >= max) {
-                        truncated[0] = true;
-                        return FileVisitResult.TERMINATE;
-                    }
-                    files.add(relative(root, file));
-                    return FileVisitResult.CONTINUE;
+                // 个别子目录不可读不影响其余文件
+                continue;
+            }
+            regularFiles.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
+            for (Path file : regularFiles) {
+                if (files.size() >= max) {
+                    truncated = true;
+                    break;
                 }
-
-                @Override
-                public FileVisitResult visitFileFailed(Path file, IOException e) {
-                    // 个别目录不可读不影响其余文件
-                    return FileVisitResult.CONTINUE;
+                files.add(relative(root, file));
+            }
+            if (!truncated && current.depth() < MAX_FLAT_DEPTH) {
+                subdirs.sort(Comparator.comparing(child -> name(child).toLowerCase(Locale.ROOT)));
+                for (Path dir : subdirs) {
+                    queue.add(new DirDepth(dir, current.depth() + 1));
                 }
-            });
-        } catch (IOException e) {
-            Checks.isTrue(!files.isEmpty(),
-                () -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "无法读取工作区文件", e));
-            truncated[0] = true;
+            }
         }
         files.sort(String.CASE_INSENSITIVE_ORDER);
-        return new FlatResponse(files, truncated[0]);
+        return new FlatResponse(files, truncated);
     }
 
     /** 只读预览；覆盖文本/代码、图片、PDF、音视频、Office(.docx/.xlsx/.pptx)与压缩包(.zip/.jar/.war/.epub)。 */

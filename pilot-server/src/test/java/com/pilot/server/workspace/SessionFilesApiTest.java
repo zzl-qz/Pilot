@@ -180,6 +180,30 @@ class SessionFilesApiTest {
     }
 
     @Test
+    void flatListUsesBfsPrioritizingRootFilesAndSkipsRuntimeNoise() throws Exception {
+        Files.createDirectories(workspace.resolve(".pilot-eval/data/node/include"));
+        Files.createDirectories(workspace.resolve(".pilot-maintenance/abc"));
+        Files.createDirectories(workspace.resolve("aaa-deep/sub/nested"));
+        Files.writeString(workspace.resolve(".pilot-eval/data/node/include/a.h"), "h");
+        Files.writeString(workspace.resolve(".pilot-maintenance/abc/lock"), "lock");
+        Files.writeString(workspace.resolve(".DS_Store"), "junk");
+        Files.writeString(workspace.resolve("AGENTS.md"), "# rules");
+        Files.writeString(workspace.resolve("README.md"), "# readme");
+        for (int i = 0; i < 6; i++) {
+            Files.writeString(workspace.resolve("aaa-deep/sub/nested/f" + i + ".txt"), "x");
+        }
+        String sessionId = createSession();
+
+        mvc.perform(get("/api/sessions/{id}/files/flat", sessionId).param("limit", "3")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.truncated").value(true))
+            .andExpect(jsonPath("$.files.length()").value(3))
+            .andExpect(jsonPath("$.files").value(org.hamcrest.Matchers.hasItems("AGENTS.md", "README.md")));
+        mvc.perform(get("/api/sessions/{id}/files", sessionId)).andExpect(status().isOk())
+            .andExpect(jsonPath("$.entries[*].name").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(".pilot-eval"))))
+            .andExpect(jsonPath("$.entries[*].name").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(".DS_Store"))));
+    }
+
+    @Test
     void previewsTextFileContent() throws Exception {
         Files.writeString(workspace.resolve("a.txt"), "第一行\n第二行\n");
         String sessionId = createSession();
