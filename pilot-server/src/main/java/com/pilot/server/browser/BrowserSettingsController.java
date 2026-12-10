@@ -1,5 +1,7 @@
 package com.pilot.server.browser;
 
+import java.util.List;
+
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -15,9 +17,9 @@ import com.pilot.kit.util.Checks;
 import lombok.RequiredArgsConstructor;
 
 /**
- * 浏览器运行时设置与本机 Chrome CDP 探测接口。
+ * 浏览器运行时设置、本机 Chrome CDP 探测/扫描与一键拉起接口。
  *
- * <p>支持在内置 Chromium 与本机外部 Chrome 调试端口之间热切换并持久化，无需重启服务。
+ * <p>支持在内置 Chromium（含持久化档案）与本机外部 Chrome 调试端口之间热切换并持久化，无需重启服务。
  */
 @RestController
 @RequestMapping("/api/settings/browser")
@@ -32,17 +34,16 @@ public class BrowserSettingsController {
         return current();
     }
 
-    /** 保存外部 Chrome CDP 端点并立即触发运行时热切换；留空切回内置 Chromium。 */
+    /** 保存浏览器运行时设置（CDP 端点、持久化档案、放行主机清单）并立即触发运行时热切换。 */
     @PutMapping
     public BrowserSettingsResponse update(@RequestBody(required = false) UpdateBrowserSettingsRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
-        String normalized;
         try {
-            normalized = settings.updateCdpEndpoint(request.cdpEndpoint());
+            settings.update(request.cdpEndpoint(), request.persistentProfile(), request.cdpAllowHosts());
         } catch (IllegalArgumentException e) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
         }
-        runtime.updateCdpEndpoint(normalized);
+        runtime.updateSettings(settings.cdpEndpoint(), settings.persistentProfile(), settings.cdpAllowHosts());
         return current();
     }
 
@@ -55,6 +56,24 @@ public class BrowserSettingsController {
             result.error());
     }
 
+    /** 只读扫描本机常见调试端口与 DevToolsActivePort，列出当前可接管的本机 Chrome/Edge 实例。 */
+    @PostMapping("/discover-cdp")
+    public DiscoverCdpResponse discoverCdp() {
+        List<CdpCandidateResponse> candidates =
+            runtime.discoverCdpEndpoints().stream().map(item -> new CdpCandidateResponse(item.endpoint(),
+                item.browser(), item.protocolVersion(), item.tabCount(), item.source())).toList();
+        return new DiscoverCdpResponse(candidates);
+    }
+
+    /** 一键拉起本机带远程调试端口的 Chrome/Edge 进程（受本地控制面令牌保护）。 */
+    @PostMapping("/launch-cdp")
+    public LaunchCdpResponse launchCdp(@RequestBody(required = false) LaunchCdpRequest request) {
+        int port = request == null || request.port() == null ? BrowserRuntime.DEFAULT_CDP_PORT : request.port();
+        BrowserRuntime.LaunchCdpResult result = runtime.launchLocalDebugChrome(port);
+        return new LaunchCdpResponse(result.ok(), result.endpoint(), result.browser(), result.protocolVersion(),
+            result.alreadyRunning(), result.error());
+    }
+
     private BrowserSettingsResponse current() {
         String endpoint = settings.cdpEndpoint();
         String activeEndpoint = endpoint == null ? "" : endpoint;
@@ -62,16 +81,18 @@ public class BrowserSettingsController {
         Availability availability = runtime.availability();
         boolean available = availability != null && availability.available();
         String reason = availability == null ? "" : availability.reason();
-        return new BrowserSettingsResponse(activeEndpoint, activeMode, available, reason, runtime.headless());
+        String allowHosts = settings.cdpAllowHosts();
+        return new BrowserSettingsResponse(activeEndpoint, activeMode, available, reason, runtime.headless(),
+            settings.persistentProfile(), allowHosts == null ? "" : allowHosts, runtime.isDesktopAvailable());
     }
 
     /** 浏览器运行时设置与状态快照。 */
     public record BrowserSettingsResponse(String cdpEndpoint, String activeMode, boolean available, String reason,
-        boolean headless) {
+        boolean headless, boolean persistentProfile, String cdpAllowHosts, boolean desktopAvailable) {
     }
 
-    /** 更新外部 CDP 端点请求体；字段留空或缺失视为切回内置浏览器。 */
-    public record UpdateBrowserSettingsRequest(String cdpEndpoint) {
+    /** 更新浏览器运行时设置请求体；为 null 的字段保持原值不变。 */
+    public record UpdateBrowserSettingsRequest(String cdpEndpoint, Boolean persistentProfile, String cdpAllowHosts) {
     }
 
     /** 本机 CDP 端口连通性探测请求体。 */
@@ -80,5 +101,23 @@ public class BrowserSettingsController {
 
     /** 本机 CDP 端口连通性探测响应体。 */
     public record ProbeCdpResponse(boolean ok, String endpoint, String browser, String protocolVersion, String error) {
+    }
+
+    /** 本机 CDP 调试端口自动扫描响应体。 */
+    public record DiscoverCdpResponse(List<CdpCandidateResponse> candidates) {
+    }
+
+    /** 单个被发现的本机 CDP 调试端口候选。 */
+    public record CdpCandidateResponse(String endpoint, String browser, String protocolVersion, int tabCount,
+        String source) {
+    }
+
+    /** 一键拉起本机调试 Chrome/Edge 请求体；port 省略时默认 9222。 */
+    public record LaunchCdpRequest(Integer port) {
+    }
+
+    /** 一键拉起本机调试 Chrome/Edge 响应体。 */
+    public record LaunchCdpResponse(boolean ok, String endpoint, String browser, String protocolVersion,
+        boolean alreadyRunning, String error) {
     }
 }

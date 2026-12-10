@@ -94,4 +94,80 @@ class BrowserSettingsTest {
         assertEquals("", settings.cdpEndpoint());
         assertEquals("", new BrowserSettings(store, "http://127.0.0.1:9222").cdpEndpoint());
     }
+
+    @Test
+    void persistentProfileUsesConfigDefaultRestoresSavedValueAndHandlesCorruption() {
+        BrowserSettings defaultFalse = new BrowserSettings(new InMemorySettingsStore(), "", false);
+        assertFalse(defaultFalse.persistentProfile());
+
+        BrowserSettings defaultTrue = new BrowserSettings(new InMemorySettingsStore(), "", true);
+        assertTrue(defaultTrue.persistentProfile());
+
+        InMemorySettingsStore store = new InMemorySettingsStore();
+        assertTrue(new BrowserSettings(store, "", false).updatePersistentProfile(true));
+        assertEquals("true", store.find(BrowserSettings.KEY_PERSISTENT_PROFILE).orElseThrow());
+        assertTrue(new BrowserSettings(store, "", false).persistentProfile());
+
+        // 库中保存的 false 覆盖配置默认值 true
+        store.save(BrowserSettings.KEY_PERSISTENT_PROFILE, "false");
+        assertFalse(new BrowserSettings(store, "", true).persistentProfile());
+
+        // 损坏值回退到配置默认值
+        store.save(BrowserSettings.KEY_PERSISTENT_PROFILE, "not-a-bool");
+        assertTrue(new BrowserSettings(store, "", true).persistentProfile());
+        assertFalse(new BrowserSettings(store, "", false).persistentProfile());
+    }
+
+    @Test
+    void normalizesDeduplicatesFiltersAndCapsAllowHosts() {
+        assertEquals("", BrowserSettings.normalizeAllowHosts(null));
+        assertEquals("", BrowserSettings.normalizeAllowHosts("  ,  "));
+        assertEquals("github.com,*.example.com,*,localhost,127.0.0.1",
+            BrowserSettings.normalizeAllowHosts(" GitHub.COM., *.Example.com.. , *, LOCALHOST, 127.0.0.1，github.com "));
+
+        // 过滤含协议、路径、端口、非法通配或危险字符的条目
+        assertEquals("ok-1.example.org,*.sub.test", BrowserSettings.normalizeAllowHosts(
+            "https://evil.com foo/bar a.com:8080 *. ** *.*.com -bad.com bad-.com a..b.com <script> ok-1.example.org *.sub.test"));
+
+        // 最多保留 64 项
+        StringBuilder many = new StringBuilder();
+        for (int i = 0; i < 80; i++) {
+            many.append("host").append(i).append(".example.com ");
+        }
+        String capped = BrowserSettings.normalizeAllowHosts(many.toString());
+        String[] parts = capped.split(",");
+        assertEquals(64, parts.length);
+        assertEquals("host0.example.com", parts[0]);
+        assertEquals("host63.example.com", parts[63]);
+    }
+
+    @Test
+    void batchUpdateAppliesNonNullFieldsAtomicallyAndPreservesStateOnError() {
+        InMemorySettingsStore store = new InMemorySettingsStore();
+        BrowserSettings settings = new BrowserSettings(store, "", false);
+
+        settings.update("http://127.0.0.1:9222/json/version", true, "GitHub.com, *.Example.com.");
+        assertEquals("http://127.0.0.1:9222", settings.cdpEndpoint());
+        assertTrue(settings.persistentProfile());
+        assertEquals("github.com,*.example.com", settings.cdpAllowHosts());
+
+        // 仅更新单个字段，null 字段保留原值
+        settings.update(null, false, null);
+        assertEquals("http://127.0.0.1:9222", settings.cdpEndpoint());
+        assertFalse(settings.persistentProfile());
+        assertEquals("github.com,*.example.com", settings.cdpAllowHosts());
+
+        // 重启后全部恢复
+        BrowserSettings restored = new BrowserSettings(store, "", true);
+        assertEquals("http://127.0.0.1:9222", restored.cdpEndpoint());
+        assertFalse(restored.persistentProfile());
+        assertEquals("github.com,*.example.com", restored.cdpAllowHosts());
+
+        // 端点校验失败时不得产生部分写入
+        assertThrows(IllegalArgumentException.class,
+            () -> settings.update("http://10.0.0.5:9222", true, "changed.com"));
+        assertEquals("http://127.0.0.1:9222", settings.cdpEndpoint());
+        assertFalse(settings.persistentProfile());
+        assertEquals("github.com,*.example.com", settings.cdpAllowHosts());
+    }
 }

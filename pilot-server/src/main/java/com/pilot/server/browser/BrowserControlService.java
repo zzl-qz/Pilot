@@ -780,11 +780,14 @@ public class BrowserControlService implements BrowserEventListener {
         }
     }
 
+    private static final List<String> USER_ACTION_METADATA_KEYS = List.of("url", "title", "loading", "canGoBack",
+        "canGoForward", "tabs", "activeTabId", "tabId", "consoleErrors", "failedRequests", "blockedOrigins");
+
     private static void putNavMetadata(Map<String, Object> target, Map<String, Object> meta) {
         if (meta == null || meta.isEmpty()) {
             return;
         }
-        for (String key : List.of("url", "title", "loading", "canGoBack", "canGoForward")) {
+        for (String key : USER_ACTION_METADATA_KEYS) {
             if (meta.containsKey(key)) {
                 target.put(key, meta.get(key));
             }

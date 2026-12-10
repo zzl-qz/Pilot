@@ -2248,6 +2248,39 @@
         }
       }
     },
+    "/api/sessions/{id}/browser/emulate": {
+      "post": {
+        "operationId": "BrowserControlController.emulate",
+        "tags": [
+          "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/browser/evidence": {
       "get": {
         "operationId": "BrowserControlController.evidence",
@@ -2928,6 +2961,128 @@
             }
           }
         ]
+      }
+    },
+    "/api/sessions/{id}/browser/tabs": {
+      "get": {
+        "operationId": "BrowserControlController.tabs",
+        "tags": [
+          "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/browser/tabs/close": {
+      "post": {
+        "operationId": "BrowserControlController.closeTab",
+        "tags": [
+          "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/tabs/new": {
+      "post": {
+        "operationId": "BrowserControlController.newTab",
+        "tags": [
+          "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/sessions/{id}/browser/tabs/switch": {
+      "post": {
+        "operationId": "BrowserControlController.switchTab",
+        "tags": [
+          "BrowserControl"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
     "/api/sessions/{id}/capabilities": {
@@ -6551,6 +6706,52 @@
       },
       "put": {
         "operationId": "BrowserSettingsController.update",
+        "tags": [
+          "BrowserSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/browser/discover-cdp": {
+      "post": {
+        "operationId": "BrowserSettingsController.discoverCdp",
+        "tags": [
+          "BrowserSettings"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/browser/launch-cdp": {
+      "post": {
+        "operationId": "BrowserSettingsController.launchCdp",
         "tags": [
           "BrowserSettings"
         ],

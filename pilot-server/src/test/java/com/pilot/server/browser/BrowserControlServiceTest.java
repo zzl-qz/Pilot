@@ -481,4 +481,26 @@ class BrowserControlServiceTest {
         verify(runtime, timeout(2000)).mirrorControl(childLane, true, 960, 55);
         verify(emitter, timeout(2000).atLeastOnce()).send(any(SseEmitter.SseEventBuilder.class));
     }
+
+    @Test
+    void userActionPassesThroughTabsAndDiagnosticsMetadata() {
+        List<Map<String, Object>> tabList =
+            List.of(Map.of("id", "tab-1", "title", "Docs", "url", "http://127.0.0.1:5173/docs", "active", true));
+        Map<String,
+            Object> metadata = Map.of("url", "http://127.0.0.1:5173/docs", "title", "Docs", "tabs", tabList,
+                "activeTabId", "tab-1", "tabId", "tab-1", "consoleErrors", 2, "failedRequests", 1, "blockedOrigins",
+                List.of("https://blocked.example"));
+        when(runtime.execute(eq("s1"), any(), any(Duration.class)))
+            .thenReturn(new BrowserBackend.Reply("共 1 个标签页", null, metadata));
+
+        Map<String, Object> result = service.userAction("s1", "", "tabs", Map.of());
+
+        Assertions.assertEquals(true, result.get("ok"));
+        Assertions.assertEquals(tabList, result.get("tabs"));
+        Assertions.assertEquals("tab-1", result.get("activeTabId"));
+        Assertions.assertEquals("tab-1", result.get("tabId"));
+        Assertions.assertEquals(2, result.get("consoleErrors"));
+        Assertions.assertEquals(1, result.get("failedRequests"));
+        Assertions.assertEquals(List.of("https://blocked.example"), result.get("blockedOrigins"));
+    }
 }

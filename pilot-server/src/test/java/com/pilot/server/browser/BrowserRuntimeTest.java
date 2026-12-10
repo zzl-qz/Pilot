@@ -9,12 +9,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import java.io.IOException;
 import java.net.InetSocketAddress;
+import java.net.ServerSocket;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,7 +25,9 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Assumptions;
@@ -511,6 +516,346 @@ class BrowserRuntimeTest {
         BrowserRuntime.CdpProbeResult refused = runtime.probeCdpEndpoint(endpoint);
         assertFalse(refused.ok());
         assertTrue(refused.error().contains("--remote-debugging-port=9222"), refused.error());
+    }
+
+    @Test
+    void sidecarEnvironmentInjectsPersistentProfileOnlyInBuiltinModeAndMergesAllowHosts() {
+        InMemorySettingsStore store = new InMemorySettingsStore();
+        BrowserSettings settings = new BrowserSettings(store, "", false);
+        settings.update("", true, "b.com, *.c.com, a.com");
+
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(""), new ObjectMapper(), RuntimeMirrors.defaults(),
+            true, false, false, true, true, "", -1, "a.com, *.b.com", "", "");
+        runtime.setBrowserSettings(settings);
+
+        Map<String, String> builtinEnv = runtime.sidecarEnvironment(data, true);
+        assertEquals("true", builtinEnv.get("PILOT_BROWSER_PERSISTENT_PROFILE"));
+        assertEquals(data.resolve("profile").toAbsolutePath().normalize().toString(),
+            builtinEnv.get("PILOT_BROWSER_PROFILE_DIR"));
+        assertEquals("a.com,*.b.com,b.com,*.c.com", builtinEnv.get("PILOT_BROWSER_ALLOW_HOSTS"));
+
+        // 切到外部 CDP 模式时不应注入内置持久化档案环境变量
+        Map<String, String> cdpEnv =
+            runtime.sidecarEnvironment(data, false, null, null, "http://127.0.0.1:9222", true, "b.com,*.c.com");
+        assertFalse(cdpEnv.containsKey("PILOT_BROWSER_PERSISTENT_PROFILE"));
+        assertFalse(cdpEnv.containsKey("PILOT_BROWSER_PROFILE_DIR"));
+        assertEquals("http://127.0.0.1:9222", cdpEnv.get("PILOT_BROWSER_CDP"));
+        assertEquals("a.com,*.b.com,b.com,*.c.com", cdpEnv.get("PILOT_BROWSER_ALLOW_HOSTS"));
+    }
+
+    @Test
+    void updateSettingsHotSwitchesOnPersistentProfileOrAllowHostsChangeAndSkipsNoOp() throws Exception {
+        Path home = Files.createDirectories(data.resolve("hot-settings-home"));
+        Files.createDirectories(home.resolve("node_modules").resolve("playwright-core"));
+        Path fakeNode = Files.createFile(data.resolve("fake-node-settings"));
+
+        List<Map<String, String>> capturedEnvs = new CopyOnWriteArrayList<>();
+        CountDownLatch firstReady = new CountDownLatch(1);
+        CountDownLatch secondReady = new CountDownLatch(1);
+        CountDownLatch thirdReady = new CountDownLatch(1);
+        AtomicInteger seq = new AtomicInteger();
+
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(home.toString()), new ObjectMapper(),
+            RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "base.example.com", "", "") {
+            @Override
+            Path resolveNodeExecutable() {
+                return fakeNode;
+            }
+
+            @Override
+            PlaywrightBackend createBackend(Path node, Path script, Path dir, long idleMillis,
+                Map<String, String> environment) {
+                capturedEnvs.add(Map.copyOf(environment));
+                PlaywrightBackend backend = mock(PlaywrightBackend.class);
+                int index = seq.incrementAndGet();
+                when(backend.availability()).thenReturn(Availability.ready());
+                when(backend.probe()).thenAnswer(invocation -> {
+                    if (index == 1) {
+                        firstReady.countDown();
+                    } else if (index == 2) {
+                        secondReady.countDown();
+                    } else if (index == 3) {
+                        thirdReady.countDown();
+                    }
+                    return Availability.ready();
+                });
+                return backend;
+            }
+        };
+
+        try {
+            runtime.start();
+            assertTrue(firstReady.await(5, TimeUnit.SECONDS));
+            waitUntilReady(runtime);
+            assertEquals(1, capturedEnvs.size());
+            assertFalse(capturedEnvs.get(0).containsKey("PILOT_BROWSER_PERSISTENT_PROFILE"));
+
+            // 未变化时不触发重复重启
+            runtime.updateSettings("", false, "");
+            assertEquals(1, seq.get());
+
+            // 打开持久化档案触发热切换
+            runtime.updateSettings("", true, "");
+            assertTrue(secondReady.await(5, TimeUnit.SECONDS));
+            waitUntilReady(runtime);
+            assertEquals("true", capturedEnvs.get(1).get("PILOT_BROWSER_PERSISTENT_PROFILE"));
+            assertEquals(home.resolve("profile").toAbsolutePath().normalize().toString(),
+                capturedEnvs.get(1).get("PILOT_BROWSER_PROFILE_DIR"));
+
+            // 修改放行主机清单触发热切换并合并去重
+            runtime.updateSettings("", true, "github.com, base.example.com");
+            assertTrue(thirdReady.await(5, TimeUnit.SECONDS));
+            waitUntilReady(runtime);
+            assertEquals("base.example.com,github.com", capturedEnvs.get(2).get("PILOT_BROWSER_ALLOW_HOSTS"));
+        } finally {
+            runtime.stop();
+        }
+    }
+
+    @Test
+    void devToolsActivePortParsingAndCrossPlatformDiscoveryWorkAsExpected() throws Exception {
+        Path fakeHome = data.resolve("fake-user-home");
+        List<Path> macPaths = BrowserRuntime.devToolsActivePortFiles("Mac OS X", fakeHome, Map.of(), data);
+        assertTrue(macPaths.stream().anyMatch(p -> p.toString().contains("Application Support")
+            && p.toString().contains("Chrome") && p.getFileName().toString().equals("DevToolsActivePort")));
+        assertTrue(macPaths.stream().anyMatch(p -> p.toString().contains("chrome-debug-profile")));
+
+        List<Path> winPaths = BrowserRuntime.devToolsActivePortFiles("Windows 11", fakeHome,
+            Map.of("LOCALAPPDATA", "C:\\Users\\demo\\AppData\\Local"), data);
+        assertTrue(
+            winPaths.stream().anyMatch(p -> p.toString().contains("Chrome") && p.toString().contains("User Data")));
+        assertTrue(
+            winPaths.stream().anyMatch(p -> p.toString().contains("Edge") && p.toString().contains("User Data")));
+
+        List<Path> linuxPaths =
+            BrowserRuntime.devToolsActivePortFiles("Linux", fakeHome, Map.of("XDG_CONFIG_HOME", "/tmp/xdg"), data);
+        assertTrue(linuxPaths.stream().anyMatch(p -> p.toString().contains("google-chrome")));
+        assertTrue(linuxPaths.stream().anyMatch(p -> p.toString().contains("chromium")));
+
+        // DevToolsActivePort 解析：合法端口、越界端口、非法文本、缺失文件
+        Path validPortFile =
+            Files.writeString(data.resolve("DevToolsActivePort-valid"), "9222\n/devtools/browser/abc\n");
+        Path lowPortFile = Files.writeString(data.resolve("DevToolsActivePort-low"), "80\n/devtools/browser/abc\n");
+        Path badPortFile = Files.writeString(data.resolve("DevToolsActivePort-bad"), "not-a-port\n");
+        assertEquals(9222, BrowserRuntime.parseDevToolsActivePort(validPortFile));
+        assertEquals(-1, BrowserRuntime.parseDevToolsActivePort(lowPortFile));
+        assertEquals(-1, BrowserRuntime.parseDevToolsActivePort(badPortFile));
+        assertEquals(-1, BrowserRuntime.parseDevToolsActivePort(data.resolve("nonexistent")));
+
+        // 模拟本机 CDP 服务：返回 /json/version 与 /json/list（仅统计 type == "page"）
+        HttpServer server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/json/version", exchange -> {
+            byte[] body = """
+                {"Browser":"Chrome/134.0.0.0","Protocol-Version":"1.3"}
+                """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.createContext("/json/list", exchange -> {
+            byte[] body = """
+                [
+                  {"type":"page","title":"App"},
+                  {"type":"service_worker","title":"SW"},
+                  {"type":"page","title":"Docs"},
+                  {"type":"background_page","title":"Ext"}
+                ]
+                """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        server.start();
+        String liveEndpoint = "http://127.0.0.1:" + server.getAddress().getPort();
+        int closedPort = freeLoopbackPort();
+        try {
+            BrowserRuntime runtime = new BrowserRuntime(browserHome(""), new ObjectMapper(), RuntimeMirrors.defaults(),
+                false, false, false, true, true, "", -1, "", "", "");
+            Map<String, String> candidates = new LinkedHashMap<>();
+            candidates.put(liveEndpoint, "devtools-active-port");
+            candidates.put("http://127.0.0.1:" + closedPort, "port-scan");
+
+            List<BrowserRuntime.CdpDiscoveryCandidate> found = runtime.discoverCdpEndpoints(candidates);
+            assertEquals(1, found.size());
+            BrowserRuntime.CdpDiscoveryCandidate hit = found.getFirst();
+            assertEquals(liveEndpoint, hit.endpoint());
+            assertEquals("Chrome/134.0.0.0", hit.browser());
+            assertEquals("1.3", hit.protocolVersion());
+            assertEquals(2, hit.tabCount());
+            assertEquals("devtools-active-port", hit.source());
+        } finally {
+            server.stop(0);
+        }
+    }
+
+    @Test
+    void localBrowserExecutableCandidatesCoverMacWindowsAndLinux() {
+        List<Path> mac = BrowserRuntime.localBrowserExecutableCandidates("Mac OS X", Map.of());
+        assertEquals(Path.of("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"), mac.getFirst());
+        assertTrue(mac.contains(Path.of("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge")));
+        assertTrue(mac.contains(Path.of("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser")));
+        assertTrue(mac.contains(Path.of("/Applications/Chromium.app/Contents/MacOS/Chromium")));
+
+        List<Path> win =
+            BrowserRuntime.localBrowserExecutableCandidates("Windows 11", Map.of("PROGRAMFILES", "C:\\Program Files",
+                "ProgramFiles(x86)", "C:\\Program Files (x86)", "LocalAppData", "C:\\Users\\u\\AppData\\Local"));
+        assertTrue(win.getFirst().toString().endsWith("chrome.exe"));
+        assertTrue(win.stream().anyMatch(p -> p.toString().endsWith("msedge.exe")));
+        assertTrue(win.stream().anyMatch(p -> p.toString().endsWith("brave.exe")));
+
+        List<Path> linux =
+            BrowserRuntime.localBrowserExecutableCandidates("Linux", Map.of("PATH", "/custom/bin:/usr/bin"));
+        assertEquals(Path.of("/custom/bin/google-chrome"), linux.getFirst());
+        assertTrue(linux.contains(Path.of("/usr/bin/google-chrome-stable")));
+        assertTrue(linux.contains(Path.of("/usr/local/bin/chromium")));
+        assertTrue(linux.contains(Path.of("/snap/bin/chromium-browser")));
+        assertTrue(linux.contains(Path.of("/usr/bin/microsoft-edge")));
+    }
+
+    @Test
+    void launchLocalDebugChromeHandlesValidationNoDesktopAlreadyRunningLaunchAndTimeout() throws Exception {
+        Path home = Files.createDirectories(data.resolve("launch-cdp-home"));
+        Path fakeChrome = Files.createFile(data.resolve("fake-chrome"));
+        AtomicBoolean desktop = new AtomicBoolean(false);
+        AtomicReference<Path> executableRef = new AtomicReference<>(fakeChrome);
+        List<List<String>> launchedCommands = new CopyOnWriteArrayList<>();
+        AtomicReference<Runnable> onLaunch = new AtomicReference<>();
+
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(home.toString()), new ObjectMapper(),
+            RuntimeMirrors.defaults(), false, false, false, true, true, "", -1, "", "", "") {
+            @Override
+            boolean isDesktopAvailable() {
+                return desktop.get();
+            }
+
+            @Override
+            Path resolveLocalBrowserExecutable() {
+                return executableRef.get();
+            }
+
+            @Override
+            void startDetachedProcess(List<String> command) throws IOException {
+                launchedCommands.add(List.copyOf(command));
+                Runnable hook = onLaunch.get();
+                if (hook != null) {
+                    hook.run();
+                }
+            }
+
+            @Override
+            long cdpLaunchTimeoutMs() {
+                return 300L;
+            }
+
+            @Override
+            long cdpLaunchPollIntervalMs() {
+                return 30L;
+            }
+        };
+
+        // 非法端口
+        BrowserRuntime.LaunchCdpResult lowPort = runtime.launchLocalDebugChrome(80);
+        assertFalse(lowPort.ok());
+        assertTrue(lowPort.error().contains("1024"));
+        BrowserRuntime.LaunchCdpResult highPort = runtime.launchLocalDebugChrome(70000);
+        assertFalse(highPort.ok());
+
+        // 无交互桌面会话
+        BrowserRuntime.LaunchCdpResult noDesktop = runtime.launchLocalDebugChrome(9222);
+        assertFalse(noDesktop.ok());
+        assertEquals("当前运行环境没有交互式桌面会话，无法直接拉起本机 Chrome 窗口。", noDesktop.error());
+        assertTrue(launchedCommands.isEmpty());
+
+        desktop.set(true);
+
+        // 端口已有 Chrome 调试服务：直接复用，不重复拉起
+        HttpServer existing = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        existing.createContext("/json/version", exchange -> {
+            byte[] body = """
+                {"Browser":"Edge/134.0.0.0","Protocol-Version":"1.3"}
+                """.getBytes(StandardCharsets.UTF_8);
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, body.length);
+            exchange.getResponseBody().write(body);
+            exchange.close();
+        });
+        existing.start();
+        int existingPort = existing.getAddress().getPort();
+        try {
+            BrowserRuntime.LaunchCdpResult reused = runtime.launchLocalDebugChrome(existingPort);
+            assertTrue(reused.ok(), reused.error());
+            assertTrue(reused.alreadyRunning());
+            assertEquals("http://127.0.0.1:" + existingPort, reused.endpoint());
+            assertEquals("Edge/134.0.0.0", reused.browser());
+            assertTrue(launchedCommands.isEmpty());
+        } finally {
+            existing.stop(0);
+        }
+
+        // 未找到浏览器可执行文件
+        int missingPort = freeLoopbackPort();
+        executableRef.set(null);
+        BrowserRuntime.LaunchCdpResult missing = runtime.launchLocalDebugChrome(missingPort);
+        assertFalse(missing.ok());
+        assertTrue(missing.error().contains("Chrome"));
+        executableRef.set(fakeChrome);
+
+        // 成功拉起并轮询连通（启动回调里再监听端口）
+        int launchPort = freeLoopbackPort();
+        AtomicReference<HttpServer> startedServer = new AtomicReference<>();
+        onLaunch.set(() -> {
+            try {
+                HttpServer live = HttpServer.create(new InetSocketAddress("127.0.0.1", launchPort), 0);
+                live.createContext("/json/version", exchange -> {
+                    byte[] body = """
+                        {"Browser":"Chrome/135.0.0.0","Protocol-Version":"1.3"}
+                        """.getBytes(StandardCharsets.UTF_8);
+                    exchange.getResponseHeaders().set("Content-Type", "application/json");
+                    exchange.sendResponseHeaders(200, body.length);
+                    exchange.getResponseBody().write(body);
+                    exchange.close();
+                });
+                live.start();
+                startedServer.set(live);
+            } catch (IOException e) {
+                throw new RuntimeException(e);
+            }
+        });
+        try {
+            BrowserRuntime.LaunchCdpResult launched = runtime.launchLocalDebugChrome(launchPort);
+            assertTrue(launched.ok(), launched.error());
+            assertFalse(launched.alreadyRunning());
+            assertEquals("http://127.0.0.1:" + launchPort, launched.endpoint());
+            assertEquals("Chrome/135.0.0.0", launched.browser());
+            assertEquals(1, launchedCommands.size());
+            Path expectedProfile = home.resolve("chrome-debug-profile").toAbsolutePath().normalize();
+            assertTrue(Files.isDirectory(expectedProfile));
+            assertEquals(
+                List.of(fakeChrome.toString(), "--remote-debugging-port=" + launchPort,
+                    "--user-data-dir=" + expectedProfile, "--no-first-run", "--no-default-browser-check"),
+                launchedCommands.getFirst());
+        } finally {
+            HttpServer live = startedServer.get();
+            if (live != null) {
+                live.stop(0);
+            }
+            onLaunch.set(null);
+        }
+
+        // 启动后端口始终不就绪 -> 超时返回友好错误
+        int timeoutPort = freeLoopbackPort();
+        BrowserRuntime.LaunchCdpResult timedOut = runtime.launchLocalDebugChrome(timeoutPort);
+        assertFalse(timedOut.ok());
+        assertFalse(timedOut.alreadyRunning());
+        assertTrue(timedOut.error().contains("http://127.0.0.1:" + timeoutPort), timedOut.error());
+    }
+
+    private static int freeLoopbackPort() throws IOException {
+        try (ServerSocket socket = new ServerSocket(0)) {
+            return socket.getLocalPort();
+        }
     }
 
     private static void waitUntilReady(BrowserRuntime runtime) throws InterruptedException {

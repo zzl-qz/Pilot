@@ -1,9 +1,13 @@
 package com.pilot.server.browser;
 
 import java.net.URI;
+import java.util.LinkedHashSet;
 import java.util.Locale;
+import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
@@ -12,23 +16,35 @@ import com.pilot.server.store.SettingsStore;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * 浏览器运行时持久化设置：管理本机外部 Chrome CDP 接管端点。
+ * 浏览器运行时持久化设置：管理本机外部 Chrome CDP 接管端点、持久化登录档案与外网放行主机清单。
  *
- * <p>优先级：库中保存的用户设置 &gt; 配置文件 {@code pilot.browser.cdp-endpoint}（默认空字符串，
- * 表示使用内置 Chromium）。通过 {@code PUT /api/settings/browser} 修改后立即落盘并热切换，
- * 无需重启服务。
+ * <p>优先级：库中保存的用户设置 &gt; 配置文件默认值。通过 {@code PUT /api/settings/browser} 修改后
+ * 立即落盘并热切换，无需重启服务。
  */
 @Component
 @Slf4j
 public class BrowserSettings {
     static final String KEY_CDP_ENDPOINT = "browser.cdp-endpoint";
+    static final String KEY_PERSISTENT_PROFILE = "browser.persistent-profile";
+    static final String KEY_CDP_ALLOW_HOSTS = "browser.cdp-allow-hosts";
+    private static final int MAX_ALLOW_HOSTS = 64;
 
     private final SettingsStore store;
     private final AtomicReference<String> cdpEndpoint;
+    private final AtomicBoolean persistentProfile;
+    private final AtomicReference<String> cdpAllowHosts;
 
-    public BrowserSettings(SettingsStore store, @Value("${pilot.browser.cdp-endpoint:}") String defaultCdpEndpoint) {
+    @Autowired
+    public BrowserSettings(SettingsStore store, @Value("${pilot.browser.cdp-endpoint:}") String defaultCdpEndpoint,
+        @Value("${pilot.browser.persistent-profile:false}") boolean defaultPersistentProfile) {
         this.store = store;
         this.cdpEndpoint = new AtomicReference<>(restore(defaultCdpEndpoint));
+        this.persistentProfile = new AtomicBoolean(restorePersistentProfile(defaultPersistentProfile));
+        this.cdpAllowHosts = new AtomicReference<>(restoreCdpAllowHosts());
+    }
+
+    public BrowserSettings(SettingsStore store, String defaultCdpEndpoint) {
+        this(store, defaultCdpEndpoint, false);
     }
 
     /** 当前生效的已归一化外部 CDP 端点；空字符串表示使用内置 Chromium。 */
@@ -36,16 +52,96 @@ public class BrowserSettings {
         return cdpEndpoint.get();
     }
 
+    /** 内置浏览器是否启用持久化用户档案（重启后保留登录态）。 */
+    public boolean persistentProfile() {
+        return persistentProfile.get();
+    }
+
+    /** 用户配置的外部 CDP / 浏览器补充放行主机清单（已归一化，逗号分隔）。 */
+    public String cdpAllowHosts() {
+        return cdpAllowHosts.get();
+    }
+
     /** 校验、持久化并更新内存态中的外部 CDP 端点；返回归一化后的端点值。 */
     public String updateCdpEndpoint(String raw) {
         String normalized = normalizeCdpEndpoint(raw);
+        applyCdpEndpoint(normalized);
+        return normalized;
+    }
+
+    /** 持久化并更新内置浏览器的持久化档案开关。 */
+    public boolean updatePersistentProfile(boolean enabled) {
+        store.save(KEY_PERSISTENT_PROFILE, Boolean.toString(enabled));
+        boolean previous = persistentProfile.getAndSet(enabled);
+        if (previous != enabled) {
+            log.info("内置浏览器持久化档案开关已更新: {} -> {}", previous, enabled);
+        }
+        return enabled;
+    }
+
+    /** 归一化、持久化并更新补充放行主机清单；返回归一化后的逗号分隔清单。 */
+    public String updateCdpAllowHosts(String raw) {
+        String normalized = normalizeAllowHosts(raw);
+        applyCdpAllowHosts(normalized);
+        return normalized;
+    }
+
+    /**
+     * 批量更新浏览器设置；仅更新非 {@code null} 字段。
+     *
+     * <p>先校验所有字段再落盘，避免部分写入导致配置不一致。
+     */
+    public void update(String rawEndpoint, Boolean persistentProfile, String rawAllowHosts) {
+        String normalizedEndpoint = rawEndpoint != null ? normalizeCdpEndpoint(rawEndpoint) : null;
+        String normalizedAllowHosts = rawAllowHosts != null ? normalizeAllowHosts(rawAllowHosts) : null;
+        if (normalizedEndpoint != null) {
+            applyCdpEndpoint(normalizedEndpoint);
+        }
+        if (persistentProfile != null) {
+            updatePersistentProfile(persistentProfile);
+        }
+        if (normalizedAllowHosts != null) {
+            applyCdpAllowHosts(normalizedAllowHosts);
+        }
+    }
+
+    /**
+     * 归一化放行主机清单：按逗号/空白切分、小写去尾点、过滤非法条目仅保留主机名或通配
+     * {@code *.domain}/{@code *}、去重后以逗号拼接，最多保留 64 项。
+     */
+    public static String normalizeAllowHosts(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        Set<String> hosts = new LinkedHashSet<>();
+        for (String token : raw.split("[\\s,，]+")) {
+            if (hosts.size() >= MAX_ALLOW_HOSTS) {
+                break;
+            }
+            String candidate = sanitizeAllowHostToken(token);
+            if (candidate != null) {
+                hosts.add(candidate);
+            }
+        }
+        return String.join(",", hosts);
+    }
+
+    private void applyCdpEndpoint(String normalized) {
         store.save(KEY_CDP_ENDPOINT, normalized);
         String previous = cdpEndpoint.getAndSet(normalized);
         if (!previous.equals(normalized)) {
             log.info("外部 Chrome CDP 端点已更新: {} -> {}", previous.isEmpty() ? "<builtin>" : previous,
                 normalized.isEmpty() ? "<builtin>" : normalized);
         }
-        return normalized;
+    }
+
+    private void applyCdpAllowHosts(String normalized) {
+        store.save(KEY_CDP_ALLOW_HOSTS, normalized);
+        String previous = cdpAllowHosts.getAndSet(normalized);
+        if (!previous.equals(normalized)) {
+            log.info("浏览器放行主机清单已更新: {} -> {}", previous.isEmpty() ? "<empty>" : previous,
+                normalized.isEmpty() ? "<empty>" : normalized);
+        }
     }
 
     /**
@@ -142,6 +238,74 @@ public class BrowserSettings {
             return stripped;
         }
         return null;
+    }
+
+    private boolean restorePersistentProfile(boolean fallback) {
+        return store.find(KEY_PERSISTENT_PROFILE).map(saved -> {
+            if (saved == null || saved.isBlank()) {
+                return fallback;
+            }
+            String text = saved.strip().toLowerCase(Locale.ROOT);
+            if ("true".equals(text) || "1".equals(text)) {
+                return true;
+            }
+            if ("false".equals(text) || "0".equals(text)) {
+                return false;
+            }
+            log.warn("库中保存的持久化档案开关无效（{}），回退到配置默认值：{}", saved, fallback);
+            return fallback;
+        }).orElse(fallback);
+    }
+
+    private String restoreCdpAllowHosts() {
+        return store.find(KEY_CDP_ALLOW_HOSTS).map(BrowserSettings::normalizeAllowHosts).orElse("");
+    }
+
+    private static String sanitizeAllowHostToken(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String token = raw.strip().toLowerCase(Locale.ROOT);
+        if ("*".equals(token)) {
+            return "*";
+        }
+        if (token.startsWith("*.")) {
+            String base = stripTrailingDots(token.substring(2));
+            return isValidHostname(base) ? "*." + base : null;
+        }
+        String host = stripTrailingDots(token);
+        return isValidHostname(host) ? host : null;
+    }
+
+    private static String stripTrailingDots(String value) {
+        int end = value.length();
+        while (end > 0 && value.charAt(end - 1) == '.') {
+            end--;
+        }
+        return value.substring(0, end);
+    }
+
+    private static boolean isValidHostname(String host) {
+        if (host == null || host.isEmpty() || host.length() > 253) {
+            return false;
+        }
+        String[] labels = host.split("\\.", -1);
+        for (String label : labels) {
+            if (label.isEmpty() || label.length() > 63) {
+                return false;
+            }
+            if (label.charAt(0) == '-' || label.charAt(label.length() - 1) == '-') {
+                return false;
+            }
+            for (int i = 0; i < label.length(); i++) {
+                char c = label.charAt(i);
+                boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-';
+                if (!ok) {
+                    return false;
+                }
+            }
+        }
+        return true;
     }
 
     private static boolean isLoopbackIpv4(String host) {

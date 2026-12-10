@@ -5,12 +5,14 @@ import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
 
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.http.MediaType;
@@ -47,6 +49,9 @@ public class BrowserControlController {
         return thread;
     });
     private static final long HEARTBEAT_SECONDS = 15L;
+    private static final Set<String> VALID_COLOR_SCHEMES = Set.of("light", "dark", "no-preference");
+    private static final Set<String> VALID_REDUCED_MOTIONS = Set.of("reduce", "no-preference");
+    private static final Pattern VALID_DEVICE_NAME = Pattern.compile("^[A-Za-z0-9 _.()+-]{1,64}$");
 
     private final SessionService sessions;
     private final BrowserControlService browser;
@@ -330,7 +335,7 @@ public class BrowserControlController {
         return browser.userAction(id, browserSessionId(body), "stop", Map.of());
     }
 
-    /** 面板里的「控制台」：读页面 console 记录（可选 level 过滤 / clear 清空）。 */
+    /** 面板里的「控制台 / 网络」：读页面 console 或 network 记录（支持过滤与清空）。 */
     @PostMapping("/{id}/browser/logs")
     public Map<String, Object> logs(@PathVariable String id, @RequestBody(required = false) Map<String, Object> body) {
         requireSession(id);
@@ -340,11 +345,119 @@ public class BrowserControlController {
                 args.put("clear", true);
             }
             if (body.get("level") != null) {
-                args.put("level", String.valueOf(body.get("level")));
+                String level = text(body.get("level"), 32).strip();
+                if (!level.isEmpty()) {
+                    args.put("level", level);
+                }
+            }
+            if (Boolean.TRUE.equals(body.get("failedOnly"))) {
+                args.put("failedOnly", true);
+            }
+            if (Boolean.TRUE.equals(body.get("includeBody"))) {
+                args.put("includeBody", true);
+            }
+            if (body.get("filter") != null) {
+                String filter = text(body.get("filter"), 200).strip();
+                if (!filter.isEmpty()) {
+                    args.put("filter", filter);
+                }
             }
         }
         String op = body != null && Boolean.TRUE.equals(body.get("network")) ? "network" : "console";
         return browser.userAction(id, browserSessionId(body), op, args);
+    }
+
+    /** 查询当前浏览器会话打开的标签页列表。 */
+    @GetMapping("/{id}/browser/tabs")
+    public Map<String, Object> tabs(@PathVariable String id, @RequestParam(required = false) String browserSessionId) {
+        requireSession(id);
+        String target = browserSessionId == null ? "" : browserSessionId.strip();
+        return browser.userAction(id, target, "tabs", Map.of());
+    }
+
+    /** 在当前浏览器会话中新建标签页；传入 url 时自动补齐协议并打开。 */
+    @PostMapping("/{id}/browser/tabs/new")
+    public Map<String, Object> newTab(@PathVariable String id,
+        @RequestBody(required = false) Map<String, Object> body) {
+        requireSession(id);
+        Map<String, Object> args = new LinkedHashMap<>();
+        String rawUrl = body == null || body.get("url") == null ? "" : String.valueOf(body.get("url")).strip();
+        if (!rawUrl.isEmpty()) {
+            args.put("url", withScheme(rawUrl));
+        }
+        return browser.userAction(id, browserSessionId(body), "new_tab", args);
+    }
+
+    /** 切换到指定标签页。 */
+    @PostMapping("/{id}/browser/tabs/switch")
+    public Map<String, Object> switchTab(@PathVariable String id,
+        @RequestBody(required = false) Map<String, Object> body) {
+        requireSession(id);
+        String tabId = tabId(body);
+        if (tabId.isEmpty()) {
+            return Map.of("ok", false, "error", "请先指定要切换的标签页 tabId");
+        }
+        return browser.userAction(id, browserSessionId(body), "switch_tab", Map.of("tabId", tabId));
+    }
+
+    /** 关闭指定标签页。 */
+    @PostMapping("/{id}/browser/tabs/close")
+    public Map<String, Object> closeTab(@PathVariable String id,
+        @RequestBody(required = false) Map<String, Object> body) {
+        requireSession(id);
+        String tabId = tabId(body);
+        if (tabId.isEmpty()) {
+            return Map.of("ok", false, "error", "请先指定要关闭的标签页 tabId");
+        }
+        return browser.userAction(id, browserSessionId(body), "close_tab", Map.of("tabId", tabId));
+    }
+
+    /** 模拟媒体偏好、离线网络或设备预设（校验参数合法性后转发给 sidecar emulate）。 */
+    @PostMapping("/{id}/browser/emulate")
+    public Map<String, Object> emulate(@PathVariable String id,
+        @RequestBody(required = false) Map<String, Object> body) {
+        requireSession(id);
+        if (body == null) {
+            return Map.of("ok", false, "error", "缺少模拟参数");
+        }
+        Map<String, Object> args = new LinkedHashMap<>();
+        if (body.get("colorScheme") != null) {
+            String scheme = String.valueOf(body.get("colorScheme")).strip().toLowerCase(Locale.ROOT);
+            if (!scheme.isEmpty()) {
+                if (!VALID_COLOR_SCHEMES.contains(scheme)) {
+                    return Map.of("ok", false, "error", "colorScheme 仅支持 light、dark 或 no-preference");
+                }
+                args.put("colorScheme", scheme);
+            }
+        }
+        if (body.get("reducedMotion") != null) {
+            String motion = String.valueOf(body.get("reducedMotion")).strip().toLowerCase(Locale.ROOT);
+            if (!motion.isEmpty()) {
+                if (!VALID_REDUCED_MOTIONS.contains(motion)) {
+                    return Map.of("ok", false, "error", "reducedMotion 仅支持 reduce 或 no-preference");
+                }
+                args.put("reducedMotion", motion);
+            }
+        }
+        if (body.get("offline") != null) {
+            if (!(body.get("offline") instanceof Boolean offline)) {
+                return Map.of("ok", false, "error", "offline 必须为布尔值");
+            }
+            args.put("offline", offline);
+        }
+        if (body.get("device") != null) {
+            String device = String.valueOf(body.get("device")).strip();
+            if (!device.isEmpty()) {
+                if (!VALID_DEVICE_NAME.matcher(device).matches()) {
+                    return Map.of("ok", false, "error", "device 参数格式无效");
+                }
+                args.put("device", device);
+            }
+        }
+        if (args.isEmpty()) {
+            return Map.of("ok", false, "error", "请至少指定一项模拟参数（colorScheme、reducedMotion、offline 或 device）");
+        }
+        return browser.userAction(id, browserSessionId(body), "emulate", args);
     }
 
     /** 面板里的键盘动作：key 单键（Enter / Backspace / ArrowDown…）或 text 整段文本。 */
@@ -367,6 +480,13 @@ public class BrowserControlController {
             return Map.of("ok", false, "error", "缺少按键内容");
         }
         return browser.userAction(id, browserSessionId(body), "keys", args);
+    }
+
+    private static String tabId(Map<String, Object> body) {
+        if (body == null || body.get("tabId") == null) {
+            return "";
+        }
+        return text(body.get("tabId"), 128).strip();
     }
 
     private static String browserSessionId(Map<String, Object> body) {

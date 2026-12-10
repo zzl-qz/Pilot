@@ -1,12 +1,15 @@
 package com.pilot.server.browser;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Optional;
 
@@ -65,5 +68,80 @@ class BrowserControlControllerTest {
 
         controller.navigate("s1", Map.of("url", "localhost:5173/demo"));
         verify(browser).userAction("s1", "", "navigate", Map.of("url", "http://localhost:5173/demo"));
+    }
+
+    @Test
+    void handlesTabListCreateSwitchCloseAndValidatesRequiredTabId() {
+        when(browser.userAction(eq("s1"), ArgumentMatchers.anyString(), ArgumentMatchers.anyString(),
+            ArgumentMatchers.anyMap())).thenReturn(Map.of("ok", true));
+
+        controller.tabs("s1", null);
+        verify(browser).userAction("s1", "", "tabs", Map.of());
+
+        controller.tabs("s1", " s1::browser::c1 ");
+        verify(browser).userAction("s1", "s1::browser::c1", "tabs", Map.of());
+
+        controller.newTab("s1", Map.of());
+        verify(browser).userAction("s1", "", "new_tab", Map.of());
+
+        controller.newTab("s1", Map.of("url", "localhost:3000/home", "browserSessionId", "s1::browser::c1"));
+        verify(browser).userAction("s1", "s1::browser::c1", "new_tab", Map.of("url", "http://localhost:3000/home"));
+
+        controller.newTab("s1", Map.of("url", "https://example.org/docs"));
+        verify(browser).userAction("s1", "", "new_tab", Map.of("url", "https://example.org/docs"));
+
+        controller.switchTab("s1", Map.of("tabId", "tab-2", "browserSessionId", "s1::browser::c1"));
+        verify(browser).userAction("s1", "s1::browser::c1", "switch_tab", Map.of("tabId", "tab-2"));
+
+        controller.closeTab("s1", Map.of("tabId", "tab-2"));
+        verify(browser).userAction("s1", "", "close_tab", Map.of("tabId", "tab-2"));
+
+        BrowserControlService unusedBrowser = mock(BrowserControlService.class);
+        BrowserControlController strictController = new BrowserControlController(sessions, unusedBrowser);
+        assertFalse(Boolean.TRUE.equals(strictController.switchTab("s1", Map.of()).get("ok")));
+        assertFalse(Boolean.TRUE.equals(strictController.switchTab("s1", Map.of("tabId", "   ")).get("ok")));
+        assertFalse(Boolean.TRUE.equals(strictController.closeTab("s1", null).get("ok")));
+        verifyNoInteractions(unusedBrowser);
+    }
+
+    @Test
+    void validatesAndForwardsEmulateAndEnhancedLogsParameters() {
+        when(browser.userAction(eq("s1"), ArgumentMatchers.anyString(), ArgumentMatchers.anyString(),
+            ArgumentMatchers.anyMap())).thenReturn(Map.of("ok", true));
+
+        Map<String, Object> emulateBody = new LinkedHashMap<>();
+        emulateBody.put("colorScheme", "DARK");
+        emulateBody.put("reducedMotion", "Reduce");
+        emulateBody.put("offline", true);
+        emulateBody.put("device", "iPhone 14");
+        emulateBody.put("browserSessionId", "s1::browser::c1");
+        controller.emulate("s1", emulateBody);
+        verify(browser).userAction("s1", "s1::browser::c1", "emulate",
+            Map.of("colorScheme", "dark", "reducedMotion", "reduce", "offline", true, "device", "iPhone 14"));
+
+        // 非法模拟参数必须直接返回 ok=false，不转发给 sidecar
+        BrowserControlService unusedBrowser = mock(BrowserControlService.class);
+        BrowserControlController strictController = new BrowserControlController(sessions, unusedBrowser);
+        assertFalse(Boolean.TRUE.equals(strictController.emulate("s1", null).get("ok")));
+        assertFalse(Boolean.TRUE.equals(strictController.emulate("s1", Map.of()).get("ok")));
+        assertFalse(Boolean.TRUE.equals(strictController.emulate("s1", Map.of("colorScheme", "neon")).get("ok")));
+        assertFalse(Boolean.TRUE.equals(strictController.emulate("s1", Map.of("reducedMotion", "fast")).get("ok")));
+        assertFalse(Boolean.TRUE.equals(strictController.emulate("s1", Map.of("offline", "yes")).get("ok")));
+        assertFalse(Boolean.TRUE.equals(strictController.emulate("s1", Map.of("device", "<script>")).get("ok")));
+        verifyNoInteractions(unusedBrowser);
+
+        // 增强日志过滤参数转发
+        Map<String, Object> netBody = new LinkedHashMap<>();
+        netBody.put("network", true);
+        netBody.put("clear", true);
+        netBody.put("failedOnly", true);
+        netBody.put("includeBody", true);
+        netBody.put("filter", " /api/v1 ");
+        controller.logs("s1", netBody);
+        verify(browser).userAction("s1", "", "network",
+            Map.of("clear", true, "failedOnly", true, "includeBody", true, "filter", "/api/v1"));
+
+        controller.logs("s1", Map.of("level", "error", "clear", false));
+        verify(browser).userAction("s1", "", "console", Map.of("level", "error"));
     }
 }

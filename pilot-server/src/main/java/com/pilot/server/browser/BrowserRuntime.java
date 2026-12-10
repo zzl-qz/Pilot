@@ -1,5 +1,6 @@
 package com.pilot.server.browser;
 
+import java.io.BufferedReader;
 import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
@@ -19,8 +20,10 @@ import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.function.BiConsumer;
@@ -82,6 +85,15 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private static final Duration CHROMIUM_INSTALL_TIMEOUT = Duration.ofMinutes(15);
     /** 探测本机外部 Chrome CDP 端点的连接与请求超时。 */
     private static final Duration CDP_PROBE_TIMEOUT = Duration.ofSeconds(2);
+    /** 自动扫描本机常用调试端口时的短超时，避免多个空端口拖慢响应。 */
+    private static final Duration CDP_DISCOVER_TIMEOUT = Duration.ofMillis(400);
+    static final int DEFAULT_CDP_PORT = 9222;
+    private static final int MIN_CDP_PORT = 1024;
+    private static final int MAX_CDP_PORT = 65535;
+    private static final long CDP_LAUNCH_POLL_INTERVAL_MS = 250L;
+    private static final long CDP_LAUNCH_TIMEOUT_MS = 6_000L;
+    private static final List<String> DEFAULT_CDP_SCAN_ENDPOINTS = List.of("http://127.0.0.1:9222",
+        "http://127.0.0.1:9223", "http://127.0.0.1:9224", "http://127.0.0.1:9229", "http://127.0.0.1:9333");
     /** 直连本机回环调试端口：显式绕过外部代理且不跟随重定向，防止代理干扰或 SSRF。 */
     private static final HttpClient CDP_PROBE_CLIENT =
         HttpClient.newBuilder().proxy(ProxySelector.of(null)).followRedirects(HttpClient.Redirect.NEVER)
@@ -108,8 +120,15 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private final String denyHosts;
     /** 外部 CDP 端点（用户自己开着的 Chrome）；留空表示只用内置浏览器。 */
     private volatile String cdpEndpoint;
+    private volatile boolean persistentProfile;
+    private volatile String cdpAllowHosts = "";
     private volatile BrowserSettings browserSettings;
     private volatile boolean endpointUpdated;
+    private volatile boolean persistentProfileUpdated;
+    private volatile boolean cdpAllowHostsUpdated;
+    private volatile String appliedCdpEndpoint = "";
+    private volatile boolean appliedPersistentProfile;
+    private volatile String appliedCdpAllowHosts = "";
     /** 串行化后台准备流程，避免连续热切换并发读写目录或同时拉起多个 sidecar。 */
     private final Object prepareLock = new Object();
     private long prepareGeneration;
@@ -147,6 +166,29 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
     }
 
+    /** 本机扫描发现的可用 Chrome/Edge CDP 调试候选端点。 */
+    public record CdpDiscoveryCandidate(String endpoint, String browser, String protocolVersion, int tabCount,
+        String source) {
+        public CdpDiscoveryCandidate {
+            endpoint = endpoint == null ? "" : endpoint;
+            browser = browser == null ? "" : browser;
+            protocolVersion = protocolVersion == null ? "" : protocolVersion;
+            tabCount = Math.max(0, tabCount);
+            source = source == null ? "" : source;
+        }
+    }
+
+    /** 一键拉起本机调试 Chrome/Edge 的执行结果。 */
+    public record LaunchCdpResult(boolean ok, String endpoint, String browser, String protocolVersion,
+        boolean alreadyRunning, String error) {
+        public LaunchCdpResult {
+            endpoint = endpoint == null ? "" : endpoint;
+            browser = browser == null ? "" : browser;
+            protocolVersion = protocolVersion == null ? "" : protocolVersion;
+            error = error == null ? "" : error;
+        }
+    }
+
     public record LaneInfo(String browserSessionId, String parentSessionId, String agentId, String label,
         Instant createdAt) {
         public LaneInfo {
@@ -161,8 +203,16 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     @Autowired(required = false)
     public void setBrowserSettings(BrowserSettings browserSettings) {
         this.browserSettings = browserSettings;
-        if (browserSettings != null && !endpointUpdated) {
-            this.cdpEndpoint = safeNormalizeCdpEndpoint(browserSettings.cdpEndpoint());
+        if (browserSettings != null) {
+            if (!endpointUpdated) {
+                this.cdpEndpoint = safeNormalizeCdpEndpoint(browserSettings.cdpEndpoint());
+            }
+            if (!persistentProfileUpdated) {
+                this.persistentProfile = browserSettings.persistentProfile();
+            }
+            if (!cdpAllowHostsUpdated) {
+                this.cdpAllowHosts = BrowserSettings.normalizeAllowHosts(browserSettings.cdpAllowHosts());
+            }
         }
     }
 
@@ -452,6 +502,19 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return current == null ? "" : current;
     }
 
+    /** 当前生效的内置浏览器持久化档案开关。 */
+    public boolean activePersistentProfile() {
+        return !persistentProfileUpdated && browserSettings != null ? browserSettings.persistentProfile()
+            : this.persistentProfile;
+    }
+
+    /** 当前生效的补充放行主机清单（已归一化，逗号分隔）。 */
+    public String activeCdpAllowHosts() {
+        String current =
+            !cdpAllowHostsUpdated && browserSettings != null ? browserSettings.cdpAllowHosts() : this.cdpAllowHosts;
+        return current == null ? "" : current;
+    }
+
     /** 是否已配置外部本机 Chrome CDP 接管模式。 */
     public boolean usingExternalCdp() {
         return !activeCdpEndpoint().isEmpty();
@@ -463,24 +526,58 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
      * <p>运行时已启动时会平稳关闭旧 backend、清理失效会话态，并在后台线程重建连接，无需重启服务。
      */
     public synchronized void updateCdpEndpoint(String normalizedEndpoint) {
-        String next = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
-        this.cdpEndpoint = next;
+        updateSettings(normalizedEndpoint, activePersistentProfile(), activeCdpAllowHosts());
+    }
+
+    /**
+     * 热更新浏览器运行时设置（外部 CDP 端点、持久化档案、补充放行主机清单）。
+     *
+     * <p>任意一项与当前生效配置不同且运行时已启动时，平稳关闭旧 backend 并重建连接，无需重启服务。
+     */
+    public synchronized void updateSettings(String normalizedEndpoint, boolean persistentProfile,
+        String normalizedAllowHosts) {
+        String nextEndpoint = BrowserSettings.normalizeCdpEndpoint(normalizedEndpoint);
+        String nextAllowHosts = BrowserSettings.normalizeAllowHosts(normalizedAllowHosts);
+        boolean changed = !appliedCdpEndpoint.equals(nextEndpoint) || appliedPersistentProfile != persistentProfile
+            || !appliedCdpAllowHosts.equals(nextAllowHosts);
+        String previousEndpoint = appliedCdpEndpoint;
+
+        this.cdpEndpoint = nextEndpoint;
         this.endpointUpdated = true;
-        this.lastHeadless = next.isEmpty() && resolveHeadless();
-        if (!running || !enabled) {
+        this.persistentProfile = persistentProfile;
+        this.persistentProfileUpdated = true;
+        this.cdpAllowHosts = nextAllowHosts;
+        this.cdpAllowHostsUpdated = true;
+        this.lastHeadless = nextEndpoint.isEmpty() && resolveHeadless();
+        if (!running || !enabled || !changed) {
             return;
         }
+        this.appliedCdpEndpoint = nextEndpoint;
+        this.appliedPersistentProfile = persistentProfile;
+        this.appliedCdpAllowHosts = nextAllowHosts;
+
         PlaywrightBackend previous = backend;
         backend = null;
         clearRuntimeSessionState();
-        pendingReason = next.isEmpty() ? "正在切回内置浏览器，请稍候…" : "正在连接外部 Chrome（" + next + "），请稍候…";
+        if (!nextEndpoint.isEmpty()) {
+            pendingReason = "正在连接外部 Chrome（" + nextEndpoint + "），请稍候…";
+        } else if (!previousEndpoint.isEmpty()) {
+            pendingReason = "正在切回内置浏览器，请稍候…";
+        } else {
+            pendingReason = "正在重新加载浏览器配置，请稍候…";
+        }
         closeBackendQuietly(previous);
-        long generation = launchPrepareLocked(next, true);
-        log.info("浏览器运行时已触发热切换（generation={}，mode={}）", generation, next.isEmpty() ? "builtin" : "cdp");
+        long generation = launchPrepareLocked(nextEndpoint, persistentProfile, nextAllowHosts, true);
+        log.info("浏览器运行时已触发热切换（generation={}，mode={}，persistentProfile={}）", generation,
+            nextEndpoint.isEmpty() ? "builtin" : "cdp", persistentProfile);
     }
 
     /** 探测本机 Chrome/Edge CDP 调试端口是否可达，返回浏览器版本与协议版本。 */
     public CdpProbeResult probeCdpEndpoint(String rawEndpoint) {
+        return probeCdpEndpoint(rawEndpoint, CDP_PROBE_TIMEOUT);
+    }
+
+    private CdpProbeResult probeCdpEndpoint(String rawEndpoint, Duration timeout) {
         String normalized;
         try {
             normalized = BrowserSettings.normalizeCdpEndpoint(rawEndpoint);
@@ -491,8 +588,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             return new CdpProbeResult(false, "", "", "", "请先填写本机 Chrome CDP 端点地址（例如 http://127.0.0.1:9222）");
         }
         URI target = URI.create(normalized + "/json/version");
-        HttpRequest request = HttpRequest.newBuilder(target).timeout(CDP_PROBE_TIMEOUT)
-            .header("Accept", "application/json").GET().build();
+        HttpRequest request =
+            HttpRequest.newBuilder(target).timeout(timeout).header("Accept", "application/json").GET().build();
         try {
             HttpResponse<String> response =
                 CDP_PROBE_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
@@ -531,6 +628,258 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         }
     }
 
+    /** 自动扫描本机常见调试端口与 Chrome/Edge 的 DevToolsActivePort，返回存活的 CDP 候选列表。 */
+    public List<CdpDiscoveryCandidate> discoverCdpEndpoints() {
+        Map<String, String> candidates = new LinkedHashMap<>();
+        Path userHome = Path.of(System.getProperty("user.home", "."));
+        for (Path activePortFile : devToolsActivePortFiles(HostOs.name(), userHome, System.getenv(),
+            browserHome.directory())) {
+            int port = parseDevToolsActivePort(activePortFile);
+            if (port >= MIN_CDP_PORT && port <= MAX_CDP_PORT) {
+                candidates.putIfAbsent("http://127.0.0.1:" + port, "devtools-active-port");
+            }
+        }
+        for (String endpoint : DEFAULT_CDP_SCAN_ENDPOINTS) {
+            candidates.putIfAbsent(endpoint, "port-scan");
+        }
+        return discoverCdpEndpoints(candidates);
+    }
+
+    List<CdpDiscoveryCandidate> discoverCdpEndpoints(Map<String, String> candidates) {
+        if (candidates == null || candidates.isEmpty()) {
+            return List.of();
+        }
+        List<CdpDiscoveryCandidate> found = new ArrayList<>();
+        for (Map.Entry<String, String> entry : candidates.entrySet()) {
+            CdpProbeResult probe = probeCdpEndpoint(entry.getKey(), CDP_DISCOVER_TIMEOUT);
+            if (probe.ok()) {
+                int tabCount = countCdpPageTabs(probe.endpoint());
+                found.add(new CdpDiscoveryCandidate(probe.endpoint(), probe.browser(), probe.protocolVersion(),
+                    tabCount, entry.getValue()));
+            }
+        }
+        return List.copyOf(found);
+    }
+
+    private int countCdpPageTabs(String endpoint) {
+        URI target = URI.create(endpoint + "/json/list");
+        HttpRequest request = HttpRequest.newBuilder(target).timeout(CDP_DISCOVER_TIMEOUT)
+            .header("Accept", "application/json").GET().build();
+        try {
+            HttpResponse<String> response =
+                CDP_PROBE_CLIENT.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (response.statusCode() != 200) {
+                return 0;
+            }
+            JsonNode list = mapper.readTree(response.body());
+            if (list == null || !list.isArray()) {
+                return 0;
+            }
+            int count = 0;
+            for (JsonNode item : list) {
+                if ("page".equals(item.path("type").asString(""))) {
+                    count++;
+                }
+            }
+            return count;
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return 0;
+        } catch (IOException | RuntimeException e) {
+            log.debug("统计 {} 标签页数量失败：{}", endpoint, e.getMessage());
+            return 0;
+        }
+    }
+
+    /** 按操作系统枚举 Chrome/Edge/Brave/Chromium 的 DevToolsActivePort 标准位置。 */
+    static List<Path> devToolsActivePortFiles(String osName, Path userHome, Map<String, String> environment,
+        Path browserHomeDir) {
+        Set<Path> files = new LinkedHashSet<>();
+        if (browserHomeDir != null) {
+            files.add(browserHomeDir.resolve("chrome-debug-profile").resolve("DevToolsActivePort"));
+        }
+        Path home = userHome == null ? Path.of(".") : userHome;
+        if (HostOs.isMac(osName)) {
+            Path appSupport = home.resolve("Library").resolve("Application Support");
+            files.add(appSupport.resolve("Google").resolve("Chrome").resolve("DevToolsActivePort"));
+            files.add(appSupport.resolve("Google").resolve("Chrome Canary").resolve("DevToolsActivePort"));
+            files.add(appSupport.resolve("Microsoft Edge").resolve("DevToolsActivePort"));
+            files.add(appSupport.resolve("BraveSoftware").resolve("Brave-Browser").resolve("DevToolsActivePort"));
+            files.add(appSupport.resolve("Chromium").resolve("DevToolsActivePort"));
+        } else if (HostOs.isWindows(osName)) {
+            String localAppData = envIgnoreCase(environment, "LOCALAPPDATA");
+            Path base = nonBlank(localAppData) ? Path.of(localAppData) : home.resolve("AppData").resolve("Local");
+            files.add(base.resolve("Google").resolve("Chrome").resolve("User Data").resolve("DevToolsActivePort"));
+            files.add(base.resolve("Microsoft").resolve("Edge").resolve("User Data").resolve("DevToolsActivePort"));
+            files.add(base.resolve("BraveSoftware").resolve("Brave-Browser").resolve("User Data")
+                .resolve("DevToolsActivePort"));
+            files.add(base.resolve("Chromium").resolve("User Data").resolve("DevToolsActivePort"));
+        } else {
+            String xdgConfig = envIgnoreCase(environment, "XDG_CONFIG_HOME");
+            Path configBase = nonBlank(xdgConfig) ? Path.of(xdgConfig) : home.resolve(".config");
+            files.add(configBase.resolve("google-chrome").resolve("DevToolsActivePort"));
+            files.add(configBase.resolve("microsoft-edge").resolve("DevToolsActivePort"));
+            files.add(configBase.resolve("BraveSoftware").resolve("Brave-Browser").resolve("DevToolsActivePort"));
+            files.add(configBase.resolve("chromium").resolve("DevToolsActivePort"));
+            files.add(home.resolve("snap").resolve("chromium").resolve("common").resolve("chromium")
+                .resolve("DevToolsActivePort"));
+        }
+        return List.copyOf(files);
+    }
+
+    static int parseDevToolsActivePort(Path file) {
+        if (file == null || !Files.isRegularFile(file)) {
+            return -1;
+        }
+        try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+            String firstLine = reader.readLine();
+            if (firstLine == null || firstLine.isBlank()) {
+                return -1;
+            }
+            int port = Integer.parseInt(firstLine.strip());
+            return port >= MIN_CDP_PORT && port <= MAX_CDP_PORT ? port : -1;
+        } catch (IOException | NumberFormatException e) {
+            log.debug("忽略无效的 DevToolsActivePort 文件（{}）：{}", file, e.getMessage());
+            return -1;
+        }
+    }
+
+    /** 跨平台一键拉起本机带远程调试端口的 Chrome/Edge 进程，使用独立可持久化调试档案目录。 */
+    public LaunchCdpResult launchLocalDebugChrome(int requestedPort) {
+        if (requestedPort < MIN_CDP_PORT || requestedPort > MAX_CDP_PORT) {
+            return new LaunchCdpResult(false, "", "", "", false,
+                "调试端口必须在 " + MIN_CDP_PORT + " 到 " + MAX_CDP_PORT + " 之间");
+        }
+        String endpoint = "http://127.0.0.1:" + requestedPort;
+        if (!isDesktopAvailable()) {
+            return new LaunchCdpResult(false, endpoint, "", "", false, "当前运行环境没有交互式桌面会话，无法直接拉起本机 Chrome 窗口。");
+        }
+        CdpProbeResult existing = probeCdpEndpoint(endpoint, CDP_DISCOVER_TIMEOUT);
+        if (existing.ok()) {
+            return new LaunchCdpResult(true, endpoint, existing.browser(), existing.protocolVersion(), true, "");
+        }
+        Path executable = resolveLocalBrowserExecutable();
+        if (executable == null) {
+            return new LaunchCdpResult(false, endpoint, "", "", false,
+                "未在本机找到 Chrome、Edge、Brave 或 Chromium 可执行文件。请先安装浏览器，或使用下方命令手动启动调试端口。");
+        }
+        Path profileDir = browserHome.directory().resolve("chrome-debug-profile").toAbsolutePath().normalize();
+        try {
+            Files.createDirectories(profileDir);
+            List<String> command = List.of(executable.toString(), "--remote-debugging-port=" + requestedPort,
+                "--user-data-dir=" + profileDir, "--no-first-run", "--no-default-browser-check");
+            startDetachedProcess(command);
+            log.info("已启动本机调试浏览器: executable={}, port={}, profileDir={}", executable, requestedPort, profileDir);
+        } catch (IOException e) {
+            String detail =
+                e.getMessage() == null || e.getMessage().isBlank() ? e.getClass().getSimpleName() : e.getMessage();
+            return new LaunchCdpResult(false, endpoint, "", "", false, "启动本机调试浏览器失败：" + detail + "。请检查权限或使用下方命令手动启动。");
+        }
+
+        long pollIntervalMs = Math.max(10L, cdpLaunchPollIntervalMs());
+        long deadline = System.currentTimeMillis() + Math.max(pollIntervalMs, cdpLaunchTimeoutMs());
+        while (true) {
+            CdpProbeResult probe = probeCdpEndpoint(endpoint, CDP_DISCOVER_TIMEOUT);
+            if (probe.ok()) {
+                return new LaunchCdpResult(true, endpoint, probe.browser(), probe.protocolVersion(), false, "");
+            }
+            long remaining = deadline - System.currentTimeMillis();
+            if (remaining <= 0) {
+                break;
+            }
+            try {
+                Thread.sleep(Math.min(pollIntervalMs, remaining));
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return new LaunchCdpResult(false, endpoint, "", "", false, "等待本机 Chrome 调试端口启动被中断");
+            }
+        }
+        return new LaunchCdpResult(false, endpoint, "", "", false,
+            "已启动本机浏览器（" + executable.getFileName() + "），但未能连接到 " + endpoint + "。请确认端口未被占用或尝试使用下方命令手动启动。");
+    }
+
+    /** 枚举当前操作系统下 Chrome / Edge / Brave / Chromium 的标准可执行文件候选路径。 */
+    static List<Path> localBrowserExecutableCandidates(String osName, Map<String, String> environment) {
+        Set<Path> candidates = new LinkedHashSet<>();
+        if (HostOs.isMac(osName)) {
+            candidates.add(Path.of("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+            candidates.add(Path.of("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+            candidates.add(Path.of("/Applications/Brave Browser.app/Contents/MacOS/Brave Browser"));
+            candidates.add(Path.of("/Applications/Chromium.app/Contents/MacOS/Chromium"));
+        } else if (HostOs.isWindows(osName)) {
+            List<String> roots = new ArrayList<>();
+            for (String key : List.of("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA")) {
+                String value = envIgnoreCase(environment, key);
+                if (nonBlank(value)) {
+                    roots.add(value.strip());
+                }
+            }
+            String[][] relativePaths =
+                {{"Google", "Chrome", "Application", "chrome.exe"}, {"Microsoft", "Edge", "Application", "msedge.exe"},
+                    {"BraveSoftware", "Brave-Browser", "Application", "brave.exe"}};
+            for (String[] rel : relativePaths) {
+                for (String root : roots) {
+                    candidates.add(Path.of(root, rel));
+                }
+            }
+        } else {
+            Set<Path> dirs = new LinkedHashSet<>();
+            String pathEnv = envIgnoreCase(environment, "PATH");
+            if (nonBlank(pathEnv)) {
+                for (String part : pathEnv.split(":")) {
+                    if (nonBlank(part)) {
+                        dirs.add(Path.of(part.strip()));
+                    }
+                }
+            }
+            dirs.add(Path.of("/usr/bin"));
+            dirs.add(Path.of("/usr/local/bin"));
+            dirs.add(Path.of("/snap/bin"));
+            List<String> names =
+                List.of("google-chrome", "google-chrome-stable", "chromium", "chromium-browser", "microsoft-edge");
+            for (String name : names) {
+                for (Path dir : dirs) {
+                    candidates.add(dir.resolve(name));
+                }
+            }
+        }
+        return List.copyOf(candidates);
+    }
+
+    boolean isDesktopAvailable() {
+        return desktopAvailable();
+    }
+
+    Path resolveLocalBrowserExecutable() {
+        for (Path candidate : localBrowserExecutableCandidates(HostOs.name(), System.getenv())) {
+            if (Files.isRegularFile(candidate) && (HostOs.isWindows() || Files.isExecutable(candidate))) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    void startDetachedProcess(List<String> command) throws IOException {
+        ProcessBuilder builder = new ProcessBuilder(command);
+        builder.redirectOutput(ProcessBuilder.Redirect.DISCARD);
+        builder.redirectError(ProcessBuilder.Redirect.DISCARD);
+        Process process = builder.start();
+        // 关闭标准输入管道，彻底解耦父子进程 stdio，避免父进程等待或子进程挂起。
+        try {
+            process.getOutputStream().close();
+        } catch (IOException e) {
+            log.debug("关闭本机调试浏览器标准输入失败：{}", e.getMessage());
+        }
+    }
+
+    long cdpLaunchTimeoutMs() {
+        return CDP_LAUNCH_TIMEOUT_MS;
+    }
+
+    long cdpLaunchPollIntervalMs() {
+        return CDP_LAUNCH_POLL_INTERVAL_MS;
+    }
+
     /** sidecar 是否声明了镜像事件能力（握手协商结果；未就绪时为 false）。 */
     public boolean mirrorCapable() {
         PlaywrightBackend current = backend;
@@ -544,9 +893,16 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             return;
         }
         String effectiveCdp = activeCdpEndpoint();
+        boolean effectivePersistent = activePersistentProfile();
+        String effectiveAllowHosts = activeCdpAllowHosts();
         this.cdpEndpoint = effectiveCdp;
+        this.persistentProfile = effectivePersistent;
+        this.cdpAllowHosts = effectiveAllowHosts;
+        this.appliedCdpEndpoint = effectiveCdp;
+        this.appliedPersistentProfile = effectivePersistent;
+        this.appliedCdpAllowHosts = effectiveAllowHosts;
         pendingReason = "浏览器运行时正在准备（首次使用需要安装依赖，请稍后再试）";
-        launchPrepareLocked(effectiveCdp, false);
+        launchPrepareLocked(effectiveCdp, effectivePersistent, effectiveAllowHosts, false);
     }
 
     @Override
@@ -573,20 +929,24 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return running;
     }
 
-    private long launchPrepareLocked(String targetCdp, boolean switched) {
+    private long launchPrepareLocked(String targetCdp, boolean targetPersistentProfile, String targetCdpAllowHosts,
+        boolean switched) {
         long generation = ++prepareGeneration;
         Thread previousWorker = worker;
         if (previousWorker != null && previousWorker != Thread.currentThread() && previousWorker.isAlive()) {
             previousWorker.interrupt();
         }
-        Thread thread = new Thread(() -> prepare(generation, targetCdp, switched), "pilot-browser-provision");
+        Thread thread =
+            new Thread(() -> prepare(generation, targetCdp, targetPersistentProfile, targetCdpAllowHosts, switched),
+                "pilot-browser-provision");
         thread.setDaemon(true);
         worker = thread;
         thread.start();
         return generation;
     }
 
-    private void prepare(long targetGeneration, String targetCdp, boolean switched) {
+    private void prepare(long targetGeneration, String targetCdp, boolean targetPersistentProfile,
+        String targetCdpAllowHosts, boolean switched) {
         if (switched) {
             notifyBrowserSwitched();
         }
@@ -636,8 +996,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
                     return;
                 }
                 boolean headless = targetCdp.isEmpty() && resolveHeadless();
-                Map<String, String> environment =
-                    sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers, targetCdp);
+                Map<String, String> environment = sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers,
+                    targetCdp, targetPersistentProfile, targetCdpAllowHosts);
                 PlaywrightBackend candidate = createBackend(node, script, home, idleMillis(headless), environment);
                 candidate.setEventListener(eventListener);
                 Availability result = candidate.probe();
@@ -845,6 +1205,22 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         return value != null && !value.isBlank();
     }
 
+    private static String envIgnoreCase(Map<String, String> env, String key) {
+        if (env == null || env.isEmpty()) {
+            return null;
+        }
+        String direct = env.get(key);
+        if (direct != null) {
+            return direct;
+        }
+        for (Map.Entry<String, String> entry : env.entrySet()) {
+            if (key.equalsIgnoreCase(entry.getKey())) {
+                return entry.getValue();
+            }
+        }
+        return null;
+    }
+
     /** 空闲回收策略：显式秒数优先；自动模式下无头 10 分钟，有头不回收（用户可能正看着窗口）。 */
     private long idleMillis(boolean headless) {
         if (idleShutdownSeconds >= 0) {
@@ -855,15 +1231,23 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     /** sidecar 进程的注入环境：浏览器选型与有头/无头全部由 Java 配置驱动。 */
     Map<String, String> sidecarEnvironment(Path home, boolean headless) {
-        return sidecarEnvironment(home, headless, null, null, activeCdpEndpoint());
+        return sidecarEnvironment(home, headless, null, null, activeCdpEndpoint(), activePersistentProfile(),
+            activeCdpAllowHosts());
     }
 
     Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers) {
-        return sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers, activeCdpEndpoint());
+        return sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers, activeCdpEndpoint(),
+            activePersistentProfile(), activeCdpAllowHosts());
     }
 
     Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers,
         String targetCdpEndpoint) {
+        return sidecarEnvironment(home, headless, sharedNodeModules, sharedBrowsers, targetCdpEndpoint,
+            activePersistentProfile(), activeCdpAllowHosts());
+    }
+
+    Map<String, String> sidecarEnvironment(Path home, boolean headless, Path sharedNodeModules, Path sharedBrowsers,
+        String targetCdpEndpoint, boolean targetPersistentProfile, String targetCdpAllowHosts) {
         Map<String, String> env = new LinkedHashMap<>();
         Path effectiveBrowsers = sharedBrowsers != null ? sharedBrowsers : browsersPath(home);
         env.put("PLAYWRIGHT_BROWSERS_PATH", effectiveBrowsers.toString());
@@ -874,11 +1258,16 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         if (!preferBundled) {
             env.put("PILOT_BROWSER_PREFER_BUNDLED", "false");
         }
+        String effectiveCdp = targetCdpEndpoint == null ? "" : targetCdpEndpoint;
+        if (targetPersistentProfile && effectiveCdp.isEmpty()) {
+            env.put("PILOT_BROWSER_PERSISTENT_PROFILE", "true");
+            env.put("PILOT_BROWSER_PROFILE_DIR", home.resolve("profile").toAbsolutePath().normalize().toString());
+        }
         // 主机清单与外部端点都交给 sidecar 判：留空即保持原有保守行为，写错由 sidecar 忽略。
         Map<String, String> passthrough = new LinkedHashMap<>();
-        passthrough.put("PILOT_BROWSER_ALLOW_HOSTS", allowHosts);
+        passthrough.put("PILOT_BROWSER_ALLOW_HOSTS", mergeAllowHosts(allowHosts, targetCdpAllowHosts));
         passthrough.put("PILOT_BROWSER_DENY_HOSTS", denyHosts);
-        passthrough.put("PILOT_BROWSER_CDP", targetCdpEndpoint == null ? "" : targetCdpEndpoint);
+        passthrough.put("PILOT_BROWSER_CDP", effectiveCdp);
         passthrough.put("PILOT_BROWSER_SENSITIVE_HOSTS", sensitiveHosts);
         passthrough.put("PILOT_BROWSER_SENSITIVE_ALLOW_HOSTS", sensitiveAllowHosts);
         if (maxDownloadBytes > 0) {
@@ -890,6 +1279,29 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             }
         });
         return env;
+    }
+
+    static String mergeAllowHosts(String configured, String dynamic) {
+        String base = configured == null ? "" : configured.strip();
+        String extra = BrowserSettings.normalizeAllowHosts(dynamic);
+        if (extra.isEmpty()) {
+            return base;
+        }
+        if (base.isEmpty()) {
+            return extra;
+        }
+        Set<String> merged = new LinkedHashSet<>();
+        for (String raw : new String[] {base, extra}) {
+            String normalized = BrowserSettings.normalizeAllowHosts(raw);
+            if (!normalized.isEmpty()) {
+                for (String host : normalized.split(",")) {
+                    if (!host.isEmpty()) {
+                        merged.add(host);
+                    }
+                }
+            }
+        }
+        return String.join(",", merged);
     }
 
     /** 仅当未显式指定 pilot.browser.home 且隔离数据目录缺依赖时，才只读探测主仓库 .pilot/browser。 */

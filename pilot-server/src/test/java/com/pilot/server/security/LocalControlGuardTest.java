@@ -34,7 +34,8 @@ class LocalControlGuardTest {
         RemoteAccessFilter filter = new RemoteAccessFilter(localProps(), audit(), guard);
 
         for (String[] target : new String[][] {{"POST", "/api/approvals/c1"}, {"PUT", "/api/settings/permission-mode"},
-            {"PUT", "/api/settings/browser"}, {"PUT", "/api/permission-rules"}, {"POST", "/api/permission-rules/allow"},
+            {"PUT", "/api/settings/browser"}, {"POST", "/api/settings/browser/launch-cdp"},
+            {"PUT", "/api/permission-rules"}, {"POST", "/api/permission-rules/allow"},
             {"POST", "/api/skills/install"}}) {
             MockHttpServletRequest req = new MockHttpServletRequest(target[0], target[1]);
             req.setRemoteAddr("127.0.0.1");
