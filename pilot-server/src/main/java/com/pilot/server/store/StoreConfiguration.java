@@ -34,7 +34,7 @@ public class StoreConfiguration {
         @Value("${pilot.store.path:}") String configured,
         @Value("${pilot.store.auto-recover:true}") boolean autoRecover) {
         Path path = configured == null || configured.isBlank() ? data.file("pilot.db") : Path.of(configured);
-        return autoRecover ? SqliteStore.openOrRecover(path, storageHealth) : new SqliteStore(path);
+        return autoRecover ? SqliteStore.openPooledOrRecover(path, storageHealth) : SqliteStore.openPooled(path);
     }
 
     @Bean

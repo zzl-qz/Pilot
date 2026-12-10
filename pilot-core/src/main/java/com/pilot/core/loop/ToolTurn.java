@@ -16,6 +16,9 @@ import java.util.function.Consumer;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -28,6 +31,7 @@ import com.pilot.core.tool.ToolResults;
  * {@link AgentLoop}，避免把循环的共享状态搬进来。
  */
 final class ToolTurn {
+    private static final Logger LOGGER = LoggerFactory.getLogger(ToolTurn.class);
     private static final int MAX_PARALLEL_READS = 10;
 
     record Result(List<ToolExecutor.Outcome> outcomes, boolean interrupted, AgentLoop.Result cancelled) {
@@ -114,8 +118,16 @@ final class ToolTurn {
         }
         try {
             return runtime.tools().execute(call, events, startGuard);
-        } catch (RuntimeException e) {
-            return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
+        } catch (RuntimeException executionError) {
+            if (runtime.cancellation().cancelled()) {
+                return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
+            }
+            LOGGER.error("Unexpected tool execution error in {}", call.name(), executionError);
+            String detail = executionError.getMessage() == null ? executionError.getClass().getSimpleName()
+                : executionError.getMessage();
+            return new ToolExecutor.Outcome(call.name(),
+                ToolResults.ERROR + ": 工具执行异常（" + executionError.getClass().getSimpleName() + "）：" + detail, null,
+                null);
         }
     }
 
@@ -204,8 +216,25 @@ final class ToolTurn {
                 Thread.currentThread().interrupt();
                 workers.shutdownNow();
                 return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
-            } catch (ExecutionException | CancellationException e) {
+            } catch (CancellationException cancelError) {
+                LOGGER.debug("Parallel tool call {} cancelled", call.name(), cancelError);
                 return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
+            } catch (ExecutionException executionError) {
+                Throwable cause = executionError.getCause() == null ? executionError : executionError.getCause();
+                if (cause instanceof Error jvmError) {
+                    throw jvmError;
+                }
+                if (cause instanceof InterruptedException) {
+                    Thread.currentThread().interrupt();
+                    return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
+                }
+                if (runtime.cancellation().cancelled()) {
+                    return new ToolExecutor.Outcome(call.name(), ToolResults.skipped("工具执行被中断，没有写回结果。"), null, null);
+                }
+                LOGGER.error("Parallel tool call {} failed unexpectedly", call.name(), cause);
+                String detail = cause.getMessage() == null ? cause.getClass().getSimpleName() : cause.getMessage();
+                return new ToolExecutor.Outcome(call.name(),
+                    ToolResults.ERROR + ": 工具执行异常（" + cause.getClass().getSimpleName() + "）：" + detail, null, null);
             }
         }
     }

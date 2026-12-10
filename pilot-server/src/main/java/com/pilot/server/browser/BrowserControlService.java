@@ -60,6 +60,7 @@ public class BrowserControlService implements BrowserEventListener {
     private final boolean enabled;
     private final ConcurrentMap<String, State> states = new ConcurrentHashMap<>();
     private final ConcurrentMap<SseEmitter, Object> emitterLocks = new ConcurrentHashMap<>();
+    private final ConcurrentMap<SseEmitter, EmitterQueue> emitterQueues = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, ConcurrentMap<String, NavSnapshot>> navCaches = new ConcurrentHashMap<>();
     private final ConcurrentMap<String, String> activeLanes = new ConcurrentHashMap<>();
     private volatile BrowserHandoffBroker handoffs;
@@ -70,6 +71,8 @@ public class BrowserControlService implements BrowserEventListener {
         thread.setDaemon(true);
         return thread;
     });
+    /** 异步向 SSE 订阅者发包，避免单个慢客户端阻塞 Playwright 事件读线程与 state 锁。 */
+    private final ExecutorService broadcastExecutor = Executors.newVirtualThreadPerTaskExecutor();
 
     public BrowserControlService(BrowserRuntime runtime, ObjectMapper mapper,
         @Value("${pilot.browser.mirror.enabled:true}") boolean enabled,
@@ -194,6 +197,7 @@ public class BrowserControlService implements BrowserEventListener {
     /** 订阅者断开（页面关闭/折叠/出错）；最后一个断开时停止该会话的 screencast。幂等。 */
     public void unsubscribe(String sessionId, SseEmitter emitter) {
         emitterLocks.remove(emitter);
+        clearEmitterQueue(emitter);
         State state = states.get(sessionId);
         if (state == null) {
             return;
@@ -485,34 +489,124 @@ public class BrowserControlService implements BrowserEventListener {
     @PreDestroy
     public void shutdown() {
         controls.shutdownNow();
+        broadcastExecutor.shutdownNow();
     }
 
     // ---- 内部 ---------------------------------------------------------------------------
 
+    private static final int MAX_QUEUED_EVENTS = 16;
+
+    private record QueuedEvent(State state, String name, String data) {
+    }
+
+    /** 每个订阅者独立的串行 FIFO 队列：严格保序并按需丢弃过期旧帧实现背压。 */
+    private static final class EmitterQueue {
+        private final java.util.ArrayDeque<QueuedEvent> pending = new java.util.ArrayDeque<>();
+        private boolean isDraining;
+    }
+
     private void broadcast(State state, String name, String data) {
+        List<SseEmitter> targets;
         synchronized (state) {
-            for (SseEmitter emitter : List.copyOf(state.subscribers.keySet())) {
-                if (!name.equals("frame") || Boolean.TRUE.equals(state.subscribers.get(emitter))) {
-                    push(state, emitter, name, data);
+            targets = state.subscribers.entrySet().stream()
+                .filter(entry -> !name.equals("frame") || Boolean.TRUE.equals(entry.getValue())).map(Map.Entry::getKey)
+                .toList();
+        }
+        for (SseEmitter emitter : targets) {
+            enqueueDelivery(emitter, new QueuedEvent(state, name, data));
+        }
+    }
+
+    private void enqueueDelivery(SseEmitter emitter, QueuedEvent event) {
+        if (broadcastExecutor.isShutdown()) {
+            return;
+        }
+        EmitterQueue queue = emitterQueues.computeIfAbsent(emitter, ignored -> new EmitterQueue());
+        boolean shouldSchedule;
+        synchronized (queue) {
+            if ("frame".equals(event.name())) {
+                queue.pending.removeIf(existing -> "frame".equals(existing.name()));
+            }
+            if (queue.pending.size() >= MAX_QUEUED_EVENTS) {
+                queue.pending.pollFirst();
+            }
+            queue.pending.addLast(event);
+            shouldSchedule = !queue.isDraining;
+            if (shouldSchedule) {
+                queue.isDraining = true;
+            }
+        }
+        if (shouldSchedule) {
+            broadcastExecutor.execute(() -> drainEmitterQueue(emitter, queue));
+        }
+    }
+
+    private void drainEmitterQueue(SseEmitter emitter, EmitterQueue queue) {
+        while (true) {
+            QueuedEvent next;
+            synchronized (queue) {
+                next = queue.pending.pollFirst();
+                if (next == null) {
+                    queue.isDraining = false;
+                    return;
                 }
+            }
+            if (!pushAsync(next.state(), emitter, next.name(), next.data())) {
+                synchronized (queue) {
+                    queue.pending.clear();
+                    queue.isDraining = false;
+                }
+                emitterQueues.remove(emitter, queue);
+                return;
             }
         }
     }
 
-    /** 必须持有 state 锁；写失败（对端断开）时移除订阅，最后一个断开时联动停帧。 */
+    /** 初始订阅同步推送快照（持 state 锁调用），实时广播则走 {@link #broadcast} 异步有序投递。 */
     private void push(State state, SseEmitter emitter, String name, String data) {
         synchronized (sendLock(emitter)) {
             try {
                 emitter.send(SseEmitter.event().name(name).data(data));
             } catch (IOException | IllegalStateException error) {
-                // ClientAbortException 等：对端已断，静默收尾并摘掉订阅
+                log.debug("Browser SSE initial {} push failed: {}", name, error.getMessage());
                 drop(state, emitter);
             }
         }
     }
 
+    private boolean pushAsync(State state, SseEmitter emitter, String name, String data) {
+        boolean isDisconnected = false;
+        synchronized (sendLock(emitter)) {
+            try {
+                emitter.send(SseEmitter.event().name(name).data(data));
+            } catch (IOException | IllegalStateException error) {
+                log.debug("Browser SSE client disconnected during {} push: {}", name, error.getMessage());
+                isDisconnected = true;
+            }
+        }
+        // 必须在释放 sendLock 后再获取 state 锁，彻底消除与 subscribe/push 的 state -> sendLock AB-BA 死锁。
+        if (isDisconnected) {
+            synchronized (state) {
+                drop(state, emitter);
+            }
+            return false;
+        }
+        return true;
+    }
+
+    private void clearEmitterQueue(SseEmitter emitter) {
+        EmitterQueue removed = emitterQueues.remove(emitter);
+        if (removed == null) {
+            return;
+        }
+        synchronized (removed) {
+            removed.pending.clear();
+        }
+    }
+
     /** 必须持有 state 锁。 */
     private void drop(State state, SseEmitter emitter) {
+        clearEmitterQueue(emitter);
         boolean wasCapturing = state.capturing();
         if (state.subscribers.remove(emitter) == null) {
             return;

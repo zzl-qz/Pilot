@@ -37,7 +37,8 @@
         <module name="OuterTypeFilename"/>
         <!-- boundary：边界与资源 -->
         <module name="EmptyCatchBlock">
-            <property name="exceptionVariableName" value="expected|ignored"/>
+            <property name="exceptionVariableName" value="^$"/>
+            <property name="commentFormat" value="(?!)"/>
         </module>
         <module name="MissingSwitchDefault"/>
         <module name="FallThrough"/>

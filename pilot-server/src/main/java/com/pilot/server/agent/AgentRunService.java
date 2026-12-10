@@ -449,46 +449,59 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public CompactionResult compactContext(String sessionId, String focus) {
-        return sessionQueue.withLock(sessionId, () -> {
+        record CompactionSnapshot(List<Message> history, int tokensBefore, SessionPrefixSnapshot prefix,
+            CompactionResult shortCircuit) {
+        }
+        // 只在读取快照与最终落盘时持有分段锁，绝不持锁发起远程 LLM 压缩调用，避免冻结同桶其它会话。
+        CompactionSnapshot snapshot = sessionQueue.withLock(sessionId, () -> {
             Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
                 () -> new IllegalStateException("任务运行中不能压缩，请先暂停或等待本轮结束"));
             List<Message> history = conversations.load(sessionId);
             int tokensBefore = ContextCompactor.estimateTokens(history);
             if (history.size() <= 3 || tokensBefore < 1_000) {
-                return new CompactionResult(false, 0, tokensBefore, tokensBefore, "当前上下文还很轻，不需要压缩");
+                return new CompactionSnapshot(history, tokensBefore, null,
+                    new CompactionResult(false, 0, tokensBefore, tokensBefore, "当前上下文还很轻，不需要压缩"));
             }
-
-            ArrayList<Message> working = new ArrayList<Message>(history.size() + 1);
             String currentWorkspace = sessions.find(sessionId).map(Session::workspace).orElse(null);
             SessionPrefixSnapshot prefix = resolveCompactionPrefix(sessionId, currentWorkspace, history);
-            // index 0 放主会话完全一致的 systemPrompt 复用前缀缓存，真实 system 仍由下次运行按需刷新。
-            working.add(Message.system(prefix.systemPrompt()));
-            working.addAll(history);
-            int historyChars = ContextCompactor.totalChars(history);
-            int targetChars =
-                Math.max(1_000, Math.min(properties.contextMaxChars() / 2, Math.max(1_000, historyChars * 2 / 3)));
-            int targetTokens =
-                Math.max(1_000, Math.min(properties.contextMaxChars() / 2, Math.max(1_000, tokensBefore * 2 / 3)));
-            String compactRun = "compact_" + java.util.UUID.randomUUID();
-            RunUsageAccumulator manualUsage = new RunUsageAccumulator();
-            ModelClient measured =
-                new MeteredModelClient(modelClient, sessionId, "compaction", prefix.promptSources(), report -> {
-                    publish(sessionId, compactRun, new ModelRequestCompleted(report));
-                    publish(sessionId, compactRun, manualUsage.request(report));
-                }).withRunContext(sessionId, compactRun);
-            ContextCompactor.Outcome outcome = new ContextCompactor(measured).withTools(prefix::tools)
-                .withTokenLimit(this::manualCompactionAdmissionLimit).withCharLimit(properties::contextMaxChars)
-                .withObservedCacheHit(prefix::cacheWarm).compact(working, targetChars, targetTokens, focus);
-            if (!outcome.compacted()) {
-                return new CompactionResult(false, 0, tokensBefore, tokensBefore, "没有足够的早期内容可安全折叠，模型记忆保持不变");
-            }
-
-            List<Message> compacted = List.copyOf(working.subList(1, working.size()));
+            return new CompactionSnapshot(history, tokensBefore, prefix, null);
+        });
+        if (snapshot.shortCircuit() != null) {
+            return snapshot.shortCircuit();
+        }
+        ArrayList<Message> working = new ArrayList<>(snapshot.history().size() + 1);
+        working.add(Message.system(snapshot.prefix().systemPrompt()));
+        working.addAll(snapshot.history());
+        int historyChars = ContextCompactor.totalChars(snapshot.history());
+        int targetChars =
+            Math.max(1_000, Math.min(properties.contextMaxChars() / 2, Math.max(1_000, historyChars * 2 / 3)));
+        int targetTokens = Math.max(1_000,
+            Math.min(properties.contextMaxChars() / 2, Math.max(1_000, snapshot.tokensBefore() * 2 / 3)));
+        String compactRun = "compact_" + java.util.UUID.randomUUID();
+        RunUsageAccumulator manualUsage = new RunUsageAccumulator();
+        ModelClient measured =
+            new MeteredModelClient(modelClient, sessionId, "compaction", snapshot.prefix().promptSources(), report -> {
+                publish(sessionId, compactRun, new ModelRequestCompleted(report));
+                publish(sessionId, compactRun, manualUsage.request(report));
+            }).withRunContext(sessionId, compactRun);
+        ContextCompactor.Outcome outcome = new ContextCompactor(measured).withTools(snapshot.prefix()::tools)
+            .withTokenLimit(this::manualCompactionAdmissionLimit).withCharLimit(properties::contextMaxChars)
+            .withObservedCacheHit(snapshot.prefix()::cacheWarm).compact(working, targetChars, targetTokens, focus);
+        if (!outcome.compacted()) {
+            return new CompactionResult(false, 0, snapshot.tokensBefore(), snapshot.tokensBefore(),
+                "没有足够的早期内容可安全折叠，模型记忆保持不变");
+        }
+        List<Message> compacted = List.copyOf(working.subList(1, working.size()));
+        return sessionQueue.withLock(sessionId, () -> {
+            Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
+                () -> new IllegalStateException("压缩期间会话已启动新任务，本次压缩结果未覆盖历史"));
+            List<Message> latest = conversations.load(sessionId);
+            Checks.isTrue(latest.equals(snapshot.history()), () -> new IllegalStateException("压缩期间会话历史已变更，请重试压缩"));
             conversations.save(sessionId, compacted);
             int tokensAfter = ContextCompactor.estimateTokens(compacted);
             publish(sessionId, compactRun, new ContextCompacted(outcome.coveredMessages(), outcome.charactersBefore(),
                 outcome.charactersAfter(), outcome.summary()));
-            return new CompactionResult(true, outcome.coveredMessages(), tokensBefore, tokensAfter,
+            return new CompactionResult(true, outcome.coveredMessages(), snapshot.tokensBefore(), tokensAfter,
                 "已压缩 " + outcome.coveredMessages() + " 条较早消息");
         });
     }
@@ -766,7 +779,7 @@ public class AgentRunService implements RunStarter {
             String detail = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
             publish(sessionId, runId,
                 new RunFailed(RunFailureCode.INTERNAL_ERROR, "执行失败：" + detail, !(e instanceof Error)));
-            if (e instanceof Error error && !(e instanceof StackOverflowError) && !(e instanceof OutOfMemoryError)) {
+            if (e instanceof Error error) {
                 throw error;
             }
         } finally {
@@ -1755,5 +1768,13 @@ public class AgentRunService implements RunStarter {
             releaseWaiters(handle, null);
         }
         executor.shutdownNow();
+        try {
+            if (!executor.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)) {
+                log.warn("AgentRunService worker pool did not terminate within 5s");
+            }
+        } catch (InterruptedException interruptError) {
+            Thread.currentThread().interrupt();
+            log.warn("Interrupted while waiting for AgentRunService worker shutdown", interruptError);
+        }
     }
 }

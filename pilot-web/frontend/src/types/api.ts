@@ -2,6 +2,7 @@ import type * as S from './server.js';
 import type * as C from './coordination.js';
 import type { ContextStatus, QueueResponse } from './runtime.js';
 import type { DraftAttachment } from './input.js';
+import type { PlanItem } from './thread.js';
 
 import type { EventEnvelope } from './events.js';
 export type { EventEnvelope } from './events.js';
@@ -618,4 +619,32 @@ export interface SkillDeleteResponse {
   name: string;
   source: string;
   deleted: boolean;
+}
+
+/** 会话聚合快照响应体（对应 GET /api/sessions/{id}/snapshot）。 */
+export interface SessionSnapshotPayload {
+  readonly session: S.SessionControllerSessionResponse;
+  readonly plan?: readonly PlanItem[] | null;
+  readonly queue?: QueueResponse | null;
+  readonly task?: S.TaskControlServiceRequirements | null;
+  readonly context?: ContextStatus | null;
+  readonly activeRunId?: string | null;
+}
+
+/** 对应 HealthController.HealthResponse 的健康状态 DTO。 */
+interface HealthSnapshot {
+  readonly status: string;
+  readonly model: string;
+  readonly tools: string[];
+  readonly permissionMode: string;
+  readonly workspace: string;
+  readonly frontendStale: boolean;
+}
+
+/** 工作台首屏聚合快照响应体（对应 GET /api/workbench/snapshot，对齐后端单源 DTO）。 */
+export interface WorkbenchSnapshotPayload {
+  readonly health: HealthSnapshot;
+  readonly settings: S.SettingsControllerSettingsResponse | null;
+  readonly projects: S.ProjectControllerProjectResponse[];
+  readonly sessions: S.SessionControllerSessionResponse[];
 }

@@ -335,6 +335,12 @@ public final class PermissionRules {
         if (ToolNames.APPLY_PATCH.equals(name)) {
             return patchTargetGroups(args.get("patch"));
         }
+        if (ToolNames.ANCHORED_EDIT.equals(name)) {
+            return anchoredEditTargetGroups(args.get("files"));
+        }
+        if (ToolNames.GIT_COMMIT.equals(name)) {
+            return stringListTargetGroups(args.get("paths"));
+        }
         if (ToolNames.MOVE_FILE.equals(name)) {
             return moveTargetGroups(args);
         }
@@ -364,6 +370,46 @@ public final class PermissionRules {
             }
         }
         return groups;
+    }
+
+    private static List<List<String>> anchoredEditTargetGroups(Object rawFiles) {
+        if (rawFiles instanceof Map<?, ?> singleMap) {
+            return extractFilePatchPath(singleMap);
+        }
+        if (!(rawFiles instanceof List<?> files)) {
+            return List.of();
+        }
+        Set<String> paths = new LinkedHashSet<>();
+        for (Object item : files) {
+            if (item instanceof Map<?, ?> map && map.get("path") instanceof String rawPath && !rawPath.isBlank()) {
+                paths.add(rawPath.strip());
+            }
+        }
+        return paths.stream().map(List::of).toList();
+    }
+
+    private static List<List<String>> extractFilePatchPath(Map<?, ?> map) {
+        if (map.get("path") instanceof String rawPath && !rawPath.isBlank()) {
+            return List.of(List.of(rawPath.strip()));
+        }
+        return List.of();
+    }
+
+    private static List<List<String>> stringListTargetGroups(Object rawPaths) {
+        // ArgsBinder.convertList 会把标量 String 宽容包装成单元素 List，权限匹配必须覆盖同一形态。
+        if (rawPaths instanceof String rawPath) {
+            return rawPath.isBlank() ? List.of() : List.of(List.of(rawPath.strip()));
+        }
+        if (!(rawPaths instanceof List<?> list)) {
+            return List.of();
+        }
+        Set<String> paths = new LinkedHashSet<>();
+        for (Object item : list) {
+            if (item instanceof String rawPath && !rawPath.isBlank()) {
+                paths.add(rawPath.strip());
+            }
+        }
+        return paths.stream().map(List::of).toList();
     }
 
     private static List<List<String>> patchTargetGroups(Object rawPatch) {

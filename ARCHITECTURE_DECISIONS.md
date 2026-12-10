@@ -77,3 +77,45 @@
 其余工具均已迁移：`install_skill` 用 `@Param(strict = true)` 保留严格布尔；`coordinate_session`、`browser_agent` 使用静态 record；`spawn_agent` 通过 `parameterDescriptions()` 注入运行时“可用代理”说明。
 
 **后果**：这些工具的键名只在自己的类内出现，不跨层复制；若要消除它们的字符串键，需要先扩展 `@Param`/`SchemaGen` 支持动态 Schema，或为严格校验提供显式绑定器，而不是简单套 record。
+
+---
+
+## ADR-101 双层实时代码图谱（`CodeIndex` + `CodeGraph`）替代正则全盘扫描
+
+**背景**：`FileOutline` 用正则扫描 9 种语言且每次查询引用遍历最多 4,000 文件，注释和字符串被误判为引用；`LspManager` 未形成常驻语义索引且在 worktree 场景泄漏进程。
+
+**决定**：建立双层代码图谱——快层基于文件哈希增量维护符号定义与导入边索引（支持按符号精准读取与变更影响半径分析），精层由带上限与生命周期回收的 `LspPool` 提供语义定义/引用与增量诊断。
+
+**后果**：大幅降低盲读文件轮次与重构漏改风险；新增语言只需实现单个 ≤200 行的语法提取器。
+
+## ADR-102 行指纹锚定补丁与跨文件原子事务（`AnchoredPatch` + `EditTransaction`）
+
+**背景**：`old_string/new_string` 依赖抄写大量旧文本且对缩进与漂移敏感；多文件修改中途失败会留下脏盘；`RunSnapshotService` 依赖 `ThreadLocal` 导致后台共享工作区写子代理跳过快照。
+
+**决定**：读文件时附带 2 位内容短哈希行锚点（如 `12:a4`），支持基于起止锚点与符号锚点的精准编辑；多文件变更统一通过显式 `EditTransaction`（零 `ThreadLocal`）在内存预演、校验增量诊断后再原子落盘并记录可一键回滚事务。
+
+**后果**：编辑命中率提升、输出 Token 显著降低、彻底消除多文件半成品脏盘与后台线程漏快照。
+
+## ADR-103 结构化事实账本与双通道投影（`RunLedger` + `ModelView` / `ClientView`）
+
+**背景**：`Tool.execute` 返回中文自然语言，导致 30+ 处核心状态机用正则解析 `退出码:`、`状态:`、`可交互元素: 0` 等文案；`Message` 把 8 种内部角色塞进 `role="user"`。
+
+**决定**：工具产出强类型密封 `ToolOutcome`，以不可变 `LedgerEntry` 追加至 `RunLedger`；由 `ModelView` 投影为保持 KV Cache 前缀稳定的精简模型消息，由 `ClientView` 投影为强类型 SSE 帧。
+
+**后果**：彻底消灭自然语言 IPC，文案改写与多语言扩展不再破坏验证门、压缩器与审查器。
+
+## ADR-104 程序员全流程引擎（`DevFlow`）与结构化验证适配器（`VerifyAdapter`）
+
+**背景**：`GoalExecutionPolicy`（1,429 行）与 `VerificationCheck`（1,040 行）用词典猜命令行、把模型文本里的 `"->"` 当性能实证；`IndependentCodeReviewer` 异常时静默返回 `PASS`。
+
+**决定**：引入自适应双轨 `DevFlow`（小改动直通快车道，复杂工程走「理解→设计→拆解→实施→增量验证→独立审查→Git/PR 交付」六阶段）；通过 `VerifyAdapter` 直接解析 Maven/Vitest/Jest/Pytest/Cargo/Go 机器测试报告；`ReviewGate` 实行 Fail-Closed（异常显式报失败态）。
+
+**后果**：测试验证真实可审计、增量反馈更快、审查不再静默放水。
+
+## ADR-105 单源契约、聚合快照、单一 SSE 与客户端薄壳化
+
+**背景**：前端切换会话连发 10–12 次请求撞穿 HTTP/1.1 的 6 连接上限，3 套命令轮询并存，2 个浏览器 SSE 互抢，`store.ts` 与 `main.mjs` 分别膨胀至 1,240 行和 2,059 行，`main.tsx` 导入顺序倒置引发 1,685 处 `html[data-theme]` 权重内战。
+
+**决定**：新增 `/api/workbench/snapshot` 与 `/api/sessions/{id}/snapshot` 聚合端点；统一非阻塞 SSE 通道；前端拆为纯领域切片与 CSS `@layer`；桌面端拆分职责模块并加固三平台（Windows ACL / macOS 窗口生命周期与模板托盘 / Linux 异步剪贴板与隔离 CDP）；非编码杂项隔离至可选插件边界。
+
+**后果**：页面切换请求数从 10+ 降至 1 次，前后端与桌面端回归清晰可单测的薄层结构。

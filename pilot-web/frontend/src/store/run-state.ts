@@ -1,25 +1,14 @@
-import type { Draft } from 'immer';
 import type { StoreContext, StoreSlice } from './context.js';
-import type { StoreState } from '../types/store.js';
-import type { ApiResults } from '../types/api.js';
-import { activeAttentionKind, planInOpenSegment } from '../thread-reducer.js';
+import { activeAttentionKind } from '../thread-reducer.js';
 import { api, ApiError } from '../api.js';
 import { writeDraft, DRAFT_STORAGE } from '../lib/drafts.js';
 import { errorInfo } from '../lib/errors.js';
-import { buildTakeBackDraftText, fetchQueuedDraft, locateQueueTarget, normalizeQueue, queueEntryKey } from '../lib/queue.js';
+import { buildTakeBackDraftText, fetchQueuedDraft, locateQueueTarget, queueEntryKey } from '../lib/queue.js';
 import { formatSkillPrefix } from '../lib/skills.js';
 import { dismissDesktopAlert } from './shared.js';
+import { applyPlanSnapshot, applyQueueSnapshot } from './session-snapshot.js';
 
 type PendingKind = 'approval' | 'question';
-
-function applyQueueSnapshot(draft: Draft<StoreState>, data: ApiResults['queue'] | null | undefined) {
-  const normalized = normalizeQueue(data);
-  draft.queue = normalized.texts;
-  draft.queueEntries = normalized.rows;
-  draft.queueRevision = data?.revision || null;
-  draft.queueHeld = Boolean(data?.held);
-  draft.queueWaitingReason = data?.waitingReason || '';
-}
 
 /** 运行面板的数据同步：计划、队列、任务契约和上下文各自保留现有响应归属检查。 */
 export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'resolveApproval' | 'resolveApprovalWithTrust' | 'resolveApprovalWithRule' | 'answerQuestion' | 'loadPlan' | 'loadQueue' | 'mutateQueue' | 'setQueueHeld' | 'takeBackQueueItem' | 'steerQueueItem' | 'saveQueueItem' | 'removeQueueItem' | 'moveQueueItem' | 'loadTask' | 'saveTask' | 'refreshContext' | 'refreshActiveRun'> {
@@ -223,19 +212,7 @@ export function createRunStateActions({ set, get }: StoreContext): StoreSlice<'r
         if (get().sessionId !== sessionId || get().sessionEpoch !== sessionEpoch) return;
         if (Array.isArray(data?.plan) && data.plan.length) {
           set((draft) => {
-            const existing = planInOpenSegment(draft.thread.rows);
-            if (existing) {
-              existing.items = data.plan;
-            } else if (!draft.thread.rows.some(row => row.type === 'user')) {
-              draft.thread.rows.push({
-                key: `plan:live:${draft.thread.cursor}`,
-                type: 'plan',
-                items: data.plan,
-                start: draft.thread.cursor,
-                end: draft.thread.cursor
-              });
-            }
-            draft.planItems = data.plan;
+            applyPlanSnapshot(draft, data.plan);
           });
         }
       } catch (error) { if (strict) throw error; /* 计划恢复失败不影响对话 */ }

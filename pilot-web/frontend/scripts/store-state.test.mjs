@@ -790,6 +790,8 @@ test('init 解析 /api/health Response 检测过期构建，并在非 2xx 时标
     await useStore.getState().init(null);
     assert.equal(useStore.getState().ui.connection.status, 'error');
     assert.equal(useStore.getState().ui.connection.text, '无法连接后端');
+    assert.ok(useStore.getState().ui.syncError.length > 0);
+    assert.ok(notices.some(text => text.includes('无法读取工作区数据')));
   } finally {
     closeStreams();
     Object.assign(api, original);

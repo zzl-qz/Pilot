@@ -8,6 +8,11 @@ import { createModelSettingsActions } from './store/model-settings.js';
 import { createPanelActions } from './store/panels.js';
 import { createSideChatActions } from './store/side-chats.js';
 import { createInputActions } from './store/input.js';
+import {
+  applyWorkbenchSnapshot,
+  isLegacySnapshotFallbackError,
+  isValidWorkbenchSnapshot
+} from './store/workbench-snapshot.js';
 import { dismissDesktopAlert, requireData, setDesktopWindowAttention } from './store/shared.js';
 import type { Draft } from 'immer';
 import type { StoreState, UiState, AlertPreferences } from './types/store.js';
@@ -455,26 +460,76 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     let restore = null;
     try { restore = takeWorkbenchView(sessionStore); } catch (error) { console.warn('无法读取工作区恢复状态', error); }
     applyTheme(get().ui.themeMode, get().ui.accent);
-    void globalThis.window?.pilotDesktop?.syncTheme?.(get().ui.themeMode)?.catch?.(() => {});
+    void globalThis.window?.pilotDesktop?.syncTheme?.(get().ui.themeMode)?.catch?.((themeError) => {
+      console.debug('[theme-sync]', themeError);
+    });
     get().loadSkills();
     void get().refreshMemoryDraftCount();
-    try {
-      const response = await api.health();
-      if (response && typeof (response as Response).ok === 'boolean' && !(response as Response).ok) {
-        throw new Error(`HTTP ${(response as Response).status}`);
+    let sessions: StoreState['sessions'] = [];
+    let hasHydratedSnapshot = false;
+    let shouldFallbackLegacy = typeof api.workbenchBootstrap !== 'function';
+    if (!shouldFallbackLegacy) {
+      const projectsSeq = storeRuntime.nextLoadSequence('projects');
+      const sessionsSeq = storeRuntime.nextLoadSequence('sessions');
+      const settingsSeq = storeRuntime.nextLoadSequence('settings');
+      try {
+        const snapshot = await api.workbenchBootstrap();
+        if (isValidWorkbenchSnapshot(snapshot)) {
+          set((draft) => {
+            applyWorkbenchSnapshot(draft, snapshot, {
+              canApplyProjects: storeRuntime.isLoadSequenceCurrent('projects', projectsSeq),
+              canApplySessions: storeRuntime.isLoadSequenceCurrent('sessions', sessionsSeq),
+              canApplySettings: storeRuntime.isLoadSequenceCurrent('settings', settingsSeq)
+            });
+          });
+          sessions = get().sessions;
+          hasHydratedSnapshot = true;
+          if (snapshot.health.frontendStale) {
+            get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。');
+          }
+        } else {
+          console.warn('[workbench-snapshot] 快照载荷结构不完整，回退到分接口初始化', snapshot);
+          shouldFallbackLegacy = true;
+        }
+      } catch (snapshotError) {
+        if (isLegacySnapshotFallbackError(snapshotError)) {
+          console.warn('[workbench-snapshot] 旧版服务端未提供聚合接口，回退分接口初始化', snapshotError);
+          shouldFallbackLegacy = true;
+        } else {
+          console.warn('[workbench-snapshot] 首屏快照请求失败', snapshotError);
+          const message = errorInfo(snapshotError).message || '无法连接后端';
+          set((draft) => {
+            draft.ui.syncError = message;
+            draft.ui.connection = { status: 'error', text: '无法连接后端' };
+          });
+        }
       }
-      const health = response && typeof (response as Response).json === 'function'
-        ? await (response as Response).json().catch(() => null) as { frontendStale?: boolean } | null
-        : (response as { frontendStale?: boolean } | null);
-      set((draft) => { draft.ui.connection = { status: 'ok', text: '已连接' }; });
-      if (health?.frontendStale) {
-        get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。');
-      }
-    } catch {
-      set((draft) => { draft.ui.connection = { status: 'error', text: '无法连接后端' }; });
     }
-    await Promise.all([get().loadProjects(), get().loadSettings()]);
-    const sessions = await get().loadSessions();
+    if (!hasHydratedSnapshot && shouldFallbackLegacy) {
+      try {
+        const response = await api.health();
+        if (response && typeof (response as Response).ok === 'boolean' && !(response as Response).ok) {
+          throw new Error(`HTTP ${(response as Response).status}`);
+        }
+        let health: { frontendStale?: boolean } | null = null;
+        if (response && typeof (response as Response).json === 'function') {
+          try { health = await (response as Response).json() as { frontendStale?: boolean }; } catch (parseError) {
+            console.debug('[health-json]', parseError);
+          }
+        } else {
+          health = response as { frontendStale?: boolean } | null;
+        }
+        set((draft) => { draft.ui.connection = { status: 'ok', text: '已连接' }; });
+        if (health?.frontendStale) {
+          get().showNotice('界面资源不是最新构建，请刷新页面或重启应用。');
+        }
+      } catch (healthError) {
+        console.warn('[health]', healthError);
+        set((draft) => { draft.ui.connection = { status: 'error', text: '无法连接后端' }; });
+      }
+      await Promise.all([get().loadProjects(), get().loadSettings()]);
+      sessions = await get().loadSessions();
+    }
     if (get().ui.syncError) {
       get().showNotice(`无法读取工作区数据：${get().ui.syncError}。`, {
         label: '重试',
@@ -486,13 +541,19 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     if (shortcut && globalThis.window?.pilotDesktop?.setGlobalShortcut) {
       void globalThis.window.pilotDesktop.setGlobalShortcut(shortcut).then((res) => {
         if (res && !res.ok && res.error) get().showNotice(res.error);
-      }).catch(() => {});
+      }).catch((shortcutError) => {
+        console.debug('[global-shortcut]', shortcutError);
+      });
     }
     try {
       api.pendingInteractions?.().then((snap) => {
         if (snap) get().syncPendingInteractions(snap);
-      }).catch(() => {});
-    } catch { /* 测试替身未提供全局交互接口时跳过 */ }
+      }).catch((interactionError) => {
+        console.debug('[pending-interactions]', interactionError);
+      });
+    } catch (interactionInitError) {
+      console.debug('[pending-interactions-init]', interactionInitError);
+    }
     const urlParams = typeof window !== 'undefined' && window.location?.search
       ? new URLSearchParams(window.location.search)
       : null;
@@ -549,8 +610,13 @@ export const useStore = create<StoreState>()(immer((set, get) => {
 
   refreshCommandPolling() { streams.refreshCommandPolling(); },
 
-  ...createSessionActions({ set, get }, { closeStreams: streams.close,
-    connectMirror: streams.connectMirror, connectCommandTasks: streams.connectCommandTasks }),
+  ...createSessionActions({ set, get }, {
+    closeStreams: streams.close,
+    connectMirror: streams.connectMirror,
+    connectCommandTasks: streams.connectCommandTasks,
+    nextLoadSequence: storeRuntime.nextLoadSequence,
+    isLoadSequenceCurrent: storeRuntime.isLoadSequenceCurrent
+  }),
 
   ...history.actions,
 
@@ -838,7 +904,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     });
   },
 
-  ...createModelSettingsActions({ set, get }),
+  ...createModelSettingsActions({ set, get }, storeRuntime),
 
   /**
    * 技能清单。

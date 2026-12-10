@@ -1,4 +1,5 @@
 /** 工具图标 / 文案 / 状态说明：给用户看的短中文，不把协议字段原样甩出去。 */
+import { isImeComposing } from './ime-guard.js';
 import { GENERATED_TOOL_MAP, type GeneratedToolMetadata } from '../types/generated/tools.generated';
 
 export function parseTimestamp(value: string | number | null | undefined): number | undefined {
@@ -158,7 +159,7 @@ export function resolveQuestionKeyAction(
   }
 ): QuestionKeyAction {
   if (context.busy || context.modalBlocked) return null;
-  if (event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return null;
+  if (isImeComposing(event) || event.getModifierState?.('AltGraph')) return null;
 
   if (event.key === 'Escape' && context.inQuestionCard) {
     return { type: 'blur-card' };

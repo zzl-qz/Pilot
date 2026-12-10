@@ -6,6 +6,7 @@ import java.util.Set;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import com.pilot.core.config.EngineConfig;
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.lint.ProcessLintRunner;
 import com.pilot.core.permission.PermissionMode;
@@ -224,6 +225,18 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
     /** 通用收尾检查门默认关闭；Goal 模式独立核验与 Stop 钩子始终生效。 */
     public boolean completionChecksEnabled() {
         return Boolean.TRUE.equals(completionChecks);
+    }
+
+    /**
+     * 桥接当前服务端运行配置为不可变 {@link EngineConfig} 快照，供内核模块无 Spring 耦合消费。
+     *
+     * <p>示例：{@code EngineConfig config = agentProperties.toEngineConfig();}
+     */
+    public EngineConfig toEngineConfig() {
+        // approvalTimeoutSeconds 是人工审批等待时长，不能混用为模型请求超时，沿用内核默认模型超时配置。
+        EngineConfig defaults = EngineConfig.loadFromSources(System.getProperties(), System.getenv());
+        return new EngineConfig(maxSteps, contextMaxChars, defaults.modelRequestTimeout(),
+            defaults.isOutputLimitEnabled(), defaults.isSandboxEnabled());
     }
 
     private static boolean systemFlagTrue(String key) {

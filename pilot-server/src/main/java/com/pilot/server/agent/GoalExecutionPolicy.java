@@ -388,9 +388,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         if (finalizing) {
             finalizationUsed = true;
         }
-        TaskControlService.TaskContract task = task();
-        TaskControlService.Execution state = state();
-        tasks.execution(session, task, stamp(state.withRequests(state.requests() + 1)));
+        commitExecution(current -> stamp(current.withRequests(current.requests() + 1)));
     }
 
     ModelClient budgetedClient() {
@@ -449,17 +447,30 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     private synchronized void addUsage(long elapsedMillis, ModelUsage delta) {
-        TaskControlService.TaskContract task = task();
-        if (task == null) {
-            return;
-        }
-        TaskControlService.Execution state = state();
-        TaskControlService.Usage old = state.usage();
         ModelUsage usage = delta == null ? ModelUsage.unknown() : delta;
-        TaskControlService.Usage next = new TaskControlService.Usage(old.inputTokens() + usage.inputTokens(),
-            old.outputTokens() + usage.outputTokens(), old.reasoningTokens() + usage.reasoningTokens(),
-            old.inputAllowance(), old.outputAllowance(), old.continuationRounds());
-        tasks.execution(session, task, stamp(state.withUsage(state.activeMillis() + elapsedMillis, next)));
+        commitExecution(current -> {
+            TaskControlService.Usage old = current.usage();
+            TaskControlService.Usage next = new TaskControlService.Usage(old.inputTokens() + usage.inputTokens(),
+                old.outputTokens() + usage.outputTokens(), old.reasoningTokens() + usage.reasoningTokens(),
+                old.inputAllowance(), old.outputAllowance(), old.continuationRounds());
+            return stamp(current.withUsage(current.activeMillis() + elapsedMillis, next));
+        });
+    }
+
+    private void commitExecution(java.util.function.UnaryOperator<TaskControlService.Execution> updater) {
+        for (int attempt = 0; attempt < 4; attempt++) {
+            TaskControlService.TaskContract currentTask = task();
+            if (currentTask == null) {
+                return;
+            }
+            TaskControlService.Execution currentState =
+                currentTask.execution() == null ? initial() : currentTask.execution();
+            TaskControlService.Execution nextState = updater.apply(currentState);
+            if (tasks.execution(session, currentTask, nextState)) {
+                return;
+            }
+        }
+        log.warn("Task execution CAS update conflicted after retries for session {}", session);
     }
 
     @Override
@@ -678,7 +689,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
     }
 
     @Override
-    public void observed(ToolCall call, ToolExecutor.Outcome outcome) {
+    public synchronized void observed(ToolCall call, ToolExecutor.Outcome outcome) {
         if (outcome == null) {
             return;
         }
@@ -732,8 +743,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
         }
         TaskControlService.TaskContract startedFor = toolStartRequirements.remove(call.callId());
         boolean currentRequirements = knownCommandLaunch && (startedFor == null || sameRequirements(startedFor, task));
-        TaskControlService.Execution state = state();
-        ArrayList<TaskControlService.Evidence> evidence = new ArrayList<>(state.evidence());
+        ArrayList<TaskControlService.Evidence> appendedEvidence = new ArrayList<>();
         // 工具本身的执行结果和它汇总的验证是两类事实。不能把首个失败 check 套上外层
         // SUCCESS，也不能因为子代理最终失败就丢掉它此前真正跑成功的 check。
         String actualCommand = command == null
@@ -750,7 +760,7 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
                 }
             }
         }
-        evidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
+        appendedEvidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
             (ToolNames.RECORD_RESEARCH.equals(call.name()) ? Objects.toString(outcome.result(), "")
                 : clip(outcome.result() == null ? "" : outcome.result(), 3_000)),
             endVersion, null, currentRequirements ? outcome.status().name() : EvidenceStatus.STALE.name(), startVersion,
@@ -767,21 +777,25 @@ final class GoalExecutionPolicy implements ExecutionPolicy {
             if (nestedSandboxBlocked && status == EvidenceStatus.PERMANENT_FAILURE) {
                 checkResult = ToolResults.NESTED_SANDBOX_HINT_PREFIX + "\n" + checkResult;
             }
-            evidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path, checkResult,
-                endVersion, check, status.name(), startVersion, endVersion, System.currentTimeMillis(),
+            appendedEvidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
+                checkResult, endVersion, check, status.name(), startVersion, endVersion, System.currentTimeMillis(),
                 operation + ":check:" + index));
         }
         String launchedCheck = actualCommand;
         if (ToolNames.RUN_COMMAND.equals(call.name()) && outcome.status() == ToolExecutor.OutcomeStatus.RUNNING
             && VerificationCheck.classifyCommand(launchedCheck).qualifies()) {
-            evidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
+            appendedEvidence.add(new TaskControlService.Evidence(UUID.randomUUID().toString(), call.name(), path,
                 outcome.result(), startVersion, launchedCheck,
                 (currentRequirements ? EvidenceStatus.RUNNING : EvidenceStatus.STALE).name(), startVersion,
                 startVersion, System.currentTimeMillis(), operation + ":pending-check"));
         }
-        evidence = GoalEvidence.trimEvidence(evidence);
-        tasks.execution(session, task,
-            stamp(state.withPhase(ExecutionPhase.EXECUTING.name(), state.gap()).withEvidence(evidence)));
+        final List<TaskControlService.Evidence> deltaEntries = List.copyOf(appendedEvidence);
+        commitExecution(current -> {
+            ArrayList<TaskControlService.Evidence> merged = new ArrayList<>(current.evidence());
+            merged.addAll(deltaEntries);
+            return stamp(current.withPhase(ExecutionPhase.EXECUTING.name(), current.gap())
+                .withEvidence(GoalEvidence.trimEvidence(merged)));
+        });
     }
 
     private Optional<TaskControlService.Evidence> findLaunchedCommand(String taskId) {

@@ -10,7 +10,7 @@ import { mergeCommandLog } from '../lib/command-tasks.js';
 
 export const COMMAND_LOG_LIMIT = 65536;
 
-export function createPanelActions({ set, get }: StoreContext): StoreSlice<'loadChanges' | 'restoreChanges' | 'rollbackRun' | 'createBranch' | 'openPreview' | 'loadCommandTasks' | 'loadCommandLog' | 'stopCommand'> {
+export function createPanelActions({ set, get }: StoreContext): StoreSlice<'loadChanges' | 'restoreChanges' | 'rollbackRun' | 'createBranch' | 'openPreview' | 'openVirtualPreview' | 'loadCommandTasks' | 'loadCommandLog' | 'stopCommand'> {
   return {
     /* ---------- 变更 / 预览 ---------- */
     async loadChanges({ strict = false } = {}) {
@@ -152,6 +152,30 @@ export function createPanelActions({ set, get }: StoreContext): StoreSlice<'load
         });
         get().showNotice('读取文件失败：' + errorInfo(error).message);
       }
+    },
+    openVirtualPreview({ source, title, fileName, centerSvg }) {
+      const virtualPath = String(fileName || `${title || 'canvas'}.${centerSvg ? 'svg' : 'html'}`).trim();
+      set((draft) => {
+        draft._previewRequest = (draft._previewRequest || 0) + 1;
+        draft._previewLoading = false;
+        draft._previewLine = null;
+        draft.ui.previewPath = virtualPath;
+        draft.ui.previewEdit = false;
+        draft.ui.inspectorTab = 'preview';
+        draft.ui.inspectorOpen = true;
+        draft.ui.reviewExpanded = false;
+        draft._previewData = {
+          path: virtualPath,
+          size: source.length,
+          binary: false,
+          truncated: false,
+          content: source,
+          kind: 'text',
+          mimeType: centerSvg ? 'image/svg+xml' : 'text/html',
+          structured: null,
+          sha256: ''
+        };
+      });
     },
 
     /* ---------- 命令任务 ---------- */

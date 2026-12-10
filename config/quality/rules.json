@@ -80,12 +80,12 @@
       "title": "空 catch 静默吞异常",
       "kind": "boundary",
       "languages": ["java", "ts", "js"],
-      "hint": "保留原始失败原因，或写明可降级的原因",
+      "hint": "严禁静默吞异常（含 ignored/expected 绕过）；必须记录结构化日志或向上传播",
       "engines": [
         {
           "engine": "checkstyle",
           "module": "EmptyCatchBlock",
-          "properties": { "exceptionVariableName": "expected|ignored" }
+          "properties": { "exceptionVariableName": "^$", "commentFormat": "(?!)" }
         },
         { "engine": "quality-gate", "impl": "ts-catch" }
       ]

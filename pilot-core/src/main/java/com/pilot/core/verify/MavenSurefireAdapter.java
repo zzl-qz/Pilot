@@ -1,0 +1,229 @@
+// 已遵守 Clean Code 规范版本：v1.0
+package com.pilot.core.verify;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Stream;
+
+import javax.xml.XMLConstants;
+import javax.xml.parsers.DocumentBuilder;
+import javax.xml.parsers.DocumentBuilderFactory;
+import javax.xml.parsers.ParserConfigurationException;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.w3c.dom.Document;
+import org.w3c.dom.Element;
+import org.w3c.dom.NodeList;
+import org.xml.sax.SAXException;
+
+import com.pilot.core.util.Texts;
+import com.pilot.kit.util.Checks;
+import com.pilot.kit.util.Copies;
+
+/**
+ * Maven Surefire 结构化验证适配器：支持单模块与多模块 {@code TEST-*.xml} 机器报告及防重复计数的控制台汇总。
+ */
+public final class MavenSurefireAdapter implements VerifyAdapter {
+    private static final Logger LOGGER = LoggerFactory.getLogger(MavenSurefireAdapter.class);
+    private static final Pattern SUMMARY_PATTERN =
+        Pattern.compile("(?m)^(?:\\[INFO\\]|\\[ERROR\\])?\\s*Tests run:\\s*(\\d+),\\s*Failures:\\s*(\\d+),"
+            + "\\s*Errors:\\s*(\\d+),\\s*Skipped:\\s*(\\d+)\\s*$");
+
+    private static final class Counters {
+        int passed;
+        int failed;
+        int skipped;
+    }
+
+    @Override
+    public String getAdapterName() {
+        return "maven-surefire";
+    }
+
+    @Override
+    public boolean canVerifyWorkspace(Path workspace) {
+        return workspace != null && Files.isRegularFile(workspace.resolve("pom.xml"));
+    }
+
+    @Override
+    public VerifyReport parseOutput(Path workspace, String rawOutput, int exitCode) {
+        List<Path> reportFiles = findSurefireXmlFiles(workspace);
+        if (!reportFiles.isEmpty()) {
+            return parseXmlReports(reportFiles, exitCode);
+        }
+        return parseConsoleSummary(Copies.text(rawOutput), exitCode);
+    }
+
+    private VerifyReport parseXmlReports(List<Path> reportFiles, int exitCode) {
+        Counters counters = new Counters();
+        List<TestFailureDetail> failures = new ArrayList<>();
+        DocumentBuilder builder = createSecureDocumentBuilder();
+        for (Path xmlFile : reportFiles) {
+            parseSingleXmlReport(builder, xmlFile, counters, failures);
+        }
+        return buildFinalReport("Maven XML", counters, failures, exitCode);
+    }
+
+    private void parseSingleXmlReport(DocumentBuilder builder, Path xmlFile, Counters counters,
+        List<TestFailureDetail> failures) {
+        try {
+            Document document = builder.parse(xmlFile.toFile());
+            Element root = document.getDocumentElement();
+            int total = parseIntAttribute(root, "tests");
+            int failed = parseIntAttribute(root, "failures") + parseIntAttribute(root, "errors");
+            int skipped = parseIntAttribute(root, "skipped");
+            counters.passed += Math.max(0, total - failed - skipped);
+            counters.failed += failed;
+            counters.skipped += skipped;
+            collectTestcaseFailures(root, failures);
+        } catch (IOException | SAXException | NumberFormatException exception) {
+            LOGGER.warn("解析 Surefire XML {} 失败", xmlFile, exception);
+            counters.failed++;
+            failures.add(new TestFailureDetail(xmlFile.getFileName().toString(), "", xmlFile.toString(), 0,
+                "Failed to parse Surefire XML: " + exception.getMessage()));
+        }
+    }
+
+    private static void collectTestcaseFailures(Element suiteRoot, List<TestFailureDetail> failures) {
+        NodeList cases = suiteRoot.getElementsByTagName("testcase");
+        for (int i = 0; i < cases.getLength(); i++) {
+            Element testCase = (Element)cases.item(i);
+            Element failureNode = findFailureElement(testCase);
+            if (failureNode != null) {
+                failures.add(new TestFailureDetail(testCase.getAttribute("classname"), testCase.getAttribute("name"),
+                    "", 0, resolveFailureMessage(failureNode)));
+            }
+        }
+    }
+
+    private VerifyReport parseConsoleSummary(String rawOutput, int exitCode) {
+        Counters counters = new Counters();
+        // 行尾锚定只匹配最终聚合行（跳过带 "-- in ClassName" 的单类行），避免同一套测试被重复累加两遍。
+        Matcher matcher = SUMMARY_PATTERN.matcher(rawOutput);
+        while (matcher.find()) {
+            accumulateConsoleMatch(matcher, counters);
+        }
+        return buildFinalReport("Maven stdout", counters, new ArrayList<>(), exitCode);
+    }
+
+    private static void accumulateConsoleMatch(Matcher matcher, Counters counters) {
+        int total = parseBoundedInt(matcher.group(1));
+        int failed = parseBoundedInt(matcher.group(2)) + parseBoundedInt(matcher.group(3));
+        int skipped = parseBoundedInt(matcher.group(4));
+        counters.passed += Math.max(0, total - failed - skipped);
+        counters.failed += failed;
+        counters.skipped += skipped;
+    }
+
+    private VerifyReport buildFinalReport(String sourceLabel, Counters counters, List<TestFailureDetail> failures,
+        int exitCode) {
+        int totalObserved = counters.passed + counters.failed + counters.skipped;
+        if (exitCode != 0 && failures.isEmpty()) {
+            failures.add(new TestFailureDetail("maven", "", "", 0, "Maven exited with code " + exitCode));
+        }
+        if (exitCode == 0 && totalObserved == 0) {
+            failures.add(new TestFailureDetail("maven", "", "", 0, "No Maven test results detected"));
+        }
+        int effectiveFailed = Math.max(counters.failed, failures.size());
+        boolean isPassed = exitCode == 0 && effectiveFailed == 0 && totalObserved > 0;
+        String summary = sourceLabel + ": passed=" + counters.passed + ", failed=" + effectiveFailed + ", skipped="
+            + counters.skipped;
+        return new VerifyReport(getAdapterName(), isPassed, counters.passed, effectiveFailed, counters.skipped,
+            failures, summary);
+    }
+
+    private static List<Path> findSurefireXmlFiles(Path workspace) {
+        if (workspace == null || !Files.isDirectory(workspace)) {
+            return List.of();
+        }
+        List<Path> discovered = new ArrayList<>();
+        collectXmlFilesInDir(workspace.resolve("target").resolve("surefire-reports"), discovered);
+        collectSubmoduleXmlFiles(workspace, discovered);
+        discovered.sort(Path::compareTo);
+        return discovered;
+    }
+
+    private static void collectSubmoduleXmlFiles(Path workspace, List<Path> discovered) {
+        try (Stream<Path> children = Files.list(workspace)) {
+            for (Path child : children.filter(Files::isDirectory).toList()) {
+                collectXmlFilesInDir(child.resolve("target").resolve("surefire-reports"), discovered);
+            }
+        } catch (IOException exception) {
+            LOGGER.warn("扫描多模块目录 {} 失败", workspace, exception);
+        }
+    }
+
+    private static void collectXmlFilesInDir(Path reportsDir, List<Path> discovered) {
+        if (!Files.isDirectory(reportsDir)) {
+            return;
+        }
+        try (Stream<Path> entries = Files.list(reportsDir)) {
+            entries.filter(MavenSurefireAdapter::isSurefireXml).forEach(discovered::add);
+        } catch (IOException exception) {
+            LOGGER.warn("列举 Surefire 目录 {} 失败", reportsDir, exception);
+        }
+    }
+
+    private static boolean isSurefireXml(Path entry) {
+        String fileName = entry.getFileName().toString();
+        return Files.isRegularFile(entry) && fileName.startsWith("TEST-") && fileName.endsWith(".xml");
+    }
+
+    private static DocumentBuilder createSecureDocumentBuilder() {
+        try {
+            DocumentBuilderFactory factory = DocumentBuilderFactory.newInstance();
+            factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true);
+            factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true);
+            factory.setFeature("http://xml.org/sax/features/external-general-entities", false);
+            factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false);
+            factory.setXIncludeAware(false);
+            factory.setExpandEntityReferences(false);
+            return factory.newDocumentBuilder();
+        } catch (ParserConfigurationException exception) {
+            throw new IllegalStateException("Cannot configure secure XML parser: " + exception.getMessage(), exception);
+        }
+    }
+
+    private static Element findFailureElement(Element testCase) {
+        Element failure = findFirstChildElement(testCase, "failure");
+        return failure != null ? failure : findFirstChildElement(testCase, "error");
+    }
+
+    private static Element findFirstChildElement(Element parent, String tagName) {
+        NodeList nodes = parent.getElementsByTagName(tagName);
+        return nodes.getLength() > 0 ? (Element)nodes.item(0) : null;
+    }
+
+    private static String resolveFailureMessage(Element failureNode) {
+        String attrMessage = Copies.trimmed(failureNode.getAttribute("message"));
+        if (!attrMessage.isEmpty()) {
+            return attrMessage;
+        }
+        String body = failureNode.getTextContent();
+        return body == null ? "Test failed" : body.lines().findFirst().orElse("Test failed").strip();
+    }
+
+    private static int parseIntAttribute(Element element, String name) {
+        String raw = element.getAttribute(name);
+        if (Texts.isBlank(raw)) {
+            return 0;
+        }
+        int parsed = Integer.parseInt(raw.strip());
+        Checks.isTrue(parsed >= 0, () -> new NumberFormatException("Negative XML attribute " + name + "=" + parsed));
+        return parsed;
+    }
+
+    private static int parseBoundedInt(String rawDigits) {
+        try {
+            return Integer.parseInt(rawDigits);
+        } catch (NumberFormatException overflow) {
+            return Integer.MAX_VALUE;
+        }
+    }
+}

@@ -146,7 +146,12 @@ export function parseClipboardFilePaths(format, input, platform) {
   } else if (/uri-list|file-url|gnome-copied-files/i.test(format)) {
     paths = buffer.toString('utf8').split(/\r?\n/).filter(line => !line.trim().startsWith('#')).map(value => {
       if (!/^file:/i.test(value)) return value;
-      try { return fileURLToPath(new URL(value)); } catch { return ''; }
+      try {
+        return fileURLToPath(new URL(value), { windows: platform === 'win32' });
+      } catch (urlError) {
+        process.stderr.write(`[pilot-desktop][clipboard-url-invalid] ${value}: ${urlError.message}\n`);
+        return '';
+      }
     });
   }
   return [...new Set(paths.map(value => String(value).trim()).filter(Boolean))];

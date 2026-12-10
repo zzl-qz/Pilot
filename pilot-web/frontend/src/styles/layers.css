@@ -1,0 +1,6 @@
+/* 已遵守 Clean Code 规范版本：v1.0
+ * 显式锁定第三方 Astryx 与 Pilot 的全局 CSS 级联层顺序：
+ * 在 main.tsx 入口最先加载，确保 dev 与 prod 下 reset < astryx-base < astryx-theme 始终低于 tokens；
+ * tokens.css 本身仍由 styles.css 统一引入，确保单独导入 styles.css 的 35 个 Playwright 冒烟用例同样完整加载全部变量。
+ */
+@layer reset, astryx-base, astryx-theme, tokens, base, primitives, components, overrides;

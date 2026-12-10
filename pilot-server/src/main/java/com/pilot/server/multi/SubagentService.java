@@ -599,7 +599,9 @@ public class SubagentService {
         for (LiveAgent agent : matching) {
             awaitQuietly(agent, 3_000L);
         }
-        activeSharedWriters.remove(parentSessionId);
+        synchronized (sharedWriterLock) {
+            activeSharedWriters.remove(parentSessionId);
+        }
         store.deleteByParentSession(parentSessionId);
     }
 
@@ -722,7 +724,10 @@ public class SubagentService {
     }
 
     private SubagentOutcome executeInternal(RunContext ctx, RunSession runSession, ExecutionPlan plan, LiveAgent live) {
-        live.workerThread = Thread.currentThread();
+        // 仅后台子代理拥有独立线程；前台子代理跑在父运行线程上，绝不能在 close_agent 时中断父线程。
+        if (plan.background()) {
+            live.workerThread = Thread.currentThread();
+        }
         SubagentSupport.ArtifactCollector artifacts = new SubagentSupport.ArtifactCollector();
         AtomicReference<RunCompleted> completion = new AtomicReference<>();
         boolean slotHeld = false;
@@ -769,7 +774,21 @@ public class SubagentService {
                 e -> SubagentSupport.forwardChildEvent(ctx.events(), e, plan.agentId(), completion, true), event);
             Consumer<List<Message>> checkpoint = msgs -> saveConversation(plan.childSessionId(), msgs);
 
-            AgentLoop.Result result = loop.run(prompt, prior, childSink, checkpoint);
+            AgentLoop.Result result;
+            AutoCloseable snapshotScope =
+                !isolatedSnapshots && plan.background() ? toolFactory.attachSnapshotScope(ctx.parentRunId()) : () -> {
+                };
+            try (AutoCloseable attachedSnapshot = snapshotScope) {
+                result = loop.run(prompt, prior, childSink, checkpoint);
+            } catch (Exception scopeCloseError) {
+                if (scopeCloseError instanceof RuntimeException runtimeError) {
+                    throw runtimeError;
+                }
+                if (scopeCloseError instanceof InterruptedException interruptedError) {
+                    throw interruptedError;
+                }
+                throw new IllegalStateException("子代理快照作用域关闭失败", scopeCloseError);
+            }
             if (result != null && result.conversation() != null && !result.conversation().isEmpty()) {
                 saveConversation(plan.childSessionId(), result.conversation());
             }

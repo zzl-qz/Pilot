@@ -11,7 +11,9 @@
  * See pilot-web/third-party/cdesktop. Pilot's DOM IDs, API calls and event rendering
  * remain owned by Pilot.
  */
-@import './styles/tokens.css';
+/* 保持 styles.css 独立自包含：声明级联层顺序并引入 tokens（兼容全部单独导入 styles.css 的冒烟夹具）。 */
+@layer reset, astryx-base, astryx-theme, tokens, base, primitives, components, overrides;
+@import './styles/tokens.css' layer(tokens);
 @import './styles/base.css';
 @import './components/ui/primitives.css';
 

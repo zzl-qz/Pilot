@@ -5018,6 +5018,29 @@
         }
       }
     },
+    "/api/sessions/{id}/snapshot": {
+      "get": {
+        "operationId": "SessionSnapshotController.fetchSessionSnapshot",
+        "tags": [
+          "SessionSnapshot"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/steer": {
       "post": {
         "operationId": "SessionController.steer",
@@ -7494,6 +7517,19 @@
                 "type": "object"
               }
             }
+          }
+        }
+      }
+    },
+    "/api/workbench/snapshot": {
+      "get": {
+        "operationId": "WorkbenchSnapshotController.getSnapshot",
+        "tags": [
+          "WorkbenchSnapshot"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
           }
         }
       }

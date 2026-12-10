@@ -3,7 +3,10 @@ import { brandedExecutableFor } from './branded-launch.mjs';
 import { selectProjectDirectories } from './directory-picker.mjs';
 import { installMicrophonePermissions } from './media-permission.mjs';
 import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, workbenchIpc, installWorkbenchNavigation } from './workbench-security.mjs';
-import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, ClipboardItem, Notification, screen } from 'electron';
+import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen } from 'electron';
+import { createDesktopClipboardBridge } from './clipboard-bridge.mjs';
+import { resolveBrowserHome, resolveDefaultEndpointFile, resolveStateDirectory } from './desktop-paths.mjs';
+import { canEnableRemoteDebugging, restrictEndpointPermissions } from './endpoint-security.mjs';
 import { createDesktopAlertManager } from './desktop-alerts.mjs';
 import {
   DEFAULT_WINDOW_BOUNDS,
@@ -132,49 +135,26 @@ function browserHome() {
   const envHome = process.env.PILOT_BROWSER_HOME || '';
   const key = `${envHome}\0${process.cwd()}`;
   if (cachedBrowserHomeDir && cachedBrowserHomeKey === key) return cachedBrowserHomeDir;
-  let resolved = '';
-  if (envHome) {
-    resolved = envHome;
-  } else {
-    const starts = [process.cwd(), here];
-    for (const start of starts) {
-      let dir = start;
-      for (let i = 0; i < 6; i++) {
-        if (existsSync(join(dir, 'pom.xml')) && existsSync(join(dir, 'pilot-server', 'pom.xml'))) {
-          resolved = join(dir, '.pilot', 'browser');
-          break;
-        }
-        const parent = dirname(dir);
-        if (parent === dir) break;
-        dir = parent;
-      }
-      if (resolved) break;
-    }
-    if (!resolved) resolved = join(here, '.pilot', 'browser');
-  }
+  const resolved = resolveBrowserHome({ env: process.env, cwd: process.cwd(), moduleDir: here });
   cachedBrowserHomeKey = key;
   cachedBrowserHomeDir = resolved;
   return resolved;
 }
 
 function stateDir() {
-  if (process.env.PILOT_BROWSER_HOME) return process.env.PILOT_BROWSER_HOME;
-  try {
-    const userData = app.getPath('userData');
-    if (userData) return userData;
-  } catch { /* 回退到 browserHome */ }
-  return browserHome();
+  return resolveStateDirectory({
+    env: process.env,
+    getUserDataDir: () => app.getPath('userData'),
+    fallbackDir: browserHome(),
+    onFallback: (fallbackError) => recordDiagnosticEvent('state-dir-fallback', fallbackError?.message || String(fallbackError))
+  });
 }
 
 function defaultEndpointFile() {
-  if (process.env.PILOT_DESKTOP_ENDPOINT) return process.env.PILOT_DESKTOP_ENDPOINT;
-  if (process.env.PILOT_BROWSER_HOME) return join(process.env.PILOT_BROWSER_HOME, 'desktop-browser.json');
-  const base = process.platform === 'win32' && process.env.LOCALAPPDATA
-    ? join(process.env.LOCALAPPDATA, 'Pilot') : join(homedir(), '.pilot');
-  return join(base, 'run', 'desktop-browser.json');
+  return resolveDefaultEndpointFile({ env: process.env, platform: process.platform, homeDirectory: homedir() });
 }
 
-const cdpDisabled = process.env.PILOT_DESKTOP_DISABLE_CDP === '1';
+const cdpDisabled = !canEnableRemoteDebugging(process.env);
 let cdpPort = 0;
 if (!cdpDisabled) {
   cdpPort = Number(process.env.PILOT_DESKTOP_CDP_PORT) || (42000 + randomInt(20000));
@@ -868,90 +848,11 @@ async function startControl() {
       broadcast();
       return { ok: true, agentControlled: active, controlStatus: status };
     },
-    async clipboardRead() {
-      if (typeof clipboard.readImage === 'function') {
-        const img = clipboard.readImage();
-        return {
-          text: String(clipboard.readText?.() || ''),
-          html: String(clipboard.readHTML?.() || ''),
-          rtf: String(clipboard.readRTF?.() || ''),
-          imagePng: img && !img.isEmpty() ? img.toPNG().toString('base64') : ''
-        };
-      }
-      const out = { text: '', html: '', rtf: '', imagePng: '' };
-      try {
-        const items = await clipboard.read();
-        for (const item of Array.isArray(items) ? items : []) {
-          const types = Array.isArray(item?.types) ? item.types : [];
-          if (!out.text && types.includes('text/plain')) {
-            out.text = await (await item.getType('text/plain')).text();
-          }
-          if (!out.html && types.includes('text/html')) {
-            out.html = await (await item.getType('text/html')).text();
-          }
-          if (!out.rtf && types.includes('text/rtf')) {
-            out.rtf = await (await item.getType('text/rtf')).text();
-          }
-          if (!out.imagePng && types.includes('image/png')) {
-            const buf = Buffer.from(await (await item.getType('image/png')).arrayBuffer());
-            if (buf.length > 0) out.imagePng = buf.toString('base64');
-          }
-        }
-      } catch (clipboardError) {
-        recordDiagnosticEvent('clipboard-read-fallback', clipboardError?.message || String(clipboardError));
-      }
-      if (!out.text && typeof clipboard.readText === 'function') {
-        try { out.text = String((await clipboard.readText()) || ''); } catch (textError) { recordDiagnosticEvent('clipboard-text-failed', textError?.message || String(textError)); }
-      }
-      return out;
-    },
-    async clipboardWrite(body) {
-      const text = typeof body?.text === 'string' ? body.text : '';
-      const html = typeof body?.html === 'string' ? body.html : '';
-      if (typeof clipboard.readImage === 'function') {
-        const payload = {};
-        if (text) payload.text = text;
-        if (html) payload.html = html;
-        clipboard.write(payload);
-        return { ok: true };
-      }
-      const entries = {};
-      if (text) entries['text/plain'] = new Blob([text], { type: 'text/plain' });
-      if (html) entries['text/html'] = new Blob([html], { type: 'text/html' });
-      if (Object.keys(entries).length === 0) clipboard.clear();
-      else if (typeof ClipboardItem === 'function') await clipboard.write([new ClipboardItem(entries)]);
-      else if (text) await clipboard.writeText(text);
-      return { ok: true };
-    },
-    async clipboardRestore(body) {
-      const text = typeof body?.text === 'string' ? body.text : '';
-      const html = typeof body?.html === 'string' ? body.html : '';
-      const rtf = typeof body?.rtf === 'string' ? body.rtf : '';
-      const imagePng = typeof body?.imagePng === 'string' ? body.imagePng : '';
-      if (typeof clipboard.readImage === 'function') {
-        const payload = {};
-        if (text) payload.text = text;
-        if (html) payload.html = html;
-        if (rtf) payload.rtf = rtf;
-        if (imagePng) {
-          try { payload.image = nativeImage.createFromBuffer(Buffer.from(imagePng, 'base64')); } catch (imgError) { recordDiagnosticEvent('clipboard-image-invalid', imgError?.message || String(imgError)); }
-        }
-        if (Object.keys(payload).length === 0) clipboard.clear();
-        else clipboard.write(payload);
-        return { ok: true };
-      }
-      const entries = {};
-      if (text) entries['text/plain'] = new Blob([text], { type: 'text/plain' });
-      if (html) entries['text/html'] = new Blob([html], { type: 'text/html' });
-      if (rtf) entries['text/rtf'] = new Blob([rtf], { type: 'text/rtf' });
-      if (imagePng) {
-        try { entries['image/png'] = new Blob([Buffer.from(imagePng, 'base64')], { type: 'image/png' }); } catch (imgError) { recordDiagnosticEvent('clipboard-image-invalid', imgError?.message || String(imgError)); }
-      }
-      if (Object.keys(entries).length === 0) clipboard.clear();
-      else if (typeof ClipboardItem === 'function') await clipboard.write([new ClipboardItem(entries)]);
-      else if (text) await clipboard.writeText(text);
-      return { ok: true };
-    },
+    ...createDesktopClipboardBridge({
+      clipboard,
+      nativeImage,
+      onDiagnostic: recordDiagnosticEvent
+    }),
     profiles() {
       return { activeProfileId, profiles: [...knownProfiles] };
     },
@@ -986,6 +887,7 @@ async function writeEndpoint() {
     host: hostname()
   });
   await writeFileAtomic(endpointFile, payload, { mode: 0o600, dirMode: 0o700 });
+  await restrictEndpointPermissions(endpointFile, { onDiagnostic: recordDiagnosticEvent });
   startup.mark('endpointWritten');
 }
 
@@ -1913,16 +1815,19 @@ app.whenReady().then(async () => {
   });
   if (!smoke && icon && typeof Tray === 'function') {
     try {
-      const trayIcon = process.platform === 'darwin'
-        ? icon.resize({ width: 18, height: 18 })
-        : process.platform === 'win32' ? icon.resize({ width: 32, height: 32 }) : icon;
+      const traySize = process.platform === 'darwin' ? 18 : 22;
+      const resolvedTraySize = process.platform === 'win32' ? 32 : traySize;
+      // assets/icon.png 是全不透明彩色圆角图标，不能对其调用 setTemplateImage(true)，
+      // 否则 macOS 会丢弃 RGB 通道把整个图标涂成纯黑/纯白实心方块；仅专属单色镂空模板图才可设为模板。
+      const trayIcon = icon.resize({ width: resolvedTraySize, height: resolvedTraySize });
       tray = new Tray(trayIcon);
       tray.on('click', () => {
         focusMainShell();
         refreshTrayMenu();
       });
       refreshTrayMenu();
-    } catch {
+    } catch (trayError) {
+      recordDiagnosticEvent('tray-init-failed', trayError?.message || String(trayError));
       tray = null;
       if (runtimeStatus.minimizeToTray) runtimeStatus.minimizeToTray = false;
     }
@@ -1956,7 +1861,9 @@ app.whenReady().then(async () => {
   shell.on('close', (event) => {
     windowStateStore?.capture(shell);
     if (quitting || smoke) return;
-    if (shouldHideOnClose({ minimizeToTray: runtimeStatus.minimizeToTray, trayAvailable: Boolean(tray) })) {
+    // macOS 点红叉关闭主窗口时默认隐藏而非销毁实例，避免后续点 Dock 触发 activate 却无窗可唤起。
+    if (process.platform === 'darwin'
+      || shouldHideOnClose({ minimizeToTray: runtimeStatus.minimizeToTray, trayAvailable: Boolean(tray) })) {
       event.preventDefault();
       shell.hide();
       refreshTrayMenu();
@@ -2045,6 +1952,8 @@ app.on('will-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
+  // macOS 遵循系统惯例：关闭窗口后保留托盘/Dock 常驻，直到显式退出或冒烟模式。
+  if (process.platform === 'darwin' && !quitting && !smoke) return;
   quitting = true;
   app.quit();
 });

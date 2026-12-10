@@ -154,6 +154,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
     }
 
     private boolean startManagedLocked() {
+        stopping = false;
         String host = properties.managedHost();
         if (host == null) {
             return false;
@@ -179,10 +180,16 @@ public class LocalSearchRuntime implements SmartLifecycle {
                     return false;
                 }
             }
+            if (stopping) {
+                return false;
+            }
             Path venv = source.resolve(".venv");
             if (ready(venv)) {
                 log.info("依赖已装好，直接启动 SearXNG");
             } else if (!install(source, venv)) {
+                return false;
+            }
+            if (stopping) {
                 return false;
             }
             ensureWindowsShim(venv);
@@ -196,7 +203,14 @@ public class LocalSearchRuntime implements SmartLifecycle {
             Path logFile = root.resolve("searxng.log");
             builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
             builder.redirectErrorStream(true);
+            if (stopping) {
+                return false;
+            }
             process = builder.start();
+            if (stopping) {
+                stopProcess();
+                return false;
+            }
             writePidFile(root, process.pid(), address.getPort());
             if (!waitUntilUp(address, STARTUP_WAIT) || !process.isAlive()) {
                 log.warn("SearXNG 没有在 {} 起来，日志：{}", properties.endpoint(), logFile);
@@ -213,15 +227,18 @@ public class LocalSearchRuntime implements SmartLifecycle {
         }
     }
 
+    private volatile boolean stopping;
+
     @Override
     public void stop() {
-        synchronized (lifecycleLock) {
-            if (process != null) {
-                deletePidFile(managedRoot());
-            }
-            stopProcess();
-            running = false;
+        // 不再抢占可能耗时 45 分钟安装依赖的 lifecycleLock，停机时立即中止子进程并置位停止标志。
+        stopping = true;
+        Process active = process;
+        if (active != null) {
+            deletePidFile(managedRoot());
         }
+        stopProcess();
+        running = false;
     }
 
     @Override
@@ -530,16 +547,17 @@ public class LocalSearchRuntime implements SmartLifecycle {
         } else if (gitClone(source)) {
             return true;
         }
-        deleteTree(source);
-        for (String url : List.of("https://github.com/searxng/searxng/archive/refs/heads/master.tar.gz",
-            "https://ghfast.top/https://github.com/searxng/searxng/archive/refs/heads/master.tar.gz")) {
-            log.info("改从压缩包下载：{}", url);
-            if (downloadArchive(url, source)) {
-                return true;
-            }
-            deleteTree(source);
+        if (stopping) {
+            return false;
         }
-        log.warn("下载 SearXNG 失败。网络能访问 GitHub 后再重启，或把源码放到 runtime/searxng");
+        deleteTree(source);
+        String officialArchiveUrl = "https://github.com/searxng/searxng/archive/refs/heads/master.tar.gz";
+        log.info("改从官方压缩包下载：{}", officialArchiveUrl);
+        if (downloadArchive(officialArchiveUrl, source)) {
+            return true;
+        }
+        deleteTree(source);
+        log.warn("下载 SearXNG 失败（已禁用未校验第三方镜像）。请确认可访问 GitHub 或手工放置源码到 runtime/searxng");
         return false;
     }
 

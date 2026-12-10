@@ -1,0 +1,138 @@
+// 已遵守 Clean Code 规范版本：v1.0
+package com.pilot.core.index;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Optional;
+
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import com.pilot.core.tool.code.ImpactRadiusTool;
+import com.pilot.core.tool.code.ReadSymbolTool;
+import com.pilot.core.tool.runtime.ReadTracker;
+import com.pilot.core.workspace.AgentScope;
+import com.pilot.core.workspace.PathValidator;
+
+class CodeIndexAndGraphTest {
+    @TempDir
+    Path workspace;
+
+    @Test
+    void refreshesIncrementallyByContentHashAndSkipsBuildDirectories() throws IOException {
+        Path source = writeFile("src/main/java/demo/PriceCalculator.java",
+            "package demo;\npublic class PriceCalculator {\n  int calculateTotal(int a) { return a; }\n}\n");
+        writeFile("node_modules/ignored/Fake.ts", "export function fakeSymbol() { return 1; }\n");
+
+        CodeIndex index = new CodeIndex(workspace);
+        assertEquals(1, index.refreshWorkspace());
+        assertEquals(0, index.refreshWorkspace());
+        assertTrue(index.findDefinitions("fakeSymbol").isEmpty());
+
+        Files.writeString(source,
+            "package demo;\npublic class PriceCalculator {\n  int calculateTotal(int a) { return a + 1; }\n}\n",
+            StandardCharsets.UTF_8);
+        assertEquals(1, index.refreshWorkspace());
+    }
+
+    @Test
+    void extractsJavaTypeScriptAndPythonSymbolsWithExactLineRanges() throws IOException {
+        writeFile("src/Billing.java",
+            "public class Billing {\n  int computeFee(int amount) {\n    return amount / 10;\n  }\n}\n");
+        writeFile("web/billing.ts", "// test('commented out', () => {})\n"
+            + "export function formatCurrency(amount: number): string { return ''; }\n");
+        writeFile("scripts/billing.py", "class TaxRunner:\n    def calculate_tax(self, amount):\n        return 0\n");
+
+        CodeIndex index = new CodeIndex(workspace);
+        index.refreshWorkspace();
+
+        SymbolEntry javaMethod = index.findDefinitions("computeFee").getFirst();
+        assertEquals(2, javaMethod.startLine());
+        assertEquals(4, javaMethod.endLine());
+        assertTrue(index.findDefinitions("commented out").isEmpty());
+        assertEquals(1, index.findDefinitions("formatCurrency").size());
+        assertEquals(1, index.findDefinitions("calculate_tax").size());
+    }
+
+    @Test
+    void analyzesImpactRadiusAcrossCallersAndTransitiveTests() throws IOException {
+        seedImpactFixtures();
+        CodeIndex index = new CodeIndex(workspace);
+        index.refreshWorkspace();
+        CodeGraph graph = new CodeGraph(index);
+
+        ImpactReport report = graph.analyzeImpactRadius("computeTax");
+        assertTrue(report.hasDefinitions());
+        assertEquals(List.of("src/main/java/demo/CheckoutService.java"), report.referencingFiles());
+        assertEquals(List.of("src/test/java/demo/CheckoutServiceTest.java"), report.affectedTestFiles());
+        assertEquals(List.of("src/test/java/demo/CheckoutServiceTest.java"),
+            graph.findRelatedTestFiles(List.of("src/main/java/demo/CheckoutService.java")));
+    }
+
+    @Test
+    void prioritizesPreferredTestPathAndEnforcesAgentScopeVisibility() throws IOException {
+        writeFile("src/FakeOrder.java", "public class FakeOrder {\n  void run() {}\n}\n");
+        writeFile("src/test/OrderTest.java", "public class OrderTest {\n  void run() {}\n}\n");
+        writeFile("secret/Hidden.java", "public class Hidden {\n  void run() {}\n}\n");
+
+        CodeIndex index = new CodeIndex(workspace);
+        index.refreshWorkspace();
+        CodeGraph graph = new CodeGraph(index);
+
+        SymbolEntry preferred = graph.locateDefinition("run", "src/test/OrderTest.java").orElseThrow();
+        assertEquals("src/test/OrderTest.java", preferred.relativePath());
+
+        AgentScope scope = AgentScope.readOnly(List.of("src/**"), List.of("read_symbol", "impact_radius"));
+        PathValidator scopedValidator = new PathValidator(workspace, scope);
+        ReadSymbolTool scopedRead = new ReadSymbolTool(scopedValidator, index, new ReadTracker());
+        String result = scopedRead.execute(new ReadSymbolTool.Args("run", "secret/Hidden.java", 0));
+        assertFalse(result.contains("secret/Hidden.java"));
+        assertTrue(result.contains("src/FakeOrder.java"));
+    }
+
+    @Test
+    void readSymbolAndImpactRadiusToolsRenderFingerprintsAndRefreshDeletes() throws IOException {
+        Path source = writeFile("src/Sample.java",
+            "public class Sample {\n  int addValues(int left, int right) {\n    return left + right;\n  }\n}\n");
+        PathValidator validator = new PathValidator(workspace);
+        CodeIndex index = new CodeIndex(validator.root());
+        ReadTracker reads = new ReadTracker();
+
+        ReadSymbolTool readTool = new ReadSymbolTool(validator, index, reads);
+        String rendered = readTool.execute(new ReadSymbolTool.Args("addValues", null, 0));
+        assertTrue(rendered.contains("METHOD addValues (src/Sample.java:2-4)"));
+        assertTrue(reads.isObserved(validator.resolve("src/Sample.java")));
+
+        String impactText = new ImpactRadiusTool(validator, index).execute(new ImpactRadiusTool.Args("addValues"));
+        assertTrue(impactText.contains("Definitions (1):"));
+        Files.delete(source);
+        assertEquals(1, index.refreshFile(workspace.resolve("src/Sample.java")));
+        assertEquals(Optional.empty(), new CodeGraph(index).locateDefinition("addValues", null));
+        assertThrows(IllegalArgumentException.class,
+            () -> index.refreshFile(workspace.getParent().resolve("outside.java")));
+    }
+
+    private void seedImpactFixtures() throws IOException {
+        writeFile("src/main/java/demo/TaxEngine.java",
+            "package demo;\npublic class TaxEngine {\n  int computeTax(int base) { return base / 10; }\n}\n");
+        writeFile("src/main/java/demo/CheckoutService.java",
+            "package demo;\npublic class CheckoutService {\n  int checkout(TaxEngine engine) {\n"
+                + "    return engine.computeTax(100);\n  }\n}\n");
+        writeFile("src/test/java/demo/CheckoutServiceTest.java",
+            "package demo;\nclass CheckoutServiceTest {\n  void verifies() { new CheckoutService(); }\n}\n");
+    }
+
+    private Path writeFile(String relativePath, String content) throws IOException {
+        Path target = workspace.resolve(relativePath);
+        Files.createDirectories(target.getParent());
+        return Files.writeString(target, content, StandardCharsets.UTF_8);
+    }
+}

@@ -12,7 +12,6 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.sql.Connection;
-import java.sql.DriverManager;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
@@ -43,7 +42,7 @@ import lombok.extern.slf4j.Slf4j;
  * 通过 {@code busy_timeout} 与 WAL 降低并发写冲突。
  */
 @Slf4j
-public final class SqliteStore {
+public final class SqliteStore implements AutoCloseable {
     @FunctionalInterface
     public interface Binder {
         void bind(PreparedStatement statement) throws SQLException;
@@ -240,6 +239,7 @@ public final class SqliteStore {
 
     private final String url;
     private final Path path;
+    private final SqliteConnectionPool connectionPool;
     private final ThreadLocal<Transaction> transaction = new ThreadLocal<>();
 
     private static final class Transaction {
@@ -308,26 +308,46 @@ public final class SqliteStore {
     }
 
     public SqliteStore(Path path) {
-        this(path, true);
+        this(path, true, false);
     }
 
     private SqliteStore(Path path, boolean initialize) {
+        this(path, initialize, false);
+    }
+
+    private SqliteStore(Path path, boolean initialize, boolean pooled) {
         this.path = path.toAbsolutePath().normalize();
         this.url = jdbcUrl(this.path);
+        this.connectionPool = pooled ? new SqliteConnectionPool(this.url, SqliteConnectionPool.DEFAULT_MAX_IDLE) : null;
         if (initialize) {
-            initialize();
+            try {
+                initialize();
+            } catch (RuntimeException | Error initError) {
+                // 初始化或自检失败时立即关闭连接池，避免 Windows 下残留句柄阻断损坏库隔离搬迁。
+                close();
+                throw initError;
+            }
         }
     }
 
-    /**
-     * 服务端启动安全入口：先按严格模式打开并执行完整性自检；仅当确认为底层库文件损坏（非锁竞争、非权限/磁盘故障）时，
-     * 将原库与 WAL/SHM/Journal 原子隔离备份至带时间戳的 {@code .corrupt.*} 文件，再重建干净空库并上报降级状态，
-     * 绝不静默删除或原地覆写用户历史数据。
-     */
+    /** 生产环境启用连接复用池，避免热路径每次查询新建物理连接并重跑 5 条 PRAGMA。 */
+    public static SqliteStore openPooled(Path path) {
+        return new SqliteStore(path, true, true);
+    }
+
+    /** 生产环境带自检与隔离恢复的池化数据库入口。 */
+    public static SqliteStore openPooledOrRecover(Path path, StorageHealthService storageHealth) {
+        return openOrRecover(path, storageHealth, true);
+    }
+
     public static SqliteStore openOrRecover(Path path, StorageHealthService storageHealth) {
+        return openOrRecover(path, storageHealth, false);
+    }
+
+    private static SqliteStore openOrRecover(Path path, StorageHealthService storageHealth, boolean pooled) {
         Path normalized = path.toAbsolutePath().normalize();
         try {
-            return new SqliteStore(normalized, true);
+            return new SqliteStore(normalized, true, pooled);
         } catch (RuntimeException failure) {
             if (!isRecoverableCorruption(normalized, failure)) {
                 throw failure;
@@ -335,7 +355,7 @@ public final class SqliteStore {
             String detail = corruptionSummary(failure);
             Path backup = quarantineCorruptDatabase(normalized, failure);
             log.warn("已将损坏的 SQLite 数据库隔离备份至 {}，准备重建空库（原因：{}）", backup, detail);
-            SqliteStore recovered = new SqliteStore(normalized, true);
+            SqliteStore recovered = new SqliteStore(normalized, true, pooled);
             Checks.isTrue(recovered.quickCheck(),
                 () -> new IllegalStateException("重建后的 SQLite 数据库未通过完整性校验: " + normalized));
             log.error("检测到 SQLite 数据库损坏，已将原文件隔离备份至 {} 并重建空库（原因：{}）", backup, detail, failure);
@@ -344,6 +364,25 @@ public final class SqliteStore {
                     "检测到 SQLite 数据库损坏，已隔离备份至 " + backup + " 并重建空库（原因：" + detail + "）");
             }
             return recovered;
+        }
+    }
+
+    /** 释放池内空闲句柄（供 Windows 备份/恢复文件操作前安全解占用）。 */
+    public void drainIdleConnections() {
+        if (connectionPool != null) {
+            connectionPool.drainIdleConnections();
+        }
+    }
+
+    /** 打开独立非池化物理连接（供在线备份 BEGIN IMMEDIATE 等独占写锁场景使用，关闭即释放锁与句柄）。 */
+    public Connection openUnpooled() throws SQLException {
+        return SqliteConnectionPool.openConfiguredConnection(url);
+    }
+
+    @Override
+    public void close() {
+        if (connectionPool != null) {
+            connectionPool.close();
         }
     }
 
@@ -527,22 +566,10 @@ public final class SqliteStore {
                     }
                 });
         }
-        Connection connection = DriverManager.getConnection(url);
-        try (Statement statement = connection.createStatement()) {
-            statement.execute("PRAGMA busy_timeout = 4000");
-            statement.execute("PRAGMA foreign_keys = ON");
-            statement.execute("PRAGMA synchronous = NORMAL");
-            statement.execute("PRAGMA temp_store = MEMORY");
-            statement.execute("PRAGMA wal_autocheckpoint = 1000");
-        } catch (SQLException | RuntimeException failure) {
-            try {
-                connection.close();
-            } catch (SQLException closeFailure) {
-                failure.addSuppressed(closeFailure);
-            }
-            throw failure;
+        if (connectionPool != null) {
+            return connectionPool.borrowConnection();
         }
-        return connection;
+        return SqliteConnectionPool.openConfiguredConnection(url);
     }
 
     public boolean validationPending(String sessionId) {

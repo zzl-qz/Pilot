@@ -44,8 +44,9 @@ public final class ToolRegistry {
      * 主会话首轮延迟、但受 {@code AgentScope} 显式白名单约束的子代理与 review 模式仍可直接使用的低频工作区/搜索工具。
      * 由主会话装配层通过 {@link #registerDeferred(Tool)} 登记，避免影响无 {@code enable_tools} 的窄白名单子代理。
      */
-    public static final Set<String> SESSION_DEFERRED = Set.of("git_status", "git_diff", "git_log",
-        ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
+    public static final Set<String> SESSION_DEFERRED = Set.of("git_status", "git_diff", "git_log", ToolNames.GIT_BRANCH,
+        ToolNames.GIT_COMMIT, ToolNames.GIT_STASH, ToolNames.READ_SYMBOL, ToolNames.IMPACT_RADIUS,
+        ToolNames.ANCHORED_EDIT, ToolNames.DELETE_FILE, ToolNames.MOVE_FILE, ToolNames.WEB_SEARCH, ToolNames.WEB_FETCH);
     private final Set<String> deferredNames = ConcurrentHashMap.newKeySet();
     private final ConcurrentMap<String, Tool> tools = new ConcurrentHashMap<>();
     /**

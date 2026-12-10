@@ -1,6 +1,7 @@
 import type { RunPhaseInput, PhaseRow } from '../types/input.js';
 import type { DiffLine } from '../types/core.js';
 import { resolveRunOutcome } from './events.js';
+import { isImeComposing } from './ime-guard.js';
 
 /** 平台快捷键文案与界面派生状态，保持事件数据本身不变。 */
 export function platformModifier(nav: { platform?: string; userAgentData?: { platform?: string } } | undefined = globalThis.navigator) {
@@ -26,8 +27,8 @@ export function restoreFocus(previous: Element | null | undefined) {
 }
 
 // Windows 的 AltGr 可能同时报告 Ctrl+Alt；输入法候选键也不能触发全局动作。
-export function isShortcutModifier(event: Partial<Pick<KeyboardEvent, 'isComposing' | 'keyCode' | 'ctrlKey' | 'metaKey' | 'getModifierState'>> | null | undefined, platform?: string) {
-  if (!event || event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return false;
+export function isShortcutModifier(event: Partial<Pick<KeyboardEvent, 'isComposing' | 'key' | 'keyCode' | 'ctrlKey' | 'metaKey' | 'getModifierState'>> | null | undefined, platform?: string) {
+  if (!event || isImeComposing(event) || event.getModifierState?.('AltGraph')) return false;
   const targetPlatform = platform ?? (globalThis.navigator as (Navigator & { userAgentData?: { platform?: string } }) | undefined)?.userAgentData?.platform ?? globalThis.navigator?.platform ?? '';
   return /Mac|iPhone|iPad/i.test(targetPlatform)
     ? Boolean(event.metaKey && !event.ctrlKey)

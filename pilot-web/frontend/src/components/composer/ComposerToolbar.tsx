@@ -5,6 +5,7 @@ import { formatCache, requestContext } from '../../lib/request-usage.js';
 import { isLocalEndpoint, isModelConfigured } from '../../lib/model-settings.js';
 import { PERMISSION_MODES, normalizePermission, permissionLabel, type PermissionMode } from '../../lib/permission.js';
 import { usageBudgetTitle, usageLevel } from '../../lib/context-usage.js';
+import { isImeComposing } from '../../lib/ime-guard.js';
 import { resolveComposerAction, resolveSteerEntry } from '../../lib/composer-state.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
 import { Icon } from '../Icon.jsx';
@@ -158,7 +159,7 @@ export function ComposerToolbar({
   useEffect(() => {
     if (!toolbarPanel) return;
     const key = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
+      if (event.key !== 'Escape' || isImeComposing(event) || event.defaultPrevented) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       setToolbarPanel(null);
@@ -179,7 +180,7 @@ export function ComposerToolbar({
   }, [toolbarPanel]);
 
   function movePermissionFocus(event: React.KeyboardEvent) {
-    if (event.nativeEvent.isComposing || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    if (isImeComposing(event) || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     const items = [...(permMenuRef.current?.querySelectorAll('button') || [])];
     if (!items.length) {
       if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {

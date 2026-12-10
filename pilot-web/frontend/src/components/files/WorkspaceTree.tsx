@@ -1,6 +1,7 @@
 import type { SessionFilesControllerEntry } from '../../types/server.js';
 import type { ChangeFile } from '../../types/core.js';
 import { errorInfo } from '../../lib/errors.js';
+import { isImeComposing } from '../../lib/ime-guard.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { splitPath, statusKind } from '../../lib/changes.js';
 import { statusLetter } from '../inspector/diff-format.js';
@@ -98,7 +99,7 @@ function WorkspaceFiles({ sessionId, workspace, open, setOpen }: { sessionId: st
     if (!menu) return;
     const close = () => setMenu(null);
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return;
+      if (event.key !== 'Escape' || isImeComposing(event)) return;
       event.preventDefault();
       event.stopPropagation();
       setMenu(null);

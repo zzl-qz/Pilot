@@ -2,13 +2,17 @@ package com.pilot.server.tool;
 
 import java.nio.file.Path;
 
+import com.pilot.core.index.CodeIndex;
 import com.pilot.core.tool.SnapshotSink;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.code.CodeDiagnosticsTool;
 import com.pilot.core.tool.code.CodeSymbolTool;
+import com.pilot.core.tool.code.ImpactRadiusTool;
 import com.pilot.core.tool.code.InlineCodeDiagnostics;
 import com.pilot.core.tool.code.LocalCodeChecker;
+import com.pilot.core.tool.code.ReadSymbolTool;
 import com.pilot.core.tool.command.RunCommandTool;
+import com.pilot.core.tool.file.AnchoredEditTool;
 import com.pilot.core.tool.file.ApplyPatchTool;
 import com.pilot.core.tool.file.CreateFileTool;
 import com.pilot.core.tool.file.DeleteFileTool;
@@ -19,8 +23,11 @@ import com.pilot.core.tool.file.MoveFileTool;
 import com.pilot.core.tool.file.PostEditDiagnostics;
 import com.pilot.core.tool.file.ReadFileTool;
 import com.pilot.core.tool.file.SearchTool;
+import com.pilot.core.tool.git.GitBranchTool;
+import com.pilot.core.tool.git.GitCommitTool;
 import com.pilot.core.tool.git.GitDiffTool;
 import com.pilot.core.tool.git.GitLogTool;
+import com.pilot.core.tool.git.GitStashTool;
 import com.pilot.core.tool.git.GitStatusTool;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.workspace.PathValidator;
@@ -58,13 +65,24 @@ public final class CoreWorkspaceTools {
         registry.register(new DeleteFileTool(paths, snapshots, reads));
         registry.register(new MoveFileTool(paths, snapshots, reads));
         registry.register(new ApplyPatchTool(paths, snapshots, reads, hook));
+        registry.register(new AnchoredEditTool(paths, snapshots, reads, hook));
     }
 
-    /** Git 只读工具。 */
+    /** Git 读写工作流工具（破坏性操作自带 confirm 门禁）。 */
     public static void registerGitTools(ToolRegistry registry, PathValidator paths) {
         registry.register(new GitStatusTool(paths));
         registry.register(new GitDiffTool(paths));
         registry.register(new GitLogTool(paths));
+        registry.register(new GitBranchTool(paths));
+        registry.register(new GitCommitTool(paths));
+        registry.register(new GitStashTool(paths));
+    }
+
+    /** 代码索引与影响半径工具（与指定增量索引共享缓存）。 */
+    public static void registerCodeIndexTools(ToolRegistry registry, PathValidator paths, CodeIndex codeIndex,
+        ReadTracker reads) {
+        registry.register(new ReadSymbolTool(paths, codeIndex, reads));
+        registry.register(new ImpactRadiusTool(paths, codeIndex));
     }
 
     /** {@code pilot exec} 使用的核心工具集：无 Web、MCP、浏览器与记忆等需要运行时配置的能力。 */
@@ -72,12 +90,14 @@ public final class CoreWorkspaceTools {
         PathValidator paths = new PathValidator(workspace);
         ReadTracker reads = new ReadTracker();
         ToolRegistry registry = new ToolRegistry();
+        CodeIndex codeIndex = new CodeIndex(paths.root());
         LocalCodeChecker checker = LocalCodeChecker.installed(workspace);
         PostEditDiagnostics inlineDiagnostics = new InlineCodeDiagnostics(paths, checker, null);
         registerReadTools(registry, paths, reads);
         registerWriteTools(registry, paths, SnapshotSink.none(), reads, inlineDiagnostics);
         registry.register(new RunCommandTool(paths).withReads(reads));
         registerGitTools(registry, paths);
+        registerCodeIndexTools(registry, paths, codeIndex, reads);
         registry.register(new CodeSymbolTool(paths));
         registry.register(new CodeDiagnosticsTool(() -> checker.available() ? "local" : "", checker::diagnose));
         return registry;

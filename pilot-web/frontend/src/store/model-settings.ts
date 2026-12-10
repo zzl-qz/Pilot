@@ -6,7 +6,12 @@ import { api } from '../api.js';
 import { normalizePermission, permissionLabel } from '../lib/permission.js';
 import { describeModelSaved } from '../lib/model-settings.js';
 
-let settingsLoadSequence = 0;
+interface SettingsSequenceTracker {
+  nextLoadSequence: (key: string) => number;
+  isLoadSequenceCurrent: (key: string, seq: number) => boolean;
+}
+
+let fallbackSettingsSequence = 0;
 function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.settingsData = data;
   if (data?.permissionMode) draft.permissionMode = normalizePermission(data.permissionMode);
@@ -14,23 +19,29 @@ function applySettings(draft: StoreState, data: ApiResults['settings'] | null) {
   draft.modelOptions = Array.isArray(data?.modelOptions) ? data.modelOptions : [];
 }
 
-export function createModelSettingsActions({ set, get }: StoreContext): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+export function createModelSettingsActions({ set, get }: StoreContext, tracker?: SettingsSequenceTracker): StoreSlice<'loadSettings' | 'savePermissionMode' | 'saveCompletionChecks' | 'clearModelKey' | 'resetModelFeedback' | 'saveModel' | 'probeModels'> {
+  const nextSettingsSeq = () => tracker ? tracker.nextLoadSequence('settings') : ++fallbackSettingsSequence;
+  const isSettingsCurrent = (seq: number) => tracker ? tracker.isLoadSequenceCurrent('settings', seq) : seq === fallbackSettingsSequence;
   return {
     /* ---------- 设置 ---------- */
     async loadSettings() {
-      const sequence = ++settingsLoadSequence;
+      const sequence = nextSettingsSeq();
       try {
         const data = await api.settings();
-        if (sequence !== settingsLoadSequence || get().modelSave.busy) return;
+        if (!isSettingsCurrent(sequence) || get().modelSave.busy) return;
         set((draft) => {
           applySettings(draft, data);
         });
-      } catch { /* 设置读取失败不阻塞 */ }
+      } catch (settingsError) {
+        console.debug('[settings-load]', settingsError);
+      }
     },
     async savePermissionMode(mode) {
       const next = normalizePermission(mode);
+      nextSettingsSeq();
       try {
         const data = await api.savePermissionMode(next);
+        nextSettingsSeq();
         set((draft) => {
           draft.permissionMode = normalizePermission(data?.permissionMode || next);
           // 「能力」页签里的权限档位跟着变，别让面板显示旧值
@@ -49,14 +60,14 @@ export function createModelSettingsActions({ set, get }: StoreContext): StoreSli
     },
     async saveCompletionChecks(enabled) {
       const next = Boolean(enabled);
-      settingsLoadSequence++;
+      nextSettingsSeq();
       try {
         const data = await api.saveCompletionChecks(next);
         if (typeof data?.completionChecks !== 'boolean') {
           throw new Error('无法确认严格收尾门禁状态，请刷新设置核对');
         }
         const saved = data.completionChecks;
-        settingsLoadSequence++;
+        nextSettingsSeq();
         set((draft) => {
           draft.completionChecks = saved;
           if (draft.settingsData) {
@@ -80,7 +91,7 @@ export function createModelSettingsActions({ set, get }: StoreContext): StoreSli
     async saveModel(body, { clearKey = false } = {}) {
       // 两个入口共用写入锁：慢请求期间关闭、重开表单也不能重复提交。
       if (get().modelSave.busy) return false;
-      settingsLoadSequence++;
+      nextSettingsSeq();
       set((draft) => { draft.modelSave = { busy: true, message: clearKey ? '正在清除 API Key…' : '正在保存模型配置…', error: false }; });
       try {
         const result = clearKey ? await api.clearModelKey() : await api.saveModel(body);
@@ -92,7 +103,7 @@ export function createModelSettingsActions({ set, get }: StoreContext): StoreSli
           keyChanged: Boolean(String(body?.apiKey || '').trim())
         });
         // PUT / DELETE 已返回完整设置，无需等额外 GET 才显示新配置。
-        settingsLoadSequence++;
+        nextSettingsSeq();
         set((draft) => {
           applySettings(draft, result);
           if (draft.capabilities) draft.capabilities.model = result.model;

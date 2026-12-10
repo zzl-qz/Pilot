@@ -185,7 +185,7 @@ export interface StoreActions {
   openWorktree(branch?: string, includeUncommitted?: boolean): Promise<void>;
   handoffWorktree(options?: { threeWay?: boolean; allowConflicts?: boolean; cleanup?: boolean; deleteBranch?: boolean; verifyAfterHandoff?: boolean }): Promise<void>;
   loadChanges(options?: StrictOptions): Promise<void>; restoreChanges(paths: string[] | null, all?: boolean): Promise<ApiResults['restoreChanges'] | null>;
-  rollbackRun(id: string): Promise<void>; createBranch(name: string): Promise<{ ok: boolean; error?: string }>; openPreview(path: string, line?: number | null): Promise<void>;
+  rollbackRun(id: string): Promise<void>; createBranch(name: string): Promise<{ ok: boolean; error?: string }>; openPreview(path: string, line?: number | null): Promise<void>; openVirtualPreview(options: { source: string; title?: string; fileName?: string; centerSvg?: boolean }): void;
   loadCommandTasks(): Promise<void>; loadCommandLog(task: CommandTask): Promise<void>; stopCommand(task: CommandTask): Promise<void>;
   renameSession(title: string, id?: string | null): Promise<boolean>; updateSessionPreferences(id: string, values: { pinned?: boolean; unread?: boolean }): Promise<boolean>;
   archiveSession(id: string, archived?: boolean): Promise<boolean>; deleteSession(id: string): Promise<boolean>; regenerate(): Promise<void>;

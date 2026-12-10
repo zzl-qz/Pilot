@@ -558,6 +558,30 @@ public class RunSnapshotService
         }
     }
 
+    @Override
+    public AutoCloseable attachToRun(String runId) {
+        if (runId == null || runId.isBlank()) {
+            return () -> {
+            };
+        }
+        Context target = activeContexts.get(runId);
+        if (target == null) {
+            log.warn("No active snapshot context found for runId \"{}\": background writes will not be snapshotted",
+                runId);
+            return () -> {
+            };
+        }
+        Context previous = current.get();
+        current.set(target);
+        return () -> {
+            if (previous == null) {
+                current.remove();
+            } else {
+                current.set(previous);
+            }
+        };
+    }
+
     public void clear() {
         // 正常收尾时也要让后台基线落盘，避免只读轮次丢失基线。
         Context context = current.get();

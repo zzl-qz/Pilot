@@ -2,7 +2,8 @@ import type { StoreContext, StoreSlice } from './context.js';
 import type { StoreState, MirrorState } from '../types/store.js';
 import type { ThreadState, PlanItem, RunUsage } from '../types/thread.js';
 import type * as S from '../types/server.js';
-import { api } from '../api.js';
+import { api, ApiError } from '../api.js';
+import { applySessionSnapshot, type SessionSnapshotPayload } from './session-snapshot.js';
 import { initialThread } from '../thread-reducer.js';
 import { humanizeError } from '../lib/errors.js';
 import { loadInputHistory } from '../lib/input-history.js';
@@ -32,6 +33,8 @@ interface SessionConnections {
   closeStreams: () => void;
   connectMirror: () => void;
   connectCommandTasks: () => void;
+  nextLoadSequence?: (key: string) => number;
+  isLoadSequenceCurrent?: (key: string, seq: number) => boolean;
 }
 
 /** 会话切换时重置浏览器状态，默认按无窗口模式提供替代操作。 */
@@ -133,11 +136,15 @@ function resetSessionState(draft: StoreState) {
 }
 
 /** 会话生命周期拥有列表请求和创建请求；连接由调用方提供，避免反向依赖全局 store。 */
-export function createSessionActions({ set, get }: StoreContext, { closeStreams, connectMirror, connectCommandTasks }: SessionConnections): StoreSlice<'loadProjects' | 'loadSessions' | 'startNewSession' | 'ensureSession' | 'activate' | 'renameSession' | 'updateSessionPreferences' | 'archiveSession' | 'deleteSession'> {
+export function createSessionActions({ set, get }: StoreContext, { closeStreams, connectMirror, connectCommandTasks, nextLoadSequence, isLoadSequenceCurrent }: SessionConnections): StoreSlice<'loadProjects' | 'loadSessions' | 'startNewSession' | 'ensureSession' | 'activate' | 'renameSession' | 'updateSessionPreferences' | 'archiveSession' | 'deleteSession'> {
   let activationSequence = 0;
   let sessionCreation: { epoch: number; promise: Promise<string> } | null = null;
-  let projectLoadSequence = 0;
-  let sessionLoadSequence = 0;
+  let localProjectSeq = 0;
+  let localSessionSeq = 0;
+  const nextProjectsSeq = () => nextLoadSequence ? nextLoadSequence('projects') : ++localProjectSeq;
+  const isProjectsCurrent = (seq: number) => isLoadSequenceCurrent ? isLoadSequenceCurrent('projects', seq) : seq === localProjectSeq;
+  const nextSessionsSeq = () => nextLoadSequence ? nextLoadSequence('sessions') : ++localSessionSeq;
+  const isSessionsCurrent = (seq: number) => isLoadSequenceCurrent ? isLoadSequenceCurrent('sessions', seq) : seq === localSessionSeq;
   const snapshots = new Map<string, SessionSnapshot>();
 
   function captureSnapshot(state: StoreState) {
@@ -176,14 +183,14 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
   }
   return {
     async loadProjects({ strict = false } = {}) {
-      const request = ++projectLoadSequence;
+      const request = nextProjectsSeq();
       try {
         const projects = await api.projects();
         if (!Array.isArray(projects)) throw new Error('项目数据格式无效');
-        if (request === projectLoadSequence) set((draft) => { draft.projects = projects; });
+        if (isProjectsCurrent(request)) set((draft) => { draft.projects = projects; });
       } catch (error) {
         const message = humanizeError(error, { fallback: '读取项目列表失败' }).message;
-        if (request === projectLoadSequence) {
+        if (isProjectsCurrent(request)) {
           set((draft) => {
             draft.ui.syncError = message;
             draft.ui.connection = { status: 'error', text: message.length > 16 ? '接口访问失败' : message };
@@ -195,12 +202,12 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
     },
 
     async loadSessions({ strict = false } = {}) {
-      const request = ++sessionLoadSequence;
+      const request = nextSessionsSeq();
       try {
         const raw = await api.sessions();
         if (!Array.isArray(raw)) throw new Error('任务数据格式无效');
         const sessions = sortSessions(raw);
-        if (request === sessionLoadSequence) set((draft) => {
+        if (isSessionsCurrent(request)) set((draft) => {
           draft.sessions = sessions;
           draft.ui.syncError = '';
           if (draft.ui.connection.status === 'error') {
@@ -212,7 +219,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         return sessions;
       } catch (error) {
         const message = humanizeError(error, { fallback: '读取会话列表失败' }).message;
-        if (request === sessionLoadSequence) {
+        if (isSessionsCurrent(request)) {
           set((draft) => {
             draft.ui.syncError = message;
             draft.ui.connection = { status: 'error', text: message.length > 16 ? '接口访问失败' : message };
@@ -357,7 +364,22 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         }
       });
 
-      const detailPromise = api.session(sessionId);
+      let snapshot: SessionSnapshotPayload | null = null;
+      const detailPromise = api.sessionSnapshot(sessionId)
+        .then((loaded) => {
+          if (loaded && loaded.session) {
+            snapshot = loaded;
+            return loaded.session;
+          }
+          return api.session(sessionId);
+        })
+        .catch((snapshotError: unknown) => {
+          // 若服务端尚未提供 /snapshot 或单测仅覆写了 api.session，回退到 api.session；若两者均失败则由后者上抛真实错误。
+          if (snapshotError instanceof ApiError && snapshotError.status !== 404 && snapshotError.status !== 501) {
+            throw snapshotError;
+          }
+          return api.session(sessionId);
+        });
       const historyPromise = cached ? Promise.resolve(true) : get().loadHistory();
       let detail = null;
       try {
@@ -397,10 +419,15 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       // 若命中缓存但远端历史版本已变，SSE stream.reset 会无缝触发重建。
       get().connectSse(sessionId, get().thread.cursor);
       const secondaryLoads: Promise<unknown>[] = [
-        get().loadPlan(), get().loadQueue(), get().loadTask(), get().refreshContext(),
         // 切会话就要看到这个会话自己的结论，不能沿用上一个会话的
         get().loadValidation()
       ];
+      if (snapshot) {
+        const hydrated = snapshot;
+        set((draft) => { applySessionSnapshot(draft, hydrated); });
+      } else {
+        secondaryLoads.push(get().loadPlan(), get().loadQueue(), get().loadTask(), get().refreshContext());
+      }
       if (workspaceChanged) {
         // 仅在切换工作区或首次加载时刷新项目级技能清单，避免同工作区切会话重复拉取。
         secondaryLoads.push(get().loadSkills());
@@ -418,7 +445,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
         connectMirror();
       }
       connectCommandTasks();
-      get().refreshActiveRun();
+      if (!snapshot) get().refreshActiveRun();
       return true;
     },
 
@@ -432,7 +459,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
       try {
         if (!id) return false;
         const response = await api.renameSession(id, normalized);
-        sessionLoadSequence++;
+        nextSessionsSeq();
         set(draft => {
           const row = draft.sessions.find(session => session.id === id);
           if (row) Object.assign(row, response, {id, title: response?.title || normalized});
@@ -447,7 +474,7 @@ export function createSessionActions({ set, get }: StoreContext, { closeStreams,
     async updateSessionPreferences(id, values) {
       try {
         const response = await api.sessionPreferences(id, values);
-        sessionLoadSequence++;
+        nextSessionsSeq();
         set(draft => {
           const row = draft.sessions.find(session => session.id === id);
           if (row) Object.assign(row, values, response, {id});

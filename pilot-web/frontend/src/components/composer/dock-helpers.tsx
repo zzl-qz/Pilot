@@ -1,6 +1,7 @@
 import type React from 'react';
 import { useEffect, useRef, useState } from 'react';
 import { formatCountdown } from '../../lib/attention.js';
+import { isImeComposing } from '../../lib/ime-guard.js';
 import { isModalBlockingShortcuts } from '../../lib/interaction.js';
 import { StatusPill } from '../ui/index.js';
 
@@ -12,7 +13,7 @@ export function isTypingElement(target: EventTarget | null): boolean {
 }
 
 export function isAltDockShortcut(event: KeyboardEvent): boolean {
-  if (event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) return false;
+  if (isImeComposing(event) || event.getModifierState?.('AltGraph')) return false;
   if (!event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
   return !isModalBlockingShortcuts() && !isTypingElement(event.target);
 }
@@ -32,7 +33,7 @@ export function useImeEnterGuard() {
     onCompositionStart: () => { composingRef.current = true; },
     onCompositionEnd: () => { composingRef.current = false; },
     onKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => {
-      if ((event.nativeEvent.isComposing || event.keyCode === 229 || composingRef.current) && event.key === 'Enter') {
+      if ((isImeComposing(event) || composingRef.current) && event.key === 'Enter') {
         event.preventDefault();
       }
     }

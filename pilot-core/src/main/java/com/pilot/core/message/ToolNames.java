@@ -19,6 +19,12 @@ public final class ToolNames {
     public static final String DELETE_FILE = "delete_file";
     public static final String MOVE_FILE = "move_file";
     public static final String APPLY_PATCH = "apply_patch";
+    public static final String ANCHORED_EDIT = "anchored_edit";
+    public static final String READ_SYMBOL = "read_symbol";
+    public static final String IMPACT_RADIUS = "impact_radius";
+    public static final String GIT_BRANCH = "git_branch";
+    public static final String GIT_COMMIT = "git_commit";
+    public static final String GIT_STASH = "git_stash";
 
     public static final String RUN_COMMAND = "run_command";
     public static final String COMMAND_STATUS = "command_status";
@@ -50,7 +56,8 @@ public final class ToolNames {
     public static final String WAIT_UNTIL = "wait_until";
 
     /** 会直接改工作区文件的工具。 */
-    public static final Set<String> FILE_EDITS = Set.of(EDIT_FILE, CREATE_FILE, DELETE_FILE, MOVE_FILE, APPLY_PATCH);
+    public static final Set<String> FILE_EDITS =
+        Set.of(EDIT_FILE, CREATE_FILE, DELETE_FILE, MOVE_FILE, APPLY_PATCH, ANCHORED_EDIT);
 
     private ToolNames() {
     }

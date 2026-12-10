@@ -1,3 +1,4 @@
+import { isImeComposing } from './ime-guard.js';
 import type { BrowserActionEvent, BrowserHandoff, BrowserLane } from '../types/api.js';
 import type { ChangeFile } from '../types/core.js';
 import type { CommandTask, MirrorState, UiState } from '../types/store.js';
@@ -387,7 +388,7 @@ export function extractWorkspaceBrowserEntries(options: {
 
 /** 映射 Web 远端页面按键指令；支持 Delete/Home/End/PageUp/PageDown/Space 与跨平台 Ctrl/Meta 编辑键。 */
 export function resolveMirrorKeyCommand(event: MirrorKeyInput | null | undefined): MirrorKeyCommand | null {
-  if (!event || event.isComposing || event.keyCode === 229 || event.getModifierState?.('AltGraph')) {
+  if (!event || isImeComposing(event) || event.getModifierState?.('AltGraph')) {
     return null;
   }
   const key = String(event.key || '');

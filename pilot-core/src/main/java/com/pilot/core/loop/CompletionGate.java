@@ -13,6 +13,9 @@ import java.util.function.BooleanSupplier;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.lint.LintGate;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -37,6 +40,7 @@ import com.pilot.core.util.Texts;
  * 和 AgentLoop 的主循环没有耦合；单独拿出来也能直接测「什么时候该催、什么时候该放行」。
  */
 final class CompletionGate {
+    private static final Logger LOGGER = LoggerFactory.getLogger(CompletionGate.class);
     /** 改了代码却没有验证时，最多催几次。 */
     private static final int MAX_VERIFY_PROMPTS = 2;
     /** 收尾自审只做一次，再多就变成来回客套。 */
@@ -481,14 +485,19 @@ final class CompletionGate {
             return null;
         }
         independentCodeReviewed = true;
-        boolean reviewedDiff = IndependentCodeReviewer.shouldReview(review.qualityChanges());
-        String refactorGuidance = review.codeReviewer().review(goal, review.qualityChanges());
-        if (refactorGuidance != null && !refactorGuidance.isBlank()) {
+        IndependentCodeReviewer.ReviewOutcome outcome =
+            review.codeReviewer().reviewDetailed(goal, review.qualityChanges());
+        if (outcome.verdict() == IndependentCodeReviewer.Verdict.REFACTOR_REQUIRED && outcome.guidance() != null
+            && !outcome.guidance().isBlank()) {
             reviewPrompts = MAX_REVIEW_PROMPTS;
-            return new Nudge(refactorGuidance, "独立代码精简审查发现可安全收敛的重复逻辑或魔法值", 1, 1);
+            return new Nudge(outcome.guidance(), "独立代码精简审查发现可安全收敛的重复逻辑或魔法值", 1, 1);
         }
-        // 独立代码审查已审阅本次变更并放行，且测试已通过、计划无剩余步骤时，不再追加冗余自审轮次打断最终答复。
-        if (reviewedDiff && !needsVerify && ctx.openSteps().isEmpty()) {
+        if (outcome.verdict() == IndependentCodeReviewer.Verdict.FAILED) {
+            LOGGER.warn("Independent code review failed ({}); falling back to self-review", outcome.errorDetail());
+            return null;
+        }
+        // 仅当独立审查真实返回 PASSED 且测试已通过、计划无剩余步骤时，才免去冗余自审；审查失败绝不跳过自审。
+        if (outcome.verdict() == IndependentCodeReviewer.Verdict.PASSED && !needsVerify && ctx.openSteps().isEmpty()) {
             reviewPrompts = MAX_REVIEW_PROMPTS;
         }
         return null;

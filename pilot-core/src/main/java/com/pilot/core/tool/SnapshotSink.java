@@ -35,6 +35,21 @@ public interface SnapshotSink {
         }
     }
 
+    /**
+     * 将后台工作线程显式绑定到指定运行 ID 的快照上下文，保证非主线程共享工作区写入同样捕获写前备份。
+     *
+     * <p>示例：
+     * <pre>{@code
+     * try (AutoCloseable scope = snapshots.attachToRun(parentRunId)) {
+     *     runChildAgent();
+     * }
+     * }</pre>
+     */
+    default AutoCloseable attachToRun(String runId) {
+        return () -> {
+        };
+    }
+
     static SnapshotSink none() {
         return file -> {
         };

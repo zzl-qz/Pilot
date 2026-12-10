@@ -18,6 +18,9 @@ import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import com.pilot.core.lint.SourceFiles;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
@@ -44,9 +47,34 @@ import tools.jackson.databind.JsonNode;
  * 仅在本轮产生实质生产代码改动且构建/测试通过后最多触发一次。
  * 使用彻底剥离作者对话辩解与自夸的独立客观证据包（原始目标、真实用户约束、改动文件边界、
  * 实测构建/测试命令输出与精确代码 diff），专查真实逻辑缺陷、边界空值、跨平台隐患、
- * 遗漏需求与高确定性重复/过度设计；任何模型或前置处理异常均确定性安全放行。
+ * 遗漏需求与高确定性重复/过度设计；模型或前置处理异常返回显式 {@link Verdict#FAILED}，绝不伪装为通过。
  */
 public final class IndependentCodeReviewer {
+    private static final Logger LOGGER = LoggerFactory.getLogger(IndependentCodeReviewer.class);
+
+    public enum Verdict {
+        PASSED, SKIPPED, REFACTOR_REQUIRED, FAILED
+    }
+
+    /** 结构化审查结论：区分通过、未达门槛跳过、需重构与审查异常（严禁把异常伪装成通过）。 */
+    public record ReviewOutcome(Verdict verdict, String guidance, String errorDetail) {
+        public static ReviewOutcome passed() {
+            return new ReviewOutcome(Verdict.PASSED, null, null);
+        }
+
+        public static ReviewOutcome skipped() {
+            return new ReviewOutcome(Verdict.SKIPPED, null, null);
+        }
+
+        public static ReviewOutcome refactorRequired(String guidance) {
+            return new ReviewOutcome(Verdict.REFACTOR_REQUIRED, guidance, null);
+        }
+
+        public static ReviewOutcome failed(String errorDetail) {
+            return new ReviewOutcome(Verdict.FAILED, null, errorDetail);
+        }
+    }
+
     /** 至少改动这么多实质生产代码文件，或单文件实质变更行数达到阈值，才值得发起独立审查。 */
     public static final int MIN_CODE_FILES = 2;
     public static final int MIN_ADDED_CODE_LINES = 35;
@@ -205,34 +233,48 @@ public final class IndependentCodeReviewer {
      * @return 需要主 Agent 修复缺陷或收敛代码时返回具体指引文本；通过或无法审查时返回 {@code null}
      */
     public String review(String goal, Map<String, TextChange> changes) {
-        if (cancelled.getAsBoolean() || changes == null || changes.isEmpty()) {
-            return null;
-        }
-        return runReview(goal, changes, evidenceSupplier);
+        return reviewDetailed(goal, changes).guidance();
     }
 
     /**
      * 使用显式传入的客观证据包执行一次独立对抗审查。
      *
-     * @return 需要主 Agent 修复缺陷或收敛代码时返回具体指引文本；通过或无法审查时返回 {@code null}
+     * @return 需要主 Agent 修复缺陷或收敛代码时返回具体指引文本；其余情况返回 {@code null}
      */
     public String review(String goal, Map<String, TextChange> changes, ReviewEvidence reviewEvidence) {
+        return reviewDetailed(goal, changes, reviewEvidence).guidance();
+    }
+
+    /**
+     * 执行独立对抗审查并返回结构化结论，明确区分通过、跳过、需重构与审查异常。
+     */
+    public ReviewOutcome reviewDetailed(String goal, Map<String, TextChange> changes) {
         if (cancelled.getAsBoolean() || changes == null || changes.isEmpty()) {
-            return null;
+            return ReviewOutcome.skipped();
+        }
+        return runReview(goal, changes, evidenceSupplier);
+    }
+
+    /**
+     * 使用显式证据包执行独立对抗审查并返回结构化结论。
+     */
+    public ReviewOutcome reviewDetailed(String goal, Map<String, TextChange> changes, ReviewEvidence reviewEvidence) {
+        if (cancelled.getAsBoolean() || changes == null || changes.isEmpty()) {
+            return ReviewOutcome.skipped();
         }
         ReviewEvidence safe = reviewEvidence == null ? ReviewEvidence.EMPTY : reviewEvidence;
         return runReview(goal, changes, () -> safe);
     }
 
-    private String runReview(String goal, Map<String, TextChange> changes, Supplier<ReviewEvidence> supplier) {
+    private ReviewOutcome runReview(String goal, Map<String, TextChange> changes, Supplier<ReviewEvidence> supplier) {
         try {
             List<FileDiff> diffs = collectProductionDiffs(changes);
             if (!meetsThreshold(diffs)) {
-                return null;
+                return ReviewOutcome.skipped();
             }
             String diffSection = formatProductionDiffs(diffs);
             if (diffSection.isBlank()) {
-                return null;
+                return ReviewOutcome.skipped();
             }
             ReviewEvidence activeEvidence = supplier.get();
             if (activeEvidence == null) {
@@ -244,21 +286,24 @@ public final class IndependentCodeReviewer {
             ToolDefinition tool = new ToolDefinition(TOOL_NAME, "提交独立对抗代码质量与缺陷审查结论", schema());
             ModelResponse response =
                 ModelRequestScope.within("code-review", null, false, () -> model.chat(messages, List.of(tool)));
-            if (cancelled.getAsBoolean() || response == null || response.toolCalls() == null
-                || response.toolCalls().size() != 1) {
-                return null;
+            if (cancelled.getAsBoolean()) {
+                return ReviewOutcome.skipped();
+            }
+            if (response == null || response.toolCalls() == null || response.toolCalls().size() != 1) {
+                LOGGER.warn("Independent code review returned malformed response without submit_code_review tool call");
+                return ReviewOutcome.failed("malformed review response");
             }
             ToolCall call = response.toolCalls().getFirst();
             if (!TOOL_NAME.equals(call.name()) || call.args() == null) {
-                return null;
+                LOGGER.warn("Independent code review invoked unexpected tool: {}", call.name());
+                return ReviewOutcome.failed("unexpected review tool: " + call.name());
             }
-            return parseRefactorGuidance(call.args());
-        } catch (RuntimeException ignored) {
-            // 独立审查属于质量增强层；任何模型、diff 或证据构造异常均确定性放行，不阻断正常交付。
-            if (!cancelled.getAsBoolean()) {
-                Thread.interrupted();
-            }
-            return null;
+            return parseReviewOutcome(call.args());
+        } catch (RuntimeException reviewError) {
+            LOGGER.warn("Independent code review failed; will not treat review as passed", reviewError);
+            String detail =
+                reviewError.getMessage() == null ? reviewError.getClass().getSimpleName() : reviewError.getMessage();
+            return ReviewOutcome.failed(detail);
         }
     }
 
@@ -972,6 +1017,24 @@ public final class IndependentCodeReviewer {
             start++;
         }
         return "…" + text.substring(start).stripLeading();
+    }
+
+    private static ReviewOutcome parseReviewOutcome(Map<String, Object> args) {
+        Object rawVerdict = args.get("verdict");
+        String verdict = rawVerdict == null ? "" : String.valueOf(rawVerdict).strip();
+        if ("PASS".equalsIgnoreCase(verdict)) {
+            return ReviewOutcome.passed();
+        }
+        if ("REFACTOR".equalsIgnoreCase(verdict)) {
+            String guidance = parseRefactorGuidance(args);
+            if (guidance == null) {
+                LOGGER.warn("Independent code review returned REFACTOR without valid actionable issues");
+                return ReviewOutcome.failed("REFACTOR verdict missing actionable issues");
+            }
+            return ReviewOutcome.refactorRequired(guidance);
+        }
+        LOGGER.warn("Independent code review returned unsupported verdict \"{}\": expected PASS or REFACTOR", verdict);
+        return ReviewOutcome.failed("unsupported verdict: " + verdict);
     }
 
     private static String parseRefactorGuidance(Map<String, Object> args) {

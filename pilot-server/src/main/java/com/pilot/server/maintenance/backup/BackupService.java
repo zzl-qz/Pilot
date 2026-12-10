@@ -409,7 +409,9 @@ public class BackupService {
             return null;
         }
         try {
-            Connection connection = sqlite.open();
+            // 使用独立非池化连接持有 BEGIN IMMEDIATE 写锁，并先排空空闲池句柄，避免污染连接池或触发 Windows 文件锁。
+            sqlite.drainIdleConnections();
+            Connection connection = sqlite.openUnpooled();
             try (Statement statement = connection.createStatement()) {
                 statement.execute("BEGIN IMMEDIATE");
                 return connection;

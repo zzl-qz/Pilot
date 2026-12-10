@@ -1,4 +1,4 @@
-import type { ActionResponse, ApiResults, BrowserRecordingReplay, InputMessage, ModelProfileSaveRequest, SkillStateRequest, SubmissionResult, Update, ScheduleDraft, ScheduleInput, WebSearchSettingsUpdate, WebSearchTestRequest } from './types/api.js';
+import type { ActionResponse, ApiResults, BrowserRecordingReplay, InputMessage, ModelProfileSaveRequest, SessionSnapshotPayload, SkillStateRequest, SubmissionResult, Update, ScheduleDraft, ScheduleInput, WebSearchSettingsUpdate, WebSearchTestRequest, WorkbenchSnapshotPayload } from './types/api.js';
 import type * as S from './types/server.js';
 import { errorInfo } from './lib/errors.js';
 import { voiceFilename } from './lib/voice-input.js';
@@ -83,7 +83,14 @@ declare module './types/api.js' {
  * 非流式请求入口：超时与取消覆盖响应头和完整正文（包括下载）。
  * 后端卡住或网络断开时抛可读错误，界面据此提示。
  */
-const NATIVE_FETCH = window.fetch.bind(window);
+function resolveDefaultFetch(): typeof fetch {
+  if (typeof window !== 'undefined' && typeof window.fetch === 'function') return window.fetch.bind(window);
+  if (typeof globalThis.fetch === 'function') return globalThis.fetch.bind(globalThis);
+  return (() => Promise.reject(new Error('Missing fetch implementation in current runtime'))) as typeof fetch;
+}
+
+// 优先沿用浏览器/单测挂载的 window.fetch，无 window 的纯 Node 单测回退到 globalThis.fetch。
+const NATIVE_FETCH = resolveDefaultFetch();
 const REQUEST_TIMEOUT_MS = 20000;
 const MODEL_SCAN_TIMEOUT_MS = 5000;
 
@@ -256,9 +263,11 @@ export const api = {
     return apiJson<ApiResults['transcribeVoice']>('/api/voice/transcriptions', { method: 'POST', body, signal }, 75000);
   },
   health: () => apiFetch('/api/health'),
+  workbenchBootstrap: () => apiJson<WorkbenchSnapshotPayload>('/api/workbench/snapshot'),
   openBrowserWindow: () => apiJson<ApiResults['openBrowserWindow']>('/api/desktop/browser-window', { method: 'POST' }, 70000),
   sessions: () => apiJson<ApiResults['sessions']>('/api/sessions'),
   session: (id: string) => apiJson<ApiResults['session']>(sessionBase(id)),
+  sessionSnapshot: (id: string) => apiJson<SessionSnapshotPayload>(`${sessionBase(id)}/snapshot`),
   createSession: (body: { title?: string; workspace?: string; projectId?: string; replaceBlank?: boolean }) => apiJson<ApiResults['createSession']>('/api/sessions', jsonBody('POST', body || {})),
   /** 从当前对话分叉一条临时侧边对话（对齐 Codex 的 /side）。 */
   createSideChat: (id: string) => apiJson<ApiResults['createSideChat']>(`${sessionBase(id)}/side`, { method: 'POST' }),

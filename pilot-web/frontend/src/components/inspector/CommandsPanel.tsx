@@ -3,6 +3,7 @@ import type { CommandTask } from '../../types/store.js';
 import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import { api } from '../../api.js';
 import { errorInfo } from '../../lib/errors.js';
+import { isImeComposing } from '../../lib/ime-guard.js';
 import { safeLocalStorage } from '../../lib/safe-storage.js';
 import { useStore } from '../../store.js';
 import { writeClipboard } from '../../lib/clipboard.js';
@@ -180,11 +181,10 @@ export function CommandsPanel() {
   const hasSelectedInFiltered = Boolean(selectedId && filteredTasks.some((task) => (task.taskId || task.id) === selectedId));
   const visibleDetail = filter === 'all' ? detail : (hasSelectedInFiltered ? detail : null);
 
-  // 打开面板时先主动拉一次最新任务列表
+  // 打开面板时先主动拉一次最新任务列表（不再越权触发无关的浏览器状态查询）
   useEffect(() => {
     if (sessionId) {
       useStore.getState().loadCommandTasks();
-      useStore.getState().loadBrowserStatus();
     }
   }, [sessionId]);
 
@@ -196,21 +196,11 @@ export function CommandsPanel() {
     useStore.getState().loadCommandLog(target);
   }, [filteredTasks, selectedId]);
 
-  // 有运行中命令时：1.5s 轮询详情与日志，同时 1s 更新实时计时
+  // 命令轮询由 store/streams.ts 统一管理，此处仅保留 1s 本地耗时展示时钟，避免并发重复轮询。
   useEffect(() => {
     if (!sessionId || !counts.running) return undefined;
-    const pollTimer = setInterval(async () => {
-      await useStore.getState().loadCommandTasks();
-      const current = useStore.getState().commandDetail;
-      if (!current) return;
-      const taskId = current.taskId || current.id;
-      const fresh = (useStore.getState().commandTasks || NO_TASKS)
-        .find((task) => (task.taskId || task.id) === taskId);
-      useStore.getState().loadCommandLog(fresh || current);
-    }, 1500);
     const tickTimer = setInterval(() => setNow(Date.now()), 1000);
     return () => {
-      clearInterval(pollTimer);
       clearInterval(tickTimer);
     };
   }, [sessionId, counts.running]);
@@ -372,7 +362,7 @@ export function CommandsPanel() {
   };
 
   const handleCommandKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (isImeComposing(event)) return;
     if (event.key === 'ArrowUp' && commandHistory.length) {
       event.preventDefault();
       const nextIndex = Math.min(historyCursor + 1, commandHistory.length - 1);
@@ -717,7 +707,7 @@ export function CommandsPanel() {
                     setSearchOpen(false);
                     return;
                   }
-                  if (event.key === 'Enter' && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  if (event.key === 'Enter' && !isImeComposing(event)) {
                     event.preventDefault();
                     jumpToMatch(event.shiftKey ? -1 : 1);
                   }
