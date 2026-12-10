@@ -6,7 +6,7 @@ import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlC
 import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen } from 'electron';
 import { createDesktopClipboardBridge } from './clipboard-bridge.mjs';
 import { resolveBrowserHome, resolveDefaultEndpointFile, resolveStateDirectory } from './desktop-paths.mjs';
-import { canEnableRemoteDebugging, restrictEndpointPermissions } from './endpoint-security.mjs';
+import { canEnableRemoteDebugging, writeSecuredEndpointFile } from './endpoint-security.mjs';
 import { createDesktopAlertManager } from './desktop-alerts.mjs';
 import {
   DEFAULT_WINDOW_BOUNDS,
@@ -886,8 +886,10 @@ async function writeEndpoint() {
     token,
     host: hostname()
   });
-  await writeFileAtomic(endpointFile, payload, { mode: 0o600, dirMode: 0o700 });
-  await restrictEndpointPermissions(endpointFile, { onDiagnostic: recordDiagnosticEvent });
+  await writeSecuredEndpointFile(endpointFile, payload, {
+    writeAtomic: writeFileAtomic,
+    onDiagnostic: recordDiagnosticEvent
+  });
   startup.mark('endpointWritten');
 }
 
