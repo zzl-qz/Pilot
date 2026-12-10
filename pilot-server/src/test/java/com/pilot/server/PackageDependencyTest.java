@@ -26,7 +26,7 @@ import org.junit.jupiter.api.Test;
  * 守住包依赖方向，防止包之间重新缠在一起。
  * 做法很朴素：读主代码源文件，看每个包引用了哪些别的包，然后检查几条规则。
  * 不引入额外的架构测试库。
- * pilot-server 直接编译 pilot-core 的源码（见 pom 的 build-helper），所以 core 的规则也放在这里，扫描逻辑只写一份。
+ * pilot-server 依赖 pilot-core 与 pilot-kit；三个模块的包依赖规则统一放在这里，扫描逻辑只写一份。
  */
 class PackageDependencyTest {
     private static final Pattern PACKAGE = Pattern.compile("(?m)^package ([\\w.]+);");

@@ -65,6 +65,8 @@ public final class SqliteStore {
     }
 
     public static final String ACTIVE_CHECKPOINT_STATUSES = "'RUNNING', 'INTERRUPTED', 'PAUSED'";
+    /** 当前 SQLite schema 版本，通过 {@code PRAGMA user_version} 持久化驱动有序迁移。 */
+    public static final int SCHEMA_VERSION = 2;
     private static final int WRITE_RETRY_ATTEMPTS = 4;
     private static final long[] WRITE_RETRY_DELAYS_MS = {25L, 60L, 120L};
     private static final int QUARANTINE_MOVE_ATTEMPTS = 3;
@@ -647,7 +649,67 @@ public final class SqliteStore {
         }
     }
 
-    /** 旧库的 CREATE TABLE IF NOT EXISTS 不会补列；启动时按需补一次，避免查询引用不存在的列。 */
+    @FunctionalInterface
+    private interface SchemaMigrationStep {
+        void apply(Statement statement) throws SQLException;
+    }
+
+    private record SchemaMigration(int version, String description, SchemaMigrationStep step) {
+    }
+
+    private static final List<SchemaMigration> MIGRATIONS = List.of(
+        new SchemaMigration(1, "legacy-bookmarks-block-id",
+            statement -> ensureColumn(statement, "message_bookmarks", "block_id", "TEXT")),
+        new SchemaMigration(2, "events-assistant-block-partial-index",
+            statement -> statement.execute("CREATE INDEX IF NOT EXISTS idx_events_session_block "
+                + "ON events(session_id, json_extract(payload, '$.blockId')) "
+                + "WHERE type = 'assistant.block' AND json_valid(payload) = 1")));
+
+    /** 读取当前数据库的 {@code PRAGMA user_version}。 */
+    public int schemaVersion() {
+        try (Connection connection = open(); Statement statement = connection.createStatement()) {
+            return readUserVersion(statement);
+        } catch (SQLException e) {
+            throw new IllegalStateException("读取 SQLite schema 版本失败", e);
+        }
+    }
+
+    private static int readUserVersion(Statement statement) throws SQLException {
+        try (ResultSet rows = statement.executeQuery("PRAGMA user_version")) {
+            return rows.next() ? rows.getInt(1) : 0;
+        }
+    }
+
+    /** 按 {@code PRAGMA user_version} 顺序幂等推进迁移，每一步在显式事务内提交并推进版本号。 */
+    private static void applyMigrations(Connection connection, Statement statement) throws SQLException {
+        int current = readUserVersion(statement);
+        if (current > SCHEMA_VERSION) {
+            log.warn("SQLite schema 版本 {} 高于当前程序已知版本 {}，跳过向下迁移", current, SCHEMA_VERSION);
+            return;
+        }
+        for (SchemaMigration migration : MIGRATIONS) {
+            if (migration.version() <= current) {
+                continue;
+            }
+            statement.execute("BEGIN IMMEDIATE");
+            try {
+                migration.step().apply(statement);
+                statement.execute("PRAGMA user_version = " + migration.version());
+                statement.execute("COMMIT");
+                current = migration.version();
+                log.debug("已应用 SQLite 迁移 v{} ({})", migration.version(), migration.description());
+            } catch (SQLException | RuntimeException failure) {
+                try {
+                    statement.execute("ROLLBACK");
+                } catch (SQLException rollback) {
+                    failure.addSuppressed(rollback);
+                }
+                throw failure;
+            }
+        }
+    }
+
+    /** 旧库的 CREATE TABLE IF NOT EXISTS 不会补列；供迁移步骤按需补列。 */
     private static void ensureColumn(Statement s, String table, String column, String type) throws SQLException {
         try (ResultSet columns = s.executeQuery("PRAGMA table_info(" + table + ")")) {
             while (columns.next()) {
@@ -662,7 +724,6 @@ public final class SqliteStore {
     private static void initializeSearch(Statement s) throws SQLException {
         s.execute(
             "CREATE TABLE IF NOT EXISTS message_bookmarks (session_id TEXT NOT NULL, sequence INTEGER NOT NULL, title TEXT NOT NULL, preview TEXT NOT NULL, created_at TEXT NOT NULL, block_id TEXT, PRIMARY KEY(session_id,sequence))");
-        ensureColumn(s, "message_bookmarks", "block_id", "TEXT");
         s.execute(
             "CREATE VIRTUAL TABLE IF NOT EXISTS message_search USING fts5(session_id UNINDEXED, sequence UNINDEXED, text, tokenize='trigram')");
         String blockIsLatest = "NOT EXISTS ("
@@ -738,6 +799,7 @@ public final class SqliteStore {
                     statement.execute(ddl);
                 }
                 initializeSearch(statement);
+                applyMigrations(connection, statement);
             }
             restrictDatabasePermissions(path);
             log.info("SQLite 存储已就绪: {}", path);

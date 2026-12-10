@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import { resolve, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { loadCatalog, validate, renderCheckstyle } from './quality-sync.mjs';
-import { GATE_IMPLS } from './quality-gate.mjs';
+import { GATE_IMPLS, lintTs } from './quality-gate.mjs';
 
 const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
 const catalog = loadCatalog();
@@ -71,4 +71,14 @@ test('规则 id 全仓唯一且是 kebab-case', () => {
   const ids = catalog.rules.map((rule) => rule.id);
   assert.equal(new Set(ids).size, ids.length);
   for (const id of ids) assert.match(id, /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/);
+});
+
+test('质量门禁同样覆盖桌面端与浏览器 sidecar 的 .mjs 源码检查', () => {
+  const findings = lintTs([{
+    path: 'pilot-core/src/main/resources/browser/sample.mjs',
+    text: 'const x = a ? b ? 1 : 2 : 3;\ntry { run(); } catch {}\n'
+  }]);
+  const rules = findings.map((item) => item.rule);
+  assert.ok(rules.includes('nested-ternary'), rules.join(','));
+  assert.ok(rules.includes('empty-catch'), rules.join(','));
 });

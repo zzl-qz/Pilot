@@ -1,7 +1,7 @@
 {
   "version": 1,
   "note": "代码质量规则的唯一事实源。加规则、改阈值、改提示文案都改这里，再由 scripts/quality-sync.mjs 生成各引擎配置；不要直接改生成的 checkstyle-strict.xml。",
-  "languages": ["java", "ts", "python", "go", "rust", "any"],
+  "languages": ["java", "ts", "js", "python", "go", "rust", "any"],
   "engines": ["checkstyle", "quality-gate", "semgrep", "jscpd"],
   "rules": [
     {
@@ -79,7 +79,7 @@
       "id": "empty-catch",
       "title": "空 catch 静默吞异常",
       "kind": "boundary",
-      "languages": ["java", "ts"],
+      "languages": ["java", "ts", "js"],
       "hint": "保留原始失败原因，或写明可降级的原因",
       "engines": [
         {
@@ -150,7 +150,7 @@
       "id": "nested-ternary",
       "title": "嵌套三元表达式",
       "kind": "redundancy",
-      "languages": ["ts"],
+      "languages": ["ts", "js"],
       "hint": "改用卫语句或 if/else",
       "engines": [{ "engine": "quality-gate", "impl": "ts-conditional" }]
     },
@@ -174,7 +174,7 @@
       "id": "broad-suppression",
       "title": "整段关闭检查",
       "kind": "hygiene",
-      "languages": ["java", "ts"],
+      "languages": ["java", "ts", "js"],
       "note": "只拦把整片检查关掉的写法，不拦 @SuppressWarnings(\"unchecked\") 这类正当的单规则抑制。",
       "hint": "改为只抑制具体规则，或直接修好",
       "engines": [{ "engine": "quality-gate", "impl": "suppression-scan" }]
@@ -200,7 +200,7 @@
       "id": "parse-error",
       "title": "语法解析失败",
       "kind": "hygiene",
-      "languages": ["ts"],
+      "languages": ["ts", "js"],
       "hint": "这一处以下的检查都不成立，先修语法",
       "engines": [{ "engine": "quality-gate", "impl": "ts-parse" }]
     },
@@ -208,7 +208,7 @@
       "id": "file-too-large",
       "title": "单文件过大",
       "kind": "structure",
-      "languages": ["java", "ts"],
+      "languages": ["java", "ts", "js"],
       "unit": "行",
       "limit": 600,
       "hint": "按业务职责拆出独立协作类或模块，避免新文件膨胀超过 600 行",
@@ -218,7 +218,7 @@
       "id": "duplicate-block",
       "title": "存在连续重复代码块",
       "kind": "redundancy",
-      "languages": ["java", "ts"],
+      "languages": ["java", "ts", "js"],
       "unit": "行",
       "limit": 8,
       "hint": "同一逻辑出现多处重复，提取成按用途命名的公共函数或模板",

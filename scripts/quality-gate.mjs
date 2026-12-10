@@ -19,9 +19,15 @@ const JAVA_DIRS = [
   'pilot-server/src/main/java', 'pilot-server/src/test/java'
 ];
 const TS_DIRS = ['pilot-web/frontend/src'];
+const MJS_DIRS = [
+  'pilot-desktop',
+  'pilot-core/src/main/resources/browser',
+  'pilot-server/src/main/resources/browser'
+];
 const JAVA_EXT = /\.java$/;
 const TS_EXT = /\.(ts|tsx)$/;
-const TEST_PATH = /(?:^|\/)(?:src\/test\/|__tests__\/)|(?:\.test\.|\.spec\.|Test\.java$)/;
+const MJS_EXT = /\.mjs$/;
+const TEST_PATH = /(?:^|\/)(?:src\/test\/|__tests__\/|test\/)|(?:\.test\.|\.spec\.|smoke\.mjs$|Test\.java$)/;
 
 // 规则的 id、阈值、提示文案统一来自 config/quality/rules.json：这里只放实现，不放口径。
 const CATALOG = JSON.parse(readFileSync(join(ROOT, 'config', 'quality', 'rules.json'), 'utf8'));
@@ -76,13 +82,14 @@ function usage(message) {
 }
 
 function parseArgs(argv) {
-  const options = { mode: 'changed', base: 'HEAD', java: true, ts: true, maxFindings: 40, files: [] };
+  const options = { mode: 'changed', base: 'HEAD', java: true, ts: true, js: true, maxFindings: 40, files: [] };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (arg === '--changed') options.mode = 'changed';
     else if (arg === '--all') options.mode = 'all';
-    else if (arg === '--java-only') options.ts = false;
-    else if (arg === '--ts-only') options.java = false;
+    else if (arg === '--java-only') { options.ts = false; options.js = false; }
+    else if (arg === '--ts-only') { options.java = false; options.js = false; }
+    else if (arg === '--js-only') { options.java = false; options.ts = false; }
     else if (arg === '--base') options.base = argv[++i] ?? 'HEAD';
     else if (arg === '--max-findings') options.maxFindings = Number(argv[++i] ?? 40);
     else if (arg === '--help' || arg === '-h') usage();
@@ -90,6 +97,12 @@ function parseArgs(argv) {
     else if (arg !== '{files}') options.files.push(arg.replace(/\\/g, '/').replace(/^\.\//, ''));
   }
   return options;
+}
+
+function isManagedMjs(repoPath) {
+  return MJS_EXT.test(repoPath)
+    && MJS_DIRS.some((dir) => repoPath === dir || repoPath.startsWith(`${dir}/`))
+    && !/(?:^|\/)(?:node_modules|out|dist|target)\//.test(repoPath);
 }
 
 // 子进程输出落盘而不是走管道：受限沙箱会拒绝命名管道，管道形式的 spawn 会直接 EPERM。
@@ -181,7 +194,8 @@ function listFiles(dirs, matcher) {
       return;
     }
     for (const entry of entries) {
-      if (entry.name === 'node_modules' || entry.name === 'target' || entry.name.startsWith('.')) continue;
+      if (entry.name === 'node_modules' || entry.name === 'target' || entry.name === 'out' || entry.name === 'dist'
+        || entry.name.startsWith('.')) continue;
       const full = join(dir, entry.name);
       if (entry.isDirectory()) walk(full);
       else if (entry.isFile() && matcher.test(entry.name)) out.push(toRepoPath(full));
@@ -337,14 +351,15 @@ function loadTypeScript() {
   return createRequire(import.meta.url)(tsPath);
 }
 
-// entries: [{ path, text }]。这三条规则都是编译器类型检查覆盖不到的「写法」问题。
-function lintTs(entries) {
+// entries: [{ path, text }]。覆盖 TS/TSX 与运行时 .mjs（桌面壳、浏览器 sidecar）的 AST 写法检查。
+export function lintTs(entries) {
   if (!entries.length) return [];
   const ts = loadTypeScript();
   const findings = [];
   for (const entry of entries) {
-    const source = ts.createSourceFile(entry.path, entry.text, ts.ScriptTarget.Latest, true,
-      entry.path.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+    const isJs = MJS_EXT.test(entry.path);
+    const kind = entry.path.endsWith('.tsx') ? ts.ScriptKind.TSX : isJs ? ts.ScriptKind.JS : ts.ScriptKind.TS;
+    const source = ts.createSourceFile(entry.path, entry.text, ts.ScriptTarget.Latest, true, kind);
     // 语法错误会让 AST 缺节点、后面的规则全部失效，必须显式报出来而不是安静通过。
     for (const diagnostic of source.parseDiagnostics ?? []) {
       const start = source.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
@@ -361,7 +376,7 @@ function lintTs(entries) {
         while (parent && (ts.isParenthesizedExpression(parent) || ts.isAsExpression(parent))) parent = parent.parent;
         if (parent && ts.isConditionalExpression(parent)) add(node, 'nested-ternary');
       }
-      if (node.kind === ts.SyntaxKind.AnyKeyword) add(node, 'explicit-any');
+      if (!isJs && node.kind === ts.SyntaxKind.AnyKeyword) add(node, 'explicit-any');
       if (ts.isCatchClause(node) && node.block.statements.length === 0) add(node, 'empty-catch');
       ts.forEachChild(node, visit);
     };
@@ -473,7 +488,7 @@ function loadRepoCorpus(entries, options) {
 }
 
 function orphanTypeFindings(entries, options) {
-  const targets = entries.filter((entry) => !TEST_PATH.test(entry.path) && !isGeneratedPath(entry.path));
+  const targets = entries.filter((entry) => !MJS_EXT.test(entry.path) && !TEST_PATH.test(entry.path) && !isGeneratedPath(entry.path));
   if (!targets.length) return [];
   const corpus = loadRepoCorpus(entries, options);
   const findings = [];
@@ -500,10 +515,11 @@ function keyOf(finding, text) {
 function lintAll(entries, options) {
   const javaEntries = options.java ? entries.filter((entry) => JAVA_EXT.test(entry.path)) : [];
   const tsEntries = options.ts ? entries.filter((entry) => TS_EXT.test(entry.path)) : [];
-  const combined = [...javaEntries, ...tsEntries];
+  const jsEntries = options.js ? entries.filter((entry) => isManagedMjs(entry.path)) : [];
+  const combined = [...javaEntries, ...tsEntries, ...jsEntries];
   return [
     ...lintJava(javaEntries.map((entry) => ({ abs: entry.abs ?? join(ROOT, entry.path), path: entry.path }))),
-    ...lintTs(tsEntries),
+    ...lintTs([...tsEntries, ...jsEntries]),
     ...layerFindings(combined),
     ...suppressionFindings(combined),
     ...bomFindings(combined),
@@ -518,13 +534,20 @@ function render(findings, limit) {
   if (findings.length > limit) console.log(`… 还有 ${findings.length - limit} 处未显示，用 --max-findings 调整`);
 }
 
+function matchesSelectedLanguage(path, options) {
+  return (options.java && JAVA_EXT.test(path))
+    || (options.ts && TS_EXT.test(path))
+    || (options.js && isManagedMjs(path));
+}
+
 function scanAll(options) {
   const paths = [];
   if (options.files.length) {
-    paths.push(...options.files.filter((path) => (options.java && JAVA_EXT.test(path)) || (options.ts && TS_EXT.test(path))));
+    paths.push(...options.files.filter((path) => matchesSelectedLanguage(path, options)));
   } else {
     if (options.java) paths.push(...listFiles(JAVA_DIRS, JAVA_EXT));
     if (options.ts) paths.push(...listFiles(TS_DIRS, TS_EXT));
+    if (options.js) paths.push(...listFiles(MJS_DIRS, MJS_EXT));
   }
   const entries = paths.map((path) => ({ path, text: safeRead(join(ROOT, path)) ?? '' })).filter((entry) => entry.text);
   return { entries, findings: lintAll(entries, options) };
@@ -534,8 +557,7 @@ function scanChanged(options) {
   const base = resolveBase(options.base);
   const lines = changedLines(base, options.files);
   const allow = options.files.length ? new Set(options.files) : null;
-  const paths = [...lines.keys()].filter((path) => (!allow || allow.has(path))
-    && ((options.java && JAVA_EXT.test(path)) || (options.ts && TS_EXT.test(path))));
+  const paths = [...lines.keys()].filter((path) => (!allow || allow.has(path)) && matchesSelectedLanguage(path, options));
   const entries = paths.map((path) => ({ path, text: safeRead(join(ROOT, path)) })).filter((entry) => entry.text !== null);
 
   // 基线版本的内容写到临时目录里检查，用同一套规则算出「本来就有的问题」。
@@ -572,14 +594,18 @@ function main() {
   if (options.mode === 'all') {
     const { entries, findings } = scanAll(options);
     const javaCount = entries.filter((entry) => JAVA_EXT.test(entry.path)).length;
-    console.log(`[quality-gate] 全量：Java ${javaCount} / TS ${entries.length - javaCount} 个文件，违例 ${findings.length} 处`);
+    const tsCount = entries.filter((entry) => TS_EXT.test(entry.path)).length;
+    const jsCount = entries.length - javaCount - tsCount;
+    console.log(`[quality-gate] 全量：Java ${javaCount} / TS ${tsCount} / JS ${jsCount} 个文件，违例 ${findings.length} 处`);
     render(findings, options.maxFindings);
     process.exitCode = findings.length ? 1 : 0;
     return;
   }
   const result = scanChanged(options);
   const javaCount = result.entries.filter((entry) => JAVA_EXT.test(entry.path)).length;
-  console.log(`[quality-gate] 改动 ${result.entries.length} 个文件（Java ${javaCount} / TS ${result.entries.length - javaCount}），基线 ${result.base}`);
+  const tsCount = result.entries.filter((entry) => TS_EXT.test(entry.path)).length;
+  const jsCount = result.entries.length - javaCount - tsCount;
+  console.log(`[quality-gate] 改动 ${result.entries.length} 个文件（Java ${javaCount} / TS ${tsCount} / JS ${jsCount}），基线 ${result.base}`);
   if (result.introduced.length) render(result.introduced, options.maxFindings);
   console.log(result.introduced.length
     ? `[quality-gate] 新增违例 ${result.introduced.length} 处，必须先修掉（基线版本已有 ${result.preexisting} 处不计）`
