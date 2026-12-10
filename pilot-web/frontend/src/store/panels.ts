@@ -116,7 +116,8 @@ export function createPanelActions({ set, get }: StoreContext): StoreSlice<'load
       }
     },
     async openPreview(path, line) {
-      const { sessionId, workspace, sessionEpoch } = get();
+      const { sessionId, workspace: activeWorkspace, draftSession, sessionEpoch } = get();
+      const workspace = activeWorkspace || draftSession?.workspace || '';
       const target = String(path || '').trim();
       if ((!sessionId && !workspace) || !target) return;
       const request = (get()._previewRequest || 0) + 1;
@@ -130,8 +131,12 @@ export function createPanelActions({ set, get }: StoreContext): StoreSlice<'load
         draft._previewData = null;
         draft._previewLoading = true;
       });
-      const current = () => get()._previewRequest === request && get().sessionId === sessionId
-        && get().workspace === workspace && get().sessionEpoch === sessionEpoch;
+      const current = () => {
+        const latest = get();
+        const latestWorkspace = latest.workspace || latest.draftSession?.workspace || '';
+        return latest._previewRequest === request && latest.sessionId === sessionId
+          && latestWorkspace === workspace && latest.sessionEpoch === sessionEpoch;
+      };
       try {
         const data = sessionId ? await api.file(sessionId, target) : await api.workspaceFile(workspace, target);
         if (!current()) return;
@@ -141,7 +146,10 @@ export function createPanelActions({ set, get }: StoreContext): StoreSlice<'load
         });
       } catch (error) {
         if (!current()) return;
-        set((draft) => { draft._previewLoading = false; });
+        set((draft) => {
+          draft._previewLoading = false;
+          draft.ui.previewPath = '';
+        });
         get().showNotice('读取文件失败：' + errorInfo(error).message);
       }
     },

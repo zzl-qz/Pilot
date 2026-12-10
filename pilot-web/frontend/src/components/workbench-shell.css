@@ -415,7 +415,8 @@ html[data-theme] body .navigation-more-menu #mobile-connect.pilot-btn {
 }
 
 /* === 5. Scrim & Split Gutters === */
-html[data-theme] body .app > .sidebar-scrim.pilot-btn {
+html[data-theme] body .app > .sidebar-scrim.pilot-btn,
+html[data-theme] body .app .inspector-scrim.pilot-btn {
   display: none;
 }
 
@@ -426,7 +427,7 @@ html[data-theme] body .app .gutter:active::after {
 }
 
 /* === 6. Shell Feedback Banners (Notice & Background Attention) === */
-/* 通知条浮在主区顶部，出现/消失不再把下面的对话整体推下去再弹回 */
+/* 通知条浮在对话区顶部居中，出现/消失不顶动排版，也不压住右侧审阅页签栏 */
 html[data-theme] body .app > .main {
   position: relative;
 }
@@ -434,17 +435,30 @@ html[data-theme] body .app > .main {
 html[data-theme] body .app .notice {
   position: absolute;
   top: var(--space-2);
-  left: var(--space-4);
-  right: var(--space-4);
+  left: 50%;
+  right: auto;
+  transform: translateX(-50%);
+  width: max-content;
+  max-width: min(460px, calc(100% - var(--space-6)));
   z-index: 30;
   margin: 0;
   padding: 6px var(--space-3);
   border: 1px solid var(--border-default);
   border-radius: var(--radius-md);
-  background: var(--surface-elevated);
-  color: var(--ink-secondary);
+  background: var(--surface-popover);
+  color: var(--ink-primary);
   font-size: var(--text-sm);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-modal);
+}
+
+html[data-theme] body .app:not(.inspector-collapsed):not(.review-expanded) .notice {
+  left: calc((100% - var(--activity-w, 356px)) / 2);
+  max-width: min(440px, calc(100% - var(--activity-w, 356px) - var(--space-5)));
+}
+
+html[data-theme] body .app.review-expanded .notice {
+  top: auto;
+  bottom: var(--space-4);
 }
 
 html[data-theme] body .app .notice .notice-action.pilot-btn {
@@ -635,7 +649,8 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
     min-height: var(--control-touch);
   }
 
-  html[data-theme] body .app > .sidebar-scrim.pilot-btn {
+  html[data-theme] body .app > .sidebar-scrim.pilot-btn,
+  html[data-theme] body .app .inspector-scrim.pilot-btn {
     display: block;
     position: fixed;
     inset: var(--shell-top) 0 0 0;
@@ -649,8 +664,24 @@ html[data-theme] .workbench-workspace-heading h2:focus-visible { outline: none; 
     background: var(--surface-scrim);
   }
 
-  html[data-theme] body .app > .sidebar-scrim.pilot-btn:hover {
+  html[data-theme] body .app .inspector-scrim.pilot-btn {
+    z-index: 31;
+  }
+
+  html[data-theme] body .app > .sidebar-scrim.pilot-btn:hover,
+  html[data-theme] body .app .inspector-scrim.pilot-btn:hover {
     background: var(--surface-scrim);
+  }
+
+  html[data-theme] body .app:not(.inspector-collapsed):not(.review-expanded) .notice {
+    left: 50%;
+    max-width: min(440px, calc(100% - var(--space-4)));
+  }
+
+  html[data-theme] body .app .activity.inspector {
+    top: var(--shell-top);
+    width: min(560px, 92vw);
+    box-shadow: var(--shadow-modal);
   }
 
   html[data-theme] body .app.inspector-preview .activity.inspector {

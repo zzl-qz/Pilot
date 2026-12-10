@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 
 import {
@@ -54,4 +55,14 @@ test('诊断计数只统计当前标签页，且跨站导航后清零', () => {
   tabA.__pilotDiagSince = 200;
   assert.equal(sessionDiagnostics(session).consoleErrors, 0);
   assert.equal(sessionDiagnostics(session).failedRequests, 0);
+});
+
+test('sidecar 在 domcontentloaded 时尽早结束加载态，且顶层整页文档导航（含同源）都会重置诊断窗口', () => {
+  const src = readFileSync(new URL('../../main/resources/browser/browser-sidecar.mjs', import.meta.url), 'utf8');
+  assert.match(src, /page\.on\('domcontentloaded',\s*\(\)\s*=>\s*\{[\s\S]*?page\.__pilotLoading\s*=\s*false;/);
+  assert.match(
+    src,
+    /request\.isNavigationRequest\(\)\s*&&\s*safeRequestFrame\(request\)\s*===\s*page\.mainFrame\(\)\)\s*\{[\s\S]*?page\.__pilotDiagSince\s*=\s*now;/
+  );
+  assert.doesNotMatch(src, /if\s*\(crossSite\)\s*page\.__pilotDiagSince\s*=\s*now;/);
 });

@@ -248,8 +248,9 @@ export interface BrowserDiagnosticsPromptOptions {
 
 /** 将可见的浏览器控制台/网络诊断记录格式化为带当前页面 URL 的结构化引用块。 */
 export function formatBrowserDiagnosticsPrompt(options: BrowserDiagnosticsPromptOptions): string {
-  const body = String(options.text || '').trim();
-  if (!hasDiagnosticsContent(body)) return '';
+  const raw = String(options.text || '').trim();
+  if (!hasDiagnosticsContent(raw)) return '';
+  const body = splitDiagnosticsHeader(raw).body.trim() || raw;
   const kind = options.networkLog
     ? (options.failedOnly ? '失败网络请求 (4xx/5xx)' : '网络请求记录')
     : (options.consoleErrorsOnly ? '控制台错误日志' : '页面控制台日志');
@@ -775,7 +776,7 @@ export function BrowserAddressForm(props: {
           onEditingChange(false);
         }}
       />
-      {shortcutHint && !focused && <kbd className="browser-address-kbd">{shortcutHint}</kbd>}
+      {shortcutHint && !focused && !value && <kbd className="browser-address-kbd">{shortcutHint}</kbd>}
     </form>
   );
 }

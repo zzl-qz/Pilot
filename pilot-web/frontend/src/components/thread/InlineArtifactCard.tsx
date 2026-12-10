@@ -60,15 +60,19 @@ export function canFullscreenArtifact(item: Pick<TurnArtifactItem, 'path' | 'fil
 
 export function resolveArtifactKindLabel(path: string, filename: string, mediaType?: string): string {
   const ref = (path || filename || '').toLowerCase();
+  const base = (filename || ref.split(/[\\/]/).pop() || '').toLowerCase();
   const mime = String(mediaType || '').toLowerCase();
-  if (/\.html?$/.test(ref) || /\.xhtml$/.test(ref) || mime.includes('html')) return 'HTML';
-  if (/\.svg$/.test(ref) || mime.includes('svg')) return 'SVG';
-  if (/\.pdf$/.test(ref) || mime.includes('pdf')) return 'PDF';
-  if (/\.docx$/.test(ref) || mime.includes('wordprocessingml')) return 'DOCX';
-  if (/\.xlsx$/.test(ref) || mime.includes('spreadsheetml')) return 'XLSX';
-  if (/\.pptx$/.test(ref) || mime.includes('presentationml')) return 'PPTX';
-  const dot = ref.lastIndexOf('.');
-  if (dot >= 0 && dot < ref.length - 1) return ref.slice(dot + 1).toUpperCase().slice(0, 8);
+  if (/\.html?$/.test(base) || /\.xhtml$/.test(base) || mime.includes('html')) return 'HTML';
+  if (/\.svg$/.test(base) || mime.includes('svg')) return 'SVG';
+  if (/\.pdf$/.test(base) || mime.includes('pdf')) return 'PDF';
+  if (/\.docx$/.test(base) || mime.includes('wordprocessingml')) return 'DOCX';
+  if (/\.xlsx$/.test(base) || mime.includes('spreadsheetml')) return 'XLSX';
+  if (/\.pptx$/.test(base) || mime.includes('presentationml')) return 'PPTX';
+  const dot = base.lastIndexOf('.');
+  if (dot > 0 && dot < base.length - 1) {
+    const ext = base.slice(dot + 1);
+    if (/^[a-z0-9]{1,8}$/.test(ext)) return ext.toUpperCase();
+  }
   return 'FILE';
 }
 

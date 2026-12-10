@@ -26,6 +26,27 @@ export interface PreviewCandidate {
 }
 
 const READ_TOOL_NAMES = new Set(['read_file', 'view_file', 'read_attachment', 'edit_file', 'write_file', 'create_file', 'apply_patch']);
+const NOISE_DIR_RE = /(?:^|\/)(?:\.git|\.mvn|\.pilot|\.pilot-eval|\.pilot-maintenance|\.pilot-tmp|node_modules|target|dist|build|__pycache__|\.venv|venv|\.cache)(?:\/|$)/i;
+const NOISE_FILE_RE = /(?:^|\/)(?:\.[^/]+|[^/]+\.(?:lock|archive|class|jar|war|zip|tar|gz|tgz|exe|dll|so|dylib|bin|tmp|bak|log|ds_store))$/i;
+
+/** 过滤工作区内部运行时/缓存/锁文件，避免污染「候选与近期文件」列表。 */
+export function isWorkspacePreviewNoise(rawPath: string): boolean {
+  const clean = normalizeArtifactPath(rawPath);
+  if (!clean) return true;
+  if (NOISE_DIR_RE.test(clean) || NOISE_FILE_RE.test(clean)) return true;
+  const base = clean.split('/').pop() || '';
+  if (!base.includes('.') && /^(?:lock|node|npm|npx|python|java)$/i.test(base)) return true;
+  return false;
+}
+
+function previewFallbackScore(path: string): number {
+  const lower = path.toLowerCase();
+  const depth = lower.split('/').length;
+  if (/^(?:readme|agents)\.md$/.test(lower)) return 0;
+  if (/^(?:package\.json|pom\.xml|cargo\.toml|pyproject\.toml|go\.mod)$/.test(lower)) return 1;
+  if (depth === 1 && /\.(?:md|mdx|txt|json|ya?ml|toml|html?)$/i.test(lower)) return 2;
+  return 10 + depth;
+}
 
 function cleanDir(rawDir: string): string {
   return rawDir.replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+$/, '').trim();
@@ -169,15 +190,20 @@ export function collectPreviewCandidates(options: {
     add(file.path, 'changed', '工作区改动');
   }
 
-  // 4. 最近读取或编辑的工作区文件
+  // 4. 最近读取或编辑的工作区文件（过滤内部运行时日志与临时目录噪音）
   for (const toolPath of extractRecentToolPaths(turnRows)) {
+    if (isWorkspacePreviewNoise(toolPath)) continue;
     const meta = extractFileMeta(toolPath);
     add(toolPath, 'recent', '最近读取', { fallbackTag: meta.fileName ? '最近读取' : undefined });
   }
 
-  // 5. 若依然较少，补入顶层索引文件供空态选读
+  // 5. 若依然较少，补入顶层可读工作区文件供空态选读（过滤内部运行时与缓存噪音）
   if (result.length < 8 && workspaceFiles.length > 0) {
-    for (const file of workspaceFiles) {
+    const cleanFiles = workspaceFiles
+      .map((file) => normalizeArtifactPath(file))
+      .filter((file) => Boolean(file) && !isWorkspacePreviewNoise(file))
+      .sort((a, b) => previewFallbackScore(a) - previewFallbackScore(b) || a.localeCompare(b));
+    for (const file of cleanFiles) {
       if (result.length >= 12) break;
       add(file, 'recent', '工作区文件');
     }

@@ -214,6 +214,17 @@ function Workbench() {
             title="拖动调整审阅面板宽度"
             onPointerDown={(event) => startResize('activity', event)}
           />
+          {inspectorOpen && narrowViewport && (
+            <ActionButton
+              variant="ghost"
+              className="inspector-scrim"
+              label="关闭审阅面板"
+              tabIndex={-1}
+              onClick={() => useStore.getState().setUi({ inspectorOpen: false, reviewExpanded: false })}
+            >
+              {''}
+            </ActionButton>
+          )}
           {inspectorOpen && (
             <ErrorBoundary name="右侧面板" fallback={<InspectorPlaceholder failed />}>
               <Suspense fallback={<InspectorPlaceholder />}><Inspector /></Suspense>

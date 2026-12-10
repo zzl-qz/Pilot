@@ -422,6 +422,13 @@ export function WebBrowserPanel() {
       if (!res?.ok) {
         setActionError(res?.error || '导航失败');
       } else {
+        const navRes = res as { consoleErrors?: number; failedRequests?: number };
+        if (typeof navRes.consoleErrors === 'number' || typeof navRes.failedRequests === 'number') {
+          setDiagCounts((prev) => ({
+            consoleErrors: typeof navRes.consoleErrors === 'number' ? navRes.consoleErrors : prev.consoleErrors,
+            failedRequests: typeof navRes.failedRequests === 'number' ? navRes.failedRequests : prev.failedRequests
+          }));
+        }
         const tabRes = await api.browserTabs(targetSessionId, targetLane || undefined).catch(() => null);
         if (mountedRef.current && tabRes?.ok && Array.isArray(tabRes.tabs)) {
           setTabs(tabRes.tabs);
@@ -783,6 +790,8 @@ export function WebBrowserPanel() {
     activeTabId?: string;
     tabs?: BrowserTabItem[];
     url?: string;
+    consoleErrors?: number;
+    failedRequests?: number;
     error?: string;
   } | null, fallback: string) => {
     if (res && res.ok === false) {
@@ -796,10 +805,19 @@ export function WebBrowserPanel() {
         setFrameSrc('');
         setFrameSize({ width: 0, height: 0 });
         setNaturalSize({ width: 0, height: 0 });
+        setDiagCounts({ consoleErrors: 0, failedRequests: 0 });
         if (!editing) setAddress('');
       }
     } else {
       void syncTabs({ silent: true });
+    }
+    if (typeof res?.consoleErrors === 'number' || typeof res?.failedRequests === 'number') {
+      setDiagCounts((prev) => ({
+        consoleErrors: typeof res?.consoleErrors === 'number' ? res.consoleErrors : prev.consoleErrors,
+        failedRequests: typeof res?.failedRequests === 'number' ? res.failedRequests : prev.failedRequests
+      }));
+    } else if (res?.url === 'about:blank') {
+      setDiagCounts({ consoleErrors: 0, failedRequests: 0 });
     }
     if (typeof res?.url === 'string' && !editing) {
       setAddress(res.url && res.url !== 'about:blank' ? res.url : '');
@@ -935,14 +953,14 @@ export function WebBrowserPanel() {
     }
   }, [sessionId, activeLane]);
 
-  // 页面导航或新证据产生后静默探测一次诊断计数，及时点亮工具栏报错徽标（加载中不抢占 HTTP/1.1 连接）。
+  // 页面导航、标签切换或新证据产生后静默探测一次诊断计数，及时更新工具栏报错徽标（加载中不抢占 HTTP/1.1 连接）。
   useEffect(() => {
     if (!sessionId || viewMode !== 'stage' || mirrorIncapable || isLoading || !hasActivePage || consoleOpen) return undefined;
     const timer = setTimeout(() => {
       void fetchLogs({ network: false, errorsOnly: true, silent: true });
-    }, 450);
+    }, 350);
     return () => clearTimeout(timer);
-  }, [sessionId, viewMode, mirrorIncapable, isLoading, hasActivePage, consoleOpen, mirror.url, mirror.evidenceVersion, fetchLogs]);
+  }, [sessionId, viewMode, mirrorIncapable, isLoading, hasActivePage, consoleOpen, activeTabId, mirror.url, mirror.evidenceVersion, fetchLogs]);
 
   const openLogsMode = useCallback(async (network: boolean) => {
     if (!sessionId) return;
@@ -1137,7 +1155,7 @@ export function WebBrowserPanel() {
       },
       {
         id: 'emulate-offline',
-        label: emulatedOffline ? '关闭离线模式' : '开启离线模式',
+        label: emulatedOffline ? '✓ 关闭离线模式' : '开启离线模式',
         icon: <Icon name="globe" />,
         isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
         onClick: () => {
@@ -1458,7 +1476,7 @@ export function WebBrowserPanel() {
                 onInput={handleImeInput}
                 onPaste={handleImePaste}
               />
-              {frameSrc
+              {frameSrc && mirror.url !== 'about:blank'
                 ? (
                   <div ref={viewportRef} className="mirror-stage-viewport">
                     <div
@@ -1498,7 +1516,13 @@ export function WebBrowserPanel() {
                       borderless
                       compact
                       icon={<Icon name="search" />}
-                      title={streamError ? '实时画面连接中断' : hasValidUrl ? '正在等待实时画面' : (externalCdp ? '本机 Chrome 已就绪' : '内置浏览器就绪')}
+                      title={streamError
+                        ? '实时画面连接中断'
+                        : hasValidUrl
+                          ? '正在等待实时画面'
+                          : mirror.url === 'about:blank'
+                            ? '新标签页'
+                            : (externalCdp ? '本机 Chrome 已就绪' : '内置浏览器就绪')}
                       description={streamError
                         ? '实时画面流连接已断开，请点击重连或刷新页面。'
                         : hasValidUrl

@@ -2355,12 +2355,12 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   .app.sidebar-collapsed .sidebar { opacity: 1; }
   .activity {
     position: fixed;
-    top: 50px;
+    top: var(--shell-top);
     right: 0;
     bottom: 0;
     z-index: 32;
     display: none;
-    width: min(360px, 90vw);
+    width: min(560px, 92vw);
     border-left: 1px solid var(--border-default);
     background: var(--surface-sidebar);
     box-shadow: var(--shadow-modal);
@@ -2369,7 +2369,7 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   .gutter { display: none; }
   html[data-theme] .bubble .file-ref { max-width: 100%; }
   html[data-theme] .turn-stat-note { width: 100%; margin-left: 0; }
-  html[data-theme] .activity.inspector { width: min(440px, 92vw); }
+  html[data-theme] .activity.inspector { top: var(--shell-top); width: min(560px, 92vw); box-shadow: var(--shadow-modal); }
   html[data-theme] .task-verification .btn { min-height: 44px; }
   html .app, html .app.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); }
   .app.sidebar-open .sidebar { transform: none; opacity: 1; pointer-events: auto; }
@@ -2414,7 +2414,7 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
     top: var(--shell-top);
     right: 0;
     bottom: 0;
-    width: 100vw;
+    width: min(620px, 94vw);
     margin: 0;
     z-index: 32;
     box-shadow: var(--shadow-modal);
@@ -2439,6 +2439,10 @@ html[data-theme] .task-field :where(input, textarea, select):focus {
   html[data-theme] #task-contract-summary { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 }
 @media (max-width: 640px) {
+  html[data-theme] .activity.inspector,
+  html[data-theme] .app.inspector-preview .activity.inspector {
+    width: 100vw;
+  }
   html[data-theme] .agent-group > .agent-group-head,
   html[data-theme] .agent-group .agent-head,
   html[data-theme] .agents-dock-head {

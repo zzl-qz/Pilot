@@ -203,7 +203,7 @@ export function PreviewPanel() {
   const loading = useStore((s) => s._previewLoading);
   const line = useStore((s) => s._previewLine);
   const sessionId = useStore((s) => s.sessionId);
-  const workspace = useStore((s) => s.workspace);
+  const workspace = useStore((s) => s.workspace || s.draftSession?.workspace || '');
   const changedFiles = useStore((s) => s.changedFiles);
   const turnRows = useStore((s) => s.thread.rows);
   const fileIndex = useStore((s) => s.fileIndex);
@@ -393,6 +393,13 @@ export function PreviewPanel() {
     autoOpenedKeyRef.current = attemptKey;
     void useStore.getState().openPreview(autoTarget);
   }, [inspectorOpen, inspectorTab, activePath, data, loading, sessionId, workspace, candidates]);
+
+  // 打开「文件」空态时主动预拉工作区文件索引，避免草稿态点击「选择文件…」误报无文件
+  useEffect(() => {
+    if (!inspectorOpen || inspectorTab !== 'preview' || activePath) return;
+    if (!sessionId && !workspace) return;
+    loadWorkspaceIndex();
+  }, [inspectorOpen, inspectorTab, activePath, sessionId, workspace, loadWorkspaceIndex]);
 
   // 会话切换时重置自动打开记忆
   useEffect(() => {

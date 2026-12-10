@@ -294,7 +294,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
       };
     });
     clearTimeout(noticeTimer);
-    const duration = action?.durationMs ?? (action?.label ? 10_000 : 7000);
+    const duration = action?.durationMs ?? (action?.label ? 8000 : 3200);
     noticeTimer = setTimeout(() => get().hideNotice(), duration);
     unrefTimer(noticeTimer);
   },

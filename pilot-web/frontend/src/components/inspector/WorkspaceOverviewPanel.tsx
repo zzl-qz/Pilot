@@ -171,6 +171,7 @@ export function WorkspaceOverviewPanel() {
             pulse={feedStatus === 'live'}
             tone={feedPillTone(feedStatus)}
             className={`overview-feed is-${feedStatus}`}
+            title={`事件流状态：${feedStatus} · 游标 ${feed?.cursor || 0}`}
             data-testid="overview-feed"
           >
             {connectionLabel(feedStatus, feed?.cursor || 0, feed?.attempts || 0)}

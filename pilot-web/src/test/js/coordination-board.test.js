@@ -72,7 +72,7 @@ test('状态与连接文案覆盖各阶段与未知值', () => {
   assert.equal(alertKindLabel('DEADLOCK'), '互等死锁');
   assert.equal(alertKindLabel('STALLED_DEPENDENCY'), '目标停滞');
   assert.equal(alertKindLabel('CUSTOM'), 'CUSTOM');
-  assert.match(connectionLabel('live', 12, 0), /实时 · 游标 12/);
+  assert.equal(connectionLabel('live', 12, 0), '实时同步');
   assert.match(connectionLabel('reconnecting', 8, 3), /第 3 次/);
   assert.match(connectionLabel('stopped', 8, 0), /已停止/);
   assert.match(connectionLabel('idle', 0, 0), /尚未连接/);

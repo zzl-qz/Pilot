@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { register } from 'node:module';
@@ -36,13 +39,15 @@ const {
   formatArtifactBytes,
   InlineArtifactCard,
   isRichDeliverablePath,
-  parsePublishArtifactTool
+  parsePublishArtifactTool,
+  resolveArtifactKindLabel
 } = await import('../src/components/thread/InlineArtifactCard.js');
 const {
   collectPreviewCandidates,
   filterPreviewSwitcherItems,
   formatCandidateLocation,
   formatCandidateSubtitle,
+  isWorkspacePreviewNoise,
   pickAutoPreviewTarget
 } = await import('../src/components/inspector/preview-candidates.js');
 const { PreviewPanel } = await import('../src/components/inspector/PreviewPanel.js');
@@ -398,4 +403,82 @@ test('SandboxFrame 工具条去重、HTML/SVG 跨平台下载识别、主题映�
   assert.match(embeddedSvgMarkup, />下载 \.svg</);
   assert.match(embeddedSvgMarkup, /class="pilot-sandbox-alert" role="alert"/);
   assert.match(embeddedSvgMarkup, />切源码排查</);
+});
+
+test('视频走查回归：预览扩展名只解析文件名且过滤运行时噪声，草稿态可读取工作区预览与整洁分栏 diff', async () => {
+  // 1. resolveArtifactKindLabel 只看 basename，不被目录版本号或隐藏文件污染成 4/BIN/NO / PILOT-MA
+  assert.equal(resolveArtifactKindLabel('.pilot-eval/tools/node-v22.23.4/bin/node', ''), 'FILE');
+  assert.equal(resolveArtifactKindLabel('.pilot-maintenance/state.lock', ''), 'LOCK');
+  assert.equal(resolveArtifactKindLabel('.pilot-verified', '.pilot-verified'), 'FILE');
+  assert.equal(resolveArtifactKindLabel('docs/README.md', ''), 'MD');
+  assert.equal(resolveArtifactKindLabel('pilot-web/frontend/src/App.tsx', ''), 'TSX');
+
+  // 2. isWorkspacePreviewNoise 与 fallback 候选列表剔除内部运行目录/锁文件并把说明与配置排前
+  assert.equal(isWorkspacePreviewNoise('.pilot-eval/tools/node-v22.23.4/bin/node'), true);
+  assert.equal(isWorkspacePreviewNoise('.pilot-maintenance/run.lock'), true);
+  assert.equal(isWorkspacePreviewNoise('.pilot-tmp/make-replay.mjs'), true);
+  assert.equal(isWorkspacePreviewNoise('.pilot/browser/browser-logs/ses_123.log'), true);
+  assert.equal(isWorkspacePreviewNoise('target/app.jar'), true);
+  assert.equal(isWorkspacePreviewNoise('.gitignore'), true);
+  assert.equal(isWorkspacePreviewNoise('AGENTS.md'), false);
+  assert.equal(isWorkspacePreviewNoise('pom.xml'), false);
+
+  const fallback = collectPreviewCandidates({
+    turnRows: [
+      {
+        type: 'turn',
+        key: 't-noise',
+        start: 0,
+        end: 1,
+        runIds: ['r-noise'],
+        tools: [
+          { callId: 'c1', name: 'read_file', args: '{"path":".pilot/browser/browser-logs/ses_1.log"}', status: 'ok', meta: '', body: '', agentId: null },
+          { callId: 'c2', name: 'write_file', args: '{"path":".pilot-tmp/make-replay.mjs"}', status: 'ok', meta: '', body: '', agentId: null }
+        ],
+        toolIndex: {},
+        thinking: null,
+        reply: { text: 'ok', live: false },
+        stats: null,
+        agents: {}
+      }
+    ],
+    workspaceFiles: [
+      '.pilot-eval/tools/node-v22.23.4/bin/node',
+      '.pilot-maintenance/state.lock',
+      'pilot-web/frontend/src/App.tsx',
+      'pom.xml',
+      'README.md',
+      'AGENTS.md'
+    ]
+  });
+  assert.equal(fallback.some((item) => item.path.startsWith('.pilot')), false);
+  assert.deepEqual(fallback.slice(0, 3).map((item) => item.path), ['AGENTS.md', 'README.md', 'pom.xml']);
+  assert.equal(fallback.some((item) => item.badge.includes('/')), false);
+
+  // 3. 草稿态工作区回退、失败清理路径、分栏 diff 不拆断标识符、会话看板在线文案与浏览器工作台回归
+  const rootDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+  const previewSrc = readFileSync(resolve(rootDir, 'src/components/inspector/PreviewPanel.tsx'), 'utf8');
+  const panelsSrc = readFileSync(resolve(rootDir, 'src/store/panels.ts'), 'utf8');
+  const inspectorCss = readFileSync(resolve(rootDir, 'src/components/inspector/inspector.css'), 'utf8');
+  const webBrowserSrc = readFileSync(resolve(rootDir, 'src/components/inspector/browser/WebBrowserPanel.tsx'), 'utf8');
+  const browserSharedSrc = readFileSync(resolve(rootDir, 'src/components/inspector/browser/shared.tsx'), 'utf8');
+  const { connectionLabel } = await import('../src/lib/coordination/board.js');
+  const { formatBrowserDiagnosticsPrompt } = await import('../src/components/inspector/browser/shared.js');
+
+  assert.match(previewSrc, /s\.workspace\s*\|\|\s*s\.draftSession\?\.workspace\s*\|\|\s*''/);
+  assert.match(previewSrc, /loadWorkspaceIndex\(\)/);
+  assert.match(panelsSrc, /activeWorkspace\s*\|\|\s*draftSession\?\.workspace\s*\|\|\s*''/);
+  assert.match(panelsSrc, /draft\.ui\.previewPath\s*=\s*'';/);
+  assert.match(inspectorCss, /\.diff-split-cell\s+code\.diff-code\s*\{[\s\S]*?white-space:\s*pre;[\s\S]*?overflow-wrap:\s*normal;/);
+  assert.equal(connectionLabel('live', 12, 0), '实时同步');
+  const diagPrompt = formatBrowserDiagnosticsPrompt({
+    networkLog: false,
+    text: '控制台记录 1 条（显示最近 1 条）。完整日志: /tmp/local.log\n[error] boom',
+    pageUrl: 'http://127.0.0.1:5173/'
+  });
+  assert.doesNotMatch(diagPrompt, /完整日志:/);
+  assert.match(diagPrompt, /\[error\] boom/);
+  assert.match(browserSharedSrc, /!focused\s*&&\s*!value\s*&&\s*<kbd className="browser-address-kbd"/);
+  assert.match(webBrowserSrc, /frameSrc\s*&&\s*mirror\.url\s*!==\s*'about:blank'/);
+  assert.match(webBrowserSrc, /emulatedOffline\s*\?\s*'✓ 关闭离线模式'\s*:\s*'开启离线模式'/);
 });

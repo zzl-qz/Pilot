@@ -557,6 +557,14 @@ function attachPage(session, page, { owned = true } = {}) {
     if (session.agentControlled) syncControlOverlay(session, page).catch(() => {});
     if (session.recording) captureRecordingFrame(session, 'nav', true).catch(() => {});
   });
+  page.on('domcontentloaded', () => {
+    // HTML 与 <title> 就绪后立刻清除加载态并推送标题，避免第三方慢资源让标签栏长时间转圈或卡在旧标题；
+    // 流式慢页响应未结束前不会触发 domcontentloaded，仍可随时点击停止加载。
+    page.__pilotLoading = false;
+    if (session.page === page) {
+      reportNavigation(session, page.url()).catch(() => {});
+    }
+  });
   page.on('load', () => {
     page.__pilotLoading = false;
     if (session.page === page) {
@@ -621,9 +629,8 @@ function attachPage(session, page, { owned = true } = {}) {
     };
     request.__entry = entry;
     if (session.page === page && request.isNavigationRequest() && safeRequestFrame(request) === page.mainFrame()) {
-      let crossSite = true;
-      try { crossSite = new URL(request.url()).origin !== new URL(page.url()).origin; } catch { /* 首次导航按跨站处理 */ }
-      if (crossSite) page.__pilotDiagSince = now;
+      // 每次顶层整页文档导航（含同源切换页面与刷新）都开启新的诊断窗口，避免上一页的报错徽标残留到干净页面。
+      page.__pilotDiagSince = now;
     }
     pushLimited(session.network, entry);
     if (resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'document') {

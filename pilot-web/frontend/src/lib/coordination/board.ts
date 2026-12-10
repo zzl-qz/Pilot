@@ -91,11 +91,11 @@ export function otherSessions(snapshot: CoordinationSnapshot, sessionId: string)
   return snapshot.sessions.filter((item) => item.sessionId !== sessionId);
 }
 
-/** 看板连接状态的人话口径；顺带说明当前游标，便于排查是否卡在旧事件上。 */
+/** 看板连接状态的人话口径；实时连接直接显示「实时同步」，游标信息放在提示里供排查。 */
 export function connectionLabel(status: string, cursor: number, attempts: number): string {
-  if (status === 'live') return `实时 · 游标 ${cursor}`;
+  if (status === 'live') return '实时同步';
   if (status === 'connecting') return '正在连接工作区事件流…';
-  if (status === 'reconnecting') return `断线重连中（第 ${attempts} 次）· 游标 ${cursor}`;
-  if (status === 'stopped') return `已停止接收 · 游标 ${cursor}`;
+  if (status === 'reconnecting') return `断线重连中（第 ${attempts} 次）`;
+  if (status === 'stopped') return `已停止接收（游标 ${cursor}）`;
   return '尚未连接工作区事件流';
 }

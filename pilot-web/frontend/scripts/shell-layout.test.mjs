@@ -147,3 +147,29 @@ test('60fps 标量 selector 订阅纪律守卫', async () => {
   assert.equal(/useStore\(\(state\)\s*=>\s*state\.ui\.connection\)/.test(sidebar), false, 'Sidebar 应拆分 connection.status 与 connection.text 标量订阅');
   assert.ok(sidebar.includes('memo(function SessionRow({ session, isActive'), 'SessionRow 应接收标量 isActive 以保证 React.memo 有效隔离重渲染');
 });
+
+test('通知条限定在对话列内不遮挡右侧审阅栏，窄屏审阅抽屉对齐顶栏并带背景遮罩', async () => {
+  const app = await readText('src/components/App.tsx');
+  assert.match(app, /className="inspector-scrim"/, '窄屏展开审阅抽屉时必须渲染 .inspector-scrim 遮罩');
+  assert.match(app, /label="关闭审阅面板"/, 'inspector-scrim 必须提供明确的无障碍关闭标签');
+
+  const shellCss = await readText('src/components/workbench-shell.css');
+  assert.match(
+    shellCss,
+    /\.app:not\(\.inspector-collapsed\):not\(\.review-expanded\)\s+\.notice\s*\{[\s\S]*?left:\s*calc\(\(100%\s*-\s*var\(--activity-w,\s*356px\)\)\s*\/\s*2\)/,
+    '审阅面板展开时通知条必须收在左侧对话列居中，不覆盖右侧审阅页签'
+  );
+  assert.match(
+    shellCss,
+    /\.app\s+\.inspector-scrim\.pilot-btn\s*\{[\s\S]*?z-index:\s*31;/,
+    'inspector-scrim 应位于审阅抽屉之下并覆盖主对话区'
+  );
+
+  const baseCss = await readText('src/styles.css');
+  assert.doesNotMatch(baseCss, /\.activity\s*\{[^}]*top:\s*50px/, '窄屏审阅抽屉必须使用 top: var(--shell-top)，不能硬编码 50px 留出缝隙');
+  assert.match(
+    baseCss,
+    /\.activity\s*\{[^}]*top:\s*var\(--shell-top\)/,
+    '窄屏审阅抽屉应紧贴顶栏底部'
+  );
+});
