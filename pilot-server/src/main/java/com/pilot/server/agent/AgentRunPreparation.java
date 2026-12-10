@@ -304,6 +304,9 @@ public final class AgentRunPreparation {
         GoalMode parsedGoal = GoalMode.parse(goalSource);
         boolean planMode = (requestedPlanMode || planSlash.active()) && !review.active();
         boolean browserModeActive = browserMode.active() && !review.active() && !planMode;
+        if (browserModeActive && browserRuntime != null) {
+            browserRuntime.ensurePrepared();
+        }
         boolean goalModeActive = parsedGoal.active() && !review.active() && !planMode;
         GoalMode goalMode = goalModeActive ? parsedGoal : new GoalMode(false, "");
         ToolRegistry tools = review.active() ? reviewTools(workspace, extraRoots)

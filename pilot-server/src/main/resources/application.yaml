@@ -59,6 +59,8 @@ pilot:
   # 浏览器（browser 工具 + 右侧「浏览器」面板）：内置 Chromium，默认无头。
   # pilot.browser.* 可按部署覆盖。默认值由 BrowserHome、BrowserRuntime 和 BrowserControlService 提供。
   browser:
+    # true（默认）：未安装 Chromium 时不拖慢冷启动，首次打开浏览器面板或发起 /browser 任务时按需准备。
+    lazy: ${PILOT_BROWSER_LAZY:true}
     # 打开外网时的主机清单，逗号或空白分隔，*.example.com 覆盖自身与所有子域。
     # allow-hosts 留空表示不额外收紧（仍只允许公开 HTTPS）；写了清单则清单外一律拦下。
     # deny-hosts 始终优先，写错 allow 也不会放过被拒的主机。改完重启生效。
@@ -135,8 +137,10 @@ pilot:
     fallback-enabled: ${PILOT_WEB_SEARCH_FALLBACK_ENABLED:true}
     # 可选出网代理（如 http://127.0.0.1:7890），同时传递给本机 SearXNG 与云端/公开搜索接口（本机回环自动直连）
     proxy: ${PILOT_WEB_SEARCH_PROXY:}
-    # true：启动时在本机拉起 SearXNG。false：不拉起。不需要搜索密钥。
+    # true：允许在本机拉起 SearXNG。false：不拉起。不需要搜索密钥。
     local: ${PILOT_WEB_SEARCH_LOCAL:true}
+    # true（默认）：按需懒启动本机 SearXNG，首次联网搜索或点击重启时才拉起，避免冷启动拉源码装依赖。
+    lazy: ${PILOT_WEB_SEARCH_LAZY:true}
     # 留空使用内置搜索地址。回环 HTTP 根地址未写端口时，本机模式沿用内置端口。
     endpoint: ${PILOT_WEB_SEARCH_ENDPOINT:}
     # 请求总时限包含响应体，默认 20 秒。可用 PILOT_WEB_SEARCH_REQUEST_TIMEOUT_SECONDS 覆盖。
@@ -148,6 +152,8 @@ pilot:
   runtime:
     # true：缺 Python 3.12 / Node 22 时下载到 .pilot/runtime，run_command 优先用它们
     provision: ${PILOT_RUNTIME_PROVISION:true}
+    # true（默认）：按需懒下载私有 Python，不阻塞或拖慢冷启动。
+    lazy: ${PILOT_RUNTIME_LAZY:true}
   # 技能：SKILL.md + 参考文件 + 可选脚本的纯文件技能包，激活即注入指引、动作仍走既有工具
   # 项目级 <workspace>/.pilot/skills（随仓库走）、用户级 <dataDir>/skills（本机个人库，PILOT_SKILLS_DIR 可改）
   skills:
@@ -181,6 +187,8 @@ pilot:
   # 0 表示关闭（保留全部）。会话本身不会被删。
   retention:
     days: ${PILOT_RETENTION_DAYS:0}
+    # 快照目录（.pilot/snapshots）默认容量上限（MB），超限时按最旧优先自动回收已完成运行的快照（始终保留最新一轮与运行中快照）；0 表示关闭。
+    snapshots-max-mb: ${PILOT_RETENTION_SNAPSHOTS_MAX_MB:1024}
     # 备份与校验证据通常不需要长期保留，可以单独设置更短的期限
     backups-days: ${PILOT_RETENTION_BACKUPS_DAYS:0}
     validation-days: ${PILOT_RETENTION_VALIDATION_DAYS:0}

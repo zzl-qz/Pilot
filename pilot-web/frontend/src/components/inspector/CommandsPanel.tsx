@@ -1,6 +1,9 @@
 import type { CSSProperties } from 'react';
 import type { CommandTask } from '../../types/store.js';
-import { Fragment, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { api } from '../../api.js';
+import { errorInfo } from '../../lib/errors.js';
+import { safeLocalStorage } from '../../lib/safe-storage.js';
 import { useStore } from '../../store.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import {
@@ -31,6 +34,26 @@ import './commands.css';
 /* ---------- 命令现代终端面板 ---------- */
 
 const NO_TASKS: never[] = [];
+const CMD_HISTORY_KEY = 'pilot.commands.history';
+const CMD_HISTORY_LIMIT = 40;
+
+function readCommandHistory(): string[] {
+  try {
+    const raw = safeLocalStorage().getItem(CMD_HISTORY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string' && Boolean(item.trim())).slice(0, CMD_HISTORY_LIMIT) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeCommandHistory(entries: readonly string[]) {
+  try {
+    safeLocalStorage().setItem(CMD_HISTORY_KEY, JSON.stringify(entries.slice(0, CMD_HISTORY_LIMIT)));
+  } catch (error) {
+    console.debug('忽略受限存储环境的命令历史持久化失败', error);
+  }
+}
 
 function insertTextIntoComposer(text: string, trailingBlankLine = false): boolean {
   const composer = useStore.getState().composerApi;
@@ -132,6 +155,14 @@ export function CommandsPanel() {
   const [matchOnly, setMatchOnly] = useState(false);
   const [copied, setCopied] = useState(false);
   const [submittingFix, setSubmittingFix] = useState(false);
+  const [commandDraft, setCommandDraft] = useState('');
+  const [runningCommand, setRunningCommand] = useState(false);
+  const [commandRunError, setCommandRunError] = useState('');
+  const [commandHistory, setCommandHistory] = useState<string[]>(readCommandHistory);
+  const [historyCursor, setHistoryCursor] = useState(-1);
+  const [stdinDraft, setStdinDraft] = useState('');
+  const [sendingStdin, setSendingStdin] = useState(false);
+  const [openingExternal, setOpeningExternal] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
   const logRef = useRef<HTMLPreElement>(null);
@@ -288,6 +319,94 @@ export function CommandsPanel() {
     quoteCommandFailureToComposer(visibleDetail, plainLogText);
   };
 
+  const handleRunUserCommand = async (event?: FormEvent) => {
+    event?.preventDefault();
+    const cmd = commandDraft.trim();
+    if (!cmd || runningCommand) return;
+    const state = useStore.getState();
+    const targetWorkspace = state.workspace || state.draftSession?.workspace || '';
+    if (!state.sessionId && !targetWorkspace) {
+      setCommandRunError('请先选择工作区目录后再运行命令');
+      return;
+    }
+    setRunningCommand(true);
+    setCommandRunError('');
+    try {
+      const activeSessionId = state.sessionId || await state.ensureSession();
+      if (!activeSessionId) {
+        setCommandRunError('无法创建会话，请稍后重试');
+        return;
+      }
+      const created = await api.runCommand(activeSessionId, { command: cmd });
+      const nextHistory = [cmd, ...commandHistory.filter((item) => item !== cmd)].slice(0, CMD_HISTORY_LIMIT);
+      setCommandHistory(nextHistory);
+      writeCommandHistory(nextHistory);
+      setCommandDraft('');
+      setHistoryCursor(-1);
+      setFilter('all');
+      setFollow(true);
+      await useStore.getState().loadCommandTasks();
+      if (created) {
+        useStore.getState().loadCommandLog(created);
+      }
+    } catch (error) {
+      setCommandRunError(errorInfo(error).message || '执行命令失败');
+    } finally {
+      setRunningCommand(false);
+    }
+  };
+
+  const handleCommandKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (event.key === 'ArrowUp' && commandHistory.length) {
+      event.preventDefault();
+      const nextIndex = Math.min(historyCursor + 1, commandHistory.length - 1);
+      setHistoryCursor(nextIndex);
+      setCommandDraft(commandHistory[nextIndex] || '');
+    } else if (event.key === 'ArrowDown' && historyCursor >= 0) {
+      event.preventDefault();
+      const nextIndex = historyCursor - 1;
+      setHistoryCursor(nextIndex);
+      setCommandDraft(nextIndex < 0 ? '' : (commandHistory[nextIndex] || ''));
+    }
+  };
+
+  const handleSendStdin = async (event?: FormEvent) => {
+    event?.preventDefault();
+    if (!sessionId || !visibleDetail || !detailRunning || sendingStdin) return;
+    const taskId = visibleDetail.taskId || visibleDetail.id || '';
+    if (!taskId) return;
+    setSendingStdin(true);
+    try {
+      await api.commandInput(sessionId, taskId, `${stdinDraft}\n`, false);
+      setStdinDraft('');
+      setFollow(true);
+      await useStore.getState().loadCommandLog(visibleDetail);
+    } catch (error) {
+      useStore.getState().showNotice(errorInfo(error).message || '发送命令输入失败');
+    } finally {
+      setSendingStdin(false);
+    }
+  };
+
+  const handleOpenExternalTerminal = async () => {
+    if (openingExternal) return;
+    const targetWorkspace = effectiveWorkspace || useStore.getState().draftSession?.workspace || '';
+    if (!targetWorkspace) {
+      useStore.getState().showNotice('请先选择工作区目录');
+      return;
+    }
+    setOpeningExternal(true);
+    try {
+      const res = await api.openFileNative(sessionId, targetWorkspace, '.', 'terminal');
+      useStore.getState().showNotice(res?.ok ? res.message : [res?.message, res?.alternative].filter(Boolean).join(' ') || '打开外部终端失败');
+    } catch (error) {
+      useStore.getState().showNotice(errorInfo(error).message || '打开外部终端失败');
+    } finally {
+      setOpeningExternal(false);
+    }
+  };
+
   const filterOptions: Array<{ id: CommandTaskFilter; label: string; count: number }> = [
     { id: 'all', label: '全部', count: counts.all },
     { id: 'running', label: '运行中', count: counts.running },
@@ -339,16 +458,62 @@ export function CommandsPanel() {
             );
           })}
         </div>
-        <IconActionButton
-          size="xs"
-          variant="ghost"
-          className="commands-refresh-btn"
-          label="刷新命令列表"
-          title="刷新命令列表"
-          icon={<Icon name="refresh" />}
-          onClick={() => void useStore.getState().loadCommandTasks()}
-        />
+        <div className="commands-toolbar-actions">
+          <ActionButton
+            id="commands-open-terminal"
+            size="xs"
+            variant="ghost"
+            label="外部终端"
+            title="在系统终端中打开当前工作区"
+            disabled={openingExternal || !(effectiveWorkspace || useStore.getState().draftSession?.workspace)}
+            onClick={() => { void handleOpenExternalTerminal(); }}
+          />
+          <IconActionButton
+            size="xs"
+            variant="ghost"
+            className="commands-refresh-btn"
+            label="刷新命令列表"
+            title="刷新命令列表"
+            icon={<Icon name="refresh" />}
+            onClick={() => void useStore.getState().loadCommandTasks()}
+          />
+        </div>
       </div>
+
+      <form className="commands-runner" onSubmit={(event) => { void handleRunUserCommand(event); }}>
+        <span className="commands-runner-prompt" aria-hidden="true">$</span>
+        <input
+          id="commands-runner-input"
+          type="text"
+          className="commands-runner-input"
+          value={commandDraft}
+          disabled={runningCommand}
+          placeholder="在当前工作区执行命令（Enter 运行，↑/↓ 翻历史）"
+          aria-label="在当前工作区执行命令"
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(event) => {
+            setCommandDraft(event.target.value);
+            setHistoryCursor(-1);
+            if (commandRunError) setCommandRunError('');
+          }}
+          onKeyDown={handleCommandKeyDown}
+        />
+        <ActionButton
+          id="commands-runner-submit"
+          type="submit"
+          size="xs"
+          variant="secondary"
+          label={runningCommand ? '启动中…' : '运行'}
+          disabled={runningCommand || !commandDraft.trim()}
+          aria-busy={runningCommand}
+        />
+      </form>
+      {commandRunError && (
+        <p className="commands-inline-alert" role="alert">
+          <span>{commandRunError}</span>
+        </p>
+      )}
 
       <div id="commands-list" className={`commands-list${visibleDetail ? '' : ' is-full'}`} role="list" aria-label="命令列表">
         {tasksError && (
@@ -671,6 +836,29 @@ export function CommandsPanel() {
               )
               : (detailRunning ? '命令正在运行，等待输出…' : '这条命令没有留下输出。')}
           </pre>
+          {detailRunning && sessionId && (
+            <form className="commands-stdin-form" onSubmit={(event) => { void handleSendStdin(event); }}>
+              <input
+                id="commands-stdin-input"
+                type="text"
+                className="commands-runner-input"
+                value={stdinDraft}
+                disabled={sendingStdin}
+                placeholder="向运行中的命令发送标准输入（Enter 提交）"
+                aria-label="向运行中的命令发送标准输入"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => setStdinDraft(event.target.value)}
+              />
+              <ActionButton
+                type="submit"
+                size="xs"
+                variant="subtle"
+                label={sendingStdin ? '发送中…' : '发送'}
+                disabled={sendingStdin}
+              />
+            </form>
+          )}
         </div>
       )}
     </div>

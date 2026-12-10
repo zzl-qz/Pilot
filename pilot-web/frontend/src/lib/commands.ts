@@ -104,6 +104,8 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
 const COMMAND_PALETTE_ACTIONS = [
   { label: '新任务（当前工作区）', hint: shortcut('N'), keywords: ['任务', '工作区', 'workspace', 'new'], action: 'new-session' },
   { label: '切换工作区目录', hint: '', keywords: ['工作区', '目录', '切换', '文件夹', 'workspace', 'folder', 'project'], action: 'pick-workspace' },
+  { label: '在外部终端打开工作区', hint: '', keywords: ['终端', '命令行', 'terminal', 'shell', 'iterm', 'powershell', 'wt'], action: 'open-terminal' },
+  { label: '在 IDE 中打开工作区', hint: '', keywords: ['ide', 'vscode', 'code', 'cursor', 'idea', 'zed', '编辑器', '打开'], action: 'open-ide' },
   { label: '切换浅色 / 深色主题', hint: '', keywords: ['主题', '外观', '浅色', '深色', '明暗', 'dark', 'light', 'theme'], action: 'toggle-theme' },
   { label: '收起 / 展开侧栏', hint: shortcut('B'), keywords: ['侧栏', '导航', 'sidebar', 'rail'], action: 'toggle-sidebar' },
   { label: '切换活动/变更面板', hint: shortcut('J'), keywords: ['活动', '变更', '审阅', '面板', 'activity', 'changes', 'inspector'], action: 'toggle-activity' },
@@ -266,6 +268,8 @@ const INSPECTOR_TAB_ENTRIES: ReadonlyArray<{ tab: string; label: string; descrip
 
 const EXTRA_COMMAND_META: Record<string, { shortcutKeys?: string; featured?: boolean }> = {
   'pick-workspace': { featured: true },
+  'open-terminal': { featured: true },
+  'open-ide': { featured: true },
   'toggle-theme': { featured: true },
   'toggle-sidebar': { shortcutKeys: 'mod+b', featured: true },
   'open-shortcuts': { shortcutKeys: 'mod+/', featured: true },
@@ -401,7 +405,7 @@ export function buildPaletteEntries(query: unknown, snapshot: PaletteSnapshot): 
     id: 'cmd:toggle-activity',
     group: '审阅面板',
     label: snapshot.inspectorOpen ? '收起审阅面板' : '展开审阅面板',
-    description: '切换右侧变更、文件、浏览器与命令抽屉',
+    description: '切换右侧审阅抽屉的展开与收起',
     shortcutKeys: 'mod+j',
     badge: snapshot.inspectorOpen ? '已展开' : '已收起',
     keywords: ['检查器', '审阅', '面板', '开关', 'inspector', 'toggle', 'review'],

@@ -1,28 +1,45 @@
 package com.pilot.server.tool;
 
+import java.io.File;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.runtime.ExecutablePath;
+import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
 import com.pilot.core.tool.command.CommandTaskManager;
+import com.pilot.core.util.HostOs;
+import com.pilot.core.workspace.PathValidator;
+import com.pilot.core.workspace.WorkspaceViolationException;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
 
-/** 命令的运行状态独立于模型回合；查询和停止只能操作当前会话所属的任务。 */
+/** 命令的运行状态独立于模型回合；查询、执行和停止只能操作当前会话所属的任务。 */
 @RestController
 @RequestMapping("/api/sessions/{id}/commands")
 @RequiredArgsConstructor
 public class CommandTaskController {
+    private static final int DEFAULT_USER_TIMEOUT_SECONDS = 300;
+    private static final int MIN_USER_TIMEOUT_SECONDS = 5;
+    private static final int MAX_USER_TIMEOUT_SECONDS = 3600;
+    private static final int MAX_USER_COMMAND_LENGTH = 4096;
+
     private final SessionService sessions;
     private final CommandTaskManager commands;
 
@@ -30,6 +47,59 @@ public class CommandTaskController {
     public Tasks list(@PathVariable String id) {
         requireSession(id);
         return new Tasks(commands.list(id));
+    }
+
+    /** 工作台内嵌轻量命令执行终端：在当前会话工作区内执行用户显式输入的命令（跨平台零原生 PTY 依赖）。 */
+    @PostMapping("/run")
+    public CommandTaskManager.Task run(@PathVariable String id, @RequestBody(required = false) RunRequest request) {
+        Session session = SessionLookup.require(sessions, id);
+        String command = request == null || request.command() == null ? "" : request.command().strip();
+        Checks.isTrue(!command.isEmpty() && command.length() <= MAX_USER_COMMAND_LENGTH,
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "命令不能为空且不能超过 " + MAX_USER_COMMAND_LENGTH + " 字符"));
+        String workspace = Checks.isNotNull(session.workspace(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话未绑定工作区，请先选择工作区后再执行命令"));
+        Path targetDir;
+        try {
+            PathValidator validator = new PathValidator(Path.of(workspace));
+            String relWorkdir = request == null || request.workdir() == null ? "" : request.workdir().strip();
+            targetDir = relWorkdir.isEmpty() ? validator.root() : validator.resolve(relWorkdir);
+        } catch (WorkspaceViolationException | IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        }
+        Checks.isTrue(Files.isDirectory(targetDir),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "工作目录不存在：" + targetDir));
+
+        int timeoutSeconds = request == null || request.timeoutSeconds() == null ? DEFAULT_USER_TIMEOUT_SECONDS
+            : Math.clamp(request.timeoutSeconds(), MIN_USER_TIMEOUT_SECONDS, MAX_USER_TIMEOUT_SECONDS);
+        ProcessBuilder builder = new ProcessBuilder(shellCommand(command, HostOs.isWindows()));
+        builder.directory(targetDir.toFile());
+        prepareUserEnvironment(builder.environment());
+        try {
+            return commands.start(id, command, builder, true, timeoutSeconds * 1000L, null, true);
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage());
+        } catch (IllegalStateException e) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, e.getMessage());
+        }
+    }
+
+    static List<String> shellCommand(String command, boolean windows) {
+        return windows ? List.of("cmd.exe", "/d", "/s", "/c", command) : List.of("/bin/sh", "-c", command);
+    }
+
+    private static void prepareUserEnvironment(Map<String, String> environment) {
+        EnvironmentSanitizer sanitizer = EnvironmentSanitizer.defaults();
+        environment.keySet().removeIf(key -> !sanitizer.allowed(key));
+        String bundledBin = RuntimeEnvironment.bundledBinPath().strip();
+        if (!bundledBin.isBlank()) {
+            String pathKey = ExecutablePath.key(environment);
+            String current = environment.getOrDefault(pathKey, "");
+            environment.put(pathKey, current.isBlank() ? bundledBin : bundledBin + File.pathSeparator + current);
+        }
+        environment.put("PAGER", "cat");
+        environment.put("GIT_PAGER", "cat");
+        environment.put("GIT_TERMINAL_PROMPT", "0");
     }
 
     @GetMapping("/{taskId}")
@@ -80,5 +150,8 @@ public class CommandTaskController {
     }
 
     public record Tasks(List<CommandTaskManager.Task> tasks) {
+    }
+
+    public record RunRequest(String command, String workdir, Integer timeoutSeconds) {
     }
 }

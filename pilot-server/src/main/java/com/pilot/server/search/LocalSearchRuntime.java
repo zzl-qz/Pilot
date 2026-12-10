@@ -16,6 +16,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.stream.Stream;
 
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.core.io.ClassPathResource;
 import org.springframework.stereotype.Component;
@@ -25,6 +26,7 @@ import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.runtime.bootstrap.RuntimeEnvironment;
 import com.pilot.core.util.HostOs;
 import com.pilot.server.config.WebSearchProperties;
+import com.pilot.server.runtime.BundledRuntime;
 import com.pilot.server.runtime.SourceLayout;
 import com.pilot.server.store.PilotDataDir;
 
@@ -73,12 +75,28 @@ public class LocalSearchRuntime implements SmartLifecycle {
     private final PilotDataDir dataDir;
     private final Object lifecycleLock = new Object();
     private WebSearchSettings webSearchSettings;
+    private BundledRuntime bundledRuntime;
+    private volatile boolean lazy;
     private volatile Process process;
     private volatile boolean running;
 
     @Autowired(required = false)
     public void setWebSearchSettings(WebSearchSettings webSearchSettings) {
         this.webSearchSettings = webSearchSettings;
+    }
+
+    @Autowired(required = false)
+    public void setBundledRuntime(BundledRuntime bundledRuntime) {
+        this.bundledRuntime = bundledRuntime;
+    }
+
+    @Autowired(required = false)
+    public void setLazy(@Value("${pilot.web-search.lazy:true}") boolean lazy) {
+        this.lazy = lazy;
+    }
+
+    public boolean isLazy() {
+        return lazy;
     }
 
     @Override
@@ -89,59 +107,108 @@ public class LocalSearchRuntime implements SmartLifecycle {
                 return;
             }
             var address = new InetSocketAddress(host, properties.endpointUri().getPort());
-            Path root = managedRoot();
-            Path settings = root.resolve("settings.yml");
-            Path source = sourceDir();
-            if (portOpen(address)) {
-                if (!isSettingsUpToDate(settings) && stopManagedOrphan(root, source, address)) {
-                    log.info("检测到旧版 Pilot 托管 SearXNG，已停止并准备按 v{} 配置重新启动", MANAGED_SETTINGS_VERSION);
-                } else {
-                    log.info("{} 已有搜索服务，不再重复启动", properties.endpoint());
-                    running = true;
-                    return;
+            if (reuseRunningOrStopOrphanLocked(address)) {
+                return;
+            }
+            if (lazy) {
+                log.info("本机 SearXNG 处于按需懒加载模式，首次使用联网搜索时自动准备并启动");
+                return;
+            }
+            startManagedLocked();
+        }
+    }
+
+    /** 首次真正需要本机 SearXNG 时按需拉起；已在运行或不可托管时快速返回。 */
+    public boolean ensureStarted() {
+        String host = properties.managedHost();
+        if (host == null) {
+            return false;
+        }
+        var address = new InetSocketAddress(host, properties.endpointUri().getPort());
+        if (isRunning() && portOpen(address)) {
+            return true;
+        }
+        synchronized (lifecycleLock) {
+            if (isRunning() && portOpen(address)) {
+                return true;
+            }
+            return startManagedLocked();
+        }
+    }
+
+    private boolean reuseRunningOrStopOrphanLocked(InetSocketAddress address) {
+        if (!portOpen(address)) {
+            return false;
+        }
+        Path root = managedRoot();
+        Path settings = root.resolve("settings.yml");
+        Path source = sourceDir();
+        if (!isSettingsUpToDate(settings) && stopManagedOrphan(root, source, address)) {
+            log.info("检测到旧版 Pilot 托管 SearXNG，已停止并准备按 v{} 配置重新启动", MANAGED_SETTINGS_VERSION);
+            return false;
+        }
+        log.info("{} 已有搜索服务，不再重复启动", properties.endpoint());
+        running = true;
+        return true;
+    }
+
+    private boolean startManagedLocked() {
+        String host = properties.managedHost();
+        if (host == null) {
+            return false;
+        }
+        var address = new InetSocketAddress(host, properties.endpointUri().getPort());
+        if (reuseRunningOrStopOrphanLocked(address)) {
+            return true;
+        }
+        Path root = managedRoot();
+        Path settings = root.resolve("settings.yml");
+        Path source = sourceDir();
+        if (bundledRuntime != null && findPython() == null) {
+            bundledRuntime.ensurePython();
+        }
+        try {
+            Files.createDirectories(root);
+            syncManagedSettings(settings);
+            if (Files.isRegularFile(source.resolve("searx").resolve("webapp.py"))) {
+                log.info("已有 SearXNG 源码，直接使用：{}", source);
+            } else {
+                log.info("本机还没有 SearXNG 源码，开始拉取");
+                if (!clone(source)) {
+                    return false;
                 }
             }
-            try {
-                Files.createDirectories(root);
-                syncManagedSettings(settings);
-                if (Files.isRegularFile(source.resolve("searx").resolve("webapp.py"))) {
-                    log.info("已有 SearXNG 源码，直接使用：{}", source);
-                } else {
-                    log.info("本机还没有 SearXNG 源码，开始拉取");
-                    if (!clone(source)) {
-                        return;
-                    }
-                }
-                Path venv = source.resolve(".venv");
-                if (ready(venv)) {
-                    log.info("依赖已装好，直接启动 SearXNG");
-                } else if (!install(source, venv)) {
-                    return;
-                }
-                ensureWindowsShim(venv);
-                syncThemeStatic(source);
-                ProcessBuilder builder = new ProcessBuilder(launchCommand(venv));
-                builder.directory(source.toFile());
-                builder.environment().put("SEARXNG_SETTINGS_PATH", settings.toAbsolutePath().toString());
-                builder.environment().put("SEARXNG_BIND_ADDRESS", address.getHostString());
-                builder.environment().put("SEARXNG_PORT", Integer.toString(address.getPort()));
-                applyProxyEnvironment(builder);
-                Path logFile = root.resolve("searxng.log");
-                builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
-                builder.redirectErrorStream(true);
-                process = builder.start();
-                writePidFile(root, process.pid(), address.getPort());
-                if (!waitUntilUp(address, STARTUP_WAIT) || !process.isAlive()) {
-                    log.warn("SearXNG 没有在 {} 起来，日志：{}", properties.endpoint(), logFile);
-                    stopProcess();
-                    deletePidFile(root);
-                    return;
-                }
-                running = true;
-                log.info("本机搜索已启动：{}/search", properties.endpoint());
-            } catch (IOException e) {
-                log.warn("启动本机搜索失败：{}", e.toString());
+            Path venv = source.resolve(".venv");
+            if (ready(venv)) {
+                log.info("依赖已装好，直接启动 SearXNG");
+            } else if (!install(source, venv)) {
+                return false;
             }
+            ensureWindowsShim(venv);
+            syncThemeStatic(source);
+            ProcessBuilder builder = new ProcessBuilder(launchCommand(venv));
+            builder.directory(source.toFile());
+            builder.environment().put("SEARXNG_SETTINGS_PATH", settings.toAbsolutePath().toString());
+            builder.environment().put("SEARXNG_BIND_ADDRESS", address.getHostString());
+            builder.environment().put("SEARXNG_PORT", Integer.toString(address.getPort()));
+            applyProxyEnvironment(builder);
+            Path logFile = root.resolve("searxng.log");
+            builder.redirectOutput(ProcessBuilder.Redirect.appendTo(logFile.toFile()));
+            builder.redirectErrorStream(true);
+            process = builder.start();
+            writePidFile(root, process.pid(), address.getPort());
+            if (!waitUntilUp(address, STARTUP_WAIT) || !process.isAlive()) {
+                log.warn("SearXNG 没有在 {} 起来，日志：{}", properties.endpoint(), logFile);
+                stopProcess();
+                deletePidFile(root);
+                return false;
+            }
+            running = true;
+            log.info("本机搜索已启动：{}/search", properties.endpoint());
+            return true;
+        } catch (IOException e) {
+            log.warn("启动本机搜索失败：{}", e.toString());
+            return false;
         }
     }
 
@@ -186,6 +253,8 @@ public class LocalSearchRuntime implements SmartLifecycle {
         } else if (open) {
             message = upToDate ? "端口已监听（外部 SearXNG 进程）"
                 : "端口由外部 SearXNG 进程占用，且托管配置为旧版；建议停掉旧进程后重启以升级至 v" + MANAGED_SETTINGS_VERSION;
+        } else if (lazy) {
+            message = "本机 SearXNG 按需待命（首次联网搜索或点击重启时自动准备并启动）";
         } else {
             message = "本机 SearXNG 未运行";
         }
@@ -232,7 +301,7 @@ public class LocalSearchRuntime implements SmartLifecycle {
                         msg);
                 }
             }
-            start();
+            startManagedLocked();
             RuntimeStatus after = status();
             String msg = after.portOpen()
                 ? (upgraded ? "已升级配置至 v" + MANAGED_SETTINGS_VERSION + " 并重启本机 SearXNG" : "已重启本机 SearXNG")

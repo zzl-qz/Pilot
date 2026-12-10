@@ -856,6 +856,41 @@ class BrowserRuntimeTest {
         assertTrue(timedOut.error().contains("http://127.0.0.1:" + timeoutPort), timedOut.error());
     }
 
+    @Test
+    void lazyModeDefersPreparationOnStartAndTriggersOnDemand() throws Exception {
+        Path isolatedHome = Files.createDirectories(data.resolve("lazy-browser-home"));
+        AtomicInteger prepareCount = new AtomicInteger();
+        CountDownLatch prepared = new CountDownLatch(1);
+        BrowserRuntime runtime = new BrowserRuntime(browserHome(isolatedHome.toString()), new ObjectMapper(),
+            RuntimeMirrors.defaults(), true, false, false, true, true, "", -1, "", "", "") {
+            @Override
+            boolean isLocallyReadyWithoutDownload(String effectiveCdp) {
+                return false;
+            }
+
+            @Override
+            Path resolveNodeExecutable() {
+                prepareCount.incrementAndGet();
+                prepared.countDown();
+                return null;
+            }
+        };
+        runtime.setLazy(true);
+        try {
+            runtime.start();
+            assertTrue(runtime.isLazyDeferred());
+            assertEquals(0, prepareCount.get(), "懒下载模式启动时不应拉起准备线程");
+            assertTrue(runtime.availability().reason().contains("按需待命"), runtime.availability().reason());
+
+            runtime.mirrorControl("ses_lazy", true, 1280, 72);
+            assertTrue(prepared.await(3, TimeUnit.SECONDS), "打开浏览器镜像后应立即按需触发准备");
+            assertFalse(runtime.isLazyDeferred());
+            assertEquals(1, prepareCount.get());
+        } finally {
+            runtime.stop();
+        }
+    }
+
     private static int freeLoopbackPort() throws IOException {
         try (ServerSocket socket = new ServerSocket(0)) {
             return socket.getLocalPort();

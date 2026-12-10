@@ -1,7 +1,24 @@
+import { api } from '../../api.js';
+import { errorInfo } from '../../lib/errors.js';
 import { useStore } from '../../store.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { downloadSessionExport, exportFailureMessage, saveSessionMarkdown } from '../../lib/session-export.js';
 import { buildThreadTranscript } from '../../lib/transcript.js';
+
+async function openWorkspaceExternal(mode: 'terminal' | 'ide') {
+  const state = useStore.getState();
+  const workspace = state.workspace || state.draftSession?.workspace || '';
+  if (!workspace) {
+    state.showNotice('请先选择工作区目录');
+    return;
+  }
+  try {
+    const res = await api.openFileNative(state.sessionId, workspace, '.', mode);
+    state.showNotice(res?.ok ? res.message : [res?.message, res?.alternative].filter(Boolean).join(' ') || '打开外部应用失败');
+  } catch (error) {
+    state.showNotice(errorInfo(error).message || '打开外部应用失败');
+  }
+}
 
 export function runPaletteAction(action: string) {
   const state = useStore.getState();
@@ -19,6 +36,12 @@ export function runPaletteAction(action: string) {
       break;
     case 'pick-workspace':
       state.setUi({ picker: { title: '切换工作区' } });
+      break;
+    case 'open-terminal':
+      void openWorkspaceExternal('terminal');
+      break;
+    case 'open-ide':
+      void openWorkspaceExternal('ide');
       break;
     case 'toggle-theme': {
       const next = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';

@@ -3276,6 +3276,39 @@
         ]
       }
     },
+    "/api/sessions/{id}/commands/run": {
+      "post": {
+        "operationId": "CommandTaskController.run",
+        "tags": [
+          "CommandTask"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/sessions/{id}/commands/{taskId}": {
       "get": {
         "operationId": "CommandTaskController.status",

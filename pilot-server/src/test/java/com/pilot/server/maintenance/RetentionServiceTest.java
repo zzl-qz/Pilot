@@ -135,6 +135,46 @@ class RetentionServiceTest {
         assertTrue(Files.exists(shared));
     }
 
+    @Test
+    void snapshotQuotaPurgesOldestCompletedRunsWhileProtectingActiveAndNewest() throws IOException {
+        PilotDataDir data = new PilotDataDir(temp.resolve("quota-data").toString());
+        var mapper = JsonMapper.builder().build();
+        RunSnapshotService snapshots = new RunSnapshotService(mapper, data);
+        Instant base = Instant.now().minus(5, ChronoUnit.HOURS);
+
+        // 创建 4 个快照目录：run_old1(最旧, 600KB), run_active(次旧但运行中, 600KB), run_old2(第三旧, 600KB), run_newest(最新, 600KB)
+        String[] runs = {"run_old1", "run_active", "run_old2", "run_newest"};
+        byte[] payload = new byte[600 * 1024];
+        for (int i = 0; i < runs.length; i++) {
+            String runId = runs[i];
+            snapshots.saveConversation(runId, List.of(Message.user("msg-" + runId)), List.of());
+            Path dir = data.file("snapshots", runId);
+            Files.write(dir.resolve("blob.bin"), payload);
+            Files.setLastModifiedTime(dir, FileTime.from(base.plus(i, ChronoUnit.HOURS)));
+        }
+
+        // 配额设为 1MB：总计 ~2.4MB，应删掉 run_old1 与 run_old2，保留运行中的 run_active 与最新的 run_newest
+        RunRegistry registry = new RunRegistry();
+        registry.claim("run_active", "ses_active");
+        @SuppressWarnings("unchecked")
+        ObjectProvider<SqliteStore> provider = mock(ObjectProvider.class);
+        var service = new RetentionService(0, 0, 0, 0, provider, snapshots, mock(BackupService.class), data,
+            new SessionService(Clock.systemUTC(), new InMemorySessionRepository()), attachments(),
+            new ValidationLedger(data, mapper), registry, mock(AttachmentReferences.class), new StorageHealthService());
+        service.setSnapshotsMaxMb(1L);
+
+        assertTrue(service.enabled());
+        assertEquals(1L, service.snapshotsMaxMb());
+        RunSnapshotService.QuotaPurgeResult result = service.purgeSnapshotsToQuota();
+
+        assertEquals(2, result.removedRuns());
+        assertTrue(result.reclaimedBytes() >= 1_200_000L);
+        assertFalse(Files.exists(data.file("snapshots", "run_old1")));
+        assertFalse(Files.exists(data.file("snapshots", "run_old2")));
+        assertTrue(Files.exists(data.file("snapshots", "run_active")), "运行中的快照绝不能被配额回收");
+        assertTrue(Files.exists(data.file("snapshots", "run_newest")), "最新完成的快照应保留用于撤销");
+    }
+
     private AttachmentService attachments() {
         return new AttachmentService("", new PilotDataDir(temp.resolve("data").toString()),
             AttachmentLimits.defaults());

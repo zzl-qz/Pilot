@@ -99,6 +99,8 @@ export interface UiState {
   showTurnStats?: boolean;
   /** 是否显示结果下方的「检查记录」折叠卡；默认隐藏，可在设置的外观里打开。 */
   showChecksSummary?: boolean;
+  /** 是否显示右下角桌面伙伴（Doro）；新用户默认关闭，可在设置的外观里按需开启。 */
+  showPet?: boolean;
   /** 文件工作台要聚焦的工作区文件 id；不改文件本身，只影响面板选中项。 */
   workbenchFileId?: string | null;
 }
@@ -145,7 +147,7 @@ export interface StoreActions {
   refreshWorkbench(options?: RefreshOptions): Promise<boolean>;
   reloadWorkbench(): Promise<boolean>;
   showNotice(text: string, action?: { label: string; onAction: () => unknown; durationMs?: number }): void;
-  hideNotice(): void; runNoticeAction(): void; setTheme(mode: string): void; setAccent(accent: string): void; setShowTurnStats(show: boolean): void; setShowChecksSummary(show: boolean): void;
+  hideNotice(): void; runNoticeAction(): void; setTheme(mode: string): void; setAccent(accent: string): void; setShowTurnStats(show: boolean): void; setShowChecksSummary(show: boolean): void; setShowPet(show: boolean): void;
   toggleNotify(): Promise<void>; setUi(patch: Partial<UiState> | ((ui: UiState) => Partial<UiState>)): void; setFilters(value: string): void;
   init(): Promise<void>;
   loadProjects(options?: StrictOptions): Promise<void>; loadSessions(options?: StrictOptions): Promise<SessionSummary[]>;

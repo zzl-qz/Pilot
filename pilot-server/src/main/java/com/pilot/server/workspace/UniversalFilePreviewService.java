@@ -12,8 +12,6 @@ import java.util.Enumeration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
-import java.util.concurrent.FutureTask;
-import java.util.concurrent.TimeUnit;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
@@ -47,7 +45,6 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.server.ResponseStatusException;
 
-import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.tool.office.OfficeSupport;
 import com.pilot.core.util.FileNames;
 import com.pilot.core.util.HostOs;
@@ -171,20 +168,35 @@ public final class UniversalFilePreviewService {
     }
 
     public static OpenResult openNative(Path file, String mode) {
-        boolean reveal = "reveal".equalsIgnoreCase(mode);
+        return openNative(file, mode, null);
+    }
+
+    public static OpenResult openNative(Path file, String mode, Integer line) {
+        String normalizedMode = mode == null || mode.isBlank() ? "open" : mode.strip().toLowerCase(Locale.ROOT);
         if (!Files.exists(file)) {
-            return new OpenResult(false, "文件不存在：" + file.getFileName(), "请先刷新文件树。");
+            return new OpenResult(false, "路径不存在：" + file.getFileName(), "请先刷新文件树。");
         }
-        if (!reveal && isDangerousOpenFile(file)) {
+        if ("open".equals(normalizedMode) && isDangerousOpenFile(file)) {
             return new OpenResult(false, "出于安全原因，禁止直接通过系统应用运行可执行或脚本文件：" + file.getFileName(), "请仅在确认文件安全后使用其他方式处理。");
         }
         if (!BrowserRuntime.desktopAvailable()) {
-            return new OpenResult(false, "当前服务端运行在无图形桌面环境，无法直接拉起本机应用。", "请点击「下载」将文件保存到本地电脑后再打开。");
+            return new OpenResult(false, "当前服务端运行在无图形桌面环境，无法直接拉起本机应用。", "可在命令面板直接执行命令，或复制路径后在本地终端/编辑器中打开。");
         }
+        if ("terminal".equals(normalizedMode)) {
+            return NativeWorkspaceLauncher.openTerminal(file);
+        }
+        if ("ide".equals(normalizedMode)) {
+            return NativeWorkspaceLauncher.openIde(file, line);
+        }
+        return openSystemDefaultOrReveal(file, "reveal".equals(normalizedMode));
+    }
+
+    private static OpenResult openSystemDefaultOrReveal(Path file, boolean reveal) {
+        String label = NativeWorkspaceLauncher.displayLabel(file);
         if (!reveal && Desktop.isDesktopSupported() && Desktop.getDesktop().isSupported(Desktop.Action.OPEN)) {
             try {
                 Desktop.getDesktop().open(file.toFile());
-                return new OpenResult(true, "已在系统默认应用中打开 " + file.getFileName(), "");
+                return new OpenResult(true, "已在系统默认应用中打开 " + label, "");
             } catch (IOException | UnsupportedOperationException ignored) {
                 // 回落至系统命令
             }
@@ -193,35 +205,12 @@ public final class UniversalFilePreviewService {
         if (command.isEmpty()) {
             return new OpenResult(false, "当前操作系统暂不支持该原生打开操作。", "请点击「下载」后手动打开。");
         }
-        return runNativeLauncher(command, file.getFileName().toString(), reveal);
+        return runNativeLauncher(command, label, reveal);
     }
 
     static OpenResult runNativeLauncher(List<String> command, String displayName, boolean reveal) {
-        try {
-            Process process = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
-                .redirectError(ProcessBuilder.Redirect.PIPE).start();
-            var stderrTask = new FutureTask<>(() -> ProcessSupport.readBoundedBytes(process.getErrorStream(), 2048));
-            Thread.startVirtualThread(stderrTask);
-            if (process.waitFor(750, TimeUnit.MILLISECONDS) && process.exitValue() != 0) {
-                int code = process.exitValue();
-                String detail = "";
-                try {
-                    detail = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS)).replaceAll("\\s+", " ")
-                        .strip();
-                } catch (Exception ignored) {
-                    stderrTask.cancel(true);
-                }
-                String suffix = detail.isEmpty() ? "" : "：" + detail;
-                return new OpenResult(false, "系统默认应用打开失败（退出码 " + code + suffix + "）", "请点击「下载」保存到本机后打开。");
-            }
-            String action = reveal ? "已在系统文件夹中定位 " : "已在系统默认应用中打开 ";
-            return new OpenResult(true, action + displayName, "");
-        } catch (IOException e) {
-            return new OpenResult(false, "调用系统应用失败：" + e.getMessage(), "请点击「下载」保存到本机后打开。");
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return new OpenResult(false, "等待系统应用启动时被中断", "请点击「下载」保存到本机后打开。");
-        }
+        String success = (reveal ? "已在系统文件夹中定位 " : "已在系统默认应用中打开 ") + displayName;
+        return NativeWorkspaceLauncher.runLauncher(command, null, success, "系统默认应用打开失败", "请点击「下载」保存到本机后打开。");
     }
 
     static List<String> nativeCommand(Path file, boolean reveal, String osName) {

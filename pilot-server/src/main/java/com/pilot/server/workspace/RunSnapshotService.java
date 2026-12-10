@@ -17,6 +17,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -255,8 +256,8 @@ public class RunSnapshotService
         if (shadowGit != null && shadowGit.isAvailable() && Files.isDirectory(normalizedWorkspace)) {
             // 大仓库上捕获基线要 1 秒以上，同步做会让模型请求白等。改为后台并行，
             // 并在任何可能改动工作区的入口之前 settleBaseline 等它完成并落盘，回滚语义不变。
-            context.baseline = CompletableFuture.supplyAsync(() -> shadowGit.captureTree(normalizedWorkspace),
-                BASELINE_EXECUTOR);
+            context.baseline =
+                CompletableFuture.supplyAsync(() -> shadowGit.captureTree(normalizedWorkspace), BASELINE_EXECUTOR);
         }
         current.set(context);
         activeContexts.put(runId, context);
@@ -560,7 +561,9 @@ public class RunSnapshotService
     public void clear() {
         // 正常收尾时也要让后台基线落盘，避免只读轮次丢失基线。
         Context context = current.get();
-        if (context != null) settleBaseline(context);
+        if (context != null) {
+            settleBaseline(context);
+        }
         current.remove();
     }
 
@@ -1645,6 +1648,87 @@ public class RunSnapshotService
             log.warn("遍历快照目录失败: {}", root, e);
         }
         return removed;
+    }
+
+    /** 按最旧优先清理已完成运行快照，把目录总占用压到 {@code maxBytes} 以内；始终跳过受保护运行与最新一条快照。 */
+    public QuotaPurgeResult purgeToMaxBytes(long maxBytes, Set<String> protectedRunIds) {
+        if (maxBytes <= 0 || !Files.isDirectory(root)) {
+            return new QuotaPurgeResult(0, 0L, 0L);
+        }
+        List<SnapshotDirEntry> candidates = new ArrayList<>();
+        long totalBytes = 0L;
+        try (Stream<Path> entries = Files.list(root)) {
+            for (Path directory : entries.filter(Files::isDirectory).toList()) {
+                String dirName = directory.getFileName().toString();
+                if (UNDO_DIR.equals(dirName) || INTERNAL_SHADOW_DIR.equals(dirName)) {
+                    continue;
+                }
+                try {
+                    Path metaFile = directory.resolve(META_FILE);
+                    String runId = Files.isRegularFile(metaFile) ? readMeta(metaFile).runId() : dirName;
+                    Instant modified = Files.getLastModifiedTime(directory).toInstant();
+                    long bytes = directorySize(directory);
+                    totalBytes += bytes;
+                    candidates.add(new SnapshotDirEntry(directory, runId, modified, bytes));
+                } catch (IOException | RuntimeException e) {
+                    log.warn("统计快照 {} 占用失败", directory, e);
+                }
+            }
+        } catch (IOException e) {
+            log.warn("遍历快照目录失败: {}", root, e);
+            return new QuotaPurgeResult(0, 0L, 0L);
+        }
+        if (totalBytes <= maxBytes || candidates.size() <= 1) {
+            return new QuotaPurgeResult(0, 0L, totalBytes);
+        }
+        candidates.sort(Comparator.comparing(SnapshotDirEntry::modified)
+            .thenComparing(entry -> entry.directory().getFileName().toString()));
+        // 至少保留最新一条已完成快照，确保用户刚跑完的一轮仍可撤销。
+        Path newestDirectory = candidates.get(candidates.size() - 1).directory();
+        int removed = 0;
+        long reclaimed = 0L;
+        for (SnapshotDirEntry entry : candidates) {
+            if (totalBytes <= maxBytes) {
+                break;
+            }
+            if (entry.directory().equals(newestDirectory) || protectedRunIds.contains(entry.runId())) {
+                continue;
+            }
+            try {
+                FileTrees.delete(entry.directory());
+                totalBytes = Math.max(0L, totalBytes - entry.bytes());
+                reclaimed += entry.bytes();
+                removed++;
+            } catch (IOException | RuntimeException e) {
+                log.warn("按容量配额清理快照 {} 失败", entry.directory(), e);
+            }
+        }
+        return new QuotaPurgeResult(removed, reclaimed, totalBytes);
+    }
+
+    private static long directorySize(Path directory) throws IOException {
+        final long[] total = {0L};
+        Files.walkFileTree(directory, new SimpleFileVisitor<>() {
+            @Override
+            public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) {
+                if (attrs.isRegularFile() && !attrs.isSymbolicLink()) {
+                    total[0] += Math.max(0L, attrs.size());
+                }
+                return FileVisitResult.CONTINUE;
+            }
+
+            @Override
+            public FileVisitResult visitFileFailed(Path file, IOException exc) {
+                return FileVisitResult.CONTINUE;
+            }
+        });
+        return total[0];
+    }
+
+    private record SnapshotDirEntry(Path directory, String runId, Instant modified, long bytes) {
+    }
+
+    public record QuotaPurgeResult(int removedRuns, long reclaimedBytes, long remainingBytes) {
     }
 
     private SnapshotMeta persist(Context context) {

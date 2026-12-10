@@ -63,6 +63,8 @@ import com.pilot.core.tool.process.ProcessListTool;
 import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.core.tool.runtime.ReadTracker;
 import com.pilot.core.tool.search.WebFetchTool;
+import com.pilot.core.tool.search.WebSearchConfig;
+import com.pilot.core.tool.search.WebSearchProvider;
 import com.pilot.core.tool.search.WebSearchTool;
 import com.pilot.core.util.HostOs;
 import com.pilot.core.workspace.AgentScope;
@@ -75,6 +77,7 @@ import com.pilot.server.compat.WorkspaceToolLookup;
 import com.pilot.server.config.AgentProperties;
 import com.pilot.server.config.WebSearchProperties;
 import com.pilot.server.ext.ExternalPluginService;
+import com.pilot.server.search.LocalSearchRuntime;
 import com.pilot.server.search.WebSearchSettings;
 import com.pilot.server.store.PilotDataDir;
 
@@ -125,6 +128,7 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     private BrowserEvidenceService browserEvidence;
     private BrowserHandoffBroker browserHandoffs;
     private WebSearchSettings webSearchSettings;
+    private ObjectProvider<LocalSearchRuntime> localSearchRuntime;
     private volatile WebSearchTool sharedSearchTool;
     /** 建工具表时读取已经落库的计划，避免把完成的步骤退回去。 */
     private final ThreadLocal<Supplier<List<PlanItem>>> plans = ThreadLocal.withInitial(() -> List::of);
@@ -186,9 +190,25 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
     @Autowired(required = false)
     public synchronized void setWebSearchSettings(WebSearchSettings webSearchSettings) {
         this.webSearchSettings = webSearchSettings;
-        this.sharedSearchTool = webSearchSettings == null ? null
-            : new WebSearchTool(webSearchSettings::httpClient, mapper, webSearchSettings::toConfig);
+        this.sharedSearchTool = webSearchSettings == null ? null : new WebSearchTool(webSearchSettings::httpClient,
+            mapper, () -> ensureLocalSearchIfNeeded(webSearchSettings.toConfig()));
         this.cache.clear();
+    }
+
+    @Autowired(required = false)
+    public void setLocalSearchRuntime(ObjectProvider<LocalSearchRuntime> localSearchRuntime) {
+        this.localSearchRuntime = localSearchRuntime;
+    }
+
+    private WebSearchConfig ensureLocalSearchIfNeeded(WebSearchConfig config) {
+        if (config != null && localSearchRuntime != null && (config.provider() == WebSearchProvider.SEARXNG
+            || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty()))) {
+            LocalSearchRuntime runtime = localSearchRuntime.getIfAvailable();
+            if (runtime != null) {
+                runtime.ensureStarted();
+            }
+        }
+        return config;
     }
 
     /**

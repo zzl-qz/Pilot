@@ -55,11 +55,10 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class SessionFilesController {
     /** 构建产物、虚拟环境与运行期噪音目录，不进文件树与 @ 引用索引。 */
-    private static final Set<String> NOISY = Set.copyOf(List.of(
-        ".git", ".gradle", ".idea", ".vscode", "node_modules", "target", "build", "dist", "out",
-        ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli", ".pilot",
-        ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".venv", "venv", "__pycache__",
-        ".pytest_cache", ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs"));
+    private static final Set<String> NOISY = Set.copyOf(List.of(".git", ".gradle", ".idea", ".vscode", "node_modules",
+        "target", "build", "dist", "out", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".playwright-cli",
+        ".pilot", ".pilot-eval", ".pilot-maintenance", ".pilot-tmp", ".venv", "venv", "__pycache__", ".pytest_cache",
+        ".mypy_cache", ".ruff_cache", ".pnpm-store", ".yarn", "coverage", "logs"));
     /** 操作系统元数据垃圾文件，不进文件树与 @ 引用索引。 */
     private static final Set<String> NOISY_FILES = Set.of(".ds_store", "thumbs.db", "desktop.ini");
     private static final int MAX_ENTRIES = 400;
@@ -90,8 +89,7 @@ public class SessionFilesController {
         List<Entry> entries = new ArrayList<>();
         boolean truncated = false;
         try (Stream<Path> stream = Files.list(directory)) {
-            List<Path> children = stream
-                .filter(child -> !isNoisyEntry(child, Files.isDirectory(child)))
+            List<Path> children = stream.filter(child -> !isNoisyEntry(child, Files.isDirectory(child)))
                 .sorted(Comparator.comparing((Path child) -> !Files.isDirectory(child))
                     .thenComparing(child -> name(child).toLowerCase(Locale.ROOT)))
                 .toList();
@@ -139,7 +137,8 @@ public class SessionFilesController {
         int max = limit == null || limit < 1 ? MAX_FLAT_ENTRIES : Math.min(limit, MAX_FLAT_LIMIT);
         List<String> files = new ArrayList<>();
         boolean truncated = false;
-        record DirDepth(Path dir, int depth) {}
+        record DirDepth(Path dir, int depth) {
+        }
         Deque<DirDepth> queue = new ArrayDeque<>();
         queue.add(new DirDepth(root, 0));
         while (!queue.isEmpty() && !truncated) {
@@ -148,11 +147,17 @@ public class SessionFilesController {
             List<Path> regularFiles = new ArrayList<>();
             try (Stream<Path> stream = Files.list(current.dir())) {
                 stream.forEach(child -> {
-                    if (Files.isSymbolicLink(child)) return;
+                    if (Files.isSymbolicLink(child)) {
+                        return;
+                    }
                     if (Files.isDirectory(child)) {
-                        if (!isNoisyEntry(child, true)) subdirs.add(child);
+                        if (!isNoisyEntry(child, true)) {
+                            subdirs.add(child);
+                        }
                     } else if (Files.isRegularFile(child)) {
-                        if (!isNoisyEntry(child, false)) regularFiles.add(child);
+                        if (!isNoisyEntry(child, false)) {
+                            regularFiles.add(child);
+                        }
                     }
                 });
             } catch (IOException e) {
@@ -201,14 +206,14 @@ public class SessionFilesController {
         return rawWorkspace(root, path, download);
     }
 
-    /** 使用本机默认应用打开工作区文件或在系统文件夹中定位（跨 Windows/macOS/Linux）。 */
+    /** 使用本机默认应用、系统文件夹、外部终端或 IDE 打开工作区文件或目录（跨 Windows/macOS/Linux）。 */
     @PostMapping("/{id}/file/open")
     public UniversalFilePreviewService.OpenResult open(@PathVariable String id, @RequestBody OpenFileRequest request) {
         Checks.isTrue(request != null && request.path() != null && !request.path().isBlank(),
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少文件路径"));
         Path root = paths(id).root();
         workspaceService.requireSafeWorkspaceFile(root, request.path());
-        return openWorkspace(root, request.path(), request.mode());
+        return openWorkspace(root, request.path(), request.mode(), request.line());
     }
 
     /** 轻编辑保存工作区内的文本文件：校验路径边界、拒绝二进制与 .git 内部文件，并按 SHA-256 做乐观并发冲突检测。 */
@@ -299,8 +304,13 @@ public class SessionFilesController {
     }
 
     static UniversalFilePreviewService.OpenResult openWorkspace(Path workspace, String path, String mode) {
+        return openWorkspace(workspace, path, mode, null);
+    }
+
+    static UniversalFilePreviewService.OpenResult openWorkspace(Path workspace, String path, String mode,
+        Integer line) {
         PathValidator paths = new PathValidator(workspace);
-        return UniversalFilePreviewService.openNative(paths.resolve(path), mode);
+        return UniversalFilePreviewService.openNative(paths.resolve(path), mode, line);
     }
 
     /** 工作区内图片的只读预览，供会话工具结果内嵌展示。 */
@@ -405,7 +415,10 @@ public class SessionFilesController {
     public record FlatResponse(List<String> files, boolean truncated) {
     }
 
-    public record OpenFileRequest(String path, String mode) {
+    public record OpenFileRequest(String path, String mode, Integer line) {
+        public OpenFileRequest(String path, String mode) {
+            this(path, mode, null);
+        }
     }
 
     public record SaveFileRequest(String path, String content, String expectedHash) {

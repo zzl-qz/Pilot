@@ -8,10 +8,12 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Stream;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
@@ -42,11 +44,13 @@ import lombok.extern.slf4j.Slf4j;
 public class RetentionService {
     /** 抢不到维护锁说明正在备份或恢复，稍等一下就放弃这一轮清理。 */
     private static final Duration MAINTENANCE_LOCK_WAIT = Duration.ofSeconds(2);
+    private static final long BYTES_PER_MEGABYTE = 1024L * 1024L;
 
     private final int retentionDays;
     private final int backupDays;
     private final int validationDays;
     private final int attachmentsDays;
+    private volatile long snapshotsMaxMb;
     private final ObjectProvider<SqliteStore> store;
     private final RunSnapshotService snapshots;
     private final BackupService backups;
@@ -81,6 +85,11 @@ public class RetentionService {
         this.storageHealth = storageHealth;
     }
 
+    @Autowired(required = false)
+    public void setSnapshotsMaxMb(@Value("${pilot.retention.snapshots-max-mb:1024}") long snapshotsMaxMb) {
+        this.snapshotsMaxMb = Math.max(0L, snapshotsMaxMb);
+    }
+
     @Scheduled(cron = "${pilot.retention.cron:0 30 3 * * *}")
     public void scheduledPurge() {
         if (!enabled()) {
@@ -93,6 +102,50 @@ public class RetentionService {
         } catch (RuntimeException e) {
             log.warn("保留策略执行失败", e);
         }
+    }
+
+    /** 桌面用户常在夜间关闭应用，仅靠凌晨 3:30 cron 难以触发；启动后延迟与每小时按容量配额温和回收旧快照。 */
+    @Scheduled(initialDelayString = "${pilot.retention.startup-delay-ms:30000}",
+        fixedDelayString = "${pilot.retention.quota-interval-ms:3600000}")
+    public void scheduledSnapshotQuotaCheck() {
+        if (snapshotsMaxMb <= 0) {
+            return;
+        }
+        try {
+            RunSnapshotService.QuotaPurgeResult result = purgeSnapshotsToQuota();
+            if (result.removedRuns() > 0) {
+                log.info("快照容量配额（{} MB）已自动回收 {} 次旧运行，释放 {} MB，当前剩余 {} MB", snapshotsMaxMb, result.removedRuns(),
+                    result.reclaimedBytes() / BYTES_PER_MEGABYTE, result.remainingBytes() / BYTES_PER_MEGABYTE);
+            }
+        } catch (DataMaintenance.Busy e) {
+            log.debug("暂缓快照配额检查：{}", e.getMessage());
+        } catch (RuntimeException e) {
+            log.warn("快照容量配额检查失败", e);
+        }
+    }
+
+    /** 按配置的容量上限立即清理超额旧快照；未启用配额（0）时直接返回空结果。 */
+    public RunSnapshotService.QuotaPurgeResult purgeSnapshotsToQuota() {
+        if (snapshotsMaxMb <= 0) {
+            return new RunSnapshotService.QuotaPurgeResult(0, 0L, 0L);
+        }
+        try (var maintenance = dataDir.maintenance().exclusive(MAINTENANCE_LOCK_WAIT)) {
+            return purgeSnapshotsToQuotaLocked(store.getIfAvailable(), registry.activeRuns());
+        }
+    }
+
+    private RunSnapshotService.QuotaPurgeResult purgeSnapshotsToQuotaLocked(SqliteStore sqlite,
+        Map<String, String> running) {
+        if (snapshotsMaxMb <= 0) {
+            return new RunSnapshotService.QuotaPurgeResult(0, 0L, 0L);
+        }
+        Set<String> activeRuns = new HashSet<>(running.keySet());
+        if (sqlite != null) {
+            activeRuns.addAll(sqlite.activeRunIds());
+        }
+        long maxBytes =
+            snapshotsMaxMb > Long.MAX_VALUE / BYTES_PER_MEGABYTE ? Long.MAX_VALUE : snapshotsMaxMb * BYTES_PER_MEGABYTE;
+        return snapshots.purgeToMaxBytes(maxBytes, activeRuns);
     }
 
     /** 立即按配置的保留期清理一次；未开启时什么都不做。 */
@@ -138,6 +191,9 @@ public class RetentionService {
             }
             snapshotRuns = snapshots.purgeOlderThan(cutoff, protectedRuns);
             traces = deleteTracesBefore(dataDir.file("traces"), cutoff, protectedTraces);
+        }
+        if (snapshotsMaxMb > 0) {
+            snapshotRuns += purgeSnapshotsToQuotaLocked(sqlite, running).removedRuns();
         }
         int backupCount = backupDays > 0 ? backups.purgeOlderThan(now.minus(backupDays, ChronoUnit.DAYS)) : 0;
         int validationFiles = validationDays > 0
@@ -192,7 +248,12 @@ public class RetentionService {
 
     /** 任意一类保留策略是否开启。 */
     public boolean enabled() {
-        return retentionDays > 0 || backupDays > 0 || validationDays > 0 || attachmentsDays > 0;
+        return retentionDays > 0 || backupDays > 0 || validationDays > 0 || attachmentsDays > 0 || snapshotsMaxMb > 0;
+    }
+
+    /** 快照容量上限（MB）；{@code 0} 表示不按容量清理。 */
+    public long snapshotsMaxMb() {
+        return snapshotsMaxMb;
     }
 
     /** 附件保留天数；{@code 0} 表示关闭。 */

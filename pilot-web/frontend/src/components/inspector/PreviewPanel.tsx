@@ -538,16 +538,19 @@ export function PreviewPanel() {
     }
   }, [canEdit, activePath, saving, sessionId, workspace, draft, data?.sha256]);
 
-  const openNative = async (mode: 'open' | 'reveal') => {
+  const openNative = async (mode: 'open' | 'reveal' | 'ide' | 'terminal') => {
     if (!activePath || openingNative || virtualFile) {
       if (virtualFile) useStore.getState().showNotice('内联生成画布尚未写入工作区文件，请先下载或保存到工作区');
       return;
     }
     setOpeningNative(true);
     try {
-      const res = await api.openFileNative(sessionId, workspace, activePath, mode);
+      const targetLine = mode === 'ide' ? (selectedRange?.start ?? (line && line > 0 ? line : null)) : null;
+      const res = await api.openFileNative(sessionId, workspace, activePath, mode, targetLine);
       if (res && !res.ok) {
-        useStore.getState().showNotice(res.message || res.alternative || '当前环境无法直接打开本机应用');
+        useStore.getState().showNotice([res.message, res.alternative].filter(Boolean).join(' ') || '当前环境无法直接打开本机应用');
+      } else if (res?.ok && (mode === 'ide' || mode === 'terminal')) {
+        useStore.getState().showNotice(res.message);
       }
     } catch (error) {
       useStore.getState().showNotice(errorInfo(error).message || '打开失败');
@@ -616,6 +619,13 @@ export function PreviewPanel() {
     }
     if (!virtualFile && activePath) {
       items.push(
+        {
+          id: 'open-ide',
+          label: '在 IDE 中打开',
+          icon: <Icon name="code" />,
+          isDisabled: openingNative,
+          onClick: () => { void openNative('ide'); }
+        },
         {
           id: 'open-native',
           label: '用本机应用打开',

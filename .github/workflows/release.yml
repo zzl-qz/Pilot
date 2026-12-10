@@ -1,0 +1,145 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发行版本号（留空时从 Git Tag 或 0.1.0-preview 推导）'
+        required: false
+        default: ''
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package:
+    name: package (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: darwin
+            arch: arm64
+            label: macOS-arm64
+          - os: windows-latest
+            platform: win32
+            arch: x64
+            label: Windows-x64
+          - os: ubuntu-latest
+            platform: linux
+            arch: x64
+            label: Linux-x64
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve release version
+        id: meta
+        shell: bash
+        run: |
+          if [ -n "${{ github.event.inputs.version }}" ]; then
+            VER="${{ github.event.inputs.version }}"
+          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF#refs/tags/v}"
+          else
+            VER="0.1.0-preview.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+
+      - name: Install desktop shell dependencies
+        working-directory: pilot-desktop
+        run: npm ci
+
+      - name: Build pilot-server JAR (with bundled frontend)
+        shell: bash
+        run: sh mvnw -B -ntp -pl pilot-server -am -DskipTests package
+
+      - name: Build self-contained release bundle and verify on host
+        shell: bash
+        run: |
+          node scripts/package-desktop-release.mjs \
+            --version "${{ steps.meta.outputs.version }}" \
+            --out "release-out/${{ matrix.label }}" \
+            --verify
+
+      - name: Archive portable bundle & checksums
+        shell: bash
+        run: |
+          mkdir -p release-dist
+          SRC="release-out/${{ matrix.label }}"
+          cp "${SRC}/release-manifest.json" "release-dist/release-manifest-${{ matrix.label }}.json"
+          if [ "${{ matrix.platform }}" = "darwin" ]; then
+            if [ -f "${SRC}/Pilot-macOS-${{ matrix.arch }}.dmg" ]; then
+              cp "${SRC}/Pilot-macOS-${{ matrix.arch }}.dmg" "release-dist/Pilot-${{ steps.meta.outputs.version }}-macOS-${{ matrix.arch }}.dmg"
+            fi
+          elif [ "${{ matrix.platform }}" = "win32" ]; then
+            if [ -f "${SRC}/Pilot-Windows-${{ matrix.arch }}-Setup.exe" ]; then
+              cp "${SRC}/Pilot-Windows-${{ matrix.arch }}-Setup.exe" "release-dist/Pilot-${{ steps.meta.outputs.version }}-Windows-${{ matrix.arch }}-Setup.exe"
+            fi
+            powershell -NoProfile -Command "Compress-Archive -Path '${SRC}/bundle/*' -DestinationPath 'release-dist/Pilot-${{ steps.meta.outputs.version }}-Windows-${{ matrix.arch }}-portable.zip' -Force"
+          else
+            if [ -f "${SRC}/Pilot-Linux-${{ matrix.arch }}.AppImage" ]; then
+              cp "${SRC}/Pilot-Linux-${{ matrix.arch }}.AppImage" "release-dist/Pilot-${{ steps.meta.outputs.version }}-Linux-${{ matrix.arch }}.AppImage"
+            fi
+            tar -C "${SRC}" -czf "release-dist/Pilot-${{ steps.meta.outputs.version }}-Linux-${{ matrix.arch }}-portable.tar.gz" Pilot.AppDir
+          fi
+
+      - name: Upload platform release assets
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.label }}
+          path: release-dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish github release
+    needs: package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: all-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        shell: bash
+        run: |
+          cd all-assets
+          sha256sum * > SHA256SUMS.txt
+
+      - name: Publish GitHub Release (Unsigned Preview)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" all-assets/* \
+            --title "Pilot ${GITHUB_REF_NAME} (Preview)" \
+            --prerelease \
+            --notes "### Pilot ${GITHUB_REF_NAME} 自包含预览发行包
+
+          - 内置 `jlink` 最小 Java 25 运行时，无需本机预装 JDK。
+          - 内置 Chromium、本机 SearXNG 与私有 Python 运行时默认按需懒加载，首次冷启零重依赖下载。
+          - **注意**：当前为未签名预览包（macOS 首次打开需在系统设置 → 隐私与安全性中放行，Windows SmartScreen 需点击「仍要运行」）。
+          - 完整校验和见 `SHA256SUMS.txt`。"

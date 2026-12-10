@@ -89,8 +89,26 @@ export default function WorkspaceDialog({ onClose }: { onClose: () => void }) {
             }} />;
         })}
       </div>}
-      <Button label={folders.length ? '选择其他文件夹' : '选择文件夹'} icon={<Icon name="folder" />}
-        onClick={() => { onClose(); useStore.getState().setUi({ picker: { title: '切换工作区' } }); }} />
+      <div className="workbench-worktree-actions">
+        <Button label={folders.length ? '选择其他文件夹' : '选择文件夹'} icon={<Icon name="folder" />}
+          onClick={() => { onClose(); useStore.getState().setUi({ picker: { title: '切换工作区' } }); }} />
+        <Button label="在终端打开" variant="ghost" isDisabled={!workspace}
+          onClick={() => {
+            if (!workspace) return;
+            onClose();
+            void api.openFileNative(sessionId, workspace, '.', 'terminal')
+              .then((res) => useStore.getState().showNotice(res?.ok ? res.message : [res?.message, res?.alternative].filter(Boolean).join(' ') || '打开外部终端失败'))
+              .catch((error) => useStore.getState().showNotice(errorInfo(error).message || '打开外部终端失败'));
+          }} />
+        <Button label="在 IDE 中打开" variant="ghost" isDisabled={!workspace}
+          onClick={() => {
+            if (!workspace) return;
+            onClose();
+            void api.openFileNative(sessionId, workspace, '.', 'ide')
+              .then((res) => useStore.getState().showNotice(res?.ok ? res.message : [res?.message, res?.alternative].filter(Boolean).join(' ') || '打开 IDE 失败'))
+              .catch((error) => useStore.getState().showNotice(errorInfo(error).message || '打开 IDE 失败'));
+          }} />
+      </div>
       <section className="workbench-workspace-section" aria-labelledby="workbench-worktree-title">
         <div>
           <h3 id="workbench-worktree-title">并行副本（Git Worktree）</h3>

@@ -11,6 +11,7 @@ import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Stream;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.stereotype.Component;
@@ -42,6 +43,7 @@ public class BundledRuntime implements SmartLifecycle {
     private final boolean provision;
     private final Path runtimeRoot;
     private final AtomicReference<Thread> provisionThread = new AtomicReference<>();
+    private volatile boolean lazy;
     private volatile boolean running;
 
     public BundledRuntime(PilotDataDir dataDir, @Value("${pilot.runtime.provision:true}") boolean provision) {
@@ -50,16 +52,64 @@ public class BundledRuntime implements SmartLifecycle {
             dataDir.explicitlyConfigured());
     }
 
+    @Autowired(required = false)
+    public void setLazy(@Value("${pilot.runtime.lazy:true}") boolean lazy) {
+        this.lazy = lazy;
+    }
+
+    /** 是否按需懒下载私有 Python（不阻塞或拖慢首次冷启动）。 */
+    public boolean isLazy() {
+        return lazy;
+    }
+
     @Override
     public void start() {
         publish(runtimeRoot);
         running = true;
-        if (provision && findBin(runtimeRoot.resolve("python"), "python3", "python.exe") == null) {
-            Thread worker = new Thread(this::provisionInBackground, "pilot-bundled-runtime");
-            worker.setDaemon(true);
-            if (provisionThread.compareAndSet(null, worker)) {
-                worker.start();
+        if (provision && !lazy && findBin(runtimeRoot.resolve("python"), "python3", "python.exe") == null) {
+            launchProvisionInBackground();
+        }
+    }
+
+    /** 按需异步触发私有 Python 下载；已就绪或已禁用自动准备时立即返回。 */
+    public void ensurePythonAsync() {
+        if (!provision || !running || findBin(runtimeRoot.resolve("python"), "python3", "python.exe") != null) {
+            return;
+        }
+        launchProvisionInBackground();
+    }
+
+    /** 按需同步准备私有 Python（供本机 SearXNG 或技能脚本首次需要时调用）。 */
+    public boolean ensurePython() {
+        if (findBin(runtimeRoot.resolve("python"), "python3", "python.exe") != null) {
+            publish(runtimeRoot);
+            return true;
+        }
+        if (!provision) {
+            return false;
+        }
+        Thread active = provisionThread.get();
+        if (active == null) {
+            running = true;
+            launchProvisionInBackground();
+            active = provisionThread.get();
+        }
+        if (active != null && active != Thread.currentThread()) {
+            try {
+                active.join();
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
             }
+        }
+        return findBin(runtimeRoot.resolve("python"), "python3", "python.exe") != null;
+    }
+
+    private void launchProvisionInBackground() {
+        Thread worker = new Thread(this::provisionInBackground, "pilot-bundled-runtime");
+        worker.setDaemon(true);
+        if (provisionThread.compareAndSet(null, worker)) {
+            worker.start();
         }
     }
 

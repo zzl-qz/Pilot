@@ -5,6 +5,99 @@ import type { SettingsControllerSettingsResponse } from '../types/server.js';
  * <p>与 DOM 解耦，便于 node:test 覆盖「留空保持 / 明确清除 / 401 提示」等交互语义。
  */
 
+/** 主流云端模型厂商的一键填入模板：给出标准端点与推荐窗口，避免新用户手搓 URL 或查文档。 */
+export interface CloudModelTemplate {
+  readonly id: string;
+  readonly label: string;
+  readonly endpoint: string;
+  readonly model: string;
+  readonly contextTokens: number;
+  readonly maxOutputTokens: number;
+  readonly hint: string;
+}
+
+export const CLOUD_MODEL_TEMPLATES: readonly CloudModelTemplate[] = [
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    endpoint: 'https://api.openai.com/v1/responses',
+    model: 'gpt-5.2',
+    contextTokens: 256000,
+    maxOutputTokens: 32000,
+    hint: '原生 OpenAI Responses 协议，填入 API Key 即可保存或探测可用模型。'
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    endpoint: 'https://api.anthropic.com/v1/messages',
+    model: 'claude-sonnet-4-5',
+    contextTokens: 200000,
+    maxOutputTokens: 16000,
+    hint: '原生 Anthropic Messages 协议，自动启用 Prompt Caching。'
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta',
+    model: 'gemini-2.5-pro',
+    contextTokens: 1000000,
+    maxOutputTokens: 32000,
+    hint: '原生 Google Gemini GenerateContent 协议，完整支持思考签名回放。'
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    endpoint: 'https://api.deepseek.com/v1/chat/completions',
+    model: 'deepseek-chat',
+    contextTokens: 128000,
+    maxOutputTokens: 8192,
+    hint: 'DeepSeek 官方接口，支持前缀缓存与思考模型自动兼容。'
+  },
+  {
+    id: 'openrouter',
+    label: 'OpenRouter',
+    endpoint: 'https://openrouter.ai/api/v1/chat/completions',
+    model: 'anthropic/claude-sonnet-4.5',
+    contextTokens: 200000,
+    maxOutputTokens: 16000,
+    hint: '多厂商聚合网关，填入 API Key 后可点「探测可用模型」挑选模型。'
+  }
+] as const;
+
+interface ModelCapacityHint {
+  readonly contextTokens: number;
+  readonly maxOutputTokens: number;
+  readonly family: string;
+}
+
+/** 按常见模型家族给出上下文与输出窗口建议；未知模型返回 null，不替用户暗箱猜测。 */
+export function recommendModelCapacity(modelName: string | null | undefined): ModelCapacityHint | null {
+  const raw = String(modelName ?? '').trim().toLowerCase();
+  if (!raw) return null;
+  if (/claude-(?:opus|sonnet|haiku|3|4)/.test(raw)) {
+    return { contextTokens: 200000, maxOutputTokens: 16000, family: 'Claude' };
+  }
+  if (/gemini-(?:1\.5|2|3|4)/.test(raw)) {
+    return { contextTokens: 1000000, maxOutputTokens: 32000, family: 'Gemini' };
+  }
+  if (/\bgpt-4\.1\b|gpt-4\.1-/.test(raw)) {
+    return { contextTokens: 1000000, maxOutputTokens: 32768, family: 'GPT-4.1' };
+  }
+  if (/gpt-5|codex|\bo3\b|\bo4-mini\b/.test(raw)) {
+    return { contextTokens: 256000, maxOutputTokens: 32000, family: 'OpenAI 推理/编程' };
+  }
+  if (/gpt-4o/.test(raw)) {
+    return { contextTokens: 128000, maxOutputTokens: 16384, family: 'GPT-4o' };
+  }
+  if (/deepseek/.test(raw)) {
+    return { contextTokens: 128000, maxOutputTokens: 8192, family: 'DeepSeek' };
+  }
+  if (/qwen|kimi|moonshot|glm-4/.test(raw)) {
+    return { contextTokens: 128000, maxOutputTokens: 8192, family: '长上下文中文模型' };
+  }
+  return null;
+}
+
 /**
  * 拼装 PUT /api/settings/model 的请求体。
  *

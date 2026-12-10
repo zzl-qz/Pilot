@@ -53,6 +53,7 @@ function Workbench() {
   const sidebarOpen = useStore((state) => state.ui.sidebarOpen);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
   const inspectorTab = useStore((state) => state.ui.inspectorTab);
+  const showPet = useStore((state) => Boolean(state.ui.showPet));
   const reviewExpanded = useStore((state) => state.ui.reviewExpanded && state.ui.inspectorOpen && state.ui.inspectorTab === 'changes');
 
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -233,7 +234,7 @@ function Workbench() {
         </div>
       </main>
       <SelectionQuote />
-      <ErrorBoundary name="桌宠"><PetCompanion /></ErrorBoundary>
+      {showPet && <ErrorBoundary name="桌宠"><PetCompanion /></ErrorBoundary>}
       <DeferredWorkspaceDialog open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} />
       <WorkbenchDialogs />
       <ErrorBoundary name="结果通知"><DeferredNotifications /></ErrorBoundary>

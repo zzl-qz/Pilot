@@ -15,6 +15,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -195,12 +196,11 @@ class SessionFilesApiTest {
         String sessionId = createSession();
 
         mvc.perform(get("/api/sessions/{id}/files/flat", sessionId).param("limit", "3")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.truncated").value(true))
-            .andExpect(jsonPath("$.files.length()").value(3))
-            .andExpect(jsonPath("$.files").value(org.hamcrest.Matchers.hasItems("AGENTS.md", "README.md")));
+            .andExpect(jsonPath("$.truncated").value(true)).andExpect(jsonPath("$.files.length()").value(3))
+            .andExpect(jsonPath("$.files").value(Matchers.hasItems("AGENTS.md", "README.md")));
         mvc.perform(get("/api/sessions/{id}/files", sessionId)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.entries[*].name").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(".pilot-eval"))))
-            .andExpect(jsonPath("$.entries[*].name").value(org.hamcrest.Matchers.not(org.hamcrest.Matchers.hasItem(".DS_Store"))));
+            .andExpect(jsonPath("$.entries[*].name").value(Matchers.not(Matchers.hasItem(".pilot-eval"))))
+            .andExpect(jsonPath("$.entries[*].name").value(Matchers.not(Matchers.hasItem(".DS_Store"))));
     }
 
     @Test

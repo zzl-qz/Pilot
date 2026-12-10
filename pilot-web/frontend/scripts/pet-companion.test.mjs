@@ -6,7 +6,9 @@ import {
   petBubbleAlignLeft,
   petMoodOf,
   petViewOf,
+  readPetEnabled,
   readPetPlacement,
+  writePetEnabled,
   writePetPlacement
 } from '../src/lib/pet-companion.ts';
 
@@ -84,5 +86,18 @@ assert.deepEqual(readPetPlacement({ width: 1440, height: 900 }, storage), { ...f
 writePetPlacement({ x: 99999, y: -5, minimized: false }, storage);
 const stored = readPetPlacement({ width: 1440, height: 900 }, storage);
 assert.ok(stored.x <= 1440 - 96 - 12 && stored.y >= 12, '写入越界坐标后读回也会被夹取');
+
+// 开关偏好：新用户默认关闭、老用户（有 pilot.pet 位置记录）平滑保留开启、显式设置优先生效
+const freshMap = new Map();
+const freshStorage = {
+  getItem: (key) => (freshMap.has(key) ? freshMap.get(key) : null),
+  setItem: (key, value) => { freshMap.set(key, value); }
+};
+assert.equal(readPetEnabled(freshStorage), false, '新用户默认关闭桌宠');
+assert.equal(readPetEnabled(storage), true, '老用户保留既有位置记录时默认维持开启');
+writePetEnabled(false, storage);
+assert.equal(readPetEnabled(storage), false, '老用户显式关闭后应隐藏');
+writePetEnabled(true, freshStorage);
+assert.equal(readPetEnabled(freshStorage), true, '新用户显式开启后生效');
 
 console.log('pet-companion: 全部断言通过');

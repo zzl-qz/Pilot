@@ -424,6 +424,10 @@ export const api = {
       `${sessionBase(id)}/browser/emulate`,
       jsonBody('POST', body)
     ),
+  runCommand: (id: string, body: { command: string; workdir?: string; timeoutSeconds?: number }) =>
+    apiJson<ApiResults['stopCommand']>(`${sessionBase(id)}/commands/run`, jsonBody('POST', body)),
+  commandInput: (id: string, taskId: string, text: string, endInput = false) =>
+    apiJson<ApiResults['stopCommand']>(`${sessionBase(id)}/commands/${encodeURIComponent(taskId)}/input?text=${encodeURIComponent(text)}&endInput=${endInput ? 'true' : 'false'}`, { method: 'POST' }),
   stopCommand: (id: string, taskId: string) => apiJson<ApiResults['stopCommand']>(`${sessionBase(id)}/commands/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
   runChanges: (runId: string, summary = false) => apiJson<ApiResults['runChanges']>(`/api/runs/${encodeURIComponent(runId)}/changes${summary ? '?summary=true' : ''}`),
   rollbackRun: (runId: string) => apiJson<ApiResults['rollbackRun']>(`/api/runs/${encodeURIComponent(runId)}/rollback`, { method: 'POST' }),
@@ -440,10 +444,22 @@ export const api = {
       ? `${sessionBase(sessionId)}/file/raw?path=${encodeURIComponent(path)}${dl}`
       : `/api/workspaces/file/raw?root=${encodeURIComponent(workspace)}&path=${encodeURIComponent(path)}${dl}`;
   },
-  openFileNative: (sessionId: string | null, workspace: string, path: string, mode: 'open' | 'reveal' = 'open') => (
+  openFileNative: (
+    sessionId: string | null,
+    workspace: string,
+    path: string,
+    mode: 'open' | 'reveal' | 'terminal' | 'ide' = 'open',
+    line?: number | null
+  ) => (
     sessionId
-      ? apiJson<{ ok: boolean; message: string; alternative?: string }>(`${sessionBase(sessionId)}/file/open`, jsonBody('POST', { path, mode }))
-      : apiJson<{ ok: boolean; message: string; alternative?: string }>('/api/workspaces/file/open', jsonBody('POST', { root: workspace, path, mode }))
+      ? apiJson<{ ok: boolean; message: string; alternative?: string }>(
+        `${sessionBase(sessionId)}/file/open`,
+        jsonBody('POST', { path, mode, ...(line && line > 0 ? { line } : {}) })
+      )
+      : apiJson<{ ok: boolean; message: string; alternative?: string }>(
+        '/api/workspaces/file/open',
+        jsonBody('POST', { root: workspace, path, mode, ...(line && line > 0 ? { line } : {}) })
+      )
   ),
   saveFile: (sessionId: string | null, workspace: string, path: string, content: string, expectedHash?: string | null) => (
     sessionId

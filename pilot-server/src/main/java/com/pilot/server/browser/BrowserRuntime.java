@@ -135,6 +135,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     private volatile PlaywrightBackend backend;
     private volatile String pendingReason = "浏览器运行时尚未启动";
+    private volatile boolean lazy;
+    private volatile boolean lazyDeferred;
     private volatile boolean running;
     private volatile Thread worker;
     /** 最近一次装配实际生效的 headless（含无桌面降级）：前端据此判断有没有窗口可置前。 */
@@ -256,6 +258,21 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.cdpEndpoint = safeNormalizeCdpEndpoint(cdpEndpoint);
     }
 
+    @Autowired(required = false)
+    public void setLazy(@Value("${pilot.browser.lazy:true}") boolean lazy) {
+        this.lazy = lazy;
+    }
+
+    /** 是否开启按需懒下载模式（未安装 Chromium 时不拖慢冷启动）。 */
+    public boolean isLazy() {
+        return lazy;
+    }
+
+    /** 当前是否处于按需待命态（尚未触发首次依赖安装或 sidecar 准备）。 */
+    public boolean isLazyDeferred() {
+        return lazyDeferred;
+    }
+
     @Override
     public Availability availability() {
         if (!enabled) {
@@ -267,6 +284,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     @Override
     public Reply execute(String sessionId, Map<String, Object> command, Duration timeout) {
+        ensurePrepared();
         PlaywrightBackend current = backend;
         Checks.isNotNull(current, () -> new BrowserException("浏览器当前不可用：" + availability().reason()));
         return current.execute(sessionId, command, timeout);
@@ -477,6 +495,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         if (sessionId != null && !sessionId.isBlank()) {
             if (start) {
                 mirrorSubscriptions.put(sessionId, new MirrorSubscription(maxWidth, quality, true));
+                ensurePrepared();
             } else {
                 mirrorSubscriptions.remove(sessionId);
             }
@@ -491,6 +510,9 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     public void mirrorCapture(String sessionId, boolean capture, int maxWidth, int quality) {
         if (sessionId != null && !sessionId.isBlank()) {
             mirrorSubscriptions.put(sessionId, new MirrorSubscription(maxWidth, quality, capture));
+            if (capture) {
+                ensurePrepared();
+            }
         }
         PlaywrightBackend current = backend;
         if (current != null) {
@@ -500,6 +522,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     @Override
     public void focusPage(String sessionId) {
+        ensurePrepared();
         PlaywrightBackend current = backend;
         if (current != null) {
             current.focusPage(sessionId);
@@ -570,6 +593,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.appliedCdpEndpoint = nextEndpoint;
         this.appliedPersistentProfile = persistentProfile;
         this.appliedCdpAllowHosts = nextAllowHosts;
+        this.lazyDeferred = false;
 
         PlaywrightBackend previous = backend;
         backend = null;
@@ -916,8 +940,46 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.appliedCdpEndpoint = effectiveCdp;
         this.appliedPersistentProfile = effectivePersistent;
         this.appliedCdpAllowHosts = effectiveAllowHosts;
+        if (lazy && !isLocallyReadyWithoutDownload(effectiveCdp)) {
+            lazyDeferred = true;
+            pendingReason = "内置浏览器按需待命（首次打开浏览器面板或发起 /browser 任务时自动准备）";
+            log.info("内置浏览器处于按需懒下载模式，尚未下载 Chromium；首次使用时自动准备");
+            return;
+        }
+        lazyDeferred = false;
         pendingReason = "浏览器运行时正在准备（首次使用需要安装依赖，请稍后再试）";
         launchPrepareLocked(effectiveCdp, effectivePersistent, effectiveAllowHosts, false);
+    }
+
+    /** 首次真正打开浏览器面板、发起 /browser 任务或调用浏览器工具时触发按需准备。 */
+    public synchronized void ensurePrepared() {
+        if (!running || !enabled || backend != null || !lazyDeferred) {
+            return;
+        }
+        lazyDeferred = false;
+        pendingReason = "浏览器运行时正在准备（首次使用需要安装依赖，请稍后再试）";
+        launchPrepareLocked(appliedCdpEndpoint, appliedPersistentProfile, appliedCdpAllowHosts, false);
+    }
+
+    /** 本机已有就绪依赖（或已配置外部 CDP）时无需联网下载，可直接冷启 sidecar。 */
+    boolean isLocallyReadyWithoutDownload(String effectiveCdp) {
+        if (effectiveCdp != null && !effectiveCdp.isBlank()) {
+            return true;
+        }
+        Path home = browserHome.directory();
+        Path sharedRuntime = sharedRepositoryRuntime(home, SourceLayout.workingDirectory());
+        boolean hasPlaywright =
+            Files.isDirectory(home.resolve("node_modules").resolve("playwright-core")) || sharedRuntime != null;
+        if (!hasPlaywright) {
+            return false;
+        }
+        if (!browsersDir.isEmpty() && hasChromium(Path.of(browsersDir))) {
+            return true;
+        }
+        if (hasChromium(home.resolve("browsers"))) {
+            return true;
+        }
+        return sharedRuntime != null && hasChromium(sharedRuntime.resolve("browsers"));
     }
 
     @Override
@@ -926,6 +988,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         Thread currentWorker;
         synchronized (this) {
             running = false;
+            lazyDeferred = false;
             prepareGeneration++;
             current = backend;
             backend = null;

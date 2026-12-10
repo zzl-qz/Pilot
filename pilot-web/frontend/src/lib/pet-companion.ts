@@ -163,6 +163,34 @@ export function petAvailableGutter(viewportWidth: number, sidebarOpen: boolean):
 interface PetStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }
 
 const STORAGE_KEY = 'pilot.pet';
+export const PET_ENABLED_KEY = 'pilot.pet.enabled';
+
+/**
+ * 读取桌面伙伴显示开关：
+ * - 显式保存过 `'1'` / `'0'` 时严格遵循用户选择；
+ * - 新用户默认关闭以保持首屏专业简洁；
+ * - 若检测到旧版已保存的位置记录（`pilot.pet`），则视为老用户平滑保留开启。
+ */
+export function readPetEnabled(storage?: PetStorage | null): boolean {
+  if (!storage || typeof storage.getItem !== 'function') return false;
+  try {
+    const explicit = storage.getItem(PET_ENABLED_KEY);
+    if (explicit === '1') return true;
+    if (explicit === '0') return false;
+    return Boolean(storage.getItem(STORAGE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+export function writePetEnabled(enabled: boolean, storage?: PetStorage | null): void {
+  if (!storage || typeof storage.setItem !== 'function') return;
+  try {
+    storage.setItem(PET_ENABLED_KEY, enabled ? '1' : '0');
+  } catch {
+    return;
+  }
+}
 
 /** 读本地保存的位置；坏数据当没存过，回到右下角。 */
 export function readPetPlacement(

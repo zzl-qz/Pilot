@@ -50,6 +50,23 @@ class LocalSearchRuntimeTest {
     }
 
     @Test
+    void lazyModeStaysIdleOnBootUntilExplicitlyTriggered() throws Exception {
+        int freePort;
+        try (ServerSocket socket = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
+            freePort = socket.getLocalPort();
+        }
+        var properties = new WebSearchProperties(true, "http://127.0.0.1:" + freePort, "", "");
+        var runtime = new LocalSearchRuntime(properties, new PilotDataDir(dataDir.toString()));
+        runtime.setLazy(true);
+
+        runtime.start();
+
+        assertFalse(runtime.isRunning());
+        assertFalse(Files.exists(dataDir.resolve("searxng").resolve("src")));
+        assertTrue(runtime.status().message().contains("按需待命"), runtime.status().message());
+    }
+
+    @Test
     void reusesServiceOnConfiguredPort() throws Exception {
         try (ServerSocket service = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"))) {
             var properties = new WebSearchProperties(true, "http://127.0.0.1:" + service.getLocalPort(), "", "");

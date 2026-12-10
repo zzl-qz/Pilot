@@ -127,6 +127,22 @@ class BundledRuntimeTest {
         assertTrue(!runtime.isRunning());
     }
 
+    /** 懒下载模式下即使开启 provision=true，start() 也不会立即下载 Python。 */
+    @Test
+    void lazyModeSkipsBackgroundDownloadOnStart() {
+        Path dataDir = root.resolve("lazy-start").resolve(".pilot");
+        BundledRuntime runtime = new BundledRuntime(new PilotDataDir(dataDir.toString()), true);
+        runtime.setLazy(true);
+        assertTrue(runtime.isLazy());
+        runtime.start();
+        try {
+            assertTrue(runtime.isRunning());
+            assertTrue(!Files.exists(dataDir.resolve("runtime").resolve("python.download")));
+        } finally {
+            runtime.stop();
+        }
+    }
+
     private Path module() throws Exception {
         Path repo = Files.createDirectory(root.resolve("repo"));
         Files.createFile(repo.resolve("pom.xml"));

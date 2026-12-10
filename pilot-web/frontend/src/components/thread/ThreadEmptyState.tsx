@@ -73,6 +73,8 @@ export function ThreadEmptyState() {
   const workspace = useStore((state) => state.workspace || state.draftSession?.workspace || '');
   const project = useStore((state) => state.projects.find((item) => item.id === state.currentProjectId));
   const settingsData = useStore((state) => state.settingsData);
+  const permissionMode = useStore((state) => state.permissionMode);
+  const completionChecks = useStore((state) => state.completionChecks);
   const connectionStatus = useStore((state) => state.ui.connection.status);
   const syncError = useStore((state) => state.ui.syncError);
   // 不能在 selector 里调用 state.modelReady()：那是带 showNotice 副作用的发送前守卫。
@@ -80,8 +82,30 @@ export function ThreadEmptyState() {
   const [onboardingDismissed, setOnboardingDismissed] = useState(
     () => safeLocalStorage().getItem('pilot.onboarding.dismissed') === '1'
   );
+  const [modeBusy, setModeBusy] = useState(false);
   const [scope, setScope] = useState<ApiResults['worktreeInfo'] | null>(null);
   const [scopeUnavailable, setScopeUnavailable] = useState(false);
+
+  const strictPresetActive = permissionMode === 'ASK' && Boolean(completionChecks);
+  const fastPresetActive = permissionMode === 'AUTO' && !completionChecks;
+
+  async function applyWorkflowPreset(preset: 'strict' | 'fast') {
+    if (modeBusy) return;
+    setModeBusy(true);
+    try {
+      const store = useStore.getState();
+      if (preset === 'strict') {
+        await store.savePermissionMode('ASK');
+        await store.saveCompletionChecks(true);
+      } else {
+        await store.savePermissionMode('AUTO');
+        await store.saveCompletionChecks(false);
+      }
+      safeLocalStorage().setItem('pilot.onboarding.modeChosen', preset);
+    } finally {
+      setModeBusy(false);
+    }
+  }
 
   useEffect(() => {
     let alive = true;
@@ -171,6 +195,32 @@ export function ThreadEmptyState() {
                     />
                   </li>
                 </ul>
+                <div className="onboarding-mode" role="group" aria-label="默认工作模式">
+                  <span className="onboarding-mode-copy">
+                    <strong>默认工作模式</strong>
+                    <span>随时可在输入栏权限按钮或「设置 → 权限」调整</span>
+                  </span>
+                  <div className="onboarding-mode-actions">
+                    <ActionButton
+                      id="onboarding-mode-strict"
+                      size="xs"
+                      variant={strictPresetActive ? 'primary' : 'subtle'}
+                      label="严谨验收（先审后改 + 严格门禁）"
+                      aria-pressed={strictPresetActive}
+                      disabled={modeBusy}
+                      onClick={() => { void applyWorkflowPreset('strict'); }}
+                    />
+                    <ActionButton
+                      id="onboarding-mode-fast"
+                      size="xs"
+                      variant={fastPresetActive ? 'primary' : 'subtle'}
+                      label="极速自动（完全放行）"
+                      aria-pressed={fastPresetActive}
+                      disabled={modeBusy}
+                      onClick={() => { void applyWorkflowPreset('fast'); }}
+                    />
+                  </div>
+                </div>
               </div>
             )}
             {showScopeCard && (

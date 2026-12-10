@@ -19,6 +19,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.pilot.core.tool.search.WebSearchConfig;
 import com.pilot.core.tool.search.WebSearchModels.SearchHit;
+import com.pilot.core.tool.search.WebSearchProvider;
 import com.pilot.core.tool.search.WebSearchTool;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.model.ModelRuntimeSettings;
@@ -66,6 +67,13 @@ public class WebSearchSettingsController {
             : request.query().strip();
         WebSearchSettings.UpdateCommand overrides = request == null ? null : request.toOverrides();
         WebSearchConfig config = settings.probeConfig(overrides, WebSearchConfig.PublicSources.DEFAULT);
+        if (config.provider() == WebSearchProvider.SEARXNG
+            || (config.provider() == WebSearchProvider.AUTO && config.configuredApiProviders().isEmpty())) {
+            LocalSearchRuntime runtime = runtimeProvider.getIfAvailable();
+            if (runtime != null) {
+                runtime.ensureStarted();
+            }
+        }
         HttpClient tempClient =
             request != null && request.proxy() != null ? settings.createTemporaryClientIfNeeded(request.proxy()) : null;
         try {

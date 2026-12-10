@@ -1,12 +1,11 @@
-import type { ApiResults, LocalModelService } from "../types/api.js";
+import type { LocalModelService } from "../types/api.js";
 import { useEffect, useMemo, useRef, useState, type ComponentType, type KeyboardEvent } from "react";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
 import { errorInfo } from "../lib/errors.js";
-import { browserSpeechSupported } from "../lib/voice-input.js";
 import { shortcut } from "../lib/interaction.js";
 import { permissionLabel } from "../lib/permission.js";
-import { isLocalEndpoint } from "../lib/model-settings.js";
+import { CLOUD_MODEL_TEMPLATES, isLocalEndpoint, recommendModelCapacity, type CloudModelTemplate } from "../lib/model-settings.js";
 import { useStore } from "../store.js";
 import { api } from "../api.js";
 import { Icon } from "./Icon.jsx";
@@ -18,6 +17,7 @@ import { ModelSaveFeedback, useModelForm } from "./model/ModelForm.jsx";
 import { ModelProfiles } from "./model/ModelProfiles.js";
 import { LocalServicesList } from "./model/LocalServicesList.js";
 import { ModelRuntimeSettings } from "./model/ModelRuntimeSettings.jsx";
+import { VoiceSettings } from "./model/VoiceSettingsSection.js";
 import { PermissionSettings } from "./settings/PermissionSettings.js";
 import { AlertSettings } from "./settings/AlertSettings.js";
 import { SkillsSettings } from "./settings/SkillsSettings.js";
@@ -50,7 +50,7 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     id: 'general',
     label: '常规',
     items: [
-      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '检查记录'], Content: AppearanceSettings },
+      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '检查记录', '桌宠', 'doro', '伙伴'], Content: AppearanceSettings },
       { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', keywords: ['API', 'Key', 'Ollama', 'LM Studio', '语音', 'Whisper', '端点', '预设', '缓存', '计价', '推理'], Content: ModelSettings },
       { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', keywords: ['联网', 'SearXNG', '代理', 'Tavily', '博查', 'Brave', 'Exa', 'Serper', '回退'], Content: WebSearchSettings },
       { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', keywords: ['勿扰', '声音', '提示音', '通知', '快捷键', '托盘', '悬浮窗', '休眠', 'Webhook'], Content: AlertSettings }
@@ -276,6 +276,7 @@ function AppearanceSettings() {
   const accent = useStore(state => state.ui.accent);
   const showTurnStats = useStore(state => Boolean(state.ui.showTurnStats));
   const showChecksSummary = useStore(state => Boolean(state.ui.showChecksSummary));
+  const showPet = useStore(state => Boolean(state.ui.showPet));
   return <>
     <section className="settings-group settings-row">
       <div><h3>主题</h3><p>跟随系统时，Pilot 会随系统切换浅色与深色。</p></div>
@@ -317,6 +318,14 @@ function AppearanceSettings() {
         <SegmentedControlItem value="show" label="显示" />
       </SegmentedControl>
     </section>
+    <section className="settings-group settings-row">
+      <div><h3>桌面伙伴（Doro）</h3><p>在右下角显示随任务状态变化的交互桌宠；默认关闭以保持编码界面简洁。</p></div>
+      <SegmentedControl id="pet-companion-options" label="桌面伙伴（Doro）" value={showPet ? 'show' : 'hide'}
+        onChange={value => useStore.getState().setShowPet(value === 'show')}>
+        <SegmentedControlItem value="hide" label="关闭" />
+        <SegmentedControlItem value="show" label="开启" />
+      </SegmentedControl>
+    </section>
   </>;
 }
 
@@ -341,6 +350,24 @@ function ModelSettings() {
   useEffect(() => {
     if (!discovery.probing && !discovery.models.length) probeStatus.current?.scrollIntoView({ block: 'nearest' });
   }, [discovery.hint, discovery.models.length, discovery.probing]);
+
+  const capacitySuggestion = recommendModelCapacity(name);
+  const showCapacitySuggestion = Boolean(
+    capacitySuggestion
+    && (
+      String(contextTokens).trim() !== String(capacitySuggestion.contextTokens)
+      || String(maxOutputTokens).trim() !== String(capacitySuggestion.maxOutputTokens)
+    )
+  );
+
+  function applyCloudTemplate(template: CloudModelTemplate) {
+    setEndpoint(template.endpoint);
+    setName(template.model);
+    setContextTokens(String(template.contextTokens));
+    setMaxOutputTokens(String(template.maxOutputTokens));
+    setTemplateError(false);
+    setTemplateHint(`已填入 ${template.label} 模板（${template.model}，窗口 ${template.contextTokens.toLocaleString()}）：${template.hint}`);
+  }
 
   function applyLocalTemplate(template: (typeof LOCAL_MODEL_TEMPLATES)[number]) {
     setEndpoint(template.endpoint);
@@ -374,6 +401,13 @@ function ModelSettings() {
       <div className="settings-group-heading">
         <h3>聊天服务</h3>
         <p>{settings?.model ? <>当前使用 <strong>{settings.model}</strong>，保存后应用于后续请求。</> : '填写模型名称和服务端点，保存后应用于后续请求。'}</p>
+      </div>
+      <div className="settings-template-bar" role="group" aria-label="云端模型服务快捷模板">
+        <span className="settings-template-label">云端快捷填入：</span>
+        {CLOUD_MODEL_TEMPLATES.map(template => (
+          <ActionButton key={template.id} id={`settings-model-cloud-${template.id}`} size="sm" variant="subtle" label={template.label} disabled={saving}
+            onClick={() => applyCloudTemplate(template)} />
+        ))}
       </div>
       <div className="settings-template-bar" role="group" aria-label="本机免密钥快捷模板">
         <span className="settings-template-label">免密钥本机快捷填入：</span>
@@ -417,6 +451,24 @@ function ModelSettings() {
           <TextInput id="settings-model-output" label="最大输出" size="lg" width="100%" value={maxOutputTokens} onChange={setMaxOutputTokens}
             isDisabled={saving} inputMode="numeric" placeholder="留空使用 16000" />
         </div>
+        {showCapacitySuggestion && capacitySuggestion && (
+          <div className="settings-template-bar" role="status">
+            <span className="settings-template-label">
+              {capacitySuggestion.family} 推荐窗口：上下文 {capacitySuggestion.contextTokens.toLocaleString()} · 输出 {capacitySuggestion.maxOutputTokens.toLocaleString()}
+            </span>
+            <ActionButton
+              id="settings-model-apply-capacity"
+              size="xs"
+              variant="subtle"
+              label="填入推荐窗口"
+              disabled={saving}
+              onClick={() => {
+                setContextTokens(String(capacitySuggestion.contextTokens));
+                setMaxOutputTokens(String(capacitySuggestion.maxOutputTokens));
+              }}
+            />
+          </div>
+        )}
         <TextInput id="settings-model-key" label="API Key" size="lg" width="100%" type="password"
           isDisabled={saving} value={key} onChange={setKey} autoComplete="new-password"
           placeholder={settings?.modelApiKeySet
@@ -453,105 +505,6 @@ function ModelSettings() {
     <VoiceSettings />
     <ModelRuntimeSettings model={settings?.model || ''} endpoint={settings?.modelEndpoint || ''} />
   </>;
-}
-
-function VoiceSettings() {
-  const [open, setOpen] = useState(false);
-  const [value, setValue] = useState<ApiResults['voiceSettings'] | null>(null);
-  const [key, setKey] = useState('');
-  const [busy, setBusy] = useState(false);
-  const [loadError, setLoadError] = useState('');
-  const [status, setStatus] = useState<{ message: string; error?: boolean } | null>(null);
-  const [refresh, setRefresh] = useState(0);
-
-  useEffect(() => {
-    if (!open || value) return;
-    let live = true;
-    setLoadError('');
-    api.voiceSettings().then(data => {
-      if (!data || typeof data.model !== 'string') throw new Error('服务端返回空语音配置。');
-      if (live) setValue(data);
-    }).catch(error => { if (live) setLoadError(errorInfo(error).message || '读取语音设置失败。'); });
-    return () => { live = false; };
-  }, [open, refresh, value]);
-
-  async function save(clear = false) {
-    if (!value || busy) return;
-    setBusy(true);
-    setStatus(null);
-    try {
-      const data = await api.saveVoiceSettings(clear
-        ? { clearApiKey: true }
-        : { endpoint: value.endpoint, model: value.model, apiKey: key, mode: value.mode || 'auto' });
-      if (!data || typeof data.model !== 'string') throw new Error('无法确认语音配置，请重试。');
-      setValue(data);
-      setKey('');
-      setStatus({ message: clear ? '已清除独立语音 Key' : '语音设置已保存' });
-    } catch (error) {
-      setStatus({ message: errorInfo(error).message || '保存语音设置失败。', error: true });
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const speechAvailable = browserSpeechSupported();
-  const voiceMode = value?.mode === 'browser' || value?.mode === 'server' ? value.mode : 'auto';
-
-  return <details className="settings-group settings-disclosure voice-settings" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>语音输入</summary>
-    <div className="settings-form">
-      <p className="settings-status">支持免密钥的「浏览器原生语音识别」或「本机 Whisper 服务」（whisper.cpp / faster-whisper），也可沿用 OpenAI 兼容转写端点。</p>
-      {loadError && <div className="settings-inline-actions">
-        <p className="settings-status" role="alert">读取语音设置失败。{loadError}</p>
-        <ActionButton variant="secondary" label="重新加载语音设置" onClick={() => { setLoadError(''); setRefresh(count => count + 1); }} />
-      </div>}
-      {!value && !loadError && <p className="settings-status" role="status">正在读取语音设置…</p>}
-      {value && <>
-        <div className="settings-row">
-          <div>
-            <strong>识别方式</strong>
-            <p className="settings-status">
-              {speechAvailable
-                ? '当前浏览器支持 Web Speech 原生识别（免密钥）。'
-                : '当前浏览器/桌面端未暴露 Web Speech 接口，免密钥使用请填下方本机 Whisper 地址。'}
-            </p>
-          </div>
-          <SegmentedControl id="settings-voice-mode" label="语音识别方式" value={voiceMode}
-            onChange={mode => setValue({ ...value, mode })}>
-            <SegmentedControlItem value="auto" label="自动" />
-            <SegmentedControlItem value="browser" label="浏览器免密钥" />
-            <SegmentedControlItem value="server" label="转写接口" />
-          </SegmentedControl>
-        </div>
-        <div className="settings-field-grid">
-          <TextInput label="语音模型" size="lg" width="100%" placeholder="填写服务支持的转写模型（如 whisper-1）" value={value.model || ''}
-            isDisabled={busy} onChange={model => setValue({ ...value, model })} />
-          <TextInput label="独立语音端点（可选）" size="lg" width="100%" inputMode="url" placeholder="留空沿用聊天服务；本地可填 http://127.0.0.1:8080/inference" value={value.endpoint || ''}
-            isDisabled={busy} onChange={endpoint => setValue({ ...value, endpoint })} />
-        </div>
-        <div className="settings-inline-actions">
-          <ActionButton size="sm" variant="subtle" label="填入本机 whisper.cpp（免密钥）" disabled={busy}
-            onClick={() => setValue({ ...value, endpoint: 'http://127.0.0.1:8080/inference', model: value.model || 'whisper-1', mode: 'server' })} />
-          <ActionButton size="sm" variant="subtle" label="填入本机 faster-whisper（免密钥）" disabled={busy}
-            onClick={() => setValue({ ...value, endpoint: 'http://127.0.0.1:8000/v1', model: 'Systran/faster-whisper-small', mode: 'server' })} />
-        </div>
-        {value.effectiveEndpoint && <p className="settings-status">
-          当前请求端点 {value.effectiveEndpoint}{value.localEndpoint ? '（本机回环端点，可免 Key 使用）' : ''}
-        </p>}
-        <TextInput label="语音 API Key（可选）" size="lg" width="100%" type="password" value={key} autoComplete="new-password"
-          isDisabled={busy} placeholder={value.apiKeySet ? '已保存（不填沿用）' : value.localEndpoint ? '本机 Whisper 端点无需填写 Key' : '独立云端服务请填写对应 Key'} onChange={setKey} />
-        <div className="settings-form-actions">
-          {value.apiKeySet && <ActionButton label="清除语音 Key" variant="danger" className="settings-danger" disabled={busy}
-            onClick={() => useStore.getState().askConfirm({
-              title: '清除独立语音 Key', message: '清除后，语音服务会尝试使用聊天服务的 Key。', confirmText: '清除', danger: true,
-              onConfirm: () => save(true)
-            })} />}
-          <ActionButton variant="primary" label={busy ? '正在处理…' : '保存语音设置'} disabled={busy || !value.model?.trim()} onClick={() => void save()} />
-        </div>
-      </>}
-      {status && <p className="settings-status" role={status.error ? 'alert' : 'status'}>{status.message}</p>}
-    </div>
-  </details>;
 }
 
 function AboutSettings() {

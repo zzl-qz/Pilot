@@ -22,6 +22,7 @@ import { immer } from 'zustand/middleware/immer';
 import { api } from './api.js';
 import { initialThread } from './thread-reducer.js';
 import { classifyApprovalRisk, faviconHref, isWindowBackgrounded, tabTitleWithCount } from './lib/attention.js';
+import { readPetEnabled, writePetEnabled } from './lib/pet-companion.js';
 import { readAlertPreferences, writeAlertPreferences } from './lib/sound.js';
 import { buildApprovalFloatingAlert, buildQuestionFloatingAlert, buildRunFloatingAlert, dispatchAttentionAlert, resetAlertDedup } from './lib/alert-dispatcher.js';
 import { parseAsk } from './lib/tool-meta.js';
@@ -67,6 +68,7 @@ export const initialUi = (): UiState => ({
   executionMode: 'act',
   showTurnStats: localStore.getItem('pilot.showTurnStats') === '1',
   showChecksSummary: localStore.getItem('pilot.showChecksSummary') === '1',
+  showPet: readPetEnabled(localStore),
   workbenchFileId: null,
   shortcutsOpen: false,
   reviewExpanded: false,
@@ -331,6 +333,10 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     localStore.setItem('pilot.showChecksSummary', show ? '1' : '0');
     set((draft) => { draft.ui.showChecksSummary = show; });
   },
+  setShowPet(show) {
+    writePetEnabled(show, localStore);
+    set((draft) => { draft.ui.showPet = show; });
+  },
   /** 桌面通知开关：打开时顺手申请一次浏览器权限（旧版 toggleNotifications 同语义）。 */
   async toggleNotify() {
     const next = !get().notifyEnabled;
@@ -500,6 +506,35 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         if (snap) get().syncPendingInteractions(snap);
       }).catch(() => {});
     } catch { /* 测试替身未提供全局交互接口时跳过 */ }
+    const urlParams = typeof window !== 'undefined' && window.location?.search
+      ? new URLSearchParams(window.location.search)
+      : null;
+    const requestedSession = urlParams?.get('session')?.trim() || '';
+    const requestedWorkspace = urlParams?.get('workspace')?.trim() || '';
+    if (requestedSession || requestedWorkspace) {
+      try {
+        const cleaned = new URL(window.location.href);
+        cleaned.searchParams.delete('session');
+        cleaned.searchParams.delete('workspace');
+        window.history?.replaceState?.(null, '', cleaned.pathname + cleaned.search + cleaned.hash);
+      } catch (error) {
+        console.debug('忽略清理启动查询参数失败（如测试环境不支持 replaceState）', error);
+      }
+      if (requestedSession) {
+        await get().activate(requestedSession);
+        set(state => { state.ready = true; });
+        return;
+      }
+      const matchedProject = (get().projects || []).find((item) =>
+        item.folders?.some((folder) => folder === requestedWorkspace)
+      );
+      get().startNewSession({
+        workspace: requestedWorkspace,
+        ...(matchedProject ? { projectId: matchedProject.id } : {})
+      });
+      set(state => { state.ready = true; });
+      return;
+    }
     if (restore?.sessionId) {
       await get().activate(restore.sessionId);
       set(state => { state.ready = true; });

@@ -1,0 +1,158 @@
+package com.pilot.server.workspace;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+
+import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.runtime.ExecutablePath;
+import com.pilot.core.util.HostOs;
+
+/** 跨平台本机外部终端与 IDE 启动协作件（Windows / macOS / Linux），统一失败诊断与替代指引。 */
+final class NativeWorkspaceLauncher {
+    private NativeWorkspaceLauncher() {
+    }
+
+    record LaunchPlan(String label, List<String> command, Path workdir) {
+    }
+
+    static UniversalFilePreviewService.OpenResult openTerminal(Path target) {
+        Path targetDir =
+            Files.isDirectory(target) ? target : (target.getParent() == null ? target : target.getParent());
+        LaunchPlan plan = terminalLaunchPlan(targetDir, HostOs.name(), System.getenv());
+        if (plan == null) {
+            return new UniversalFilePreviewService.OpenResult(false, "当前系统未检测到可用的终端程序。",
+                "可复制目录路径后手动在终端中打开：" + targetDir.toAbsolutePath().normalize());
+        }
+        return runLauncher(plan.command(), plan.workdir(), "已在终端中打开 " + displayLabel(targetDir), "打开外部终端失败",
+            "请确认本机终端程序可用，或改用工作台内「命令」面板执行命令。");
+    }
+
+    static UniversalFilePreviewService.OpenResult openIde(Path target, Integer line) {
+        LaunchPlan plan = ideLaunchPlan(target, line, HostOs.name(), System.getenv());
+        if (plan == null) {
+            return new UniversalFilePreviewService.OpenResult(false,
+                "未检测到 VS Code、Cursor、Windsurf、Zed 或 IntelliJ IDEA 命令行入口。",
+                "可在编辑器中执行「Install 'code' command in PATH」，或先使用「在文件夹中显示」。");
+        }
+        String location = line != null && line > 0 && Files.isRegularFile(target) ? displayLabel(target) + ":" + line
+            : displayLabel(target);
+        return runLauncher(plan.command(), plan.workdir(), "已在 " + plan.label() + " 中打开 " + location,
+            "调用 " + plan.label() + " 失败", "请确认编辑器已安装且命令行入口正常。");
+    }
+
+    static UniversalFilePreviewService.OpenResult runLauncher(List<String> command, Path workdir, String successMessage,
+        String failurePrefix, String alternative) {
+        try {
+            ProcessBuilder builder = new ProcessBuilder(command).redirectOutput(ProcessBuilder.Redirect.DISCARD)
+                .redirectError(ProcessBuilder.Redirect.PIPE);
+            if (workdir != null && Files.isDirectory(workdir)) {
+                builder.directory(workdir.toFile());
+            }
+            Process process = builder.start();
+            var stderrTask = new FutureTask<>(() -> ProcessSupport.readBoundedBytes(process.getErrorStream(), 2048));
+            Thread.startVirtualThread(stderrTask);
+            if (process.waitFor(750, TimeUnit.MILLISECONDS) && process.exitValue() != 0) {
+                int code = process.exitValue();
+                String detail = "";
+                try {
+                    detail = ProcessSupport.decode(stderrTask.get(250, TimeUnit.MILLISECONDS)).replaceAll("\\s+", " ")
+                        .strip();
+                } catch (Exception ignored) {
+                    stderrTask.cancel(true);
+                }
+                String suffix = detail.isEmpty() ? "" : "：" + detail;
+                return new UniversalFilePreviewService.OpenResult(false, failurePrefix + "（退出码 " + code + suffix + "）",
+                    alternative);
+            }
+            return new UniversalFilePreviewService.OpenResult(true, successMessage, "");
+        } catch (IOException e) {
+            return new UniversalFilePreviewService.OpenResult(false, failurePrefix + "：" + e.getMessage(), alternative);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return new UniversalFilePreviewService.OpenResult(false, "等待外部应用启动时被中断", alternative);
+        }
+    }
+
+    /** 跨平台终端启动方案：macOS 用 Terminal.app，Windows 优先 Windows Terminal 回退 cmd，Linux 探测常见终端并继承工作目录。 */
+    static LaunchPlan terminalLaunchPlan(Path dir, String osName, Map<String, String> environment) {
+        Path normalized = dir.toAbsolutePath().normalize();
+        if (HostOs.isMac(osName)) {
+            return new LaunchPlan("Terminal", List.of("open", "-a", "Terminal", normalized.toString()), normalized);
+        }
+        if (HostOs.isWindows(osName)) {
+            Path wt = resolveExecutable("wt", environment, true);
+            if (wt != null) {
+                return new LaunchPlan("Windows Terminal", List.of(wt.toString(), "-d", normalized.toString()),
+                    normalized);
+            }
+            return new LaunchPlan("命令提示符",
+                List.of("cmd.exe", "/c", "start", "Pilot Terminal", "/D", normalized.toString(), "cmd.exe"),
+                normalized);
+        }
+        for (String term : List.of("x-terminal-emulator", "gnome-terminal", "konsole", "xfce4-terminal", "kitty",
+            "alacritty", "wezterm", "xterm")) {
+            Path exe = resolveExecutable(term, environment, false);
+            if (exe != null) {
+                return new LaunchPlan(term, List.of(exe.toString()), normalized);
+            }
+        }
+        return null;
+    }
+
+    /** 跨平台 IDE 启动方案：按常见编辑器顺序探测 CLI（支持 file:line 跳转），macOS 额外兜底标准 /Applications 应用包。 */
+    static LaunchPlan ideLaunchPlan(Path target, Integer line, String osName, Map<String, String> environment) {
+        Path normalized = target.toAbsolutePath().normalize();
+        boolean hasLine = Files.isRegularFile(normalized) && line != null && line > 0;
+        boolean windows = HostOs.isWindows(osName);
+        Path workdir = Files.isDirectory(normalized) ? normalized : normalized.getParent();
+        String[][] cliEditors = {{"code", "VS Code", "goto"}, {"cursor", "Cursor", "goto"},
+            {"windsurf", "Windsurf", "goto"}, {"code-insiders", "VS Code Insiders", "goto"}, {"zed", "Zed", "colon"},
+            {"idea", "IntelliJ IDEA", "idea"}};
+        for (String[] editor : cliEditors) {
+            Path exe = resolveExecutable(editor[0], environment, windows);
+            if (exe != null) {
+                return new LaunchPlan(editor[1], ideArgs(exe.toString(), normalized, hasLine ? line : null, editor[2]),
+                    workdir);
+            }
+        }
+        if (HostOs.isMac(osName)) {
+            String[][] macApps = {{"/Applications/Visual Studio Code.app", "VS Code"},
+                {"/Applications/Cursor.app", "Cursor"}, {"/Applications/Windsurf.app", "Windsurf"},
+                {"/Applications/Zed.app", "Zed"}, {"/Applications/IntelliJ IDEA.app", "IntelliJ IDEA"}};
+            for (String[] app : macApps) {
+                if (Files.exists(Path.of(app[0]))) {
+                    return new LaunchPlan(app[1], List.of("open", "-a", app[0], "--", normalized.toString()), workdir);
+                }
+            }
+        }
+        return null;
+    }
+
+    private static List<String> ideArgs(String exe, Path target, Integer line, String style) {
+        String text = target.toString();
+        if (line == null || line <= 0) {
+            return List.of(exe, text);
+        }
+        return switch (style) {
+            case "goto" -> List.of(exe, "--goto", text + ":" + line);
+            case "colon" -> List.of(exe, text + ":" + line);
+            case "idea" -> List.of(exe, "--line", String.valueOf(line), text);
+            default -> List.of(exe, text);
+        };
+    }
+
+    private static Path resolveExecutable(String name, Map<String, String> environment, boolean windows) {
+        var directories = ExecutablePath.directories(ExecutablePath.inherited(environment), String::trim);
+        return ExecutablePath.executableCandidates(directories, name, windows).filter(Files::isRegularFile).findFirst()
+            .orElse(null);
+    }
+
+    static String displayLabel(Path path) {
+        return path.getFileName() == null ? path.toString() : path.getFileName().toString();
+    }
+}
