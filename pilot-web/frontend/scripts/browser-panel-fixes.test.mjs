@@ -667,3 +667,15 @@ test('可恢复/已同意的操作不再重复确认：文件回退直接执行�
   assert.doesNotMatch(store, /让 AI 协助解决合并冲突？/);
   assert.match(store, /消解全部冲突标记并运行相关测试验证/);
 });
+
+test('懒加载弹窗不再先弹占位再替换：空闲预载 + 占位延迟出现，避免入场动画连播两次', () => {
+  const src = readRel('src/components/shell/WorkbenchDeferred.tsx');
+  assert.match(src, /export function preloadWorkbenchDialogs/);
+  assert.match(src, /const Modals = lazyPreloadable\(/);
+  assert.match(src, /preloadModalContents\(\)/);
+  const modals = readRel('src/components/Modals.tsx');
+  for (const name of ['SettingsModal', 'CommandPaletteModal', 'ProjectEditor']) assert.match(modals, new RegExp(`const ${name} = lazyPreloadable\\(`));
+  assert.match(src, /preloadWorkbenchDialogs\(\)/);
+  assert.match(src, /PLACEHOLDER_DELAY_MS/);
+  assert.match(src, /if \(!visible\) return null;/);
+});
