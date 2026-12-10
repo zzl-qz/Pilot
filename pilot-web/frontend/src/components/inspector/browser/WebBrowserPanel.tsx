@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { DropdownMenu, type DropdownMenuItemData } from '@astryxdesign/core/DropdownMenu';
 import { humanizeError } from '../../../lib/errors.js';
 import { useStore } from '../../../store.js';
-import { api } from '../../../api.js';
+import { api, type BrowserTabItem } from '../../../api.js';
 import { isModalBlockingShortcuts, isShortcutModifier, platformModifier } from '../../../lib/interaction.js';
 import {
   clientPointToViewport,
@@ -23,8 +23,11 @@ import {
   BrowserAddressForm,
   BrowserConsoleDrawer,
   BrowserNavBar,
+  BrowserTabStrip,
   BrowserViewSwitch,
   cleanLaunchNote,
+  countDiagnosticIssuesFromText,
+  insertBrowserDiagnosticsQuote,
   insertBrowserElementQuote,
   QuickLocalPortChips,
   recentHost,
@@ -64,7 +67,19 @@ export function WebBrowserPanel() {
   const [pickMode, setPickMode] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
   const [networkLog, setNetworkLog] = useState(false);
+  const [consoleErrorsOnly, setConsoleErrorsOnly] = useState(false);
+  const [failedOnly, setFailedOnly] = useState(false);
+  const [includeBody, setIncludeBody] = useState(false);
   const [consoleText, setConsoleText] = useState('');
+  const [logsLoading, setLogsLoading] = useState(false);
+  const [logsError, setLogsError] = useState(false);
+  const [diagCounts, setDiagCounts] = useState({ consoleErrors: 0, failedRequests: 0 });
+  const [tabs, setTabs] = useState<BrowserTabItem[]>([]);
+  const [activeTabId, setActiveTabId] = useState('');
+  const [tabsLoading, setTabsLoading] = useState(false);
+  const [tabsBusy, setTabsBusy] = useState(false);
+  const [emulatedScheme, setEmulatedScheme] = useState<'system' | 'dark' | 'light'>('system');
+  const [emulatedOffline, setEmulatedOffline] = useState(false);
   const [launching, setLaunching] = useState(false);
   const [launchNote, setLaunchNote] = useState('');
   const [navPending, setNavPending] = useState(false);
@@ -77,6 +92,8 @@ export function WebBrowserPanel() {
   const imgRef = useRef<HTMLImageElement>(null);
   const addressRef = useRef<HTMLInputElement>(null);
   const mountedRef = useRef(true);
+  const tabsSeqRef = useRef(0);
+  const logsSeqRef = useRef(0);
   const dragStartRef = useRef<{ x: number; y: number } | null>(null);
   const suppressClickRef = useRef(false);
   const wheelTimerRef = useRef<number | null>(null);
@@ -102,6 +119,8 @@ export function WebBrowserPanel() {
     title?: string;
     externalCdp?: boolean;
     cdpEndpoint?: string;
+    consoleErrors?: number;
+    failedRequests?: number;
   }) | null;
 
   const cdpBadge = browserCdpBadgeInfo(statusMeta?.externalCdp !== undefined ? statusMeta : globalCdp);
@@ -137,13 +156,41 @@ export function WebBrowserPanel() {
   useEffect(() => clearWheelBatch, [clearWheelBatch, sessionId, activeLane]);
 
   useEffect(() => {
+    tabsSeqRef.current += 1;
+    logsSeqRef.current += 1;
     setFrameSrc('');
     setFrameSize({ width: 0, height: 0 });
     setNaturalSize({ width: 0, height: 0 });
     setPickMode(false);
+    setConsoleOpen(false);
+    setConsoleText('');
+    setLogsLoading(false);
+    setLogsError(false);
+    setDiagCounts({ consoleErrors: 0, failedRequests: 0 });
+    setTabs([]);
+    setActiveTabId('');
+    setTabsLoading(false);
+    setTabsBusy(false);
+    setEmulatedScheme('system');
+    setEmulatedOffline(false);
     setActionError('');
     setStreamError(false);
   }, [sessionId]);
+
+  useEffect(() => {
+    tabsSeqRef.current += 1;
+    logsSeqRef.current += 1;
+    setTabs([]);
+    setActiveTabId('');
+  }, [activeLane]);
+
+  useEffect(() => {
+    if (typeof statusMeta?.consoleErrors !== 'number' && typeof statusMeta?.failedRequests !== 'number') return;
+    setDiagCounts((prev) => ({
+      consoleErrors: typeof statusMeta.consoleErrors === 'number' ? statusMeta.consoleErrors : prev.consoleErrors,
+      failedRequests: typeof statusMeta.failedRequests === 'number' ? statusMeta.failedRequests : prev.failedRequests
+    }));
+  }, [statusMeta?.consoleErrors, statusMeta?.failedRequests]);
 
   useEffect(() => {
     if (sessionId) {
@@ -283,19 +330,40 @@ export function WebBrowserPanel() {
   }, [viewMode]);
 
   const navigateTo = useCallback(async (rawUrl: string) => {
-    if (!sessionId) return;
     const page = userPageUrl(rawUrl);
     if (!page) {
       setActionError('请输入有效的 http(s) 地址，例如 localhost:5173');
       return;
     }
+    let targetSessionId = sessionId;
+    if (!targetSessionId) {
+      try {
+        targetSessionId = await useStore.getState().ensureSession();
+      } catch (failure) {
+        setActionError(humanizeError(failure, { fallback: '未能创建浏览器会话，请先选择工作区后重试' }).message);
+        return;
+      }
+      if (!targetSessionId) {
+        setActionError('未能创建浏览器会话，请先选择工作区后重试');
+        return;
+      }
+    }
+    const targetLane = targetSessionId === sessionId ? activeLane : targetSessionId;
     setActionError('');
     setAddress(page);
     setEditing(false);
     setNavPending(true);
     try {
-      const res = await api.browserNavigate(sessionId, page, activeLane);
-      if (!res?.ok) setActionError(res?.error || '导航失败');
+      const res = await api.browserNavigate(targetSessionId, page, targetLane);
+      if (!res?.ok) {
+        setActionError(res?.error || '导航失败');
+      } else {
+        const tabRes = await api.browserTabs(targetSessionId, targetLane || undefined).catch(() => null);
+        if (mountedRef.current && tabRes?.ok && Array.isArray(tabRes.tabs)) {
+          setTabs(tabRes.tabs);
+          setActiveTabId(tabRes.activeTabId || tabRes.tabs.find((item) => item.active)?.id || '');
+        }
+      }
     } catch (failure) {
       setActionError(humanizeError(failure, { fallback: '导航失败，请重试' }).message);
     } finally {
@@ -318,7 +386,6 @@ export function WebBrowserPanel() {
 
   async function submitAddress(event: React.FormEvent) {
     event.preventDefault();
-    if (!sessionId) return;
     const trimmed = address.trim();
     if (!trimmed) {
       addressRef.current?.focus();
@@ -544,30 +611,269 @@ export function WebBrowserPanel() {
     }
   }
 
+  const syncTabs = useCallback(async (opts?: { silent?: boolean }) => {
+    if (!sessionId) return;
+    const seq = ++tabsSeqRef.current;
+    setTabsLoading(true);
+    try {
+      const res = await api.browserTabs(sessionId, activeLane || undefined);
+      if (!mountedRef.current || seq !== tabsSeqRef.current) return;
+      if (res?.ok && Array.isArray(res.tabs)) {
+        setTabs(res.tabs);
+        setActiveTabId(res.activeTabId || res.tabs.find((item) => item.active)?.id || '');
+      } else if (!opts?.silent && res?.error) {
+        setActionError(res.error);
+      }
+    } catch (failure) {
+      if (!opts?.silent && mountedRef.current && seq === tabsSeqRef.current) {
+        setActionError(humanizeError(failure, { fallback: '同步标签列表失败' }).message);
+      }
+    } finally {
+      if (mountedRef.current && seq === tabsSeqRef.current) setTabsLoading(false);
+    }
+  }, [sessionId, activeLane]);
+
+  useEffect(() => {
+    if (!sessionId || viewMode !== 'stage' || mirrorIncapable || (!hasActivePage && !externalCdp)) return undefined;
+    const timer = setTimeout(() => {
+      void syncTabs({ silent: true });
+    }, 220);
+    return () => {
+      clearTimeout(timer);
+      tabsSeqRef.current += 1;
+    };
+  }, [sessionId, viewMode, mirrorIncapable, hasActivePage, externalCdp, mirror.url, mirror.title, syncTabs]);
+
+  const applyTabResponse = useCallback((res: {
+    ok?: boolean;
+    activeTabId?: string;
+    tabs?: BrowserTabItem[];
+    url?: string;
+    error?: string;
+  } | null, fallback: string) => {
+    if (res && res.ok === false) {
+      setActionError(res.error || fallback);
+      return;
+    }
+    if (res && Array.isArray(res.tabs)) {
+      setTabs(res.tabs);
+      setActiveTabId(res.activeTabId || res.tabs.find((item) => item.active)?.id || '');
+    } else {
+      void syncTabs({ silent: true });
+    }
+    if (typeof res?.url === 'string' && !editing) {
+      setAddress(res.url && res.url !== 'about:blank' ? res.url : '');
+    }
+  }, [editing, syncTabs]);
+
+  const handleSelectTab = useCallback(async (tabId: string) => {
+    if (!sessionId || mirror.agentControlled || tabsBusy) return;
+    setTabsBusy(true);
+    setActionError('');
+    try {
+      const res = await api.browserSwitchTab(sessionId, { tabId, browserSessionId: activeLane || undefined });
+      if (mountedRef.current) applyTabResponse(res, '切换标签失败');
+    } catch (failure) {
+      if (mountedRef.current) setActionError(humanizeError(failure, { fallback: '切换标签失败，请重试' }).message);
+    } finally {
+      if (mountedRef.current) setTabsBusy(false);
+    }
+  }, [sessionId, mirror.agentControlled, tabsBusy, activeLane, applyTabResponse]);
+
+  const handleNewTab = useCallback(async () => {
+    if (!sessionId || mirror.agentControlled || tabsBusy) return;
+    setTabsBusy(true);
+    setActionError('');
+    try {
+      const res = await api.browserNewTab(sessionId, { browserSessionId: activeLane || undefined });
+      if (mountedRef.current) applyTabResponse(res, '新建标签失败');
+    } catch (failure) {
+      if (mountedRef.current) setActionError(humanizeError(failure, { fallback: '新建标签失败，请重试' }).message);
+    } finally {
+      if (mountedRef.current) setTabsBusy(false);
+    }
+  }, [sessionId, mirror.agentControlled, tabsBusy, activeLane, applyTabResponse]);
+
+  const handleCloseTab = useCallback(async (tabId: string) => {
+    if (!sessionId || mirror.agentControlled || tabsBusy) return;
+    setTabsBusy(true);
+    setActionError('');
+    try {
+      const res = await api.browserCloseTab(sessionId, { tabId, browserSessionId: activeLane || undefined });
+      if (mountedRef.current) applyTabResponse(res, '关闭标签失败');
+    } catch (failure) {
+      if (mountedRef.current) setActionError(humanizeError(failure, { fallback: '关闭标签失败，请重试' }).message);
+    } finally {
+      if (mountedRef.current) setTabsBusy(false);
+    }
+  }, [sessionId, mirror.agentControlled, tabsBusy, activeLane, applyTabResponse]);
+
+  const fetchLogs = useCallback(async (opts: {
+    network: boolean;
+    errorsOnly?: boolean;
+    onlyFailed?: boolean;
+    withBody?: boolean;
+    clear?: boolean;
+    silent?: boolean;
+  }) => {
+    if (!sessionId) return;
+    const seq = ++logsSeqRef.current;
+    if (!opts.silent) {
+      setLogsLoading(true);
+      setLogsError(false);
+      setActionError('');
+    }
+    try {
+      const body: Parameters<typeof api.browserLogs>[1] = {
+        network: opts.network,
+        browserSessionId: activeLane || undefined
+      };
+      if (!opts.network && opts.errorsOnly) body.level = 'error';
+      if (opts.network && opts.onlyFailed) body.failedOnly = true;
+      if (opts.network && opts.withBody) body.includeBody = true;
+      if (opts.clear) body.clear = true;
+      const res = await api.browserLogs(sessionId, body);
+      if (!mountedRef.current || seq !== logsSeqRef.current) return;
+      if (res && res.ok === false) {
+        if (!opts.silent) {
+          const msg = res.error || (opts.network ? '读取网络记录失败' : '读取控制台日志失败');
+          setActionError(msg);
+          setConsoleText(msg);
+          setLogsError(true);
+        }
+        return;
+      }
+      const nextText = res?.text || (opts.network ? '没有网络记录' : '没有控制台记录');
+      setDiagCounts((prev) => ({
+        consoleErrors: typeof res?.consoleErrors === 'number'
+          ? res.consoleErrors
+          : (opts.clear && !opts.network
+            ? 0
+            : (!opts.network ? countDiagnosticIssuesFromText(nextText, false) : prev.consoleErrors)),
+        failedRequests: typeof res?.failedRequests === 'number'
+          ? res.failedRequests
+          : (opts.clear && opts.network
+            ? 0
+            : (opts.network ? countDiagnosticIssuesFromText(nextText, true) : prev.failedRequests))
+      }));
+      if (!opts.silent) {
+        setConsoleText(nextText);
+        setLogsError(false);
+      }
+    } catch (failure) {
+      if (!opts.silent && mountedRef.current && seq === logsSeqRef.current) {
+        const msg = humanizeError(failure, {
+          fallback: opts.network ? '读取网络记录失败' : '读取控制台日志失败'
+        }).message;
+        setActionError(msg);
+        setConsoleText(msg);
+        setLogsError(true);
+      }
+    } finally {
+      if (!opts.silent && mountedRef.current && seq === logsSeqRef.current) {
+        setLogsLoading(false);
+      }
+    }
+  }, [sessionId, activeLane]);
+
+  // 页面导航或新证据产生后静默探测一次诊断计数，及时点亮工具栏报错徽标。
+  useEffect(() => {
+    if (!sessionId || viewMode !== 'stage' || mirrorIncapable || !hasActivePage || consoleOpen) return undefined;
+    const timer = setTimeout(() => {
+      void fetchLogs({ network: false, errorsOnly: true, silent: true });
+    }, 450);
+    return () => clearTimeout(timer);
+  }, [sessionId, viewMode, mirrorIncapable, hasActivePage, consoleOpen, mirror.url, mirror.evidenceVersion, fetchLogs]);
+
+  const openLogsMode = useCallback(async (network: boolean) => {
+    if (!sessionId) return;
+    setNetworkLog(network);
+    setConsoleOpen(true);
+    await fetchLogs({
+      network,
+      errorsOnly: consoleErrorsOnly,
+      onlyFailed: failedOnly,
+      withBody: includeBody
+    });
+  }, [sessionId, consoleErrorsOnly, failedOnly, includeBody, fetchLogs]);
+
   const toggleLogs = useCallback(async (network: boolean) => {
     if (!sessionId) return;
     if (consoleOpen && networkLog === network) {
       setConsoleOpen(false);
       return;
     }
+    await openLogsMode(network);
+  }, [sessionId, consoleOpen, networkLog, openLogsMode]);
+
+  const toggleDiagnosticsDrawer = useCallback(async () => {
+    if (!sessionId) return;
+    if (consoleOpen) {
+      setConsoleOpen(false);
+      return;
+    }
+    const targetNetwork = diagCounts.consoleErrors === 0 && diagCounts.failedRequests > 0;
+    await openLogsMode(targetNetwork);
+  }, [sessionId, consoleOpen, diagCounts.consoleErrors, diagCounts.failedRequests, openLogsMode]);
+
+  const handleConsoleErrorsOnlyChange = useCallback((next: boolean) => {
+    setConsoleErrorsOnly(next);
+    void fetchLogs({ network: false, errorsOnly: next });
+  }, [fetchLogs]);
+
+  const handleFailedOnlyChange = useCallback((next: boolean) => {
+    setFailedOnly(next);
+    void fetchLogs({ network: true, onlyFailed: next, withBody: includeBody });
+  }, [includeBody, fetchLogs]);
+
+  const handleIncludeBodyChange = useCallback((next: boolean) => {
+    setIncludeBody(next);
+    void fetchLogs({ network: true, onlyFailed: failedOnly, withBody: next });
+  }, [failedOnly, fetchLogs]);
+
+  const handleClearLogs = useCallback(async () => {
+    await fetchLogs({
+      network: networkLog,
+      errorsOnly: consoleErrorsOnly,
+      onlyFailed: failedOnly,
+      withBody: includeBody,
+      clear: true
+    });
+    useStore.getState().showNotice(networkLog ? '已清空网络请求记录' : '已清空控制台记录');
+  }, [networkLog, consoleErrorsOnly, failedOnly, includeBody, fetchLogs]);
+
+  const handleSendDiagnosticsToPilot = useCallback(() => {
+    insertBrowserDiagnosticsQuote({
+      networkLog,
+      text: consoleText,
+      pageUrl: hasValidUrl ? mirror.url : '',
+      consoleErrorsOnly,
+      failedOnly
+    });
+  }, [networkLog, consoleText, hasValidUrl, mirror.url, consoleErrorsOnly, failedOnly]);
+
+  const applyEmulation = useCallback(async (
+    patch: { colorScheme?: 'dark' | 'light' | 'no-preference'; offline?: boolean },
+    notice: string,
+    onApplied: () => void
+  ) => {
+    if (!sessionId || mirror.agentControlled) return;
     setActionError('');
-    setNetworkLog(network);
-    setConsoleOpen(true);
     try {
-      const res = await api.browserLogs(sessionId, { network, browserSessionId: activeLane });
+      const res = await api.browserEmulate(sessionId, {
+        ...patch,
+        browserSessionId: activeLane || undefined
+      });
       if (res && res.ok === false) {
-        const msg = res.error || (network ? '读取网络记录失败' : '读取控制台日志失败');
-        setActionError(msg);
-        setConsoleText(msg);
+        setActionError(res.error || '页面环境模拟失败');
         return;
       }
-      setConsoleText(res?.text || (network ? '没有网络记录' : '没有控制台记录'));
+      onApplied();
+      useStore.getState().showNotice(notice);
     } catch (failure) {
-      const msg = humanizeError(failure, { fallback: network ? '读取网络记录失败' : '读取控制台日志失败' }).message;
-      setActionError(msg);
-      setConsoleText(msg);
+      setActionError(humanizeError(failure, { fallback: '页面环境模拟失败，请重试' }).message);
     }
-  }, [sessionId, consoleOpen, networkLog, activeLane]);
+  }, [sessionId, activeLane, mirror.agentControlled]);
 
   const openDesktopWindow = useCallback(async () => {
     setLaunching(true);
@@ -641,6 +947,47 @@ export function WebBrowserPanel() {
         onClick: () => { void resizeViewport(390, 840); }
       },
       {
+        id: 'emulate-dark',
+        label: emulatedScheme === 'dark' ? '✓ 模拟暗色模式 (Dark)' : '模拟暗色模式 (Dark)',
+        icon: <Icon name="moon" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => {
+          void applyEmulation({ colorScheme: 'dark' }, '已切换为暗色模式模拟 (Dark)', () => setEmulatedScheme('dark'));
+        }
+      },
+      {
+        id: 'emulate-light',
+        label: emulatedScheme === 'light' ? '✓ 模拟亮色模式 (Light)' : '模拟亮色模式 (Light)',
+        icon: <Icon name="sun" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => {
+          void applyEmulation({ colorScheme: 'light' }, '已切换为亮色模式模拟 (Light)', () => setEmulatedScheme('light'));
+        }
+      },
+      {
+        id: 'emulate-system',
+        label: emulatedScheme === 'system' ? '✓ 恢复跟随系统' : '恢复跟随系统',
+        icon: <Icon name="palette" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => {
+          void applyEmulation({ colorScheme: 'no-preference' }, '已恢复跟随系统配色', () => setEmulatedScheme('system'));
+        }
+      },
+      {
+        id: 'emulate-offline',
+        label: emulatedOffline ? '关闭离线模式' : '开启离线模式',
+        icon: <Icon name="globe" />,
+        isDisabled: !sessionId || !hasActivePage || mirror.agentControlled,
+        onClick: () => {
+          const next = !emulatedOffline;
+          void applyEmulation(
+            { offline: next },
+            next ? '已开启页面离线模式模拟' : '已关闭离线模式，恢复网络连接',
+            () => setEmulatedOffline(next)
+          );
+        }
+      },
+      {
         id: 'console',
         label: consoleOpen && !networkLog ? '隐藏页面控制台' : '页面控制台',
         icon: <Icon name="code" />,
@@ -684,7 +1031,10 @@ export function WebBrowserPanel() {
       onClick: () => { void useStore.getState().loadBrowserStatus(); }
     });
     return items;
-  }, [sessionId, hasActivePage, mirror.agentControlled, consoleOpen, networkLog, launching, externalUrl, resizeViewport, toggleLogs, openDesktopWindow, openBrowserSettings]);
+  }, [sessionId, hasActivePage, mirror.agentControlled, emulatedScheme, emulatedOffline, consoleOpen, networkLog, launching, externalUrl, resizeViewport, applyEmulation, toggleLogs, openDesktopWindow, openBrowserSettings]);
+
+  const diagIssueCount = diagCounts.consoleErrors + diagCounts.failedRequests;
+  const showTabStrip = Boolean(sessionId && (hasActivePage || tabs.length > 0 || externalCdp));
 
   return (
     <div id="panel-browser" className={`panel browser-panel is-web${mirror.agentControlled ? ' is-agent-controlled' : ''}`}>
@@ -710,6 +1060,11 @@ export function WebBrowserPanel() {
               <span>{cdpBadge.label}</span>
             </ActionButton>
           )}
+          {emulatedOffline && (
+            <StatusPill tone="warn" size="sm" className="browser-pick-pill">
+              离线模拟
+            </StatusPill>
+          )}
           {pickMode && (
             <StatusPill tone="info" size="sm" className="browser-pick-pill">
               点击页面拾取元素
@@ -721,6 +1076,18 @@ export function WebBrowserPanel() {
 
       {viewMode === 'stage' && (
         <div className="browser-chrome">
+          {showTabStrip && (
+            <BrowserTabStrip
+              tabs={tabs}
+              activeTabId={activeTabId}
+              loading={tabsLoading}
+              disabled={Boolean(mirror.agentControlled || tabsBusy)}
+              onSelect={(tabId) => { void handleSelectTab(tabId); }}
+              onClose={(tabId) => { void handleCloseTab(tabId); }}
+              onNewTab={() => { void handleNewTab(); }}
+              onRefresh={() => { void syncTabs(); }}
+            />
+          )}
           <div className="browser-bar">
             <BrowserNavBar
               canGoBack={canGoBack}
@@ -778,11 +1145,42 @@ export function WebBrowserPanel() {
                 </svg>
               )}
             />
+            {diagIssueCount > 0
+              ? (
+                <ActionButton
+                  id="browser-diag-btn"
+                  size="xs"
+                  variant="ghost"
+                  active={consoleOpen}
+                  className="browser-diag-btn has-issues"
+                  label={`页面诊断（${diagIssueCount} 项异常）`}
+                  title={`控制台错误 ${diagCounts.consoleErrors} · 失败请求 ${diagCounts.failedRequests}，点击查看诊断`}
+                  disabled={!sessionId}
+                  onClick={() => { void toggleDiagnosticsDrawer(); }}
+                >
+                  <Icon name="pulse" />
+                  <span className="browser-diag-count tabular-nums">{diagIssueCount > 99 ? '99+' : diagIssueCount}</span>
+                </ActionButton>
+              )
+              : (
+                <IconActionButton
+                  id="browser-diag-btn"
+                  size="sm"
+                  variant={consoleOpen ? 'primary' : 'ghost'}
+                  active={consoleOpen}
+                  className="browser-diag-btn"
+                  label="页面诊断与日志"
+                  title={consoleOpen ? '收起诊断抽屉' : '控制台与网络诊断'}
+                  disabled={!sessionId}
+                  onClick={() => { void toggleDiagnosticsDrawer(); }}
+                  icon={<Icon name="pulse" />}
+                />
+              )}
             <div className="browser-menu" data-workbench-menu-open={menuOpen || undefined}>
               <DropdownMenu
                 placement="below"
                 alignment="end"
-                menuWidth={184}
+                menuWidth={208}
                 presentation={anchored ? 'popover' : 'bottom-sheet'}
                 isMenuOpen={menuOpen}
                 onOpenChange={setMenuOpen}
@@ -960,7 +1358,29 @@ export function WebBrowserPanel() {
               <BrowserConsoleDrawer
                 networkLog={networkLog}
                 text={consoleText}
+                pageUrl={hasValidUrl ? mirror.url : ''}
+                loading={logsLoading}
+                hasError={logsError}
+                consoleErrorsOnly={consoleErrorsOnly}
+                failedOnly={failedOnly}
+                includeBody={includeBody}
+                errorCount={diagCounts.consoleErrors}
+                failedRequestCount={diagCounts.failedRequests}
                 closeLabel="关闭日志"
+                onModeChange={(network) => { void openLogsMode(network); }}
+                onConsoleErrorsOnlyChange={handleConsoleErrorsOnlyChange}
+                onFailedOnlyChange={handleFailedOnlyChange}
+                onIncludeBodyChange={handleIncludeBodyChange}
+                onRefresh={() => {
+                  void fetchLogs({
+                    network: networkLog,
+                    errorsOnly: consoleErrorsOnly,
+                    onlyFailed: failedOnly,
+                    withBody: includeBody
+                  });
+                }}
+                onClear={() => { void handleClearLogs(); }}
+                onSendToPilot={handleSendDiagnosticsToPilot}
                 onClose={() => setConsoleOpen(false)}
               />
             )}

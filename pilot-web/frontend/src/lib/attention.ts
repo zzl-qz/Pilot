@@ -145,6 +145,7 @@ export function suggestAllowRule(
     if (parsed && action === 'evaluate') {
       return { rule: `browser(evaluate:${parsed.origin})`, label: `允许在 ${parsed.host} 执行脚本` };
     }
+    if (risk.highRisk) return null;
     if (parsed && !['evaluate', 'upload', 'download'].includes(action)) {
       return { rule: `browser(${parsed.origin})`, label: `允许在 ${parsed.host} 操作` };
     }

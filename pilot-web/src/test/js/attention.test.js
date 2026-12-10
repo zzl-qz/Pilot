@@ -49,8 +49,12 @@ test('suggestAllowRule generates safe prefix/directory rules and blocks high-ris
     suggestAllowRule('browser', 'click', { browserAction: 'click', browserOrigin: 'http://localhost:5173', highRisk: false }),
     { rule: 'browser(http://localhost:5173)', label: '允许在 localhost:5173 操作' }
   );
-  assert.equal(
+  assert.deepEqual(
     suggestAllowRule('browser', 'evaluate', { browserAction: 'evaluate', browserOrigin: 'http://localhost:5173', highRisk: true }),
+    { rule: 'browser(evaluate:http://localhost:5173)', label: '允许在 localhost:5173 执行脚本' }
+  );
+  assert.equal(
+    suggestAllowRule('browser', 'upload', { browserAction: 'upload', browserOrigin: 'http://localhost:5173', highRisk: true }),
     null
   );
   assert.equal(

@@ -5,10 +5,13 @@ import { voiceFilename } from './lib/voice-input.js';
 
 export interface BrowserSettingsPayload {
   cdpEndpoint: string;
-  activeMode: 'cdp' | 'builtin';
+  activeMode: 'builtin' | 'cdp';
   available: boolean;
   reason: string;
   headless: boolean;
+  persistentProfile?: boolean;
+  cdpAllowHosts?: string;
+  desktopAvailable?: boolean;
 }
 
 export interface BrowserCdpProbePayload {
@@ -19,10 +22,49 @@ export interface BrowserCdpProbePayload {
   error: string;
 }
 
+export interface BrowserCdpCandidate {
+  endpoint: string;
+  browser: string;
+  protocolVersion: string;
+  tabCount: number;
+  source: string;
+}
+
+export interface BrowserCdpDiscoverPayload {
+  candidates: BrowserCdpCandidate[];
+}
+
+export interface BrowserCdpLaunchPayload {
+  ok: boolean;
+  endpoint: string;
+  browser: string;
+  protocolVersion: string;
+  alreadyRunning: boolean;
+  error: string;
+}
+
+export interface BrowserTabItem {
+  id: string;
+  title: string;
+  url: string;
+  active: boolean;
+}
+
+export interface BrowserTabsPayload {
+  ok: boolean;
+  activeTabId?: string;
+  tabs?: BrowserTabItem[];
+  url?: string;
+  title?: string;
+  error?: string;
+}
+
 declare module './types/api.js' {
   interface BrowserStatus {
     externalCdp?: boolean;
     cdpEndpoint?: string;
+    consoleErrors?: number;
+    failedRequests?: number;
   }
 }
 /**
@@ -336,8 +378,49 @@ export const api = {
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/keys`, jsonBody('POST', body)),
   browserResize: (id: string, body: { width: number; height: number; browserSessionId?: string }) =>
     apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/resize`, jsonBody('POST', body)),
-  browserLogs: (id: string, body: { network?: boolean; clear?: boolean; level?: string; browserSessionId?: string }) =>
-    apiJson<ActionResponse & { text?: string }>(`${sessionBase(id)}/browser/logs`, jsonBody('POST', body)),
+  browserLogs: (id: string, body: {
+    network?: boolean;
+    level?: string;
+    failedOnly?: boolean;
+    includeBody?: boolean;
+    filter?: string;
+    clear?: boolean;
+    browserSessionId?: string;
+  }) =>
+    apiJson<ActionResponse & { text?: string; consoleErrors?: number; failedRequests?: number; blockedOrigins?: string[] }>(
+      `${sessionBase(id)}/browser/logs`,
+      jsonBody('POST', body)
+    ),
+  browserTabs: (id: string, browserSessionId?: string) =>
+    apiJson<BrowserTabsPayload>(
+      `${sessionBase(id)}/browser/tabs${browserSessionId ? `?browserSessionId=${encodeURIComponent(browserSessionId)}` : ''}`
+    ),
+  browserNewTab: (id: string, body: { url?: string; browserSessionId?: string } = {}) =>
+    apiJson<BrowserTabsPayload & { tabId?: string; text?: string }>(
+      `${sessionBase(id)}/browser/tabs/new`,
+      jsonBody('POST', body)
+    ),
+  browserSwitchTab: (id: string, body: { tabId: string; browserSessionId?: string }) =>
+    apiJson<BrowserTabsPayload & { text?: string }>(
+      `${sessionBase(id)}/browser/tabs/switch`,
+      jsonBody('POST', body)
+    ),
+  browserCloseTab: (id: string, body: { tabId: string; browserSessionId?: string }) =>
+    apiJson<BrowserTabsPayload & { text?: string }>(
+      `${sessionBase(id)}/browser/tabs/close`,
+      jsonBody('POST', body)
+    ),
+  browserEmulate: (id: string, body: {
+    colorScheme?: 'dark' | 'light' | 'no-preference';
+    reducedMotion?: 'reduce' | 'no-preference';
+    offline?: boolean;
+    device?: string;
+    browserSessionId?: string;
+  }) =>
+    apiJson<ActionResponse & { text?: string }>(
+      `${sessionBase(id)}/browser/emulate`,
+      jsonBody('POST', body)
+    ),
   stopCommand: (id: string, taskId: string) => apiJson<ApiResults['stopCommand']>(`${sessionBase(id)}/commands/${encodeURIComponent(taskId)}/stop`, { method: 'POST' }),
   runChanges: (runId: string, summary = false) => apiJson<ApiResults['runChanges']>(`/api/runs/${encodeURIComponent(runId)}/changes${summary ? '?summary=true' : ''}`),
   rollbackRun: (runId: string) => apiJson<ApiResults['rollbackRun']>(`/api/runs/${encodeURIComponent(runId)}/rollback`, { method: 'POST' }),
@@ -436,8 +519,14 @@ export const api = {
   testWebSearch: (body: WebSearchTestRequest) => apiJson<ApiResults['testWebSearch']>('/api/settings/web-search/test', jsonBody('POST', body), 35000),
   restartLocalWebSearch: () => apiJson<ApiResults['restartLocalWebSearch']>('/api/settings/web-search/restart-local', { method: 'POST' }, 70000),
   browserSettings: (signal?: AbortSignal) => apiJson<BrowserSettingsPayload>('/api/settings/browser', { signal }),
-  saveBrowserSettings: (body: { cdpEndpoint: string }) => apiJson<BrowserSettingsPayload>('/api/settings/browser', jsonBody('PUT', body)),
-  probeBrowserCdp: (body: { cdpEndpoint: string }) => apiJson<BrowserCdpProbePayload>('/api/settings/browser/probe-cdp', jsonBody('POST', body)),
+  saveBrowserSettings: (body: { cdpEndpoint?: string; persistentProfile?: boolean; cdpAllowHosts?: string }) =>
+    apiJson<BrowserSettingsPayload>('/api/settings/browser', jsonBody('PUT', body)),
+  probeBrowserCdp: (body: { cdpEndpoint: string }) =>
+    apiJson<BrowserCdpProbePayload>('/api/settings/browser/probe-cdp', jsonBody('POST', body)),
+  discoverBrowserCdp: () =>
+    apiJson<BrowserCdpDiscoverPayload>('/api/settings/browser/discover-cdp', { method: 'POST' }),
+  launchBrowserCdp: (body: { port?: number } = {}) =>
+    apiJson<BrowserCdpLaunchPayload>('/api/settings/browser/launch-cdp', jsonBody('POST', body), 35000),
   skills: (sessionId?: string) => apiJson<ApiResults['skills']>(`/api/skills${sessionId ? `?sessionId=${encodeURIComponent(sessionId)}` : ''}`),
   skillDetail: (name: string, sessionId?: string, signal?: AbortSignal) => {
     const params = new URLSearchParams({ name });

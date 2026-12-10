@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { TextInput } from "@astryxdesign/core/TextInput";
 import { SegmentedControl, SegmentedControlItem } from "@astryxdesign/core/SegmentedControl";
-import { api, type BrowserCdpProbePayload, type BrowserSettingsPayload } from "../../api.js";
+import { Switch } from "@astryxdesign/core/Switch";
+import {
+  api,
+  type BrowserCdpCandidate,
+  type BrowserCdpLaunchPayload,
+  type BrowserCdpProbePayload,
+  type BrowserSettingsPayload
+} from "../../api.js";
 import { errorInfo } from "../../lib/errors.js";
 import { useStore } from "../../store.js";
 import { Icon } from "../Icon.jsx";
@@ -65,13 +72,66 @@ export function isBrowserRuntimeTransitioning(view: Pick<BrowserSettingsPayload,
   return Boolean(view && !view.available && /正在|准备|连接中|切换/.test(view.reason || ''));
 }
 
+/** 归一化外部站点放行域名列表（逗号/分号/换行分隔，自动去空与去重）。 */
+export function normalizeCdpAllowHosts(raw: string): string {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const part of String(raw || '').split(/[\s,;，；]+/)) {
+    const trimmed = part.trim();
+    if (!trimmed) continue;
+    const key = trimmed.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+  }
+  return out.join(', ');
+}
+
+/** 将本机 CDP 自动发现的来源字段映射为可读中文标签。 */
+export function formatCdpCandidateSource(source: string | null | undefined): string {
+  const key = String(source || '').trim().toLowerCase();
+  if (!key) return '本机探测';
+  if (key.includes('port') && key.includes('scan')) return '端口扫描';
+  if (key.includes('devtools') || key.includes('active-port') || key.includes('profile')) return 'Chrome 调试档案';
+  if (key.includes('config') || key.includes('saved')) return '已保存配置';
+  if (key.includes('env')) return '环境变量';
+  return String(source).trim();
+}
+
+/** 根据一键启动本机 Chrome 的返回结果生成用户可读提示。 */
+export function formatCdpLaunchFeedback(result: BrowserCdpLaunchPayload | null | undefined): {
+  text: string;
+  isError?: boolean;
+} {
+  if (!result || !result.ok || !result.endpoint) {
+    return {
+      text: result?.error || '未能自动启动本机 Chrome，可按下方命令行手动启动。',
+      isError: true
+    };
+  }
+  return {
+    text: result.alreadyRunning
+      ? `检测到本机 Chrome 已在运行并接入 (${result.endpoint})，无需重启即刻生效。`
+      : `已启动并接入本机 Chrome (${result.endpoint})，无需重启即刻生效。`
+  };
+}
+
 export function BrowserSettings() {
   const [view, setView] = useState<BrowserSettingsPayload | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [endpoint, setEndpoint] = useState('');
+  const [allowHosts, setAllowHosts] = useState('');
+  const [persistentProfile, setPersistentProfile] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileFeedback, setProfileFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
   const [saving, setSaving] = useState(false);
   const [probing, setProbing] = useState(false);
+  const [discovering, setDiscovering] = useState(false);
+  const [discoverSearched, setDiscoverSearched] = useState(false);
+  const [candidates, setCandidates] = useState<BrowserCdpCandidate[]>([]);
+  const [discoverError, setDiscoverError] = useState('');
+  const [launching, setLaunching] = useState(false);
   const [probeResult, setProbeResult] = useState<BrowserCdpProbePayload | null>(null);
   const [probeError, setProbeError] = useState('');
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -81,14 +141,20 @@ export function BrowserSettings() {
 
   const sequenceRef = useRef(0);
   const dirtyRef = useRef(false);
+  const dirtyAllowHostsRef = useRef(false);
   const copyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cmdBoxRef = useRef<HTMLPreElement>(null);
 
   const applyView = useCallback((data: BrowserSettingsPayload, forceSync = false) => {
     setView(data);
+    setPersistentProfile(Boolean(data.persistentProfile));
     if (forceSync || !dirtyRef.current) {
       setEndpoint(data.cdpEndpoint || '');
       dirtyRef.current = false;
+    }
+    if (forceSync || !dirtyAllowHostsRef.current) {
+      setAllowHosts(data.cdpAllowHosts || '');
+      dirtyAllowHostsRef.current = false;
     }
   }, []);
 
@@ -127,7 +193,7 @@ export function BrowserSettings() {
   }
 
   async function runProbe() {
-    if (probing || saving) return;
+    if (probing || saving || launching) return;
     const raw = endpoint.trim();
     const target = raw || DEFAULT_CDP_ENDPOINT;
     if (!isLoopbackCdpEndpoint(target)) {
@@ -153,20 +219,26 @@ export function BrowserSettings() {
     }
   }
 
-  async function saveEndpoint(nextEndpoint: string) {
-    if (saving || probing) return;
+  async function persistCdpConfig(
+    nextEndpoint: string,
+    options?: { includeAllowHosts?: boolean; successText?: string }
+  ) {
     const trimmed = nextEndpoint.trim();
     if (!isLoopbackCdpEndpoint(trimmed)) {
       setFeedback({
         text: '仅允许本机回环地址（127.0.0.1、localhost 或 [::1]），留空则使用内置 Chromium。',
         isError: true
       });
-      return;
+      return false;
     }
     setSaving(true);
     setFeedback(null);
     try {
-      const saved = await api.saveBrowserSettings({ cdpEndpoint: trimmed });
+      const payload: { cdpEndpoint?: string; cdpAllowHosts?: string } = { cdpEndpoint: trimmed };
+      if (options?.includeAllowHosts) {
+        payload.cdpAllowHosts = normalizeCdpAllowHosts(allowHosts);
+      }
+      const saved = await api.saveBrowserSettings(payload);
       if (saved) applyView(saved, true);
       if (!trimmed) {
         setProbeResult(null);
@@ -174,17 +246,106 @@ export function BrowserSettings() {
       }
       syncSessionBrowserStatus();
       setFeedback({
-        text: trimmed
+        text: options?.successText || (trimmed
           ? '已保存并切换至本机 Chrome (CDP)，无需重启服务即刻生效。'
-          : '已切回内置 Chromium 浏览器，无需重启服务即刻生效。'
+          : '已切回内置 Chromium 浏览器，无需重启服务即刻生效。')
       });
+      return true;
     } catch (failure) {
       setFeedback({
         text: errorInfo(failure).message || '保存浏览器配置失败，请检查端点格式。',
         isError: true
       });
+      return false;
     } finally {
       setSaving(false);
+    }
+  }
+
+  async function saveEndpoint(nextEndpoint: string, includeAllowHosts = true) {
+    if (saving || probing || launching) return;
+    await persistCdpConfig(nextEndpoint, { includeAllowHosts });
+  }
+
+  async function togglePersistentProfile(next: boolean) {
+    if (profileSaving || saving || loading || !view) return;
+    const previous = persistentProfile;
+    setPersistentProfile(next);
+    setProfileSaving(true);
+    setProfileFeedback(null);
+    try {
+      const saved = await api.saveBrowserSettings({ persistentProfile: next });
+      if (saved) applyView(saved, false);
+      syncSessionBrowserStatus();
+      setProfileFeedback({
+        text: next
+          ? '已开启持久化浏览器档案，无需重启即刻生效。'
+          : '已关闭持久化浏览器档案（切回会话级临时档案），无需重启即刻生效。'
+      });
+    } catch (failure) {
+      setPersistentProfile(previous);
+      setProfileFeedback({
+        text: errorInfo(failure).message || '更新浏览器档案设置失败，请重试。',
+        isError: true
+      });
+    } finally {
+      setProfileSaving(false);
+    }
+  }
+
+  async function runDiscover() {
+    if (discovering || saving || probing || launching) return;
+    setDiscovering(true);
+    setDiscoverError('');
+    try {
+      const res = await api.discoverBrowserCdp();
+      setCandidates(Array.isArray(res?.candidates) ? res.candidates : []);
+      setDiscoverSearched(true);
+    } catch (failure) {
+      setDiscoverSearched(true);
+      setCandidates([]);
+      setDiscoverError(errorInfo(failure).message || '扫描本机 Chrome 调试端口失败，请重试。');
+    } finally {
+      setDiscovering(false);
+    }
+  }
+
+  async function connectCandidate(candidate: BrowserCdpCandidate) {
+    if (saving || probing || launching) return;
+    setEndpoint(candidate.endpoint);
+    dirtyRef.current = false;
+    setProbeError('');
+    await persistCdpConfig(candidate.endpoint, {
+      includeAllowHosts: true,
+      successText: `已接入本机浏览器 (${candidate.endpoint})，无需重启即刻生效。`
+    });
+  }
+
+  async function runLaunch() {
+    if (launching || saving || probing || discovering || view?.desktopAvailable === false) return;
+    setLaunching(true);
+    setFeedback(null);
+    setProbeError('');
+    try {
+      const res = await api.launchBrowserCdp();
+      const launchMsg = formatCdpLaunchFeedback(res);
+      if (!res?.ok || !res.endpoint) {
+        setFeedback(launchMsg);
+        return;
+      }
+      setEndpoint(res.endpoint);
+      dirtyRef.current = false;
+      await persistCdpConfig(res.endpoint, {
+        includeAllowHosts: true,
+        successText: launchMsg.text
+      });
+    } catch (failure) {
+      setFeedback({
+        text: errorInfo(failure).message || '一键启动本机 Chrome 失败，可改用下方命令手动启动。',
+        isError: true
+      });
+    } finally {
+      setLaunching(false);
     }
   }
 
@@ -237,6 +398,7 @@ export function BrowserSettings() {
 
   const isCdpActive = view?.activeMode === 'cdp';
   const hasSavedCdp = Boolean(view?.cdpEndpoint || isCdpActive);
+  const desktopUnavailable = view?.desktopAvailable === false;
   const isTransitioning = isBrowserRuntimeTransitioning(view);
   const guide = CDP_LAUNCH_COMMANDS[platform];
 
@@ -330,12 +492,34 @@ export function BrowserSettings() {
                 variant="ghost"
                 size="sm"
                 label={loading ? '刷新中…' : '刷新状态'}
-                disabled={loading || saving}
+                disabled={loading || saving || launching}
                 onClick={() => void load()}
               />
             </div>
           </div>
         )}
+
+        <div className="browser-settings-profile-card">
+          <Switch
+            id="browser-persistent-profile"
+            label="持久化浏览器档案（跨会话保留 Cookie 与登录态）"
+            description={isCdpActive
+              ? '外部 Chrome 已直接使用自身档案；此开关仅对内置 Chromium 生效。'
+              : '开启后，内置 Chromium 会在本机独立档案目录中持久化保留 Cookie 与登录态。'}
+            labelPosition="start"
+            labelSpacing="spread"
+            width="100%"
+            value={persistentProfile}
+            isLoading={profileSaving}
+            isDisabled={profileSaving || loading || saving || !view}
+            onChange={(checked) => { void togglePersistentProfile(checked); }}
+          />
+          {profileFeedback && (
+            <p className="settings-status" role={profileFeedback.isError ? 'alert' : 'status'}>
+              {profileFeedback.text}
+            </p>
+          )}
+        </div>
       </section>
 
       <section className="settings-group" aria-labelledby="browser-cdp-heading">
@@ -346,11 +530,86 @@ export function BrowserSettings() {
           </p>
         </div>
 
+        <div className="browser-cdp-quick-panel">
+          <div className="browser-cdp-quick-bar">
+            <ActionButton
+              id="browser-cdp-discover"
+              type="button"
+              variant="secondary"
+              size="sm"
+              icon={<Icon name="search" />}
+              label={discovering ? '扫描中…' : '扫描本机端口'}
+              disabled={discovering || launching || saving || probing}
+              aria-busy={discovering}
+              onClick={() => void runDiscover()}
+            />
+            <ActionButton
+              id="browser-cdp-launch"
+              type="button"
+              variant="primary"
+              size="sm"
+              icon={<Icon name="globe" />}
+              label={launching ? '启动中…' : '一键启动本机 Chrome'}
+              disabled={launching || saving || probing || discovering || desktopUnavailable}
+              title={desktopUnavailable
+                ? '当前无交互桌面，暂不支持一键启动本机 Chrome'
+                : '自动查找本机 Chrome/Edge 并以独立调试端口启动后接入'}
+              aria-busy={launching}
+              onClick={() => void runLaunch()}
+            />
+          </div>
+          {desktopUnavailable && (
+            <p className="settings-status" role="status">
+              当前环境无交互桌面，无法一键拉起 Chrome 窗口；可继续使用内置 Chromium 或通过手动命令启动。
+            </p>
+          )}
+          {discoverError && (
+            <p className="settings-status" role="alert">{discoverError}</p>
+          )}
+          {discoverSearched && !discoverError && (
+            candidates.length > 0
+              ? (
+                <ul className="browser-cdp-candidates" aria-label="已发现的本机调试浏览器">
+                  {candidates.map((item) => (
+                    <li key={item.endpoint} className="browser-cdp-candidate">
+                      <div className="browser-cdp-candidate-info">
+                        <div className="browser-cdp-candidate-head">
+                          <strong>{item.browser || '本机 Chrome / Edge'}</strong>
+                          <StatusPill tone="neutral" size="sm">
+                            {formatCdpCandidateSource(item.source)}
+                          </StatusPill>
+                        </div>
+                        <p className="settings-status">
+                          <code className="browser-settings-endpoint-code">{item.endpoint}</code>
+                          {` · ${item.tabCount} 个打开标签`}
+                          {item.protocolVersion ? ` · 协议 ${item.protocolVersion}` : ''}
+                        </p>
+                      </div>
+                      <ActionButton
+                        type="button"
+                        variant="secondary"
+                        size="xs"
+                        label="一键接入"
+                        disabled={saving || probing || launching}
+                        onClick={() => void connectCandidate(item)}
+                      />
+                    </li>
+                  ))}
+                </ul>
+              )
+              : (
+                <p className="settings-status" role="status">
+                  未发现已开启调试端口的本机浏览器，可直接点击「一键启动本机 Chrome」。
+                </p>
+              )
+          )}
+        </div>
+
         <form
           className="settings-form"
           onSubmit={event => {
             event.preventDefault();
-            if (!saving && !probing) void saveEndpoint(endpoint);
+            if (!saving && !probing && !launching) void saveEndpoint(endpoint, true);
           }}
           onKeyDown={event => {
             if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.keyCode === 229)) {
@@ -368,7 +627,7 @@ export function BrowserSettings() {
             autoComplete="off"
             placeholder={DEFAULT_CDP_ENDPOINT}
             value={endpoint}
-            isDisabled={saving || probing}
+            isDisabled={saving || probing || launching}
             onChange={value => {
               dirtyRef.current = true;
               setEndpoint(value);
@@ -379,6 +638,25 @@ export function BrowserSettings() {
             仅限本机回环地址（如 <code>http://127.0.0.1:9222</code>、<code>http://localhost:9222</code> 或 <code>http://[::1]:9222</code>）；留空保存将使用内置 Chromium。
           </p>
 
+          <TextInput
+            id="browser-cdp-allow-hosts"
+            label="外部站点放行域名（可选）"
+            size="lg"
+            width="100%"
+            hasSpellCheck={false}
+            autoComplete="off"
+            placeholder="例如 github.com, *.example.com"
+            value={allowHosts}
+            isDisabled={saving || probing || launching}
+            onChange={value => {
+              dirtyAllowHostsRef.current = true;
+              setAllowHosts(value);
+            }}
+          />
+          <p className="settings-status">
+            本机回环地址（localhost / 127.0.0.1）默认放行；外部已登录站点需在此显式填写域名才允许智能体操作。
+          </p>
+
           <div className="settings-form-actions">
             {hasSavedCdp && (
               <ActionButton
@@ -387,8 +665,8 @@ export function BrowserSettings() {
                 variant="secondary"
                 className="browser-cdp-reset-btn"
                 label="切回内置浏览器"
-                disabled={saving || probing}
-                onClick={() => void saveEndpoint('')}
+                disabled={saving || probing || launching}
+                onClick={() => void saveEndpoint('', false)}
               />
             )}
             <div>
@@ -397,7 +675,7 @@ export function BrowserSettings() {
                 type="button"
                 variant="secondary"
                 label={probing ? '探测中…' : '测试连接'}
-                disabled={saving || probing}
+                disabled={saving || probing || launching}
                 aria-busy={probing}
                 onClick={() => void runProbe()}
               />
@@ -406,7 +684,7 @@ export function BrowserSettings() {
                 type="submit"
                 variant="primary"
                 label={saving ? '保存中…' : '保存并生效'}
-                disabled={saving || probing}
+                disabled={saving || probing || launching}
                 aria-busy={saving}
               />
             </div>

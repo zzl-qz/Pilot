@@ -1,8 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { registerHooks } from 'node:module';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+
+registerHooks({
+  load(url, context, nextLoad) {
+    if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+    return nextLoad(url, context);
+  }
+});
+
+let fetchInterceptor = null;
 
 if (typeof globalThis.requestAnimationFrame === 'undefined') {
   globalThis.requestAnimationFrame = () => 0;
@@ -18,7 +30,11 @@ if (typeof globalThis.window === 'undefined') {
   globalThis.localStorage = mockStorage;
   globalThis.sessionStorage = mockStorage;
   globalThis.window = {
-    fetch: globalThis.fetch?.bind(globalThis) || (() => Promise.reject(new Error('no fetch in unit test'))),
+    fetch: async (...args) => (
+      fetchInterceptor
+        ? fetchInterceptor(...args)
+        : (globalThis.fetch ? globalThis.fetch(...args) : Promise.reject(new Error('no fetch in unit test')))
+    ),
     localStorage: mockStorage,
     sessionStorage: mockStorage,
     addEventListener() {},
@@ -228,4 +244,350 @@ test('Browser panel fixes preserve scrims, SSE recovery, pointer capture, forms,
   assert.match(sharedSrc, /event\.currentTarget\.blur\(\)/);
   assert.match(inspectorCss, /\.browser-evidence-scrim\s*\{[^}]*position:\s*fixed;[^}]*inset:\s*0;[^}]*background:\s*var\(--surface-scrim\);/s);
   assert.match(inspectorCss, /@container\s+browser-address\s*\(max-width:/);
+});
+
+test('Browser API contract covers CDP discovery/launch, persistent profile, tabs, emulation, and diagnostic logs', async () => {
+  const { api } = await import('../src/api.ts');
+  const calls = [];
+  fetchInterceptor = async (url, init = {}) => {
+    calls.push({
+      url: String(url),
+      method: init.method || 'GET',
+      body: init.body ? JSON.parse(String(init.body)) : null
+    });
+    return new Response(JSON.stringify({ ok: true, candidates: [], tabs: [] }), {
+      status: 200,
+      headers: { 'Content-Type': 'application/json' }
+    });
+  };
+  try {
+    await api.saveBrowserSettings({
+      cdpEndpoint: 'http://127.0.0.1:9222',
+      persistentProfile: true,
+      cdpAllowHosts: 'github.com, *.example.com'
+    });
+    await api.discoverBrowserCdp();
+    await api.launchBrowserCdp({ port: 9223 });
+    await api.browserTabs('s/1');
+    await api.browserTabs('s/1', 'lane-2');
+    await api.browserNewTab('s/1', { url: 'http://localhost:5173', browserSessionId: 'lane-2' });
+    await api.browserSwitchTab('s/1', { tabId: 'tab-2', browserSessionId: 'lane-2' });
+    await api.browserCloseTab('s/1', { tabId: 'tab-2', browserSessionId: 'lane-2' });
+    await api.browserEmulate('s/1', { colorScheme: 'dark', offline: true, browserSessionId: 'lane-2' });
+    await api.browserLogs('s/1', {
+      network: true,
+      level: 'error',
+      failedOnly: true,
+      includeBody: true,
+      filter: '/api/',
+      clear: false,
+      browserSessionId: 'lane-2'
+    });
+  } finally {
+    fetchInterceptor = null;
+  }
+
+  assert.deepEqual(calls, [
+    {
+      url: '/api/settings/browser',
+      method: 'PUT',
+      body: {
+        cdpEndpoint: 'http://127.0.0.1:9222',
+        persistentProfile: true,
+        cdpAllowHosts: 'github.com, *.example.com'
+      }
+    },
+    { url: '/api/settings/browser/discover-cdp', method: 'POST', body: null },
+    { url: '/api/settings/browser/launch-cdp', method: 'POST', body: { port: 9223 } },
+    { url: '/api/sessions/s%2F1/browser/tabs', method: 'GET', body: null },
+    { url: '/api/sessions/s%2F1/browser/tabs?browserSessionId=lane-2', method: 'GET', body: null },
+    {
+      url: '/api/sessions/s%2F1/browser/tabs/new',
+      method: 'POST',
+      body: { url: 'http://localhost:5173', browserSessionId: 'lane-2' }
+    },
+    {
+      url: '/api/sessions/s%2F1/browser/tabs/switch',
+      method: 'POST',
+      body: { tabId: 'tab-2', browserSessionId: 'lane-2' }
+    },
+    {
+      url: '/api/sessions/s%2F1/browser/tabs/close',
+      method: 'POST',
+      body: { tabId: 'tab-2', browserSessionId: 'lane-2' }
+    },
+    {
+      url: '/api/sessions/s%2F1/browser/emulate',
+      method: 'POST',
+      body: { colorScheme: 'dark', offline: true, browserSessionId: 'lane-2' }
+    },
+    {
+      url: '/api/sessions/s%2F1/browser/logs',
+      method: 'POST',
+      body: {
+        network: true,
+        level: 'error',
+        failedOnly: true,
+        includeBody: true,
+        filter: '/api/',
+        clear: false,
+        browserSessionId: 'lane-2'
+      }
+    }
+  ]);
+});
+
+test('BrowserTabStrip renders compact tabs, fallbacks, active highlight, close guard, and disabled state', async () => {
+  const { BrowserTabStrip, formatBrowserTabLabel } = await import('../src/components/inspector/browser/shared.tsx');
+
+  assert.equal(formatBrowserTabLabel({ title: '仪表盘', url: 'http://localhost:5173/dashboard' }), '仪表盘');
+  assert.equal(formatBrowserTabLabel({ title: '', url: 'http://localhost:5173/app' }), 'localhost:5173');
+  assert.equal(formatBrowserTabLabel({ title: '(无标题)', url: 'https://example.com/docs' }), 'example.com');
+  assert.equal(formatBrowserTabLabel({ title: 'about:blank', url: 'about:blank' }), '新标签页');
+  assert.equal(formatBrowserTabLabel({ title: '', url: '' }), '新标签页');
+
+  const multiHtml = renderToStaticMarkup(React.createElement(BrowserTabStrip, {
+    tabs: [
+      { id: 'tab-1', title: '首页', url: 'http://localhost:5173/', active: true },
+      { id: 'tab-2', title: '', url: 'http://localhost:3000/api', active: false }
+    ],
+    activeTabId: 'tab-1',
+    onSelect: () => {},
+    onClose: () => {},
+    onNewTab: () => {},
+    onRefresh: () => {}
+  }));
+  assert.match(multiHtml, /id="browser-tabstrip"/);
+  assert.match(multiHtml, /role="tablist"/);
+  assert.match(multiHtml, /aria-selected="true"/);
+  assert.match(multiHtml, /首页/);
+  assert.match(multiHtml, /localhost:3000/);
+  assert.match(multiHtml, /aria-label="关闭 首页"/);
+  assert.match(multiHtml, /id="browser-tab-new"/);
+  assert.match(multiHtml, /id="browser-tab-refresh"/);
+
+  // 单标签不渲染关闭按钮，避免误关最后一个标签
+  const singleHtml = renderToStaticMarkup(React.createElement(BrowserTabStrip, {
+    tabs: [{ id: 'tab-1', title: '唯一页', url: 'http://localhost:5173/', active: true }],
+    activeTabId: 'tab-1',
+    onSelect: () => {},
+    onClose: () => {},
+    onNewTab: () => {},
+    onRefresh: () => {}
+  }));
+  assert.doesNotMatch(singleHtml, /关闭 唯一页/);
+
+  // 空列表加载态提示
+  const emptyHtml = renderToStaticMarkup(React.createElement(BrowserTabStrip, {
+    tabs: [],
+    loading: true,
+    onSelect: () => {},
+    onClose: () => {},
+    onNewTab: () => {},
+    onRefresh: () => {}
+  }));
+  assert.match(emptyHtml, /正在同步标签/);
+});
+
+test('BrowserConsoleDrawer diagnostics formatting, composer handoff, counts, and filters work end-to-end', async () => {
+  const {
+    BrowserConsoleDrawer,
+    countDiagnosticIssuesFromText,
+    formatBrowserDiagnosticsPrompt,
+    hasDiagnosticsContent,
+    insertBrowserDiagnosticsQuote
+  } = await import('../src/components/inspector/browser/shared.tsx');
+  const { useStore } = await import('../src/store.ts');
+
+  // 1. 空态与占位文案识别
+  assert.equal(hasDiagnosticsContent(''), false);
+  assert.equal(hasDiagnosticsContent('没有控制台记录'), false);
+  assert.equal(hasDiagnosticsContent('没有网络记录'), false);
+  assert.equal(hasDiagnosticsContent('控制台没有记录。\n完整日志: /tmp/a.log'), false);
+  assert.equal(hasDiagnosticsContent('没有匹配的网络请求。\n完整日志: /tmp/a.log'), false);
+  assert.equal(hasDiagnosticsContent('[error] TypeError: boom'), true);
+
+  // 2. 控制台与网络错误兜底计数
+  const consoleSample = [
+    '控制台记录 3 条（显示最近 3 条）。完整日志: /tmp/c.log',
+    '[log] boot ok',
+    '[error] Uncaught TypeError: x is undefined @ http://localhost:5173/app.js:12',
+    '[pageerror] ReferenceError: y is not defined'
+  ].join('\n');
+  assert.equal(countDiagnosticIssuesFromText(consoleSample, false), 2);
+
+  const networkSample = [
+    '网络请求 3 条（显示最近 3 条）。完整日志: /tmp/n.log',
+    'GET http://localhost:5173/api/ok → 200 11ms [fetch]',
+    'POST http://localhost:5173/api/save → 500 42ms [fetch]',
+    'GET http://localhost:5173/api/dead → FAILED net::ERR_CONNECTION_REFUSED [fetch]'
+  ].join('\n');
+  assert.equal(countDiagnosticIssuesFromText(networkSample, true), 2);
+
+  // 3. 诊断格式化 + 插入输入框并弹出准确提示
+  const prompt = formatBrowserDiagnosticsPrompt({
+    networkLog: true,
+    text: networkSample,
+    pageUrl: 'http://localhost:5173/settings',
+    failedOnly: true
+  });
+  assert.match(prompt, /浏览器诊断信息（失败网络请求 \(4xx\/5xx\)）/);
+  assert.match(prompt, /> 页面地址：http:\/\/localhost:5173\/settings/);
+  assert.match(prompt, /> POST http:\/\/localhost:5173\/api\/save → 500/);
+  assert.equal(formatBrowserDiagnosticsPrompt({ networkLog: false, text: '没有控制台记录' }), '');
+
+  const prevComposer = useStore.getState().composerApi;
+  const prevNotice = useStore.getState().ui.notice;
+  let appended = '';
+  let focused = false;
+  useStore.setState({
+    composerApi: {
+      appendText: (txt) => { appended += txt; },
+      focus: () => { focused = true; },
+      getText: () => appended,
+      setText: (txt) => { appended = txt; }
+    }
+  });
+  try {
+    const ok = insertBrowserDiagnosticsQuote({
+      networkLog: false,
+      text: consoleSample,
+      pageUrl: 'http://localhost:5173/demo',
+      consoleErrorsOnly: true
+    });
+    assert.equal(ok, true);
+    assert.equal(focused, true);
+    assert.match(appended, /控制台错误日志/);
+    assert.match(appended, /http:\/\/localhost:5173\/demo/);
+    assert.equal(useStore.getState().ui.notice?.text, '已将浏览器诊断信息插入输入框');
+  } finally {
+    useStore.setState((draft) => {
+      draft.composerApi = prevComposer;
+      draft.ui.notice = prevNotice;
+    });
+  }
+
+  // 4. SSR 渲染：空日志禁用「发给 Pilot 排查」，有日志启用并展示过滤栏与标签徽标
+  const emptyDrawerHtml = renderToStaticMarkup(React.createElement(BrowserConsoleDrawer, {
+    networkLog: false,
+    text: '没有控制台记录',
+    closeLabel: '关闭日志',
+    onClose: () => {},
+    onModeChange: () => {},
+    onConsoleErrorsOnlyChange: () => {},
+    onRefresh: () => {},
+    onClear: () => {}
+  }));
+  const emptySendTag = emptyDrawerHtml.match(/<button\b[^>]*id="browser-console-send-pilot"[^>]*>/)?.[0] || '';
+  assert.ok(emptySendTag, 'expected send-to-pilot button in empty drawer');
+  assert.match(emptySendTag, /\bdisabled(?:="")?(?=[\s>])/);
+  assert.match(emptyDrawerHtml, /仅错误 \(error\)/);
+
+  const networkDrawerHtml = renderToStaticMarkup(React.createElement(BrowserConsoleDrawer, {
+    networkLog: true,
+    text: networkSample,
+    pageUrl: 'http://localhost:5173/demo',
+    failedOnly: true,
+    includeBody: true,
+    errorCount: 1,
+    failedRequestCount: 2,
+    closeLabel: '关闭日志',
+    onClose: () => {},
+    onModeChange: () => {},
+    onFailedOnlyChange: () => {},
+    onIncludeBodyChange: () => {},
+    onRefresh: () => {},
+    onClear: () => {}
+  }));
+  assert.match(networkDrawerHtml, /仅失败 \(4xx\/5xx\)/);
+  assert.match(networkDrawerHtml, /含响应体/);
+  const activeSendTag = networkDrawerHtml.match(/<button\b[^>]*id="browser-console-send-pilot"[^>]*>/)?.[0] || '';
+  assert.ok(activeSendTag, 'expected send-to-pilot button in populated drawer');
+  assert.doesNotMatch(activeSendTag, /\bdisabled(?:="")?(?=[\s>])/);
+});
+
+test('BrowserSettings helpers, SSR controls, and frontend CSS/button hygiene pass strictly', async () => {
+  const {
+    BrowserSettings,
+    formatCdpCandidateSource,
+    formatCdpLaunchFeedback,
+    normalizeCdpAllowHosts
+  } = await import('../src/components/settings/BrowserSettings.tsx');
+
+  // 1. Helper 行为校验
+  assert.equal(normalizeCdpAllowHosts(' github.com, *.example.com ; GITHUB.COM \n api.demo.dev '), 'github.com, *.example.com, api.demo.dev');
+  assert.equal(normalizeCdpAllowHosts('   '), '');
+  assert.equal(formatCdpCandidateSource('port-scan'), '端口扫描');
+  assert.equal(formatCdpCandidateSource('devtools-active-port'), 'Chrome 调试档案');
+  assert.equal(formatCdpCandidateSource('configured'), '已保存配置');
+  assert.equal(formatCdpCandidateSource(''), '本机探测');
+
+  const launched = formatCdpLaunchFeedback({
+    ok: true,
+    endpoint: 'http://127.0.0.1:9222',
+    browser: 'Chrome/135',
+    protocolVersion: '1.3',
+    alreadyRunning: false,
+    error: ''
+  });
+  assert.equal(launched.isError, undefined);
+  assert.match(launched.text, /已启动并接入本机 Chrome/);
+
+  const already = formatCdpLaunchFeedback({
+    ok: true,
+    endpoint: 'http://127.0.0.1:9222',
+    browser: 'Chrome/135',
+    protocolVersion: '1.3',
+    alreadyRunning: true,
+    error: ''
+  });
+  assert.match(already.text, /已在运行并接入/);
+
+  const failed = formatCdpLaunchFeedback({
+    ok: false,
+    endpoint: '',
+    browser: '',
+    protocolVersion: '',
+    alreadyRunning: false,
+    error: '未找到本机 Chrome'
+  });
+  assert.equal(failed.isError, true);
+  assert.equal(failed.text, '未找到本机 Chrome');
+
+  // 2. BrowserSettings SSR 覆盖全部新增控件
+  const settingsHtml = renderToStaticMarkup(React.createElement(BrowserSettings));
+  assert.match(settingsHtml, /id="browser-persistent-profile"/);
+  assert.match(settingsHtml, /持久化浏览器档案/);
+  assert.match(settingsHtml, /id="browser-cdp-discover"/);
+  assert.match(settingsHtml, /扫描本机端口/);
+  assert.match(settingsHtml, /id="browser-cdp-launch"/);
+  assert.match(settingsHtml, /一键启动本机 Chrome/);
+  assert.match(settingsHtml, /id="browser-cdp-allow-hosts"/);
+  assert.match(settingsHtml, /外部站点放行域名/);
+
+  // 3. 静态工程红线：无裸 <button>、无 !important、无硬编码颜色、WebBrowserPanel 完整接入新能力
+  const webSrc = readRel('src/components/inspector/browser/WebBrowserPanel.tsx');
+  const sharedSrc = readRel('src/components/inspector/browser/shared.tsx');
+  const settingsSrc = readRel('src/components/settings/BrowserSettings.tsx');
+  const panelCss = readRel('src/components/inspector/browser/browser-panel.css');
+  const settingsCss = readRel('src/components/Settings.css');
+
+  for (const [name, src] of [['WebBrowserPanel.tsx', webSrc], ['shared.tsx', sharedSrc], ['BrowserSettings.tsx', settingsSrc]]) {
+    assert.equal(/<button\b/.test(src), false, `${name} must not contain bare <button>`);
+    assert.equal(/from\s+['"]@astryxdesign\/core['"]/.test(src), false, `${name} must not import root @astryxdesign/core barrel`);
+  }
+
+  for (const [name, css] of [['browser-panel.css', panelCss], ['Settings.css', settingsCss]]) {
+    const clean = css.replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(/!important/i.test(clean), false, `${name} must not contain !important`);
+    assert.equal(/#[0-9a-f]{3,8}\b|rgba?\s*\(|hsla?\s*\(/i.test(clean), false, `${name} must not contain hardcoded colors`);
+  }
+
+  assert.match(webSrc, /<BrowserTabStrip\b/);
+  assert.match(webSrc, /id="browser-diag-btn"/);
+  assert.match(webSrc, /api\.browserEmulate\(/);
+  assert.match(webSrc, /模拟暗色模式 \(Dark\)/);
+  assert.match(webSrc, /模拟亮色模式 \(Light\)/);
+  assert.match(webSrc, /恢复跟随系统/);
+  assert.match(webSrc, /开启离线模式/);
 });

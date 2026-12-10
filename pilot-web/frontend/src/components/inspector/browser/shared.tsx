@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import type { BrowserTabItem } from '../../../api.js';
 import type { BrowserRecent } from '../../../types/desktop.js';
 import { useStore } from '../../../store.js';
 import {
@@ -8,6 +9,7 @@ import {
   type WorkspaceBrowserEntry
 } from '../../../lib/browser-mirror.js';
 import { restoreFocus } from '../../../lib/interaction.js';
+import { Icon } from '../../Icon.jsx';
 import { ActionButton } from '../../ui/ActionButton.js';
 import { IconActionButton } from '../../ui/IconActionButton.js';
 
@@ -42,7 +44,8 @@ export const ACTION_TEXT: Record<string, string> = {
   network: '网络记录',
   evaluate: '执行脚本',
   handoff: '请求接管',
-  resize: '调整视口'
+  resize: '调整视口',
+  emulate: '环境模拟'
 };
 
 export const QUICK_LOCAL_PORTS: { label: string; url: string }[] = [
@@ -204,6 +207,172 @@ export function insertBrowserElementQuote(rawText: string, notice?: string) {
   composer.appendText(`\n> 页面元素引用\n${quoted}\n\n`);
   composer.focus();
   if (notice) useStore.getState().showNotice(notice);
+}
+
+const EMPTY_DIAGNOSTICS_RE = /^(?:没有控制台记录|没有网络记录|控制台没有记录。?|没有匹配的网络请求。?)(?:\n完整日志:.*)?$/;
+
+/** 判断诊断面板当前内容是否包含真实日志（而非空提示占位文案）。 */
+export function hasDiagnosticsContent(text: string | null | undefined): boolean {
+  const trimmed = String(text || '').trim();
+  if (!trimmed) return false;
+  return !EMPTY_DIAGNOSTICS_RE.test(trimmed);
+}
+
+/** 从控制台或网络文本记录中兜底统计报错/失败条目数量。 */
+export function countDiagnosticIssuesFromText(text: string | null | undefined, network: boolean): number {
+  if (!hasDiagnosticsContent(text)) return 0;
+  const lines = String(text || '').split('\n');
+  let count = 0;
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (network) {
+      if (/→\s*(?:FAILED\b|[45]\d\d\b)/.test(line)) count += 1;
+    } else if (/^\[(?:error|pageerror)\]/i.test(line)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+export interface BrowserDiagnosticsPromptOptions {
+  networkLog: boolean;
+  text: string;
+  pageUrl?: string;
+  consoleErrorsOnly?: boolean;
+  failedOnly?: boolean;
+}
+
+/** 将可见的浏览器控制台/网络诊断记录格式化为带当前页面 URL 的结构化引用块。 */
+export function formatBrowserDiagnosticsPrompt(options: BrowserDiagnosticsPromptOptions): string {
+  const body = String(options.text || '').trim();
+  if (!hasDiagnosticsContent(body)) return '';
+  const kind = options.networkLog
+    ? (options.failedOnly ? '失败网络请求 (4xx/5xx)' : '网络请求记录')
+    : (options.consoleErrorsOnly ? '控制台错误日志' : '页面控制台日志');
+  const pageUrl = String(options.pageUrl || '').trim();
+  const urlLine = pageUrl && pageUrl !== 'about:blank' ? `> 页面地址：${pageUrl}\n` : '';
+  const allLines = body.split('\n');
+  const clipped = allLines.length > 80
+    ? [...allLines.slice(0, 80), '…（内容较长已截断，完整记录见本地诊断日志）']
+    : allLines;
+  const quoted = clipped.map((line) => `> ${line}`).join('\n');
+  return `\n> 浏览器诊断信息（${kind}）\n${urlLine}${quoted}\n\n请帮我排查上述浏览器${options.networkLog ? '网络请求' : '控制台'}问题并给出修复方案。\n`;
+}
+
+/** 将浏览器诊断信息插入对话输入框并提示用户。 */
+export function insertBrowserDiagnosticsQuote(options: BrowserDiagnosticsPromptOptions): boolean {
+  const formatted = formatBrowserDiagnosticsPrompt(options);
+  if (!formatted) return false;
+  const composer = useStore.getState().composerApi;
+  if (!composer) return false;
+  composer.appendText(formatted);
+  composer.focus();
+  useStore.getState().showNotice('已将浏览器诊断信息插入输入框');
+  return true;
+}
+
+/** 规范化标签展示标题：空标题或空白页回退域名或「新标签页」。 */
+export function formatBrowserTabLabel(tab: Pick<BrowserTabItem, 'title' | 'url'>): string {
+  const title = String(tab.title || '').trim();
+  if (title && title !== 'about:blank' && title !== '(无标题)') return title;
+  const rawUrl = String(tab.url || '').trim();
+  if (!rawUrl || rawUrl === 'about:blank') return '新标签页';
+  const host = recentHost(rawUrl).trim();
+  return host || '新标签页';
+}
+
+export function BrowserTabStrip(props: {
+  tabs: readonly BrowserTabItem[];
+  activeTabId?: string;
+  loading?: boolean;
+  disabled?: boolean;
+  onSelect: (tabId: string) => void;
+  onClose: (tabId: string) => void;
+  onNewTab: () => void;
+  onRefresh: () => void;
+}) {
+  const {
+    tabs,
+    activeTabId,
+    loading = false,
+    disabled = false,
+    onSelect,
+    onClose,
+    onNewTab,
+    onRefresh
+  } = props;
+
+  return (
+    <div id="browser-tabstrip" className="browser-tabstrip" role="region" aria-label="浏览器标签栏">
+      <div className="browser-tabstrip-list" role="tablist" aria-label="已打开标签页">
+        {tabs.length > 0
+          ? tabs.map((tab) => {
+            const isActive = Boolean(activeTabId ? tab.id === activeTabId : tab.active);
+            const label = formatBrowserTabLabel(tab);
+            const tip = tab.url && tab.url !== 'about:blank' ? `${label} · ${tab.url}` : label;
+            return (
+              <div key={tab.id} className={`browser-tabstrip-item${isActive ? ' is-on' : ''}`}>
+                <ActionButton
+                  variant="ghost"
+                  size="xs"
+                  role="tab"
+                  aria-selected={isActive}
+                  className="browser-tabstrip-tab"
+                  label={label}
+                  title={tip}
+                  disabled={disabled}
+                  onClick={() => onSelect(tab.id)}
+                >
+                  <span className="browser-tabstrip-title">{label}</span>
+                </ActionButton>
+                {tabs.length > 1 && (
+                  <IconActionButton
+                    size="xs"
+                    variant="ghost"
+                    className="browser-tabstrip-close"
+                    label={`关闭 ${label}`}
+                    title="关闭标签"
+                    disabled={disabled}
+                    onClick={() => onClose(tab.id)}
+                    icon={<Icon name="close" />}
+                  />
+                )}
+              </div>
+            );
+          })
+          : (
+            <span className="browser-tabstrip-empty">
+              {loading ? '正在同步标签…' : '暂无标签页'}
+            </span>
+          )}
+      </div>
+      <div className="browser-tabstrip-actions">
+        <IconActionButton
+          id="browser-tab-new"
+          size="xs"
+          variant="ghost"
+          className="browser-tabstrip-action"
+          label="新建标签页"
+          title="新建标签页"
+          disabled={disabled}
+          onClick={onNewTab}
+          icon={<Icon name="plus" />}
+        />
+        <IconActionButton
+          id="browser-tab-refresh"
+          size="xs"
+          variant="ghost"
+          className="browser-tabstrip-action"
+          label="刷新标签列表"
+          title="同步标签列表"
+          disabled={disabled || loading}
+          onClick={onRefresh}
+          icon={<Icon name="refresh" />}
+        />
+      </div>
+    </div>
+  );
 }
 
 export function RecentMark({ item }: { item: BrowserRecent }) {
@@ -603,35 +772,199 @@ export function BrowserAddressForm(props: {
   );
 }
 
-export function BrowserConsoleDrawer({
-  networkLog,
-  text,
-  closeLabel,
-  onClose
-}: {
+export interface BrowserConsoleDrawerProps {
   networkLog: boolean;
   text: string;
   closeLabel: string;
   onClose: () => void;
-}) {
+  pageUrl?: string;
+  loading?: boolean;
+  hasError?: boolean;
+  consoleErrorsOnly?: boolean;
+  failedOnly?: boolean;
+  includeBody?: boolean;
+  errorCount?: number;
+  failedRequestCount?: number;
+  onModeChange?: (network: boolean) => void;
+  onConsoleErrorsOnlyChange?: (value: boolean) => void;
+  onFailedOnlyChange?: (value: boolean) => void;
+  onIncludeBodyChange?: (value: boolean) => void;
+  onRefresh?: () => void;
+  onClear?: () => void;
+  onSendToPilot?: () => void;
+}
+
+export function BrowserConsoleDrawer({
+  networkLog,
+  text,
+  closeLabel,
+  onClose,
+  pageUrl,
+  loading = false,
+  hasError = false,
+  consoleErrorsOnly = false,
+  failedOnly = false,
+  includeBody = false,
+  errorCount = 0,
+  failedRequestCount = 0,
+  onModeChange,
+  onConsoleErrorsOnlyChange,
+  onFailedOnlyChange,
+  onIncludeBodyChange,
+  onRefresh,
+  onClear,
+  onSendToPilot
+}: BrowserConsoleDrawerProps) {
+  const canSend = !loading && !hasError && hasDiagnosticsContent(text);
+  const showFilters = (!networkLog && Boolean(onConsoleErrorsOnlyChange))
+    || (networkLog && Boolean(onFailedOnlyChange || onIncludeBodyChange));
+
+  const handleSendToPilot = () => {
+    if (!canSend) return;
+    if (onSendToPilot) {
+      onSendToPilot();
+      return;
+    }
+    insertBrowserDiagnosticsQuote({
+      networkLog,
+      text,
+      pageUrl,
+      consoleErrorsOnly,
+      failedOnly
+    });
+  };
+
   return (
-    <div className="browser-console">
+    <div id="browser-console-drawer" className="browser-console" role="region" aria-label="浏览器实时诊断">
       <div className="browser-console-head">
-        <span>{networkLog ? '网络记录' : '页面控制台'}</span>
-        <IconActionButton
-          className="icon-btn"
-          size="xs"
-          label={closeLabel}
-          title="关闭"
-          onClick={onClose}
-          icon={(
-            <svg viewBox="0 0 16 16" aria-hidden="true">
-              <path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
+        {onModeChange
+          ? (
+            <div className="browser-console-tabs" role="tablist" aria-label="诊断类别">
+              <ActionButton
+                variant="ghost"
+                size="xs"
+                role="tab"
+                aria-selected={!networkLog}
+                className={`browser-console-tab${!networkLog ? ' is-on' : ''}`}
+                label={errorCount > 0 ? `控制台 ${errorCount}` : '控制台'}
+                onClick={() => onModeChange(false)}
+              >
+                <span>控制台</span>
+                {errorCount > 0 && (
+                  <span className="browser-console-badge tabular-nums">{errorCount > 99 ? '99+' : errorCount}</span>
+                )}
+              </ActionButton>
+              <ActionButton
+                variant="ghost"
+                size="xs"
+                role="tab"
+                aria-selected={networkLog}
+                className={`browser-console-tab${networkLog ? ' is-on' : ''}`}
+                label={failedRequestCount > 0 ? `网络请求 ${failedRequestCount}` : '网络请求'}
+                onClick={() => onModeChange(true)}
+              >
+                <span>网络请求</span>
+                {failedRequestCount > 0 && (
+                  <span className="browser-console-badge tabular-nums">
+                    {failedRequestCount > 99 ? '99+' : failedRequestCount}
+                  </span>
+                )}
+              </ActionButton>
+            </div>
+          )
+          : <span>{networkLog ? '网络请求' : '控制台'}</span>}
+        <div className="browser-console-actions">
+          {onRefresh && (
+            <IconActionButton
+              className="browser-console-tool-btn"
+              size="xs"
+              variant="ghost"
+              label="刷新诊断记录"
+              title="刷新"
+              disabled={loading}
+              onClick={onRefresh}
+              icon={<Icon name="refresh" />}
+            />
           )}
-        />
+          {onClear && (
+            <IconActionButton
+              className="browser-console-tool-btn"
+              size="xs"
+              variant="ghost"
+              label="清空当前记录"
+              title="清空"
+              disabled={loading}
+              onClick={onClear}
+              icon={<Icon name="trash" />}
+            />
+          )}
+          <ActionButton
+            id="browser-console-send-pilot"
+            variant="secondary"
+            size="xs"
+            className="browser-console-send-btn"
+            label="发给 Pilot 排查"
+            title={canSend ? '将当前诊断信息插入对话输入框' : '暂无可发送的诊断记录'}
+            disabled={!canSend}
+            onClick={handleSendToPilot}
+          >
+            发给 Pilot 排查
+          </ActionButton>
+          <IconActionButton
+            className="icon-btn"
+            size="xs"
+            label={closeLabel}
+            title="关闭"
+            onClick={onClose}
+            icon={(
+              <svg viewBox="0 0 16 16" aria-hidden="true">
+                <path d="M4.4 4.4l7.2 7.2M11.6 4.4l-7.2 7.2" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            )}
+          />
+        </div>
       </div>
-      <pre className="browser-console-body">{text}</pre>
+      {showFilters && (
+        <div className="browser-console-filters" role="group" aria-label="诊断过滤">
+          {!networkLog && onConsoleErrorsOnlyChange && (
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              active={consoleErrorsOnly}
+              className="browser-console-filter-btn"
+              label="仅错误 (error)"
+              onClick={() => onConsoleErrorsOnlyChange(!consoleErrorsOnly)}
+            >
+              仅错误 (error)
+            </ActionButton>
+          )}
+          {networkLog && onFailedOnlyChange && (
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              active={failedOnly}
+              className="browser-console-filter-btn"
+              label="仅失败 (4xx/5xx)"
+              onClick={() => onFailedOnlyChange(!failedOnly)}
+            >
+              仅失败 (4xx/5xx)
+            </ActionButton>
+          )}
+          {networkLog && onIncludeBodyChange && (
+            <ActionButton
+              variant="ghost"
+              size="xs"
+              active={includeBody}
+              className="browser-console-filter-btn"
+              label="含响应体"
+              onClick={() => onIncludeBodyChange(!includeBody)}
+            >
+              含响应体
+            </ActionButton>
+          )}
+        </div>
+      )}
+      <pre className="browser-console-body">{loading && !text ? '正在读取诊断信息…' : text}</pre>
     </div>
   );
 }
