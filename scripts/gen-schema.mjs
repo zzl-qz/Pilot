@@ -426,6 +426,13 @@ export function mapJavaTypeToJsonSchema(javaType, enclosingDef, index) {
     return { type: 'boolean' };
   }
   const resolved = resolveJavaTypeRef(t, enclosingDef, index);
+  if (resolved === 'string') {
+    const rawCandidates = (index.bySimpleName.get(t) || []).map(k => index.allDefs.get(k)).filter(Boolean);
+    if (rawCandidates.length === 1 && rawCandidates[0].kind === 'enum' && rawCandidates[0].entries.length > 0) {
+      return { type: 'string', enum: rawCandidates[0].entries.map(e => e.wireValue) };
+    }
+    return { type: 'string' };
+  }
   if (resolved) {
     return { $ref: `#/$defs/${resolved}` };
   }
@@ -551,12 +558,21 @@ function generateEventsJsonSchema(events, manifest, index) {
     const properties = {};
     const required = [];
     const optSet = new Set(entry.optional || []);
+    const nullSet = new Set(entry.nullable || []);
     for (const field of def.fields) {
-      const fSchema = mapJavaTypeToJsonSchema(field.javaType, def, index);
+      let fSchema = mapJavaTypeToJsonSchema(field.javaType, def, index);
       if (field.meta.desc) fSchema.description = field.meta.desc;
       if (field.meta.min !== null) fSchema.minimum = field.meta.min;
       if (field.meta.max !== null) fSchema.maximum = field.meta.max;
       if (field.meta.enumValues) fSchema.enum = field.meta.enumValues;
+      const isNullable = nullSet.has(field.name) || field.meta.nullable === true;
+      if (isNullable) {
+        if (typeof fSchema.type === 'string') {
+          fSchema = { ...fSchema, type: [fSchema.type, 'null'] };
+        } else if (fSchema.$ref) {
+          fSchema = { anyOf: [fSchema, { type: 'null' }] };
+        }
+      }
       properties[field.name] = fSchema;
       if (!optSet.has(field.name) && !field.javaType.startsWith('Optional<') && field.meta.required !== false) {
         required.push(field.name);

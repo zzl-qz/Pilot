@@ -15,7 +15,7 @@ export interface ApprovalRequired {
 export interface ApprovalResolved {
   callId: string;
   decision: string;
-  reason: string;
+  reason?: string | null;
 }
 
 /** AssistantBlockKind.java / AssistantBlockKind */
@@ -952,7 +952,7 @@ export interface RunUsageUpdated {
   contextTokens: number;
   contextLimit: number;
   exact: boolean;
-  details: RequestTotalsSummary;
+  details?: RequestTotalsSummary | null;
 }
 
 /** ScheduleService.java / Create */
@@ -1500,7 +1500,7 @@ export interface ToolStarted {
   callId: string;
   name: string;
   summary: string;
-  agentId: string;
+  agentId?: string | null;
 }
 
 /** UsageService.java / DayTotal */

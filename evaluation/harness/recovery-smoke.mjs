@@ -49,7 +49,8 @@ const model = createServer(async (req, res) => {
       res.end(JSON.stringify({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] }));
       return;
     }
-    const marker = JSON.stringify(body.messages).includes('RECOVERY-B') ? 'B' : 'A';
+    const firstUser = (body.messages ?? []).find(m => m.role === 'user' && typeof m.content === 'string' && m.content.includes('RECOVERY-'))?.content ?? '';
+    const marker = firstUser.includes('RECOVERY-B：') ? 'B' : 'A';
     const toolCalls = body.messages.flatMap(message => message.tool_calls ?? []);
     const before = toolCalls.find(call => call.id === `before-${marker}`);
     const after = toolCalls.find(call => call.id === `after-${marker}`);
@@ -171,7 +172,10 @@ try {
     const session = await api('/api/sessions', { title: `RECOVERY-${marker}`, workspace });
     const id = session.sessionId ?? session.id;
     sessions.push({ marker, id });
-    await api(`/api/sessions/${id}/messages`, { content: `RECOVERY-${marker}：创建 before-${marker}.txt，再创建 after-${marker}.txt。` });
+    await api(`/api/sessions/${id}/messages`, {
+      content: `RECOVERY-${marker}：创建 before-${marker}.txt，再创建 after-${marker}.txt。`,
+      conflictPolicy: 'coordinate'
+    });
   }
   await poll(() => held.size === 2, 'two sessions waiting concurrently after their first persisted tool');
   for (const { marker } of sessions) assert.equal(await readFile(join(workspace, `before-${marker}.txt`), 'utf8'), 'before\n');

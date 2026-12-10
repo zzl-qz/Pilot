@@ -280,7 +280,10 @@
           "type": "string"
         },
         "args": {
-          "type": "object",
+          "type": [
+            "object",
+            "null"
+          ],
           "additionalProperties": true
         }
       },
@@ -298,16 +301,22 @@
           "type": "string"
         },
         "decision": {
-          "$ref": "#/$defs/string"
+          "type": "string",
+          "enum": [
+            "APPROVED",
+            "DENIED"
+          ]
         },
         "reason": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "callId",
-        "decision",
-        "reason"
+        "decision"
       ],
       "additionalProperties": true
     },
@@ -333,7 +342,14 @@
           "type": "string"
         },
         "toolCall": {
-          "$ref": "#/$defs/AssistantBlockToolCall"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssistantBlockToolCall"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "settled": {
           "type": "boolean"
@@ -342,7 +358,14 @@
           "type": "boolean"
         },
         "phase": {
-          "$ref": "#/$defs/AssistantBlockPhase"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssistantBlockPhase"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -388,13 +411,27 @@
           "type": "string"
         },
         "toolCall": {
-          "$ref": "#/$defs/AssistantBlockToolCall"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssistantBlockToolCall"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "reset": {
           "type": "boolean"
         },
         "phase": {
-          "$ref": "#/$defs/AssistantBlockPhase"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AssistantBlockPhase"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -427,7 +464,10 @@
           "type": "string"
         },
         "agentId": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
@@ -830,7 +870,21 @@
       "type": "object",
       "properties": {
         "outcome": {
-          "$ref": "#/$defs/string"
+          "type": "string",
+          "enum": [
+            "COMPLETED",
+            "PARTIAL",
+            "BLOCKED",
+            "NEED_INPUT",
+            "WAITING",
+            "PAUSED",
+            "CANCELLED",
+            "BUDGET_LIMITED",
+            "NO_PROGRESS",
+            "REVIEW_UNAVAILABLE",
+            "VERIFICATION_FAILED",
+            "FAILED"
+          ]
         },
         "code": {
           "type": "string"
@@ -1022,7 +1076,14 @@
           "type": "boolean"
         },
         "details": {
-          "$ref": "#/$defs/RequestTotalsSummary"
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RequestTotalsSummary"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1032,8 +1093,7 @@
         "cachedInputTokens",
         "contextTokens",
         "contextLimit",
-        "exact",
-        "details"
+        "exact"
       ],
       "additionalProperties": true
     },
@@ -1210,14 +1270,16 @@
           "type": "string"
         },
         "agentId": {
-          "type": "string"
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
       "required": [
         "callId",
         "name",
-        "summary",
-        "agentId"
+        "summary"
       ],
       "additionalProperties": true
     }

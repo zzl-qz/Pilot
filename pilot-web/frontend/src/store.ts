@@ -1,7 +1,7 @@
 import { createRunStateActions } from './store/run-state.js';
 import { createRunControlActions } from './store/run-controls.js';
 import { createSessionStreams } from './store/streams.js';
-import { unrefTimer } from './store/context.js';
+import { createStoreRuntime } from './store/runtime.js';
 import { createSessionActions, emptyMirror, resetFilePreview } from './store/sessions.js';
 import { createHistoryController } from './store/history.js';
 import { createModelSettingsActions } from './store/model-settings.js';
@@ -24,7 +24,7 @@ import { initialThread } from './thread-reducer.js';
 import { classifyApprovalRisk, faviconHref, isWindowBackgrounded, tabTitleWithCount } from './lib/attention.js';
 import { readPetEnabled, writePetEnabled } from './lib/pet-companion.js';
 import { readAlertPreferences, writeAlertPreferences } from './lib/sound.js';
-import { buildApprovalFloatingAlert, buildQuestionFloatingAlert, buildRunFloatingAlert, dispatchAttentionAlert, resetAlertDedup } from './lib/alert-dispatcher.js';
+import { buildApprovalFloatingAlert, buildQuestionFloatingAlert, buildRunFloatingAlert, dispatchAttentionAlert } from './lib/alert-dispatcher.js';
 import { parseAsk } from './lib/tool-meta.js';
 import { mergeCommands, toSkillCommands } from './lib/skills.js';
 import { QUICK_COMMANDS } from './lib/commands.js';
@@ -42,14 +42,8 @@ const sessionStore = safeSessionStorage();
  * 会话、历史、事件流等各自拥有异步请求和清理逻辑，这里负责组合。
  */
 
-let stopStreams: () => void = () => {};
-let streamCircuitOpen: () => boolean = () => false;
-let resetStreamCircuit: () => void = () => {};
-let noticeTimer: ReturnType<typeof setTimeout> | undefined;
-let noticeCallback: (() => unknown) | null = null;
-const loadSequences: Record<string, number> = {};
-let interactionsInitialized = false;
-let cachedUrgentCount = 0;
+/** 集中管理非状态运行时句柄（SSE、提示定时器、请求序号、待处理提醒初始化态），支持一次性复位。 */
+const storeRuntime = createStoreRuntime();
 /** 桌面通知开关（与旧版同名键）。 */
 const NOTIFY_KEY = 'pilot.notify';
 
@@ -109,14 +103,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     (kind, title, applied, beforeQuestions) => applyAttention(kind, title, applied, beforeQuestions),
     (payload) => handleRunAttention(payload)
   );
-  streamCircuitOpen = streams.isCircuitOpen;
-  resetStreamCircuit = streams.resetCircuit;
-  stopStreams = () => {
-    interactionsInitialized = false;
-    cachedUrgentCount = 0;
-    resetAlertDedup();
-    streams.closeAll();
-  };
+  storeRuntime.bindStreams(streams);
   async function runBrowserAction<T extends { ok: boolean; error?: string }>(
     request: (sessionId: string) => Promise<T | null>,
     fallbackError: string,
@@ -150,13 +137,21 @@ export const useStore = create<StoreState>()(immer((set, get) => {
 
   function beginSessionLoad(key: string) {
     const { sessionId, sessionEpoch } = get();
-    const seq = (loadSequences[key] = (loadSequences[key] || 0) + 1);
+    const seq = storeRuntime.nextLoadSequence(key);
     return {
       sessionId,
       sessionEpoch,
-      isCurrent: () => seq === loadSequences[key] && get().sessionId === sessionId && get().sessionEpoch === sessionEpoch
+      isCurrent: () => storeRuntime.isLoadSequenceCurrent(key, seq) && get().sessionId === sessionId && get().sessionEpoch === sessionEpoch
     };
   }
+
+  const refreshWorkbench = createWorkbenchRefresher({
+    get,
+    set,
+    api,
+    isCircuitOpen: () => storeRuntime.isStreamCircuitOpen(),
+    resetCircuit: () => storeRuntime.resetStreamCircuit()
+  });
 
   return {
   /* ---------- 会话 / 项目 ---------- */
@@ -165,7 +160,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   historyRevision: null,
   ready: false,
   sessionLoading: false,
-  refreshWorkbench: createWorkbenchRefresher({ get, set, api, isCircuitOpen: () => streamCircuitOpen(), resetCircuit: () => resetStreamCircuit() }),
+  refreshWorkbench,
   async reloadWorkbench() {
     const state = get();
     const prepared = state.composerApi?.prepareReload?.() || { ok: true };
@@ -288,7 +283,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
 
   /* ---------- 通用 UI ---------- */
   showNotice(text, action) {
-    noticeCallback = typeof action?.onAction === 'function' ? action.onAction : null;
+    const cb = typeof action?.onAction === 'function' ? action.onAction : null;
     set((draft) => {
       draft.ui.notice = {
         text,
@@ -296,20 +291,16 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         ...(action?.label ? { actionLabel: action.label } : {})
       };
     });
-    clearTimeout(noticeTimer);
     const duration = action?.durationMs ?? (action?.label ? 8000 : 3200);
-    noticeTimer = setTimeout(() => get().hideNotice(), duration);
-    unrefTimer(noticeTimer);
+    storeRuntime.scheduleNotice(cb, duration, () => get().hideNotice());
   },
   hideNotice() {
-    noticeCallback = null;
-    clearTimeout(noticeTimer);
-    noticeTimer = undefined;
+    storeRuntime.clearNotice();
     set((draft) => { draft.ui.notice = null; });
   },
   runNoticeAction() {
-    const cb = noticeCallback;
-    get().hideNotice();
+    const cb = storeRuntime.takeNoticeCallback();
+    set((draft) => { draft.ui.notice = null; });
     if (cb) {
       try { void cb(); } catch { /* 回调异常不阻塞界面 */ }
     }
@@ -409,11 +400,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
 
     const after = get();
     const urgentCount = syncTabSignal(after, after.ui.attentionKind, after.sessionTitle);
-    const prevCount = cachedUrgentCount;
-    cachedUrgentCount = urgentCount;
-
-    const wasInitialized = interactionsInitialized;
-    interactionsInitialized = true;
+    const { prevCount, wasInitialized } = storeRuntime.updateInteractionTracking(urgentCount);
 
     if (wasInitialized) {
       const { theme, dispatchAlert } = createAlertSender(after, urgentCount);
@@ -886,9 +873,9 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   async refreshMemoryDraftCount(targetWorkspace) {
     const workspace = (targetWorkspace ?? get().workspace ?? '').trim();
     const { sessionId, sessionEpoch } = get();
-    const sequence = (loadSequences.memoryDraftCount = (loadSequences.memoryDraftCount || 0) + 1);
+    const sequence = storeRuntime.nextLoadSequence('memoryDraftCount');
     const current = () =>
-      sequence === loadSequences.memoryDraftCount
+      storeRuntime.isLoadSequenceCurrent('memoryDraftCount', sequence)
       && (targetWorkspace !== undefined || (get().sessionId === sessionId && get().sessionEpoch === sessionEpoch))
       && ((get().workspace || '').trim() === workspace);
     try {
@@ -1248,4 +1235,5 @@ function applyAttention(
 }
 
 /** 供页面卸载和隔离测试主动关闭当前 store 的连接。 */
-export function closeStreams() { stopStreams(); }
+export function closeStreams() { storeRuntime.reset(); }
+export function resetStoreRuntime() { storeRuntime.reset(); }
