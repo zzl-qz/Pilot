@@ -778,20 +778,21 @@ class WebToolsTest {
         PublicHttpUrls.validateResolvedAddress(InetAddress.getByName("198.19.255.254"));
         // 但 URL 里直接写这段字面量 IP 仍然拒绝：正常站点不会部署在不可路由的保留网段上。
         for (String literal : List.of("198.18.0.131", "198.19.255.254")) {
-            assertThrows(IOException.class, () -> PublicHttpUrls.validateStatic(URI.create("http://" + literal + "/repo")),
+            assertThrows(IOException.class,
+                () -> PublicHttpUrls.validateStatic(URI.create("http://" + literal + "/repo")),
                 "字面量 IP 写成 fake-ip 网段必须拒绝: " + literal);
         }
         for (String internal : List.of("127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.169.254",
             "100.64.0.1", "::1", "fc00::1", "fe80::1")) {
-            assertThrows(IOException.class, () -> PublicHttpUrls.validateResolvedAddress(InetAddress.getByName(internal)),
+            assertThrows(IOException.class,
+                () -> PublicHttpUrls.validateResolvedAddress(InetAddress.getByName(internal)),
                 "内网地址必须继续拒绝: " + internal);
         }
     }
 
     @Test
     void fetchFailureKeepsMessageAndCause() {
-        String described = WebFetchTool
-            .describeFailure(new IOException("连接被拒绝", new IllegalStateException("DNS 无响应")));
+        String described = WebFetchTool.describeFailure(new IOException("连接被拒绝", new IllegalStateException("DNS 无响应")));
         assertTrue(described.contains("IOException"), described);
         assertTrue(described.contains("连接被拒绝"), described);
         assertTrue(described.contains("DNS 无响应"), described);

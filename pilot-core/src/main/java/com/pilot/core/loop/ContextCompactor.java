@@ -544,8 +544,7 @@ public final class ContextCompactor {
         // 这样 DeepSeek 一类的前缀缓存还能命中。本地或未开 prefix 的端点仍走短摘录，
         // 避免把整段历史再送一遍。容量分别按 token 预算与字符上限判定：英文长对话常常
         // 字符数远超 token 数，拿字符总数去比 token 预算会把它误判成「放不下」。
-        PrefixDecision decision =
-            prefixDecision(profile, history, instruction, input, tokenBudget, charBudget);
+        PrefixDecision decision = prefixDecision(profile, history, instruction, input, tokenBudget, charBudget);
         boolean prefix = decision.eligible();
         if (prefix) {
             List<Message> request = new ArrayList<>(history);
@@ -568,14 +567,12 @@ public final class ContextCompactor {
                     throw failure;
                 }
                 LOG.log(System.Logger.Level.WARNING,
-                    "前缀复用压缩请求失败，回落到短摘录（历史 " + history.size() + " 条 / 输入约 " + input + " token）",
-                    failure);
+                    "前缀复用压缩请求失败，回落到短摘录（历史 " + history.size() + " 条 / 输入约 " + input + " token）", failure);
             }
         } else {
             LOG.log(System.Logger.Level.DEBUG,
-                "压缩未复用会话前缀：" + decision.reason() + "（历史 " + history.size() + " 条 / 约 " + input
-                    + " token，token 预算 " + tokenBudget + "，字符上限 " + charBudget + "，实际 "
-                    + totalChars(history) + " 字符）");
+                "压缩未复用会话前缀：" + decision.reason() + "（历史 " + history.size() + " 条 / 约 " + input + " token，token 预算 "
+                    + tokenBudget + "，字符上限 " + charBudget + "，实际 " + totalChars(history) + " 字符）");
         }
         List<Message> request = List.of(Message.system(SUMMARY_PROMPT + focus), Message.user(transcript));
         if (!RequestBudget.assessRequest(request, List.of(), tokenBudget, client.capacity()).fits()) {
@@ -594,12 +591,8 @@ public final class ContextCompactor {
      * 所以每条否决理由都要能说出名字，不能只回一个 false。
      */
     enum PrefixDecision {
-        ELIGIBLE("可以复用", true),
-        MODE_SHORT("端点未开前缀缓存", false),
-        EMPTY_HISTORY("没有历史可复用", false),
-        NO_BUDGET("拿不到预算", false),
-        OVER_TOKEN_BUDGET("超过 token 预算", false),
-        OVER_CHAR_BUDGET("超过字符上限", false);
+        ELIGIBLE("可以复用", true), MODE_SHORT("端点未开前缀缓存", false), EMPTY_HISTORY("没有历史可复用", false),
+        NO_BUDGET("拿不到预算", false), OVER_TOKEN_BUDGET("超过 token 预算", false), OVER_CHAR_BUDGET("超过字符上限", false);
 
         private final String reason;
         private final boolean eligible;
@@ -620,9 +613,15 @@ public final class ContextCompactor {
 
     PrefixDecision prefixDecision(ModelProfile profile, List<Message> history, String instruction, int input,
         int tokenBudget, int charBudget) {
-        if (!prefixEligible(profile)) return PrefixDecision.MODE_SHORT;
-        if (history == null || history.isEmpty()) return PrefixDecision.EMPTY_HISTORY;
-        if (tokenBudget <= 0 || charBudget <= 0) return PrefixDecision.NO_BUDGET;
+        if (!prefixEligible(profile)) {
+            return PrefixDecision.MODE_SHORT;
+        }
+        if (history == null || history.isEmpty()) {
+            return PrefixDecision.EMPTY_HISTORY;
+        }
+        if (tokenBudget <= 0 || charBudget <= 0) {
+            return PrefixDecision.NO_BUDGET;
+        }
         if (input + estimateTokens(instruction) + PREFIX_TOKEN_SAFETY >= tokenBudget) {
             return PrefixDecision.OVER_TOKEN_BUDGET;
         }
@@ -648,9 +647,8 @@ public final class ContextCompactor {
         if (cached * 2 >= usage.inputTokens()) {
             return;
         }
-        LOG.log(System.Logger.Level.WARNING,
-            "压缩复用了会话前缀但缓存基本没命中：输入 " + usage.inputTokens() + " token，命中 " + cached
-                + " token，消息 " + request.size() + " 条；历史与上一轮主请求应当逐字节一致");
+        LOG.log(System.Logger.Level.WARNING, "压缩复用了会话前缀但缓存基本没命中：输入 " + usage.inputTokens() + " token，命中 " + cached
+            + " token，消息 " + request.size() + " 条；历史与上一轮主请求应当逐字节一致");
     }
 
     /** 剥离双阶段压缩中的 &lt;analysis&gt; 思维草稿，只保留 &lt;summary&gt; 正文；无标签模型原样放行。 */

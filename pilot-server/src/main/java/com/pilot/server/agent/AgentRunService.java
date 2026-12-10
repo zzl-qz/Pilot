@@ -66,7 +66,6 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.agent.AskUserTool;
 import com.pilot.core.tool.command.CommandTaskManager;
-import com.pilot.core.tool.runtime.QuestionBroker;
 import com.pilot.core.trace.JsonlTraceRecorder;
 import com.pilot.core.util.WireEnum;
 import com.pilot.core.workspace.PathValidator;
@@ -87,7 +86,6 @@ import com.pilot.server.run.TaskControlService;
 import com.pilot.server.run.TaskControlStatus;
 import com.pilot.server.store.PilotDataDir;
 import com.pilot.server.tool.WorkspaceToolFactory;
-import com.pilot.server.validation.ValidationEvidence;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
@@ -144,87 +142,30 @@ public class AgentRunService implements RunStarter {
     private final ObjectMapper objectMapper;
     private final PilotDataDir dataDir;
     private final com.pilot.server.observability.RunMetrics metrics;
-    private com.pilot.server.git.GitWorktrees worktrees;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setWorktrees(com.pilot.server.git.GitWorktrees worktrees) {
-        this.worktrees = worktrees;
-    }
-
-    /** 工作区协调事件投影；轻量装配（测试）不注入时不发布，也不影响运行。 */
-    private volatile com.pilot.server.coordination.CoordinationEventRelay coordinationEvents;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setCoordinationEvents(com.pilot.server.coordination.CoordinationEventRelay coordinationEvents) {
-        this.coordinationEvents = coordinationEvents;
-    }
-
-    private volatile QuestionBroker questions;
-    private volatile com.pilot.server.interaction.InteractionHub interactionHub;
-    private volatile com.pilot.core.browser.BrowserHandoffBroker browserHandoffs;
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setQuestions(QuestionBroker questions) {
-        this.questions = questions;
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setInteractionHub(com.pilot.server.interaction.InteractionHub interactionHub) {
-        this.interactionHub = interactionHub;
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setBrowserHandoffs(com.pilot.core.browser.BrowserHandoffBroker browserHandoffs) {
-        this.browserHandoffs = browserHandoffs;
-    }
-
+    /** 聚合全部可选外围扩展协作者；轻量单元测试默认使用空实现，Spring 环境通过 {@link #setExtensions} 注入。 */
+    private volatile RunExtensions extensions = RunExtensions.empty();
     /** 可恢复调度状态；为空时（测试构造）不做检查点，也不影响执行。 */
     private final RunStateTracker runStates;
     private final com.pilot.server.store.ToolCallJournalFactory journals;
     private final com.pilot.server.validation.ValidationLedger validations;
-    /** 证据过期判断：运行结束时用它决定要不要撤销人工验收勾选。 */
-    private final com.pilot.server.validation.ValidationStatusService validationStatus;
-    /** 验证策略门禁；测试轻量装配不注入时，保持现有行为。 */
-    private volatile com.pilot.server.validation.VerificationPolicyService verificationPolicies;
-    private volatile CompletionGateSettings completionGateSettings;
-    @org.springframework.beans.factory.annotation.Autowired
-    private org.springframework.beans.factory.ObjectProvider<com.pilot.server.schedule.ScheduleService> scheduleService;
-    private volatile com.pilot.server.desktop.DesktopViewportReset viewportReset;
-    private volatile com.pilot.server.multi.SubagentService subagents;
-    private volatile com.pilot.core.coordination.SessionCoordinationService coordination;
+    private final RunValidationRecorder validationRecorder;
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setViewportReset(com.pilot.server.desktop.DesktopViewportReset viewportReset) {
-        this.viewportReset = viewportReset;
+    public void setExtensions(RunExtensions extensions) {
+        this.extensions = extensions == null ? RunExtensions.empty() : extensions;
     }
 
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setSubagents(com.pilot.server.multi.SubagentService subagents) {
-        this.subagents = subagents;
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setCoordination(com.pilot.core.coordination.SessionCoordinationService coordination) {
-        this.coordination = coordination;
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
-    public void setVerificationPolicies(com.pilot.server.validation.VerificationPolicyService verificationPolicies) {
-        this.verificationPolicies = verificationPolicies;
-    }
-
-    @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setCompletionGateSettings(CompletionGateSettings completionGateSettings) {
-        this.completionGateSettings = completionGateSettings;
+        this.extensions.setCompletionGateSettings(completionGateSettings);
     }
 
     private boolean effectiveLintGateEnabled() {
-        CompletionGateSettings gateSettings = this.completionGateSettings;
+        CompletionGateSettings gateSettings = this.extensions.completionGateSettings();
         return gateSettings == null ? properties.lintGateEnabledValue() : gateSettings.lintGateEnabled();
     }
 
     private com.pilot.core.lint.LintGate effectiveLintGate() {
-        CompletionGateSettings gateSettings = this.completionGateSettings;
+        CompletionGateSettings gateSettings = this.extensions.completionGateSettings();
         return gateSettings == null ? properties.lintGate() : gateSettings.effectiveLintGate();
     }
 
@@ -243,9 +184,8 @@ public class AgentRunService implements RunStarter {
         this.runStates = runStates;
         this.journals = journals;
         this.validations = validations;
-        // 结论计算本身无状态，只是账本的一层判断，不必再进构造器参数表。
-        this.validationStatus =
-            validations == null ? null : new com.pilot.server.validation.ValidationStatusService(validations);
+        this.validationRecorder = new RunValidationRecorder(validations, snapshots, toolFactory, taskControls,
+            () -> this.extensions.verificationPolicies());
         this.taskControls = taskControls;
         this.commandTasks = commandTasks;
         this.conversations = conversations;
@@ -334,35 +274,31 @@ public class AgentRunService implements RunStarter {
         if (text == null || text.isBlank()) {
             return false;
         }
-        synchronized (sessionQueue.inbox(sessionId)) {
+        return sessionQueue.withLock(sessionId, () -> {
             String runId = registry.activeRun(sessionId).orElse(null);
             if (runId == null || !runId.equals(expectedRunId)) {
                 return false;
             }
-            RunHandle handle = runId == null ? null : runs.get(runId);
+            RunHandle handle = runs.get(runId);
             if (handle == null || !handle.accepting || handle.cancelled.get()) {
                 return false;
             }
             taskControls.correct(sessionId, text.strip());
-            ArrayList<String> pending = new ArrayList<>(sessionQueue.steering(sessionId));
-            pending.add(QueuedMessageCodec.encode(new QueuedMessage(text.strip(), List.of(), List.of())));
-            sessionQueue.saveSteering(sessionId, pending);
+            sessionQueue.appendSteering(sessionId,
+                QueuedMessageCodec.encode(new QueuedMessage(text.strip(), List.of(), List.of())));
             releaseWaiters(handle, null);
             return true;
-        }
+        });
     }
 
     @Override
     public void discardSteering(String sessionId) {
-        synchronized (sessionQueue.inbox(sessionId)) {
-            sessionQueue.saveSteering(sessionId, List.of());
-        }
+        sessionQueue.clearSteering(sessionId);
     }
 
     @Override
     public boolean steerQueued(String sessionId, String expectedRunId, int index, String revision) {
-        Deque<String> queue = sessionQueue.inbox(sessionId);
-        synchronized (queue) {
+        return sessionQueue.withQueue(sessionId, queue -> {
             String runId = registry.activeRun(sessionId).orElse(null);
             RunHandle handle = runId == null ? null : runs.get(runId);
             if (runId == null || !runId.equals(expectedRunId) || handle == null || !handle.accepting
@@ -375,35 +311,32 @@ public class AgentRunService implements RunStarter {
             var item = QueuedMessageCodec.decode(raw);
             ArrayList<String> pending = new ArrayList<>(sessionQueue.steering(sessionId));
             pending.add(raw);
-            sessionQueue.saveAll(Map.of(sessionId, remaining, "steer:" + sessionId, pending));
+            sessionQueue.saveAll(sessionId, remaining, pending);
             queue.clear();
             queue.addAll(remaining);
             taskControls.correct(sessionId, item.content().isBlank() ? "请参考补充的图片" : item.content());
             releaseWaiters(handle, null);
             return true;
-        }
+        });
     }
 
     private Message pollSteering(String sessionId) {
-        synchronized (sessionQueue.inbox(sessionId)) {
-            List<String> pending = sessionQueue.steering(sessionId);
-            if (pending.isEmpty()) {
-                return null;
-            }
-            var item = QueuedMessageCodec.decode(pending.getFirst());
-            sessionQueue.saveSteering(sessionId, pending.subList(1, pending.size()));
-            return Message.user(item.content(), item.attachments(), item.imagePositions());
+        String raw = sessionQueue.pollSteeringRaw(sessionId);
+        if (raw == null) {
+            return null;
         }
+        var item = QueuedMessageCodec.decode(raw);
+        return Message.user(item.content(), item.attachments(), item.imagePositions());
     }
 
     private boolean claimCompletion(String sessionId, RunHandle handle) {
-        synchronized (sessionQueue.inbox(sessionId)) {
-            if (handle.cancelled.get() || !sessionQueue.steering(sessionId).isEmpty()) {
+        return sessionQueue.withLock(sessionId, () -> {
+            if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) {
                 return false;
             }
             handle.accepting = false;
             return true;
-        }
+        });
     }
 
     @Override
@@ -412,7 +345,7 @@ public class AgentRunService implements RunStarter {
         if (handle == null) {
             return false;
         }
-        synchronized (sessionQueue.inbox(handle.sessionId)) {
+        return sessionQueue.withLock(handle.sessionId, () -> {
             if (!handle.accepting) {
                 return false;
             }
@@ -423,7 +356,7 @@ public class AgentRunService implements RunStarter {
             // 但立即解除阻塞在审批、提问和浏览器人工接管上的等待。
             releaseWaiters(handle, "运行已暂停");
             return true;
-        }
+        });
     }
 
     /** 续跑：不追加用户消息，用落盘的记忆与上次检查点的模式/技能/账本组/延迟工具接着跑。 */
@@ -516,7 +449,7 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public CompactionResult compactContext(String sessionId, String focus) {
-        synchronized (sessionQueue.inbox(sessionId)) {
+        return sessionQueue.withLock(sessionId, () -> {
             Checks.isTrue(!registry.activeRun(sessionId).isPresent(),
                 () -> new IllegalStateException("任务运行中不能压缩，请先暂停或等待本轮结束"));
             List<Message> history = conversations.load(sessionId);
@@ -557,7 +490,7 @@ public class AgentRunService implements RunStarter {
                 outcome.charactersAfter(), outcome.summary()));
             return new CompactionResult(true, outcome.coveredMessages(), tokensBefore, tokensAfter,
                 "已压缩 " + outcome.coveredMessages() + " 条较早消息");
-        }
+        });
     }
 
     @Override
@@ -731,7 +664,7 @@ public class AgentRunService implements RunStarter {
             || (!continuation && PlanSlashMode.parse(input).active() && !ReviewMode.parse(input).active());
         boolean collaborative = options.collaborative();
         String journalGroupId = options.journalGroupId();
-        synchronized (sessionQueue.inbox(sessionId)) {
+        sessionQueue.withLock(sessionId, () -> {
             String effectiveJournalGroup =
                 journalGroupId == null || journalGroupId.isBlank() ? runId : journalGroupId.strip();
             RunHandle handle = new RunHandle(sessionId, skill, planMode, collaborative, effectiveJournalGroup,
@@ -766,7 +699,7 @@ public class AgentRunService implements RunStarter {
                     if (requirements != null && requirements.automation() != null) {
                         taskControls.configureAutomation(sessionId, requirements.automation());
                     }
-                    sessionQueue.saveSteering(sessionId, List.of());
+                    sessionQueue.clearSteering(sessionId);
                 } else if (previous != null) {
                     if (continuation && TaskControlStatus.BUDGET_LIMITED.is(previous.status())) {
                         taskControls.extendBudget(sessionId);
@@ -778,7 +711,7 @@ public class AgentRunService implements RunStarter {
                             previous.acceptance().stream()
                                 .map(item -> new TaskControlService.Acceptance(item.text(), false, item.evidence()))
                                 .toList());
-                        sessionQueue.saveSteering(sessionId, List.of());
+                        sessionQueue.clearSteering(sessionId);
                     }
                     taskControls.status(sessionId, TaskControlStatus.ACTIVE);
                 } else {
@@ -804,7 +737,7 @@ public class AgentRunService implements RunStarter {
                 }
                 throw e;
             }
-        }
+        });
     }
 
     /** 工作线程主体：无论怎么结束都要注销槽位，否则 /continue 会永久 409。 */
@@ -863,21 +796,20 @@ public class AgentRunService implements RunStarter {
             if (!resultCaptured) {
                 captureResult(sessionId, runId);
             }
-            if (subagents != null) {
-                subagents.cancelRunAgents(runId);
-            }
-            Deque<String> queue = sessionQueue.inbox(sessionId);
-            List<Path> releasedWorkspaces = List.of();
+            extensions.cancelSubagents(runId);
+            boolean finalContinued = continued;
+            String finalStatus = status;
             try {
-                synchronized (queue) {
-                    releasedWorkspaces = registry.lockOfSession(sessionId)
+                List<Path> releasedWorkspaces = sessionQueue.withQueue(sessionId, queue -> {
+                    List<Path> released = registry.lockOfSession(sessionId)
                         .map(lock -> lock.workspaces().stream().map(Path::of).toList()).orElse(List.of());
                     // 释放槽位和启动排队消息必须连在一起，HTTP 新请求不能抢进交接窗口。
                     registry.unregister(runId);
-                    if (!continued && TaskControlStatus.COMPLETED.is(status) && !handle.cancelled.get()) {
+                    if (!finalContinued && TaskControlStatus.COMPLETED.is(finalStatus) && !handle.cancelled.get()) {
                         drainQueue(sessionId, queue);
                     }
-                }
+                    return released;
+                });
                 if (!continued) {
                     releaseSessionClaimsAndNotifyPeers(sessionId);
                     wakeWaitingWorkspaceSessions(sessionId, releasedWorkspaces);
@@ -892,25 +824,9 @@ public class AgentRunService implements RunStarter {
 
     /** 运行结束时自动释放本会话持有的路径占用，并向等待的并发会话发送非阻塞提醒（绝不在锁内调用 steer）。 */
     private void releaseSessionClaimsAndNotifyPeers(String sessionId) {
-        var coord = coordination;
-        if (coord == null || sessionId == null || sessionId.isBlank()) {
-            return;
-        }
-        try {
-            List<String> released = coord.releaseBySession(sessionId);
-            if (released.isEmpty()) {
-                return;
-            }
-            var snap = coord.snapshot(sessionId);
-            String title = sessions.find(sessionId).map(Session::title).filter(t -> !t.isBlank()).orElse(sessionId);
-            String notice = "[跨会话协作通知] 并发会话「" + title + "」(" + sessionId + ") 已结束本轮并释放了 " + released.size()
-                + " 处路径占用；若你的任务与其存在联动，请在收尾前运行完整联调测试验证。";
-            snap.requests().stream().filter(req -> req.status().open() && sessionId.equals(req.toSessionId()))
-                .map(com.pilot.core.coordination.CoordinationRequest::fromSessionId).distinct()
-                .forEach(peerId -> steer(peerId, notice));
-        } catch (RuntimeException e) {
-            log.debug("释放会话 {} 协作路径占用失败：{}", sessionId, e.getMessage());
-        }
+        Optional<String> title = sessions.find(sessionId).map(Session::title);
+        extensions.releaseClaimsAndNotifyPeers(sessionId, title,
+            notice -> steer(notice.peerSessionId(), notice.message()));
     }
 
     private void captureResult(String sessionId, String runId) {
@@ -934,11 +850,11 @@ public class AgentRunService implements RunStarter {
     @Override
     public java.util.Optional<String> claimRun(String sessionId, String mode, boolean collaborative) {
         boolean readOnly = "plan".equalsIgnoreCase(mode);
-        synchronized (sessionQueue.inbox(sessionId)) {
+        return sessionQueue.withLock(sessionId, () -> {
             String runId = "run_" + java.util.UUID.randomUUID();
             return registry.claim(runId, sessionId, sessionWorkspaces(sessionId), readOnly, collaborative)
                 ? java.util.Optional.of(runId) : java.util.Optional.empty();
-        }
+        });
     }
 
     @Override
@@ -975,8 +891,7 @@ public class AgentRunService implements RunStarter {
         String content = text == null ? "" : text.strip();
         String normalizedMode = "plan".equalsIgnoreCase(mode) ? "plan" : null;
         String normalizedSkill = skill == null || skill.isBlank() ? null : skill.strip();
-        Deque<String> queue = sessionQueue.inbox(sessionId);
-        synchronized (queue) {
+        return sessionQueue.withQueue(sessionId, queue -> {
             if (registry.activeRun(sessionId).isPresent()) {
                 return false;
             }
@@ -994,8 +909,8 @@ public class AgentRunService implements RunStarter {
                     workspaceWaiters.remove(sessionId);
                 }
             }
-        }
-        return true;
+            return true;
+        });
     }
 
     private Path sessionWorkspace(String sessionId) {
@@ -1004,7 +919,7 @@ public class AgentRunService implements RunStarter {
 
     private List<Path> sessionWorkspaces(String sessionId) {
         if (preparation != null) {
-            return preparation.sessionWorkspaces(sessionId, worktrees);
+            return preparation.sessionWorkspaces(sessionId, extensions.worktrees());
         }
         return List.of(sessionWorkspace(sessionId));
     }
@@ -1036,14 +951,13 @@ public class AgentRunService implements RunStarter {
                 && !RunRegistry.pathsOverlap(releasedWorkspaces, waiterWorkspaces)) {
                 continue;
             }
-            Deque<String> waiterQueue = sessionQueue.inbox(waiterId);
-            synchronized (waiterQueue) {
+            sessionQueue.runWithQueue(waiterId, waiterQueue -> {
                 if (waiterQueue.isEmpty()) {
                     workspaceWaiters.remove(waiterId);
-                    continue;
+                    return;
                 }
                 if (registry.activeRun(waiterId).isPresent() || sessionQueue.held(waiterId)) {
-                    continue;
+                    return;
                 }
                 try {
                     drainQueue(waiterId, waiterQueue);
@@ -1053,7 +967,7 @@ public class AgentRunService implements RunStarter {
                 } catch (RuntimeException e) {
                     log.error("唤醒等待工作区的会话 {} 失败，队列已保留", waiterId, e);
                 }
-            }
+            });
         }
     }
 
@@ -1093,8 +1007,7 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public boolean setQueueHeld(String sessionId, boolean held) {
-        Deque<String> queue = sessionQueue.inbox(sessionId);
-        synchronized (queue) {
+        return sessionQueue.withQueue(sessionId, queue -> {
             boolean current = sessionQueue.held(sessionId);
             if (current == held) {
                 return true;
@@ -1105,7 +1018,7 @@ public class AgentRunService implements RunStarter {
                 drainQueueIfIdle(sessionId, queue, "恢复队列后启动队首失败，队列已保留：{}");
             }
             return true;
-        }
+        });
     }
 
     /** 条件满足时在队列锁内尝试启动队首一次；不满足则静默等待常规交接。 */
@@ -1147,30 +1060,27 @@ public class AgentRunService implements RunStarter {
     @Override
     public void forget(String sessionId) {
         registry.forget(sessionId);
-        sessionQueue.forget(sessionId);
-        workspaceWaiters.remove(sessionId);
+        sessionQueue.withLock(sessionId, () -> {
+            sessionQueue.forget(sessionId);
+            workspaceWaiters.remove(sessionId);
+            try {
+                sessionQueue.clearHold(sessionId);
+            } catch (RuntimeException e) {
+                log.warn("清理会话 {} 的队列暂停状态失败", sessionId, e);
+            }
+            try {
+                sessionQueue.clear(sessionId);
+                sessionQueue.clearSteering(sessionId);
+            } catch (RuntimeException e) {
+                log.warn("清理会话 {} 的排队消息失败（会话可能已被删除）", sessionId, e);
+            }
+        });
         autoContinuePolicy.forget(sessionId);
         deferredTools.forget(sessionId);
         preparation.resetNegotiationForSession(sessionId);
-        if (coordination != null) {
-            try {
-                coordination.releaseBySession(sessionId);
-            } catch (RuntimeException ignored) {
-            }
-        }
+        extensions.releaseCoordinationQuietly(sessionId);
         snapshots.clearUndoPoint(sessionId);
         sessionPrefixes.remove(sessionId);
-        try {
-            sessionQueue.clearHold(sessionId);
-        } catch (RuntimeException e) {
-            log.warn("清理会话 {} 的队列暂停状态失败", sessionId, e);
-        }
-        try {
-            sessionQueue.clear(sessionId);
-            sessionQueue.saveSteering(sessionId, List.of());
-        } catch (RuntimeException e) {
-            log.warn("清理会话 {} 的排队消息失败（会话可能已被删除）", sessionId, e);
-        }
         if (runStates != null) {
             try {
                 runStates.forget(sessionId);
@@ -1223,10 +1133,7 @@ public class AgentRunService implements RunStarter {
 
     @Override
     public void requirementsUpdated(String sessionId) {
-        Deque<String> queue = sessionQueue.inbox(sessionId);
-        synchronized (queue) {
-            drainQueueIfIdle(sessionId, queue, "验收后的排队消息启动失败，队列已保留：{}");
-        }
+        sessionQueue.runWithQueue(sessionId, queue -> drainQueueIfIdle(sessionId, queue, "验收后的排队消息启动失败，队列已保留：{}"));
     }
 
     /** 执行自动续跑决策：普通续跑直接启动；网络重连先做有界冷却。 */
@@ -1385,8 +1292,8 @@ public class AgentRunService implements RunStarter {
                 nativeCapabilities, deferredTools.snapshot(sessionId), hasCurrentAttachments);
         boolean effectivePlanMode = handle.planMode || PlanSlashMode.parse(input).active();
         AgentRunPreparation.PreparedRun prepared = preparation.prepare(preparationInput, planSink, tools -> {
-            if (unattended && scheduleService != null && !effectivePlanMode) {
-                tools.register(scheduleService.getObject().wakeTool(sessionId));
+            if (unattended && !effectivePlanMode) {
+                extensions.registerWakeTool(sessionId, tools);
             }
         }, handle.planMode);
         resolvedWorkspaceRef.set(prepared.resolvedWorkspace());
@@ -1458,7 +1365,7 @@ public class AgentRunService implements RunStarter {
         preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy,
             sessionId, runId, workspace, unattended, executionTask, measuredChild, routedChild,
             runContext.sessionGate(), config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations,
-            modelSettings, worktrees, (targetId, notice) -> steer(targetId, notice)));
+            modelSettings, extensions.worktrees(), (targetId, notice) -> steer(targetId, notice)));
         if (!reviewActive) {
             recordPrefixSnapshot(sessionId, prepared);
         }
@@ -1559,7 +1466,8 @@ public class AgentRunService implements RunStarter {
             if (!WireEnum.in(result.failureCode(), RunFailureCode.CANCELLED, RunFailureCode.START_FAILED)) {
                 RunCompleted completed = lastCompleted.get();
                 List<String> checks = completed == null ? result.checks() : completed.checks();
-                recordValidation(sessionId, runId, workspace, checks, result.failureCode() == null, artifactTracker);
+                validationRecorder.record(sessionId, runId, workspace, checks, result.failureCode() == null,
+                    artifactTracker);
             }
             if (result.failureCode() == null) {
                 TaskControlService.TaskContract task = taskControls.load(sessionId);
@@ -1603,10 +1511,7 @@ public class AgentRunService implements RunStarter {
             } finally {
                 snapshots.clear();
             }
-            com.pilot.server.desktop.DesktopViewportReset reset = viewportReset;
-            if (reset != null) {
-                reset.clear(sessionId);
-            }
+            extensions.resetViewport(sessionId);
         }
     }
 
@@ -1660,14 +1565,14 @@ public class AgentRunService implements RunStarter {
             }
             if (event instanceof ApprovalRequired approval) {
                 handle.pendingApprovals.add(approval.callId());
-                if (handle.cancelled.get() || !sessionQueue.steering(sessionId).isEmpty()) {
+                if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) {
                     approvals.resolve(approval.callId(), false);
                 }
             } else if (event instanceof ApprovalResolved approval) {
                 handle.pendingApprovals.remove(approval.callId());
             } else if (event instanceof ToolStarted started && AskUserTool.NAME.equals(started.name())) {
                 handle.pendingQuestions.add(started.callId());
-                if (handle.cancelled.get() || !sessionQueue.steering(sessionId).isEmpty()) {
+                if (handle.cancelled.get() || sessionQueue.hasSteering(sessionId)) {
                     cancelQuestion(started.callId());
                 }
             } else if (event instanceof ToolCompleted completed) {
@@ -1711,50 +1616,18 @@ public class AgentRunService implements RunStarter {
                 runStates.onEvent(sessionId, runId, delivered);
             }
             publish(sessionId, runId, delivered);
-            notifyInteractionHub(sessionId, runId, delivered);
+            extensions.notifyInteractionHub(sessionId, runId, delivered);
         };
     }
 
     private void releaseWaiters(RunHandle handle, String browserCancelReason) {
         handle.pendingApprovals.forEach(callId -> approvals.resolve(callId, false));
         handle.pendingQuestions.forEach(this::cancelQuestion);
-        if (browserCancelReason != null && browserHandoffs != null) {
-            browserHandoffs.cancelBySession(handle.sessionId, browserCancelReason);
-        }
+        extensions.cancelBrowserHandoffs(handle.sessionId, browserCancelReason);
     }
 
     private void cancelQuestion(String callId) {
-        QuestionBroker broker = questions;
-        if (broker != null && callId != null && !callId.isBlank()) {
-            broker.cancel(callId);
-        }
-    }
-
-    private void notifyInteractionHub(String sessionId, String runId, SessionEvent delivered) {
-        com.pilot.server.interaction.InteractionHub hub = interactionHub;
-        if (hub == null) {
-            return;
-        }
-        if (delivered instanceof ApprovalRequired || delivered instanceof ApprovalResolved
-            || (delivered instanceof ToolStarted started && AskUserTool.NAME.equals(started.name()))
-            || delivered instanceof ToolCompleted) {
-            hub.broadcastSnapshot();
-        }
-        if (delivered instanceof RunCompleted completed) {
-            hub.broadcastSnapshot();
-            hub.publishRunAttention(sessionId, runId, "done", "COMPLETED", null, completed.summary());
-        } else if (delivered instanceof RunEnded ended) {
-            hub.broadcastSnapshot();
-            String kind = ended.outcome() == RunOutcome.COMPLETED ? "done" : "attention";
-            hub.publishRunAttention(sessionId, runId, kind, ended.outcome().name(), null, ended.summary());
-        } else if (delivered instanceof RunFailed failed) {
-            hub.broadcastSnapshot();
-            if (!RunFailureCode.PAUSED.is(failed.code()) && !RunFailureCode.CANCELLED.is(failed.code())) {
-                hub.publishRunAttention(sessionId, runId, "error", failed.code(), null, failed.message());
-            }
-        } else if (delivered instanceof RunCancelled) {
-            hub.broadcastSnapshot();
-        }
+        extensions.cancelQuestion(callId);
     }
 
     private String failureTaskStatus(String code) {
@@ -1796,124 +1669,6 @@ public class AgentRunService implements RunStarter {
                 effective.planTotal() + task.acceptance().size(), open);
         }
         return delivered;
-    }
-
-    /**
-     * 这次运行让旧证据失效时，撤销人工验收勾选。
-     *
-     * <p>验收勾选代表「我认可这份结果」。这一轮又改了文件，之前的认可就不再指向当前内容；
-     * 保留勾选等于替用户担保，所以撤下来并要求重新核对。原验收文字与证据照旧保留。
-     */
-    private void revokeAcceptanceIfEvidenceStale(String sessionId, String workspace) {
-        if (validationStatus == null || taskControls == null) {
-            return;
-        }
-        var snapshot = validationStatus.snapshot(sessionId, toolFactory.resolve(workspace), null);
-        if (!snapshot.stale()) {
-            return;
-        }
-        int revoked = taskControls.revokeAcceptanceForStaleEvidence(sessionId);
-        if (revoked > 0) {
-            log.info("校验证据过期，已撤销 {} 条验收勾选：session={}", revoked, sessionId);
-        }
-    }
-
-    /**
-     * 把本轮产物绑定到当前指纹、实际检查命令和环境。
-     *
-     * <p>没有产物变化（只回答问题）时不写证据：那不构成对代码的完成声明。
-     * 有变化但没有任何检查记录时记为 {@code skipped}，界面会显示「未经校验」，而不是通过。
-     *
-     * <p>失败/部分交付也要调用：已经跑过的检查是事实，不能因为收尾事件不是 completed 就丢掉。
-     * 只有真正成功的终态才执行策略门禁，避免把「部分交付、还没验证」再改写成 VERIFICATION_FAILED。
-     */
-    private void recordValidation(String sessionId, String runId, String workspace, List<String> checks,
-        boolean enforcePolicy, RunArtifactValidationTracker artifactTracker) {
-        if (validations == null) {
-            return;
-        }
-        try {
-            RunSnapshotService.SnapshotMeta meta = snapshots.meta(runId);
-            List<String> files =
-                meta == null ? List.of() : meta.files().stream().map(RunSnapshotService.SnapshotEntry::path).toList();
-            Path resolvedWorkspace = toolFactory.resolve(workspace);
-            String candidate = com.pilot.server.validation.WorkspaceFingerprint.of(resolvedWorkspace, files);
-            if (candidate.isBlank()) {
-                return;
-            }
-            List<String> effectiveChecks = checks == null ? List.of() : checks;
-            boolean hasQualifying = effectiveChecks.stream()
-                .anyMatch(check -> com.pilot.core.quality.VerificationCheck.passingKind(check).qualifies());
-            boolean hasFailing = effectiveChecks.stream().anyMatch(com.pilot.core.quality.VerificationCheck::isFailing);
-            boolean touchesCode = com.pilot.core.quality.VerificationCheck.touchesVerifiableCode(files);
-            // 纯文档/元信息/资源改动：若未执行构建/测试，或运行中实时追踪器已把每份成果的真实检查与过期顺序落账，则不重复覆盖。
-            if (!touchesCode
-                && ((!hasQualifying && !hasFailing) || (artifactTracker != null && hasQualifying && !hasFailing
-                    && (artifactTracker.recordedAllCleanly(files) || artifactTracker.hasDirtySinceCheck(files))))) {
-                revokeAcceptanceIfEvidenceStale(sessionId, workspace);
-                if (enforcePolicy) {
-                    enforceVerificationPolicy(sessionId, workspace, files, effectiveChecks);
-                }
-                return;
-            }
-            TaskControlService.TaskContract task = taskControls.load(sessionId);
-            String phase =
-                task == null || task.execution() == null ? ExecutionPhase.UNVERIFIED.name() : task.execution().phase();
-            // 使用已绑定当前源码版本的账本判断，不能把旧检查、普通 exit 0 或未通过收尾门禁的残留 exit 0 重新包装成通过。
-            boolean failed = ExecutionPhase.CHECKS_FAILED.is(phase) || ExecutionPhase.VERIFICATION_FAILED.is(phase)
-                || (!enforcePolicy && hasFailing);
-            boolean dirtyCode = artifactTracker != null && artifactTracker.isCodeDirtySincePassingCheck();
-            boolean staleOrIncomplete = ExecutionPhase.CHECKS_STALE.is(phase) || dirtyCode
-                || (!enforcePolicy && (ExecutionPhase.UNVERIFIED.is(phase) || ExecutionPhase.BLOCKED.is(phase)));
-            String status = failed ? ValidationEvidence.FAILED
-                : hasQualifying && !staleOrIncomplete ? ValidationEvidence.PASSED : ValidationEvidence.SKIPPED;
-            List<String> recordedFiles = files;
-            String recordedCandidate = candidate;
-            if (!ValidationEvidence.PASSED.equals(status) && artifactTracker != null) {
-                List<String> unverifiedFiles =
-                    files.stream().filter(path -> !artifactTracker.isArtifactCleanlyVerified(path)).toList();
-                if (!unverifiedFiles.isEmpty() && unverifiedFiles.size() < files.size()) {
-                    recordedFiles = unverifiedFiles;
-                    recordedCandidate =
-                        com.pilot.server.validation.WorkspaceFingerprint.of(resolvedWorkspace, recordedFiles);
-                }
-            }
-            if (!recordedCandidate.isBlank()) {
-                validations.record(new ValidationEvidence("val_" + java.util.UUID.randomUUID(), sessionId, runId,
-                    recordedCandidate, recordedFiles, effectiveChecks, status,
-                    com.pilot.server.validation.WorkspaceFingerprint.environmentFingerprint(), "run",
-                    java.time.Instant.now()));
-            }
-            revokeAcceptanceIfEvidenceStale(sessionId, workspace);
-            if (enforcePolicy) {
-                enforceVerificationPolicy(sessionId, workspace, files, effectiveChecks);
-            }
-        } catch (RuntimeException e) {
-            log.debug("记录校验证据失败：session={}, run={}", sessionId, runId, e);
-        }
-    }
-
-    /**
-     * 策略门禁在证据落账后执行：缺检查就把任务落到验证失败，而不是让“模型说完成”直接通过。
-     * 策略文件不存在时保持原有行为；解析错误 fail-closed，避免静默放行。
-     */
-    private void enforceVerificationPolicy(String sessionId, String workspace, List<String> files,
-        List<String> checks) {
-        var policies = verificationPolicies;
-        if (policies == null) {
-            return;
-        }
-        try {
-            var report = policies.evaluate(toolFactory.resolve(workspace), files, checks);
-            if (report.configured() && !report.passed()) {
-                taskControls.status(sessionId, TaskControlStatus.VERIFICATION_FAILED);
-                log.info("验证策略未通过：session={}, missing={}", sessionId, report.missing());
-            }
-        } catch (RuntimeException e) {
-            // 策略评估自身异常时 fail-closed：不能让异常把门禁变成放行。
-            taskControls.status(sessionId, TaskControlStatus.VERIFICATION_FAILED);
-            log.warn("验证策略评估失败，任务标记为验证失败：session={}", sessionId, e);
-        }
     }
 
     private SessionPrefixSnapshot resolveCompactionPrefix(String sessionId, String currentWorkspace,
@@ -1973,10 +1728,7 @@ public class AgentRunService implements RunStarter {
         } catch (RuntimeException e) {
             log.warn("Dropped event {} for session {}", event.type().wireName(), sessionId, e);
         }
-        var coordination = coordinationEvents;
-        if (coordination != null) {
-            coordination.sessionEvent(sessionId, runId, event);
-        }
+        extensions.relayCoordinationEvent(sessionId, runId, event);
     }
 
     @PostConstruct

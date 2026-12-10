@@ -33,25 +33,24 @@ class CompactionPrefixGateTest {
     /** {@code ModelCapacity.of(128000, 16000).inputBudget()}，与线上 settings 一致。 */
     private static final int REAL_WIRE_BUDGET = 104_000;
     private static final int REAL_CHAR_BUDGET = 400_000;
-    private static final ModelProfile DEEPSEEK =
-        ModelProfile.resolve(URI.create("https://api.deepseek.com"), "deepseek-flash", null, null, "", null, null, null, null);
+    private static final ModelProfile DEEPSEEK = ModelProfile.resolve(URI.create("https://api.deepseek.com"),
+        "deepseek-flash", null, null, "", null, null, null, null);
 
     @Test
     void realDeepSeekBudgetStillAllowsPrefixReuse() {
         List<Message> history = history(70_000);
         RecordingClient client = new RecordingClient(DEEPSEEK);
 
-        ContextCompactor compactor = new ContextCompactor(client, 2)
-            .withTools(CompactionPrefixGateTest::toolDefinitions)
-            .withTokenLimit(() -> REAL_WIRE_BUDGET).withCharLimit(() -> REAL_CHAR_BUDGET);
+        ContextCompactor compactor =
+            new ContextCompactor(client, 2).withTools(CompactionPrefixGateTest::toolDefinitions)
+                .withTokenLimit(() -> REAL_WIRE_BUDGET).withCharLimit(() -> REAL_CHAR_BUDGET);
         ContextCompactor.Outcome outcome = compactor.compact(history, REAL_CHAR_BUDGET, 52_000);
 
         assertTrue(outcome.compacted());
         assertEquals(1, client.requests.get(), "预算够用时只该发一次前缀复用请求");
         assertTrue(client.seen.get().size() > history.size() - 1, "前缀复用请求必须带上整段历史");
         assertFalse(client.seenTools.get().isEmpty(), "前缀复用请求必须带同一批工具定义，否则缓存前缀立刻断");
-        assertEquals(Boolean.TRUE, client.toolsDisabled.get(),
-            "前缀复用摘要也必须禁工具：压缩不允许自己发起工具调用");
+        assertEquals(Boolean.TRUE, client.toolsDisabled.get(), "前缀复用摘要也必须禁工具：压缩不允许自己发起工具调用");
         assertEquals("user", client.seen.get().getLast().role(), "历史之后只追加一条整理指令");
     }
 
@@ -60,9 +59,9 @@ class CompactionPrefixGateTest {
         List<Message> history = history(110_000);
         RecordingClient client = new RecordingClient(DEEPSEEK);
 
-        ContextCompactor compactor = new ContextCompactor(client, 2)
-            .withTools(CompactionPrefixGateTest::toolDefinitions)
-            .withTokenLimit(() -> REAL_WIRE_BUDGET).withCharLimit(() -> REAL_CHAR_BUDGET);
+        ContextCompactor compactor =
+            new ContextCompactor(client, 2).withTools(CompactionPrefixGateTest::toolDefinitions)
+                .withTokenLimit(() -> REAL_WIRE_BUDGET).withCharLimit(() -> REAL_CHAR_BUDGET);
         ContextCompactor.Outcome outcome = compactor.compact(history, REAL_CHAR_BUDGET, 52_000);
 
         assertTrue(outcome.compacted());
@@ -79,16 +78,14 @@ class CompactionPrefixGateTest {
 
         assertEquals(ContextCompactor.PrefixDecision.ELIGIBLE,
             compactor.prefixDecision(DEEPSEEK, history, instruction, 1_000, REAL_WIRE_BUDGET, REAL_CHAR_BUDGET));
-        assertEquals(ContextCompactor.PrefixDecision.MODE_SHORT,
-            compactor.prefixDecision(ModelProfile.generic(), history, instruction, 1_000, REAL_WIRE_BUDGET,
-                REAL_CHAR_BUDGET));
+        assertEquals(ContextCompactor.PrefixDecision.MODE_SHORT, compactor.prefixDecision(ModelProfile.generic(),
+            history, instruction, 1_000, REAL_WIRE_BUDGET, REAL_CHAR_BUDGET));
         assertEquals(ContextCompactor.PrefixDecision.EMPTY_HISTORY,
             compactor.prefixDecision(DEEPSEEK, List.of(), instruction, 1_000, REAL_WIRE_BUDGET, REAL_CHAR_BUDGET));
         assertEquals(ContextCompactor.PrefixDecision.NO_BUDGET,
             compactor.prefixDecision(DEEPSEEK, history, instruction, 1_000, 0, REAL_CHAR_BUDGET));
-        assertEquals(ContextCompactor.PrefixDecision.OVER_TOKEN_BUDGET,
-            compactor.prefixDecision(DEEPSEEK, history, instruction, REAL_WIRE_BUDGET - 1_000, REAL_WIRE_BUDGET,
-                REAL_CHAR_BUDGET));
+        assertEquals(ContextCompactor.PrefixDecision.OVER_TOKEN_BUDGET, compactor.prefixDecision(DEEPSEEK, history,
+            instruction, REAL_WIRE_BUDGET - 1_000, REAL_WIRE_BUDGET, REAL_CHAR_BUDGET));
         assertEquals(ContextCompactor.PrefixDecision.OVER_CHAR_BUDGET,
             compactor.prefixDecision(DEEPSEEK, history, instruction, 1_000, REAL_WIRE_BUDGET, 1_000));
     }

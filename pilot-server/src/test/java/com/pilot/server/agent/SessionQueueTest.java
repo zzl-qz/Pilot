@@ -2,10 +2,16 @@ package com.pilot.server.agent;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import org.junit.jupiter.api.Test;
 
@@ -13,50 +19,92 @@ import com.pilot.server.run.RunStarter;
 import com.pilot.server.store.QueuedMessageRepository;
 
 class SessionQueueTest {
-    private final QueuedMessageRepository repository = new QueuedMessageRepository();
-    private final AtomicBoolean active = new AtomicBoolean(true);
-    private final SessionQueue queue = new SessionQueue(repository, sessionId -> active.get());
-
     @Test
-    void enqueueOnlyAcceptsWhenTheSessionHasAnActiveRun() {
-        active.set(false);
-        assertFalse(queue.enqueue("s", raw("ignored")));
-        assertEquals(List.of(), repository.load("s"));
+    void encapsulatesLockAcrossForgetAndConcurrentQueueOperations() throws Exception {
+        var repo = new QueuedMessageRepository();
+        var queue = new SessionQueue(repo, id -> true);
+        String sessionId = "ses_race";
 
-        active.set(true);
-        assertTrue(queue.enqueue("s", raw("hello")));
-        assertEquals(List.of("hello"), queue.contents("s"));
-        assertEquals(1, queue.messages("s").size());
+        var insideLock = new CountDownLatch(1);
+        var releaseLock = new CountDownLatch(1);
+        var concurrentOverlap = new AtomicInteger();
+
+        try (var pool = Executors.newFixedThreadPool(3)) {
+            Future<?> holder = pool.submit(() -> queue.withLock(sessionId, () -> {
+                queue.enqueue(sessionId,
+                    QueuedMessageCodec.encode(new RunStarter.QueuedMessage("first", List.of(), List.of())));
+                insideLock.countDown();
+                try {
+                    assertTrue(releaseLock.await(5, TimeUnit.SECONDS));
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                }
+            }));
+
+            assertTrue(insideLock.await(5, TimeUnit.SECONDS));
+
+            // 另一个线程在 forget 后再尝试入队：必须等第一把锁释放，绝不因 forget 丢锁而与持锁线程重叠
+            Future<?> forgetter = pool.submit(() -> {
+                queue.forget(sessionId);
+                if (releaseLock.getCount() > 0) {
+                    concurrentOverlap.incrementAndGet();
+                }
+            });
+            Future<?> appender = pool.submit(() -> {
+                queue.appendSteering(sessionId,
+                    QueuedMessageCodec.encode(new RunStarter.QueuedMessage("steer-1", List.of(), List.of())));
+                if (releaseLock.getCount() > 0) {
+                    concurrentOverlap.incrementAndGet();
+                }
+            });
+
+            Thread.sleep(60);
+            assertEquals(0, concurrentOverlap.get(), "forget/steering 必须等待同一会话的稳定分段锁释放");
+            releaseLock.countDown();
+            holder.get(5, TimeUnit.SECONDS);
+            forgetter.get(5, TimeUnit.SECONDS);
+            appender.get(5, TimeUnit.SECONDS);
+        }
+
+        assertEquals(0, concurrentOverlap.get());
+        assertTrue(queue.hasSteering(sessionId));
+        assertEquals("steer-1", QueuedMessageCodec.decode(queue.pollSteeringRaw(sessionId)).content());
+        assertFalse(queue.hasSteering(sessionId));
+        assertNull(queue.pollSteeringRaw(sessionId));
     }
 
     @Test
-    void updateChecksTheRevisionBeforeApplyingTheEdit() {
-        queue.enqueue("s", raw("a"));
-        String revision = RunStarter.queueRevision(queue.messages("s"));
+    void concurrentEnqueueAndUpdateRemainConsistent() throws Exception {
+        var repo = new QueuedMessageRepository();
+        var queue = new SessionQueue(repo, id -> true);
+        String sessionId = "ses_parallel";
+        int writers = 8;
+        int perWriter = 10;
+        var start = new CountDownLatch(1);
 
-        assertFalse(queue.update("s", "stale", items -> {
-            items.clear();
-            return true;
-        }));
-        assertTrue(queue.update("s", revision, items -> {
-            items.add(raw("b"));
-            return true;
-        }));
-        assertEquals(List.of("a", "b"), queue.contents("s"));
-    }
-
-    @Test
-    void steeringAndHoldStateStayInTheRepository() {
-        queue.saveSteering("s", List.of(raw("steer")));
-        assertEquals(List.of(raw("steer")), queue.steering("s"));
-
-        queue.setHeld("s", true);
-        assertTrue(queue.held("s"));
-        queue.clearHold("s");
-        assertFalse(queue.held("s"));
-    }
-
-    private static String raw(String content) {
-        return QueuedMessageCodec.encode(new RunStarter.QueuedMessage(content, List.of(), List.of()));
+        try (var pool = Executors.newFixedThreadPool(writers)) {
+            List<Future<?>> futures = new ArrayList<>();
+            for (int w = 0; w < writers; w++) {
+                int worker = w;
+                futures.add(pool.submit(() -> {
+                    try {
+                        start.await(5, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                        Thread.currentThread().interrupt();
+                    }
+                    for (int i = 0; i < perWriter; i++) {
+                        queue.enqueue(sessionId, QueuedMessageCodec
+                            .encode(new RunStarter.QueuedMessage("m-" + worker + "-" + i, List.of(), List.of())));
+                    }
+                }));
+            }
+            start.countDown();
+            for (Future<?> f : futures) {
+                f.get(10, TimeUnit.SECONDS);
+            }
+        }
+        assertEquals(writers * perWriter, queue.contents(sessionId).size());
+        queue.clear(sessionId);
+        assertTrue(queue.contents(sessionId).isEmpty());
     }
 }

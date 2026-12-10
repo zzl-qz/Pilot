@@ -1,0 +1,346 @@
+package com.pilot.core.loop;
+
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
+import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
+import java.util.function.Supplier;
+
+import com.pilot.core.event.RunContinued;
+import com.pilot.core.event.SessionEvent;
+import com.pilot.core.hook.Hooks;
+import com.pilot.core.message.Attachment;
+import com.pilot.core.message.Message;
+import com.pilot.core.model.ModelClient;
+import com.pilot.core.model.RequestBudget;
+import com.pilot.core.tool.ToolRegistry;
+
+/**
+ * 封装单轮 {@link AgentLoop} 的上下文窗口准入、四层预算压缩、服务端超限强制收缩与消息前缀边界追踪。
+ *
+ * <p>集中维护 {@code observedThroughIndex}、{@code runStartIndex} 与 {@code contextCeiling}，
+ * 保证任何前缀折叠或丢组都同步左移边界，不破坏前缀缓存也不丢失本轮起止锚点。
+ */
+final class LoopContextFitter {
+    /** 预算压力下保留最近几条带图片的工具观察；更早的换成文字说明。 */
+    private static final int MAX_TOOL_IMAGE_MESSAGES = 3;
+    /** 低水位不逐轮改写旧工具图以保护 KV 前缀缓存，仅保留纯内存硬上限保险丝。 */
+    private static final int MAX_TOOL_IMAGE_MESSAGES_HARD = 12;
+    /** 服务端已用真实窗口拒绝超长输入时，按当前实际大小的这个比例强制收缩，一次留出重试余量。 */
+    private static final double OVERFLOW_SHRINK_RATIO = 0.70;
+
+    record Callbacks(Supplier<Hooks> hooksSupplier, Supplier<String> beforeHookGuard,
+        BiFunction<List<Message>, String, List<Message>> requestBuilder) {
+    }
+
+    private final ModelClient client;
+    private final ToolRegistry tools;
+    private final AgentLoop.Config config;
+    private final ToolExecutor toolExecutor;
+    private final Callbacks callbacks;
+    private final ContextBudget budget;
+
+    private Runnable shrinkListener = () -> {
+    };
+    /** Exclusive message index that was included in the last successful model request. */
+    private int observedThroughIndex;
+    /** 本轮对话在 messages 中的起始下标（排除同会话前序已结束轮次），随前缀压缩同步左移且最低保住 messages[1]。 */
+    private int runStartIndex = 1;
+    /** 服务端用真实窗口拒绝超长输入后，本 run 内收紧的字符上限；0 表示尚未收紧。 */
+    private int contextCeiling;
+
+    LoopContextFitter(ModelClient client, ToolRegistry tools, AgentLoop.Config config, ToolExecutor toolExecutor,
+        AtomicBoolean observedCacheHit, Callbacks callbacks) {
+        this.client = client;
+        this.tools = tools;
+        this.config = config;
+        this.toolExecutor = toolExecutor;
+        this.callbacks = callbacks;
+        this.budget = new ContextBudget(new ContextCompactor(client).withTools(tools::definitions)
+            .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
+            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get)::compact);
+    }
+
+    void setShrinkListener(Runnable listener) {
+        this.shrinkListener = listener == null ? () -> {
+        } : listener;
+    }
+
+    void seedObserved(List<Message> messages) {
+        this.observedThroughIndex = ContextCompactor.observedPrefix(messages);
+    }
+
+    void setRunStartIndex(int index) {
+        this.runStartIndex = index;
+    }
+
+    void markObserved(int size) {
+        this.observedThroughIndex = size;
+    }
+
+    void applyStepBudget(List<Message> messages, Consumer<SessionEvent> events) {
+        int beforeCompression = messages.size();
+        int beforeChars = ContextCompactor.totalChars(messages);
+        ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
+        budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), events,
+            observedThroughIndex);
+        shiftMessageBoundaries(beforeCompression, messages.size());
+        if (ContextCompactor.totalChars(messages) < beforeChars) {
+            notifyContextShrink();
+        }
+    }
+
+    /**
+     * 发送前把历史收进安全输入预算。
+     * 先收掉已经看过的长工具输出。系统提示和工具定义还放得下时，先做一次交接摘要，
+     * 再按组丢掉最早的对话。摘要也腾不出位置，才整组丢弃。
+     */
+    void fitHistoryToInputBudget(List<Message> messages, Consumer<SessionEvent> events, String guidance) {
+        int before = ContextCompactor.totalChars(messages);
+        if (!requestFits(messages, guidance)) {
+            pruneObservedToolOutputs(messages);
+            ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES, observedThroughIndex);
+            ContextCompactor.truncateLongToolOutputs(messages, messages.size());
+        }
+        if (!requestFits(messages, guidance) && historyCanShrink(messages)) {
+            Hooks hooks = callbacks.hooksSupplier().get();
+            if (hooks.hasHooks(Hooks.Event.PRE_COMPACT)) {
+                toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
+                    Map.of("message_count", messages.size(), "char_count", before), events,
+                    callbacks.beforeHookGuard());
+            }
+            int wireLimit = (int)Math.min(Integer.MAX_VALUE,
+                assessBudget(callbacks.requestBuilder().apply(messages, guidance)).inputLimit());
+            int beforeSize = messages.size();
+            budget.apply(messages, Math.max(1, wireLimit), contextLimit(), fixedOverheadTokens(messages), events,
+                observedThroughIndex);
+            shiftMessageBoundaries(beforeSize, messages.size());
+        }
+        dropOldestGroupsUntilFits(messages, guidance);
+        shaveUntilFits(messages, guidance);
+        if (ContextCompactor.totalChars(messages) < before) {
+            notifyContextShrink();
+            events.accept(new RunContinued(1, 1, "上下文超过安全输入预算，已折叠更早的记录并继续"));
+        }
+    }
+
+    /**
+     * 服务端已明确拒绝超长输入、而本地估算仍判定「放得下」时的强制收缩。
+     *
+     * @return 历史是否真的变小；false 表示已无可收缩的记录，调用方必须直接失败
+     */
+    boolean forceShrinkForServerOverflow(List<Message> messages, Consumer<SessionEvent> events) {
+        int before = ContextCompactor.totalChars(messages);
+        if (before <= 0) {
+            return false;
+        }
+        int ceiling = Math.min(contextLimit(), before);
+        contextCeiling = contextCeiling <= 0 ? ceiling : Math.min(contextCeiling, ceiling);
+        int targetChars = Math.max(1, (int)(before * OVERFLOW_SHRINK_RATIO));
+        int targetTokens = Math.max(1, (int)(ContextCompactor.estimateTokens(messages) * OVERFLOW_SHRINK_RATIO));
+        ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES, observedThroughIndex);
+        ContextCompactor.pruneToolOutputs(messages, targetTokens, targetChars, observedThroughIndex);
+        ContextCompactor.truncateLongToolOutputs(messages, messages.size());
+        if (overTarget(messages, targetChars, targetTokens)) {
+            int beforeSize = messages.size();
+            budget.apply(messages, targetTokens, targetChars, fixedOverheadTokens(messages), events,
+                observedThroughIndex);
+            shiftMessageBoundaries(beforeSize, messages.size());
+        }
+        if (overTarget(messages, targetChars, targetTokens)) {
+            int beforeSize = messages.size();
+            ContextCompactor.dropOldestGroups(messages, targetChars, targetTokens);
+            shiftMessageBoundaries(beforeSize, messages.size());
+        }
+        shaveWhile(messages, () -> overTarget(messages, targetChars, targetTokens));
+        observedThroughIndex = Math.min(observedThroughIndex, messages.size());
+        if (ContextCompactor.totalChars(messages) >= before) {
+            return false;
+        }
+        notifyContextShrink();
+        return true;
+    }
+
+    List<Message> runMessagesSlice(List<Message> messages) {
+        if (messages == null || messages.size() <= 1) {
+            return List.of();
+        }
+        int start = Math.clamp(runStartIndex, 1, messages.size());
+        return messages.subList(start, messages.size());
+    }
+
+    static int locateResumeStartIndex(List<Message> messages, String goal) {
+        if (goal != null && !goal.isBlank()) {
+            String target = goal.strip();
+            for (int i = messages.size() - 1; i >= 1; i--) {
+                Message message = messages.get(i);
+                if (message.isRealUserTurn() && !ContextPins.isHandoff(message.content())
+                    && target.equals(message.content().strip())) {
+                    return i;
+                }
+            }
+        }
+        return 1;
+    }
+
+    int admissionLimit() {
+        long wire = client.capacity().inputBudget();
+        long local = (long)(contextLimit() * 0.80);
+        return (int)Math.clamp(local, 1, Math.min(Integer.MAX_VALUE, wire));
+    }
+
+    int contextLimit() {
+        int configured = configuredContextLimit();
+        return contextCeiling > 0 ? Math.min(configured, contextCeiling) : configured;
+    }
+
+    RequestBudget.Assessment assessBudget(List<Message> request) {
+        return RequestBudget.assessRequest(request, tools.definitions(), contextLimit(), client.capacity());
+    }
+
+    private void pruneObservedToolOutputs(List<Message> messages) {
+        ContextCompactor.pruneToolOutputs(messages, 0, observedThroughIndex);
+        ContextCompactor.truncateLongToolOutputs(messages, observedThroughIndex);
+    }
+
+    private void dropOldestGroupsUntilFits(List<Message> messages, String guidance) {
+        int guard = messages.size() + 1;
+        while (guard-- > 0 && !requestFits(messages, guidance)) {
+            int chars = ContextCompactor.totalChars(messages);
+            int tokens = ContextCompactor.estimateTokens(messages);
+            int beforeSize = messages.size();
+            int dropped = ContextCompactor.dropOldestGroups(messages, Math.max(8_000, chars * 2 / 3),
+                Math.max(2_000, tokens * 2 / 3));
+            if (dropped == 0) {
+                break;
+            }
+            shiftMessageBoundaries(beforeSize, messages.size());
+        }
+    }
+
+    private void shiftMessageBoundaries(int beforeSize, int afterSize) {
+        int removed = Math.max(0, beforeSize - afterSize);
+        observedThroughIndex = Math.max(0, Math.min(afterSize, observedThroughIndex - removed));
+        runStartIndex = Math.max(1, Math.min(afterSize, runStartIndex - removed));
+    }
+
+    private static boolean overTarget(List<Message> messages, int targetChars, int targetTokens) {
+        return ContextCompactor.totalChars(messages) > targetChars
+            || ContextCompactor.estimateTokens(messages) > targetTokens;
+    }
+
+    private void shaveUntilFits(List<Message> messages, String guidance) {
+        shaveWhile(messages, () -> !requestFits(messages, guidance));
+    }
+
+    private static void shaveWhile(List<Message> messages, BooleanSupplier unmet) {
+        int guard = 24;
+        while (guard-- > 0 && unmet.getAsBoolean()) {
+            if (shaveLongestMessage(messages)) {
+                continue;
+            }
+            if (!dropOldestImage(messages)) {
+                return;
+            }
+        }
+    }
+
+    private static boolean shaveLongestMessage(List<Message> messages) {
+        int index = longestShrinkable(messages);
+        if (index < 0) {
+            return false;
+        }
+        Message message = messages.get(index);
+        String content = message.content();
+        int keep = Math.max(400, content.length() / 2);
+        String shavedHandoff = ContextPins.shaveHandoff(content, keep);
+        if (shavedHandoff != null) {
+            if (shavedHandoff.isEmpty() || shavedHandoff.length() >= content.length() - 80) {
+                return false;
+            }
+            messages.set(index, new Message(message.role(), shavedHandoff, message.toolCalls(), message.toolCallId(),
+                message.attachments(), message.imagePositions(), message.reasoningContent()));
+            return true;
+        }
+        int tail = Math.max(120, keep / 3);
+        int head = Math.max(120, keep - tail);
+        if (head + tail >= content.length() - 80) {
+            return false;
+        }
+        String trimmed = content.substring(0, head) + "\n[中间已截断以留出上下文]\n" + content.substring(content.length() - tail);
+        messages.set(index, new Message(message.role(), trimmed, message.toolCalls(), message.toolCallId(),
+            message.attachments(), message.imagePositions(), message.reasoningContent()));
+        return true;
+    }
+
+    private static int longestShrinkable(List<Message> messages) {
+        int index = -1;
+        int length = 400;
+        for (int i = 1; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            if ("system".equals(message.role()) || message.content().length() <= length) {
+                continue;
+            }
+            length = message.content().length();
+            index = i;
+        }
+        return index;
+    }
+
+    private static boolean dropOldestImage(List<Message> messages) {
+        for (int i = 1; i < messages.size(); i++) {
+            Message message = messages.get(i);
+            boolean image = message.attachments().stream().anyMatch(Attachment::image);
+            if (!image && !message.isToolImages()) {
+                continue;
+            }
+            messages.set(i,
+                new Message(message.role(), ContextPins.appendBodyNote(message.content(), "\n[图片已从本次请求移除以留出上下文]"),
+                    message.toolCalls(), message.toolCallId(), List.of(), List.of(), message.reasoningContent()));
+            return true;
+        }
+        return false;
+    }
+
+    private boolean historyCanShrink(List<Message> messages) {
+        if (messages.isEmpty()) {
+            return false;
+        }
+        return assessBudget(List.of(messages.get(0))).fits();
+    }
+
+    private boolean requestFits(List<Message> messages, String guidance) {
+        return assessBudget(callbacks.requestBuilder().apply(messages, guidance)).fits();
+    }
+
+    private int fixedOverheadTokens(List<Message> messages) {
+        long full = RequestBudget.assess(messages, tools.definitions(), client.capacity()).estimatedInputTokens();
+        long body = ContextCompactor.estimateTokens(messages);
+        return (int)Math.max(0L, Math.min(Integer.MAX_VALUE, full - body));
+    }
+
+    private int configuredContextLimit() {
+        String override = System.getProperty("pilot.context.max-chars");
+        if (override != null) {
+            try {
+                int value = Integer.parseInt(override.trim());
+                if (value > 0) {
+                    return value;
+                }
+            } catch (NumberFormatException ignored) {
+                // 回落配置里的预算
+            }
+        }
+        return config.contextLimit();
+    }
+
+    private void notifyContextShrink() {
+        try {
+            shrinkListener.run();
+        } catch (RuntimeException ignored) {
+            // 视图失效通知失败不应中断主循环
+        }
+    }
+}

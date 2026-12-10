@@ -29,7 +29,6 @@ import com.pilot.core.event.RunEnded;
 import com.pilot.core.event.RunFailed;
 import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.RunOutcome;
-import com.pilot.core.event.RunRetrying;
 import com.pilot.core.event.RunSteered;
 import com.pilot.core.event.SessionEvent;
 import com.pilot.core.event.ToolCompleted;
@@ -43,9 +42,7 @@ import com.pilot.core.message.Attachment;
 import com.pilot.core.message.Message;
 import com.pilot.core.message.ToolCall;
 import com.pilot.core.message.ToolNames;
-import com.pilot.core.model.ModelCapacity;
 import com.pilot.core.model.ModelClient;
-import com.pilot.core.model.ModelFailureKind;
 import com.pilot.core.model.ModelResponse;
 import com.pilot.core.model.ModelUsage;
 import com.pilot.core.model.RequestBudget;
@@ -161,50 +158,24 @@ public final class AgentLoop {
     private static final int DEFAULT_CONTEXT_LIMIT = 120_000;
     /** 非失败类相同工具调用连续重复的兜底熔断下限，避免失控模型空转耗尽 maxSteps。 */
     private static final int MIN_NON_ERROR_REPEAT_ABORT = 12;
-    /** 动态后台状态即使暂时不变也可能稍后完成；给它比普通重复调用更宽的有界观察窗口。 */
-    private static final int MAX_PARALLEL_READS = 10;
-    /** 预算压力下保留最近几条带图片的工具观察；更早的换成文字说明。 */
-    private static final int MAX_TOOL_IMAGE_MESSAGES = 3;
-    /** 低水位不逐轮改写旧工具图以保护 KV 前缀缓存，仅保留纯内存硬上限保险丝。 */
-    private static final int MAX_TOOL_IMAGE_MESSAGES_HARD = 12;
-    /** 等待重试时拆成小段，取消能在这段时间内停下来。 */
-    private static final long RETRY_SLICE_MS = 250L;
-    /** 同一轮里允许因复读中止并重试的次数；第二次仍然复读说明不是偶发抖动。 */
-    private static final int MAX_REPEAT_ABORTS = 2;
-    /** 同一请求里允许模型因非法工具调用 JSON 纠偏重试的最大次数。 */
-    private static final int MAX_MALFORMED_TOOL_RETRIES = 3;
-    /** 服务端已用真实窗口拒绝超长输入时，按当前实际大小的这个比例强制收缩，一次留出重试余量。 */
-    private static final double OVERFLOW_SHRINK_RATIO = 0.70;
     /** 连续多少轮仅调用只读查文件工具且命中重复缓存后提醒模型转向推进。 */
     private static final int MAX_EMPTY_BROWSER_SNAPSHOTS = 3;
-    /** 墙钟与单调钟（或预期休眠片）差值达到此阈值时判定发生系统休眠唤醒。 */
-    private static final long SLEEP_JUMP_THRESHOLD_MS = 15_000L;
-    /** 系统休眠唤醒后给网络接口重新关联（Wi-Fi/DHCP/DNS）的最小稳定等待。 */
-    private static final long WAKEUP_RECONNECT_DELAY_MS = 2_000L;
-    private static final long NANOS_PER_MS = 1_000_000L;
     /** 阶段尾部候选提示默认存活的模型请求次数；进入探索或首次编辑后立即清退以保持前缀 append_only。 */
     static final int DEFAULT_PHASE_HINT_TURNS = 2;
     private static final Set<String> PHASE_HINT_EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
         ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline");
-    private static final String REPEAT_GUIDANCE = "上一次回复陷入逐行重复（同一行连续出现多次），已中止。" + "请重新组织答案：不要重复相同句子或列表项，直接推进未完成的部分。";
-    private static final String MALFORMED_TOOL_GUIDANCE =
-        "上一次响应的工具调用参数不是合法 JSON，本次调用未执行。请重新输出严格合法的 JSON 对象参数（注意转义双引号与换行），或将较大补丁拆小后分次提交。";
 
     private final ModelClient client;
     private final ToolRegistry tools;
     private final PermissionGate permissionGate;
-    /** 上下文预算的四层收缩策略与退避状态。 */
-    private final ContextBudget budget;
     /** 本 run 是否已观测到端点缓存命中；兼容网关据此决定摘要是否值得复用前缀。 */
     private final AtomicBoolean observedCacheHit = new AtomicBoolean();
     private final ToolExecutor toolExecutor;
+    private final LoopContextFitter contextFitter;
+    private final LoopModelCaller modelCaller;
     private final Config config;
     private final Cancellation cancellation;
     private Supplier<Message> pendingInput;
-    private final TraceRecorder traceRecorder;
-    private final Pause retryPause;
-    private LongSupplier wallClock = System::currentTimeMillis;
-    private LongSupplier monoClock = System::nanoTime;
     /** 助手消息块装配器：统一产出 assistant.block / assistant.block.preview 事件。 */
     private AssistantBlockAssembler blockAssembler = new AssistantBlockAssembler("run");
     /** 收尾门：有了目标之后在 run/resume 里创建，一次运行一个。 */
@@ -214,14 +185,10 @@ public final class AgentLoop {
     private final List<String> touchedPaths = new ArrayList<>();
     private int emptyBrowserSnapshots;
     private int idleDedupRounds;
-    /** 服务端用真实窗口拒绝超长输入后，本 run 内收紧的字符上限；0 表示尚未收紧。 */
-    private int contextCeiling;
     private Function<List<String>, String> scopedRules = paths -> "";
     private ExecutionPolicy executionPolicy;
     private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
     private Hooks hooks = Hooks.none();
-    private Runnable contextShrinkListener = () -> {
-    };
     private volatile PhaseHint phaseHint;
     private Function<String, String> steeringHintProvider;
 
@@ -233,8 +200,7 @@ public final class AgentLoop {
 
     /** 上下文发生裁剪或摘要压缩时回调（用于失效已交付读取视图，防止重读被「文件未变化」卡死）。 */
     public AgentLoop withContextShrinkListener(Runnable listener) {
-        this.contextShrinkListener = listener == null ? () -> {
-        } : listener;
+        this.contextFitter.setShrinkListener(listener);
         return this;
     }
 
@@ -390,16 +356,12 @@ public final class AgentLoop {
 
     private Supplier<String> taskContext = () -> "";
     private BooleanSupplier completionClaim = () -> true;
-    /** 模型失败重试的退避、预算与熔断；可在构造后替换以测试或按配置调参。 */
-    private RetryBudget retryBudget = RetryBudget.fromSystemProperties();
     /** 计划门：长任务前段一直没有 update_plan 时提醒一次。 */
     private final PlanGate planGate = new PlanGate();
-    /** 同一端点连续连接级失败的次数；成功一次就清零，避免跨故障累积。 */
-    private int connectionFailures;
 
     /** 替换重试治理；替换后从干净状态开始。 */
     public AgentLoop withRetryBudget(RetryBudget budget) {
-        retryBudget = Objects.requireNonNull(budget, "retry budget must not be null");
+        this.modelCaller.setRetryBudget(budget);
         return this;
     }
 
@@ -452,22 +414,97 @@ public final class AgentLoop {
         Config config, Cancellation cancellation, Supplier<String> pendingInput, TraceRecorder traceRecorder,
         Pause retryPause) {
         Objects.requireNonNull(pendingInput, "pendingInput must not be null");
+        Objects.requireNonNull(traceRecorder, "traceRecorder must not be null");
         this.pendingInput = () -> {
             String text = pendingInput.get();
             return text == null || text.isBlank() ? null : Message.user(text.strip());
         };
-        this.traceRecorder = Objects.requireNonNull(traceRecorder, "traceRecorder must not be null");
-        this.retryPause = retryPause == null ? Thread::sleep : retryPause;
         this.client = Objects.requireNonNull(client, "client must not be null");
         this.tools = Objects.requireNonNull(tools, "tools must not be null");
         this.permissionGate = Objects.requireNonNull(permissionGate, "permissionGate must not be null");
-        this.budget = new ContextBudget(new ContextCompactor(client).withTools(tools::definitions)
-            .withToolLookup(name -> tools.find(name).orElse(null)).withTokenLimit(this::admissionLimit)
-            .withCharLimit(this::contextLimit).withObservedCacheHit(observedCacheHit::get)::compact);
         this.toolExecutor = new ToolExecutor(tools, this.permissionGate,
             Objects.requireNonNull(approvals, "approvals must not be null"), traceRecorder, hooks);
         this.config = Objects.requireNonNull(config, "config must not be null");
         this.cancellation = Objects.requireNonNull(cancellation, "cancellation must not be null");
+        this.contextFitter =
+            new LoopContextFitter(this.client, this.tools, this.config, this.toolExecutor, this.observedCacheHit,
+                new LoopContextFitter.Callbacks(() -> this.hooks, this::beforeHookGuard, this::requestMessages));
+        this.modelCaller =
+            new LoopModelCaller(this.client, this.tools, this.contextFitter, createModelCallerHost(), retryPause);
+    }
+
+    private LoopModelCaller.Host createModelCallerHost() {
+        return new LoopModelCaller.Host() {
+            @Override
+            public boolean cancelled() {
+                return cancellation.cancelled();
+            }
+
+            @Override
+            public Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
+                return AgentLoop.this.stopForCancellation(messages, events);
+            }
+
+            @Override
+            public boolean applySteering(List<Message> messages, Consumer<SessionEvent> events, Message input) {
+                return AgentLoop.this.applySteering(messages, events, input);
+            }
+
+            @Override
+            public Message pollPendingInput() {
+                return pendingInput.get();
+            }
+
+            @Override
+            public ExecutionPolicy executionPolicy() {
+                return executionPolicy;
+            }
+
+            @Override
+            public List<PlanItem> planSnapshot() {
+                return AgentLoop.this.planSnapshot();
+            }
+
+            @Override
+            public PlanGate planGate() {
+                return planGate;
+            }
+
+            @Override
+            public void refreshTaskContext(List<Message> messages) {
+                AgentLoop.this.refreshTaskContext(messages);
+            }
+
+            @Override
+            public List<Message> requestMessages(List<Message> messages, String guidance) {
+                return AgentLoop.this.requestMessages(messages, guidance);
+            }
+
+            @Override
+            public boolean hasPhaseHint() {
+                return phaseHint != null;
+            }
+
+            @Override
+            public void clearPhaseHint() {
+                AgentLoop.this.clearPhaseHint();
+            }
+
+            @Override
+            public void consumePhaseHintTurn() {
+                AgentLoop.this.consumePhaseHintTurn();
+            }
+
+            @Override
+            public AssistantBlockAssembler blockAssembler() {
+                return blockAssembler;
+            }
+
+            @Override
+            public List<Message> conversation(List<Message> messages) {
+                return AgentLoop.conversation(messages);
+            }
+        };
     }
 
     public Result run(String userInput, List<Message> history, Consumer<SessionEvent> events) {
@@ -500,7 +537,7 @@ public final class AgentLoop {
         this.completionGate =
             new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
-        runStartIndex = messages.size();
+        contextFitter.setRunStartIndex(messages.size());
         messages.add(Message.user(goal, attachments == null ? List.of() : attachments,
             imagePositions == null ? List.of() : imagePositions));
         return loop(messages, events, checkpoint);
@@ -520,8 +557,7 @@ public final class AgentLoop {
 
     /** 注入墙钟与单调钟供休眠唤醒测试使用。 */
     AgentLoop withClocks(LongSupplier wallClock, LongSupplier monoClock) {
-        this.wallClock = Objects.requireNonNull(wallClock, "wallClock must not be null");
-        this.monoClock = Objects.requireNonNull(monoClock, "monoClock must not be null");
+        this.modelCaller.setClocks(wallClock, monoClock);
         return this;
     }
 
@@ -544,7 +580,7 @@ public final class AgentLoop {
         this.completionGate =
             new CompletionGate(this::strictCompletionChecks, goal, lintGate, readOnlySession, selfReviewEnabled);
         lintGate.lock(qualityWorkspace);
-        runStartIndex = locateResumeStartIndex(messages, goal);
+        contextFitter.setRunStartIndex(LoopContextFitter.locateResumeStartIndex(messages, goal));
         this.completionGate.restoreFrom(history);
         return loop(messages, events, checkpoint);
     }
@@ -555,7 +591,7 @@ public final class AgentLoop {
         if (history != null) {
             messages.addAll(history);
         }
-        observedThroughIndex = ContextCompactor.observedPrefix(messages);
+        contextFitter.seedObserved(messages);
         return messages;
     }
 
@@ -599,7 +635,7 @@ public final class AgentLoop {
                 prepareStep(step, context);
 
                 // 真实调用模型，并判断处理stop和response，stop（cancel、上下文爆了、达到重试次数上限）
-                ModelTurn turn = callModel(messages, events, usage, context.runtimeGuidance());
+                LoopModelCaller.ModelTurn turn = modelCaller.call(messages, events, usage, context.runtimeGuidance());
                 if (turn.stop() != null) {
                     return handleModelStop(turn.stop(), context, usage);
                 }
@@ -693,15 +729,7 @@ public final class AgentLoop {
      */
     private void prepareStep(int step, LoopContext context) {
         List<Message> messages = context.messages();
-        int beforeCompression = messages.size();
-        int beforeChars = ContextCompactor.totalChars(messages);
-        ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES_HARD, observedThroughIndex);
-        budget.apply(messages, admissionLimit(), contextLimit(), fixedOverheadTokens(messages), context.events(),
-            observedThroughIndex);
-        shiftMessageBoundaries(beforeCompression, messages.size());
-        if (ContextCompactor.totalChars(messages) < beforeChars) {
-            notifyContextShrink();
-        }
+        contextFitter.applyStepBudget(messages, context.events());
         if (applySteering(messages, context.events(), pendingInput.get())) {
             // 真实用户纠正优先，上一状态推导出的内部催办可能已经过期。
             context.runtimeGuidance().clear();
@@ -842,7 +870,7 @@ public final class AgentLoop {
         // 通用验证先于模式级 reviewer；有独立审查时跳过重复的模型自审，并仅在真正触发审查时惰性构造剥离作者话术的本轮客观证据包。
         IndependentCodeReviewer turnReviewer = independentCodeReviewer == null ? null
             : independentCodeReviewer.withEvidence(() -> IndependentCodeReviewer.ReviewEvidence
-                .from(runMessagesSlice(messages), context.changedFiles(), context.checks()));
+                .from(contextFitter.runMessagesSlice(messages), context.changedFiles(), context.checks()));
         CompletionGate.Nudge nudge = completionGate.evaluate(context.changedFiles(), context.checks(),
             planSummary.plan(), planSummary.openSteps(),
             executionPolicy != null && executionPolicy.independentCompletionReview(context.changedFiles()),
@@ -939,11 +967,13 @@ public final class AgentLoop {
 
     private boolean shouldSkipNudgeUnderPressure(LoopContext context) {
         List<Message> messages = context.messages();
-        if (!CompletionPressure.tooFull(messages, tools.definitions(), contextLimit(), client.capacity())) {
+        if (!CompletionPressure.tooFull(messages, tools.definitions(), contextFitter.contextLimit(),
+            client.capacity())) {
             return false;
         }
-        fitHistoryToInputBudget(messages, context.events(), null);
-        return CompletionPressure.tooFull(messages, tools.definitions(), contextLimit(), client.capacity());
+        contextFitter.fitHistoryToInputBudget(messages, context.events(), null);
+        return CompletionPressure.tooFull(messages, tools.definitions(), contextFitter.contextLimit(),
+            client.capacity());
     }
 
     private Result reverifyCandidate(ToolCall reverification, LoopContext context) {
@@ -993,9 +1023,10 @@ public final class AgentLoop {
                 request.add(
                     Message.user("[系统收尾要求] 本轮必须现在结束，禁止调用工具，也不要假装任务已经完成。" + "请基于已有对话和证据给用户一份可直接阅读的阶段交付：先说明实际完成了什么和证据，"
                         + "再说明未完成项；最后写明停止原因与恢复所需条件。停止代码：" + code + "；停止原因：" + reason));
-                Checks.isTrue(RequestBudget.assessRequest(request, List.of(), contextLimit(), client.capacity()).fits(),
+                Checks.isTrue(RequestBudget
+                    .assessRequest(request, List.of(), contextFitter.contextLimit(), client.capacity()).fits(),
                     () -> new IllegalStateException("收尾请求超出安全上下文预算"));
-                usage.start(request, contextLimit());
+                usage.start(request, contextFitter.contextLimit());
                 ModelResponse response = client.chat(List.copyOf(request), List.of());
                 usage.finish(response);
                 if (response.finishReason() == ModelResponse.FinishReason.STOP
@@ -1036,10 +1067,6 @@ public final class AgentLoop {
 
     /** 工具产出的图片；等本批 tool 结果全部落进历史后再统一作为一条 user 消息发出。 */
     private final List<PendingToolImages> pendingToolImages = new ArrayList<>();
-    /** Exclusive message index that was included in the last successful model request. */
-    private int observedThroughIndex;
-    /** 本轮对话在 messages 中的起始下标（排除同会话前序已结束轮次），随前缀压缩同步左移且最低保住 messages[1]。 */
-    private int runStartIndex = 1;
 
     private record PendingToolImages(ToolCall call, List<Attachment> images) {
     }
@@ -1136,231 +1163,6 @@ public final class AgentLoop {
             "连续 " + idleDedupRounds + " 轮没有新观察，验收停在这里。请直接根据已有信息收尾，或改一个还没试过的做法。"));
     }
 
-    private boolean recordToolObservationBoundary(List<Message> messages) {
-        int pruned = ContextCompactor.pruneToolOutputs(messages, 0, observedThroughIndex);
-        int truncated = ContextCompactor.truncateLongToolOutputs(messages, observedThroughIndex);
-        return pruned > 0 || truncated > 0;
-    }
-
-    /**
-     * 发送前把历史收进安全输入预算。
-     * 先收掉已经看过的长工具输出。系统提示和工具定义还放得下时，先做一次交接摘要，
-     * 再按组丢掉最早的对话。摘要也腾不出位置，才整组丢弃。
-     */
-    private void fitHistoryToInputBudget(List<Message> messages, Consumer<SessionEvent> events, String guidance) {
-        int before = ContextCompactor.totalChars(messages);
-        // 只有在当前请求放不下时才裁剪旧观察。每步都裁剪会把历史中间的消息改掉，
-        // 供应商的 prefix cache 从第一个被改的 token 起全部失效；能放下就保持原样追加。
-        if (!requestFits(messages, guidance)) {
-            recordToolObservationBoundary(messages);
-            ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES, observedThroughIndex);
-            ContextCompactor.truncateLongToolOutputs(messages, messages.size());
-        }
-        if (!requestFits(messages, guidance) && historyCanShrink(messages)) {
-            if (hooks.hasHooks(Hooks.Event.PRE_COMPACT)) {
-                toolExecutor.runLifecycleHook(Hooks.Event.PRE_COMPACT, "compact",
-                    Map.of("message_count", messages.size(), "char_count", before), events, this::beforeHookGuard);
-            }
-            int wireLimit =
-                (int)Math.min(Integer.MAX_VALUE, assessBudget(requestMessages(messages, guidance)).inputLimit());
-            int beforeSize = messages.size();
-            budget.apply(messages, Math.max(1, wireLimit), contextLimit(), fixedOverheadTokens(messages), events,
-                observedThroughIndex);
-            shiftMessageBoundaries(beforeSize, messages.size());
-        }
-        int guard = messages.size() + 1;
-        while (guard-- > 0 && !requestFits(messages, guidance)) {
-            int chars = ContextCompactor.totalChars(messages);
-            int tokens = ContextCompactor.estimateTokens(messages);
-            int beforeSize = messages.size();
-            int dropped = ContextCompactor.dropOldestGroups(messages, Math.max(8_000, chars * 2 / 3),
-                Math.max(2_000, tokens * 2 / 3));
-            if (dropped == 0) {
-                break;
-            }
-            shiftMessageBoundaries(beforeSize, messages.size());
-        }
-        // 只剩最近几组、又没有任何一条长到截断阈值时，整组丢弃会停住。再差一点就中断任务。
-        // 这里改截短最长的历史正文，或去掉最早的工具图片，直到放得下。系统提示不动。
-        shaveUntilFits(messages, guidance);
-        if (ContextCompactor.totalChars(messages) < before) {
-            notifyContextShrink();
-            events.accept(new RunContinued(1, 1, "上下文超过安全输入预算，已折叠更早的记录并继续"));
-        }
-    }
-
-    /**
-     * 服务端已明确拒绝超长输入、而本地估算仍判定「放得下」时的强制收缩。
-     *
-     * <p>真实窗口比 {@link ModelCapacity} 小，或端点 tokenizer 计费比本地估算高时，
-     * 常规四层收缩会因为 {@code requestFits} 为 true 全部跳过。这里按当前实际大小的
-     * {@link #OVERFLOW_SHRINK_RATIO} 目标水位强制压缩，并在本 run 内收紧有效上下文上限，
-     * 避免下一轮继续撞线。
-     *
-     * @return 历史是否真的变小；false 表示已无可收缩的记录，调用方必须直接失败
-     */
-    private boolean forceShrinkForServerOverflow(List<Message> messages, Consumer<SessionEvent> events) {
-        int before = ContextCompactor.totalChars(messages);
-        if (before <= 0) {
-            return false;
-        }
-        // 端点已经用真实窗口否掉了这个大小，本 run 内不能再把它当作「放得下」的标准。
-        int ceiling = Math.min(contextLimit(), before);
-        contextCeiling = contextCeiling <= 0 ? ceiling : Math.min(contextCeiling, ceiling);
-        int targetChars = Math.max(1, (int)(before * OVERFLOW_SHRINK_RATIO));
-        int targetTokens = Math.max(1, (int)(ContextCompactor.estimateTokens(messages) * OVERFLOW_SHRINK_RATIO));
-        ContextCompactor.dropStaleToolImages(messages, MAX_TOOL_IMAGE_MESSAGES, observedThroughIndex);
-        ContextCompactor.pruneToolOutputs(messages, targetTokens, targetChars, observedThroughIndex);
-        ContextCompactor.truncateLongToolOutputs(messages, messages.size());
-        if (overTarget(messages, targetChars, targetTokens)) {
-            // 按新水位当预算，等价于「一定会触发」的压缩轮：正常水位下不会因为够松而跳过摘要。
-            int beforeSize = messages.size();
-            budget.apply(messages, targetTokens, targetChars, fixedOverheadTokens(messages), events,
-                observedThroughIndex);
-            shiftMessageBoundaries(beforeSize, messages.size());
-        }
-        if (overTarget(messages, targetChars, targetTokens)) {
-            int beforeSize = messages.size();
-            ContextCompactor.dropOldestGroups(messages, targetChars, targetTokens);
-            shiftMessageBoundaries(beforeSize, messages.size());
-        }
-        shaveWhile(messages, () -> overTarget(messages, targetChars, targetTokens));
-        observedThroughIndex = Math.min(observedThroughIndex, messages.size());
-        if (ContextCompactor.totalChars(messages) >= before) {
-            return false;
-        }
-        notifyContextShrink();
-        return true;
-    }
-
-    /** 折叠/裁剪从历史前缀移除消息后，同步左移已观察边界与本轮起始边界。 */
-    private void shiftMessageBoundaries(int beforeSize, int afterSize) {
-        int removed = Math.max(0, beforeSize - afterSize);
-        observedThroughIndex = Math.max(0, Math.min(afterSize, observedThroughIndex - removed));
-        runStartIndex = Math.max(1, Math.min(afterSize, runStartIndex - removed));
-    }
-
-    private List<Message> runMessagesSlice(List<Message> messages) {
-        if (messages == null || messages.size() <= 1) {
-            return List.of();
-        }
-        int start = Math.clamp(runStartIndex, 1, messages.size());
-        return messages.subList(start, messages.size());
-    }
-
-    private static int locateResumeStartIndex(List<Message> messages, String goal) {
-        if (goal != null && !goal.isBlank()) {
-            String target = goal.strip();
-            for (int i = messages.size() - 1; i >= 1; i--) {
-                Message message = messages.get(i);
-                if (message.isRealUserTurn() && !ContextPins.isHandoff(message.content())
-                    && target.equals(message.content().strip())) {
-                    return i;
-                }
-            }
-        }
-        return 1;
-    }
-
-    private static boolean overTarget(List<Message> messages, int targetChars, int targetTokens) {
-        return ContextCompactor.totalChars(messages) > targetChars
-            || ContextCompactor.estimateTokens(messages) > targetTokens;
-    }
-
-    /**
-     * 分组丢弃已经到保底、单条又不够长到截断阈值时，把最长的历史正文裁短。
-     * 仍放不下就去掉最早的工具图片。系统提示不裁，裁到没处可裁就停。
-     */
-    private void shaveUntilFits(List<Message> messages, String guidance) {
-        shaveWhile(messages, () -> !requestFits(messages, guidance));
-    }
-
-    /** 反复裁短最长的历史正文或去掉最早的工具图片，直到 {@code unmet} 不再成立；系统提示不裁。 */
-    private void shaveWhile(List<Message> messages, BooleanSupplier unmet) {
-        int guard = 24;
-        while (guard-- > 0 && unmet.getAsBoolean()) {
-            int index = longestShrinkable(messages);
-            if (index >= 0) {
-                Message message = messages.get(index);
-                String content = message.content();
-                int keep = Math.max(400, content.length() / 2);
-                String shavedHandoff = ContextPins.shaveHandoff(content, keep);
-                if (shavedHandoff != null) {
-                    if (!shavedHandoff.isEmpty() && shavedHandoff.length() < content.length() - 80) {
-                        messages.set(index,
-                            new Message(message.role(), shavedHandoff, message.toolCalls(), message.toolCallId(),
-                                message.attachments(), message.imagePositions(), message.reasoningContent()));
-                        continue;
-                    }
-                    index = -1;
-                } else {
-                    int tail = Math.max(120, keep / 3);
-                    int head = Math.max(120, keep - tail);
-                    if (head + tail >= content.length() - 80) {
-                        index = -1;
-                    } else {
-                        String trimmed = content.substring(0, head) + "\n[中间已截断以留出上下文]\n"
-                            + content.substring(content.length() - tail);
-                        messages.set(index,
-                            new Message(message.role(), trimmed, message.toolCalls(), message.toolCallId(),
-                                message.attachments(), message.imagePositions(), message.reasoningContent()));
-                        continue;
-                    }
-                }
-            }
-            if (!dropOldestImage(messages)) {
-                return;
-            }
-        }
-    }
-
-    /** 跳过系统提示。正文已经很短时返回 -1，避免把同一条裁到没有信息。 */
-    private static int longestShrinkable(List<Message> messages) {
-        int index = -1;
-        int length = 400;
-        for (int i = 1; i < messages.size(); i++) {
-            Message message = messages.get(i);
-            if ("system".equals(message.role()) || message.content().length() <= length) {
-                continue;
-            }
-            length = message.content().length();
-            index = i;
-        }
-        return index;
-    }
-
-    /** 图片按张计 token，文字裁短不够时先拿掉最早的一张。 */
-    private static boolean dropOldestImage(List<Message> messages) {
-        for (int i = 1; i < messages.size(); i++) {
-            Message message = messages.get(i);
-            boolean image = message.attachments().stream().anyMatch(Attachment::image);
-            if (!image && !message.isToolImages()) {
-                continue;
-            }
-            messages.set(i,
-                new Message(message.role(), ContextPins.appendBodyNote(message.content(), "\n[图片已从本次请求移除以留出上下文]"),
-                    message.toolCalls(), message.toolCallId(), List.of(), List.of(), message.reasoningContent()));
-            return true;
-        }
-        return false;
-    }
-
-    /** 系统提示和工具定义本身已经超窗时，折叠历史没有用。 */
-    private boolean historyCanShrink(List<Message> messages) {
-        if (messages.isEmpty()) {
-            return false;
-        }
-        return assessBudget(List.of(messages.get(0))).fits();
-    }
-
-    private boolean requestFits(List<Message> messages, String guidance) {
-        return assessBudget(requestMessages(messages, guidance)).fits();
-    }
-
-    private RequestBudget.Assessment assessBudget(List<Message> request) {
-        return RequestBudget.assessRequest(request, tools.definitions(), contextLimit(), client.capacity());
-    }
-
     /**
      * 收尾前读取本轮仍保留的代码文本。读取失败的文件不加入结果，避免一次快照异常阻断任务。
      */
@@ -1443,21 +1245,6 @@ public final class AgentLoop {
         return new RuntimePromptAssembler()
             .assemble(new RuntimePromptAssembler.Input(messages, hasGuidance ? guidance : "",
                 hasHint ? activeHint.content() : "", hasRules ? "[路径规则]\n" + rules.strip() : ""));
-    }
-
-    private void notifyContextShrink() {
-        try {
-            contextShrinkListener.run();
-        } catch (RuntimeException ignored) {
-            // 视图失效通知失败不应中断主循环
-        }
-    }
-
-    /** 估算工具定义、协议头与图片附件带来的非正文固定 token 开销，与 RequestBudget 保持同一口径。 */
-    private int fixedOverheadTokens(List<Message> messages) {
-        long full = RequestBudget.assess(messages, tools.definitions(), client.capacity()).estimatedInputTokens();
-        long body = ContextCompactor.estimateTokens(messages);
-        return (int)Math.max(0L, Math.min(Integer.MAX_VALUE, full - body));
     }
 
     private void consumePhaseHintTurn() {
@@ -1543,278 +1330,6 @@ public final class AgentLoop {
         }
     }
 
-    /**
-     * 按失败分类决定后续动作：断网、超时、连接中途断开、408/429/5xx 都一直重试（约 3 秒一次，
-     * 用户可随时取消）；只有 401/403/402、余额或额度耗尽、模型不支持、请求或响应结构非法
-     * 这类重试也不会变好的错误才立刻失败。
-     *
-     * <p>线程被外部中断（服务重启、关停）既不是用户取消也不是模型故障：清掉中断标记后继续重试。
-     *
-     * <p>唯一的例外是连接级失败：同一端点连续 {@link ModelRetryPolicy#CONNECTION_BREAKER_FAILURES}
-     * 次握手失败、EOF 或连接被重置时直接以 {@code MODEL_ERROR} 停下，不让用户干等退避预算耗尽；
-     * 对话与进度已经保存，修好网络后可以继续。
-     */
-    private ModelTurn callModel(List<Message> messages, Consumer<SessionEvent> events, LoopUsageTracker usage,
-        RuntimeGuidance runtimeGuidance) {
-        CallState state = new CallState(wallClock.getAsLong(), monoClock.getAsLong());
-        while (true) {
-            if (cancellation.cancelled()) {
-                return new ModelTurn(null, stopForCancellation(messages, events));
-            }
-            try {
-                // 用户纠正优先于策略提示；不要提前消费一次性 guidance 后再因为 steering 丢掉。
-                if (applySteering(messages, events, pendingInput.get())) {
-                    runtimeGuidance.clear();
-                    state.retainedGuidance = null;
-                    continue;
-                }
-                String policyGuidance = null;
-                if (executionPolicy != null) {
-                    executionPolicy.beforeRequest(List.copyOf(messages));
-                    policyGuidance = executionPolicy.requestGuidance();
-                }
-                if (cancellation.cancelled()) {
-                    return new ModelTurn(null, stopForCancellation(messages, events));
-                }
-                List<Message> request = prepareModelRequest(messages, events, runtimeGuidance, policyGuidance, state);
-                // 每次真正发请求前都作废上一段预览：工具调用、策略催办或重试都会开启新一轮生成，
-                // 上一轮的字如果留着，会和这次从头输出的内容拼成重复段落。
-                blockAssembler.onBeforeModelCall(events);
-                usage.start(request, admissionLimit(), tools.definitions());
-                ModelResponse response = streamModelResponse(request, events);
-                usage.finish(response);
-                observedThroughIndex = messages.size();
-                // 一次成功请求说明端点恢复了，下一次故障重新计算退避与预算
-                retryBudget.reset();
-                connectionFailures = 0;
-                runtimeGuidance.clear();
-                consumePhaseHintTurn();
-                return new ModelTurn(response, null);
-            } catch (ExecutionPolicy.Stop stop) {
-                usage.abort();
-                if (RunFailureCode.CONTEXT_TOO_LARGE.is(stop.code())) {
-                    return new ModelTurn(null, new Result(stop.getMessage(), stop.code(), conversation(messages)));
-                }
-                throw stop;
-            } catch (StreamRepeatException repeat) {
-                usage.abort();
-                handleStreamRepeat(events, runtimeGuidance, state);
-            } catch (RuntimeException e) {
-                usage.abort();
-                ModelTurn stop = handleModelException(e, messages, events, runtimeGuidance, state);
-                if (stop != null) {
-                    return stop;
-                }
-            }
-        }
-    }
-
-    private List<Message> prepareModelRequest(List<Message> messages, Consumer<SessionEvent> events,
-        RuntimeGuidance runtimeGuidance, String policyGuidance, CallState state) {
-        // 本地控制提示与 policy guidance 都只属于这次采样。模型请求发生瞬时失败时
-        // retainedGuidance 会沿重试保留；真正拿到响应后才消费。同一步内重试不重复计入 planGate。
-        if (!state.planRequestCounted) {
-            state.planRequestCounted = true;
-            planGate.observeModelRequest();
-        }
-        if (!planSnapshot().isEmpty()) {
-            planGate.markPlanned();
-        }
-        String planReminder = planGate.takeReminder();
-        if (planReminder != null) {
-            runtimeGuidance.add(planReminder);
-        }
-        state.retainedGuidance = RuntimeGuidance.merge(state.retainedGuidance, runtimeGuidance.render(policyGuidance));
-        // 阶段性纠偏与临时运行上下文只通过 RuntimePromptAssembler 追加到单次请求的尾部 user 提醒中，
-        // 绝不修改顶层 system，checkpoint/conversation 也从不保存它们。
-        RequestBudget.closeDanglingToolCalls(messages);
-        refreshTaskContext(messages);
-        List<Message> request = requestMessages(messages, state.retainedGuidance);
-        RequestBudget.Assessment admission = assessBudget(request);
-        if (!admission.fits()) {
-            // 本地字符预算比发送线松，长对话会在这里才发现超窗。先折掉更早的记录再发，
-            // 不把整轮停成失败。系统提示和工具定义本身都放不下时，折叠也没有用。
-            fitHistoryToInputBudget(messages, events, state.retainedGuidance);
-            request = requestMessages(messages, state.retainedGuidance);
-            admission = assessBudget(request);
-        }
-        if (!admission.fits() && (hasText(state.retainedGuidance) || phaseHint != null)) {
-            // 临时纠偏与阶段提示都只是辅助上下文，差一点点时先拿掉它们再发，不要为此中断任务。
-            state.retainedGuidance = null;
-            clearPhaseHint();
-            fitHistoryToInputBudget(messages, events, null);
-            request = requestMessages(messages, null);
-            admission = assessBudget(request);
-        }
-        var finalAdmission = admission;
-        Checks.isTrue(admission.fits(),
-            () -> new ExecutionPolicy.Stop(RunFailureCode.CONTEXT_TOO_LARGE,
-                "完整模型请求估算为 " + finalAdmission.estimatedInputTokens() + " token，安全输入预算为 " + finalAdmission.inputLimit()
-                    + "；未发送请求。请缩小输入或拆分任务后继续。"));
-        return request;
-    }
-
-    private ModelResponse streamModelResponse(List<Message> request, Consumer<SessionEvent> events) {
-        StreamRepeatGuard repeatGuard = new StreamRepeatGuard();
-        StreamRepeatGuard reasoningRepeatGuard = new StreamRepeatGuard();
-        return client.chat(request, tools.definitions(), delta -> {
-            if (delta == null || delta.isEmpty()) {
-                return;
-            }
-            // 同一行连续重复到阈值就止损：继续流下去只会把上下文和界面一起刷满。
-            int repeated = repeatGuard.accept(delta);
-            Checks.isTrue(repeated <= 0, StreamRepeatException::new);
-            forwardLiveText(delta, events);
-        }, delta -> {
-            if (delta == null || delta.isEmpty()) {
-                return;
-            }
-            int repeated = reasoningRepeatGuard.accept(delta);
-            Checks.isTrue(repeated <= 0, StreamRepeatException::new);
-            forwardLiveReasoning(delta, events);
-        });
-    }
-
-    private void forwardLiveText(String delta, Consumer<SessionEvent> events) {
-        try {
-            blockAssembler.onTextDelta(delta, events);
-        } catch (RuntimeException ignored) {
-            // 块预览失败不影响这一次模型请求
-        }
-    }
-
-    private void forwardLiveReasoning(String delta, Consumer<SessionEvent> events) {
-        try {
-            blockAssembler.onReasoningDelta(delta, events);
-        } catch (RuntimeException ignored) {
-            // 推理块预览失败不影响这一次模型请求
-        }
-    }
-
-    private void handleStreamRepeat(Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance, CallState state) {
-        Thread.interrupted();
-        state.repeatAborts++;
-        // 界面上已经出现的重复段落作废：重试会从头重新输出，不能和残留内容拼在一起。
-        emitBlockRetry(events);
-        Checks.isTrue(state.repeatAborts < MAX_REPEAT_ABORTS,
-            () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_REPEATED,
-                "模型连续 " + state.repeatAborts + " 次陷入逐行重复，已中止本轮生成；已有进度已保存。可以继续执行，或把问题拆小后重新发送。"));
-        runtimeGuidance.add(REPEAT_GUIDANCE);
-        events.accept(new RunContinued(1, 1, "模型输出陷入逐行重复，已中止本次生成并重试"));
-    }
-
-    private ModelTurn handleModelException(RuntimeException e, List<Message> messages, Consumer<SessionEvent> events,
-        RuntimeGuidance runtimeGuidance, CallState state) {
-        if (e instanceof RequestBudget.BudgetExceeded) {
-            return new ModelTurn(null,
-                new Result(e.getMessage(), RunFailureCode.CONTEXT_TOO_LARGE.name(), conversation(messages)));
-        }
-        // 客户端抛错时会重新设置中断位；不清掉的话，后续每次请求都会立刻失败。
-        Thread.interrupted();
-        if (cancellation.cancelled()) {
-            return new ModelTurn(null, stopForCancellation(messages, events));
-        }
-        if (client.disableRejectedNativeTools(e)) {
-            events.accept(new RunContinued(1, 1, "服务端拒绝原生工具，已自动恢复 Pilot 工具继续当前任务"));
-            return null;
-        }
-        ModelFailureKind kind = ModelRetryPolicy.classify(e);
-        if (kind == ModelFailureKind.CONTEXT_OVERFLOW) {
-            return handleContextOverflow(messages, events, state);
-        }
-        if (kind == ModelFailureKind.MALFORMED_TOOL_CALL) {
-            handleMalformedToolCall(events, runtimeGuidance, state);
-            return null;
-        }
-        if (kind == ModelFailureKind.INTERRUPTED) {
-            // 用户取消已在上面的分支返回。能走到这里说明是外部中断：服务重启、
-            // 容器关停、线程被别的组件打断。按瞬时故障继续重试，
-            // 不让一次外部中断把整轮任务判死。
-            kind = ModelFailureKind.TRANSIENT;
-        }
-        String reason = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
-        // 永久错误（鉴权、余额、模型不支持、结构非法）重试不会变好；如配了备用预设且符合故障转移条件，先切备用继续
-        if (!kind.retryable()) {
-            if (tryFailover(e, events)) {
-                state.attempt = 0;
-                return null;
-            }
-            throw new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用失败：" + Texts.oneLine(reason, 300));
-        }
-        // 主模型重试一次仍失败时优先切备用预设，避免免费端点限流或本机停服让用户长时间干等
-        if (state.attempt >= 1 && tryFailover(e, events)) {
-            state.attempt = 0;
-            return null;
-        }
-        boolean wokeFromSleep = compensateWakeupIfDetected(state.clockMark, -1L, events);
-        RetryBudget.Decision decision;
-        try {
-            decision = nextRetryDecision(e, reason, wokeFromSleep);
-        } catch (ExecutionPolicy.Stop stop) {
-            if (tryFailover(e, events)) {
-                state.attempt = 0;
-                return null;
-            }
-            throw stop;
-        }
-        state.attempt = decision.attempt();
-        events.accept(new RunRetrying(state.attempt, decision.delayMs(), Texts.oneLine(reason, 300),
-            decision.elapsedMs(), decision.remainingMs(), retryBudget.maxAttempts()));
-        // 上一次尝试可能已经推过一段预览：重试会重新输出全文，旧片段必须先作废。
-        emitBlockRetry(events);
-        if (!pause(decision.delayMs(), state.clockMark, events)) {
-            return new ModelTurn(null, stopForCancellation(messages, events));
-        }
-        return null;
-    }
-
-    private ModelTurn handleContextOverflow(List<Message> messages, Consumer<SessionEvent> events, CallState state) {
-        state.overflowRetries++;
-        state.retainedGuidance = null;
-        if (state.overflowRetries > 2) {
-            return new ModelTurn(null, new Result("模型服务端连续拒绝了超长输入。已多次收缩历史，仍然放不下。请缩小输入或拆分任务后继续。",
-                RunFailureCode.CONTEXT_TOO_LARGE.name(), conversation(messages)));
-        }
-        int beforeChars = ContextCompactor.totalChars(messages);
-        fitHistoryToInputBudget(messages, events, null);
-        boolean shrunk = ContextCompactor.totalChars(messages) < beforeChars;
-        // 本地估算仍判定「放得下」时四层收缩全部被跳过。真实窗口更小或 tokenizer 计费更高，
-        // 必须按服务端拒绝值强制收缩，绝不把同一份超限请求原样重发。
-        if (!shrunk) {
-            shrunk = forceShrinkForServerOverflow(messages, events);
-        }
-        if (!shrunk) {
-            return new ModelTurn(null, new Result("模型服务端拒绝了超长输入，但历史已没有可以再收缩的记录。请缩小输入或拆分任务后继续。",
-                RunFailureCode.CONTEXT_TOO_LARGE.name(), conversation(messages)));
-        }
-        events.accept(new RunContinued(state.overflowRetries, 2, "模型服务端提示上下文超限，已收缩历史并自动重试"));
-        return null;
-    }
-
-    private void handleMalformedToolCall(Consumer<SessionEvent> events, RuntimeGuidance runtimeGuidance,
-        CallState state) {
-        state.malformedToolRetries++;
-        emitBlockRetry(events);
-        Checks.isTrue(state.malformedToolRetries <= MAX_MALFORMED_TOOL_RETRIES,
-            () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR,
-                "模型连续 " + state.malformedToolRetries + " 次返回非法工具调用参数 JSON，已停止重试；进度和对话已保存，可继续执行。"));
-        runtimeGuidance.add(MALFORMED_TOOL_GUIDANCE);
-        events
-            .accept(new RunContinued(state.malformedToolRetries, MAX_MALFORMED_TOOL_RETRIES, "工具调用参数 JSON 非法，已提示模型重发"));
-    }
-
-    private boolean tryFailover(Throwable failure, Consumer<SessionEvent> events) {
-        String switched = client.failover(failure);
-        if (!hasText(switched)) {
-            return false;
-        }
-        retryBudget.reset();
-        connectionFailures = 0;
-        emitBlockRetry(events);
-        events.accept(new RunContinued(1, 1, "主模型不可用，已自动切换备用预设：" + switched));
-        return true;
-    }
-
     private Consumer<SessionEvent> wrapBlockEvents(Consumer<SessionEvent> raw) {
         return event -> {
             if (event instanceof ToolStarted || event instanceof ApprovalRequired || event instanceof ApprovalResolved
@@ -1841,83 +1356,8 @@ public final class AgentLoop {
         blockAssembler.settleFinalText(finalText, reasoning, events);
     }
 
-    private void emitBlockRetry(Consumer<SessionEvent> events) {
-        blockAssembler.onRetryOrAbort(events);
-    }
-
     private void rejectDraftForContinuation(Consumer<SessionEvent> events) {
         blockAssembler.onTurnRejectedForContinuation(events);
-    }
-
-    private RetryBudget.Decision nextRetryDecision(RuntimeException error, String reason, boolean wokeFromSleep) {
-        if (!wokeFromSleep) {
-            connectionFailures = ModelRetryPolicy.connectionLost(reason) ? connectionFailures + 1 : 0;
-            Checks.isTrue(connectionFailures < ModelRetryPolicy.CONNECTION_BREAKER_FAILURES,
-                () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "同一端点连续 " + connectionFailures
-                    + " 次连接级失败（handshake / EOF / connection reset），已停止重试；进度和对话已保存，可继续执行。"));
-        }
-        RetryBudget.Tier tier = ModelRetryPolicy.tierOf(error);
-        long hintMs = ModelRetryPolicy.retryAfterMs(error);
-        if (wokeFromSleep) {
-            hintMs = Math.max(hintMs, WAKEUP_RECONNECT_DELAY_MS);
-        }
-        RetryBudget.Decision decision = retryBudget.afterFailure(reason, tier, hintMs);
-        // 预算耗尽或熔断：明确停下并说明可以继续，而不是无声地一直重试
-        Checks.isTrue(decision.retry(),
-            () -> new ExecutionPolicy.Stop(RunFailureCode.MODEL_ERROR, "模型调用重试已停止：" + decision.reason() + "。已等待 "
-                + Math.max(0, decision.elapsedMs() / 1000) + " 秒，" + "进度与对话已保存；确认模型服务恢复后可继续执行。"));
-        return decision;
-    }
-
-    /** 跨平台休眠唤醒检测：macOS/Linux 看墙钟与单调钟差值，Windows/VM 看等待片墙钟跳变。 */
-    private long detectSleepWakeup(long[] clockMark, long expectedMs) {
-        long nowWall = wallClock.getAsLong();
-        long nowMono = monoClock.getAsLong();
-        long wallDelta = Math.max(0L, nowWall - clockMark[0]);
-        long monoDelta = Math.max(0L, (nowMono - clockMark[1]) / NANOS_PER_MS);
-        clockMark[0] = nowWall;
-        clockMark[1] = nowMono;
-        long clockSkew = wallDelta - monoDelta;
-        if (clockSkew >= SLEEP_JUMP_THRESHOLD_MS) {
-            return clockSkew;
-        }
-        if (expectedMs >= 0L && wallDelta - expectedMs >= SLEEP_JUMP_THRESHOLD_MS) {
-            return wallDelta - expectedMs;
-        }
-        return 0L;
-    }
-
-    private boolean compensateWakeupIfDetected(long[] clockMark, long expectedMs, Consumer<SessionEvent> events) {
-        long sleptMs = detectSleepWakeup(clockMark, expectedMs);
-        if (sleptMs <= 0L) {
-            return false;
-        }
-        retryBudget.compensateSleep(sleptMs);
-        connectionFailures = 0;
-        events.accept(new RunContinued(1, 1, "检测到系统休眠唤醒（约 " + Math.max(1L, sleptMs / 1_000L) + " 秒），已重置重试计时并自动重连续跑"));
-        return true;
-    }
-
-    /** @return false 表示用户取消或线程被打断，调用方应结束运行 */
-    private boolean pause(long delayMs, long[] clockMark, Consumer<SessionEvent> events) {
-        long waited = 0;
-        while (waited < delayMs) {
-            if (cancellation.cancelled()) {
-                return false;
-            }
-            long slice = Math.min(RETRY_SLICE_MS, delayMs - waited);
-            try {
-                retryPause.await(slice);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-            if (compensateWakeupIfDetected(clockMark, slice, events)) {
-                return !cancellation.cancelled();
-            }
-            waited += slice;
-        }
-        return !cancellation.cancelled();
     }
 
     private Result stopForCancellation(List<Message> messages, Consumer<SessionEvent> events) {
@@ -1947,30 +1387,7 @@ public final class AgentLoop {
 
     /** 真正会拿去发给模型的输入上限。界面和日常压缩都用这一口径，避免本地 40 万字符预算把 10 万的发送线挡住。 */
     int admissionLimit() {
-        long wire = client.capacity().inputBudget();
-        long local = (long)(contextLimit() * 0.80);
-        return (int)Math.clamp(local, 1, Math.min(Integer.MAX_VALUE, wire));
-    }
-
-    private int contextLimit() {
-        int configured = configuredContextLimit();
-        // 服务端用真实窗口拒绝过的大小在本 run 内不再算「放得下」，否则下一轮会继续撞线。
-        return contextCeiling > 0 ? Math.min(configured, contextCeiling) : configured;
-    }
-
-    private int configuredContextLimit() {
-        String override = System.getProperty("pilot.context.max-chars");
-        if (override != null) {
-            try {
-                int value = Integer.parseInt(override.trim());
-                if (value > 0) {
-                    return value;
-                }
-            } catch (NumberFormatException ignored) {
-                // 回落配置里的预算
-            }
-        }
-        return config.contextLimit();
+        return contextFitter.admissionLimit();
     }
 
     private static List<Message> conversation(List<Message> messages) {
@@ -1982,32 +1399,6 @@ public final class AgentLoop {
             .collect(Collectors.joining(";"));
     }
 
-    /** 流式正文陷入逐行复读：只用于在当前请求内部止损，不参与模型错误分类。 */
-    private static final class StreamRepeatException extends RuntimeException {
-        StreamRepeatException() {
-            super("模型输出逐行重复", null, false, false);
-        }
-    }
-
-    private record ModelTurn(ModelResponse response, Result stop) {
-    }
-
-    /** 单次模型调用重试循环的局部状态。 */
-    private static final class CallState {
-        private int attempt;
-        private int repeatAborts;
-        private int overflowRetries;
-        private int malformedToolRetries;
-        private boolean planRequestCounted;
-        private String retainedGuidance;
-        private final long[] clockMark;
-
-        private CallState(long wallMs, long monoNanos) {
-            this.clockMark = new long[] {wallMs, monoNanos};
-        }
-    }
-
-    /** 一次 run 内累计模型用量；请求开始先推估算，响应回来后再用端点 usage 校准。 */
     /** 重试前等待。测试传入立刻返回的实现，避免真的睡几秒。 */
     interface Pause {
         void await(long millis) throws InterruptedException;

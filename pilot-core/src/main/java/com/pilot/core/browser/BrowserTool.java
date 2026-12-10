@@ -47,19 +47,19 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private static final Set<String> OBSERVATIONS =
         Set.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "observe", "snapshot", "screenshot",
             "console", "network", "wait", "close", "text", "links", "tabs", "inspect", "resize", "record");
-    private static final Set<String> INTERACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill",
-        "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch",
-        "script", "upload", "download", "switch_tab", "close_tab", "storage_state", "mock_route", "emulate", "fetch",
-        "task_space", "cdp");
+    private static final Set<String> INTERACTIONS =
+        Set.of("click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select",
+            "check", "uncheck", "scroll", "drag", "dialog", "batch", "script", "upload", "download", "switch_tab",
+            "close_tab", "storage_state", "mock_route", "emulate", "fetch", "task_space", "cdp");
     /** 用户接管（paused）时拦截的动作：交互类 + 会打断用户的导航/新标签/关闭/脚本。观察类与 handoff 放行。 */
     private static final Set<String> PAUSED_BLOCKS =
         union(INTERACTIONS, Set.of("navigate", "new_tab", "reload", "back", "forward", "close", "evaluate", "resize"));
-    private static final List<String> ACTIONS = List.of("navigate", "new_tab", "handoff", "reload", "back", "forward",
-        "observe", "snapshot", "click", "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press",
-        "paste", "select", "check", "uncheck", "scroll", "drag", "dialog", "batch", "script", "upload", "download",
-        "screenshot", "record", "console", "network", "storage_state", "mock_route", "fetch", "cdp", "task_space",
-        "text", "links", "tabs", "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect", "resize",
-        "emulate");
+    private static final List<String> ACTIONS =
+        List.of("navigate", "new_tab", "handoff", "reload", "back", "forward", "observe", "snapshot", "click",
+            "dblclick", "right_click", "hover", "fill", "fill_form", "type", "press", "paste", "select", "check",
+            "uncheck", "scroll", "drag", "dialog", "batch", "script", "upload", "download", "screenshot", "record",
+            "console", "network", "storage_state", "mock_route", "fetch", "cdp", "task_space", "text", "links", "tabs",
+            "switch_tab", "close_tab", "wait", "evaluate", "close", "inspect", "resize", "emulate");
     private static final List<String> ACTIONS_NO_EVALUATE =
         ACTIONS.stream().filter(action -> !"evaluate".equals(action) && !"cdp".equals(action)).toList();
     private static final int MAX_SCREENSHOTS_KEPT = 40;
@@ -250,15 +250,16 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             "description", "observe / snapshot 采集范围：viewport（视口）、subtree（配合 root 定向展开 iframe）或 full_page"));
         properties.put("root", ToolSchemas.string("scope=subtree 时的根帧标识（如 f1 或 x1）"));
         properties.put("html", ToolSchemas.string("paste 动作可选的富文本 HTML 内容（与 text 配合走三平台原生剪贴板事务粘贴并还原原剪贴板）"));
-        properties.put("script", ToolSchemas.string("script 动作的单轮多步编排 JS 代码（可使用 task/page/mouse/keyboard/fetch/sleep 等异步 SDK）"));
-        properties.put("timeoutMs", Map.of("type", "integer", "minimum", 500, "maximum", 180000,
-            "description", "script / fetch / evaluate 的超时毫秒数"));
+        properties.put("script",
+            ToolSchemas.string("script 动作的单轮多步编排 JS 代码（可使用 task/page/mouse/keyboard/fetch/sleep 等异步 SDK）"));
+        properties.put("timeoutMs", Map.of("type", "integer", "minimum", 500, "maximum", 180000, "description",
+            "script / fetch / evaluate 的超时毫秒数"));
         properties.put("params", Map.of("type", "object", "description", "cdp 动作的 JSON 参数对象（禁止传入 sessionId）"));
         properties.put("allowProfileClear", ToolSchemas.bool("cdp 执行整档清理 Cookie/缓存前必须显式用户审批并设 true"));
         properties.put("headers", Map.of("type", "object", "description", "fetch 页内请求的自定义请求头映射"));
         properties.put("saveAs", ToolSchemas.string("fetch 将二进制响应直接保存到的工作区相对路径"));
-        properties.put("keep", Map.of("type", "array", "items", Map.of("type", "string"),
-            "description", "task_space(mode=finish) 时要保留的标签 tabId 列表，其余智能体创建的中间标签自动关闭，用户自建标签受保护"));
+        properties.put("keep", Map.of("type", "array", "items", Map.of("type", "string"), "description",
+            "task_space(mode=finish) 时要保留的标签 tabId 列表，其余智能体创建的中间标签自动关闭，用户自建标签受保护"));
     }
 
     @Override

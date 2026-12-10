@@ -45,12 +45,12 @@ public final class BrowserCommand {
     private static final Set<String> EMULATE_DEVICES = Set.of("desktop", "tablet", "mobile");
     private static final Set<String> BATCH_ACTIONS = Set.of("click", "dblclick", "right_click", "hover", "fill", "type",
         "press", "paste", "select", "check", "uncheck", "scroll", "drag", "wait", "dialog");
-    private static final Set<String> EXTERNAL_NO_EXPECTED_URL = Set.of("navigate", "new_tab", "observe", "snapshot",
-        "screenshot", "inspect", "console", "network", "text", "links", "tabs", "wait", "scroll", "hover", "close",
-        "task_space");
-    private static final Set<String> OBSERVE_AFTER_ACTIONS = Set.of("navigate", "click", "dblclick", "right_click",
-        "fill", "fill_form", "type", "press", "paste", "select", "check", "uncheck", "scroll", "drag", "batch",
-        "emulate");
+    private static final Set<String> EXTERNAL_NO_EXPECTED_URL =
+        Set.of("navigate", "new_tab", "observe", "snapshot", "screenshot", "inspect", "console", "network", "text",
+            "links", "tabs", "wait", "scroll", "hover", "close", "task_space");
+    private static final Set<String> OBSERVE_AFTER_ACTIONS =
+        Set.of("navigate", "click", "dblclick", "right_click", "fill", "fill_form", "type", "press", "paste", "select",
+            "check", "uncheck", "scroll", "drag", "batch", "emulate");
 
     private BrowserCommand() {
     }
