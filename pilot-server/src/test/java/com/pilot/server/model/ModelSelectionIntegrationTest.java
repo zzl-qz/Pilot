@@ -34,6 +34,7 @@ import com.pilot.core.message.Message;
 import com.pilot.core.model.ModelClient;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.sun.net.httpserver.HttpServer;
 
 import tools.jackson.databind.JsonNode;
@@ -43,6 +44,7 @@ import tools.jackson.databind.ObjectMapper;
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.runtime.provision=false", "pilot.web-search.local=false",
     "pilot.agent.goal-mode-enabled=false", "pilot.agent.completion-checks=false"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class ModelSelectionIntegrationTest {
     private static final Path DATA =

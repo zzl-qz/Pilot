@@ -25,10 +25,13 @@ import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.http.MediaType;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.pilot.server.security.LocalControlTestConfig;
+
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class SessionFilesApiTest {
     @Autowired

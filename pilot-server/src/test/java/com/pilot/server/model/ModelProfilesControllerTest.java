@@ -20,12 +20,15 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
+import com.pilot.server.security.LocalControlTestConfig;
+
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 /** 多模型预设接口测试：创建、继承密钥、脱敏、编辑、一键切换与删除。 */
 @SpringBootTest(properties = {"pilot.store=memory"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 class ModelProfilesControllerTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-model-profiles-test");
 

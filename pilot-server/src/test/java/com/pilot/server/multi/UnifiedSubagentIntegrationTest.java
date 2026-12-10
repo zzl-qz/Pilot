@@ -52,6 +52,7 @@ import com.pilot.server.agent.AgentProfileService;
 import com.pilot.server.agent.AgentRunPreparation;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunRegistry;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.session.SessionCleanupService;
 
 import tools.jackson.databind.ObjectMapper;
@@ -66,6 +67,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(properties = "pilot.store=sqlite")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class UnifiedSubagentIntegrationTest {
     private static final Path DATA =

@@ -25,12 +25,14 @@ import org.springframework.test.web.servlet.MockMvc;
 
 import com.pilot.core.session.SessionService;
 import com.pilot.core.util.FileTrees;
+import com.pilot.server.security.LocalControlTestConfig;
 
 /**
  * 技能查询与管理 API：按会话工作区解析目录、预览详情、切换启用/预加载状态与安全卸载。
  */
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.runtime.provision=false", "pilot.web-search.local=false"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class SkillsApiTest {
     private static final Path DATA =

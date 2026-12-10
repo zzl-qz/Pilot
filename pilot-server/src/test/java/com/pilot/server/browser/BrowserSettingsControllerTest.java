@@ -116,9 +116,10 @@ class BrowserSettingsControllerTest {
             .andExpect(jsonPath("$.activeMode").value("ego")).andExpect(jsonPath("$.headless").value(false));
         assertEquals("ego", runtime.activeEngineMode());
         mvc.perform(put("/api/settings/browser").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
-            .contentType(MediaType.APPLICATION_JSON).content("{\"engineMode\":\"invalid\"}")).andExpect(status().isBadRequest());
-        mvc.perform(post("/api/settings/browser/probe-ego")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.ok").isBoolean());
+            .contentType(MediaType.APPLICATION_JSON).content("{\"engineMode\":\"invalid\"}"))
+            .andExpect(status().isBadRequest());
+        mvc.perform(post("/api/settings/browser/probe-ego").header(LocalControlGuard.HEADER_NAME, controlGuard.token()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.ok").isBoolean());
         mvc.perform(put("/api/settings/browser").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
             .contentType(MediaType.APPLICATION_JSON).content("{\"engineMode\":\"builtin\"}")).andExpect(status().isOk())
             .andExpect(jsonPath("$.activeMode").value("builtin"));
@@ -139,7 +140,8 @@ class BrowserSettingsControllerTest {
         server.start();
         String endpoint = "http://127.0.0.1:" + server.getAddress().getPort();
         try {
-            mvc.perform(post("/api/settings/browser/probe-cdp").contentType(MediaType.APPLICATION_JSON)
+            mvc.perform(post("/api/settings/browser/probe-cdp")
+                .header(LocalControlGuard.HEADER_NAME, controlGuard.token()).contentType(MediaType.APPLICATION_JSON)
                 .content("{\"cdpEndpoint\":\"" + endpoint + "/devtools/browser\"}")).andExpect(status().isOk())
                 .andExpect(jsonPath("$.ok").value(true)).andExpect(jsonPath("$.endpoint").value(endpoint))
                 .andExpect(jsonPath("$.browser").value("Chrome/131.0.6778.108"))
@@ -151,25 +153,28 @@ class BrowserSettingsControllerTest {
         }
 
         // 端口关闭后应返回连接被拒排查提示
-        mvc.perform(post("/api/settings/browser/probe-cdp").contentType(MediaType.APPLICATION_JSON)
-            .content("{\"cdpEndpoint\":\"" + endpoint + "\"}")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.ok").value(false)).andExpect(jsonPath("$.endpoint").value(endpoint))
+        mvc.perform(post("/api/settings/browser/probe-cdp").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"cdpEndpoint\":\"" + endpoint + "\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(false))
+            .andExpect(jsonPath("$.endpoint").value(endpoint))
             .andExpect(jsonPath("$.error", containsString("--remote-debugging-port=9222")));
 
         // 非法或空白端点返回失败结果
-        mvc.perform(post("/api/settings/browser/probe-cdp").contentType(MediaType.APPLICATION_JSON)
-            .content("{\"cdpEndpoint\":\"http://10.0.0.5:9222\"}")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.ok").value(false)).andExpect(jsonPath("$.error", containsString("回环")));
-        mvc.perform(post("/api/settings/browser/probe-cdp").contentType(MediaType.APPLICATION_JSON)
-            .content("{\"cdpEndpoint\":\"\"}")).andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(false))
-            .andExpect(jsonPath("$.error", containsString("CDP")));
+        mvc.perform(post("/api/settings/browser/probe-cdp").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"cdpEndpoint\":\"http://10.0.0.5:9222\"}"))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.ok").value(false))
+            .andExpect(jsonPath("$.error", containsString("回环")));
+        mvc.perform(post("/api/settings/browser/probe-cdp").header(LocalControlGuard.HEADER_NAME, controlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON).content("{\"cdpEndpoint\":\"\"}")).andExpect(status().isOk())
+            .andExpect(jsonPath("$.ok").value(false)).andExpect(jsonPath("$.error", containsString("CDP")));
     }
 
     @Test
     void discoverAndLaunchCdpEnforceGuardAndValidatePorts() throws Exception {
-        // 自动扫描为只读操作，返回 candidates 数组
-        mvc.perform(post("/api/settings/browser/discover-cdp")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.candidates").isArray());
+        // 自动扫描需持本地控制面令牌，返回 candidates 数组
+        mvc.perform(
+            post("/api/settings/browser/discover-cdp").header(LocalControlGuard.HEADER_NAME, controlGuard.token()))
+            .andExpect(status().isOk()).andExpect(jsonPath("$.candidates").isArray());
 
         // 一键拉起本机 Chrome 属于高权限变更，无控制面令牌必须 403
         mvc.perform(

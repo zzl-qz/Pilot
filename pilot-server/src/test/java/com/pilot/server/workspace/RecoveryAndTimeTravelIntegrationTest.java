@@ -53,6 +53,7 @@ import com.pilot.server.agent.AgentRunPreparation;
 import com.pilot.server.agent.DeferredToolRegistry;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.RunStateTracker;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.store.ToolCallJournalFactory;
 
 import tools.jackson.databind.JsonNode;
@@ -67,6 +68,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(properties = {"pilot.store=sqlite", "pilot.model.api-key=", "pilot.desktop.launch=false"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class RecoveryAndTimeTravelIntegrationTest {
 

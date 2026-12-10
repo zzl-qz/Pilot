@@ -32,9 +32,11 @@ import com.pilot.core.plan.PlanSink;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.server.agent.AgentRunPreparation;
+import com.pilot.server.security.LocalControlTestConfig;
 
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.runtime.provision=false", "pilot.web-search.local=false"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class WorkProductsApiTest {
     private static final Path DATA =

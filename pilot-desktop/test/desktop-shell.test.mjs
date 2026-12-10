@@ -16,6 +16,7 @@ import {
   buildTrayMenuTemplate,
   createCrashRecoveryPolicy,
   createElementPicker,
+  createMainProcessErrorHandler,
   createOfflineReconnector,
   createPowerAwakeController,
   createShutdownCoordinator,
@@ -849,4 +850,62 @@ test('PICK_ELEMENT_SCRIPT supports Escape cancel, trusted click, cursor/overlay 
   assert.equal(env2.docEl.style.cursor, 'grab');
   assert.equal(env2.children.length, 0);
   assert.equal(env2.activeListenerCount(), 0);
+});
+
+test('createMainProcessErrorHandler keeps unhandledRejection non-fatal and performs controlled exit on uncaughtException', async () => {
+  const records = [];
+  const dialogs = [];
+  const shutdownReasons = [];
+  const exitCodes = [];
+  let clock = 1000;
+  let resolveShutdown;
+
+  const handler = createMainProcessErrorHandler({
+    onRecord: (kind, detail) => records.push({ kind, detail }),
+    onWriteLog: () => {},
+    onShowDialog: (kind, summary) => dialogs.push({ kind, summary }),
+    onShutdown: (reason) => new Promise((resolve) => {
+      shutdownReasons.push(reason);
+      resolveShutdown = resolve;
+    }),
+    onExit: (code) => exitCodes.push(code),
+    now: () => clock,
+    throttleMs: 15_000,
+    forceExitMs: 500
+  });
+
+  // unhandledRejection 节流弹窗，不退出进程
+  handler.handleUnhandledRejection(new Error('first async fail'));
+  clock += 1000;
+  handler.handleUnhandledRejection(new Error('second async fail'));
+  assert.equal(records.length, 2);
+  assert.equal(dialogs.length, 1);
+  assert.deepEqual(exitCodes, []);
+  assert.equal(handler.isFatalHandling(), false);
+
+  // uncaughtException 即使在节流窗口内也必须提示一次、去重触发受控关机并以退出码 1 退出
+  handler.handleUncaughtException(new Error('fatal boom'));
+  handler.handleUncaughtException(new Error('secondary boom'));
+  assert.equal(handler.isFatalHandling(), true);
+  assert.equal(dialogs.length, 2);
+  assert.equal(dialogs[1].kind, 'uncaughtException');
+  await new Promise((r) => setTimeout(r, 10));
+  assert.deepEqual(shutdownReasons, ['uncaughtException']);
+  assert.deepEqual(exitCodes, []);
+
+  resolveShutdown();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(exitCodes, [1]);
+
+  // 关机卡死时看门狗兜底强退
+  const forcedCodes = [];
+  const hanging = createMainProcessErrorHandler({
+    onShutdown: () => new Promise(() => {}),
+    onExit: (code) => forcedCodes.push(code),
+    forceExitMs: 30,
+    smoke: true
+  });
+  hanging.handleUncaughtException(new Error('hang'));
+  await new Promise((r) => setTimeout(r, 80));
+  assert.deepEqual(forcedCodes, [1]);
 });

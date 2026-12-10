@@ -42,6 +42,7 @@ import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.core.session.repository.PlanRepository;
 import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.tool.WorkspaceToolFactory;
 import com.pilot.server.workspace.RunSnapshotService;
 
@@ -49,6 +50,7 @@ import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class CheckpointApiTest {
     private static final Path DATA =

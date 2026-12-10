@@ -27,6 +27,7 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
+import com.pilot.server.security.LocalControlTestConfig;
 import com.sun.net.httpserver.HttpServer;
 
 /** 模型设置的对外契约：留空保持、明确清除、坏端点不落盘、可用模型探测只读。 */
@@ -34,6 +35,7 @@ import com.sun.net.httpserver.HttpServer;
     properties = {"pilot.store=memory", "pilot.model.timeout-seconds=120", "pilot.model.idle-timeout-seconds=60",
         "pilot.model.connect-timeout-seconds=4", "pilot.model.options=primary-test,alternate-test"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class SettingsApiTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-settings-api-test");

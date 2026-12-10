@@ -26,11 +26,13 @@ import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.workspace.RunSnapshotService;
 
 /** 对话区的「本轮改动」卡依赖这个接口：run 粒度、逐文件状态与 diff。 */
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class RunChangesApiTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-changes-api-test");

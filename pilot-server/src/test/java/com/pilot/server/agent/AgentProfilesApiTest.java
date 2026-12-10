@@ -27,10 +27,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.pilot.core.session.SessionService;
 import com.pilot.server.WindowsJdkLoopbackSensitive;
 import com.pilot.server.config.AgentProperties;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.store.PilotDataDir;
 
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.runtime.provision=false", "pilot.web-search.local=false"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @WindowsJdkLoopbackSensitive
 class AgentProfilesApiTest {
     @Test

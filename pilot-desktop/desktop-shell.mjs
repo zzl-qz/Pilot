@@ -1311,3 +1311,63 @@ export function createElementPicker({ worldId = 999, timeoutMs = 60_000 } = {}) 
     isActive: (tab) => active.has(tab)
   };
 }
+
+/**
+ * 桌面主进程未捕获异常处理器：
+ * - unhandledRejection：记录诊断并按节流提示，不强行终止进程；
+ * - uncaughtException：主进程状态可能已损坏，记录诊断、提示用户、去重触发受控关机并以退出码 1 退出，绝不带病运行。
+ */
+export function createMainProcessErrorHandler({
+  onRecord = () => {},
+  onWriteLog = () => {},
+  onShowDialog = () => {},
+  onShutdown = () => Promise.resolve(),
+  onExit = () => {},
+  now = () => Date.now(),
+  throttleMs = 15_000,
+  forceExitMs = 3_500,
+  smoke = false
+} = {}) {
+  let lastReportAt = -Infinity;
+  let fatalHandling = false;
+
+  function report(kind, error, { forceDialog = false } = {}) {
+    const detail = error && error.stack ? String(error.stack) : String(error);
+    try { onRecord(kind, detail); } catch (recordError) { void recordError; }
+    try { onWriteLog(`[${new Date(now()).toISOString()}] ${kind}: ${detail}\n`); } catch (logError) { void logError; }
+    const ts = now();
+    if (smoke || (!forceDialog && ts - lastReportAt < throttleMs)) return;
+    lastReportAt = ts;
+    try {
+      const summary = error && error.message ? String(error.message) : String(error);
+      onShowDialog(kind, summary);
+    } catch (dialogError) { void dialogError; }
+  }
+
+  return {
+    handleUnhandledRejection(error) {
+      report('unhandledRejection', error);
+    },
+    handleUncaughtException(error) {
+      report('uncaughtException', error, { forceDialog: !fatalHandling });
+      if (fatalHandling) return;
+      fatalHandling = true;
+      let exited = false;
+      const exitOnce = () => {
+        if (exited) return;
+        exited = true;
+        onExit(1);
+      };
+      const watchdog = setTimeout(exitOnce, forceExitMs);
+      watchdog.unref?.();
+      Promise.resolve()
+        .then(() => onShutdown('uncaughtException'))
+        .catch(() => {})
+        .finally(() => {
+          clearTimeout(watchdog);
+          exitOnce();
+        });
+    },
+    isFatalHandling: () => fatalHandling
+  };
+}

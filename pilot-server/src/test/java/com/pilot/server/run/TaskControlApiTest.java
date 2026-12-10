@@ -22,9 +22,11 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.pilot.core.session.SessionService;
+import com.pilot.server.security.LocalControlTestConfig;
 
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class TaskControlApiTest {
     private static final Path DATA =

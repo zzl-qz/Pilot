@@ -27,6 +27,7 @@ import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.session.model.Session;
 import com.pilot.server.run.TaskControlService;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.validation.ValidationEvidence;
 import com.pilot.server.validation.ValidationLedger;
 import com.pilot.server.validation.WorkspaceFingerprint;
@@ -37,6 +38,7 @@ import tools.jackson.databind.json.JsonMapper;
 /** 完成凭证/策略/胶囊的 HTTP 契约；同时验证 Spring 装配没有漏 bean。 */
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class CompletionApiTest {
     private static final Path DATA =

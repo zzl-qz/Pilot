@@ -24,12 +24,14 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunStarted;
 import com.pilot.core.session.SessionService;
+import com.pilot.server.security.LocalControlTestConfig;
 
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(
     properties = {"pilot.store=memory", "pilot.data.dir=${java.io.tmpdir}/pilot-schedule-api-${random.uuid}"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class ScheduleApiTest {
     @Autowired

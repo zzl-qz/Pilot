@@ -36,8 +36,12 @@ class LocalControlGuardTest {
         for (String[] target : new String[][] {{"POST", "/api/approvals/c1"}, {"PUT", "/api/settings/permission-mode"},
             {"PUT", "/api/settings/browser"}, {"POST", "/api/settings/browser/launch-cdp"},
             {"POST", "/api/settings/browser/prepare"}, {"POST", "/api/sessions/ses_1/commands/run"},
-            {"PUT", "/api/permission-rules"}, {"POST", "/api/permission-rules/allow"},
-            {"POST", "/api/skills/install"}}) {
+            {"POST", "/api/sessions/ses_1/commands/t1/input"}, {"PUT", "/api/permission-rules"},
+            {"POST", "/api/permission-rules/allow"}, {"POST", "/api/skills/install"}, {"PUT", "/api/skills/state"},
+            {"DELETE", "/api/skills"}, {"POST", "/api/mcp/servers"}, {"POST", "/api/sessions/ses_1/mcp/trust"},
+            {"POST", "/api/rpc"}, {"POST", "/api/schedules"}, {"POST", "/api/mobile/connection/pair"},
+            {"POST", "/api/maintenance/purge"}, {"POST", "/api/sessions/ses_1/file/save"},
+            {"POST", "/api/brand-new-unlisted-admin-action"}}) {
             MockHttpServletRequest req = new MockHttpServletRequest(target[0], target[1]);
             req.setRemoteAddr("127.0.0.1");
             req.addHeader("Host", "127.0.0.1:9999");
@@ -45,6 +49,24 @@ class LocalControlGuardTest {
             filter.doFilter(req, res, new MockFilterChain());
             assertEquals(403, res.getStatus(), target[0] + " " + target[1] + " 无令牌必须 403");
         }
+
+        // 无提权 CLI / 评测工作流入口允许本地回环直接调用；双斜杠/路径穿越不得绕过
+        for (String[] exempt : new String[][] {{"POST", "/api/sessions"}, {"POST", "/api/sessions/ses_1/messages"},
+            {"POST", "/api/sessions/ses_1/continue"}, {"POST", "/api/sessions/ses_1/steer"},
+            {"POST", "/api/runs/run_1/cancel"}, {"POST", "/api/runs/run_1/pause"}}) {
+            MockHttpServletRequest req = new MockHttpServletRequest(exempt[0], exempt[1]);
+            req.setRemoteAddr("127.0.0.1");
+            req.addHeader("Host", "127.0.0.1:9999");
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+            assertEquals(200, res.getStatus(), exempt[0] + " " + exempt[1] + " 应作为无提权工作流入口放行");
+        }
+        MockHttpServletRequest traversal = new MockHttpServletRequest("POST", "/api/sessions//messages");
+        traversal.setRemoteAddr("127.0.0.1");
+        traversal.addHeader("Host", "127.0.0.1:9999");
+        MockHttpServletResponse traversalRes = new MockHttpServletResponse();
+        filter.doFilter(traversal, traversalRes, new MockFilterChain());
+        assertEquals(403, traversalRes.getStatus(), "非规范路径必须默认拒绝");
 
         // 浏览器打开工作台页自动获得 HttpOnly SameSite=Strict Cookie，随后同源请求放行
         MockHttpServletRequest pageReq = new MockHttpServletRequest("GET", "/");
@@ -90,5 +112,23 @@ class LocalControlGuardTest {
         assertEquals(302, bootRes.getStatus());
         assertEquals("/", bootRes.getHeader("Location"));
         assertTrue(bootRes.getHeader("Set-Cookie").contains(LocalControlGuard.COOKIE_NAME + "=" + guard.token()));
+
+        // Header 交换接口无需把令牌放进 URL，验证通过后返回 204 并种下 HttpOnly Cookie
+        MockHttpServletRequest badExchange = new MockHttpServletRequest("POST", LocalControlGuard.BOOTSTRAP_PATH);
+        badExchange.setRemoteAddr("127.0.0.1");
+        badExchange.addHeader("Host", "127.0.0.1:9999");
+        badExchange.addHeader(LocalControlGuard.HEADER_NAME, "wrong");
+        MockHttpServletResponse badExchangeRes = new MockHttpServletResponse();
+        filter.doFilter(badExchange, badExchangeRes, new MockFilterChain());
+        assertEquals(403, badExchangeRes.getStatus());
+
+        MockHttpServletRequest exchange = new MockHttpServletRequest("POST", LocalControlGuard.BOOTSTRAP_PATH);
+        exchange.setRemoteAddr("127.0.0.1");
+        exchange.addHeader("Host", "127.0.0.1:9999");
+        exchange.addHeader(LocalControlGuard.HEADER_NAME, guard.token());
+        MockHttpServletResponse exchangeRes = new MockHttpServletResponse();
+        filter.doFilter(exchange, exchangeRes, new MockFilterChain());
+        assertEquals(204, exchangeRes.getStatus());
+        assertTrue(exchangeRes.getHeader("Set-Cookie").contains(LocalControlGuard.COOKIE_NAME + "=" + guard.token()));
     }
 }

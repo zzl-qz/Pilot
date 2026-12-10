@@ -34,6 +34,7 @@ import com.pilot.core.session.SessionService;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.run.RunRegistry;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
@@ -44,6 +45,7 @@ import tools.jackson.databind.ObjectMapper;
  */
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class MultiSessionConcurrencyApiTest {
     private static final Path DATA =

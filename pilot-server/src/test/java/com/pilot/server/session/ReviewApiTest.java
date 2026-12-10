@@ -30,12 +30,14 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.pilot.core.session.SessionService;
+import com.pilot.server.security.LocalControlTestConfig;
 
 import tools.jackson.databind.ObjectMapper;
 
 /** 审阅面板的两个新接口：撤销改动、能力清单。 */
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class ReviewApiTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-review-" + UUID.randomUUID());

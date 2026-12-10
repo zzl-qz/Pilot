@@ -104,10 +104,12 @@ class SkillsInstallApiTest {
     void badTokensSourcesAndTargetsAreRejected() throws Exception {
         writeSkill("whatever", null);
 
-        mvc.perform(post("/api/skills/preview").contentType(MediaType.APPLICATION_JSON)
-            .content(json(Map.of("source", "github.com/u/repo")))).andExpect(status().isBadRequest());
+        mvc.perform(post("/api/skills/preview").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON).content(json(Map.of("source", "github.com/u/repo"))))
+            .andExpect(status().isBadRequest());
 
-        mvc.perform(post("/api/skills/preview").contentType(MediaType.APPLICATION_JSON)
+        mvc.perform(post("/api/skills/preview").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+            .contentType(MediaType.APPLICATION_JSON)
             .content(json(Map.of("source", source.resolve("whatever").toString(), "sessionId", "missing"))))
             .andExpect(status().isNotFound());
 
@@ -145,8 +147,8 @@ class SkillsInstallApiTest {
             body.put("sessionId", sessionId);
         }
         MvcResult result =
-            mvc.perform(post("/api/skills/preview").contentType(MediaType.APPLICATION_JSON).content(json(body)))
-                .andExpect(status().isOk()).andReturn();
+            mvc.perform(post("/api/skills/preview").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())
+                .contentType(MediaType.APPLICATION_JSON).content(json(body))).andExpect(status().isOk()).andReturn();
         JsonNode payload = objectMapper.readTree(result.getResponse().getContentAsString());
         assertTrue(payload.hasNonNull("token"));
         return payload.get("token").asText();

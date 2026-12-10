@@ -31,6 +31,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.boot.webmvc.test.autoconfigure.AutoConfigureMockMvc;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -51,12 +52,14 @@ import com.pilot.core.session.SessionService;
 import com.pilot.core.session.repository.ConversationRepository;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.security.LocalControlGuard;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.workspace.RunSnapshotService;
 
 import tools.jackson.databind.ObjectMapper;
 
 @SpringBootTest(properties = "pilot.store=memory")
 @AutoConfigureMockMvc
+@Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class SessionApiTest {
     private static final Path ATTACHMENT_ROOT =
@@ -754,9 +757,10 @@ class SessionApiTest {
     @Test
     void switchesPermissionModeAtRuntime() throws Exception {
         // 无会话令牌直接提权必须被拒绝
-        mvc.perform(
-            put("/api/settings/permission-mode").contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"AUTO\"}"))
-            .andExpect(status().isForbidden());
+        mvc.perform(put("/api/settings/permission-mode").with(req -> {
+            req.removeHeader(LocalControlGuard.HEADER_NAME);
+            return req;
+        }).contentType(MediaType.APPLICATION_JSON).content("{\"mode\":\"AUTO\"}")).andExpect(status().isForbidden());
         try {
             mvc.perform(
                 put("/api/settings/permission-mode").header(LocalControlGuard.HEADER_NAME, localControlGuard.token())

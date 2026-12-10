@@ -29,9 +29,11 @@ import org.springframework.test.web.servlet.MockMvc;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.command.CommandTaskManager;
 import com.pilot.server.run.RunStarter;
+import com.pilot.server.security.LocalControlTestConfig;
 
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.runtime.provision=false", "pilot.web-search.local=false"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class CommandTaskApiTest {
     private static final Path DATA =

@@ -141,6 +141,19 @@ public class RemoteAccessFilter extends OncePerRequestFilter {
             return;
         }
         if (properties.localOnly() && localGuard.enabled()) {
+            if ("POST".equals(request.getMethod()) && LocalControlGuard.BOOTSTRAP_PATH.equals(path)) {
+                String guardHeader = request.getHeader(LocalControlGuard.HEADER_NAME);
+                if (!localGuard.matches(guardHeader)) {
+                    deny(response, remote, request,
+                        AccessControl.Decision.reject(403, "需要有效的 " + LocalControlGuard.HEADER_NAME + " 以换取工作台控制令牌"),
+                        candidate);
+                    return;
+                }
+                namedCookie(response, request, LocalControlGuard.COOKIE_NAME, localGuard.token(), 86400);
+                response.setHeader("Cache-Control", "no-store");
+                response.setStatus(204);
+                return;
+            }
             if ("GET".equals(request.getMethod()) && ("/".equals(path) || "/index.html".equals(path))) {
                 String providedQuery = request.getParameter(LocalControlGuard.QUERY_PARAM);
                 if (providedQuery != null && localGuard.matches(providedQuery)) {

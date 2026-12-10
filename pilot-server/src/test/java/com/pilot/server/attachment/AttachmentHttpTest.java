@@ -19,6 +19,8 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 
+import com.pilot.server.security.LocalControlGuard;
+
 import tools.jackson.databind.ObjectMapper;
 
 /** 经过真实 Tomcat、分块传输和 Jackson 的入口限流验证，不连接模型。 */
@@ -33,6 +35,8 @@ class AttachmentHttpTest {
     AttachmentLimits limits;
     @Autowired
     ObjectMapper mapper;
+    @Autowired
+    LocalControlGuard localControlGuard;
 
     @DynamicPropertySource
     static void properties(DynamicPropertyRegistry registry) {
@@ -66,8 +70,8 @@ class AttachmentHttpTest {
                             : HttpRequest.BodyPublishers.ofByteArray(body);
                     HttpRequest request =
                         HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/sessions/test/" + route))
-                            .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json").POST(publisher)
-                            .build();
+                            .timeout(Duration.ofSeconds(10)).header("Content-Type", "application/json")
+                            .header(LocalControlGuard.HEADER_NAME, localControlGuard.token()).POST(publisher).build();
                     assertEquals(413, client.send(request, HttpResponse.BodyHandlers.ofString()).statusCode(),
                         "route=" + route + ", chunked=" + chunked);
                 }

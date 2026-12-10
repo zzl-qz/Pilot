@@ -2,8 +2,8 @@ import { saveSessionMarkdown } from './session-export.mjs';
 import { brandedExecutableFor } from './branded-launch.mjs';
 import { selectProjectDirectories } from './directory-picker.mjs';
 import { installMicrophonePermissions } from './media-permission.mjs';
-import { configuredWorkbenchUrl, workbenchOrigin, workbenchIpc, installWorkbenchNavigation } from './workbench-security.mjs';
-import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, Notification, screen } from 'electron';
+import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, workbenchIpc, installWorkbenchNavigation } from './workbench-security.mjs';
+import { app, BrowserWindow, WebContentsView, ipcMain, session, Menu, Tray, globalShortcut, powerSaveBlocker, nativeImage, nativeTheme, systemPreferences, dialog, clipboard, ClipboardItem, Notification, screen } from 'electron';
 import { createDesktopAlertManager } from './desktop-alerts.mjs';
 import {
   DEFAULT_WINDOW_BOUNDS,
@@ -13,6 +13,7 @@ import {
   buildTrayMenuTemplate,
   createCrashRecoveryPolicy,
   createElementPicker,
+  createMainProcessErrorHandler,
   createOfflineReconnector,
   createPowerAwakeController,
   createShutdownCoordinator,
@@ -58,7 +59,9 @@ startup.mark('mainEvaluated');
 
 const here = dirname(fileURLToPath(import.meta.url));
 const smoke = process.env.PILOT_DESKTOP_SMOKE === '1';
-const workbenchUrl = configuredWorkbenchUrl();
+const rawWorkbenchUrl = configuredWorkbenchUrl();
+const { url: workbenchUrl, controlToken: workbenchControlToken } = extractWorkbenchBootstrap(rawWorkbenchUrl, process.env);
+delete process.env.PILOT_CONTROL_TOKEN;
 const origin = workbenchOrigin(workbenchUrl);
 const diagnosticEvents = [];
 function recordDiagnosticEvent(kind, detail = '') {
@@ -69,13 +72,10 @@ function recordDiagnosticEvent(kind, detail = '') {
   });
   if (diagnosticEvents.length > 200) diagnosticEvents.shift();
 }
-function extractWorkbenchControlToken(url) {
-  try { return new URL(url).searchParams.get('controlToken') || ''; } catch { return ''; }
-}
 function currentScrubOptions() {
   return {
     homeDir: homedir(),
-    secrets: [token, extractWorkbenchControlToken(workbenchUrl)].filter(Boolean)
+    secrets: [token, workbenchControlToken].filter(Boolean)
   };
 }
 
@@ -96,28 +96,34 @@ if (process.env.PILOT_DISABLE_SINGLE_INSTANCE === '1') process.stderr.write('PIL
 // 旧版本用过 com.pilot.desktop；Windows 会把任务栏图钉/图标缓存绑在这个 AUMID 上，
 // 于是升级到 Pilot.exe 后仍复用 Electron 图标。改成品牌专用 ID，让任务栏重新按 Pilot 取图标。
 if (process.platform === 'win32') app.setAppUserModelId('com.pilot.desktop.pilot');
-let lastFatalReportAt = 0;
-function reportMainProcessError(kind, error) {
-  const detail = error && error.stack ? String(error.stack) : String(error);
-  recordDiagnosticEvent(kind, detail);
-  process.stderr.write(`[${new Date().toISOString()}] ${kind}: ${detail}\n`);
-  const now = Date.now();
-  if (smoke || now - lastFatalReportAt < 15000) return;
-  lastFatalReportAt = now;
-  if (app.isReady()) {
-    try {
-      const summary = error && error.message ? String(error.message) : String(error);
-      dialog.showErrorBox('Pilot 桌面端发生异常', `${kind}: ${summary}\n\n详细堆栈已写入进程错误日志。`);
-    } catch {
-      /* 忽略弹窗本身在退出阶段的异常 */
+const fatalErrorHandler = createMainProcessErrorHandler({
+  smoke,
+  onRecord: (kind, detail) => recordDiagnosticEvent(kind, detail),
+  onWriteLog: (line) => process.stderr.write(line),
+  onShowDialog: (kind, summary) => {
+    if (!app.isReady()) return;
+    const suffix = kind === 'uncaughtException'
+      ? '\n\n桌面壳将清理资源并退出，避免在异常状态下继续运行。详细堆栈已写入进程错误日志。'
+      : '\n\n详细堆栈已写入进程错误日志。';
+    dialog.showErrorBox('Pilot 桌面端发生异常', `${kind}: ${summary}${suffix}`);
+  },
+  onShutdown: async (reason) => {
+    quitting = true;
+    if (typeof shutdownCoordinator !== 'undefined' && shutdownCoordinator) {
+      await shutdownCoordinator.run(reason);
+    } else {
+      try { clearEndpoint(); } catch (endpointError) { recordDiagnosticEvent('clear-endpoint-failed', endpointError?.message || String(endpointError)); }
     }
+  },
+  onExit: (code) => {
+    try { app.exit(code); } catch { process.exit(code); }
   }
-}
+});
 process.on('uncaughtException', (error) => {
-  reportMainProcessError('uncaughtException', error);
+  fatalErrorHandler.handleUncaughtException(error);
 });
 process.on('unhandledRejection', (error) => {
-  reportMainProcessError('unhandledRejection', error);
+  fatalErrorHandler.handleUnhandledRejection(error);
 });
 
 let cachedBrowserHomeKey = '';
@@ -862,32 +868,88 @@ async function startControl() {
       broadcast();
       return { ok: true, agentControlled: active, controlStatus: status };
     },
-    clipboardRead() {
-      const img = clipboard.readImage();
-      return {
-        text: clipboard.readText() || '',
-        html: clipboard.readHTML() || '',
-        rtf: clipboard.readRTF() || '',
-        imagePng: img && !img.isEmpty() ? img.toPNG().toString('base64') : ''
-      };
+    async clipboardRead() {
+      if (typeof clipboard.readImage === 'function') {
+        const img = clipboard.readImage();
+        return {
+          text: String(clipboard.readText?.() || ''),
+          html: String(clipboard.readHTML?.() || ''),
+          rtf: String(clipboard.readRTF?.() || ''),
+          imagePng: img && !img.isEmpty() ? img.toPNG().toString('base64') : ''
+        };
+      }
+      const out = { text: '', html: '', rtf: '', imagePng: '' };
+      try {
+        const items = await clipboard.read();
+        for (const item of Array.isArray(items) ? items : []) {
+          const types = Array.isArray(item?.types) ? item.types : [];
+          if (!out.text && types.includes('text/plain')) {
+            out.text = await (await item.getType('text/plain')).text();
+          }
+          if (!out.html && types.includes('text/html')) {
+            out.html = await (await item.getType('text/html')).text();
+          }
+          if (!out.rtf && types.includes('text/rtf')) {
+            out.rtf = await (await item.getType('text/rtf')).text();
+          }
+          if (!out.imagePng && types.includes('image/png')) {
+            const buf = Buffer.from(await (await item.getType('image/png')).arrayBuffer());
+            if (buf.length > 0) out.imagePng = buf.toString('base64');
+          }
+        }
+      } catch (clipboardError) {
+        recordDiagnosticEvent('clipboard-read-fallback', clipboardError?.message || String(clipboardError));
+      }
+      if (!out.text && typeof clipboard.readText === 'function') {
+        try { out.text = String((await clipboard.readText()) || ''); } catch (textError) { recordDiagnosticEvent('clipboard-text-failed', textError?.message || String(textError)); }
+      }
+      return out;
     },
-    clipboardWrite(body) {
-      const payload = {};
-      if (typeof body?.text === 'string' && body.text) payload.text = body.text;
-      if (typeof body?.html === 'string' && body.html) payload.html = body.html;
-      clipboard.write(payload);
+    async clipboardWrite(body) {
+      const text = typeof body?.text === 'string' ? body.text : '';
+      const html = typeof body?.html === 'string' ? body.html : '';
+      if (typeof clipboard.readImage === 'function') {
+        const payload = {};
+        if (text) payload.text = text;
+        if (html) payload.html = html;
+        clipboard.write(payload);
+        return { ok: true };
+      }
+      const entries = {};
+      if (text) entries['text/plain'] = new Blob([text], { type: 'text/plain' });
+      if (html) entries['text/html'] = new Blob([html], { type: 'text/html' });
+      if (Object.keys(entries).length === 0) clipboard.clear();
+      else if (typeof ClipboardItem === 'function') await clipboard.write([new ClipboardItem(entries)]);
+      else if (text) await clipboard.writeText(text);
       return { ok: true };
     },
-    clipboardRestore(body) {
-      const payload = {};
-      if (typeof body?.text === 'string' && body.text) payload.text = body.text;
-      if (typeof body?.html === 'string' && body.html) payload.html = body.html;
-      if (typeof body?.rtf === 'string' && body.rtf) payload.rtf = body.rtf;
-      if (typeof body?.imagePng === 'string' && body.imagePng) {
-        try { payload.image = nativeImage.createFromBuffer(Buffer.from(body.imagePng, 'base64')); } catch { /* 忽略损坏图像 */ }
+    async clipboardRestore(body) {
+      const text = typeof body?.text === 'string' ? body.text : '';
+      const html = typeof body?.html === 'string' ? body.html : '';
+      const rtf = typeof body?.rtf === 'string' ? body.rtf : '';
+      const imagePng = typeof body?.imagePng === 'string' ? body.imagePng : '';
+      if (typeof clipboard.readImage === 'function') {
+        const payload = {};
+        if (text) payload.text = text;
+        if (html) payload.html = html;
+        if (rtf) payload.rtf = rtf;
+        if (imagePng) {
+          try { payload.image = nativeImage.createFromBuffer(Buffer.from(imagePng, 'base64')); } catch (imgError) { recordDiagnosticEvent('clipboard-image-invalid', imgError?.message || String(imgError)); }
+        }
+        if (Object.keys(payload).length === 0) clipboard.clear();
+        else clipboard.write(payload);
+        return { ok: true };
       }
-      if (Object.keys(payload).length === 0) clipboard.clear();
-      else clipboard.write(payload);
+      const entries = {};
+      if (text) entries['text/plain'] = new Blob([text], { type: 'text/plain' });
+      if (html) entries['text/html'] = new Blob([html], { type: 'text/html' });
+      if (rtf) entries['text/rtf'] = new Blob([rtf], { type: 'text/rtf' });
+      if (imagePng) {
+        try { entries['image/png'] = new Blob([Buffer.from(imagePng, 'base64')], { type: 'image/png' }); } catch (imgError) { recordDiagnosticEvent('clipboard-image-invalid', imgError?.message || String(imgError)); }
+      }
+      if (Object.keys(entries).length === 0) clipboard.clear();
+      else if (typeof ClipboardItem === 'function') await clipboard.write([new ClipboardItem(entries)]);
+      else if (text) await clipboard.writeText(text);
       return { ok: true };
     },
     profiles() {
@@ -1819,8 +1881,16 @@ app.whenReady().then(async () => {
   });
 
   startup.mark('loadStarted');
-  if (!smoke) shell.loadURL(workbenchUrl).catch(() => {});
-  else shell.loadURL('about:blank');
+  if (!smoke) {
+    try {
+      await installLocalControlCookie(shell.webContents.session, origin, workbenchControlToken);
+    } catch (error) {
+      recordDiagnosticEvent('control-cookie-failed', error?.message || String(error));
+    }
+    shell.loadURL(workbenchUrl).catch(() => {});
+  } else {
+    shell.loadURL('about:blank');
+  }
 
   // 非首屏外围能力放在 loadURL 之后初始化，与渲染进程并行。
   installMenu();

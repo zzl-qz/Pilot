@@ -139,13 +139,14 @@ public class DesktopWindowLauncher {
                 electron = electronBinary(root);
             }
             String url = webUrl();
-            String desktopUrl = localControlGuard != null && localControlGuard.enabled()
-                ? url + "/?" + LocalControlGuard.QUERY_PARAM + "=" + localControlGuard.token() : url;
             electron = prepareDesktopBinary(root, electron, logFile);
             ProcessBuilder builder = new ProcessBuilder(electron.toString(), root.resolve("pilot-desktop").toString());
             builder.directory(root.resolve("pilot-desktop").toFile());
             builder.environment().remove("ELECTRON_RUN_AS_NODE");
-            builder.environment().put("PILOT_URL", desktopUrl);
+            builder.environment().put("PILOT_URL", url);
+            if (localControlGuard != null && localControlGuard.enabled()) {
+                builder.environment().put(LocalControlGuard.ENV_NAME, localControlGuard.token());
+            }
             builder.environment().put("PILOT_BROWSER_HOME", browserHome.directory().toString());
             builder.environment().put("PILOT_DESKTOP_ENDPOINT", browserHome.desktopEndpoint().toString());
             builder.redirectErrorStream(true);

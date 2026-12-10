@@ -25,12 +25,14 @@ import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
 
 import com.pilot.server.config.WebSearchProperties;
+import com.pilot.server.security.LocalControlTestConfig;
 import com.pilot.server.store.InMemorySettingsStore;
 import com.sun.net.httpserver.HttpServer;
 
 /** 联网搜索设置与实时测试接口契约：掩码、保存、清除、校验、只读测试不落盘。 */
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.web-search.local=false"})
 @AutoConfigureMockMvc
+@org.springframework.context.annotation.Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive
 class WebSearchSettingsControllerTest {
     private static final Path DATA = Path.of(System.getProperty("java.io.tmpdir"), "pilot-web-search-api-test");

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { configuredWorkbenchUrl, workbenchOrigin, isWorkbenchUrl, trustedWorkbench, workbenchIpc, installWorkbenchNavigation } from '../workbench-security.mjs';
+import { configuredWorkbenchUrl, extractWorkbenchBootstrap, installLocalControlCookie, workbenchOrigin, isWorkbenchUrl, trustedWorkbench, workbenchIpc, installWorkbenchNavigation } from '../workbench-security.mjs';
 
 const home = 'http://127.0.0.1:9999';
 
@@ -117,4 +117,32 @@ test('工作台导航、重定向、子框架和弹窗限制，外部网页有�
   assert.equal(opened.at(-1),home+'/same-origin');
   f.popup({url:'file:///tmp/secret'});
   assert.equal(opened.length,3);
+});
+
+test('工作台控制令牌优先走私有环境变量并从加载 URL 剥离，通过 HttpOnly SameSite=Strict Cookie 注入', async () => {
+  const fromEnv = extractWorkbenchBootstrap(home + '/?foo=1', { PILOT_CONTROL_TOKEN: ' env-secret-123 ' });
+  assert.equal(fromEnv.url, home + '/?foo=1');
+  assert.equal(fromEnv.controlToken, 'env-secret-123');
+
+  const fromLegacyQuery = extractWorkbenchBootstrap(home + '/?controlToken=legacy-tok&view=chat', {});
+  assert.equal(fromLegacyQuery.url, home + '/?view=chat');
+  assert.equal(fromLegacyQuery.controlToken, 'legacy-tok');
+
+  const envWins = extractWorkbenchBootstrap(home + '/?controlToken=old', { PILOT_CONTROL_TOKEN: 'new-env' });
+  assert.equal(envWins.url, home + '/');
+  assert.equal(envWins.controlToken, 'new-env');
+
+  const cookies = [];
+  const installed = await installLocalControlCookie({ cookies: { set: async (c) => cookies.push(c) } }, home, 'tok-1');
+  assert.equal(installed, true);
+  assert.deepEqual(cookies, [{
+    url: home,
+    name: 'PILOT_LOCAL_GUARD',
+    value: 'tok-1',
+    path: '/',
+    httpOnly: true,
+    sameSite: 'strict',
+    secure: false
+  }]);
+  assert.equal(await installLocalControlCookie({ cookies: { set: async () => {} } }, home, ''), false);
 });
