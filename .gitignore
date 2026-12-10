@@ -71,6 +71,7 @@ pilot-desktop/node_modules/
 ### 入库会导致「拉到代码但没构建」时引用不存在的 /assets/index-<hash>.js，页面全黑 ###
 pilot-web/src/main/resources/static/assets/
 pilot-web/src/main/resources/static/index.html
+pilot-web/src/main/resources/static/pet/
 
 ### 前端构建临时目录与本地截图脚本 ###
 pilot-web/frontend/.tmp-check/

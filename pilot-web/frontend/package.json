@@ -29,6 +29,7 @@
     "test:submission-notice": "node --import ./scripts/register-typescript.mjs --test scripts/submissions.test.mjs && node scripts/submission-notice-smoke.mjs",
     "test:verification-ui": "node scripts/verify-verification-ui.mjs",
     "dev:ui": "vite",
+    "test:pet": "node --import ./scripts/register-typescript.mjs --test scripts/pet-companion.test.mjs",
     "build": "node scripts/build.mjs",
     "check": "node scripts/check.mjs",
     "test:interaction": "node scripts/interaction-smoke.mjs",

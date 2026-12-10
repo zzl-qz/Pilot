@@ -1,0 +1,264 @@
+/*
+ * 桌宠 doro 的浮层样式。
+ *
+ * 位置一律由组件的 inline left/top 决定，这里只管形体、气泡与姿态动画；
+ * doro 的粉色是角色固有色（不随主题变），气泡与文字全部走设计令牌，深浅主题都能读。
+ */
+.pet-root {
+  position: fixed;
+  z-index: 45;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  pointer-events: none;
+  transition: left var(--motion-slow) var(--motion-ease), top var(--motion-slow) var(--motion-ease);
+}
+
+/* 拖动中不能有位置过渡，否则 doro 会追着手指跑。 */
+.pet-root.is-dragging {
+  transition: none;
+}
+
+.pet-stage {
+  width: 96px;
+  border-radius: var(--radius-lg);
+  cursor: grab;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+}
+
+.pet-stage:focus-visible {
+  box-shadow: var(--focus-shadow);
+}
+
+.pet-root.is-dragging .pet-stage {
+  cursor: grabbing;
+}
+
+.pet-doro {
+  position: relative;
+  display: block;
+  width: 96px;
+  aspect-ratio: 192 / 208;
+  overflow: hidden;
+  filter: drop-shadow(0 8px 12px rgba(126, 58, 82, 0.22));
+  transition: width var(--motion-base) var(--motion-ease);
+}
+
+/* 最小化后只留一个小圆球贴角，点一下恢复身位。 */
+.pet-root.is-minimized .pet-stage,
+.pet-root.is-minimized .pet-doro {
+  width: 44px;
+}
+
+/*
+ * 姿态图是「8 帧并排」的横条，每帧等宽。
+ * 横条宽度设成容器的 8 倍，位移一整条正好走完 8 帧，steps(8) 保证每步刚好跳一格。
+ * 帧数变了要同时改这里的 800% 与 steps(8)，导出脚本固定每组 8 帧。
+ */
+.pet-doro-frame {
+  display: block;
+  width: 800%;
+  max-width: none;
+  height: 100%;
+  animation: pet-frames 1.05s steps(8) infinite;
+}
+
+@keyframes pet-frames {
+  from { transform: translateX(0); }
+  to { transform: translateX(-100%); }
+}
+
+/* 状态角标：贴图里的 doro 不会举手，靠这几个小符号补上「在等 / 在算 / 在使劲」。 */
+.pet-sign {
+  position: absolute;
+  pointer-events: none;
+  filter: drop-shadow(0 1px 2px rgba(40, 20, 32, 0.28));
+}
+
+.pet-sign-alert {
+  top: 2%;
+  right: 0;
+  width: 26%;
+  transform-origin: 50% 50%;
+  animation: pet-alert-pulse 1.1s ease-in-out infinite;
+}
+
+.pet-sign-dots {
+  top: 5%;
+  right: 5%;
+  width: 26%;
+  animation: pet-alert-pulse 1.6s ease-in-out infinite;
+}
+
+.pet-sign-sweat {
+  top: 33%;
+  right: 4%;
+  width: 13%;
+  transform-origin: 50% 0%;
+  animation: pet-sweat-drop 1.6s ease-in-out infinite;
+}
+
+/* 干活中：整只小幅度左右晃，帧速也拉快。 */
+@keyframes pet-wiggle {
+  0%, 100% { transform: rotate(-2deg); }
+  50% { transform: rotate(2deg); }
+}
+
+.pet-root[data-mood="working"] .pet-doro {
+  animation: pet-wiggle 0.68s ease-in-out infinite;
+}
+
+.pet-root[data-mood="working"] .pet-doro-frame {
+  animation-duration: 0.68s;
+}
+
+/* 思考中：动作放慢，配头顶三个点。 */
+.pet-root[data-mood="thinking"] .pet-doro-frame {
+  animation-duration: 1.5s;
+}
+
+/* 等审批：帧快一点，显得在催。 */
+.pet-root[data-mood="waiting"] .pet-doro-frame {
+  animation-duration: 0.85s;
+}
+
+/* 睡着了就慢慢起伏。 */
+.pet-root[data-mood="offline"] .pet-doro-frame {
+  animation-duration: 1.9s;
+}
+
+@keyframes pet-alert-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.55; transform: scale(0.92); }
+}
+
+/* 出错：整只左右摇头；干完了：蹦两下；掉线：褪色 + 汗滴。 */
+@keyframes pet-shake {
+  0%, 100% { transform: translateX(0); }
+  25% { transform: translateX(-3px) rotate(-1.5deg); }
+  75% { transform: translateX(3px) rotate(1.5deg); }
+}
+
+.pet-root[data-mood="error"] .pet-doro {
+  animation: pet-shake 0.42s ease-in-out 3;
+}
+
+@keyframes pet-hop {
+  0%, 100% { transform: translateY(0); }
+  40% { transform: translateY(-10px); }
+}
+
+.pet-root[data-mood="done"] .pet-doro {
+  animation: pet-hop 0.85s ease-out 2;
+}
+
+@keyframes pet-sweat-drop {
+  0%, 100% { transform: translateY(0); opacity: 0.9; }
+  50% { transform: translateY(3px); opacity: 0.45; }
+}
+
+/* 掉线时不灰化：再灰也还是那只圆团子，只把饱和度压一点。 */
+.pet-root[data-mood="offline"] .pet-doro {
+  filter: saturate(0.75) opacity(0.9);
+}
+
+/* 气泡：挂在 doro 的上方（靠上时翻到下方），窄屏也不遮住对话正文。 */
+.pet-bubble {
+  position: absolute;
+  right: 4px;
+  bottom: calc(100% + 10px);
+  width: 248px;
+  max-width: min(248px, calc(100vw - 32px));
+  padding: var(--space-3);
+  background: var(--surface-popover);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+  animation: pet-bubble-in var(--motion-base) var(--motion-ease);
+}
+
+.pet-bubble.is-below {
+  bottom: auto;
+  top: calc(100% + 10px);
+}
+
+/* 指向 doro 的小三角，让气泡不是凭空飘着的方块。 */
+.pet-bubble::after {
+  content: '';
+  position: absolute;
+  right: 30px;
+  bottom: -6px;
+  width: 10px;
+  height: 10px;
+  background: var(--surface-popover);
+  border-right: 1px solid var(--border-default);
+  border-bottom: 1px solid var(--border-default);
+  transform: rotate(45deg);
+}
+
+.pet-bubble.is-below::after {
+  bottom: auto;
+  top: -6px;
+  border-right: none;
+  border-bottom: none;
+  border-left: 1px solid var(--border-default);
+  border-top: 1px solid var(--border-default);
+}
+
+@keyframes pet-bubble-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.pet-bubble-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.pet-bubble-head > .pilot-btn:first-of-type {
+  margin-left: auto;
+}
+
+.pet-line {
+  margin: var(--space-2) 0 0;
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 600;
+  line-height: 1.45;
+}
+
+.pet-detail {
+  margin: var(--space-1) 0 var(--space-2);
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.pet-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+}
+
+/* 窄屏优先给对话让位：doro 缩小、气泡贴近右边缘。 */
+@media (max-width: 640px) {
+  .pet-doro { width: 72px; }
+  .pet-bubble { width: 216px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pet-doro-frame,
+  .pet-sign,
+  .pet-doro,
+  .pet-bubble {
+    animation: none;
+  }
+  .pet-root {
+    transition: none;
+  }
+}

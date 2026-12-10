@@ -7,6 +7,7 @@ import { Sidebar } from './Sidebar.jsx';
 import { Thread } from './Thread.jsx';
 import { Composer } from './Composer.jsx';
 import { SelectionQuote } from './SelectionQuote.jsx';
+import { PetCompanion } from './PetCompanion.js';
 import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { ActionButton } from './ui/ActionButton.js';
 import { WorkbenchTopbar } from './shell/WorkbenchTopbar.js';
@@ -221,6 +222,7 @@ function Workbench() {
         </div>
       </main>
       <SelectionQuote />
+      <ErrorBoundary name="桌宠"><PetCompanion /></ErrorBoundary>
       <DeferredWorkspaceDialog open={workspaceOpen} onClose={() => setWorkspaceOpen(false)} />
       <WorkbenchDialogs />
       <ErrorBoundary name="结果通知"><DeferredNotifications /></ErrorBoundary>
