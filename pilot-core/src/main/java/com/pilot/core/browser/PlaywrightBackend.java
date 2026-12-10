@@ -88,6 +88,8 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     private final Map<String, Long> sessionGeneration = new ConcurrentHashMap<>();
     /** 正在被右侧面板镜像的会话：有人看就不做空闲回收，进程重启后自动恢复。 */
     private final ConcurrentMap<String, MirrorConfig> mirroredSessions = new ConcurrentHashMap<>();
+    /** 每个会话最近一次观测到的页面地址，供审批判断「这个站点是否已被记住」。 */
+    private final ConcurrentMap<String, String> lastUrls = new ConcurrentHashMap<>();
     /** 智能体正在持续控制页面覆盖层的会话集合。 */
     private final java.util.Set<String> controlledSessions = ConcurrentHashMap.newKeySet();
     private final AtomicBoolean probing = new AtomicBoolean();
@@ -186,8 +188,11 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
         }
         String prefix = restartNotice(sessionId);
         String screenshot = reply.path("screenshot").asString("");
-        return new Reply(prefix + reply.path("text").asString(""), screenshot.isBlank() ? null : screenshot,
-            extractMetadata(reply));
+        Map<String, Object> metadata = extractMetadata(reply);
+        if (metadata.get("url") instanceof String live && !live.isBlank()) {
+            lastUrls.put(sessionId, live);
+        }
+        return new Reply(prefix + reply.path("text").asString(""), screenshot.isBlank() ? null : screenshot, metadata);
     }
 
     private static Map<String, Object> extractMetadata(JsonNode reply) {
@@ -268,10 +273,16 @@ public final class PlaywrightBackend implements BrowserBackend, AutoCloseable {
     }
 
     @Override
+    public String currentUrl(String sessionId) {
+        return sessionId == null ? null : lastUrls.get(sessionId);
+    }
+
+    @Override
     public void closeSession(String sessionId) {
         sessionGeneration.remove(sessionId);
         mirroredSessions.remove(sessionId);
         controlledSessions.remove(sessionId);
+        lastUrls.remove(sessionId);
         synchronized (lifecycle) {
             if (process == null || !process.isAlive()) {
                 return;

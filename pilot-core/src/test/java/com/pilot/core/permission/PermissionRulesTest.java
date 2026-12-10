@@ -309,4 +309,23 @@ class PermissionRulesTest {
             rules.evaluate(command("bash -lc 'FOO=1 /usr/bin/rm -rf /tmp/x'")).decision());
         assertEquals(PermissionDecision.DENY, rules.evaluate(command("cmd /c \"rm -rf /tmp/x\"")).decision());
     }
+
+    @Test
+    void allowsBrowserActionRequiresExplicitActionScopedRule() throws IOException {
+        PermissionRules actionScoped = userRules("""
+            {"permissions":{"allow":["browser(evaluate:https://example.com)"]}}
+            """);
+        assertTrue(actionScoped.allowsBrowserAction("evaluate", Map.of("url", "https://example.com/app")),
+            "动作前缀 + 同站点应命中");
+        assertFalse(actionScoped.allowsBrowserAction("evaluate", Map.of("url", "https://other.test/app")), "别的站点不共享授权");
+        assertFalse(actionScoped.allowsBrowserAction("click", Map.of("url", "https://example.com/app")), "只免掉记住的那个动作");
+
+        PermissionRules siteOnly = userRules("""
+            {"permissions":{"allow":["browser(https://example.com)"]}}
+            """);
+        assertFalse(siteOnly.allowsBrowserAction("evaluate", Map.of("url", "https://example.com/app")),
+            "通用站点规则不会顺带解锁页面脚本");
+        assertFalse(PermissionRules.none().allowsBrowserAction("evaluate", Map.of("url", "https://example.com")),
+            "没有规则时一律按需审批");
+    }
 }

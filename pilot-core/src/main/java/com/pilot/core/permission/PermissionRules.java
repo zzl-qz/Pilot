@@ -4,6 +4,7 @@ import java.net.URI;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -121,6 +122,34 @@ public final class PermissionRules {
             return PermissionResult.allow();
         }
         return null;
+    }
+
+    /**
+     * 用户是否显式为「这个浏览器动作 + 这个站点」记住了授权。
+     *
+     * <p>只认带动作前缀的规则，例如 {@code browser(evaluate:https://example.com)}。
+     * 通用的 {@code browser(https://example.com)} 只放行普通页面操作，不会顺带把页面脚本变成免审批——
+     * 那一步必须由用户在审批卡上单独点「记住」，否则等于悄悄放宽了原有规则的含义。
+     *
+     * @param action 浏览器动作，如 {@code evaluate}
+     * @param args   本次调用的参数（需要含 {@code url} 或 {@code expected_url}）
+     */
+    public boolean allowsBrowserAction(String action, Map<String, Object> args) {
+        String wanted = action == null ? "" : action.strip().toLowerCase(Locale.ROOT);
+        if (wanted.isEmpty() || allow.isEmpty() || args == null) {
+            return false;
+        }
+        Map<String, Object> scoped = new LinkedHashMap<>(args);
+        scoped.put("action", wanted);
+        ToolCall call = new ToolCall("browser-trust-check", ToolNames.BROWSER, scoped);
+        String prefix = wanted + ":";
+        for (Rule rule : allow) {
+            if (toolMatches(rule, call) && rule.specifier().strip().toLowerCase(Locale.ROOT).startsWith(prefix)
+                && browserMatches(rule.specifier(), call)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean matches(List<Rule> rules, ToolCall call, boolean allowRules) {

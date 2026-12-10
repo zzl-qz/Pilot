@@ -629,31 +629,15 @@ public final class AgentRunPreparation {
     }
 
     public PermissionGate withWorkspaceRules(PermissionGate base, Path workspace) {
+        Supplier<PermissionRules> rules = PermissionRuleStore.cachedRules(workspace);
         return new PermissionGate() {
-            private volatile String cachedStamp = "";
-            private volatile PermissionRules cachedRules = PermissionRules.none();
-
-            private PermissionRules currentRules() {
-                String stamp = PermissionRuleStore.fingerprint(workspace);
-                if (!stamp.equals(cachedStamp)) {
-                    synchronized (this) {
-                        String latest = PermissionRuleStore.fingerprint(workspace);
-                        if (!latest.equals(cachedStamp)) {
-                            cachedRules = PermissionRuleStore.load(workspace);
-                            cachedStamp = latest;
-                        }
-                    }
-                }
-                return cachedRules;
-            }
-
             @Override
             public PermissionResult check(ToolCall call, Tool tool) {
                 var baseline = base.check(call, tool);
                 if (baseline.decision() == PermissionDecision.DENY) {
                     return baseline;
                 }
-                var ruled = currentRules().evaluate(call);
+                var ruled = rules.get().evaluate(call);
                 return ruled != null ? ruled : baseline;
             }
 

@@ -152,3 +152,29 @@ test('单次出沙箱审批始终归类为高风险且不提供永久白名单�
     assert.equal(suggestAllowRule('run_command', cmd, { command: cmd }), null, cmd);
   }
 });
+
+test('浏览器脚本按站点记住授权，只放行 evaluate 这一个动作', () => {
+  const args = { browserAction: 'evaluate', browserOrigin: 'https://example.com:8443', highRisk: true };
+  assert.equal(classifyApprovalRisk('browser', '执行页面脚本', args).highRisk, true, 'evaluate 仍是高风险');
+  assert.deepEqual(suggestAllowRule('browser', '执行页面脚本', args), {
+    rule: 'browser(evaluate:https://example.com:8443)',
+    label: '允许在 example.com:8443 执行脚本'
+  });
+
+  // 普通页面操作沿用站点规则，不带动作前缀
+  assert.deepEqual(
+    suggestAllowRule('browser', '点击按钮', { browserAction: 'click', browserOrigin: 'https://example.com' }),
+    { rule: 'browser(https://example.com)', label: '允许在 example.com 操作' }
+  );
+
+  // 上传下载属于敏感动作，不提供记住
+  for (const action of ['upload', 'download']) {
+    assert.equal(
+      suggestAllowRule('browser', action, { browserAction: action, browserOrigin: 'https://example.com' }),
+      null,
+      action
+    );
+  }
+  // 没有站点信息时不猜
+  assert.equal(suggestAllowRule('browser', '执行页面脚本', { browserAction: 'evaluate' }), null);
+});

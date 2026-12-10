@@ -20,7 +20,7 @@
 - `handoff`（kind, reason）：遇到登录、验证码、MFA 或支付结账时释放控制锁定交用户完成。
 - `wait`（text / selector / url / state="visible"|"hidden" / ms）：等待异步内容、路由或遮罩消失。
 - `console`、`network`（`failedOnly` / `filter` / `includeBody` / `clear`）：读取脱敏后的控制台与网络记录。
-- `evaluate`（expression）：在页面内执行 JS（浏览器子代理禁用，主代理始终审批；敏感页禁止）。
+- `evaluate`（expression）：在页面内执行 JS（浏览器子代理禁用；主代理默认逐次审批，用户在某站点点过「允许在此站点执行脚本」后不再打断；敏感页禁止）。
 - `close`：关闭本会话的浏览器页面。
 
 **外网与安全注意**

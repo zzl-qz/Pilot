@@ -118,7 +118,12 @@ export function formatCountdown(
 const COMPOUND_SHELL_RE = /(?:&&|\|\||[;|`<>()]|\$\(|\r|\n)/;
 const MULTI_TOKEN_CMD_HEADS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'mvn', 'gradle', 'git', 'cargo', 'go', 'dotnet', 'docker', 'kubectl', 'pytest', 'python', 'python3', 'node', 'npx', 'uv']);
 
-/** 为非高风险审批生成安全的一键放行规则建议；复合 Shell 语句和高风险操作一律不提供。 */
+/**
+ * 为非高风险审批生成安全的一键放行规则建议；复合 Shell 语句和高风险操作一律不提供。
+ *
+ * <p>唯一的例外是浏览器 {@code evaluate}：它本身高风险，但站点级信任必须能记住，
+ * 否则同一站点每一步取数都要人工点一次；生成的规则带动作前缀，只放行这一个动作。
+ */
 export function suggestAllowRule(
   toolName: string,
   argsSummary: unknown,
@@ -126,6 +131,26 @@ export function suggestAllowRule(
 ): { rule: string; label: string } | null {
   const name = String(toolName || '').trim();
   const risk = classifyApprovalRisk(name, argsSummary, structuredArgs);
+
+  if (name === 'browser') {
+    const action = typeof structuredArgs?.browserAction === 'string' ? structuredArgs.browserAction.toLowerCase() : '';
+    const origin = typeof structuredArgs?.browserOrigin === 'string' ? structuredArgs.browserOrigin.trim() : '';
+    let parsed: URL | null = null;
+    try {
+      parsed = origin ? new URL(origin) : null;
+    } catch {
+      parsed = null;
+    }
+    // 页面脚本本身是高风险，但站点级信任要能记住：规则带动作前缀，只放行这一个动作
+    if (parsed && action === 'evaluate') {
+      return { rule: `browser(evaluate:${parsed.origin})`, label: `允许在 ${parsed.host} 执行脚本` };
+    }
+    if (parsed && !['evaluate', 'upload', 'download'].includes(action)) {
+      return { rule: `browser(${parsed.origin})`, label: `允许在 ${parsed.host} 操作` };
+    }
+    return null;
+  }
+
   if (risk.highRisk) return null;
 
   if (name === 'run_command') {
@@ -160,21 +185,6 @@ export function suggestAllowRule(
       rule: name,
       label: name === 'create_file' ? '记住新建文件' : '记住文件修改'
     };
-  }
-
-  if (name === 'browser') {
-    const action = typeof structuredArgs?.browserAction === 'string' ? structuredArgs.browserAction.toLowerCase() : '';
-    const origin = typeof structuredArgs?.browserOrigin === 'string' ? structuredArgs.browserOrigin.trim() : '';
-    if (!origin || ['evaluate', 'upload', 'download'].includes(action)) return null;
-    try {
-      const parsed = new URL(origin);
-      return {
-        rule: `browser(${parsed.origin})`,
-        label: `允许在 ${parsed.host} 操作`
-      };
-    } catch {
-      return null;
-    }
   }
 
   return null;

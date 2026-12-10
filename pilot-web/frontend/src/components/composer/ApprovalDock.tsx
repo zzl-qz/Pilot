@@ -231,7 +231,7 @@ function ApprovalCard({
               size="sm"
               variant="subtle"
               disabled={item.busy}
-              title={`批准本次并将规则写入工作区权限白名单：${allowSuggestion.rule}`}
+              title={`批准本次，并记住这条规则（之后同类操作自动放行）：${allowSuggestion.rule}`}
               onClick={() => resolveWithRule(item.callId, allowSuggestion.rule)}
             />
           )}

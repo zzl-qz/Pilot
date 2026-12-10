@@ -10,6 +10,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Supplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -264,6 +265,35 @@ public final class PermissionRuleStore {
     /** 轻量文件指纹（存在性、mtime 与大小），供运行期热重载判断是否需要重新解析 JSON。 */
     public static String fingerprint(Path workspace) {
         return fingerprint(userConfigDir(), workspace);
+    }
+
+    /**
+     * 按文件指纹缓存的规则读取器。
+     *
+     * <p>审批与工具在一次调用里会反复问同一条规则，每次读盘解析 JSON 没必要；
+     * 用户在设置里改规则、或点了审批卡上的「记住」后文件指纹即变化，下一次取用立刻生效。
+     */
+    public static Supplier<PermissionRules> cachedRules(Path workspace) {
+        return new Supplier<>() {
+            private volatile String stamp = "";
+            private volatile PermissionRules rules = PermissionRules.none();
+
+            @Override
+            public PermissionRules get() {
+                String latest = fingerprint(workspace);
+                if (latest.equals(stamp)) {
+                    return rules;
+                }
+                synchronized (this) {
+                    String again = fingerprint(workspace);
+                    if (!again.equals(stamp)) {
+                        rules = load(workspace);
+                        stamp = again;
+                    }
+                    return rules;
+                }
+            }
+        };
     }
 
     public static String fingerprint(Path userDir, Path workspace) {

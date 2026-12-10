@@ -32,6 +32,16 @@ public interface BrowserBackend {
     void closeSession(String sessionId);
 
     /**
+     * 会话当前所在页面的 URL；未知时返回 {@code null}。
+     *
+     * <p>审批要求「这个站点是否已被记住」，而 {@code evaluate} 这类动作的参数里通常没有 URL，
+     * 只能向运行时问当前页。实现只需返回最近一次从 sidecar 观测到的地址，不必再发起一次导航查询。
+     */
+    default String currentUrl(String sessionId) {
+        return null;
+    }
+
+    /**
      * 注册 sidecar 主动事件的监听者。运行时未就绪时先保存，backend 建立后自动转移；
      * 传 {@code null} 注销。实现未支持事件通道时静默忽略（默认无操作）。
      */

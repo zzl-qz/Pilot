@@ -25,6 +25,7 @@ import com.pilot.core.mcp.McpManager;
 import com.pilot.core.mcp.McpToolsTool;
 import com.pilot.core.memory.MemoryStore;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.PermissionRuleStore;
 import com.pilot.core.plan.PlanItem;
 import com.pilot.core.plan.PlanSink;
 import com.pilot.core.tool.SnapshotSink;
@@ -199,7 +200,8 @@ public class WorkspaceToolFactory implements WorkspaceToolLookup {
         List<Tool> extras = new ArrayList<>();
         Path root = resolve(workspace);
         if (browser != null) {
-            BrowserTool tool = new BrowserTool(browser, sessionId, new PathValidator(root));
+            BrowserTool tool = new BrowserTool(browser, sessionId, new PathValidator(root))
+                .withSiteTrust(PermissionRuleStore.cachedRules(root));
             if (browserEvidence != null) {
                 tool.withEvidenceRecorder(browserEvidence);
             }

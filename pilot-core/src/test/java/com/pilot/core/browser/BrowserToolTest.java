@@ -10,14 +10,18 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import com.pilot.core.permission.PermissionRuleStore;
+import com.pilot.core.permission.PermissionRules;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.core.tool.ToolResult;
@@ -35,6 +39,57 @@ class BrowserToolTest {
 
     private BrowserTool tool() {
         return new BrowserTool(backend, "s1", new PathValidator(workspace));
+    }
+
+    /** 站点级「记住」：只对记住了的那一个站点 + 动作免审批，其他站点照旧。 */
+    @Test
+    void evaluateSkipsApprovalOnlyForRememberedSite() throws IOException {
+        PermissionRules remembered = rules("browser(evaluate:https://example.com)");
+        BrowserTool trusted = tool().withSiteTrust(() -> remembered);
+
+        assertFalse(trusted.confirm(Map.of("action", "evaluate", "url", "https://example.com/app")));
+        assertTrue(trusted.confirm(Map.of("action", "evaluate", "url", "https://other.test/app")), "没记住的站点仍要逐次审批");
+
+        // 参数里没有 url 时按运行时观测到的当前页判断
+        backend.currentUrl = "https://example.com/app";
+        assertFalse(trusted.confirm(Map.of("action", "evaluate")));
+        backend.currentUrl = "https://other.test/app";
+        assertTrue(trusted.confirm(Map.of("action", "evaluate")));
+        backend.currentUrl = null;
+        assertTrue(trusted.confirm(Map.of("action", "evaluate")), "不知道页面时保守地要求审批");
+
+        assertTrue(tool().confirm(Map.of("action", "evaluate", "url", "https://example.com/app")), "没有记住任何站点时每次都要审批");
+    }
+
+    /** 通用的站点放行规则不能顺带解锁页面脚本。 */
+    @Test
+    void genericBrowserSiteRuleDoesNotUnlockEvaluate() throws IOException {
+        PermissionRules siteOnly = rules("browser(https://example.com)");
+        BrowserTool tool = tool().withSiteTrust(() -> siteOnly);
+
+        assertTrue(tool.confirm(Map.of("action", "evaluate", "url", "https://example.com/app")));
+        assertFalse(tool.confirm(Map.of("action", "click", "ref", "e3", "url", "https://example.com/app")),
+            "普通页面操作本来就不需要审批");
+    }
+
+    /** 审批卡要把「哪个站点」说清楚：参数没带 url 时补上运行时当前页。 */
+    @Test
+    void approvalBindingReportsLivePageOrigin() {
+        backend.currentUrl = "https://example.com:8443/app";
+        BrowserTool tool = tool();
+
+        assertEquals("https://example.com:8443",
+            tool.approvalBinding(Map.of("action", "evaluate")).get("browserOrigin"));
+        assertTrue(tool.approvalDescription(Map.of("action", "evaluate")).contains("https://example.com:8443/app"));
+    }
+
+    private PermissionRules rules(String... allow) throws IOException {
+        Path userDir = workspace.resolve("user-settings");
+        Files.createDirectories(userDir);
+        Path file = userDir.resolve("settings.json");
+        String list = Arrays.stream(allow).map(rule -> "\"" + rule + "\"").collect(Collectors.joining(","));
+        Files.writeString(file, "{\"permissions\":{\"allow\":[" + list + "]}}");
+        return PermissionRuleStore.load(file, workspace);
     }
 
     @Test
@@ -570,6 +625,12 @@ class BrowserToolTest {
         private boolean controlActive;
         private boolean lastResume;
         private String controlStatus = "";
+        private String currentUrl;
+
+        @Override
+        public String currentUrl(String sessionId) {
+            return currentUrl;
+        }
 
         @Override
         public Availability availability() {

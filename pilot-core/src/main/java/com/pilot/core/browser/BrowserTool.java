@@ -17,10 +17,12 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 
 import com.pilot.core.message.Attachment;
 import com.pilot.core.message.ToolNames;
+import com.pilot.core.permission.PermissionRules;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.LocalInteraction;
 import com.pilot.core.tool.PromptedTool;
@@ -40,7 +42,7 @@ import com.pilot.core.workspace.PathValidator;
  *
  * <p>权限按动作区分：看（导航 / 快照 / 截图 / 控制台 / 网络 / 等待）视为只读；
  * 点击、输入、选择、上传是本机交互（{@link LocalInteraction}），READ_ONLY 拒绝、ASK 审批、AUTO_EDIT 放行；
- * 在页面里执行任意脚本（evaluate）始终审批。
+ * 在页面里执行任意脚本（evaluate）默认每次审批，除非用户为这个站点单独记住了授权。
  */
 public final class BrowserTool extends PromptedTool implements LocalInteraction {
     private static final Set<String> OBSERVATIONS =
@@ -81,6 +83,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private String agentId = "";
     private BrowserEvidenceRecorder evidenceRecorder = BrowserEvidenceRecorder.none();
     private BrowserHandoffBroker handoffBroker;
+    private Supplier<PermissionRules> siteTrust = PermissionRules::none;
     private boolean allowEvaluate = true;
     private Duration handoffTimeout = HANDOFF_TIMEOUT;
 
@@ -108,6 +111,16 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
 
     public BrowserTool withHandoffBroker(BrowserHandoffBroker broker) {
         this.handoffBroker = broker;
+        return this;
+    }
+
+    /**
+     * 站点级授权来源：用户在审批卡上「记住这个站点」后，{@code evaluate} 不再逐次打断。
+     *
+     * <p>只影响 {@code evaluate}；上传、下载与敏感页面的确认不受影响。
+     */
+    public BrowserTool withSiteTrust(Supplier<PermissionRules> rules) {
+        this.siteTrust = rules == null ? PermissionRules::none : rules;
         return this;
     }
 
@@ -240,7 +253,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     public boolean confirm(Map<String, Object> args) {
         String action = action(args);
         if ("evaluate".equals(action)) {
-            return true;
+            // 用户为「这个动作 + 这个站点」记住过授权时不再逐次审批
+            return !trustedFor(action, args);
         }
         if ("download".equals(action) && external(args)) {
             return true;
@@ -253,6 +267,31 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             && (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl));
     }
 
+    /** 站点信任只作用于显式记住的动作；没有站点信息时一律按需审批。 */
+    private boolean trustedFor(String action, Map<String, Object> args) {
+        String url = effectiveTargetUrl(args);
+        if (url.isEmpty()) {
+            return false;
+        }
+        Map<String, Object> scoped = new LinkedHashMap<>(args == null ? Map.of() : args);
+        scoped.put("url", url);
+        return siteTrust.get().allowsBrowserAction(action, scoped);
+    }
+
+    /**
+     * 本次动作针对的页面地址：参数里没写就用运行时最近观测到的当前页。
+     *
+     * <p>{@code evaluate} 这类动作通常不带 url，审批卡也就无法说明「哪个站点了」，这里补齐。
+     */
+    private String effectiveTargetUrl(Map<String, Object> args) {
+        String declared = targetUrl(args);
+        if (!declared.isEmpty()) {
+            return declared;
+        }
+        String live = backend.currentUrl(sessionId);
+        return live == null ? "" : live.strip();
+    }
+
     private static boolean external(Map<String, Object> args) {
         return args != null && Boolean.TRUE.equals(args.get("external"));
     }
@@ -260,8 +299,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     @Override
     public String approvalDescription(Map<String, Object> args) {
         String action = action(args);
-        String targetUrl = targetUrl(args);
-        StringBuilder sb = new StringBuilder("浏览器动作只授权本次调用。请核对目标与影响：\n");
+        String targetUrl = effectiveTargetUrl(args);
+        StringBuilder sb = new StringBuilder("浏览器动作默认只授权本次调用。请核对目标与影响：\n");
         sb.append("- 操作：").append(action == null ? "未知" : action).append('\n');
         if (!targetUrl.isEmpty()) {
             sb.append("- 目标页面：").append(targetUrl).append('\n');
@@ -289,6 +328,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
         if ("evaluate".equals(action)) {
             sb.append("- 风险提示：将在页面上下文执行 JavaScript 表达式。\n");
+            if (BrowserCommand.originOf(targetUrl) != null) {
+                sb.append("- 如果这个站点可以长期信任，选「允许在此站点执行脚本」，之后同站点不再逐次确认。\n");
+            }
         } else if (external(args) && "download".equals(action)) {
             sb.append("- 风险提示：外网下载将写入任务临时目录并做安全审查。\n");
         } else if (BrowserCommand.isAuthUrl(targetUrl) || BrowserCommand.isPaymentUrl(targetUrl)) {
@@ -300,7 +342,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     @Override
     public Map<String, Object> approvalBinding(Map<String, Object> args) {
         String action = action(args);
-        String targetUrl = targetUrl(args);
+        String targetUrl = effectiveTargetUrl(args);
         String origin = BrowserCommand.originOf(targetUrl);
         Map<String, Object> binding = new LinkedHashMap<>();
         if (action != null) {
