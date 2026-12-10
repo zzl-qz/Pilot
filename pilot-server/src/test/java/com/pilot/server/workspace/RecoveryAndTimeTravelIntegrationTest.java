@@ -141,6 +141,8 @@ class RecoveryAndTimeTravelIntegrationTest {
         RunSnapshotService live = new RunSnapshotService(mapper, storage);
         live.bind("run_crashed", repo);
         // 模拟中途直接改文件 + 命令新建文件，但进程被 kill -9（未调 finish()）
+        // 真实流程里任何改动都先经过 beforeWrite，此处基线（后台捕获）会先落盘
+        live.beforeWrite(tracked);
         Files.writeString(tracked, "v2-crashed\n");
         Path created = repo.resolve("cmd_out.txt");
         Files.writeString(created, "generated before crash\n");

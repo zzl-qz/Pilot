@@ -27,6 +27,9 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -86,6 +89,14 @@ public class RunSnapshotService
         ".vscode", ".next", ".nuxt", ".turbo", ".cache", "coverage", "node_modules", "target", "build", "dist", "out",
         "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".venv", "venv", ".analysis", ".parcel-cache",
         ".pnpm-store", ".yarn", "profiles", ".pilot-eval", ".pilot-maintenance");
+
+    /** 运行前基线的后台捕获线程：守护线程，进程退出不被拖住。 */
+    private static final java.util.concurrent.ExecutorService BASELINE_EXECUTOR =
+        java.util.concurrent.Executors.newCachedThreadPool(task -> {
+            Thread thread = new Thread(task, "pilot-run-baseline");
+            thread.setDaemon(true);
+            return thread;
+        });
 
     private static final String UNDO_DIR = "_undo";
     private static final String INTERNAL_SHADOW_DIR = "_shadow-git";
@@ -242,17 +253,47 @@ public class RunSnapshotService
         }
         Context context = new Context(runId, normalizedWorkspace, canonicalWorkspace, directory, normalizedExtra);
         if (shadowGit != null && shadowGit.isAvailable() && Files.isDirectory(normalizedWorkspace)) {
-            context.beforeTree = shadowGit.captureTree(normalizedWorkspace).orElse(null);
-            if (context.beforeTree != null) {
-                try {
-                    persist(context);
-                } catch (RuntimeException e) {
-                    log.debug("写入运行前 Shadow Git 基线失败 {}", runId, e);
-                }
-            }
+            // 大仓库上捕获基线要 1 秒以上，同步做会让模型请求白等。改为后台并行，
+            // 并在任何可能改动工作区的入口之前 settleBaseline 等它完成并落盘，回滚语义不变。
+            context.baseline = CompletableFuture.supplyAsync(() -> shadowGit.captureTree(normalizedWorkspace),
+                BASELINE_EXECUTOR);
         }
         current.set(context);
         activeContexts.put(runId, context);
+    }
+
+    /**
+     * 等后台基线捕获完成，写入 Context 并落盘。幂等；等待发生在全局锁之外，
+     * 不会因为一个大仓库的快照拖住其他会话的快照入口。
+     */
+    private void settleBaseline(Context context) {
+        if (context == null) {
+            return;
+        }
+        CompletableFuture<Optional<String>> pending = context.baseline;
+        if (pending == null) {
+            return;
+        }
+        String tree = null;
+        try {
+            tree = pending.join().orElse(null);
+        } catch (CompletionException | CancellationException e) {
+            log.debug("捕获运行前 Shadow Git 基线失败 {}", context.runId, e);
+        }
+        synchronized (this) {
+            if (context.baseline != pending) {
+                return;
+            }
+            context.baseline = null;
+            context.beforeTree = tree;
+            if (tree != null) {
+                try {
+                    persist(context);
+                } catch (RuntimeException e) {
+                    log.debug("写入运行前 Shadow Git 基线失败 {}", context.runId, e);
+                }
+            }
+        }
     }
 
     private Context resolveContext(String runId) {
@@ -325,7 +366,12 @@ public class RunSnapshotService
         return null;
     }
 
-    public synchronized void finish() {
+    public void finish() {
+        settleBaseline(current.get());
+        finishRun();
+    }
+
+    private synchronized void finishRun() {
         Context context = current.get();
         if (context == null || context.finished) {
             return;
@@ -512,6 +558,9 @@ public class RunSnapshotService
     }
 
     public void clear() {
+        // 正常收尾时也要让后台基线落盘，避免只读轮次丢失基线。
+        Context context = current.get();
+        if (context != null) settleBaseline(context);
         current.remove();
     }
 
@@ -546,11 +595,16 @@ public class RunSnapshotService
     }
 
     @Override
-    public synchronized CommandChangeTracker.Handle begin(Path workspace) {
+    public CommandChangeTracker.Handle begin(Path workspace) {
         return begin(workspace, COMMAND_BASELINE_BUDGET_NANOS);
     }
 
-    synchronized CommandChangeTracker.Handle begin(Path workspace, long budgetNanos) {
+    CommandChangeTracker.Handle begin(Path workspace, long budgetNanos) {
+        settleBaseline(current.get());
+        return beginTracked(workspace, budgetNanos);
+    }
+
+    private synchronized CommandChangeTracker.Handle beginTracked(Path workspace, long budgetNanos) {
         Context context = current.get();
         if (context == null) {
             return CommandChangeTracker.Handle.none();
@@ -935,7 +989,12 @@ public class RunSnapshotService
     }
 
     @Override
-    public synchronized void beforeWrite(Path file) {
+    public void beforeWrite(Path file) {
+        settleBaseline(current.get());
+        recordBeforeWrite(file);
+    }
+
+    private synchronized void recordBeforeWrite(Path file) {
         Context context = current.get();
         if (context == null || context.finished) {
             return;
@@ -1026,11 +1085,16 @@ public class RunSnapshotService
 
     /** Import a command-discovered change using the pre-command bytes, never the already changed file. */
     @Override
-    public synchronized void externalChange(Path file, SnapshotSink.FileSnapshot original) {
+    public void externalChange(Path file, SnapshotSink.FileSnapshot original) {
         externalChangeForRun(null, file, original);
     }
 
-    private synchronized void externalChangeForRun(String runId, Path file, SnapshotSink.FileSnapshot original) {
+    private void externalChangeForRun(String runId, Path file, SnapshotSink.FileSnapshot original) {
+        settleBaseline(resolveContext(runId));
+        recordExternalChange(runId, file, original);
+    }
+
+    private synchronized void recordExternalChange(String runId, Path file, SnapshotSink.FileSnapshot original) {
         Context context = resolveContext(runId);
         if (context == null || context.finished) {
             return;
@@ -1617,6 +1681,8 @@ public class RunSnapshotService
         private boolean completed;
         private boolean finished;
         private String beforeTree;
+        /** 后台捕获中的运行前基线；settleBaseline 之后为 null。 */
+        private volatile CompletableFuture<Optional<String>> baseline;
         private String afterTree;
         private final Map<String, String> writtenHashes = new LinkedHashMap<>();
         private final Set<String> conflicts = new LinkedHashSet<>();
