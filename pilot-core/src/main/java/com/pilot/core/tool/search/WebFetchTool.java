@@ -206,8 +206,27 @@ public final class WebFetchTool extends BoundTool.ParallelReadOnly<WebFetchTool.
             Thread.currentThread().interrupt();
             return "ERROR: 网页请求被中断";
         } catch (Exception e) {
-            return "ERROR: 无法读取网页: " + e.getClass().getSimpleName();
+            return "ERROR: 无法读取网页: " + describeFailure(e);
         }
+    }
+
+    /** 只给类名会把 DNS、TLS、代理各自的失败都压成同一个 IOException，排障时看不到起因。 */
+    static String describeFailure(Throwable error) {
+        StringBuilder text = new StringBuilder(error.getClass().getSimpleName());
+        String message = error.getMessage();
+        if (message != null && !message.isBlank()) {
+            text.append(": ").append(message.strip());
+        }
+        Throwable cause = error.getCause();
+        if (cause != null && cause != error) {
+            text.append("（起因: ").append(cause.getClass().getSimpleName());
+            String causeMessage = cause.getMessage();
+            if (causeMessage != null && !causeMessage.isBlank()) {
+                text.append(": ").append(causeMessage.strip());
+            }
+            text.append('）');
+        }
+        return text.toString();
     }
 
     /** 从 web_fetch 成功输出首行解析最终落地 URL（兼容带「（由 ... 重定向）」后缀）。 */

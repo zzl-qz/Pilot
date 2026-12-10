@@ -48,11 +48,24 @@ public final class PublicHttpUrls {
         validateStatic(uri);
         String host = stripBrackets(uri.getHost());
         for (InetAddress address : InetAddress.getAllByName(host)) {
-            validateAddress(address);
+            validateResolvedAddress(address);
         }
     }
 
+    /** 字面量 IP 的校验：198.18.0.0/15 照旧拒绝，没人会把服务真放在这个网段。 */
     public static void validateAddress(InetAddress address) throws IOException {
+        validateAddress(address, false);
+    }
+
+    /**
+     * DNS 解析结果的校验：放行 198.18.0.0/15，因为 Clash / Surge 这类本地代理的
+     * fake-ip 模式把任意域名都解析到这一段，拦掉等于拦掉全部外网。
+     */
+    public static void validateResolvedAddress(InetAddress address) throws IOException {
+        validateAddress(address, true);
+    }
+
+    private static void validateAddress(InetAddress address, boolean allowProxyFakeIp) throws IOException {
         Checks
             .isTrue(
                 !(address.isAnyLocalAddress() || address.isLoopbackAddress() || address.isLinkLocalAddress()
@@ -60,12 +73,20 @@ public final class PublicHttpUrls {
                 () -> new IOException("禁止访问本机或内网地址"));
         byte[] bytes = address.getAddress();
         if (bytes.length == 4) {
+            if (allowProxyFakeIp && isProxyFakeIp(bytes)) {
+                return;
+            }
             validateIpv4(bytes);
             return;
         }
         if (bytes.length == 16) {
             validateIpv6(bytes);
         }
+    }
+
+    /** RFC 2544 基准测试网段 198.18.0.0/15，本地代理 fake-ip 的默认返回段。 */
+    private static boolean isProxyFakeIp(byte[] bytes) {
+        return (bytes[0] & 0xFF) == 198 && (bytes[1] & 0xFE) == 18;
     }
 
     private static void validateIpv4(byte[] bytes) throws IOException {
