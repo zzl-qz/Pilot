@@ -89,10 +89,7 @@ async function run(page, name, url) {
   await fileWorkbench.getByRole('button',{name:'下载',exact:true}).click();
   await fileWorkbench.getByRole('alert').filter({hasText:'下载失败（503）'}).waitFor();
   await fileWorkbench.getByRole('button',{name:'回退',exact:true}).click();
-  await page.getByRole('dialog',{name:'回退文件版本？'}).getByRole('button',{name:'取消',exact:true}).click();
-  assert.deepEqual(officeCalls,[]);
-  await fileWorkbench.getByRole('button',{name:'回退',exact:true}).click();
-  await page.getByRole('dialog',{name:'回退文件版本？'}).getByRole('button',{name:'确认回退',exact:true}).click();
+  assert.equal(await page.getByRole('dialog',{name:'回退文件版本？'}).count(),0,'回退前已自动存快照，不应再弹确认框');
   await fileWorkbench.getByRole('status').filter({hasText:'已回退到 v1'}).waitFor();
   assert.deepEqual(officeCalls,[{version:1}]);
   assert.equal(await fileWorkbench.getByRole('list',{name:'工作区文件'}).isVisible(),true);

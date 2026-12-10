@@ -772,15 +772,9 @@ export const useStore = create<StoreState>()(immer((set, get) => {
           const merged = await api.worktreeHandoff(sessionId, { ...opts, allowConflicts: true, cleanup: false, deleteBranch: false });
           await applyResult(merged);
           const conflicted = merged?.conflictedFiles || [];
+          // 上一步用户已经同意“写入冲突标记并交回 AI”，这里直接交给 AI，不再重复确认
           if (current() && conflicted.length > 0) {
-            const autoFix = await get().askConfirm({
-              title: '让 AI 协助解决合并冲突？',
-              message: `冲突标记已写入：${conflicted.join('、')}。\n\n是否立即让当前会话 AI 读取双边改动、消解冲突标记并运行测试验证？`,
-              confirmText: '立即解决冲突并测试'
-            });
-            if (autoFix && current()) {
-              void get().submitInput(`请逐一读取包含 Git 三方冲突标记的文件（${conflicted.join('、')}），结合双边意图正确消解全部冲突标记并运行相关测试验证。`);
-            }
+            void get().submitInput(`请逐一读取包含 Git 三方冲突标记的文件（${conflicted.join('、')}），结合双边意图正确消解全部冲突标记并运行相关测试验证。`);
           }
         } catch (retryError) {
           if (current()) get().showNotice('交回失败：' + errorInfo(retryError).message);

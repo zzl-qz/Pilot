@@ -658,3 +658,12 @@ test('文件预览里的 Markdown 复用会话的排版：标题间距、列表�
     assert.ok(css.includes(needle), `预览排版缺少规则：${needle}`);
   }
 });
+
+test('可恢复/已同意的操作不再重复确认：文件回退直接执行，冲突交回 AI 不再二次询问', () => {
+  const wb = readRel('src/components/files/FileWorkbench.tsx');
+  assert.doesNotMatch(wb, /回退文件版本？/);
+  assert.match(wb, /void run\('回退'/);
+  const store = readRel('src/store.ts');
+  assert.doesNotMatch(store, /让 AI 协助解决合并冲突？/);
+  assert.match(store, /消解全部冲突标记并运行相关测试验证/);
+});

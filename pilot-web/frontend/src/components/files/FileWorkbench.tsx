@@ -205,18 +205,14 @@ export default function FileWorkbench() {
     setNotice('已保存一个快照，之后可对比外部改动或回退');
   });
 
+  // 回退前会自动存成新快照，随时可以再回来，所以不再弹确认框
   const revert = (version: number) => {
     if (!session || !active) return;
-    useStore.getState().askConfirm({
-      title: '回退文件版本？',
-      message: `将「${active.filename}」回退到 v${version}。回退前的状态会保存为新快照。`,
-      confirmText: '确认回退',
-      onConfirm: () => run('回退', async () => {
-        await api.workbenchRevert(session, active.id, version);
-        await refresh(active.id);
-        await loadDetail(active.id, true);
-        setNotice(`已回退到 v${version}，回退前的状态另存为新快照`);
-      })
+    void run('回退', async () => {
+      await api.workbenchRevert(session, active.id, version);
+      await refresh(active.id);
+      await loadDetail(active.id, true);
+      setNotice(`已回退到 v${version}，回退前的状态另存为新快照，可在版本列表里切回`);
     });
   };
 
