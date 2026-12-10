@@ -5,7 +5,7 @@ import { voiceFilename } from './lib/voice-input.js';
 
 export interface BrowserSettingsPayload {
   cdpEndpoint: string;
-  activeMode: 'builtin' | 'cdp';
+  activeMode: 'builtin' | 'cdp' | 'ego';
   available: boolean;
   reason: string;
   headless: boolean;
@@ -13,6 +13,16 @@ export interface BrowserSettingsPayload {
   cdpAllowHosts?: string;
   desktopAvailable?: boolean;
   lazyDeferred?: boolean;
+  egoAvailable?: boolean;
+  egoVersion?: string;
+  egoPath?: string;
+}
+
+export interface BrowserEgoProbePayload {
+  ok: boolean;
+  executable: string;
+  version: string;
+  error: string;
 }
 
 export interface BrowserCdpProbePayload {
@@ -540,10 +550,12 @@ export const api = {
   restartLocalWebSearch: () => apiJson<ApiResults['restartLocalWebSearch']>('/api/settings/web-search/restart-local', { method: 'POST' }, 70000),
   browserSettings: (signal?: AbortSignal) => apiJson<BrowserSettingsPayload>('/api/settings/browser', { signal }),
   prepareBrowserRuntime: () => apiJson<BrowserSettingsPayload>('/api/settings/browser/prepare', { method: 'POST' }),
-  saveBrowserSettings: (body: { cdpEndpoint?: string; persistentProfile?: boolean; cdpAllowHosts?: string }) =>
+  saveBrowserSettings: (body: { cdpEndpoint?: string; persistentProfile?: boolean; cdpAllowHosts?: string; engineMode?: 'builtin' | 'cdp' | 'ego' }) =>
     apiJson<BrowserSettingsPayload>('/api/settings/browser', jsonBody('PUT', body)),
   probeBrowserCdp: (body: { cdpEndpoint: string }) =>
     apiJson<BrowserCdpProbePayload>('/api/settings/browser/probe-cdp', jsonBody('POST', body)),
+  probeBrowserEgo: () =>
+    apiJson<BrowserEgoProbePayload>('/api/settings/browser/probe-ego', { method: 'POST' }),
   discoverBrowserCdp: () =>
     apiJson<BrowserCdpDiscoverPayload>('/api/settings/browser/discover-cdp', { method: 'POST' }),
   launchBrowserCdp: (body: { port?: number } = {}) =>

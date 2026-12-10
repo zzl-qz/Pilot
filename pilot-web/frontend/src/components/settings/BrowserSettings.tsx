@@ -7,6 +7,7 @@ import {
   type BrowserCdpCandidate,
   type BrowserCdpLaunchPayload,
   type BrowserCdpProbePayload,
+  type BrowserEgoProbePayload,
   type BrowserSettingsPayload
 } from "../../api.js";
 import { errorInfo } from "../../lib/errors.js";
@@ -136,6 +137,8 @@ export function BrowserSettings() {
   const [discoverError, setDiscoverError] = useState('');
   const [launching, setLaunching] = useState(false);
   const [preparing, setPreparing] = useState(false);
+  const [probingEgo, setProbingEgo] = useState(false);
+  const [egoProbe, setEgoProbe] = useState<BrowserEgoProbePayload | null>(null);
   const [probeResult, setProbeResult] = useState<BrowserCdpProbePayload | null>(null);
   const [probeError, setProbeError] = useState('');
   const [feedback, setFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -400,6 +403,58 @@ export function BrowserSettings() {
     }
   }
 
+  async function runProbeEgo() {
+    if (probingEgo || saving || launching) return;
+    setProbingEgo(true);
+    setFeedback(null);
+    try {
+      const res = await api.probeBrowserEgo();
+      if (res) setEgoProbe(res);
+      await load();
+    } catch (failure) {
+      setEgoProbe({
+        ok: false,
+        executable: '',
+        version: '',
+        error: errorInfo(failure).message || '探测本机 Ego Lite 失败，请确认是否已安装。'
+      });
+    } finally {
+      setProbingEgo(false);
+    }
+  }
+
+  async function switchEngineMode(nextMode: 'builtin' | 'cdp' | 'ego') {
+    if (saving || probing || launching || !view || view.activeMode === nextMode) return;
+    if (nextMode === 'cdp') {
+      const target = endpoint.trim() || view.cdpEndpoint || DEFAULT_CDP_ENDPOINT;
+      setEndpoint(target);
+      await persistCdpConfig(target, {
+        includeAllowHosts: true,
+        successText: `已切换至本机 Chrome (CDP) 模式（${target}），无需重启即刻生效。`
+      });
+      return;
+    }
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const saved = await api.saveBrowserSettings({ engineMode: nextMode });
+      if (saved) applyView(saved, false);
+      syncSessionBrowserStatus();
+      setFeedback({
+        text: nextMode === 'ego'
+          ? '已切换至 Ego Lite 外部桥接引擎，保留 Pilot 安全守卫与事实证据通道。'
+          : '已切换至 Pilot 内置 Stealth 引擎（零外置依赖），无需重启即刻生效。'
+      });
+    } catch (failure) {
+      setFeedback({
+        text: errorInfo(failure).message || '切换浏览器引擎模式失败，请稍后重试。',
+        isError: true
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function runPrepareBuiltin() {
     if (preparing || saving || launching) return;
     setPreparing(true);
@@ -417,11 +472,39 @@ export function BrowserSettings() {
   }
 
   const isCdpActive = view?.activeMode === 'cdp';
+  const isEgoActive = view?.activeMode === 'ego';
   const hasSavedCdp = Boolean(view?.cdpEndpoint || isCdpActive);
   const desktopUnavailable = view?.desktopAvailable === false;
   const isLazyDeferred = Boolean(view && !view.available && view.lazyDeferred);
   const isTransitioning = isBrowserRuntimeTransitioning(view);
   const guide = CDP_LAUNCH_COMMANDS[platform];
+  let modePillLabel = '内置 Stealth 引擎';
+  let modePillTone: 'ok' | 'info' | 'neutral' = 'neutral';
+  if (isCdpActive) {
+    modePillLabel = '已接管本机 Chrome (CDP)';
+    modePillTone = 'ok';
+  } else if (isEgoActive) {
+    modePillLabel = 'Ego Lite 桥接';
+    modePillTone = 'info';
+  }
+  let defaultStatusSummary = '浏览器运行时当前未就绪，可尝试刷新、切换引擎或接入本机 Chrome (CDP)。';
+  if (view?.available) {
+    if (isCdpActive) {
+      defaultStatusSummary = '已接入本机 Chrome，智能体将复用该浏览器的页面与登录态。';
+    } else if (isEgoActive) {
+      defaultStatusSummary = '已接入本机 Ego Lite 引擎，继续受 Pilot 安全护栏与证据审计保护。';
+    } else {
+      defaultStatusSummary = `当前使用内置 Stealth Chromium 运行${view.headless ? '（无头模式）' : ''}。`;
+    }
+  }
+  const egoReady = egoProbe ? egoProbe.ok : Boolean(view?.egoAvailable);
+  const egoVersionText = egoProbe?.version || view?.egoVersion || '';
+  const egoPathText = egoProbe?.executable || view?.egoPath || '';
+  let egoSummaryText = egoProbe?.error || '本机未安装 Ego Lite 时可直接使用内置 Stealth 引擎，全部核心能力无需外部依赖。';
+  if (egoReady) {
+    const pathSuffix = egoPathText ? ` · ${egoPathText}` : '';
+    egoSummaryText = `本机已检测到 Ego Lite（${egoVersionText || '可用'}）${pathSuffix}`;
+  }
   let statusPillTone: 'ok' | 'info' | 'warn' | 'neutral' = 'warn';
   let statusPillLabel = '运行时不可用';
   if (view?.available) {
@@ -473,11 +556,11 @@ export function BrowserSettings() {
             {view && (
               <>
                 <StatusPill
-                  tone={isCdpActive ? 'ok' : 'neutral'}
+                  tone={modePillTone}
                   size="sm"
-                  dot={isCdpActive && view.available}
+                  dot={(isCdpActive || isEgoActive) && view.available}
                 >
-                  {isCdpActive ? '已接管本机 Chrome (CDP)' : '内置 Chromium'}
+                  {modePillLabel}
                 </StatusPill>
                 <StatusPill
                   tone={statusPillTone}
@@ -489,8 +572,37 @@ export function BrowserSettings() {
               </>
             )}
           </div>
-          <p>支持免重启切换内置 Chromium 与本机 Chrome（CDP）远程调试接入。</p>
+          <p>支持免重启在 Pilot 内置 Stealth 引擎、本机 Chrome (CDP) 与 Ego Lite 桥接之间热切换。</p>
         </div>
+
+        {view && (
+          <div className="browser-settings-profile-card">
+            <div className="browser-settings-guide-head">
+              <SegmentedControl
+                id="browser-engine-mode"
+                label="选择浏览器引擎模式"
+                value={view.activeMode}
+                onChange={(value) => { void switchEngineMode(value as 'builtin' | 'cdp' | 'ego'); }}
+              >
+                <SegmentedControlItem value="builtin" label="内置 Stealth" />
+                <SegmentedControlItem value="cdp" label="本机 Chrome (CDP)" />
+                <SegmentedControlItem value="ego" label="Ego Lite 桥接" />
+              </SegmentedControl>
+              <ActionButton
+                id="browser-ego-probe"
+                type="button"
+                variant="ghost"
+                size="xs"
+                label={probingEgo ? '检测中…' : '检测 Ego Lite'}
+                disabled={probingEgo || saving || launching}
+                onClick={() => void runProbeEgo()}
+              />
+            </div>
+            <p className="settings-status" role="status">
+              {egoSummaryText}
+            </p>
+          </div>
+        )}
 
         {loading && !view && (
           <p className="settings-status" role="status">正在读取浏览器运行状态…</p>
@@ -507,12 +619,7 @@ export function BrowserSettings() {
           <div className="browser-settings-status-card" role="status">
             <div className="browser-settings-meta">
               <p className="settings-status">
-                {view.reason
-                  || (view.available
-                    ? (isCdpActive
-                      ? '已接入本机 Chrome，智能体将复用该浏览器的页面与登录态。'
-                      : `当前使用内置 Chromium 运行${view.headless ? '（无头模式）' : ''}。`)
-                    : '浏览器运行时当前未就绪，可尝试刷新或接入本机 Chrome (CDP)。')}
+                {view.reason || defaultStatusSummary}
               </p>
               {view.cdpEndpoint && (
                 <p className="settings-status">

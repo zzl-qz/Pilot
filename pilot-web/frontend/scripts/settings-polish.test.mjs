@@ -350,8 +350,10 @@ test('BrowserSettings 跨平台启动命令、回环地址校验与 SSR 契约�
   assert.match(browserSettingsSrc, /切回内置浏览器/);
   assert.match(browserSettingsSrc, /已接管本机 Chrome \(CDP\)/);
   assert.match(browserSettingsSrc, /内置 Chromium/);
+  assert.match(browserSettingsSrc, /Ego Lite 桥接/);
   assert.match(apiSrc, /\/api\/settings\/browser/);
   assert.match(apiSrc, /\/api\/settings\/browser\/probe-cdp/);
+  assert.match(apiSrc, /\/api\/settings\/browser\/probe-ego/);
 
   const html = renderToStaticMarkup(React.createElement(BrowserSettings));
   assert.match(html, /id="browser-cdp-endpoint"/);
