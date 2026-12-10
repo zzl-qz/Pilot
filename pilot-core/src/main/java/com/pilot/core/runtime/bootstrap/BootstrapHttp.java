@@ -16,9 +16,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-import com.pilot.kit.util.Checks;
-
-/** 使用既有代理与系统证书，不降低 TLS 校验，也不把代理密码写入命令行。 */
+/** 使用既有代理与系统证书，不降低 TLS 校验，也不把代理密码写入命令行；须仅依赖 JDK 与 pilot-core 源码树。 */
 final class BootstrapHttp {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(20);
 
@@ -35,8 +33,9 @@ final class BootstrapHttp {
         URI proxy;
         try {
             proxy = URI.create(value);
-            Checks.isTrue("http".equals(proxy.getScheme()) && proxy.getHost() != null,
-                () -> new IllegalArgumentException());
+            if (!"http".equals(proxy.getScheme()) || proxy.getHost() == null) {
+                throw new IllegalArgumentException();
+            }
         } catch (IllegalArgumentException e) {
             throw new IllegalArgumentException("下载代理配置无效，请使用 HTTP CONNECT 代理地址");
         }

@@ -98,3 +98,11 @@ test('微软安装流程模拟：可信签名、无自动重启、授权拒绝�
   assert.notEqual(result.status,0);assert.match(detail(result),/not completed/i);
  }finally{await f.close();}
 });
+test('真实 SourceEnvironment.java 可无外部类路径通过 JEP 458 直接编译并进入 main',{skip:!hasJava25},()=>{
+ const env={...process.env};
+ for(const key of Object.keys(env))if(key.toLowerCase()==='classpath')delete env[key];
+ const entry=join(root,'pilot-core/src/main/java/com/pilot/core/runtime/bootstrap/SourceEnvironment.java');
+ const result=run(java,['--enable-native-access=ALL-UNNAMED',entry],env,root);
+ assert.notEqual(result.status,0);
+ assert.match(detail(result),/用法：SourceEnvironment\.java/,detail(result));
+});

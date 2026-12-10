@@ -16,9 +16,8 @@ import java.util.regex.Pattern;
 
 import com.pilot.core.runtime.ExecutablePath;
 import com.pilot.core.util.Sha256;
-import com.pilot.kit.util.Checks;
 
-/** 启动器与 IDE 共用的环境准备逻辑；仅依赖 JDK，也可直接作为多文件 Java 源码程序启动。 */
+/** 启动器与 IDE 共用的环境准备逻辑；仅依赖 JDK 与 pilot-core 源码树，可直接作为多文件 Java 源码程序启动。 */
 public final class SourceEnvironment {
     public record Mobile(Path libraries, Path javaHome, boolean ready, String message) {
     }
@@ -59,8 +58,9 @@ public final class SourceEnvironment {
     }
 
     public static void main(String[] args) throws Exception {
-        Checks.isTrue(args.length >= 2 && List.of("launch", "prepare", "build").contains(args[0]),
-            () -> new IllegalArgumentException("用法：SourceEnvironment.java launch|prepare|build 项目根目录 [后台参数]"));
+        if (args.length < 2 || !List.of("launch", "prepare", "build").contains(args[0])) {
+            throw new IllegalArgumentException("用法：SourceEnvironment.java launch|prepare|build 项目根目录 [后台参数]");
+        }
         Path root = Path.of(args[1]).toAbsolutePath().normalize();
         Path cache = cache(root);
         boolean network = !RuntimeEnvironment.offline();
@@ -150,8 +150,9 @@ public final class SourceEnvironment {
         var result = BootstrapProcess.execute(List.of("powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
             "-File", script.toString(), "-Installer", installer.toString()), root, environment,
             VC_RUNTIME_INSTALL_TIMEOUT, true);
-        Checks.isTrue(List.of(0, 3010, 1638).contains(result.code()),
-            () -> new IOException("VC++ 自动安装未完成，可能需要管理员授权；手机连接暂不可用，其他功能可继续使用"));
+        if (!List.of(0, 3010, 1638).contains(result.code())) {
+            throw new IOException("VC++ 自动安装未完成，可能需要管理员授权；手机连接暂不可用，其他功能可继续使用");
+        }
     }
 
     private Path managedBridgeJava() throws Exception {
@@ -161,7 +162,9 @@ public final class SourceEnvironment {
         if (!usableBridgeJava(home) && cached) {
             home = javaHome(assets.install(asset, true));
         }
-        Checks.isTrue(usableBridgeJava(home), () -> new IOException("私有 Java 25 无法在当前系统运行，请检查系统版本与架构"));
+        if (!usableBridgeJava(home)) {
+            throw new IOException("私有 Java 25 无法在当前系统运行，请检查系统版本与架构");
+        }
         return home;
     }
 
@@ -209,7 +212,9 @@ public final class SourceEnvironment {
             home = assets.install(asset, true);
             executable = platform.windows() ? home.resolve("node.exe") : home.resolve("bin/node");
         }
-        Checks.isTrue(usableNode(executable), () -> new IOException("已下载的 Node 无法运行，请检查系统版本、架构及 Linux glibc 兼容性"));
+        if (!usableNode(executable)) {
+            throw new IOException("已下载的 Node 无法运行，请检查系统版本、架构及 Linux glibc 兼容性");
+        }
         return executable;
     }
 
@@ -291,7 +296,9 @@ public final class SourceEnvironment {
 
     private void build(Path node, Map<String, String> env) throws Exception {
         Path npm = npmCli(node);
-        Checks.isNotNull(npm, () -> new IOException("Node 安装缺少 npm，请重新准备运行环境"));
+        if (npm == null) {
+            throw new IOException("Node 安装缺少 npm，请重新准备运行环境");
+        }
         BootstrapProcess.run(
             List.of(node.toString(), root.resolve("tools/ask-frontend-deps.mjs").toString(), npm.toString()), root, env,
             FRONTEND_DEPS_TIMEOUT);

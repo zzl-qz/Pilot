@@ -9,9 +9,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
-import com.pilot.kit.util.Checks;
-
-/** Runs bootstrap commands with bounded output, timeouts, and child-process cleanup. */
+/** Runs bootstrap commands with bounded output, timeouts, and child-process cleanup. Must stay JDK-only. */
 final class BootstrapProcess {
 
     private BootstrapProcess() {
@@ -22,7 +20,9 @@ final class BootstrapProcess {
 
     static void run(List<String> command, Path directory, Map<String, String> env, Duration timeout) throws Exception {
         Execution result = execute(command, directory, env, timeout, true);
-        Checks.isTrue(result.code() == 0, () -> new IOException("环境准备命令失败，请查看上方构建输出；未继续启动应用"));
+        if (result.code() != 0) {
+            throw new IOException("环境准备命令失败，请查看上方构建输出；未继续启动应用");
+        }
     }
 
     static Execution execute(List<String> command, Path directory, Map<String, String> env, Duration timeout,
@@ -59,7 +59,9 @@ final class BootstrapProcess {
         });
         try {
             boolean finished = child.waitFor(timeout.toMillis(), TimeUnit.MILLISECONDS);
-            Checks.isTrue(finished, () -> new IOException("环境准备命令超时"));
+            if (!finished) {
+                throw new IOException("环境准备命令超时");
+            }
             if (reader != null) {
                 reader.join(1000);
             }
