@@ -1,8 +1,10 @@
-import { lazy, memo, Suspense, useState } from 'react';
+import { lazy, memo, Suspense, useMemo, useState } from 'react';
 import type { RunUsage, TurnRow } from '../../types/thread.js';
 import type { RequestReport } from '../../types/runtime.js';
 import type { CompactionGroupRow, DisplayThreadRow } from '../../lib/thread-display.js';
 import { cacheRatio, formatCache, totalCost } from '../../lib/request-usage.js';
+import { formatRetryReason } from '../../lib/errors.js';
+import { groupBlocksForDisplay, isRedundantFailureFallback, resolveTurnBlocks } from '../../lib/assistant-blocks.js';
 import { formatClock, formatCount } from '../../thread-utils.js';
 import { useStore } from '../../store.js';
 import { ErrorBoundary } from '../ErrorBoundary.jsx';
@@ -13,12 +15,64 @@ import { ProcessChevron, elapsedSeconds, isSummaryClick, useSecondTick } from '.
 
 const RequestList = lazy(() => import('../RequestUsage.jsx').then((m) => ({ default: m.RequestList })));
 
+/**
+ * 首字到达前的就地等待提示：复刻思考块的时间线与流光视觉，
+ * 让用户在发送消息后立刻在视线落点看到明确状态，并在模型限流重试时直白展示进度与倒计时。
+ */
+export const LiveTurnWaiting = memo(function LiveTurnWaiting({ startedAt }: { startedAt?: number | null }) {
+  const runStartedAt = useStore((state) => state.runStartedAt);
+  const cancelling = useStore((state) => state.cancelling);
+  const pausing = useStore((state) => state.pausing);
+  const modelRetry = useStore((state) => state.modelRetry);
+  const modelRetryUntil = useStore((state) => state.modelRetryUntil);
+  useSecondTick(true);
+
+  const now = Date.now();
+  const effectiveStart = startedAt || runStartedAt || null;
+  const elapsed = effectiveStart ? elapsedSeconds(effectiveStart, null) : 0;
+  const retryUntil = modelRetry?.until || modelRetryUntil || 0;
+  const retryActive = Boolean(retryUntil > now || modelRetry);
+  const retryRemainingSec = retryUntil > now ? Math.max(1, Math.ceil((retryUntil - now) / 1000)) : 0;
+
+  let label: string;
+  let detail = '';
+  if (cancelling) {
+    label = '正在停止…';
+  } else if (pausing) {
+    label = '正在暂停…';
+  } else if (retryActive) {
+    const attemptPart = modelRetry?.attempt
+      ? `第 ${modelRetry.attempt}${modelRetry.maxAttempts ? `/${modelRetry.maxAttempts}` : ''} 次`
+      : '';
+    const countdownPart = retryRemainingSec > 0 ? `（${retryRemainingSec}s 后）` : '';
+    label = `模型暂时受限，正在自动重试${attemptPart}${countdownPart}`;
+    detail = formatRetryReason(modelRetry?.reason);
+  } else {
+    label = elapsed >= 1 ? `正在思考 ${elapsed}s` : '正在思考…';
+  }
+
+  return (
+    <div
+      className={`turn-waiting-live${retryActive ? ' is-retrying' : ''}`}
+      role="status"
+      aria-live="polite"
+    >
+      <div className="turn-waiting-head">
+        <span className="turn-waiting-dot" aria-hidden="true" />
+        <span className="turn-waiting-label tabular-nums pilot-shimmer process-live-shimmer">{label}</span>
+      </div>
+      {detail && <p className="think-live-snippet">{detail}</p>}
+    </div>
+  );
+});
+
 export const RowView = memo(function RowView({
   row,
   isLast,
   duplicate,
   hasPrecedingReply = false,
   hasFollowingResultChecks = false,
+  hasFollowingErrorResult = false,
   isLastResult = false,
   hasPinnedPlan = false
 }: {
@@ -27,6 +81,7 @@ export const RowView = memo(function RowView({
   duplicate: boolean;
   hasPrecedingReply?: boolean;
   hasFollowingResultChecks?: boolean;
+  hasFollowingErrorResult?: boolean;
   isLastResult?: boolean;
   hasPinnedPlan?: boolean;
 }) {
@@ -34,7 +89,15 @@ export const RowView = memo(function RowView({
     case 'user':
       return <UserMessage row={row} />;
     case 'turn':
-      return <Turn row={row} isLast={isLast} hasPinnedPlan={hasPinnedPlan} hasFollowingResultChecks={hasFollowingResultChecks} />;
+      return (
+        <Turn
+          row={row}
+          isLast={isLast}
+          hasPinnedPlan={hasPinnedPlan}
+          hasFollowingResultChecks={hasFollowingResultChecks}
+          hasFollowingErrorResult={hasFollowingErrorResult}
+        />
+      );
     case 'compaction-group':
       return <CompactionGroupCard row={row} />;
     case 'result':
@@ -54,15 +117,38 @@ export const RowView = memo(function RowView({
   }
 });
 
-const Turn = memo(function Turn({ row, isLast, hasPinnedPlan = false, hasFollowingResultChecks = false }: {
+const Turn = memo(function Turn({
+  row,
+  isLast,
+  hasPinnedPlan = false,
+  hasFollowingResultChecks = false,
+  hasFollowingErrorResult = false
+}: {
   row: TurnRow;
   isLast: boolean;
   hasPinnedPlan?: boolean;
   hasFollowingResultChecks?: boolean;
+  hasFollowingErrorResult?: boolean;
 }) {
   // 历史回合不订阅全局 running，避免每次启停新任务都重绘整页历史消息。
   const activeRunning = useStore((state) => isLast && state.running);
   const agentCount = Object.keys(row.agents || {}).length;
+  const suppressFailureFallback = hasFollowingErrorResult || activeRunning;
+  const hasVisibleContent = useMemo(() => {
+    if (agentCount > 0) return true;
+    const blocks = resolveTurnBlocks(row);
+    const segments = groupBlocksForDisplay(blocks, row);
+    return segments.some((seg) => {
+      if (seg.kind !== 'final') return true;
+      if (suppressFailureFallback && !seg.live && isRedundantFailureFallback(seg.text)) return false;
+      return Boolean(seg.text?.trim() || seg.live);
+    });
+  }, [agentCount, row, suppressFailureFallback]);
+
+  const showWaiting = isLast && activeRunning && !hasVisibleContent;
+  // 尚未有任何可见内容（思考/工具/正文）或整轮仅有被错误卡接管的兜底失败文案时，隐藏孤零零的「0:00 · 用量详情」。
+  const showStats = hasVisibleContent;
+
   return (
     <div
       className={`turn-shell${row.reply.live || (isLast && activeRunning) ? ' is-live' : ''}`}
@@ -75,8 +161,10 @@ const Turn = memo(function Turn({ row, isLast, hasPinnedPlan = false, hasFollowi
         activeRunning={activeRunning}
         hasPinnedPlan={hasPinnedPlan}
         hasFollowingResultChecks={hasFollowingResultChecks}
+        hasFollowingErrorResult={hasFollowingErrorResult}
       />
-      <TurnStats stats={row.stats} reports={row.requests} agentCount={agentCount} />
+      {showWaiting && <LiveTurnWaiting startedAt={row.stats?.startedAt} />}
+      {showStats && <TurnStats stats={row.stats} reports={row.requests} agentCount={agentCount} />}
     </div>
   );
 });
@@ -116,7 +204,9 @@ const TurnStats = memo(function TurnStats({ stats, reports, agentCount }: {
 
   let priceNote: string;
   if (!stats.details) {
-    priceNote = '这是较早的记录，未包含缓存与单价明细。';
+    priceNote = live
+      ? '当前轮次进行中，模型返回后将更新缓存与单价明细。'
+      : '这是较早的记录，未包含缓存与单价明细。';
   } else if (priced === 0) {
     priceNote = '当前模型端点未返回计费单价，Token 与缓存统计正常可用。';
   } else {

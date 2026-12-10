@@ -44,6 +44,12 @@ html {
   text-rendering: optimizeLegibility;
 }
 
+html.is-theme-switching *,
+html.is-theme-switching *::before,
+html.is-theme-switching *::after {
+  transition: none !important;
+}
+
 body {
   height: 100%;
   margin: 0;

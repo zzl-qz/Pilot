@@ -840,3 +840,10 @@ export function groupBlocksForDisplay(blocks: readonly AssistantBlock[], turn: T
 
   return segments;
 }
+
+const FAILURE_FALLBACK_PREFIX = /^\s*本轮未能完整结束（[^）]+）：/;
+
+/** 识别 AgentLoop 失败时自动生成的兜底正文，避免紧接着下方的错误卡重复刷出同一段原始 JSON 报错。 */
+export function isRedundantFailureFallback(text: string | null | undefined): boolean {
+  return Boolean(text && FAILURE_FALLBACK_PREFIX.test(text));
+}

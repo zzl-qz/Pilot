@@ -388,7 +388,7 @@ html[data-theme] body .sidebar .session-row .session-item.pilot-btn {
 
 html[data-theme] body .sidebar .session-row:is(:hover, :focus-within) .session-item.pilot-btn,
 html[data-theme] body .sidebar .session-row:has(.session-more[aria-expanded="true"]) .session-item.pilot-btn {
-  padding-right: 32px;
+  padding-right: 38px;
 }
 
 html[data-theme] body .sidebar .session-item.pilot-btn > span {

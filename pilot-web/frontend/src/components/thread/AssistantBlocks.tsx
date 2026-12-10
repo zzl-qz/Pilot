@@ -5,7 +5,7 @@ import { bookmarksChanged } from '../../lib/bookmark-sync.js';
 import { errorInfo } from '../../lib/errors.js';
 import { appendQuote } from '../../lib/side-chat.js';
 import { formatTime } from '../../thread-utils.js';
-import { extractLegacyHaltChecks, groupBlocksForDisplay, resolveTurnBlocks, type TurnDisplaySegment } from '../../lib/assistant-blocks.js';
+import { extractLegacyHaltChecks, groupBlocksForDisplay, isRedundantFailureFallback, resolveTurnBlocks, type TurnDisplaySegment } from '../../lib/assistant-blocks.js';
 import { ChecksSummaryCard } from './OutcomeCards.js';
 import { TurnArtifactList } from './InlineArtifactCard.js';
 import { useStore } from '../../store.js';
@@ -272,16 +272,23 @@ export const AssistantTurnBlocks = memo(function AssistantTurnBlocks({
   isLast,
   activeRunning,
   hasPinnedPlan = false,
-  hasFollowingResultChecks = false
+  hasFollowingResultChecks = false,
+  hasFollowingErrorResult = false
 }: {
   row: TurnRow;
   isLast: boolean;
   activeRunning: boolean;
   hasPinnedPlan?: boolean;
   hasFollowingResultChecks?: boolean;
+  hasFollowingErrorResult?: boolean;
 }) {
   const blocks = useMemo(() => resolveTurnBlocks(row), [row]);
-  const segments = useMemo(() => groupBlocksForDisplay(blocks, row), [blocks, row]);
+  const suppressFailureFallback = hasFollowingErrorResult || activeRunning;
+  const segments = useMemo(() => {
+    const raw = groupBlocksForDisplay(blocks, row);
+    if (!suppressFailureFallback) return raw;
+    return raw.filter((seg) => !(seg.kind === 'final' && !seg.live && isRedundantFailureFallback(seg.text)));
+  }, [blocks, row, suppressFailureFallback]);
   const hasAgents = Object.keys(row.agents || {}).length > 0;
   const replyAt = row.stats?.finishedAt || row.stats?.startedAt;
   const replyTime = formatTime(replyAt);

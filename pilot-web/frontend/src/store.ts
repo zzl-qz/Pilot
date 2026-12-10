@@ -16,7 +16,7 @@ import type { EventEnvelope } from './types/events.js';
 import type { PendingQuestion } from './types/thread.js';
 import type { BrowserHandoff, GlobalPendingApproval, GlobalPendingQuestion, PendingInteractionsSnapshot, RunAttentionPayload } from './types/api.js';
 import { errorInfo } from './lib/errors.js';
-import { resolveTheme } from './lib/theme.js';
+import { applyDocumentTheme, resolveTheme } from './lib/theme.js';
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { api } from './api.js';
@@ -215,6 +215,7 @@ export const useStore = create<StoreState>()(immer((set, get) => {
   runStartedAt: 0,
   lastEventAt: 0,
   modelRetryUntil: 0,
+  modelRetry: null,
   runUsage: null,
   requestReports: [],
   latestContextReport: null,
@@ -1007,13 +1008,7 @@ if (typeof document !== 'undefined') {
 /* ---------- 模块级辅助 ---------- */
 
 function applyTheme(mode: string, accent: string) {
-  document.documentElement.dataset.theme = resolveTheme(mode);
-  document.documentElement.dataset.themeMode = mode;
-  if (accent) {
-    document.documentElement.dataset.accent = accent;
-  } else {
-    delete document.documentElement.dataset.accent;
-  }
+  applyDocumentTheme(mode, accent);
 }
 
 /** 桌面通知开关的本地持久化（旧版 NOTIFY_KEY 同名），默认关闭，只在你主动开后打扰你。 */

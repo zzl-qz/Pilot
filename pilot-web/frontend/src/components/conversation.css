@@ -73,9 +73,9 @@ html[data-theme] .approval-actions-secondary {
   position: absolute;
   inset-inline-start: 0;
   inset-block-end: calc(100% + var(--space-2));
-  z-index: 32;
-  max-height: min(520px, 48vh);
-  max-height: min(520px, 48dvh);
+  z-index: 40;
+  max-height: min(520px, 56vh);
+  max-height: min(520px, 56dvh);
   overflow: auto;
   overscroll-behavior: contain;
 }

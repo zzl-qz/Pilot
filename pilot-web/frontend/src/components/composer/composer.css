@@ -805,6 +805,8 @@ html[data-theme] .composer-wrap.conversation-composer .composer-suggestions {
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions.is-slash-menu {
   padding: 0;
+  max-height: min(462px, 58vh);
+  max-height: min(462px, 58dvh);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions > #composer-suggestions {
@@ -818,7 +820,7 @@ html[data-theme] .composer-wrap.conversation-composer .composer-suggestions > #c
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-suggestions.is-slash-menu > #composer-suggestions {
-  padding: var(--space-1);
+  padding: var(--space-1) var(--space-1) var(--space-2);
 }
 
 html[data-theme] .composer-wrap.conversation-composer .composer-slash-footer {

@@ -68,13 +68,17 @@ export function createComposerInput(root: HTMLElement, { rail, onChange = () => 
   }
 
   function refresh() {
-    const empty = !root.querySelector('[data-chip]') && !tray.querySelector('[data-chip="attachment"]') && serialize(root).text === '';
-    if (empty && root.firstChild) {
-      // 删空后浏览器常留一个 <br>，会让占位提示不再显示
+    const hasMentionOrChip = Boolean(root.querySelector('[data-chip]'));
+    const hasAttachment = Boolean(tray.querySelector('[data-chip="attachment"]'));
+    const raw = serialize(root).text;
+    const visuallyEmpty = !hasMentionOrChip && raw.replace(/[\u200B\r\n]/g, '') === '' && (raw === '' || root.textContent?.trim() === '');
+    if (visuallyEmpty && root.firstChild) {
+      // 删空后浏览器常留一个 <br> 或空 <div><br></div>，会让占位提示不再显示
       root.replaceChildren();
     }
-    root.dataset.empty = String(empty && !tray.querySelector('[data-chip="attachment"]'));
-    if (tray !== root) tray.hidden = !tray.querySelector('[data-chip="attachment"]');
+    const empty = !hasMentionOrChip && !hasAttachment && (visuallyEmpty || raw === '');
+    root.dataset.empty = String(empty);
+    if (tray !== root) tray.hidden = !hasAttachment;
   }
 
   function selectionRange() {
@@ -259,6 +263,14 @@ export function createComposerInput(root: HTMLElement, { rail, onChange = () => 
   root.addEventListener('input', () => {
     refresh();
     onChange();
+  }, { signal: listeners.signal });
+
+  root.addEventListener('blur', () => {
+    // 删除 @ 引用芯片或清空多行引用后若只剩空白字符，失焦时自动归空并恢复占位提示。
+    if (!root.querySelector('[data-chip]') && serialize(root).text.replace(/\u200B/g, '').trim() === '') {
+      if (root.firstChild) root.replaceChildren();
+      refresh();
+    }
   }, { signal: listeners.signal });
 
   root.addEventListener('paste', (event) => {

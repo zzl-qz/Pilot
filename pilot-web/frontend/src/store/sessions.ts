@@ -89,6 +89,8 @@ function resetSessionState(draft: StoreState) {
   draft.running = false;
   draft.cancelling = false;
   draft.runStartedAt = 0;
+  draft.modelRetryUntil = 0;
+  draft.modelRetry = null;
   draft.runId = null;
   draft.lastRunId = null;
   draft.runUsage = null;

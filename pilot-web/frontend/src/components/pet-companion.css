@@ -52,6 +52,12 @@
   width: 44px;
 }
 
+/* 中等窗口右侧留白收窄时缩小一档，保持贴边不撞正文列。 */
+.pet-root.is-compact:not(.is-minimized) .pet-stage,
+.pet-root.is-compact:not(.is-minimized) .pet-doro {
+  width: 68px;
+}
+
 /*
  * 姿态图是「8 帧并排」的横条，每帧等宽。
  * 横条宽度设成容器的 8 倍，位移一整条正好走完 8 帧，steps(8) 保证每步刚好跳一格。
@@ -185,6 +191,12 @@
   top: calc(100% + 10px);
 }
 
+/* 拖到屏幕左半区时改为左对齐向右展开，避免气泡越出左视口。 */
+.pet-bubble.is-align-left {
+  right: auto;
+  left: 4px;
+}
+
 /* 指向 doro 的小三角，让气泡不是凭空飘着的方块。 */
 .pet-bubble::after {
   content: '';
@@ -197,6 +209,11 @@
   border-right: 1px solid var(--border-default);
   border-bottom: 1px solid var(--border-default);
   transform: rotate(45deg);
+}
+
+.pet-bubble.is-align-left::after {
+  right: auto;
+  left: 30px;
 }
 
 .pet-bubble.is-below::after {

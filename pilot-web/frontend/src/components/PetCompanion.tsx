@@ -4,6 +4,8 @@ import { runPhase } from '../lib/interaction.js';
 import { safeLocalStorage } from '../lib/safe-storage.js';
 import {
   clampPetPosition,
+  petAvailableGutter,
+  petBubbleAlignLeft,
   petViewOf,
   readPetPlacement,
   writePetPlacement,
@@ -35,9 +37,13 @@ function viewportSize() {
 
 /** 审批/选择卡都在输入框上方，把焦点送回输入区比另开一个面板更快。 */
 function focusComposer() {
-  const target = document.querySelector<HTMLElement>('#input-flow textarea, #input-flow [contenteditable="true"]');
-  if (target) { target.focus(); return; }
-  document.getElementById('input-flow')?.scrollIntoView({ block: 'end', behavior: 'smooth' });
+  const target = document.querySelector<HTMLElement>('#input-flow[contenteditable="true"], #input-flow textarea, #input-flow [contenteditable="true"]')
+    || document.getElementById('input-flow');
+  if (target) {
+    target.focus();
+    target.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    return;
+  }
 }
 
 /**
@@ -54,8 +60,13 @@ export function PetCompanion() {
   const planTotal = useStore((state) => state.planItems?.length ?? 0);
   const planDone = useStore((state) => (state.planItems || []).filter((item) => item.status === 'completed').length);
   const connected = useStore((state) => state.ui.connection.status === 'ok');
-  // 检视栏打开时右下角正是预览、表格、浏览器画面所在的位置，桌宠会盖住内容，先收起来
+  // 检视栏或模态弹窗打开时暂时避让，避免右下角桌宠遮挡预览/审阅区或浮在暗色遮罩外侧分心。
   const inspectorOpen = useStore((state) => Boolean(state.ui.inspectorOpen));
+  const modalOpen = useStore((state) => Boolean(
+    state.ui.settingsOpen || state.ui.paletteOpen || state.ui.searchOpen || state.ui.shortcutsOpen
+  ));
+  const sidebarOpen = useStore((state) => Boolean(state.ui.sidebarOpen));
+  const [viewport, setViewport] = useState(viewportSize);
   // 只在真的跑起来时才算阶段文案，避免空闲时也反复扫对话行。
   const phase = useStore((state) => (state.running ? runPhase({
     running: state.running,
@@ -91,6 +102,10 @@ export function PetCompanion() {
   const view: PetView = petViewOf(snapshot, variant);
   const pillTone = PILL_TONE[view.mood];
   const bubbleBelow = placement.y < 260;
+  const bubbleAlignLeft = petBubbleAlignLeft(placement.x);
+  const gutter = petAvailableGutter(viewport.width, sidebarOpen);
+  const compact = gutter >= 76 && gutter < 104;
+  const cramped = gutter < 76;
 
   // 气泡开着时换着说几句，不然盯着同一行字太闷。
   useEffect(() => {
@@ -100,7 +115,11 @@ export function PetCompanion() {
   }, [open]);
 
   useEffect(() => {
-    const onResize = () => setPlacement((prev) => ({ ...prev, ...clampPetPosition(prev, viewportSize(), PET_SIZE) }));
+    const onResize = () => {
+      const nextViewport = viewportSize();
+      setViewport(nextViewport);
+      setPlacement((prev) => ({ ...prev, ...clampPetPosition(prev, nextViewport, PET_SIZE) }));
+    };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
@@ -181,17 +200,22 @@ export function PetCompanion() {
     persist(next);
   };
 
-  // 打开内置浏览器工作台时暂时避让，防止右下角桌宠遮挡远端页面交互区与底部诊断抽屉按钮。
+  // 打开审阅栏、全屏/模态弹窗或窄窗无右侧留白时暂时避让，绝不遮挡正文、输入栏或卡片。
   if (inspectorOpen) return null;
+  if (modalOpen || cramped) return null;
 
   return (
     <div
-      className={`pet-root${dragging ? ' is-dragging' : ''}${placement.minimized ? ' is-minimized' : ''}`}
+      className={`pet-root${dragging ? ' is-dragging' : ''}${placement.minimized ? ' is-minimized' : ''}${compact ? ' is-compact' : ''}`}
       data-mood={view.mood}
       style={{ left: placement.x, top: placement.y, width: PET_SIZE.width }}
     >
       {open && !placement.minimized && (
-        <div className={`pet-bubble${bubbleBelow ? ' is-below' : ''}`} role="status" aria-live="polite">
+        <div
+          className={`pet-bubble${bubbleBelow ? ' is-below' : ''}${bubbleAlignLeft ? ' is-align-left' : ''}`}
+          role="status"
+          aria-live="polite"
+        >
           <div className="pet-bubble-head">
             <StatusPill tone={pillTone} size="sm" dot pulse={view.mood === 'working' || view.mood === 'waiting'}>
               {view.label}

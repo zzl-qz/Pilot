@@ -112,7 +112,7 @@ export function classifyModelError(message: unknown) {
   if (/\b(401|403)\b/.test(text) || /unauthori[sz]ed|invalid[^;]*key|api[ _-]?key/i.test(text)) {
     return {
       kind: 'auth',
-      hint: 'API Key 未配置或已失效：打开下方「模型」填入密钥后重试。',
+      hint: 'API Key 未配置或已失效：前往「模型设置」填入密钥后重试。',
       action: 'model-settings'
     };
   }

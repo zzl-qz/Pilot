@@ -220,6 +220,8 @@ function settleRun(draft: ReducerState, event: EventMetadata) {
   draft.running = false;
   draft.cancelling = false;
   draft.runStartedAt = 0;
+  draft.modelRetryUntil = 0;
+  draft.modelRetry = null;
   if (draft.runUsage) draft.runUsage.finishedAt = finishedAt;
   if (turn) {
     if (turn.stats || draft.runUsage) turn.stats = { ...(turn.stats || draft.runUsage), finishedAt };
@@ -494,6 +496,7 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
       };
       draft.liveOutputTokens = 0;
       draft.modelRetryUntil = 0;
+      draft.modelRetry = null;
       if (live) {
         draft.ui.notice = null;
         draft.ui.attentionKind = 'running';
@@ -588,6 +591,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     }
 
     case 'assistant.block.preview': {
+      draft.modelRetryUntil = 0;
+      draft.modelRetry = null;
       const turn = ensureTurn(draft, event.runId);
       applyBlockPreview(turn, event.payload, {
         runId: event.runId,
@@ -600,6 +605,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     }
 
     case 'assistant.block': {
+      draft.modelRetryUntil = 0;
+      draft.modelRetry = null;
       const turn = ensureTurn(draft, event.runId);
       applyBlockEvent(turn, event.payload, {
         runId: event.runId,
@@ -616,6 +623,8 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     }
 
     case 'tool.started': {
+      draft.modelRetryUntil = 0;
+      draft.modelRetry = null;
       const turn = ensureTurn(draft, event.runId);
       // 思考块的摘要行显示「思考中 12 秒 · 执行命令」这种当前动作
       if (turn.thinking && turn.thinking.live) {
@@ -780,8 +789,19 @@ export function applyEvent(draft: ReducerState, event: EventEnvelope, { live }: 
     }
 
     case 'run.retrying': {
-      draft.modelRetryUntil = Number(event.payload?.until || 0) || eventTimestamp(event) + 15000;
-      record(draft, event, { kind: 'run', tone: 'warn', status: '重试', title: '模型暂时不可用，自动重试中', detail: null });
+      const payload = event.payload || {};
+      const delayMs = Number(payload.delayMs || 0);
+      const until = Number(payload.until || 0) || (eventTimestamp(event) + (delayMs > 0 ? delayMs : 15000));
+      const reason = String(payload.reason || '').trim() || undefined;
+      draft.modelRetryUntil = until;
+      draft.modelRetry = {
+        attempt: Number(payload.attempt || 0) || undefined,
+        maxAttempts: Number(payload.maxAttempts || 0) || undefined,
+        delayMs: delayMs > 0 ? delayMs : undefined,
+        reason,
+        until
+      };
+      record(draft, event, { kind: 'run', tone: 'warn', status: '重试', title: '模型暂时不可用，自动重试中', detail: reason || null });
       break;
     }
 
@@ -1095,6 +1115,7 @@ function applyEventInto(root: ReducerState, event: EventEnvelope, bucket: Thread
     latestContextReport: root.latestContextReport,
     liveOutputTokens: root.liveOutputTokens,
     modelRetryUntil: root.modelRetryUntil,
+    modelRetry: root.modelRetry ?? null,
     lastOutcome: root.lastOutcome,
     queueHeld: root.queueHeld,
     pendingInputs: [...(root.pendingInputs || [])],

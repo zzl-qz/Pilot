@@ -47,7 +47,7 @@ function PaletteInput() {
     <CommandPaletteInput
       id="palette-input"
       label="搜索命令或对话"
-      placeholder="搜索会话、切换 Plan/Act 或权限、打开检查器与设置…"
+      placeholder="搜索会话、切换 Plan/Act 或权限、打开审阅面板与设置…"
       onKeyDown={(event) => {
         if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === 'Enter' && ctx && ctx.highlightedIndex < 0) {
@@ -157,7 +157,7 @@ export function CommandPaletteModal({ onRunCommand }: { onRunCommand: (action: s
       isOpen
       label="命令面板"
       width={600}
-      maxHeight={500}
+      maxHeight={532}
       searchSource={searchSource}
       emptySearchText="没有匹配的会话或命令，试试搜索「权限」「变更」「模型」或会话名。"
       input={<PaletteInput />}

@@ -95,6 +95,40 @@ html[data-theme] .conversation-thread .process-live-shimmer.pilot-shimmer {
 }
 html[data-theme] .conversation-thread .turn-process .think-summary-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; font-variant-numeric: tabular-nums; }
 
+/* 首字到达前的就地等待状态：与思考块共享时间线点与流光语义，零白屏空窗 */
+html[data-theme] .conversation-thread .turn-waiting-live {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding: var(--space-1) 0;
+}
+html[data-theme] .conversation-thread .turn-waiting-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: var(--control-row);
+  color: var(--ink-secondary);
+  font-size: var(--text-md);
+  line-height: 1.4;
+}
+html[data-theme] .conversation-thread .turn-waiting-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+html[data-theme] .conversation-thread .turn-waiting-live.is-retrying .turn-waiting-dot {
+  background: var(--status-warn-ink);
+}
+html[data-theme] .conversation-thread .turn-waiting-label {
+  min-width: 0;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
 /* 通用折叠箭头（显式 border: 0 清除 styles.css L283 旧版 CSS 三角箭头） */
 html[data-theme] .conversation-thread :is(.process-chevron, .turn-process .tool-group-chevron, .turn-process .tool-row-chevron) {
   display: inline-flex;

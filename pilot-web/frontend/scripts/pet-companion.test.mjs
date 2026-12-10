@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import {
   clampPetPosition,
   defaultPetPosition,
+  petAvailableGutter,
+  petBubbleAlignLeft,
   petMoodOf,
   petViewOf,
   readPetPlacement,
@@ -56,10 +58,17 @@ assert.deepEqual(clamped, { x: 1200 - 96 - 12, y: 800 - 108 - 12 });
 assert.deepEqual(clampPetPosition({ x: -80, y: 0 }, { width: 1200, height: 800 }), { x: 12, y: 12 });
 assert.deepEqual(clampPetPosition({ x: 40, y: 40 }, { width: 100, height: 100 }), { x: 12, y: 12 }, '视口比宠物还小时退到留白位置');
 
-// 默认位置必须落在可视区内
+// 默认位置必须落在右下角安全留白区内，不悬停在正文/起步卡中段
 const fallback = defaultPetPosition({ width: 1440, height: 900 });
 assert.ok(fallback.x > 0 && fallback.y > 0);
 assert.ok(fallback.x + 96 <= 1440 && fallback.y + 108 <= 900);
+assert.ok(fallback.y >= 900 - 140, '默认停靠在底部输入栏旁，避免盖住起步卡与排队栏');
+
+// 气泡左右自适应对齐与窄窗留白检测
+assert.equal(petBubbleAlignLeft(20), true, '拖到左侧边缘时气泡向右展开，避免裁出左视口');
+assert.equal(petBubbleAlignLeft(1100), false, '位于右侧时气泡保持右对齐');
+assert.ok(petAvailableGutter(1280, true) >= 104, '1280 宽桌面端有足够右侧留白显示桌宠');
+assert.ok(petAvailableGutter(820, false) < 76, '820 窄窗无右侧留白时应自动避让');
 
 // 位置持久化：坏数据回落默认值，读写闭环
 const memory = new Map();

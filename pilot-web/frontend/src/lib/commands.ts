@@ -40,7 +40,7 @@ export const QUICK_COMMANDS: BuiltinCommand[] = [
     kind: 'mode',
     keepPrefix: true,
     label: '浏览器任务',
-    hint: '启用浏览器与独立浏览器子代理完成网页验收或操作（可附目标 URL/要求）',
+    hint: '启用浏览器与独立子代理完成网页验收或操作（可附 URL）',
     argumentHint: '[URL 或网页验收任务]',
     aliases: ['browser'],
     prompt: (args) => `/browser${args ? ` ${args}` : ''}`
@@ -221,7 +221,7 @@ export function expandQuickCommand(command: BuiltinCommand, args = '') {
   return command.prompt(String(args).trim());
 }
 
-export type PaletteGroup = '快捷操作' | '审阅与检查器' | '切换会话' | '更多命令';
+export type PaletteGroup = '快捷操作' | '审阅面板' | '切换会话' | '更多命令';
 
 export type PaletteAction =
   | { kind: 'command'; name: string }
@@ -254,14 +254,14 @@ export interface PaletteSnapshot {
 }
 
 const INSPECTOR_TAB_ENTRIES: ReadonlyArray<{ tab: string; label: string; description: string; keywords: readonly string[] }> = [
-  { tab: 'changes', label: '检查器 · 变更 (Diff)', description: '查看本轮与工作区 Git 改动', keywords: ['检查器', '变更', 'diff', 'git', '改动', '审阅', 'changes', 'inspector'] },
-  { tab: 'preview', label: '检查器 · 文件', description: '预览并就地编辑工作区文件', keywords: ['检查器', '预览', '文件', 'file', 'preview', 'inspector'] },
-  { tab: 'commands', label: '检查器 · 命令与终端', description: '查看后台命令与终端输出', keywords: ['检查器', '终端', '命令', 'terminal', 'commands', 'shell', 'inspector'] },
-  { tab: 'browser', label: '检查器 · 浏览器', description: '查看受控浏览器画面与日志', keywords: ['检查器', '浏览器', '网页', 'browser', 'inspector'] },
-  { tab: 'products', label: '检查器 · 成果', description: '查看本会话沉淀的文档与产物', keywords: ['检查器', '成果', '产物', 'products', 'inspector'] },
-  { tab: 'files', label: '检查器 · 交付物工作台', description: '高清预览、批注与回退交付物版本', keywords: ['检查器', '交付物', '工作台', '附件', '批注', 'file', 'files', 'workbench', 'inspector'] },
-  { tab: 'chat', label: '检查器 · 侧边对话', description: '独立追问而不打断主任务', keywords: ['检查器', '侧边', '对话', 'side', 'chat', 'inspector'] },
-  { tab: 'activity', label: '检查器 · 活动记录', description: '查看完整事件与工具时间线', keywords: ['检查器', '活动', '事件', '日志', 'activity', 'timeline', 'inspector'] }
+  { tab: 'changes', label: '审阅 · 变更 (Diff)', description: '查看本轮与工作区 Git 改动', keywords: ['检查器', '变更', 'diff', 'git', '改动', '审阅', 'changes', 'inspector'] },
+  { tab: 'preview', label: '审阅 · 文件', description: '预览并就地编辑工作区文件', keywords: ['检查器', '预览', '文件', 'file', 'preview', 'inspector', '审阅'] },
+  { tab: 'commands', label: '审阅 · 命令与终端', description: '查看后台命令与终端输出', keywords: ['检查器', '终端', '命令', 'terminal', 'commands', 'shell', 'inspector', '审阅'] },
+  { tab: 'browser', label: '审阅 · 浏览器', description: '查看受控浏览器画面与日志', keywords: ['检查器', '浏览器', '网页', 'browser', 'inspector', '审阅'] },
+  { tab: 'products', label: '审阅 · 成果', description: '查看本会话沉淀的文档与产物', keywords: ['检查器', '成果', '产物', 'products', 'inspector', '审阅'] },
+  { tab: 'files', label: '审阅 · 交付物工作台', description: '高清预览、批注与回退交付物版本', keywords: ['检查器', '交付物', '工作台', '附件', '批注', 'file', 'files', 'workbench', 'inspector', '审阅'] },
+  { tab: 'chat', label: '审阅 · 侧边对话', description: '独立追问而不打断主任务', keywords: ['检查器', '侧边', '对话', 'side', 'chat', 'inspector', '审阅'] },
+  { tab: 'activity', label: '审阅 · 活动记录', description: '查看完整事件与工具时间线', keywords: ['检查器', '活动', '事件', '日志', 'activity', 'timeline', 'inspector', '审阅'] }
 ];
 
 const EXTRA_COMMAND_META: Record<string, { shortcutKeys?: string; featured?: boolean }> = {
@@ -396,12 +396,12 @@ export function buildPaletteEntries(query: unknown, snapshot: PaletteSnapshot): 
     });
   }
 
-  // 2. 审阅与检查器
+  // 2. 审阅面板
   pushIfMatch({
     id: 'cmd:toggle-activity',
-    group: '审阅与检查器',
-    label: snapshot.inspectorOpen ? '收起检查器面板' : '展开检查器面板',
-    description: '切换右侧审阅与检查器抽屉',
+    group: '审阅面板',
+    label: snapshot.inspectorOpen ? '收起审阅面板' : '展开审阅面板',
+    description: '切换右侧变更、文件、浏览器与命令抽屉',
     shortcutKeys: 'mod+j',
     badge: snapshot.inspectorOpen ? '已展开' : '已收起',
     keywords: ['检查器', '审阅', '面板', '开关', 'inspector', 'toggle', 'review'],
@@ -414,7 +414,7 @@ export function buildPaletteEntries(query: unknown, snapshot: PaletteSnapshot): 
     const active = snapshot.inspectorOpen && snapshot.inspectorTab === tabEntry.tab;
     const entry: PaletteEntry = {
       id: `inspector:${tabEntry.tab}`,
-      group: '审阅与检查器',
+      group: '审阅面板',
       label: tabEntry.label,
       description: tabEntry.description,
       badge: active ? '当前' : undefined,

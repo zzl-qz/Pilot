@@ -4,10 +4,10 @@ import { applyEvent, initialThread } from '../src/thread-reducer.js';
 import { resolveRunOutcome } from '../src/lib/events.js';
 import { runPhase, runTone } from '../src/lib/interaction.js';
 import { stripView } from '../src/lib/verification/strip.js';
-import { humanizeError } from '../src/lib/errors.js';
+import { formatRetryReason, humanizeError } from '../src/lib/errors.js';
 import { classifyModelError, isLocalEndpoint, isModelConfigured } from '../src/lib/model-settings.js';
 import { buildPaletteEntries } from '../src/lib/commands.js';
-import { applyBlockEvent, applyBlockPreview, groupBlocksForDisplay, syncDerivedTurnFields } from '../src/lib/assistant-blocks.js';
+import { applyBlockEvent, applyBlockPreview, groupBlocksForDisplay, isRedundantFailureFallback, syncDerivedTurnFields } from '../src/lib/assistant-blocks.js';
 import { buildThreadDisplay } from '../src/lib/thread-display.js';
 import { tokenizeCodeLine } from '../src/lib/code-highlight.js';
 
@@ -26,6 +26,7 @@ function createDraft() {
     latestContextReport: null,
     liveOutputTokens: 0,
     modelRetryUntil: 0,
+    modelRetry: null,
     lastOutcome: '',
     queueHeld: false,
     pendingInputs: [],
@@ -257,9 +258,11 @@ test('P0-2: buildPaletteEntries 分桶限流不被大量会话挤掉命令，且
   const emptyQuery = buildPaletteEntries('', baseSnapshot);
   const groups = new Set(emptyQuery.map(item => item.group));
   assert.ok(groups.has('快捷操作'));
-  assert.ok(groups.has('审阅与检查器'));
+  assert.ok(groups.has('审阅面板'));
   assert.ok(groups.has('切换会话'));
   assert.ok(groups.has('更多命令'));
+  const legacyInspectorHits = buildPaletteEntries('检查器', baseSnapshot);
+  assert.ok(legacyInspectorHits.some(item => item.action.kind === 'inspector-tab'), '搜索旧词「检查器」仍能命中审阅面板条目');
   const sessionEntries = emptyQuery.filter(item => item.group === '切换会话');
   assert.equal(sessionEntries.length, 6, '空查询最多显示 6 条最近会话，绝不挤掉命令');
   assert.ok(!sessionEntries.some(item => item.id === 'session:s-1'), '排除空白会话');
@@ -384,4 +387,62 @@ test('P0-3: reasoning 增量同步与全量同步一致，历史合并轮次与�
   assert.equal(cssTokens.find(t => t.text === 'color')?.kind, 'attr');
   assert.equal(cssTokens.find(t => t.text === '#3ecf8e')?.kind, 'num');
   assert.equal(cssTokens.find(t => t.text === '@media')?.kind, 'kw');
+});
+
+test('Wave 2: run.retrying 写入完整重试进度并在首块流式输出或结束时清除', () => {
+  const s = createDraft();
+  applyEvent(s, { sequence: 1, type: 'run.started', runId: 'r-retry', timestamp: '2026-12-10T05:00:00Z', payload: { input: '测试重试' } }, { live: true });
+  applyEvent(s, {
+    sequence: 2,
+    type: 'run.retrying',
+    runId: 'r-retry',
+    timestamp: '2026-12-10T05:00:01Z',
+    payload: { attempt: 2, maxAttempts: 5, delayMs: 4000, reason: 'HTTP 429 rate_limit_exceeded' }
+  }, { live: true });
+  assert.equal(s.modelRetry?.attempt, 2);
+  assert.equal(s.modelRetry?.maxAttempts, 5);
+  assert.equal(s.modelRetry?.reason, 'HTTP 429 rate_limit_exceeded');
+  assert.ok(s.modelRetry?.until > 0);
+
+  applyEvent(s, {
+    sequence: 3,
+    type: 'assistant.block.preview',
+    runId: 'r-retry',
+    previewId: 'p1',
+    previewOffset: 1,
+    payload: { blockId: 'r-retry:1:0', ordinal: 0, kind: 'text', revision: 1, delta: '恢复输出' }
+  }, { live: true });
+  assert.equal(s.modelRetry, null, '首字恢复输出后应立即清除重试等待状态');
+  assert.equal(s.modelRetryUntil, 0);
+
+  // 再次重试后若直接 run.failed，也应清除 modelRetry
+  applyEvent(s, {
+    sequence: 4,
+    type: 'run.retrying',
+    runId: 'r-retry',
+    timestamp: '2026-12-10T05:00:05Z',
+    payload: { attempt: 3, maxAttempts: 5, delayMs: 5000, reason: 'HTTP 429' }
+  }, { live: true });
+  assert.equal(s.modelRetry?.attempt, 3);
+  applyEvent(s, {
+    sequence: 5,
+    type: 'run.failed',
+    runId: 'r-retry',
+    timestamp: '2026-12-10T05:00:10Z',
+    payload: { error: 'HTTP 429' }
+  }, { live: true });
+  assert.equal(s.modelRetry, null, '运行失败结算后应清除重试等待状态');
+  assert.equal(s.modelRetryUntil, 0);
+
+  assert.equal(
+    formatRetryReason('模型接口返回 HTTP 429：{"error":{"message":"Rate limit exceeded","type":"rate_limit_error"}}'),
+    '模型接口返回 HTTP 429：Rate limit exceeded',
+    '429 重试副文应自动提取 JSON 错误信息而非原样贴出 JSON'
+  );
+  assert.equal(
+    isRedundantFailureFallback('本轮未能完整结束（MODEL_ERROR）：模型调用失败'),
+    true,
+    '应识别 AgentLoop 失败兜底正文以便去重'
+  );
+  assert.equal(isRedundantFailureFallback('正常模型回答内容'), false);
 });

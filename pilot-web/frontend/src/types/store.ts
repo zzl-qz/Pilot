@@ -112,6 +112,7 @@ export interface StoreData extends Omit<ReducerState, 'ui'> {
   sideChats: SideChatsState; sideQuote: { id: string; text: string; nonce: number; quote?: boolean } | null; sideDrafts?: Record<string, string>;
   runId: string | null; lastRunId: string | null; running: boolean; cancelling: boolean; pausing: boolean; steering: boolean;
   queueBusy: boolean; queueRevision: string | null; runStartedAt: number; lastEventAt: number; modelRetryUntil: number;
+  modelRetry: import('./thread.js').ModelRetryInfo | null;
   runUsage: RunUsage | null; requestReports: RequestReport[]; latestContextReport: RequestReport | null; liveOutputTokens: number;
   lastOutcome: string; queueHeld: boolean; queueWaitingReason: string; queueHolding: boolean; queueTakingBack: boolean; turnRuns: string[]; changedFiles: ChangeFile[];
   contextStatus: ContextStatus | null; compactingContext: boolean; queueEntries: QueueEntry[];

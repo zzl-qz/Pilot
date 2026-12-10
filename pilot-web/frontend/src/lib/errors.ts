@@ -132,3 +132,22 @@ export function humanizeError(
 
   return { message: raw };
 }
+
+/** 提取自动重试原因中的可读错误信息，避免把上游接口的原始 JSON 报错整段贴进进度副文。 */
+export function formatRetryReason(raw: string | null | undefined): string {
+  const text = (raw || '').trim();
+  if (!text) return '';
+  const braceIdx = text.indexOf('{');
+  if (braceIdx >= 0) {
+    const prefix = text.slice(0, braceIdx).replace(/[：:\s]+$/, '').trim();
+    try {
+      const parsed = JSON.parse(text.slice(braceIdx)) as { error?: { message?: unknown }; message?: unknown; detail?: unknown };
+      const msg = [parsed?.error?.message, parsed?.message, parsed?.detail]
+        .find((v): v is string => typeof v === 'string' && v.trim().length > 0)?.trim();
+      if (msg) return prefix ? `${prefix}：${msg}` : msg;
+    } catch {
+      // 非法 JSON 片段时回退原始文本
+    }
+  }
+  return text.length > 140 ? `${text.slice(0, 140).trimEnd()}…` : text;
+}

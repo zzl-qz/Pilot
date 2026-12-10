@@ -668,8 +668,9 @@ export function createSessionStreams(
           }
         }).catch(() => {});
       }
-      // 模型或上下文失败：把原始报错翻译成可行动的提示（401 去填 Key、404 查端点、超限去压缩…）
-      if (event.type === 'run.failed') {
+      // 模型或上下文失败：正常对话视图下线程内错误卡已自带人话提示与唯一恢复按钮，
+      // 仅在全屏审阅遮住对话列时再弹顶部/底部行动通知，避免双份报错并压住顶部任务目标条。
+      if (event.type === 'run.failed' && get().ui.inspectorOpen && get().ui.reviewExpanded) {
         const failCode = String(event.payload?.code || '');
         if (failCode === 'MODEL_ERROR' || failCode === 'CONTEXT_TOO_LARGE') {
           const modelError = classifyModelError(failCode === 'CONTEXT_TOO_LARGE' ? 'CONTEXT_TOO_LARGE' : (event.payload?.message || ''));

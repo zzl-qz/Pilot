@@ -143,9 +143,21 @@ export function clampPetPosition(
   };
 }
 
-/** 默认停在右下角：避开居中的输入区与底部工具条，只占对话右侧的空白处。 */
+/** 默认停在右下角安全留白区：与居中 760px 对话/输入列错开，不压起步卡、排队栏与消息气泡。 */
 export function defaultPetPosition(viewport: { width: number; height: number }): { x: number; y: number } {
-  return clampPetPosition({ x: Number(viewport.width) - 140, y: Number(viewport.height) - 300 }, viewport);
+  return clampPetPosition({ x: Number(viewport.width) - 108, y: Number(viewport.height) - 124 }, viewport);
+}
+
+/** 根据桌宠当前水平坐标决定气泡对齐方向，拖到屏幕左侧时向右展开，绝不裁出左视口。 */
+export function petBubbleAlignLeft(x: number, bubbleWidth = 248): boolean {
+  return Number(x) < bubbleWidth + 12;
+}
+
+/** 计算居中对话列右侧是否还有足够留白安放桌宠，避免窄窗/分屏下盖住消息或发送按钮。 */
+export function petAvailableGutter(viewportWidth: number, sidebarOpen: boolean): number {
+  const sidebarWidth = sidebarOpen && viewportWidth > 960 ? 288 : 0;
+  const mainWidth = Math.max(0, viewportWidth - sidebarWidth);
+  return Math.max(0, (mainWidth - 760) / 2);
 }
 
 interface PetStorage { getItem(key: string): string | null; setItem(key: string, value: string): void }

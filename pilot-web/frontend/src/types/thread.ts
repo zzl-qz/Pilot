@@ -111,6 +111,13 @@ export interface PendingQuestion {
   expiresAt?: string | number | null;
 }
 export interface Notice { text: string; at: number; actionLabel?: string }
+export interface ModelRetryInfo {
+  attempt?: number;
+  maxAttempts?: number;
+  delayMs?: number;
+  reason?: string;
+  until: number;
+}
 export type TaskView = Partial<S.TaskControlServiceTaskContract> & { goal?: string };
 /** reducer 在历史重放时也使用这组最小状态，不能依赖 Store 的 UI 或网络动作。 */
 export interface ReducerState {
@@ -127,6 +134,7 @@ export interface ReducerState {
   latestContextReport?: RequestReport | null;
   liveOutputTokens?: number;
   modelRetryUntil?: number;
+  modelRetry?: ModelRetryInfo | null;
   lastOutcome?: string;
   queueHeld?: boolean;
   pendingInputs: string[];

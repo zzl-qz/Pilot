@@ -17,6 +17,18 @@ function hasFollowingChecks(rows: readonly DisplayThreadRow[], index: number): b
   }
   return false;
 }
+
+/** 紧随其后的同轮结果卡是否为非正常完成（如运行失败 / 中止），用于消除原始错误兜底正文与错误卡的双重刷屏。 */
+function hasFollowingNonCompletedResult(rows: readonly DisplayThreadRow[], index: number): boolean {
+  for (let i = index + 1; i < rows.length; i += 1) {
+    const candidate = rows[i];
+    if (candidate.type === 'user') break;
+    if (candidate.type === 'result' && !candidate.continued && candidate.outcome !== 'COMPLETED') {
+      return true;
+    }
+  }
+  return false;
+}
 import { buildThreadDisplay } from '../lib/thread-display.js';
 import { useStore } from '../store.js';
 import { formatTime } from '../thread-utils.js';
@@ -24,7 +36,7 @@ import { ErrorBoundary } from './ErrorBoundary.jsx';
 import { useThreadScroll, latestAnimation } from './thread/useThreadScroll.js';
 import { ThreadEmptyState } from './thread/ThreadEmptyState.js';
 import { RetryRow, ThreadBottomButton, ThreadLoadingSkeleton } from './thread/ThreadChrome.js';
-import { RowView } from './thread/TurnRowView.js';
+import { LiveTurnWaiting, RowView } from './thread/TurnRowView.js';
 import './conversation.css';
 import './thread/thread-layout.css';
 import './thread/process-narrative.css';
@@ -67,6 +79,8 @@ export function Thread() {
   const bottomHint = hasPendingApprovals ? '等待批准' : hasPendingQuestions ? '等待选择' : running ? '有新输出' : '';
   const lastResultRow = display.rows.findLast((row) => row.type === 'result');
   const lastInteractionIndex = display.rows.findLastIndex((row) => row.type === 'turn' || row.type === 'user');
+  const lastInteractionRow = lastInteractionIndex >= 0 ? display.rows[lastInteractionIndex] : null;
+  const showPendingTurnPlaceholder = running && lastInteractionRow?.type === 'user';
   const hasActivePinnedPlan = Boolean(
     display.pinnedPlan && (display.pinnedPlan.items || []).some((item) => item.status !== 'completed' && item.status !== 'done')
   );
@@ -108,11 +122,13 @@ export function Thread() {
               duplicate={row.type === 'result' && duplicateResult(display.rows as ThreadRow[], index)}
               hasPrecedingReply={index > 0 && display.rows[index - 1]?.type === 'turn' && Boolean((display.rows[index - 1] as TurnRow).reply?.text)}
               hasFollowingResultChecks={hasFollowingChecks(display.rows, index)}
+              hasFollowingErrorResult={row.type === 'turn' && hasFollowingNonCompletedResult(display.rows, index)}
               isLast={index >= lastInteractionIndex}
               isLastResult={Boolean(lastResultRow && row.key === lastResultRow.key)}
               hasPinnedPlan={hasActivePinnedPlan}
             />
           ))}
+          {showPendingTurnPlaceholder && <LiveTurnWaiting />}
           {history.hasNewer && history.forwardError && (
             <RetryRow label="加载更新失败，点击重试" onClick={() => { void requestLaterHistory({ force: true }); }} />
           )}

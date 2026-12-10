@@ -377,7 +377,7 @@ function ModelSettings() {
       </div>
       <div className="settings-template-bar" role="group" aria-label="本机免密钥快捷模板">
         <span className="settings-template-label">免密钥本机快捷填入：</span>
-        <ActionButton id="settings-model-scan-local" size="sm" variant="primary" label={scanningLocal ? '扫描中…' : '扫描本机模型服务'} disabled={saving || scanningLocal} aria-busy={scanningLocal} onClick={() => void scanLocalServices()} />
+        <ActionButton id="settings-model-scan-local" size="sm" variant="secondary" label={scanningLocal ? '扫描中…' : '扫描本机模型服务'} disabled={saving || scanningLocal} aria-busy={scanningLocal} onClick={() => void scanLocalServices()} />
         {LOCAL_MODEL_TEMPLATES.map(template => (
           <ActionButton key={template.endpoint} size="sm" variant="subtle" label={template.label} disabled={saving}
             onClick={() => applyLocalTemplate(template)} />
@@ -406,14 +406,16 @@ function ModelSettings() {
         <div className="settings-field-grid">
           <TextInput id="settings-model-name" label="模型名称" size="lg" width="100%" value={name} onChange={setName}
             isDisabled={saving} hasSpellCheck={false} autoComplete="off" />
-          <TextInput id="settings-model-endpoint" label="API 端点" size="lg" width="100%" value={endpoint} onChange={setEndpoint}
-            isDisabled={saving} inputMode="url" hasSpellCheck={false} autoComplete="off" />
+          <TextInput id="settings-model-child" label="子代理模型" size="lg" width="100%" value={childModel} onChange={setChildModel}
+            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空则子代理使用主模型" />
+          <div className="settings-field-wide">
+            <TextInput id="settings-model-endpoint" label="API 端点" size="lg" width="100%" value={endpoint} onChange={setEndpoint}
+              isDisabled={saving} inputMode="url" hasSpellCheck={false} autoComplete="off" />
+          </div>
           <TextInput id="settings-model-context" label="上下文窗口" size="lg" width="100%" value={contextTokens} onChange={setContextTokens}
             isDisabled={saving} inputMode="numeric" placeholder="留空使用 128000" />
           <TextInput id="settings-model-output" label="最大输出" size="lg" width="100%" value={maxOutputTokens} onChange={setMaxOutputTokens}
             isDisabled={saving} inputMode="numeric" placeholder="留空使用 16000" />
-          <TextInput id="settings-model-child" label="子代理模型" size="lg" width="100%" value={childModel} onChange={setChildModel}
-            isDisabled={saving} hasSpellCheck={false} autoComplete="off" placeholder="留空则子代理使用主模型" />
         </div>
         <TextInput id="settings-model-key" label="API Key" size="lg" width="100%" type="password"
           isDisabled={saving} value={key} onChange={setKey} autoComplete="new-password"
