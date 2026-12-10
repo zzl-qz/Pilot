@@ -1157,6 +1157,41 @@ document.querySelectorAll('[data-pilot-ref]').forEach((node) => node.removeAttri
 if (document.body) clearRefsInTree(document.body);`;
 
 const ACTION_LABEL_FN = new Function('el', `${ELEMENT_LABEL_SOURCE}\nreturn accessibleLabel(el, 48, 'button,a,[role="button"]');`);
+
+/**
+ * 快照时给每个 ref 记的身份；动作前用它确认「这个 ref 还是快照里那个元素」。
+ *
+ * <p>页面自己克隆/移动节点时会把 {@code data-pilot-ref} 一起带走，ref 仍然解析得到，
+ * 但指向的已经是另一个元素——不校验就会静默点错位置。
+ */
+const REF_IDENTITY_FN = new Function('el', `
+  ${ELEMENT_LABEL_SOURCE}
+  const tag = String(el.tagName || '').toLowerCase();
+  const explicitRole = el.getAttribute('role');
+  return {
+    tag,
+    role: explicitRole ? String(explicitRole).toLowerCase() : tag === 'button' ? 'button' : tag === 'a' ? 'link' : '',
+    label: accessibleLabel(el, 48, 'button,a,[role="button"],summary'),
+    id: el.id ? String(el.id) : '',
+    testId: el.getAttribute('data-testid') || '',
+    placeholder: el.placeholder ? String(el.placeholder) : ''
+  };
+`);
+
+/**
+ * 同一个 ref 现在是否指向了快照之外的另一个元素。
+ *
+ * <p>只比两边都有的身份信息：一边缺失就算匹配，避免页面正常补全属性时误报；
+ * 两边都有且不同，说明用户看到的 ref 已经不可靠，应当拒绝动作并让模型重新 snapshot。
+ */
+export function refFingerprintDrifted(expected, actual) {
+  if (!expected || !actual) return false;
+  const conflicts = (left, right) => Boolean(left && right && left !== right);
+  if (conflicts(expected.id, actual.id)) return true;
+  if (conflicts(expected.testId, actual.testId)) return true;
+  if (conflicts(expected.placeholder, actual.placeholder)) return true;
+  return conflicts(expected.role, actual.role) || conflicts(expected.label, actual.label);
+}
 const PAGE_TEXT_FN = new Function(`${WITH_HIDDEN_OVERLAY_SOURCE}\nreturn withHiddenOverlay(() => (document.body && document.body.innerText) || '');`);
 const INVALIDATE_REFS_FN = new Function(CLEAR_REFS_SOURCE);
 const COORDINATE_HIT_FN = new Function('arg', `
@@ -1598,6 +1633,23 @@ async function prepareCoordinates(current, xRaw, yRaw, kind, labelText = '') {
   return { page, x, y, box, hitSummary, status };
 }
 
+/**
+ * 动作前确认 ref 还指向快照里的那个元素。
+ *
+ * <p>页面自己复制或移动节点会带着 {@code data-pilot-ref} 一起走，ref 依然解析得到，
+ * 但元素已经换了；这种「还能点、但会点错地方」的情况必须在动作前拦下来，而不是照着旧坐标按下去。
+ */
+async function assertRefIdentity(current, args, locator) {
+  if (!args.ref || !current?.refFingerprints?.[args.ref]) return;
+  const expected = current.refFingerprints[args.ref];
+  const actual = await locator.first().evaluate(REF_IDENTITY_FN).catch(() => null);
+  if (!actual || !refFingerprintDrifted(expected, actual)) return;
+  const describe = (fp) => [fp.tag, fp.id ? '#' + fp.id : '', fp.role ? '[' + fp.role + ']' : '',
+    fp.label ? '「' + fp.label + '」' : ''].filter(Boolean).join(' ');
+  throw new Error(`ref ${args.ref} 现在指向另一个元素（快照里是 ${describe(expected)}，当前是 ${describe(actual)}）：`
+    + '页面重新渲染过，请重新 snapshot 后再操作。');
+}
+
 async function resolveTargetLocator(current, args) {
   const targetLabel = args.ref || args.selector || (args.role ? `${args.role}:${args.targetText || ''}` : args.targetText) || '(未指定)';
   if (!args.ref && !args.selector && (args.role || args.targetText)) {
@@ -1647,6 +1699,7 @@ async function resolveTargetLocator(current, args) {
   }
   let locator = locatorFor(current, args);
   if (await locator.count() > 0) {
+    await assertRefIdentity(current, args, locator);
     return { locator, targetLabel, recovered: false };
   }
   if (args.ref && current?.refFingerprints && current.refFingerprints[args.ref]) {

@@ -10,8 +10,20 @@ import {
   DEFAULT_MIRROR_WIDTH,
   computeHistoryFlags,
   normalizePointerCommand,
-  recordFallbackHistory
+  recordFallbackHistory,
+  refFingerprintDrifted
 } from '../../pilot-core/src/main/resources/browser/browser-sidecar.mjs';
+
+test('ref 身份校验拦住「属性被复制到别的元素」的误点', () => {
+  const button = { tag: 'button', role: 'button', label: '提交订单', id: '', testId: 'submit', placeholder: '' };
+  // 同一个元素（页面补全了 id 也算同一个）：不算漂移
+  assert.equal(refFingerprintDrifted(button, { ...button, id: 'submit-1' }), false);
+  // 换成另一个元素：同 ref 但是别的按钮
+  assert.equal(refFingerprintDrifted(button, { ...button, label: '删除订单', testId: 'delete' }), true);
+  // 身份信息缺失时不误报
+  assert.equal(refFingerprintDrifted(button, { tag: 'button' }), false);
+  assert.equal(refFingerprintDrifted(null, button), false);
+});
 
 test('browser-sidecar 默认镜像分辨率与画质达到清晰可读标准', () => {
   assert.equal(DEFAULT_MIRROR_WIDTH, 1280);
