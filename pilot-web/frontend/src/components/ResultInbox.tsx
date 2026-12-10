@@ -1,5 +1,5 @@
 import type * as S from '../types/server.js';
-import { errorInfo } from '../lib/errors.js';
+import { errorInfo, formatRetryReason } from '../lib/errors.js';
 import { formatDateTime } from '../lib/date-format.js';
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Dialog } from '@astryxdesign/core/Dialog';
@@ -274,12 +274,13 @@ function ResultList({ title, rows = [], empty }: { title?: string; rows?: string
 }
 
 function resultSummary(value?: string | null) {
-  return (value || '').replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\*\*([^*\n]+)\*\*/g, '$1')
+  const cleaned = (value || '').replace(/^\s{0,3}#{1,6}\s+/gm, '').replace(/\*\*([^*\n]+)\*\*/g, '$1')
     .replace(/(^|[\s(（【"'“])__([^_\n]+)__(?=$|[\s.,;:!?）)】"'”])/g, '$1$2')
     .replace(/\*([^*\n]+)\*/g, '$1')
     .replace(/(^|[\s(（【"'“])_([^_\n]+)_(?=$|[\s.,;:!?）)】"'”])/g, '$1$2')
     .replace(/~~([^~\n]+)~~/g, '$1').replace(/`+/g, '').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
     .replace(/\s+/g, ' ').trim();
+  return cleaned.includes('{') ? formatRetryReason(cleaned) : cleaned;
 }
 
 function required<T>(value: T | null): T { if (value === null) throw new Error('服务端返回空结果，请重新加载'); return value; }

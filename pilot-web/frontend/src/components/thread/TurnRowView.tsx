@@ -146,8 +146,12 @@ const Turn = memo(function Turn({
   }, [agentCount, row, suppressFailureFallback]);
 
   const showWaiting = isLast && activeRunning && !hasVisibleContent;
-  // 尚未有任何可见内容（思考/工具/正文）或整轮仅有被错误卡接管的兜底失败文案时，隐藏孤零零的「0:00 · 用量详情」。
-  const showStats = hasVisibleContent;
+  const hasRecordedUsage = Boolean(
+    (row.requests?.length || 0) > 0
+    || (row.stats && ((row.stats.modelRequests || 0) > 0 || (row.stats.inputTokens || 0) > 0 || (row.stats.outputTokens || 0) > 0))
+  );
+  // 尚未有任何可见内容、整轮仅有被错误卡接管的兜底失败文案，或仍在首段思考/输出且尚无请求统计时，隐藏空的「0:00 · 用量详情」。
+  const showStats = hasVisibleContent && (!activeRunning || hasRecordedUsage);
 
   return (
     <div

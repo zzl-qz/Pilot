@@ -57,16 +57,18 @@ export function ModelPicker({ onClose, models, initialModel = '', initialEndpoin
     if (!trigger) return;
     const place = () => {
       const rect = trigger.getBoundingClientRect();
+      const composerRect = trigger.closest('.composer')?.getBoundingClientRect();
+      const anchorTop = composerRect ? Math.min(rect.top, composerRect.top) : rect.top;
       const viewport = window.visualViewport;
       const x = viewport?.offsetLeft || 0, y = viewport?.offsetTop || 0;
       const width = viewport?.width || window.innerWidth, height = viewport?.height || window.innerHeight;
       const menuWidth = Math.max(0, Math.min(360, width - 24));
       const usableHeight = Math.max(0, height - 24);
-      const above = Math.min(height, rect.top - y) - 20;
+      const above = Math.min(height, anchorTop - y) - 20;
       const below = Math.min(height, y + height - rect.bottom) - 20;
       const upward = above >= 280 || above >= below;
-      const fitsBesideTrigger = rect.bottom > y && rect.top < y + height && Math.max(above, below) >= Math.min(280, usableHeight);
-      const besideTrigger = upward ? { bottom: window.innerHeight - rect.top + 8 } : { top: rect.bottom + 8 };
+      const fitsBesideTrigger = rect.bottom > y && anchorTop < y + height && Math.max(above, below) >= Math.min(280, usableHeight);
+      const besideTrigger = upward ? { bottom: window.innerHeight - anchorTop + 8 } : { top: rect.bottom + 8 };
       setPosition({
         left: Math.max(x + 12, Math.min(rect.left, x + width - menuWidth - 12)),
         width: menuWidth,

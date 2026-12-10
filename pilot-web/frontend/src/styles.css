@@ -520,8 +520,8 @@ html[data-theme] .project-head .project-actions > button { pointer-events: auto;
 .bg-attention-summary { color: var(--ink-secondary); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 48ch; }
 .bg-attention-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-left: auto; }
 .notice-action { flex: none; margin-left: auto; }
-.shortcuts-grid { display: grid; gap: 16px; }
-.shortcuts-section h3 { margin: 0 0 8px; font-size: 13px; color: var(--ink-primary); }
+.shortcuts-grid { display: grid; gap: 14px; }
+.shortcuts-section h3 { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--ink-primary); }
 
 /* === 5. Workspace Shell & Neutral Theme Surfaces === */
 html[data-theme] .nav-block { flex: 0 0 auto; min-height: 0; }
@@ -1934,8 +1934,8 @@ html[data-theme] .task-field :where(input, textarea, select):not(:where(.astryx-
 .settings-body .diag-commands span { font-size: 12px; color: var(--ink-tertiary); }
 .settings-body .usage-sessions { padding: 0; }
 .settings-body .usage-sessions li { padding: 8px 0; border-bottom: 1px solid var(--border-subtle); gap: 12px; }
-.shortcut-list { margin: 24px 0 0; padding-top: 12px; border-top: 1px solid var(--border-subtle); }
-.shortcut-list > div { display: flex; align-items: center; justify-content: space-between; min-height: 36px; }
+.shortcut-list { margin: 0; padding-top: 6px; border-top: 1px solid var(--border-subtle); }
+.shortcut-list > div { display: flex; align-items: center; justify-content: space-between; min-height: 30px; }
 .shortcut-list dt { font-size: 13px; }
 .shortcut-list dd { margin: 0; }
 .picker-roots { display: flex; flex-wrap: wrap; gap: 8px; padding: 16px 0 12px; }

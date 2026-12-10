@@ -63,7 +63,22 @@ export function PetCompanion() {
   // 检视栏或模态弹窗打开时暂时避让，避免右下角桌宠遮挡预览/审阅区或浮在暗色遮罩外侧分心。
   const inspectorOpen = useStore((state) => Boolean(state.ui.inspectorOpen));
   const modalOpen = useStore((state) => Boolean(
-    state.ui.settingsOpen || state.ui.paletteOpen || state.ui.searchOpen || state.ui.shortcutsOpen
+    state.ui.settingsOpen
+    || state.ui.paletteOpen
+    || state.ui.searchOpen
+    || state.ui.shortcutsOpen
+    || state.ui.resultsOpen
+    || state.ui.ideasOpen
+    || state.ui.schedulesOpen
+    || state.ui.mobileConnectionOpen
+    || state.ui.notificationsOpen
+    || state.ui.picker
+    || state.ui.projectEditor
+    || state.ui.skillsInstall
+    || state.ui.confirm
+    || state.ui.checkpointDialog
+    || state.ui.sandboxModal
+    || state.ui.workspaceConflict
   ));
   const sidebarOpen = useStore((state) => Boolean(state.ui.sidebarOpen));
   const [viewport, setViewport] = useState(viewportSize);
