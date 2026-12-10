@@ -777,6 +777,42 @@ test('init 解析 /api/health Response 检测过期构建，并在非 2xx 时标
   }
 });
 
+test('init 没有任何对话但已有项目时，新任务直接落在第一个项目目录上', async () => {
+  reset();
+  const saved = useStore.getState();
+  const previousFetch = fetchHandler;
+  const previousDocument = globalThis.document;
+  const { api } = await import('../src/api.js');
+  const original = { ...api };
+  const started = [];
+  globalThis.document = { ...previousDocument, documentElement: { dataset: {} }, querySelector: () => null };
+  globalThis.EventSource = undefined;
+  api.skills = async () => ({ available: [], invalid: [] });
+  api.memoryDraftCount = async () => ({ count: 0 });
+  api.projects = async () => [{ id: 'p-empty', name: '空', folders: [] }, { id: 'p1', name: 'pilot', folders: ['/tmp/pilot'] }];
+  api.settings = async () => ({ model: 'm', modelEndpoint: 'https://e.test', modelApiKeySet: true, permissionMode: 'AUTO', modelOptions: [] });
+  api.sessions = async () => [];
+  api.pendingInteractions = async () => ({ approvals: [], questions: [] });
+  useStore.setState({ startNewSession: options => started.push(options) });
+  try {
+    fetchHandler = async () => Response.json({ status: 'ok' });
+    await useStore.getState().init(null);
+    assert.deepEqual(started, [{ projectId: 'p1', workspace: '/tmp/pilot' }]);
+
+    started.length = 0;
+    api.projects = async () => [];
+    await useStore.getState().init(null);
+    assert.deepEqual(started, [undefined]);
+  } finally {
+    closeStreams();
+    Object.assign(api, original);
+    fetchHandler = previousFetch;
+    globalThis.document = previousDocument;
+    delete globalThis.EventSource;
+    useStore.setState(saved);
+  }
+});
+
 test('activate 切换会话后不再晚到调用 composerApi.setText 抹除已恢复的附件与 mention 草稿', async () => {
   reset();
   const saved = useStore.getState();

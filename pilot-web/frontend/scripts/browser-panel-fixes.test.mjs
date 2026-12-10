@@ -625,8 +625,8 @@ test('WebBrowserPanel supports CJK IME composition, clipboard paste, last-tab cl
   assert.match(panelCss, /#panel-browser \.mirror-ime-proxy\s*\{/);
   assert.match(panelCss, /#panel-browser \.browser-address-lock\.is-https\s*\{/);
   const petSrc = readRel('src/components/PetCompanion.tsx');
-  assert.match(petSrc, /inspectorTab === 'browser'/);
-  assert.match(petSrc, /if \(browserPanelActive\) return null;/);
+  assert.match(petSrc, /state\.ui\.inspectorOpen/);
+  assert.match(petSrc, /if \(inspectorOpen\) return null;/);
 });
 
 test('视频走查回归：临时标题、诊断抽屉摘要、视口勾选与加载占位不出字', async () => {
@@ -649,4 +649,12 @@ test('视频走查回归：临时标题、诊断抽屉摘要、视口勾选与�
 
   const deferred = readRel('src/components/shell/WorkbenchDeferred.tsx');
   assert.doesNotMatch(deferred, /正在打开审阅面板/);
+});
+
+test('文件预览里的 Markdown 复用会话的排版：标题间距、列表、引用与代码块', () => {
+  const css = readFileSync(resolve(dirname(fileURLToPath(import.meta.url)), '../src/components/thread/markdown-prose.css'), 'utf8');
+  for (const needle of ['#panel-preview .preview-markdown) .bubble-md :is(h1, h2, h3, h4, h5, h6)',
+    '.bubble-md blockquote', '.bubble-md li.md-task-item', '.md-code {']) {
+    assert.ok(css.includes(needle), `预览排版缺少规则：${needle}`);
+  }
 });

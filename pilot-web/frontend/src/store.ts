@@ -515,7 +515,10 @@ export const useStore = create<StoreState>()(immer((set, get) => {
     if (first) {
       await get().activate(first.id);
     } else {
-      get().startNewSession();
+      // 还没有任何对话但已经有项目：直接落在第一个项目的目录上，省得用户再手动选工作区
+      const projects = get().projects || [];
+      const project = projects.find((item) => item.folders?.length);
+      get().startNewSession(project ? { projectId: project.id, workspace: project.folders?.[0] } : undefined);
     }
     set(state => { state.ready = true; });
   },

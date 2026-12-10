@@ -146,7 +146,7 @@ test('CSS cascade specificity, reduced-motion shimmer legibility, and navigator 
   const outcomeCss = readFileSync(resolve(componentsDir, 'thread/outcome-plan.css'), 'utf8');
   const navCss = readFileSync(resolve(componentsDir, 'thread-navigator.css'), 'utf8');
 
-  assert.match(markdownCss, /html\[data-theme\]\s+\.conversation-thread\s+\.msg-assistant\s+\.bubble-md\s*\{/);
+  assert.match(markdownCss, /html\[data-theme\]\s+:is\(\.conversation-thread\s+\.msg-assistant,\s*#panel-preview\s+\.preview-markdown\)\s+\.bubble-md\s*\{/);
   assert.match(markdownCss, /line-height:\s*1\.65/);
   assert.match(markdownCss, /max-width:\s*72ch/);
   assert.match(markdownCss, /html\[data-theme\]\s+\.bubble-md\s+pre\s+code\s+\.tok-kw\b/, 'Syntax tokens must remain scoped to .bubble-md so SideChat keeps highlighting');
