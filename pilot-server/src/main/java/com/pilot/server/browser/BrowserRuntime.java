@@ -149,11 +149,16 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private final ConcurrentMap<String, LaneInfo> childLanes = new ConcurrentHashMap<>();
     /** 智能体自动控制锁定态（键为 browserSessionId）。 */
     private final ConcurrentMap<String, ControlState> agentControls = new ConcurrentHashMap<>();
+    /** 活跃镜像订阅参数（键为 browserSessionId）：热切换后端或冷启动完成时自动重放到新 sidecar。 */
+    private final ConcurrentMap<String, MirrorSubscription> mirrorSubscriptions = new ConcurrentHashMap<>();
     private volatile String sensitiveHosts = "";
     private volatile String sensitiveAllowHosts = "";
     private volatile long maxDownloadBytes = 0L;
 
     private record ControlState(boolean active, String status) {
+    }
+
+    private record MirrorSubscription(int maxWidth, int quality, boolean capture) {
     }
 
     /** 外部 Chrome CDP 端点探测结果。 */
@@ -469,6 +474,13 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     @Override
     public void mirrorControl(String sessionId, boolean start, int maxWidth, int quality) {
+        if (sessionId != null && !sessionId.isBlank()) {
+            if (start) {
+                mirrorSubscriptions.put(sessionId, new MirrorSubscription(maxWidth, quality, true));
+            } else {
+                mirrorSubscriptions.remove(sessionId);
+            }
+        }
         PlaywrightBackend current = backend;
         if (current != null) {
             current.mirrorControl(sessionId, start, maxWidth, quality);
@@ -477,6 +489,9 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
 
     /** 开/关截图推帧，但不把会话从「有人在看」里摘掉。 */
     public void mirrorCapture(String sessionId, boolean capture, int maxWidth, int quality) {
+        if (sessionId != null && !sessionId.isBlank()) {
+            mirrorSubscriptions.put(sessionId, new MirrorSubscription(maxWidth, quality, capture));
+        }
         PlaywrightBackend current = backend;
         if (current != null) {
             current.mirrorControl(sessionId, true, maxWidth, quality, capture);
@@ -1018,6 +1033,8 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
                 }
                 if (!accepted) {
                     closeBackendQuietly(candidate);
+                } else {
+                    replayMirrorSubscriptions(candidate);
                 }
             } catch (IOException | RuntimeException e) {
                 String reason = "浏览器运行时准备失败：" + e.getMessage();
@@ -1050,6 +1067,20 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         interactionsPaused.clear();
         childLanes.clear();
         agentControls.clear();
+    }
+
+    /** 把仍在线的前端镜像订阅重放到刚接管的新 backend，避免热切换 CDP/持久化档案后画面永远黑屏。 */
+    private void replayMirrorSubscriptions(PlaywrightBackend target) {
+        if (target == null || mirrorSubscriptions.isEmpty()) {
+            return;
+        }
+        mirrorSubscriptions.forEach((sessionId, sub) -> {
+            try {
+                target.mirrorControl(sessionId, true, sub.maxWidth(), sub.quality(), sub.capture());
+            } catch (RuntimeException e) {
+                log.debug("热切换后重放会话 {} 镜像订阅失败：{}", sessionId, e.getMessage());
+            }
+        });
     }
 
     private void notifyBrowserSwitched() {

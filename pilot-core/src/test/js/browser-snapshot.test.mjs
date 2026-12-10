@@ -1010,3 +1010,14 @@ test('isTopLevelNavigationRequest 安全处理弹窗首次导航 request.frame()
   assert.equal(isTopLevelNavigationRequest(subFrameNavReq, session), false);
   assert.equal(isTopLevelNavigationRequest(xhrReq, session), false);
 });
+
+test('browser-sidecar 覆盖外网切回本机、人工点击外链窗口隔离、外部 Chrome 断线清理、抢占式停止加载与真实视口坐标回退', () => {
+  const sidecarSource = readFileSync(new URL('../../main/resources/browser/browser-sidecar.mjs', import.meta.url), 'utf8');
+  assert.match(sidecarSource, /browser\.on\('disconnected',[\s\S]*event:\s*'browser-closed',\s*reason:\s*'external-disconnected'/);
+  assert.match(sidecarSource, /switchingBackToLocal/);
+  assert.match(sidecarSource, /if\s*\(switchingToExternal\s*&&\s*!await\s+publicHttps/);
+  assert.match(sidecarSource, /current\.userBrowseUntil\s*=\s*0;/);
+  assert.match(sidecarSource, /request\.op === 'stop-control' \|\| request\.op === 'stop'/);
+  assert.match(sidecarSource, /Page\.stopLoading/);
+  assert.match(sidecarSource, /frame\.metadata\s*&&\s*Math\.round\(frame\.metadata\.deviceWidth\)/);
+});

@@ -33,6 +33,7 @@ import java.util.stream.Collectors;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
+import org.mockito.Mockito;
 import org.springframework.boot.test.context.ConfigDataApplicationContextInitializer;
 import org.springframework.boot.test.context.runner.ApplicationContextRunner;
 import org.springframework.core.env.StandardEnvironment;
@@ -349,10 +350,11 @@ class BrowserRuntimeTest {
             assertFalse(runtime.usingExternalCdp());
             verify(created.get(0), atLeastOnce()).setEventListener(listener);
 
-            // 填充会话级瞬态状态，验证热切换后会被清空
+            // 填充会话级瞬态状态与活跃镜像订阅：瞬态控制锁应清空，活跃镜像订阅必须自动重放到新 backend
             runtime.setInteractionsPaused("s1", true);
             runtime.registerChildSession("s1", "s1::browser::c1", "agent-1", "子代理");
             runtime.recordControlState("s1", true, "操作中");
+            runtime.mirrorControl("s1", true, 1280, 72);
             assertTrue(runtime.interactionsPaused("s1"));
             assertTrue(runtime.agentControlled("s1"));
             assertEquals(2, runtime.activeLanes("s1").size());
@@ -372,6 +374,7 @@ class BrowserRuntimeTest {
             assertEquals("http://127.0.0.1:9222", capturedEnvs.get(1).get("PILOT_BROWSER_CDP"));
             assertEquals("false", capturedEnvs.get(1).get("PILOT_BROWSER_HEADLESS"));
             verify(created.get(1), atLeastOnce()).setEventListener(listener);
+            verify(created.get(1), Mockito.timeout(2000)).mirrorControl("s1", true, 1280, 72, true);
 
             // 热切回内置 Chromium
             runtime.updateCdpEndpoint("");
@@ -382,6 +385,7 @@ class BrowserRuntimeTest {
             assertFalse(runtime.usingExternalCdp());
             assertFalse(capturedEnvs.get(2).containsKey("PILOT_BROWSER_CDP"));
             verify(created.get(2), atLeastOnce()).setEventListener(listener);
+            verify(created.get(2), Mockito.timeout(2000)).mirrorControl("s1", true, 1280, 72, true);
         } finally {
             runtime.stop();
         }

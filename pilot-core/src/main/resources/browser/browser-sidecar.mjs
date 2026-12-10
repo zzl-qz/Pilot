@@ -511,9 +511,18 @@ function attachPage(session, page, { owned = true } = {}) {
           const [nextId, nextPage] = remaining[remaining.length - 1];
           session.activeTabId = nextId;
           session.page = nextPage;
+          if (!session.dead) {
+            if (session.mirror && session.capture !== false) ensureScreencast(session).catch(() => {});
+            reportNavigation(session, nextPage.url()).catch(() => {});
+            scheduleMirrorRefresh(session);
+          }
         } else {
           session.activeTabId = null;
           session.page = null;
+          if (!session.dead) {
+            stopScreencast(session).catch(() => {});
+            reportNavigation(session, '').catch(() => {});
+          }
         }
       }
     }
@@ -822,7 +831,27 @@ async function connectDesktop(desktop) {
 async function connectExternal() {
   if (!externalPromise) {
     const playwright = loadPlaywright();
-    externalPromise = playwright.chromium.connectOverCDP(EXTERNAL_CDP).catch((error) => {
+    externalPromise = playwright.chromium.connectOverCDP(EXTERNAL_CDP).then((browser) => {
+      browser.on('disconnected', () => {
+        externalPromise = null;
+        let hadExternal = false;
+        for (const [sid, current] of sessions) {
+          if (!current.external) continue;
+          hadExternal = true;
+          current.dead = true;
+          clearMirrorRefresh(current);
+          stopScreencast(current).catch(() => {});
+          if (current.externalPageListener && current.context?.off) {
+            current.context.off('page', current.externalPageListener);
+          }
+          sessions.delete(sid);
+        }
+        if (hadExternal) {
+          send({ event: 'browser-closed', reason: 'external-disconnected' });
+        }
+      });
+      return browser;
+    }).catch((error) => {
       externalPromise = null;
       throw error;
     });
@@ -870,7 +899,7 @@ function createSessionState(id, context, page, overrides = {}) {
     cdp: null, cdpPage: null, lastFrameAt: 0, historyCdp: null, historyCdpPage: null,
     refFrames: {}, refFingerprints: {}, crossFrames: {}, nextDialog: null, dialogs: [], recording: null,
     agentControlled: false, controlStatus: '', controlToken: randomUUID(), controlAborted: false,
-    stopBindingInstalled: new WeakSet(), externalPageListener: null,
+    stopBindingInstalled: new WeakSet(), externalPageListener: null, userBrowseUntil: 0,
     ...overrides
   };
 }
@@ -939,7 +968,9 @@ async function createExternalSession(id) {
   const targetPage = createdNew ? await context.newPage() : existingHttpPages[existingHttpPages.length - 1];
   const session = createSessionState(id, context, targetPage, {
     external: true,
-    ownedPages: new Set(createdNew ? [targetPage] : [])
+    ownedPages: new Set(createdNew ? [targetPage] : []),
+    mirror: mirrorRequested.has(id),
+    capture: mirrorCapture.get(id) !== false
   });
   for (const p of existingHttpPages) {
     session.adoptedPages.add(p);
@@ -954,6 +985,10 @@ async function createExternalSession(id) {
   context.on('page', onNewPage);
   session.externalPageListener = onNewPage;
   sessions.set(id, session);
+  if (!createdNew) {
+    reportNavigation(session, targetPage.url()).catch(() => {});
+    scheduleMirrorRefresh(session);
+  }
   return session;
 }
 
@@ -1649,6 +1684,7 @@ async function setupLocalSessionOnContext(id, context, { browser = null, persist
           });
         }
       }
+      const humanBrowsing = Number(currentSession.userBrowseUntil || 0) > Date.now();
       if (currentSession.externalOrigin) {
         const resourceType = typeof request.resourceType === 'function' ? request.resourceType() : '';
         const allowed = await externalRequestAllowed({ url: reqUrl, method: request.method(),
@@ -1657,6 +1693,11 @@ async function setupLocalSessionOnContext(id, context, { browser = null, persist
           allowCrossSubdomain: true, allowedRedirectHosts: OAUTH_REDIRECT_HOSTS,
           allowSameSiteApi: resourceType === 'fetch' || resourceType === 'xhr' || resourceType === 'ping' });
         if (!allowed) {
+          if (humanBrowsing && isTopLevelNavigationRequest(request, currentSession)
+            && await publicHttps(reqUrl, undefined, HOST_RULES)) {
+            currentSession.externalOrigin = new URL(reqUrl).origin;
+            return route.continue();
+          }
           if (isTopLevelNavigationRequest(request, currentSession)) {
             recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'cross_origin_redirect');
           }
@@ -1669,6 +1710,10 @@ async function setupLocalSessionOnContext(id, context, { browser = null, persist
         if (reqUrl === 'about:blank') return route.continue();
         const targetOrigin = loopbackOrigin(reqUrl);
         if (!targetOrigin) {
+          if (humanBrowsing && await publicHttps(reqUrl, undefined, HOST_RULES)) {
+            currentSession.externalOrigin = new URL(reqUrl).origin;
+            return route.continue();
+          }
           recordBlockedOrigin(currentSession, currentSession.page?.url(), reqUrl, 'non_loopback');
           pushLimited(currentSession.console, { type: 'blocked', text: sanitizeDiagnosticText(`已拦截对非本机地址的导航：${reqUrl}`), at: '' });
           return route.abort('blockedbyclient');
@@ -1770,20 +1815,26 @@ async function startScreencast(session) {
       const now = Date.now();
       if (now - session.lastFrameAt < MIRROR_MIN_FRAME_MS) return; // 限流：新帧稍后自然到来
       session.lastFrameAt = now;
-      const vp = page.viewportSize() || DEFAULT_VIEWPORT;
-      const w = vp.width || (frame.metadata && frame.metadata.deviceWidth) || null;
-      const h = vp.height || (frame.metadata && frame.metadata.deviceHeight) || null;
+      const vp = page.viewportSize();
+      const w = (vp && vp.width) || (frame.metadata && Math.round(frame.metadata.deviceWidth)) || DEFAULT_VIEWPORT.width;
+      const h = (vp && vp.height) || (frame.metadata && Math.round(frame.metadata.deviceHeight)) || DEFAULT_VIEWPORT.height;
       const pageUrl = page.url();
       appendRecordingFrameData(session, frame.data, w, h, pageUrl);
       emitMirrorFrame(session, frame.data, w, h, pageUrl, now);
     });
-    const viewport = page.viewportSize() || { width: session.mirrorWidth, height: DEFAULT_VIEWPORT.height };
+    const viewport = page.viewportSize()
+      || (session.external
+        ? await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => null)
+        : null)
+      || { width: session.mirrorWidth, height: DEFAULT_VIEWPORT.height };
+    const maxWidth = Math.max(280, Math.min(2560, Math.round(viewport.width || session.mirrorWidth)));
+    const maxHeight = Math.max(220, Math.min(2560, Math.round(viewport.height || DEFAULT_VIEWPORT.height)));
     await cdp.send('Page.startScreencast', {
       format: 'jpeg',
       quality: session.mirrorQuality,
       // 按视口 1:1 出帧。旧的 maxHeight = 宽×0.75 会把高页面缩小，底部像被裁掉。
-      maxWidth: viewport.width,
-      maxHeight: viewport.height,
+      maxWidth,
+      maxHeight,
       everyNthFrame: 1
     });
   } catch (error) {
@@ -1804,7 +1855,11 @@ async function publishSnapshot(session) {
   if (!page || page.isClosed()) return;
   session.publishingSnapshot = true;
   try {
-    const viewport = page.viewportSize() || DEFAULT_VIEWPORT;
+    const viewport = page.viewportSize()
+      || (session.external
+        ? await page.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight })).catch(() => null)
+        : null)
+      || DEFAULT_VIEWPORT;
     const shot = await page.screenshot({ type: 'jpeg', quality: session.mirrorQuality });
     if (!session.mirror || session.capture === false || session.dead || session.page !== page) return;
     session.lastFrameAt = Date.now();
@@ -4045,10 +4100,31 @@ function stopIfPageGone(page, work, session = null) {
 }
 
 async function smartGoto(page, targetHref) {
-  const response = await page.goto(targetHref, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
-  await page.waitForLoadState('load', { timeout: 4000 }).catch(() => {});
-  await page.waitForTimeout(120);
-  return response;
+  let abortResolve = null;
+  const abortPromise = new Promise((resolve) => { abortResolve = resolve; });
+  const abortFn = () => abortResolve?.({ aborted: true, response: null });
+  page.__pilotAbortNav = abortFn;
+  try {
+    const gotoPromise = page.goto(targetHref, { waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS })
+      .then((response) => ({ aborted: false, response }))
+      .catch((error) => {
+        if (page.__pilotStopRequested) return { aborted: true, response: null };
+        throw error;
+      });
+    // 已中止后后台 goto 无论何时收尾都不得抛出未捕获拒绝
+    gotoPromise.catch(() => {});
+    const outcome = await Promise.race([gotoPromise, abortPromise]);
+    if (outcome.aborted || page.__pilotStopRequested) return outcome.response || null;
+    await Promise.race([
+      page.waitForLoadState('load', { timeout: 4000 }).catch(() => {}),
+      abortPromise
+    ]);
+    if (page.__pilotStopRequested) return outcome.response || null;
+    await page.waitForTimeout(120);
+    return outcome.response;
+  } finally {
+    if (page.__pilotAbortNav === abortFn) page.__pilotAbortNav = null;
+  }
 }
 
 /** 统计活跃短周期 fetch/xhr/document 请求数，自动忽略超过 10 秒的 SSE / 长轮询挂起流。 */
@@ -4478,14 +4554,38 @@ async function navigateHistory(current, method, movedText, emptyText) {
   const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
   current.historyNavigating = true;
   page.__pilotLoading = true;
+  page.__pilotStopRequested = false;
   let response;
+  let abortResolve = null;
+  const abortPromise = new Promise((resolve) => { abortResolve = resolve; });
+  const abortFn = () => abortResolve?.({ aborted: true, response: null });
+  page.__pilotAbortNav = abortFn;
   try {
-    response = await page[method]({ waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS });
-    await page.waitForLoadState('load', { timeout: 3000 }).catch(() => {});
+    const histPromise = page[method]({ waitUntil: 'domcontentloaded', timeout: NAVIGATION_TIMEOUT_MS })
+      .then((res) => ({ aborted: false, response: res }))
+      .catch((error) => {
+        if (page.__pilotStopRequested) return { aborted: true, response: null };
+        throw error;
+      });
+    histPromise.catch(() => {});
+    const outcome = await Promise.race([histPromise, abortPromise]);
+    response = outcome.response;
+    if (!outcome.aborted && !page.__pilotStopRequested) {
+      await Promise.race([
+        page.waitForLoadState('load', { timeout: 3000 }).catch(() => {}),
+        abortPromise
+      ]);
+    }
     const origin = loopbackOrigin(page.url());
     if (origin && !current.externalOrigin) current.currentLoopbackOrigin = origin;
+    else if (current.externalOrigin && !origin && Number(current.userBrowseUntil || 0) > Date.now()
+      && await publicHttps(page.url(), undefined, HOST_RULES)) {
+      current.externalOrigin = new URL(page.url()).origin;
+    }
   } finally {
+    if (page.__pilotAbortNav === abortFn) page.__pilotAbortNav = null;
     page.__pilotLoading = false;
+    page.__pilotStopRequested = false;
     current.historyNavigating = false;
   }
   await reportNavigation(current, page.url());
@@ -4566,18 +4666,35 @@ const handlers = {
 
   async navigate(args, current) {
     if (current.external) {
-      // 外部浏览器是用户的真实浏览器：只去放行清单里的主机，且不装 route。
+      // 外部浏览器是用户的真实浏览器：智能体只去放行清单里的主机；用户本人手动导航仅拦截显式黑名单和非 http(s) 协议。
       if (!args.url) throw new Error('navigate 需要 url。');
-      refuseExternalTarget(args.url);
+      if (args.userInitiated) {
+        let parsed;
+        try { parsed = new URL(String(args.url)); } catch { throw new Error(`无效网址：${args.url}`); }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+          throw new Error(`只允许打开 http(s) 地址：${args.url}`);
+        }
+        if (hostDecision(parsed.hostname, HOST_RULES) === 'deny') {
+          throw new Error(`主机 ${parsed.hostname} 在禁止清单中，已拦截导航。`);
+        }
+      } else {
+        refuseExternalTarget(args.url);
+      }
       const { current: active, page } = await ensureActivePage(current);
       page.__pilotLoading = true;
+      page.__pilotStopRequested = false;
       let externalResponse;
       try {
         externalResponse = await smartGoto(page, String(args.url));
       } catch (error) {
-        throw new Error(`外部浏览器打开 ${args.url} 失败：${String(error.message || error).split('\n')[0]}`);
+        const text = String(error.message || error).split('\n')[0];
+        if (page.__pilotStopRequested && /ERR_ABORTED|aborted/i.test(text)) {
+          return finishNavigate(active, page, null, args);
+        }
+        throw new Error(`外部浏览器打开 ${args.url} 失败：${text}`);
       } finally {
         page.__pilotLoading = false;
+        page.__pilotStopRequested = false;
       }
       return finishNavigate(active, page, externalResponse, args);
     }
@@ -4595,6 +4712,7 @@ const handlers = {
     const { current: active, page } = await ensureActivePage(current);
     let response;
     page.__pilotLoading = true;
+    page.__pilotStopRequested = false;
     try {
       const currentHref = page.url();
       const targetHref = String(args.url);
@@ -4607,6 +4725,9 @@ const handlers = {
       }
     } catch (error) {
       const text = String(error.message || error).split('\n')[0];
+      if (page.__pilotStopRequested && /ERR_ABORTED|aborted/i.test(text)) {
+        return finishNavigate(active, page, null, args);
+      }
       if (/ERR_CONNECTION_REFUSED/.test(text)) {
         throw new Error(`无法连接 ${args.url}：连接被拒绝。服务可能没有启动或端口不对；先用 run_command 后台启动并确认就绪。`);
       }
@@ -4617,6 +4738,7 @@ const handlers = {
       throw new Error(`打开 ${args.url} 失败：${text}`);
     } finally {
       page.__pilotLoading = false;
+      page.__pilotStopRequested = false;
     }
     const landedUrl = page.url();
     if (active.externalOrigin) {
@@ -4762,18 +4884,37 @@ const handlers = {
     return { text: `视口已调整为 ${width}×${height}`, url: page.url() };
   },
 
-  /** 面板里的「停止加载」：SPA 里 window.stop() 也能把挂起的请求停掉。 */
+  /** 面板里的「停止加载」：抢占队列并走 CDP Page.stopLoading + window.stop() 立刻中断慢速导航。 */
   async stop(args, current) {
     const page = pageOf(current, '当前没有活动标签页，请先在地址栏输入网址访问。');
+    page.__pilotStopRequested = true;
     page.__pilotLoading = false;
-    try {
-      await page.evaluate('window.stop()');
-    } catch {
-      // 页面正在销毁或还没就绪：当作已经停了
+    let stoppedByCdp = false;
+    if (current.cdp && current.cdpPage === page) {
+      await current.cdp.send('Page.stopLoading').then(() => { stoppedByCdp = true; }).catch(() => {});
     }
-    await reportNavigation(current, page.url());
+    if (!stoppedByCdp && current.context?.newCDPSession) {
+      const cdp = await current.context.newCDPSession(page).catch(() => null);
+      if (cdp) {
+        try {
+          await cdp.send('Page.stopLoading');
+          stoppedByCdp = true;
+        } catch {
+          // 页面可能正在销毁
+        } finally {
+          await cdp.detach().catch(() => {});
+        }
+      }
+    }
+    await Promise.race([
+      page.evaluate('window.stop()').catch(() => {}),
+      new Promise((resolve) => setTimeout(resolve, 300))
+    ]);
+    // 立刻唤醒正在 smartGoto / navigateHistory 里等待 domcontentloaded 的 Promise，彻底释放会话队列
+    page.__pilotAbortNav?.();
+    await reportNavigation(current, page.url()).catch(() => {});
     scheduleMirrorRefresh(current);
-    return { text: '已停止加载', url: page.url() };
+    return { text: '已停止加载', url: page.url(), loading: false };
   },
 
   /** 面板里的键盘输入：按键（Enter/Backspace/方向键…）与整段文本分别走 press / insertText。 */
@@ -5042,6 +5183,8 @@ const handlers = {
       const snap = await collectTabsSnapshot(current);
       return { ...nav, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, text: `已新建并切换到标签 ${tabId}\n${await describePage(current)}` };
     }
+    await reportNavigation(current, page.url());
+    await publishSnapshot(current);
     const snap = await collectTabsSnapshot(current);
     return { text: `已新建并切换到标签 ${tabId}`, tabId, activeTabId: snap.activeTabId, tabs: snap.tabs, url: page.url() };
   },
@@ -5087,6 +5230,7 @@ const handlers = {
     if (!target || target.isClosed()) throw new Error('标签不属于当前会话或已关闭。');
     current.activeTabId = tabId;
     attachPage(current, target, { owned: !current.adoptedPages?.has(target) });
+    if (current.external && typeof target.bringToFront === 'function') await target.bringToFront().catch(() => {});
     const switchedOrigin = loopbackOrigin(target.url());
     if (switchedOrigin && !current.externalOrigin) current.currentLoopbackOrigin = switchedOrigin;
     await reportNavigation(current, target.url());
@@ -6156,7 +6300,7 @@ const AGENT_DRIVING_OPS = new Set([
 ]);
 
 const CONTROL_ONLY_OPS = new Set([
-  'mirror-start', 'mirror-stop', 'focus', 'clear-overlay', 'invalidate-refs', 'control-state', 'stop-control'
+  'mirror-start', 'mirror-stop', 'focus', 'clear-overlay', 'invalidate-refs', 'control-state', 'stop-control', 'stop'
 ]);
 
 function controlStatusLabel(op, request) {
@@ -6260,8 +6404,15 @@ async function dispatch(request) {
   let current;
   const existing = sessions.get(request.session);
   // 外部 CDP 会话本身就是用户的真实浏览器，不再另开隔离上下文。
-  if (op === 'navigate' && request.approvedExternal && !existing?.externalOrigin && !existing?.external) {
-    // 外网任务使用独立上下文；关闭本地旧上下文，但不关闭用户桌面浏览器，同时无损迁移录屏与镜像订阅态。
+  const switchingToExternal = op === 'navigate' && request.approvedExternal && !existing?.externalOrigin && !existing?.external;
+  const switchingBackToLocal = Boolean(request.userInitiated && op === 'navigate' && loopbackOrigin(request.url)
+    && existing?.externalOrigin && !existing.external && !existing.desktop);
+  if (switchingToExternal || switchingBackToLocal) {
+    // 切换上下文前先校验外网目标，避免无效/被拒地址把用户当前本机标签误关。
+    if (switchingToExternal && !await publicHttps(request.url, undefined, HOST_RULES)) {
+      throw new Error(externalBlockedReason(request.url));
+    }
+    // 外网/本地上下文切换：无损迁移录屏与镜像订阅态，避免用户在访问外网后无法切回本机开发地址。
     const carriedRecording = existing?.recording || null;
     const carriedMirror = Boolean(existing?.mirror || mirrorRequested.has(request.session));
     const carriedCapture = existing ? existing.capture !== false : mirrorCapture.get(request.session) !== false;
@@ -6269,13 +6420,18 @@ async function dispatch(request) {
     const carriedQuality = existing?.mirrorQuality || DEFAULT_MIRROR_QUALITY;
     if (existing && !existing.desktop) {
       existing.recording = null;
+      existing.dead = true;
       clearMirrorRefresh(existing);
+      await stopScreencast(existing).catch(() => {});
       if (existing.persistent && persistentContextState?.context === existing.context) {
         persistentContextState = null;
       }
+      sessions.delete(request.session);
       await existing.context.close().catch(() => {});
     }
-    current = await createLocalSession(request.session, await getBrowser(), { externalSession: true });
+    current = switchingToExternal
+      ? await createLocalSession(request.session, await getBrowser(), { externalSession: true })
+      : await createSession(request.session);
     current.recording = carriedRecording;
     current.mirror = carriedMirror;
     current.capture = carriedCapture;
@@ -6286,6 +6442,13 @@ async function dispatch(request) {
     }
   } else {
     current = await session(request.session);
+  }
+  if (request.userInitiated) {
+    if (['mouse', 'keys', 'back', 'forward'].includes(op)) {
+      current.userBrowseUntil = Date.now() + 8000;
+    }
+  } else {
+    current.userBrowseUntil = 0;
   }
   if (!request.userInitiated && AGENT_DRIVING_OPS.has(op)) {
     if (current.controlAborted) {
@@ -6343,9 +6506,9 @@ async function handle(request) {
   }
 }
 
-// 同一会话的操作串行，不同会话并行；停止控制信号不排队，立即抢占中止。
+// 同一会话的操作串行，不同会话并行；停止控制与停止加载信号不排队，立即抢占中止。
 function enqueue(request) {
-  if (request.op === 'stop-control') {
+  if (request.op === 'stop-control' || request.op === 'stop') {
     handle(request);
     return;
   }

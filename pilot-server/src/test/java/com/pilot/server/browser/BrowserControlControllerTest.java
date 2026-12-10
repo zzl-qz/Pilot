@@ -68,6 +68,16 @@ class BrowserControlControllerTest {
 
         controller.navigate("s1", Map.of("url", "localhost:5173/demo"));
         verify(browser).userAction("s1", "", "navigate", Map.of("url", "http://localhost:5173/demo"));
+
+        controller.navigate("s1", Map.of("url", "example.com/docs"));
+        verify(browser).userAction("s1", "", "navigate", Map.of("url", "https://example.com/docs"));
+
+        assertEquals("http://localhost:5173", BrowserControlController.withScheme("localhost:5173"));
+        assertEquals("http://app.localhost:3000/a", BrowserControlController.withScheme("app.localhost:3000/a"));
+        assertEquals("http://127.0.0.1:8080/health", BrowserControlController.withScheme("127.0.0.1:8080/health"));
+        assertEquals("http://[::1]:5173/", BrowserControlController.withScheme("[::1]:5173/"));
+        assertEquals("https://gitee.com/zzl-java", BrowserControlController.withScheme("gitee.com/zzl-java"));
+        assertEquals("http://example.com/legacy", BrowserControlController.withScheme("http://example.com/legacy"));
     }
 
     @Test

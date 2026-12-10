@@ -1,5 +1,6 @@
 package com.pilot.server.browser;
 
+import java.net.URI;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.Locale;
@@ -518,12 +519,31 @@ public class BrowserControlController {
         };
     }
 
-    private static String withScheme(String raw) {
+    static String withScheme(String raw) {
         if (raw.regionMatches(true, 0, "http://", 0, 7) || raw.regionMatches(true, 0, "https://", 0, 8)) {
             return raw;
         }
-        // 地址栏里写 localhost:5173、127.0.0.1:8080 是最常见的用法，补上协议再交给浏览器
-        return "http://" + raw;
+        // 本机地址省略协议时默认补 http://，外部域名默认补 https://，与前端地址栏解析保持一致
+        String host = "";
+        try {
+            String parsed = URI.create("http://" + raw).getHost();
+            if (parsed != null) {
+                host = parsed.toLowerCase(Locale.ROOT);
+            }
+        } catch (IllegalArgumentException ignored) {
+            int cut = raw.indexOf('/');
+            String authority = cut >= 0 ? raw.substring(0, cut) : raw;
+            if (authority.startsWith("[")) {
+                int end = authority.indexOf(']');
+                host = end > 1 ? authority.substring(1, end).toLowerCase(Locale.ROOT) : "";
+            } else {
+                int colon = authority.indexOf(':');
+                host = (colon >= 0 ? authority.substring(0, colon) : authority).toLowerCase(Locale.ROOT);
+            }
+        }
+        boolean loopback = "localhost".equals(host) || host.endsWith(".localhost") || "::1".equals(host)
+            || "[::1]".equals(host) || host.matches("127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}");
+        return (loopback ? "http://" : "https://") + raw;
     }
 
     private static double coord(Object value) {
