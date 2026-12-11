@@ -206,10 +206,11 @@ interface IdeTreeContextMenuProps {
   onCreateDir: (baseDir: string) => void;
   onRename: (path: string) => void;
   onCopyPath: (path: string) => void;
+  onOpenNative?: (path: string, mode: 'open' | 'reveal') => void;
   onDelete: (target: TreeContextTarget) => void;
 }
 
-/** 项目树节点右键菜单（新建文件/目录、重命名、复制相对路径、安全删除）。 */
+/** 项目树节点右键菜单（新建文件/目录、重命名、复制相对路径、本机打开/定位、安全删除）。 */
 export function IdeTreeContextMenu({
   target,
   canMutate,
@@ -219,6 +220,7 @@ export function IdeTreeContextMenu({
   onCreateDir,
   onRename,
   onCopyPath,
+  onOpenNative,
   onDelete
 }: IdeTreeContextMenuProps) {
   const menuRef = useRef<HTMLDivElement | null>(null);
@@ -301,6 +303,28 @@ export function IdeTreeContextMenu({
           <span>复制相对路径</span>
         </span>
       </ActionButton>
+      {onOpenNative && !target.directory && (
+        <ActionButton
+          role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+          onClick={() => { onOpenNative(target.path, 'open'); onClose(); }}
+        >
+          <span className="ide-ctx-label">
+            <Icon name="file" />
+            <span>用系统应用打开</span>
+          </span>
+        </ActionButton>
+      )}
+      {onOpenNative && (
+        <ActionButton
+          role="menuitem" size="xs" variant="ghost" className="ide-ctx-item"
+          onClick={() => { onOpenNative(target.path, 'reveal'); onClose(); }}
+        >
+          <span className="ide-ctx-label">
+            <Icon name="folderOpen" />
+            <span>在文件夹中显示</span>
+          </span>
+        </ActionButton>
+      )}
       <div className="ide-ctx-sep" role="separator" />
       <ActionButton
         role="menuitem" size="xs" variant="ghost" className="ide-ctx-item is-danger"

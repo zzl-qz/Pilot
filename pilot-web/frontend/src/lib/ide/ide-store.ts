@@ -15,8 +15,9 @@ import {
   type RunConfigInput, type StacktraceAnalysis
 } from './ide-api.js';
 import { writeIdeKeymap, type IdeKeymapScheme } from './ide-keymap.js';
+import type { IdeFileViewMode } from '../../components/ide/ide-file-types.js';
 import {
-  clampPos, cleanWsKey, createInitialIdeState, fileTitle, groupDiagnostics, ideLocalStore,
+  applyLoadedFileToTab, clampPos, cleanWsKey, createInitialIdeState, fileTitle, groupDiagnostics, ideLocalStore,
   pushNavEntry, pushRecent, readBreakpoints, readRecent, readSavedTabs, reconstructOriginalFromPatch,
   writeBreakpoints, writeRecent, writeSavedTabs,
   type IdeBottomDockTab, type IdeDiffMode, type IdeLeftSidebarTab,
@@ -24,9 +25,9 @@ import {
 } from './ide-persistence.js';
 
 export { reconstructOriginalFromPatch };
-export type { IdeBottomDockTab, IdeDiffMode, IdeNotice, IdeRunCommandKind, IdeSearchModalKind, IdeTab, PausedLocation };
+export type { IdeBottomDockTab, IdeDiffMode, IdeFileViewMode, IdeNotice, IdeRunCommandKind, IdeSearchModalKind, IdeTab, PausedLocation };
 
-type OpenFileOpts = { line?: number; column?: number; diffMode?: IdeDiffMode; reload?: boolean; skipNavHistory?: boolean };
+type OpenFileOpts = { line?: number; column?: number; diffMode?: IdeDiffMode; viewMode?: IdeFileViewMode; reload?: boolean; skipNavHistory?: boolean };
 type SymbolQuery = { path: string; line: number; column?: number; symbol?: string };
 type ToggleBpOpts = { condition?: string; logMessage?: string; enabled?: boolean; sessionId?: string | null };
 type StartRunOpts = { mode?: 'run' | 'debug'; debugPort?: number };
@@ -44,6 +45,7 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   closeDeletedPaths: (targetPath: string) => void;
   setActiveTab: (path: string) => void;
   setTabDiffMode: (path: string, mode: IdeDiffMode) => void;
+  setTabViewMode: (path: string, mode: IdeFileViewMode) => void;
   setTabBaseContent: (path: string, baseContent: string) => void;
   updateTabDraft: (path: string, content: string) => void;
   updateTabCursor: (path: string, line: number, col: number) => void;
@@ -145,9 +147,11 @@ const ideStoreApi = createStore<IdeState>()(
           const t = findTab(d.tabs, cleanPath);
           if (!t) return;
           if (opts?.diffMode) t.diffMode = opts.diffMode;
+          if (opts?.viewMode) t.viewMode = opts.viewMode;
           if (opts?.line != null && Number.isFinite(opts.line)) {
             t.cursorLine = clampPos(opts.line);
             t.cursorCol = clampPos(opts.column);
+            if (t.viewMode === 'preview' && !t.readOnly) t.viewMode = 'split';
             t.revealNonce += 1;
           }
         });
@@ -164,11 +168,12 @@ const ideStoreApi = createStore<IdeState>()(
         if (found) {
           found.loading = true; found.error = '';
           if (opts?.diffMode) found.diffMode = opts.diffMode;
+          if (opts?.viewMode) found.viewMode = opts.viewMode;
         } else {
           d.tabs.push({
             path: cleanPath, title: fileTitle(cleanPath), content: '', savedContent: '', baseContent: null,
             sha256: '', dirty: false, loading: true, saving: false, error: '', diffMode: opts?.diffMode ?? 'code',
-            cursorLine: targetLine, cursorCol: targetCol, revealNonce: opts?.line != null ? 1 : 0
+            viewMode: opts?.viewMode, cursorLine: targetLine, cursorCol: targetCol, revealNonce: opts?.line != null ? 1 : 0
           });
         }
       });
@@ -176,26 +181,13 @@ const ideStoreApi = createStore<IdeState>()(
       try {
         const res = sessionId ? await api.file(sessionId, cleanPath) : await api.workspaceFile(workspace, cleanPath);
         if (openRequestSeq.get(cleanPath) !== seq) return;
-        const content = res?.content ?? '';
-        const isBinary = Boolean(res?.binary);
-        const isTruncated = Boolean(res?.truncated);
-        set((d) => {
-          const t = findTab(d.tabs, cleanPath);
-          if (!t) return;
-          Object.assign(t, {
-            content, savedContent: content, baseContent: content, sha256: res?.sha256 ?? '',
-            dirty: false, loading: false, binary: isBinary, truncated: isTruncated,
-            readOnly: isBinary || isTruncated, error: isBinary ? '二进制文件不支持直接文本编辑' : ''
-          });
-          if (opts?.line != null && Number.isFinite(opts.line)) {
-            t.cursorLine = clampPos(opts.line); t.cursorCol = clampPos(opts.column); t.revealNonce += 1;
-          }
-        });
-        if (sessionId && !isBinary && !isTruncated) {
+        const isText = (res?.kind ?? (res?.binary ? 'binary' : 'text')) === 'text';
+        set((d) => { const t = findTab(d.tabs, cleanPath); if (t) applyLoadedFileToTab(t, res, { ...opts, preserveViewMode: Boolean(opts?.reload) }); });
+        if (sessionId && isText && !res?.binary && !res?.truncated) {
           try {
             const patch = await api.fileDiff(sessionId, cleanPath);
             if (openRequestSeq.get(cleanPath) !== seq) return;
-            const orig = reconstructOriginalFromPatch(content, patch?.diff, patch?.status);
+            const orig = reconstructOriginalFromPatch(res?.content ?? '', patch?.diff, patch?.status);
             if (orig !== null) set((d) => { const t = findTab(d.tabs, cleanPath); if (t) t.baseContent = orig; });
           } catch (error) { void error; }
         }
@@ -304,9 +296,8 @@ const ideStoreApi = createStore<IdeState>()(
       persistTabs(get());
     },
     setTabDiffMode(path, mode) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.diffMode = mode; }); },
-    setTabBaseContent(path, baseContent) {
-      set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.baseContent = baseContent; });
-    },
+    setTabViewMode(path, mode) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) { t.viewMode = mode; t.diffMode = 'code'; } }); },
+    setTabBaseContent(path, baseContent) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.baseContent = baseContent; }); },
     setFileDiagnostics(path, items) {
       const clean = normalizePath(path);
       if (!clean) return;
@@ -333,6 +324,8 @@ const ideStoreApi = createStore<IdeState>()(
       set((d) => {
         const t = findTab(d.tabs, clean);
         if (!t) return;
+        if (t.viewMode === 'preview' && !t.readOnly) t.viewMode = 'split';
+        t.diffMode = 'code';
         t.cursorLine = nextLine; t.cursorCol = nextCol; t.revealNonce += 1;
         const pushed = pushNavEntry(d.navHistory, d.navIndex, { path: clean, line: nextLine, column: nextCol });
         d.navHistory = pushed.history; d.navIndex = pushed.index;

@@ -1,3 +1,5 @@
+import type { UniversalFileResponse, UniversalPreviewKind, UniversalStructuredPreview } from '../../types/api.js';
+import { describeIdeFile, type IdeFileViewMode } from '../../components/ide/ide-file-types.js';
 import { hasDiffTruncation, normalizePath, parseDiff } from '../diff.js';
 import { safeLocalStorage } from '../safe-storage.js';
 import type {
@@ -16,7 +18,10 @@ export type IdeRunCommandKind = 'run' | 'debug' | 'stop';
 export interface IdeTab {
   path: string; title: string; content: string; savedContent: string; baseContent: string | null;
   sha256: string; dirty: boolean; loading: boolean; saving: boolean; error: string;
-  diffMode: IdeDiffMode; cursorLine: number; cursorCol: number; revealNonce: number;
+  diffMode: IdeDiffMode; viewMode?: IdeFileViewMode;
+  fileKind?: UniversalPreviewKind; mimeType?: string; size?: number;
+  structured?: UniversalStructuredPreview | null; loadRevision?: number;
+  cursorLine: number; cursorCol: number; revealNonce: number;
   binary?: boolean; truncated?: boolean; readOnly?: boolean;
 }
 
@@ -60,6 +65,55 @@ export const cleanWsKey = (ws: string) =>
 
 export const fileTitle = (path: string) => normalizePath(path).split('/').pop() || normalizePath(path);
 export const clampPos = (n?: number) => Math.max(1, Math.trunc(n ?? 1));
+
+/** 将后端 `/file` 响应统一应用到 IDE 标签页，决定只读状态、富预览元信息与默认视图模式。 */
+export function applyLoadedFileToTab(
+  tab: IdeTab,
+  res: Partial<UniversalFileResponse> | null | undefined,
+  opts?: { line?: number; column?: number; diffMode?: IdeDiffMode; viewMode?: IdeFileViewMode; preserveViewMode?: boolean }
+): void {
+  const content = res?.content ?? '';
+  const isBinary = Boolean(res?.binary);
+  const isTruncated = Boolean(res?.truncated);
+  const fileKind = res?.kind ?? (isBinary ? 'binary' : 'text');
+  const mimeType = res?.mimeType ?? (isBinary ? 'application/octet-stream' : 'text/plain');
+  const structured = res?.structured ?? null;
+  const desc = describeIdeFile(tab.path, { kind: fileKind, mimeType, binary: isBinary, truncated: isTruncated });
+  const isNonText = desc.kind !== 'text';
+  const nextReadOnly = isNonText || isBinary || isTruncated;
+  const lineJumpMode: IdeFileViewMode | undefined = opts?.line != null && !isNonText
+    ? (desc.supportsSplit ? 'split' : 'code')
+    : undefined;
+  const targetViewMode = opts?.viewMode
+    ?? lineJumpMode
+    ?? (opts?.preserveViewMode && tab.viewMode ? tab.viewMode : undefined)
+    ?? desc.defaultViewMode;
+
+  Object.assign(tab, {
+    content,
+    savedContent: content,
+    baseContent: content,
+    sha256: res?.sha256 ?? '',
+    size: typeof res?.size === 'number' ? res.size : undefined,
+    fileKind,
+    mimeType,
+    structured,
+    loadRevision: (tab.loadRevision ?? 0) + 1,
+    dirty: false,
+    loading: false,
+    binary: isBinary,
+    truncated: isTruncated,
+    readOnly: nextReadOnly,
+    error: '',
+    viewMode: targetViewMode,
+    diffMode: nextReadOnly ? 'code' : (opts?.diffMode ?? tab.diffMode ?? 'code')
+  });
+  if (opts?.line != null && Number.isFinite(opts.line)) {
+    tab.cursorLine = clampPos(opts.line);
+    tab.cursorCol = clampPos(opts.column);
+    tab.revealNonce += 1;
+  }
+}
 
 function readJson<T>(key: string, fallback: T): T {
   try {

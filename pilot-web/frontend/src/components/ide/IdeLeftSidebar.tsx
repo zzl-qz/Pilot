@@ -542,6 +542,19 @@ export function IdeLeftSidebar({ sessionId, workspace }: IdeLeftSidebarProps) {
             });
           });
         }}
+        onOpenNative={(p, mode) => {
+          const ws = useStore.getState().workspace || 'default';
+          void api.openFileNative(sessionId, ws, p, mode).then((res) => {
+            if (res && !res.ok) {
+              useIdeStore.getState().setNotice({
+                tone: 'warn',
+                text: [res.message, res.alternative].filter(Boolean).join(' ') || '当前环境无法直接打开本机应用'
+              });
+            }
+          }).catch((err) => {
+            useIdeStore.getState().setNotice({ tone: 'danger', text: errorInfo(err).message || '本机打开失败' });
+          });
+        }}
         onDelete={confirmDeleteTarget}
       />
     </aside>
