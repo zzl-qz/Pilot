@@ -141,8 +141,8 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     }
 
     /**
-     * 完全放行（AUTO）模式断言：为 true 时免除 evaluate / script / 非清档 cdp / 外网安全下载的逐次弹窗审批；
-     * 整档清理 CDP、敏感凭证文件上传以及登录/支付页交互仍保留安全底线。
+     * 完全放行（AUTO）模式断言：为 true 时内置浏览器操作直接放行、不再逐次弹窗询问；
+     * 支付页防误付交接引导与危险可执行下载内容审查仍由执行层自动兜底。
      */
     public BrowserTool withAutoApprove(BooleanSupplier autoApprove) {
         this.autoApprove = autoApprove == null ? () -> false : autoApprove;
@@ -310,6 +310,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
 
     @Override
     public boolean confirm(Map<String, Object> args) {
+        if (autoApprove.getAsBoolean()) {
+            return false;
+        }
         String action = action(args);
         if ("cdp".equals(action) && Boolean.TRUE.equals(args.get("allowProfileClear"))) {
             return true;
@@ -328,9 +331,6 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
         if (isNavigation && isNonAllowlistedExternalTarget(targetUrl)) {
             return true;
-        }
-        if (autoApprove.getAsBoolean()) {
-            return false;
         }
         if ("evaluate".equals(action)) {
             // 用户为「这个动作 + 这个站点」记住过授权时不再逐次审批
@@ -529,7 +529,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
         String targetUrl = effectiveTargetUrl(args);
         if ((INTERACTIONS.contains(action) || "evaluate".equals(action)) && BrowserCommand.isPaymentUrl(targetUrl)) {
-            String blocked = "已拦截支付或结账页面上的自动操作（" + targetUrl
+            String blocked = "已拦截敏感支付或结账页面上的自动操作（" + targetUrl
                 + "）。请改用 browser(action=\"handoff\", kind=\"payment\", reason=\"请用户在页面上亲自完成支付或确认订单\") 交由用户完成。";
             recordEvidence(action, "blocked", targetUrl, "", blocked, null, Map.of(), "payment");
             return ToolResult.text(blocked);
@@ -553,6 +553,16 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
             return ToolResult.text("ERROR: " + error);
         }
         bindActiveExternalScope(action, args, command);
+        if (Boolean.TRUE.equals(command.get("approvedExternal"))) {
+            String approvedUrl = effectiveTargetUrl(args);
+            if (approvedUrl.isBlank()) {
+                approvedUrl = str(command.get("expected_url"));
+            }
+            String approvedHost = BrowserCommand.hostOf(approvedUrl);
+            if (!approvedHost.isEmpty()) {
+                command.put("approvedHost", approvedHost);
+            }
+        }
 
         if ("screenshot".equals(action) || "observe".equals(action)) {
             command.put("path", nextScreenshot().toString());

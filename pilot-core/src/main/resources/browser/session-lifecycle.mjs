@@ -105,11 +105,11 @@ export function createSessionLifecycle(ctx) {
   }
 
   /** 外部 CDP 会话只能操作放行清单里的主机：里面是用户真实的登录态。 */
-  function refuseExternalTarget(value) {
-    if (externalAgentHostAllowed(value, HOST_RULES)) return;
+  function refuseExternalTarget(value, rules = HOST_RULES) {
+    if (externalAgentHostAllowed(value, rules)) return;
     let host = String(value || '');
     try { host = new URL(host).hostname; } catch (ignored) { /* 不是网址就按原文提示 */ void ignored; }
-    const hint = HOST_RULES.allow.length
+    const hint = rules.allow.length
       ? '不在放行清单（PILOT_BROWSER_ALLOW_HOSTS）里'
       : '没配放行清单（PILOT_BROWSER_ALLOW_HOSTS），外部浏览器一律不碰';
     throw new Error(`外部浏览器里的 ${host} ${hint}。人可以自己继续操作这个页面。`);
@@ -175,9 +175,12 @@ export function createSessionLifecycle(ctx) {
   }
 
   async function createSession(id) {
-    // 浏览器子代理（::browser::）一律运行在各自独立的 Playwright BrowserContext 中：
-    // 多个并行子代理拥有完全隔离的 Cookie/存储/标签页/录屏流，互不干扰，也绝不抢占用户桌面壳或外部 Chrome 正在浏览的页面。
+    // 浏览器子代理（::browser::）默认运行在各自独立的 Playwright BrowserContext 中；
+    // 若用户已显式配置外部 CDP 浏览器（无内置 Chromium 场景），改为复用外部 CDP 的独立标签会话，避免崩溃。
     if (isSubagentBrowserSession(id)) {
+      if (EXTERNAL_CDP) {
+        return createExternalSession(id);
+      }
       const browser = ctx.getPresentHeaded() ? await getHeadedBrowser() : await getBrowser();
       return createLocalSession(id, browser);
     }

@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.Semaphore;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -73,7 +74,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     public static final int DEFAULT_MAX_STEPS = 36;
     public static final int DEFAULT_MAX_SPAWNS_PER_RUN = 6;
     public static final int DEFAULT_MAX_CONCURRENT = 3;
-    private static final int MAX_RETAINED_CONTEXTS = 6;
+    private static final int MAX_RETAINED_CONTEXTS = 3;
+    private static final Map<String, SessionPool> SESSION_POOLS = new ConcurrentHashMap<>();
     private static final PromptLibrary PROMPTS = PromptLibrary.standard();
     private static final Pattern RAW_HTML_DOC =
         Pattern.compile("(?is)<!doctype\\s+html[^>]*>[\\s\\S]*|<html\\b[^>]*>[\\s\\S]*?</html>");
@@ -92,6 +94,19 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     }
 
     private record SubagentContext(String agentId, String browserSessionId, String label, List<Message> messages) {
+    }
+
+    private static final class SessionPool {
+        private final Map<String, SubagentContext> contexts = new LinkedHashMap<>();
+        private final Deque<String> order = new ArrayDeque<>();
+    }
+
+    /** 会话删除或重置时释放跨轮保留的浏览器子代理上下文缓存。 */
+    public static void clearSession(String sessionId) {
+        if (sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        SESSION_POOLS.remove(sessionId.strip());
     }
 
     public record Dependencies(BrowserBackend backend, String sessionId, String runId, PathValidator paths,
@@ -121,8 +136,10 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
     private BiPredicate<String, Map<String, Object>> siteTrust = (action, args) -> false;
     private Predicate<String> domainAllowed;
     private final AtomicInteger runSpawns = new AtomicInteger();
-    private final Map<String, SubagentContext> contexts = new LinkedHashMap<>();
-    private final Deque<String> contextOrder = new ArrayDeque<>();
+
+    private SessionPool sessionPool() {
+        return SESSION_POOLS.computeIfAbsent(sessionId, ignored -> new SessionPool());
+    }
 
     public BrowserSubagentTool(Dependencies dependencies) {
         this(dependencies, Budget.DEFAULT);
@@ -303,8 +320,9 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         String resumeId = args == null || args.resume_agent_id() == null ? "" : args.resume_agent_id();
         SubagentContext resumed = null;
         if (!resumeId.isBlank()) {
-            synchronized (contexts) {
-                resumed = contexts.get(resumeId);
+            SessionPool pool = sessionPool();
+            synchronized (pool) {
+                resumed = pool.contexts.get(resumeId);
             }
             if (resumed == null) {
                 return new Invocation(task, "", "", false, "", null, "", "", "", List.of(),
@@ -358,26 +376,28 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         if (result == null || result.conversation() == null || result.conversation().isEmpty()) {
             return;
         }
-        SubagentContext evicted = null;
-        synchronized (contexts) {
-            if (!contexts.containsKey(agentId)) {
-                contextOrder.addLast(agentId);
-            }
-            contexts.put(agentId,
+        List<SubagentContext> evicted = new ArrayList<>();
+        SessionPool pool = sessionPool();
+        synchronized (pool) {
+            pool.order.remove(agentId);
+            pool.order.addLast(agentId);
+            pool.contexts.put(agentId,
                 new SubagentContext(agentId, browserSessionId, label, List.copyOf(result.conversation())));
-            while (contextOrder.size() > MAX_RETAINED_CONTEXTS) {
-                String oldestId = contextOrder.pollFirst();
+            while (pool.order.size() > MAX_RETAINED_CONTEXTS) {
+                String oldestId = pool.order.pollFirst();
                 if (oldestId != null && !oldestId.equals(agentId)) {
-                    evicted = contexts.remove(oldestId);
-                    break;
+                    SubagentContext removed = pool.contexts.remove(oldestId);
+                    if (removed != null) {
+                        evicted.add(removed);
+                    }
                 }
             }
         }
-        if (evicted != null) {
+        for (SubagentContext removed : evicted) {
             if (backend instanceof BrowserRuntime runtime) {
-                runtime.unregisterChildSession(evicted.browserSessionId());
+                runtime.unregisterChildSession(removed.browserSessionId());
             }
-            backend.closeSession(evicted.browserSessionId());
+            backend.closeSession(removed.browserSessionId());
         }
     }
 

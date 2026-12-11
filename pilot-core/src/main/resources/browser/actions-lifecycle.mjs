@@ -119,7 +119,7 @@ export function createLifecycleHandlers(ctx) {
           throw new Error(`主机 ${parsed.hostname} 在禁止清单中，已拦截导航。`);
         }
       } else {
-        refuseExternalTarget(args.url);
+        refuseExternalTarget(args.url, args._effectiveHostRules || HOST_RULES);
       }
       const { current: active, page } = await ensureActivePage(current);
       if (active.context && typeof active.context.newCDPSession === 'function') {
@@ -143,8 +143,9 @@ export function createLifecycleHandlers(ctx) {
       }
       return finishNavigate(active, page, externalResponse, args);
     }
+    const navHostRules = args._effectiveHostRules || HOST_RULES;
     if (args.approvedExternal) {
-      if (!await publicHttps(args.url, undefined, HOST_RULES)) throw new Error(externalBlockedReason(args.url));
+      if (!await publicHttps(args.url, undefined, navHostRules)) throw new Error(externalBlockedReason(args.url));
       const nextOrigin = new URL(args.url).origin;
       current.externalOrigin = nextOrigin;
       if (!current.allowedExternalOrigins) current.allowedExternalOrigins = new Set();
@@ -203,7 +204,7 @@ export function createLifecycleHandlers(ctx) {
       try { landedParsed = new URL(landedUrl); expectedParsed = new URL(active.externalOrigin); } catch (ignored) { /* ignore */ void ignored; }
       if (landedParsed && expectedParsed && landedParsed.origin !== expectedParsed.origin) {
         if (sameSiteHost(landedParsed.hostname, expectedParsed.hostname)
-          && hostDecision(landedParsed.hostname, HOST_RULES) === 'allow') {
+          && hostDecision(landedParsed.hostname, navHostRules) === 'allow') {
           active.externalOrigin = landedParsed.origin;
           if (!active.allowedExternalOrigins) active.allowedExternalOrigins = new Set();
           active.allowedExternalOrigins.add(landedParsed.origin);

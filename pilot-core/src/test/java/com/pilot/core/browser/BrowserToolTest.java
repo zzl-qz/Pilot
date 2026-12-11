@@ -378,60 +378,49 @@ class BrowserToolTest {
     }
 
     @Test
-    void autoApproveSkipsRoutineBrowserConfirmationsWhilePreservingSafetyRedlines() {
+    void autoApproveFollowsPermissionTierAndRestoresChecksWhenDisabled() {
         var autoMode = new AtomicBoolean(true);
         BrowserTool browser = tool().withAutoApprove(autoMode::get).withDomainAllowlist("httpbin.org"::equals);
         backend.currentUrl = "https://httpbin.org/post";
 
+        // 完全放行（AUTO）档位下，内置浏览器动作直接放行、不再频繁弹窗询问
         assertFalse(browser.confirm(Map.of("action", "evaluate", "expression", "document.title")));
         assertFalse(browser.confirm(Map.of("action", "script", "script", "return await page.evaluate(() => 1)")));
         assertFalse(browser.confirm(Map.of("action", "cdp", "method", "DOM.getDocument")));
-        assertFalse(
-            browser.confirm(
-                Map.of("action", "navigate", "url", "https://httpbin.org/get", "external", true, "purpose", "查接口")),
-            "白名单内的普通外网站点在 AUTO 模式下直接放行");
-
-        // 需求 6：敏感操作即使在 AUTO 模式下也必须暂停确认
-        assertTrue(browser
-            .confirm(Map.of("action", "cdp", "method", "Network.clearBrowserCookies", "allowProfileClear", true)));
-        assertTrue(browser.confirm(Map.of("action", "upload", "ref", "e1", "files", List.of("avatar.png"))),
-            "所有文件上传在 AUTO 模式下都必须确认");
-        assertTrue(browser.confirm(Map.of("action", "upload", "ref", "e1", "files", List.of(".env"))));
-        assertTrue(browser.confirm(Map.of("action", "download", "ref", "e1")), "外网下载在 AUTO 模式下仍须确认");
-        backend.currentUrl = "http://127.0.0.1:5173/files";
-        assertTrue(browser.confirm(Map.of("action", "download", "ref", "e1", "targetText", "installer.exe")),
-            "下载可执行/压缩包等特定类型文件在 AUTO 模式下必须确认");
-        assertTrue(browser.confirm(Map.of("action", "download", "ref", "e1", "targetText", "report.pdf")),
-            "下载 PDF 等特定类型文件在 AUTO 模式下必须确认");
-        assertFalse(browser.confirm(Map.of("action", "download", "ref", "e1", "targetText", "notes.txt")),
-            "本机明确的纯文本导出文件在 AUTO 模式下可平滑放行");
-
-        // 进入或操作登录/支付页即使在 AUTO 模式且域名在白名单中，仍必须暂停确认
-        assertTrue(
-            browser.confirm(
-                Map.of("action", "navigate", "url", "https://httpbin.org/login", "external", true, "purpose", "打开登录页")),
-            "进入登录页即使在白名单和 AUTO 模式下也必须确认");
-        assertTrue(browser.confirm(
-            Map.of("action", "navigate", "url", "https://httpbin.org/checkout", "external", true, "purpose", "打开支付页")),
-            "进入支付页即使在白名单和 AUTO 模式下也必须确认");
-        assertFalse(Boolean.TRUE.equals(browser
-            .approvalBinding(
-                Map.of("action", "navigate", "url", "https://httpbin.org/login", "external", true, "purpose", "打开登录页"))
-            .get("browserDomainApproval")), "登录页不得提供域名永久跳过选项");
-        assertTrue(browser.confirm(Map.of("action", "navigate", "url", "https://unlisted.example/register", "external",
-            true, "purpose", "验证注册流")), "访问非白名单外网站点在 AUTO 模式下必须暂停并弹出三档选项");
-        assertEquals(true, browser.approvalBinding(Map.of("action", "navigate", "url",
-            "https://unlisted.example/register", "external", true, "purpose", "验证注册流")).get("browserDomainApproval"));
-        backend.currentUrl = "https://accounts.google.com/signin";
-        assertTrue(browser.confirm(Map.of("action", "click", "ref", "e1")));
+        assertFalse(browser.confirm(
+            Map.of("action", "navigate", "url", "https://httpbin.org/get", "external", true, "purpose", "查接口")));
+        assertFalse(browser.confirm(Map.of("action", "navigate", "url", "https://unlisted.example/register", "external",
+            true, "purpose", "验证注册流")), "完全放行档位下非白名单外网直接放行，不再逐次询问");
+        assertFalse(browser.confirm(Map.of("action", "upload", "ref", "e1", "files", List.of("avatar.png"))));
+        assertFalse(browser.confirm(Map.of("action", "download", "ref", "e1")));
+        assertFalse(browser.confirm(
+            Map.of("action", "navigate", "url", "https://httpbin.org/login", "external", true, "purpose", "打开登录页")));
+        // 支付页自动交互仍由执行层兜底拦截并引导 handoff
         backend.currentUrl = "https://checkout.stripe.com/c/pay/cs_123";
-        assertTrue(browser.confirm(Map.of("action", "click", "ref", "e1")));
+        assertTrue(browser.execute(Map.of("action", "click", "ref", "e1")).contains("handoff"));
 
-        // 运行时切离 AUTO 模式后立即恢复常规审批
+        // 运行时切离 AUTO 档位（如 AUTO_EDIT / ASK）后立即恢复按档位与白名单确认
         backend.currentUrl = "https://httpbin.org/post";
         autoMode.set(false);
         assertTrue(browser.confirm(Map.of("action", "evaluate", "expression", "document.title")));
         assertTrue(browser.confirm(Map.of("action", "download", "ref", "e1")));
+        assertTrue(browser.confirm(Map.of("action", "upload", "ref", "e1", "files", List.of("avatar.png"))));
+        assertTrue(browser.confirm(Map.of("action", "navigate", "url", "https://unlisted.example/register", "external",
+            true, "purpose", "验证注册流")), "非完全放行档位访问非白名单外网站点必须暂停并弹出三档选项");
+        assertEquals(true, browser.approvalBinding(Map.of("action", "navigate", "url",
+            "https://unlisted.example/register", "external", true, "purpose", "验证注册流")).get("browserDomainApproval"));
+        assertTrue(
+            browser.confirm(
+                Map.of("action", "navigate", "url", "https://httpbin.org/login", "external", true, "purpose", "打开登录页")),
+            "非完全放行档位进入登录页必须确认");
+        assertFalse(Boolean.TRUE.equals(browser
+            .approvalBinding(
+                Map.of("action", "navigate", "url", "https://httpbin.org/login", "external", true, "purpose", "打开登录页"))
+            .get("browserDomainApproval")), "登录页不得提供域名永久跳过选项");
+        assertFalse(
+            browser.confirm(
+                Map.of("action", "navigate", "url", "https://httpbin.org/get", "external", true, "purpose", "查接口")),
+            "白名单内的普通外网站点不重复弹窗");
     }
 
     @Test

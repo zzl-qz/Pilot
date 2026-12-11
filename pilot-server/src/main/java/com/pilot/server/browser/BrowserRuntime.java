@@ -96,6 +96,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private volatile boolean appliedPersistentProfile;
     private volatile String appliedCdpAllowHosts = "";
     private volatile String appliedEngineMode = BrowserSettings.MODE_BUILTIN;
+    private volatile String appliedTrustedDomains = "";
     /** 串行化后台准备流程，避免连续热切换并发读写目录或同时拉起多个 sidecar。 */
     private final Object prepareLock = new Object();
     private long prepareGeneration;
@@ -125,6 +126,12 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
     private volatile String sensitiveHosts = "";
     private volatile String sensitiveAllowHosts = "";
     private volatile long maxDownloadBytes = 0L;
+    private volatile BrowserDomainTrustStore domainTrust;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setDomainTrust(BrowserDomainTrustStore domainTrust) {
+        this.domainTrust = domainTrust;
+    }
 
     private record ControlState(boolean active, String status) {
     }
@@ -628,8 +635,10 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         String nextMode = explicitMode != null ? explicitMode
             : (nextEndpoint.isEmpty() ? BrowserSettings.MODE_BUILTIN : BrowserSettings.MODE_CDP);
         String effectiveEndpoint = BrowserSettings.MODE_CDP.equals(nextMode) ? nextEndpoint : "";
+        String currentTrusted = domainTrust == null ? "" : String.join(",", domainTrust.trustedDomains());
         boolean changed = !appliedCdpEndpoint.equals(effectiveEndpoint) || appliedPersistentProfile != persistentProfile
-            || !appliedCdpAllowHosts.equals(nextAllowHosts) || !appliedEngineMode.equals(nextMode);
+            || !appliedCdpAllowHosts.equals(nextAllowHosts) || !appliedEngineMode.equals(nextMode)
+            || !appliedTrustedDomains.equals(currentTrusted);
         String previousMode = appliedEngineMode;
 
         this.cdpEndpoint = nextEndpoint;
@@ -653,6 +662,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.appliedPersistentProfile = persistentProfile;
         this.appliedCdpAllowHosts = nextAllowHosts;
         this.appliedEngineMode = nextMode;
+        this.appliedTrustedDomains = domainTrust == null ? "" : String.join(",", domainTrust.trustedDomains());
         this.lazyDeferred = false;
 
         PlaywrightBackend previous = backend;
@@ -755,6 +765,7 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
         this.appliedPersistentProfile = effectivePersistent;
         this.appliedCdpAllowHosts = effectiveAllowHosts;
         this.appliedEngineMode = effectiveMode;
+        this.appliedTrustedDomains = domainTrust == null ? "" : String.join(",", domainTrust.trustedDomains());
         if (BrowserSettings.MODE_EGO.equals(effectiveMode)) {
             lazyDeferred = false;
             pendingReason = "";
@@ -1080,9 +1091,11 @@ public class BrowserRuntime implements BrowserBackend, SmartLifecycle {
             env.put("PILOT_BROWSER_PERSISTENT_PROFILE", "true");
             env.put("PILOT_BROWSER_PROFILE_DIR", home.resolve("profile").toAbsolutePath().normalize().toString());
         }
+        String trustedExtra = domainTrust == null ? "" : String.join(",", domainTrust.trustedDomains());
+        String mergedHosts = mergeAllowHosts(mergeAllowHosts(allowHosts, targetCdpAllowHosts), trustedExtra);
         // 主机清单与外部端点都交给 sidecar 判：留空即保持原有保守行为，写错由 sidecar 忽略。
         Map<String, String> passthrough = new LinkedHashMap<>();
-        passthrough.put("PILOT_BROWSER_ALLOW_HOSTS", mergeAllowHosts(allowHosts, targetCdpAllowHosts));
+        passthrough.put("PILOT_BROWSER_ALLOW_HOSTS", mergedHosts);
         passthrough.put("PILOT_BROWSER_DENY_HOSTS", denyHosts);
         passthrough.put("PILOT_BROWSER_CDP", effectiveCdp);
         passthrough.put("PILOT_BROWSER_SENSITIVE_HOSTS", sensitiveHosts);

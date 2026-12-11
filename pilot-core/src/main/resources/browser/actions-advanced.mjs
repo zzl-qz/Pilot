@@ -299,14 +299,19 @@ export function createAdvancedHandlers(ctx) {
       }
       return base;
     };
+    const ensureNotSensitiveForMutate = (detail) => {
+      const blocked = sensitiveMessage(pageOf(current), detail, '请由用户接管完成操作后继续。');
+      if (blocked) throw new Error(blocked);
+    };
     const pageSdk = {
       url: async () => sanitizeDiagnosticUrl(pageOf(current).url()),
       title: async () => pageTitle(pageOf(current)),
       goto: async (url, opts = {}) => {
         ensureNotAborted();
+        // 严禁脚本通过 opts.external 伪造 approvedExternal 绕过域名白名单与人工审批，只信任宿主核准的 args.approvedExternal
         return handlers.navigate({
           url,
-          approvedExternal: Boolean(args.approvedExternal || opts.external),
+          approvedExternal: Boolean(args.approvedExternal),
           timeoutMs: opts.timeout || opts.timeoutMs
         }, current);
       },
@@ -324,13 +329,14 @@ export function createAdvancedHandlers(ctx) {
         latestShot = res.screenshot || shotPath;
         return latestShot;
       },
-      click: async (target, opts = {}) => { ensureNotAborted(); return handlers.click(makeTargetArgs(target, { label: opts.label }), current); },
-      dblclick: async (target, opts = {}) => { ensureNotAborted(); return handlers.click(makeTargetArgs(target, { clickCount: 2, label: opts.label }), current); },
+      click: async (target, opts = {}) => { ensureNotAborted(); ensureNotSensitiveForMutate('已禁止脚本在敏感页自动点击'); return handlers.click(makeTargetArgs(target, { label: opts.label }), current); },
+      dblclick: async (target, opts = {}) => { ensureNotAborted(); ensureNotSensitiveForMutate('已禁止脚本在敏感页自动双击'); return handlers.click(makeTargetArgs(target, { clickCount: 2, label: opts.label }), current); },
       hover: async (target, opts = {}) => { ensureNotAborted(); return handlers.hover(makeTargetArgs(target, { label: opts.label }), current); },
-      fill: async (target, text, opts = {}) => { ensureNotAborted(); return handlers.fill(makeTargetArgs(target, { text: String(text ?? ''), submit: Boolean(opts.submit) }), current); },
-      selectOption: async (target, values) => { ensureNotAborted(); return handlers.select(makeTargetArgs(target, { values: Array.isArray(values) ? values : [String(values)] }), current); },
+      fill: async (target, text, opts = {}) => { ensureNotAborted(); ensureNotSensitiveForMutate('已禁止脚本在敏感页自动填表'); return handlers.fill(makeTargetArgs(target, { text: String(text ?? ''), submit: Boolean(opts.submit) }), current); },
+      selectOption: async (target, values) => { ensureNotAborted(); ensureNotSensitiveForMutate('已禁止脚本在敏感页自动选择'); return handlers.select(makeTargetArgs(target, { values: Array.isArray(values) ? values : [String(values)] }), current); },
       press: async (targetOrKey, maybeKey) => {
         ensureNotAborted();
+        ensureNotSensitiveForMutate('已禁止脚本在敏感页发送按键');
         if (maybeKey !== undefined) {
           await handlers.click(makeTargetArgs(targetOrKey), current);
           return handlers.press({ key: String(maybeKey) }, current);
@@ -340,6 +346,7 @@ export function createAdvancedHandlers(ctx) {
       scroll: async (direction = 'down', amount) => { ensureNotAborted(); return handlers.scroll({ direction, amount }, current); },
       drag: async (source, target, opts = {}) => {
         ensureNotAborted();
+        ensureNotSensitiveForMutate('已禁止脚本在敏感页自动拖拽');
         const dragArgs = makeTargetArgs(source, { frame: opts.frame, steps: opts.steps, label: opts.label });
         if (typeof target === 'string') {
           const raw = target.trim();

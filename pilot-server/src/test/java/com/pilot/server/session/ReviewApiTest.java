@@ -147,15 +147,15 @@ class ReviewApiTest {
     }
 
     /**
-     * 浏览器是按会话装配的工具，不在默认注册表里；
-     * 能力清单漏掉它，页签上就看不到「浏览器能不能用」。
+     * 浏览器能力封装在按会话装配的 {@code browser_agent} 子代理工具中；
+     * 能力清单必须暴露它及其实时可用性，页签上才能看到「浏览器能不能用」。
      */
     @Test
     void capabilitiesIncludeSessionScopedBrowserTool() throws Exception {
         String id = sessions.createSession("浏览器能力", workspace.toString()).id();
 
         mvc.perform(get("/api/sessions/{id}/capabilities", id)).andExpect(status().isOk())
-            .andExpect(jsonPath("$.tools[?(@.name=='browser')]").isNotEmpty());
+            .andExpect(jsonPath("$.tools[?(@.name=='browser_agent')]").isNotEmpty());
     }
 
     private void commit() {

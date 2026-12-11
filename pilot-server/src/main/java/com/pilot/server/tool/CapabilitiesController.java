@@ -8,14 +8,17 @@ import java.util.Map;
 import java.util.Set;
 
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
+import com.pilot.core.browser.BrowserBackend;
 import com.pilot.core.mcp.McpManager;
 import com.pilot.core.mcp.McpServerConfig;
 import com.pilot.core.mcp.McpToolInfo;
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.session.SessionService;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.Tool;
@@ -54,6 +57,12 @@ public class CapabilitiesController {
     private final ObjectProvider<McpManager> mcpManager;
     private final LocalCapabilityService localCapabilities;
     private final PluginCompatService pluginCompat;
+    private ObjectProvider<BrowserBackend> browserBackend;
+
+    @Autowired(required = false)
+    public void setBrowserBackend(ObjectProvider<BrowserBackend> browserBackend) {
+        this.browserBackend = browserBackend;
+    }
 
     @GetMapping("/capabilities")
     public CapabilitiesResponse capabilities(@PathVariable String id) {
@@ -87,6 +96,20 @@ public class CapabilitiesController {
             if (seen.add(tool.name())) {
                 result.add(payload(tool));
             }
+        }
+        BrowserBackend browser = browserBackend == null ? null : browserBackend.getIfAvailable();
+        if (browser != null && seen.add(ToolNames.BROWSER_AGENT)) {
+            Availability availability;
+            try {
+                availability = browser.availability();
+            } catch (RuntimeException e) {
+                availability = Availability.unavailable("能力探测失败：" + e.getMessage());
+            }
+            if (availability == null) {
+                availability = Availability.ready();
+            }
+            result.add(new ToolPayload(ToolNames.BROWSER_AGENT, "在独立隔离的浏览器子代理中打开页面、交互操作并回传宿主机核验后的精简结论与证据。", true,
+                availability.available(), availability.reason()));
         }
         return List.copyOf(result);
     }

@@ -11,7 +11,7 @@ export const PERMISSION_MODES: PermissionOption[] = [
     mode: 'AUTO',
     label: '完全放行',
     code: 'AUTO',
-    hint: '工作区内的命令直接执行，包括提交和推送。发布包、全局安装仍要你点头'
+    hint: '工作区内的写入、命令与内置浏览器操作直接执行，无需逐次确认；发布包、全局安装仍需确认'
   },
   {
     mode: 'AUTO_EDIT',

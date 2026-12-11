@@ -126,6 +126,7 @@ export function BrowserSettings() {
   const [loadError, setLoadError] = useState('');
   const [endpoint, setEndpoint] = useState('');
   const [allowHosts, setAllowHosts] = useState('');
+  const [trustedDomainInput, setTrustedDomainInput] = useState('');
   const [persistentProfile, setPersistentProfile] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileFeedback, setProfileFeedback] = useState<{ text: string; isError?: boolean } | null>(null);
@@ -228,7 +229,7 @@ export function BrowserSettings() {
 
   async function persistCdpConfig(
     nextEndpoint: string,
-    options?: { includeAllowHosts?: boolean; successText?: string }
+    options?: { includeAllowHosts?: boolean; engineMode?: 'builtin' | 'cdp' | 'ego'; successText?: string }
   ) {
     const trimmed = nextEndpoint.trim();
     if (!isLoopbackCdpEndpoint(trimmed)) {
@@ -241,9 +242,19 @@ export function BrowserSettings() {
     setSaving(true);
     setFeedback(null);
     try {
-      const payload: { cdpEndpoint?: string; cdpAllowHosts?: string } = { cdpEndpoint: trimmed };
+      const payload: {
+        cdpEndpoint?: string;
+        cdpAllowHosts?: string;
+        engineMode?: 'builtin' | 'cdp' | 'ego';
+      } = { cdpEndpoint: trimmed };
       if (options?.includeAllowHosts) {
         payload.cdpAllowHosts = normalizeCdpAllowHosts(allowHosts);
+      }
+      if (options?.engineMode) {
+        payload.engineMode = options.engineMode;
+      } else if (options?.includeAllowHosts && view?.activeMode && trimmed === (view.cdpEndpoint || '').trim()) {
+        // 仅修改放行域名而未改动 CDP 端点时，保持用户当前引擎模式（如 builtin / ego），避免意外切回 CDP。
+        payload.engineMode = view.activeMode;
       }
       const saved = await api.saveBrowserSettings(payload);
       if (saved) applyView(saved, true);
@@ -252,11 +263,14 @@ export function BrowserSettings() {
         setProbeError('');
       }
       syncSessionBrowserStatus();
-      setFeedback({
-        text: options?.successText || (trimmed
-          ? '已保存并切换至本机 Chrome (CDP)，无需重启服务即刻生效。'
-          : '已切回内置 Chromium 浏览器，无需重启服务即刻生效。')
-      });
+      const keptNonCdp = payload.engineMode && payload.engineMode !== 'cdp';
+      let defaultSuccessText = '已切回内置 Chromium 浏览器，无需重启服务即刻生效。';
+      if (keptNonCdp) {
+        defaultSuccessText = '已保存浏览器放行配置，无需重启服务即刻生效。';
+      } else if (trimmed) {
+        defaultSuccessText = '已保存并切换至本机 Chrome (CDP)，无需重启服务即刻生效。';
+      }
+      setFeedback({ text: options?.successText || defaultSuccessText });
       return true;
     } catch (failure) {
       setFeedback({
@@ -264,6 +278,29 @@ export function BrowserSettings() {
         isError: true
       });
       return false;
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function addTrustedDomain() {
+    if (saving || probing || launching) return;
+    const normalized = normalizeCdpAllowHosts(trustedDomainInput);
+    if (!normalized) return;
+    setSaving(true);
+    setFeedback(null);
+    try {
+      const existing = Array.isArray(view?.trustedDomains) ? view.trustedDomains : [];
+      const merged = normalizeCdpAllowHosts([...existing, normalized].join(','));
+      const saved = await api.saveBrowserSettings({ trustedDomains: merged });
+      if (saved) applyView(saved, false);
+      setTrustedDomainInput('');
+      setFeedback({ text: `已将 ${normalized} 加入永久允许域名，无需重启即刻生效。` });
+    } catch (failure) {
+      setFeedback({
+        text: errorInfo(failure).message || '添加永久允许域名失败，请检查域名格式。',
+        isError: true
+      });
     } finally {
       setSaving(false);
     }
@@ -324,6 +361,7 @@ export function BrowserSettings() {
     setProbeError('');
     await persistCdpConfig(candidate.endpoint, {
       includeAllowHosts: true,
+      engineMode: 'cdp',
       successText: `已接入本机浏览器 (${candidate.endpoint})，无需重启即刻生效。`
     });
   }
@@ -344,6 +382,7 @@ export function BrowserSettings() {
       dirtyRef.current = false;
       await persistCdpConfig(res.endpoint, {
         includeAllowHosts: true,
+        engineMode: 'cdp',
         successText: launchMsg.text
       });
     } catch (failure) {
@@ -430,6 +469,7 @@ export function BrowserSettings() {
       setEndpoint(target);
       await persistCdpConfig(target, {
         includeAllowHosts: true,
+        engineMode: 'cdp',
         successText: `已切换至本机 Chrome (CDP) 模式（${target}），无需重启即刻生效。`
       });
       return;
@@ -804,8 +844,30 @@ export function BrowserSettings() {
             }}
           />
           <p className="settings-status">
-            本机回环地址（localhost / 127.0.0.1）默认放行；外部站点在审批时点击「始终允许」会自动加入永久白名单，可在此管理。
+            本机回环地址（localhost / 127.0.0.1）默认放行；外部站点在审批时点击「始终允许」会自动加入永久白名单，也可在此手动增删。
           </p>
+          <div className="settings-inline-actions">
+            <TextInput
+              id="browser-trusted-domain-input"
+              label="添加永久允许域名"
+              size="sm"
+              hasSpellCheck={false}
+              autoComplete="off"
+              placeholder="例如 docs.github.com"
+              value={trustedDomainInput}
+              isDisabled={saving || probing || launching}
+              onChange={setTrustedDomainInput}
+            />
+            <ActionButton
+              id="browser-trusted-domain-add"
+              type="button"
+              size="sm"
+              variant="secondary"
+              label="添加"
+              disabled={saving || probing || launching || !trustedDomainInput.trim()}
+              onClick={() => void addTrustedDomain()}
+            />
+          </div>
           {Array.isArray(view?.trustedDomains) && view.trustedDomains.length > 0 && (
             <div className="settings-template-bar" role="region" aria-label="已永久允许的浏览器域名">
               <span className="settings-template-label">已永久允许的域名：</span>

@@ -9,7 +9,7 @@
  *    Electron 桌面端直走原生 clipboard API，非 Electron 跨平台探测原生工具，无头容器降级页内富文本 ClipboardEvent/insertText。
  */
 
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
@@ -170,6 +170,28 @@ async function execWithStdin(file, args, stdinText = null, timeoutMs = 2500) {
   });
 }
 
+async function execWriteDetachedStdio(file, args, stdinText, timeoutMs = 2500) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(file, args, { stdio: ['pipe', 'ignore', 'ignore'] });
+    const timer = setTimeout(() => {
+      if (!child.killed && child.exitCode === null) {
+        child.kill('SIGKILL');
+      }
+      reject(new Error(`${file} timed out`));
+    }, timeoutMs);
+    child.once('error', (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.once('close', (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve('');
+      else reject(new Error(`${file} exited with ${code}`));
+    });
+    if (child.stdin) child.stdin.end(String(stdinText ?? ''), 'utf8');
+  });
+}
+
 /** 读取/写入/恢复非 Electron 宿主剪贴板的跨平台适配器（macOS / Windows / Linux）。 */
 export async function probeOsClipboardAdapter(platform = process.platform) {
   if (platform === 'darwin') {
@@ -182,7 +204,11 @@ export async function probeOsClipboardAdapter(platform = process.platform) {
       async write({ text = '', html = '' }) {
         if (html) {
           const hex = Buffer.from(String(html), 'utf8').toString('hex');
-          const plain = String(text || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+          const plain = String(text || '')
+            .replace(/\\/g, '\\\\')
+            .replace(/"/g, '\\"')
+            .replace(/\r/g, '\\r')
+            .replace(/\n/g, '\\n');
           await execFileAsync('osascript', [
             '-e',
             `set the clipboard to {«class HTML»:«data HTML${hex}», string:"${plain}"}`
@@ -261,11 +287,29 @@ export async function probeOsClipboardAdapter(platform = process.platform) {
           return { text };
         },
         async write({ text = '', html = '' }) {
-          if (html) await execWithStdin('xclip', ['-selection', 'clipboard', '-t', 'text/html', '-i'], String(html));
-          else await execWithStdin('xclip', ['-selection', 'clipboard', '-i'], String(text));
+          if (html) await execWriteDetachedStdio('xclip', ['-selection', 'clipboard', '-t', 'text/html', '-i'], String(html));
+          else await execWriteDetachedStdio('xclip', ['-selection', 'clipboard', '-i'], String(text));
         },
         async restore(saved) {
-          await execWithStdin('xclip', ['-selection', 'clipboard', '-i'], String(saved?.text ?? '')).catch(() => {});
+          await execWriteDetachedStdio('xclip', ['-selection', 'clipboard', '-i'], String(saved?.text ?? '')).catch(() => {});
+        }
+      };
+    } catch {
+      // 回落 xsel
+    }
+    try {
+      await execFileAsync('xsel', ['--version'], { timeout: 800 });
+      return {
+        kind: 'linux-xsel',
+        async read() {
+          const text = await execWithStdin('xsel', ['--clipboard', '--output']).catch(() => '');
+          return { text };
+        },
+        async write({ text = '' }) {
+          await execWriteDetachedStdio('xsel', ['--clipboard', '--input'], String(text));
+        },
+        async restore(saved) {
+          await execWriteDetachedStdio('xsel', ['--clipboard', '--input'], String(saved?.text ?? '')).catch(() => {});
         }
       };
     } catch {

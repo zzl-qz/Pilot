@@ -21,6 +21,7 @@ import com.pilot.server.attachment.AttachmentService;
 import com.pilot.server.browser.BrowserDomainTrustStore;
 import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.git.GitWorktrees;
+import com.pilot.server.multi.BrowserSubagentTool;
 import com.pilot.server.multi.SubagentService;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
@@ -176,6 +177,7 @@ public class SessionCleanupService {
         if (browserDomainTrust != null) {
             browserDomainTrust.clearSession(sessionId);
         }
+        BrowserSubagentTool.clearSession(sessionId);
         runStarter.activeRun(sessionId).ifPresent(runStarter::cancel);
         products.deleteBySession(sessionId);
         skillDrafts.deleteBySession(sessionId);

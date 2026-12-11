@@ -216,9 +216,14 @@ async function dispatch(request) {
   // 从隔离外网会话导航回本机回环地址时（无论人工还是智能体发起），销毁外网隔离上下文并切回干净本地上下文。
   const switchingBackToLocal = Boolean(op === 'navigate' && !request.approvedExternal && loopbackOrigin(request.url)
     && existing?.externalOrigin && !existing.external && !existing.desktop);
+  const effectiveHostRules = request.approvedExternal && typeof request.approvedHost === 'string'
+    && request.approvedHost.trim() && HOST_RULES.allow.length > 0
+    ? { allow: [...HOST_RULES.allow, request.approvedHost.trim().toLowerCase()], deny: HOST_RULES.deny }
+    : HOST_RULES;
+  request._effectiveHostRules = effectiveHostRules;
   if (switchingToExternal || switchingBackToLocal) {
     // 切换上下文前先校验外网目标，避免无效/被拒地址把用户当前本机标签误关。
-    if (switchingToExternal && !await publicHttps(request.url, undefined, HOST_RULES)) {
+    if (switchingToExternal && !await publicHttps(request.url, undefined, effectiveHostRules)) {
       throw new Error(externalBlockedReason(request.url));
     }
     // 外网/本地上下文切换：无损迁移录屏与镜像订阅态，避免用户在访问外网后无法切回本机开发地址。
