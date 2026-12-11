@@ -138,6 +138,15 @@ test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors
     'src/components/ide/IdeFindInFilesModal.tsx',
     'src/components/ide/IdeGoToLineModal.tsx',
     'src/components/ide/IdeSearchEverywhere.tsx',
+    'src/components/ide/ide-file-types.ts',
+    'src/components/ide/ide-stream-languages.ts',
+    'src/components/ide/IdeBinaryAndDataViewers.tsx',
+    'src/components/ide/IdeFilePreviewPane.tsx',
+    'src/components/ide/IdeEditorChrome.tsx',
+    'src/components/ide/IdeIcons.tsx',
+    'src/components/ide/IdeLeftSidebar.tsx',
+    'src/components/ide/IdeFileTree.tsx',
+    'src/components/ide/ide-viewers.css',
     'src/components/ide/ide-icons.css',
     'src/components/ide/ide.css'
   ];
@@ -165,7 +174,7 @@ test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors
     assert.equal(/role=['"](?:tab|option|menuitem)['"][^>]*\bactive=/.test(clean), false, `${rel} must not pass active with role=tab/option`);
   }
 
-  for (const rel of ['src/components/ide/ide.css', 'src/components/ide/ide-icons.css', 'src/components/ide/codemirror-theme.ts']) {
+  for (const rel of ['src/components/ide/ide.css', 'src/components/ide/ide-icons.css', 'src/components/ide/ide-viewers.css', 'src/components/ide/codemirror-theme.ts']) {
     const clean = readFileSync(resolve(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
     assert.equal(/#[0-9a-f]{3,8}\b/i.test(clean), false, `${rel} must not contain hardcoded hex colors`);
     assert.equal(/\b(?:rgb|rgba|hsl|hsla)\s*\(/i.test(clean), false, `${rel} must not contain hardcoded rgb/hsl colors`);
@@ -910,4 +919,190 @@ test('ide-code-folding: auto-folds multi-language import groups and detects IDEA
   assert.equal(detectGutterRunnables('app.py', Text.of(['if __name__ == "__main__":', '  run()'])).length, 1);
   assert.equal(detectGutterRunnables('main.go', Text.of(['func main() {}'])).length, 1);
   assert.equal(detectGutterRunnables('src/main.rs', Text.of(['fn main() {}'])).length, 1);
+});
+
+test('ide-file-types: classifies raster images, SVG, Markdown, tables, notebooks, JSON, Mermaid, fonts, SQLite, archives, and binary magic/hex', async () => {
+  const {
+    describeIdeFile,
+    detectBinaryMagic,
+    formatHexDumpLines,
+    parseJsonForTree,
+    ensureSvgXmlns,
+    extractSvgMeta
+  } = await import('../src/components/ide/ide-file-types.js');
+
+  const png = describeIdeFile('docs/images/shot.png', { kind: 'image', binary: true, mimeType: 'image/png', size: 2048 });
+  assert.equal(png.category, 'image');
+  assert.equal(png.defaultViewMode, 'preview');
+  assert.equal(png.editable, false);
+  assert.equal(png.supportsDiff, false);
+
+  const svg = describeIdeFile('assets/logo.svg', { kind: 'text' });
+  assert.equal(svg.category, 'svg');
+  assert.equal(svg.defaultViewMode, 'split');
+  assert.equal(svg.editable, true);
+  assert.equal(svg.supportsSplit, true);
+  assert.equal(svg.supportsDiff, true);
+
+  const md = describeIdeFile('docs/guide.md', { kind: 'text' });
+  assert.equal(md.category, 'markdown');
+  assert.equal(md.defaultViewMode, 'split');
+  assert.equal(md.hasPreview, true);
+
+  assert.equal(describeIdeFile('data/metrics.csv', { kind: 'text' }).category, 'tabular');
+  assert.equal(describeIdeFile('data/metrics.csv', { kind: 'text' }).defaultViewMode, 'preview');
+  assert.equal(describeIdeFile('ml/train.ipynb', { kind: 'text' }).defaultViewMode, 'preview');
+  assert.equal(describeIdeFile('tsconfig.jsonc', { kind: 'text' }).category, 'json');
+  assert.equal(describeIdeFile('arch/flow.mmd', { kind: 'text' }).category, 'mermaid');
+  assert.equal(describeIdeFile('arch/flow.mmd', { kind: 'text' }).defaultViewMode, 'split');
+  assert.equal(describeIdeFile('web/index.html', { kind: 'text' }).category, 'html');
+  assert.equal(describeIdeFile('docs/spec.pdf', { kind: 'pdf', binary: true }).category, 'pdf');
+  assert.equal(describeIdeFile('media/theme.opus', { kind: 'audio', binary: true }).category, 'audio');
+  assert.equal(describeIdeFile('media/clip.mkv', { kind: 'video', binary: true }).category, 'video');
+  assert.equal(describeIdeFile('fonts/Inter.woff2', { kind: 'font', binary: true, mimeType: 'font/woff2' }).category, 'font');
+  assert.equal(describeIdeFile('db/app.sqlite3', { kind: 'sqlite', binary: true }).category, 'sqlite');
+  assert.equal(describeIdeFile('db/fake.db', { kind: 'binary', binary: true }).category, 'binary');
+  assert.equal(describeIdeFile('dist/ext.vsix', { kind: 'archive', binary: true }).category, 'archive');
+  assert.equal(describeIdeFile('docs/old.xls', { kind: 'xlsx', binary: true }).category, 'office');
+  assert.equal(describeIdeFile('Dockerfile.prod', { kind: 'text' }).typeLabel, 'Dockerfile');
+  assert.equal(describeIdeFile('huge.log', { kind: 'text', truncated: true }).editable, false);
+
+  assert.ok(detectBinaryMagic(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])).format.includes('PNG'));
+  assert.ok(detectBinaryMagic(new TextEncoder().encode('SQLite format 3\0')).format.includes('SQLite'));
+  assert.ok(detectBinaryMagic(new TextEncoder().encode('wOF2abcd')).format.includes('WOFF2'));
+  assert.ok(detectBinaryMagic(new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d])).format.includes('PDF'));
+
+  const hexLines = formatHexDumpLines(new TextEncoder().encode('Hello\nWorld!12345'));
+  assert.equal(hexLines.length, 2);
+  assert.equal(hexLines[0].offset, '00000000');
+  assert.equal(hexLines[0].ascii, 'Hello.World!1234');
+  assert.equal(hexLines[1].offset, '00000010');
+
+  const jsonc = parseJsonForTree('// line comment\n{"a": 1, "b": [2,],}', 'config.jsonc');
+  assert.deepEqual(jsonc, { ok: true, value: { a: 1, b: [2] } });
+  const jsonl = parseJsonForTree('{"n":1}\n{"n":2}', 'events.jsonl');
+  assert.deepEqual(jsonl, { ok: true, value: [{ n: 1 }, { n: 2 }] });
+
+  const normalizedSvg = ensureSvgXmlns('<svg width="24" height="24"><circle cx="12" cy="12" r="8"/></svg>');
+  assert.ok(normalizedSvg.includes('xmlns="http://www.w3.org/2000/svg"'));
+  assert.deepEqual(
+    extractSvgMeta('<svg viewBox="0 0 32 32" width="32" height="32"></svg>'),
+    { width: '32', height: '32', viewBox: '0 0 32 32' }
+  );
+});
+
+test('codemirror-theme & ide-stream-languages: detects and loads extended IDE languages', async () => {
+  const { detectLanguageId, loadLanguageExtension } = await import('../src/components/ide/codemirror-theme.js');
+
+  const expected = [
+    ['scripts/build.sh', 'shell'],
+    ['Dockerfile.prod', 'dockerfile'],
+    ['Cargo.toml', 'toml'],
+    ['.env.local', 'toml'],
+    ['changes.diff', 'diff'],
+    ['logs/app.log', 'log'],
+    ['src/Main.kt', 'kotlin'],
+    ['src/Program.cs', 'csharp'],
+    ['ios/App.swift', 'swift'],
+    ['lib/main.dart', 'dart'],
+    ['app.rb', 'ruby'],
+    ['index.php', 'php'],
+    ['api/service.proto', 'protobuf'],
+    ['api/schema.graphql', 'graphql'],
+    ['prisma/schema.prisma', 'prisma'],
+    ['infra/main.tf', 'hcl'],
+    ['nvim/init.lua', 'lua'],
+    ['diagrams/flow.mmd', 'mermaid']
+  ];
+  for (const [filePath, lang] of expected) {
+    assert.equal(detectLanguageId(filePath), lang, `expected ${filePath} -> ${lang}`);
+  }
+
+  for (const samplePath of ['scripts/run.sh', 'Dockerfile.prod', 'Cargo.toml', 'src/Main.kt', 'diagrams/flow.mmd']) {
+    const ext = await loadLanguageExtension(samplePath);
+    assert.ok(ext, `expected extension loaded for ${samplePath}`);
+  }
+});
+
+test('IdeIcons & ide-store & CodeMirrorEditor SSR: distinguishes SVG/media icons and renders non-text viewers cleanly', async () => {
+  const React = await import('react');
+  const { renderToStaticMarkup } = await import('react-dom/server');
+  const { IdeFileIcon } = await import('../src/components/ide/IdeIcons.js');
+  const { CodeMirrorEditor } = await import('../src/components/ide/CodeMirrorEditor.js');
+  const { useIdeStore } = await import('../src/lib/ide/ide-store.js');
+  const { describeIdeFile } = await import('../src/components/ide/ide-file-types.js');
+  const { api } = await import('../src/api.js');
+
+  const renderIcon = (name) => renderToStaticMarkup(React.createElement(IdeFileIcon, { name }));
+  assert.notEqual(renderIcon('logo.svg'), renderIcon('photo.png'));
+  assert.notEqual(renderIcon('song.mp3'), renderIcon('movie.mp4'));
+  assert.notEqual(renderIcon('font.woff2'), renderIcon('data.sqlite'));
+  assert.notEqual(renderIcon('archive.zip'), renderIcon('package-lock.json'));
+
+  const prevApiFile = api.file;
+  const prevApiDiff = api.fileDiff;
+  const prevState = useIdeStore.getState();
+
+  try {
+    api.file = async (_sid, path) => {
+      if (path.endsWith('.png')) {
+        return { path, content: '', sha256: 's-png', kind: 'image', binary: true, mimeType: 'image/png', size: 2048 };
+      }
+      if (path.endsWith('.md')) {
+        return { path, content: '# Pilot IDE\n\nLive preview', sha256: 's-md', kind: 'text', mimeType: 'text/markdown', size: 24 };
+      }
+      if (path.endsWith('.bin')) {
+        return { path, content: '', sha256: 's-bin', kind: 'binary', binary: true, mimeType: 'application/octet-stream', size: 512 };
+      }
+      return { path, content: 'public class Demo {}', sha256: 's-java', kind: 'text', size: 20 };
+    };
+    api.fileDiff = async () => ({ status: 'unchanged', diff: '' });
+
+    useIdeStore.setState({ tabs: [], activeTabPath: null });
+    await useIdeStore.getState().openFile('s-test', 'default', 'docs/images/shot.png');
+    const pngTab = useIdeStore.getState().tabs.find((t) => t.path === 'docs/images/shot.png');
+    assert.ok(pngTab);
+    assert.equal(pngTab.fileKind, 'image');
+    assert.equal(pngTab.viewMode, 'preview');
+    assert.equal(pngTab.readOnly, true);
+
+    const pngHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's-test', workspace: 'default' }));
+    const pngLabel = describeIdeFile('docs/images/shot.png', { kind: 'image', binary: true, mimeType: 'image/png' }).typeLabel;
+    assert.ok(pngHtml.includes(pngLabel));
+    assert.ok(pngHtml.includes('upv-image'));
+    assert.ok(pngHtml.includes('只读预览'));
+    assert.equal(pngHtml.includes('Ln 1, Col 1'), false);
+    assert.equal(pngHtml.includes('保存'), false);
+
+    await useIdeStore.getState().openFile('s-test', 'default', 'docs/guide.md');
+    const mdHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's-test', workspace: 'default' }));
+    assert.ok(mdHtml.includes('源码'));
+    assert.ok(mdHtml.includes('分屏'));
+    assert.ok(mdHtml.includes('预览'));
+    assert.ok(mdHtml.includes('ide-md-preview'));
+
+    useIdeStore.getState().setTabViewMode('docs/guide.md', 'preview');
+    assert.equal(useIdeStore.getState().tabs.find((t) => t.path === 'docs/guide.md')?.viewMode, 'preview');
+
+    await useIdeStore.getState().openFile('s-test', 'default', 'build/app.bin');
+    const binHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's-test', workspace: 'default' }));
+    assert.ok(binHtml.includes('ide-hex') || binHtml.includes('十六进制') || binHtml.includes('二进制'));
+    assert.equal(binHtml.includes('断点'), false);
+
+    await useIdeStore.getState().openFile('s-test', 'default', 'src/Demo.java');
+    const javaHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's-test', workspace: 'default' }));
+    assert.ok(javaHtml.includes('Ln 1, Col 1'));
+    assert.ok(javaHtml.includes('断点'));
+    assert.ok(javaHtml.includes('保存'));
+  } finally {
+    api.file = prevApiFile;
+    api.fileDiff = prevApiDiff;
+    useIdeStore.setState({
+      tabs: prevState.tabs,
+      activeTabPath: prevState.activeTabPath,
+      recentFiles: prevState.recentFiles,
+      navHistory: prevState.navHistory,
+      navIndex: prevState.navIndex
+    });
+  }
 });

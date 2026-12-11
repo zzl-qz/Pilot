@@ -65,16 +65,38 @@ import '/src/styles.css';
 const sampleCode = ${JSON.stringify(SAMPLE_CODE)};
 const sampleJava = ${JSON.stringify(SAMPLE_JAVA)};
 const sampleDiff = ${JSON.stringify(SAMPLE_DIFF)};
+const origFileRawUrl = api.fileRawUrl;
 for (const key of Object.keys(api)) {
   if (typeof api[key] === 'function') api[key] = async () => ({});
 }
-api.files = async () => ({ entries: [{ name: 'src', path: 'src', dir: true }, { name: 'calc.mjs', path: 'src/calc.mjs', dir: false }, { name: 'DemoApp.java', path: 'src/DemoApp.java', dir: false }] });
-api.filesFlat = async () => ({ files: ['src/calc.mjs', 'src/DemoApp.java'] });
+if (typeof origFileRawUrl === 'function') api.fileRawUrl = origFileRawUrl;
+api.files = async () => ({
+  entries: [
+    { name: 'src', path: 'src', dir: true },
+    { name: 'calc.mjs', path: 'src/calc.mjs', dir: false },
+    { name: 'DemoApp.java', path: 'src/DemoApp.java', dir: false },
+    { name: 'guide.md', path: 'docs/guide.md', dir: false },
+    { name: 'demo.png', path: 'docs/images/demo.png', dir: false },
+    { name: 'logo.svg', path: 'assets/logo.svg', dir: false },
+    { name: 'metrics.csv', path: 'data/metrics.csv', dir: false },
+    { name: 'sample.bin', path: 'build/sample.bin', dir: false }
+  ]
+});
+api.filesFlat = async () => ({
+  files: ['src/calc.mjs', 'src/DemoApp.java', 'docs/guide.md', 'docs/images/demo.png', 'assets/logo.svg', 'data/metrics.csv', 'build/sample.bin']
+});
 api.file = async (_sid, path) => {
   if (path === 'src/DemoApp.java') return { path, content: sampleJava, sha256: 'sha-java', kind: 'text', size: sampleJava.length };
+  if (path === 'docs/images/demo.png') return { path, content: '', sha256: 'sha-png', kind: 'image', binary: true, mimeType: 'image/png', size: 68 };
+  if (path === 'docs/guide.md') return { path, content: '# Pilot Guide\\n\\nLive **Markdown** preview.', sha256: 'sha-md', kind: 'text', mimeType: 'text/markdown', size: 41 };
+  if (path === 'assets/logo.svg') return { path, content: '<svg width="32" height="32" viewBox="0 0 32 32"><rect width="32" height="32" fill="#2563eb"/></svg>', sha256: 'sha-svg', kind: 'text', mimeType: 'image/svg+xml', size: 96 };
+  if (path === 'data/metrics.csv') return { path, content: 'name,value\\nlatency,12\\nqps,450\\n', sha256: 'sha-csv', kind: 'text', mimeType: 'text/csv', size: 30 };
+  if (path === 'build/sample.bin') return { path, content: '', sha256: 'sha-bin', kind: 'binary', binary: true, mimeType: 'application/octet-stream', size: 24 };
   return { path: 'src/calc.mjs', content: sampleCode, sha256: 'sha-1', kind: 'text', size: sampleCode.length };
 };
-api.fileDiff = async () => ({ path: 'src/calc.mjs', status: 'M', diff: sampleDiff });
+api.fileDiff = async (_sid, path) => path === 'src/calc.mjs'
+  ? ({ path: 'src/calc.mjs', status: 'M', diff: sampleDiff })
+  : ({ path, status: 'unchanged', diff: '' });
 api.changes = async () => ({ gitRepository: true, files: [{ path: 'src/calc.mjs', status: 'M', added: 3, removed: 2 }], diff: sampleDiff });
 api.commands = async () => [];
 api.results = async () => ({ items: [] });
@@ -102,6 +124,7 @@ createRoot(document.getElementById('root')).render(React.createElement(App));
 const server = await createServer({
   root,
   publicDir: '../src/main/resources/static',
+  optimizeDeps: { entries: ['index.html', 'src/components/ide/IdeWorkspace.tsx'] },
   server: { host: '127.0.0.1', port: 0, hmr: false, proxy: {} },
   plugins: [{
     name: 'ide-smoke-fixture',
@@ -117,7 +140,29 @@ const server = await createServer({
 async function runSuite(page, label, url) {
   page.setDefaultTimeout(10000);
   const errors = [];
+  let debugSseHits = 0;
   page.on('pageerror', (err) => errors.push(err.message));
+
+  await page.route('**/api/**', (route) => route.fulfill({ json: {} }));
+
+  await page.route('**/api/sessions/ide-smoke-1/file/raw*', async (route) => {
+    const filePath = new URL(route.request().url()).searchParams.get('path') || '';
+    if (filePath === 'docs/images/demo.png') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'image/png',
+        body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+      });
+    }
+    if (filePath === 'build/sample.bin') {
+      return route.fulfill({
+        status: 200,
+        contentType: 'application/octet-stream',
+        body: Buffer.concat([Buffer.from([0x7f, 0x45, 0x4c, 0x46, 0x02, 0x01, 0x01, 0x00]), Buffer.from('PILOT_BIN_HEADER')])
+      });
+    }
+    return route.fulfill({ status: 404, body: 'not found' });
+  });
 
   await page.route('**/api/sessions/ide-smoke-1/ide/**', async (route) => {
     const pathname = new URL(route.request().url()).pathname;
@@ -186,10 +231,14 @@ async function runSuite(page, label, url) {
       });
     }
     if (pathname.endsWith('/debug/dbg-smoke/events')) {
+      debugSseHits += 1;
+      const body = debugSseHits === 1
+        ? `retry: 60000\nevent: paused\ndata: ${JSON.stringify({ seq: 1, type: 'paused', debugId: 'dbg-smoke', reason: 'breakpoint', threadId: 'main', location: { frameId: 'v8-hash-99999999999.1.0', name: 'sumArray', sourcePath: 'src/calc.mjs', line: 5, inProject: true }, payload: {} })}\n\n`
+        : 'retry: 60000\n: keepalive\n\n';
       return route.fulfill({
         status: 200,
         headers: { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache' },
-        body: `event: paused\ndata: ${JSON.stringify({ seq: 1, type: 'paused', debugId: 'dbg-smoke', reason: 'breakpoint', threadId: 'main', location: { frameId: 'v8-hash-99999999999.1.0', name: 'sumArray', sourcePath: 'src/calc.mjs', line: 5, inProject: true }, payload: {} })}\n\n`
+        body
       });
     }
     if (pathname.endsWith('/debug/dbg-smoke')) {
@@ -247,7 +296,13 @@ async function runSuite(page, label, url) {
   });
 
   await page.goto(url, { waitUntil: 'networkidle' });
-  await page.waitForSelector('#workbench-mode-ide');
+  try {
+    await page.waitForSelector('#workbench-mode-ide');
+  } catch (err) {
+    const html = await page.evaluate(() => document.body.innerHTML.slice(0, 500)).catch(() => '');
+    console.error(`[${label}] waitForSelector(#workbench-mode-ide) failed; errors=${JSON.stringify(errors)}; body=${html}`);
+    throw err;
+  }
 
   // 1. Enter IDE Mode via topbar button
   await page.click('#workbench-mode-ide');
@@ -409,6 +464,8 @@ async function runSuite(page, label, url) {
   await page.waitForFunction(() => document.querySelector('.ide-debug-col:nth-child(3)')?.textContent?.includes('70'));
   await page.click('#ide-dbg-ai-snapshot');
   await page.waitForFunction(() => window.__sentPrompts.includes('DEBUG_AI_SNAPSHOT_PROMPT'));
+  await page.evaluate(() => window.__ideStore.getState().controlDebugSession('ide-smoke-1', 'terminate'));
+  await page.waitForFunction(() => window.__ideStore.getState().activeDebugId === null);
 
   // 5. StackTrace tab separates project vs external frames
   await page.click('#ide-dock-tab-stacktrace');
@@ -417,6 +474,46 @@ async function runSuite(page, label, url) {
   await page.waitForSelector('.ide-st-frame.is-project');
   assert.equal(await page.locator('.ide-st-frame.is-project').count(), 1);
   assert.match((await page.textContent('.ide-st-ext-toggle')) || '', /\(1\)/);
+
+  // 5b. Multi-format IDE viewers (Image PNG, Markdown split/preview/code, SVG live, CSV table, Binary Hex/Magic)
+  await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'docs/images/demo.png'));
+  await page.waitForFunction(() => {
+    const img = document.querySelector('.ide-preview-pane[data-preview-category="image"] img.upv-image');
+    return Boolean(img && img.complete && img.naturalWidth === 1);
+  });
+  const pngStatus = (await page.textContent('.ide-editor-status')) || '';
+  assert.equal(pngStatus.includes('Ln '), false, `${label}: image file status bar must hide cursor position`);
+  assert.ok(pngStatus.includes('只读预览'), `${label}: image file status bar must show readonly preview`);
+  assert.equal(await page.locator('.ide-editor-toolbar button:has-text("保存")').count(), 0, `${label}: image toolbar must hide save button`);
+
+  await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'docs/guide.md'));
+  await page.waitForSelector('.ide-stage-split.is-split .ide-preview-pane[data-preview-category="markdown"] .ide-md-preview');
+  await page.waitForFunction(() => document.querySelector('.ide-md-preview')?.textContent?.includes('Pilot Guide'));
+  assert.equal(await page.locator('.ide-editor-pane .cm-editor').isVisible(), true);
+  await page.click('.ide-mode-group button:has-text("预览")');
+  await page.waitForSelector('.ide-editor-pane.is-hidden', { state: 'attached' });
+  assert.equal(await page.locator('.ide-editor-pane').isVisible(), false);
+  assert.equal(await page.locator('.ide-md-preview').isVisible(), true);
+  await page.click('.ide-mode-group button:has-text("源码")');
+  await page.waitForSelector('.ide-preview-pane', { state: 'detached' });
+  assert.equal(await page.locator('.ide-editor-pane .cm-editor').isVisible(), true);
+
+  await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'assets/logo.svg'));
+  await page.waitForFunction(() => {
+    const split = document.querySelector('.ide-stage-split.is-split');
+    const img = document.querySelector('.ide-preview-pane[data-preview-category="svg"] img.upv-image');
+    return Boolean(split && img && img.complete && img.naturalWidth > 0);
+  });
+
+  await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'data/metrics.csv'));
+  await page.waitForFunction(() => document.querySelector('.ide-preview-pane[data-preview-category="tabular"] table')?.textContent?.includes('latency'));
+
+  await page.evaluate(() => window.__ideStore.getState().openFile('ide-smoke-1', '/workspace/demo', 'build/sample.bin'));
+  await page.waitForFunction(() => {
+    const row = document.querySelector('.ide-preview-pane[data-preview-category="binary"] .ide-hex-row');
+    const bar = document.querySelector('.ide-preview-pane[data-preview-category="binary"] .ide-preview-subbar');
+    return Boolean(row?.textContent?.includes('7f 45 4c 46') && bar?.textContent?.includes('ELF'));
+  });
 
   // 6. Clean exit back to Chat mode
   await page.click('#workbench-mode-chat');

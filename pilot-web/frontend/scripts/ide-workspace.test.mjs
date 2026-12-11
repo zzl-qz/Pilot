@@ -12,6 +12,13 @@ if (typeof nodeModule.registerHooks === 'function') {
       return nextLoad(url, context);
     }
   });
+} else if (typeof nodeModule.register === 'function') {
+  nodeModule.register(
+    'data:text/javascript,' + encodeURIComponent(
+      'export async function load(url, context, nextLoad) { if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "export default {};" }; return nextLoad(url, context); }'
+    ),
+    import.meta.url
+  );
 }
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
