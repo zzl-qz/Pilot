@@ -44,9 +44,12 @@ export function IdeWorkspace({
   const draftSession = useStore((s) => s.draftSession);
   const draftWorkspace = draftSession?.workspace || '';
   const previewRequest = useStore((s) => s._previewRequest || 0);
+  const changeReport = useStore((s) => s.changeReport);
+  const agentRunning = useStore((s) => s.running);
 
   const bottomDockOpen = useIdeStore((s) => s.bottomDockOpen);
   const activeDebugId = useIdeStore((s) => s.activeDebugId);
+  const autoRestartConfigId = useIdeStore((s) => s.autoRestartConfigId);
   const keymap = useIdeStore((s) => s.keymap);
   const activeRuns = useIdeStore((s) => s.activeRuns);
   const diagnostics = useIdeStore((s) => s.diagnostics);
@@ -63,6 +66,8 @@ export function IdeWorkspace({
   const centerRef = useRef<HTMLDivElement | null>(null);
   const lastPreviewReqRef = useRef(previewRequest);
   const prevSessionIdRef = useRef<string | null>(sessionId);
+  const prevAgentRunningRef = useRef(agentRunning);
+  const lastChangeSigRef = useRef('');
 
   // 挂载全局 JetBrains IDEA Double Shift / 快捷键；Mod+Shift+E 与 Mod+Shift+F 由 useWorkbenchShell 协调
   useIdeGlobalShortcuts({ enabled: true, sessionId, workspace: effectiveWorkspace });
@@ -122,6 +127,35 @@ export function IdeWorkspace({
     if (!sessionId || !ideNotice || ideNotice.tone !== 'ok' || !ideNotice.text.startsWith('已保存 ')) return;
     void useStore.getState().loadChanges();
   }, [sessionId, ideNotice]);
+
+  // AI 在右侧改完文件后，自动无感刷新当前打开且未本地脏改的标签页，触发编辑器原地红/绿逐块 Accept/Reject
+  useEffect(() => {
+    if (!sessionId || !changeReport?.files || changeReport.files.length === 0) return;
+    const sig = changeReport.files.map((f) => `${f.path}:${f.status}:${f.added ?? 0}:${f.removed ?? 0}`).join('|');
+    if (sig === lastChangeSigRef.current) return;
+    lastChangeSigRef.current = sig;
+    const changedSet = new Set(changeReport.files.map((f) => f.path.replace(/\\/g, '/').replace(/^\/+/, '')));
+    const ide = useIdeStore.getState();
+    for (const tab of ide.tabs) {
+      if (!tab.dirty && !tab.loading && changedSet.has(tab.path)) {
+        void ide.openFile(sessionId, effectiveWorkspace, tab.path, { reload: true, skipNavHistory: true });
+      }
+    }
+  }, [sessionId, effectiveWorkspace, changeReport]);
+
+  // 报错修复闭环：当用户点击「让 Pilot 修复并自动重启」后，待右侧 Agent 结束运行即自动重启目标配置验证
+  useEffect(() => {
+    const wasRunning = prevAgentRunningRef.current;
+    prevAgentRunningRef.current = agentRunning;
+    if (!wasRunning || agentRunning || !autoRestartConfigId || !sessionId) return;
+    const targetId = autoRestartConfigId;
+    const ide = useIdeStore.getState();
+    ide.setAutoRestartConfigId(null);
+    ide.selectRunConfig(targetId);
+    ide.setBottomDock(true, 'run');
+    ide.triggerRunCommand('run');
+    ide.setNotice({ tone: 'ok', text: 'Pilot 修复完成，已自动重启服务进行验证' });
+  }, [agentRunning, autoRestartConfigId, sessionId]);
 
   // 初次进入 IDE 视角时，优先恢复上次打开的标签页；若无保存标签则衔接审阅面板正在预览的文件
   useEffect(() => {

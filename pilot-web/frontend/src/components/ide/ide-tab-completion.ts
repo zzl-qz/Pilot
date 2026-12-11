@@ -1,6 +1,39 @@
 import { EditorState, Prec, StateEffect, StateField, type Extension, type TransactionSpec } from '@codemirror/state';
 import { Decoration, EditorView, ViewPlugin, WidgetType, keymap, type ViewUpdate } from '@codemirror/view';
 import { apiJson } from '../../api.js';
+import { safeLocalStorage } from '../../lib/safe-storage.js';
+
+export interface IdeCompletionPrefs {
+  enabled: boolean;
+  model: string;
+}
+
+const COMPLETION_PREFS_KEY = 'pilot.ide.completion.prefs.v1';
+
+export function readIdeCompletionPrefs(): IdeCompletionPrefs {
+  try {
+    const raw = safeLocalStorage().getItem(COMPLETION_PREFS_KEY);
+    if (!raw) return { enabled: true, model: '' };
+    const parsed = JSON.parse(raw) as Partial<IdeCompletionPrefs> | null;
+    return {
+      enabled: parsed?.enabled !== false,
+      model: typeof parsed?.model === 'string' ? parsed.model.trim() : ''
+    };
+  } catch {
+    return { enabled: true, model: '' };
+  }
+}
+
+export function writeIdeCompletionPrefs(prefs: IdeCompletionPrefs): void {
+  try {
+    safeLocalStorage().trySetItem(COMPLETION_PREFS_KEY, JSON.stringify({
+      enabled: prefs.enabled !== false,
+      model: (prefs.model || '').trim()
+    }));
+  } catch (err) {
+    console.debug('[ide-completion-prefs]', err);
+  }
+}
 
 interface GhostTextState { pos: number; text: string }
 interface GhostCommandTarget { readonly state: EditorState; dispatch(spec: TransactionSpec): void }
@@ -14,6 +47,7 @@ interface TabCompletionRequest {
   cursorLine: number;
   cursorColumn: number;
   maxLines: number;
+  model?: string;
 }
 
 interface TabCompletionResponse {
@@ -30,6 +64,8 @@ interface TabCompletionOptions {
   path: string;
   language?: string | null;
   enabled?: boolean | (() => boolean);
+  model?: string | (() => string);
+  onResult?: (meta: { model: string; latencyMs: number; cached: boolean; status: string }) => void;
   debounceMs?: number;
   maxLines?: number;
   requestTimeoutMs?: number;
@@ -251,6 +287,8 @@ class TabCompletionPlugin {
     const docSnapshot = view.state.doc;
     const cursorPos = view.state.selection.main.head;
     const line = docSnapshot.lineAt(cursorPos);
+    const rawModel = typeof this.options.model === 'function' ? this.options.model() : (this.options.model || '');
+    const preferredModel = rawModel.trim();
     const payload: TabCompletionRequest = {
       workspace: this.options.workspace || undefined,
       path: this.options.path,
@@ -259,7 +297,8 @@ class TabCompletionPlugin {
       suffix: docSnapshot.sliceString(cursorPos, Math.min(docSnapshot.length, cursorPos + MAX_SUFFIX_CHARS)),
       cursorLine: line.number,
       cursorColumn: cursorPos - line.from + 1,
-      maxLines: this.maxLines
+      maxLines: this.maxLines,
+      ...(preferredModel ? { model: preferredModel } : {})
     };
     const url = buildCompletionEndpoint(this.options.sessionId);
     const controller = new AbortController();
@@ -276,6 +315,14 @@ class TabCompletionPlugin {
       if (this.controller === controller) this.controller = null;
     }
     if (controller.signal.aborted || this.seq !== expectedSeq) return;
+    if (response && this.options.onResult) {
+      this.options.onResult({
+        model: typeof response.model === 'string' ? response.model : preferredModel,
+        latencyMs: typeof response.latencyMs === 'number' ? response.latencyMs : 0,
+        cached: Boolean(response.cached),
+        status: typeof response.status === 'string' ? response.status : 'ok'
+      });
+    }
     if (!canRequestCompletion(view, this.options.enabled) || view.state.doc !== docSnapshot) return;
     const main = view.state.selection.main;
     if (!main.empty || main.head !== cursorPos) return;

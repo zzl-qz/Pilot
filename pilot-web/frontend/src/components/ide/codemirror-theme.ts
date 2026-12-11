@@ -31,6 +31,14 @@ import {
   createIdeCodeFoldingExtension,
   type GutterRunClickPayload
 } from './ide-code-folding.js';
+import {
+  createInlineHunkReviewExtension,
+  type InlineHunkReviewHandlers
+} from './ide-inline-hunk-review.js';
+import {
+  createIdeLspExtension,
+  type IdeLspExtensionHandlers
+} from './ide-lsp-extensions.js';
 
 export type IdeLanguageId =
   | 'java' | 'typescript' | 'tsx' | 'javascript' | 'jsx'
@@ -395,6 +403,8 @@ export function createIdeEditableExtensions(options: {
   breakpointHandlers: BreakpointGutterHandlers;
   navHandlers: IdeEditorNavHandlers;
   onGutterRun?: (payload: GutterRunClickPayload) => void;
+  hunkReviewHandlers?: InlineHunkReviewHandlers;
+  lspHandlers?: IdeLspExtensionHandlers;
   extra: Extension[];
 }): Extension[] {
   const { keymapScheme: scheme, navHandlers } = options;
@@ -444,6 +454,8 @@ export function createIdeEditableExtensions(options: {
     linter(null),
     lintGutter(),
     createPausedLineExtension(),
+    createInlineHunkReviewExtension(options.hunkReviewHandlers),
+    createIdeLspExtension(options.lspHandlers),
     createPilotEditorTheme(),
     options.languageCompartment.of([]),
     options.readOnlyCompartment.of([

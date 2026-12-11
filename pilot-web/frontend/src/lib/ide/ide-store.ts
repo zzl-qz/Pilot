@@ -43,6 +43,7 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   closeDeletedPaths: (targetPath: string) => void;
   setActiveTab: (path: string) => void;
   setTabDiffMode: (path: string, mode: IdeDiffMode) => void;
+  setTabBaseContent: (path: string, baseContent: string) => void;
   updateTabDraft: (path: string, content: string) => void;
   updateTabCursor: (path: string, line: number, col: number) => void;
   revealTabLine: (path: string, line: number, col?: number) => void;
@@ -55,6 +56,8 @@ export type IdeState = ReturnType<typeof createInitialIdeState> & {
   updateBreakpoint: (path: string, line: number, patch: Partial<Omit<BreakpointSpec, 'path' | 'line'>>, sessionId?: string | null) => void;
   clearBreakpoints: (path?: string, sessionId?: string | null) => void;
   loadDiagnostics: (sessionId: string, path?: string) => Promise<IdeDiagnostic[]>;
+  setFileDiagnostics: (path: string, items: IdeDiagnostic[]) => void;
+  setAutoRestartConfigId: (configId: string | null) => void;
   loadOutline: (sessionId: string, path: string) => Promise<OutlineSymbol[]>;
   resolveDefinition: (sessionId: string, workspace: string, params: SymbolQuery) => Promise<DefinitionLocation[]>;
   findReferences: (sessionId: string, params: SymbolQuery) => Promise<ReferencesResponse>;
@@ -294,6 +297,19 @@ const ideStoreApi = createStore<IdeState>()(
       persistTabs(get());
     },
     setTabDiffMode(path, mode) { set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.diffMode = mode; }); },
+    setTabBaseContent(path, baseContent) {
+      set((d) => { const t = findTab(d.tabs, normalizePath(path)); if (t) t.baseContent = baseContent; });
+    },
+    setFileDiagnostics(path, items) {
+      const clean = normalizePath(path);
+      if (!clean) return;
+      set((d) => {
+        d.diagnosticsByFile[clean] = items;
+        const others = d.diagnostics.filter((item) => normalizePath(item.path) !== clean);
+        d.diagnostics = [...items, ...others];
+      });
+    },
+    setAutoRestartConfigId(configId) { set((d) => { d.autoRestartConfigId = configId; }); },
     updateTabDraft(path, content) {
       set((d) => {
         const t = findTab(d.tabs, normalizePath(path));

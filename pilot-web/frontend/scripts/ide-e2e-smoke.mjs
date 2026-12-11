@@ -218,6 +218,28 @@ async function runSuite(page, label, url) {
     if (pathname.endsWith('/debug/dbg-smoke/ai-snapshot')) {
       return route.fulfill({ json: { debugId: 'dbg-smoke', runtime: 'node', state: 'paused', reason: 'breakpoint', prompt: 'DEBUG_AI_SNAPSHOT_PROMPT' } });
     }
+    if (pathname.endsWith('/lsp/status')) {
+      return route.fulfill({
+        json: {
+          servers: [
+            { language: 'java', status: 'running', installHint: 'brew install jdtls' },
+            { language: 'typescript', status: 'available (typescript-language-server)', installHint: 'npm i -g typescript-language-server' }
+          ]
+        }
+      });
+    }
+    if (pathname.endsWith('/lsp/code-actions')) {
+      return route.fulfill({
+        json: {
+          available: true,
+          language: 'java',
+          actions: [{ title: "Import 'List' (java.util)", kind: 'quickfix', isPreferred: true, edits: [{ startLine: 1, startColumn: 1, endLine: 1, endColumn: 1, newText: '// auto-fix\n' }] }]
+        }
+      });
+    }
+    if (pathname.endsWith('/lsp/diagnostics')) {
+      return route.fulfill({ json: { available: true, language: 'java', items: [] } });
+    }
     if (pathname.endsWith('/debug/dbg-smoke/terminate')) {
       return route.fulfill({ json: { debugId: 'dbg-smoke', state: 'terminated' } });
     }
@@ -288,6 +310,17 @@ async function runSuite(page, label, url) {
   await page.waitForSelector('.ide-gutter-run-popover', { state: 'detached' });
   await page.click('.ide-tab-item:has-text("calc.mjs")');
   await page.waitForSelector('.cm-editor .cm-content');
+
+  // 2d. Verify Wave 4 Top-Spec: inline red/green hunk Accept/Reject widget + LSP & Fast Tab Model status pills
+  await page.waitForSelector('.ide-hunk-review-banner');
+  await page.waitForSelector('.ide-inline-hunk-widget');
+  await page.click('.ide-inline-hunk-btn.is-accept');
+  await page.waitForSelector('.ide-inline-hunk-widget', { state: 'detached' });
+  await page.waitForSelector('#ide-status-lsp');
+  await page.click('#ide-status-tab-model');
+  await page.waitForSelector('.ide-tab-model-popover');
+  await page.keyboard.press('Escape');
+  await page.waitForSelector('.ide-tab-model-popover', { state: 'detached' });
 
   // 3. Verify Side-by-Side Diff + back to Code + Gutter breakpoint
   await page.click('.ide-mode-group button:has-text("并排 Diff")');

@@ -218,6 +218,7 @@ export function createInitialIdeState() {
     runConfigs: [] as RunConfig[],
     activeRuns: [] as ActiveRun[],
     selectedConfigId: null as string | null,
+    autoRestartConfigId: null as string | null,
     debugSessions: [] as DebugSession[],
     activeDebugId: null as string | null,
     pausedLocation: null as PausedLocation | null,

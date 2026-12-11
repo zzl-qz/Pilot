@@ -45,6 +45,23 @@ interface ConsoleTaskItem {
 const LOG_CHUNK_LIMIT = 65536;
 const POLL_ACTIVE_MS = 650;
 const EMPTY_TASKS: CommandTask[] = [];
+const PORT_CONFLICT_PATTERNS = [
+  /(?:Web server failed to start\.\s*)?Port\s+(\d{2,5})\s+(?:was\s+)?already\s+in\s+use/i,
+  /Port\s+(\d{2,5})\s+is\s+(?:already\s+)?in\s+use/i,
+  /(?:EADDRINUSE|Address already in use)[^\r\n]{0,80}?[: ](\d{2,5})\b/i
+];
+
+/** 从 Spring Boot / Vite / Node / Python / Go 运行日志中识别端口冲突端口号。 */
+export function detectConsolePortConflict(logText: string): number | null {
+  if (!logText) return null;
+  for (const re of PORT_CONFLICT_PATTERNS) {
+    const m = re.exec(logText);
+    if (!m) continue;
+    const port = Number(m[1]);
+    if (Number.isInteger(port) && port >= 1024 && port <= 65535) return port;
+  }
+  return null;
+}
 
 function renderStyledParts(parts: readonly AnsiHighlightedPart[]) {
   return parts.map((part, idx) => {
@@ -82,6 +99,8 @@ export function IdeConsoleTab({
   const [searchQuery, setSearchQuery] = useState('');
   const [stopping, setStopping] = useState(false);
   const [diagnosing, setDiagnosing] = useState(false);
+  const [releasingPort, setReleasingPort] = useState(false);
+  const [portOccupant, setPortOccupant] = useState<{ port: number; occupied: boolean; pid?: number; processName?: string; selfProcess?: boolean } | null>(null);
 
   const preRef = useRef<HTMLDivElement | null>(null);
   const offsetMapRef = useRef<Record<string, number>>({});
@@ -273,9 +292,48 @@ export function IdeConsoleTab({
     }
   };
 
-  const handleDiagnoseError = async () => {
+  const plainLogText = useMemo(() => stripAnsi(visibleRawLog || currentLog?.text || ''), [visibleRawLog, currentLog?.text]);
+  const conflictPort = useMemo(() => detectConsolePortConflict(plainLogText), [plainLogText]);
+  const hasStartupCrash = Boolean(
+    currentTask
+    && !currentTaskActive
+    && ((currentTask.exitCode !== null && currentTask.exitCode !== undefined && currentTask.exitCode !== 0)
+      || /APPLICATION FAILED TO START|Exception in thread/i.test(plainLogText))
+  );
+
+  useEffect(() => {
+    if (!sessionId || conflictPort == null) { setPortOccupant(null); return; }
+    let alive = true;
+    void ideApi.inspectPort(sessionId, conflictPort)
+      .then((info) => { if (alive) setPortOccupant(info); })
+      .catch(() => { if (alive) setPortOccupant({ port: conflictPort, occupied: false }); });
+    return () => { alive = false; };
+  }, [sessionId, conflictPort]);
+
+  const handleReleasePortAndRestart = async () => {
+    if (!sessionId || conflictPort == null || releasingPort) return;
+    setReleasingPort(true);
+    try {
+      const res = await ideApi.releasePort(sessionId, conflictPort);
+      if (!res.released) {
+        useIdeStore.getState().setNotice({ tone: 'warn', text: res.message || `无法释放端口 ${conflictPort}` });
+        return;
+      }
+      useIdeStore.getState().setNotice({ tone: 'ok', text: `${res.message}，正在自动重启…` });
+      if (currentTask?.configId) {
+        useIdeStore.getState().selectRunConfig(currentTask.configId);
+        useIdeStore.getState().triggerRunCommand('run');
+      }
+    } catch (err) {
+      useIdeStore.getState().setNotice({ tone: 'danger', text: `释放端口失败：${errorInfo(err).message}` });
+    } finally {
+      setReleasingPort(false);
+    }
+  };
+
+  const handleDiagnoseError = async (autoRestartAfterFix = false) => {
     if (!sessionId || !currentTask || diagnosing) return;
-    const plain = stripAnsi(visibleRawLog || currentLog?.text || '').trim();
+    const plain = plainLogText.trim();
     const tail = plain.split('\n').slice(-120).join('\n');
     setDiagnosing(true);
     try {
@@ -293,6 +351,10 @@ export function IdeConsoleTab({
       }
       if (!prompt) {
         prompt = buildCommandFailurePrompt(currentTask, plain, 'fix');
+      }
+      if (autoRestartAfterFix && currentTask.configId) {
+        useIdeStore.getState().setAutoRestartConfigId(currentTask.configId);
+        prompt += '\n\n请在修复完代码后直接结束本轮，IDE 将在修复完成后自动为你重启该运行配置验证是否恢复正常。';
       }
       if (onSendToChat) {
         await onSendToChat(prompt);
@@ -408,6 +470,58 @@ export function IdeConsoleTab({
       </div>
 
       {logError && <div className="ide-inline-error" role="alert">{logError}</div>}
+
+      {conflictPort != null && (
+        <div className="ide-console-recovery-bar is-warn" role="status">
+          <span>
+            检测到端口 <strong>{conflictPort}</strong> 被占用
+            {portOccupant?.occupied && portOccupant.pid
+              ? `（${portOccupant.processName || '外部进程'} · PID ${portOccupant.pid}）`
+              : ''}
+          </span>
+          <div className="ide-console-recovery-actions">
+            {!portOccupant?.selfProcess && (
+              <ActionButton
+                id="ide-console-release-port"
+                size="xs"
+                variant="primary"
+                disabled={releasingPort}
+                onClick={() => { void handleReleasePortAndRestart(); }}
+              >
+                {releasingPort ? '正在释放…' : `释放端口 ${conflictPort} 并重启`}
+              </ActionButton>
+            )}
+            <ActionButton size="xs" variant="secondary" disabled={diagnosing} onClick={() => { void handleDiagnoseError(Boolean(currentTask?.configId)); }}>
+              让 Pilot 改端口或修复
+            </ActionButton>
+          </div>
+        </div>
+      )}
+
+      {conflictPort == null && hasStartupCrash && (
+        <div className="ide-console-recovery-bar" role="status">
+          <span>
+            进程启动失败或异常退出{currentTask?.exitCode != null ? `（exit ${currentTask.exitCode}）` : ''}
+          </span>
+          <div className="ide-console-recovery-actions">
+            {currentTask?.configId && (
+              <ActionButton
+                id="ide-console-fix-restart"
+                size="xs"
+                variant="primary"
+                disabled={diagnosing}
+                icon={<IdeIcon name="sparkle" />}
+                onClick={() => { void handleDiagnoseError(true); }}
+              >
+                {diagnosing ? '正在提交修复…' : '让 Pilot 修复并自动重启'}
+              </ActionButton>
+            )}
+            <ActionButton size="xs" variant="secondary" disabled={diagnosing} onClick={() => { void handleDiagnoseError(false); }}>
+              仅 AI 诊断
+            </ActionButton>
+          </div>
+        </div>
+      )}
 
       <div ref={preRef} className="ide-console-output" role="log" aria-live="polite">
         {renderedLines.length === 0 ? (

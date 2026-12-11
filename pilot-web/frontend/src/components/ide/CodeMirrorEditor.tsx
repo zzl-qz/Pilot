@@ -4,7 +4,6 @@ import { Compartment, EditorState, Prec } from '@codemirror/state';
 import { EditorView, keymap } from '@codemirror/view';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { normalizePath } from '../../lib/diff.js';
-import { isImeComposing } from '../../lib/ime-guard.js';
 import type { BreakpointSpec, IdeDiagnostic } from '../../lib/ide/ide-api.js';
 import { formatIdeShortcut, formatShortcutSpec, isMacPlatform } from '../../lib/ide/ide-keymap.js';
 import {
@@ -13,11 +12,15 @@ import {
 } from '../../lib/ide/ide-store.js';
 import { useStore } from '../../store.js';
 import { Icon } from '../Icon.js';
-import { buildPreviewPairPrompt, extractSelectedCodeSnippet, formatLineSelectionLabel, formatPathLineReference } from '../inspector/preview-pair.js';
+import { buildPreviewPairPrompt, extractSelectedCodeSnippet, formatPathLineReference } from '../inspector/preview-pair.js';
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
 import { IdeBreakpointPopover, IdeGutterRunPopover, type BreakpointPopoverState } from './IdeGutterRunPopover.js';
 import { IdeInlineEditOverlay, captureInlineEditTarget, type InlineEditTarget } from './IdeInlineEditOverlay.js';
+import { IdeLspQuickFixPopover } from './IdeLspQuickFixPopover.js';
+import {
+  IdeHunkReviewBanner, IdeSelectionAiBar, IdeStatusTopSpecControls, useIdeTopSpecEditor
+} from './IdeEditorTopSpecOverlays.js';
 import { IdeTabBar } from './IdeTabBar.js';
 import { createTabCompletionExtension } from './ide-tab-completion.js';
 import {
@@ -30,6 +33,7 @@ import {
   toCodeMirrorDiagnostics, type BreakpointGutterHandlers, type IdeEditorNavHandlers, type IdeLanguageId
 } from './codemirror-theme.js';
 import './ide.css';
+import './ide-top-spec.css';
 
 type SelectionPromptKind = 'ask' | 'explain' | 'review' | 'revise';
 interface SelectionSnapshot { startLine: number; endLine: number; chars: number; snippet: string }
@@ -109,6 +113,13 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
 
   const errorCount = useMemo(() => fileDiagnostics.filter((d) => d.severity === 'error').length, [fileDiagnostics]);
   const warnCount = useMemo(() => fileDiagnostics.filter((d) => d.severity === 'warning').length, [fileDiagnostics]);
+  const langId: IdeLanguageId | null = activeTab ? detectLanguageId(activeTab.path) : null;
+
+  const topSpec = useIdeTopSpecEditor({
+    sessionId, activeTab, activePath, activeDiffMode, activeLoading, langId, viewRef
+  });
+  const topSpecRef = useRef(topSpec);
+  topSpecRef.current = topSpec;
 
   const dispatchPromptToChat = useCallback(async (kind: SelectionPromptKind, instruction?: string) => {
     if (!activeTab || !selection || sendingAi) return;
@@ -247,7 +258,9 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
 
     const tabCompletion = createTabCompletionExtension({
       sessionId, workspace, path: activePath, language: detectLanguageId(activePath),
-      enabled: () => !readOnlyRef.current && activeDiffMode === 'code'
+      enabled: () => !readOnlyRef.current && activeDiffMode === 'code' && topSpecRef.current.completionPrefsRef.current.enabled,
+      model: () => topSpecRef.current.completionPrefsRef.current.model,
+      onResult: (meta) => topSpecRef.current.setCompletionMeta(meta)
     });
     const inlineEditKeymap = Prec.high(keymap.of([{ key: 'Mod-k', run: (v) => { openInlineEdit(v); return true; } }]));
     const editableExtensions = createIdeEditableExtensions({
@@ -257,7 +270,19 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       readOnlyCompartment: readOnlyCompartment.current,
       breakpointHandlers: bpHandlers,
       navHandlers,
-      onGutterRun: (payload) => { setBpPopover(null); setRunPopover(payload); },
+      onGutterRun: (payload) => { setBpPopover(null); topSpecRef.current.setQuickFix(null); setRunPopover(payload); },
+      hunkReviewHandlers: {
+        onAccept: (hunk) => topSpecRef.current.acceptHunk(hunk),
+        onReject: (hunk) => topSpecRef.current.rejectHunk(hunk)
+      },
+      lspHandlers: {
+        fetchHover: (line, col) => topSpecRef.current.lspHandlers.fetchHover(line, col),
+        onQuickFix: (line, col, anchor) => {
+          setBpPopover(null);
+          setRunPopover(null);
+          topSpecRef.current.lspHandlers.onQuickFix?.(line, col, anchor);
+        }
+      },
       extra: [cmdClickHandler, updateListener, tabCompletion, inlineEditKeymap]
     });
 
@@ -281,6 +306,8 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
         state: EditorState.create({ doc: latestContentRef.current, extensions })
       });
     }
+    // 立即同步原地逐块 Accept/Reject 装饰器到刚挂载的 EditorView（避免先跑子 hook useEffect 时 viewRef 尚未就绪）
+    if (viewRef.current) topSpecRef.current.syncHunksToView(viewRef.current);
     // JetBrains IDEA 习惯：首次打开代码文件时默认自动收起顶部 import 块（不遮挡目标跳转行）
     if (viewRef.current && activeDiffMode === 'code' && !autoFoldedPathsRef.current.has(activePath)) {
       const currentTab = useIdeStore.getState().tabs.find((t) => t.path === activePath);
@@ -388,7 +415,6 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
     setBpPopover(null);
   };
 
-  const langId: IdeLanguageId | null = activeTab ? detectLanguageId(activeTab.path) : null;
   const lineEnding = activeTab?.content.includes('\r\n') ? 'CRLF' : 'LF';
   const searchHint = formatIdeShortcut('search-everywhere', 'jetbrains');
   const findFilesHint = formatIdeShortcut('find-in-files', 'jetbrains');
@@ -427,56 +453,31 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
                   <ActionButton size="xs" variant="subtle" onClick={() => handleChunkStep('next')}>下一处</ActionButton>
                 </div>
               )}
-              <ActionButton size="xs" variant="subtle" title={`万能搜索 (${searchHint})`} onClick={() => useIdeStore.getState().setSearchModal('everywhere')}>
-                搜索 {searchHint}
-              </ActionButton>
-              <ActionButton size="xs" variant="subtle" title={`文件结构大纲 (${outlineHint})`} onClick={() => useIdeStore.getState().setSearchModal('outline')}>
-                大纲
-              </ActionButton>
-              <ActionButton
-                size="xs" variant="primary" disabled={!activeTab.dirty || activeTab.readOnly || activeTab.saving}
-                title={`保存文件 (${saveHint})`}
-                onClick={() => { void useIdeStore.getState().saveActiveTab(sessionId, workspace, activeTab.path); }}
-              >
+              <ActionButton size="xs" variant="subtle" title={`万能搜索 (${searchHint})`} onClick={() => useIdeStore.getState().setSearchModal('everywhere')}>搜索 {searchHint}</ActionButton>
+              <ActionButton size="xs" variant="subtle" title={`文件结构大纲 (${outlineHint})`} onClick={() => useIdeStore.getState().setSearchModal('outline')}>大纲</ActionButton>
+              <ActionButton size="xs" variant="primary" disabled={!activeTab.dirty || activeTab.readOnly || activeTab.saving} title={`保存文件 (${saveHint})`} onClick={() => { void useIdeStore.getState().saveActiveTab(sessionId, workspace, activeTab.path); }}>
                 {activeTab.saving ? '保存中…' : '保存'}
               </ActionButton>
-              <IconActionButton
-                size="xs" variant="ghost" label="重新加载文件" title="从磁盘重新加载" icon={<Icon name="refresh" />}
-                onClick={() => { void useIdeStore.getState().openFile(sessionId, workspace, activeTab.path, { reload: true }); }}
-              />
+              <IconActionButton size="xs" variant="ghost" label="重新加载文件" title="从磁盘重新加载" icon={<Icon name="refresh" />} onClick={() => { void useIdeStore.getState().openFile(sessionId, workspace, activeTab.path, { reload: true }); }} />
             </div>
           </header>
 
           {activeTab.error && (
             <div className="ide-editor-banner" role="alert">
               <span>{activeTab.error}</span>
-              <ActionButton size="xs" variant="secondary" onClick={() => { void useIdeStore.getState().openFile(sessionId, workspace, activeTab.path, { reload: true }); }}>
-                重新加载
-              </ActionButton>
+              <ActionButton size="xs" variant="secondary" onClick={() => { void useIdeStore.getState().openFile(sessionId, workspace, activeTab.path, { reload: true }); }}>重新加载</ActionButton>
             </div>
           )}
 
+          {activeDiffMode === 'code' && (
+            <IdeHunkReviewBanner hunkCount={topSpec.inlineHunks.length} onPrev={() => topSpec.jumpHunk('prev')} onNext={() => topSpec.jumpHunk('next')} onAcceptAll={topSpec.acceptAllHunks} onRejectAll={topSpec.rejectAllHunks} />
+          )}
+
           <div className="ide-editor-stage">
-            {activeTab.loading ? (
-              <div className="ide-editor-loading">正在加载 {activeTab.title}…</div>
-            ) : (
-              <div ref={hostRef} className="ide-cm-host" data-diff-mode={activeDiffMode} />
-            )}
+            {activeTab.loading ? <div className="ide-editor-loading">正在加载 {activeTab.title}…</div> : <div ref={hostRef} className="ide-cm-host" data-diff-mode={activeDiffMode} />}
 
-            <IdeBreakpointPopover
-              value={bpPopover}
-              onChange={setBpPopover}
-              onSave={handleSaveBpPopover}
-              onDelete={handleDeleteBpPopover}
-              onClose={() => setBpPopover(null)}
-            />
-
-            <IdeGutterRunPopover
-              sessionId={sessionId}
-              filePath={activePath}
-              target={runPopover}
-              onClose={() => setRunPopover(null)}
-            />
+            <IdeBreakpointPopover value={bpPopover} onChange={setBpPopover} onSave={handleSaveBpPopover} onDelete={handleDeleteBpPopover} onClose={() => setBpPopover(null)} />
+            <IdeGutterRunPopover sessionId={sessionId} filePath={activePath} target={runPopover} onClose={() => setRunPopover(null)} />
 
             {inlineEdit && activeTab && (
               <IdeInlineEditOverlay
@@ -492,77 +493,53 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
               />
             )}
 
+            <IdeLspQuickFixPopover
+              payload={topSpec.quickFix}
+              onApply={topSpec.applyQuickFixAction}
+              onAskPilot={onSendToChat && topSpec.quickFix ? () => {
+                const ln = topSpec.quickFix!.line;
+                topSpec.setQuickFix(null);
+                void onSendToChat(`请检查并修复 \`${activeTab.path}:${ln}\` 处的编译或代码问题。`);
+              } : undefined}
+              onClose={() => topSpec.setQuickFix(null)}
+            />
+
             {selection && (
-              <aside className="ide-selection-bar" aria-label="选区 AI 结对操作条">
-                <div className="ide-selection-row">
-                  <span className="ide-selection-loc" title={formatPathLineReference(activeTab.path, selection.startLine, selection.endLine)}>
-                    {formatLineSelectionLabel(activeTab.path, selection.startLine, selection.endLine)}
-                  </span>
-                  <div className="ide-selection-actions">
-                    <ActionButton size="xs" variant="primary" disabled={sendingAi || activeReadOnly} title="行内自然语言改写并预览局部 Diff (⌘K / Ctrl+K)" onClick={() => openInlineEdit(viewRef.current)}>行内改写</ActionButton>
-                    <ActionButton size="xs" variant="secondary" disabled={sendingAi} onClick={() => setAskMode(askMode === 'ask' ? null : 'ask')}>问 Pilot</ActionButton>
-                    <ActionButton size="xs" variant="secondary" disabled={sendingAi} onClick={() => { void dispatchPromptToChat('explain'); }}>架构师讲解</ActionButton>
-                    <ActionButton size="xs" variant="secondary" disabled={sendingAi} onClick={() => { void dispatchPromptToChat('review'); }}>审查这段</ActionButton>
-                    <ActionButton size="xs" variant="primary" disabled={sendingAi} onClick={() => setAskMode(askMode === 'revise' ? null : 'revise')}>发送修订</ActionButton>
-                    <IconActionButton size="xs" variant="ghost" label="隐藏选区操作条" icon={<Icon name="close" />} onClick={() => { setSelection(null); setAskMode(null); }} />
-                  </div>
-                </div>
-                {askMode && (
-                  <div className="ide-selection-input-row">
-                    <input
-                      type="text" className="ide-selection-input" value={askInput}
-                      placeholder={askMode === 'revise' ? '描述希望 Pilot 如何修改这段代码…' : '输入关于这段代码的问题…'}
-                      onChange={(e) => setAskInput(e.target.value)}
-                      onKeyDown={(event) => {
-                        if (isImeComposing(event)) return;
-                        if (event.key === 'Escape') setAskMode(null);
-                        if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void dispatchPromptToChat(askMode, askInput); }
-                      }}
-                    />
-                    <ActionButton size="xs" variant="primary" disabled={sendingAi || (askMode === 'ask' && !askInput.trim())} onClick={() => { void dispatchPromptToChat(askMode, askInput); }}>
-                      {sendingAi ? '发送中…' : '发送'}
-                    </ActionButton>
-                  </div>
-                )}
-              </aside>
+              <IdeSelectionAiBar
+                filePath={activeTab.path} startLine={selection.startLine} endLine={selection.endLine}
+                readOnly={activeReadOnly} sendingAi={sendingAi} askMode={askMode} askInput={askInput}
+                onAskModeChange={setAskMode} onAskInputChange={setAskInput}
+                onInlineEdit={() => openInlineEdit(viewRef.current)}
+                onDispatch={(kind, text) => { void dispatchPromptToChat(kind, text); }}
+                onDismiss={() => { setSelection(null); setAskMode(null); }}
+              />
             )}
           </div>
 
           <footer className="ide-editor-status">
             <div className="ide-status-left">
-              <ActionButton
-                size="xs"
-                variant="ghost"
-                className="ide-status-btn"
-                title={`跳转到行:列 (${gotoHint})`}
-                onClick={() => useIdeStore.getState().setSearchModal('goto-line')}
-              >
+              <ActionButton size="xs" variant="ghost" className="ide-status-btn" title={`跳转到行:列 (${gotoHint})`} onClick={() => useIdeStore.getState().setSearchModal('goto-line')}>
                 Ln {activeTab.cursorLine}, Col {activeTab.cursorCol}
               </ActionButton>
               {selection && <span>已选 {selection.chars} 字符</span>}
-              <ActionButton
-                size="xs"
-                variant="ghost"
-                className="ide-status-btn"
-                title="查看并管理当前工作区断点"
-                onClick={() => openDock('debug')}
-              >
+              <ActionButton size="xs" variant="ghost" className="ide-status-btn" title="查看并管理当前工作区断点" onClick={() => openDock('debug')}>
                 断点 {fileBreakpoints.length}
               </ActionButton>
               {pausedLineInTab != null && <StatusPill tone="warn" size="sm">已暂停于 L{pausedLineInTab}</StatusPill>}
               {notice && <span className={`ide-status-notice is-${notice.tone}`}>{notice.text}</span>}
             </div>
             <div className="ide-status-right">
+              <IdeStatusTopSpecControls
+                langId={langId}
+                lspStatus={topSpec.lspStatus}
+                completionPrefs={topSpec.completionPrefs}
+                completionMeta={topSpec.completionMeta}
+                onChangeCompletionPrefs={topSpec.updateCompletionPrefs}
+                onRefreshLiveDiagnostics={topSpec.refreshLiveDiagnostics}
+              />
               <span className="ide-status-meta">UTF-8</span>
               <span className="ide-status-meta">{lineEnding}</span>
-              <ActionButton
-                size="xs"
-                variant="ghost"
-                className="ide-status-btn"
-                icon={<IdeIcon name="keyboard" />}
-                title={`查看 JetBrains IDEA 快捷键速查表 (${shortcutsHint})`}
-                onClick={() => useStore.getState().setUi({ shortcutsOpen: true })}
-              >
+              <ActionButton size="xs" variant="ghost" className="ide-status-btn" icon={<IdeIcon name="keyboard" />} title={`查看 JetBrains IDEA 快捷键速查表 (${shortcutsHint})`} onClick={() => useStore.getState().setUi({ shortcutsOpen: true })}>
                 IDEA 快捷键 {shortcutsHint}
               </ActionButton>
             </div>

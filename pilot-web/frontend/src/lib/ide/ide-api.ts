@@ -369,5 +369,91 @@ export const ideApi = {
       await postJson<FsMutationResult>(`${ideBase(sessionId)}/fs/delete`, { path: normPath(path) }),
       '删除路径'
     );
+  },
+
+  async inspectPort(sessionId: string, port: number): Promise<{ occupied: boolean; port: number; pid?: number; processName?: string; selfProcess?: boolean }> {
+    const raw = await apiJson<Record<string, unknown>>(`${ideBase(sessionId)}/run-configs/port/${Math.trunc(port)}`);
+    return {
+      occupied: Boolean(raw?.occupied),
+      port: typeof raw?.port === 'number' ? raw.port : port,
+      pid: typeof raw?.pid === 'number' ? raw.pid : undefined,
+      processName: typeof raw?.processName === 'string' ? raw.processName : undefined,
+      selfProcess: Boolean(raw?.selfProcess)
+    };
+  },
+
+  async releasePort(sessionId: string, port: number): Promise<{ port: number; released: boolean; pid: number; processName: string; message: string }> {
+    const raw = await postJson<Record<string, unknown>>(`${ideBase(sessionId)}/run-configs/port/${Math.trunc(port)}/release`, {});
+    return {
+      port: typeof raw?.port === 'number' ? raw.port : port,
+      released: Boolean(raw?.released),
+      pid: typeof raw?.pid === 'number' ? raw.pid : -1,
+      processName: typeof raw?.processName === 'string' ? raw.processName : '',
+      message: typeof raw?.message === 'string' ? raw.message : ''
+    };
+  },
+
+  async lspStatus(sessionId: string): Promise<Array<{ language: string; status: string; installHint: string }>> {
+    const raw = await apiJson<unknown>(`${ideBase(sessionId)}/lsp/status`);
+    return readList(raw, 'servers').filter(isRecord).map((item) => ({
+      language: readStr(item, 'language'),
+      status: readStr(item, 'status'),
+      installHint: readStr(item, 'installHint')
+    })).filter((s) => Boolean(s.language));
+  },
+
+  async lspHover(
+    sessionId: string,
+    params: { path: string; line: number; column: number; content?: string }
+  ): Promise<{ available: boolean; engine: string; language: string; contents: string }> {
+    const raw = await postJson<Record<string, unknown>>(`${ideBase(sessionId)}/lsp/hover`, {
+      ...params, path: normPath(params.path)
+    });
+    return {
+      available: Boolean(raw?.available),
+      engine: typeof raw?.engine === 'string' ? raw.engine : 'none',
+      language: typeof raw?.language === 'string' ? raw.language : '',
+      contents: typeof raw?.contents === 'string' ? raw.contents : ''
+    };
+  },
+
+  async lspCodeActions(
+    sessionId: string,
+    params: { path: string; line: number; column: number; endLine?: number; endColumn?: number; content?: string }
+  ): Promise<{ available: boolean; language: string; actions: Array<{ title: string; kind: string; isPreferred: boolean; edits: Array<{ startLine: number; startColumn: number; endLine: number; endColumn: number; newText: string }> }> }> {
+    const raw = await postJson<Record<string, unknown>>(`${ideBase(sessionId)}/lsp/code-actions`, {
+      ...params, path: normPath(params.path)
+    });
+    const list = readList(raw, 'actions').filter(isRecord).map((act) => ({
+      title: readStr(act, 'title'),
+      kind: readStr(act, 'kind'),
+      isPreferred: Boolean(act.isPreferred),
+      edits: readList(act, 'edits').filter(isRecord).map((e) => ({
+        startLine: readNum(e, 'startLine') ?? 1,
+        startColumn: readNum(e, 'startColumn') ?? 1,
+        endLine: readNum(e, 'endLine') ?? 1,
+        endColumn: readNum(e, 'endColumn') ?? 1,
+        newText: typeof e.newText === 'string' ? e.newText : ''
+      }))
+    })).filter((act) => Boolean(act.title) && act.edits.length > 0);
+    return {
+      available: Boolean(raw?.available),
+      language: typeof raw?.language === 'string' ? raw.language : '',
+      actions: list
+    };
+  },
+
+  async lspLiveDiagnostics(
+    sessionId: string,
+    params: { path: string; content?: string }
+  ): Promise<{ available: boolean; language: string; items: IdeDiagnostic[] }> {
+    const raw = await postJson<Record<string, unknown>>(`${ideBase(sessionId)}/lsp/diagnostics`, {
+      path: normPath(params.path), content: params.content
+    });
+    return {
+      available: Boolean(raw?.available),
+      language: typeof raw?.language === 'string' ? raw.language : '',
+      items: readList(raw, 'items').map(normalizeDiagnostic).filter((x): x is IdeDiagnostic => x !== null)
+    };
   }
 };
