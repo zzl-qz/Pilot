@@ -1,0 +1,565 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import * as nodeModule from 'node:module';
+import { resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+if (typeof nodeModule.registerHooks === 'function') {
+  nodeModule.registerHooks({
+    load(url, context, nextLoad) {
+      if (url.endsWith('.css')) return { format: 'module', shortCircuit: true, source: 'export default {};' };
+      return nextLoad(url, context);
+    }
+  });
+} else if (typeof nodeModule.register === 'function') {
+  nodeModule.register(
+    'data:text/javascript,' + encodeURIComponent(
+      'export async function load(url, context, nextLoad) {'
+      + 'if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "export default {};" };'
+      + 'return nextLoad(url, context); }'
+    )
+  );
+}
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+
+// Install mock browser globals & controllable fetch BEFORE importing src/api.ts / ide-store.ts
+const storageMap = new Map();
+const mockStorage = {
+  get length() { return storageMap.size; },
+  key: (i) => [...storageMap.keys()][i] ?? null,
+  getItem: (k) => (storageMap.has(k) ? storageMap.get(k) : null),
+  setItem: (k, v) => { storageMap.set(k, String(v)); },
+  removeItem: (k) => { storageMap.delete(k); },
+  clear: () => { storageMap.clear(); }
+};
+
+let fetchHandler = async () => new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } });
+const recordedRequests = [];
+
+async function mockFetch(input, init = {}) {
+  const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+  const method = (init.method || 'GET').toUpperCase();
+  const body = typeof init.body === 'string' ? init.body : null;
+  recordedRequests.push({ url, method, body });
+  return fetchHandler(url, method, body, init);
+}
+
+globalThis.localStorage = mockStorage;
+globalThis.sessionStorage = mockStorage;
+globalThis.fetch = mockFetch;
+globalThis.window = {
+  fetch: mockFetch,
+  localStorage: mockStorage,
+  sessionStorage: mockStorage,
+  location: { origin: 'http://127.0.0.1:8080', pathname: '/', search: '', hash: '', href: 'http://127.0.0.1:8080/' },
+  addEventListener: () => {},
+  removeEventListener: () => {},
+  matchMedia: () => ({ matches: false, addEventListener: () => {}, removeEventListener: () => {} })
+};
+globalThis.document ??= {
+  title: '',
+  hidden: false,
+  documentElement: { style: {} },
+  querySelector: () => null,
+  querySelectorAll: () => []
+};
+globalThis.requestAnimationFrame ??= () => 1;
+globalThis.cancelAnimationFrame ??= () => {};
+
+function jsonResponse(data, status = 200) {
+  return new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
+}
+
+const React = (await import('react')).default;
+const { renderToStaticMarkup } = await import('react-dom/server');
+const { Compartment, EditorState } = await import('@codemirror/state');
+
+const { ideApi } = await import('../src/lib/ide/ide-api.js');
+const {
+  IDE_KEYMAP_STORAGE_KEY,
+  createDoubleShiftTracker,
+  formatIdeShortcut,
+  formatShortcutSpec,
+  getIdeShortcutBindings,
+  matchIdeShortcut,
+  readIdeKeymap,
+  writeIdeKeymap
+} = await import('../src/lib/ide/ide-keymap.js');
+const { reconstructOriginalFromPatch, useIdeStore } = await import('../src/lib/ide/ide-store.js');
+const {
+  breakpointsField,
+  createBreakpointGutterExtension,
+  createIdeEditableExtensions,
+  createPausedLineExtension,
+  createPilotEditorTheme,
+  detectLanguageId,
+  extractWordAtPosition,
+  loadLanguageExtension,
+  pausedLineField,
+  setBreakpointsEffect,
+  setPausedLineEffect,
+  toCodeMirrorDiagnostics
+} = await import('../src/components/ide/codemirror-theme.js');
+const { CodeMirrorEditor, buildIdeSelectionPrompt } = await import('../src/components/ide/CodeMirrorEditor.js');
+const {
+  IdeSearchEverywhere,
+  flattenOutlineSymbols,
+  parseSearchQueryTarget
+} = await import('../src/components/ide/IdeSearchEverywhere.js');
+
+const LEGACY_CSS_VARS = new Set([
+  '--sans', '--mono',
+  '--bg', '--bg-soft', '--side-bg', '--toolbar-bg',
+  '--panel', '--panel-2', '--panel-3', '--surface-2', '--ui-surface-2',
+  '--line', '--border', '--line-2', '--line-soft', '--line-strong', '--composer-edge',
+  '--ink', '--text', '--ink-2', '--muted', '--ink-soft', '--dim', '--ink-faint',
+  '--accent', '--accent-soft', '--accent-line', '--on-accent',
+  '--ok', '--warn', '--err', '--danger', '--violet',
+  '--r-sm', '--r-md', '--r-lg', '--sheet-radius',
+  '--ui-control', '--ui-row', '--ui-radius', '--ui-hover', '--ui-selected', '--ui-field'
+]);
+
+test('Design system & quality hygiene: zero bare <button>, zero hardcoded colors, zero !important, zero blur, <= 600 lines', () => {
+  const ideFiles = [
+    'src/lib/ide/ide-api.ts',
+    'src/lib/ide/ide-keymap.ts',
+    'src/lib/ide/ide-store.ts',
+    'src/components/ide/codemirror-theme.ts',
+    'src/components/ide/CodeMirrorEditor.tsx',
+    'src/components/ide/IdeSearchEverywhere.tsx',
+    'src/components/ide/ide.css'
+  ];
+
+  for (const rel of ideFiles) {
+    const raw = readFileSync(resolve(ROOT, rel), 'utf8');
+    const lineCount = raw.split('\n').length - 1;
+    assert.ok(lineCount <= 600, `${rel} exceeds 600 lines (${lineCount})`);
+    assert.equal(/!important\b/i.test(raw), false, `${rel} must not use !important`);
+    assert.equal(/from\s+['"]@astryxdesign\/core['"]/.test(raw), false, `${rel} must not import root @astryxdesign/core`);
+  }
+
+  for (const rel of ['src/components/ide/CodeMirrorEditor.tsx', 'src/components/ide/IdeSearchEverywhere.tsx']) {
+    const clean = readFileSync(resolve(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+    assert.equal(/<button\b/.test(clean), false, `${rel} must not contain raw <button>`);
+    assert.equal(/role=['"](?:tab|option|menuitem)['"][^>]*\bactive=/.test(clean), false, `${rel} must not pass active with role=tab/option`);
+  }
+
+  for (const rel of ['src/components/ide/ide.css', 'src/components/ide/codemirror-theme.ts']) {
+    const clean = readFileSync(resolve(ROOT, rel), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    assert.equal(/#[0-9a-f]{3,8}\b/i.test(clean), false, `${rel} must not contain hardcoded hex colors`);
+    assert.equal(/\b(?:rgb|rgba|hsl|hsla)\s*\(/i.test(clean), false, `${rel} must not contain hardcoded rgb/hsl colors`);
+    assert.equal(/backdrop-filter\s*:\s*(?!none\b)/i.test(clean), false, `${rel} must not use backdrop-filter blur`);
+    assert.equal(/(?:linear|radial|conic)-gradient\s*\(/i.test(clean), false, `${rel} must not use decorative gradients`);
+    for (const match of clean.matchAll(/font-size\s*:\s*([0-9.]+)px/gi)) {
+      assert.ok(Number(match[1]) >= 11, `${rel} has font-size ${match[1]}px < 11px`);
+    }
+    for (const match of clean.matchAll(/var\(\s*(--[a-z0-9-]+)/gi)) {
+      assert.equal(LEGACY_CSS_VARS.has(match[1]), false, `${rel} must not use legacy token ${match[1]}`);
+    }
+  }
+});
+
+test('ide-keymap: Double Shift tracker handles valid double-tap, timeout, repeat, Shift+A, and IME cleanly', () => {
+  const tracker = createDoubleShiftTracker(380);
+
+  // Valid double tap within 380ms
+  assert.equal(tracker.onKeyDown({ key: 'Shift' }, 1000), false);
+  assert.equal(tracker.onKeyUp({ key: 'Shift' }, 1060), false);
+  assert.equal(tracker.onKeyDown({ key: 'Shift' }, 1180), false);
+  assert.equal(tracker.onKeyUp({ key: 'Shift' }, 1240), true);
+
+  // Outside window does not trigger
+  assert.equal(tracker.onKeyDown({ key: 'Shift' }, 2000), false);
+  assert.equal(tracker.onKeyUp({ key: 'Shift' }, 2050), false);
+  assert.equal(tracker.onKeyDown({ key: 'Shift' }, 2500), false);
+  assert.equal(tracker.onKeyUp({ key: 'Shift' }, 2540), false);
+
+  // Typing Shift then capital Shift+A must NOT false-trigger
+  tracker.reset();
+  tracker.onKeyDown({ key: 'Shift' }, 3000);
+  tracker.onKeyUp({ key: 'Shift' }, 3040);
+  tracker.onKeyDown({ key: 'Shift' }, 3120);
+  tracker.onKeyDown({ key: 'A', shiftKey: true }, 3150);
+  assert.equal(tracker.onKeyUp({ key: 'Shift' }, 3200), false);
+
+  // Long hold repeat must NOT trigger
+  tracker.reset();
+  tracker.onKeyDown({ key: 'Shift' }, 4000);
+  tracker.onKeyUp({ key: 'Shift' }, 4040);
+  tracker.onKeyDown({ key: 'Shift' }, 4120);
+  tracker.onKeyDown({ key: 'Shift', repeat: true }, 4200);
+  assert.equal(tracker.onKeyUp({ key: 'Shift' }, 4230), false);
+
+  // IME composing must NOT trigger
+  tracker.reset();
+  tracker.onKeyDown({ key: 'Shift', isComposing: true }, 5000);
+  assert.equal(tracker.onKeyUp({ key: 'Shift', isComposing: true }, 5040), false);
+});
+
+test('ide-keymap: JetBrains & VS Code shortcuts match accurately across macOS and Windows/Linux + persist to storage', () => {
+  // JetBrains on macOS
+  assert.equal(matchIdeShortcut({ key: 'e', metaKey: true }, 'jetbrains', 'MacIntel'), 'recent-files');
+  assert.equal(matchIdeShortcut({ key: 'F12', metaKey: true }, 'jetbrains', 'MacIntel'), 'file-structure');
+  assert.equal(matchIdeShortcut({ key: 'b', metaKey: true }, 'jetbrains', 'MacIntel'), 'go-to-definition');
+  assert.equal(matchIdeShortcut({ key: 'F7', altKey: true }, 'jetbrains', 'MacIntel'), 'find-references');
+  assert.equal(matchIdeShortcut({ key: 'F8', metaKey: true }, 'jetbrains', 'MacIntel'), 'toggle-breakpoint');
+  assert.equal(matchIdeShortcut({ key: 'F9' }, 'jetbrains', 'MacIntel'), 'debug-resume');
+  assert.equal(matchIdeShortcut({ key: 'F8' }, 'jetbrains', 'MacIntel'), 'debug-step-over');
+  assert.equal(matchIdeShortcut({ key: 'F7' }, 'jetbrains', 'MacIntel'), 'debug-step-into');
+  assert.equal(matchIdeShortcut({ key: 'F8', shiftKey: true }, 'jetbrains', 'MacIntel'), 'debug-step-out');
+  assert.equal(matchIdeShortcut({ key: 'F8', altKey: true }, 'jetbrains', 'MacIntel'), 'debug-evaluate');
+  assert.equal(matchIdeShortcut({ key: 'E', metaKey: true, shiftKey: true }, 'jetbrains', 'MacIntel'), 'toggle-ide-mode');
+
+  // JetBrains on Windows/Linux (Ctrl instead of Meta)
+  assert.equal(matchIdeShortcut({ key: 'e', ctrlKey: true }, 'jetbrains', 'Win32'), 'recent-files');
+  assert.equal(matchIdeShortcut({ key: 'e', metaKey: true }, 'jetbrains', 'Win32'), null);
+  assert.equal(matchIdeShortcut({ key: 'b', ctrlKey: true }, 'jetbrains', 'Linux x86_64'), 'go-to-definition');
+
+  // VS Code scheme
+  assert.equal(matchIdeShortcut({ key: 'p', ctrlKey: true }, 'vscode', 'Win32'), 'search-everywhere');
+  assert.equal(matchIdeShortcut({ key: 'Tab', metaKey: true }, 'vscode', 'MacIntel'), 'recent-files');
+  assert.equal(matchIdeShortcut({ key: 'o', metaKey: true, shiftKey: true }, 'vscode', 'MacIntel'), 'file-structure');
+  assert.equal(matchIdeShortcut({ key: 'F12' }, 'vscode', 'Win32'), 'go-to-definition');
+  assert.equal(matchIdeShortcut({ key: 'F12', shiftKey: true }, 'vscode', 'Win32'), 'find-references');
+  assert.equal(matchIdeShortcut({ key: 'F9' }, 'vscode', 'Win32'), 'toggle-breakpoint');
+  assert.equal(matchIdeShortcut({ key: 'F5' }, 'vscode', 'Win32'), 'debug-resume');
+  assert.equal(matchIdeShortcut({ key: 'F10' }, 'vscode', 'Win32'), 'debug-step-over');
+  assert.equal(matchIdeShortcut({ key: 'F11' }, 'vscode', 'Win32'), 'debug-step-into');
+  assert.equal(matchIdeShortcut({ key: 'F11', shiftKey: true }, 'vscode', 'Win32'), 'debug-step-out');
+
+  // AltGr / IME ignored
+  assert.equal(matchIdeShortcut({ key: 'b', ctrlKey: true, getModifierState: (k) => k === 'AltGraph' }, 'jetbrains', 'Win32'), null);
+  assert.equal(matchIdeShortcut({ key: 'b', metaKey: true, keyCode: 229 }, 'jetbrains', 'MacIntel'), null);
+
+  // Human-readable labels
+  assert.equal(formatShortcutSpec('Double Shift', 'MacIntel'), '⇧⇧');
+  assert.equal(formatShortcutSpec('Double Shift', 'Win32'), 'Shift×2');
+  assert.equal(formatIdeShortcut('find-references', 'jetbrains', 'MacIntel'), '⌥F7');
+  assert.equal(formatIdeShortcut('find-references', 'jetbrains', 'Linux'), 'Alt+F7');
+  assert.equal(formatIdeShortcut('toggle-ide-mode', 'jetbrains', 'MacIntel'), '⌘⇧E');
+  assert.equal(formatIdeShortcut('toggle-ide-mode', 'jetbrains', 'Win32'), 'Ctrl+Shift+E');
+  assert.equal(getIdeShortcutBindings('jetbrains', 'MacIntel').length, 12);
+
+  // Persistence
+  storageMap.clear();
+  assert.equal(readIdeKeymap(mockStorage), 'jetbrains');
+  writeIdeKeymap('vscode', mockStorage);
+  assert.equal(storageMap.get(IDE_KEYMAP_STORAGE_KEY), 'vscode');
+  assert.equal(readIdeKeymap(mockStorage), 'vscode');
+});
+
+test('ide-api: exercises all IDE intelligence, Run Config, and Debug endpoints with URL encoding and normalization', async () => {
+  recordedRequests.length = 0;
+  fetchHandler = async (url, method) => {
+    if (url.includes('/ide/search-everywhere')) {
+      return jsonResponse({ items: [{ kind: 'file', path: 'src\\App.java', name: 'App.java' }, { kind: 'method', path: 'src/App.java', name: 'main', line: 12 }] });
+    }
+    if (url.includes('/ide/outline')) {
+      return jsonResponse({ symbols: [{ name: 'App', kind: 'class', line: 1, children: [{ name: 'run', kind: 'method', line: 8 }] }] });
+    }
+    if (url.includes('/ide/definition')) {
+      return jsonResponse({ locations: [{ path: 'src/Service.java', line: 42, column: 5, symbol: 'Service' }] });
+    }
+    if (url.includes('/ide/references')) {
+      return jsonResponse({ symbol: 'Service', references: [{ path: 'src/App.java', line: 15, preview: 'new Service()' }] });
+    }
+    if (url.includes('/ide/diagnostics')) {
+      return jsonResponse({ diagnostics: [{ path: 'src/App.java', line: 9, severity: 'WARN', message: 'Unused import' }] });
+    }
+    if (url.includes('/ide/analyze-stacktrace')) {
+      return jsonResponse({ summary: 'NPE', frames: [{ raw: 'at App.run(App.java:20)', path: 'src/App.java', line: 20, inWorkspace: true }] });
+    }
+    if (url.includes('/ide/run-configs') && method === 'GET') {
+      return jsonResponse({ configs: [{ id: 'cfg/1', name: 'App', kind: 'java', command: 'mvn test' }], activeRuns: [] });
+    }
+    if (url.includes('/ide/run-configs') && method === 'POST' && url.endsWith('/run-configs')) {
+      return jsonResponse({ id: 'cfg/2', name: 'New', kind: 'node', command: 'npm test' });
+    }
+    if (url.includes('/ide/run-configs/') && method === 'DELETE') {
+      return new Response(null, { status: 204 });
+    }
+    if (url.includes('/start') || url.includes('/restart') || url.includes('/stop')) {
+      return jsonResponse({ runId: 'r1', configId: 'cfg/1', name: 'App', mode: 'debug', status: 'running', debugId: 'dbg/1' });
+    }
+    if (url.includes('/debug/sessions')) {
+      return jsonResponse({ sessions: [{ id: 'dbg/1', status: 'paused', pausedPath: 'src/App.java', pausedLine: 20 }] });
+    }
+    if (url.includes('/debug/launch') || url.includes('/debug/attach') || url.endsWith('/debug/dbg%2F1')) {
+      return jsonResponse({ id: 'dbg/1', status: 'running', port: 5005 });
+    }
+    if (url.includes('/breakpoints')) {
+      return jsonResponse({ breakpoints: [{ path: 'src/App.java', line: 20, enabled: true, verified: true }] });
+    }
+    if (url.includes('/frames')) {
+      return jsonResponse({ frames: [{ id: 1, name: 'main', path: 'src/App.java', line: 20 }] });
+    }
+    if (url.includes('/variables')) {
+      return jsonResponse({ variables: [{ name: 'count', value: '3', type: 'int' }] });
+    }
+    if (url.includes('/evaluate')) {
+      return jsonResponse({ result: '42', type: 'int' });
+    }
+    if (url.includes('/ai-snapshot')) {
+      return jsonResponse({ debugId: 'dbg/1', summary: 'Paused at L20', prompt: 'Inspect count=3' });
+    }
+    return jsonResponse({ id: 'dbg/1', status: 'running' });
+  };
+
+  const sid = 's/1';
+  const se = await ideApi.searchEverywhere(sid, 'App', 'all', 20);
+  assert.equal(se.items.length, 2);
+  assert.equal(se.items[0].path, 'src/App.java');
+  assert.equal(se.items[1].kind, 'symbol');
+
+  const outline = await ideApi.outline(sid, 'src/App.java');
+  assert.equal(outline[0].children?.length, 1);
+
+  const defs = await ideApi.definition(sid, { path: 'src/App.java', line: 10, column: 4, symbol: 'Service' });
+  assert.equal(defs[0].path, 'src/Service.java');
+
+  const refs = await ideApi.references(sid, { path: 'src/App.java', line: 10, symbol: 'Service' });
+  assert.equal(refs.items[0].preview, 'new Service()');
+
+  const diags = await ideApi.diagnostics(sid, 'src/App.java');
+  assert.equal(diags[0].severity, 'warning');
+
+  const stack = await ideApi.analyzeStacktrace(sid, 'NullPointerException');
+  assert.equal(stack.frames[0].line, 20);
+
+  const cfgs = await ideApi.listRunConfigs(sid);
+  assert.equal(cfgs.configs[0].id, 'cfg/1');
+  await ideApi.saveRunConfig(sid, { name: 'New', kind: 'node', command: 'npm test' });
+  await ideApi.startRunConfig(sid, 'cfg/1', { mode: 'debug', debugPort: 5005 });
+  await ideApi.restartRunConfig(sid, 'cfg/1');
+  await ideApi.stopRunConfig(sid, 'cfg/1');
+  await ideApi.deleteRunConfig(sid, 'cfg/1');
+
+  const dbgList = await ideApi.listDebugSessions(sid);
+  assert.equal(dbgList[0].pausedLine, 20);
+  await ideApi.launchDebug(sid, { configId: 'cfg/1' });
+  await ideApi.attachDebug(sid, { port: 5005 });
+  await ideApi.getDebugState(sid, 'dbg/1');
+  assert.equal(ideApi.debugEventsUrl(sid, 'dbg/1'), '/api/sessions/s%2F1/ide/debug/dbg%2F1/events');
+  const bps = await ideApi.syncBreakpoints(sid, 'dbg/1', 'src/App.java', [{ path: 'src/App.java', line: 20, enabled: true }]);
+  assert.equal(bps[0].verified, true);
+  await ideApi.debugAction(sid, 'dbg/1', 'step-over');
+  const frames = await ideApi.debugFrames(sid, 'dbg/1', 1);
+  assert.equal(frames[0].name, 'main');
+  const vars = await ideApi.debugVariables(sid, 'dbg/1', 1, 0);
+  assert.equal(vars[0].name, 'count');
+  const evalRes = await ideApi.debugEvaluate(sid, 'dbg/1', 1, '21*2');
+  assert.equal(evalRes.result, '42');
+  const snap = await ideApi.debugAiSnapshot(sid, 'dbg/1', 1);
+  assert.equal(snap.prompt, 'Inspect count=3');
+
+  assert.ok(recordedRequests.some((r) => r.url.includes('/api/sessions/s%2F1/ide/run-configs/cfg%2F1/start')));
+  assert.ok(recordedRequests.some((r) => r.url.includes('/api/sessions/s%2F1/ide/debug/dbg%2F1/step-over')));
+});
+
+test('ide-store: reconstructOriginalFromPatch, openFile, optimistic save (409 + in-flight edit), and breakpoint persistence', async () => {
+  const patch = [
+    'diff --git a/src/App.java b/src/App.java',
+    '--- a/src/App.java',
+    '+++ b/src/App.java',
+    '@@ -1,3 +1,3 @@',
+    ' class App {',
+    '-  int x = 1;',
+    '+  int x = 2;',
+    ' }'
+  ].join('\n');
+  assert.equal(
+    reconstructOriginalFromPatch('class App {\n  int x = 2;\n}', patch),
+    'class App {\n  int x = 1;\n}'
+  );
+  // Windows CRLF preservation
+  assert.equal(
+    reconstructOriginalFromPatch('class App {\r\n  int x = 2;\r\n}', patch),
+    'class App {\r\n  int x = 1;\r\n}'
+  );
+  assert.equal(reconstructOriginalFromPatch('hello', '', 'A'), '');
+
+  storageMap.clear();
+  useIdeStore.getState().resetIdeState();
+
+  let saveCount = 0;
+  fetchHandler = async (url, method) => {
+    if (url.includes('/diff/file?')) {
+      return jsonResponse({ path: 'src/App.java', status: 'M', added: 1, removed: 1, diff: patch, truncated: false });
+    }
+    if (url.includes('/file?')) {
+      return jsonResponse({ path: 'src/App.java', content: 'class App {\n  int x = 2;\n}', sha256: 'hash-v1', binary: false, truncated: false });
+    }
+    if (url.includes('/file/save') && method === 'POST') {
+      saveCount += 1;
+      if (saveCount === 1) return jsonResponse({ path: 'src/App.java', size: 28, sha256: 'hash-v2' });
+      return jsonResponse({ message: 'conflict' }, 409);
+    }
+    return jsonResponse({});
+  };
+
+  await useIdeStore.getState().openFile('s1', '/repo/demo', 'src/App.java', { line: 2 });
+  let tab = useIdeStore.getState().tabs[0];
+  assert.equal(tab.path, 'src/App.java');
+  assert.equal(tab.baseContent, 'class App {\n  int x = 1;\n}');
+  assert.equal(tab.cursorLine, 2);
+
+  // Edit & save
+  useIdeStore.getState().updateTabDraft('src/App.java', 'class App {\n  int x = 3;\n}');
+  assert.equal(useIdeStore.getState().tabs[0].dirty, true);
+  const ok = await useIdeStore.getState().saveActiveTab('s1', '/repo/demo');
+  assert.equal(ok, true);
+  tab = useIdeStore.getState().tabs[0];
+  assert.equal(tab.dirty, false);
+  assert.equal(tab.sha256, 'hash-v2');
+
+  // 409 conflict surfaces clear message and preserves dirty state
+  useIdeStore.getState().updateTabDraft('src/App.java', 'class App {\n  int x = 4;\n}');
+  const conflictOk = await useIdeStore.getState().saveActiveTab('s1', '/repo/demo');
+  assert.equal(conflictOk, false);
+  assert.match(useIdeStore.getState().tabs[0].error, /外部被修改/);
+
+  // Breakpoints toggle, conditional update & workspace persistence
+  useIdeStore.getState().toggleBreakpoint('src/App.java', 2);
+  useIdeStore.getState().updateBreakpoint('src/App.java', 2, { condition: 'x > 1', logMessage: 'x={x}', enabled: true });
+  assert.equal(useIdeStore.getState().breakpoints['src/App.java'][0].condition, 'x > 1');
+  useIdeStore.getState().setWorkspace('/repo/other');
+  assert.equal(useIdeStore.getState().breakpoints['src/App.java'], undefined);
+  useIdeStore.getState().setWorkspace('/repo/demo');
+  assert.equal(useIdeStore.getState().breakpoints['src/App.java'][0].logMessage, 'x={x}');
+});
+
+test('codemirror-theme: EditorState extensions, breakpoint & paused decorations, diagnostics mapping, and lazy language loader', async () => {
+  const docText = 'public class Demo {\n  int count = 0;\n  void run() { count++; }\n}';
+  const langComp = new Compartment();
+  const roComp = new Compartment();
+
+  let state = EditorState.create({
+    doc: docText,
+    extensions: createIdeEditableExtensions({
+      keymapScheme: 'jetbrains',
+      readOnly: false,
+      languageCompartment: langComp,
+      readOnlyCompartment: roComp,
+      breakpointHandlers: { onToggle: () => {}, onEdit: () => {} },
+      navHandlers: {
+        onSave: () => {}, onDefinition: () => {}, onReferences: () => {},
+        onToggleBp: () => {}, onOutline: () => {}, onRecent: () => {}
+      },
+      extra: []
+    })
+  });
+
+  // Breakpoint decorations (including out-of-range line safely ignored)
+  state = state.update({
+    effects: setBreakpointsEffect.of([
+      { path: 'Demo.java', line: 2, enabled: true, condition: 'count == 1' },
+      { path: 'Demo.java', line: 3, enabled: false },
+      { path: 'Demo.java', line: 999, enabled: true }
+    ])
+  }).state;
+  assert.equal(state.field(breakpointsField).size, 2);
+
+  // Paused execution line highlight (and clear)
+  state = state.update({ effects: setPausedLineEffect.of(3) }).state;
+  assert.equal(state.field(pausedLineField).size, 1);
+  state = state.update({ effects: setPausedLineEffect.of(null) }).state;
+  assert.equal(state.field(pausedLineField).size, 0);
+
+  // Diagnostics mapping
+  const mapped = toCodeMirrorDiagnostics(state.doc, [
+    { path: 'Demo.java', line: 2, column: 7, endColumn: 12, severity: 'error', message: 'Type mismatch', source: 'javac' },
+    { path: 'Demo.java', line: 99, severity: 'warning', message: 'Clamped line' }
+  ]);
+  assert.equal(mapped.length, 2);
+  assert.equal(state.doc.sliceString(mapped[0].from, mapped[0].to), 'count');
+  assert.ok(mapped[1].from <= state.doc.length && mapped[1].to <= state.doc.length);
+
+  // Word extraction
+  const word = extractWordAtPosition(state.doc, state.doc.line(2).from + 8);
+  assert.equal(word.symbol, 'count');
+  assert.equal(word.line, 2);
+
+  // Lazy language loader & caching across supported languages
+  assert.equal(detectLanguageId('pom.xml'), 'xml');
+  assert.equal(detectLanguageId('src/App.tsx'), 'tsx');
+  assert.equal(detectLanguageId('README.unknown'), null);
+  const [javaExt1, javaExt2, tsxExt, pyExt, yamlExt, unknownExt] = await Promise.all([
+    loadLanguageExtension('Demo.java'),
+    loadLanguageExtension('Other.java'),
+    loadLanguageExtension('App.tsx'),
+    loadLanguageExtension('main.py'),
+    loadLanguageExtension('ci.yml'),
+    loadLanguageExtension('file.unknown')
+  ]);
+  assert.ok(javaExt1 && javaExt1 === javaExt2);
+  assert.ok(tsxExt && pyExt && yamlExt);
+  assert.equal(unknownExt, null);
+
+  // Pilot theme creates valid extension
+  assert.ok(createPilotEditorTheme());
+  assert.ok(createBreakpointGutterExtension());
+  assert.ok(createPausedLineExtension());
+});
+
+test('CodeMirrorEditor & IdeSearchEverywhere: pure helpers and Node SSR rendering across all states/modals', () => {
+  // Query parser & prompt builder
+  assert.deepEqual(parseSearchQueryTarget('App.java:42'), { term: 'App.java', line: 42, column: undefined });
+  assert.deepEqual(parseSearchQueryTarget('src/App.tsx:12:8'), { term: 'src/App.tsx', line: 12, column: 8 });
+  assert.deepEqual(parseSearchQueryTarget('C:\\proj\\Main.java:9'), { term: 'C:\\proj\\Main.java', line: 9, column: undefined });
+  assert.deepEqual(parseSearchQueryTarget('AuthService'), { term: 'AuthService' });
+
+  const flat = flattenOutlineSymbols([
+    { name: 'App', kind: 'class', line: 1, children: [{ name: 'main', kind: 'method', line: 5 }] }
+  ]);
+  assert.deepEqual(flat.map((x) => [x.symbol.name, x.depth]), [['App', 0], ['main', 1]]);
+
+  const explainPrompt = buildIdeSelectionPrompt('explain', { path: 'src/App.java', start: 1, end: 3, snippet: '1 | class App {}' });
+  assert.match(explainPrompt, /架构师视角/);
+  const revisePrompt = buildIdeSelectionPrompt('revise', { path: 'src/App.java', start: 2, end: 2, snippet: '2 | int x = 1;', instruction: '改为 final' });
+  assert.match(revisePrompt, /执行修订/);
+  assert.match(revisePrompt, /改为 final/);
+
+  // SSR rendering across empty, active tab, diff modes, diagnostics, paused state, and all 4 modals
+  const originalGetInitial = useIdeStore.getInitialState;
+  useIdeStore.getInitialState = useIdeStore.getState;
+  try {
+    useIdeStore.getState().resetIdeState();
+    const emptyHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's1', workspace: '/repo' }));
+    assert.match(emptyHtml, /尚未打开代码文件/);
+
+    useIdeStore.setState({
+      tabs: [{
+        path: 'src/App.java', title: 'App.java', content: 'class App {}', savedContent: 'class App {}',
+        baseContent: 'class App {}', sha256: 'abc', dirty: true, loading: false, saving: false,
+        error: '', diffMode: 'split', cursorLine: 5, cursorCol: 3, revealNonce: 0
+      }],
+      activeTabPath: 'src/App.java',
+      diagnosticsByFile: { 'src/App.java': [{ path: 'src/App.java', line: 2, severity: 'error', message: 'Syntax error' }] },
+      pausedLocation: { path: 'src/App.java', line: 5, frameId: 1, threadId: 1 }
+    });
+    const editorHtml = renderToStaticMarkup(React.createElement(CodeMirrorEditor, { sessionId: 's1', workspace: '/repo' }));
+    assert.match(editorHtml, /App\.java/);
+    assert.match(editorHtml, /并排 Diff/);
+    assert.match(editorHtml, /1 错误/);
+    assert.match(editorHtml, /已暂停于 L5/);
+    assert.match(editorHtml, /role="tablist"/);
+
+    for (const mode of ['everywhere', 'recent', 'outline', 'references']) {
+      useIdeStore.setState({
+        searchModal: mode,
+        recentFiles: ['src/App.java'],
+        outlineByFile: { 'src/App.java': [{ name: 'App', kind: 'class', line: 1 }] },
+        referencesResult: { symbol: 'App', items: [{ path: 'src/Main.java', line: 10, preview: 'new App()' }] }
+      });
+      const modalHtml = renderToStaticMarkup(React.createElement(IdeSearchEverywhere, { sessionId: 's1', workspace: '/repo' }));
+      assert.match(modalHtml, /role="dialog"/);
+      assert.match(modalHtml, /role="listbox"/);
+      assert.match(modalHtml, /role="option"/);
+    }
+  } finally {
+    useIdeStore.getInitialState = originalGetInitial;
+    useIdeStore.getState().resetIdeState();
+  }
+});
