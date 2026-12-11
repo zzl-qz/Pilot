@@ -24,6 +24,11 @@ public interface ProjectRepository {
     /** 整体替换绑定文件夹列表。 */
     boolean updateFolders(String id, List<String> folders, Instant now);
 
+    /** 更新项目级默认安全预设（权限档位 / 沙箱开关，null 表示继承全局）。 */
+    default boolean updateSecurityPreset(String id, String permissionMode, Boolean sandboxEnabled, Instant now) {
+        return false;
+    }
+
     /** 删除项目记录；项目下的对话由调用方决定是否级联删除。 */
     boolean delete(String id);
 }

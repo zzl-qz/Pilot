@@ -44,18 +44,18 @@ public final class JdbcProjectRepository implements ProjectRepository {
         if (id == null) {
             return Optional.empty();
         }
-        return store
-            .queryOne("SELECT id, name, created_at, updated_at, base_commit FROM projects WHERE id = ?",
-                statement -> statement.setString(1, id), JdbcProjectRepository::mapHead, "读取项目失败: " + id)
+        return store.queryOne(
+            "SELECT id, name, created_at, updated_at, base_commit, permission_mode, sandbox_enabled FROM projects WHERE id = ?",
+            statement -> statement.setString(1, id), JdbcProjectRepository::mapHead, "读取项目失败: " + id)
             .map(project -> new Project(project.id(), project.name(), foldersOf(id), project.baseCommit(),
-                project.createdAt(), project.updatedAt()));
+                project.createdAt(), project.updatedAt(), project.permissionMode(), project.sandboxEnabled()));
     }
 
     @Override
     public List<Project> list() {
-        List<Project> heads =
-            store.query("SELECT id, name, created_at, updated_at, base_commit FROM projects ORDER BY updated_at DESC",
-                JdbcProjectRepository::mapHead, "读取项目列表失败");
+        List<Project> heads = store.query(
+            "SELECT id, name, created_at, updated_at, base_commit, permission_mode, sandbox_enabled FROM projects ORDER BY updated_at DESC",
+            JdbcProjectRepository::mapHead, "读取项目列表失败");
         if (heads.isEmpty()) {
             return List.of();
         }
@@ -68,7 +68,8 @@ public final class JdbcProjectRepository implements ProjectRepository {
         }
         return heads.stream()
             .map(project -> new Project(project.id(), project.name(), folders.getOrDefault(project.id(), List.of()),
-                project.baseCommit(), project.createdAt(), project.updatedAt()))
+                project.baseCommit(), project.createdAt(), project.updatedAt(), project.permissionMode(),
+                project.sandboxEnabled()))
             .toList();
     }
 
@@ -96,6 +97,22 @@ public final class JdbcProjectRepository implements ProjectRepository {
     }
 
     @Override
+    public boolean updateSecurityPreset(String id, String permissionMode, Boolean sandboxEnabled, Instant now) {
+        return store.update("UPDATE projects SET permission_mode = ?, sandbox_enabled = ?, updated_at = ? WHERE id = ?",
+            statement -> {
+                statement.setString(1,
+                    permissionMode == null || permissionMode.isBlank() ? null : permissionMode.strip());
+                if (sandboxEnabled == null) {
+                    statement.setNull(2, java.sql.Types.INTEGER);
+                } else {
+                    statement.setInt(2, sandboxEnabled ? 1 : 0);
+                }
+                statement.setString(3, SqliteStore.canonicalInstant(now));
+                statement.setString(4, id);
+            }, "更新项目安全预设失败: " + id) > 0;
+    }
+
+    @Override
     public boolean delete(String id) {
         return store.inTransaction(connection -> {
             store.exec(connection, "DELETE FROM project_folders WHERE project_id = ?",
@@ -107,8 +124,11 @@ public final class JdbcProjectRepository implements ProjectRepository {
 
     /** 先建一个不带文件夹的项目头，再把文件夹一次填进去，避免每行查一次。 */
     private static Project mapHead(java.sql.ResultSet rows) throws java.sql.SQLException {
+        Object sandboxRaw = rows.getObject("sandbox_enabled");
+        Boolean sandboxEnabled = sandboxRaw == null ? null : ((Number)sandboxRaw).intValue() != 0;
         return new Project(rows.getString("id"), rows.getString("name"), List.of(), rows.getString("base_commit"),
-            Instant.parse(rows.getString("created_at")), Instant.parse(rows.getString("updated_at")));
+            Instant.parse(rows.getString("created_at")), Instant.parse(rows.getString("updated_at")),
+            rows.getString("permission_mode"), sandboxEnabled);
     }
 
     private List<String> foldersOf(String projectId) {

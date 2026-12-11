@@ -49,6 +49,16 @@ public final class InMemoryProjectRepository implements ProjectRepository {
     }
 
     @Override
+    public boolean updateSecurityPreset(String id, String permissionMode, Boolean sandboxEnabled, Instant now) {
+        Project existing = projects.get(id);
+        if (existing == null) {
+            return false;
+        }
+        projects.put(id, existing.withSecurityPreset(permissionMode, sandboxEnabled, now));
+        return true;
+    }
+
+    @Override
     public boolean delete(String id) {
         return projects.remove(id) != null;
     }

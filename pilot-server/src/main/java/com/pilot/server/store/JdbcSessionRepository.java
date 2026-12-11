@@ -29,7 +29,7 @@ import lombok.RequiredArgsConstructor;
 public final class JdbcSessionRepository implements SessionRepository {
     public static final long MAX_EVENT_PAYLOAD_BYTES = 8L * 1024 * 1024;
     private static final String COLUMNS =
-        "id, title, workspace, created_at, status, project_id, is_blank, archived, parent_session_id, updated_at, pinned, unread, title_manual, history_revision";
+        "id, title, workspace, created_at, status, project_id, is_blank, archived, parent_session_id, updated_at, pinned, unread, title_manual, history_revision, forked_from_session_id, forked_at_sequence, forked_from_title, scratch";
     private static final String ACTIVITY_ORDER = " ORDER BY pinned DESC, updated_at DESC, id";
 
     private final SqliteStore store;
@@ -445,11 +445,34 @@ public final class JdbcSessionRepository implements SessionRepository {
         return event == null ? null : new EventEnvelope(sequence, timestamp, type, sessionId, runId, event);
     }
 
+    @Override
+    public boolean updateForkOrigin(String sessionId, String forkedFromSessionId, long forkedAtSequence,
+        String forkedFromTitle) {
+        return store.update(
+            "UPDATE sessions SET forked_from_session_id = ?, forked_at_sequence = ?, forked_from_title = ? WHERE id = ?",
+            statement -> {
+                statement.setString(1, forkedFromSessionId);
+                statement.setLong(2, Math.max(0L, forkedAtSequence));
+                statement.setString(3, forkedFromTitle);
+                statement.setString(4, sessionId);
+            }, "记录会话分叉血缘失败: " + sessionId) > 0;
+    }
+
+    @Override
+    public boolean updateScratch(String sessionId, boolean scratch) {
+        return store.update("UPDATE sessions SET scratch = ? WHERE id = ?", statement -> {
+            statement.setInt(1, scratch ? 1 : 0);
+            statement.setString(2, sessionId);
+        }, "更新随手会话标记失败: " + sessionId) > 0;
+    }
+
     private static Session map(ResultSet rows) throws SQLException {
         return new Session(rows.getString("id"), rows.getString("title"), Instant.parse(rows.getString("created_at")),
             SessionStatus.valueOf(rows.getString("status")), rows.getString("workspace"), rows.getString("project_id"),
             rows.getInt("is_blank") == 1, rows.getInt("archived") == 1, rows.getString("parent_session_id"),
             Instant.parse(rows.getString("updated_at")), rows.getInt("pinned") == 1, rows.getInt("unread") == 1,
-            rows.getInt("title_manual") == 1, rows.getLong("history_revision"));
+            rows.getInt("title_manual") == 1, rows.getLong("history_revision"),
+            rows.getString("forked_from_session_id"), rows.getLong("forked_at_sequence"),
+            rows.getString("forked_from_title"), rows.getInt("scratch") == 1);
     }
 }

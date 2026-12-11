@@ -89,6 +89,17 @@ public interface SessionRepository {
 
     boolean updatePreferences(String sessionId, Boolean pinned, Boolean unread);
 
+    /** 记录检查点分叉来源血缘，用于并排对照与源对话互跳。 */
+    default boolean updateForkOrigin(String sessionId, String forkedFromSessionId, long forkedAtSequence,
+        String forkedFromTitle) {
+        return false;
+    }
+
+    /** 标记或取消项目外临时随手会话。 */
+    default boolean updateScratch(String sessionId, boolean scratch) {
+        return false;
+    }
+
     /** 用户发言或后台产生新事件时更新；打开、重命名、置顶不改变活动时间。 */
     boolean touch(String sessionId, Instant timestamp);
 

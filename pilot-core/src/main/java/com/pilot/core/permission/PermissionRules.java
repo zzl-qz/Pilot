@@ -63,6 +63,21 @@ public final class PermissionRules {
         return new PermissionRules(List.of(), List.of(), List.of(), List.of());
     }
 
+    /** 仅由内存放行规则构造规则集（供会话级临时允许记忆复用同一套路径/命令匹配与防注入逻辑）。 */
+    public static PermissionRules allowOnly(List<String> rawAllowRules) {
+        if (rawAllowRules == null || rawAllowRules.isEmpty()) {
+            return none();
+        }
+        List<Rule> parsed = new ArrayList<>();
+        for (String raw : rawAllowRules) {
+            Rule rule = parse(raw);
+            if (rule != null) {
+                parsed.add(rule);
+            }
+        }
+        return parsed.isEmpty() ? none() : new PermissionRules(parsed, List.of(), List.of(), List.of());
+    }
+
     /** 当前生效的规则原文，按 deny、ask、allow 分开，供设置界面展示与编辑。 */
     public List<String> allowRules() {
         return renderRules(allow);

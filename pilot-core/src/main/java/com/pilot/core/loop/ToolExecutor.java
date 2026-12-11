@@ -41,6 +41,7 @@ import com.pilot.core.message.ToolNames;
 import com.pilot.core.permission.PermissionDecision;
 import com.pilot.core.permission.PermissionGate;
 import com.pilot.core.permission.PermissionResult;
+import com.pilot.core.permission.PermissionTier;
 import com.pilot.core.quality.VerificationCheck;
 import com.pilot.core.tool.Availability;
 import com.pilot.core.tool.ProducesCheck;
@@ -529,21 +530,32 @@ public final class ToolExecutor {
         return executeTool(call, tool, argsSummary, events, beforeStart, null, action);
     }
 
+    private record ApprovalContext(ToolCall call, Tool tool, String argsSummary, PermissionTier tier) {
+    }
+
     private ToolResult executeTool(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
         PermissionResult permission = permissionGate.check(call, tool);
         if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
-            permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权");
+            permission = PermissionResult.ask("本次操作需要明确确认，通用 allow 规则不能替代动作授权", permission.tier());
+        }
+        if (permission.decision() == PermissionDecision.ALLOW
+            && permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
+            permission = PermissionResult.ask("这项操作超出沙箱且不可逆，必须经人工确认后才执行", permission.tier());
         }
         return switch (permission.decision()) {
             case ALLOW -> runIfCurrent(beforeStart, action);
             case DENY -> ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + permission.reason());
-            case ASK -> awaitApproval(call, tool, argsSummary, events, beforeStart, userApproved, action);
+            case ASK -> awaitApproval(new ApprovalContext(call, tool, argsSummary, permission.tier()), events,
+                beforeStart, userApproved, action);
         };
     }
 
-    private ToolResult awaitApproval(ToolCall call, Tool tool, String argsSummary, Consumer<SessionEvent> events,
+    private ToolResult awaitApproval(ApprovalContext context, Consumer<SessionEvent> events,
         Supplier<String> beforeStart, AtomicBoolean userApproved, Supplier<ToolResult> action) {
+        ToolCall call = context.call();
+        Tool tool = context.tool();
+        String argsSummary = context.argsSummary();
         String detail = tool.approvalDescription(call.args());
         if (detail != null && !detail.isBlank()) {
             argsSummary = detail;
@@ -556,8 +568,12 @@ public final class ToolExecutor {
                 structured.put(entry.getKey(), value);
             }
         }
+        PermissionTier effectiveTier = resolveApprovalTier(call, tool, context.tier(), structured);
+        structured.put("safetyTier", effectiveTier.name());
+        structured.put("reversibilityNote", effectiveTier.reversibilityNote());
         CompletableFuture<Boolean> decision = approvals.register(call.callId(), tool.name(), argsSummary, structured);
-        events.accept(new ApprovalRequired(call.callId(), tool.name(), argsSummary, structured));
+        events.accept(new ApprovalRequired(call.callId(), tool.name(), argsSummary, structured, null,
+            effectiveTier.name(), effectiveTier.reversibilityNote()));
 
         boolean approved;
         try {
@@ -578,6 +594,29 @@ public final class ToolExecutor {
         String deniedText =
             ToolResults.USER_DENIED + "执行 " + tool.name() + "，文件未修改。" + (reason.isBlank() ? "" : " 用户说明：" + reason);
         return ToolResult.text(deniedText);
+    }
+
+    private static PermissionTier resolveApprovalTier(ToolCall call, Tool tool, PermissionTier gateTier,
+        Map<String, Object> structured) {
+        PermissionTier tier = gateTier == null ? PermissionTier.IN_SANDBOX : gateTier;
+        if (tier == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
+            return tier;
+        }
+        boolean unsandboxed = Boolean.TRUE.equals(structured.get("unsandboxed"))
+            || "unsandboxed_once".equalsIgnoreCase(String.valueOf(structured.getOrDefault("sandboxMode", "")));
+        boolean outsideWorkspace = Boolean.TRUE.equals(structured.get("outsideWorkspace"))
+            || Boolean.TRUE.equals(structured.get("outside_workspace"))
+            || Boolean.TRUE.equals(structured.get("external"));
+        // sandboxEnabled=true 只用于识别无条件不可逆或明确出沙箱/越界的调用，不覆盖策略门已判定的沙箱内状态。
+        PermissionTier inferred =
+            PermissionTier.classify(tool.name(), call.args(), true, false, unsandboxed, outsideWorkspace);
+        if (inferred == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE) {
+            return inferred;
+        }
+        if (tier == PermissionTier.IN_SANDBOX && inferred == PermissionTier.OUT_OF_SANDBOX_REVERSIBLE) {
+            return inferred;
+        }
+        return tier;
     }
 
     private ToolResult runWithCurrentPermission(ToolCall call, Tool tool, Supplier<String> guard,
@@ -660,8 +699,9 @@ public final class ToolExecutor {
     /** SessionEnd 属于收尾/取消后的清理钩子，绝不能阻塞等待人工弹窗审批，仅执行当前权限直接放行的钩子。 */
     private ToolResult executeNonInteractiveLifecycleHook(ToolCall call, HookCommandTool tool, Supplier<String> guard) {
         PermissionResult permission = permissionGate.check(call, tool);
-        if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
-            permission = PermissionResult.ask("SessionEnd 清理钩子未获预信任，跳过交互式审批");
+        if (permission.decision() == PermissionDecision.ALLOW
+            && (tool.confirm(call.args()) || permission.tier() == PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE)) {
+            permission = PermissionResult.ask("SessionEnd 清理钩子未获预信任，跳过交互式审批", permission.tier());
         }
         if (permission.decision() == PermissionDecision.ALLOW) {
             return runIfCurrent(guard, () -> run(tool, call));

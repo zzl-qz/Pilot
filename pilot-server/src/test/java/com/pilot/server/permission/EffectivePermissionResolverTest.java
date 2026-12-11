@@ -1,0 +1,115 @@
+package com.pilot.server.permission;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+
+import org.junit.jupiter.api.Test;
+
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.permission.PermissionDecision;
+import com.pilot.core.permission.PermissionGate;
+import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.permission.PermissionTier;
+import com.pilot.core.project.InMemoryProjectRepository;
+import com.pilot.core.project.Project;
+import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.testing.FakeTool;
+import com.pilot.core.tool.Tool;
+import com.pilot.server.config.AgentProperties;
+import com.pilot.server.store.InMemorySettingsStore;
+
+class EffectivePermissionResolverTest {
+    @Test
+    void resolvesPrecedenceSessionOverProjectOverGlobal() {
+        PermissionSettings global = settings(PermissionMode.AUTO, false);
+        InMemoryProjectRepository projects = new InMemoryProjectRepository();
+        SessionService sessions = new SessionService();
+        SessionPermissionMemory memory = new SessionPermissionMemory();
+        EffectivePermissionResolver resolver = new EffectivePermissionResolver(global, projects, sessions, memory);
+
+        Instant now = Instant.parse("2026-12-11T00:00:00Z");
+        Project untrusted = projects.create("prj_untrusted", "临时目录", List.of("/tmp/untrusted"), now);
+        projects.updateSecurityPreset(untrusted.id(), "ASK", true, now);
+        Session session = sessions.createSession("排查目录", "/tmp/untrusted", untrusted.id());
+
+        // 1. 项目预设覆盖全局（全局 AUTO + sandbox=false -> 项目 ASK + sandbox=true）
+        EffectivePermissionResolver.EffectivePermission fromProject = resolver.resolve(session.id());
+        assertEquals(PermissionMode.ASK, fromProject.mode());
+        assertTrue(fromProject.sandboxEnabled());
+        assertEquals(EffectivePermissionResolver.Source.PROJECT, fromProject.modeSource());
+        assertEquals(EffectivePermissionResolver.Source.PROJECT, fromProject.sandboxSource());
+
+        // 2. 会话显式覆盖仅覆写 sandbox，permissionMode 仍从项目继承
+        resolver.setSessionOverride(session.id(), null, false);
+        EffectivePermissionResolver.EffectivePermission partialSession = resolver.resolve(session.id());
+        assertEquals(PermissionMode.ASK, partialSession.mode());
+        assertFalse(partialSession.sandboxEnabled());
+        assertEquals(EffectivePermissionResolver.Source.PROJECT, partialSession.modeSource());
+        assertEquals(EffectivePermissionResolver.Source.SESSION, partialSession.sandboxSource());
+
+        // 3. 会话显式覆盖同时覆写权限档位，最高优先级胜出
+        resolver.setSessionOverride(session.id(), PermissionMode.READ_ONLY, true);
+        EffectivePermissionResolver.EffectivePermission fullSession = resolver.resolve(session.id());
+        assertEquals(PermissionMode.READ_ONLY, fullSession.mode());
+        assertTrue(fullSession.sandboxEnabled());
+        assertEquals(EffectivePermissionResolver.Source.SESSION, fullSession.modeSource());
+        assertEquals(EffectivePermissionResolver.Source.SESSION, fullSession.sandboxSource());
+
+        // 4. 清除会话覆盖后自动回落项目预设；项目预设清空后回落全局
+        resolver.clearSessionOverride(session.id());
+        assertEquals(PermissionMode.ASK, resolver.resolveMode(session.id()));
+        projects.updateSecurityPreset(untrusted.id(), null, null, now);
+        EffectivePermissionResolver.EffectivePermission backToGlobal = resolver.resolve(session.id());
+        assertEquals(PermissionMode.AUTO, backToGlobal.mode());
+        assertFalse(backToGlobal.sandboxEnabled());
+        assertEquals(EffectivePermissionResolver.Source.GLOBAL, backToGlobal.modeSource());
+        assertEquals(EffectivePermissionResolver.Source.GLOBAL, backToGlobal.sandboxSource());
+    }
+
+    @Test
+    void gateForSessionCombinesProjectPresetSessionMemoryAndIrreversibleGuard() {
+        PermissionSettings global = settings(PermissionMode.AUTO, false);
+        InMemoryProjectRepository projects = new InMemoryProjectRepository();
+        SessionService sessions = new SessionService();
+        SessionPermissionMemory memory = new SessionPermissionMemory();
+        EffectivePermissionResolver resolver = new EffectivePermissionResolver(global, projects, sessions, memory);
+
+        Instant now = Instant.parse("2026-12-11T00:00:00Z");
+        Project project = projects.create("prj_sec", "受控项目", List.of("/tmp/sec"), now);
+        projects.updateSecurityPreset(project.id(), "ASK", true, now);
+        Session session = sessions.createSession("受控对话", "/tmp/sec", project.id());
+
+        Tool cmdTool = FakeTool.counting("run_command", "ok", false);
+        PermissionGate gate = resolver.gateForSession(session.id());
+        ToolCall mvnTest = new ToolCall("c1", "run_command", Map.of("command", "mvn test"));
+
+        // 项目预设 ASK + sandbox=true -> ASK 且为 IN_SANDBOX
+        var first = gate.check(mvnTest, cmdTool);
+        assertEquals(PermissionDecision.ASK, first.decision());
+        assertEquals(PermissionTier.IN_SANDBOX, first.tier());
+
+        // 写入会话临时允许后立即放行
+        memory.remember(session.id(), "run_command", "mvn test:*");
+        assertEquals(PermissionDecision.ALLOW, gate.check(mvnTest, cmdTool).decision());
+
+        // 项目切到 AUTO 后，不可逆操作仍强制 ASK
+        projects.updateSecurityPreset(project.id(), "AUTO", true, now);
+        var irreversible =
+            gate.check(new ToolCall("c2", "run_command", Map.of("command", "git push origin main")), cmdTool);
+        assertEquals(PermissionDecision.ASK, irreversible.decision());
+        assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, irreversible.tier());
+    }
+
+    private static PermissionSettings settings(PermissionMode mode, boolean sandbox) {
+        AgentProperties props = new AgentProperties("/tmp/work", mode, 120, 3, 5, 300, 4, 120_000, true);
+        PermissionSettings settings = new PermissionSettings(props, new InMemorySettingsStore());
+        settings.updateSandboxEnabled(sandbox);
+        return settings;
+    }
+}

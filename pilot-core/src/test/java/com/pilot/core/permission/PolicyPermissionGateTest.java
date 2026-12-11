@@ -3,6 +3,7 @@ package com.pilot.core.permission;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import org.junit.jupiter.api.Test;
 
@@ -50,7 +51,9 @@ class PolicyPermissionGateTest {
         PolicyPermissionGate gate = new PolicyPermissionGate(PermissionMode.AUTO);
         Tool dangerous = FakeTool.confirming("run_command");
 
-        assertEquals(PermissionDecision.ASK, gate.check(CALL, dangerous).decision());
+        PermissionResult dangerousResult = gate.check(CALL, dangerous);
+        assertEquals(PermissionDecision.ASK, dangerousResult.decision());
+        assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, dangerousResult.tier());
         assertEquals(PermissionDecision.ALLOW, gate.check(CALL, commandTool).decision());
     }
 
@@ -60,5 +63,61 @@ class PolicyPermissionGateTest {
 
         assertEquals(PermissionDecision.ALLOW, gate.check(CALL, writeTool).decision());
         assertEquals(PermissionDecision.ALLOW, gate.check(CALL, commandTool).decision());
+    }
+
+    @Test
+    void sandboxSupplierSwitchesCommandTierDynamically() {
+        AtomicBoolean sandbox = new AtomicBoolean(true);
+        PolicyPermissionGate gate = new PolicyPermissionGate(() -> PermissionMode.ASK, sandbox::get);
+        ToolCall mvnTest = new ToolCall("call_cmd", "run_command", Map.of("command", "mvn test"));
+
+        PermissionResult inside = gate.check(mvnTest, commandTool);
+        assertEquals(PermissionDecision.ASK, inside.decision());
+        assertEquals(PermissionTier.IN_SANDBOX, inside.tier());
+
+        sandbox.set(false);
+        PermissionResult outside = gate.check(mvnTest, commandTool);
+        assertEquals(PermissionDecision.ASK, outside.decision());
+        assertEquals(PermissionTier.OUT_OF_SANDBOX_REVERSIBLE, outside.tier());
+    }
+
+    @Test
+    void irreversibleOperationAlwaysAsksInAutoAndDeniesInReadOnly() {
+        ToolCall gitPush = new ToolCall("call_push", "run_command", Map.of("command", "git push origin main"));
+        ToolCall rmRf = new ToolCall("call_rm", "run_command", Map.of("command", "rm -rf ./dist"));
+        Tool gitPushTool = FakeTool.counting("git_push", "", false);
+
+        PolicyPermissionGate autoSandboxed = new PolicyPermissionGate(PermissionMode.AUTO, () -> true);
+        for (ToolCall call : new ToolCall[] {gitPush, rmRf}) {
+            PermissionResult result = autoSandboxed.check(call, commandTool);
+            assertEquals(PermissionDecision.ASK, result.decision(), "AUTO 模式下不可逆操作绝不能静默放行");
+            assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, result.tier());
+        }
+        PermissionResult directPush = autoSandboxed.check(new ToolCall("call_p2", "git_push", Map.of()), gitPushTool);
+        assertEquals(PermissionDecision.ASK, directPush.decision());
+        assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, directPush.tier());
+
+        PolicyPermissionGate readOnly = new PolicyPermissionGate(PermissionMode.READ_ONLY, () -> true);
+        PermissionResult denied = readOnly.check(gitPush, commandTool);
+        assertEquals(PermissionDecision.DENY, denied.decision());
+        assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, denied.tier());
+    }
+
+    @Test
+    void unsandboxedSafeCommandIsReversibleWhileUnsandboxedDestructiveIsIrreversible() {
+        PolicyPermissionGate gate = new PolicyPermissionGate(PermissionMode.AUTO, () -> true);
+        Tool confirmingCmd = FakeTool.confirming("run_command");
+
+        PermissionResult safeUnsandboxed =
+            gate.check(new ToolCall("c_unsandbox", "run_command", Map.of("command", "echo hi", "unsandboxed", true)),
+                confirmingCmd);
+        assertEquals(PermissionDecision.ASK, safeUnsandboxed.decision());
+        assertEquals(PermissionTier.OUT_OF_SANDBOX_REVERSIBLE, safeUnsandboxed.tier());
+
+        PermissionResult dangerousUnsandboxed =
+            gate.check(new ToolCall("c_danger", "run_command", Map.of("command", "rm -rf /tmp/x", "unsandboxed", true)),
+                confirmingCmd);
+        assertEquals(PermissionDecision.ASK, dangerousUnsandboxed.decision());
+        assertEquals(PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE, dangerousUnsandboxed.tier());
     }
 }

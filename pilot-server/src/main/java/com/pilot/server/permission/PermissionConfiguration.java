@@ -13,6 +13,6 @@ import com.pilot.core.permission.PolicyPermissionGate;
 public class PermissionConfiguration {
     @Bean
     PermissionGate permissionGate(PermissionSettings settings) {
-        return new PolicyPermissionGate(settings::mode);
+        return new PolicyPermissionGate(settings::mode, settings::sandboxEnabled);
     }
 }

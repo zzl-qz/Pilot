@@ -51,6 +51,43 @@ export function isWindowBackgrounded(
   return false;
 }
 
+export type PermissionSafetyTier =
+  | 'IN_SANDBOX'
+  | 'OUT_OF_SANDBOX_REVERSIBLE'
+  | 'OUT_OF_SANDBOX_IRREVERSIBLE';
+
+interface SafetyTierMeta {
+  tier: PermissionSafetyTier;
+  label: string;
+  tone: 'ok' | 'warn' | 'danger';
+  reversibilityNote: string;
+  allowsBatchOrAutoAllow: boolean;
+}
+
+const SAFETY_TIER_DEFAULTS: Record<PermissionSafetyTier, Omit<SafetyTierMeta, 'tier'>> = {
+  IN_SANDBOX: {
+    label: '沙箱内',
+    tone: 'ok',
+    reversibilityNote: '仅影响当前工作区或受控沙箱，可通过快照/Git 回滚',
+    allowsBatchOrAutoAllow: true
+  },
+  OUT_OF_SANDBOX_REVERSIBLE: {
+    label: '沙箱外 · 可逆',
+    tone: 'warn',
+    reversibilityNote: '已超出当前沙箱边界，但操作影响仍可人工撤回或清理',
+    allowsBatchOrAutoAllow: true
+  },
+  OUT_OF_SANDBOX_IRREVERSIBLE: {
+    label: '沙箱外 · 不可逆',
+    tone: 'danger',
+    reversibilityNote: '超出沙箱且不可自动回滚，必须逐次人工确认（禁止批量或永久放行）',
+    allowsBatchOrAutoAllow: false
+  }
+};
+
+const IRREVERSIBLE_TOOL_NAMES = new Set(['git_push', 'publish_release', 'send_webhook']);
+const REMOTE_OR_NETWORK_TOOL_NAMES = new Set(['web_fetch', 'browser', 'mcp_call', 'mcp_tools']);
+
 const HIGH_RISK_PATTERNS = [
   /\brm\s+-[^\s]*r/i,
   /\bdel\s+\/[sq]/i,
@@ -72,6 +109,81 @@ const HIGH_RISK_PATTERNS = [
   /\b(drop\s+(table|database)|truncate\s+table)\b/i,
   /\bcurl\b[^\n]*\|\s*(sh|bash|zsh|pwsh|powershell)\b/i
 ];
+
+export function parseSafetyTier(raw: unknown): PermissionSafetyTier | null {
+  if (typeof raw !== 'string') return null;
+  const normalized = raw.trim().toUpperCase();
+  if (
+    normalized === 'IN_SANDBOX'
+    || normalized === 'OUT_OF_SANDBOX_REVERSIBLE'
+    || normalized === 'OUT_OF_SANDBOX_IRREVERSIBLE'
+  ) {
+    return normalized;
+  }
+  return null;
+}
+
+export function resolveApprovalSafetyTier(
+  toolName: string,
+  argsSummary: unknown,
+  structuredArgs?: Record<string, unknown> | null,
+  explicitTier?: string | null,
+  explicitNote?: string | null
+): SafetyTierMeta {
+  const parsedExplicit = parseSafetyTier(explicitTier ?? structuredArgs?.safetyTier);
+  let rawNote = '';
+  if (typeof explicitNote === 'string' && explicitNote.trim()) {
+    rawNote = explicitNote.trim();
+  } else if (typeof structuredArgs?.reversibilityNote === 'string' && structuredArgs.reversibilityNote.trim()) {
+    rawNote = structuredArgs.reversibilityNote.trim();
+  }
+  if (parsedExplicit) {
+    const defaults = SAFETY_TIER_DEFAULTS[parsedExplicit];
+    return {
+      tier: parsedExplicit,
+      ...defaults,
+      reversibilityNote: rawNote || defaults.reversibilityNote
+    };
+  }
+
+  const name = String(toolName || '').trim().toLowerCase();
+  if (name === 'request_plan_approval') {
+    return { tier: 'IN_SANDBOX', ...SAFETY_TIER_DEFAULTS.IN_SANDBOX };
+  }
+  const command = typeof structuredArgs?.command === 'string' ? structuredArgs.command : '';
+  const textToInspect = `${command}\n${String(argsSummary || '')}`;
+  const browserAction = typeof structuredArgs?.browserAction === 'string' ? structuredArgs.browserAction.toLowerCase() : '';
+  const browserSensitiveReason = typeof structuredArgs?.browserSensitiveReason === 'string'
+    ? structuredArgs.browserSensitiveReason.toLowerCase()
+    : '';
+  const browserIrreversible = name === 'browser'
+    && (['upload', 'download'].includes(browserAction)
+      || ['upload', 'download', 'auth', 'payment'].includes(browserSensitiveReason));
+  const irreversible = IRREVERSIBLE_TOOL_NAMES.has(name)
+    || browserIrreversible
+    || HIGH_RISK_PATTERNS.some((pattern) => pattern.test(textToInspect));
+  if (irreversible) {
+    return {
+      tier: 'OUT_OF_SANDBOX_IRREVERSIBLE',
+      ...SAFETY_TIER_DEFAULTS.OUT_OF_SANDBOX_IRREVERSIBLE,
+      reversibilityNote: rawNote || SAFETY_TIER_DEFAULTS.OUT_OF_SANDBOX_IRREVERSIBLE.reversibilityNote
+    };
+  }
+  const unsandboxedOnce = Boolean(structuredArgs?.unsandboxed) || structuredArgs?.sandboxMode === 'unsandboxed_once';
+  const outsideWorkspace = Boolean(structuredArgs?.outsideWorkspace || structuredArgs?.outside_workspace || structuredArgs?.external);
+  if (unsandboxedOnce || outsideWorkspace || REMOTE_OR_NETWORK_TOOL_NAMES.has(name)) {
+    return {
+      tier: 'OUT_OF_SANDBOX_REVERSIBLE',
+      ...SAFETY_TIER_DEFAULTS.OUT_OF_SANDBOX_REVERSIBLE,
+      reversibilityNote: rawNote || SAFETY_TIER_DEFAULTS.OUT_OF_SANDBOX_REVERSIBLE.reversibilityNote
+    };
+  }
+  return {
+    tier: 'IN_SANDBOX',
+    ...SAFETY_TIER_DEFAULTS.IN_SANDBOX,
+    reversibilityNote: rawNote || SAFETY_TIER_DEFAULTS.IN_SANDBOX.reversibilityNote
+  };
+}
 
 export function classifyApprovalRisk(
   toolName: string,
@@ -107,20 +219,25 @@ export function classifyApprovalRisk(
   const browserHighRisk = name === 'browser'
     && (['evaluate', 'upload', 'download'].includes(browserAction)
       || ['upload', 'download', 'auth', 'payment'].includes(browserSensitiveReason));
+  const explicitTier = parseSafetyTier(structuredArgs?.safetyTier);
   const textToInspect = `${command}\n${String(argsSummary || '')}`;
-  const highRisk = unsandboxedOnce || Boolean(structuredArgs?.highRisk) || browserHighRisk
+  const highRisk = explicitTier === 'OUT_OF_SANDBOX_IRREVERSIBLE'
+    || unsandboxedOnce || Boolean(structuredArgs?.highRisk) || browserHighRisk
     || HIGH_RISK_PATTERNS.some((pattern) => pattern.test(textToInspect));
   return { category, highRisk, summary };
 }
 
-/** 判断审批项是否允许纳入「批量批准低风险」：实施计划必须显式单独审阅确认。 */
+/** 判断审批项是否允许纳入「批量批准低风险」：实施计划与沙箱外不可逆操作必须显式单独审阅确认。 */
 export function isBatchApprovableApproval(
   toolName: string,
   argsSummary: unknown,
-  structuredArgs?: Record<string, unknown> | null
+  structuredArgs?: Record<string, unknown> | null,
+  explicitSafetyTier?: string | null
 ): boolean {
   const name = String(toolName || '').trim();
   if (name === 'request_plan_approval') return false;
+  const tier = parseSafetyTier(explicitSafetyTier ?? structuredArgs?.safetyTier);
+  if (tier === 'OUT_OF_SANDBOX_IRREVERSIBLE') return false;
   return !classifyApprovalRisk(name, argsSummary, structuredArgs).highRisk;
 }
 
@@ -154,9 +271,12 @@ const MULTI_TOKEN_CMD_HEADS = new Set(['npm', 'pnpm', 'yarn', 'bun', 'mvn', 'gra
 export function suggestAllowRule(
   toolName: string,
   argsSummary: unknown,
-  structuredArgs?: Record<string, unknown> | null
+  structuredArgs?: Record<string, unknown> | null,
+  explicitSafetyTier?: string | null
 ): { rule: string; label: string } | null {
   const name = String(toolName || '').trim();
+  const explicitTier = parseSafetyTier(explicitSafetyTier ?? structuredArgs?.safetyTier);
+  if (explicitTier === 'OUT_OF_SANDBOX_IRREVERSIBLE') return null;
   const risk = classifyApprovalRisk(name, argsSummary, structuredArgs);
 
   if (name === 'browser') {
@@ -222,4 +342,17 @@ export function suggestAllowRule(
   }
 
   return null;
+}
+
+/** 将 {@code tool} 或 {@code tool(pattern)} 规则拆解为会话级临时允许接口所需的 {@code tool}/{@code pattern}。 */
+export function parseAllowRuleSpec(rule: string): { tool: string; pattern: string } | null {
+  const text = String(rule || '').trim();
+  if (!text) return null;
+  const open = text.indexOf('(');
+  if (open < 0 || !text.endsWith(')')) {
+    return { tool: text, pattern: '' };
+  }
+  const tool = text.slice(0, open).trim();
+  const pattern = text.slice(open + 1, -1).trim();
+  return tool ? { tool, pattern } : null;
 }

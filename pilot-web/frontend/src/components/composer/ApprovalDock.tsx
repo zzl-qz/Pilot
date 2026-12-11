@@ -2,7 +2,15 @@ import { useEffect, useState } from 'react';
 import { StatusDot } from '@astryxdesign/core/StatusDot';
 import type { PendingApproval } from '../../types/thread.js';
 import { useStore } from '../../store.js';
-import { classifyApprovalRisk, isBatchApprovableApproval, suggestAllowRule } from '../../lib/attention.js';
+import { apiJson } from '../../api.js';
+import { errorInfo } from '../../lib/errors.js';
+import {
+  classifyApprovalRisk,
+  isBatchApprovableApproval,
+  parseAllowRuleSpec,
+  resolveApprovalSafetyTier,
+  suggestAllowRule
+} from '../../lib/attention.js';
 import { toolArgsText, toolLabel } from '../../lib/tool-meta.js';
 import { altShortcut } from '../../lib/interaction.js';
 import { detectCodeLanguage, tokenizeCodeLine } from '../../lib/code-highlight.js';
@@ -11,6 +19,24 @@ import { ActionButton, StatusPill } from '../ui/index.js';
 import { DockMetaBadges, isAltDockShortcut, useExpiryTick, useImeEnterGuard } from './dock-helpers.js';
 
 type ApprovalTrustScope = 'once' | 'session_domain' | 'always_domain' | 'always_hook';
+type TieredPendingApproval = PendingApproval & {
+  safetyTier?: string | null;
+  reversibilityNote?: string | null;
+};
+
+const MEMORABLE_LOCAL_TOOLS = new Set(['run_command', 'edit_file', 'create_file', 'apply_patch']);
+
+function readSafetyTier(item: TieredPendingApproval): string | null {
+  if (typeof item.safetyTier === 'string' && item.safetyTier.trim()) return item.safetyTier.trim();
+  const fromArgs = item.structuredArgs?.safetyTier;
+  return typeof fromArgs === 'string' && fromArgs.trim() ? fromArgs.trim() : null;
+}
+
+function readReversibilityNote(item: TieredPendingApproval): string | null {
+  if (typeof item.reversibilityNote === 'string' && item.reversibilityNote.trim()) return item.reversibilityNote.trim();
+  const fromArgs = item.structuredArgs?.reversibilityNote;
+  return typeof fromArgs === 'string' && fromArgs.trim() ? fromArgs.trim() : null;
+}
 
 /** 兼容事件流里的 structuredArgs 与直接透传的对象形 args 字段。 */
 function readApprovalArg(item: PendingApproval, key: string): string {
@@ -44,19 +70,23 @@ function previewDiffLineClass(line: string): string {
 
 export function ApprovalDock({
   pendingApprovals: pendingProp,
-  workspace: workspaceProp
+  workspace: workspaceProp,
+  sessionId: sessionIdProp
 }: {
-  pendingApprovals?: Record<string, PendingApproval>;
+  pendingApprovals?: Record<string, TieredPendingApproval>;
   workspace?: string;
+  sessionId?: string | null;
 } = {}) {
   const storePending = useStore((state) => state.pendingApprovals);
   const storeWorkspace = useStore((state) => state.workspace);
+  const storeSessionId = useStore((state) => state.sessionId);
   const pending = pendingProp ?? storePending;
   const workspace = workspaceProp ?? storeWorkspace;
+  const sessionId = sessionIdProp !== undefined ? sessionIdProp : storeSessionId;
   const resolve = useStore((state) => state.resolveApproval);
   const resolveWithTrust = useStore((state) => state.resolveApprovalWithTrust);
   const resolveWithRule = useStore((state) => state.resolveApprovalWithRule);
-  const entries = Object.values(pending || {});
+  const entries = Object.values(pending || {}) as TieredPendingApproval[];
   useExpiryTick(entries.some((item) => item.expiresAt != null));
 
   useEffect(() => {
@@ -83,7 +113,8 @@ export function ApprovalDock({
   const safeBatch = entries.filter((item) => {
     if (item.busy) return false;
     const toolName = item.name || (item as { tool?: string }).tool || '';
-    return isBatchApprovableApproval(toolName, item.args, item.structuredArgs);
+    const safetyTier = readSafetyTier(item);
+    return isBatchApprovableApproval(toolName, item.args, item.structuredArgs, safetyTier);
   });
 
   return (
@@ -111,6 +142,7 @@ export function ApprovalDock({
           total={entries.length}
           now={now}
           workspace={workspace}
+          sessionId={sessionId}
           resolve={resolve}
           resolveWithTrust={resolveWithTrust}
           resolveWithRule={resolveWithRule}
@@ -126,21 +158,24 @@ function ApprovalCard({
   total,
   now,
   workspace,
+  sessionId,
   resolve,
   resolveWithTrust,
   resolveWithRule
 }: {
-  item: PendingApproval;
+  item: TieredPendingApproval;
   index: number;
   total: number;
   now: number;
   workspace: string;
+  sessionId: string | null;
   resolve: (id: string, approved: boolean, sessionId?: string, reason?: string, trustScope?: ApprovalTrustScope) => Promise<boolean>;
   resolveWithTrust: (id: string, approved: boolean, trust: { action: string; server: string; tool?: string; configHash?: string; toolHash?: string }) => Promise<void>;
   resolveWithRule: (callId: string, rule: string) => Promise<void>;
 }) {
   const [rejectOpen, setRejectOpen] = useState(false);
   const [rejectReason, setRejectReason] = useState('');
+  const [sessionSaving, setSessionSaving] = useState(false);
   const ime = useImeEnterGuard();
 
   // 绑定信息来自审批事件：配置/工具哈希确保用户信任的是卡片上展示的那一版
@@ -164,31 +199,94 @@ function ApprovalCard({
   if (isPlanApproval) approveLabel = '批准并开始编码';
   else if (isUnsandboxedOnce) approveLabel = '允许本次出沙箱执行';
   else if (isBrowserDomainApproval) approveLabel = '仅本次允许';
+  const rawSafetyTier = readSafetyTier(item);
+  const rawReversibilityNote = readReversibilityNote(item);
+  const tierMeta = resolveApprovalSafetyTier(toolName, item.args, item.structuredArgs, rawSafetyTier, rawReversibilityNote);
+  const isIrreversible = !tierMeta.allowsBatchOrAutoAllow;
   const risk = classifyApprovalRisk(toolName, item.args, item.structuredArgs);
-  const allowSuggestion = !isPlanApproval && !isMcp && !isBrowserDomainApproval && !isUnsandboxedOnce && !hookFingerprint && workspace
-    ? suggestAllowRule(toolName, item.args, item.structuredArgs)
+  const isHighRisk = risk.highRisk || isIrreversible;
+  const allowSuggestion = !isPlanApproval && !isMcp && !isBrowserDomainApproval && !isUnsandboxedOnce && !hookFingerprint && !isIrreversible && workspace
+    ? suggestAllowRule(toolName, item.args, item.structuredArgs, rawSafetyTier)
     : null;
+  const isCommandOrFileRule = Boolean(allowSuggestion && MEMORABLE_LOCAL_TOOLS.has(toolName));
+  const sessionRuleSpec = isCommandOrFileRule && allowSuggestion ? parseAllowRuleSpec(allowSuggestion.rule) : null;
+  const cardBusy = Boolean(item.busy || sessionSaving);
+
+  const approveWithSessionAllow = async () => {
+    if (cardBusy || !sessionId || !sessionRuleSpec || !allowSuggestion) return;
+    setSessionSaving(true);
+    let saved = false;
+    let saveError = '';
+    try {
+      await apiJson('/api/permission-rules/allow-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          sessionId,
+          tool: sessionRuleSpec.tool,
+          pattern: sessionRuleSpec.pattern
+        })
+      });
+      saved = true;
+    } catch (error) {
+      saveError = errorInfo(error).message || '无法连接服务';
+    } finally {
+      setSessionSaving(false);
+    }
+    const approved = await resolve(item.callId, true);
+    if (!approved) return;
+    const notice = saved
+      ? `已批准并在本会话临时允许：${allowSuggestion.rule}`
+      : `已批准本次操作，但保存会话临时允许失败：${saveError}`;
+    useStore.getState().showNotice(notice);
+  };
 
   const submitRejectWithReason = () => {
-    if (ime.composingRef.current || item.busy) return;
+    if (ime.composingRef.current || cardBusy) return;
     const trimmed = rejectReason.trim();
     void resolve(item.callId, false, undefined, trimmed || undefined);
   };
 
   return (
     <article
-      className={`approval-card${risk.highRisk ? ' is-high-risk' : ''}${isPlanApproval ? ' is-plan-approval' : ''}`}
+      className={`approval-card${isHighRisk ? ' is-high-risk' : ''}${isPlanApproval ? ' is-plan-approval' : ''}`}
       data-tool-name={toolName}
-      aria-busy={item.busy}
+      data-safety-tier={tierMeta.tier}
+      aria-busy={cardBusy}
     >
       <header className="approval-head">
         <h3 className="approval-title"><StatusDot variant="warning" label="待审批" aria-hidden="true" />需要你批准：{toolLabel(toolName)}</h3>
         <div className="approval-badges">
+          {!isPlanApproval && (
+            <StatusPill
+              tone={tierMeta.tone}
+              dot
+              size="sm"
+              className="approval-tier-badge"
+              data-safety-tier={tierMeta.tier}
+            >
+              {tierMeta.label}
+            </StatusPill>
+          )}
           <StatusPill tone={isPlanApproval ? 'info' : 'neutral'} size="sm" className="approval-category">{risk.category}</StatusPill>
-          {risk.highRisk && <StatusPill tone="danger" size="sm" className="approval-risk-badge">高风险操作</StatusPill>}
+          {isHighRisk && <StatusPill tone="danger" size="sm" className="approval-risk-badge">高风险操作</StatusPill>}
           <DockMetaBadges index={index} total={total} expiresAt={item.expiresAt} now={now} />
         </div>
       </header>
+      {!isPlanApproval && tierMeta.reversibilityNote && (
+        <p
+          className="approval-reversibility-note"
+          data-safety-tier={tierMeta.tier}
+          style={{
+            margin: 'var(--space-1) 0 0',
+            fontSize: 'var(--text-xs)',
+            lineHeight: 1.45,
+            color: isIrreversible ? 'var(--status-danger-ink)' : 'var(--ink-secondary)'
+          }}
+        >
+          {tierMeta.reversibilityNote}
+        </p>
+      )}
       {hasPlanMarkdown ? (
         <div className="approval-plan-card" aria-label="实施计划内容">
           {typeof item.args === 'string' && formattedArgs && (
@@ -239,7 +337,7 @@ function ApprovalCard({
               ? '说明需要修订的计划步骤、技术方案或验证方式…'
               : '说明拒绝原因或期望做法（如：改用 pnpm，别改此文件）…'}
             aria-label={isPlanApproval ? '计划修订意见' : '拒绝原因或改法建议'}
-            disabled={item.busy}
+            disabled={cardBusy}
             onChange={(event) => setRejectReason(event.target.value)}
             {...ime.inputProps}
           />
@@ -248,20 +346,20 @@ function ApprovalCard({
             size="sm"
             variant="primary"
             label={isPlanApproval ? '提交修订意见' : '提交拒绝'}
-            disabled={item.busy}
+            disabled={cardBusy}
           />
         </form>
       )}
       {item.error && <p className="approval-error" role="alert">{item.error}</p>}
       <div className="approval-actions">
         <div className="approval-actions-primary">
-          {item.busy && <span role="status">正在确认审批…</span>}
+          {cardBusy && <span role="status">正在确认审批…</span>}
           {isPlanApproval ? (
             <ActionButton
               label={rejectOpen ? '收起修订意见' : '提出修订意见'}
               size="sm"
               variant="secondary"
-              disabled={item.busy}
+              disabled={cardBusy}
               onClick={() => setRejectOpen((open) => !open)}
             />
           ) : (
@@ -269,7 +367,7 @@ function ApprovalCard({
               label="拒绝"
               size="sm"
               variant="ghost"
-              disabled={item.busy}
+              disabled={cardBusy}
               title={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
               aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
               onClick={() => resolve(item.callId, false)}
@@ -279,7 +377,7 @@ function ApprovalCard({
             label={approveLabel}
             size="sm"
             variant="primary"
-            disabled={item.busy}
+            disabled={cardBusy}
             title={index === 0 ? `批准 (${altShortcut('Y')})` : undefined}
             aria-keyshortcuts={index === 0 ? 'Alt+Y' : undefined}
             onClick={() => resolve(item.callId, true, undefined, undefined, isBrowserDomainApproval ? 'once' : undefined)}
@@ -291,7 +389,7 @@ function ApprovalCard({
               label="直接驳回"
               size="sm"
               variant="ghost"
-              disabled={item.busy}
+              disabled={cardBusy}
               title={index === 0 ? `拒绝 (${altShortcut('N')})` : undefined}
               aria-keyshortcuts={index === 0 ? 'Alt+N' : undefined}
               onClick={() => resolve(item.callId, false)}
@@ -301,27 +399,27 @@ function ApprovalCard({
               label={rejectOpen ? '收起说明' : '拒绝并说明'}
               size="sm"
               variant="ghost"
-              disabled={item.busy}
+              disabled={cardBusy}
               onClick={() => setRejectOpen((open) => !open)}
             />
           )}
-          {hookFingerprint && (
+          {!isIrreversible && hookFingerprint && (
             <ActionButton
               label="批准并始终信任此钩子"
               size="sm"
               variant="subtle"
-              disabled={item.busy}
+              disabled={cardBusy}
               title="批准本次执行，并记住此工作区钩子指纹，内容未变更前不再询问"
               onClick={() => resolve(item.callId, true, undefined, undefined, 'always_hook')}
             />
           )}
-          {isBrowserDomainApproval && (
+          {!isIrreversible && isBrowserDomainApproval && (
             <>
               <ActionButton
                 label="本次对话允许该域名"
                 size="sm"
                 variant="subtle"
-                disabled={item.busy}
+                disabled={cardBusy}
                 title={`批准本次，并在当前对话内放行 ${browserDomain}（新对话后重新询问）`}
                 onClick={() => resolve(item.callId, true, undefined, undefined, 'session_domain')}
               />
@@ -329,38 +427,48 @@ function ApprovalCard({
                 label="始终允许"
                 size="sm"
                 variant="subtle"
-                disabled={item.busy}
+                disabled={cardBusy}
                 title={`批准本次，并将 ${browserDomain} 加入永久白名单（登录/支付页、上传与敏感下载仍会确认）`}
                 onClick={() => resolve(item.callId, true, undefined, undefined, 'always_domain')}
               />
             </>
           )}
-          {allowSuggestion && (
+          {!isIrreversible && isCommandOrFileRule && sessionRuleSpec && sessionId && (
             <ActionButton
-              label={allowSuggestion.label}
+              label="仅本会话允许"
               size="sm"
               variant="subtle"
-              disabled={item.busy}
+              disabled={cardBusy}
+              title={`批准本次，并仅在当前会话内临时允许 ${allowSuggestion?.rule ?? sessionRuleSpec.tool}（会话结束自动失效）`}
+              onClick={() => void approveWithSessionAllow()}
+            />
+          )}
+          {!isIrreversible && allowSuggestion && (
+            <ActionButton
+              label={isCommandOrFileRule ? '本工作区始终允许' : allowSuggestion.label}
+              size="sm"
+              variant="subtle"
+              disabled={cardBusy}
               title={`批准本次，并记住这条规则（之后同类操作自动放行）：${allowSuggestion.rule}`}
               onClick={() => resolveWithRule(item.callId, allowSuggestion.rule)}
             />
           )}
-          {isMcp && server && configHash && (
+          {!isIrreversible && isMcp && server && configHash && (
             <ActionButton
               label="批准并信任服务器"
               size="sm"
               variant="subtle"
-              disabled={item.busy}
+              disabled={cardBusy}
               aria-label={`记住 ${server} 当前这条启动命令，之后再启动不再询问`}
               onClick={() => resolveWithTrust(item.callId, true, { action: 'trust', server, configHash })}
             />
           )}
-          {isMcp && server && tool && toolHash && (
+          {!isIrreversible && isMcp && server && tool && toolHash && (
             <ActionButton
               label="始终允许此工具"
               size="sm"
               variant="subtle"
-              disabled={item.busy}
+              disabled={cardBusy}
               aria-label={`记住 ${server}.${tool}（以当前定义为准），之后自动放行`}
               onClick={() => resolveWithTrust(item.callId, true, { action: 'allow-tool', server, tool, configHash, toolHash })}
             />

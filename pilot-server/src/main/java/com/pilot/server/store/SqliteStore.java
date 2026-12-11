@@ -65,7 +65,7 @@ public final class SqliteStore implements AutoCloseable {
 
     public static final String ACTIVE_CHECKPOINT_STATUSES = "'RUNNING', 'INTERRUPTED', 'PAUSED'";
     /** 当前 SQLite schema 版本，通过 {@code PRAGMA user_version} 持久化驱动有序迁移。 */
-    public static final int SCHEMA_VERSION = 3;
+    public static final int SCHEMA_VERSION = 4;
     private static final int WRITE_RETRY_ATTEMPTS = 4;
     private static final long[] WRITE_RETRY_DELAYS_MS = {25L, 60L, 120L};
     private static final int QUARANTINE_MOVE_ATTEMPTS = 3;
@@ -107,14 +107,20 @@ public final class SqliteStore implements AutoCloseable {
                 updated_at TEXT NOT NULL,
                 pinned INTEGER NOT NULL DEFAULT 0,
                 unread INTEGER NOT NULL DEFAULT 0,
-                title_manual INTEGER NOT NULL DEFAULT 0
+                title_manual INTEGER NOT NULL DEFAULT 0,
+                forked_from_session_id TEXT,
+                forked_at_sequence INTEGER NOT NULL DEFAULT 0,
+                forked_from_title TEXT,
+                scratch INTEGER NOT NULL DEFAULT 0
             )""", """
             CREATE TABLE IF NOT EXISTS projects (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
                 created_at TEXT NOT NULL,
                 updated_at TEXT NOT NULL,
-                base_commit TEXT
+                base_commit TEXT,
+                permission_mode TEXT,
+                sandbox_enabled INTEGER
             )""", """
             CREATE TABLE IF NOT EXISTS project_folders (
                 project_id TEXT NOT NULL,
@@ -693,7 +699,15 @@ public final class SqliteStore implements AutoCloseable {
                 + "ON events(session_id, json_extract(payload, '$.blockId')) "
                 + "WHERE type = 'assistant.block' AND json_valid(payload) = 1")),
         new SchemaMigration(3, "plan-items-verification",
-            statement -> ensureColumn(statement, "plan_items", "verification", "TEXT NOT NULL DEFAULT ''")));
+            statement -> ensureColumn(statement, "plan_items", "verification", "TEXT NOT NULL DEFAULT ''")),
+        new SchemaMigration(4, "project-security-preset-and-session-lineage", statement -> {
+            ensureColumn(statement, "projects", "permission_mode", "TEXT");
+            ensureColumn(statement, "projects", "sandbox_enabled", "INTEGER");
+            ensureColumn(statement, "sessions", "forked_from_session_id", "TEXT");
+            ensureColumn(statement, "sessions", "forked_at_sequence", "INTEGER NOT NULL DEFAULT 0");
+            ensureColumn(statement, "sessions", "forked_from_title", "TEXT");
+            ensureColumn(statement, "sessions", "scratch", "INTEGER NOT NULL DEFAULT 0");
+        }));
 
     /** 读取当前数据库的 {@code PRAGMA user_version}。 */
     public int schemaVersion() {

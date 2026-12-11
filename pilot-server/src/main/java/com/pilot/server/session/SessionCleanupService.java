@@ -23,6 +23,8 @@ import com.pilot.server.browser.BrowserEvidenceService;
 import com.pilot.server.git.GitWorktrees;
 import com.pilot.server.multi.BrowserSubagentTool;
 import com.pilot.server.multi.SubagentService;
+import com.pilot.server.permission.EffectivePermissionResolver;
+import com.pilot.server.permission.SessionPermissionMemory;
 import com.pilot.server.run.RunStarter;
 import com.pilot.server.run.TaskControlService;
 import com.pilot.server.store.DataMaintenance;
@@ -71,6 +73,15 @@ public class SessionCleanupService {
     private SubagentService subagents;
     private SwarmBoardService swarmBoard;
     private ArtifactCommentService artifactComments;
+    private EffectivePermissionResolver effectivePermissions;
+    private SessionPermissionMemory sessionPermissionMemory;
+
+    @Autowired(required = false)
+    public void setPermissionServices(EffectivePermissionResolver effectivePermissions,
+        SessionPermissionMemory sessionPermissionMemory) {
+        this.effectivePermissions = effectivePermissions;
+        this.sessionPermissionMemory = sessionPermissionMemory;
+    }
 
     @Autowired(required = false)
     public void setArtifactComments(ArtifactCommentService artifactComments) {
@@ -176,6 +187,12 @@ public class SessionCleanupService {
         }
         if (browserDomainTrust != null) {
             browserDomainTrust.clearSession(sessionId);
+        }
+        if (sessionPermissionMemory != null) {
+            sessionPermissionMemory.forget(sessionId);
+        }
+        if (effectivePermissions != null) {
+            effectivePermissions.clearSessionOverride(sessionId);
         }
         BrowserSubagentTool.clearSession(sessionId);
         runStarter.activeRun(sessionId).ifPresent(runStarter::cancel);

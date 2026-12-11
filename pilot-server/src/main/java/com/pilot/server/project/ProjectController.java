@@ -10,6 +10,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.project.Project;
 import com.pilot.core.project.ProjectRepository;
 import com.pilot.core.session.SessionService;
@@ -84,26 +86,69 @@ public class ProjectController {
     @PostMapping
     public ProjectResponse create(@RequestBody(required = false) CreateProjectRequest request) {
         Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
+        String permissionMode = normalizePermissionMode(request.permissionMode());
         List<String> folders = folders(request.folders());
         if (folders.isEmpty()) {
             // 没显式绑定文件夹时退化成默认工作区，避免建出「无目录可用」的项目
             folders = List.of(agentProperties.workspace());
         }
-        Project project = projects.create("prj_" + UUID.randomUUID(), name(request.name()), folders,
-            gitHead(folders.get(0)), clock.instant());
+        Instant now = clock.instant();
+        Project project =
+            projects.create("prj_" + UUID.randomUUID(), name(request.name()), folders, gitHead(folders.get(0)), now);
+        if (permissionMode != null || request.sandboxEnabled() != null) {
+            projects.updateSecurityPreset(project.id(), permissionMode, request.sandboxEnabled(), now);
+            project = require(project.id());
+        }
         if (request.agents() != null && !request.agents().isBlank()) {
             writeAgents(folders.get(0), request.agents());
         }
         return response(project);
     }
 
+    /** 更新项目名称和/或项目级安全预设（permissionMode / sandboxEnabled）；仅传 name 时保留原安全预设。 */
     @PatchMapping("/{id}")
     public ProjectResponse rename(@PathVariable String id,
         @RequestBody(required = false) RenameProjectRequest request) {
-        require(id);
-        Checks.isTrue(request != null && request.name() != null && !request.name().isBlank(),
+        Project existing = require(id);
+        Checks.isNotNull(request, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
+        boolean hasName = request.name() != null;
+        boolean replacePreset = Boolean.TRUE.equals(request.updateSecurityPreset());
+        boolean hasPreset = replacePreset || request.permissionMode() != null || request.sandboxEnabled() != null;
+        Checks.isTrue(hasName || hasPreset,
             () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
-        projects.rename(id, request.name().strip(), clock.instant());
+        if (hasName) {
+            Checks.isTrue(!request.name().isBlank(),
+                () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "name must not be blank"));
+        }
+        String nextMode = existing.permissionMode();
+        Boolean nextSandbox = existing.sandboxEnabled();
+        if (hasPreset) {
+            if (replacePreset || request.permissionMode() != null) {
+                nextMode = normalizePermissionMode(request.permissionMode());
+            }
+            if (replacePreset || request.sandboxEnabled() != null) {
+                nextSandbox = request.sandboxEnabled();
+            }
+        }
+        Instant now = clock.instant();
+        if (hasName) {
+            projects.rename(id, request.name().strip(), now);
+        }
+        if (hasPreset) {
+            projects.updateSecurityPreset(id, nextMode, nextSandbox, now);
+        }
+        return response(require(id));
+    }
+
+    /** 独立更新项目级安全预设（null 或空字符串表示继承全局默认）。 */
+    @PutMapping("/{id}/security-preset")
+    public ProjectResponse updateSecurityPreset(@PathVariable String id,
+        @RequestBody(required = false) SecurityPresetRequest request) {
+        require(id);
+        String nextMode = request == null ? null : normalizePermissionMode(request.permissionMode());
+        Boolean nextSandbox = request == null ? null : request.sandboxEnabled();
+        boolean updated = projects.updateSecurityPreset(id, nextMode, nextSandbox, clock.instant());
+        Checks.isTrue(updated, () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
         return response(require(id));
     }
 
@@ -269,6 +314,18 @@ public class ProjectController {
             () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "project not found: " + id));
     }
 
+    private static String normalizePermissionMode(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return PermissionMode.valueOf(raw.strip().toUpperCase(Locale.ROOT)).name();
+        } catch (IllegalArgumentException invalid) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                "不支持的权限档位：" + raw.strip() + "（仅支持 READ_ONLY / ASK / AUTO_EDIT / AUTO 或留空继承全局）");
+        }
+    }
+
     private ProjectResponse response(Project project) {
         // 侧边对话是主对话的临时分叉：不算进项目的对话数量，也不该顶替「最近活跃」
         List<Session> owned =
@@ -279,13 +336,28 @@ public class ProjectController {
             owned.stream().filter(session -> session.isBlank() && !session.archived()).findFirst().orElse(null);
         return new ProjectResponse(project.id(), project.name(), project.folders(), project.baseCommit(), owned.size(),
             blank == null ? null : blank.id(), blank == null ? 0 : 1, project.createdAt(), project.updatedAt(),
-            lastActive);
+            lastActive, project.permissionMode(), project.sandboxEnabled());
     }
 
-    public record CreateProjectRequest(String name, List<String> folders, String agents) {
+    public record CreateProjectRequest(String name, List<String> folders, String agents, String permissionMode,
+        Boolean sandboxEnabled) {
+        public CreateProjectRequest(String name, List<String> folders, String agents) {
+            this(name, folders, agents, null, null);
+        }
     }
 
-    public record RenameProjectRequest(String name) {
+    public record RenameProjectRequest(String name, String permissionMode, Boolean sandboxEnabled,
+        Boolean updateSecurityPreset) {
+        public RenameProjectRequest(String name) {
+            this(name, null, null, null);
+        }
+
+        public RenameProjectRequest(String name, String permissionMode, Boolean sandboxEnabled) {
+            this(name, permissionMode, sandboxEnabled, null);
+        }
+    }
+
+    public record SecurityPresetRequest(String permissionMode, Boolean sandboxEnabled) {
     }
 
     public record FoldersRequest(List<String> folders) {
@@ -299,12 +371,15 @@ public class ProjectController {
     }
 
     /**
-     * @param folders      绑定的绝对路径，第一个是新建对话的默认工作区
-     * @param baseCommit   建项目时的仓库基线；不是 git 仓库时为空
-     * @param sessionCount 项目下的对话数（含空白对话）
+     * @param folders        绑定的绝对路径，第一个是新建对话的默认工作区
+     * @param baseCommit     建项目时的仓库基线；不是 git 仓库时为空
+     * @param sessionCount   项目下的对话数（含空白对话）
      * @param blankSessionId 项目当前那条空白对话；没有则为空
+     * @param permissionMode 项目级默认权限档位（可空，空表示继承全局默认）
+     * @param sandboxEnabled 项目级默认 OS 沙箱开关（可空，空表示继承全局默认）
      */
     public record ProjectResponse(String id, String name, List<String> folders, String baseCommit, int sessionCount,
-        String blankSessionId, int blankCount, Instant createdAt, Instant updatedAt, Instant lastActiveAt) {
+        String blankSessionId, int blankCount, Instant createdAt, Instant updatedAt, Instant lastActiveAt,
+        String permissionMode, Boolean sandboxEnabled) {
     }
 }

@@ -32,6 +32,10 @@ class PermissionRulesControllerTest {
         return new PermissionRulesController(new WorkspaceService(), () -> userConfigDir);
     }
 
+    private PermissionRulesController controller(SessionPermissionMemory memory) {
+        return new PermissionRulesController(new WorkspaceService(), () -> userConfigDir, memory);
+    }
+
     @Test
     void updateWritesAllowToTrustedUserFileAndDenyAskToWorkspace() throws IOException {
         PermissionRulesController controller = controller();
@@ -119,5 +123,48 @@ class PermissionRulesControllerTest {
             () -> controller().update(new PermissionRulesController.RulesRequest(
                 workspace.resolve("missing").toString(), List.of(), List.of(), List.of())));
         assertEquals(400, putError.getStatusCode().value());
+    }
+
+    @Test
+    void appendAllowAndUpdateRejectIrreversibleRulesForPersistence() {
+        PermissionRulesController controller = controller();
+        for (String forbidden : List.of("run_command(git push:*)", "run_command(rm -rf:*)", "git_push",
+            "edit_file(.env)", "run_command")) {
+            ResponseStatusException appendErr = assertThrows(ResponseStatusException.class,
+                () -> controller
+                    .appendAllow(new PermissionRulesController.AppendAllowRequest(workspace.toString(), forbidden)),
+                forbidden);
+            assertEquals(400, appendErr.getStatusCode().value());
+
+            ResponseStatusException putErr = assertThrows(ResponseStatusException.class,
+                () -> controller.update(new PermissionRulesController.RulesRequest(workspace.toString(),
+                    List.of(forbidden), List.of(), List.of())),
+                forbidden);
+            assertEquals(400, putErr.getStatusCode().value());
+        }
+        assertTrue(controller.get(workspace.toString()).allow().isEmpty(), "被拦截的不可逆规则不得落盘");
+    }
+
+    @Test
+    void allowSessionStoresScopedRuleAndRejectsIrreversible() {
+        SessionPermissionMemory memory = new SessionPermissionMemory();
+        PermissionRulesController controller = controller(memory);
+
+        PermissionRulesController.SessionAllowResponse allowed = controller
+            .allowForSession(new PermissionRulesController.SessionAllowRequest("ses_1", "run_command", "mvn test"));
+
+        assertEquals("ses_1", allowed.sessionId());
+        assertEquals("run_command(mvn test:*)", allowed.rule());
+        assertEquals(List.of("run_command(mvn test:*)"), allowed.rules());
+        assertTrue(memory.isAllowed("ses_1", new ToolCall("c1", "run_command", Map.of("command", "mvn test -q"))));
+        assertFalse(memory.isAllowed("ses_2", new ToolCall("c1", "run_command", Map.of("command", "mvn test -q"))));
+
+        ResponseStatusException forbidden = assertThrows(ResponseStatusException.class, () -> controller
+            .allowForSession(new PermissionRulesController.SessionAllowRequest("ses_1", "run_command", "git push")));
+        assertEquals(400, forbidden.getStatusCode().value());
+
+        ResponseStatusException missingSession = assertThrows(ResponseStatusException.class, () -> controller
+            .allowForSession(new PermissionRulesController.SessionAllowRequest(" ", "edit_file", "src/**")));
+        assertEquals(400, missingSession.getStatusCode().value());
     }
 }

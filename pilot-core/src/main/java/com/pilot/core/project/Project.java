@@ -15,13 +15,20 @@ import com.pilot.kit.util.Checks;
  * 是新建对话时的默认值，命令和相对路径都从它出发。项目绑定的其余文件夹对同一对话
  * 开放读写，模型用绝对路径访问，这样前端/后端/文档分散在多个目录时仍能共用一套对话。
  *
- * @param folders 绑定的绝对路径，按用户给的顺序；第一个是默认工作区
- * @param baseCommit 建项目时记录的仓库基线；沙箱与变更审阅都应以它为起点
+ * @param folders        绑定的绝对路径，按用户给的顺序；第一个是默认工作区
+ * @param baseCommit     建项目时记录的仓库基线；沙箱与变更审阅都应以它为起点
+ * @param permissionMode 项目级默认权限档位（可空，空表示继承全局默认）
+ * @param sandboxEnabled 项目级默认 OS 沙箱开关（可空，空表示继承全局默认）
  */
 public record Project(String id, String name, List<String> folders, String baseCommit, Instant createdAt,
-    Instant updatedAt) {
+    Instant updatedAt, String permissionMode, Boolean sandboxEnabled) {
     public Project(String id, String name, List<String> folders, Instant createdAt, Instant updatedAt) {
-        this(id, name, folders, null, createdAt, updatedAt);
+        this(id, name, folders, null, createdAt, updatedAt, null, null);
+    }
+
+    public Project(String id, String name, List<String> folders, String baseCommit, Instant createdAt,
+        Instant updatedAt) {
+        this(id, name, folders, baseCommit, createdAt, updatedAt, null, null);
     }
 
     public Project {
@@ -31,6 +38,7 @@ public record Project(String id, String name, List<String> folders, String baseC
         Objects.requireNonNull(updatedAt, "updatedAt must not be null");
         name = name.strip();
         folders = normalize(folders);
+        permissionMode = permissionMode == null || permissionMode.isBlank() ? null : permissionMode.strip();
     }
 
     /** 去空、去重、保持顺序：同一路径绑两次没有意义。 */
@@ -57,14 +65,18 @@ public record Project(String id, String name, List<String> folders, String baseC
     }
 
     public Project rename(String newName, Instant now) {
-        return new Project(id, newName, folders, baseCommit, createdAt, now);
+        return new Project(id, newName, folders, baseCommit, createdAt, now, permissionMode, sandboxEnabled);
     }
 
     public Project withFolders(List<String> newFolders, Instant now) {
-        return new Project(id, name, newFolders, baseCommit, createdAt, now);
+        return new Project(id, name, newFolders, baseCommit, createdAt, now, permissionMode, sandboxEnabled);
     }
 
     public Project withBaseCommit(String commit, Instant now) {
-        return new Project(id, name, folders, commit, createdAt, now);
+        return new Project(id, name, folders, commit, createdAt, now, permissionMode, sandboxEnabled);
+    }
+
+    public Project withSecurityPreset(String newPermissionMode, Boolean newSandboxEnabled, Instant now) {
+        return new Project(id, name, folders, baseCommit, createdAt, now, newPermissionMode, newSandboxEnabled);
     }
 }

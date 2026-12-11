@@ -16,11 +16,61 @@ import './project-editor.css';
 
 /* ---------- 项目编辑 ---------- */
 
+type ProjectPermissionPreset = '' | 'READ_ONLY' | 'ASK' | 'AUTO_EDIT' | 'AUTO';
+
+interface ProjectSecurityFields {
+  permissionMode?: string | null;
+  sandboxEnabled?: boolean | null;
+}
+
+interface ProjectPatchPayload {
+  name: string;
+  permissionMode: string | null;
+  sandboxEnabled: boolean | null;
+  updateSecurityPreset: boolean;
+}
+
+interface ProjectCreatePayload {
+  name: string;
+  folders?: string[];
+  agents?: string;
+  permissionMode?: string | null;
+  sandboxEnabled?: boolean | null;
+}
+
+const PROJECT_PERMISSION_PRESETS: readonly { value: ProjectPermissionPreset; label: string; hint: string }[] = [
+  { value: '', label: '继承全局', hint: '跟随全局设置中的默认权限档位。' },
+  { value: 'READ_ONLY', label: '只读', hint: '仅允许读取与检索，拒绝修改文件与执行命令。' },
+  { value: 'ASK', label: '逐次询问', hint: '修改文件与执行命令均需逐次人工批准。' },
+  { value: 'AUTO_EDIT', label: '自动改文件', hint: '工作区内编辑文件自动生效，执行命令仍需人工确认。' },
+  { value: 'AUTO', label: '全自动', hint: '常规改动与命令自动放行；沙箱外不可逆操作仍强制人工确认。' }
+];
+
+const PROJECT_SANDBOX_PRESETS: readonly { value: boolean | null; label: string; hint: string }[] = [
+  { value: null, label: '继承全局', hint: '跟随全局设置中的 OS 命令沙箱开关。' },
+  { value: true, label: '开启', hint: '为本项目强制开启 OS 级命令沙箱，隔离工作区外写入与凭据目录。' },
+  { value: false, label: '关闭', hint: '本项目命令直接在本机工作区运行（仍受高危与不可逆门禁保护）。' }
+];
+
+function normalizePermissionPreset(raw: unknown): ProjectPermissionPreset {
+  if (typeof raw !== 'string') return '';
+  const upper = raw.trim().toUpperCase();
+  if (upper === 'READ_ONLY' || upper === 'ASK' || upper === 'AUTO_EDIT' || upper === 'AUTO') return upper;
+  return '';
+}
+
 export function ProjectEditor() {
   const editor = useStore(state => state.ui.projectEditor);
   const project = useStore(state => state.projects.find(item => item.id === state.ui.projectEditor?.id));
+  const projectSecurity = project as (typeof project & ProjectSecurityFields) | undefined;
   const [name, setName] = useState(editor?.name ?? project?.name ?? '');
   const [folders, setFolders] = useState((editor?.folders ?? project?.folders ?? []).join('\n'));
+  const [permissionMode, setPermissionMode] = useState<ProjectPermissionPreset>(() =>
+    normalizePermissionPreset(projectSecurity?.permissionMode)
+  );
+  const [sandboxEnabled, setSandboxEnabled] = useState<boolean | null>(() =>
+    typeof projectSecurity?.sandboxEnabled === 'boolean' ? projectSecurity.sandboxEnabled : null
+  );
   const [constraints, setConstraints] = useState('');
   const [agentsLocked, setAgentsLocked] = useState(false);
   const [agentsMaxChars, setAgentsMaxChars] = useState<number>();
@@ -32,6 +82,10 @@ export function ProjectEditor() {
   const [notice, setNotice] = useState('');
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  useEffect(() => {
+    setPermissionMode(normalizePermissionPreset(projectSecurity?.permissionMode));
+    setSandboxEnabled(typeof projectSecurity?.sandboxEnabled === 'boolean' ? projectSecurity.sandboxEnabled : null);
+  }, [project?.id, projectSecurity?.permissionMode, projectSecurity?.sandboxEnabled]);
   const paths = folderPaths(folders);
   const close = () => useStore.getState().setUi({ projectEditor: null });
 
@@ -102,14 +156,25 @@ export function ProjectEditor() {
       if (kind === 'delete' && editor?.id) {
         await api.deleteProject(editor.id);
       } else if (editor?.id) {
-        await api.renameProject(editor.id, { name });
+        await (api.renameProject as (id: string, body: ProjectPatchPayload) => Promise<unknown>)(editor.id, {
+          name,
+          permissionMode: permissionMode || null,
+          sandboxEnabled,
+          updateSecurityPreset: true
+        });
         // 先写回打开时读到的那份文件，再改文件夹列表，避免顺序一变就写进另一个目录。
         if (agentsReady && !agentsLocked) {
           await api.saveProjectAgents(editor.id, constraints);
         }
         await api.saveProjectFolders(editor.id, list);
       } else {
-        await api.createProject({ name, folders: list, agents: constraints });
+        await (api.createProject as (body: ProjectCreatePayload) => Promise<unknown>)({
+          name,
+          folders: list,
+          agents: constraints,
+          permissionMode: permissionMode || null,
+          sandboxEnabled
+        });
       }
       await useStore.getState().loadProjects();
       if (useStore.getState().ui.projectEditor === editor) close();
@@ -180,6 +245,70 @@ export function ProjectEditor() {
         {notice && <p className="pilot-inline-status" role="status">{notice}</p>}
         {browserOpen && <ProjectDirectoryBrowser disabled={Boolean(busy)} selected={paths} onAdd={addFolders}
           onClose={() => setBrowserOpen(false)} />}
+      </section>
+      <section className="project-folders-section project-security-preset" aria-labelledby="project-security-preset-label">
+        <div className="project-folders-heading">
+          <span id="project-security-preset-label">安全预设</span>
+        </div>
+        <p className="project-folder-help">为每个项目独立设置默认权限档位与 OS 沙箱开关，避免受信任仓库与临时打开的目录共用同一档位。</p>
+        <div style={{ display: 'grid', gap: 'var(--space-1)' }}>
+          <span id="project-permission-mode-label" className="project-folder-help">默认权限档位</span>
+          <div
+            id="project-permission-mode-group"
+            role="group"
+            aria-labelledby="project-permission-mode-label"
+            style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-1)' }}
+          >
+            {PROJECT_PERMISSION_PRESETS.map(option => {
+              const active = permissionMode === option.value;
+              return (
+                <ActionButton
+                  key={option.value || 'inherit'}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'primary' : 'secondary'}
+                  label={option.label}
+                  title={option.hint}
+                  aria-pressed={active}
+                  disabled={Boolean(busy)}
+                  onClick={() => setPermissionMode(option.value)}
+                />
+              );
+            })}
+          </div>
+          <p className="project-folder-help">
+            {PROJECT_PERMISSION_PRESETS.find(item => item.value === permissionMode)?.hint}
+          </p>
+        </div>
+        <div style={{ display: 'grid', gap: 'var(--space-1)' }}>
+          <span id="project-sandbox-enabled-label" className="project-folder-help">OS 沙箱开关</span>
+          <div
+            id="project-sandbox-enabled-group"
+            role="group"
+            aria-labelledby="project-sandbox-enabled-label"
+            style={{ display: 'flex', flexWrap: 'wrap', gap: 'var(--space-1)' }}
+          >
+            {PROJECT_SANDBOX_PRESETS.map(option => {
+              const active = sandboxEnabled === option.value;
+              return (
+                <ActionButton
+                  key={option.value === null ? 'inherit' : String(option.value)}
+                  type="button"
+                  size="sm"
+                  variant={active ? 'primary' : 'secondary'}
+                  label={option.label}
+                  title={option.hint}
+                  aria-pressed={active}
+                  disabled={Boolean(busy)}
+                  onClick={() => setSandboxEnabled(option.value)}
+                />
+              );
+            })}
+          </div>
+          <p className="project-folder-help">
+            {PROJECT_SANDBOX_PRESETS.find(item => item.value === sandboxEnabled)?.hint}
+          </p>
+        </div>
       </section>
       {error && <p className="pilot-inline-status" role="alert">{error}</p>}
 

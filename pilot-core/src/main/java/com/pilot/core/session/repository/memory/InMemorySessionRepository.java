@@ -101,6 +101,33 @@ public class InMemorySessionRepository implements SessionRepository {
     }
 
     @Override
+    public boolean updateForkOrigin(String sessionId, String forkedFromSessionId, long forkedAtSequence,
+        String forkedFromTitle) {
+        State state = sessionId == null ? null : sessions.get(sessionId);
+        if (state == null) {
+            return false;
+        }
+        synchronized (state) {
+            state.forkedFromSessionId = forkedFromSessionId;
+            state.forkedAtSequence = Math.max(0L, forkedAtSequence);
+            state.forkedFromTitle = forkedFromTitle;
+        }
+        return true;
+    }
+
+    @Override
+    public boolean updateScratch(String sessionId, boolean scratch) {
+        State state = sessionId == null ? null : sessions.get(sessionId);
+        if (state == null) {
+            return false;
+        }
+        synchronized (state) {
+            state.scratch = scratch;
+        }
+        return true;
+    }
+
+    @Override
     public boolean updateStatus(String sessionId, SessionStatus status) {
         State state = sessions.get(sessionId);
         if (state == null) {
@@ -291,6 +318,10 @@ public class InMemorySessionRepository implements SessionRepository {
         private boolean pinned;
         private boolean unread;
         private boolean titleManual;
+        private String forkedFromSessionId;
+        private long forkedAtSequence;
+        private String forkedFromTitle;
+        private boolean scratch;
 
         private State(String id, String title, String workspace, Instant createdAt, String projectId, boolean isBlank,
             String parentSessionId) {
@@ -307,7 +338,8 @@ public class InMemorySessionRepository implements SessionRepository {
         private Session snapshot() {
             synchronized (this) {
                 return new Session(id, title, createdAt, status, workspace, projectId, isBlank, archived,
-                    parentSessionId, updatedAt, pinned, unread, titleManual, historyRevision);
+                    parentSessionId, updatedAt, pinned, unread, titleManual, historyRevision, forkedFromSessionId,
+                    forkedAtSequence, forkedFromTitle, scratch);
             }
         }
     }
