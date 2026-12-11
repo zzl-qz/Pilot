@@ -323,6 +323,41 @@ class RunConfigurationDetectorTest {
         assertEquals("gradlew.bat :crm-server:bootRun", win.get(boot.id()).command());
     }
 
+    @Test
+    void addsBeforeLaunchForMultiModuleSpringBootDisambiguatesDuplicateNamesAndBuildsAllServicesCompound()
+        throws Exception {
+        Path repo = Files.createDirectories(temp.resolve("multi-service"));
+        Files.writeString(repo.resolve("pom.xml"),
+            "<project><modules><module>crm-common</module><module>order-service</module><module>crm-service</module></modules></project>");
+        Files.createDirectories(repo.resolve("crm-common/src/main/java"));
+        Path orderApp = repo.resolve("order-service/src/main/java/com/rst/order/Application.java");
+        Files.createDirectories(orderApp.getParent());
+        Files.writeString(orderApp, "package com.rst.order; @SpringBootApplication public class Application {}");
+        Path crmApp = repo.resolve("crm-service/src/main/java/com/rst/crm/Application.java");
+        Files.createDirectories(crmApp.getParent());
+        Files.writeString(crmApp, "package com.rst.crm; @SpringBootApplication public class Application {}");
+        Path web = Files.createDirectories(repo.resolve("web"));
+        Files.writeString(web.resolve("package.json"), "{\"scripts\":{\"dev\":\"vite\"}}");
+
+        Map<String, RunConfiguration> configs = byId(detector.detect(repo, false));
+        RunConfiguration orderBoot = configs.get("auto:spring_boot:order-service:com.rst.order.application");
+        RunConfiguration crmBoot = configs.get("auto:spring_boot:crm-service:com.rst.crm.application");
+        assertNotNull(orderBoot);
+        assertNotNull(crmBoot);
+        assertEquals("Spring Boot: Application (order-service)", orderBoot.name(), "多模块同名启动类应自动附带模块名消歧");
+        assertEquals("Spring Boot: Application (crm-service)", crmBoot.name(), "多模块同名启动类应自动附带模块名消歧");
+        assertEquals("mvn -pl order-service -am -DskipTests install", orderBoot.beforeLaunchCommand(),
+            "多模块 Spring Boot 应自动前置 -am install 确保兄弟模块依赖可用");
+        assertEquals("mvn -pl crm-service -am -DskipTests install", crmBoot.beforeLaunchCommand());
+
+        RunConfiguration allServices = configs.get("auto:compound:all-services");
+        assertNotNull(allServices, "存在多个后端服务时应自动生成多模块组合配置");
+        assertEquals(List.of(orderBoot.id(), crmBoot.id()), allServices.compoundIds());
+        RunConfiguration fullstack = configs.get("auto:compound:fullstack");
+        assertNotNull(fullstack);
+        assertEquals(List.of(orderBoot.id(), crmBoot.id(), "auto:npm:web:dev"), fullstack.compoundIds());
+    }
+
     private static Map<String, RunConfiguration> byId(List<RunConfiguration> configs) {
         return configs.stream().collect(Collectors.toMap(RunConfiguration::id, Function.identity()));
     }

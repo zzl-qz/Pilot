@@ -85,6 +85,7 @@ public class RunConfigurationDetector {
         detectNodeProjects(root, configs);
         detectPython(root, windows, configs);
         detectGoAndRust(root, configs);
+        disambiguateDuplicateNames(configs);
         suggestFullstackCompound(configs);
         List<RunConfiguration> ordered = new ArrayList<>(configs.values());
         ordered.sort(Comparator.comparingInt(RunConfiguration::displayPriority));
@@ -123,11 +124,13 @@ public class RunConfigurationDetector {
         String moduleFlag = target.subMod().isEmpty() ? "" : " -pl " + quotedSub;
         String compileBefore =
             target.mvn() + (target.subMod().isEmpty() ? "" : " -pl " + quotedSub + " -am") + " -DskipTests compile";
+        String bootBefore =
+            target.subMod().isEmpty() ? "" : target.mvn() + " -pl " + quotedSub + " -am -DskipTests install";
         for (JavaEntry entry : entries) {
             if (entry.springBoot()) {
                 String mainFlag = bootCount > 1 ? " \"-Dspring-boot.run.main-class=" + entry.mainClass() + "\"" : "";
                 addSpringBootConfig(configs, target.workdirRel(), target.fullMod(), entry,
-                    target.mvn() + moduleFlag + " spring-boot:run" + mainFlag);
+                    target.mvn() + moduleFlag + " spring-boot:run" + mainFlag, bootBefore);
                 continue;
             }
             String id = autoScopedId("auto:java_main", target.fullMod(), entry.mainClass());
@@ -142,14 +145,14 @@ public class RunConfigurationDetector {
     }
 
     private static void addSpringBootConfig(Map<String, RunConfiguration> configs, String workdirRel, String moduleRel,
-        JavaEntry entry, String runCommand) {
+        JavaEntry entry, String runCommand, String beforeLaunchCommand) {
         String id = autoScopedId("auto:spring_boot", moduleRel, entry.mainClass());
         String dbgCmd = runCommand + " \"-Dspring-boot.run.jvmArguments=" + RunConfiguration.JDWP_ARG + "\"";
         configs.putIfAbsent(id,
             RunConfiguration.builder().id(id).name("Spring Boot: " + entry.simpleName())
                 .kind(RunConfiguration.KIND_SPRING_BOOT).command(runCommand).debugCommand(dbgCmd).workdir(workdirRel)
-                .mainClass(entry.mainClass()).modulePath(moduleRel).sourceFile(entry.sourceFile())
-                .debugKind(RunConfiguration.DEBUG_JAVA_JDI).autoDetected(true).build());
+                .beforeLaunchCommand(beforeLaunchCommand).mainClass(entry.mainClass()).modulePath(moduleRel)
+                .sourceFile(entry.sourceFile()).debugKind(RunConfiguration.DEBUG_JAVA_JDI).autoDetected(true).build());
     }
 
     private void detectGradle(Path root, PathValidator validator, boolean hasMaven, boolean windows,
@@ -171,7 +174,7 @@ public class RunConfigurationDetector {
                     String fullMod = joinRel(workdirRel, subMod);
                     scanJavaEntries(root, modDir, scanBudget).stream().filter(JavaEntry::springBoot)
                         .forEach(entry -> addSpringBootConfig(configs, workdirRel, fullMod, entry,
-                            gradle + " " + taskPrefix + "bootRun"));
+                            gradle + " " + taskPrefix + "bootRun", ""));
                 }
             }
             String prefix = workdirRel.isEmpty() ? "auto:gradle" : "auto:gradle:" + RunConfiguration.slug(workdirRel);
@@ -413,15 +416,55 @@ public class RunConfigurationDetector {
         }
     }
 
+    /** 多模块仓库若存在同名启动类（例如多个模块都叫 Application），自动追加模块路径后缀消歧。 */
+    private static void disambiguateDuplicateNames(Map<String, RunConfiguration> configs) {
+        Map<String, Integer> counts = new LinkedHashMap<>();
+        for (RunConfiguration cfg : configs.values()) {
+            counts.merge(cfg.name(), 1, Integer::sum);
+        }
+        for (Map.Entry<String, RunConfiguration> entry : configs.entrySet()) {
+            RunConfiguration cfg = entry.getValue();
+            String scope = !cfg.modulePath().isEmpty() ? cfg.modulePath() : cfg.workdir();
+            if (counts.getOrDefault(cfg.name(), 0) > 1 && !scope.isEmpty() && !cfg.name().contains("(" + scope + ")")) {
+                entry.setValue(RunConfiguration.builder().id(cfg.id()).name(cfg.name() + " (" + scope + ")")
+                    .kind(cfg.kind()).command(cfg.command()).debugCommand(cfg.debugCommand()).workdir(cfg.workdir())
+                    .env(cfg.env()).mainClass(cfg.mainClass()).modulePath(cfg.modulePath())
+                    .compoundIds(cfg.compoundIds()).autoDetected(cfg.autoDetected()).sourceFile(cfg.sourceFile())
+                    .debugKind(cfg.debugKind()).beforeLaunchCommand(cfg.beforeLaunchCommand()).build());
+            }
+        }
+    }
+
     private void suggestFullstackCompound(Map<String, RunConfiguration> configs) {
-        RunConfiguration backend = pickBackendCandidate(configs);
-        RunConfiguration frontend = pickFrontendCandidate(configs, backend);
-        if (backend == null || frontend == null) {
+        List<RunConfiguration> bootServices =
+            configs.values().stream().filter(c -> RunConfiguration.KIND_SPRING_BOOT.equals(c.kind()))
+                .limit(RunConfiguration.MAX_COMPOUND_CHILDREN - 1).toList();
+        RunConfiguration primaryBackend = bootServices.isEmpty() ? pickBackendCandidate(configs) : bootServices.get(0);
+        RunConfiguration frontend = pickFrontendCandidate(configs, primaryBackend);
+
+        if (bootServices.size() >= 2) {
+            List<String> bootIds = bootServices.stream().map(RunConfiguration::id).toList();
+            configs.putIfAbsent("auto:compound:all-services",
+                RunConfiguration.builder().id("auto:compound:all-services")
+                    .name("全部后端服务（" + bootServices.size() + " 个模块）").kind(RunConfiguration.KIND_COMPOUND)
+                    .compoundIds(bootIds).debugKind(RunConfiguration.DEBUG_NONE).autoDetected(true).build());
+            if (frontend != null) {
+                List<String> fullstackIds = new ArrayList<>(bootIds);
+                fullstackIds.add(frontend.id());
+                configs.putIfAbsent("auto:compound:fullstack",
+                    RunConfiguration.builder().id("auto:compound:fullstack")
+                        .name("全栈联调（" + bootServices.size() + " 后端 + 前端）").kind(RunConfiguration.KIND_COMPOUND)
+                        .compoundIds(List.copyOf(fullstackIds)).debugKind(RunConfiguration.DEBUG_NONE)
+                        .autoDetected(true).build());
+            }
+            return;
+        }
+        if (primaryBackend == null || frontend == null) {
             return;
         }
         configs.putIfAbsent("auto:compound:fullstack",
             RunConfiguration.builder().id("auto:compound:fullstack").name("全栈联调（后端 + 前端）")
-                .kind(RunConfiguration.KIND_COMPOUND).compoundIds(List.of(backend.id(), frontend.id()))
+                .kind(RunConfiguration.KIND_COMPOUND).compoundIds(List.of(primaryBackend.id(), frontend.id()))
                 .debugKind(RunConfiguration.DEBUG_NONE).autoDetected(true).build());
     }
 
