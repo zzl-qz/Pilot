@@ -1,0 +1,218 @@
+package com.pilot.server.browser;
+
+import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.function.Supplier;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.bind.annotation.DeleteMapping;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+import com.pilot.core.browser.BrowserHandoffBroker;
+import com.pilot.core.session.SessionService;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.session.lookup.SessionLookup;
+
+import lombok.RequiredArgsConstructor;
+
+/** 人用侧栏浏览器增强与多账号隔离 Profile API（证书详情、按站点清数据、下载抽屉、图片保存、Handoff 一步续跑）。 */
+@RestController
+@RequestMapping("/api")
+@RequiredArgsConstructor
+public class BrowserHumanAndProfileController {
+    private final SessionService sessions;
+    private final BrowserControlService browser;
+    private final BrowserProfileService profiles;
+    private final BrowserHandoffBroker handoffs;
+
+    @GetMapping("/browser/profiles")
+    public Map<String, Object> listProfiles() {
+        return catalogResponse(Map.of());
+    }
+
+    @PostMapping("/browser/profiles")
+    public Map<String, Object> createProfile(@RequestBody(required = false) Map<String, Object> body) {
+        Checks.isNotNull(body, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
+        List<String> sites = body.get("sites") instanceof List<?> list
+            ? list.stream().map(BrowserHumanAndProfileController::str).filter(s -> !s.isEmpty()).toList() : List.of();
+        return withProfileErrors(() -> catalogResponse(
+            Map.of("ok", true, "profile", profiles.createProfile(str(body.get("id")), str(body.get("label")), sites))));
+    }
+
+    @PutMapping("/browser/profiles/{profileId}/bind-site")
+    public Map<String, Object> bindSite(@PathVariable String profileId,
+        @RequestBody(required = false) Map<String, Object> body) {
+        Checks.isNotNull(body, () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "请求体不能为空"));
+        String host = BrowserProfileService.normalizeHost(str(body.get("host")));
+        return withProfileErrors(() -> Map.of("ok", true, "profileId", profileId.strip(), "host", host, "siteBindings",
+            profiles.bindSite(profileId, host)));
+    }
+
+    @DeleteMapping("/browser/profiles/{profileId}")
+    public Map<String, Object> deleteProfile(@PathVariable String profileId) {
+        return withProfileErrors(() -> {
+            Checks.isTrue(profiles.deleteProfile(profileId),
+                () -> new ResponseStatusException(HttpStatus.NOT_FOUND, "找不到账号档案：" + profileId));
+            return catalogResponse(Map.of("ok", true, "deleted", profileId.strip()));
+        });
+    }
+
+    @GetMapping("/sessions/{id}/browser/cert")
+    public Map<String, Object> certInfo(@PathVariable String id) {
+        SessionLookup.require(sessions, id);
+        Map<String, Object> status = browser.status(id);
+        Map<String, Object> parsed = Boolean.TRUE.equals(status.get("available"))
+            ? unwrapReply(browser.userAction(id, "", "cert_info", Map.of())) : Map.of();
+        if (!Boolean.TRUE.equals(parsed.get("ok")) || !parsed.containsKey("isSecure")) {
+            return unavailableCert(str(status.get("url")));
+        }
+        Map<String, Object> out = new LinkedHashMap<>(parsed);
+        out.put("available", true);
+        return out;
+    }
+
+    @PostMapping("/sessions/{id}/browser/clear-site-data")
+    public Map<String, Object> clearSiteData(@PathVariable String id,
+        @RequestBody(required = false) Map<String, Object> body) {
+        SessionLookup.require(sessions, id);
+        String origin = BrowserProfileService.normalizeHttpOrigin(body == null ? "" : str(body.get("origin")));
+        return origin.isEmpty() ? Map.of("ok", false, "error", "请提供有效的 http(s) 站点 origin")
+            : unwrapReply(browser.userAction(id, "", "clear_site_data", Map.of("origin", origin)));
+    }
+
+    @GetMapping("/sessions/{id}/browser/downloads")
+    public Map<String, Object> listDownloads(@PathVariable String id) {
+        SessionLookup.require(sessions, id);
+        List<BrowserProfileService.DownloadRecord> items = profiles.listDownloads(id);
+        if (Boolean.TRUE.equals(browser.status(id).get("available"))) {
+            Map<String, Object> reply = browser.userAction(id, "", "list_downloads", Map.of());
+            if (Boolean.TRUE.equals(reply.get("ok"))) {
+                items = profiles.mergeSidecarDownloadsJson(id, str(reply.get("text")));
+            }
+        }
+        return Map.of("ok", true, "downloads", items, "count", items.size());
+    }
+
+    @PostMapping("/sessions/{id}/browser/save-image")
+    public Map<String, Object> saveImage(@PathVariable String id,
+        @RequestBody(required = false) Map<String, Object> body) {
+        SessionLookup.require(sessions, id);
+        String imageUrl = body == null ? "" : str(body.get("imageUrl"));
+        if (BrowserProfileService.normalizeHttpOrigin(imageUrl).isEmpty()) {
+            return Map.of("ok", false, "error", "仅支持保存有效的 http(s) 图片地址");
+        }
+        Map<String,
+            Object> res = unwrapReply(browser.userAction(id, "", "save_image",
+                Map.of("imageUrl", imageUrl, "browserHome", profiles.browserHomeDirectory().toString(), "downloadsDir",
+                    profiles.sessionDownloadsDir(id).toString())));
+        if (Boolean.TRUE.equals(res.get("ok"))) {
+            long bytes = res.get("bytes") instanceof Number n ? n.longValue() : 0L;
+            profiles.recordDownload(id,
+                new BrowserProfileService.DownloadRecord("img-" + Instant.now().toEpochMilli(),
+                    str(res.get("filename")), imageUrl, str(res.get("path")), bytes, str(res.get("mime")), "completed",
+                    "allowed", "图片安全校验通过", Instant.now().toString()));
+        }
+        return res;
+    }
+
+    @PostMapping("/sessions/{id}/browser/handoffs/{handoffId}/resume-with-profile")
+    public Map<String, Object> resumeWithProfile(@PathVariable String id, @PathVariable String handoffId,
+        @RequestBody(required = false) Map<String, Object> body) {
+        SessionLookup.require(sessions, id);
+        String rawProfile = body == null ? "" : str(body.get("profileId"));
+        List<BrowserHandoffBroker.PendingHandoff> pending = handoffs == null ? List.of() : handoffs.pending(id);
+        BrowserHandoffBroker.PendingHandoff matched = pending.stream()
+            .filter(item -> handoffId.equals(item.handoffId()) || handoffId.equals(item.browserSessionId())).findFirst()
+            .orElse(pending.isEmpty() ? null : pending.getFirst());
+        String target = matched != null ? matched.browserSessionId() : id;
+        String profileId = "";
+        boolean stateSaved = false;
+        boolean siteBound = false;
+        String boundHost = "";
+        if (!rawProfile.isEmpty()) {
+            profileId = withProfileErrors(() -> profiles.requireExistingProfileId(rawProfile));
+            stateSaved = Boolean.TRUE.equals(browser
+                .userAction(id, target, "export_profile_state",
+                    Map.of("profileId", profileId, "browserHome", profiles.browserHomeDirectory().toString()))
+                .get("ok"));
+            profiles.setActiveProfile(profileId);
+            if (body != null && Boolean.TRUE.equals(body.get("bindSite"))) {
+                boundHost = List
+                    .of(str(body.get("host")), matched == null ? "" : matched.url(), str(browser.status(id).get("url")))
+                    .stream().map(BrowserProfileService::normalizeHost).filter(s -> !s.isEmpty()).findFirst()
+                    .orElse("");
+                if (!boundHost.isEmpty()) {
+                    profiles.bindSite(profileId, boundHost);
+                    siteBound = true;
+                }
+            }
+        }
+        String userNote = body == null ? "" : str(body.get("note"));
+        String note = userNote;
+        if (!profileId.isEmpty()) {
+            String suffix = (stateSaved ? "已保存账号档案 " : "使用账号档案 ") + profileId + " 并继续当前标签";
+            note = userNote.isEmpty() ? suffix : userNote + "（" + suffix + "）";
+        }
+        boolean resolved =
+            handoffs == null ? Boolean.TRUE.equals(browser.resumeHandoff(id, target, note).get("resolved"))
+                : handoffs.resume(target, note);
+        if (!resolved && handoffs != null && target.equals(id)) {
+            browser.setPaused(id, false);
+        }
+        return Map.of("ok", true, "handoffId", handoffId, "resolved", resolved, "profileId", profileId, "stateSaved",
+            stateSaved, "siteBound", siteBound, "boundHost", boundHost, "handoffs",
+            handoffs == null ? List.of() : handoffs.pending(id));
+    }
+
+    private static <T> T withProfileErrors(Supplier<T> action) {
+        try {
+            return action.get();
+        } catch (IllegalArgumentException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, e.getMessage(), e);
+        } catch (IllegalStateException e) {
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, e.getMessage(), e);
+        }
+    }
+
+    private Map<String, Object> unwrapReply(Map<String, Object> reply) {
+        Map<String, Object> parsed =
+            Boolean.TRUE.equals(reply.get("ok")) ? profiles.parseJsonObject(str(reply.get("text"))) : Map.of();
+        if (parsed.isEmpty()) {
+            return reply;
+        }
+        parsed.putIfAbsent("ok", true);
+        return parsed;
+    }
+
+    private Map<String, Object> catalogResponse(Map<String, Object> extra) {
+        BrowserProfileService.ProfileCatalog c = profiles.catalog();
+        Map<String, Object> out = new LinkedHashMap<>(extra);
+        out.putAll(
+            Map.of("profiles", c.profiles(), "activeProfileId", c.activeProfileId(), "siteBindings", c.siteBindings()));
+        return out;
+    }
+
+    private static Map<String, Object> unavailableCert(String url) {
+        Map<String,
+            Object> out = new LinkedHashMap<>(Map.of("ok", true, "available", false, "origin",
+                BrowserProfileService.normalizeHttpOrigin(url), "isSecure", false, "state", "unavailable",
+                "subjectName", "", "issuer", "", "protocol", "", "cipher", "", "sanList", List.of()));
+        out.put("validFrom", null);
+        out.put("validTo", null);
+        out.put("note", "浏览器当前未激活，打开网页后可查看实时 TLS 证书详情。");
+        return out;
+    }
+
+    private static String str(Object raw) {
+        return raw == null ? "" : String.valueOf(raw).strip();
+    }
+}
