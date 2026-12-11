@@ -33,11 +33,6 @@ export function preview(value: unknown, maxLength: number) {
   return single.length <= maxLength ? single : single.slice(0, maxLength) + '…';
 }
 
-/** 流式输出 token 的粗估（与旧版 estimateTextTokens 语义一致，直接按字符数折算）。 */
-export function estimateTokens(text: unknown) {
-  return Math.ceil(String(text || '').length / 3);
-}
-
 export function formatTime(value: unknown) {
   const time = Number(value);
   if (!Number.isFinite(time) || time <= 0) {

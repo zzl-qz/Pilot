@@ -39,16 +39,7 @@ export function safeSessionStorage(): SafeStorage {
   return safeStorage(() => globalThis.sessionStorage);
 }
 
-export function safeGetItem(storage: Pick<Storage, 'getItem'>, key: string): string | null {
-  try { return storage.getItem(key); } catch { return null; }
-}
-
 export function safeSetItem(storage: Pick<Storage, 'setItem'> & { trySetItem?: (key: string, value: string) => boolean }, key: string, value: string): boolean {
   if (typeof storage.trySetItem === 'function') return storage.trySetItem(key, value);
   try { storage.setItem(key, value); return true; } catch { return false; }
-}
-
-export function safeRemoveItem(storage: Pick<Storage, 'removeItem'> & { tryRemoveItem?: (key: string) => boolean }, key: string): boolean {
-  if (typeof storage.tryRemoveItem === 'function') return storage.tryRemoveItem(key);
-  try { storage.removeItem(key); return true; } catch { return false; }
 }

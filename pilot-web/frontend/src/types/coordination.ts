@@ -79,14 +79,6 @@ export interface CoordinationBoard {
   overview: S.WorkspaceOverviewServiceOverview | null;
 }
 
-/** Refusal：被拒绝时的结构化原因，占用冲突会带上占用方与位置。 */
-export interface CoordinationRefusal {
-  code: string;
-  ownerSessionId?: string | null;
-  path?: string | null;
-  message: string;
-}
-
 /** WorkspaceEventType.java 的线上类型：事件名与单会话 SSE 保持点分风格。 */
 export const WORKSPACE_EVENT_TYPES = [
   'session.started', 'session.stopped', 'run.started', 'run.finished',
@@ -107,23 +99,4 @@ export interface CoordinationEventFrame {
   directory?: string | null;
   subject?: string | null;
   details?: Record<string, string>;
-}
-
-/** 控制帧统一是 { type, payload }；ready 带范围与序号，reset 说明游标已过期。 */
-export interface WorkspaceControlFrame<T> {
-  type: string;
-  payload: T;
-}
-
-export interface WorkspaceReadyPayload {
-  projectId: string;
-  directories: string[];
-  earliestSequence: number;
-  latestSequence: number;
-}
-
-export interface WorkspaceResetPayload {
-  earliestSequence?: number;
-  latestSequence?: number;
-  reason?: string;
 }

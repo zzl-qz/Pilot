@@ -9,7 +9,6 @@ export interface DraftAttachment extends MessageAttachment {
   dataBase64: string;
 }
 export interface AttachmentMarker { name: string; mimeType: string; kind: 'inline' | 'saved'; lines: number; raw: string; path?: string }
-export type MessagePart = { type: 'text'; text: string } | { type: 'image'; image: MessageAttachment } | { type: 'files'; files: MessageAttachment[] };
 export interface TransferData {
   files?: ArrayLike<File>;
   items?: ArrayLike<{ kind: string; getAsFile?: () => File | null; webkitGetAsEntry?: () => { isDirectory: boolean; name?: string } | null }>;
@@ -101,10 +100,4 @@ export interface RunPhaseInput {
   pendingQuestions?: Record<string, unknown>;
   thread?: { rows: PhaseRow[] };
   lastOutcome?: string;
-}
-
-/** 从对话选中文字保存想法时的预填内容与来源。 */
-export interface NoteSeed {
-  text: string;
-  source: { sequence?: number | null; excerpt?: string; role?: string | null };
 }

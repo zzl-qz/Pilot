@@ -180,5 +180,3 @@ export function createCoordinationFeed(options: CoordinationFeedOptions) {
     }
   };
 }
-
-export type CoordinationFeed = ReturnType<typeof createCoordinationFeed>;

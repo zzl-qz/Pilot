@@ -1330,4 +1330,3 @@ function applyAttention(
 
 /** 供页面卸载和隔离测试主动关闭当前 store 的连接。 */
 export function closeStreams() { storeRuntime.reset(); }
-export function resetStoreRuntime() { storeRuntime.reset(); }
