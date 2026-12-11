@@ -274,6 +274,12 @@ html[data-theme] .composer-wrap.conversation-composer .composer-attachments[hidd
   display: none;
 }
 
+html[data-theme] .composer-wrap.conversation-composer .composer-attachments:not([hidden]) {
+  /* 移进输入框内部后不再需要外侧留白，只保留与下方正文的间距 */
+  padding: 0;
+  margin-bottom: var(--space-1);
+}
+
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments::-webkit-scrollbar {
   height: 5px;
 }
@@ -398,15 +404,16 @@ html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flo
 
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-image .chip-remove {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 18px;
-  height: 18px;
+  /* 缩略图只有 44px，按钮收到 16px 贴内角，既避开图片主体又不会被 chip 的 overflow 裁掉 */
+  top: 3px;
+  right: 3px;
+  width: 16px;
+  height: 16px;
   border-radius: var(--radius-full);
   background: var(--surface-tooltip);
   color: var(--ink-tooltip);
-  font-size: var(--text-sm);
-  opacity: 0.84;
+  font-size: var(--text-xs);
+  opacity: 0.72;
   transition:
     opacity var(--duration-fast) var(--ease-standard),
     background-color var(--duration-fast) var(--ease-standard),

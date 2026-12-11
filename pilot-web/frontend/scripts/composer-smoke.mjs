@@ -154,6 +154,46 @@ async function run(page, name) {
   assert.equal(await page.evaluate(()=>sent.at(-1).body.attachments[0].name),'only.txt');
   await transfer('paste','screen.png','image','image/png');
   assert.equal(await page.locator('.chip-thumb').count(),1);
+  // 缩略图长在输入框内部顶端，与正文同一左内边距，不能悬在框外单独占一行
+  const railPlacement = await page.locator('#composer').evaluate((form) => {
+    const rail = form.querySelector('.composer-attachments');
+    const chip = form.querySelector('[data-chip="attachment"].is-image');
+    if (!rail || !chip) return null;
+    const formRect = form.getBoundingClientRect();
+    const railRect = rail.getBoundingClientRect();
+    const chipRect = chip.getBoundingClientRect();
+    const flowRect = form.querySelector('#input-flow').getBoundingClientRect();
+    return {
+      inside: chipRect.top >= formRect.top && chipRect.bottom <= formRect.bottom,
+      offsetTop: Math.round(chipRect.top - formRect.top),
+      leftDelta: Math.round(chipRect.left - flowRect.left),
+      railHeight: Math.round(railRect.height),
+      chipHeight: Math.round(chipRect.height)
+    };
+  });
+  assert.ok(railPlacement, '图片芯片必须挂在输入框内部');
+  assert.equal(railPlacement.inside,true,'缩略图不能悬在输入框外');
+  assert.ok(railPlacement.offsetTop <= 16,`缩略图应贴输入框内顶部，实际距顶 ${railPlacement.offsetTop}px`);
+  assert.equal(railPlacement.leftDelta,0,'缩略图左边缘应与正文对齐');
+  assert.ok(railPlacement.railHeight <= railPlacement.chipHeight + 4,`附件行不能撑出多余空白：rail=${railPlacement.railHeight} chip=${railPlacement.chipHeight}`);
+  // 缩略图叉号必须贴内角且不溢出图片，避免压住缩略图主体或被 rail 裁掉
+  const thumbRemove = await page.locator('[data-chip="attachment"].is-image').evaluate(chip => {
+    const chipRect = chip.getBoundingClientRect();
+    const removeRect = chip.querySelector('.chip-remove').getBoundingClientRect();
+    return {
+      width: removeRect.width,
+      height: removeRect.height,
+      gapX: chipRect.right - removeRect.right,
+      gapY: removeRect.top - chipRect.top,
+      inside: removeRect.right <= chipRect.right && removeRect.top >= chipRect.top
+        && removeRect.left >= chipRect.left && removeRect.bottom <= chipRect.bottom
+    };
+  });
+  assert.equal(Math.round(thumbRemove.width),16,'缩略图叉号应为 16px');
+  assert.equal(Math.round(thumbRemove.height),16,'缩略图叉号应为 16px');
+  assert.ok(thumbRemove.inside,'缩略图叉号不能溢出缩略图');
+  assert.ok(thumbRemove.gapX >= 2 && thumbRemove.gapX <= 5 && thumbRemove.gapY >= 2 && thumbRemove.gapY <= 5,
+    `缩略图叉号应贴内角 3px，实际右 ${thumbRemove.gapX}px 上 ${thumbRemove.gapY}px`);
   // 缩略图本身就是查看入口：点一下在弹层里看原图，不需要先下载
   const thumbSrc = await page.locator('.chip-thumb').getAttribute('src');
   await page.locator('.chip-thumb').click();
@@ -212,6 +252,22 @@ async function run(page, name) {
   await page.waitForFunction(() => !document.querySelector('.submission-notice'));
   assert.equal(await page.evaluate(() => sent.length), 0, '核对结果不能执行消息');
   assert.match(await input.innerText(), /断线后只执行一次/, '核对不能擦掉用户草稿');
+  // 力度菜单必须向上浮出，不能因为缺少定位样式把工具栏撑开
+  const barHeightBefore = await page.locator('.composer-bar').evaluate(el => el.getBoundingClientRect().height);
+  await page.locator('#effort-chip').click();
+  await page.locator('#effort-menu').waitFor();
+  const effortMenu = await page.locator('#effort-menu').evaluate(el => {
+    const style = getComputedStyle(el);
+    const rect = el.getBoundingClientRect();
+    return { position: style.position, background: style.backgroundColor, width: rect.width, height: rect.height };
+  });
+  assert.equal(effortMenu.position,'absolute','力度菜单要浮出而不是占用工具栏布局');
+  assert.doesNotMatch(effortMenu.background,/rgba\([^)]*,\s*0\)/,'力度菜单需要不透明面板背景');
+  assert.ok(effortMenu.width >= 200 && effortMenu.height >= 120,`力度菜单尺寸异常：${effortMenu.width}x${effortMenu.height}`);
+  const barHeightAfter = await page.locator('.composer-bar').evaluate(el => el.getBoundingClientRect().height);
+  assert.equal(barHeightAfter,barHeightBefore,'力度菜单不能撑高工具栏');
+  await page.locator('#effort-chip').click();
+  await page.locator('#effort-menu').waitFor({state:'hidden'});
   await checkToolbarLayout(page, name);
   await page.setViewportSize({width:390,height:844}); await page.screenshot({path:join(temp,`${name}-mobile.png`)});
   await page.setViewportSize({width:1440,height:900}); await page.screenshot({path:join(temp,`${name}-desktop.png`)});

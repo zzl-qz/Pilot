@@ -67,7 +67,7 @@ export function ComposerEffortChip({
           <span>{effortChipLabel(reasoningEffort)}</span>
         </ActionButton>
         {effortOpen && (
-          <div id="effort-menu" className="composer-popover" role="menu" aria-label="推理力度">
+          <div id="effort-menu" className="composer-permissions composer-flyout" role="menu" aria-label="推理力度">
             <p className="composer-popover-label" aria-hidden="true">本轮推理力度 (/effort)</p>
             {EFFORT_ITEMS.map((item) => (
               <ActionButton

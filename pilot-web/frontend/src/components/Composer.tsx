@@ -423,14 +423,14 @@ export function Composer() {
         <VerificationStrip />
         <DeferredChangesStrip />
       </div>
-      {/* 附件单独一排，排在输入框上方外侧：不挤占正文宽度，也不被输入框边框包住 */}
-      <div className="composer-attachments" ref={railRef} hidden aria-label="待发送的附件" />
       <form
         id="composer"
         className={`composer${dragging ? ' is-dragging' : ''}${executionMode === 'plan' ? ' is-plan-mode' : ''}${activeSlashMode?.command === '/goal' ? ' is-goal-mode' : ''}`}
         onSubmit={(event) => { event.preventDefault(); void submit(); }}
         onPaste={(event) => void receiveFiles(event, event.clipboardData, 'paste')}
       >
+        {/* 附件排在输入框内部顶端：和正文同一左内边距，缩略图贴边框内侧横排 */}
+        <div className="composer-attachments" ref={railRef} hidden aria-label="待发送的附件" />
         {dragging && <div className="attachment-drop-overlay" aria-hidden="true">松开以添加文件</div>}
         {pendingFiles > 0 && (
           <div className="attachment-status" role="status">
