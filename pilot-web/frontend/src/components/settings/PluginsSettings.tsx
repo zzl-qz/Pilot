@@ -6,7 +6,11 @@ import { apiJson } from "../../api.js";
 import { errorInfo } from "../../lib/errors.js";
 import { useStore } from "../../store.js";
 import { Icon } from "../Icon.jsx";
-import { ActionButton, EmptyState, IconActionButton, PanelHeader, StatusPill } from "../ui/index.js";
+import { ActionButton } from "../ui/ActionButton.js";
+import { EmptyState } from "../ui/EmptyState.js";
+import { IconActionButton } from "../ui/IconActionButton.js";
+import { PanelHeader } from "../ui/PanelHeader.js";
+import { StatusPill } from "../ui/StatusPill.js";
 
 interface PluginComponentsPayload {
   skills: number;

@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
-import { ActionButton, EmptyState, PanelHeader, StatusPill } from '../ui/index.js';
+import { ActionButton } from '../ui/ActionButton.js';
+import { EmptyState } from '../ui/EmptyState.js';
+import { PanelHeader } from '../ui/PanelHeader.js';
+import { StatusPill } from '../ui/StatusPill.js';
 import './SshHostsSettings.css';
 
 interface SshHostItem {

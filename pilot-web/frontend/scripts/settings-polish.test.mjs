@@ -45,7 +45,7 @@ test('filterSettingsGroups 支持按功能关键词检索并在所有分组中�
   const { SECTION_GROUPS, filterSettingsGroups } = await import('../src/components/Settings.tsx');
 
   const allItems = SECTION_GROUPS.flatMap((group) => group.items);
-  assert.equal(allItems.length, 13, '应包含 13 个设置分组项');
+  assert.equal(allItems.length, 15, '应包含 15 个设置分组项（含插件包与 SSH 远程主机）');
   for (const item of allItems) {
     assert.ok(Array.isArray(item.keywords) && item.keywords.length > 0, `设置项 ${item.id} 应定义搜索关键词`);
   }
