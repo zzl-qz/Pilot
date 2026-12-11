@@ -92,10 +92,13 @@ public final class HeadlessCli {
     private HeadlessCli() {
     }
 
-    /** 判断命令行参数是否应进入 Headless 单次 CLI 模式（避免启动 Web 服务）。 */
+    /** 判断命令行参数是否应进入 CLI 模式（单次批处理或交互式可恢复 REPL，避免启动 Web 服务）。 */
     public static boolean matches(String[] args) {
         if (args == null || args.length == 0) {
             return false;
+        }
+        if (InteractiveCliRepl.matches(args)) {
+            return true;
         }
         String first = args[0];
         if ("exec".equals(first) || "--help".equals(first) || "-h".equals(first)) {
@@ -115,6 +118,9 @@ public final class HeadlessCli {
 
     static int run(String[] args, InputStream in, PrintStream out, PrintStream err, Map<String, String> env,
         Function<Options, ModelClient> clientFactory) {
+        if (InteractiveCliRepl.matches(args)) {
+            return InteractiveCliRepl.run(args, in, out, err, env, clientFactory);
+        }
         ObjectMapper mapper = JsonMapper.builder().build();
         Options options;
         try {
@@ -500,20 +506,20 @@ public final class HeadlessCli {
             permissionMode, maxSteps, timeoutSeconds, format, jsonSchema, completionChecks, help);
     }
 
-    private static String nextValue(String[] args, int index, String flag) {
+    static String nextValue(String[] args, int index, String flag) {
         Checks.isTrue(index < args.length, () -> new IllegalArgumentException(flag + " 缺少参数值"));
         return args[index];
     }
 
-    private static PermissionMode parsePermissionMode(String raw) {
+    static PermissionMode parsePermissionMode(String raw) {
         String normalized = raw == null ? "" : raw.strip().toUpperCase(Locale.ROOT).replace('-', '_');
         return switch (normalized) {
             case "READ_ONLY", "READONLY", "PLAN" -> PermissionMode.READ_ONLY;
             case "ASK" -> PermissionMode.ASK;
             case "AUTO_EDIT", "AUTOEDIT" -> PermissionMode.AUTO_EDIT;
-            case "AUTO" -> PermissionMode.AUTO;
+            case "AUTO", "FULL_AUTO", "FULLAUTO" -> PermissionMode.AUTO;
             default -> throw new IllegalArgumentException(
-                "未知的 --permission-mode：" + raw + "（支持 read_only / ask / auto_edit / auto）");
+                "未知的 --permission-mode：" + raw + "（支持 read_only / ask / auto_edit / full_auto）");
         };
     }
 
@@ -528,7 +534,7 @@ public final class HeadlessCli {
         };
     }
 
-    private static int parseBoundedInt(String raw, int min, int max, String flag) {
+    static int parseBoundedInt(String raw, int min, int max, String flag) {
         try {
             int value = Integer.parseInt(raw.strip());
             Checks.isTrue(value >= min && value <= max,
@@ -557,7 +563,7 @@ public final class HeadlessCli {
         return buffer.toString(StandardCharsets.UTF_8);
     }
 
-    private static ModelClient defaultModelClient(Options options) {
+    static ModelClient defaultModelClient(Options options) {
         String endpointRaw = Checks.isNotBlank(options.endpoint(),
             () -> new IllegalArgumentException("缺少模型端点（请传 --endpoint 或设置 PILOT_MODEL_ENDPOINT / OPENAI_BASE_URL）"));
         String modelName = Checks.isNotBlank(options.model(),
@@ -599,22 +605,28 @@ public final class HeadlessCli {
         StringBuilder out = new StringBuilder(basePrompt);
         out.append("\n\n[Headless CLI 模式]\n").append("当前运行在无界面的单次批处理模式（工作区：").append(workspace).append("）。\n")
             .append("不要向用户追问或等待交互审批（无需调用 classify_request / request_plan_approval）；直接基于工作区证据完成任务并给出简洁准确的结果。");
-        try {
-            ProjectRulesFile.Preview preview = ProjectRulesFile.read(ProjectRulesFile.path(workspace));
-            String rules = preview.text().strip();
-            if (!rules.isEmpty()) {
-                out.append("\n\n[项目约定 AGENTS.md]\n").append(rules);
-                if (preview.truncated()) {
-                    out.append("\n…（约定文件过长，已截断）");
-                }
-            }
-        } catch (IOException ignored) {
-            // AGENTS.md 读取失败不阻断执行
+        String rulesSection = readProjectRulesSection(workspace);
+        if (!rulesSection.isEmpty()) {
+            out.append(rulesSection);
         }
         if (jsonSchema != null && !jsonSchema.isBlank()) {
             out.append("\n\n[结构化 JSON 输出]\n最终回复只输出合法 JSON，不要包含 Markdown 解释文本。");
         }
         return out.toString();
+    }
+
+    static String readProjectRulesSection(Path workspace) {
+        try {
+            ProjectRulesFile.Preview preview = ProjectRulesFile.read(ProjectRulesFile.path(workspace));
+            String rules = preview.text().strip();
+            if (rules.isEmpty()) {
+                return "";
+            }
+            String suffix = preview.truncated() ? "\n…（约定文件过长，已截断）" : "";
+            return "\n\n[项目约定 AGENTS.md]\n" + rules + suffix;
+        } catch (IOException e) {
+            return "";
+        }
     }
 
     private static JsonNode loadSchema(String raw, ObjectMapper mapper) throws IOException {
@@ -696,7 +708,7 @@ public final class HeadlessCli {
         out.flush();
     }
 
-    private static String firstNonBlank(String... candidates) {
+    static String firstNonBlank(String... candidates) {
         for (String candidate : candidates) {
             if (candidate != null && !candidate.isBlank()) {
                 return candidate.strip();
@@ -705,12 +717,15 @@ public final class HeadlessCli {
         return "";
     }
 
-    private static void printUsage(PrintStream out) {
-        out.println("Pilot Headless CLI（无界面单次批处理模式，不启动 HTTP 端口与桌面窗口）");
+    static void printUsage(PrintStream out) {
+        out.println("Pilot Headless CLI（无界面批处理 & 交互式可恢复会话模式，不启动 HTTP 端口与桌面窗口）");
         out.println();
         out.println("用法：");
         out.println("  java -jar pilot.jar exec [选项] \"任务提示词\"");
         out.println("  java -jar pilot.jar -p \"任务提示词\" [选项]");
+        out.println("  java -jar pilot.jar repl [选项]                  启动多轮交互式可恢复 REPL");
+        out.println("  java -jar pilot.jar --resume <id|latest> [选项]  恢复指定或最近一次 CLI 会话");
+        out.println("  java -jar pilot.jar --list-sessions [选项]       列出当前工作区已保存的 CLI 会话");
         out.println();
         out.println("常用选项：");
         out.println("  -p, --prompt <文本>             任务提示词（传 - 表示从标准输入读取）");
@@ -720,13 +735,16 @@ public final class HeadlessCli {
         out.println("  --endpoint <URL>                模型端点（默认读 PILOT_MODEL_ENDPOINT / OPENAI_BASE_URL）");
         out.println("  --api-key <密钥>                API 密钥（默认读 PILOT_MODEL_API_KEY / OPENAI_API_KEY）");
         out.println("  --protocol <类型>               auto | chat-completions | openai-responses | anthropic-messages");
-        out.println("  --permission-mode <档位>        read_only（默认）| ask | auto_edit | auto");
-        out.println("  --max-steps <数量>              最大执行步数（默认 40，上限 200）");
-        out.println("  --timeout-seconds <秒>          单次模型请求超时（默认 120，上限 600）");
+        out.println(
+            "  --permission-mode <档位>        read_only | ask | auto_edit | full_auto（exec 默认 read_only，repl 默认 ask）");
+        out.println("  --max-steps <数量>              单轮最大执行步数（exec 默认 40 上限 200；repl 默认 100 上限 500）");
+        out.println("  --timeout-seconds <秒>          单次模型请求超时（exec 默认 120 上限 600；repl 会话总时长不限）");
         out.println("  --output-format <格式>          text（默认）| json | stream-json");
         out.println("  --json-schema <JSON|@文件>      要求最终回复输出并校验指定 JSON Schema");
         out.println("  --completion-checks             开启严格收尾门禁校验（默认关闭）");
         out.println("  --no-completion-checks          关闭严格收尾门禁校验（默认，兼容既有脚本）");
+        out.println("  --resume <id|latest>            恢复历史交互会话并载入多轮上下文");
+        out.println("  --list-sessions                 列出当前工作区的历史交互会话");
         out.println("  -h, --help                      显示此帮助信息");
         out.println();
         out.println("退出码：0=成功，1=运行/Schema 失败，2=参数/配置错误，3=权限或步数受阻，130=中断");

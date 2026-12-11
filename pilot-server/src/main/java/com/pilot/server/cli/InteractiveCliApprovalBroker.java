@@ -1,0 +1,179 @@
+package com.pilot.server.cli;
+
+import java.io.BufferedReader;
+import java.io.IOException;
+import java.io.PrintStream;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
+
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.permission.PermissionTier;
+import com.pilot.kit.util.Checks;
+
+/**
+ * 交互式 CLI 终端审批代理：在终端向用户展示工具名、操作摘要与风险等级，
+ * 支持单次放行（y）、本会话同类放行（a）与默认拒绝（N / 空行 / EOF）。
+ */
+public final class InteractiveCliApprovalBroker implements ApprovalBroker {
+    static final String APPROVAL_PROMPT = "允许执行？ [y]允许 / [a]本会话同类放行 / [N]拒绝 > ";
+    private static final String ANSI_YELLOW = "\u001B[33m";
+    private static final String ANSI_RED = "\u001B[31m";
+    private static final String ANSI_DIM = "\u001B[2m";
+    private static final String ANSI_RESET = "\u001B[0m";
+
+    private final BufferedReader input;
+    private final PrintStream out;
+    private final boolean ansiEnabled;
+    private final Object promptLock = new Object();
+    private final Set<String> sessionAllowedKeys = ConcurrentHashMap.newKeySet();
+    private final Map<String, String> rejectionReasons = new ConcurrentHashMap<>();
+
+    public InteractiveCliApprovalBroker(BufferedReader input, PrintStream out) {
+        this(input, out, false);
+    }
+
+    public InteractiveCliApprovalBroker(BufferedReader input, PrintStream out, boolean ansiEnabled) {
+        this.input = input;
+        this.out = Checks.isNotNull(out, () -> new IllegalArgumentException("out must not be null"));
+        this.ansiEnabled = ansiEnabled;
+    }
+
+    @Override
+    public CompletableFuture<Boolean> register(String callId, String toolName, String argsSummary,
+        Map<String, Object> args) {
+        Map<String, Object> safeArgs = args == null ? Map.of() : args;
+        String safeTool = toolName == null || toolName.isBlank() ? "unknown" : toolName.strip();
+        String tierRaw = stringValue(safeArgs.get("safetyTier"));
+        boolean irreversible = PermissionTier.OUT_OF_SANDBOX_IRREVERSIBLE.name().equalsIgnoreCase(tierRaw);
+        String key = approvalKey(safeTool);
+
+        if (!irreversible && sessionAllowedKeys.contains(key)) {
+            out.println(style(ANSI_DIM, "  ↳ [自动放行] 工具 " + safeTool + "（本会话已同类授权）"));
+            out.flush();
+            return CompletableFuture.completedFuture(true);
+        }
+
+        synchronized (promptLock) {
+            if (!irreversible && sessionAllowedKeys.contains(key)) {
+                out.println(style(ANSI_DIM, "  ↳ [自动放行] 工具 " + safeTool + "（本会话已同类授权）"));
+                out.flush();
+                return CompletableFuture.completedFuture(true);
+            }
+            printApprovalCard(safeTool, resolveSummary(argsSummary, safeArgs), tierRaw,
+                stringValue(safeArgs.get("reversibilityNote")), irreversible);
+            return CompletableFuture.completedFuture(readDecision(callId, key, irreversible));
+        }
+    }
+
+    @Override
+    public String takeRejectionReason(String callId) {
+        if (callId == null || callId.isBlank()) {
+            return "";
+        }
+        String reason = rejectionReasons.remove(callId);
+        return reason == null ? "" : reason;
+    }
+
+    public void clearSessionApprovals() {
+        sessionAllowedKeys.clear();
+        rejectionReasons.clear();
+    }
+
+    private void printApprovalCard(String toolName, String summary, String tierRaw, String note, boolean irreversible) {
+        String headerColor = irreversible ? ANSI_RED : ANSI_YELLOW;
+        out.println();
+        out.println(style(headerColor, "[审批请求] 工具：" + toolName));
+        out.println("  操作：" + summary);
+        out.println("  风险：" + formatTier(tierRaw, note));
+        out.print(APPROVAL_PROMPT);
+        out.flush();
+    }
+
+    private boolean readDecision(String callId, String key, boolean irreversible) {
+        if (input == null) {
+            recordRejection(callId, "非交互输入，已自动拒绝");
+            out.println("（非交互输入，自动拒绝）");
+            out.flush();
+            return false;
+        }
+        String line;
+        try {
+            line = input.readLine();
+        } catch (IOException e) {
+            recordRejection(callId, "读取终端审批输入失败：" + e.getMessage());
+            out.println("（读取输入失败，自动拒绝）");
+            out.flush();
+            return false;
+        }
+        if (line == null) {
+            recordRejection(callId, "输入已结束（EOF），自动拒绝");
+            out.println("（输入已结束，自动拒绝）");
+            out.flush();
+            return false;
+        }
+        String choice = line.strip().toLowerCase(Locale.ROOT);
+        if ("y".equals(choice) || "yes".equals(choice)) {
+            return true;
+        }
+        if ("a".equals(choice) || "always".equals(choice)) {
+            if (!irreversible) {
+                sessionAllowedKeys.add(key);
+            } else {
+                out.println(style(ANSI_DIM, "  提示：高风险不可逆操作仅本次放行，不记住同类免批。"));
+                out.flush();
+            }
+            return true;
+        }
+        recordRejection(callId, "用户在终端拒绝执行");
+        return false;
+    }
+
+    private void recordRejection(String callId, String reason) {
+        if (callId != null && !callId.isBlank()) {
+            rejectionReasons.put(callId, reason);
+        }
+    }
+
+    private static String approvalKey(String toolName) {
+        return toolName.toLowerCase(Locale.ROOT);
+    }
+
+    private static String resolveSummary(String argsSummary, Map<String, Object> args) {
+        if (argsSummary != null && !argsSummary.isBlank()) {
+            return argsSummary.strip();
+        }
+        String command = stringValue(args.get("command"));
+        if (!command.isBlank()) {
+            return command;
+        }
+        String path = stringValue(args.get("path"));
+        if (!path.isBlank()) {
+            return path;
+        }
+        return "（无参数摘要）";
+    }
+
+    private static String formatTier(String tierRaw, String note) {
+        String label = switch (tierRaw.toUpperCase(Locale.ROOT)) {
+            case "OUT_OF_SANDBOX_IRREVERSIBLE" -> "高风险·不可逆 (" + tierRaw + ")";
+            case "OUT_OF_SANDBOX_REVERSIBLE" -> "超出沙箱·可逆 (" + tierRaw + ")";
+            case "IN_SANDBOX" -> "沙箱内·可逆 (" + tierRaw + ")";
+            default -> tierRaw.isBlank() ? "标准审批" : tierRaw;
+        };
+        if (note != null && !note.isBlank()) {
+            return label + " — " + note.strip();
+        }
+        return label;
+    }
+
+    private static String stringValue(Object value) {
+        return value == null ? "" : String.valueOf(value).strip();
+    }
+
+    private String style(String ansiCode, String text) {
+        return ansiEnabled ? ansiCode + text + ANSI_RESET : text;
+    }
+}
