@@ -460,6 +460,8 @@ export interface DeliveryServiceSettings {
   webhookUrl: string;
   desktopSince: string;
   webhookSince: string;
+  mobile: boolean;
+  mobileSince: string;
 }
 
 /** DiagnosticsController.java / ValidationView */
