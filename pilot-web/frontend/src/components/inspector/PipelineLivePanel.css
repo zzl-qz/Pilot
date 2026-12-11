@@ -1,0 +1,475 @@
+/*
+ * Pilot YAML 流水线实时进度直播面板样式
+ * 严格遵循 Squad E 门禁：纯语义 Token + color-mix，零硬编码色值，零 !important，零 backdrop-filter，零装饰渐变。
+ */
+
+.pipeline-live-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 0%;
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  overflow: hidden;
+}
+
+.pipeline-live-error {
+  flex: none;
+  margin: var(--space-2) var(--space-3) 0;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.pipeline-live-empty {
+  flex: 1 1 auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-6) var(--space-4);
+}
+
+.pipeline-live-body {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-3);
+}
+
+/* === 1. 多流水线运行记录切换条 === */
+.pipeline-run-switcher {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  overflow-x: auto;
+  padding-bottom: var(--space-1);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.pipeline-run-tab {
+  flex: none;
+  max-width: 180px;
+}
+
+.pipeline-run-tab.is-active {
+  background: var(--surface-selected);
+  color: var(--ink-primary);
+  border-color: var(--border-strong);
+}
+
+.pipeline-run-tab__dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  margin-right: var(--space-1);
+  background: var(--ink-tertiary);
+}
+
+.pipeline-run-tab__dot--running {
+  background: var(--status-info-ink);
+}
+
+.pipeline-run-tab__dot--waiting {
+  background: var(--status-warn-ink);
+}
+
+.pipeline-run-tab__dot--completed {
+  background: var(--status-ok-ink);
+}
+
+.pipeline-run-tab__dot--failed {
+  background: var(--status-danger-ink);
+}
+
+.pipeline-run-tab__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* === 2. 流水线总览与总进度条卡片 === */
+.pipeline-overview-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-default);
+  background: var(--surface-subtle);
+}
+
+.pipeline-overview-card[data-status="waiting"] {
+  border-color: var(--status-warn-border);
+  background: color-mix(in srgb, var(--status-warn-bg) 70%, var(--surface-canvas));
+}
+
+.pipeline-overview-card[data-status="failed"] {
+  border-color: var(--status-danger-border);
+  background: color-mix(in srgb, var(--status-danger-bg) 60%, var(--surface-canvas));
+}
+
+.pipeline-overview-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.pipeline-overview-title-group {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pipeline-overview-name {
+  margin: 0;
+  font-size: var(--text-base);
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.pipeline-overview-id {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-tertiary);
+}
+
+.pipeline-overview-duration {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-secondary);
+}
+
+.pipeline-progress-block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.pipeline-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+}
+
+.pipeline-progress-pct {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+.pipeline-progress-track {
+  width: 100%;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-elevated);
+  overflow: hidden;
+}
+
+.pipeline-progress-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent-primary);
+  transition: width var(--duration-base) var(--ease-standard);
+}
+
+.pipeline-progress-fill--completed {
+  background: var(--status-ok-ink);
+}
+
+.pipeline-progress-fill--waiting {
+  background: var(--status-warn-ink);
+}
+
+.pipeline-progress-fill--failed {
+  background: var(--status-danger-ink);
+}
+
+.pipeline-progress-fill--cancelled,
+.pipeline-progress-fill--pending {
+  background: var(--ink-tertiary);
+}
+
+/* === 3. 卡点聚焦提示条（一眼看出卡在哪一步） === */
+.pipeline-bottleneck {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--text-sm);
+  line-height: 1.45;
+}
+
+.pipeline-bottleneck--warn {
+  border-color: var(--status-warn-border);
+  background: var(--status-warn-bg);
+  color: var(--status-warn-ink);
+}
+
+.pipeline-bottleneck--danger {
+  border-color: var(--status-danger-border);
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+}
+
+.pipeline-bottleneck--neutral {
+  border-color: var(--border-default);
+  background: var(--surface-elevated);
+  color: var(--ink-secondary);
+}
+
+.pipeline-bottleneck__text {
+  font-weight: 600;
+}
+
+.pipeline-approval-box {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.pipeline-approval-prompt {
+  margin: 0;
+  font-size: var(--text-sm);
+  color: var(--ink-primary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.pipeline-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding-top: var(--space-1);
+}
+
+/* === 4. 步骤节点时间轴 === */
+.pipeline-step-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+}
+
+.pipeline-step-item {
+  display: flex;
+  align-items: stretch;
+  gap: var(--space-2);
+}
+
+.pipeline-step-rail {
+  flex: none;
+  width: 24px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: var(--space-2);
+}
+
+.pipeline-step-icon {
+  flex: none;
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--surface-subtle);
+  color: var(--ink-tertiary);
+}
+
+.pipeline-step-icon--running {
+  background: var(--status-info-bg);
+  color: var(--status-info-ink);
+}
+
+.pipeline-step-icon--waiting {
+  background: var(--status-warn-bg);
+  color: var(--status-warn-ink);
+}
+
+.pipeline-step-icon--completed {
+  background: var(--status-ok-bg);
+  color: var(--status-ok-ink);
+}
+
+.pipeline-step-icon--failed {
+  background: var(--status-danger-bg);
+  color: var(--status-danger-ink);
+}
+
+.pipeline-step-svg {
+  width: 15px;
+  height: 15px;
+}
+
+.pipeline-step-svg--spin {
+  animation: pipeline-spin 1s linear infinite;
+}
+
+.pipeline-step-connector {
+  flex: 1 1 auto;
+  width: 2px;
+  min-height: var(--space-3);
+  margin: var(--space-1) 0;
+  background: var(--border-subtle);
+}
+
+.pipeline-step-connector--completed {
+  background: var(--status-ok-border);
+}
+
+.pipeline-step-connector--waiting {
+  background: var(--status-warn-border);
+}
+
+.pipeline-step-connector--failed {
+  background: var(--status-danger-border);
+}
+
+.pipeline-step-card {
+  flex: 1 1 0%;
+  min-width: 0;
+  margin-bottom: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-canvas);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+
+.pipeline-step-card--running {
+  border-color: var(--status-info-border);
+  background: color-mix(in srgb, var(--status-info-bg) 50%, var(--surface-canvas));
+}
+
+.pipeline-step-card--waiting {
+  border-color: var(--status-warn-border);
+  background: color-mix(in srgb, var(--status-warn-bg) 85%, var(--surface-canvas));
+}
+
+.pipeline-step-card--failed {
+  border-color: var(--status-danger-border);
+  background: color-mix(in srgb, var(--status-danger-bg) 70%, var(--surface-canvas));
+}
+
+.pipeline-step-card--pending {
+  opacity: 0.78;
+}
+
+.pipeline-step-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.pipeline-step-title-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pipeline-step-index {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+}
+
+.pipeline-step-name {
+  font-size: var(--text-md);
+  font-weight: 600;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.pipeline-step-kind {
+  font-size: var(--text-xs);
+  color: var(--ink-secondary);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+}
+
+.pipeline-step-metrics {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.pipeline-step-metric {
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-tertiary);
+}
+
+.pipeline-step-metric--retry {
+  color: var(--status-warn-ink);
+  font-weight: 600;
+}
+
+.pipeline-step-summary {
+  margin: 0;
+  padding: var(--space-2);
+  border-radius: var(--radius-xs);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border-subtle);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  line-height: 1.5;
+  color: var(--ink-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow-y: auto;
+}
+
+@keyframes pipeline-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pipeline-step-svg--spin {
+    animation: none;
+  }
+
+  .pipeline-progress-fill,
+  .pipeline-step-card {
+    transition: none;
+  }
+}

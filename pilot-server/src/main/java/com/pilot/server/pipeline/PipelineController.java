@@ -27,9 +27,14 @@ import lombok.RequiredArgsConstructor;
 public class PipelineController {
     private final PipelineStore store;
     private final WorkspaceToolFactory workspaces;
+    private final PipelineRunner runner;
 
     public record SaveRequest(String name, String description, String scope, String workspace,
-        List<PipelineDefinition.Step> steps) {
+        List<PipelineDefinition.Step> steps, Boolean requireApproval) {
+        public SaveRequest(String name, String description, String scope, String workspace,
+            List<PipelineDefinition.Step> steps) {
+            this(name, description, scope, workspace, steps, Boolean.FALSE);
+        }
     }
 
     @GetMapping
@@ -38,13 +43,31 @@ public class PipelineController {
         return store.list(root);
     }
 
+    /** 查询当前活跃（运行中/待批准）的流水线实时进度快照，支持按 sessionId 过滤，供前端断线重连恢复。 */
+    @GetMapping("/runs/active")
+    public List<PipelineRunner.RunSnapshot>
+        activeRuns(@RequestParam(value = "sessionId", required = false) String sessionId) {
+        return runner == null ? List.of() : runner.activeRuns(sessionId);
+    }
+
+    /** 查询近期流水线运行快照（活跃优先，其次按更新时间倒序），支持按 sessionId 与 activeOnly 过滤。 */
+    @GetMapping("/runs")
+    public List<PipelineRunner.RunSnapshot> recentRuns(
+        @RequestParam(value = "sessionId", required = false) String sessionId,
+        @RequestParam(value = "activeOnly", defaultValue = "false") boolean activeOnly) {
+        if (runner == null) {
+            return List.of();
+        }
+        return activeOnly ? runner.activeRuns(sessionId) : runner.recentRuns(sessionId);
+    }
+
     @PostMapping
     public PipelineDefinition save(@RequestBody SaveRequest request) {
         Checks.isNotNull(request, () -> new IllegalArgumentException("请求体不能为空"));
         Path root = request.workspace() == null || request.workspace().isBlank() ? null
             : workspaces.resolve(request.workspace());
-        return store.save(root, request.scope(),
-            new PipelineDefinition(request.name(), request.description(), request.scope(), request.steps()));
+        return store.save(root, request.scope(), new PipelineDefinition(request.name(), request.description(),
+            request.scope(), request.steps(), Boolean.TRUE.equals(request.requireApproval())));
     }
 
     @DeleteMapping("/{name}")

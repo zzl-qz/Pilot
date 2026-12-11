@@ -5,7 +5,10 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.function.Consumer;
 
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.event.SessionEvent;
 import com.pilot.core.message.ToolNames;
 import com.pilot.core.tool.BoundTool;
 import com.pilot.kit.schema.Param;
@@ -33,6 +36,8 @@ public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
     private final String runId;
     private final Path workspace;
     private final PipelineRunner.SubagentDispatcher dispatcher;
+    private ApprovalBroker approvals;
+    private Consumer<SessionEvent> events;
 
     public RunPipelineTool(PipelineStore store, PipelineRunner runner, String sessionId, String runId, Path workspace,
         PipelineRunner.SubagentDispatcher dispatcher) {
@@ -43,6 +48,23 @@ public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
         this.runId = runId;
         this.workspace = workspace;
         this.dispatcher = dispatcher;
+    }
+
+    /** 绑定当前会话审批通道与实时事件下沉，使流水线卡点审批与 {@code pipeline.updated} 实时直达前端 SSE。 */
+    public RunPipelineTool withRuntime(ApprovalBroker approvals, Consumer<SessionEvent> events) {
+        this.approvals = approvals;
+        this.events = events;
+        return this;
+    }
+
+    public RunPipelineTool withApprovals(ApprovalBroker approvals) {
+        this.approvals = approvals;
+        return this;
+    }
+
+    public RunPipelineTool withEvents(Consumer<SessionEvent> events) {
+        this.events = events;
+        return this;
     }
 
     @Override
@@ -79,7 +101,7 @@ public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
             return "ERROR: 未找到流水线 `" + args.name() + "`，请先用 action=\"list\" 查看或用 action=\"save\" 创建";
         }
         PipelineRunner.PipelineReport report = runner.execute(new PipelineRunner.ExecutionRequest(definition, sessionId,
-            runId, workspace, args.files(), args.command(), args.max_retries(), dispatcher));
+            runId, workspace, args.files(), args.command(), args.max_retries(), dispatcher), approvals, events);
         return report.summary();
     }
 
@@ -101,13 +123,22 @@ public final class RunPipelineTool extends BoundTool<RunPipelineTool.Args> {
             String prompt = str(raw.get("prompt"), "");
             int maxRetries =
                 PipelineStore.parseInt(raw.get("maxRetries"), PipelineStore.parseInt(raw.get("max_retries"), 3));
-            boolean parallel =
-                Boolean.TRUE.equals(raw.get("parallel")) || PipelineDefinition.KIND_PER_FILE_REVIEW.equals(kind);
-            parsedSteps.add(new PipelineDefinition.Step(id, kind, title, command, role, prompt, maxRetries, parallel));
+            boolean parallel = bool(raw.get("parallel")) || PipelineDefinition.KIND_PER_FILE_REVIEW.equals(kind);
+            boolean requireApproval = bool(raw.get("requireApproval")) || bool(raw.get("require_approval"));
+            String approvalPrompt = str(raw.get("approvalPrompt"), str(raw.get("approval_prompt"), ""));
+            parsedSteps.add(new PipelineDefinition.Step(id, kind, title, command, role, prompt, maxRetries, parallel,
+                requireApproval, approvalPrompt));
         }
         PipelineDefinition saved = store.save(workspace, args.scope(),
             new PipelineDefinition(args.name(), args.description(), args.scope(), parsedSteps));
         return "已保存可复用流水线 `" + saved.name() + "`（scope=" + saved.source() + "，共 " + saved.steps().size() + " 步）。";
+    }
+
+    private static boolean bool(Object value) {
+        if (value instanceof Boolean b) {
+            return b;
+        }
+        return value != null && Boolean.parseBoolean(value.toString().strip());
     }
 
     private static String formatList(List<PipelineDefinition> list) {

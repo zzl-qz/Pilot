@@ -43,9 +43,9 @@ class PipelineEngineTest {
         PipelineDefinition custom = new PipelineDefinition("security-check", "安全审查加测试", "project",
             List.of(
                 new PipelineDefinition.Step("rev", PipelineDefinition.KIND_PER_FILE_REVIEW, "逐文件审查", "", "reviewer",
-                    "检查注入与越权", 1, true),
+                    "检查注入与越权", 1, true, false, ""),
                 new PipelineDefinition.Step("fix", PipelineDefinition.KIND_TEST_THEN_FIX, "跑单测", "mvn test", "worker",
-                    "修复失败用例", 2, false)));
+                    "修复失败用例", 2, false, false, "")));
         store.save(workspace, "project", custom);
         assertTrue(Files.isRegularFile(workspace.resolve(".pilot/pipelines/security-check.yaml")));
 
@@ -164,8 +164,9 @@ class PipelineEngineTest {
         PipelineDefinition custom = store.find(workspace, "custom-team-check").orElseThrow();
         assertEquals("project", custom.source(), "非内置名称的工作区自定义流水线应正常加载");
 
-        PipelineDefinition attemptedOverride = new PipelineDefinition("per-file-review", "try override", "project", List
-            .of(new PipelineDefinition.Step("s1", PipelineDefinition.KIND_COMMAND, "t", "echo x", "", "", 1, false)));
+        PipelineDefinition attemptedOverride = new PipelineDefinition("per-file-review", "try override", "project",
+            List.of(new PipelineDefinition.Step("s1", PipelineDefinition.KIND_COMMAND, "t", "echo x", "", "", 1, false,
+                false, "")));
         assertThrows(IllegalArgumentException.class, () -> store.save(workspace, "project", attemptedOverride));
     }
 

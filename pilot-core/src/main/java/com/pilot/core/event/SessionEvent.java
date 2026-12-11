@@ -6,8 +6,8 @@ package com.pilot.core.event;
  */
 public sealed interface SessionEvent permits ExecutionUpdated, RunStarted, RunUsageUpdated, ModelRequestCompleted,
     AssistantBlockEvent, AssistantBlockPreview, ContextCompacted, PlanUpdated, RunSteered, RunContinued, RunRetrying,
-    SubagentStarted, SubagentFinished, ToolStarted, ApprovalRequired, ApprovalResolved, ToolCompleted, RunFailed,
-    RunCompleted, RunCancelled, RunEnded {
+    SubagentStarted, SubagentFinished, ToolStarted, ApprovalRequired, ApprovalResolved, ToolCompleted, PipelineUpdated,
+    ModelPhaseChanged, HypothesisUpdated, RunFailed, RunCompleted, RunCancelled, RunEnded {
 
     EventType type();
 }

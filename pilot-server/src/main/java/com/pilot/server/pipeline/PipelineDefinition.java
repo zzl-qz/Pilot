@@ -12,7 +12,8 @@ import com.pilot.kit.util.Copies;
  *
  * <p>流水线可来自内置模板、项目 {@code .pilot/pipelines/*.yaml} 或用户级目录 {@code <dataDir>/pipelines/*.yaml}。
  */
-public record PipelineDefinition(String name, String description, String source, List<Step> steps) {
+public record PipelineDefinition(String name, String description, String source, List<Step> steps,
+    boolean requireApproval) {
     public static final String KIND_PER_FILE_REVIEW = "per_file_review";
     public static final String KIND_TEST_THEN_FIX = "test_then_fix";
     public static final String KIND_SUBAGENT = "subagent";
@@ -22,8 +23,12 @@ public record PipelineDefinition(String name, String description, String source,
     private static final Set<String> VALID_KINDS =
         Set.of(KIND_PER_FILE_REVIEW, KIND_TEST_THEN_FIX, KIND_SUBAGENT, KIND_COMMAND, KIND_WALKTHROUGH);
 
+    public PipelineDefinition(String name, String description, String source, List<Step> steps) {
+        this(name, description, source, steps, false);
+    }
+
     public record Step(String id, String kind, String title, String command, String role, String prompt, int maxRetries,
-        boolean parallel) {
+        boolean parallel, boolean requireApproval, String approvalPrompt) {
         public Step {
             id = Copies.trimmed(id);
             String cleanKind = kind == null ? "" : kind.strip().toLowerCase(Locale.ROOT).replace('-', '_');
@@ -35,6 +40,11 @@ public record PipelineDefinition(String name, String description, String source,
             role = Copies.trimmed(role);
             prompt = Copies.trimmed(prompt);
             maxRetries = maxRetries <= 0 ? 3 : Math.min(maxRetries, 5);
+            approvalPrompt = Copies.trimmed(approvalPrompt);
+        }
+
+        public String displayName() {
+            return title.isEmpty() ? id : title;
         }
     }
 

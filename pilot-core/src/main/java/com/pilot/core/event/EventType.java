@@ -13,7 +13,8 @@ public enum EventType {
     PLAN_UPDATED("plan.updated"), RUN_STEERED("run.steered"), RUN_CONTINUED("run.continued"),
     RUN_RETRYING("run.retrying"), SUBAGENT_STARTED("subagent.started"), SUBAGENT_FINISHED("subagent.finished"),
     TOOL_STARTED("tool.started"), APPROVAL_REQUIRED("approval.required"), APPROVAL_RESOLVED("approval.resolved"),
-    TOOL_COMPLETED("tool.completed"), RUN_FAILED("run.failed"), RUN_CANCELLED("run.cancelled"),
+    TOOL_COMPLETED("tool.completed"), PIPELINE_UPDATED("pipeline.updated"), MODEL_PHASE_CHANGED("model.phase"),
+    HYPOTHESIS_UPDATED("hypothesis.updated"), RUN_FAILED("run.failed"), RUN_CANCELLED("run.cancelled"),
     RUN_COMPLETED("run.completed"),
     /** 非失败终态：部分交付、阻塞、等待用户、预算用尽等。 */
     RUN_ENDED("run.ended");

@@ -75,8 +75,8 @@ public class PipelineStore {
         }
         Path root = "user".equals(scope) ? userRoot : projectRoot(workspace);
         Checks.isNotNull(root, () -> new IllegalArgumentException("保存项目级流水线需要有效的工作区路径"));
-        PipelineDefinition normalized =
-            new PipelineDefinition(definition.name(), definition.description(), scope, definition.steps());
+        PipelineDefinition normalized = new PipelineDefinition(definition.name(), definition.description(), scope,
+            definition.steps(), definition.requireApproval());
         try {
             Path target = root.resolve(normalized.name() + ".yaml").normalize();
             Checks.isTrue(target.startsWith(root), () -> new IllegalArgumentException("非法流水线文件名"));
@@ -109,18 +109,18 @@ public class PipelineStore {
             new PipelineDefinition("per-file-review", "按当前改动文件并发派生多个只读 reviewer 子代理（每个变更文件一位审查者），按 P0/P1/P2 汇总缺陷。",
                 "builtin",
                 List.of(new PipelineDefinition.Step("review", PipelineDefinition.KIND_PER_FILE_REVIEW, "逐文件并行审查", "",
-                    "reviewer", "检查该文件改动的正确性、边界条件、跨平台兼容性、安全性与未覆盖测试，仅输出 P0/P1/P2 问题或 PASS。", 1, true))),
+                    "reviewer", "检查该文件改动的正确性、边界条件、跨平台兼容性、安全性与未覆盖测试，仅输出 P0/P1/P2 问题或 PASS。", 1, true, false, ""))),
             new PipelineDefinition("test-then-fix", "自动运行构建与测试；若失败则解析编译器/测试错误流、派发修复并重试，直到通过或触及重试上限。", "builtin",
                 List.of(new PipelineDefinition.Step("verify-fix", PipelineDefinition.KIND_TEST_THEN_FIX, "先测后修闭环", "",
-                    "worker", "根据结构化错误定位修复根因，严禁跳过或弱化断言。", 3, false))),
+                    "worker", "根据结构化错误定位修复根因，严禁跳过或弱化断言。", 3, false, false, ""))),
             new PipelineDefinition("full-delivery", "完整交付流水线：逐文件并行审查 → 先测后修验证闭环 → 生成走查文档（Walkthrough）。", "builtin",
                 List.of(
                     new PipelineDefinition.Step("review", PipelineDefinition.KIND_PER_FILE_REVIEW, "逐文件并行审查", "",
-                        "reviewer", "审阅该文件改动是否存在高/中危缺陷或遗漏边界。", 1, true),
+                        "reviewer", "审阅该文件改动是否存在高/中危缺陷或遗漏边界。", 1, true, false, ""),
                     new PipelineDefinition.Step("verify-fix", PipelineDefinition.KIND_TEST_THEN_FIX, "构建测试与自修正", "",
-                        "worker", "修复所有测试与编译失败并保证回归全绿。", 3, false),
+                        "worker", "修复所有测试与编译失败并保证回归全绿。", 3, false, false, ""),
                     new PipelineDefinition.Step("walkthrough", PipelineDefinition.KIND_WALKTHROUGH, "生成走查文档", "", "",
-                        "", 1, false))));
+                        "", 1, false, false, ""))));
     }
 
     public static boolean isBuiltinName(String name) {
@@ -170,6 +170,7 @@ public class PipelineStore {
         }
         String name = stringField(rawMap, "name", fallbackName);
         String desc = stringField(rawMap, "description", "");
+        boolean requireApproval = boolField(rawMap, "requireApproval", boolField(rawMap, "require_approval", false));
         Object rawSteps = rawMap.get("steps");
         if (!(rawSteps instanceof List<?> list) || list.isEmpty()) {
             return null;
@@ -188,9 +189,12 @@ public class PipelineStore {
             String prompt = stringField(stepMap, "prompt", "");
             int maxRetries = intField(stepMap, "maxRetries", intField(stepMap, "max_retries", 3));
             boolean parallel = boolField(stepMap, "parallel", PipelineDefinition.KIND_PER_FILE_REVIEW.equals(kind));
-            steps.add(new PipelineDefinition.Step(id, kind, title, command, role, prompt, maxRetries, parallel));
+            boolean stepApproval = boolField(stepMap, "requireApproval", boolField(stepMap, "require_approval", false));
+            String approvalPrompt = stringField(stepMap, "approvalPrompt", stringField(stepMap, "approval_prompt", ""));
+            steps.add(new PipelineDefinition.Step(id, kind, title, command, role, prompt, maxRetries, parallel,
+                stepApproval, approvalPrompt));
         }
-        return steps.isEmpty() ? null : new PipelineDefinition(name, desc, source, steps);
+        return steps.isEmpty() ? null : new PipelineDefinition(name, desc, source, steps, requireApproval);
     }
 
     private static String toYaml(PipelineDefinition definition) {
@@ -201,6 +205,9 @@ public class PipelineStore {
         Map<String, Object> root = new LinkedHashMap<>();
         root.put("name", definition.name());
         root.put("description", definition.description());
+        if (definition.requireApproval()) {
+            root.put("requireApproval", true);
+        }
         List<Map<String, Object>> stepMaps = new ArrayList<>();
         for (PipelineDefinition.Step step : definition.steps()) {
             Map<String, Object> item = new LinkedHashMap<>();
@@ -223,6 +230,12 @@ public class PipelineStore {
             }
             if (step.parallel()) {
                 item.put("parallel", true);
+            }
+            if (step.requireApproval()) {
+                item.put("requireApproval", true);
+            }
+            if (!step.approvalPrompt().isEmpty()) {
+                item.put("approvalPrompt", step.approvalPrompt());
             }
             stepMaps.add(item);
         }
