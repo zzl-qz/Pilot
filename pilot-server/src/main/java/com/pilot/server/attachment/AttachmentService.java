@@ -224,15 +224,6 @@ public class AttachmentService {
             .toList();
     }
 
-    public Path resolveImage(String sessionId, String fileName) {
-        Path file = resolveAttachment(sessionId, fileName);
-        String lower = fileName.toLowerCase(Locale.ROOT);
-        Checks.isTrue(lower.endsWith(".png") || lower.endsWith(".jpg") || lower.endsWith(".jpeg")
-            || lower.endsWith(".gif") || lower.endsWith(".webp"),
-            () -> new IllegalArgumentException("attachment is not an image"));
-        return file;
-    }
-
     public Path resolveAttachment(String sessionId, String fileName) {
         Checks.isTrue(sessionId != null && fileName != null && fileName.matches("[a-fA-F0-9-]{36}-.+"),
             () -> new IllegalArgumentException("invalid attachment reference"));

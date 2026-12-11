@@ -201,11 +201,6 @@ public record AgentProperties(String workspace, PermissionMode permissionMode, i
         return Boolean.TRUE.equals(lintGateEnabled);
     }
 
-    /** 规范没过时是否直接终止。只有 stop 才直接终止。 */
-    public boolean lintFailureStops() {
-        return "stop".equalsIgnoreCase(lintOnFailure);
-    }
-
     /** 按开关和失败策略构造本次运行的规范检查。默认只执行仓库真实 lint，不启用浅层裸数字/滑窗启发式告警。 */
     public LintGate lintGate() {
         return lintGate(lintGateEnabledValue());

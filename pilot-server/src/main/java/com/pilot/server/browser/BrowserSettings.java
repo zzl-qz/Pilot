@@ -104,13 +104,6 @@ public class BrowserSettings {
         return enabled;
     }
 
-    /** 归一化、持久化并更新补充放行主机清单；返回归一化后的逗号分隔清单。 */
-    public String updateCdpAllowHosts(String raw) {
-        String normalized = normalizeAllowHosts(raw);
-        applyCdpAllowHosts(normalized);
-        return normalized;
-    }
-
     /**
      * 批量更新浏览器设置；仅更新非 {@code null} 字段。
      *

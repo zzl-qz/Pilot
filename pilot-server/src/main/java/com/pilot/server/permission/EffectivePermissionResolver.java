@@ -164,10 +164,6 @@ public final class EffectivePermissionResolver {
         return resolve(sessionId).mode();
     }
 
-    public boolean resolveSandboxEnabled(String sessionId) {
-        return resolve(sessionId).sandboxEnabled();
-    }
-
     /** 为会话构造动态感知项目预设与会话覆盖的 {@link PermissionGate}，并自动叠加 {@link SessionPermissionMemory}。 */
     public PermissionGate gateForSession(String sessionId) {
         return gateForSession(sessionId, null, null);

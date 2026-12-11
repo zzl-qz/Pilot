@@ -82,11 +82,6 @@ public interface RunStarter extends WorkspaceLockPort {
             return new StartOptions(attachments, imagePositions, task, skill, mode, collaborative, reasoningEffort,
                 profileId, boost);
         }
-
-        public StartOptions withBoost(boolean enabled) {
-            return new StartOptions(attachments, imagePositions, task, skill, mode, collaborative, reasoningEffort,
-                modelProfileId, enabled);
-        }
     }
 
     /**

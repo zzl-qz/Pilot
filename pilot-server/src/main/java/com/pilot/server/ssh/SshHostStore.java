@@ -55,11 +55,6 @@ public class SshHostStore {
         this.mapper = Checks.isNotNull(mapper, () -> new IllegalArgumentException("ObjectMapper 不能为空"));
     }
 
-    /** 返回默认用户目录下的 {@code ~/.pilot/ssh-hosts.json} 路径（跨平台基于 {@code user.home}）。 */
-    public static Path defaultUserStorePath() {
-        return Path.of(System.getProperty("user.home", "."), ".pilot", STORE_FILENAME).toAbsolutePath().normalize();
-    }
-
     /** 返回当前持久化文件绝对路径。 */
     public Path storagePath() {
         return storageFile;

@@ -83,11 +83,6 @@ public class SkillPreferencesStore {
         return update(name, enabled, null);
     }
 
-    /** 设置内置技能是否常驻预加载；开启预加载时同时确保该技能未被禁用。 */
-    public synchronized SkillPreferences setEager(String name, boolean eager) {
-        return update(name, null, eager);
-    }
-
     /** 原子更新单个技能的启用/预加载状态并落盘。 */
     public synchronized SkillPreferences update(String name, Boolean enabled, Boolean eager) {
         String normalized = normalizeName(name);

@@ -152,10 +152,6 @@ public class TaskControlService {
             budgetSegments = budgetSegments == null ? 0 : Math.max(0, budgetSegments);
         }
 
-        public int assessmentVersionValue() {
-            return assessmentVersion;
-        }
-
         public boolean directFinished() {
             return ExecutionMode.DIRECT.is(mode) && ExecutionPhase.directFinished(phase);
         }

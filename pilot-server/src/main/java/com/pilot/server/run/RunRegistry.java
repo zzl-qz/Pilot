@@ -158,14 +158,6 @@ public class RunRegistry {
         return true;
     }
 
-    public synchronized boolean isWorkspaceLockedBy(Path workspace, String runId) {
-        if (runId == null || runId.isBlank() || workspace == null) {
-            return false;
-        }
-        RunLock lock = runLocks.get(runId);
-        return lock != null && overlapsAny(List.of(workspaceKey(workspace)), lock.workspaces());
-    }
-
     /** 与给定工作区重叠的一次活跃运行；用于把 409 的占用方告诉用户。 */
     public synchronized Optional<Occupant> occupier(Path workspace) {
         if (workspace == null) {

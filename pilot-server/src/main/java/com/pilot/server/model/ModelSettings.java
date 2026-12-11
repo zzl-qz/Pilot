@@ -68,11 +68,6 @@ public class ModelSettings {
             this(endpoint, model, apiKey, null, null, "", "", "", "");
         }
 
-        public Snapshot withModel(String name) {
-            return new Snapshot(endpoint, name, apiKey, contextTokens, maxOutputTokens, childModel, browserModel,
-                planningModel, executionModel);
-        }
-
         /** 切换子代理模型名时不盲目继承主模型显式覆盖的窗口/输出上限，避免异构小模型触发输出超限 400。 */
         public Snapshot withChildModel(String name) {
             return new Snapshot(endpoint, name, apiKey, null, null, childModel, browserModel, planningModel,

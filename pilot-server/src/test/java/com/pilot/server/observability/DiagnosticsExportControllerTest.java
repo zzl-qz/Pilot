@@ -58,7 +58,7 @@ class DiagnosticsExportControllerTest {
             new DefaultListableBeanFactory().getBeanProvider(CommandTaskManager.class), storageHealth);
         DiagnosticsExportService exporter = new DiagnosticsExportService(sessions, recovery, runStates, mapper);
         DiagnosticsController controller =
-            new DiagnosticsController(sessions, diagnostics, exporter, ledger, recovery, runStates);
+            new DiagnosticsController(sessions, diagnostics, exporter, recovery, runStates);
         mockMvc = MockMvcBuilders.standaloneSetup(controller).build();
     }
 

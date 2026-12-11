@@ -37,7 +37,6 @@ public class DiagnosticsController {
     private final SessionService sessions;
     private final TaskDiagnosticsService diagnostics;
     private final DiagnosticsExportService exporter;
-    private final ValidationLedger validations;
     private final RecoveryReportService recovery;
     private final RunStateTracker runStates;
 

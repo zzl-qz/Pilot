@@ -75,14 +75,6 @@ public class BundledRuntime implements SmartLifecycle {
         }
     }
 
-    /** 按需异步触发私有 Python 下载；已就绪或已禁用自动准备时立即返回。 */
-    public void ensurePythonAsync() {
-        if (!provision || !running || findBin(runtimeRoot.resolve("python"), "python3", "python.exe") != null) {
-            return;
-        }
-        launchProvisionInBackground();
-    }
-
     /** 按需同步准备私有 Node.js（供浏览器 sidecar 或技能脚本在系统缺少 Node 22 时调用）。 */
     public Path ensureNode() {
         Path existing = localNodeExecutable();

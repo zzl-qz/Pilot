@@ -80,10 +80,6 @@ public record RunConfiguration(String id, String name, String kind, String comma
         return KIND_COMPOUND.equals(kind);
     }
 
-    public boolean supportsDebug() {
-        return !isCompound() && (!DEBUG_NONE.equals(debugKind) || !debugCommand.isBlank());
-    }
-
     /** 探测列表默认展示优先级：优先 Spring Boot 主入口与全栈联调，其次前端 dev 脚本、常规入口与构建测试命令。 */
     public int displayPriority() {
         return switch (kind) {

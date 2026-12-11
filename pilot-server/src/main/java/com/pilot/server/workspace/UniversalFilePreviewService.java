@@ -110,11 +110,6 @@ public final class UniversalFilePreviewService {
         };
     }
 
-    public static boolean isRichPreviewKind(String kind) {
-        return "image".equals(kind) || "pdf".equals(kind) || "audio".equals(kind) || "video".equals(kind)
-            || "docx".equals(kind) || "xlsx".equals(kind) || "pptx".equals(kind) || "archive".equals(kind);
-    }
-
     public static StructuredPreview parseStructured(Path file, String kind, long size) {
         try {
             return switch (kind) {
