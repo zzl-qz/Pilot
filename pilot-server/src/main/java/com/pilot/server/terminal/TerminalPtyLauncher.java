@@ -1,0 +1,250 @@
+package com.pilot.server.terminal;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.time.Duration;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.ProcessSupport;
+import com.pilot.core.util.HostOs;
+
+/**
+ * 跨平台交互式终端启动器：POSIX 优先通过 Python 3 PTY 桥接真实伪终端（支持行规程、色彩与实时 resize），
+ * 缺失 Python 3 时自动降级管道模式；Windows 显式按 {@code pwsh.exe -> powershell.exe -> cmd.exe}
+ * 解析并声明 {@code windows-pipe} 模式，避免静默假装支持 PTY。
+ */
+public class TerminalPtyLauncher {
+    public static final String MODE_PTY = "pty";
+    public static final String MODE_PIPE = "pipe";
+    public static final String MODE_WINDOWS_PIPE = "windows-pipe";
+
+    private static final Logger LOG = LoggerFactory.getLogger(TerminalPtyLauncher.class);
+    private static final Duration PYTHON_PROBE_TIMEOUT = Duration.ofSeconds(3);
+    private static final List<String> POSIX_SHELLS = List.of("/bin/zsh", "/bin/bash", "/bin/sh");
+    private static final List<String> WINDOWS_SHELLS = List.of("pwsh.exe", "powershell.exe", "cmd.exe");
+    private static final String PWSH_UTF8_INIT = "[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); "
+        + "[Console]::InputEncoding = [Text.UTF8Encoding]::new($false)\r\n";
+    private static final EnvironmentSanitizer SANITIZER = new EnvironmentSanitizer(
+        Set.of("COLORTERM", "TERM_PROGRAM", "CLICOLOR", "COLUMNS", "LINES", "LC_CTYPE", "LC_MESSAGES", "ZDOTDIR"));
+
+    private static final String PYTHON_PTY_BRIDGE =
+        """
+            import errno, fcntl, os, pty, select, signal, struct, sys, termios, time
+            def safe(fn):
+                try: return fn()
+                except OSError: return None
+            def winsz(fd, r, c): safe(lambda: fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", r, c, 0, 0)))
+            def w_all(fd, b):
+                mv = memoryview(b)
+                while mv: mv = mv[os.write(fd, mv):]
+            def code(st):
+                return os.WEXITSTATUS(st) if os.WIFEXITED(st) else (128 + os.WTERMSIG(st) if os.WIFSIGNALED(st) else 0)
+            def main():
+                sh, cols, rows, rf = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4]
+                mfd, sfd = pty.openpty(); winsz(mfd, rows, cols); winsz(sfd, rows, cols)
+                pid = os.fork()
+                if pid == 0:
+                    os.close(mfd); os.setsid(); safe(lambda: fcntl.ioctl(sfd, termios.TIOCSCTTY, 0))
+                    for fd in (0, 1, 2): os.dup2(sfd, fd)
+                    if sfd > 2: os.close(sfd)
+                    os.execvpe(sh, [sh, "-i"], os.environ); os._exit(127)
+                os.close(sfd); in_fd, out_fd = sys.stdin.fileno(), sys.stdout.fileno()
+                last_raw, last_t, in_open = "", 0.0, True
+                for s in (signal.SIGTERM, signal.SIGHUP): signal.signal(s, lambda _a, _b: safe(lambda: os.killpg(pid, signal.SIGTERM)))
+                try:
+                    while True:
+                        if time.monotonic() - last_t >= 0.08:
+                            last_t = time.monotonic()
+                            try:
+                                with open(rf, "r", encoding="utf-8") as f: raw = f.read().strip()
+                                if raw and raw != last_raw:
+                                    last_raw = raw; p = raw.split()
+                                    if len(p) >= 2:
+                                        winsz(mfd, max(5, min(120, int(p[1]))), max(20, min(300, int(p[0]))))
+                                        safe(lambda: os.killpg(pid, signal.SIGWINCH))
+                            except (OSError, ValueError): pass
+                        try: rdy, _, _ = select.select([mfd, in_fd] if in_open else [mfd], [], [], 0.1)
+                        except InterruptedError: continue
+                        if mfd in rdy:
+                            try: c = os.read(mfd, 4096)
+                            except OSError as e:
+                                if e.errno == errno.EIO: break
+                                raise
+                            if not c or safe(lambda: (w_all(out_fd, c), True)[1]) is None: break
+                        if in_open and in_fd in rdy:
+                            d = safe(lambda: os.read(in_fd, 4096)) or b""
+                            if not d: in_open = False; safe(lambda: os.killpg(pid, signal.SIGHUP))
+                            elif safe(lambda: (w_all(mfd, d), True)[1]) is None: break
+                        wpid, st = os.waitpid(pid, os.WNOHANG)
+                        if wpid == pid:
+                            while select.select([mfd], [], [], 0.05)[0]:
+                                t = safe(lambda: os.read(mfd, 4096))
+                                if not t or safe(lambda: (w_all(out_fd, t), True)[1]) is None: break
+                            sys.exit(code(st))
+                    try: _, st = os.waitpid(pid, 0); sys.exit(code(st))
+                    except ChildProcessError: sys.exit(0)
+                finally: safe(lambda: os.close(mfd)); safe(lambda: os.killpg(pid, signal.SIGTERM))
+            main()
+            """;
+
+    private final AtomicReference<String> cachedPython3 = new AtomicReference<>();
+    private final AtomicLong resizeSeq = new AtomicLong(1L);
+
+    /** 启动结果：包含子进程、解析后的 shell、PTY 模式、可选 resize 控制文件与启动初始化指令。 */
+    public record LaunchResult(Process process, String shell, String ptyMode, Path resizeFile, String initInput) {
+    }
+
+    record CommandSpec(List<String> command, String shell, String ptyMode, String initInput) {
+    }
+
+    /** 在指定工作区启动交互式终端进程，环境变量经 {@link EnvironmentSanitizer} 严格净化。 */
+    public LaunchResult launch(Path workspace, int cols, int rows) throws IOException {
+        Path workdir = (workspace != null && Files.isDirectory(workspace) ? workspace
+            : Path.of(System.getProperty("user.dir", "."))).toAbsolutePath().normalize();
+        boolean windows = HostOs.isWindows();
+        String shell = windows ? resolveWindowsShell(System.getenv("PATH")) : resolvePosixShell(System.getenv("SHELL"));
+        String python3 = windows ? "" : resolvePython3();
+        Path resizeFile = null;
+        if (!windows && !python3.isEmpty()) {
+            resizeFile = Files.createTempFile("pilot-pty-resize-", ".txt");
+            resize(resizeFile, cols, rows);
+        }
+        CommandSpec spec = resolveCommandSpec(windows, shell, python3, cols, rows, resizeFile);
+        try {
+            ProcessBuilder builder =
+                new ProcessBuilder(spec.command()).directory(workdir.toFile()).redirectErrorStream(true);
+            Map<String, String> env = builder.environment();
+            env.clear();
+            env.putAll(sanitizeEnvironment(System.getenv(), cols, rows));
+            return new LaunchResult(builder.start(), spec.shell(), spec.ptyMode(), resizeFile, spec.initInput());
+        } catch (IOException | RuntimeException e) {
+            cleanup(resizeFile);
+            throw e;
+        }
+    }
+
+    /** 将新的终端尺寸写入临时控制文件，由 POSIX Python PTY 桥接进程异步同步并发送 SIGWINCH。 */
+    public void resize(Path resizeFile, int cols, int rows) {
+        if (resizeFile == null) {
+            return;
+        }
+        try {
+            Files.writeString(resizeFile, cols + " " + rows + " " + resizeSeq.getAndIncrement() + "\n",
+                StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            LOG.debug("写入终端尺寸控制文件失败 {}: {}", resizeFile, e.getMessage());
+        }
+    }
+
+    /** 删除临时 resize 控制文件，忽略文件已被清理的情况。 */
+    public void cleanup(Path resizeFile) {
+        if (resizeFile == null) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(resizeFile);
+        } catch (IOException e) {
+            LOG.debug("清理终端尺寸控制文件失败 {}: {}", resizeFile, e.getMessage());
+        }
+    }
+
+    CommandSpec resolveCommandSpec(boolean windows, String shell, String python3, int cols, int rows, Path resizeFile) {
+        if (windows) {
+            String lower = shell.toLowerCase(Locale.ROOT);
+            if (lower.endsWith("pwsh.exe") || lower.endsWith("powershell.exe")) {
+                return new CommandSpec(List.of(shell, "-NoLogo", "-Command", "-"), shell, MODE_WINDOWS_PIPE,
+                    PWSH_UTF8_INIT);
+            }
+            return new CommandSpec(List.of(shell, "/K", "chcp 65001>nul"), shell, MODE_WINDOWS_PIPE, null);
+        }
+        if (python3 != null && !python3.isEmpty() && resizeFile != null) {
+            List<String> cmd = List.of(python3, "-u", "-c", PYTHON_PTY_BRIDGE, shell, Integer.toString(cols),
+                Integer.toString(rows), resizeFile.toAbsolutePath().toString());
+            return new CommandSpec(cmd, shell, MODE_PTY, null);
+        }
+        return new CommandSpec(List.of(shell, "-i"), shell, MODE_PIPE, null);
+    }
+
+    Map<String, String> sanitizeEnvironment(Map<String, String> hostEnv, int cols, int rows) {
+        Map<String, String> extra = Map.of("TERM", "xterm-256color", "COLORTERM", "truecolor", "CLICOLOR", "1",
+            "COLUMNS", Integer.toString(cols), "LINES", Integer.toString(rows), "PYTHONIOENCODING", "utf-8");
+        Map<String, String> merged = SANITIZER.merge(hostEnv, extra);
+        if (!merged.containsKey("LANG") && !merged.containsKey("LC_ALL")) {
+            merged.put("LANG", "en_US.UTF-8");
+        }
+        return merged;
+    }
+
+    String resolvePosixShell(String envShell) {
+        if (envShell != null && !envShell.isBlank() && isExecutableFile(Path.of(envShell.strip()))) {
+            return envShell.strip();
+        }
+        return POSIX_SHELLS.stream().filter(s -> isExecutableFile(Path.of(s))).findFirst().orElse("/bin/sh");
+    }
+
+    String resolveWindowsShell(String pathEnv) {
+        return WINDOWS_SHELLS.stream().map(c -> findOnPath(c, pathEnv)).filter(p -> p != null).map(Path::toString)
+            .findFirst().orElse("cmd.exe");
+    }
+
+    private String resolvePython3() {
+        String cached = cachedPython3.get();
+        if (cached != null) {
+            return cached;
+        }
+        Path found = findOnPath("python3", System.getenv("PATH"));
+        String detected = "";
+        if (found != null) {
+            try {
+                int exit = ProcessSupport.runDiscarded(
+                    new ProcessBuilder(found.toString(), "-c", "import pty,fcntl,termios,select,struct"),
+                    PYTHON_PROBE_TIMEOUT);
+                detected = exit == 0 ? found.toString() : "";
+            } catch (IOException | TimeoutException e) {
+                LOG.debug("探测 python3 PTY 支持失败 {}: {}", found, e.getMessage());
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        cachedPython3.compareAndSet(null, detected);
+        return cachedPython3.get();
+    }
+
+    private static Path findOnPath(String executable, String pathEnv) {
+        if (pathEnv == null || pathEnv.isBlank()) {
+            return null;
+        }
+        for (String segment : pathEnv.split(Pattern.quote(File.pathSeparator))) {
+            if (segment != null && !segment.isBlank()) {
+                Path candidate = Path.of(segment.strip()).resolve(executable);
+                if (isExecutableFile(candidate)) {
+                    return candidate;
+                }
+            }
+        }
+        return null;
+    }
+
+    private static boolean isExecutableFile(Path path) {
+        try {
+            return Files.isRegularFile(path) && Files.isExecutable(path);
+        } catch (RuntimeException e) {
+            LOG.debug("检查可执行文件失败 {}: {}", path, e.getMessage());
+            return false;
+        }
+    }
+}

@@ -22,6 +22,7 @@ import { BrowserPanel } from './inspector/BrowserPanel.js';
 import { WorkspaceOverviewPanel } from './inspector/WorkspaceOverviewPanel.js';
 import { SubagentConsolePanel } from './inspector/SubagentConsolePanel.js';
 import { PipelineLivePanel } from './inspector/PipelineLivePanel.js';
+import { InteractiveTerminalPanel } from './terminal/InteractiveTerminalPanel.js';
 import './inspector/inspector.css';
 
 /** 顶部一级页签：右侧工作区单行顶栏，五大高频视图直达。 */
@@ -36,6 +37,7 @@ const TABS = [
 /** 「⋯」里收的低频旁支视图：保持菜单首项为「能力」，与键盘导航契约一致。 */
 const MORE_TABS = [
   { id: 'capabilities', label: '能力', title: '当前生效的工具、技能与 MCP 服务器' },
+  { id: 'terminal', label: '交互终端', title: '跨平台常驻交互式 PTY 终端（支持多标签与程序动态标题）' },
   { id: 'agents', label: '子代理操控台', title: '统一查看子代理状态、完整对话、待审批与就地操控' },
   { id: 'pipelines', label: '流水线直播', title: '查看 YAML 流水线实时阶段进度、卡点与步骤审批' },
   { id: 'activity', label: '活动', title: '事件时间线' },
@@ -49,7 +51,7 @@ const PRIMARY_TAB_IDS = new Set<string>(TABS.map((item) => item.id));
 /** 面板标题：一级页签与旁支视图统一语义映射。 */
 const PANEL_TITLES: Record<string, string> = {
   changes: '变更', preview: '文件', browser: '浏览器', commands: '命令', products: '成果',
-  capabilities: '能力', agents: '子代理操控台', pipelines: '流水线直播', activity: '活动', research: '开源参考',
+  capabilities: '能力', terminal: '交互终端', agents: '子代理操控台', pipelines: '流水线直播', activity: '活动', research: '开源参考',
   overview: '会话看板', files: '交付物工作台', chat: '侧边对话'
 };
 
@@ -61,10 +63,14 @@ export function Inspector() {
   const tab = useStore((state) => state.ui.inspectorTab);
   const open = useStore((state) => state.ui.inspectorOpen);
   const sessionId = useStore((state) => state.sessionId);
+  const workspace = useStore((state) => state.workspace);
   const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
   const visiblePrimaryTabs = workbenchLayout === 'knowledge'
     ? TABS.filter((item) => item.id !== 'changes' && item.id !== 'commands')
     : TABS;
+  const visibleMoreTabs = workbenchLayout === 'knowledge'
+    ? MORE_TABS.filter((item) => item.id !== 'terminal')
+    : MORE_TABS;
   const browserBusy = useStore((state) => Boolean(state.ui.browserDot) || state.ui.mirror.mode === 'live');
   const navRef = useRef<HTMLDivElement>(null);
   const lastPrimaryTabRef = useRef<string>('changes');
@@ -200,7 +206,7 @@ export function Inspector() {
                     }}
                   />
                 )}
-                items={MORE_TABS.map((item) => ({
+                items={visibleMoreTabs.map((item) => ({
                   id: item.id,
                   label: item.label,
                   icon: <RailIcon id={item.id} />,
@@ -228,6 +234,7 @@ export function Inspector() {
             {tab === 'preview' && <PreviewPanel />}
             {tab === 'commands' && <CommandsPanel />}
             {tab === 'capabilities' && <CapabilitiesPanel />}
+            {tab === 'terminal' && <InteractiveTerminalPanel sessionId={sessionId} workspace={workspace} compact />}
             {tab === 'agents' && <SubagentConsolePanel sessionId={sessionId} />}
             {tab === 'pipelines' && <PipelineLiveInspectorBridge sessionId={sessionId} />}
             {tab === 'overview' && <WorkspaceOverviewPanel />}
@@ -251,7 +258,7 @@ function RailIcon({ id }: { id: string }) {
   if (id === 'chat') return <svg {...common}><path d="M3 3.5h10v7H6.2L3 12.8z" {...stroke} /></svg>;
   if (id === 'changes') return <svg {...common}><circle cx="4.6" cy="3.8" r="1.3" {...stroke} /><circle cx="4.6" cy="12.2" r="1.3" {...stroke} /><circle cx="11.4" cy="7" r="1.3" {...stroke} /><path d="M4.6 5.1v5.8M4.6 8h5.5" {...stroke} /></svg>;
   if (id === 'preview') return <svg {...common}><path d="M4 2.6h5l3 3v7.8H4zM9 2.6v3h3M6.2 8h3.6M6.2 10.4h2.4" {...stroke} /></svg>;
-  if (id === 'commands') return <svg {...common}><path d="M3.5 5.2 6.2 8 3.5 10.8M7.4 11h5" {...stroke} /></svg>;
+  if (id === 'commands' || id === 'terminal') return <svg {...common}><path d="M3.5 5.2 6.2 8 3.5 10.8M7.4 11h5" {...stroke} /></svg>;
   if (id === 'capabilities') return <svg {...common}><circle cx="8" cy="8" r="2" {...stroke} /><path d="M8 2.8v1.6M8 11.6v1.6M2.8 8h1.6M11.6 8h1.6" {...stroke} /></svg>;
   if (id === 'agents') return <svg {...common}><circle cx="6" cy="5.5" r="2" {...stroke} /><circle cx="11.5" cy="6.5" r="1.5" {...stroke} /><path d="M2.8 12.6c.4-2 1.8-3.1 3.2-3.1s2.8 1.1 3.2 3.1M9.8 12.2c.3-1.3 1.2-2.1 2.2-2.1.7 0 1.4.4 1.8 1.2" {...stroke} /></svg>;
   if (id === 'pipelines') return <svg {...common}><circle cx="3.5" cy="8" r="1.4" {...stroke} /><circle cx="8" cy="4.5" r="1.4" {...stroke} /><circle cx="12.5" cy="8" r="1.4" {...stroke} /><path d="M4.8 7.2 6.8 5.4M9.2 5.4l2 1.8" {...stroke} /></svg>;

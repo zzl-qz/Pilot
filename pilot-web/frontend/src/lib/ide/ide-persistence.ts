@@ -8,7 +8,7 @@ import type {
 import { readIdeKeymap } from './ide-keymap.js';
 
 export type IdeDiffMode = 'code' | 'split' | 'inline';
-export type IdeBottomDockTab = 'run' | 'debug' | 'problems' | 'stacktrace' | 'console';
+export type IdeBottomDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'stacktrace' | 'console';
 export type IdeLeftSidebarTab = 'files' | 'changes' | 'outline';
 export type IdeSearchModalKind = 'everywhere' | 'recent' | 'outline' | 'references' | 'find-in-files' | 'goto-line';
 export type IdeRunCommandKind = 'run' | 'debug' | 'stop';

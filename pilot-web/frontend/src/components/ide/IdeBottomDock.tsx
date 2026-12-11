@@ -7,6 +7,7 @@ import { IdeDebugPanel } from './IdeDebugPanel.js';
 import { IdeIcon } from './IdeIcons.js';
 import { IdeProblemsTab } from './IdeProblemsTab.js';
 import { IdeStackTraceTab } from './IdeStackTraceTab.js';
+import { InteractiveTerminalPanel } from '../terminal/InteractiveTerminalPanel.js';
 import { isActiveRunStatus } from './ide-helpers.js';
 import './ide-dock.css';
 
@@ -20,10 +21,10 @@ interface IdeBottomDockProps {
   onSendToChat?: (prompt: string) => void | Promise<void>;
 }
 
-type NormalizedDockTab = 'run' | 'debug' | 'problems' | 'stacktrace';
+type NormalizedDockTab = 'run' | 'terminal' | 'debug' | 'problems' | 'stacktrace';
 
 function normalizeDockTab(tab: IdeBottomDockTab): NormalizedDockTab {
-  if (tab === 'debug' || tab === 'problems' || tab === 'stacktrace') return tab;
+  if (tab === 'terminal' || tab === 'debug' || tab === 'problems' || tab === 'stacktrace') return tab;
   return 'run';
 }
 
@@ -44,8 +45,10 @@ export function IdeBottomDock({
   const diagnostics = useIdeStore((s) => s.diagnostics);
 
   const [seededStacktrace, setSeededStacktrace] = useState('');
+  const [terminalMounted, setTerminalMounted] = useState(false);
 
   const activeTab = normalizeDockTab(bottomDockTab);
+  const keepTerminalMounted = terminalMounted || activeTab === 'terminal';
   const runningCount = useMemo(
     () => activeRuns.filter((run) => isActiveRunStatus(run.status)).length,
     [activeRuns]
@@ -57,6 +60,7 @@ export function IdeBottomDock({
   const problemTotal = diagnostics.length;
 
   const selectTab = (tab: NormalizedDockTab) => {
+    if (tab === 'terminal') setTerminalMounted(true);
     useIdeStore.getState().setBottomDock(true, tab);
     if (tab === 'problems' && sessionId && diagnostics.length === 0 && !useIdeStore.getState().diagnosticsLoading) {
       void useIdeStore.getState().loadDiagnostics(sessionId);
@@ -95,6 +99,19 @@ export function IdeBottomDock({
           >
             <span>运行日志</span>
             {runningCount > 0 && <span className="ide-run-dot is-running" aria-label={`${runningCount} 个运行中`} />}
+          </ActionButton>
+
+          <ActionButton
+            id="ide-dock-tab-terminal"
+            role="tab"
+            size="xs"
+            variant="ghost"
+            aria-selected={activeTab === 'terminal'}
+            className={`ide-dock-tab${activeTab === 'terminal' ? ' is-active' : ''}`}
+            icon={<IdeIcon name="terminal" />}
+            onClick={() => selectTab('terminal')}
+          >
+            <span>终端</span>
           </ActionButton>
 
           <ActionButton
@@ -170,6 +187,17 @@ export function IdeBottomDock({
               onSendToChat={onSendToChat}
               onOpenStacktraceResult={(tail) => setSeededStacktrace(tail)}
             />
+          </div>
+        )}
+
+        {keepTerminalMounted && (
+          <div
+            className="ide-dock-panel"
+            role="tabpanel"
+            aria-labelledby="ide-dock-tab-terminal"
+            hidden={activeTab !== 'terminal'}
+          >
+            <InteractiveTerminalPanel sessionId={sessionId} workspace={workspace} />
           </div>
         )}
 
