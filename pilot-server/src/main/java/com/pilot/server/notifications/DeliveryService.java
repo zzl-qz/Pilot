@@ -1,5 +1,6 @@
 package com.pilot.server.notifications;
 
+import java.io.InputStream;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
@@ -33,6 +34,7 @@ import com.pilot.server.store.AutomationStore;
 import com.pilot.server.store.DataMaintenance;
 import com.pilot.server.store.PilotDataDir;
 
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 import lombok.extern.slf4j.Slf4j;
@@ -60,6 +62,7 @@ public class DeliveryService {
     private static final Duration CONNECT_TIMEOUT = Duration.ofSeconds(8);
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(15);
     private static final int MAX_WEBHOOK_URL_CHARS = 2048;
+    private static final int MAX_RESPONSE_BODY_BYTES = 4096;
     private static final int MAX_SUMMARY_CHARS = 1500;
     private static final int MAX_ERROR_CHARS = 300;
     private static final int LIST_LIMIT = 200;
@@ -84,9 +87,16 @@ public class DeliveryService {
     public record Receipt(String lease, boolean success, String error) {
     }
 
+    public record SendResult(int statusCode, String body) {
+    }
+
     @FunctionalInterface
     public interface Sender {
         int send(String target, String id, String payload) throws Exception;
+
+        default SendResult sendDetailed(String target, String id, String payload) throws Exception {
+            return new SendResult(send(target, id, payload), null);
+        }
     }
 
     @FunctionalInterface
@@ -138,17 +148,24 @@ public class DeliveryService {
     static Sender httpSender(HostResolver resolver) {
         var client =
             HttpClient.newBuilder().connectTimeout(CONNECT_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build();
-        return (target, id, body) -> {
-            if (resolver != null) {
-                validateTarget(target, resolver);
+        return new Sender() {
+            public int send(String target, String id, String body) throws Exception {
+                return sendDetailed(target, id, body).statusCode();
             }
-            return client
-                .send(
-                    HttpRequest.newBuilder(URI.create(target)).timeout(REQUEST_TIMEOUT)
-                        .header("Content-Type", "application/json").header("Idempotency-Key", id)
-                        .POST(HttpRequest.BodyPublishers.ofString(body)).build(),
-                    HttpResponse.BodyHandlers.discarding())
-                .statusCode();
+
+            public SendResult sendDetailed(String target, String id, String body) throws Exception {
+                if (resolver != null) {
+                    validateTarget(target, resolver, false);
+                }
+                var req = HttpRequest.newBuilder(URI.create(target)).timeout(REQUEST_TIMEOUT)
+                    .header("Content-Type", "application/json").header("Idempotency-Key", id)
+                    .POST(HttpRequest.BodyPublishers.ofString(body)).build();
+                var res = client.send(req, HttpResponse.BodyHandlers.ofInputStream());
+                try (InputStream in = res.body()) {
+                    byte[] bytes = in == null ? new byte[0] : in.readNBytes(MAX_RESPONSE_BODY_BYTES);
+                    return new SendResult(res.statusCode(), new String(bytes, StandardCharsets.UTF_8));
+                }
+            }
         };
     }
 
@@ -185,10 +202,6 @@ public class DeliveryService {
             }
         }
         return scrubbed(next);
-    }
-
-    private static void validateTarget(String url, HostResolver resolver) {
-        validateTarget(url, resolver, false);
     }
 
     private static void validateTarget(String url, HostResolver resolver, boolean allowPrivateTargets) {
@@ -250,17 +263,12 @@ public class DeliveryService {
 
     private static boolean isPrivateLiteral(String host) {
         try {
-            String literal = host;
-            if (literal.startsWith("[") && literal.endsWith("]")) {
-                literal = literal.substring(1, literal.length() - 1);
-            }
-            if (literal.matches("[0-9.]+") || literal.contains(":")) {
-                return isPrivateAddress(InetAddress.getByName(literal));
-            }
+            String literal = host.startsWith("[") && host.endsWith("]") ? host.substring(1, host.length() - 1) : host;
+            return (literal.matches("[0-9.]+") || literal.contains(":"))
+                && isPrivateAddress(InetAddress.getByName(literal));
         } catch (UnknownHostException e) {
             return true;
         }
-        return false;
     }
 
     private static boolean isPublicHost(String host, HostResolver resolver) {
@@ -315,30 +323,19 @@ public class DeliveryService {
             : config.webhookSince() == null ? config.desktopSince()
                 : config.desktopSince().isBefore(config.webhookSince()) ? config.desktopSince() : config.webhookSince();
         for (var item : results.deliveryItems(since)) {
+            String title = (ResultInboxService.needsAttention(item) ? "需要处理 · " : "任务结果 · ") + item.title();
             if (config.desktop() && !item.at().isBefore(config.desktopSince())) {
-                enqueue(item, DeliveryChannel.DESKTOP, DESKTOP_TARGET);
+                enqueueRow(item.id(), item.revision(), DeliveryChannel.DESKTOP, DESKTOP_TARGET, title, item.summary(),
+                    item.state());
             }
             if (!config.webhookUrl().isBlank() && !item.at().isBefore(config.webhookSince())) {
-                enqueue(item, DeliveryChannel.WEBHOOK, config.webhookUrl());
+                enqueueRow(item.id(), item.revision(), DeliveryChannel.WEBHOOK, config.webhookUrl(), title,
+                    item.summary(), item.state());
             }
         }
     }
 
-    private void enqueue(ResultInboxService.Item item, DeliveryChannel channel, String target) {
-        String key = UUID.nameUUIDFromBytes(
-            (item.id() + ":" + item.revision() + ":" + channel.name()).getBytes(StandardCharsets.UTF_8)).toString();
-        String title = (ResultInboxService.needsAttention(item) ? "需要处理 · " : "任务结果 · ") + item.title();
-        String summary = Objects.toString(item.summary(), "");
-        summary = summary.substring(0, Math.min(summary.length(), MAX_SUMMARY_CHARS));
-        var row = new Delivery(key, 1, item.id(), item.revision(), channel.name(), target, title, summary,
-            DeliveryState.PENDING.name(), 0, clock.instant(), "", "", clock.instant(), item.state());
-        store.put(DELIVERY_KIND, key, 0, mapper.writeValueAsString(row));
-    }
-
-    /**
-     * 立即写入一条“需输入/需审批/异常提醒”持久化通知（桌面 + Webhook 双通道幂等入队），
-     * 供无头后台实例与无人值守周期任务在运行中途暂停时主动推送提醒。
-     */
+    /** 立即写入一条“需输入/需审批/异常提醒”持久化通知（桌面 + Webhook 双通道幂等入队），供无头实例暂停时推送。 */
     public synchronized boolean notifyAttention(String eventKey, String title, String summary, String outcome) {
         if (eventKey == null || eventKey.isBlank()) {
             return false;
@@ -347,29 +344,26 @@ public class DeliveryService {
         if (!config.desktop() && config.webhookUrl().isBlank()) {
             return false;
         }
-        String normalizedKey = eventKey.strip();
+        String key = eventKey.strip();
         String resolvedTitle = title == null || title.isBlank() ? "需要处理" : title.strip();
         String resolvedSummary = Objects.toString(summary, "").strip();
-        resolvedSummary = resolvedSummary.substring(0, Math.min(resolvedSummary.length(), MAX_SUMMARY_CHARS));
         String resolvedOutcome = outcome == null || outcome.isBlank() ? "NEED_INPUT" : outcome.strip();
-        boolean enqueued = false;
-        if (config.desktop()) {
-            enqueued |= enqueueAttention(normalizedKey, DeliveryChannel.DESKTOP, DESKTOP_TARGET, resolvedTitle,
-                resolvedSummary, resolvedOutcome);
-        }
-        if (!config.webhookUrl().isBlank()) {
-            enqueued |= enqueueAttention(normalizedKey, DeliveryChannel.WEBHOOK, config.webhookUrl(), resolvedTitle,
-                resolvedSummary, resolvedOutcome);
-        }
-        return enqueued;
+        boolean desktop = config.desktop() && enqueueRow(key, "v1", DeliveryChannel.DESKTOP, DESKTOP_TARGET,
+            resolvedTitle, resolvedSummary, resolvedOutcome);
+        boolean webhook = !config.webhookUrl().isBlank() && enqueueRow(key, "v1", DeliveryChannel.WEBHOOK,
+            config.webhookUrl(), resolvedTitle, resolvedSummary, resolvedOutcome);
+        return desktop || webhook;
     }
 
-    private boolean enqueueAttention(String eventKey, DeliveryChannel channel, String target, String title,
+    private boolean enqueueRow(String resultId, String revision, DeliveryChannel channel, String target, String title,
         String summary, String outcome) {
         String key =
-            UUID.nameUUIDFromBytes((eventKey + ":v1:" + channel.name()).getBytes(StandardCharsets.UTF_8)).toString();
+            UUID.nameUUIDFromBytes((resultId + ":" + revision + ":" + channel.name()).getBytes(StandardCharsets.UTF_8))
+                .toString();
+        String clipped = Objects.toString(summary, "");
+        clipped = clipped.substring(0, Math.min(clipped.length(), MAX_SUMMARY_CHARS));
         Instant now = clock.instant();
-        var row = new Delivery(key, 1, eventKey, "v1", channel.name(), target, title, summary,
+        var row = new Delivery(key, 1, resultId, revision, channel.name(), target, title, clipped,
             DeliveryState.PENDING.name(), 0, now, "", "", now, outcome);
         return store.put(DELIVERY_KIND, key, 0, mapper.writeValueAsString(row));
     }
@@ -441,46 +435,104 @@ public class DeliveryService {
             if (!prepareSend(d)) {
                 return;
             }
-            int status = sender.send(d.target, d.id, formatWebhookPayload(d));
-            boolean accepted = status >= 200 && status < 300;
-            receipt(d.id, new Receipt(d.lease, accepted, accepted ? "" : "Webhook 返回 HTTP " + status));
+            SendResult res = sender.sendDetailed(d.target, d.id, formatWebhookPayload(d));
+            boolean ok = res.statusCode() >= 200 && res.statusCode() < 300;
+            String err = ok ? webhookResponseError(d.target, res.body()) : "Webhook 返回 HTTP " + res.statusCode();
+            receipt(d.id, new Receipt(d.lease, err == null, err == null ? "" : err));
         } catch (Exception e) {
             try {
                 receipt(d.id, new Receipt(d.lease, false, "Webhook 连接失败或超时，请检查地址和接收服务"));
             } catch (RuntimeException ignored) {
+                log.debug("记录 Webhook 失败回执时租约已变更: {}", ignored.getMessage());
             }
         }
     }
 
+    private static URI parseUri(String target) {
+        try {
+            return URI.create(Objects.toString(target, ""));
+        } catch (RuntimeException e) {
+            log.debug("解析 Webhook 地址失败: {}", e.getMessage());
+            return null;
+        }
+    }
+
+    private static boolean isFeishu(String host) {
+        return host.equals("feishu.cn") || host.endsWith(".feishu.cn") || host.equals("larksuite.com")
+            || host.endsWith(".larksuite.com");
+    }
+
+    private static boolean isDingTalk(String host) {
+        return host.equals("oapi.dingtalk.com") || host.endsWith(".dingtalk.com");
+    }
+
+    /** 校验飞书/钉钉 Webhook 的业务返回体，避免 HTTP 200 但业务码非 0 被误标为已投递。 */
+    String webhookResponseError(String target, String body) {
+        URI uri = parseUri(target);
+        String host = uri == null ? "" : Objects.toString(uri.getHost(), "").toLowerCase(Locale.ROOT);
+        boolean feishu = isFeishu(host);
+        if (body == null || (!feishu && !isDingTalk(host))) {
+            return null;
+        }
+        if (body.isBlank()) {
+            return "Webhook 响应为空，缺少状态码";
+        }
+        try {
+            JsonNode json = mapper.readTree(body);
+            if (json == null || !json.isObject()) {
+                return "Webhook 响应不是有效 JSON 对象";
+            }
+            return feishu ? checkFeishuCode(json) : checkWebhookCode("钉钉", json, "errcode", "errmsg", "msg");
+        } catch (RuntimeException e) {
+            log.debug("解析 Webhook 响应 JSON 失败: {}", e.getMessage());
+            return "Webhook 响应 JSON 解析失败";
+        }
+    }
+
+    private static String checkFeishuCode(JsonNode json) {
+        boolean hasCode = json.path("code").isNumber();
+        boolean hasStatus = json.path("StatusCode").isNumber();
+        if (!hasCode && !hasStatus) {
+            return "飞书 Webhook 响应缺少状态码";
+        }
+        String err = hasCode ? checkWebhookCode("飞书", json, "code", "msg", "StatusMessage", "message") : null;
+        return err != null || !hasStatus ? err : checkWebhookCode("飞书", json, "StatusCode", "StatusMessage", "msg");
+    }
+
+    private static String checkWebhookCode(String provider, JsonNode json, String codeKey, String... msgKeys) {
+        JsonNode node = json.path(codeKey);
+        if (!node.isNumber()) {
+            return provider + " Webhook 响应缺少 " + codeKey;
+        }
+        int code = node.asInt();
+        if (code == 0) {
+            return null;
+        }
+        String detail = Arrays.stream(msgKeys).map(k -> json.path(k).asString("").strip()).filter(s -> !s.isEmpty())
+            .findFirst().orElse("");
+        String base = provider + " Webhook 返回错误 (" + codeKey + "=" + code + ")";
+        return detail.isEmpty() ? base : base + ": " + detail;
+    }
+
     /** 按常见 IM Webhook 协议自动适配载荷（飞书/Lark、钉钉、Slack、Discord），其余目标保持通用结构化 JSON。 */
     String formatWebhookPayload(Delivery d) {
-        String host = "";
-        String path = "";
-        try {
-            URI uri = URI.create(Objects.toString(d.target, ""));
-            host = Objects.toString(uri.getHost(), "").toLowerCase(Locale.ROOT);
-            path = Objects.toString(uri.getPath(), "").toLowerCase(Locale.ROOT);
-        } catch (RuntimeException ignored) {
-            // 非标准地址直接回退到通用 JSON 格式
-        }
-        String text =
-            d.summary == null || d.summary.isBlank() ? "[Pilot] " + d.title : "[Pilot] " + d.title + "\n" + d.summary;
-        if (host.endsWith("feishu.cn") || host.endsWith("larksuite.com")) {
+        URI uri = parseUri(d.target);
+        String host = uri == null ? "" : Objects.toString(uri.getHost(), "").toLowerCase(Locale.ROOT);
+        String path = uri == null ? "" : Objects.toString(uri.getPath(), "").toLowerCase(Locale.ROOT);
+        String tail = d.summary == null || d.summary.isBlank() ? "" : "\n" + d.summary;
+        String text = "[Pilot] " + d.title + tail;
+        if (isFeishu(host)) {
             return mapper.writeValueAsString(Map.of("msg_type", "text", "content", Map.of("text", text)));
         }
-        if (host.equals("oapi.dingtalk.com") || host.endsWith(".dingtalk.com")) {
+        if (isDingTalk(host)) {
             return mapper.writeValueAsString(Map.of("msgtype", "text", "text", Map.of("content", text)));
         }
         if (host.equals("hooks.slack.com") || host.equals("hooks.slack-gov.com")) {
-            String slackText =
-                d.summary == null || d.summary.isBlank() ? "*" + d.title + "*" : "*" + d.title + "*\n" + d.summary;
-            return mapper.writeValueAsString(Map.of("text", slackText));
+            return mapper.writeValueAsString(Map.of("text", "*" + d.title + "*" + tail));
         }
         if ((host.equals("discord.com") || host.equals("discordapp.com") || host.endsWith(".discord.com"))
             && path.startsWith("/api/webhooks/")) {
-            String discordText =
-                d.summary == null || d.summary.isBlank() ? "**" + d.title + "**" : "**" + d.title + "**\n" + d.summary;
-            return mapper.writeValueAsString(Map.of("content", discordText));
+            return mapper.writeValueAsString(Map.of("content", "**" + d.title + "**" + tail));
         }
         return mapper.writeValueAsString(Map.of("id", d.id, "resultId", d.resultId, "title", d.title, "summary",
             d.summary, "state", d.outcome, "createdAt", d.createdAt.toString()));
@@ -512,18 +564,12 @@ public class DeliveryService {
         try {
             collect();
             while (slots.tryAcquire()) {
-                Delivery d;
+                boolean handedOff = false;
                 try {
-                    d = claim(DeliveryChannel.WEBHOOK);
-                } catch (RuntimeException e) {
-                    slots.release();
-                    throw e;
-                }
-                if (d == null) {
-                    slots.release();
-                    break;
-                }
-                try {
+                    Delivery d = claim(DeliveryChannel.WEBHOOK);
+                    if (d == null) {
+                        break;
+                    }
                     executor.submit(() -> {
                         try (var activity = maintenance.activity()) {
                             send(d);
@@ -531,9 +577,11 @@ public class DeliveryService {
                             slots.release();
                         }
                     });
-                } catch (RuntimeException e) {
-                    slots.release();
-                    throw e;
+                    handedOff = true;
+                } finally {
+                    if (!handedOff) {
+                        slots.release();
+                    }
                 }
             }
         } catch (RuntimeException e) {

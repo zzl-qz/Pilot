@@ -9,7 +9,7 @@
  *                                 [--port <n>] [--token <secret>] [--data-dir <dir>]
  *                                 [--dry-run] [-- <extra spring args>]
  */
-import { execFileSync, spawn } from 'node:child_process';
+import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -72,13 +72,13 @@ export function locateJavaBinary({ runtimeDir = '', javaHome = process.env.JAVA_
       const detected = execFileSync('/usr/libexec/java_home', ['-v', '25'], { encoding: 'utf8' }).trim();
       if (detected) return path.join(detected, 'bin', exe);
     } catch {
-      // 回退 PATH
+      return exe;
     }
   }
   return exe;
 }
 
-export function buildLaunchCommand(opts, { javaBin, hasCds = false } = {}) {
+export function buildLaunchCommand(opts, { javaBin, hasCds = false, baseEnv = process.env } = {}) {
   const jvmArgs = ['--enable-native-access=ALL-UNNAMED'];
   if (!opts.noCds && hasCds && opts.cds) {
     jvmArgs.push(`-XX:SharedArchiveFile=${opts.cds}`);
@@ -89,15 +89,100 @@ export function buildLaunchCommand(opts, { javaBin, hasCds = false } = {}) {
   if (opts.headless) {
     appArgs.push('--pilot.desktop.launch=false', '--pilot.desktop.provision=false');
   }
-  if (opts.token) {
-    appArgs.push('--pilot.security.mode=token', `--pilot.security.token=${opts.token}`);
+  const env = { ...baseEnv, PILOT_DATA_DIR: opts.dataDir };
+  const effectiveToken = String(opts.token || env.PILOT_SECURITY_TOKEN || '').trim();
+  if (effectiveToken) {
+    appArgs.push('--pilot.security.mode=token');
+    env.PILOT_SECURITY_TOKEN = effectiveToken;
   }
   appArgs.push(...opts.extraArgs);
   return {
     javaBin,
     args: [...jvmArgs, '-jar', opts.jar, ...appArgs],
-    env: { ...process.env, PILOT_DATA_DIR: opts.dataDir },
+    env,
   };
+}
+
+export function verifyJavaVersion(javaBin, { minMajor = 25, spawnSyncFn = spawnSync } = {}) {
+  const result = spawnSyncFn(javaBin, ['-version'], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: true,
+  });
+  if (result.error) {
+    throw new Error(`无法执行 Java（${javaBin}）：${result.error.message}`);
+  }
+  const output = [result.stderr, result.stdout].filter(Boolean).join('\n').trim();
+  if (result.status !== 0) {
+    const firstLine = output ? `：${output.split(/\r?\n/)[0]}` : '';
+    throw new Error(`Java 版本检查失败（退出码 ${result.status ?? 'unknown'}）${firstLine}`);
+  }
+  return checkJdkMajor(output, minMajor, 'pilot-launch');
+}
+
+function signalExitCode(signal) {
+  const num = signal && os.constants.signals?.[signal];
+  return Number.isInteger(num) ? 128 + num : 1;
+}
+
+export function launchChildProcess(cmd, { spawnFn = spawn, proc = process, forceKillMs = 5000 } = {}) {
+  return new Promise((resolve) => {
+    const child = spawnFn(cmd.javaBin, cmd.args, {
+      env: cmd.env,
+      stdio: 'inherit',
+      windowsHide: true,
+    });
+    let shuttingDown = false;
+    let forceTimer = null;
+
+    const cleanup = () => {
+      if (forceTimer) {
+        clearTimeout(forceTimer);
+        forceTimer = null;
+      }
+      proc.removeListener('SIGTERM', onSigTerm);
+      proc.removeListener('SIGINT', onSigInt);
+    };
+
+    const sendToChild = (signal) => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      try {
+        child.kill(signal);
+      } catch (error) {
+        if (error?.code !== 'ESRCH') {
+          console.error(`[pilot-launch] 向子进程发送 ${signal} 失败：${error?.message || error}`);
+        }
+      }
+    };
+
+    const forwardSignal = (signal) => {
+      if (shuttingDown) {
+        sendToChild('SIGKILL');
+        return;
+      }
+      shuttingDown = true;
+      sendToChild(signal);
+      if (forceKillMs > 0) {
+        forceTimer = setTimeout(() => sendToChild('SIGKILL'), forceKillMs);
+        forceTimer.unref?.();
+      }
+    };
+
+    const onSigTerm = () => forwardSignal('SIGTERM');
+    const onSigInt = () => forwardSignal('SIGINT');
+    proc.on('SIGTERM', onSigTerm);
+    proc.on('SIGINT', onSigInt);
+
+    child.once('error', (error) => {
+      cleanup();
+      console.error(`[pilot-launch] 启动 Java 进程失败：${error?.message || error}`);
+      resolve(1);
+    });
+    child.once('exit', (code, signal) => {
+      cleanup();
+      resolve(code ?? signalExitCode(signal));
+    });
+  });
 }
 
 export function buildCdsArchive(javaBin, jarPath, cdsPath, tempDataDir) {
@@ -123,12 +208,10 @@ export function buildCdsArchive(javaBin, jarPath, cdsPath, tempDataDir) {
   return fs.existsSync(cdsPath);
 }
 
-function main() {
+async function main() {
   const opts = parseLaunchArgs(process.argv.slice(2));
   const javaBin = locateJavaBinary({ runtimeDir: opts.runtime });
-  const ver = execFileSync(javaBin, ['-version'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-  // java -version outputs to stderr; execFileSync captures stdout, so check via spawnSync fallback if empty
-  if (ver && ver.includes('version')) checkJdkMajor(ver, 25, 'pilot-launch');
+  verifyJavaVersion(javaBin, { minMajor: 25 });
 
   if (opts.buildCds) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-cds-train-'));
@@ -144,13 +227,21 @@ function main() {
   const hasCds = !opts.noCds && fs.existsSync(opts.cds);
   const cmd = buildLaunchCommand(opts, { javaBin, hasCds });
   if (opts.dryRun) {
-    console.log(JSON.stringify({ javaBin: cmd.javaBin, args: cmd.args, cdsActive: hasCds }, null, 2));
+    console.log(JSON.stringify({
+      javaBin: cmd.javaBin,
+      args: cmd.args,
+      cdsActive: hasCds,
+      tokenViaEnv: Boolean(cmd.env.PILOT_SECURITY_TOKEN),
+    }, null, 2));
     return;
   }
-  const child = spawn(cmd.javaBin, cmd.args, { env: cmd.env, stdio: 'inherit', windowsHide: true });
-  child.on('exit', (code) => process.exit(code ?? 0));
+  const exitCode = await launchChildProcess(cmd);
+  process.exit(exitCode);
 }
 
 if (isDirectRun(import.meta.url)) {
-  main();
+  main().catch((error) => {
+    console.error(`[pilot-launch] ${error?.message || error}`);
+    process.exit(1);
+  });
 }

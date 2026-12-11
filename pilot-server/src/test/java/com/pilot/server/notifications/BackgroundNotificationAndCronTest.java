@@ -2,6 +2,7 @@ package com.pilot.server.notifications;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -179,5 +180,20 @@ class BackgroundNotificationAndCronTest {
 
         assertThrows(IllegalStateException.class, () -> recurring.update(created.id(), created.version(),
             new RecurringScheduleService.Create(updatedTask, "0 11 * * 1-5", "SKIP", null)));
+
+        // 更新时传入相同 workspace 复用原会话；传入新 workspace 则持久化新工作区并绑定匹配会话
+        var sameWorkspace = recurring.update(updated.id(), updated.version(),
+            new RecurringScheduleService.Create(updatedTask, "30 10 * * 1-5", "ONCE", root.toString()));
+        assertEquals(updated.task().sourceSessionId(), sameWorkspace.task().sourceSessionId());
+        assertEquals(root.toString(), sameWorkspace.sourceWorkspace());
+
+        String nextWorkspace = root.resolve("next-repo").toString();
+        var moved = recurring.update(sameWorkspace.id(), sameWorkspace.version(),
+            new RecurringScheduleService.Create(updatedTask, "45 10 * * 1-5", "SKIP", nextWorkspace));
+        assertEquals(nextWorkspace, moved.sourceWorkspace());
+        assertEquals(nextWorkspace, recurring.get(moved.id()).sourceWorkspace());
+        assertNotEquals(sameWorkspace.task().sourceSessionId(), moved.task().sourceSessionId());
+        assertEquals(nextWorkspace, sessions.find(moved.task().sourceSessionId()).orElseThrow().workspace());
+        assertEquals(root.toString(), sessions.find(sameWorkspace.task().sourceSessionId()).orElseThrow().workspace());
     }
 }

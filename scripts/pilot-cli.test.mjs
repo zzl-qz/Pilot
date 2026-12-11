@@ -241,6 +241,7 @@ test('pilot daemon start / status / stop 支持无头常驻实例、远程自动
 
     let alive = false;
     let launchedArgs = null;
+    let launchedEnv = null;
     let killed = null;
 
     const startOut = captureStream();
@@ -250,8 +251,9 @@ test('pilot daemon start / status / stop 支持无头常驻实例、远程自动
         stdout: startOut.stream,
         stderr: captureStream().stream,
         stdin: emptyTtyStdin(),
-        spawnDaemon: ({ launchArgs }) => {
+        spawnDaemon: ({ launchArgs, env }) => {
           launchedArgs = launchArgs;
+          launchedEnv = env;
           alive = true;
           return 42424;
         },
@@ -270,7 +272,10 @@ test('pilot daemon start / status / stop 支持无头常驻实例、远程自动
     assert.ok(launchedArgs.includes('--headless'));
     assert.ok(launchedArgs.includes('--host'));
     assert.ok(launchedArgs.includes('0.0.0.0'));
-    assert.ok(launchedArgs.includes('--token'));
+    assert.equal(launchedArgs.includes('--token'), false);
+    assert.equal(launchedArgs.some((arg) => arg.includes(started.generatedToken)), false);
+    assert.equal(launchedEnv.PILOT_SECURITY_TOKEN, started.generatedToken);
+    assert.equal(launchedEnv.PILOT_SECURITY_MODE, 'token');
 
     // daemon.json 不得落盘明文 token
     const persisted = readDaemonState(dataDir);

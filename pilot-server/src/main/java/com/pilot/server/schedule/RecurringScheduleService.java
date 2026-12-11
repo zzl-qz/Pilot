@@ -127,18 +127,16 @@ public class RecurringScheduleService {
         return row;
     }
 
-    /** 原地更新周期任务的表达式、任务指令与错过策略，无需删除重建。 */
+    /** 原地更新周期任务的表达式、任务指令、工作区与错过策略，无需删除重建。 */
     public synchronized Series update(String id, long version, Create input) {
         var old = get(id);
         Checks.isTrue(old.version() == version, () -> new IllegalStateException("周期计划已变化，请刷新"));
         Checks.isTrue(!SeriesState.CANCELLED.is(old.state()), () -> new IllegalStateException("计划已取消"));
         Checks.isNotNull(input, () -> new IllegalArgumentException("缺少周期配置"));
         Checks.isNotNull(input.task(), () -> new IllegalArgumentException("请填写有效任务目标"));
-        String sourceSessionId = input.task().sourceSessionId() == null || input.task().sourceSessionId().isBlank()
-            ? old.task().sourceSessionId() : input.task().sourceSessionId();
-        ScheduleService.Create mergedTask = withSourceSession(input.task(), sourceSessionId);
-        validateTask(mergedTask);
-        ZoneId zone = ZoneId.of(mergedTask.timezone() == null ? old.timezone() : mergedTask.timezone());
+        validateTaskFields(input.task());
+        ZoneId zone = ZoneId.of(input.task().timezone() == null ? old.timezone() : input.task().timezone());
+        ScheduleService.Create mergedTask = input.task();
         Instant nextAt = mergedTask.runAt();
         String cron;
         if (nextAt == null) {
@@ -155,12 +153,30 @@ public class RecurringScheduleService {
         }
         Checks.isTrue(WireEnum.in(input.misfire(), MisfirePolicy.values()),
             () -> new IllegalArgumentException("请选择错过执行策略"));
-        String workspace = sessions.find(mergedTask.sourceSessionId()).orElseThrow().workspace();
+        String sourceSessionId = resolveUpdatedSourceSession(old, mergedTask, input.workspace());
+        mergedTask = withSourceSession(mergedTask, sourceSessionId);
+        String workspace = sessions.find(sourceSessionId).orElseThrow().workspace();
         Series updated = new Series(old.id(), mergedTask.name(), mergedTask, cron, zone.getId(), input.misfire(),
             old.state(), nextAt, old.activeId(), old.occurrences(), "周期配置已更新", old.version() + 1, workspace);
         Checks.isTrue(store.put(SERIES_KIND, updated.id(), old.version(), mapper.writeValueAsString(updated)),
             () -> new IllegalStateException("周期计划已变化，请刷新"));
         return updated;
+    }
+
+    private String resolveUpdatedSourceSession(Series old, ScheduleService.Create task, String requestedWorkspace) {
+        String requested = requestedWorkspace == null ? "" : requestedWorkspace.strip();
+        String explicitSource = task.sourceSessionId() == null ? "" : task.sourceSessionId().strip();
+        String candidateId = explicitSource.isEmpty() ? old.task().sourceSessionId() : explicitSource;
+        if (requested.isEmpty()) {
+            validateSourceSession(candidateId);
+            return candidateId;
+        }
+        var existing = sessions.find(candidateId);
+        if (existing.isPresent() && !existing.get().isSide() && Objects.equals(existing.get().workspace(), requested)) {
+            return candidateId;
+        }
+        String title = task.name() == null || task.name().isBlank() ? "周期任务" : task.name().strip();
+        return sessions.createSession(title, requested).id();
     }
 
     /** 内置常用研发周期任务模板（如每日分拣 issue、起草 PR、夜间回归），可直接实例化为工作区 Cron 任务。 */
@@ -202,6 +218,11 @@ public class RecurringScheduleService {
     }
 
     private void validateTask(ScheduleService.Create task) {
+        validateTaskFields(task);
+        validateSourceSession(task.sourceSessionId());
+    }
+
+    private void validateTaskFields(ScheduleService.Create task) {
         Checks.isTrue(
             task != null && task.content() != null && !task.content().isBlank()
                 && task.content().length() <= ScheduleLimits.MAX_CONTENT_CHARS,
@@ -209,10 +230,13 @@ public class RecurringScheduleService {
         Checks.isTrue(
             task.name() != null && !task.name().isBlank() && task.name().length() <= ScheduleLimits.MAX_NAME_CHARS,
             () -> new IllegalArgumentException("任务名称为 1–" + ScheduleLimits.MAX_NAME_CHARS + " 字"));
-        var source = sessions.find(Objects.toString(task.sourceSessionId(), ""))
+        ZoneId.of(task.timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : task.timezone());
+    }
+
+    private void validateSourceSession(String sourceSessionId) {
+        var source = sessions.find(Objects.toString(sourceSessionId, ""))
             .orElseThrow(() -> new IllegalArgumentException("来源对话不存在"));
         Checks.isTrue(!source.isSide(), () -> new IllegalArgumentException("请从主对话创建计划"));
-        ZoneId.of(task.timezone() == null ? ScheduleLimits.DEFAULT_TIMEZONE : task.timezone());
     }
 
     /** 兼容标准 5 段 Unix cron（自动前置秒字段 0）与 Spring 6 段 cron，并禁止短于一分钟或每秒触发。 */

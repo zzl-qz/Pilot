@@ -23,6 +23,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -56,7 +57,7 @@ class DeliveryServiceTest {
     }
 
     private static final DeliveryService.HostResolver TEST_RESOLVER = host -> switch (host) {
-        case "example.test", "example.com", "hooks.example.com" ->
+        case "example.test", "example.com", "hooks.example.com", "open.feishu.cn", "oapi.dingtalk.com" ->
             new InetAddress[] {InetAddress.getByName("93.184.216.34")};
         case "rebind.example", "localhost.attacker.example" -> new InetAddress[] {InetAddress.getByName("127.0.0.1")};
         case "ula.example" -> new InetAddress[] {InetAddress.getByName("fd00::1")};
@@ -267,6 +268,98 @@ class DeliveryServiceTest {
         var claimed = service.claim(DeliveryChannel.WEBHOOK);
         assertNotNull(claimed);
         assertEquals("https://hooks.example.com/token/private-token?key=private-key", claimed.target());
+    }
+
+    @Test
+    void feishuAndDingTalkHttp200NonZeroErrorCodesFailDeliveryInsteadOfDelivered() {
+        AtomicReference<String> responseBody =
+            new AtomicReference<>("{\"code\":19024,\"msg\":\"Key Words Not Match\"}");
+        DeliveryService.Sender detailedSender = new DeliveryService.Sender() {
+            @Override
+            public int send(String target, String id, String payload) {
+                return 200;
+            }
+
+            @Override
+            public DeliveryService.SendResult sendDetailed(String target, String id, String payload) {
+                return new DeliveryService.SendResult(200, responseBody.get());
+            }
+        };
+        service.close();
+        service =
+            new DeliveryService(store, JsonMapper.builder().build(), results, clock, detailedSender, TEST_RESOLVER);
+
+        // 1. 飞书 HTTP 200 + code 非 0：不能标记 DELIVERED，应进入 RETRY 并记录业务错误
+        var feishuCfg = service.configure(0, false, "https://open.feishu.cn/open-apis/bot/v2/hook/demo");
+        when(results.deliveryItems(any(Instant.class))).thenReturn(List.of(item(clock.instant())));
+        service.collect();
+        var feishuAttempt1 = service.claim(DeliveryChannel.WEBHOOK);
+        assertNotNull(feishuAttempt1);
+        service.send(feishuAttempt1);
+        var feishuFailed = service.get(feishuAttempt1.id());
+        assertEquals("RETRY", feishuFailed.state());
+        assertTrue(feishuFailed.error().contains("19024"));
+        assertTrue(feishuFailed.error().contains("Key Words Not Match"));
+
+        // 飞书 StatusCode 非 0 同样拒绝标为 DELIVERED
+        clock.at = feishuFailed.nextAt();
+        responseBody.set("{\"StatusCode\":19021,\"StatusMessage\":\"sign match fail\"}");
+        var feishuAttempt2 = service.claim(DeliveryChannel.WEBHOOK);
+        service.send(feishuAttempt2);
+        var feishuFailed2 = service.get(feishuAttempt2.id());
+        assertEquals("RETRY", feishuFailed2.state());
+        assertTrue(feishuFailed2.error().contains("19021"));
+
+        // 飞书 code == 0 时标记 DELIVERED
+        clock.at = feishuFailed2.nextAt();
+        responseBody.set("{\"code\":0,\"msg\":\"success\"}");
+        var feishuAttempt3 = service.claim(DeliveryChannel.WEBHOOK);
+        service.send(feishuAttempt3);
+        assertEquals("DELIVERED", service.get(feishuAttempt3.id()).state());
+
+        // 2. 钉钉 HTTP 200 + errcode 非 0：不能标记 DELIVERED；errcode == 0 时标记 DELIVERED
+        service.configure(feishuCfg.version(), false, "https://oapi.dingtalk.com/robot/send?access_token=demo");
+        clock.at = clock.at.plusSeconds(1);
+        var dingItem = new ResultInboxService.Item("run-b", "v1", "session", "告警", "CHAT", "COMPLETED", "摘要",
+            clock.instant(), "run-b", null, false, false, List.of(), List.of(), List.of(), null);
+        when(results.deliveryItems(any(Instant.class))).thenReturn(List.of(dingItem));
+        service.collect();
+        responseBody.set("{\"errcode\":310000,\"errmsg\":\"keywords not in content\"}");
+        var dingAttempt1 = service.claim(DeliveryChannel.WEBHOOK);
+        assertNotNull(dingAttempt1);
+        service.send(dingAttempt1);
+        var dingFailed = service.get(dingAttempt1.id());
+        assertEquals("RETRY", dingFailed.state());
+        assertTrue(dingFailed.error().contains("310000"));
+        assertTrue(dingFailed.error().contains("keywords not in content"));
+
+        clock.at = dingFailed.nextAt();
+        responseBody.set("{\"errcode\":0,\"errmsg\":\"ok\"}");
+        var dingAttempt2 = service.claim(DeliveryChannel.WEBHOOK);
+        service.send(dingAttempt2);
+        assertEquals("DELIVERED", service.get(dingAttempt2.id()).state());
+    }
+
+    @Test
+    void httpSenderReadsResponseBodyBoundedToFourKilobytes() throws Exception {
+        var server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        byte[] largeBody = "x".repeat(8192).getBytes(StandardCharsets.UTF_8);
+        server.createContext("/large", exchange -> {
+            exchange.getResponseHeaders().set("Content-Type", "application/json");
+            exchange.sendResponseHeaders(200, largeBody.length);
+            try (var out = exchange.getResponseBody()) {
+                out.write(largeBody);
+            }
+        });
+        server.start();
+        try {
+            String target = "http://127.0.0.1:" + server.getAddress().getPort() + "/large";
+            var res = DeliveryService.httpSender(null).sendDetailed(target, "idemp-large", "{}");
+            assertEquals(200, res.statusCode());
+            assertEquals(4096, res.body().length());
+        } finally {
+            server.stop(0);
+        }
     }
 
     static class MutableClock extends Clock {

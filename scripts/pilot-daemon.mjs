@@ -4,7 +4,7 @@
  *   pilot daemon status [--data-dir <dir>] [--json]
  *   pilot daemon stop [--data-dir <dir>] [--json]
  */
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -42,12 +42,47 @@ export function connectUrlForDaemon(host, port) {
   return `http://${formatted}:${port}`;
 }
 
-export function buildDaemonLaunchArgs({ host = '127.0.0.1', port = DEFAULT_PORT, token = '', dataDir = '', jar = '' } = {}) {
+export function buildDaemonLaunchArgs({ host = '127.0.0.1', port = DEFAULT_PORT, dataDir = '', jar = '' } = {}) {
   const args = ['--headless', '--host', host, '--port', String(port)];
   if (dataDir) args.push('--data-dir', dataDir);
   if (jar) args.push('--jar', jar);
-  if (token) args.push('--token', token);
   return args;
+}
+
+/** 跨平台终止进程（组）：Windows 使用 taskkill /PID /T /F；POSIX 优先发给进程组 -pid，失败再回退 pid。 */
+export function terminateProcess(
+  pid,
+  signal = 'SIGTERM',
+  { platform = process.platform, killFn = process.kill, spawnSyncFn = spawnSync } = {},
+) {
+  if (!Number.isInteger(pid) || pid <= 0) {
+    throw new Error(`无效进程 PID：${pid}`);
+  }
+  if (platform === 'win32') {
+    const result = spawnSyncFn('taskkill', ['/PID', String(pid), '/T', '/F'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+    if (result.error) {
+      throw result.error;
+    }
+    if (result.status !== 0 && result.status !== 128) {
+      const detail = [result.stderr, result.stdout].filter(Boolean).join('\n').trim();
+      const err = new Error(detail || `taskkill 失败（退出码 ${result.status ?? 'unknown'}）`);
+      err.status = result.status;
+      throw err;
+    }
+    return;
+  }
+  try {
+    killFn(-pid, signal);
+    return;
+  } catch (err) {
+    if (err?.code !== 'ESRCH' && err?.code !== 'EPERM') {
+      throw err;
+    }
+  }
+  killFn(pid, signal);
 }
 
 export function isProcessAlive(pid) {
@@ -155,11 +190,18 @@ async function handleStart(opts, ctx) {
   const token = opts.token || generatedToken;
   const probeUrl = connectUrlForDaemon(host, port);
   const logFile = daemonLogPath(ctx.dataDir);
-  const launchArgs = buildDaemonLaunchArgs({ host, port, token, dataDir: ctx.dataDir, jar: opts.jar });
+  const launchArgs = buildDaemonLaunchArgs({ host, port, dataDir: ctx.dataDir, jar: opts.jar });
+  const launchEnv = { ...ctx.env, PILOT_DATA_DIR: ctx.dataDir };
+  if (token) {
+    launchEnv.PILOT_SECURITY_TOKEN = token;
+    launchEnv.PILOT_SECURITY_MODE = 'token';
+  } else {
+    delete launchEnv.PILOT_SECURITY_TOKEN;
+  }
 
   let pid;
   try {
-    pid = ctx.spawnDaemon({ launchArgs, logFile, env: { ...ctx.env, PILOT_DATA_DIR: ctx.dataDir } });
+    pid = ctx.spawnDaemon({ launchArgs, logFile, env: launchEnv });
   } catch (err) {
     ctx.stderr.write(`启动无头后台实例失败：${err?.message || err}\n`);
     return 1;
@@ -212,6 +254,15 @@ async function handleStart(opts, ctx) {
   return 0;
 }
 
+async function waitForExit(pid, isAlive, timeoutMs, pollMs) {
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+  while (isAlive(pid)) {
+    if (Date.now() >= deadline) return false;
+    await sleep(Math.min(pollMs, Math.max(1, deadline - Date.now())));
+  }
+  return true;
+}
+
 async function handleStop(opts, ctx) {
   const state = readDaemonState(ctx.dataDir);
   if (!state || !ctx.isAlive(state.pid)) {
@@ -223,23 +274,51 @@ async function handleStop(opts, ctx) {
     }
     return 0;
   }
-  try {
-    ctx.killProcess(state.pid, 'SIGTERM');
-  } catch (err) {
-    if (err?.code !== 'ESRCH') {
-      ctx.stderr.write(`停止后台实例失败（PID ${state.pid}）：${err?.message || err}\n`);
+
+  const sendSignal = (signal) => {
+    try {
+      ctx.killProcess(state.pid, signal);
+      return { ok: true };
+    } catch (err) {
+      if (err?.code === 'ESRCH') {
+        return { ok: true };
+      }
+      return { ok: false, error: err };
+    }
+  };
+
+  const graceful = sendSignal('SIGTERM');
+  if (!graceful.ok && ctx.isAlive(state.pid)) {
+    ctx.stderr.write(`停止后台实例失败（PID ${state.pid}）：${graceful.error?.message || graceful.error}\n`);
+    return 1;
+  }
+
+  let dead = await waitForExit(state.pid, ctx.isAlive, ctx.stopWaitMs, ctx.stopPollMs);
+  let forced = false;
+  if (!dead) {
+    forced = true;
+    const force = sendSignal('SIGKILL');
+    if (!force.ok && ctx.isAlive(state.pid)) {
+      ctx.stderr.write(`强制停止后台实例失败（PID ${state.pid}）：${force.error?.message || force.error}\n`);
       return 1;
     }
+    dead = await waitForExit(state.pid, ctx.isAlive, ctx.forceWaitMs, ctx.stopPollMs);
   }
-  const deadline = Date.now() + ctx.stopWaitMs;
-  while (Date.now() <= deadline && ctx.isAlive(state.pid)) {
-    await sleep(100);
+
+  if (!dead && ctx.isAlive(state.pid)) {
+    if (opts.json) {
+      ctx.stdout.write(`${JSON.stringify({ stopped: false, pid: state.pid, reason: 'still_running' })}\n`);
+    } else {
+      ctx.stderr.write(`停止后台实例失败：进程（PID ${state.pid}）仍未退出，已保留 daemon.json。\n`);
+    }
+    return 1;
   }
+
   removeDaemonState(ctx.dataDir);
   if (opts.json) {
-    ctx.stdout.write(`${JSON.stringify({ stopped: true, pid: state.pid })}\n`);
+    ctx.stdout.write(`${JSON.stringify({ stopped: true, pid: state.pid, ...(forced ? { forced: true } : {}) })}\n`);
   } else {
-    ctx.stdout.write(`已停止 Pilot 无头后台实例（PID ${state.pid}）。\n`);
+    ctx.stdout.write(`已${forced ? '强制' : ''}停止 Pilot 无头后台实例（PID ${state.pid}）。\n`);
   }
   return 0;
 }
@@ -252,6 +331,7 @@ export async function runDaemonCommand(opts, io = {}) {
     stderr.write(`未知 daemon 子命令：${action}（支持：start | status | stop）\n`);
     return 2;
   }
+  const platform = io.platform || process.platform;
   const ctx = {
     stdout,
     stderr,
@@ -260,10 +340,12 @@ export async function runDaemonCommand(opts, io = {}) {
     checkHealth: io.checkHealth,
     spawnDaemon: io.spawnDaemon || defaultSpawnDaemon,
     isAlive: io.isAlive || isProcessAlive,
-    killProcess: io.killProcess || ((pid, sig) => process.kill(pid, sig)),
+    killProcess: io.killProcess || ((pid, sig) => terminateProcess(pid, sig, { platform })),
     waitMs: io.waitMs ?? 15000,
     pollMs: io.pollMs ?? 250,
-    stopWaitMs: io.stopWaitMs ?? 3000,
+    stopWaitMs: io.stopWaitMs ?? 5000,
+    forceWaitMs: io.forceWaitMs ?? 2000,
+    stopPollMs: io.stopPollMs ?? 100,
   };
   if (action === 'status') return handleStatus(opts, ctx);
   if (action === 'start') return handleStart(opts, ctx);
