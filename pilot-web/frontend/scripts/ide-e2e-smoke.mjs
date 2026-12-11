@@ -353,6 +353,18 @@ async function runSuite(page, label, url) {
   });
   await page.waitForSelector('.cm-editor .cm-content');
 
+  // 2c-iii. Verify NavigationRail long tooltip wraps cleanly with zero horizontal overflow
+  await page.hover('#nav-scratch-session');
+  await page.waitForSelector('#nav-scratch-session .rail-tooltip', { state: 'visible' });
+  const tipBox = await page.evaluate(() => {
+    const el = document.querySelector('#nav-scratch-session .rail-tooltip');
+    return el ? { sw: el.scrollWidth, cw: el.clientWidth, ws: getComputedStyle(el).whiteSpace } : null;
+  });
+  assert.ok(tipBox, `${label}: rail-tooltip must render on hover`);
+  assert.equal(tipBox.ws, 'normal', `${label}: rail-tooltip must reset inherited nowrap to normal`);
+  assert.ok(tipBox.sw <= tipBox.cw + 1, `${label}: rail-tooltip text overflowed box (scrollWidth=${tipBox.sw}, clientWidth=${tipBox.cw})`);
+  await page.mouse.move(640, 320);
+
   // 2d. Verify Wave 4 Top-Spec: inline red/green hunk Accept/Reject widget + LSP & Fast Tab Model status pills
   await page.waitForSelector('.ide-hunk-review-banner');
   await page.waitForSelector('.ide-inline-hunk-widget');

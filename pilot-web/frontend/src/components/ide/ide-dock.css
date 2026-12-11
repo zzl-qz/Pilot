@@ -125,7 +125,9 @@
   flex-wrap: wrap;
 }
 
-.ide-console-task-btn.pilot-btn { max-width: 220px; gap: 5px; font-size: var(--text-xs); }
+.ide-console-task-btn.pilot-btn { max-width: 220px; min-width: 0; overflow: hidden; gap: 5px; font-size: var(--text-xs); }
+.ide-console-task-btn.pilot-btn > span,
+.ide-console-task-btn.pilot-btn > span > span { display: inline-flex; align-items: center; gap: 5px; min-width: 0; max-width: 100%; overflow: hidden; }
 .ide-console-task-btn.pilot-btn.is-active { background-color: var(--surface-canvas); border-color: var(--border-default); color: var(--ink-primary); }
 .ide-console-task-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ide-exit-code { font-family: var(--font-mono); font-size: var(--text-xs); }

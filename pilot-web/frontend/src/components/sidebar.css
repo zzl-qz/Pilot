@@ -693,9 +693,11 @@ html[data-theme] body .sidebar .rail-foot .conn.is-error .dot {
 
 html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn {
   flex: 0 1 auto;
+  min-width: 0;
   height: auto;
   min-height: var(--control-xs);
   max-width: 52%;
+  overflow: hidden;
   padding: 3px 6px;
   border: 0;
   border-radius: var(--radius-xs);
@@ -704,6 +706,14 @@ html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn {
   font-family: var(--font-sans);
   font-size: var(--text-xs);
   font-weight: 500;
+}
+
+html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn > span,
+html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn > span > span {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 html[data-theme] body .sidebar .rail-foot .workspace-chip.pilot-btn:hover {

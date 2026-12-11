@@ -434,6 +434,7 @@ html[data-theme] .project-head .project-actions > button { pointer-events: auto;
   line-height: 1.2;
   vertical-align: middle;
   white-space: nowrap;
+  overflow: hidden;
   user-select: none;
   cursor: default;
 }
@@ -2213,14 +2214,21 @@ html[data-theme] #task-contract-summary .task-contract-label { flex: none; paddi
   top: 50%;
   transform: translateY(-50%);
   z-index: 70;
+  box-sizing: border-box;
   width: max-content;
-  max-width: 260px;
+  max-width: min(260px, calc(100vw - 72px));
   padding: 6px 10px;
   border-radius: 6px;
   border: 1px solid var(--border-default);
   background: var(--surface-canvas);
   color: var(--ink-primary);
   font-size: 12px;
+  line-height: 1.45;
+  text-align: left;
+  white-space: normal;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
   pointer-events: none;
 }
 .rail-button:is(:hover, :focus-visible) .rail-tooltip { display: block; }

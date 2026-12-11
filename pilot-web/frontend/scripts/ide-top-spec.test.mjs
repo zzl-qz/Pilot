@@ -199,3 +199,19 @@ test('Wave 4 top-spec files obey strict design-system & <= 600-line hygiene', ()
     assert.equal(/<button\b/.test(clean), false, `${rel} must not use bare <button>`);
   }
 });
+
+test('global tooltip, status pill, and max-width button/chip rules enforce wrap or clip overflow guards', () => {
+  const stylesCss = readFileSync(resolve(ROOT, 'src/styles.css'), 'utf8');
+  const shellCss = readFileSync(resolve(ROOT, 'src/components/workbench-shell.css'), 'utf8');
+  const themeCss = readFileSync(resolve(ROOT, 'src/components/ui-theme.css'), 'utf8');
+  const primCss = readFileSync(resolve(ROOT, 'src/components/ui/primitives.css'), 'utf8');
+  const sidebarCss = readFileSync(resolve(ROOT, 'src/components/sidebar.css'), 'utf8');
+
+  assert.match(stylesCss, /\.rail-tooltip\s*\{[\s\S]*?white-space:\s*normal;[\s\S]*?overflow-wrap:\s*anywhere;/);
+  assert.match(shellCss, /\.navigation-rail\s+\.rail-tooltip\s*\{[\s\S]*?white-space:\s*normal;/);
+  assert.match(themeCss, /\[role="tooltip"\]\s*\{[\s\S]*?max-width:[\s\S]*?white-space:\s*pre-wrap;/);
+  assert.match(primCss, /\.pilot-status-pill\s*\{[\s\S]*?overflow:\s*hidden;/);
+  assert.match(primCss, /\.pilot-status-pill__label\s*\{[\s\S]*?text-overflow:\s*ellipsis;/);
+  assert.match(stylesCss, /\.flow-chip\s*\{[\s\S]*?overflow:\s*hidden;/);
+  assert.match(sidebarCss, /\.workspace-chip\.pilot-btn\s*\{[\s\S]*?overflow:\s*hidden;/);
+});

@@ -11,4 +11,11 @@ html[data-theme] [role="tooltip"] {
   border: 1px solid var(--border-tooltip) !important;
   border-radius: var(--radius-sm) !important;
   box-shadow: var(--shadow-tooltip) !important;
+  max-width: min(320px, calc(100vw - 24px));
+  white-space: pre-wrap;
+  text-wrap: wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  line-height: 1.45;
+  box-sizing: border-box;
 }

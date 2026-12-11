@@ -153,7 +153,9 @@
   display: inline-flex;
   align-items: center;
   gap: 6px;
+  min-width: 0;
   max-width: 100%;
+  overflow: hidden;
   white-space: nowrap;
   border-radius: var(--radius-full);
   border: 1px solid var(--pill-border);
@@ -163,6 +165,13 @@
   font-weight: 500;
   line-height: 1;
   vertical-align: middle;
+}
+
+.pilot-status-pill__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .pilot-status-pill--sm {

@@ -179,7 +179,9 @@
 .ide-runbar-sep { width: 1px; height: 16px; background-color: var(--border-default); margin-inline: 2px; flex: none; }
 .ide-nav-history { display: inline-flex; align-items: center; gap: 2px; flex: none; }
 .ide-config-picker, .ide-runbar-pop-anchor { position: relative; display: inline-flex; align-items: center; }
-.ide-config-trigger.pilot-btn { max-width: 250px; gap: var(--space-1); padding-inline: var(--space-2); }
+.ide-config-trigger.pilot-btn { max-width: 250px; min-width: 0; overflow: hidden; gap: var(--space-1); padding-inline: var(--space-2); }
+.ide-config-trigger.pilot-btn > span,
+.ide-config-trigger.pilot-btn > span > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; overflow: hidden; }
 
 .ide-config-kind-badge {
   flex: none;
