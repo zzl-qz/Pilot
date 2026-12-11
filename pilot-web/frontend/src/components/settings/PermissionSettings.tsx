@@ -1,7 +1,13 @@
 import type * as S from "../../types/server.js";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorInfo } from "../../lib/errors.js";
-import { PERMISSION_MODES, permissionLabel } from "../../lib/permission.js";
+import {
+  PERMISSION_MODES,
+  WORKSPACE_WORKFLOW_PRESETS,
+  permissionLabel,
+  resolveWorkspaceWorkflowPreset,
+  type WorkspaceWorkflowPreset
+} from "../../lib/permission.js";
 import { useStore } from "../../store.js";
 import { api } from "../../api.js";
 import { Icon } from "../Icon.jsx";
@@ -22,9 +28,26 @@ const COMPLETION_GATE_OPTIONS = [
 
 export function PermissionSettings() {
   const mode = useStore(state => state.permissionMode);
+  const completionChecks = useStore(state => Boolean(state.completionChecks));
   const workspace = useStore(state => state.workspace);
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
+  const activePreset = resolveWorkspaceWorkflowPreset({ permissionMode: mode, completionChecks });
+
+  async function applyPreset(preset: WorkspaceWorkflowPreset) {
+    if (busy || activePreset === preset.id) return;
+    setBusy(true);
+    setNotice('');
+    try {
+      const store = useStore.getState();
+      if (preset.permissionMode !== mode) await store.savePermissionMode(preset.permissionMode);
+      if (preset.completionChecks !== completionChecks) await store.saveCompletionChecks(preset.completionChecks);
+      setNotice(`已切换为「${preset.label}」组合预设`);
+    } catch (failure) {
+      setNotice(`保存工作模式失败：${errorInfo(failure).message || '请稍后重试'}`);
+    } finally { setBusy(false); }
+  }
+
   async function choose(next: string) {
     if (next === mode || busy) return;
     setBusy(true);
@@ -37,34 +60,75 @@ export function PermissionSettings() {
   return <>
     <section className="settings-group">
       <div className="settings-group-heading">
-        <h3>权限模式</h3>
-        <p>当前为 {permissionLabel(mode)}。切换后即时保存。</p>
+        <h3>一键工作模式组合</h3>
+        <p>
+          {activePreset
+            ? `当前已匹配组合预设，修改即时生效；如需单独微调权限档位、规则、门禁或沙箱，可展开下方自定义选项。`
+            : `当前为自定义组合（${permissionLabel(mode)}${completionChecks ? ' · 严格收尾门禁' : ''}），可点选下方预设一键复位，或在下方继续微调。`}
+        </p>
       </div>
-      <div className="settings-choices" id="permission-options" role="group" aria-label="权限模式" aria-busy={busy}>
-        {PERMISSION_MODES.map(item => (
+      <div className="settings-choices" id="permission-workflow-presets" role="group" aria-label="一键工作模式组合" aria-busy={busy}>
+        {WORKSPACE_WORKFLOW_PRESETS.map(preset => (
           <ActionButton
-            key={item.mode}
+            key={preset.id}
+            id={`settings-preset-${preset.id}`}
             variant="ghost"
             className="settings-choice"
-            label={item.label}
-            aria-pressed={mode === item.mode}
+            label={preset.label}
+            aria-pressed={activePreset === preset.id}
             disabled={busy}
-            onClick={() => void choose(item.mode)}
+            onClick={() => void applyPreset(preset)}
           >
             <span className="settings-choice-copy">
-              <strong>{item.label}</strong>
-              <span>{item.hint}</span>
+              <strong>
+                {preset.label}
+                {preset.badge && <span className="settings-preset-badge">{preset.badge}</span>}
+              </strong>
+              <span>{preset.hint}</span>
             </span>
-            {mode === item.mode && <Icon name="check" />}
+            {activePreset === preset.id && <Icon name="check" />}
           </ActionButton>
         ))}
       </div>
-      <p id="settings-permission-hint" className="settings-status">请仅在可信工作区使用「完全放行」。</p>
-      {notice && <p className="settings-status" role={notice.startsWith('保存权限模式失败') ? 'alert' : 'status'}>{notice}</p>}
-      <PermissionRuleEditor workspace={workspace} />
+      <p id="settings-permission-hint" className="settings-status">请仅在可信工作区使用「全自动推进 / 完全放行」。</p>
+      {notice && <p className="settings-status" role={notice.startsWith('保存') && notice.includes('失败') ? 'alert' : 'status'}>{notice}</p>}
     </section>
-    <CompletionGateSection />
-    <CommandSandboxSection />
+    <details className="settings-advanced-disclosure" open={activePreset === null || undefined}>
+      <summary>
+        <span>自定义精细选项</span>
+        <span className="settings-advanced-summary-hint">权限档位 · 路径与命令规则 · 严格收尾门禁 · OS 命令沙箱</span>
+      </summary>
+      <div className="settings-advanced-body">
+        <section className="settings-group">
+          <div className="settings-group-heading">
+            <h3>权限模式</h3>
+            <p>当前为 {permissionLabel(mode)}。切换后即时保存。</p>
+          </div>
+          <div className="settings-choices" id="permission-options" role="group" aria-label="权限模式" aria-busy={busy}>
+            {PERMISSION_MODES.map(item => (
+              <ActionButton
+                key={item.mode}
+                variant="ghost"
+                className="settings-choice"
+                label={item.label}
+                aria-pressed={mode === item.mode}
+                disabled={busy}
+                onClick={() => void choose(item.mode)}
+              >
+                <span className="settings-choice-copy">
+                  <strong>{item.label}</strong>
+                  <span>{item.hint}</span>
+                </span>
+                {mode === item.mode && <Icon name="check" />}
+              </ActionButton>
+            ))}
+          </div>
+          <PermissionRuleEditor workspace={workspace} />
+        </section>
+        <CompletionGateSection />
+        <CommandSandboxSection />
+      </div>
+    </details>
   </>;
 }
 

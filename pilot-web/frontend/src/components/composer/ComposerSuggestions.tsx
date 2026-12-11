@@ -80,9 +80,11 @@ export interface SlashCommandSelection {
   ordered: QuickCommand[];
   groups: SlashCommandGroup[];
   hiddenOnDemandCount: number;
+  hiddenAdvancedModes: string[];
 }
 
 const slashHiddenCounts = new WeakMap<readonly SuggestionItem[], number>();
+const slashHiddenAdvancedModes = new WeakMap<readonly SuggestionItem[], string[]>();
 
 function commandDisplayName(command: QuickCommand): string {
   return command.name.startsWith('/') ? command.name : '/' + command.name;
@@ -90,6 +92,10 @@ function commandDisplayName(command: QuickCommand): string {
 
 function isOnDemandSkill(command: QuickCommand): boolean {
   return command.kind === 'skill' && command.eager === false;
+}
+
+function isAdvancedModeCommand(command: QuickCommand): boolean {
+  return command.kind === 'mode' && 'advanced' in command && command.advanced === true;
 }
 
 export function getSlashCommandCategory(command: QuickCommand): SlashCategoryMeta {
@@ -141,8 +147,8 @@ export function groupSlashCommands(commands: readonly QuickCommand[]): {
 
 /**
  * 渐进式 `/` 菜单裁剪：
- * - 裸 `/`（空查询）仅展示模式、常驻技能和快捷指令，并统计折叠的按需内置技能数；
- * - 输入关键词后检索全部已启用技能（含按需内置），常驻/项目/用户技能仍排在按需内置之前。
+ * - 裸 `/`（空查询）仅展示高频核心模式、常驻技能和快捷指令，折叠低频高级编排模式与按需内置技能；
+ * - 输入关键词后全量检索全部模式与已启用技能，常驻/项目/用户技能仍排在按需内置之前。
  */
 export function selectVisibleSlashCommands(
   allCommands: readonly QuickCommand[],
@@ -151,21 +157,28 @@ export function selectVisibleSlashCommands(
   const needle = String(query || '').trim();
   if (!needle) {
     let hiddenOnDemandCount = 0;
+    const hiddenAdvancedModes: string[] = [];
     const visible: QuickCommand[] = [];
     for (const command of allCommands || []) {
       if (isOnDemandSkill(command)) {
         hiddenOnDemandCount += 1;
         continue;
       }
+      if (isAdvancedModeCommand(command)) {
+        hiddenAdvancedModes.push(commandDisplayName(command));
+        continue;
+      }
       visible.push(command);
     }
     const { ordered, groups } = groupSlashCommands(visible);
-    return { ordered, groups, hiddenOnDemandCount };
+    if (hiddenOnDemandCount > 0) slashHiddenCounts.set(ordered, hiddenOnDemandCount);
+    if (hiddenAdvancedModes.length > 0) slashHiddenAdvancedModes.set(ordered, hiddenAdvancedModes);
+    return { ordered, groups, hiddenOnDemandCount, hiddenAdvancedModes };
   }
   // 签名是 filterQuickCommands(query, commands)：参数写反会让命令菜单永远是空的
   const matched = filterQuickCommands(needle, allCommands || []);
   const { ordered, groups } = groupSlashCommands(matched);
-  return { ordered, groups, hiddenOnDemandCount: 0 };
+  return { ordered, groups, hiddenOnDemandCount: 0, hiddenAdvancedModes: [] };
 }
 
 /** 计算选中某条斜杠指令时插入输入框的文本。 */
@@ -562,6 +575,7 @@ export function ComposerSuggestions({
   const slashItems = items.filter((item): item is QuickCommand => typeof item !== 'string' && !isSmartContextMention(item));
   const groups = groupSlashCommands(slashItems).groups;
   const foldedOnDemandCount = hiddenOnDemandCount ?? slashHiddenCounts.get(items) ?? 0;
+  const foldedAdvancedModes = slashHiddenAdvancedModes.get(items) ?? [];
 
   return (
     <div
@@ -620,9 +634,14 @@ export function ComposerSuggestions({
           );
         })}
       </div>
-      {foldedOnDemandCount > 0 && (
+      {(foldedOnDemandCount > 0 || foldedAdvancedModes.length > 0) && (
         <div className="composer-slash-footer" role="note">
-          内置技能库另有 {foldedOnDemandCount} 个按需技能未预加载 · 继续输入关键词即可检索（如 /craft、/perf、/mentor）
+          {foldedOnDemandCount > 0 && (
+            <div>内置技能库另有 {foldedOnDemandCount} 个按需技能未预加载 · 继续输入关键词即可检索（如 /craft、/perf、/mentor）</div>
+          )}
+          {foldedAdvancedModes.length > 0 && (
+            <div>另有高级协作模式：{foldedAdvancedModes.join('、')} · 输入关键词即可调出</div>
+          )}
         </div>
       )}
     </div>

@@ -31,6 +31,8 @@ interface CommandFields {
 export interface BuiltinCommand extends CommandFields {
   kind?: 'mode' | 'command' | 'builtin';
   keepPrefix?: boolean;
+  /** 高级编排模式：裸 `/` 浏览时自动折叠以降低学习负担，输入关键词立即命中。 */
+  advanced?: boolean;
   prompt: (args: string) => string;
   skill?: never;
 }

@@ -403,3 +403,50 @@ test('ComposerToolbar keeps dedicated stop button visible while typing during ac
     useStore.setState(saved);
   }
 });
+
+test('Antigravity workflow combo presets, progressive slash folding, and inline code editor keys work cleanly', async () => {
+  ensureNodeBrowserGlobals();
+  const {
+    WORKFLOW_PRESETS,
+    WORKSPACE_WORKFLOW_PRESETS,
+    resolveActiveWorkflowPreset,
+    resolveWorkspaceWorkflowPreset
+  } = await import('../src/lib/permission.ts');
+  const { QUICK_COMMANDS } = await import('../src/lib/commands.js');
+  const { selectVisibleSlashCommands } = await import('../src/components/composer/ComposerSuggestions.tsx');
+  const { applyCodeEditorKey } = await import('../src/components/inspector/preview-pair.ts');
+
+  // 1. 组合拳预设映射覆盖全部核心模式，自定义组合返回 null 以自动展开微调区
+  assert.equal(WORKFLOW_PRESETS.length, 4);
+  assert.equal(WORKSPACE_WORKFLOW_PRESETS.length, 4);
+  assert.equal(resolveActiveWorkflowPreset({ executionMode: 'act', permissionMode: 'AUTO', completionChecks: false }), 'fast');
+  assert.equal(resolveActiveWorkflowPreset({ executionMode: 'act', permissionMode: 'AUTO_EDIT', completionChecks: false }), 'safe_edit');
+  assert.equal(resolveActiveWorkflowPreset({ executionMode: 'act', permissionMode: 'ASK', completionChecks: true }), 'review');
+  assert.equal(resolveActiveWorkflowPreset({ executionMode: 'plan', permissionMode: 'AUTO', completionChecks: false }), 'planning');
+  assert.equal(resolveActiveWorkflowPreset({ executionMode: 'act', permissionMode: 'READ_ONLY', completionChecks: false }), null);
+  assert.equal(resolveActiveWorkflowPreset({ executionMode: 'act', permissionMode: 'AUTO', completionChecks: true }), null);
+  assert.equal(resolveWorkspaceWorkflowPreset({ permissionMode: 'READ_ONLY', completionChecks: false }), 'readonly');
+  assert.equal(resolveWorkspaceWorkflowPreset({ permissionMode: 'ASK', completionChecks: false }), null);
+
+  // 2. 裸 `/` 自动折叠低频编排模式 /swarm、/pipeline，输入关键词立即命中
+  const bare = selectVisibleSlashCommands(QUICK_COMMANDS, '');
+  assert.deepEqual(bare.hiddenAdvancedModes, ['/swarm', '/pipeline']);
+  assert.ok(bare.ordered.some((item) => item.name === '/teamwork'));
+  assert.equal(bare.ordered.some((item) => item.name === '/swarm'), false);
+  assert.equal(bare.ordered.some((item) => item.name === '/pipeline'), false);
+  const swarmSearch = selectVisibleSlashCommands(QUICK_COMMANDS, 'swarm');
+  assert.deepEqual(swarmSearch.hiddenAdvancedModes, []);
+  assert.ok(swarmSearch.ordered.some((item) => item.name === '/swarm'));
+  const pipeSearch = selectVisibleSlashCommands(QUICK_COMMANDS, '流水线');
+  assert.ok(pipeSearch.ordered.some((item) => item.name === '/pipeline'));
+
+  // 3. 行内代码编辑器 Tab / Shift+Tab / Enter 缩进体验
+  const tabSingle = applyCodeEditorKey('const a = 1;', 0, 0, 'Tab', false);
+  assert.deepEqual(tabSingle, { value: '  const a = 1;', selectionStart: 2, selectionEnd: 2 });
+  const tabMulti = applyCodeEditorKey('a()\nb()', 0, 7, 'Tab', false);
+  assert.equal(tabMulti?.value, '  a()\n  b()');
+  const shiftTab = applyCodeEditorKey('  a()\n  b()', 2, 11, 'Tab', true);
+  assert.equal(shiftTab?.value, 'a()\nb()');
+  const enterIndent = applyCodeEditorKey('  if (ok) {', 11, 11, 'Enter', false);
+  assert.deepEqual(enterIndent, { value: '  if (ok) {\n  ', selectionStart: 14, selectionEnd: 14 });
+});

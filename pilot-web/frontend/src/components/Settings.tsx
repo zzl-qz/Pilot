@@ -50,8 +50,8 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     id: 'general',
     label: '常规',
     items: [
-      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '检查记录', '桌宠', 'doro', '伙伴'], Content: AppearanceSettings },
       { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', keywords: ['API', 'Key', 'Ollama', 'LM Studio', '语音', 'Whisper', '端点', '预设', '缓存', '计价', '推理'], Content: ModelSettings },
+      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '检查记录', '桌宠', 'doro', '伙伴'], Content: AppearanceSettings },
       { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', keywords: ['联网', 'SearXNG', '代理', 'Tavily', '博查', 'Brave', 'Exa', 'Serper', '回退'], Content: WebSearchSettings },
       { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', keywords: ['勿扰', '声音', '提示音', '通知', '快捷键', '托盘', '悬浮窗', '休眠', 'Webhook'], Content: AlertSettings }
     ]
@@ -60,17 +60,17 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     id: 'workflow',
     label: '工作流',
     items: [
-      { id: 'permission', label: '权限', icon: 'shield', description: '决定 Pilot 写入文件和执行命令前何时需要批准，以及是否启用严格收尾门禁。', keywords: ['自动', '只读', '审批', '门禁', '放行', '规则', '收尾'], Content: PermissionSettings },
+      { id: 'permission', label: '权限与模式', icon: 'shield', description: '一键切换工作模式组合，或按需微调权限档位、规则与安全隔离。', keywords: ['自动', '只读', '审批', '门禁', '放行', '规则', '收尾', '组合', '预设'], Content: PermissionSettings },
       { id: 'skills', label: '技能', icon: 'skill', description: '管理常驻技能、按需内置技能库与外部技能安装。', keywords: ['斜杠', '按需', '内置', '安装', '常驻', 'SKILL'], Content: SkillsSettings },
-      { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', keywords: ['角色', '覆写', '隔离', '白名单', '黑名单'], Content: AgentProfilesSettings },
-      { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', keywords: ['偏好', '规范', '审阅', '候选', '全局', '习惯'], Content: MemorySettings },
       { id: 'mcp', label: 'MCP', icon: 'plug', description: '管理 MCP 服务器与信任关系，接入外部工具。', keywords: ['服务器', '信任', 'stdio', 'HTTP', '外部工具', 'JSON'], Content: McpSettings },
-      { id: 'browser', label: '浏览器', icon: 'globe', description: '配置本机 Chrome 远程调试（CDP）接入或内置 Chromium 浏览器。', keywords: ['Chrome', 'Chromium', 'CDP', '调试端口', '9222', '内置浏览器', '登录态', '接管'], Content: BrowserSettings }
+      { id: 'browser', label: '浏览器', icon: 'globe', description: '配置本机 Chrome 远程调试（CDP）接入或内置 Chromium 浏览器。', keywords: ['Chrome', 'Chromium', 'CDP', '调试端口', '9222', '内置浏览器', '登录态', '接管'], Content: BrowserSettings },
+      { id: 'memory', label: '记忆', icon: 'note', description: '审阅候选记忆，管理当前项目与个人全局记忆。', keywords: ['偏好', '规范', '审阅', '候选', '全局', '习惯'], Content: MemorySettings },
+      { id: 'agents', label: '子代理', icon: 'agents', description: '查看内置、项目级与用户级子代理角色。', keywords: ['角色', '覆写', '隔离', '白名单', '黑名单'], Content: AgentProfilesSettings }
     ]
   },
   {
     id: 'system',
-    label: '系统',
+    label: '高级与系统',
     items: [
       { id: 'usage', label: '用量', icon: 'chart', description: '查看模型请求、Token 和可估算的费用。', keywords: ['Token', '费用', '成本', '缓存命中', '统计'], Content: UsageSettings },
       { id: 'diagnostics', label: '诊断', icon: 'pulse', description: '检查存储、启动恢复和当前对话的运行记录。', keywords: ['备份', '清理', '恢复', '日志', '脱敏', '兼容', '体检', '存储'], Content: DiagnosticsSettings },
@@ -102,10 +102,13 @@ export function SettingsModal() {
   const pendingMemoryDrafts = useStore(state => state.pendingMemoryDrafts);
   const navRef = useRef<HTMLElement>(null);
   const [navQuery, setNavQuery] = useState('');
+  const [systemExpanded, setSystemExpanded] = useState(false);
   const filteredGroups = useMemo(() => filterSettingsGroups(SECTION_GROUPS, navQuery), [navQuery]);
   const section = SECTIONS.find(item => item.id === selected) ?? SECTIONS[0];
   const { Content } = section;
   const navigate = (id: string) => useStore.getState().setUi({ settingsSection: id });
+  const isSystemSectionActive = SECTION_GROUPS.find((group) => group.id === 'system')?.items.some((item) => item.id === section.id) ?? false;
+  const showSystemItems = Boolean(navQuery.trim()) || systemExpanded || isSystemSectionActive;
   const navLabel = (item: (typeof SECTIONS)[number]) => {
     if (item.id !== 'memory' || pendingMemoryDrafts <= 0) return item.label;
     return `${item.label} (${pendingMemoryDrafts > 99 ? '99+' : pendingMemoryDrafts})`;
@@ -174,24 +177,43 @@ export function SettingsModal() {
             onChange={setNavQuery}
             onKeyDown={(event) => handleSearchKeyDown(event, true)}
           />
-          {filteredGroups.map((group) => (
-            <div key={group.id} className="settings-nav-group" role="group" aria-labelledby={`settings-group-${group.id}`}>
-              <div id={`settings-group-${group.id}`} className="settings-nav-heading">{group.label}</div>
-              {group.items.map(item => (
-                <ActionButton
-                  key={item.id}
-                  label={navLabel(item)}
-                  icon={<Icon name={item.icon} />}
-                  variant="ghost"
-                  size="md"
-                  className="settings-category"
-                  aria-current={section.id === item.id ? 'page' : undefined}
-                  aria-controls="settings-page"
-                  onClick={() => navigate(item.id)}
-                />
-              ))}
-            </div>
-          ))}
+          {filteredGroups.map((group) => {
+            const collapsible = group.id === 'system' && !navQuery.trim();
+            const expanded = group.id !== 'system' || showSystemItems;
+            return (
+              <div key={group.id} className="settings-nav-group" role="group" aria-labelledby={`settings-group-${group.id}`}>
+                {collapsible ? (
+                  <ActionButton
+                    id="settings-system-toggle"
+                    variant="ghost"
+                    size="xs"
+                    className="settings-nav-heading-btn"
+                    label={expanded ? `收起${group.label}` : `展开${group.label}`}
+                    aria-expanded={expanded}
+                    onClick={() => setSystemExpanded((open) => !open)}
+                  >
+                    <span id={`settings-group-${group.id}`} className="settings-nav-heading-copy">{group.label}</span>
+                    <Icon name="chevron" className={`settings-nav-chevron${expanded ? ' is-open' : ''}`} />
+                  </ActionButton>
+                ) : (
+                  <div id={`settings-group-${group.id}`} className="settings-nav-heading">{group.label}</div>
+                )}
+                {expanded && group.items.map(item => (
+                  <ActionButton
+                    key={item.id}
+                    label={navLabel(item)}
+                    icon={<Icon name={item.icon} />}
+                    variant="ghost"
+                    size="md"
+                    className="settings-category"
+                    aria-current={section.id === item.id ? 'page' : undefined}
+                    aria-controls="settings-page"
+                    onClick={() => navigate(item.id)}
+                  />
+                ))}
+              </div>
+            );
+          })}
           {!filteredGroups.length && (
             <p className="settings-status" role="status">没有匹配的设置项。</p>
           )}

@@ -28,6 +28,7 @@ import {
   pickAutoPreviewTarget
 } from './preview-candidates.js';
 import {
+  applyCodeEditorKey,
   buildPreviewComposerQuote,
   buildPreviewPairPrompt,
   extractSelectedCodeSnippet,
@@ -873,6 +874,21 @@ export function PreviewPanel() {
               } else if (event.key === 'Escape' && !dirty) {
                 event.preventDefault();
                 cancelEdit();
+              } else if (!event.metaKey && !event.ctrlKey && !event.altKey && (event.key === 'Tab' || event.key === 'Enter')) {
+                const targetEl = event.currentTarget;
+                const edited = applyCodeEditorKey(
+                  draft,
+                  targetEl.selectionStart ?? draft.length,
+                  targetEl.selectionEnd ?? draft.length,
+                  event.key,
+                  event.shiftKey
+                );
+                if (!edited) return;
+                event.preventDefault();
+                setDraft(edited.value);
+                requestAnimationFrame(() => {
+                  targetEl.setSelectionRange(edited.selectionStart, edited.selectionEnd);
+                });
               }
             }}
             aria-label={`编辑 ${activePath}`}

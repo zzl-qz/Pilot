@@ -199,3 +199,61 @@ export function buildPreviewComposerQuote(options: PreviewComposerQuoteOptions):
   if (!block) return `引用 \`${ref}\`：\n`;
   return `引用 \`${ref}\`：\n${block}\n`;
 }
+
+/** 行内代码编辑快捷键（Tab / Shift+Tab 缩进与 Enter 继承缩进），跨平台纯文本无外部依赖。 */
+export function applyCodeEditorKey(
+  value: string,
+  selectionStart: number,
+  selectionEnd: number,
+  key: string,
+  shiftKey = false
+): { value: string; selectionStart: number; selectionEnd: number } | null {
+  if (key === 'Tab') {
+    const indent = '  ';
+    if (selectionStart === selectionEnd && !shiftKey) {
+      return {
+        value: value.slice(0, selectionStart) + indent + value.slice(selectionEnd),
+        selectionStart: selectionStart + indent.length,
+        selectionEnd: selectionStart + indent.length
+      };
+    }
+    const lineStart = value.lastIndexOf('\n', Math.max(0, selectionStart - 1)) + 1;
+    const blockEndIndex = value.indexOf('\n', selectionEnd);
+    const lineEnd = blockEndIndex === -1 ? value.length : blockEndIndex;
+    const lines = value.slice(lineStart, lineEnd).split('\n');
+    let firstDelta = 0;
+    let totalDelta = 0;
+    const updated = lines.map((line, index) => {
+      if (shiftKey) {
+        let removed = 0;
+        if (line.startsWith(indent)) removed = indent.length;
+        else if (line.startsWith(' ') || line.startsWith('\t')) removed = 1;
+        if (index === 0) firstDelta = -removed;
+        totalDelta -= removed;
+        return line.slice(removed);
+      }
+      if (index === 0) firstDelta = indent.length;
+      totalDelta += indent.length;
+      return indent + line;
+    });
+    const nextValue = value.slice(0, lineStart) + updated.join('\n') + value.slice(lineEnd);
+    return {
+      value: nextValue,
+      selectionStart: Math.max(lineStart, selectionStart + firstDelta),
+      selectionEnd: Math.max(lineStart, selectionEnd + totalDelta)
+    };
+  }
+  if (key === 'Enter' && !shiftKey) {
+    const lineStart = value.lastIndexOf('\n', Math.max(0, selectionStart - 1)) + 1;
+    const leading = value.slice(lineStart, selectionStart).match(/^[ \t]*/)?.[0] || '';
+    if (!leading) return null;
+    const inserted = `\n${leading}`;
+    const caret = selectionStart + inserted.length;
+    return {
+      value: value.slice(0, selectionStart) + inserted + value.slice(selectionEnd),
+      selectionStart: caret,
+      selectionEnd: caret
+    };
+  }
+  return null;
+}

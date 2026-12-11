@@ -3,7 +3,15 @@ import type { SettingsControllerSettingsResponse } from '../../types/server.js';
 import { useStore } from '../../store.js';
 import { formatCache, requestContext } from '../../lib/request-usage.js';
 import { isLocalEndpoint, isModelConfigured } from '../../lib/model-settings.js';
-import { PERMISSION_MODES, normalizePermission, permissionLabel, type PermissionMode } from '../../lib/permission.js';
+import {
+  PERMISSION_MODES,
+  WORKFLOW_PRESETS,
+  normalizePermission,
+  permissionLabel,
+  resolveActiveWorkflowPreset,
+  type PermissionMode,
+  type WorkflowPreset
+} from '../../lib/permission.js';
 import { usageBudgetTitle, usageLevel } from '../../lib/context-usage.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
 import { resolveComposerAction } from '../../lib/composer-state.js';
@@ -108,6 +116,7 @@ export function ComposerToolbar({
   const running = useStore((state) => state.running);
   const cancelling = useStore((state) => state.cancelling);
   const permissionMode = useStore((state) => normalizePermission(state.permissionMode));
+  const completionChecks = useStore((state) => Boolean(state.completionChecks));
   const modelOptions = useStore((state) => state.modelOptions);
   const settingsData = useStore((state) => state.settingsData);
   // /api/settings 的字段是 model（字符串）+ modelEndpoint，不是嵌套对象
@@ -130,11 +139,27 @@ export function ComposerToolbar({
   const contextTriggerRef = useRef<HTMLButtonElement>(null);
 
   const [toolbarPanel, setToolbarPanel] = useState<ToolbarPanel>(null);
+  const [customPermOpen, setCustomPermOpen] = useState(false);
   const permOpen = toolbarPanel === 'perm';
   const modelOpen = toolbarPanel === 'model';
   const contextOpen = toolbarPanel === 'context';
+  const activeWorkflowPreset = resolveActiveWorkflowPreset({ executionMode, permissionMode, completionChecks });
+  const showCustomPermSection = customPermOpen || activeWorkflowPreset === null;
 
   openContextRef.current = () => setToolbarPanel('context');
+
+  async function applyWorkflowPreset(preset: WorkflowPreset) {
+    const store = useStore.getState();
+    if (executionMode !== preset.executionMode) store.setUi({ executionMode: preset.executionMode });
+    setToolbarPanel(null);
+    permTriggerRef.current?.focus({ preventScroll: true });
+    if (preset.permissionMode && preset.permissionMode !== permissionMode) {
+      await store.savePermissionMode(preset.permissionMode);
+    }
+    if (preset.completionChecks !== undefined && preset.completionChecks !== completionChecks) {
+      await store.saveCompletionChecks(preset.completionChecks);
+    }
+  }
 
   function focusToolbarTrigger(panel: Exclude<ToolbarPanel, null>) {
     const ref = { perm: permTriggerRef, model: modelTriggerRef, context: contextTriggerRef }[panel];
@@ -149,6 +174,10 @@ export function ComposerToolbar({
   useEffect(() => {
     setToolbarPanel(null);
   }, [sessionId, sessionEpoch, workspace]);
+
+  useEffect(() => {
+    if (!permOpen) setCustomPermOpen(false);
+  }, [permOpen]);
 
   useLayoutEffect(() => {
     if (permOpen) permMenuRef.current?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus({ preventScroll: true });
@@ -282,65 +311,91 @@ export function ComposerToolbar({
               ref={permMenuRef}
               className="composer-permissions composer-flyout"
               role="menu"
-              aria-label="执行模式与权限档位"
+              aria-label="工作模式与权限档位"
               onKeyDown={movePermissionFocus}
             >
-              <p className="composer-popover-label" aria-hidden="true">执行模式 (Shift+Tab)</p>
-              {EXECUTION_MODE_ITEMS.map((item) => (
+              <p className="composer-popover-label" aria-hidden="true">工作模式组合</p>
+              {WORKFLOW_PRESETS.map((preset) => (
                 <ActionButton
-                  key={item.mode}
+                  key={preset.id}
+                  id={`perm-preset-${preset.id}`}
                   className="composer-permission-option"
-                  variant="ghost"
-                  size="sm"
-                  width="100%"
-                  label={`${item.label} · ${item.hint}`}
-                  role="menuitemradio"
-                  tabIndex={-1}
-                  aria-checked={executionMode === item.mode}
-                  onClick={() => {
-                    useStore.getState().setUi({ executionMode: item.mode });
-                    setToolbarPanel(null);
-                    permTriggerRef.current?.focus({ preventScroll: true });
-                  }}
+                  variant="ghost" size="sm" width="100%"
+                  label={`${preset.label} · ${preset.hint}`}
+                  role="menuitemradio" tabIndex={-1}
+                  aria-checked={activeWorkflowPreset === preset.id}
+                  onClick={() => { void applyWorkflowPreset(preset); }}
                 >
                   <span className="composer-permission-content">
                     <span className="composer-permission-text">
-                      <strong>{item.label}</strong>
-                      <span>{item.hint}</span>
+                      <span className="composer-preset-title-row">
+                        <strong>{preset.label}</strong>
+                        {preset.badge && <span className="composer-preset-badge">{preset.badge}</span>}
+                      </span>
+                      <span>{preset.hint}</span>
                     </span>
-                    {executionMode === item.mode && <Icon name="check" />}
+                    {activeWorkflowPreset === preset.id && <Icon name="check" />}
                   </span>
                 </ActionButton>
               ))}
-              <p className="composer-popover-label composer-popover-section" aria-hidden="true">
-                {executionMode === 'plan' ? '权限档位（切回执行模式后生效）' : '权限档位'}
-              </p>
-              {PERMISSION_MODES.map((item) => (
+              <div className="composer-popover-section">
                 <ActionButton
-                  key={item.mode}
-                  className={`composer-permission-option${executionMode === 'plan' ? ' is-deferred' : ''}`}
-                  variant="ghost"
-                  size="sm"
-                  width="100%"
-                  label={`${item.label} · ${item.hint}`}
-                  role="menuitemradio"
-                  tabIndex={-1}
-                  aria-checked={permissionMode === item.mode}
-                  onClick={() => {
-                    void useStore.getState().savePermissionMode(item.mode);
-                    setToolbarPanel(null);
-                    permTriggerRef.current?.focus({ preventScroll: true });
-                  }}
+                  id="perm-custom-toggle" className="composer-custom-toggle"
+                  variant="ghost" size="sm" width="100%"
+                  label={showCustomPermSection ? '收起自定义微调' : '展开自定义微调'}
+                  aria-expanded={showCustomPermSection}
+                  onClick={() => setCustomPermOpen((open) => !open)}
                 >
                   <span className="composer-permission-content">
-                    <span className="composer-permission-text">
-                      <strong>{item.label}</strong>
-                      <span>{item.hint}</span>
-                    </span>
-                    {permissionMode === item.mode && <Icon name="check" />}
+                    <span className="composer-custom-toggle-label">自定义微调{activeWorkflowPreset === null ? ' · 当前自定义' : ''}</span>
+                    <Icon name="chevron" className={`composer-custom-chevron${showCustomPermSection ? ' is-open' : ''}`} />
                   </span>
                 </ActionButton>
-              ))}
+              </div>
+              {showCustomPermSection && (
+                <div className="composer-custom-panel" id="perm-custom-panel">
+                  <p className="composer-popover-label" aria-hidden="true">执行模式 (Shift+Tab)</p>
+                  {EXECUTION_MODE_ITEMS.map((item) => (
+                    <ActionButton
+                      key={item.mode} className="composer-permission-option"
+                      variant="ghost" size="sm" width="100%"
+                      label={`${item.label} · ${item.hint}`}
+                      role="menuitemradio" tabIndex={-1} aria-checked={executionMode === item.mode}
+                      onClick={() => {
+                        useStore.getState().setUi({ executionMode: item.mode });
+                        setToolbarPanel(null);
+                        permTriggerRef.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      <span className="composer-permission-content">
+                        <span className="composer-permission-text"><strong>{item.label}</strong><span>{item.hint}</span></span>
+                        {executionMode === item.mode && <Icon name="check" />}
+                      </span>
+                    </ActionButton>
+                  ))}
+                  <p className="composer-popover-label composer-popover-section" aria-hidden="true">
+                    {executionMode === 'plan' ? '权限档位（切回执行模式后生效）' : '权限档位'}
+                  </p>
+                  {PERMISSION_MODES.map((item) => (
+                    <ActionButton
+                      key={item.mode} className={`composer-permission-option${executionMode === 'plan' ? ' is-deferred' : ''}`}
+                      variant="ghost" size="sm" width="100%"
+                      label={`${item.label} · ${item.hint}`}
+                      role="menuitemradio" tabIndex={-1} aria-checked={permissionMode === item.mode}
+                      onClick={() => {
+                        void useStore.getState().savePermissionMode(item.mode);
+                        setToolbarPanel(null);
+                        permTriggerRef.current?.focus({ preventScroll: true });
+                      }}
+                    >
+                      <span className="composer-permission-content">
+                        <span className="composer-permission-text"><strong>{item.label}</strong><span>{item.hint}</span></span>
+                        {permissionMode === item.mode && <Icon name="check" />}
+                      </span>
+                    </ActionButton>
+                  ))}
+                </div>
+              )}
             </div>
           )}
         </div>

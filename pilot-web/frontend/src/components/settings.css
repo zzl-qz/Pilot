@@ -47,6 +47,26 @@
   user-select: none;
 }
 
+#settings .settings-nav-heading-btn.pilot-btn {
+  width: 100%;
+  justify-content: space-between;
+  min-height: 26px;
+  height: 26px;
+  padding-inline: 10px 8px;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+#settings .settings-nav-chevron {
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+#settings .settings-nav-chevron.is-open {
+  transform: rotate(90deg);
+}
+
 #settings .settings-category.pilot-btn {
   flex: none;
   width: 100%;
@@ -484,6 +504,68 @@
 .settings-choice-copy > span {
   color: var(--ink-tertiary);
   font: var(--text-md)/1.45 var(--font-sans);
+}
+
+.settings-preset-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: var(--radius-full);
+  border: 1px solid var(--accent-border);
+  background: var(--accent-surface-solid);
+  color: var(--accent-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+#settings .settings-advanced-disclosure {
+  margin-top: var(--space-5);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+#settings .settings-advanced-disclosure > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  cursor: pointer;
+  color: var(--ink-primary);
+  font-size: var(--text-md);
+  font-weight: 600;
+  list-style: none;
+}
+
+#settings .settings-advanced-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+
+#settings .settings-advanced-disclosure > summary::after {
+  content: '▾';
+  color: var(--ink-tertiary);
+  font-size: var(--text-sm);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+
+#settings .settings-advanced-disclosure:not([open]) > summary::after {
+  transform: rotate(-90deg);
+}
+
+#settings .settings-advanced-summary-hint {
+  margin-left: auto;
+  color: var(--ink-tertiary);
+  font-size: var(--text-xs);
+  font-weight: 400;
+}
+
+#settings .settings-advanced-body {
+  padding: var(--space-4);
+  border-top: 1px solid var(--border-subtle);
+  background: var(--surface-popover);
+  border-radius: 0 0 var(--radius-md) var(--radius-md);
 }
 
 /* 规则编辑：三类规则并排，窄屏改成一列 */

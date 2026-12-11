@@ -53,3 +53,119 @@ export function permissionLabel(mode: unknown) {
 export function permissionHint(mode: unknown) {
   return permissionOf(mode).hint;
 }
+
+/** Antigravity 式工作模式组合拳：把执行模式、权限档位与收尾检查打包成开箱即用的 4 套组合，同时保留底部细粒度自定义微调。 */
+type WorkflowPresetId = 'fast' | 'safe_edit' | 'review' | 'planning';
+export type WorkspacePresetId = 'fast' | 'safe_edit' | 'review' | 'readonly';
+
+export interface WorkflowPreset {
+  id: WorkflowPresetId;
+  label: string;
+  badge?: string;
+  hint: string;
+  executionMode: 'act' | 'plan';
+  permissionMode?: PermissionMode;
+  completionChecks?: boolean;
+}
+
+export interface WorkspaceWorkflowPreset {
+  id: WorkspacePresetId;
+  label: string;
+  badge?: string;
+  hint: string;
+  permissionMode: PermissionMode;
+  completionChecks: boolean;
+}
+
+export const WORKFLOW_PRESETS: readonly WorkflowPreset[] = [
+  {
+    id: 'fast',
+    label: '全自动推进',
+    badge: '推荐',
+    hint: '写入、命令与内置浏览器自动放行，零打扰直达结果',
+    executionMode: 'act',
+    permissionMode: 'AUTO',
+    completionChecks: false
+  },
+  {
+    id: 'safe_edit',
+    label: '自动改代码 · 命令确认',
+    hint: '文件修改直接落盘看 Diff 回滚，仅执行命令前询问确认',
+    executionMode: 'act',
+    permissionMode: 'AUTO_EDIT',
+    completionChecks: false
+  },
+  {
+    id: 'review',
+    label: '审慎核验',
+    hint: '写入与命令先审后改，交付前强制跑通测试与检查',
+    executionMode: 'act',
+    permissionMode: 'ASK',
+    completionChecks: true
+  },
+  {
+    id: 'planning',
+    label: '先规划再动手',
+    hint: '只读分析并给出完整方案，确认后再切回执行模式改代码',
+    executionMode: 'plan'
+  }
+];
+
+export const WORKSPACE_WORKFLOW_PRESETS: readonly WorkspaceWorkflowPreset[] = [
+  {
+    id: 'fast',
+    label: '全自动推进',
+    badge: '推荐',
+    hint: '工作区写入、命令与内置浏览器自动放行，完成后直接交付',
+    permissionMode: 'AUTO',
+    completionChecks: false
+  },
+  {
+    id: 'safe_edit',
+    label: '自动改代码 · 命令确认',
+    hint: '代码修改自动落盘（随时可按块回滚），执行命令前征求确认',
+    permissionMode: 'AUTO_EDIT',
+    completionChecks: false
+  },
+  {
+    id: 'review',
+    label: '审慎核验',
+    hint: '每次写入与命令前先批准，并启用严格收尾验证检查',
+    permissionMode: 'ASK',
+    completionChecks: true
+  },
+  {
+    id: 'readonly',
+    label: '只读保护',
+    hint: '禁止改文件与跑写命令，适合只读调研与代码审计',
+    permissionMode: 'READ_ONLY',
+    completionChecks: false
+  }
+];
+
+export function resolveActiveWorkflowPreset(state: {
+  executionMode: 'act' | 'plan';
+  permissionMode: unknown;
+  completionChecks?: boolean;
+}): WorkflowPresetId | null {
+  if (state.executionMode === 'plan') return 'planning';
+  const mode = normalizePermission(state.permissionMode);
+  const strict = Boolean(state.completionChecks);
+  if (mode === 'AUTO' && !strict) return 'fast';
+  if (mode === 'AUTO_EDIT' && !strict) return 'safe_edit';
+  if (mode === 'ASK' && strict) return 'review';
+  return null;
+}
+
+export function resolveWorkspaceWorkflowPreset(state: {
+  permissionMode: unknown;
+  completionChecks?: boolean;
+}): WorkspacePresetId | null {
+  const mode = normalizePermission(state.permissionMode);
+  const strict = Boolean(state.completionChecks);
+  if (mode === 'AUTO' && !strict) return 'fast';
+  if (mode === 'AUTO_EDIT' && !strict) return 'safe_edit';
+  if (mode === 'ASK' && strict) return 'review';
+  if (mode === 'READ_ONLY' && !strict) return 'readonly';
+  return null;
+}

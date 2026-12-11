@@ -7,6 +7,11 @@ import { resolveActiveSlashMode, stripSlashCommandPrefix } from '../../lib/comma
 import { DRAFT_STORAGE, writeDraft } from '../../lib/drafts.js';
 import { modifierKey } from '../../lib/interaction.js';
 import { isModelConfigured } from '../../lib/model-settings.js';
+import {
+  WORKSPACE_WORKFLOW_PRESETS,
+  resolveWorkspaceWorkflowPreset,
+  type WorkspacePresetId
+} from '../../lib/permission.js';
 import { safeLocalStorage } from '../../lib/safe-storage.js';
 import { useStore } from '../../store.js';
 import { Icon } from '../Icon.jsx';
@@ -87,23 +92,21 @@ export function ThreadEmptyState() {
   const [scope, setScope] = useState<ApiResults['worktreeInfo'] | null>(null);
   const [scopeUnavailable, setScopeUnavailable] = useState(false);
 
-  const workflowPreset = permissionMode === 'ASK' && Boolean(completionChecks) ? 'strict' : 'fast';
+  const activeWorkspacePreset = resolveWorkspaceWorkflowPreset({ permissionMode, completionChecks }) || 'fast';
+  const onboardingPresets = WORKSPACE_WORKFLOW_PRESETS.filter((item) => item.id !== 'readonly');
+  const activePresetMeta = onboardingPresets.find((item) => item.id === activeWorkspacePreset) || onboardingPresets[0];
 
-  async function applyWorkflowPreset(preset: 'strict' | 'fast') {
+  async function applyWorkflowPreset(presetId: WorkspacePresetId) {
     if (modeBusy) return;
+    const preset = WORKSPACE_WORKFLOW_PRESETS.find((item) => item.id === presetId);
+    if (!preset) return;
     setModeBusy(true);
     try {
       const store = useStore.getState();
-      if (preset === 'strict') {
-        await store.savePermissionMode('ASK');
-        await store.saveCompletionChecks(true);
-        store.showNotice('已切换为「严谨验收」：写入与命令先审后改，并开启严格收尾门禁');
-      } else {
-        await store.savePermissionMode('AUTO');
-        await store.saveCompletionChecks(false);
-        store.showNotice('已切换为「极速自动」：自动执行读写与命令，减少中途确认');
-      }
-      safeLocalStorage().setItem('pilot.onboarding.modeChosen', preset);
+      await store.savePermissionMode(preset.permissionMode);
+      await store.saveCompletionChecks(preset.completionChecks);
+      store.showNotice(`已切换为「${preset.label}」：${preset.hint}`);
+      safeLocalStorage().setItem('pilot.onboarding.modeChosen', preset.id);
     } catch (error) {
       useStore.getState().showNotice(errorInfo(error).message || '切换默认工作模式失败，请稍后重试');
     } finally {
@@ -201,34 +204,23 @@ export function ThreadEmptyState() {
                 </ul>
                 <div className="onboarding-mode" role="group" aria-label="默认工作模式">
                   <span className="onboarding-mode-copy">
-                    <strong>默认工作模式</strong>
-                    <span>
-                      {workflowPreset === 'strict'
-                        ? '写入与命令前先批准，并启用严格收尾门禁'
-                        : '自动执行读写与命令，随时可在输入栏权限处切换'}
-                    </span>
+                    <strong>默认工作模式组合</strong>
+                    <span>{activePresetMeta.hint}</span>
                   </span>
                   <div className="onboarding-mode-switch" role="group" aria-label="选择默认工作模式">
-                    <ActionButton
-                      id="onboarding-mode-strict"
-                      size="xs"
-                      variant="ghost"
-                      className={`onboarding-mode-option${workflowPreset === 'strict' ? ' is-selected' : ''}`}
-                      label="严谨验收"
-                      aria-pressed={workflowPreset === 'strict'}
-                      disabled={modeBusy}
-                      onClick={() => { void applyWorkflowPreset('strict'); }}
-                    />
-                    <ActionButton
-                      id="onboarding-mode-fast"
-                      size="xs"
-                      variant="ghost"
-                      className={`onboarding-mode-option${workflowPreset === 'fast' ? ' is-selected' : ''}`}
-                      label="极速自动"
-                      aria-pressed={workflowPreset === 'fast'}
-                      disabled={modeBusy}
-                      onClick={() => { void applyWorkflowPreset('fast'); }}
-                    />
+                    {onboardingPresets.map((preset) => (
+                      <ActionButton
+                        key={preset.id}
+                        id={`onboarding-mode-${preset.id === 'review' ? 'strict' : preset.id}`}
+                        size="xs"
+                        variant="ghost"
+                        className={`onboarding-mode-option${activeWorkspacePreset === preset.id ? ' is-selected' : ''}`}
+                        label={preset.id === 'safe_edit' ? '自动改代码' : preset.label}
+                        aria-pressed={activeWorkspacePreset === preset.id}
+                        disabled={modeBusy}
+                        onClick={() => { void applyWorkflowPreset(preset.id); }}
+                      />
+                    ))}
                   </div>
                 </div>
               </div>
