@@ -46,7 +46,6 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
   const frames = useIdeStore((s) => s.frames);
   const variablesByRef = useIdeStore((s) => s.variablesByRef);
   const breakpointsMap = useIdeStore((s) => s.breakpoints);
-  const keymap = useIdeStore((s) => s.keymap);
 
   const [selectedFrameId, setSelectedFrameId] = useState<string | number | null>(null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | number | null>(null);
@@ -338,8 +337,9 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
             id="ide-dbg-resume"
             size="xs"
             variant="ghost"
+            className="ide-btn-resume"
             label="继续执行"
-            title={`继续执行 (${formatIdeShortcut('debug-resume', keymap)})`}
+            title={`继续执行 (${formatIdeShortcut('debug-resume', 'jetbrains')})`}
             disabled={isTerminated || !isPaused || controlBusy}
             icon={<IdeIcon name="resume" />}
             onClick={() => { void handleControl('resume'); }}
@@ -348,8 +348,9 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
             id="ide-dbg-step-over"
             size="xs"
             variant="ghost"
+            className="ide-btn-step"
             label="步过 (Step Over)"
-            title={`步过 (${formatIdeShortcut('debug-step-over', keymap)})`}
+            title={`步过 (${formatIdeShortcut('debug-step-over', 'jetbrains')})`}
             disabled={isTerminated || !isPaused || controlBusy}
             icon={<IdeIcon name="step-over" />}
             onClick={() => { void handleControl('step-over'); }}
@@ -358,8 +359,9 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
             id="ide-dbg-step-into"
             size="xs"
             variant="ghost"
+            className="ide-btn-step"
             label="步入 (Step Into)"
-            title={`步入 (${formatIdeShortcut('debug-step-into', keymap)})`}
+            title={`步入 (${formatIdeShortcut('debug-step-into', 'jetbrains')})`}
             disabled={isTerminated || !isPaused || controlBusy}
             icon={<IdeIcon name="step-into" />}
             onClick={() => { void handleControl('step-into'); }}
@@ -368,8 +370,9 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
             id="ide-dbg-step-out"
             size="xs"
             variant="ghost"
+            className="ide-btn-step"
             label="步出 (Step Out)"
-            title={`步出 (${formatIdeShortcut('debug-step-out', keymap)})`}
+            title={`步出 (${formatIdeShortcut('debug-step-out', 'jetbrains')})`}
             disabled={isTerminated || !isPaused || controlBusy}
             icon={<IdeIcon name="step-out" />}
             onClick={() => { void handleControl('step-out'); }}
@@ -378,6 +381,7 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
             id="ide-dbg-pause"
             size="xs"
             variant="ghost"
+            className="ide-btn-pause"
             label="暂停线程"
             title="暂停当前运行中的进程"
             disabled={isTerminated || isPaused || controlBusy}

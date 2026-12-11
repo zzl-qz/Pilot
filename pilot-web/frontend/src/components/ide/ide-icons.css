@@ -1,0 +1,79 @@
+/*
+ * Pilot AI-Native IDE — JetBrains New UI Icon, File Badge & Symbol Badge Stylesheet
+ * 100% authoritative semantic tokens from src/styles/tokens.css.
+ * Zero hardcoded colors, zero gradients, zero blur, zero forced overrides.
+ */
+
+.ide-icon {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.ide-icon-tone--ok { color: var(--status-ok-ink); }
+.ide-icon-tone--warn { color: var(--status-warn-ink); }
+.ide-icon-tone--danger { color: var(--status-danger-ink); }
+.ide-icon-tone--code { color: var(--ft-code); }
+.ide-icon-tone--doc { color: var(--ft-doc); }
+.ide-icon-tone--data { color: var(--ft-data); }
+.ide-icon-tone--violet { color: var(--status-violet-ink); }
+.ide-icon-tone--image { color: var(--ft-image); }
+.ide-icon-tone--archive { color: var(--ft-archive); }
+.ide-icon-tone--accent { color: var(--accent-primary); }
+.ide-icon-tone--muted { color: var(--ink-tertiary); }
+
+.ide-file-icon,
+.ide-sym-badge,
+.ide-run-kind-icon {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  display: inline-block;
+  vertical-align: middle;
+}
+
+.ide-run-kind-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.ide-file-icon-bg {
+  fill: currentColor;
+  fill-opacity: 0.13;
+  stroke: currentColor;
+  stroke-opacity: 0.34;
+  stroke-width: 1;
+}
+
+.ide-file-icon-folder-fill {
+  fill: currentColor;
+  fill-opacity: 0.16;
+  stroke: currentColor;
+  stroke-width: 1.25;
+  stroke-linejoin: round;
+}
+
+.ide-file-icon-text,
+.ide-sym-badge-text {
+  fill: currentColor;
+  font-family: var(--font-mono);
+  font-weight: 700;
+  text-anchor: middle;
+  dominant-baseline: central;
+  user-select: none;
+}
+
+.ide-sym-badge-ring {
+  fill: currentColor;
+  fill-opacity: 0.15;
+  stroke: currentColor;
+  stroke-opacity: 0.42;
+  stroke-width: 1.1;
+}
+
+.ide-btn-step.pilot-icon-btn:not(:disabled) .ide-icon { color: var(--ft-code); }
+.ide-btn-resume.pilot-icon-btn:not(:disabled) .ide-icon { color: var(--status-ok-ink); }
+.ide-btn-pause.pilot-icon-btn:not(:disabled) .ide-icon { color: var(--status-warn-ink); }
+.ide-btn-restart.pilot-icon-btn:not(:disabled) .ide-icon { color: var(--status-ok-ink); }
