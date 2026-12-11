@@ -73,6 +73,12 @@ class LspClientTest {
 
             String diag = tool.execute(Map.of("action", "diagnostics", "path", "src/demo.ts"));
             assertTrue(diag.contains("src/demo.ts:2:17: [warning] 示例诊断中文消息"), diag);
+
+            // 验证未保存草稿同步与 Alt+Enter codeAction 协议
+            JsonNode actions = client.codeActions(file, "typescript", 1, 16, 1, 21,
+                "export function greet(x: number) { return x; }\n");
+            assertTrue(actions != null && actions.isArray() && actions.size() == 1);
+            assertEquals("Add explicit return type", actions.get(0).path("title").asText());
         } finally {
             server.interrupt();
         }
@@ -128,6 +134,19 @@ class LspClientTest {
                 } else if ("textDocument/hover".equals(method)) {
                     writeFrame(out, Map.of("jsonrpc", "2.0", "id", id, "result", Map.of("contents",
                         Map.of("kind", "markdown", "value", "```ts\nfunction greet(name: string): string\n```"))));
+                } else if ("textDocument/codeAction".equals(method)) {
+                    writeFrame(
+                        out, Map
+                            .of("jsonrpc", "2.0", "id", id, "result",
+                                List.of(
+                                    Map.of("title", "Add explicit return type", "kind", "quickfix", "isPreferred", true,
+                                        "edit",
+                                        Map.of("changes",
+                                            Map.of(fileUri,
+                                                List.of(Map.of("range",
+                                                    Map.of("start", Map.of("line", 0, "character", 32), "end",
+                                                        Map.of("line", 0, "character", 32)),
+                                                    "newText", ": number"))))))));
                 } else if ("textDocument/documentSymbol".equals(method)) {
                     writeFrame(out,
                         Map.of("jsonrpc", "2.0", "id", id, "result",

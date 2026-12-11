@@ -228,6 +228,10 @@ public class IdeIntelligenceService implements AutoCloseable {
         return symbolCache;
     }
 
+    LspPool lspPool() {
+        return lspBridge.pool();
+    }
+
     /** 供单测断言符号缓存命中与变更失效行为。 */
     long cacheParseCount(Path workspace) {
         return symbolCache.parseCount(workspace);

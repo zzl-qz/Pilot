@@ -56,6 +56,10 @@ final class LspNavigationBridge implements AutoCloseable {
         this.executor = customExecutor;
     }
 
+    LspPool pool() {
+        return lspPool;
+    }
+
     /** 查询 LSP 跳转定义；语言服务器未安装、冷却中、失败或无结果时返回空列表供上层降级。 */
     List<IdeIntelligenceService.NavigationLocation> definition(PathValidator validator, Path file, int oneBasedLine,
         int oneBasedCol) {

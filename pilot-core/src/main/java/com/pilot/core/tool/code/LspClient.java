@@ -141,15 +141,21 @@ public final class LspClient implements AutoCloseable {
 
     /** 按需向服务器打开或刷新文档内容，使定位与诊断基于磁盘最新代码。加锁防止并发首次访问重复发送 didOpen。 */
     public void syncDocument(Path file, String languageId) throws IOException {
-        syncDocumentTracked(file, languageId);
+        syncDocumentTracked(file, languageId, null);
     }
 
-    private SyncState syncDocumentTracked(Path file, String languageId) throws IOException {
+    /** 同步未保存的编辑器草稿到语言服务器，支持实时输入态诊断、悬停与快速修复。 */
+    public void syncDocument(Path file, String languageId, String contentOverride) throws IOException {
+        syncDocumentTracked(file, languageId, contentOverride);
+    }
+
+    private SyncState syncDocumentTracked(Path file, String languageId, String contentOverride) throws IOException {
         Path normalized = file.toAbsolutePath().normalize();
         String uri = normalized.toUri().toString();
         String uriKey = canonicalUriKey(uri);
         synchronized (docSyncLock) {
-            String text = Files.readString(normalized, StandardCharsets.UTF_8);
+            String text =
+                contentOverride != null ? contentOverride : Files.readString(normalized, StandardCharsets.UTF_8);
             String hash = Integer.toHexString(text.hashCode()) + ":" + text.length();
             DocumentState previous = openedDocuments.get(uriKey);
             if (previous == null) {
@@ -201,8 +207,38 @@ public final class LspClient implements AutoCloseable {
     }
 
     public JsonNode hover(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter) throws IOException {
-        syncDocument(file, languageId);
+        return hover(file, languageId, zeroBasedLine, zeroBasedCharacter, null);
+    }
+
+    public JsonNode hover(Path file, String languageId, int zeroBasedLine, int zeroBasedCharacter,
+        String contentOverride) throws IOException {
+        syncDocument(file, languageId, contentOverride);
         return request("textDocument/hover", positionParams(file, zeroBasedLine, zeroBasedCharacter));
+    }
+
+    /** 查询指定位置/选区的 LSP CodeAction（如 Alt+Enter 自动导包与快速修复）。 */
+    public JsonNode codeActions(Path file, String languageId, int startZeroLine, int startZeroChar, int endZeroLine,
+        int endZeroChar, String contentOverride) throws IOException {
+        syncDocument(file, languageId, contentOverride);
+        List<JsonNode> cached = cachedDiagnostics(file);
+        List<JsonNode> matchingDiags = new ArrayList<>();
+        if (cached != null) {
+            for (JsonNode diag : cached) {
+                int diagLine = diag.path("range").path("start").path("line").asInt(-1);
+                if (diagLine >= startZeroLine - 1 && diagLine <= endZeroLine + 1) {
+                    matchingDiags.add(diag);
+                }
+            }
+        }
+        Map<String, Object> range =
+            Map.of("start", Map.of("line", Math.max(0, startZeroLine), "character", Math.max(0, startZeroChar)), "end",
+                Map.of("line", Math.max(startZeroLine, endZeroLine), "character", Math.max(0, endZeroChar)));
+        Map<String, Object> params = new LinkedHashMap<>();
+        params.put("textDocument", Map.of("uri", file.toAbsolutePath().normalize().toUri().toString()));
+        params.put("range", range);
+        params.put("context",
+            Map.of("diagnostics", matchingDiags, "only", List.of("quickfix", "source.organizeImports")));
+        return request("textDocument/codeAction", params);
     }
 
     public JsonNode documentSymbols(Path file, String languageId) throws IOException {
@@ -213,16 +249,21 @@ public final class LspClient implements AutoCloseable {
 
     /** 返回最近收到的 publishDiagnostics；如文档有变化或尚未推送，给服务器极短窗口（最多 300ms）回报。 */
     public List<JsonNode> diagnostics(Path file, String languageId) throws IOException {
-        return diagnostics(file, languageId, Duration.ofMillis(300)).orElse(List.of());
+        return diagnostics(file, languageId, null, Duration.ofMillis(300)).orElse(List.of());
+    }
+
+    public Optional<List<JsonNode>> diagnostics(Path file, String languageId, Duration waitBudget) throws IOException {
+        return diagnostics(file, languageId, null, waitBudget);
     }
 
     /**
-     * 同步文档并等待服务器推送对应最新版本的 {@code publishDiagnostics}。
+     * 同步文档（支持未保存草稿）并等待服务器推送对应最新版本的 {@code publishDiagnostics}。
      * 若文档未变更且已有缓存快照则 0ms 返回；若文档刚发生变更但预算内未收到新推送，返回 {@link Optional#empty()}，
      * 绝不将编辑前的陈旧快照冒充新诊断返回。
      */
-    public Optional<List<JsonNode>> diagnostics(Path file, String languageId, Duration waitBudget) throws IOException {
-        SyncState sync = syncDocumentTracked(file, languageId);
+    public Optional<List<JsonNode>> diagnostics(Path file, String languageId, String contentOverride,
+        Duration waitBudget) throws IOException {
+        SyncState sync = syncDocumentTracked(file, languageId, contentOverride);
         DiagnosticSnapshot existing = diagnosticsByUri.get(sync.uriKey());
         if (isFreshDiagnostic(existing, sync)) {
             return Optional.of(existing.items());
