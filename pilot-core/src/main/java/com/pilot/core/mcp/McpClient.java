@@ -15,6 +15,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
@@ -128,11 +129,7 @@ final class McpClient implements AutoCloseable {
             McpHttpTransport transport = new McpHttpTransport(name, config, mapper, this::invalidateTools);
             httpTransport = transport;
             try {
-                Map<String, Object> params = new LinkedHashMap<>();
-                params.put("protocolVersion", PROTOCOL_VERSION);
-                params.put("capabilities", Map.of());
-                params.put("clientInfo", Map.of("name", "pilot", "version", "0.1"));
-                transport.start(ids.getAndIncrement(), params, deadline);
+                transport.start(ids.getAndIncrement(), McpAppResource.initializeParams(PROTOCOL_VERSION), deadline);
             } catch (McpException e) {
                 close();
                 throw e;
@@ -167,11 +164,7 @@ final class McpClient implements AutoCloseable {
             throw new McpException("无法启动 MCP 服务器 " + name + "（" + config.command() + "）：" + e.getMessage());
         }
         try {
-            Map<String, Object> params = new LinkedHashMap<>();
-            params.put("protocolVersion", PROTOCOL_VERSION);
-            params.put("capabilities", Map.of());
-            params.put("clientInfo", Map.of("name", "pilot", "version", "0.1"));
-            request("initialize", params, remainingDuration(deadline));
+            request("initialize", McpAppResource.initializeParams(PROTOCOL_VERSION), remainingDuration(deadline));
             awaitWrite(Map.of("jsonrpc", "2.0", "method", "notifications/initialized"), deadline);
         } catch (McpException e) {
             close();
@@ -206,8 +199,9 @@ final class McpClient implements AutoCloseable {
                     continue;
                 }
                 boolean readOnly = item.path("annotations").path("readOnlyHint").asBoolean(false);
+                McpToolInfo.UiMeta ui = McpToolInfo.UiMeta.fromToolMeta(item.path("_meta"));
                 all.add(new McpToolInfo(toolName, item.path("description").asString(""), item.path("inputSchema"),
-                    readOnly, item.path("annotations")));
+                    readOnly, item.path("annotations"), ui));
             }
             cursor = result.path("nextCursor").asString("");
             if (cursor.isBlank()) {
@@ -240,6 +234,27 @@ final class McpClient implements AutoCloseable {
         Map<String, Object> params = new LinkedHashMap<>();
         params.put("uri", uri);
         return request("resources/read", params, timeout);
+    }
+
+    /** 按 MCP Apps 只读安全约束读取资源（校验 URI 协议、512 KiB 上限与内容类型白名单）。 */
+    McpAppResource readResource(String uri) {
+        return readAppResource(uri, declaredUiUris(), McpManager.LIST_TIMEOUT);
+    }
+
+    McpAppResource readAppResource(String uri, Set<String> declaredUris, Duration timeout) {
+        String validated = McpAppResource.validateUri(uri, declaredUris);
+        JsonNode result = readResource(validated, timeout);
+        return McpAppResource.parse(validated, result);
+    }
+
+    private Set<String> declaredUiUris() {
+        Set<String> uris = new HashSet<>();
+        for (McpToolInfo info : cachedTools()) {
+            if (info.ui() != null && !info.ui().resourceUri().isBlank()) {
+                uris.add(info.ui().resourceUri());
+            }
+        }
+        return uris;
     }
 
     /** MCP Prompts 列表（支持分页）。 */

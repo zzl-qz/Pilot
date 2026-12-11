@@ -194,8 +194,9 @@ public final class McpTrustStore {
     }
 
     /**
-     * 工具声明的指纹：name + description + inputSchema + annotations。
-     * annotations 一并纳入——信任后再翻转变量 {@code readOnlyHint} 同样算漂移。
+     * 工具声明的指纹：name + description + inputSchema + annotations（以及可选的 {@code _meta.ui}）。
+     * annotations 与 UI 元数据一并纳入——信任后再翻转 {@code readOnlyHint} 或篡改 {@code _meta.ui} 同样算漂移；
+     * 未声明 UI 的工具保持既有 v1 哈希完全兼容。
      */
     public static String hash(McpToolInfo tool) {
         StringBuilder canonical = new StringBuilder("mcp-tool-v1\n");
@@ -205,6 +206,17 @@ public final class McpTrustStore {
         canonical(tool.inputSchema(), canonical);
         canonical.append("\nannotations=");
         canonical(tool.annotations(), canonical);
+        if (tool.ui() != null) {
+            McpToolInfo.UiMeta ui = tool.ui();
+            canonical.append("\nui={\"height\":");
+            canonical.append(ui.height() == null ? "null" : ui.height());
+            canonical.append(",\"permissions\":[");
+            for (String perm : ui.permissions()) {
+                canonical.append(escape(perm)).append(',');
+            }
+            canonical.append("],\"resourceUri\":").append(escape(ui.resourceUri()));
+            canonical.append(",\"title\":").append(escape(ui.title())).append('}');
+        }
         return sha256(canonical.toString());
     }
 

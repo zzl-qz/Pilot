@@ -6,9 +6,11 @@ import java.nio.file.Path;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
 import java.util.function.Supplier;
@@ -36,12 +38,19 @@ public final class McpManager implements AutoCloseable {
     static final Duration LIST_TIMEOUT = Duration.ofSeconds(20);
     static final Duration CALL_TIMEOUT = Duration.ofSeconds(120);
 
+    /** 提供额外 MCP 配置文件列表（如已启用的插件包 {@code mcp.json}）；优先级低于用户级与工作区配置。 */
+    @FunctionalInterface
+    public interface ExtraConfigProvider {
+        List<Path> configFiles(Path workspace);
+    }
+
     private final ObjectMapper mapper;
     private final Path userConfig;
     private final Path logDir;
     private final Supplier<String> extraPath;
     private final McpTrustStore trustStore;
     private final Function<String, String> envLookup;
+    private volatile ExtraConfigProvider extraConfigProvider = workspace -> List.of();
     private final Map<String, McpClient> clients = new ConcurrentHashMap<>();
     private final Map<String, Object> clientLocks = new ConcurrentHashMap<>();
     private final Map<String, String> failures = new ConcurrentHashMap<>();
@@ -76,14 +85,34 @@ public final class McpManager implements AutoCloseable {
         this.envLookup = envLookup == null ? System::getenv : envLookup;
     }
 
+    /** 挂载附加 MCP 配置文件提供器（例如已启用的插件包 {@code mcp.json}）。 */
+    public McpManager withExtraConfigs(ExtraConfigProvider provider) {
+        this.extraConfigProvider = provider == null ? workspace -> List.of() : provider;
+        return this;
+    }
+
     /** 某个工作区当前配置的全部服务器（按名字排序）。配置文件每次现读；已启动进程的启动配置变化须重启服务。 */
     public Map<String, McpServerConfig> servers(Path workspace) {
-        Map<String, McpServerConfig> merged = new java.util.TreeMap<>();
+        Map<String, McpServerConfig> merged = new java.util.TreeMap<>(loadExtraConfigs(workspace));
         if (userConfig != null) {
             merged.putAll(load(userConfig));
         }
         merged.putAll(load(workspace.resolve(".mcp.json")));
         return merged;
+    }
+
+    private Map<String, McpServerConfig> loadExtraConfigs(Path workspace) {
+        List<Path> files = extraConfigProvider.configFiles(workspace);
+        if (files == null || files.isEmpty()) {
+            return Map.of();
+        }
+        Map<String, McpServerConfig> extra = new LinkedHashMap<>();
+        for (Path file : files) {
+            if (file != null) {
+                extra.putAll(load(file));
+            }
+        }
+        return extra;
     }
 
     public boolean hasServers(Path workspace) {
@@ -107,8 +136,10 @@ public final class McpManager implements AutoCloseable {
             config = workspaceConfigs.get(server);
         } else if (userBroken) {
             config = new McpServerConfig(server, null, List.of(), Map.of(), "用户级配置文件无法解析，请先修复后再发现工具");
-        } else {
+        } else if (userConfigs.containsKey(server)) {
             config = userConfigs.get(server);
+        } else {
+            config = loadExtraConfigs(workspace).get(server);
         }
         String extra = Objects.toString(extraPath.get(), "");
         Path canonicalWorkspace = McpClient.canonicalWorkspace(workspace);
@@ -400,6 +431,59 @@ public final class McpManager implements AutoCloseable {
 
     public JsonNode readResource(Path workspace, String server, String uri) {
         return client(workspace, server).readResource(uri, LIST_TIMEOUT);
+    }
+
+    /** 服务器是否已启用且通过当前配置 SHA-256 信任校验（S1 或 S2）。 */
+    public boolean isTrusted(Path workspace, String server) {
+        return McpTrustPolicy.trusted(this, workspace, server);
+    }
+
+    /** 返回已启用且受信任服务器上声明了 {@code _meta.ui} 且通过 SHA-256 钉住校验的工具清单。 */
+    public List<McpToolInfo> trustedUiTools(Path workspace, String server) {
+        McpClient client = trustedAppClient(workspace, server);
+        List<McpToolInfo> observed = client.tools(LIST_TIMEOUT);
+        pinIfRunning(workspace, server);
+        List<McpToolInfo> result = new ArrayList<>();
+        for (McpToolInfo info : observed) {
+            if (info.ui() != null && McpTrustPolicy.appToolTrusted(this, workspace, server, info)) {
+                result.add(info);
+            }
+        }
+        return List.copyOf(result);
+    }
+
+    /**
+     * 仅对已启用且受信任（SHA-256 配置与工具钉住有效）的服务器执行只读 MCP App 资源读取；
+     * 绝不绕过信任策略，也绝不启动未信任或配置已漂移的服务器。
+     */
+    public McpAppResource readAppResource(Path workspace, String server, String uri) {
+        McpClient client = trustedAppClient(workspace, server);
+        List<McpToolInfo> observed = client.tools(LIST_TIMEOUT);
+        pinIfRunning(workspace, server);
+        Set<String> declaredUris = new LinkedHashSet<>();
+        Set<String> driftedUris = new LinkedHashSet<>();
+        for (McpToolInfo info : observed) {
+            if (info.ui() == null || info.ui().resourceUri().isBlank()) {
+                continue;
+            }
+            if (McpTrustPolicy.appToolTrusted(this, workspace, server, info)) {
+                declaredUris.add(info.ui().resourceUri());
+            } else {
+                driftedUris.add(info.ui().resourceUri());
+            }
+        }
+        String validated = McpAppResource.validateUri(uri, declaredUris);
+        Checks.isTrue(!driftedUris.contains(validated),
+            () -> new McpException("MCP 工具定义与受信任的 SHA-256 哈希不一致，已阻止读取关联 UI 资源"));
+        return client.readAppResource(validated, declaredUris, LIST_TIMEOUT);
+    }
+
+    private McpClient trustedAppClient(Path workspace, String server) {
+        Selection selected = selection(workspace, server);
+        requireUsable(server, selected.config());
+        Checks.isTrue(McpTrustPolicy.trusted(this, workspace, server),
+            () -> new McpException("MCP 服务器 " + server + " 尚未受信任或配置哈希已变化，已拒绝只读 UI 访问"));
+        return client(workspace, server, selected, true);
     }
 
     JsonNode readResource(Path workspace, String server, String uri, Selection expected, boolean allowStart) {

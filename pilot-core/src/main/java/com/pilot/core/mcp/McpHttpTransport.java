@@ -110,8 +110,7 @@ final class McpHttpTransport implements AutoCloseable {
     }
 
     private static Map<String, Object> initializeParams() {
-        return Map.of("protocolVersion", McpClient.PROTOCOL_VERSION, "capabilities", Map.of(), "clientInfo",
-            Map.of("name", "pilot", "version", "1"));
+        return McpAppResource.initializeParams(McpClient.PROTOCOL_VERSION);
     }
 
     private JsonNode postStreamable(long id, String method, Map<String, Object> params, long deadline,

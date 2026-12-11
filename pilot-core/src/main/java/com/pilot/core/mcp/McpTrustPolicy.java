@@ -149,4 +149,24 @@ final class McpTrustPolicy {
         return config != null && config.usable() && record.get().configHash().equals(McpTrustStore.hash(config))
             ? record : Optional.empty();
     }
+
+    /**
+     * MCP App UI 工具是否通过信任与 SHA-256 钉住校验：
+     * 服务器必须已启用且受信任（configHash 匹配）；若已钉住工具清单（S2），则该工具必须位于钉住集合中且哈希未漂移。
+     */
+    static boolean appToolTrusted(McpManager manager, Path workspace, String server, McpToolInfo tool) {
+        if (tool == null || !trusted(manager, workspace, server)) {
+            return false;
+        }
+        Optional<McpTrustStore.ServerTrust> record = manager.trustStore().record(workspace, server);
+        if (record.isEmpty()) {
+            return false;
+        }
+        var pins = record.get().tools();
+        if (pins.isEmpty()) {
+            return true;
+        }
+        McpTrustStore.ToolPin pin = pins.get(tool.name());
+        return pin != null && pin.hash().equals(McpTrustStore.hash(tool));
+    }
 }
