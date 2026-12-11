@@ -172,6 +172,8 @@ public final class AgentLoop {
     private static final int MIN_NON_ERROR_REPEAT_ABORT = 12;
     /** 连续多少轮仅调用只读查文件工具且命中重复缓存后提醒模型转向推进。 */
     private static final int MAX_EMPTY_BROWSER_SNAPSHOTS = 3;
+    /** 只读调研单轮工具调用软收敛阈值：超出后给出一次性温和收敛提示，防止无止境扩搜。 */
+    private static final int RESEARCH_CONVERGENCE_TOOL_THRESHOLD = 16;
     /** 阶段尾部候选提示默认存活的模型请求次数；进入探索或首次编辑后立即清退以保持前缀 append_only。 */
     static final int DEFAULT_PHASE_HINT_TURNS = 2;
     private static final Set<String> PHASE_HINT_EXPLORE_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
@@ -206,6 +208,7 @@ public final class AgentLoop {
     private IndependentVerificationGate independentVerificationGate = IndependentVerificationGate.disabled();
     private int lastCompletedPlanSteps;
     private int adversarialChallengeRounds;
+    private boolean researchConvergenceNudged;
     private String activeGoal = "";
     private BiConsumer<ToolCall, ToolExecutor.Outcome> outcomeListener;
     private Hooks hooks = Hooks.none();
@@ -664,6 +667,7 @@ public final class AgentLoop {
         LoopContext context = initLoopContext(messages, events, checkpoint);
         stopHookBlocks = 0;
         adversarialChallengeRounds = 0;
+        researchConvergenceNudged = false;
 
         Result loopOutcome = null;
         try {
@@ -930,6 +934,7 @@ public final class AgentLoop {
             }
             checkDynamicPolls(dynamicPolls, signature, calls, batch.outcomes(), context);
             runMidCodingCheckpointIfDue(context);
+            nudgeResearchConvergenceIfDue(context);
         }
         return null;
     }
@@ -1246,6 +1251,21 @@ public final class AgentLoop {
                 conversation(context.messages()), changed, checksOut, planSummary.plan()));
         }
         return VerifyGateOutcome.pass(outcome.reportSummary(), outcome.verificationPath());
+    }
+
+    private void nudgeResearchConvergenceIfDue(LoopContext context) {
+        if (researchConvergenceNudged || !workflowGuard.enabled()
+            || workflowGuard.phase() != WorkflowGuard.Phase.READ_ONLY_ANSWER) {
+            return;
+        }
+        long runTools = contextFitter.runMessagesSlice(context.messages()).stream()
+            .filter(msg -> "tool".equals(msg.role())).count();
+        if (runTools < RESEARCH_CONVERGENCE_TOOL_THRESHOLD) {
+            return;
+        }
+        researchConvergenceNudged = true;
+        context.runtimeGuidance().add("当前为只读调研且已执行 " + runTools + " 次工具查证。若已掌握足以得出结论的一手证据，"
+            + "请立即收敛并直接向用户清晰作答；仅在存在决定结论的关键事实缺口时再定向补查 1–2 次，避免无止境扩搜。");
     }
 
     private void runMidCodingCheckpointIfDue(LoopContext context) {

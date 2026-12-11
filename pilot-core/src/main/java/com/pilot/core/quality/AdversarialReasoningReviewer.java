@@ -103,8 +103,8 @@ public final class AdversarialReasoningReviewer {
         if (COMPLEX_DIAGNOSTIC_SIGNAL.matcher(normalizedGoal).find() && toolCalls >= 2 && text.length() >= 160) {
             return true;
         }
-        // 非排查/架构类的常规编码任务避免在 5 次工具调用时误触发额外审查，仅在超长深度调研时兜底介入。
-        return toolCalls >= 12 && text.length() >= 500;
+        // 非排查/架构类的常规问答与轻调研避免误触发额外审查，仅在超长深度调研时兜底介入。
+        return toolCalls >= 20 && text.length() >= 600;
     }
 
     /**
@@ -250,7 +250,10 @@ public final class AdversarialReasoningReviewer {
             }
             out.append(item.challenge()).append("\n   → 必须动作：").append(item.requiredAction()).append('\n');
         }
-        out.append("\n请你在最终答复前必须逐条处理上述质疑：若质疑成立，立即调用工具补充验证并修正结论或代码；").append("若质疑不成立，请给出基于具体工具证据的直接反驳，禁止忽略质疑直接复述原结论。");
+        out.append("\n请你在最终答复前必须逐条处理上述质疑：若质疑成立，立即调用工具补充验证并修正结论或代码；")
+            .append("若质疑不成立，请基于具体工具证据在正文中给出严谨依据，禁止忽略质疑直接复述原结论。\n")
+            .append("重要表达要求：用户看不到你被内部审查拦截的上一版草稿，请直接输出一份自然、完整、独立的最终答复，")
+            .append("严禁以「上一版说错了」「先纠正上一轮」「针对审查质疑」等暴露内部审稿流程的话术开头。");
         return out.toString().strip();
     }
 

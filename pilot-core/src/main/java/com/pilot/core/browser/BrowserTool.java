@@ -78,6 +78,13 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     /** 其余点击、输入等普通操作。 */
     private static final Duration ACTION_TIMEOUT = Duration.ofSeconds(25);
     private static final Duration HANDOFF_TIMEOUT = Duration.ofMinutes(10);
+    /** 连续后端执行失败多少次时给出换路提示 / 触发防空转熔断。 */
+    private static final int CONSECUTIVE_ERROR_HINT_AT = 3;
+    private static final int CONSECUTIVE_ERROR_ABORT_AT = 5;
+    /** 同一页面地址与状态摘要连续无进展多少次时给出提示 / 触发防空转熔断。 */
+    private static final int STAGNANT_STATE_HINT_AT = 4;
+    private static final int STAGNANT_STATE_ABORT_AT = 6;
+    private static final Set<String> NON_STALL_ACTIONS = Set.of("close", "record", "task_space");
 
     private final BrowserBackend backend;
     private final String sessionId;
@@ -93,6 +100,9 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
     private BooleanSupplier autoApprove = () -> false;
     private boolean allowEvaluate = true;
     private Duration handoffTimeout = HANDOFF_TIMEOUT;
+    private int consecutiveBackendErrors;
+    private String lastPageStateDigest = "";
+    private int stagnantPageStreak;
 
     public BrowserTool(BrowserBackend backend, String sessionId, PathValidator paths) {
         super(ToolNames.BROWSER);
@@ -589,7 +599,7 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         } catch (BrowserBackend.BrowserException e) {
             String message = e.getMessage() == null ? "浏览器操作失败" : e.getMessage();
             recordEvidence(action, "error", targetUrl, "", message, null, Map.of(), "");
-            return ToolResult.text("ERROR: " + message);
+            return ToolResult.text(formatBackendErrorWithAntiSpin(message));
         }
         if ("download".equals(action)) {
             prune(nextDownloadDir(), MAX_DOWNLOADS_KEPT);
@@ -600,16 +610,22 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         String url = str(meta.get("url")).isEmpty() ? targetUrl : str(meta.get("url"));
         String title = str(meta.get("title"));
         String gateKind = gateKindOf(meta.get("gate"));
+        String antiSpinNotice = observePageProgress(action, url, title, reply.text());
+        if (antiSpinNotice != null && antiSpinNotice.startsWith("ERROR:")) {
+            recordEvidence(action, "blocked", url, title, antiSpinNotice, null, meta, gateKind);
+            return ToolResult.text(antiSpinNotice);
+        }
+        String suffix = antiSpinNotice == null ? "" : antiSpinNotice;
         if (reply.screenshot() == null) {
             recordEvidence(action, "ok", url, title, reply.text(), null, meta, gateKind);
-            return ToolResult.text(reply.text());
+            return ToolResult.text(reply.text() + suffix);
         }
         Path file = Path.of(reply.screenshot());
         String mime =
             file.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".png") ? "image/png" : "image/jpeg";
         prune(file.getParent(), MAX_SCREENSHOTS_KEPT);
         recordEvidence(action, "ok", url, title, reply.text(), file.toString(), meta, gateKind);
-        return ToolResult.withImages(reply.text() + "\n截图文件: " + file,
+        return ToolResult.withImages(reply.text() + "\n截图文件: " + file + suffix,
             List.of(new Attachment(file.getFileName().toString(), mime, file.toString())));
     }
 
@@ -634,7 +650,57 @@ public final class BrowserTool extends PromptedTool implements LocalInteraction 
         }
     }
 
+    private synchronized String formatBackendErrorWithAntiSpin(String message) {
+        consecutiveBackendErrors++;
+        stagnantPageStreak = 0;
+        lastPageStateDigest = "";
+        if (consecutiveBackendErrors >= CONSECUTIVE_ERROR_ABORT_AT) {
+            return "ERROR: [浏览器防空转熔断] 连续 " + consecutiveBackendErrors + " 次浏览器操作失败（最近错误：" + message
+                + "），已停止盲目重试。请立即调用 browser(action=\"handoff\", ...) 交由用户接管，或直接汇报当前受阻原因。";
+        }
+        if (consecutiveBackendErrors >= CONSECUTIVE_ERROR_HINT_AT) {
+            return "ERROR: " + message + "\n\n[浏览器防空转提示] 已连续 " + consecutiveBackendErrors
+                + " 次操作失败。请改用语义定位（targetText/role）或 batch；若控件无响应、遇登录或人机验证，请立即调用 handoff 交由用户处理。";
+        }
+        return "ERROR: " + message;
+    }
+
+    private synchronized String observePageProgress(String action, String url, String title, String replyText) {
+        consecutiveBackendErrors = 0;
+        if (NON_STALL_ACTIONS.contains(action) || url == null || url.isBlank()) {
+            if ("close".equals(action)) {
+                resetAntiSpin();
+            }
+            return null;
+        }
+        String body = replyText == null ? "" : replyText.strip();
+        String head = body.length() > 240 ? body.substring(0, 240) : body;
+        String digest = url.strip() + "|" + (title == null ? "" : title.strip()) + "|" + head;
+        if (digest.equals(lastPageStateDigest)) {
+            stagnantPageStreak++;
+        } else {
+            lastPageStateDigest = digest;
+            stagnantPageStreak = 1;
+        }
+        if (stagnantPageStreak >= STAGNANT_STATE_ABORT_AT) {
+            return "ERROR: [浏览器防空转熔断] 页面（" + url.strip() + "）连续 " + stagnantPageStreak
+                + " 次操作后状态无实质变化，已停止重复重试。请立即调用 browser(action=\"handoff\", ...) 交由用户接管，或直接汇报具体卡点。";
+        }
+        if (stagnantPageStreak >= STAGNANT_STATE_HINT_AT) {
+            return "\n\n[浏览器防空转提示] 当前页面状态已连续 " + stagnantPageStreak
+                + " 次未见实质变化。请勿继续重复同类尝试，切换语义定位/批量操作，或直接调用 handoff 请用户协助。";
+        }
+        return null;
+    }
+
+    private synchronized void resetAntiSpin() {
+        consecutiveBackendErrors = 0;
+        lastPageStateDigest = "";
+        stagnantPageStreak = 0;
+    }
+
     private ToolResult handleHandoff(Map<String, Object> args) {
+        resetAntiSpin();
         String rawKind = ToolSupport.stringArg(args, "kind");
         String kind =
             rawKind != null && Set.of("auth", "captcha", "payment", "manual").contains(rawKind.toLowerCase(Locale.ROOT))

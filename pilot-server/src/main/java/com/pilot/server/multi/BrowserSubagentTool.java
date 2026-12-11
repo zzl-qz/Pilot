@@ -74,8 +74,8 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
         @Param(desc = "在界面浏览器泳道显示的简短名称，例如「移动端回归」", required = false) String label) {
     }
 
-    public static final int DEFAULT_MAX_STEPS = 36;
-    public static final int DEFAULT_MAX_SPAWNS_PER_RUN = 6;
+    public static final int DEFAULT_MAX_STEPS = 20;
+    public static final int DEFAULT_MAX_SPAWNS_PER_RUN = 4;
     public static final int DEFAULT_MAX_CONCURRENT = 3;
     private static final int MAX_RETAINED_CONTEXTS = 3;
     private static final Map<String, SessionPool> SESSION_POOLS = new ConcurrentHashMap<>();
@@ -250,8 +250,15 @@ public final class BrowserSubagentTool extends BoundTool.ParallelReadOnly<Browse
             slotHeld = true;
             recordingStarted = startProcessRecording(browserSessionId);
             ToolRegistry childTools = isolatedChildTools(browserSessionId, agentId, localRecorder);
-            AgentLoop.Config childConfig = SubagentSupport.subagentConfig(parentConfig, budget.maxSteps(),
+            AgentLoop.Config baseChildConfig = SubagentSupport.subagentConfig(parentConfig, budget.maxSteps(),
                 PROMPTS.get("subagent/browser").strip());
+            int browserRepeatRemind =
+                baseChildConfig.repeatRemindAt() > 0 ? Math.min(baseChildConfig.repeatRemindAt(), 2) : 2;
+            int browserRepeatAbort =
+                baseChildConfig.repeatAbortAt() > 0 ? Math.min(baseChildConfig.repeatAbortAt(), 4) : 4;
+            AgentLoop.Config childConfig = new AgentLoop.Config(baseChildConfig.maxSteps(), browserRepeatRemind,
+                Math.max(browserRepeatRemind + 1, browserRepeatAbort), baseChildConfig.systemPrompt(), List::of,
+                baseChildConfig.contextLimit(), false);
             String requestedModel = childRoute.get();
             ModelClient childClient = SubagentSupport.resolveRoutedClient(client, requestedModel, routedModels);
             routedModelName = childClient == client ? "default" : requestedModel.strip();

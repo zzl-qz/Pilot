@@ -31,6 +31,11 @@ class AdversarialReasoningReviewerTest {
         assertTrue(AdversarialReasoningReviewer.shouldReview("排查线上支付服务偶发死锁与超时根因", 2, longAnswer));
         assertTrue(AdversarialReasoningReviewer.shouldReview("架构决策：是否把同步订单流改造成事件驱动架构", 0, longAnswer));
         assertFalse(AdversarialReasoningReviewer.shouldReview("把按钮颜色改成蓝色", 1, "已把按钮颜色改成蓝色。"));
+        String genericResearchAnswer = "当前项目模块结构清晰，前后端通过本地接口通信并支持多会话管理。".repeat(25);
+        assertFalse(AdversarialReasoningReviewer.shouldReview("介绍一下这个仓库的大致结构", 12, genericResearchAnswer),
+            "普通只读问答达到 12 次工具时不应过度触发额外对抗审查");
+        assertTrue(AdversarialReasoningReviewer.shouldReview("介绍一下这个仓库的大致结构", 20, genericResearchAnswer),
+            "超长深度调研（20+ 次工具）仍保留兜底对抗审查");
     }
 
     @Test
@@ -73,8 +78,10 @@ class AdversarialReasoningReviewerTest {
                     List.of(), null, ModelResponse.FinishReason.STOP, "看到 redis reconnect 日志，直接归因为 Redis 问题");
             }
             assertTrue(
-                messages.stream().anyMatch(m -> m.content().contains("【对抗性审查质疑】") && m.content().contains("相关性当因果")),
-                "主 Agent 必须收到对抗性审查质疑");
+                messages.stream()
+                    .anyMatch(m -> m.content().contains("【对抗性审查质疑】") && m.content().contains("相关性当因果")
+                        && m.content().contains("用户看不到") && m.content().contains("上一版说错了")),
+                "主 Agent 必须收到对抗性审查质疑且明确禁止暴露内部审稿草稿话术");
             return new ModelResponse(
                 "回应质疑并修正根因：核对时间线后确认 10:00:01 的 orders_table 锁等待慢查询（12.4s）早于 Redis 重连 3 分钟，真正根因是数据库锁竞争而非 Redis。",
                 List.of());

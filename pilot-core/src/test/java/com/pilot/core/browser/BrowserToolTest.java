@@ -885,11 +885,37 @@ class BrowserToolTest {
         }
     }
 
+    @Test
+    void triggersAntiSpinHintAndCircuitBreakerOnConsecutiveErrorsAndStagnantPage() {
+        BrowserTool browser = tool();
+        backend.failure = "element not interactable";
+        assertFalse(browser.execute(Map.of("action", "click", "ref", "e1")).contains("浏览器防空转"));
+        assertFalse(browser.execute(Map.of("action", "click", "ref", "e1")).contains("浏览器防空转"));
+        assertTrue(browser.execute(Map.of("action", "click", "ref", "e1")).contains("[浏览器防空转提示]"));
+        assertTrue(browser.execute(Map.of("action", "click", "ref", "e1")).contains("[浏览器防空转提示]"));
+        assertTrue(browser.execute(Map.of("action", "click", "ref", "e1")).contains("[浏览器防空转熔断]"));
+
+        // 成功后清零连续错误计数，并在真实页面连续无进展时触发停滞提示与熔断
+        backend.failure = null;
+        backend.replyUrl = "https://doubao.example/chat";
+        assertFalse(browser.execute(Map.of("action", "observe")).contains("浏览器防空转"));
+        assertFalse(browser.execute(Map.of("action", "click", "ref", "e2")).contains("浏览器防空转"));
+        assertFalse(browser.execute(Map.of("action", "observe")).contains("浏览器防空转"));
+        assertTrue(browser.execute(Map.of("action", "click", "ref", "e3")).contains("[浏览器防空转提示]"));
+        assertTrue(browser.execute(Map.of("action", "observe")).contains("[浏览器防空转提示]"));
+        assertTrue(browser.execute(Map.of("action", "click", "ref", "e4")).contains("[浏览器防空转熔断]"));
+
+        // 页面导航变化或 handoff 后重置空转计数
+        backend.replyUrl = "https://doubao.example/answer";
+        assertFalse(browser.execute(Map.of("action", "observe")).contains("浏览器防空转"));
+    }
+
     private static final class FakeBackend implements BrowserBackend {
         private Availability availability = Availability.ready();
         private final List<Map<String, Object>> commands = new ArrayList<>();
         private final List<String> sessions = new ArrayList<>();
         private String failure;
+        private String replyUrl;
         private boolean screenshot;
         private boolean recording;
         private boolean paused;
@@ -966,7 +992,8 @@ class BrowserToolTest {
                     throw new BrowserException(e.getMessage());
                 }
             }
-            return new Reply("ok", null);
+            return replyUrl == null ? new Reply("ok", null)
+                : new Reply("ok", null, Map.of("url", replyUrl, "title", "Page"));
         }
 
         @Override

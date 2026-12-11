@@ -311,10 +311,14 @@ public final class WorkflowGuard {
         this.clarificationQuestions = questions == null ? List.of()
             : questions.stream().filter(q -> q != null && !q.isBlank()).map(String::strip).toList();
         return switch (nextCategory) {
-            case PURE_QA, RESEARCH -> {
+            case PURE_QA -> {
                 this.phase = Phase.READ_ONLY_ANSWER;
-                yield "[请求分类已锁定] 类型=" + nextCategory + "（无需写代码）| 原因：" + this.categoryReason
-                    + "\n写文件与写命令已全程锁定，请直接基于只读查证回答用户。";
+                yield "[请求分类已锁定] 类型=PURE_QA（无需写代码）| 原因：" + this.categoryReason + "\n写文件与写命令已全程锁定，请直接清晰作答，无需多余工具调用。";
+            }
+            case RESEARCH -> {
+                this.phase = Phase.READ_ONLY_ANSWER;
+                yield "[请求分类已锁定] 类型=RESEARCH（无需写代码）| 原因：" + this.categoryReason
+                    + "\n写文件与写命令已全程锁定。请并发精准查阅最关键的一手文件或来源，拿到足以支撑结论的证据后尽快收敛作答，避免反复广撒网搜索或重复阅读同类内容。";
             }
             case NEEDS_CLARIFICATION -> {
                 this.phase = Phase.CLARIFYING;
