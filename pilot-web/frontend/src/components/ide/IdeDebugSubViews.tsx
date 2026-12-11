@@ -1,4 +1,5 @@
 import { useState, type KeyboardEvent } from 'react';
+import { apiJson } from '../../api.js';
 import { writeClipboard } from '../../lib/clipboard.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
 import type { BreakpointSpec, DebugEvaluateResult, DebugVariable } from '../../lib/ide/ide-api.js';
@@ -9,12 +10,100 @@ import type { DebugConsoleEntry } from './ide-helpers.js';
 
 const MAX_VAR_DEPTH = 8;
 
+function debugDirectBase(debugId: string): string {
+  return `/api/ide/debug/sessions/${encodeURIComponent(debugId)}`;
+}
+
+export async function fetchExceptionBreakpoints(debugId: string): Promise<{ caught: boolean; uncaught: boolean } | null> {
+  const raw = await apiJson<{
+    exceptionBreakpoints?: { caught?: boolean; uncaught?: boolean };
+    summary?: { exceptionBreakpoints?: { caught?: boolean; uncaught?: boolean } };
+  }>(debugDirectBase(debugId));
+  const exc = raw?.exceptionBreakpoints ?? raw?.summary?.exceptionBreakpoints;
+  if (!exc) return null;
+  return { caught: Boolean(exc.caught), uncaught: Boolean(exc.uncaught) };
+}
+
+export async function updateExceptionBreakpoints(
+  debugId: string,
+  caught: boolean,
+  uncaught: boolean
+): Promise<{ caught: boolean; uncaught: boolean }> {
+  const res = await apiJson<{ caught?: boolean; uncaught?: boolean }>(
+    `${debugDirectBase(debugId)}/exception-breakpoints`,
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ caught, uncaught })
+    }
+  );
+  return { caught: Boolean(res?.caught ?? caught), uncaught: Boolean(res?.uncaught ?? uncaught) };
+}
+
+export async function setDebugVariable(
+  debugId: string,
+  payload: { frameId: string; scope?: string; name: string; value: string }
+): Promise<{ ok: boolean; value?: string; type?: string; error?: string }> {
+  const res = await apiJson<{ ok?: boolean; value?: string; type?: string; error?: string }>(
+    `${debugDirectBase(debugId)}/variables/set`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    }
+  );
+  if (!res) return { ok: false, error: '服务端返回空响应' };
+  return { ok: Boolean(res.ok), value: res.value, type: res.type, error: res.error };
+}
+
 export function hasExpandableChildren(variable: DebugVariable): boolean {
   const ref = variable.variablesReference;
   if (ref === undefined || ref === null) return false;
   if (typeof ref === 'number') return ref > 0;
   const trimmed = String(ref).trim();
   return trimmed.length > 0 && trimmed !== '0';
+}
+
+interface ExceptionBreakpointsBarProps {
+  caught: boolean;
+  uncaught: boolean;
+  disabled: boolean;
+  onToggle: (kind: 'caught' | 'uncaught') => void;
+}
+
+export function DebugExceptionBreakpointsBar({
+  caught,
+  uncaught,
+  disabled,
+  onToggle
+}: ExceptionBreakpointsBarProps) {
+  return (
+    <div className="ide-debug-exc-group" role="group" aria-label="异常断点">
+      <span className="ide-debug-exc-label">异常断点</span>
+      <ActionButton
+        id="ide-dbg-exc-uncaught"
+        size="xs"
+        variant="ghost"
+        active={uncaught}
+        disabled={disabled}
+        title="在抛出未捕获异常时自动暂停"
+        onClick={() => onToggle('uncaught')}
+      >
+        未捕获异常
+      </ActionButton>
+      <ActionButton
+        id="ide-dbg-exc-caught"
+        size="xs"
+        variant="ghost"
+        active={caught}
+        disabled={disabled}
+        title="在抛出已捕获异常时自动暂停"
+        onClick={() => onToggle('caught')}
+      >
+        已捕获异常
+      </ActionButton>
+    </div>
+  );
 }
 
 interface VariableNodeProps {
@@ -24,6 +113,9 @@ interface VariableNodeProps {
   variablesByRef: Record<string, DebugVariable[]>;
   loadingRefs: Record<string, boolean>;
   onLoadChildren: (frameId: string | number, ref: string | number) => Promise<void>;
+  canEdit?: boolean;
+  scope?: string;
+  onSetVariable?: (frameId: string | number, name: string, value: string, scope?: string) => Promise<boolean>;
 }
 
 export function DebugVariableTreeNode({
@@ -32,13 +124,30 @@ export function DebugVariableTreeNode({
   depth,
   variablesByRef,
   loadingRefs,
-  onLoadChildren
+  onLoadChildren,
+  canEdit,
+  scope,
+  onSetVariable
 }: VariableNodeProps) {
   const [expanded, setExpanded] = useState(false);
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+  const [saving, setSaving] = useState(false);
+
   const expandable = depth < MAX_VAR_DEPTH && hasExpandableChildren(variable);
   const refKey = expandable ? `${frameId}:${String(variable.variablesReference)}` : '';
   const children = refKey ? variablesByRef[refKey] : undefined;
   const isLoading = Boolean(refKey && loadingRefs[refKey]);
+  const editable = Boolean(
+    canEdit && onSetVariable && variable.name && variable.name !== 'this' && variable.name !== '...' && variable.type !== 'meta'
+  );
+
+  let childScope: string | undefined;
+  if (variable.name === 'this') {
+    childScope = 'this';
+  } else if (variable.variablesReference !== undefined && variable.variablesReference !== null) {
+    childScope = String(variable.variablesReference);
+  }
 
   const handleToggle = () => {
     if (!expandable || variable.variablesReference === undefined) return;
@@ -46,6 +155,35 @@ export function DebugVariableTreeNode({
     setExpanded(next);
     if (next && children === undefined) {
       void onLoadChildren(frameId, variable.variablesReference);
+    }
+  };
+
+  const startEdit = () => {
+    setDraft(variable.value);
+    setEditing(true);
+  };
+
+  const commitEdit = async () => {
+    if (!onSetVariable || saving) return;
+    setSaving(true);
+    try {
+      const ok = await onSetVariable(frameId, variable.name, draft, scope);
+      if (ok) setEditing(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleEditKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event)) return;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      setEditing(false);
+      return;
+    }
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      void commitEdit();
     }
   };
 
@@ -67,20 +205,65 @@ export function DebugVariableTreeNode({
         <span className="ide-var-name" title={variable.evaluateName || variable.name}>{variable.name}</span>
         {variable.type && <span className="ide-var-type">{variable.type}</span>}
         <span className="ide-var-eq" aria-hidden="true">=</span>
-        <span className="ide-var-val" title={variable.value}>{variable.value}</span>
-        <IconActionButton
-          size="xs"
-          variant="ghost"
-          className="ide-var-copy"
-          label={`复制 ${variable.name} 的值`}
-          title="复制变量值"
-          icon={<Icon name="copy" />}
-          onClick={() => {
-            void writeClipboard(variable.value).then((ok) => {
-              if (ok) useIdeStore.getState().setNotice({ tone: 'ok', text: `已复制 ${variable.name}` });
-            });
-          }}
-        />
+        {editing ? (
+          <span className="ide-var-edit-wrap">
+            <input
+              type="text"
+              className="ide-var-edit-input"
+              value={draft}
+              disabled={saving}
+              autoFocus
+              aria-label={`编辑 ${variable.name} 的新值`}
+              onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={handleEditKeyDown}
+            />
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              label={`确认修改 ${variable.name}`}
+              disabled={saving}
+              icon={<Icon name="check" />}
+              onClick={() => { void commitEdit(); }}
+            />
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              label={`取消修改 ${variable.name}`}
+              disabled={saving}
+              icon={<Icon name="close" />}
+              onClick={() => setEditing(false)}
+            />
+          </span>
+        ) : (
+          <>
+            <span className="ide-var-val" title={variable.value}>{variable.value}</span>
+            {editable && (
+              <ActionButton
+                size="xs"
+                variant="ghost"
+                className="ide-var-edit-btn"
+                title="修改当前暂停帧中的变量值"
+                aria-label={`修改 ${variable.name} 的值`}
+                onClick={startEdit}
+              >
+                改值
+              </ActionButton>
+            )}
+            <IconActionButton
+              size="xs"
+              variant="ghost"
+              className="ide-var-copy"
+              label={`复制 ${variable.name} 的值`}
+              title="复制变量值"
+              icon={<Icon name="copy" />}
+              onClick={() => {
+                void writeClipboard(variable.value).then((ok) => {
+                  if (ok) useIdeStore.getState().setNotice({ tone: 'ok', text: `已复制 ${variable.name}` });
+                });
+              }}
+            />
+          </>
+        )}
       </div>
       {expanded && (
         <div className="ide-var-children">
@@ -99,6 +282,9 @@ export function DebugVariableTreeNode({
               variablesByRef={variablesByRef}
               loadingRefs={loadingRefs}
               onLoadChildren={onLoadChildren}
+              canEdit={canEdit}
+              scope={childScope}
+              onSetVariable={onSetVariable}
             />
           ))}
         </div>

@@ -11,7 +11,7 @@ public final class DebugModels {
 
     /** 支持的目标调试运行时。 */
     public enum DebugRuntime {
-        JAVA("java"), NODE("node");
+        JAVA("java"), NODE("node"), DAP("dap");
 
         private final String wire;
 
@@ -25,12 +25,14 @@ public final class DebugModels {
 
         public static DebugRuntime parse(String raw) {
             if (raw == null || raw.isBlank()) {
-                throw new IllegalArgumentException("必须指定调试运行时 runtime（java 或 node）");
+                throw new IllegalArgumentException("必须指定调试运行时 runtime（java、node 或 dap）");
             }
             return switch (raw.strip().toLowerCase(Locale.ROOT)) {
                 case "java", "jvm", "jdwp", "jdi", "java_jdi", "java-jdi" -> JAVA;
                 case "node", "nodejs", "js", "javascript", "ts", "typescript", "node_inspector", "node-inspector",
                     "cdp", "v8" -> NODE;
+                case "dap", "stdio", "stdio_dap", "stdio-dap", "python", "debugpy", "go", "dlv", "delve", "rust",
+                    "lldb", "lldb-dap", "cpp", "c++" -> DAP;
                 default -> throw new IllegalArgumentException("不支持的调试运行时: " + raw);
             };
         }
@@ -66,14 +68,18 @@ public final class DebugModels {
         }
     }
 
-    /** 断点定义；支持普通行断点、条件断点与日志断点（Tracepoint）。 */
-    public record BreakpointSpec(int line, String condition, String logMessage, Boolean enabled) {
+    /** 断点定义；支持普通行断点、条件断点与日志断点（Tracepoint），可选携带相对文件路径。 */
+    public record BreakpointSpec(int line, String condition, String logMessage, Boolean enabled, String path) {
         public BreakpointSpec(int line) {
-            this(line, null, null, Boolean.TRUE);
+            this(line, null, null, Boolean.TRUE, null);
         }
 
         public BreakpointSpec(int line, String condition, String logMessage) {
-            this(line, condition, logMessage, Boolean.TRUE);
+            this(line, condition, logMessage, Boolean.TRUE, null);
+        }
+
+        public BreakpointSpec(int line, String condition, String logMessage, Boolean enabled) {
+            this(line, condition, logMessage, enabled, null);
         }
 
         public boolean isEnabled() {
@@ -87,10 +93,31 @@ public final class DebugModels {
         public boolean hasLogMessage() {
             return logMessage != null && !logMessage.isBlank();
         }
+
+        public boolean hasPath() {
+            return path != null && !path.isBlank();
+        }
+    }
+
+    /** 异常断点开关状态（已捕获异常 / 未捕获异常）。 */
+    public record ExceptionBreakpointState(boolean caught, boolean uncaught) {
+        public static final ExceptionBreakpointState NONE = new ExceptionBreakpointState(false, false);
     }
 
     /** 断点绑定结果。 */
     public record BreakpointResult(String id, String path, int line, boolean verified, String message) {
+    }
+
+    /** 服务端原子 Launch + Attach 启动请求（支持 JDWP/Node 命令行与外部 Stdio DAP 进程）。 */
+    public record LaunchDebugRequest(String runtime, String command, String workspace, List<String> dapCommand,
+        Integer port, List<BreakpointSpec> initialBreakpoints, Boolean breakOnCaught, Boolean breakOnUncaught) {
+        public boolean shouldBreakOnCaught() {
+            return Boolean.TRUE.equals(breakOnCaught);
+        }
+
+        public boolean shouldBreakOnUncaught() {
+            return Boolean.TRUE.equals(breakOnUncaught);
+        }
     }
 
     /** Launch 模式启动请求。 */
@@ -124,6 +151,21 @@ public final class DebugModels {
 
     /** 表达式求值请求。 */
     public record EvaluateRequest(String frameId, String expression) {
+    }
+
+    /** 运行暂停态修改变量值请求。 */
+    public record SetVariableRequest(String frameId, String scope, String name, String value) {
+    }
+
+    /** 运行暂停态修改变量值响应结果。 */
+    public record SetVariableResult(boolean ok, String name, String value, String type, String error) {
+        public static SetVariableResult success(String name, String value, String type) {
+            return new SetVariableResult(true, name, value, type, null);
+        }
+
+        public static SetVariableResult failure(String name, String error) {
+            return new SetVariableResult(false, name, null, null, error == null ? "修改变量失败" : error);
+        }
     }
 
     /** 线程快照。 */
@@ -173,11 +215,16 @@ public final class DebugModels {
     /** 调试会话摘要。 */
     public record DebugSessionSummary(String debugId, String sessionId, String runtime, String mode, String state,
         String label, String target, String currentThreadId, StackFrameInfo currentLocation, long startedAt,
-        Long endedAt, String error) {
+        Long endedAt, String error, ExceptionBreakpointState exceptionBreakpoints) {
     }
 
     /** 调试会话完整状态。 */
     public record DebugSessionDetail(DebugSessionSummary summary, List<DebugThread> threads,
-        List<StackFrameInfo> frames, Map<String, List<BreakpointResult>> breakpoints, List<ConsoleEntry> recentOutput) {
+        List<StackFrameInfo> frames, Map<String, List<BreakpointResult>> breakpoints, List<ConsoleEntry> recentOutput,
+        ExceptionBreakpointState exceptionBreakpoints) {
+        public DebugSessionDetail(DebugSessionSummary summary, List<DebugThread> threads, List<StackFrameInfo> frames,
+            Map<String, List<BreakpointResult>> breakpoints, List<ConsoleEntry> recentOutput) {
+            this(summary, threads, frames, breakpoints, recentOutput, ExceptionBreakpointState.NONE);
+        }
     }
 }

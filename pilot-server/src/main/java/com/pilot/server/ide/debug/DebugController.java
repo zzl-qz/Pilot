@@ -12,6 +12,7 @@ import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.PutMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
@@ -32,121 +33,178 @@ import com.pilot.server.ide.debug.DebugModels.DebugSessionDetail;
 import com.pilot.server.ide.debug.DebugModels.DebugSessionSummary;
 import com.pilot.server.ide.debug.DebugModels.EvaluateRequest;
 import com.pilot.server.ide.debug.DebugModels.EvaluateResult;
+import com.pilot.server.ide.debug.DebugModels.ExceptionBreakpointState;
+import com.pilot.server.ide.debug.DebugModels.LaunchDebugRequest;
 import com.pilot.server.ide.debug.DebugModels.LaunchRequest;
+import com.pilot.server.ide.debug.DebugModels.SetVariableRequest;
+import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 import com.pilot.server.session.lookup.SessionLookup;
 
 import lombok.RequiredArgsConstructor;
 
-/** IDE 调试控制器：提供 Java JDI 与 Node.js Inspector 调试的 REST 控制接口、SSE 事件流与 AI 断点现场快照。 */
+/** IDE 调试控制器：提供 Java JDI、Node Inspector 与 Stdio DAP 调试的 REST 控制接口、SSE 事件流与 AI 断点现场快照。 */
 @RestController
-@RequestMapping("/api/sessions/{id}/ide/debug")
+@RequestMapping("/api")
 @RequiredArgsConstructor
 public class DebugController {
+    private static final String SESSION_BASE = "/sessions/{id}/ide/debug";
+    private static final String DIRECT_BASE = "/ide/debug/sessions";
+
     private final SessionService sessions;
     private final DebugSessionManager manager;
 
-    @GetMapping("/sessions")
+    @GetMapping(SESSION_BASE + "/sessions")
     public List<DebugSessionSummary> listSessions(@PathVariable String id) {
         requireWorkspace(id);
         return manager.listSessions(id);
     }
 
-    @PostMapping("/launch")
+    @PostMapping(SESSION_BASE + "/launch")
     public DebugSessionSummary launch(@PathVariable String id, @RequestBody LaunchRequest request) {
         return manager.launch(id, requireWorkspace(id), request);
     }
 
-    @PostMapping("/attach")
+    @PostMapping(SESSION_BASE + "/sessions/launch")
+    public DebugSessionSummary launchSessionAtomic(@PathVariable String id, @RequestBody LaunchDebugRequest request) {
+        return manager.launchAndAttach(id, requireWorkspace(id), request);
+    }
+
+    @PostMapping(DIRECT_BASE + "/launch")
+    public DebugSessionSummary launchDirectAtomic(@RequestBody LaunchDebugRequest request) {
+        return manager.launchAndAttach(request);
+    }
+
+    @PostMapping(SESSION_BASE + "/attach")
     public DebugSessionSummary attach(@PathVariable String id, @RequestBody AttachRequest request) {
         return manager.attach(id, requireWorkspace(id), request);
     }
 
-    @GetMapping("/{debugId}")
+    @GetMapping(SESSION_BASE + "/{debugId}")
     public DebugSessionDetail detail(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.detail(id, debugId);
     }
 
-    @GetMapping(value = "/{debugId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    @GetMapping(DIRECT_BASE + "/{debugId}")
+    public DebugSessionDetail detailDirect(@PathVariable String debugId) {
+        return manager.detailByDebugId(debugId);
+    }
+
+    @GetMapping(value = SESSION_BASE + "/{debugId}/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> events(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         SseEmitter emitter = manager.subscribeEvents(id, debugId);
         return ResponseEntity.ok().header("Cache-Control", "no-cache").header("X-Accel-Buffering", "no").body(emitter);
     }
 
-    @PostMapping("/{debugId}/breakpoints")
+    @PostMapping(SESSION_BASE + "/{debugId}/breakpoints")
     public List<BreakpointResult> breakpoints(@PathVariable String id, @PathVariable String debugId,
         @RequestBody BreakpointsRequest request) {
         requireWorkspace(id);
         return manager.setBreakpoints(id, debugId, request);
     }
 
-    @PostMapping("/{debugId}/resume")
+    @PutMapping(SESSION_BASE + "/{debugId}/exception-breakpoints")
+    public ExceptionBreakpointState exceptionBreakpoints(@PathVariable String id, @PathVariable String debugId,
+        @RequestBody ExceptionBreakpointState request) {
+        requireWorkspace(id);
+        return manager.setExceptionBreakpoints(id, debugId, request);
+    }
+
+    @PutMapping(DIRECT_BASE + "/{debugId}/exception-breakpoints")
+    public ExceptionBreakpointState exceptionBreakpointsDirect(@PathVariable String debugId,
+        @RequestBody ExceptionBreakpointState request) {
+        return manager.setExceptionBreakpointsByDebugId(debugId, request);
+    }
+
+    @PostMapping(SESSION_BASE + "/{debugId}/resume")
     public DebugSessionSummary resume(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.resume(id, debugId);
     }
 
-    @PostMapping("/{debugId}/step-over")
+    @PostMapping(SESSION_BASE + "/{debugId}/step-over")
     public DebugSessionSummary stepOver(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.stepOver(id, debugId);
     }
 
-    @PostMapping("/{debugId}/step-into")
+    @PostMapping(SESSION_BASE + "/{debugId}/step-into")
     public DebugSessionSummary stepInto(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.stepInto(id, debugId);
     }
 
-    @PostMapping("/{debugId}/step-out")
+    @PostMapping(SESSION_BASE + "/{debugId}/step-out")
     public DebugSessionSummary stepOut(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.stepOut(id, debugId);
     }
 
-    @PostMapping("/{debugId}/pause")
+    @PostMapping(SESSION_BASE + "/{debugId}/pause")
     public DebugSessionSummary pause(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.pause(id, debugId);
     }
 
-    @PostMapping("/{debugId}/terminate")
+    @PostMapping(SESSION_BASE + "/{debugId}/terminate")
     public DebugSessionSummary terminate(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.terminate(id, debugId);
     }
 
-    @PostMapping("/{debugId}/disconnect")
+    @PostMapping(DIRECT_BASE + "/{debugId}/terminate")
+    public DebugSessionSummary terminateDirect(@PathVariable String debugId) {
+        return manager.terminateByDebugId(debugId);
+    }
+
+    @PostMapping(SESSION_BASE + "/{debugId}/disconnect")
     public DebugSessionSummary disconnect(@PathVariable String id, @PathVariable String debugId) {
         requireWorkspace(id);
         return manager.disconnect(id, debugId);
     }
 
-    @GetMapping("/{debugId}/frames")
+    @PostMapping(DIRECT_BASE + "/{debugId}/disconnect")
+    public DebugSessionSummary disconnectDirect(@PathVariable String debugId) {
+        return manager.disconnectByDebugId(debugId);
+    }
+
+    @GetMapping(SESSION_BASE + "/{debugId}/frames")
     public List<StackFrameInfo> frames(@PathVariable String id, @PathVariable String debugId,
         @RequestParam(required = false) String threadId) {
         requireWorkspace(id);
         return manager.frames(id, debugId, threadId);
     }
 
-    @GetMapping("/{debugId}/variables")
+    @GetMapping(SESSION_BASE + "/{debugId}/variables")
     public List<VariableInfo> variables(@PathVariable String id, @PathVariable String debugId,
         @RequestParam(required = false) String frameId, @RequestParam(required = false) String variablesReference) {
         requireWorkspace(id);
         return manager.variables(id, debugId, frameId, variablesReference);
     }
 
-    @PostMapping("/{debugId}/evaluate")
+    @PostMapping(SESSION_BASE + "/{debugId}/variables/set")
+    public SetVariableResult setVariable(@PathVariable String id, @PathVariable String debugId,
+        @RequestBody SetVariableRequest request) {
+        requireWorkspace(id);
+        return manager.setVariable(id, debugId, request);
+    }
+
+    @PostMapping(DIRECT_BASE + "/{debugId}/variables/set")
+    public SetVariableResult setVariableDirect(@PathVariable String debugId, @RequestBody SetVariableRequest request) {
+        return manager.setVariableByDebugId(debugId, request);
+    }
+
+    @PostMapping(SESSION_BASE + "/{debugId}/evaluate")
     public EvaluateResult evaluate(@PathVariable String id, @PathVariable String debugId,
         @RequestBody EvaluateRequest request) {
         requireWorkspace(id);
         return manager.evaluate(id, debugId, request);
     }
 
-    @GetMapping("/{debugId}/ai-snapshot")
+    @GetMapping(SESSION_BASE + "/{debugId}/ai-snapshot")
     public AiDebugSnapshot aiSnapshot(@PathVariable String id, @PathVariable String debugId,
         @RequestParam(required = false) String frameId) {
         requireWorkspace(id);

@@ -11,16 +11,12 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.ArrayDeque;
 import java.util.Arrays;
-import java.util.Deque;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -29,7 +25,10 @@ import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.util.HostOs;
+import com.pilot.server.ide.debug.DebugAdapterSupport.ConsoleRingBuffer;
+import com.pilot.server.ide.debug.DebugAdapterSupport.EventDispatcher;
 import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
 import com.pilot.server.ide.debug.DebugModels.BreakpointSpec;
 import com.pilot.server.ide.debug.DebugModels.ConsoleEntry;
@@ -39,6 +38,8 @@ import com.pilot.server.ide.debug.DebugModels.DebugRuntime;
 import com.pilot.server.ide.debug.DebugModels.DebugSessionState;
 import com.pilot.server.ide.debug.DebugModels.DebugThread;
 import com.pilot.server.ide.debug.DebugModels.EvaluateResult;
+import com.pilot.server.ide.debug.DebugModels.ExceptionBreakpointState;
+import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
 
@@ -59,12 +60,15 @@ public abstract class DebugAdapter implements AutoCloseable {
     protected final EventDispatcher events;
     protected final AtomicBoolean closed = new AtomicBoolean(false);
     protected final Process launchedProcess;
+    private final CopyOnWriteArrayList<Runnable> terminateHooks = new CopyOnWriteArrayList<>();
 
     protected volatile DebugSessionState state = DebugSessionState.STARTING;
     protected volatile Long endedAt;
     protected volatile String errorMessage;
     protected volatile String lastPauseReason;
+    protected volatile String lastPauseDescription;
     protected volatile StackFrameInfo currentLocation;
+    protected volatile ExceptionBreakpointState exceptionBreakpoints = ExceptionBreakpointState.NONE;
 
     record AdapterTarget(String debugId, DebugRuntime runtime, DebugMode mode, Path workspaceRoot, String label,
         String target) {
@@ -134,10 +138,23 @@ public abstract class DebugAdapter implements AutoCloseable {
         return lastPauseReason;
     }
 
+    public String lastPauseDescription() {
+        return lastPauseDescription;
+    }
+
+    public ExceptionBreakpointState exceptionBreakpoints() {
+        return exceptionBreakpoints;
+    }
+
     public abstract String currentThreadId();
 
     public abstract List<BreakpointResult> setBreakpoints(Path resolvedFile, String relativePath,
         List<BreakpointSpec> specs);
+
+    public ExceptionBreakpointState setExceptionBreakpoints(boolean caught, boolean uncaught) {
+        this.exceptionBreakpoints = new ExceptionBreakpointState(caught, uncaught);
+        return this.exceptionBreakpoints;
+    }
 
     public abstract Map<String, List<BreakpointResult>> allBreakpoints();
 
@@ -179,7 +196,22 @@ public abstract class DebugAdapter implements AutoCloseable {
 
     public abstract List<VariableInfo> variables(String frameId, String variablesReference);
 
+    public SetVariableResult setVariable(String frameId, String scope, String name, String value) {
+        return SetVariableResult.failure(name, "当前调试适配器不支持运行时修改变量");
+    }
+
     public abstract EvaluateResult evaluate(String frameId, String expression);
+
+    public void addTerminateHook(Runnable hook) {
+        if (hook == null) {
+            return;
+        }
+        if (state == DebugSessionState.TERMINATED || state == DebugSessionState.FAILED) {
+            runHookSafely(hook);
+            return;
+        }
+        terminateHooks.addIfAbsent(hook);
+    }
 
     public List<ConsoleEntry> recentOutput(int limit) {
         return console.tail(limit);
@@ -246,10 +278,27 @@ public abstract class DebugAdapter implements AutoCloseable {
         state = DebugSessionState.TERMINATED;
         endedAt = System.currentTimeMillis();
         currentLocation = null;
+        runTerminateHooks();
         if (notify) {
             events.emit("terminated", reason, null, null, Map.of());
         }
         return notify;
+    }
+
+    private void runTerminateHooks() {
+        List<Runnable> snapshot = List.copyOf(terminateHooks);
+        terminateHooks.clear();
+        for (Runnable hook : snapshot) {
+            runHookSafely(hook);
+        }
+    }
+
+    private void runHookSafely(Runnable hook) {
+        try {
+            hook.run();
+        } catch (RuntimeException e) {
+            LOG.debug("执行调试会话终止钩子异常 debugId={}: {}", debugId, e.getMessage());
+        }
     }
 
     /** 启动调试子进程并把 stdout/stderr 实时接入控制台缓冲、SSE 事件与启动阶段错误尾部。 */
@@ -300,33 +349,7 @@ public abstract class DebugAdapter implements AutoCloseable {
 
     /** 彻底销毁调试目标子进程及其全部后代进程，避免跨平台僵尸进程残留。 */
     static void destroyProcessTree(Process process) {
-        if (process == null) {
-            return;
-        }
-        try {
-            process.toHandle().descendants().forEach(handle -> {
-                try {
-                    handle.destroyForcibly();
-                } catch (RuntimeException e) {
-                    LOG.debug("销毁调试后代进程失败 pid={}: {}", handle.pid(), e.getMessage());
-                }
-            });
-        } catch (UnsupportedOperationException e) {
-            LOG.debug("当前 JVM 不支持进程树遍历: {}", e.getMessage());
-        }
-        try {
-            process.destroy();
-            if (!process.waitFor(500L, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly();
-                process.waitFor(1_000L, TimeUnit.MILLISECONDS);
-            }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            process.destroyForcibly();
-        } catch (RuntimeException e) {
-            LOG.debug("销毁调试进程异常: {}", e.getMessage());
-            process.destroyForcibly();
-        }
+        ProcessSupport.terminate(process);
     }
 
     /** 启动守护线程持续读取子进程输出流并转发给行处理器。 */
@@ -478,114 +501,6 @@ public abstract class DebugAdapter implements AutoCloseable {
 
     /** 跨运行时日志断点插值：将模板中的 {@code {expr}} 交给求值回调并替换为文本。 */
     static String interpolateLogMessage(String template, Function<String, EvaluateResult> evaluator) {
-        StringBuilder out = new StringBuilder();
-        for (int i = 0; i < template.length(); i++) {
-            char ch = template.charAt(i);
-            if (ch == '\\' && i + 1 < template.length()
-                && (template.charAt(i + 1) == '{' || template.charAt(i + 1) == '}')) {
-                out.append(template.charAt(++i));
-            } else if (ch == '{') {
-                int end = findClosingBrace(template, i + 1);
-                if (end > i) {
-                    EvaluateResult res = evaluator.apply(template.substring(i + 1, end).strip());
-                    out.append(res.ok() ? unquoteText(res.value()) : "<error: " + res.error() + ">");
-                    i = end;
-                } else {
-                    out.append(ch);
-                }
-            } else {
-                out.append(ch);
-            }
-        }
-        return out.toString();
-    }
-
-    private static int findClosingBrace(String text, int start) {
-        char quote = 0;
-        for (int i = start; i < text.length(); i++) {
-            char ch = text.charAt(i);
-            if (quote != 0) {
-                if (ch == '\\') {
-                    i++;
-                } else if (ch == quote) {
-                    quote = 0;
-                }
-            } else if (ch == '"' || ch == '\'') {
-                quote = ch;
-            } else if (ch == '}') {
-                return i;
-            }
-        }
-        return -1;
-    }
-
-    private static String unquoteText(String value) {
-        if (value != null && value.length() >= 2 && value.startsWith("\"") && value.endsWith("\"")) {
-            return value.substring(1, value.length() - 1);
-        }
-        return value == null ? "null" : value;
-    }
-
-    /** 线程安全的有界控制台输出环形缓冲区。 */
-    static final class ConsoleRingBuffer {
-        private final int capacity;
-        private final Deque<ConsoleEntry> entries = new ArrayDeque<>();
-        private final AtomicLong sequence = new AtomicLong();
-
-        ConsoleRingBuffer(int capacity) {
-            this.capacity = Math.max(16, capacity);
-        }
-
-        synchronized ConsoleEntry append(String stream, String text) {
-            ConsoleEntry entry = new ConsoleEntry(sequence.incrementAndGet(), System.currentTimeMillis(),
-                stream == null ? "stdout" : stream, text == null ? "" : text);
-            entries.addLast(entry);
-            while (entries.size() > capacity) {
-                entries.removeFirst();
-            }
-            return entry;
-        }
-
-        synchronized List<ConsoleEntry> tail(int limit) {
-            int max = limit <= 0 ? 40 : Math.min(limit, capacity);
-            return entries.stream().skip(Math.max(0L, entries.size() - max)).toList();
-        }
-    }
-
-    /** 线程安全的调试事件分发器。 */
-    static final class EventDispatcher {
-        private final String debugId;
-        private final AtomicLong sequence = new AtomicLong();
-        private final CopyOnWriteArrayList<Consumer<DebugEvent>> listeners = new CopyOnWriteArrayList<>();
-
-        EventDispatcher(String debugId) {
-            this.debugId = debugId;
-        }
-
-        void addListener(Consumer<DebugEvent> listener) {
-            if (listener != null) {
-                listeners.addIfAbsent(listener);
-            }
-        }
-
-        void removeListener(Consumer<DebugEvent> listener) {
-            if (listener != null) {
-                listeners.remove(listener);
-            }
-        }
-
-        DebugEvent emit(String type, String reason, String threadId, StackFrameInfo location,
-            Map<String, Object> payload) {
-            DebugEvent event = new DebugEvent(sequence.incrementAndGet(), type, System.currentTimeMillis(), debugId,
-                reason, threadId, location, payload == null ? Map.of() : payload);
-            for (Consumer<DebugEvent> listener : listeners) {
-                try {
-                    listener.accept(event);
-                } catch (RuntimeException e) {
-                    LOG.debug("调试事件监听器执行异常 debugId={} type={}: {}", debugId, type, e.getMessage());
-                }
-            }
-            return event;
-        }
+        return DebugAdapterSupport.interpolateLogMessage(template, evaluator);
     }
 }

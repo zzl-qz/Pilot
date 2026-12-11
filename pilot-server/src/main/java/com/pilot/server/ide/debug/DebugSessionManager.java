@@ -1,13 +1,8 @@
 package com.pilot.server.ide.debug;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.Comparator;
-import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
@@ -20,7 +15,6 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.regex.Pattern;
 
 import jakarta.annotation.PreDestroy;
 
@@ -29,6 +23,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.workspace.PathValidator;
 import com.pilot.kit.wire.Jsons;
 import com.pilot.server.ide.debug.DebugModels.AiDebugSnapshot;
@@ -36,7 +31,6 @@ import com.pilot.server.ide.debug.DebugModels.AttachRequest;
 import com.pilot.server.ide.debug.DebugModels.BreakpointResult;
 import com.pilot.server.ide.debug.DebugModels.BreakpointSpec;
 import com.pilot.server.ide.debug.DebugModels.BreakpointsRequest;
-import com.pilot.server.ide.debug.DebugModels.ConsoleEntry;
 import com.pilot.server.ide.debug.DebugModels.DebugEvent;
 import com.pilot.server.ide.debug.DebugModels.DebugRuntime;
 import com.pilot.server.ide.debug.DebugModels.DebugSessionDetail;
@@ -44,19 +38,23 @@ import com.pilot.server.ide.debug.DebugModels.DebugSessionState;
 import com.pilot.server.ide.debug.DebugModels.DebugSessionSummary;
 import com.pilot.server.ide.debug.DebugModels.EvaluateRequest;
 import com.pilot.server.ide.debug.DebugModels.EvaluateResult;
+import com.pilot.server.ide.debug.DebugModels.ExceptionBreakpointState;
+import com.pilot.server.ide.debug.DebugModels.LaunchDebugRequest;
 import com.pilot.server.ide.debug.DebugModels.LaunchRequest;
-import com.pilot.server.ide.debug.DebugModels.SourceContextLine;
+import com.pilot.server.ide.debug.DebugModels.SetVariableRequest;
+import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
+import com.pilot.server.ide.debug.StdioDapDebugAdapter.DapInitConfig;
 
-/** 调试会话管理器：负责工作区路径安全校验、多语言适配器生命周期、SSE 事件广播、AI 现场快照与关闭时进程回收。 */
+/** 调试会话管理器：负责工作区路径安全校验、多语言适配器生命周期、原子 Launch+Attach、SSE 事件广播、AI 现场快照与关闭时进程回收。 */
 @Service
 public class DebugSessionManager {
     private static final Logger LOG = LoggerFactory.getLogger(DebugSessionManager.class);
     private static final int MAX_RETAINED_TERMINATED = 24;
-    private static final int SNAPSHOT_CONTEXT_RADIUS = 30;
-    private static final int SNAPSHOT_OUTPUT_LINES = 40;
+    private static final int LAUNCH_ATTACH_TIMEOUT_MS = 12_000;
     private static final long SSE_HEARTBEAT_SECONDS = 15L;
+    private static final String DIRECT_SESSION_ID = "direct";
 
     private final ConcurrentHashMap<String, ManagedSession> sessions = new ConcurrentHashMap<>();
     private final ScheduledExecutorService heartbeat = Executors.newSingleThreadScheduledExecutor(r -> {
@@ -79,13 +77,14 @@ public class DebugSessionManager {
         }
         DebugRuntime runtime = DebugRuntime.parse(request.runtime());
         PathValidator validator = new PathValidator(workspaceRoot);
-        Path workdir = resolveDirectory(validator, request.workdir());
-        Map<Path, String> bpPaths = validateBreakpointPaths(validator, request.initialBreakpoints());
+        Path workdir = DebugAdapterSupport.resolveDirectory(validator, request.workdir());
+        Map<Path, String> bpPaths =
+            DebugAdapterSupport.validateBreakpointPaths(validator, request.initialBreakpoints());
         String debugId = "dbg-" + UUID.randomUUID().toString().substring(0, 8);
 
         DebugAdapter adapter = switch (runtime) {
             case JAVA -> {
-                String classpath = resolveValidatedClasspath(validator, request.classpath());
+                String classpath = DebugAdapterSupport.resolveValidatedClasspath(validator, request.classpath());
                 yield JavaJdiDebugAdapter.launch(debugId, validator.root(), workdir, classpath, request, bpPaths);
             }
             case NODE -> {
@@ -98,8 +97,86 @@ public class DebugSessionManager {
                 }
                 yield NodeInspectorDebugAdapter.launch(debugId, validator.root(), workdir, script, request, bpPaths);
             }
+            case DAP -> {
+                if (request.args() == null || request.args().isEmpty()) {
+                    throw new IllegalArgumentException("DAP Launch 模式必须提供适配器命令 args");
+                }
+                DapInitConfig cfg = new DapInitConfig(Map.of("cwd", workdir.toString()), request.initialBreakpoints(),
+                    bpPaths, ExceptionBreakpointState.NONE, request.effectiveTimeoutMs());
+                yield StdioDapDebugAdapter.launch(debugId, validator.root(), workdir, request.args(), cfg);
+            }
         };
         return registerSession(sessionId, validator.root(), adapter).summary();
+    }
+
+    /** 原子化服务端 Launch + Attach：启动目标进程、轮询本机调试端口并附着，安装初始断点与异常断点，并注册子进程回收钩子。 */
+    public DebugSessionSummary launchAndAttach(LaunchDebugRequest request) {
+        if (request == null || request.workspace() == null || request.workspace().isBlank()) {
+            throw new IllegalArgumentException("缺少启动工作区 workspace");
+        }
+        Path root = Path.of(request.workspace().strip()).toAbsolutePath().normalize();
+        if (!Files.isDirectory(root)) {
+            throw new IllegalArgumentException("工作区目录不存在: " + request.workspace());
+        }
+        return launchAndAttach(DIRECT_SESSION_ID, root, request);
+    }
+
+    public DebugSessionSummary launchAndAttach(String sessionId, Path workspaceRoot, LaunchDebugRequest request) {
+        if (request == null) {
+            throw new IllegalArgumentException("缺少启动参数");
+        }
+        DebugRuntime runtime = DebugRuntime.parse(request.runtime());
+        PathValidator validator = new PathValidator(workspaceRoot);
+        Map<String, List<BreakpointSpec>> groupedBps =
+            DebugAdapterSupport.groupAndValidateBreakpoints(validator, request.initialBreakpoints());
+        Map<Path, String> bpPaths = DebugAdapterSupport.validateBreakpointPaths(validator, groupedBps);
+        ExceptionBreakpointState initialExc =
+            new ExceptionBreakpointState(request.shouldBreakOnCaught(), request.shouldBreakOnUncaught());
+        String debugId = "dbg-" + UUID.randomUUID().toString().substring(0, 8);
+
+        DebugAdapter adapter = runtime == DebugRuntime.DAP
+            ? launchDapAtomic(debugId, validator.root(), request, groupedBps, bpPaths, initialExc)
+            : launchPortAtomic(debugId, validator.root(), runtime, request, groupedBps, bpPaths, initialExc);
+        return registerSession(sessionId, validator.root(), adapter).summary();
+    }
+
+    private DebugAdapter launchDapAtomic(String debugId, Path root, LaunchDebugRequest req,
+        Map<String, List<BreakpointSpec>> groupedBps, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
+        List<String> dapCmd = DebugAdapterSupport.resolveDapCommand(req);
+        DapInitConfig cfg = new DapInitConfig(Map.of("cwd", root.toString()), groupedBps, bpPaths, initialExc,
+            LAUNCH_ATTACH_TIMEOUT_MS);
+        StdioDapDebugAdapter adapter = StdioDapDebugAdapter.launch(debugId, root, root, dapCmd, cfg);
+        Process child = adapter.launchedProcess;
+        adapter.addTerminateHook(() -> ProcessSupport.terminate(child));
+        return adapter;
+    }
+
+    private DebugAdapter launchPortAtomic(String debugId, Path root, DebugRuntime runtime, LaunchDebugRequest req,
+        Map<String, List<BreakpointSpec>> groupedBps, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
+        if (req.command() == null || req.command().isBlank()) {
+            throw new IllegalArgumentException("Launch+Attach 必须提供启动命令 command");
+        }
+        int port = req.port() != null && req.port() > 0 ? req.port() : DebugAdapter.allocateFreePort();
+        if (port < 1 || port > 65_535) {
+            throw new IllegalArgumentException("调试端口超出有效范围（1-65535）: " + port);
+        }
+        String expanded = req.command().strip().replace("{{DEBUG_PORT}}", String.valueOf(port));
+        StringBuilder stderr = new StringBuilder();
+        DebugAdapter.ProcessContext proc =
+            DebugAdapter.launchProcessContext(debugId, ProcessSupport.shell(expanded), root, null, stderr);
+        try {
+            AttachRequest attachReq =
+                new AttachRequest(runtime.wire(), "127.0.0.1", port, LAUNCH_ATTACH_TIMEOUT_MS, groupedBps);
+            DebugAdapter adapter = runtime == DebugRuntime.JAVA
+                ? JavaJdiDebugAdapter.attachManaged(debugId, root, attachReq, proc, stderr, bpPaths, initialExc)
+                : NodeInspectorDebugAdapter.attachManaged(debugId, root, attachReq, proc, stderr, bpPaths, initialExc);
+            Process child = proc.process();
+            adapter.addTerminateHook(() -> ProcessSupport.terminate(child));
+            return adapter;
+        } catch (RuntimeException e) {
+            ProcessSupport.terminate(proc.process());
+            throw e;
+        }
     }
 
     /** Attach 模式附着到运行中的 JVM 或 Node.js 进程。 */
@@ -109,24 +186,33 @@ public class DebugSessionManager {
         }
         DebugRuntime runtime = DebugRuntime.parse(request.runtime());
         PathValidator validator = new PathValidator(workspaceRoot);
-        Map<Path, String> bpPaths = validateBreakpointPaths(validator, request.initialBreakpoints());
+        Map<Path, String> bpPaths =
+            DebugAdapterSupport.validateBreakpointPaths(validator, request.initialBreakpoints());
         String debugId = "dbg-" + UUID.randomUUID().toString().substring(0, 8);
 
         DebugAdapter adapter = switch (runtime) {
             case JAVA -> JavaJdiDebugAdapter.attach(debugId, validator.root(), request, bpPaths);
             case NODE -> NodeInspectorDebugAdapter.attach(debugId, validator.root(), request, bpPaths);
+            case DAP -> throw new IllegalArgumentException("Stdio DAP 适配器请使用 Launch 模式启动");
         };
         return registerSession(sessionId, validator.root(), adapter).summary();
     }
 
-    /** 查询单个调试会话的完整状态（摘要、线程、栈帧、断点与近期输出）。 */
+    /** 查询单个调试会话的完整状态（摘要、线程、栈帧、断点、异常断点与近期输出）。 */
     public DebugSessionDetail detail(String sessionId, String debugId) {
-        ManagedSession managed = requireSession(sessionId, debugId);
+        return toDetail(requireSession(sessionId, debugId));
+    }
+
+    public DebugSessionDetail detailByDebugId(String debugId) {
+        return toDetail(requireByDebugId(debugId));
+    }
+
+    private DebugSessionDetail toDetail(ManagedSession managed) {
         DebugAdapter adapter = managed.adapter;
         List<StackFrameInfo> frames =
             adapter.state() == DebugSessionState.PAUSED ? adapter.frames(adapter.currentThreadId()) : List.of();
         return new DebugSessionDetail(managed.summary(), adapter.threads(), frames, adapter.allBreakpoints(),
-            adapter.recentOutput(80));
+            adapter.recentOutput(80), adapter.exceptionBreakpoints());
     }
 
     /** 订阅实时调试事件流（SSE）；支持心跳保活、断线自动摘除与会话终止自动收尾。 */
@@ -184,6 +270,18 @@ public class DebugSessionManager {
         return managed.adapter.setBreakpoints(resolved, relative, request.breakpoints());
     }
 
+    /** 配置当前调试会话的异常断点开关（已捕获 / 未捕获异常）。 */
+    public ExceptionBreakpointState setExceptionBreakpoints(String sessionId, String debugId,
+        ExceptionBreakpointState state) {
+        ExceptionBreakpointState req = state == null ? ExceptionBreakpointState.NONE : state;
+        return requireSession(sessionId, debugId).adapter.setExceptionBreakpoints(req.caught(), req.uncaught());
+    }
+
+    public ExceptionBreakpointState setExceptionBreakpointsByDebugId(String debugId, ExceptionBreakpointState state) {
+        ExceptionBreakpointState req = state == null ? ExceptionBreakpointState.NONE : state;
+        return requireByDebugId(debugId).adapter.setExceptionBreakpoints(req.caught(), req.uncaught());
+    }
+
     public DebugSessionSummary resume(String sessionId, String debugId) {
         ManagedSession managed = requireSession(sessionId, debugId);
         managed.adapter.resume();
@@ -220,8 +318,20 @@ public class DebugSessionManager {
         return managed.summary();
     }
 
+    public DebugSessionSummary terminateByDebugId(String debugId) {
+        ManagedSession managed = requireByDebugId(debugId);
+        managed.adapter.terminate();
+        return managed.summary();
+    }
+
     public DebugSessionSummary disconnect(String sessionId, String debugId) {
         ManagedSession managed = requireSession(sessionId, debugId);
+        managed.adapter.disconnect();
+        return managed.summary();
+    }
+
+    public DebugSessionSummary disconnectByDebugId(String debugId) {
+        ManagedSession managed = requireByDebugId(debugId);
         managed.adapter.disconnect();
         return managed.summary();
     }
@@ -232,6 +342,22 @@ public class DebugSessionManager {
 
     public List<VariableInfo> variables(String sessionId, String debugId, String frameId, String variablesReference) {
         return requireSession(sessionId, debugId).adapter.variables(frameId, variablesReference);
+    }
+
+    /** 运行暂停态修改指定栈帧或作用域内的变量值。 */
+    public SetVariableResult setVariable(String sessionId, String debugId, SetVariableRequest request) {
+        return applySetVariable(requireSession(sessionId, debugId), request);
+    }
+
+    public SetVariableResult setVariableByDebugId(String debugId, SetVariableRequest request) {
+        return applySetVariable(requireByDebugId(debugId), request);
+    }
+
+    private static SetVariableResult applySetVariable(ManagedSession managed, SetVariableRequest request) {
+        if (request == null || request.name() == null || request.name().isBlank()) {
+            throw new IllegalArgumentException("缺少变量名 name");
+        }
+        return managed.adapter.setVariable(request.frameId(), request.scope(), request.name(), request.value());
     }
 
     public EvaluateResult evaluate(String sessionId, String debugId, EvaluateRequest request) {
@@ -249,21 +375,7 @@ public class DebugSessionManager {
 
     /** 构造可直接发给 Pilot Agent 的断点现场快照（同时可供集成测试直接复用）。 */
     static AiDebugSnapshot buildAiSnapshot(Path workspaceRoot, DebugAdapter adapter, String frameId) {
-        if (adapter.state() != DebugSessionState.PAUSED) {
-            throw new IllegalStateException("仅支持在断点或单步暂停态生成 AI 现场快照");
-        }
-        String threadId = adapter.currentThreadId();
-        List<StackFrameInfo> callStack = adapter.frames(threadId);
-        StackFrameInfo target = pickFrame(callStack, frameId, adapter.currentLocation());
-        List<VariableInfo> locals = target == null ? List.of() : adapter.variables(target.frameId(), null);
-        List<ConsoleEntry> recentOutput = adapter.recentOutput(SNAPSHOT_OUTPUT_LINES);
-        List<SourceContextLine> sourceContext = readSourceContext(workspaceRoot, target);
-        String reason = adapter.lastPauseReason() == null ? "paused" : adapter.lastPauseReason();
-        AiDebugSnapshot draft = new AiDebugSnapshot(adapter.debugId(), adapter.runtime().wire(), adapter.state().wire(),
-            reason, threadId, target, sourceContext, callStack, locals, recentOutput, "");
-        String prompt = buildAgentPrompt(adapter.mode().wire(), draft);
-        return new AiDebugSnapshot(draft.debugId(), draft.runtime(), draft.state(), draft.reason(), draft.threadId(),
-            draft.location(), draft.sourceContext(), draft.callStack(), draft.locals(), draft.recentOutput(), prompt);
+        return DebugSnapshotBuilder.build(workspaceRoot, adapter, frameId);
     }
 
     @PreDestroy
@@ -278,6 +390,11 @@ public class DebugSessionManager {
         }
         sessions.clear();
         heartbeat.shutdownNow();
+    }
+
+    /** 包内注册测试或外部创建的适配器实例，便于测试覆盖生命周期与控制面接口。 */
+    DebugSessionSummary registerAdapter(String sessionId, Path workspaceRoot, DebugAdapter adapter) {
+        return registerSession(sessionId, workspaceRoot, adapter).summary();
     }
 
     private ManagedSession registerSession(String sessionId, Path workspaceRoot, DebugAdapter adapter) {
@@ -297,6 +414,14 @@ public class DebugSessionManager {
     private ManagedSession requireSession(String sessionId, String debugId) {
         ManagedSession managed = sessions.get(debugId);
         if (managed == null || !managed.sessionId.equals(sessionId)) {
+            throw new NoSuchElementException("调试会话不存在: " + debugId);
+        }
+        return managed;
+    }
+
+    private ManagedSession requireByDebugId(String debugId) {
+        ManagedSession managed = sessions.get(debugId);
+        if (managed == null) {
             throw new NoSuchElementException("调试会话不存在: " + debugId);
         }
         return managed;
@@ -331,122 +456,6 @@ public class DebugSessionManager {
         }
     }
 
-    private static Path resolveDirectory(PathValidator validator, String rawDir) {
-        if (rawDir == null || rawDir.isBlank()) {
-            return validator.root();
-        }
-        Path dir = validator.resolve(rawDir.strip());
-        if (!Files.isDirectory(dir)) {
-            throw new IllegalArgumentException("工作目录不存在或不是目录: " + rawDir);
-        }
-        return dir;
-    }
-
-    private static String resolveValidatedClasspath(PathValidator validator, String rawClasspath) {
-        if (rawClasspath == null || rawClasspath.isBlank()) {
-            return validator.root().toString();
-        }
-        List<String> entries = new ArrayList<>();
-        for (String part : rawClasspath.split(Pattern.quote(File.pathSeparator))) {
-            String trimmed = part.strip();
-            if (!trimmed.isEmpty()) {
-                entries.add(validator.resolve(trimmed).toString());
-            }
-        }
-        return entries.isEmpty() ? validator.root().toString() : String.join(File.pathSeparator, entries);
-    }
-
-    private static Map<Path, String> validateBreakpointPaths(PathValidator validator,
-        Map<String, List<BreakpointSpec>> initialBreakpoints) {
-        if (initialBreakpoints == null || initialBreakpoints.isEmpty()) {
-            return Map.of();
-        }
-        Map<Path, String> map = new LinkedHashMap<>();
-        for (String rawPath : initialBreakpoints.keySet()) {
-            Path resolved = validator.resolve(rawPath);
-            map.put(resolved, validator.display(resolved));
-        }
-        return map;
-    }
-
-    private static StackFrameInfo pickFrame(List<StackFrameInfo> frames, String frameId, StackFrameInfo fallback) {
-        if (frames == null || frames.isEmpty()) {
-            return fallback;
-        }
-        if (frameId != null && !frameId.isBlank()) {
-            return frames.stream().filter(f -> frameId.equals(f.frameId())).findFirst().orElse(frames.get(0));
-        }
-        return frames.get(0);
-    }
-
-    private static List<SourceContextLine> readSourceContext(Path workspaceRoot, StackFrameInfo location) {
-        if (location == null || !location.inProject() || location.sourcePath() == null || location.line() < 1) {
-            return List.of();
-        }
-        try {
-            Path file = new PathValidator(workspaceRoot).resolve(location.sourcePath());
-            if (!Files.isRegularFile(file)) {
-                return List.of();
-            }
-            List<String> lines = Files.readAllLines(file, StandardCharsets.UTF_8);
-            int start = Math.max(1, location.line() - SNAPSHOT_CONTEXT_RADIUS);
-            int end = Math.min(lines.size(), location.line() + SNAPSHOT_CONTEXT_RADIUS);
-            List<SourceContextLine> out = new ArrayList<>(Math.max(0, end - start + 1));
-            for (int lineNo = start; lineNo <= end; lineNo++) {
-                out.add(new SourceContextLine(lineNo, lines.get(lineNo - 1), lineNo == location.line()));
-            }
-            return List.copyOf(out);
-        } catch (IOException | RuntimeException e) {
-            LOG.debug("读取断点源码上下文失败 {}: {}", location.sourcePath(), e.getMessage());
-            return List.of();
-        }
-    }
-
-    private static String buildAgentPrompt(String mode, AiDebugSnapshot snap) {
-        StringBuilder sb = new StringBuilder();
-        sb.append("### Debug Breakpoint Snapshot\n");
-        sb.append("- Runtime: ").append(snap.runtime()).append(" (").append(mode).append(")\n");
-        sb.append("- Pause Reason: ").append(snap.reason()).append(" | Thread: ")
-            .append(snap.threadId() == null ? "unknown" : snap.threadId()).append('\n');
-        StackFrameInfo location = snap.location();
-        if (location != null) {
-            sb.append("- Location: `").append(location.sourcePath()).append(':').append(location.line())
-                .append("` in `").append(location.name()).append("`\n");
-        }
-        if (!snap.sourceContext().isEmpty()) {
-            sb.append("\n#### Source Context\n```\n");
-            for (SourceContextLine line : snap.sourceContext()) {
-                sb.append(line.current() ? ">>> " : "    ")
-                    .append(String.format("%4d | %s%n", line.line(), line.text()));
-            }
-            sb.append("```\n");
-        }
-        if (!snap.locals().isEmpty()) {
-            sb.append("\n#### Local Variables\n");
-            for (VariableInfo var : snap.locals()) {
-                sb.append("- `").append(var.name()).append("` (").append(var.type()).append(") = ").append(var.value())
-                    .append('\n');
-            }
-        }
-        if (!snap.callStack().isEmpty()) {
-            sb.append("\n#### Call Stack\n");
-            for (int i = 0; i < Math.min(snap.callStack().size(), 15); i++) {
-                StackFrameInfo f = snap.callStack().get(i);
-                sb.append(i).append(". `").append(f.name()).append("` at `").append(f.sourcePath()).append(':')
-                    .append(f.line()).append("`\n");
-            }
-        }
-        if (!snap.recentOutput().isEmpty()) {
-            sb.append("\n#### Recent Console Output\n```\n");
-            for (ConsoleEntry entry : snap.recentOutput()) {
-                sb.append('[').append(entry.stream()).append("] ").append(entry.text()).append('\n');
-            }
-            sb.append("```\n");
-        }
-        sb.append("\n请结合上述断点现场、局部变量与调用栈分析当前执行状态并给出排查或修复建议。");
-        return sb.toString();
-    }
-
     private static final class ManagedSession {
         final String debugId;
         final String sessionId;
@@ -464,7 +473,8 @@ public class DebugSessionManager {
         DebugSessionSummary summary() {
             return new DebugSessionSummary(debugId, sessionId, adapter.runtime().wire(), adapter.mode().wire(),
                 adapter.state().wire(), adapter.label(), adapter.target(), adapter.currentThreadId(),
-                adapter.currentLocation(), adapter.startedAt(), adapter.endedAt(), adapter.errorMessage());
+                adapter.currentLocation(), adapter.startedAt(), adapter.endedAt(), adapter.errorMessage(),
+                adapter.exceptionBreakpoints());
         }
 
         void broadcast(DebugEvent event) {

@@ -2,8 +2,6 @@ package com.pilot.server.ide.debug;
 
 import java.net.URI;
 import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.net.http.WebSocket;
 import java.nio.file.Path;
 import java.time.Duration;
@@ -11,7 +9,6 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
 import java.util.StringJoiner;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
@@ -32,8 +29,11 @@ import com.pilot.server.ide.debug.DebugModels.DebugRuntime;
 import com.pilot.server.ide.debug.DebugModels.DebugSessionState;
 import com.pilot.server.ide.debug.DebugModels.DebugThread;
 import com.pilot.server.ide.debug.DebugModels.EvaluateResult;
+import com.pilot.server.ide.debug.DebugModels.ExceptionBreakpointState;
+import com.pilot.server.ide.debug.DebugModels.SetVariableResult;
 import com.pilot.server.ide.debug.DebugModels.StackFrameInfo;
 import com.pilot.server.ide.debug.DebugModels.VariableInfo;
+import com.pilot.server.ide.debug.NodeCdpSupport.CachedFrame;
 
 import tools.jackson.databind.JsonNode;
 
@@ -42,7 +42,6 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
     private static final String MAIN_THREAD_ID = "node-main";
     private static final int MAX_CHILDREN = 100;
     private static final long CDP_TIMEOUT_SECONDS = 10L;
-    private static final Set<String> LOCAL_SCOPES = Set.of("local", "block", "closure", "catch", "module", "script");
 
     private final boolean stopOnEntry;
     private final AtomicBoolean awaitingInitialStartPause;
@@ -79,11 +78,14 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
         StringBuilder stderr = new StringBuilder();
         ProcessContext proc = launchProcessContext(debugId, cmd, workdir, req.env(), stderr);
         try {
-            String wsUrl = discoverWsUrl("127.0.0.1", port, req.effectiveTimeoutMs(), proc.process(), stderr);
+            String wsUrl =
+                NodeCdpSupport.discoverWsUrl("127.0.0.1", port, req.effectiveTimeoutMs(), proc.process(), stderr);
             String label = resolvedScript.getFileName() == null ? resolvedScript.toString()
                 : resolvedScript.getFileName().toString();
-            return connectAndInit(new AdapterTarget(debugId, DebugRuntime.NODE, DebugMode.LAUNCH, workspaceRoot, label,
-                "127.0.0.1:" + port), proc, req.shouldStopOnEntry(), wsUrl, req.initialBreakpoints(), bpPaths);
+            return connectAndInit(
+                new AdapterTarget(debugId, DebugRuntime.NODE, DebugMode.LAUNCH, workspaceRoot, label,
+                    "127.0.0.1:" + port),
+                proc, req.shouldStopOnEntry(), wsUrl, req.initialBreakpoints(), bpPaths, ExceptionBreakpointState.NONE);
         } catch (RuntimeException e) {
             destroyProcessTree(proc.process());
             throw e;
@@ -92,28 +94,41 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
 
     static NodeInspectorDebugAdapter attach(String debugId, Path workspaceRoot, DebugModels.AttachRequest req,
         Map<Path, String> bpPaths) {
+        return attachManaged(debugId, workspaceRoot, req, ProcessContext.detached(debugId), null, bpPaths,
+            ExceptionBreakpointState.NONE);
+    }
+
+    static NodeInspectorDebugAdapter attachManaged(String debugId, Path workspaceRoot, DebugModels.AttachRequest req,
+        ProcessContext proc, StringBuilder stderr, Map<Path, String> bpPaths, ExceptionBreakpointState initialExc) {
         if (req.port() == null || req.port() < 1 || req.port() > 65_535) {
             throw new IllegalArgumentException("Attach 模式必须提供有效端口（1-65535）");
         }
         String host = req.effectiveHost();
-        String wsUrl = discoverWsUrl(host, req.port(), req.effectiveTimeoutMs(), null, null);
+        Process child = proc == null ? null : proc.process();
+        String wsUrl = NodeCdpSupport.discoverWsUrl(host, req.port(), req.effectiveTimeoutMs(), child, stderr);
         String addr = host + ":" + req.port();
-        return connectAndInit(
-            new AdapterTarget(debugId, DebugRuntime.NODE, DebugMode.ATTACH, workspaceRoot, "Attach " + addr, addr),
-            ProcessContext.detached(debugId), false, wsUrl, req.initialBreakpoints(), bpPaths);
+        DebugMode mode = child != null ? DebugMode.LAUNCH : DebugMode.ATTACH;
+        String label = (child != null ? "Launch " : "Attach ") + addr;
+        return connectAndInit(new AdapterTarget(debugId, DebugRuntime.NODE, mode, workspaceRoot, label, addr),
+            proc == null ? ProcessContext.detached(debugId) : proc, false, wsUrl, req.initialBreakpoints(), bpPaths,
+            initialExc);
     }
 
     private static NodeInspectorDebugAdapter connectAndInit(AdapterTarget meta, ProcessContext proc,
-        boolean stopOnEntry, String wsUrl, Map<String, List<BreakpointSpec>> initialBps, Map<Path, String> paths) {
+        boolean stopOnEntry, String wsUrl, Map<String, List<BreakpointSpec>> initialBps, Map<Path, String> paths,
+        ExceptionBreakpointState initialExc) {
         NodeInspectorDebugAdapter adapter = new NodeInspectorDebugAdapter(meta, proc, stopOnEntry);
         try {
-            HttpClient client = newInspectorHttpClient();
+            HttpClient client = NodeCdpSupport.newInspectorHttpClient();
             adapter.webSocket = client.newWebSocketBuilder().connectTimeout(Duration.ofSeconds(5))
                 .buildAsync(URI.create(wsUrl), adapter.new CdpSocketListener()).get(5L, TimeUnit.SECONDS);
             adapter.sendCdp("Debugger.enable", Map.of());
             adapter.sendCdp("Runtime.enable", Map.of());
             adapter.state = DebugSessionState.RUNNING;
             adapter.installInitialBreakpoints(initialBps, paths);
+            if (initialExc != null && (initialExc.caught() || initialExc.uncaught())) {
+                adapter.setExceptionBreakpoints(initialExc.caught(), initialExc.uncaught());
+            }
             adapter.sendCdp("Runtime.runIfWaitingForDebugger", Map.of());
             return adapter;
         } catch (Exception e) {
@@ -123,31 +138,6 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
             adapter.doShutdown(meta.mode() == DebugMode.LAUNCH);
             throw new IllegalStateException("初始化 Node Inspector 会话失败: " + e.getMessage(), e);
         }
-    }
-
-    private static HttpClient newInspectorHttpClient() {
-        return HttpClient.newBuilder().version(HttpClient.Version.HTTP_1_1).proxy(HttpClient.Builder.NO_PROXY)
-            .connectTimeout(Duration.ofSeconds(3)).build();
-    }
-
-    private static String discoverWsUrl(String host, int port, int timeoutMs, Process proc, StringBuilder stderr) {
-        HttpClient client = newInspectorHttpClient();
-        return waitWithRetry("Node Inspector " + host + ":" + port, timeoutMs, proc, stderr, () -> {
-            for (String ep : List.of("/json/list", "/json")) {
-                HttpResponse<String> resp =
-                    client.send(HttpRequest.newBuilder(URI.create("http://" + host + ":" + port + ep))
-                        .timeout(Duration.ofSeconds(2)).GET().build(), HttpResponse.BodyHandlers.ofString());
-                if (resp.statusCode() == 200) {
-                    JsonNode root = Jsons.readTree(resp.body());
-                    String url =
-                        root.isArray() && !root.isEmpty() ? root.get(0).path("webSocketDebuggerUrl").asString("") : "";
-                    if (!url.isBlank()) {
-                        return url;
-                    }
-                }
-            }
-            return null;
-        });
     }
 
     @Override
@@ -200,6 +190,22 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
             breakpointsByPath.put(normRel, created);
         }
         return List.copyOf(results);
+    }
+
+    @Override
+    public ExceptionBreakpointState setExceptionBreakpoints(boolean caught, boolean uncaught) {
+        ensureActive();
+        String pauseState = "none";
+        if (caught) {
+            pauseState = "all";
+        } else if (uncaught) {
+            pauseState = "uncaught";
+        }
+        sendCdp("Debugger.setPauseOnExceptions", Map.of("state", pauseState));
+        ExceptionBreakpointState next = new ExceptionBreakpointState(caught, uncaught);
+        this.exceptionBreakpoints = next;
+        events.emit("exception_breakpoints", "updated", null, null, Map.of("caught", caught, "uncaught", uncaught));
+        return next;
     }
 
     @Override
@@ -290,6 +296,27 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
     }
 
     @Override
+    public SetVariableResult setVariable(String frameId, String scope, String name, String value) {
+        ensurePaused();
+        if (!NodeCdpSupport.isSafeJsIdentifier(name)) {
+            return SetVariableResult.failure(name, "非法变量标识符: " + name);
+        }
+        if (value == null || value.isBlank()) {
+            return SetVariableResult.failure(name, "变量值不能为空");
+        }
+        CachedFrame frame = findFrame(frameId);
+        if (frame == null) {
+            return SetVariableResult.failure(name, "当前没有可用的调用栈帧");
+        }
+        String cleanName = name.strip();
+        EvaluateResult res = evaluateOnCallFrame(frame.info().frameId(), cleanName + " = (" + value.strip() + ")");
+        if (!res.ok()) {
+            return SetVariableResult.failure(cleanName, res.error());
+        }
+        return SetVariableResult.success(cleanName, res.value(), res.type());
+    }
+
+    @Override
     public EvaluateResult evaluate(String frameId, String expression) {
         ensurePaused();
         if (expression == null || expression.isBlank()) {
@@ -309,7 +336,7 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
                 return EvaluateResult
                     .failure(exc.path("exception").path("description").asString(exc.path("text").asString("表达式求值异常")));
             }
-            VariableInfo info = toVariableInfo("result", res.path("result"));
+            VariableInfo info = NodeCdpSupport.toVariableInfo("result", res.path("result"));
             return EvaluateResult.success(info.value(), info.type(), info.variablesReference(), info.expandable());
         } catch (RuntimeException e) {
             return EvaluateResult.failure(e.getMessage());
@@ -327,7 +354,7 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
             JsonNode prop = list.get(i);
             String name = prop.path("name").asString("");
             if (!name.isEmpty() && !"__proto__".equals(name) && !prop.path("value").isMissingNode()) {
-                out.add(toVariableInfo(name, prop.path("value")));
+                out.add(NodeCdpSupport.toVariableInfo(name, prop.path("value")));
             }
         }
         if (list.size() > MAX_CHILDREN) {
@@ -401,6 +428,7 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
             case "Debugger.resumed" -> {
                 pausedFrames = List.of();
                 currentLocation = null;
+                lastPauseDescription = null;
                 if (state != DebugSessionState.TERMINATED) {
                     state = DebugSessionState.RUNNING;
                     events.emit("resumed", "resume", MAIN_THREAD_ID, null, Map.of());
@@ -452,7 +480,8 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
             resumeQuietly("自动恢复 --inspect-brk 初始暂停失败");
             return;
         }
-        List<CachedFrame> frames = parseCallFrames(params.path("callFrames"));
+        List<CachedFrame> frames =
+            NodeCdpSupport.parseCallFrames(params.path("callFrames"), workspaceRoot, scriptsById);
         List<NodeBp> hitBps = hitIds.stream().map(breakpointsByCdpId::get).filter(bp -> bp != null).toList();
         if (!hitBps.isEmpty() && hitBps.stream().allMatch(bp -> bp.spec().hasLogMessage()) && !frames.isEmpty()) {
             String topId = frames.get(0).info().frameId();
@@ -463,9 +492,19 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
         }
         pausedFrames = frames;
         lastPauseReason = reason;
+        Map<String, Object> extra = Map.of();
+        if ("exception".equals(reason) || "promiseRejection".equals(reason)) {
+            String desc = NodeCdpSupport.formatRemoteObject(params.path("data"), true);
+            if (!desc.isBlank()) {
+                lastPauseDescription = desc;
+                extra = Map.of("description", desc, "exception", desc);
+            }
+        } else {
+            lastPauseDescription = null;
+        }
         currentLocation = frames.isEmpty() ? null : frames.get(0).info();
         state = DebugSessionState.PAUSED;
-        events.emit("paused", reason, MAIN_THREAD_ID, currentLocation, Map.of());
+        events.emit("paused", reason, MAIN_THREAD_ID, currentLocation, extra);
     }
 
     private void resumeQuietly(String errContext) {
@@ -478,62 +517,8 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
 
     private void onConsoleApi(JsonNode params) {
         StringJoiner joiner = new StringJoiner(" ");
-        params.path("args").forEach(arg -> joiner.add(formatRemoteObject(arg, true)));
+        params.path("args").forEach(arg -> joiner.add(NodeCdpSupport.formatRemoteObject(arg, true)));
         appendOutput("error".equals(params.path("type").asString("log")) ? "stderr" : "console", joiner.toString());
-    }
-
-    private List<CachedFrame> parseCallFrames(JsonNode array) {
-        if (!array.isArray()) {
-            return List.of();
-        }
-        List<CachedFrame> out = new ArrayList<>(array.size());
-        for (JsonNode cf : array) {
-            String fn = cf.path("functionName").asString("");
-            JsonNode loc = cf.path("location");
-            String url = cf.path("url").asString("");
-            url = url.isBlank() ? scriptsById.getOrDefault(loc.path("scriptId").asString(""), "") : url;
-            Path resolved = fromFileUrl(url);
-            String rel = resolved == null ? null : toRelativePath(workspaceRoot, resolved);
-            StackFrameInfo info =
-                new StackFrameInfo(cf.path("callFrameId").asString(""), fn.isBlank() ? "(anonymous)" : fn, "",
-                    rel != null ? rel : url, loc.path("lineNumber").asInt(0) + 1, rel != null);
-            List<String> scopeIds = new ArrayList<>();
-            cf.path("scopeChain").forEach(s -> {
-                String oid = s.path("object").path("objectId").asString("");
-                if (LOCAL_SCOPES.contains(s.path("type").asString("")) && !oid.isEmpty()) {
-                    scopeIds.add(oid);
-                }
-            });
-            JsonNode self = cf.path("this");
-            out.add(new CachedFrame(info, List.copyOf(scopeIds), self.path("objectId").asString(null),
-                self.path("className").asString(""), formatRemoteObject(self, false),
-                self.path("type").asString("object")));
-        }
-        return List.copyOf(out);
-    }
-
-    private static VariableInfo toVariableInfo(String name, JsonNode obj) {
-        String sub = obj.path("subtype").asString("");
-        String type = sub.isEmpty() ? obj.path("type").asString("unknown") : sub;
-        String oid = obj.path("objectId").asString(null);
-        boolean expandable = oid != null && !oid.isBlank() && !"function".equals(obj.path("type").asString());
-        return new VariableInfo(name, formatRemoteObject(obj, false), type, expandable ? oid : null, expandable);
-    }
-
-    private static String formatRemoteObject(JsonNode obj, boolean rawString) {
-        String type = obj.path("type").asString("");
-        if ("undefined".equals(type) || "null".equals(obj.path("subtype").asString(""))) {
-            return "undefined".equals(type) ? "undefined" : "null";
-        }
-        if ("string".equals(type)) {
-            String s = obj.path("value").asString("");
-            return rawString ? s : "\"" + s.replace("\\", "\\\\").replace("\"", "\\\"") + "\"";
-        }
-        if ("number".equals(type) || "boolean".equals(type)) {
-            return obj.path("description").asString(obj.path("value").asString(""));
-        }
-        String desc = obj.path("description").asString("");
-        return desc.isBlank() ? obj.path("className").asString(type) : desc;
     }
 
     private void cleanupAndTerminate(String reason, Throwable error) {
@@ -572,10 +557,6 @@ final class NodeInspectorDebugAdapter extends DebugAdapter {
             LOG.debug("Node Inspector WebSocket 错误 debugId={}: {}", debugId, error.getMessage());
             cleanupAndTerminate("disconnected", error);
         }
-    }
-
-    private record CachedFrame(StackFrameInfo info, List<String> scopeObjectIds, String thisObjectId,
-        String thisClassName, String thisSummary, String thisType) {
     }
 
     private record NodeBp(String cdpId, String relativePath, BreakpointSpec spec, AtomicInteger line,

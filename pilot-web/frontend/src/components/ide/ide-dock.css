@@ -238,6 +238,32 @@
 .ide-var-val { color: var(--ink-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1 1 auto; min-width: 0; }
 .ide-var-copy { opacity: 0; }
 .ide-var-row:hover .ide-var-copy, .ide-var-copy:focus-visible { opacity: 1; }
+.ide-var-edit-btn.pilot-btn { opacity: 0; flex: none; font-size: var(--text-xs); color: var(--ink-tertiary); padding: 0 4px; }
+.ide-var-row:hover .ide-var-edit-btn.pilot-btn, .ide-var-edit-btn.pilot-btn:focus-visible { opacity: 1; }
+.ide-var-edit-wrap { display: inline-flex; align-items: center; gap: 2px; flex: 1 1 auto; min-width: 0; }
+.ide-var-edit-input {
+  flex: 1 1 auto;
+  min-width: 60px;
+  height: var(--control-xs);
+  padding: 0 var(--space-1);
+  border: 1px solid var(--border-focus);
+  border-radius: var(--radius-xs);
+  background-color: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  box-shadow: var(--focus-shadow);
+}
+.ide-var-edit-input:focus-visible { outline: none; border-color: var(--border-focus); }
+.ide-debug-exc-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding-left: var(--space-1);
+  margin-left: var(--space-1);
+  border-left: 1px solid var(--border-subtle);
+}
+.ide-debug-exc-label { font-size: var(--text-xs); color: var(--ink-tertiary); padding: 0 4px; }
 .ide-watch-err { color: var(--status-danger-ink); flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 
 .ide-eval-bar { display: flex; align-items: center; gap: 4px; padding: var(--space-1); }

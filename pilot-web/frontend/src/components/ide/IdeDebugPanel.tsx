@@ -14,9 +14,13 @@ import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/in
 import { IdeIcon } from './IdeIcons.js';
 import {
   DebugBreakpointsPane,
+  DebugExceptionBreakpointsBar,
   DebugOutputPane,
   DebugVariableTreeNode,
-  DebugWatchEvalPane
+  DebugWatchEvalPane,
+  fetchExceptionBreakpoints,
+  setDebugVariable,
+  updateExceptionBreakpoints
 } from './IdeDebugSubViews.js';
 import {
   buildDebugSnapshotFallbackPrompt,
@@ -59,6 +63,8 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
   const [sseReconnectNonce, setSseReconnectNonce] = useState(0);
   const [controlBusy, setControlBusy] = useState(false);
   const [aiBusy, setAiBusy] = useState(false);
+  const [excBreakpoints, setExcBreakpoints] = useState({ caught: false, uncaught: false });
+  const [excBusy, setExcBusy] = useState(false);
 
   const outputSeqRef = useRef(0);
   const fetchSeqRef = useRef(0);
@@ -222,6 +228,18 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
     return () => { alive = false; };
   }, [sessionId, activeDebugId]);
 
+  useEffect(() => {
+    if (!activeDebugId) {
+      setExcBreakpoints({ caught: false, uncaught: false });
+      return;
+    }
+    let alive = true;
+    void fetchExceptionBreakpoints(activeDebugId)
+      .then((state) => { if (alive && state) setExcBreakpoints(state); })
+      .catch((err) => { console.debug('[ide-debug-exc-sync]', err); });
+    return () => { alive = false; };
+  }, [activeDebugId]);
+
   const sseStatus = useDebugEventStream({
     sessionId,
     activeDebugId,
@@ -256,6 +274,51 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
       setControlBusy(false);
     }
   };
+
+  const handleToggleExceptionBreakpoint = async (kind: 'caught' | 'uncaught') => {
+    if (!activeDebugId || excBusy) return;
+    const prev = excBreakpoints;
+    const next = {
+      caught: kind === 'caught' ? !prev.caught : prev.caught,
+      uncaught: kind === 'uncaught' ? !prev.uncaught : prev.uncaught
+    };
+    setExcBreakpoints(next);
+    setExcBusy(true);
+    try {
+      const saved = await updateExceptionBreakpoints(activeDebugId, next.caught, next.uncaught);
+      setExcBreakpoints(saved);
+    } catch (err) {
+      setExcBreakpoints(prev);
+      useIdeStore.getState().setNotice({ tone: 'danger', text: `异常断点设置失败：${errorInfo(err).message}` });
+    } finally {
+      setExcBusy(false);
+    }
+  };
+
+  const handleSetVariable = useCallback(async (
+    frameId: string | number,
+    name: string,
+    value: string,
+    scope?: string
+  ): Promise<boolean> => {
+    if (!activeDebugId) return false;
+    try {
+      const res = await setDebugVariable(activeDebugId, { frameId: String(frameId), scope: scope ?? 'local', name, value });
+      if (!res.ok) {
+        useIdeStore.getState().setNotice({ tone: 'danger', text: res.error || `修改 ${name} 失败` });
+        return false;
+      }
+      if (sessionId) {
+        await loadVariablesForFrame(sessionId, activeDebugId, frameId);
+        void useIdeStore.getState().evaluateWatches(sessionId, frameId);
+      }
+      useIdeStore.getState().setNotice({ tone: 'ok', text: `已更新 ${name} = ${res.value ?? value}` });
+      return true;
+    } catch (err) {
+      useIdeStore.getState().setNotice({ tone: 'danger', text: `修改变量失败：${errorInfo(err).message}` });
+      return false;
+    }
+  }, [activeDebugId, sessionId, loadVariablesForFrame]);
 
   const handleEvaluateExpression = async (expr: string) => {
     if (!sessionId || !activeDebugId || effectiveFrameId === null || !expr) return;
@@ -333,94 +396,48 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
             {statusText}
           </StatusPill>
 
-          <IconActionButton
-            id="ide-dbg-resume"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-resume"
-            label="继续执行"
+          <IconActionButton id="ide-dbg-resume" size="xs" variant="ghost" className="ide-btn-resume" label="继续执行"
             title={`继续执行 (${formatIdeShortcut('debug-resume', 'jetbrains')})`}
-            disabled={isTerminated || !isPaused || controlBusy}
-            icon={<IdeIcon name="resume" />}
-            onClick={() => { void handleControl('resume'); }}
-          />
-          <IconActionButton
-            id="ide-dbg-step-over"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-step"
-            label="步过 (Step Over)"
+            disabled={isTerminated || !isPaused || controlBusy} icon={<IdeIcon name="resume" />}
+            onClick={() => { void handleControl('resume'); }} />
+          <IconActionButton id="ide-dbg-step-over" size="xs" variant="ghost" className="ide-btn-step" label="步过 (Step Over)"
             title={`步过 (${formatIdeShortcut('debug-step-over', 'jetbrains')})`}
-            disabled={isTerminated || !isPaused || controlBusy}
-            icon={<IdeIcon name="step-over" />}
-            onClick={() => { void handleControl('step-over'); }}
-          />
-          <IconActionButton
-            id="ide-dbg-step-into"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-step"
-            label="步入 (Step Into)"
+            disabled={isTerminated || !isPaused || controlBusy} icon={<IdeIcon name="step-over" />}
+            onClick={() => { void handleControl('step-over'); }} />
+          <IconActionButton id="ide-dbg-step-into" size="xs" variant="ghost" className="ide-btn-step" label="步入 (Step Into)"
             title={`步入 (${formatIdeShortcut('debug-step-into', 'jetbrains')})`}
-            disabled={isTerminated || !isPaused || controlBusy}
-            icon={<IdeIcon name="step-into" />}
-            onClick={() => { void handleControl('step-into'); }}
-          />
-          <IconActionButton
-            id="ide-dbg-step-out"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-step"
-            label="步出 (Step Out)"
+            disabled={isTerminated || !isPaused || controlBusy} icon={<IdeIcon name="step-into" />}
+            onClick={() => { void handleControl('step-into'); }} />
+          <IconActionButton id="ide-dbg-step-out" size="xs" variant="ghost" className="ide-btn-step" label="步出 (Step Out)"
             title={`步出 (${formatIdeShortcut('debug-step-out', 'jetbrains')})`}
-            disabled={isTerminated || !isPaused || controlBusy}
-            icon={<IdeIcon name="step-out" />}
-            onClick={() => { void handleControl('step-out'); }}
-          />
-          <IconActionButton
-            id="ide-dbg-pause"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-pause"
-            label="暂停线程"
-            title="暂停当前运行中的进程"
-            disabled={isTerminated || isPaused || controlBusy}
-            icon={<IdeIcon name="pause" />}
-            onClick={() => { void handleControl('pause'); }}
-          />
-          <IconActionButton
-            id="ide-dbg-stop"
-            size="xs"
-            variant="ghost"
-            className="ide-btn-stop"
-            label="断开并停止调试"
-            title="断开并停止调试会话"
-            disabled={!activeDebugId || controlBusy}
-            icon={<IdeIcon name="stop" />}
-            onClick={() => { void handleControl('terminate'); }}
+            disabled={isTerminated || !isPaused || controlBusy} icon={<IdeIcon name="step-out" />}
+            onClick={() => { void handleControl('step-out'); }} />
+          <IconActionButton id="ide-dbg-pause" size="xs" variant="ghost" className="ide-btn-pause" label="暂停线程"
+            title="暂停当前运行中的进程" disabled={isTerminated || isPaused || controlBusy}
+            icon={<IdeIcon name="pause" />} onClick={() => { void handleControl('pause'); }} />
+          <IconActionButton id="ide-dbg-stop" size="xs" variant="ghost" className="ide-btn-stop" label="断开并停止调试"
+            title="断开并停止调试会话" disabled={!activeDebugId || controlBusy}
+            icon={<IdeIcon name="stop" />} onClick={() => { void handleControl('terminate'); }} />
+
+          <DebugExceptionBreakpointsBar
+            caught={excBreakpoints.caught}
+            uncaught={excBreakpoints.uncaught}
+            disabled={!activeDebugId || isTerminated || excBusy}
+            onToggle={(kind) => { void handleToggleExceptionBreakpoint(kind); }}
           />
 
           {activeDebugId && sseStatus === 'closed' && !isTerminated && (
-            <ActionButton
-              size="xs"
-              variant="subtle"
-              onClick={() => setSseReconnectNonce((n) => n + 1)}
-            >
+            <ActionButton size="xs" variant="subtle" onClick={() => setSseReconnectNonce((n) => n + 1)}>
               重连事件流
             </ActionButton>
           )}
         </div>
 
         <div className="ide-debug-toolbar-right">
-          <ActionButton
-            id="ide-dbg-ai-snapshot"
-            size="xs"
-            variant="primary"
-            disabled={!sessionId || !activeDebugId || aiBusy}
-            icon={<IdeIcon name="sparkle" />}
+          <ActionButton id="ide-dbg-ai-snapshot" size="xs" variant="primary"
+            disabled={!sessionId || !activeDebugId || aiBusy} icon={<IdeIcon name="sparkle" />}
             title="采集当前断点源码±30行、完整调用栈与局部变量，直发右侧 Pilot Agent 深度诊断"
-            onClick={() => { void handleAiAnalyzeSnapshot(); }}
-          >
+            onClick={() => { void handleAiAnalyzeSnapshot(); }}>
             {aiBusy ? '采集中…' : 'AI 分析当前断点现场'}
           </ActionButton>
         </div>
@@ -507,6 +524,9 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
                 variablesByRef={variablesByRef}
                 loadingRefs={loadingVarRefs}
                 onLoadChildren={loadChildVariables}
+                canEdit={Boolean(activeDebugId && isPaused && !isTerminated)}
+                scope="local"
+                onSetVariable={handleSetVariable}
               />
             ))}
           </div>
@@ -515,34 +535,19 @@ export function IdeDebugPanel({ sessionId, workspace, onSendToChat }: IdeDebugPa
         {/* Column 3: Watch & Eval / Breakpoints / Output */}
         <section className="ide-debug-col" aria-label="表达式求值与断点管理">
           <div className="ide-debug-col-head ide-debug-subtabs" role="tablist" aria-label="调试辅助视图">
-            <ActionButton
-              role="tab"
-              size="xs"
-              variant="ghost"
-              aria-selected={rightTab === 'eval'}
+            <ActionButton role="tab" size="xs" variant="ghost" aria-selected={rightTab === 'eval'}
               className={`ide-debug-subtab${rightTab === 'eval' ? ' is-active' : ''}`}
-              onClick={() => setRightTab('eval')}
-            >
+              onClick={() => setRightTab('eval')}>
               Watch &amp; 求值
             </ActionButton>
-            <ActionButton
-              role="tab"
-              size="xs"
-              variant="ghost"
-              aria-selected={rightTab === 'breakpoints'}
+            <ActionButton role="tab" size="xs" variant="ghost" aria-selected={rightTab === 'breakpoints'}
               className={`ide-debug-subtab${rightTab === 'breakpoints' ? ' is-active' : ''}`}
-              onClick={() => setRightTab('breakpoints')}
-            >
+              onClick={() => setRightTab('breakpoints')}>
               断点 ({allBreakpoints.length})
             </ActionButton>
-            <ActionButton
-              role="tab"
-              size="xs"
-              variant="ghost"
-              aria-selected={rightTab === 'output'}
+            <ActionButton role="tab" size="xs" variant="ghost" aria-selected={rightTab === 'output'}
               className={`ide-debug-subtab${rightTab === 'output' ? ' is-active' : ''}`}
-              onClick={() => setRightTab('output')}
-            >
+              onClick={() => setRightTab('output')}>
               输出 ({outputEntries.length})
             </ActionButton>
           </div>
