@@ -130,6 +130,8 @@ public class AgentRunService implements RunStarter {
     private final ConcurrentMap<String, RunHandle> runs = new ConcurrentHashMap<>();
     /** 记录每个会话上一次运行是否处于规划模式，用于批准/修订计划时保留原目标与计划清单。 */
     private final ConcurrentMap<String, Boolean> lastRunWasPlanMode = new ConcurrentHashMap<>();
+    /** 会话级非中断异步观察队列（如后台子代理完成回传），在下一步边界注入上下文而不中断当前工具批。 */
+    private final ConcurrentMap<String, java.util.Queue<String>> sessionObservations = new ConcurrentHashMap<>();
     /** 等待其他会话释放工作区写锁的会话集合；任意写锁/独占锁释放后主动唤醒。 */
     private final Set<String> workspaceWaiters = ConcurrentHashMap.newKeySet();
     /** 会话级消息队列：排队、引导与暂停状态。 */
@@ -157,6 +159,19 @@ public class AgentRunService implements RunStarter {
     private com.pilot.server.memory.SessionMemoryDistiller memoryDistiller;
     private com.pilot.server.config.WorkflowSettings workflowSettings;
     private ContextMentionResolver contextMentions;
+    private com.pilot.core.hook.HookTrustStore hookTrustStore;
+
+    @org.springframework.beans.factory.annotation.Autowired(required = false)
+    public void setHookTrustStore(com.pilot.core.hook.HookTrustStore hookTrustStore) {
+        this.hookTrustStore = hookTrustStore;
+    }
+
+    private com.pilot.core.hook.HookTrustStore resolveHookTrustStore() {
+        if (hookTrustStore != null) {
+            return hookTrustStore;
+        }
+        return dataDir == null ? null : new com.pilot.core.hook.HookTrustStore(dataDir.file("hook-trust.json"));
+    }
 
     @org.springframework.beans.factory.annotation.Autowired(required = false)
     public void setContextMentions(ContextMentionResolver contextMentions) {
@@ -710,6 +725,7 @@ public class AgentRunService implements RunStarter {
                 journalGroupId == null || journalGroupId.isBlank() ? runId : journalGroupId.strip();
             RunHandle handle = new RunHandle(sessionId, skill, planMode, collaborative, effectiveJournalGroup,
                 options.previousCheckpointAt());
+            handle.continuation = continuation;
             runs.put(runId, handle);
             boolean leaseClaimed = false;
             try {
@@ -730,21 +746,25 @@ public class AgentRunService implements RunStarter {
                 List<PlanItem> existingPlan = plans.load(sessionId);
                 boolean hasExplicitReq = requirements != null
                     && (!requirements.constraints().isEmpty() || !requirements.acceptance().isEmpty());
+                boolean planReviewFollowUp = isPlanReviewReply(input);
+                boolean planApprovalFollowUp = isPlanApprovalReply(input);
                 boolean preservePlanAndGoal = !continuation && !regenerate && previous != null && !hasExplicitReq
                     && (TaskControlStatus.WAITING.is(previous.status())
                         || TaskControlStatus.NEED_INPUT.is(previous.status())
-                        || (priorWasPlan && !existingPlan.isEmpty())
-                        || (!existingPlan.isEmpty() && isPlanReviewReply(input)));
+                        || (priorWasPlan && (!existingPlan.isEmpty() || planReviewFollowUp))
+                        || (!existingPlan.isEmpty() && planReviewFollowUp));
                 if (preservePlanAndGoal) {
                     // 交接、澄清回复或计划审批/修订：新消息是对同一任务的延续，绝不能清空计划或覆盖原始目标。
                     taskControls.correct(sessionId, input);
-                    if (!planMode && !existingPlan.isEmpty() && (priorWasPlan || isPlanApprovalReply(input))) {
+                    // 仅当用户明确批准执行计划（非疑问/非拒绝/非仅切回普通对话）才跳过二次审批直接进入 IMPLEMENTING
+                    if (!planMode && planApprovalFollowUp && (!existingPlan.isEmpty() || priorWasPlan)) {
                         handle.planApprovedFromPriorTurn = true;
                     }
                 } else if (!continuation && !regenerate) {
                     if (previous != null) {
                         plans.delete(sessionId);
                     }
+                    com.pilot.core.flow.WorkflowRecordStore.clearState(sessionWorkspace(sessionId), sessionId);
                     taskControls.start(sessionId, input, requirements == null ? List.of() : requirements.constraints(),
                         requirements == null ? List.of() : requirements.acceptance());
                     if (requirements != null && requirements.automation() != null) {
@@ -812,8 +832,7 @@ public class AgentRunService implements RunStarter {
             BudgetProgress before = BudgetProgress.from(plans.load(sessionId), taskControls.load(sessionId));
             PreparedRunContext runContext = prepareExecutionContext(sessionId, runId, input,
                 attachments != null && !attachments.isEmpty(), handle, continuation);
-            ExecutionRunContext execution =
-                configureExecutionContext(sessionId, runId, runContext, handle.cancelled::get);
+            ExecutionRunContext execution = configureExecutionContext(sessionId, runId, runContext, handle);
             status = execute(sessionId, runId, input, attachments, imagePositions, handle, continuation, execution);
             captureResult(sessionId, runId);
             resultCaptured = true;
@@ -1386,7 +1405,8 @@ public class AgentRunService implements RunStarter {
     }
 
     private ExecutionRunContext configureExecutionContext(String sessionId, String runId, PreparedRunContext runContext,
-        java.util.function.BooleanSupplier cancelled) {
+        RunHandle handle) {
+        java.util.function.BooleanSupplier cancelled = handle.cancelled::get;
         var prepared = runContext.prepared();
         boolean unattended = runContext.unattended();
         TaskControlService.TaskContract executionTask = runContext.executionTask();
@@ -1428,10 +1448,11 @@ public class AgentRunService implements RunStarter {
         SpawnAgentTool.UsageSink childUsage = childUsageSink(goalPolicy, runUsage, sessionId, runId);
         var profiles = preparation.profilesFor(workspace);
         ApprovalBroker sessionApprovals = ApprovalBroker.forSession(approvals, sessionId);
-        preparation.configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy,
-            sessionId, runId, workspace, unattended, executionTask, measuredChild, routedChild,
-            runContext.sessionGate(), config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations,
-            modelSettings, extensions.worktrees(), (targetId, notice) -> steer(targetId, notice)));
+        preparation
+            .configureExecutionTools(new AgentRunPreparation.ExecutionToolsContext(prepared, goalPolicy, sessionId,
+                runId, workspace, unattended, executionTask, measuredChild, routedChild, runContext.sessionGate(),
+                config, cancelled, childUsage, profiles, sink, sessionApprovals, conversations, modelSettings,
+                extensions.worktrees(), this::enqueueObservation, () -> handle.writesAllowed.get().getAsBoolean()));
         if (!reviewActive) {
             recordPrefixSnapshot(sessionId, prepared);
         }
@@ -1472,6 +1493,7 @@ public class AgentRunService implements RunStarter {
             .withReadOnlySession(prepared.planMode() || review.active()
                 || preparation.effectivePermissionMode() == PermissionMode.READ_ONLY)
             .withSelfReview(properties.selfReviewEnabledValue()).withPendingMessages(() -> pollSteering(sessionId))
+            .withObservationMessages(() -> pollObservation(sessionId))
             .withBlockAssembler(new com.pilot.core.block.assembly.AssistantBlockAssembler(runId))
             .withTaskContext(runContext.taskContextSource())
             .withCompletionClaim(() -> claimCompletion(sessionId, handle)).withRestoredPaths(snapshots::restoredPaths)
@@ -1482,13 +1504,11 @@ public class AgentRunService implements RunStarter {
                 com.pilot.core.prompt.PromptLibrary.standard()))
             .withIndependentCodeReviewer(review.active() || !properties.independentReviewEnabledValue() ? null
                 : new IndependentCodeReviewer(measuredMain, resolvedWorkspace, handle.cancelled::get))
-            .withAdversarialReviewer(review.active() ? null
+            .withAdversarialReviewer(review.active() || !properties.adversarialReviewEnabledValue() ? null
                 : new com.pilot.core.quality.AdversarialReasoningReviewer(measuredMain, handle.cancelled::get))
             // 编辑后自动格式化/lint 之类交给 .pilot/settings.json，不再占用模型注意力
             .withHooks(com.pilot.core.hook.Hooks.load(toolFactory.resolve(workspace)))
-            .withHookExecution(toolFactory.executionSelection())
-            .withHookTrustStore(
-                dataDir == null ? null : new com.pilot.core.hook.HookTrustStore(dataDir.file("hook-trust.json")))
+            .withHookExecution(toolFactory.executionSelection()).withHookTrustStore(resolveHookTrustStore())
             // 重启接管与分段续跑共用同一 journalGroupId，重复的写文件调用不重复落盘
             .withToolJournal(handle.journalGroupId,
                 journals == null ? com.pilot.core.tool.runtime.ToolCallJournal.none()
@@ -1529,6 +1549,13 @@ public class AgentRunService implements RunStarter {
             String completionGoal = activeTask == null ? null : activeTask.originalGoal();
             String modelInput = (!continuation && contextMentions != null)
                 ? contextMentions.resolve(sessionId, resolvedWorkspace, prepared.workspaceValidator(), input) : input;
+            if (!continuation && !review.active()) {
+                String recalled = preparation.recallMemoryForTurn(resolvedWorkspace, input);
+                if (!recalled.isEmpty()) {
+                    modelInput = modelInput + "\n\n" + recalled;
+                }
+            }
+            int turnHistoryStart = runContext.activatedHistory().size();
             AgentLoop.Result result = continuation ? loop.resume(history, sink, checkpoint, completionGoal)
                 : loop.run(modelInput, attachments, imagePositions, runContext.activatedHistory(), sink, checkpoint);
             conversations.save(sessionId, result.conversation());
@@ -1542,18 +1569,23 @@ public class AgentRunService implements RunStarter {
                 List<String> checks = completed == null ? result.checks() : completed.checks();
                 validationRecorder.record(sessionId, runId, workspace, checks, result.failureCode() == null,
                     artifactTracker);
-                if (result.failureCode() == null && !review.active() && !prepared.planMode() && walkthroughs != null) {
+                if (result.failureCode() == null && !review.active() && !prepared.planMode()
+                    && !result.changedFiles().isEmpty() && walkthroughs != null) {
                     try {
                         walkthroughs.autoPublishIfChanged(sessionId, runId);
                     } catch (RuntimeException e) {
                         log.debug("自动生成走查文档跳过：{}", e.getMessage());
                     }
                 }
-                if (!review.active() && memoryDistiller != null) {
+                if (result.failureCode() == null && !review.active() && !prepared.planMode()
+                    && preparation.effectivePermissionMode() != PermissionMode.READ_ONLY && memoryDistiller != null) {
                     try {
                         String effectiveGoal =
                             (completionGoal != null && !completionGoal.isBlank()) ? completionGoal : input;
-                        memoryDistiller.distill(resolvedWorkspace, sessionId, effectiveGoal, result.conversation(),
+                        List<Message> conv = result.conversation();
+                        int from = Math.min(turnHistoryStart, conv.size());
+                        List<Message> turnSlice = from < conv.size() ? conv.subList(from, conv.size()) : conv;
+                        memoryDistiller.distill(resolvedWorkspace, sessionId, effectiveGoal, turnSlice,
                             result.changedFiles(), checks);
                     } catch (RuntimeException e) {
                         log.debug("自动提炼持久记忆跳过：{}", e.getMessage());
@@ -1620,40 +1652,20 @@ public class AgentRunService implements RunStarter {
         TaskControlService.TaskContract activeTask = taskControls.load(sessionId);
         String goal = activeTask != null && activeTask.originalGoal() != null && !activeTask.originalGoal().isBlank()
             ? activeTask.originalGoal() : input;
-        com.pilot.core.flow.WorkflowGuard.PlanApprovalHandler approvalHandler = (summary, planMarkdown, items) -> {
-            String callId = "plan_" + java.util.UUID.randomUUID();
-            String label = summary == null || summary.isBlank() ? "编码前实施计划确认" : summary;
-            Map<String, Object> args = Map.of("kind", "implementation_plan", "previewDiff", planMarkdown);
-            java.util.concurrent.CompletableFuture<Boolean> pending = sessionApprovals.register(sessionId, callId,
-                com.pilot.core.message.ToolNames.REQUEST_PLAN_APPROVAL, label, args);
-            execution.sink().accept(
-                new ApprovalRequired(callId, com.pilot.core.message.ToolNames.REQUEST_PLAN_APPROVAL, label, args));
-            boolean approved = Boolean.TRUE.equals(pending.join());
-            String reason = sessionApprovals.takeRejectionReason(callId);
-            execution.sink()
-                .accept(new ApprovalResolved(callId,
-                    approved ? com.pilot.core.event.ApprovalDecision.APPROVED
-                        : com.pilot.core.event.ApprovalDecision.DENIED,
-                    reason == null || reason.isBlank() ? null : reason));
-            return approved ? com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.approve()
-                : com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.reject(reason);
-        };
+        com.pilot.core.flow.WorkflowGuard.PlanApprovalHandler approvalHandler =
+            buildPlanApprovalHandler(sessionId, handle, execution, sessionApprovals);
         java.util.function.BiConsumer<String, String> planPublisher =
             (kind, markdown) -> preparation.publishInlinePlanArtifact(sessionId, runId, "实施计划", markdown);
-        com.pilot.core.flow.WorkflowGuard guard;
-        if (prepared.planMode()) {
-            guard = com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.PLANNING,
-                com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
-                approvalHandler, planPublisher);
-        } else if (runContext.unattended() || handle.planApprovedFromPriorTurn) {
-            guard = com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING,
-                com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
-                approvalHandler, planPublisher);
-        } else {
-            guard = com.pilot.core.flow.WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler,
-                planPublisher);
-        }
+        com.pilot.core.flow.WorkflowGuard guard =
+            resolveWorkflowGuard(sessionId, goal, handle, runContext, approvalHandler, planPublisher)
+                .withAllowBrowserAgent(prepared.browserMode());
+        handle.writesAllowed.set(guard::allowsWrites);
         preparation.registerWorkflowTools(prepared.tools(), guard, runContext.planSink(), () -> plans.load(sessionId));
+        refreshPrefixTools(sessionId, prepared.tools().definitions());
+        if (guard.phase() == com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING
+            && execution.measuredMain() instanceof com.pilot.core.model.PhaseRoutingModelClient router) {
+            router.switchToExecution("已获批或续跑进入实施阶段，切换至执行模型");
+        }
         if (execution.goalPolicy() != null) {
             execution.goalPolicy().withAllowEditNudge(guard::allowsInvestigationEditNudge);
         }
@@ -1663,12 +1675,96 @@ public class AgentRunService implements RunStarter {
         loop.withWorkflowGuard(guard).withIndependentVerificationGate(verifyGate);
     }
 
+    private com.pilot.core.flow.WorkflowGuard.PlanApprovalHandler buildPlanApprovalHandler(String sessionId,
+        RunHandle handle, ExecutionRunContext execution, ApprovalBroker sessionApprovals) {
+        return (summary, planMarkdown, items) -> {
+            String activeCallId = com.pilot.core.tool.ToolCallScope.callId();
+            String callId =
+                activeCallId != null && !activeCallId.isBlank() ? activeCallId : "plan_" + java.util.UUID.randomUUID();
+            String label = summary == null || summary.isBlank() ? "编码前实施计划确认" : summary;
+            Map<String, Object> args = Map.of("kind", "implementation_plan", "planMarkdown", planMarkdown);
+            java.util.concurrent.CompletableFuture<Boolean> pending = sessionApprovals.register(sessionId, callId,
+                com.pilot.core.message.ToolNames.REQUEST_PLAN_APPROVAL, label, args);
+            execution.sink().accept(
+                new ApprovalRequired(callId, com.pilot.core.message.ToolNames.REQUEST_PLAN_APPROVAL, label, args));
+            boolean approved;
+            try {
+                approved = Boolean.TRUE.equals(pending.join());
+            } catch (java.util.concurrent.CompletionException e) {
+                approved = false;
+            }
+            String reason = sessionApprovals.takeRejectionReason(callId);
+            execution.sink()
+                .accept(new ApprovalResolved(callId,
+                    approved ? com.pilot.core.event.ApprovalDecision.APPROVED
+                        : com.pilot.core.event.ApprovalDecision.DENIED,
+                    reason == null || reason.isBlank() ? null : reason));
+            if (approved) {
+                return com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.approve();
+            }
+            if (handle.cancelled.get()) {
+                return com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.cancelled("运行已取消，计划审批中止且未修改文件。");
+            }
+            return com.pilot.core.flow.WorkflowGuard.PlanApprovalDecision.reject(reason);
+        };
+    }
+
+    private com.pilot.core.flow.WorkflowGuard resolveWorkflowGuard(String sessionId, String goal, RunHandle handle,
+        PreparedRunContext runContext, com.pilot.core.flow.WorkflowGuard.PlanApprovalHandler approvalHandler,
+        java.util.function.BiConsumer<String, String> planPublisher) {
+        var prepared = runContext.prepared();
+        Path resolvedWorkspace = prepared.resolvedWorkspace();
+        if (prepared.planMode()) {
+            return com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.PLAN_ONLY,
+                com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
+        if (handle.continuation) {
+            return com.pilot.core.flow.WorkflowGuard.restoreForContinuation(resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
+        if (runContext.unattended() || handle.planApprovedFromPriorTurn) {
+            return com.pilot.core.flow.WorkflowGuard.startAt(com.pilot.core.flow.WorkflowGuard.Phase.IMPLEMENTING,
+                com.pilot.core.flow.WorkflowGuard.RequestCategory.COMPLEX_CODING, resolvedWorkspace, sessionId, goal,
+                approvalHandler, planPublisher);
+        }
+        return com.pilot.core.flow.WorkflowGuard.enforce(resolvedWorkspace, sessionId, goal, approvalHandler,
+            planPublisher);
+    }
+
+    private boolean enqueueObservation(String targetSessionId, String notice) {
+        if (targetSessionId == null || targetSessionId.isBlank() || notice == null || notice.isBlank()) {
+            return false;
+        }
+        sessionObservations
+            .computeIfAbsent(targetSessionId, ignored -> new java.util.concurrent.ConcurrentLinkedQueue<>())
+            .add(notice.strip());
+        return true;
+    }
+
+    private String pollObservation(String sessionId) {
+        java.util.Queue<String> queue = sessionObservations.get(sessionId);
+        if (queue == null || queue.isEmpty()) {
+            return "";
+        }
+        StringBuilder merged = new StringBuilder();
+        String item;
+        while ((item = queue.poll()) != null) {
+            if (!merged.isEmpty()) {
+                merged.append("\n\n");
+            }
+            merged.append(item);
+        }
+        return merged.toString();
+    }
+
     private static boolean isPlanReviewReply(String input) {
         if (input == null || input.isBlank()) {
             return false;
         }
         String trimmed = input.strip();
-        return isPlanApprovalReply(trimmed) || trimmed.startsWith("针对上述方案") || trimmed.startsWith("请按以下批注修订");
+        return isPlanApprovalReply(trimmed) || trimmed.startsWith("针对上述方案") || trimmed.startsWith("请按以下批注修订")
+            || trimmed.startsWith("请结合以下针对具体步骤的修订意见") || trimmed.startsWith("请先不要修改文件");
     }
 
     private static boolean isPlanApprovalReply(String input) {
@@ -1676,7 +1772,14 @@ public class AgentRunService implements RunStarter {
             return false;
         }
         String trimmed = input.strip();
-        return trimmed.startsWith("方案已确认") || trimmed.startsWith("批准并按此执行") || trimmed.startsWith("确认计划");
+        if (trimmed.contains("？") || trimmed.contains("?") || trimmed.contains("别改") || trimmed.contains("不要改")
+            || trimmed.contains("先不要修改") || trimmed.contains("暂不执行")) {
+            return false;
+        }
+        String lower = trimmed.toLowerCase(java.util.Locale.ROOT);
+        return trimmed.startsWith("方案已确认") || trimmed.startsWith("批准并按此执行") || trimmed.startsWith("确认计划")
+            || trimmed.startsWith("同意计划") || trimmed.startsWith("按计划执行") || trimmed.startsWith("批准计划")
+            || "lgtm".equals(lower) || "approve".equals(lower) || "approved".equals(lower);
     }
 
     private void finishSnapshots(String runId) {

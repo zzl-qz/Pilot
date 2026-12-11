@@ -4,6 +4,8 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.Collection;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -18,8 +20,8 @@ import com.pilot.core.util.HostOs;
 import com.pilot.kit.wire.Jsons;
 
 /**
- * 跨平台项目测试命令自动探测器：根据仓库配置文件自动识别测试生态、真实测试命令及是否存在可执行测试，
- * 避免依赖模型臆造测试命令或把未配置测试的仓库当作「已验证」。
+ * 跨平台项目测试命令自动探测器：根据仓库配置文件与改动文件自动识别测试生态、受影响模块、
+ * 真实测试命令及是否存在可执行测试，避免依赖模型臆造测试命令或把未配置测试的仓库当作「已验证」。
  */
 public final class ProjectTestDetector {
     private static final Logger LOG = LoggerFactory.getLogger(ProjectTestDetector.class);
@@ -27,7 +29,12 @@ public final class ProjectTestDetector {
     private static final Set<String> IGNORED_DIRS = Set.of(".git", "node_modules", "target", "build", "dist", "out",
         ".idea", ".gradle", ".venv", "venv", "__pycache__", ".pilot");
 
-    public record DetectedTestSuite(String ecosystem, String command, boolean hasExistingTests, String detail) {
+    public record DetectedTestSuite(String ecosystem, String command, boolean hasExistingTests, String detail,
+        Path workingDir) {
+        public DetectedTestSuite(String ecosystem, String command, boolean hasExistingTests, String detail) {
+            this(ecosystem, command, hasExistingTests, detail, null);
+        }
+
         public boolean hasCommand() {
             return command != null && !command.isBlank();
         }
@@ -37,18 +44,31 @@ public final class ProjectTestDetector {
     }
 
     public static DetectedTestSuite detect(Path workspace) {
-        return detect(workspace, HostOs.isWindows());
+        return detect(workspace, List.of(), HostOs.isWindows());
     }
 
     /** 支持指定 OS 形态的重载，便于跨平台单测同时覆盖 Windows 与 macOS/Linux 命令分支。 */
     public static DetectedTestSuite detect(Path workspace, boolean windows) {
+        return detect(workspace, List.of(), windows);
+    }
+
+    /** 基于本轮实际改动文件优先探测受影响的子项目或 Maven 子模块，兼顾 monorepo 与前后端混合仓库。 */
+    public static DetectedTestSuite detect(Path workspace, Collection<String> changedFiles) {
+        return detect(workspace, changedFiles, HostOs.isWindows());
+    }
+
+    public static DetectedTestSuite detect(Path workspace, Collection<String> changedFiles, boolean windows) {
         if (workspace == null || !Files.isDirectory(workspace)) {
-            return new DetectedTestSuite("unknown", "", false, "工作区目录不存在");
+            return new DetectedTestSuite("unknown", "", false, "工作区目录不存在", null);
         }
         Path root = workspace.toAbsolutePath().normalize();
         String configured = readConfiguredTestCommand(root);
         if (!configured.isBlank()) {
-            return new DetectedTestSuite("custom", configured, true, "已从 .pilot/settings.json 读取自定义测试命令");
+            return new DetectedTestSuite("custom", configured, true, "已从 .pilot/settings.json 读取自定义测试命令", root);
+        }
+        DetectedTestSuite scoped = detectByChangedFiles(root, changedFiles, windows);
+        if (scoped != null) {
+            return scoped;
         }
         DetectedTestSuite direct = detectDirectory(root, windows);
         if (direct != null) {
@@ -57,9 +77,80 @@ public final class ProjectTestDetector {
         return detectSingleSubproject(root, windows);
     }
 
+    private static DetectedTestSuite detectByChangedFiles(Path root, Collection<String> changedFiles, boolean windows) {
+        if (changedFiles == null || changedFiles.isEmpty()) {
+            return null;
+        }
+        Set<Path> subprojectDirs = new LinkedHashSet<>();
+        Set<String> mavenModules = new LinkedHashSet<>();
+        boolean hasRootPom = Files.isRegularFile(root.resolve("pom.xml"));
+        for (String raw : changedFiles) {
+            classifyChangedFileProject(root, raw, hasRootPom, subprojectDirs, mavenModules);
+        }
+        if (subprojectDirs.size() == 1 && mavenModules.isEmpty()) {
+            Path sub = subprojectDirs.iterator().next();
+            DetectedTestSuite nested = detectDirectory(sub, windows);
+            if (nested != null && nested.hasCommand()) {
+                String rel = root.relativize(sub).toString().replace('\\', '/');
+                return new DetectedTestSuite(nested.ecosystem(), nested.command(), nested.hasExistingTests(),
+                    "在受影响子项目 " + rel + "/ 中" + nested.detail(), sub);
+            }
+        }
+        if (!mavenModules.isEmpty() && subprojectDirs.isEmpty() && hasRootPom) {
+            return buildScopedMavenSuite(root, mavenModules, windows);
+        }
+        return null;
+    }
+
+    private static void classifyChangedFileProject(Path root, String raw, boolean hasRootPom, Set<Path> subprojectDirs,
+        Set<String> mavenModules) {
+        if (raw == null || raw.isBlank()) {
+            return;
+        }
+        Path resolved = root.resolve(raw.strip().replace('\\', '/')).normalize();
+        if (!resolved.startsWith(root)) {
+            return;
+        }
+        Path cursor = Files.isDirectory(resolved) ? resolved : resolved.getParent();
+        while (cursor != null && cursor.startsWith(root) && !cursor.equals(root)) {
+            if (hasRootPom && Files.isRegularFile(cursor.resolve("pom.xml"))) {
+                mavenModules.add(root.relativize(cursor).toString().replace('\\', '/'));
+                return;
+            }
+            if (hasOwnProjectManifest(cursor)) {
+                subprojectDirs.add(cursor);
+                return;
+            }
+            cursor = cursor.getParent();
+        }
+    }
+
+    private static DetectedTestSuite buildScopedMavenSuite(Path root, Set<String> mavenModules, boolean windows) {
+        String baseCmd = mavenCommand(root, windows);
+        String moduleList = String.join(",", mavenModules);
+        boolean hasTests = mavenModules.stream()
+            .anyMatch(mod -> hasMatchingFiles(root.resolve(mod), ProjectTestDetector::isJvmTestFile));
+        return new DetectedTestSuite("maven", baseCmd + " -pl " + moduleList + " -am", hasTests,
+            hasTests ? "检测到受影响 Maven 模块（" + moduleList + "）与单元测试" : "检测到 Maven 模块（" + moduleList + "），但尚无单元测试文件", root);
+    }
+
+    private static boolean hasOwnProjectManifest(Path dir) {
+        return Files.isRegularFile(dir.resolve("package.json")) || Files.isRegularFile(dir.resolve("go.mod"))
+            || Files.isRegularFile(dir.resolve("Cargo.toml")) || Files.isRegularFile(dir.resolve("pyproject.toml"))
+            || Files.isRegularFile(dir.resolve("pytest.ini")) || Files.isRegularFile(dir.resolve("build.gradle"))
+            || Files.isRegularFile(dir.resolve("build.gradle.kts"))
+            || Files.isRegularFile(dir.resolve("Package.swift"));
+    }
+
     private static DetectedTestSuite detectDirectory(Path root, boolean windows) {
+        DetectedTestSuite nodeFallback = null;
         if (Files.isRegularFile(root.resolve("package.json"))) {
-            return detectNode(root, windows);
+            DetectedTestSuite node = detectNode(root, windows);
+            if (node.hasExistingTests()) {
+                return node;
+            }
+            // 若根目录存在无 scripts.test 的工具型 package.json（如 Prettier/Husky），继续探测后端/多语言构建文件避免误阻断
+            nodeFallback = node;
         }
         if (Files.isRegularFile(root.resolve("pom.xml"))) {
             return detectMaven(root, windows);
@@ -77,67 +168,107 @@ public final class ProjectTestDetector {
         if (Files.isRegularFile(root.resolve("pyproject.toml")) || Files.isRegularFile(root.resolve("pytest.ini"))
             || Files.isRegularFile(root.resolve("setup.cfg"))
             || Files.isRegularFile(root.resolve("requirements.txt"))) {
-            return detectPython(root);
+            return detectPython(root, windows);
         }
         if (hasPythonTestFiles(root)) {
-            return new DetectedTestSuite("python", "python -m unittest discover", true, "检测到 Python 测试文件");
+            String pyBin = windows ? "python" : "python3";
+            return new DetectedTestSuite("python", pyBin + " -m unittest discover", true, "检测到 Python 测试文件", root);
         }
-        return null;
+        if (hasDotnetProject(root)) {
+            boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isDotnetTestFile);
+            return new DetectedTestSuite("dotnet", "dotnet test", hasTests,
+                hasTests ? "检测到 .NET 工程与测试文件" : "检测到 .NET 工程，但尚无测试文件", root);
+        }
+        if (Files.isRegularFile(root.resolve("Package.swift"))) {
+            boolean hasTests = Files.isDirectory(root.resolve("Tests"));
+            return new DetectedTestSuite("swift", "swift test", hasTests,
+                hasTests ? "检测到 Swift Package 与 Tests/" : "检测到 Package.swift，但尚无 Tests/ 目录", root);
+        }
+        if (Files.isRegularFile(root.resolve("Gemfile"))) {
+            boolean hasTests = Files.isDirectory(root.resolve("spec"));
+            return new DetectedTestSuite("ruby", "bundle exec rspec", hasTests,
+                hasTests ? "检测到 Ruby 工程与 spec/ 测试" : "检测到 Gemfile，但尚无 spec/ 测试目录", root);
+        }
+        return nodeFallback;
     }
 
     private static DetectedTestSuite detectNode(Path root, boolean windows) {
         String runner = detectNodePackageManager(root, windows);
         String testScript = readPackageJsonScript(root.resolve("package.json"), "test");
         if (testScript.isBlank()) {
+            String fallbackScript = firstPresentScript(root.resolve("package.json"), List.of("test:unit", "check"));
+            if (!fallbackScript.isBlank()) {
+                return new DetectedTestSuite("node", runner + " run " + fallbackScript, true,
+                    "已识别 package.json scripts." + fallbackScript, root);
+            }
             boolean hasFiles = hasMatchingFiles(root, ProjectTestDetector::isNodeTestFile);
             return new DetectedTestSuite("node", runner + " test", false,
-                hasFiles ? "package.json 未配置 scripts.test，请先配置测试脚本后再运行" : "package.json 未配置 scripts.test 且仓库中无测试文件");
+                hasFiles ? "package.json 未配置 scripts.test，请先配置测试脚本后再运行" : "package.json 未配置 scripts.test 且仓库中无测试文件",
+                root);
         }
         if (isPlaceholderNpmTest(testScript)) {
             return new DetectedTestSuite("node", runner + " test", false,
-                "package.json 的 scripts.test 为默认占位脚本（no test specified），请先编写测试并配置真实测试命令");
+                "package.json 的 scripts.test 为默认占位脚本（no test specified），请先编写测试并配置真实测试命令", root);
         }
-        return new DetectedTestSuite("node", runner + " test", true, "已识别 package.json scripts.test: " + testScript);
+        return new DetectedTestSuite("node", runner + " test", true, "已识别 package.json scripts.test: " + testScript,
+            root);
+    }
+
+    private static String firstPresentScript(Path packageJson, List<String> names) {
+        for (String name : names) {
+            if (!readPackageJsonScript(packageJson, name).isBlank()) {
+                return name;
+            }
+        }
+        return "";
     }
 
     private static DetectedTestSuite detectMaven(Path root, boolean windows) {
         String cmd = mavenCommand(root, windows);
         boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isJvmTestFile);
         return new DetectedTestSuite("maven", cmd, hasTests,
-            hasTests ? "检测到 Maven 工程与单元测试文件" : "检测到 pom.xml，但 src/test 下尚无单元测试文件");
+            hasTests ? "检测到 Maven 工程与单元测试文件" : "检测到 pom.xml，但 src/test 下尚无单元测试文件", root);
     }
 
     private static DetectedTestSuite detectGradle(Path root, boolean windows) {
         String cmd = gradleCommand(root, windows);
         boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isJvmTestFile);
         return new DetectedTestSuite("gradle", cmd, hasTests,
-            hasTests ? "检测到 Gradle 工程与单元测试文件" : "检测到 Gradle 构建文件，但 src/test 下尚无单元测试文件");
+            hasTests ? "检测到 Gradle 工程与单元测试文件" : "检测到 Gradle 构建文件，但 src/test 下尚无单元测试文件", root);
     }
 
     private static DetectedTestSuite detectGo(Path root) {
         boolean hasTests = hasMatchingFiles(root, path -> path.getFileName().toString().endsWith("_test.go"));
         return new DetectedTestSuite("go", "go test ./...", hasTests,
-            hasTests ? "检测到 Go 模块与 *_test.go 测试文件" : "检测到 go.mod，但仓库中尚无 *_test.go 测试文件");
+            hasTests ? "检测到 Go 模块与 *_test.go 测试文件" : "检测到 go.mod，但仓库中尚无 *_test.go 测试文件", root);
     }
 
     private static DetectedTestSuite detectRust(Path root) {
         boolean hasTests = hasMatchingFiles(root, ProjectTestDetector::isRustTestFile) || hasInlineRustTests(root);
         return new DetectedTestSuite("rust", "cargo test", hasTests,
-            hasTests ? "检测到 Cargo 工程与 Rust 测试用例" : "检测到 Cargo.toml，但尚无 tests/ 或 #[test] 测试用例");
+            hasTests ? "检测到 Cargo 工程与 Rust 测试用例" : "检测到 Cargo.toml，但尚无 tests/ 或 #[test] 测试用例", root);
     }
 
-    private static DetectedTestSuite detectPython(Path root) {
+    private static DetectedTestSuite detectPython(Path root, boolean windows) {
         boolean hasTests = hasPythonTestFiles(root);
         boolean pytestHint =
             Files.isRegularFile(root.resolve("pytest.ini")) || fileContains(root.resolve("pyproject.toml"), "pytest")
                 || fileContains(root.resolve("setup.cfg"), "pytest")
                 || fileContains(root.resolve("requirements.txt"), "pytest");
-        String cmd = "pytest -q";
-        if (!pytestHint && hasTests && !Files.isRegularFile(root.resolve("pyproject.toml"))) {
-            cmd = "python -m unittest discover";
-        }
+        String cmd = resolvePythonTestCommand(root, windows, pytestHint, hasTests);
         return new DetectedTestSuite("python", cmd, hasTests,
-            hasTests ? "检测到 Python 工程与测试文件" : "检测到 Python 工程，但尚无 test_*.py / *_test.py 测试文件");
+            hasTests ? "检测到 Python 工程与测试文件" : "检测到 Python 工程，但尚无 test_*.py / *_test.py 测试文件", root);
+    }
+
+    private static String resolvePythonTestCommand(Path root, boolean windows, boolean pytestHint, boolean hasTests) {
+        Path venvPytest = windows ? root.resolve(".venv/Scripts/pytest.exe") : root.resolve(".venv/bin/pytest");
+        if (Files.isRegularFile(venvPytest)) {
+            return (windows ? ".venv\\Scripts\\pytest.exe" : ".venv/bin/pytest") + " -q";
+        }
+        if (!pytestHint && hasTests && !Files.isRegularFile(root.resolve("pyproject.toml"))) {
+            return (windows ? "python" : "python3") + " -m unittest discover";
+        }
+        return "pytest -q";
     }
 
     private static DetectedTestSuite detectSingleSubproject(Path root, boolean windows) {
@@ -147,16 +278,14 @@ public final class ProjectTestDetector {
             for (Path sub : subdirs) {
                 DetectedTestSuite nested = detectDirectory(sub, windows);
                 if (nested != null && nested.hasCommand()) {
-                    String prefix =
-                        windows ? "cd /d \"" + sub.getFileName() + "\" && " : "cd \"" + sub.getFileName() + "\" && ";
-                    return new DetectedTestSuite(nested.ecosystem(), prefix + nested.command(),
-                        nested.hasExistingTests(), "在子目录 " + sub.getFileName() + "/ 中" + nested.detail());
+                    return new DetectedTestSuite(nested.ecosystem(), nested.command(), nested.hasExistingTests(),
+                        "在子目录 " + sub.getFileName() + "/ 中" + nested.detail(), sub);
                 }
             }
         } catch (IOException e) {
             LOG.debug("扫描子目录测试配置失败 ({}): {}", root, e.getMessage());
         }
-        return new DetectedTestSuite("unknown", "", false, "未识别到项目测试配置文件与现有测试，请先编写可运行的测试并配置测试入口");
+        return new DetectedTestSuite("unknown", "", false, "未识别到项目测试配置文件与现有测试，请先编写可运行的测试并配置测试入口", root);
     }
 
     private static String detectNodePackageManager(Path root, boolean windows) {
@@ -275,6 +404,23 @@ public final class ProjectTestDetector {
     private static boolean isRustTestFile(Path path) {
         String norm = path.toString().replace('\\', '/');
         return norm.contains("/tests/") && norm.endsWith(".rs");
+    }
+
+    private static boolean hasDotnetProject(Path root) {
+        try (Stream<Path> children = Files.list(root)) {
+            return children.filter(Files::isRegularFile).anyMatch(path -> {
+                String lower = path.getFileName().toString().toLowerCase(Locale.ROOT);
+                return lower.endsWith(".csproj") || lower.endsWith(".sln") || lower.endsWith(".fsproj");
+            });
+        } catch (IOException e) {
+            LOG.debug("扫描 .NET 工程文件失败 ({}): {}", root, e.getMessage());
+            return false;
+        }
+    }
+
+    private static boolean isDotnetTestFile(Path path) {
+        String name = path.getFileName().toString();
+        return name.endsWith("Tests.cs") || name.endsWith("Test.cs") || name.endsWith("Spec.cs");
     }
 
     private static boolean hasInlineRustTests(Path root) {

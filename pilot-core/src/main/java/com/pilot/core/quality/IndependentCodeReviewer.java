@@ -300,6 +300,10 @@ public final class IndependentCodeReviewer {
             }
             return parseReviewOutcome(call.args());
         } catch (RuntimeException reviewError) {
+            if (!cancelled.getAsBoolean()) {
+                // 非用户主动取消导致的异常（如网络中断）放行时必须清理线程中断位，避免污染池化工作线程
+                Thread.interrupted();
+            }
             LOGGER.warn("Independent code review failed; will not treat review as passed", reviewError);
             String detail =
                 reviewError.getMessage() == null ? reviewError.getClass().getSimpleName() : reviewError.getMessage();

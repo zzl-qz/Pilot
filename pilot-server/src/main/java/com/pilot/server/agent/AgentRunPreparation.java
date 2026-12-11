@@ -496,17 +496,12 @@ public final class AgentRunPreparation {
         Set<String> availableTools =
             new LinkedHashSet<>(review.active() ? tools.names() : sessionTools(tools, planMode, browserModeActive));
         addNativeToolNames(availableTools, input.nativeCapabilities());
-        // 顶层系统提示词只按会话稳定核心能力裁剪，避免中途激活延迟工具导致后续 run 改写 systemPrompt 击穿前缀缓存。
+        // 顶层系统提示词只按会话稳定核心能力裁剪，避免中途激活延迟工具或每轮记忆召回改写 systemPrompt 击穿前缀缓存。
         Set<String> promptTools =
             review.active() ? availableTools : stablePromptTools(tools, planMode, browserModeActive);
-        List<ContextComposition.Source> promptSources = systemPromptParts(input.sessionId(), workspace, promptTools,
-            catalog, review, planMode, browserModeActive, goalModeActive, teamworkModeActive, swarmModeActive);
-        if (!review.active() && memoryService != null) {
-            String recalled = memoryService.recallForTask(resolvedWorkspace, rawInput, 5);
-            if (!recalled.isEmpty()) {
-                promptSources = appendDynamicSource(promptSources, "rules", recalled);
-            }
-        }
+        PromptModes modes = new PromptModes(review, planMode, browserModeActive, goalModeActive, teamworkModeActive,
+            swarmModeActive, pipelineModeActive ? pipelineMode : null);
+        List<ContextComposition.Source> promptSources = systemPromptParts(workspace, promptTools, catalog, modes);
         String systemPrompt =
             promptSources.stream().map(ContextComposition.Source::text).collect(Collectors.joining("\n\n"));
         return new PreparedRun(workspace, resolvedWorkspace, workspaceValidator, review, tools, availableTools,
@@ -514,12 +509,42 @@ public final class AgentRunPreparation {
             swarmModeActive);
     }
 
+    /** 按本轮用户输入召回工作区情景记忆，挂接在当前轮输入上下文而非系统提示，防止击穿多轮 KV 前缀缓存。 */
+    String recallMemoryForTurn(Path resolvedWorkspace, String rawInput) {
+        if (memoryService == null || resolvedWorkspace == null || rawInput == null || rawInput.isBlank()) {
+            return "";
+        }
+        try {
+            return memoryService.recallForTask(resolvedWorkspace, rawInput, 5);
+        } catch (RuntimeException e) {
+            log.debug("本轮情景记忆召回跳过: {}", e.getMessage());
+            return "";
+        }
+    }
+
     record ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
         String workspace, boolean unattended, TaskControlService.TaskContract executionTask, ModelClient measuredChild,
         Function<String, ModelClient> routedChild, PermissionGate sessionGate, AgentLoop.Config config,
         BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage, AgentProfileCatalog profiles,
         Consumer<SessionEvent> sink, ApprovalBroker approvals, ConversationRepository conversations,
-        ModelSettings modelSettings, GitWorktrees worktrees, CoordinateSessionTool.PeerNotifier peerNotifier) {
+        ModelSettings modelSettings, GitWorktrees worktrees, CoordinateSessionTool.PeerNotifier peerNotifier,
+        BooleanSupplier writesAllowed) {
+        ExecutionToolsContext {
+            writesAllowed = writesAllowed == null ? () -> true : writesAllowed;
+        }
+
+        ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
+            String workspace, boolean unattended, TaskControlService.TaskContract executionTask,
+            ModelClient measuredChild, Function<String, ModelClient> routedChild, PermissionGate sessionGate,
+            AgentLoop.Config config, BooleanSupplier cancelled, SpawnAgentTool.UsageSink childUsage,
+            AgentProfileCatalog profiles, Consumer<SessionEvent> sink, ApprovalBroker approvals,
+            ConversationRepository conversations, ModelSettings modelSettings, GitWorktrees worktrees,
+            CoordinateSessionTool.PeerNotifier peerNotifier) {
+            this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
+                routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
+                modelSettings, worktrees, peerNotifier, () -> true);
+        }
+
         ExecutionToolsContext(PreparedRun prepared, GoalExecutionPolicy goalPolicy, String sessionId, String runId,
             String workspace, boolean unattended, TaskControlService.TaskContract executionTask,
             ModelClient measuredChild, Function<String, ModelClient> routedChild, PermissionGate sessionGate,
@@ -528,7 +553,7 @@ public final class AgentRunPreparation {
             ConversationRepository conversations, ModelSettings modelSettings, GitWorktrees worktrees) {
             this(prepared, goalPolicy, sessionId, runId, workspace, unattended, executionTask, measuredChild,
                 routedChild, sessionGate, config, cancelled, childUsage, profiles, sink, approvals, conversations,
-                modelSettings, worktrees, null);
+                modelSettings, worktrees, null, () -> true);
         }
     }
 
@@ -582,18 +607,27 @@ public final class AgentRunPreparation {
         if (ctx.routedChild() != null) {
             spawnAgent.withChildRoute(() -> ctx.modelSettings().snapshot().childModel(), ctx.routedChild());
         }
+        SubagentService.RunContext pipelineSubagentCtx = null;
         if (subagents != null) {
             Path resolvedWorkspace = toolFactory.resolve(workspace);
             PathValidator.WriteGuard childGuard = collaborativeWriteGuard(sessionId, resolvedWorkspace);
             Consumer<String> parentNotifier =
                 ctx.peerNotifier() == null ? null : notice -> ctx.peerNotifier().notifyPeer(sessionId, notice);
-            SubagentService.RunContext runContext =
-                new SubagentService.RunContext(sessionId, runId, workspace, extraRoots, planMode, ctx.measuredChild(),
-                    Map.of(), ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
-                    ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(),
-                    ctx.approvals(), ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(),
-                    ctx.cancelled(), ctx.childUsage(), ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard,
-                    SubagentService.Nesting.root(parentNotifier));
+            boolean swarmActive = ctx.prepared().swarmMode() || ctx.prepared().teamworkMode();
+            SubagentService.Nesting rootNesting =
+                SubagentService.Nesting.root(parentNotifier, sessionId, ctx.writesAllowed(), swarmActive);
+            SubagentService.RunContext runContext = new SubagentService.RunContext(sessionId, runId, workspace,
+                extraRoots, planMode, ctx.measuredChild(), Map.of(),
+                ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
+                ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
+                ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
+                ctx.profiles(), SpawnAgentTool.Budget.DEFAULT, childGuard, rootNesting);
+            pipelineSubagentCtx = new SubagentService.RunContext(sessionId, runId + ":pipeline", workspace, extraRoots,
+                planMode, ctx.measuredChild(), Map.of(),
+                ctx.routedChild() == null ? () -> "" : () -> ctx.modelSettings().snapshot().childModel(),
+                ctx.routedChild() == null ? name -> null : ctx.routedChild(), tools, ctx.sessionGate(), ctx.approvals(),
+                ctx.config(), () -> ctx.conversations().load(sessionId), ctx.sink(), ctx.cancelled(), ctx.childUsage(),
+                ctx.profiles(), new SpawnAgentTool.Budget(24, 60, 12), childGuard, rootNesting);
             spawnAgent.withRuntime(subagents, runContext);
             tools.register(spawnAgent);
             tools.register(new SendAgentMessageTool(subagents, runContext));
@@ -612,10 +646,17 @@ public final class AgentRunPreparation {
             tools.register(new SwarmBoardTool(swarmBoard, sessionId, "coordinator"));
         }
         if (!planMode && pipelineStore != null && pipelineRunner != null) {
-            tools.register(
-                new RunPipelineTool(pipelineStore, pipelineRunner, sessionId, runId, toolFactory.resolve(workspace),
-                    (role, name, task, writeMode) -> spawnAgent.execute(new SpawnAgentTool.Args(task, role, name,
-                        writeMode ? "write" : "read", "none", List.of(), false, "none", null, null))));
+            SubagentService.RunContext dedicatedPipelineCtx = pipelineSubagentCtx;
+            PipelineRunner.SubagentDispatcher pipelineDispatcher = dedicatedPipelineCtx != null
+                ? (role, name, task,
+                    writeMode) -> subagents.spawn(dedicatedPipelineCtx,
+                        new SubagentService.SpawnRequest(task, role, name, writeMode ? "write" : "read", "none", false,
+                            "none", "", ""))
+                        .text()
+                : (role, name, task, writeMode) -> spawnAgent.execute(new SpawnAgentTool.Args(task, role, name,
+                    writeMode ? "write" : "read", "none", List.of(), false, "none", null, null));
+            tools.register(new RunPipelineTool(pipelineStore, pipelineRunner, sessionId, runId,
+                toolFactory.resolve(workspace), pipelineDispatcher));
         }
         if (selectorStore != null && selectorEngine != null && mapReduceRunner != null) {
             tools.register(new MapReduceTool(selectorStore, selectorEngine, mapReduceRunner,
@@ -828,7 +869,15 @@ public final class AgentRunPreparation {
                     return baseline;
                 }
                 var ruled = rules.get().evaluate(call);
-                return ruled != null ? ruled : baseline;
+                if (ruled != null) {
+                    // 工作区宽泛 allow 规则绝不能绕过 SensitiveFileGuard / CommandRiskGuard / 浏览器高敏动作的强制确认
+                    if (ruled.decision() == PermissionDecision.ALLOW && tool != null && tool.confirm(call.args())) {
+                        return baseline.decision() == PermissionDecision.ASK ? baseline
+                            : PermissionResult.ask("本次操作命中敏感或高危动作门禁，工作区 allow 规则不能替代人工确认");
+                    }
+                    return ruled;
+                }
+                return baseline;
             }
 
             @Override
@@ -964,9 +1013,12 @@ public final class AgentRunPreparation {
             .orElse("");
     }
 
-    private List<ContextComposition.Source> systemPromptParts(String sessionId, String workspace,
-        Set<String> availableTools, SkillCatalog catalog, ReviewMode review, boolean planMode, boolean browserMode,
-        boolean goalMode, boolean teamworkMode, boolean swarmMode) {
+    private record PromptModes(ReviewMode review, boolean planMode, boolean browserMode, boolean goalMode,
+        boolean teamworkMode, boolean swarmMode, PipelineMode pipelineMode) {
+    }
+
+    private List<ContextComposition.Source> systemPromptParts(String workspace, Set<String> availableTools,
+        SkillCatalog catalog, PromptModes modes) {
         Map<String, String> variables = new LinkedHashMap<>(PromptLibrary.environment(workspace));
         variables.put("skills", skills.catalogText(catalog));
         List<ContextComposition.Source> staticParts = new ArrayList<>();
@@ -982,29 +1034,14 @@ public final class AgentRunPreparation {
         if (!rules.isEmpty()) {
             staticParts.add(new ContextComposition.Source("rules", rules));
         }
-        if (review.active()) {
+        if (modes.review().active()) {
             staticParts.add(new ContextComposition.Source("system",
-                PROMPTS.render("review/protocol", Map.of("scope", review.scopeText())).strip()));
-        } else if (planMode) {
+                PROMPTS.render("review/protocol", Map.of("scope", modes.review().scopeText())).strip()));
+        } else if (modes.planMode()) {
             staticParts.add(new ContextComposition.Source("system",
                 "当前处于只读分析与规划模式（plan）：只读代码、分析问题与制定可执行方案或计划；写工具已剥离，不得修改工作区文件或运行写命令。"));
         } else {
-            if (browserMode) {
-                staticParts
-                    .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
-            }
-            if (teamworkMode) {
-                staticParts.add(
-                    new ContextComposition.Source("system", PROMPTS.render("teamwork/protocol", Map.of()).strip()));
-            }
-            if (swarmMode) {
-                staticParts
-                    .add(new ContextComposition.Source("system", PROMPTS.render("swarm/protocol", Map.of()).strip()));
-            }
-            if (goalMode) {
-                staticParts
-                    .add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
-            }
+            appendActiveModeProtocols(staticParts, modes);
         }
         String memory = ProjectRuleLoader.loadMemory(toolFactory.resolve(workspace),
             dataDir == null ? null : dataDir.file("memory"), PROMPTS);
@@ -1024,14 +1061,34 @@ public final class AgentRunPreparation {
         return List.copyOf(parts);
     }
 
-    private static List<ContextComposition.Source> appendDynamicSource(List<ContextComposition.Source> existing,
-        String category, String text) {
-        boolean hasBoundary = existing.stream()
-            .anyMatch(part -> part.text() != null && part.text().contains(ContextComposition.DYNAMIC_SYSTEM_BOUNDARY));
-        List<ContextComposition.Source> updated = new ArrayList<>(existing);
-        String payload = hasBoundary ? text : ContextComposition.DYNAMIC_SYSTEM_BOUNDARY + "\n" + text;
-        updated.add(new ContextComposition.Source(category, payload));
-        return List.copyOf(updated);
+    private void appendActiveModeProtocols(List<ContextComposition.Source> staticParts, PromptModes modes) {
+        if (modes.browserMode()) {
+            staticParts
+                .add(new ContextComposition.Source("system", PROMPTS.render("browser/protocol", Map.of()).strip()));
+        }
+        if (modes.teamworkMode()) {
+            staticParts
+                .add(new ContextComposition.Source("system", PROMPTS.render("teamwork/protocol", Map.of()).strip()));
+        }
+        if (modes.swarmMode()) {
+            staticParts
+                .add(new ContextComposition.Source("system", PROMPTS.render("swarm/protocol", Map.of()).strip()));
+        }
+        if (modes.goalMode()) {
+            staticParts.add(new ContextComposition.Source("system", PROMPTS.render("goal/protocol", Map.of()).strip()));
+        }
+        if (modes.pipelineMode() != null && modes.pipelineMode().active()) {
+            String target = modes.pipelineMode().pipelineName();
+            String arg = modes.pipelineMode().argument();
+            StringBuilder hint = new StringBuilder("当前通过 /pipeline 显式启用流水线编排模式，请使用 run_pipeline 工具执行并汇报真实结果。");
+            if (!target.isBlank()) {
+                hint.append(" 目标流水线：").append(target).append("。");
+            }
+            if (!arg.isBlank()) {
+                hint.append(" 附加参数/命令：").append(arg).append("。");
+            }
+            staticParts.add(new ContextComposition.Source("system", hint.toString()));
+        }
     }
 
     private static void addNativeToolNames(Set<String> names, Set<NativeCapability> capabilities) {

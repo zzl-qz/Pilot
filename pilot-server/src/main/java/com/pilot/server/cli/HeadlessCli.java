@@ -42,6 +42,7 @@ import com.pilot.core.model.OpenAiResponsesModelClient;
 import com.pilot.core.model.WireModelClient;
 import com.pilot.core.permission.PermissionMode;
 import com.pilot.core.permission.PolicyPermissionGate;
+import com.pilot.core.prompt.PromptLibrary;
 import com.pilot.core.tool.ToolRegistry;
 import com.pilot.kit.util.Checks;
 import com.pilot.server.tool.CoreWorkspaceTools;
@@ -76,8 +77,8 @@ public final class HeadlessCli {
     private static final int DEFAULT_TIMEOUT_SECONDS = 120;
     private static final int MAX_TIMEOUT_SECONDS = 600;
     private static final Pattern JSON_FENCE = Pattern.compile("(?s)```(?:json)?\\s*(\\{.*\\}|\\[.*\\])\\s*```");
-    private static final Set<String> BLOCKED_FAILURE_CODES =
-        Set.of("MAX_STEPS", "REPEATED_TOOL_CALL", "PERMISSION_DENIED", "USER_DENIED", "BUDGET_EXCEEDED");
+    private static final Set<String> BLOCKED_FAILURE_CODES = Set.of("MAX_STEPS", "NO_PROGRESS", "BLOCKED", "NEED_INPUT",
+        "WAITING", "BUDGET_LIMITED", "BUDGET_EXHAUSTED", "VERIFICATION_FAILED", "PERMISSION_DENIED", "USER_DENIED");
 
     public enum OutputFormat {
         TEXT, JSON, STREAM_JSON
@@ -153,7 +154,7 @@ public final class HeadlessCli {
 
         long startedAt = System.nanoTime();
         ToolRegistry tools = CoreWorkspaceTools.headless(options.workspace());
-        String systemPrompt = buildSystemPrompt(options.workspace(), options.jsonSchema());
+        String systemPrompt = buildSystemPrompt(options.workspace(), options.jsonSchema(), tools.names());
         AgentLoop.Config config =
             new AgentLoop.Config(options.maxSteps(), 0, 3, systemPrompt, List::of, 120_000, options.completionChecks());
         AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -167,9 +168,11 @@ public final class HeadlessCli {
             // JVM 正在退出时忽略 hook 注册
         }
 
-        AgentLoop loop = new AgentLoop(client, tools, new PolicyPermissionGate(options.permissionMode()),
-            ApprovalBroker.denyAll(), config, cancellation).withSelfReview(false).withLintGate(
-                options.completionChecks() ? LintGate.enabled().withShallowChecks(false) : LintGate.disabled());
+        AgentLoop loop =
+            new AgentLoop(client, tools, new PolicyPermissionGate(options.permissionMode()), ApprovalBroker.denyAll(),
+                config, cancellation).withSelfReview(false).withQualityWorkspace(options.workspace())
+                .withReadOnlySession(options.permissionMode() == PermissionMode.READ_ONLY).withLintGate(
+                    options.completionChecks() ? LintGate.enabled().withShallowChecks(false) : LintGate.disabled());
         AtomicReference<RunUsageUpdated> latestUsage = new AtomicReference<>();
 
         if (options.outputFormat() == OutputFormat.STREAM_JSON) {
@@ -589,10 +592,13 @@ public final class HeadlessCli {
         return new OpenAiCompatibleModelClient(http, mapper, endpoint, apiKey, modelName, timeout);
     }
 
-    private static String buildSystemPrompt(Path workspace, String jsonSchema) {
-        StringBuilder out = new StringBuilder(AgentLoop.DEFAULT_SYSTEM_PROMPT);
+    private static String buildSystemPrompt(Path workspace, String jsonSchema, Set<String> toolNames) {
+        Map<String, String> vars = new LinkedHashMap<>(PromptLibrary.environment(workspace.toString()));
+        vars.put("skills", "");
+        String basePrompt = PromptLibrary.standard().system(vars, toolNames);
+        StringBuilder out = new StringBuilder(basePrompt);
         out.append("\n\n[Headless CLI 模式]\n").append("当前运行在无界面的单次批处理模式（工作区：").append(workspace).append("）。\n")
-            .append("不要向用户追问或等待交互审批；直接基于工作区证据完成任务并给出简洁准确的结果。");
+            .append("不要向用户追问或等待交互审批（无需调用 classify_request / request_plan_approval）；直接基于工作区证据完成任务并给出简洁准确的结果。");
         try {
             ProjectRulesFile.Preview preview = ProjectRulesFile.read(ProjectRulesFile.path(workspace));
             String rules = preview.text().strip();

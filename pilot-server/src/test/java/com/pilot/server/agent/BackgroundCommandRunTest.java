@@ -36,7 +36,7 @@ import com.pilot.server.run.RunStarter;
 import com.pilot.server.security.LocalControlTestConfig;
 
 @SpringBootTest(properties = {"pilot.store=memory", "pilot.runtime.provision=false", "pilot.web-search.local=false",
-    "pilot.agent.permission-mode=AUTO", "pilot.agent.completion-checks=false"})
+    "pilot.agent.permission-mode=AUTO", "pilot.agent.completion-checks=false", "pilot.workflow.enabled=false"})
 @AutoConfigureMockMvc
 @Import(LocalControlTestConfig.class)
 @com.pilot.server.WindowsJdkLoopbackSensitive

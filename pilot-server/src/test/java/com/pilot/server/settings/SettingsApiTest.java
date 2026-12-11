@@ -61,26 +61,26 @@ class SettingsApiTest {
     }
 
     @Test
-    void completionChecksDefaultsOffRoundTripsAndRejectsNullPayload() throws Exception {
+    void completionChecksDefaultsOnRoundTripsAndRejectsNullPayload() throws Exception {
         mvc.perform(get("/api/settings")).andExpect(status().isOk())
-            .andExpect(jsonPath("$.completionChecks").value(false));
+            .andExpect(jsonPath("$.completionChecks").value(true));
         try {
             mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"enabled\":true}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.completionChecks").value(true));
+                .content("{\"enabled\":false}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.completionChecks").value(false));
             mvc.perform(get("/api/settings")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.completionChecks").value(true));
+                .andExpect(jsonPath("$.completionChecks").value(false));
 
             mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON).content("{}"))
                 .andExpect(status().isBadRequest());
             mvc.perform(put("/api/settings/completion-checks")).andExpect(status().isBadRequest());
 
             mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"enabled\":false}")).andExpect(status().isOk())
-                .andExpect(jsonPath("$.completionChecks").value(false));
+                .content("{\"enabled\":true}")).andExpect(status().isOk())
+                .andExpect(jsonPath("$.completionChecks").value(true));
         } finally {
             mvc.perform(put("/api/settings/completion-checks").contentType(MediaType.APPLICATION_JSON)
-                .content("{\"enabled\":false}")).andExpect(status().isOk());
+                .content("{\"enabled\":true}")).andExpect(status().isOk());
         }
     }
 

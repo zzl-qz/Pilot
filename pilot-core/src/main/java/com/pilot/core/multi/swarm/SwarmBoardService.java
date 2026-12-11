@@ -10,6 +10,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.function.BiConsumer;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -28,6 +30,7 @@ public final class SwarmBoardService {
     public static final String STATUS_DONE = "done";
     public static final String STATUS_BLOCKED = "blocked";
 
+    private static final System.Logger LOG = System.getLogger(SwarmBoardService.class.getName());
     private static final int MAX_MESSAGES_PER_BOARD = 200;
     private static final int MAX_TASKS_PER_BOARD = 100;
     private static final int MAX_CONTENT_CHARS = 2_000;
@@ -72,6 +75,14 @@ public final class SwarmBoardService {
     }
 
     private final ConcurrentMap<String, SessionBoard> boards = new ConcurrentHashMap<>();
+    private final List<BiConsumer<String, SwarmMessage>> postListeners = new CopyOnWriteArrayList<>();
+
+    /** 注册消息发布监听，供子代理运行时把 @mention 实时投递给同根会话下的活跃成员。 */
+    public void addPostListener(BiConsumer<String, SwarmMessage> listener) {
+        if (listener != null) {
+            postListeners.add(listener);
+        }
+    }
 
     public SwarmMessage post(String sessionId, String sender, String rawTopic, String rawContent) {
         String key = requireSession(sessionId);
@@ -83,15 +94,22 @@ public final class SwarmBoardService {
         String topic = normalizeTopic(rawTopic);
         List<String> mentions = extractMentions(content);
         SessionBoard board = boards.computeIfAbsent(key, ignored -> new SessionBoard());
+        SwarmMessage created;
         synchronized (board) {
-            SwarmMessage created =
-                new SwarmMessage(++board.nextSeq, cleanSender, topic, content, mentions, Instant.now());
+            created = new SwarmMessage(++board.nextSeq, cleanSender, topic, content, mentions, Instant.now());
             board.messages.add(created);
             if (board.messages.size() > MAX_MESSAGES_PER_BOARD) {
                 board.messages.removeFirst();
             }
-            return created;
         }
+        for (BiConsumer<String, SwarmMessage> listener : postListeners) {
+            try {
+                listener.accept(key, created);
+            } catch (RuntimeException failure) {
+                LOG.log(System.Logger.Level.DEBUG, "蜂群消息订阅者回调失败，已跳过", failure);
+            }
+        }
+        return created;
     }
 
     public List<SwarmMessage> read(String sessionId, long sinceSeq, String mentionFilter, int limit) {

@@ -102,7 +102,7 @@ class ServerCodingWorkflowIntegrationTest {
             h.sessions.subscribe(h.sessionId, 0L, env -> {
                 if (env.payload() instanceof ApprovalRequired req
                     && ToolNames.REQUEST_PLAN_APPROVAL.equals(req.name())) {
-                    assertTrue(String.valueOf(req.args().get("previewDiff")).contains("修正 sum 函数"));
+                    assertTrue(String.valueOf(req.args().get("planMarkdown")).contains("修正 sum 函数"));
                     h.approvals.resolve(req.callId(), true);
                 }
             });
@@ -155,7 +155,6 @@ class ServerCodingWorkflowIntegrationTest {
         };
 
         try (Harness h = new Harness(workspace, model)) {
-            h.service.setWorkflowSettings(WorkflowSettings.disabled());
             String planStatus = h.runAndWait("重构支付折扣计算模块", true);
             assertEquals(TaskControlStatus.COMPLETED.name(), planStatus);
             assertEquals(2, h.plans.load(h.sessionId).size());

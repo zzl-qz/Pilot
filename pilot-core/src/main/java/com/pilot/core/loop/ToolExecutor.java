@@ -242,6 +242,12 @@ public final class ToolExecutor {
                             }
                             mergedArgs.putAll(pre.updatedInput());
                             effectiveCall = new ToolCall(call.callId(), call.name(), mergedArgs);
+                            String recheckedWorkflow =
+                                workflowGuard.checkToolCall(effectiveCall.name(), tool.get() instanceof WritesFiles,
+                                    tool.get().readOnly(effectiveCall.args()), effectiveCall.args());
+                            if (recheckedWorkflow != null) {
+                                return ToolResult.text(recheckedWorkflow);
+                            }
                             // 防止 PreToolUse 钩子在审批之后或无审批调用里篡改高危/出沙箱参数绕过用户确认。
                             if (tool.get().confirm(effectiveCall.args())
                                 && (!userApproved.get() || !Objects.equals(call.args(), effectiveCall.args()))) {
@@ -266,10 +272,14 @@ public final class ToolExecutor {
         if (!preExtraContext[0].isBlank()) {
             result = result + "\n\n[PreToolUse]\n" + preExtraContext[0];
         }
+        // 先计算原生命令退出码（如 run_command exit 1）再派发 PostToolUse / PostToolUseFailure，确保失败命令真正触发 PostToolUseFailure
+        String nativeCheck = (tool.isPresent() && !blocked(primaryResult) && replayed == null
+            && tool.get() instanceof ProducesCheck produces) ? produces.checkSummary(call, primaryResult) : null;
+        boolean commandFailed = nativeCheck != null && VerificationCheck.isFailing(nativeCheck);
         // PostToolUse / PostToolUseFailure：把格式化/lint 或失败诊断钩子结果强制注入模型上下文，即使原输出被压缩也不丢失
         String postHookSection = "";
         if (invoked.get()) {
-            boolean failed = !succeeded(primaryResult);
+            boolean failed = !succeeded(primaryResult) || commandFailed;
             Hooks.Event postEvent = failed ? Hooks.Event.POST_TOOL_USE_FAILURE : Hooks.Event.POST_TOOL_USE;
             Result post = runHooks(postEvent, call, primaryResult, failed, events, beforeStart);
             String postBody = combineHookFeedback(post);
@@ -282,7 +292,6 @@ public final class ToolExecutor {
         ArrayList<String> changedPaths =
             new ArrayList<>(replayed != null ? replayed.changedPaths() : execution.changedPaths());
         ArrayList<String> checks = new ArrayList<>(replayed != null ? replayed.checks() : execution.checks());
-        String nativeCheck = null;
         String failureDigest = "";
         String failureSignature = "";
         if (tool.isPresent() && !blocked(result)) {
@@ -290,11 +299,9 @@ public final class ToolExecutor {
                 add(changedPaths, writes.changedPath(call));
             }
             // 失败和超时也要留下验证记录：否则「跑过但挂了」在收尾门和界面上都看不见
-            if (replayed == null && tool.get() instanceof ProducesCheck produces) {
-                nativeCheck = produces.checkSummary(call, result);
+            if (nativeCheck != null) {
                 add(checks, nativeCheck);
-                if (nativeCheck != null && VerificationCheck.isFailing(nativeCheck)
-                    && !ToolResults.isNestedSandboxFailure(primaryResult)) {
+                if (commandFailed && !ToolResults.isNestedSandboxFailure(primaryResult)) {
                     VerificationFailureExtractor.FailureDigest extracted =
                         VerificationFailureExtractor.extract(lintWorkspace, nativeCheck, primaryResult);
                     if (extracted.hasDetails()) {
@@ -619,6 +626,12 @@ public final class ToolExecutor {
     /** 供 AgentLoop 触发非工具级生命周期钩子（UserPromptSubmit / PreCompact / Stop / SubagentStart / SubagentStop / Notification）。 */
     Result runLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
         Consumer<SessionEvent> events, Supplier<String> guard) {
+        return runLifecycleHook(event, target, payload, events, guard, false);
+    }
+
+    /** 支持在取消清理阶段以非交互方式执行生命周期钩子，避免 finally 块死等审批。 */
+    Result runLifecycleHook(Hooks.Event event, String target, Map<String, Object> payload,
+        Consumer<SessionEvent> events, Supplier<String> guard, boolean nonInteractive) {
         if (!hooks.hasHooks(event)) {
             return Result.NONE;
         }
@@ -636,12 +649,24 @@ public final class ToolExecutor {
             var call = new ToolCall("hook." + event.wireName() + "." + UUID.randomUUID(), tool.name(), hookArgs);
             events.accept(new ToolStarted(call.callId(), call.name(), tool.approvalDescription(call.args())));
             long started = System.nanoTime();
-            ToolResult executed =
-                executeTool(call, tool, tool.approvalDescription(call.args()), events, guard, () -> run(tool, call));
+            ToolResult executed = nonInteractive ? executeNonInteractiveLifecycleHook(call, tool, guard)
+                : executeTool(call, tool, tool.approvalDescription(call.args()), events, guard, () -> run(tool, call));
             events.accept(new ToolCompleted(call.callId(), Texts.oneLine(executed.text(), 120),
                 (System.nanoTime() - started) / 1_000_000L));
             return tool.result(executed.text());
         });
+    }
+
+    /** SessionEnd 属于收尾/取消后的清理钩子，绝不能阻塞等待人工弹窗审批，仅执行当前权限直接放行的钩子。 */
+    private ToolResult executeNonInteractiveLifecycleHook(ToolCall call, HookCommandTool tool, Supplier<String> guard) {
+        PermissionResult permission = permissionGate.check(call, tool);
+        if (permission.decision() == PermissionDecision.ALLOW && tool.confirm(call.args())) {
+            permission = PermissionResult.ask("SessionEnd 清理钩子未获预信任，跳过交互式审批");
+        }
+        if (permission.decision() == PermissionDecision.ALLOW) {
+            return runIfCurrent(guard, () -> run(tool, call));
+        }
+        return ToolResult.text(ToolResults.PERMISSION_DENIED + "：" + permission.reason());
     }
 
     /**

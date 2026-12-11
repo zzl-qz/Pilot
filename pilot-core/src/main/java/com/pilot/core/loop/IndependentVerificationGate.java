@@ -3,19 +3,21 @@ package com.pilot.core.loop;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.function.BooleanSupplier;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.pilot.core.exec.EnvironmentSanitizer;
+import com.pilot.core.exec.ProcessSupport;
 import com.pilot.core.flow.WorkflowRecordStore;
 import com.pilot.core.quality.VerificationCheck;
-import com.pilot.core.util.HostOs;
 import com.pilot.core.verify.ProjectTestDetector;
 import com.pilot.core.verify.VerificationFailureExtractor;
 
@@ -34,8 +36,10 @@ public final class IndependentVerificationGate {
     public static final int DEFAULT_MAX_RETRIES = 3;
     public static final int DEFAULT_SAME_FAILURE_LIMIT = 2;
     private static final long COMMAND_TIMEOUT_SECONDS = 180;
-    private static final int MAX_CAPTURE_BYTES = 64 * 1024;
-    private static final int MAX_EXCERPT_CHARS = 1_800;
+    private static final long POLL_SLICE_MILLIS = 200;
+    private static final int HEAD_CAPTURE_BYTES = 16 * 1024;
+    private static final int TAIL_CAPTURE_BYTES = 128 * 1024;
+    private static final int MAX_EXCERPT_CHARS = 2_400;
     private static final Logger LOG = LoggerFactory.getLogger(IndependentVerificationGate.class);
 
     public record CommandExecution(int exitCode, String output) {
@@ -51,10 +55,16 @@ public final class IndependentVerificationGate {
     }
 
     public record Outcome(Status status, String reason, String guidance, String executedCheckLine, String reportSummary,
-        String verificationPath) {
+        String verificationPath, int attempt, int maxAttempts) {
+        public Outcome(Status status, String reason, String guidance, String executedCheckLine, String reportSummary,
+            String verificationPath) {
+            this(status, reason, guidance, executedCheckLine, reportSummary, verificationPath, 0, DEFAULT_MAX_RETRIES);
+        }
+
         static Outcome pass(String checkLine, String reportSummary, String verificationPath) {
             return new Outcome(Status.PASS, "", "", checkLine == null ? "" : checkLine,
-                reportSummary == null ? "" : reportSummary, verificationPath == null ? "" : verificationPath);
+                reportSummary == null ? "" : reportSummary, verificationPath == null ? "" : verificationPath, 0,
+                DEFAULT_MAX_RETRIES);
         }
     }
 
@@ -65,6 +75,7 @@ public final class IndependentVerificationGate {
     private final int maxRetries;
     private final int sameFailureLimit;
     private final CommandRunner commandRunner;
+    private volatile BooleanSupplier cancelled = () -> false;
 
     private final List<WorkflowRecordStore.VerificationAttempt> attempts = new ArrayList<>();
     private int codeVersion;
@@ -77,14 +88,15 @@ public final class IndependentVerificationGate {
     private String lastVerificationPath = "";
 
     private IndependentVerificationGate(boolean enabled, Path workspace, String sessionId, String goal, int maxRetries,
-        int sameFailureLimit, CommandRunner commandRunner) {
+        int sameFailureLimit, CommandRunner customRunner) {
         this.enabled = enabled;
         this.workspace = workspace;
         this.sessionId = sessionId == null ? "default" : sessionId;
         this.goal = goal == null ? "" : goal;
         this.maxRetries = Math.max(1, maxRetries);
         this.sameFailureLimit = Math.max(2, sameFailureLimit);
-        this.commandRunner = commandRunner == null ? IndependentVerificationGate::runShellCommand : commandRunner;
+        this.commandRunner =
+            customRunner == null ? (dir, cmd) -> runShellCommand(dir, cmd, this::isCancelled) : customRunner;
     }
 
     public static IndependentVerificationGate disabled() {
@@ -96,6 +108,15 @@ public final class IndependentVerificationGate {
         int sameFailureLimit, CommandRunner customRunner) {
         return new IndependentVerificationGate(true, workspace, sessionId, goal, maxRetries, sameFailureLimit,
             customRunner);
+    }
+
+    public IndependentVerificationGate withCancellation(BooleanSupplier cancelled) {
+        this.cancelled = cancelled == null ? () -> false : cancelled;
+        return this;
+    }
+
+    private boolean isCancelled() {
+        return cancelled != null && cancelled.getAsBoolean();
     }
 
     public boolean enabled() {
@@ -117,7 +138,7 @@ public final class IndependentVerificationGate {
         if (verifiedCodeVersion == codeVersion && !lastCheckLine.isBlank()) {
             return Outcome.pass(lastCheckLine, lastReportSummary, lastVerificationPath);
         }
-        ProjectTestDetector.DetectedTestSuite detected = ProjectTestDetector.detect(workspace);
+        ProjectTestDetector.DetectedTestSuite detected = ProjectTestDetector.detect(workspace, changedFiles);
         if (!detected.hasExistingTests() || !detected.hasCommand()) {
             return handleMissingTests(detected, changedFiles);
         }
@@ -134,17 +155,19 @@ public final class IndependentVerificationGate {
         if (exhausted) {
             String msg = "独立验证门禁阻断：已重试 " + maxRetries + " 次仍未检测到可执行测试（" + detected.detail() + "），验证记录已保存至 `"
                 + lastVerificationPath + "`。";
-            return new Outcome(Status.HALT_FAILED, msg, "", "", msg, lastVerificationPath);
+            return new Outcome(Status.HALT_FAILED, msg, "", "", msg, lastVerificationPath, fixAttempts, maxRetries);
         }
         String guidance = "【独立验证门禁拦截·项目尚无有效测试（第 " + fixAttempts + "/" + maxRetries + " 次修复机会）】\n" + "检测结论："
             + detected.detail() + "（生态：" + detected.ecosystem() + "）。\n"
             + "严禁在未运行真实测试的情况下宣称完成：请先针对本次修改编写对应的单元测试/回归测试（必要时补齐测试入口脚本），然后继续提交验证。";
-        return new Outcome(Status.RETRY_FIX, "项目缺少有效测试，要求先补写测试再验证", guidance, "", "", lastVerificationPath);
+        return new Outcome(Status.RETRY_FIX, "项目缺少有效测试，要求先补写测试再验证", guidance, "", "", lastVerificationPath, fixAttempts,
+            maxRetries);
     }
 
     private Outcome runDetectedTests(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles) {
         String command = detected.command();
-        CommandExecution execution = commandRunner.run(workspace, command);
+        Path runDir = detected.workingDir() == null ? workspace : detected.workingDir();
+        CommandExecution execution = commandRunner.run(runDir, command);
         int exitCode = execution == null ? 1 : execution.exitCode();
         String rawOutput = execution == null || execution.output() == null ? "" : execution.output();
         String checkLine = command + " → exit " + exitCode;
@@ -163,7 +186,7 @@ public final class IndependentVerificationGate {
         }
 
         VerificationFailureExtractor.FailureDigest digest =
-            VerificationFailureExtractor.extract(workspace, checkLine, rawOutput);
+            VerificationFailureExtractor.extract(runDir, checkLine, rawOutput);
         String fingerprint = digest.hasDetails() ? digest.signature() : fallbackFingerprint(command, exitCode, excerpt);
         if (!fingerprint.isEmpty() && fingerprint.equals(lastFailureFingerprint)) {
             sameFailureStreak++;
@@ -183,7 +206,8 @@ public final class IndependentVerificationGate {
                 fingerprintTripped ? "同一测试失败指纹（" + fingerprint + "）连续出现 " + sameFailureStreak + " 次，已触发熔断避免死循环"
                     : "测试失败自动修复已达上限（" + maxRetries + " 次）仍未通过";
             String summary = buildFailureSummary(command, exitCode, stopReason, excerpt, lastVerificationPath);
-            return new Outcome(Status.HALT_FAILED, stopReason, "", checkLine, summary, lastVerificationPath);
+            return new Outcome(Status.HALT_FAILED, stopReason, "", checkLine, summary, lastVerificationPath,
+                fixAttempts, maxRetries);
         }
 
         lastVerificationPath = saveReport(detected, changedFiles, "FIXING_ATTEMPT_" + fixAttempts);
@@ -200,7 +224,7 @@ public final class IndependentVerificationGate {
         }
         guidance.append("\n请根据真实错误输出修复代码或测试，修复后再次收尾触发独立验证（严禁篡改或绕过测试）。");
         return new Outcome(Status.RETRY_FIX, "独立验证失败（exit " + exitCode + "），进入第 " + fixAttempts + " 次自动修复",
-            guidance.toString(), checkLine, "", lastVerificationPath);
+            guidance.toString(), checkLine, "", lastVerificationPath, fixAttempts, maxRetries);
     }
 
     private String saveReport(ProjectTestDetector.DetectedTestSuite detected, Set<String> changedFiles,
@@ -255,31 +279,46 @@ public final class IndependentVerificationGate {
         return Integer.toHexString((command + ":" + exitCode + ":" + tail).hashCode());
     }
 
-    /** 跨平台真实命令执行器：Windows 走 cmd.exe /c，macOS/Linux 走 sh -c，严格超时与截断保护。 */
+    /** 跨平台真实命令执行器：Windows 走 cmd.exe /c，macOS/Linux 走 /bin/sh -c；注入 CI=true 防 watch 挂死，头尾保真且支持取消与整树终止。 */
     static CommandExecution runShellCommand(Path workspace, String command) {
-        List<String> argv = HostOs.isWindows() ? List.of("cmd.exe", "/c", command) : List.of("sh", "-c", command);
-        ProcessBuilder pb = new ProcessBuilder(argv);
+        return runShellCommand(workspace, command, () -> false);
+    }
+
+    static CommandExecution runShellCommand(Path workspace, String command, BooleanSupplier cancelled) {
+        ProcessBuilder pb = new ProcessBuilder(ProcessSupport.shell(command));
         pb.directory(workspace.toFile());
         pb.redirectErrorStream(true);
+        Map<String, String> env = pb.environment();
+        Map<String, String> sanitized = EnvironmentSanitizer.defaults().merge(System.getenv(),
+            Map.of("CI", "true", "TERM", "dumb", "FORCE_COLOR", "0"));
+        env.clear();
+        env.putAll(sanitized);
         Process process = null;
         try {
             process = pb.start();
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            Thread drainer = drainBounded(process.getInputStream(), buffer);
-            boolean finished = process.waitFor(COMMAND_TIMEOUT_SECONDS, TimeUnit.SECONDS);
-            if (!finished) {
-                process.destroyForcibly();
-                drainer.join(500);
-                return new CommandExecution(124,
-                    buffer.toString(StandardCharsets.UTF_8) + "\n[独立验证超时（" + COMMAND_TIMEOUT_SECONDS + "s）]");
+            closeQuietly(process);
+            HeadTailBuffer buffer = new HeadTailBuffer(HEAD_CAPTURE_BYTES, TAIL_CAPTURE_BYTES);
+            Thread drainer = drainHeadTail(process.getInputStream(), buffer);
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(COMMAND_TIMEOUT_SECONDS);
+            while (process.isAlive()) {
+                if (cancelled != null && cancelled.getAsBoolean()) {
+                    ProcessSupport.terminate(process);
+                    drainer.join(500);
+                    return new CommandExecution(130, buffer.decode() + "\n[独立验证已取消]");
+                }
+                long remainingMs = TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime());
+                if (remainingMs <= 0) {
+                    ProcessSupport.terminate(process);
+                    drainer.join(500);
+                    return new CommandExecution(124, buffer.decode() + "\n[独立验证超时（" + COMMAND_TIMEOUT_SECONDS + "s）]");
+                }
+                process.waitFor(Math.min(POLL_SLICE_MILLIS, remainingMs), TimeUnit.MILLISECONDS);
             }
             drainer.join(2_000);
-            return new CommandExecution(process.exitValue(), buffer.toString(StandardCharsets.UTF_8));
+            return new CommandExecution(process.exitValue(), buffer.decode());
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
-            if (process != null) {
-                process.destroyForcibly();
-            }
+            ProcessSupport.terminate(process);
             return new CommandExecution(130, "独立验证被中断");
         } catch (IOException e) {
             LOG.warn("独立验证命令启动失败 ({}): {}", command, e.getMessage());
@@ -287,21 +326,81 @@ public final class IndependentVerificationGate {
         }
     }
 
-    private static Thread drainBounded(InputStream input, ByteArrayOutputStream buffer) {
-        Thread thread = Thread.ofVirtual().name("pilot-verify-drain").start(() -> {
+    private static void closeQuietly(Process process) {
+        try {
+            process.getOutputStream().close();
+        } catch (IOException e) {
+            LOG.debug("关闭验证进程 stdin 忽略: {}", e.getMessage());
+        }
+    }
+
+    private static Thread drainHeadTail(InputStream input, HeadTailBuffer buffer) {
+        return Thread.ofVirtual().name("pilot-verify-drain").start(() -> {
             byte[] chunk = new byte[4096];
             try (InputStream stream = input) {
                 int read;
                 while ((read = stream.read(chunk)) != -1) {
-                    int remaining = MAX_CAPTURE_BYTES - buffer.size();
-                    if (remaining > 0) {
-                        buffer.write(chunk, 0, Math.min(read, remaining));
-                    }
+                    buffer.append(chunk, read);
                 }
             } catch (IOException e) {
                 LOG.debug("读取验证命令输出结束: {}", e.getMessage());
             }
         });
-        return thread;
+    }
+
+    /** 头尾环形保真缓冲：大日志（如 Maven/Gradle/Vitest）永不丢弃末尾真实失败摘要与堆栈。 */
+    static final class HeadTailBuffer {
+        private final int headCap;
+        private final int tailCap;
+        private final ByteArrayOutputStream head;
+        private final byte[] tailRing;
+        private int tailPos;
+        private int tailCount;
+        private long droppedBytes;
+
+        HeadTailBuffer(int headCap, int tailCap) {
+            this.headCap = headCap;
+            this.tailCap = tailCap;
+            this.head = new ByteArrayOutputStream(Math.min(headCap, 4096));
+            this.tailRing = new byte[tailCap];
+        }
+
+        synchronized void append(byte[] data, int len) {
+            int offset = 0;
+            int headRem = headCap - head.size();
+            if (headRem > 0) {
+                int take = Math.min(len, headRem);
+                head.write(data, 0, take);
+                offset += take;
+            }
+            for (int i = offset; i < len; i++) {
+                if (tailCount == tailCap) {
+                    droppedBytes++;
+                } else {
+                    tailCount++;
+                }
+                tailRing[tailPos] = data[i];
+                tailPos = (tailPos + 1) % tailCap;
+            }
+        }
+
+        synchronized String decode() {
+            String headText = ProcessSupport.decode(head.toByteArray());
+            if (tailCount == 0) {
+                return headText;
+            }
+            byte[] tail = new byte[tailCount];
+            int start = tailCount == tailCap ? tailPos : 0;
+            int firstPart = Math.min(tailCount, tailCap - start);
+            System.arraycopy(tailRing, start, tail, 0, firstPart);
+            if (firstPart < tailCount) {
+                System.arraycopy(tailRing, 0, tail, firstPart, tailCount - firstPart);
+            }
+            String tailText = ProcessSupport.decode(tail);
+            if (droppedBytes > 0) {
+                return headText + "\n...（已省略中间 " + droppedBytes + " 字节日志，保留完整末尾摘要）...\n" + tailText;
+            }
+            return headText + tailText;
+        }
     }
 }

@@ -1,7 +1,6 @@
 package com.pilot.server.multi;
 
 import java.nio.file.Path;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -255,7 +254,17 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
     @Override
     public boolean readOnly(Map<String, Object> args) {
         Args bound = bindPolicy(args);
-        return bound == null || !"write".equals(resolveMode(bound));
+        if (bound == null) {
+            return true;
+        }
+        String resumeId = text(bound.resumeAgentId());
+        if (!resumeId.isEmpty() && runtime != null && runtimeContext != null) {
+            String persistedMode = runtime.findMode(runtimeContext.parentSessionId(), resumeId);
+            if ("write".equals(persistedMode)) {
+                return false;
+            }
+        }
+        return !"write".equals(resolveMode(bound));
     }
 
     @Override
@@ -578,23 +587,4 @@ public final class SpawnAgentTool extends BoundTool<SpawnAgentTool.Args> {
         return "\n\n<subagent_result>\n" + "changed_files: " + artifacts.changedPaths() + "\n" + "checks: "
             + artifacts.checks() + "\n" + "open_steps: " + openSteps + "\n" + "</subagent_result>";
     }
-
-    private static List<String> stringList(Object raw) {
-        if (raw == null) {
-            return List.of();
-        }
-        if (raw instanceof List<?> list) {
-            List<String> out = new ArrayList<>();
-            for (Object item : list) {
-                String value = SubagentSupport.text(item);
-                if (!value.isEmpty()) {
-                    out.add(value);
-                }
-            }
-            return List.copyOf(out);
-        }
-        String single = SubagentSupport.text(raw);
-        return single.isEmpty() ? List.of() : List.of(single);
-    }
-
 }

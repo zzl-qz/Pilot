@@ -5,6 +5,8 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.BooleanSupplier;
 
 /**
  * 一次运行的会话内状态：取消与暂停标记、待批/待答集合、执行模式、幂等账本归属和检查点时间。
@@ -30,8 +32,12 @@ final class RunHandle {
     volatile boolean paused;
     volatile boolean sawRetryOrWakeup;
     volatile boolean transientModelError;
-    /** 上一轮为规划模式且本轮携带已有计划切入执行模式：直接进入 IMPLEMENTING，保留原目标与计划清单。 */
+    /** 上一轮为规划模式且本轮携带明确批准指令切入执行模式：直接进入 IMPLEMENTING，保留原目标与计划清单。 */
     volatile boolean planApprovedFromPriorTurn;
+    /** 本次运行是否为续跑（自动续跑 / PAUSED 恢复 / 重启接管）。 */
+    volatile boolean continuation;
+    /** 当前运行的工作流写门禁断言，供 SubagentService 实时校验派生/恢复可写子代理。 */
+    final AtomicReference<BooleanSupplier> writesAllowed = new AtomicReference<>(() -> true);
     /** 非用户取消的中断原因（如服务重启）；为空表示普通取消/暂停。 */
     volatile String interruptedReason;
     volatile Future<?> future;

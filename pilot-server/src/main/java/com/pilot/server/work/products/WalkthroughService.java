@@ -27,28 +27,32 @@ public class WalkthroughService {
 
     /** 生成并发布当前会话的最新走查文档。 */
     public WorkProductService.Product generate(String sessionId, String runId) {
-        CompletionBundleService.CompletionBundle bundle = bundles.build(sessionId);
-        List<PlanItem> taskList = plans.load(sessionId);
-        String markdown = renderMarkdown(bundle, taskList);
-        String title = buildTitle(bundle);
-        String summary = buildSummary(bundle, taskList);
-        return products.publishInline(sessionId, runId == null ? "" : runId, "walkthrough.md", title, summary,
-            WorkProductService.ARTIFACT_WALKTHROUGH, markdown);
+        return publishFromBundle(sessionId, runId, bundles.build(sessionId));
     }
 
     /** 若本轮产生了代码改动且模型尚未主动发布走查文档，则自动补发一份结构化 Walkthrough。 */
     public WorkProductService.Product autoPublishIfChanged(String sessionId, String runId) {
-        CompletionBundleService.CompletionBundle bundle = bundles.build(sessionId);
-        if (bundle.changes().isEmpty()) {
-            return null;
-        }
         boolean alreadyPublished = products.list(sessionId).stream()
             .anyMatch(item -> WorkProductService.ARTIFACT_WALKTHROUGH.equals(item.kind())
                 && (runId == null || runId.isBlank() || runId.equals(item.runId())));
         if (alreadyPublished) {
             return null;
         }
-        return generate(sessionId, runId);
+        CompletionBundleService.CompletionBundle bundle = bundles.build(sessionId);
+        if (bundle.changes().isEmpty()) {
+            return null;
+        }
+        return publishFromBundle(sessionId, runId, bundle);
+    }
+
+    private WorkProductService.Product publishFromBundle(String sessionId, String runId,
+        CompletionBundleService.CompletionBundle bundle) {
+        List<PlanItem> taskList = plans.load(sessionId);
+        String markdown = renderMarkdown(bundle, taskList);
+        String title = buildTitle(bundle);
+        String summary = buildSummary(bundle, taskList);
+        return products.publishInline(sessionId, runId == null ? "" : runId, "walkthrough.md", title, summary,
+            WorkProductService.ARTIFACT_WALKTHROUGH, markdown);
     }
 
     static String renderMarkdown(CompletionBundleService.CompletionBundle bundle, List<PlanItem> taskList) {

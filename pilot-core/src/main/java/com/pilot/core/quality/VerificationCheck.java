@@ -70,8 +70,9 @@ public final class VerificationCheck {
     private static final Pattern PYTHON_FILE_READ =
         Pattern.compile("(?:open\\(|path\\(|et\\.parse|read_text|read_bytes)");
     private static final Pattern HEREDOC_MARKER = Pattern.compile("<<-?\\s*['\"]?([A-Za-z_][A-Za-z0-9_-]{0,63})['\"]?");
-    /** 只改这些后缀的文档不算「改了代码」，不强制跑构建或测试。 */
-    private static final Set<String> DOC_SUFFIXES = Set.of(".md", ".txt", ".rst", ".adoc");
+    /** 只改这些后缀的文档或办公/PDF 交付物不算「改了代码」，不强制跑工程构建或单元测试。 */
+    private static final Set<String> DOC_SUFFIXES =
+        Set.of(".md", ".txt", ".rst", ".adoc", ".docx", ".xlsx", ".pptx", ".pdf");
     /** 独立文档/展示 HTML 后缀；位于文档或报告目录（或工作区根目录的独立展示页）时不触发仓库工程构建门禁。 */
     private static final Set<String> HTML_SUFFIXES = Set.of(".html", ".htm");
     /** 明确属于工程源码或模板视图的目录段；命中时其中的 HTML 仍按可验证代码处理。 */

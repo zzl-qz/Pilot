@@ -12,6 +12,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.TimeUnit;
 
+import com.pilot.core.message.ToolNames;
 import com.pilot.core.util.ListenerList;
 import com.pilot.kit.util.Checks;
 
@@ -21,6 +22,9 @@ import com.pilot.kit.util.Checks;
  */
 public final class InMemoryApprovalBroker implements ApprovalBroker {
     private static final int MAX_REASON_LENGTH = 500;
+    private static final int MAX_PLAN_REASON_LENGTH = 4_000;
+    private static final Duration MIN_PLAN_APPROVAL_TIMEOUT = Duration.ofMinutes(30);
+    private static final Duration SHORT_TEST_TIMEOUT_THRESHOLD = Duration.ofSeconds(10);
 
     private final Duration timeout;
     private final Clock clock;
@@ -50,21 +54,32 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
     public CompletableFuture<Boolean> register(String sessionId, String callId, String toolName, String argsSummary,
         Map<String, Object> args) {
         Checks.isNotBlank(callId, () -> new IllegalArgumentException("callId must not be blank"));
+        Duration effectiveTimeout = effectiveTimeout(toolName);
         Instant requestedAt = clock.instant();
-        Instant expiresAt = requestedAt.plus(timeout);
+        Instant expiresAt = requestedAt.plus(effectiveTimeout);
         CompletableFuture<Boolean> future = new CompletableFuture<Boolean>();
         Entry entry = new Entry(
             new PendingApproval(callId, toolName, argsSummary, args, requestedAt, sessionId, expiresAt), future);
         Entry existing = pending.putIfAbsent(callId, entry);
         Checks.isTrue(existing == null, () -> new IllegalStateException("approval already pending: " + callId));
-        future.completeOnTimeout(false, timeout.toMillis(), TimeUnit.MILLISECONDS).whenComplete((approved, error) -> {
-            if (pending.remove(callId, entry)) {
-                rejectionReasons.remove(callId);
-                notifyListeners();
-            }
-        });
+        future.completeOnTimeout(false, effectiveTimeout.toMillis(), TimeUnit.MILLISECONDS)
+            .whenComplete((approved, error) -> {
+                if (pending.remove(callId, entry)) {
+                    rejectionReasons.remove(callId);
+                    notifyListeners();
+                }
+            });
         notifyListeners();
         return future;
+    }
+
+    private Duration effectiveTimeout(String toolName) {
+        boolean isPlanApproval = ToolNames.REQUEST_PLAN_APPROVAL.equals(toolName);
+        if (isPlanApproval && timeout.compareTo(SHORT_TEST_TIMEOUT_THRESHOLD) >= 0
+            && timeout.compareTo(MIN_PLAN_APPROVAL_TIMEOUT) < 0) {
+            return MIN_PLAN_APPROVAL_TIMEOUT;
+        }
+        return timeout;
     }
 
     @Override
@@ -81,7 +96,9 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
         if (entry == null) {
             return false;
         }
-        String cleanReason = cleanReason(reason);
+        int maxLen = ToolNames.REQUEST_PLAN_APPROVAL.equals(entry.approval().toolName()) ? MAX_PLAN_REASON_LENGTH
+            : MAX_REASON_LENGTH;
+        String cleanReason = cleanReason(reason, maxLen);
         if (!approved && !cleanReason.isEmpty()) {
             // 先写入理由再唤醒阻塞线程，保证 takeRejectionReason 读到完整内容
             rejectionReasons.put(callId, cleanReason);
@@ -103,12 +120,12 @@ public final class InMemoryApprovalBroker implements ApprovalBroker {
         return reason == null ? "" : reason;
     }
 
-    private static String cleanReason(String reason) {
+    private static String cleanReason(String reason, int maxLength) {
         if (reason == null || reason.isBlank()) {
             return "";
         }
         String trimmed = reason.strip();
-        return trimmed.length() > MAX_REASON_LENGTH ? trimmed.substring(0, MAX_REASON_LENGTH) : trimmed;
+        return trimmed.length() > maxLength ? trimmed.substring(0, maxLength) : trimmed;
     }
 
     @Override

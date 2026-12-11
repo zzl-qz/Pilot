@@ -3,12 +3,19 @@ package com.pilot.server.multi;
 import java.util.ArrayList;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Function;
 
+import com.pilot.core.approval.ApprovalBroker;
+import com.pilot.core.approval.PendingApproval;
+import com.pilot.core.event.ApprovalRequired;
+import com.pilot.core.event.ApprovalResolved;
 import com.pilot.core.event.RunCompleted;
 import com.pilot.core.event.RunFailureCode;
 import com.pilot.core.event.SessionEvent;
@@ -50,14 +57,73 @@ final class SubagentSupport {
         }
         switch (event.type()) {
             case TOOL_COMPLETED, SUBAGENT_STARTED, SUBAGENT_FINISHED -> sink.accept(event);
-            case APPROVAL_REQUIRED, APPROVAL_RESOLVED -> {
-                if (forwardApprovals) {
-                    sink.accept(event);
+            case APPROVAL_REQUIRED -> {
+                if (forwardApprovals && event instanceof ApprovalRequired req) {
+                    sink.accept(new ApprovalRequired(namespaceCallId(agentId, req.callId()), req.name(),
+                        req.argsSummary(), req.args()));
+                }
+            }
+            case APPROVAL_RESOLVED -> {
+                if (forwardApprovals && event instanceof ApprovalResolved res) {
+                    sink.accept(
+                        new ApprovalResolved(namespaceCallId(agentId, res.callId()), res.decision(), res.reason()));
                 }
             }
             default -> {
             }
         }
+    }
+
+    static String namespaceCallId(String agentId, String callId) {
+        if (agentId == null || agentId.isBlank() || callId == null || callId.startsWith(agentId + ":")) {
+            return callId;
+        }
+        return agentId + ":" + callId;
+    }
+
+    /** 为并行前台子代理隔离审批 callId 命名空间，防止不同子代理发出同名 call_1 时在共享 ApprovalBroker 中冲突。 */
+    static ApprovalBroker namespacedApprovals(ApprovalBroker delegate, String agentId) {
+        if (delegate == null || agentId == null || agentId.isBlank()) {
+            return delegate;
+        }
+        return new ApprovalBroker() {
+            @Override
+            public CompletableFuture<Boolean> register(String callId, String toolName, String argsSummary,
+                Map<String, Object> args) {
+                return delegate.register(namespaceCallId(agentId, callId), toolName, argsSummary, args);
+            }
+
+            @Override
+            public CompletableFuture<Boolean> register(String sessionId, String callId, String toolName,
+                String argsSummary, Map<String, Object> args) {
+                return delegate.register(sessionId, namespaceCallId(agentId, callId), toolName, argsSummary, args);
+            }
+
+            @Override
+            public boolean resolve(String callId, boolean approved) {
+                return delegate.resolve(namespaceCallId(agentId, callId), approved);
+            }
+
+            @Override
+            public boolean resolve(String callId, boolean approved, String reason) {
+                return delegate.resolve(namespaceCallId(agentId, callId), approved, reason);
+            }
+
+            @Override
+            public String takeRejectionReason(String callId) {
+                return delegate.takeRejectionReason(namespaceCallId(agentId, callId));
+            }
+
+            @Override
+            public List<PendingApproval> pending() {
+                return delegate.pending();
+            }
+
+            @Override
+            public Optional<PendingApproval> find(String callId) {
+                return delegate.find(namespaceCallId(agentId, callId));
+            }
+        };
     }
 
     static String truncateSummary(String raw) {

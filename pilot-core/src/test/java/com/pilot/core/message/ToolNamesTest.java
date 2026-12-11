@@ -16,6 +16,7 @@ class ToolNamesTest {
         assertEquals("glob_files", ToolNames.GLOB_FILES);
         assertEquals("search_text", ToolNames.SEARCH_TEXT);
         assertEquals("edit_file", ToolNames.EDIT_FILE);
+        assertEquals("anchored_edit", ToolNames.ANCHORED_EDIT);
         assertEquals("create_file", ToolNames.CREATE_FILE);
         assertEquals("delete_file", ToolNames.DELETE_FILE);
         assertEquals("move_file", ToolNames.MOVE_FILE);
@@ -38,7 +39,7 @@ class ToolNamesTest {
 
     @Test
     void fileEditsCoverAllDirectFileMutationTools() {
-        assertEquals(Set.of("edit_file", "create_file", "delete_file", "move_file", "apply_patch"),
+        assertEquals(Set.of("edit_file", "anchored_edit", "create_file", "delete_file", "move_file", "apply_patch"),
             ToolNames.FILE_EDITS);
     }
 }

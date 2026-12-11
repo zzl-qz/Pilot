@@ -138,10 +138,27 @@ public class SubagentService {
     @Autowired(required = false)
     public void setSwarmBoard(SwarmBoardService swarmBoard) {
         this.swarmBoard = swarmBoard;
+        if (swarmBoard != null) {
+            swarmBoard.addPostListener(
+                (rootId, msg) -> notifySwarmMentions(rootId, msg.sender(), msg.mentions(), msg.content()));
+        }
     }
 
     public SwarmBoardService swarmBoard() {
         return swarmBoard;
+    }
+
+    /** 查询同父会话下持久化子代理的模式（read / write），供 SpawnAgentTool.readOnly 预检 resume_agent_id。 */
+    public String findMode(String parentSessionId, String rawAgentId) {
+        String agentId = SubagentSupport.text(rawAgentId);
+        if (agentId.isEmpty() || parentSessionId == null || parentSessionId.isBlank()) {
+            return "";
+        }
+        SubagentRecord record = store.find(agentId).orElse(null);
+        if (record == null || !parentSessionId.equals(record.parentSessionId())) {
+            return "";
+        }
+        return SubagentSupport.text(record.mode()).toLowerCase(Locale.ROOT);
     }
 
     /** 允许用户直接向正在后台运行的子代理发送实时纠偏指令（steering），不阻塞请求线程。 */
@@ -159,6 +176,39 @@ public class SubagentService {
         return true;
     }
 
+    /** 当蜂群消息板出现 @mention 时实时通知同根会话下的活跃子代理（按 agentId 或 displayName 匹配）。 */
+    public int notifySwarmMentions(String rootSessionId, String sender, List<String> mentions, String content) {
+        if (rootSessionId == null || rootSessionId.isBlank() || mentions == null || mentions.isEmpty()
+            || content == null || content.isBlank()) {
+            return 0;
+        }
+        int delivered = 0;
+        for (LiveAgent live : liveAgents.values()) {
+            if (live.completion.isDone() || !rootSessionId.equals(live.rootSessionId)) {
+                continue;
+            }
+            if (matchesMention(mentions, live.agentId, live.displayName)) {
+                live.steeringQueue.add(Message.user("[蜂群消息板 @" + sender + "] " + content.strip()));
+                delivered++;
+            }
+        }
+        return delivered;
+    }
+
+    private static boolean matchesMention(List<String> mentions, String agentId, String displayName) {
+        for (String mention : mentions) {
+            if (mention == null || mention.isBlank()) {
+                continue;
+            }
+            String norm = mention.strip().toLowerCase(Locale.ROOT);
+            if ("all".equals(norm) || norm.equals(agentId.toLowerCase(Locale.ROOT))
+                || (!displayName.isBlank() && norm.equals(displayName.toLowerCase(Locale.ROOT)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     @PreDestroy
     void shutdown() {
         for (LiveAgent live : liveAgents.values()) {
@@ -169,21 +219,42 @@ public class SubagentService {
 
     public static final int MAX_SUBAGENT_DEPTH = 3;
 
-    /** 子 Agent 嵌套深度与后台完成通知配置（主 Agent 为第 0 层，最多允许 3 层嵌套派生）。 */
-    public record Nesting(int depth, int maxDepth, Consumer<String> parentNotifier) {
-        public static final Nesting ROOT = new Nesting(0, MAX_SUBAGENT_DEPTH, null);
+    /** 子 Agent 嵌套深度、根会话归属、工作流写门禁与后台完成通知配置（主 Agent 为第 0 层，最多允许 3 层嵌套派生）。 */
+    public record Nesting(int depth, int maxDepth, Consumer<String> parentNotifier, String rootSessionId,
+        BooleanSupplier writesAllowed, boolean swarmActive) {
+        public static final Nesting ROOT = new Nesting(0, MAX_SUBAGENT_DEPTH, null, "", () -> true, false);
+
+        public Nesting(int depth, int maxDepth, Consumer<String> parentNotifier) {
+            this(depth, maxDepth, parentNotifier, "", () -> true, false);
+        }
 
         public Nesting {
             depth = Math.max(0, depth);
             maxDepth = maxDepth <= 0 ? MAX_SUBAGENT_DEPTH : Math.min(maxDepth, MAX_SUBAGENT_DEPTH);
+            rootSessionId = rootSessionId == null ? "" : rootSessionId.strip();
+            writesAllowed = writesAllowed == null ? () -> true : writesAllowed;
         }
 
         public static Nesting root(Consumer<String> parentNotifier) {
-            return new Nesting(0, MAX_SUBAGENT_DEPTH, parentNotifier);
+            return new Nesting(0, MAX_SUBAGENT_DEPTH, parentNotifier, "", () -> true, false);
+        }
+
+        public static Nesting root(Consumer<String> parentNotifier, String rootSessionId, BooleanSupplier writesAllowed,
+            boolean swarmActive) {
+            return new Nesting(0, MAX_SUBAGENT_DEPTH, parentNotifier, rootSessionId, writesAllowed, swarmActive);
+        }
+
+        public Nesting child(Consumer<String> childParentNotifier, String fallbackRootSessionId) {
+            String effectiveRoot = rootSessionId.isEmpty() ? fallbackRootSessionId : rootSessionId;
+            return new Nesting(depth + 1, maxDepth, childParentNotifier, effectiveRoot, writesAllowed, swarmActive);
         }
 
         public Nesting child(Consumer<String> childParentNotifier) {
-            return new Nesting(depth + 1, maxDepth, childParentNotifier);
+            return child(childParentNotifier, rootSessionId);
+        }
+
+        public String effectiveRootSessionId(String parentSessionId) {
+            return rootSessionId.isEmpty() ? parentSessionId : rootSessionId;
         }
 
         public boolean canSpawnMore() {
@@ -293,6 +364,9 @@ public class SubagentService {
         if (ctx.planMode() && "write".equals(mode)) {
             return ToolResult.text("ERROR: 当前处于只读 Plan 模式，禁止派生可写子代理");
         }
+        if ("write".equals(mode) && !ctx.nesting().writesAllowed().getAsBoolean()) {
+            return ToolResult.text("ERROR: [工作流硬门禁] 当前尚未通过编码前计划审批，禁止派生可写子代理。");
+        }
 
         String explicitIsolation = SubagentSupport.text(req.isolation()).toLowerCase(Locale.ROOT);
         if (!explicitIsolation.isEmpty() && !"none".equals(explicitIsolation)
@@ -346,7 +420,8 @@ public class SubagentService {
             }
         }
         if ("write".equals(mode) && "none".equals(isolation)) {
-            String conflict = acquireSharedWriter(ctx.parentSessionId(), agentId, ownedPaths);
+            String lockRoot = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
+            String conflict = acquireSharedWriter(lockRoot, agentId, ownedPaths);
             if (conflict != null) {
                 runSession.runSpawns.decrementAndGet();
                 return ToolResult.text("ERROR: " + conflict);
@@ -405,6 +480,9 @@ public class SubagentService {
         if (ctx.planMode() && "write".equals(existing.mode())) {
             return ToolResult.text("ERROR: 当前处于只读 Plan 模式，无法恢复可写子代理 " + agentId);
         }
+        if ("write".equals(existing.mode()) && !ctx.nesting().writesAllowed().getAsBoolean()) {
+            return ToolResult.text("ERROR: [工作流硬门禁] 当前尚未通过编码前计划审批，无法恢复可写子代理 " + agentId);
+        }
 
         AgentProfile profile = existing.role().isEmpty() ? null : ctx.profiles().find(existing.role()).orElse(null);
         ModelSelection modelSelection = resolveModel(ctx, "", profile == null ? "" : profile.model());
@@ -442,7 +520,8 @@ public class SubagentService {
             }
         }
         if ("write".equals(existing.mode()) && "none".equals(effectiveIsolation)) {
-            String conflict = acquireSharedWriter(ctx.parentSessionId(), agentId, existing.ownedPaths());
+            String lockRoot = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
+            String conflict = acquireSharedWriter(lockRoot, agentId, existing.ownedPaths());
             if (conflict != null) {
                 return ToolResult.text("ERROR: " + conflict);
             }
@@ -642,13 +721,15 @@ public class SubagentService {
         runSessions.remove(parentRunId);
     }
 
-    /** 删除父会话时联动中止并清理全部子代理元数据（子会话本身由 SessionCleanupService 级联删除）。 */
+    /** 删除父会话时联动中止并清理全部直接与嵌套子代理元数据（子会话本身由 SessionCleanupService 级联删除）。 */
     public void deleteByParentSession(String parentSessionId) {
         if (parentSessionId == null || parentSessionId.isBlank()) {
             return;
         }
-        List<LiveAgent> matching =
-            liveAgents.values().stream().filter(agent -> parentSessionId.equals(agent.parentSessionId)).toList();
+        List<LiveAgent> matching = liveAgents.values().stream()
+            .filter(
+                agent -> parentSessionId.equals(agent.parentSessionId) || parentSessionId.equals(agent.rootSessionId))
+            .toList();
         for (LiveAgent agent : matching) {
             agent.cancel();
         }
@@ -658,7 +739,13 @@ public class SubagentService {
         synchronized (sharedWriterLock) {
             activeSharedWriters.remove(parentSessionId);
         }
+        List<SubagentRecord> directRecords = store.listByParentSession(parentSessionId);
         store.deleteByParentSession(parentSessionId);
+        for (SubagentRecord child : directRecords) {
+            if (child.childSessionId() != null && !child.childSessionId().isBlank()) {
+                store.deleteByParentSession(child.childSessionId());
+            }
+        }
     }
 
     /** 列出父会话下的全部子代理（持久化 + 实时运行状态）。 */
@@ -744,7 +831,9 @@ public class SubagentService {
     /* ---------- 内部执行 ---------- */
 
     private ToolResult launch(RunContext ctx, RunSession runSession, ExecutionPlan plan) {
-        LiveAgent live = new LiveAgent(plan.agentId(), ctx.parentSessionId(), ctx.parentRunId(), plan.childSessionId());
+        String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
+        LiveAgent live = new LiveAgent(plan.agentId(), ctx.parentSessionId(), rootSessionId, ctx.parentRunId(),
+            plan.childSessionId(), plan.displayName());
         liveAgents.put(plan.agentId(), live);
 
         emit(runSession, ctx.events(),
@@ -812,15 +901,17 @@ public class SubagentService {
                 plan.worktreePath() == null && "write".equals(plan.mode()) ? ctx.writeGuard() : null;
             ToolRegistry childTools = withoutRecursion(toolFactory.scopedLocalRegistryFor(finalWorkspace,
                 effectiveScope, childExtraRoots, isolatedSnapshots, childWriteGuard));
+            String rootSessionId = ctx.nesting().effectiveRootSessionId(ctx.parentSessionId());
             if (swarmBoard != null) {
-                childTools.register(new SwarmBoardTool(swarmBoard, ctx.parentSessionId(), plan.agentId()));
+                childTools.register(new SwarmBoardTool(swarmBoard, rootSessionId, plan.agentId()));
                 childTools.enable(List.of(ToolNames.SWARM_BOARD));
             }
             PermissionGate baseChildGate =
                 scopedPermissionGate(ctx.permissionGate(), effectiveScope, plan.role(), allowNestedSpawn);
-            // 前台子代理阻塞父代理并允许逐个交互审批；后台子代理并行运行，未预审批工具自动拒绝，绝不阻塞挂起。
+            // 前台子代理阻塞父代理并允许逐个交互审批（按 agentId 隔离 callId 防并行碰撞）；后台子代理并行运行，未预审批工具自动拒绝，绝不阻塞挂起。
             PermissionGate childGate = plan.background() ? backgroundAutoDenyGate(baseChildGate) : baseChildGate;
-            ApprovalBroker childApprovals = plan.background() ? ApprovalBroker.denyAll() : ctx.approvals();
+            ApprovalBroker childApprovals = plan.background() ? ApprovalBroker.denyAll()
+                : SubagentSupport.namespacedApprovals(ctx.approvals(), plan.agentId());
             boolean forwardApprovals = !plan.background();
 
             int effectiveMaxSteps = resolveMaxSteps(plan.profile(), ctx.budget());
@@ -842,7 +933,7 @@ public class SubagentService {
                     ctx.alternateModels(), ctx.childRoute(), ctx.routedModels(), childTools, childGate, childApprovals,
                     childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
                     ctx.usageSink(), ctx.profiles(), ctx.budget(), childWriteGuard,
-                    ctx.nesting().child(notice -> live.steeringQueue.add(Message.user(notice))));
+                    ctx.nesting().child(notice -> live.steeringQueue.add(Message.user(notice)), rootSessionId));
                 SpawnAgentTool nestedSpawn = new SpawnAgentTool(plan.client(), childTools, childGate, childApprovals,
                     childConfig, () -> loadPriorMessages(plan.childSessionId()), childSink, childCancelled,
                     ctx.usageSink(), ctx.profiles(), ctx.budget()).withRuntime(this, nestedCtx);
@@ -857,7 +948,9 @@ public class SubagentService {
                     .withExecutionPolicy(artifacts).withPendingMessages(live.steeringQueue::poll);
 
             List<Message> prior = loadPriorMessages(plan.childSessionId());
-            String prompt = buildPrompt(plan, swarmBoard != null && swarmBoard.hasActivity(ctx.parentSessionId()));
+            boolean swarmOn =
+                ctx.nesting().swarmActive() || (swarmBoard != null && swarmBoard.hasActivity(rootSessionId));
+            String prompt = buildPrompt(plan, swarmOn);
             Consumer<List<Message>> checkpoint = msgs -> saveConversation(plan.childSessionId(), msgs);
 
             AgentLoop.Result result;
@@ -878,6 +971,9 @@ public class SubagentService {
             if (result != null && result.conversation() != null && !result.conversation().isEmpty()) {
                 saveConversation(plan.childSessionId(), result.conversation());
             }
+
+            // 若当前子代理在退出前仍留有未结束的嵌套后台子代理，先中止并等待其退出，避免后续 Worktree 收口时目录被删引发并发破坏
+            cancelNestedLiveAgents(plan.childSessionId());
 
             // Worktree 后置收口：无改动自动清理；有改动保留分支与真实文件清单，不自动写回主工作区
             WorktreeFinalization wtFinal = finalizeWorktree(ctx, plan, artifacts.changedPaths());
@@ -981,7 +1077,7 @@ public class SubagentService {
                 depthSlots.release();
             }
             if (plan.sharedWriterAcquired()) {
-                releaseSharedWriter(ctx.parentSessionId(), plan.agentId());
+                releaseSharedWriter(ctx.nesting().effectiveRootSessionId(ctx.parentSessionId()), plan.agentId());
             }
             SubagentRecord current = store.find(plan.agentId()).orElse(plan.initialRecord());
             store.save(current.withFinished(finalStatus, finalStopReason, finalSummary, finalChanged, finalChecks,
@@ -1232,7 +1328,21 @@ public class SubagentService {
         };
     }
 
-    /** 后台子代理非交互权限门：凡是需要弹窗询问用户确认（ASK）的未预审批工具，立即自动拒绝。 */
+    private void cancelNestedLiveAgents(String parentChildSessionId) {
+        if (parentChildSessionId == null || parentChildSessionId.isBlank()) {
+            return;
+        }
+        List<LiveAgent> nested = liveAgents.values().stream()
+            .filter(agent -> parentChildSessionId.equals(agent.parentSessionId) && !agent.completion.isDone()).toList();
+        for (LiveAgent child : nested) {
+            child.cancel();
+        }
+        for (LiveAgent child : nested) {
+            awaitQuietly(child, 3_000L);
+        }
+    }
+
+    /** 后台子代理非交互权限门：凡是需要弹窗询问用户确认（ASK 或 tool.confirm）的未预审批工具，立即自动拒绝。 */
     static PermissionGate backgroundAutoDenyGate(PermissionGate base) {
         return new PermissionGate() {
             @Override
@@ -1241,6 +1351,10 @@ public class SubagentService {
                 if (decision.decision() == PermissionDecision.ASK) {
                     return PermissionResult.deny("后台子代理运行于非交互模式，未预审批的工具 " + call.name() + " 已自动拒绝（" + decision.reason()
                         + "）；请改用已预审批/只读工具或向父代理汇报阻塞。");
+                }
+                if (decision.decision() == PermissionDecision.ALLOW && tool != null && tool.confirm(call.args())) {
+                    return PermissionResult
+                        .deny("后台子代理运行于非交互模式，高敏感或需显式确认的工具 " + call.name() + " 已自动拒绝；请改由前台执行或向父代理汇报等待人工确认。");
                 }
                 return decision;
             }
@@ -1461,18 +1575,23 @@ public class SubagentService {
     private static final class LiveAgent {
         private final String agentId;
         private final String parentSessionId;
+        private final String rootSessionId;
         private final String parentRunId;
         private final String childSessionId;
+        private final String displayName;
         private final AtomicBoolean cancelled = new AtomicBoolean();
         private final ConcurrentLinkedQueue<Message> steeringQueue = new ConcurrentLinkedQueue<>();
         private final CompletableFuture<SubagentOutcome> completion = new CompletableFuture<>();
         private volatile Thread workerThread;
 
-        private LiveAgent(String agentId, String parentSessionId, String parentRunId, String childSessionId) {
+        private LiveAgent(String agentId, String parentSessionId, String rootSessionId, String parentRunId,
+            String childSessionId, String displayName) {
             this.agentId = agentId;
             this.parentSessionId = parentSessionId;
+            this.rootSessionId = rootSessionId == null || rootSessionId.isBlank() ? parentSessionId : rootSessionId;
             this.parentRunId = parentRunId;
             this.childSessionId = childSessionId;
+            this.displayName = displayName == null ? "" : displayName;
         }
 
         private void cancel() {

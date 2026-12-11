@@ -4,16 +4,19 @@ import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.List;
 import java.util.Locale;
+import java.util.Optional;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.plan.PlanItem;
+import com.pilot.kit.wire.Jsons;
 
 /**
  * 工作区可追溯流程记录存储：把计划文档与独立验证记录持久化到 {@code <workspace>/.pilot/workflows/<sessionId>/}，
@@ -37,6 +40,11 @@ public final class WorkflowRecordStore {
         boolean hasExistingTests, List<String> changedFiles, List<VerificationAttempt> attempts, String finalStatus) {
     }
 
+    /** 持久化到工作区的阶段状态快照，用于跨续跑（MAX_STEPS / /goal / PAUSED / 重启）恢复已审批态。 */
+    public record WorkflowState(String sessionId, String phase, String category, String categoryReason, String summary,
+        String testStrategy, String approvalFeedback, String persistedPlanPath, String updatedAt) {
+    }
+
     private WorkflowRecordStore() {
     }
 
@@ -51,6 +59,54 @@ public final class WorkflowRecordStore {
 
     public static Path verificationPath(Path workspace, String sessionId) {
         return workflowDir(workspace, sessionId).resolve("verification.md");
+    }
+
+    public static Path statePath(Path workspace, String sessionId) {
+        return workflowDir(workspace, sessionId).resolve("state.json");
+    }
+
+    /** 原子落盘工作流状态，供续跑与服务重启后恢复已获批实施阶段。 */
+    public static void saveState(Path workspace, WorkflowState state) {
+        if (workspace == null || state == null) {
+            return;
+        }
+        try {
+            String json = Jsons.mapper().writeValueAsString(state);
+            writeUtf8(statePath(workspace, state.sessionId()), json);
+        } catch (RuntimeException e) {
+            LOG.warn("序列化工作流状态失败 ({}): {}", state.sessionId(), e.getMessage());
+        }
+    }
+
+    /** 读取最近一次持久化的工作流状态快照；文件不存在或损坏时返回空。 */
+    public static Optional<WorkflowState> loadState(Path workspace, String sessionId) {
+        if (workspace == null || sessionId == null || sessionId.isBlank()) {
+            return Optional.empty();
+        }
+        Path target = statePath(workspace, sessionId);
+        if (!Files.isRegularFile(target)) {
+            return Optional.empty();
+        }
+        try {
+            WorkflowState state =
+                Jsons.mapper().readValue(Files.readString(target, StandardCharsets.UTF_8), WorkflowState.class);
+            return Optional.ofNullable(state);
+        } catch (IOException | RuntimeException e) {
+            LOG.debug("读取工作流状态失败 ({}): {}", target, e.getMessage());
+            return Optional.empty();
+        }
+    }
+
+    /** 开启全新任务时清理旧会话的工作流状态，避免旧审批态串到新任务。 */
+    public static void clearState(Path workspace, String sessionId) {
+        if (workspace == null || sessionId == null || sessionId.isBlank()) {
+            return;
+        }
+        try {
+            Files.deleteIfExists(statePath(workspace, sessionId));
+        } catch (IOException e) {
+            LOG.debug("清理旧工作流状态失败 ({}): {}", sessionId, e.getMessage());
+        }
     }
 
     /** 持久化编码前实施计划（含任务分解、每步验证方式与用户审批状态），返回相对工作区路径。 */
@@ -155,7 +211,13 @@ public final class WorkflowRecordStore {
             if (parent != null) {
                 Files.createDirectories(parent);
             }
-            Files.writeString(target, content, StandardCharsets.UTF_8);
+            Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+            Files.writeString(tmp, content, StandardCharsets.UTF_8);
+            try {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException atomicUnsupported) {
+                Files.move(tmp, target, StandardCopyOption.REPLACE_EXISTING);
+            }
         } catch (IOException e) {
             LOG.warn("写入工作流追溯文件失败 ({}): {}", target, e.getMessage());
         }

@@ -13,6 +13,8 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import com.pilot.core.message.Message;
+import com.pilot.core.message.ToolCall;
+import com.pilot.core.message.ToolNames;
 
 /**
  * 规划模型与执行模型分离调度客户端。
@@ -27,6 +29,9 @@ import com.pilot.core.message.Message;
  */
 public final class PhaseRoutingModelClient implements ModelClient {
     private static final Logger LOGGER = LoggerFactory.getLogger(PhaseRoutingModelClient.class);
+    private static final int MAX_REPLAN_DIAGNOSTIC_TURNS = 3;
+    private static final Set<String> READ_ONLY_DIAGNOSTIC_TOOLS = Set.of(ToolNames.READ_FILE, ToolNames.LIST_DIR,
+        ToolNames.SEARCH_TEXT, ToolNames.GLOB_FILES, "code_symbol", "file_outline", "read_tool_output");
 
     public enum Phase {
         PLANNING, EXECUTION, REPLAN
@@ -40,6 +45,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
     private final AtomicReference<Phase> phase = new AtomicReference<>(Phase.PLANNING);
     private final AtomicInteger consecutiveFailures = new AtomicInteger();
     private final AtomicInteger plannerTurnsRemaining = new AtomicInteger();
+    private final AtomicInteger replanTurnsUsed = new AtomicInteger();
     private final AtomicInteger escalationCount = new AtomicInteger();
     private final List<Transition> transitions = new CopyOnWriteArrayList<>();
 
@@ -80,6 +86,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
         Phase prev = phase.get();
         consecutiveFailures.set(0);
         plannerTurnsRemaining.set(1);
+        replanTurnsUsed.set(0);
         escalationCount.incrementAndGet();
         phase.set(Phase.REPLAN);
         recordTransition(prev, Phase.REPLAN, reason == null || reason.isBlank() ? "执行阶段受阻，交回规划模型" : reason);
@@ -111,12 +118,33 @@ public final class PhaseRoutingModelClient implements ModelClient {
         return current == Phase.EXECUTION ? executorClient : plannerClient;
     }
 
-    private void afterModelTurn() {
-        if (phase.get() == Phase.REPLAN && plannerTurnsRemaining.decrementAndGet() <= 0) {
+    private void afterModelTurn(ModelResponse response) {
+        if (phase.get() != Phase.REPLAN) {
+            return;
+        }
+        int used = replanTurnsUsed.incrementAndGet();
+        if (isReadOnlyDiagnosticTurn(response) && used < MAX_REPLAN_DIAGNOSTIC_TURNS) {
+            // 规划模型仅在只读排查根因时保留 REPLAN，避免读完一个文件就被踢回弱执行模型
+            plannerTurnsRemaining.set(1);
+            return;
+        }
+        if (plannerTurnsRemaining.decrementAndGet() <= 0) {
             if (phase.compareAndSet(Phase.REPLAN, Phase.EXECUTION)) {
                 recordTransition(Phase.REPLAN, Phase.EXECUTION, "规划模型完成重规划，交回执行模型继续执行");
             }
         }
+    }
+
+    private static boolean isReadOnlyDiagnosticTurn(ModelResponse response) {
+        if (response == null || response.toolCalls() == null || response.toolCalls().isEmpty()) {
+            return false;
+        }
+        for (ToolCall call : response.toolCalls()) {
+            if (call == null || !READ_ONLY_DIAGNOSTIC_TOOLS.contains(call.name())) {
+                return false;
+            }
+        }
+        return true;
     }
 
     private void recordTransition(Phase from, Phase to, String reason) {
@@ -163,7 +191,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools) {
         ModelClient target = activeClient();
         ModelResponse response = target.chat(messages, tools);
-        afterModelTurn();
+        afterModelTurn(response);
         return response;
     }
 
@@ -171,7 +199,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
     public ModelResponse chat(List<Message> messages, List<ToolDefinition> tools, Consumer<String> textDelta) {
         ModelClient target = activeClient();
         ModelResponse response = target.chat(messages, tools, textDelta);
-        afterModelTurn();
+        afterModelTurn(response);
         return response;
     }
 
@@ -180,7 +208,7 @@ public final class PhaseRoutingModelClient implements ModelClient {
         Consumer<String> reasoningDelta) {
         ModelClient target = activeClient();
         ModelResponse response = target.chat(messages, tools, textDelta, reasoningDelta);
-        afterModelTurn();
+        afterModelTurn(response);
         return response;
     }
 }
