@@ -1,0 +1,214 @@
+import { useMemo, useState, type PointerEvent as ReactPointerEvent } from 'react';
+import { useIdeStore, type IdeBottomDockTab } from '../../lib/ide/ide-store.js';
+import { Icon } from '../Icon.js';
+import { ActionButton, IconActionButton, StatusPill } from '../ui/index.js';
+import { IdeConsoleTab } from './IdeConsoleTab.js';
+import { IdeDebugPanel } from './IdeDebugPanel.js';
+import { IdeIcon } from './IdeIcons.js';
+import { IdeProblemsTab } from './IdeProblemsTab.js';
+import { IdeStackTraceTab } from './IdeStackTraceTab.js';
+import { isActiveRunStatus } from './ide-helpers.js';
+import './ide-dock.css';
+
+interface IdeBottomDockProps {
+  sessionId: string | null;
+  workspace: string;
+  height: number;
+  maximized: boolean;
+  onStartResize: (event: ReactPointerEvent<HTMLDivElement>) => void;
+  onToggleMaximize: () => void;
+  onSendToChat?: (prompt: string) => void | Promise<void>;
+}
+
+type NormalizedDockTab = 'run' | 'debug' | 'problems' | 'stacktrace';
+
+function normalizeDockTab(tab: IdeBottomDockTab): NormalizedDockTab {
+  if (tab === 'debug' || tab === 'problems' || tab === 'stacktrace') return tab;
+  return 'run';
+}
+
+/** 可拖拽高度的 JetBrains 风格底部工具窗：运行日志 / 调试 / 问题 / 堆栈分析。 */
+export function IdeBottomDock({
+  sessionId,
+  workspace,
+  height,
+  maximized,
+  onStartResize,
+  onToggleMaximize,
+  onSendToChat
+}: IdeBottomDockProps) {
+  const bottomDockTab = useIdeStore((s) => s.bottomDockTab);
+  const activeRuns = useIdeStore((s) => s.activeRuns);
+  const activeDebugId = useIdeStore((s) => s.activeDebugId);
+  const pausedLocation = useIdeStore((s) => s.pausedLocation);
+  const diagnostics = useIdeStore((s) => s.diagnostics);
+
+  const [seededStacktrace, setSeededStacktrace] = useState('');
+
+  const activeTab = normalizeDockTab(bottomDockTab);
+  const runningCount = useMemo(
+    () => activeRuns.filter((run) => isActiveRunStatus(run.status)).length,
+    [activeRuns]
+  );
+  const problemErrorCount = useMemo(
+    () => diagnostics.filter((d) => d.severity === 'error').length,
+    [diagnostics]
+  );
+  const problemTotal = diagnostics.length;
+
+  const selectTab = (tab: NormalizedDockTab) => {
+    useIdeStore.getState().setBottomDock(true, tab);
+    if (tab === 'problems' && sessionId && diagnostics.length === 0 && !useIdeStore.getState().diagnosticsLoading) {
+      void useIdeStore.getState().loadDiagnostics(sessionId);
+    }
+  };
+
+  // 存在活跃调试会话时保活 IdeDebugPanel，避免切到运行日志/问题页签时断开 SSE 错过断点暂停事件
+  const keepDebugMounted = activeTab === 'debug' || Boolean(activeDebugId);
+
+  return (
+    <section
+      id="ide-bottom-dock"
+      className={`ide-bottom-dock${maximized ? ' is-maximized' : ''}`}
+      style={maximized ? undefined : { height: `${height}px` }}
+      aria-label="IDE 底部工具窗"
+    >
+      <div
+        className="ide-resize-handle ide-resize-handle--horizontal"
+        role="separator"
+        aria-orientation="horizontal"
+        title="上下拖动调整底部工具窗高度"
+        onPointerDown={onStartResize}
+      />
+
+      <header className="ide-dock-header">
+        <div className="ide-dock-tabs" role="tablist" aria-label="底部工具窗页签">
+          <ActionButton
+            id="ide-dock-tab-run"
+            role="tab"
+            size="xs"
+            variant="ghost"
+            aria-selected={activeTab === 'run'}
+            className={`ide-dock-tab${activeTab === 'run' ? ' is-active' : ''}`}
+            icon={<IdeIcon name="terminal" />}
+            onClick={() => selectTab('run')}
+          >
+            <span>运行日志</span>
+            {runningCount > 0 && <span className="ide-run-dot is-running" aria-label={`${runningCount} 个运行中`} />}
+          </ActionButton>
+
+          <ActionButton
+            id="ide-dock-tab-debug"
+            role="tab"
+            size="xs"
+            variant="ghost"
+            aria-selected={activeTab === 'debug'}
+            className={`ide-dock-tab${activeTab === 'debug' ? ' is-active' : ''}`}
+            icon={<IdeIcon name="bug" />}
+            onClick={() => selectTab('debug')}
+          >
+            <span>调试</span>
+            {pausedLocation && <StatusPill tone="warn" size="sm">暂停</StatusPill>}
+            {!pausedLocation && activeDebugId && <span className="ide-run-dot is-running" aria-label="调试连接中" />}
+          </ActionButton>
+
+          <ActionButton
+            id="ide-dock-tab-problems"
+            role="tab"
+            size="xs"
+            variant="ghost"
+            aria-selected={activeTab === 'problems'}
+            className={`ide-dock-tab${activeTab === 'problems' ? ' is-active' : ''}`}
+            icon={<IdeIcon name="alert" />}
+            onClick={() => selectTab('problems')}
+          >
+            <span>问题</span>
+            {problemErrorCount > 0 && <StatusPill tone="danger" mono size="sm">{problemErrorCount}</StatusPill>}
+            {problemErrorCount === 0 && problemTotal > 0 && <span className="ide-tab-count">{problemTotal}</span>}
+          </ActionButton>
+
+          <ActionButton
+            id="ide-dock-tab-stacktrace"
+            role="tab"
+            size="xs"
+            variant="ghost"
+            aria-selected={activeTab === 'stacktrace'}
+            className={`ide-dock-tab${activeTab === 'stacktrace' ? ' is-active' : ''}`}
+            icon={<IdeIcon name="stack" />}
+            onClick={() => selectTab('stacktrace')}
+          >
+            <span>堆栈分析</span>
+          </ActionButton>
+        </div>
+
+        <div className="ide-dock-controls">
+          <ActionButton
+            size="xs"
+            variant="ghost"
+            title={maximized ? '还原工具窗高度' : '最大化工具窗'}
+            onClick={onToggleMaximize}
+          >
+            {maximized ? '还原' : '展开'}
+          </ActionButton>
+          <IconActionButton
+            size="xs"
+            variant="ghost"
+            label="收起底部工具窗"
+            title="收起底部工具窗"
+            icon={<Icon name="close" />}
+            onClick={() => useIdeStore.getState().setBottomDock(false)}
+          />
+        </div>
+      </header>
+
+      <div className="ide-dock-body">
+        {activeTab === 'run' && (
+          <div className="ide-dock-panel" role="tabpanel" aria-labelledby="ide-dock-tab-run">
+            <IdeConsoleTab
+              sessionId={sessionId}
+              workspace={workspace}
+              onSendToChat={onSendToChat}
+              onOpenStacktraceResult={(tail) => setSeededStacktrace(tail)}
+            />
+          </div>
+        )}
+
+        {keepDebugMounted && (
+          <div
+            className="ide-dock-panel"
+            role="tabpanel"
+            aria-labelledby="ide-dock-tab-debug"
+            hidden={activeTab !== 'debug'}
+          >
+            <IdeDebugPanel
+              sessionId={sessionId}
+              workspace={workspace}
+              onSendToChat={onSendToChat}
+            />
+          </div>
+        )}
+
+        {activeTab === 'problems' && (
+          <div className="ide-dock-panel" role="tabpanel" aria-labelledby="ide-dock-tab-problems">
+            <IdeProblemsTab
+              sessionId={sessionId}
+              workspace={workspace}
+              onSendToChat={onSendToChat}
+            />
+          </div>
+        )}
+
+        {activeTab === 'stacktrace' && (
+          <div className="ide-dock-panel" role="tabpanel" aria-labelledby="ide-dock-tab-stacktrace">
+            <IdeStackTraceTab
+              sessionId={sessionId}
+              workspace={workspace}
+              seededText={seededStacktrace}
+              onSendToChat={onSendToChat}
+            />
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}
