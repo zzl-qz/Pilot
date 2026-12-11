@@ -29,12 +29,15 @@ public class DeliveryController {
         return service.settings();
     }
 
-    public record Settings(long version, boolean desktop, String webhookUrl) {
+    public record Settings(long version, boolean desktop, String webhookUrl, Boolean mobile) {
+        public Settings(long version, boolean desktop, String webhookUrl) {
+            this(version, desktop, webhookUrl, null);
+        }
     }
 
     @PutMapping("/settings")
     public Object settings(@RequestBody Settings input) {
-        return service.configure(input.version(), input.desktop(), input.webhookUrl());
+        return service.configure(input.version(), input.desktop(), input.webhookUrl(), input.mobile());
     }
 
     @PostMapping("/claim")
@@ -43,9 +46,16 @@ public class DeliveryController {
         return d == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(d);
     }
 
+    @PostMapping("/mobile/claim")
+    public ResponseEntity<?> claimMobile() {
+        var d = service.claim(DeliveryChannel.MOBILE);
+        return d == null ? ResponseEntity.noContent().build() : ResponseEntity.ok(d);
+    }
+
     @PostMapping("/{id}/receipt")
     public void receipt(@PathVariable String id, @RequestBody DeliveryService.Receipt input) {
-        Checks.isTrue(DeliveryChannel.DESKTOP.is(service.get(id).channel()),
+        String channel = service.get(id).channel();
+        Checks.isTrue(DeliveryChannel.DESKTOP.is(channel) || DeliveryChannel.MOBILE.is(channel),
             () -> new IllegalArgumentException("该投递由服务端处理"));
         service.receipt(id, input);
     }

@@ -8,7 +8,13 @@ import { TextArea } from '@astryxdesign/core/TextArea';
 import { apiJson } from '../api.js';
 import { writeClipboard } from '../lib/clipboard.js';
 import { errorInfo } from '../lib/errors.js';
-import { formatDate, safeIsoDate } from '../lib/date-format.js';
+import { formatDate, formatDateTime, parseValidDate, safeIsoDate } from '../lib/date-format.js';
+import {
+  remoteControlApi,
+  type RemoteAccessStatus,
+  type RemoteDeviceSession,
+  type RemoteInvitePayload
+} from '../lib/remote-control-api.js';
 import type { MobileDevice, MobileInvite, MobileStatus } from '../types/mobile.js';
 import './mobile-connection.css';
 
@@ -219,16 +225,17 @@ export function MobileConnectionContent({ onDone }: { onDone: () => void }) {
       <SegmentedControl ref={views} className="pilot-mobile-views" label="手机连接视图" value={tab} onChange={selectView} isDisabled={busy}>
         <SegmentedControlItem value="add" label="添加设备" />
         <SegmentedControlItem value="devices" label={`已配对设备${status?.devices ? ` · ${devices.length}` : ''}`} />
+        <SegmentedControlItem value="remote" label="浏览器远程控制" />
       </SegmentedControl>
-      {connectionError && <div className="pilot-mobile-feedback">
+      {tab !== 'remote' && connectionError && <div className="pilot-mobile-feedback">
         <Banner status="error" role="alert" title={connectionError} />
         <div className="pilot-mobile-actions">
           <Button label="重新生成配对码" isDisabled={busy || preparing || full || !!environmentError} onClick={() => { void generate(true); }} />
           <Button label="检查并修复环境" variant="ghost" isDisabled={busy || preparing} onClick={repair} />
         </div>
       </div>}
-      {preparing && <p role="status" className="pilot-mobile-meta">{status?.environment?.message || '正在检查与补全连接环境…'}</p>}
-      {tab === 'add' ? (
+      {tab !== 'remote' && preparing && <p role="status" className="pilot-mobile-meta">{status?.environment?.message || '正在检查与补全连接环境…'}</p>}
+      {tab === 'add' && (
         <section aria-label="添加设备">
           {paired ? (
             <div className="pilot-mobile-summary">
@@ -291,7 +298,8 @@ export function MobileConnectionContent({ onDone }: { onDone: () => void }) {
             </div>
           )}
         </section>
-      ) : (
+      )}
+      {tab === 'devices' && (
         <section className="pilot-mobile-devices" aria-label="已配对设备" aria-busy={!status && !readError || preparing}>
           {!status || preparing || environmentError ? (!connectionError && <p role="status">正在读取设备，环境准备完成后会自动更新…</p>)
             : devices.length === 0 ? <EmptyState title="还没有配对设备" headingLevel={3} description="添加手机后会显示在这里。" isCompact />
@@ -325,8 +333,206 @@ export function MobileConnectionContent({ onDone }: { onDone: () => void }) {
           <div className="pilot-mobile-meta" role="status">{deviceMessage}</div>
         </section>
       )}
+      {tab === 'remote' && <RemoteWorkbenchTab now={now} onDone={onDone} />}
     </div>
   );
+}
+
+function RemoteWorkbenchTab({ now, onDone }: { now: number; onDone: () => void }) {
+  const [status, setStatus] = useState<RemoteAccessStatus | null>(null);
+  const [devices, setDevices] = useState<RemoteDeviceSession[]>([]);
+  const [invite, setInvite] = useState<RemoteInvitePayload | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const [copyStatus, setCopyStatus] = useState('');
+  const linkArea = useRef<HTMLTextAreaElement>(null);
+
+  async function refresh(signal?: AbortSignal) {
+    try {
+      const [nextStatus, nextList] = await Promise.all([
+        remoteControlApi.status(signal),
+        remoteControlApi.devices(signal)
+      ]);
+      if (signal?.aborted) return;
+      if (nextStatus) setStatus(nextStatus);
+      if (nextList) setDevices(nextList.devices ?? []);
+      setError('');
+    } catch (err) {
+      if (!signal?.aborted) setError(errorInfo(err).message || '读取远程控制状态失败');
+    }
+  }
+
+  useEffect(() => {
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    const timer = setInterval(() => {
+      if (!document.hidden) void refresh(controller.signal);
+    }, 5000);
+    return () => {
+      controller.abort();
+      clearInterval(timer);
+    };
+  }, []);
+
+  async function createInvite() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    setCopyStatus('');
+    try {
+      const created = await remoteControlApi.createInvite();
+      if (!created?.code) throw new Error('服务端返回空远程配对链接');
+      setInvite(created);
+      setFeedback('已生成一次性远程链接，5 分钟内有效且仅限使用一次。');
+    } catch (err) {
+      setError(errorInfo(err).message || '生成一次性远程链接失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copyInviteLink() {
+    if (!invite) return;
+    const fullUrl = resolveRemotePairUrl(invite.pairUrl);
+    const ok = await writeClipboard(fullUrl);
+    setCopyStatus(ok ? '已复制一次性远程链接到剪贴板' : '自动复制不可用，请选中下方链接手动复制。');
+    if (!ok) {
+      linkArea.current?.focus();
+      linkArea.current?.select();
+    }
+  }
+
+  async function revoke(device: RemoteDeviceSession) {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await remoteControlApi.revokeDevice(device.deviceId);
+      setFeedback(`已撤销“${device.name || device.deviceId}”的远程会话，下一次请求将立即失效。`);
+      await refresh();
+    } catch (err) {
+      setError(errorInfo(err).message || '撤销远程会话失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function logoutCurrentSession() {
+    if (busy) return;
+    setBusy(true);
+    setError('');
+    try {
+      await remoteControlApi.logout();
+      if (status?.remoteModeEnabled) {
+        window.location.assign('/connect');
+        return;
+      }
+      setFeedback('已清除当前浏览器远程会话 Cookie。');
+      await refresh();
+    } catch (err) {
+      setError(errorInfo(err).message || '退出远程会话失败');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const activeDevices = devices.filter(item => !item.revoked);
+  const inviteExpiresMs = parseValidDate(invite?.expiresAt)?.getTime() ?? 0;
+  const remainingSeconds = Math.max(0, Math.ceil((inviteExpiresMs - now) / 1000));
+  const fullPairUrl = invite ? resolveRemotePairUrl(invite.pairUrl) : '';
+  const remoteActive = Boolean(status?.remoteModeEnabled);
+
+  return (
+    <section className="pilot-mobile-devices" aria-label="浏览器远程控制">
+      <Banner
+        status={remoteActive ? 'success' : 'info'}
+        title={remoteActive ? '远程完整工作台已启用（token 模式）' : '当前为本机模式（local）'}
+        description={remoteActive
+          ? '文件、模型凭据与任务执行均留在当前这台电脑；电脑休眠时不会经云端代跑。每台远程浏览器持有独立可撤销会话。'
+          : '文件与凭据始终留在当前本机。其他设备要通过浏览器驱动完整工作台，请以 pilot.security.mode=token 启动并配置令牌；当前可先预览一次性链接流程。'}
+      />
+      {error && <Banner status="error" role="alert" title={error} />}
+      <div className="pilot-mobile-summary">
+        <h3>一次性远程链接</h3>
+        <p className="pilot-mobile-meta">无需共享永久静态令牌。生成 5 分钟有效的一次性链接，远端浏览器打开后自动换取独立的 HttpOnly 会话 Cookie。</p>
+        <div className="pilot-mobile-actions">
+          <Button label={busy ? '处理中…' : '生成一次性远程链接'} variant="primary" isDisabled={busy} onClick={() => { void createInvite(); }} />
+          {invite && remainingSeconds > 0 && (
+            <Button label="复制一次性链接" variant="secondary" isDisabled={busy} onClick={() => { void copyInviteLink(); }} />
+          )}
+        </div>
+        {invite && (
+          <div className="pilot-mobile-pair-controls">
+            <TextArea
+              ref={linkArea}
+              isReadOnly
+              rows={2}
+              width="100%"
+              label="一次性远程连接地址"
+              value={fullPairUrl}
+              onFocus={event => event.currentTarget.select()}
+            />
+            <p className="pilot-mobile-meta" role="timer">
+              {remainingSeconds > 0
+                ? `${Math.floor(remainingSeconds / 60)}:${String(remainingSeconds % 60).padStart(2, '0')} 后过期 · 仅限单次使用`
+                : '该一次性链接已过期，请重新生成。'}
+            </p>
+            {invite.notice && <p className="pilot-mobile-meta">{invite.notice}</p>}
+            <div className="pilot-mobile-meta" role="status">{copyStatus}</div>
+          </div>
+        )}
+      </div>
+      <div className="pilot-mobile-summary">
+        <h3>已连接的远程浏览器（{activeDevices.length}）</h3>
+        {activeDevices.length === 0 ? (
+          <EmptyState
+            title="还没有已连接的远程浏览器"
+            headingLevel={3}
+            description="在另一台设备打开上方一次性链接后，设备会话会显示在这里并可随时逐个撤销。"
+            isCompact
+          />
+        ) : activeDevices.map(device => (
+          <div className="pilot-mobile-device" key={device.deviceId}>
+            <div className="pilot-mobile-device-name">
+              <strong>{device.name || '远程浏览器'}</strong>
+              <Badge
+                label={device.deviceId === status?.currentDeviceId ? '当前会话' : '已连接'}
+                variant="success"
+              />
+              <p className="pilot-mobile-meta">
+                来源 IP：{device.remoteIp || '未知'}
+                {formatDateTime(device.lastSeenAt) ? ` · 最近活跃：${formatDateTime(device.lastSeenAt)}` : ''}
+              </p>
+            </div>
+            <Button
+              label="撤销会话"
+              variant="destructive"
+              isDisabled={busy}
+              onClick={() => { void revoke(device); }}
+            />
+          </div>
+        ))}
+      </div>
+      <div className="pilot-mobile-device-footer">
+        <div className="pilot-mobile-actions">
+          <Button label="退出当前远程会话" variant="ghost" isDisabled={busy} onClick={() => { void logoutCurrentSession(); }} />
+          <Button label="刷新" variant="ghost" isDisabled={busy} onClick={() => { void refresh(); }} />
+        </div>
+        <Button label="完成" onClick={onDone} />
+      </div>
+      <div className="pilot-mobile-meta" role="status">{feedback}</div>
+    </section>
+  );
+}
+
+function resolveRemotePairUrl(pairUrl: string): string {
+  if (!pairUrl) return '';
+  if (/^https?:\/\//i.test(pairUrl)) return pairUrl;
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
+  if (!origin) return pairUrl;
+  const path = pairUrl.startsWith('/') ? pairUrl : `/${pairUrl}`;
+  return `${origin}${path}`;
 }
 
 function qrPlaceholderText(state: {

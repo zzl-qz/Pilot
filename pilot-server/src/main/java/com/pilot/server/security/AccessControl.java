@@ -77,16 +77,28 @@ public final class AccessControl {
     }
 
     private boolean matchesToken(Request request) {
-        String presented = firstNonBlank(request.authorizationHeader(), request.tokenHeader(), request.queryToken(),
-            request.cookieToken());
-        if (presented == null) {
+        String value = presentedToken(request);
+        if (value == null) {
             return false;
         }
-        String value =
-            presented.regionMatches(true, 0, "Bearer ", 0, 7) ? presented.substring(7).strip() : presented.strip();
         byte[] expected = properties.token().getBytes(StandardCharsets.UTF_8);
         byte[] actual = value.getBytes(StandardCharsets.UTF_8);
         return MessageDigest.isEqual(expected, actual);
+    }
+
+    /** 提取请求中携带的令牌（兼容 Authorization Bearer / X-Pilot-Token / ?token= / Cookie）。 */
+    static String presentedToken(Request request) {
+        if (request == null) {
+            return null;
+        }
+        String presented = firstNonBlank(request.authorizationHeader(), request.tokenHeader(), request.queryToken(),
+            request.cookieToken());
+        if (presented == null) {
+            return null;
+        }
+        String value =
+            presented.regionMatches(true, 0, "Bearer ", 0, 7) ? presented.substring(7).strip() : presented.strip();
+        return value.isEmpty() ? null : value;
     }
 
     /** 本机边界也用于公开页面与健康检查；不能通过这些入口绕过 Host/来源检查。 */
@@ -121,7 +133,7 @@ public final class AccessControl {
         return Decision.permit();
     }
 
-    private boolean originAllowed(Request request) {
+    boolean originAllowed(Request request) {
         return request.origin() == null || request.origin().isBlank() || originMatches(request, request.origin());
     }
 

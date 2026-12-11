@@ -61,6 +61,78 @@
         }
       }
     },
+    "/api/access/remote/devices": {
+      "get": {
+        "operationId": "RemoteAccessController.listDevices",
+        "tags": [
+          "RemoteAccess"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/access/remote/devices/{deviceId}": {
+      "delete": {
+        "operationId": "RemoteAccessController.revokeDevice",
+        "tags": [
+          "RemoteAccess"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "deviceId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/access/remote/invite": {
+      "post": {
+        "operationId": "RemoteAccessController.createInvite",
+        "tags": [
+          "RemoteAccess"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/access/status": {
+      "get": {
+        "operationId": "RemoteAccessController.status",
+        "tags": [
+          "RemoteAccess"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
     "/api/agent-manager/approvals/{callId}": {
       "post": {
         "operationId": "AgentManagerController.resolveApproval",
@@ -629,6 +701,29 @@
     "/api/deliveries/claim": {
       "post": {
         "operationId": "DeliveryController.claim",
+        "tags": [
+          "Delivery"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/deliveries/mobile/claim": {
+      "post": {
+        "operationId": "DeliveryController.claimMobile",
         "tags": [
           "Delivery"
         ],
@@ -1425,6 +1520,52 @@
         }
       }
     },
+    "/api/mcp/servers/{server}/resources/read": {
+      "get": {
+        "operationId": "McpAppsController.readResource",
+        "tags": [
+          "McpApps"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/mcp/servers/{server}/tools-ui": {
+      "get": {
+        "operationId": "McpAppsController.toolsUi",
+        "tags": [
+          "McpApps"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/memory": {
       "get": {
         "operationId": "MemoryController.overview",
@@ -1961,6 +2102,152 @@
             }
           }
         ]
+      }
+    },
+    "/api/plugins": {
+      "get": {
+        "operationId": "PluginBundleController.list",
+        "tags": [
+          "PluginBundle"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/plugins/install": {
+      "post": {
+        "operationId": "PluginBundleController.install",
+        "tags": [
+          "PluginBundle"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/{id}": {
+      "get": {
+        "operationId": "PluginBundleController.inspect",
+        "tags": [
+          "PluginBundle"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      },
+      "delete": {
+        "operationId": "PluginBundleController.uninstall",
+        "tags": [
+          "PluginBundle"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/plugins/{id}/disable": {
+      "post": {
+        "operationId": "PluginBundleController.disable",
+        "tags": [
+          "PluginBundle"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/plugins/{id}/enable": {
+      "post": {
+        "operationId": "PluginBundleController.enable",
+        "tags": [
+          "PluginBundle"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
       }
     },
     "/api/projects": {
@@ -6690,6 +6977,68 @@
         }
       }
     },
+    "/api/sessions/{id}/mcp/servers/{server}/resources/read": {
+      "get": {
+        "operationId": "McpAppsController.sessionReadResource",
+        "tags": [
+          "McpApps"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/sessions/{id}/mcp/servers/{server}/tools-ui": {
+      "get": {
+        "operationId": "McpAppsController.sessionToolsUi",
+        "tags": [
+          "McpApps"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "server",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
     "/api/sessions/{id}/mcp/trust": {
       "get": {
         "operationId": "McpTrustController.trust",
@@ -10114,6 +10463,185 @@
         }
       }
     },
+    "/api/ssh/hosts": {
+      "get": {
+        "operationId": "SshHostController.list",
+        "tags": [
+          "SshHost"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        }
+      },
+      "post": {
+        "operationId": "SshHostController.save",
+        "tags": [
+          "SshHost"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ssh/hosts/{id}": {
+      "delete": {
+        "operationId": "SshHostController.delete",
+        "tags": [
+          "SshHost"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/ssh/hosts/{id}/exec": {
+      "post": {
+        "operationId": "SshHostController.exec",
+        "tags": [
+          "SshHost"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ssh/hosts/{id}/ls": {
+      "get": {
+        "operationId": "SshHostController.listDirectory",
+        "tags": [
+          "SshHost"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ]
+      }
+    },
+    "/api/ssh/hosts/{id}/terminal": {
+      "post": {
+        "operationId": "SshHostController.openTerminal",
+        "tags": [
+          "SshHost"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ssh/hosts/{id}/test": {
+      "post": {
+        "operationId": "SshHostController.testConnection",
+        "tags": [
+          "SshHost"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/submissions/ack": {
       "post": {
         "operationId": "SubmissionController.acknowledge",
@@ -10318,6 +10846,29 @@
         "responses": {
           "200": {
             "description": "OK"
+          }
+        }
+      }
+    },
+    "/api/voice/correct": {
+      "post": {
+        "operationId": "VoiceController.correct",
+        "tags": [
+          "Voice"
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          }
+        },
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object"
+              }
+            }
           }
         }
       }

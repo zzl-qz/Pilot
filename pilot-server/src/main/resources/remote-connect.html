@@ -16,37 +16,66 @@
   * { box-sizing: border-box; } body { margin: 0; padding: 24px; min-height: 100vh; min-height: 100dvh; display: grid; align-items: center; }
   main { width: 100%; max-width: 400px; margin: auto; } .brand { font-size: 14px; color: var(--muted); margin-bottom: 28px; }
   h1 { font-size: 26px; font-weight: 600; margin: 0 0 12px; } p { line-height: 1.7; font-size: 14px; color: var(--muted); }
-  label { display: block; margin: 28px 0 8px; font-size: 14px; } input, button { font: inherit; min-height: 48px; width: 100%; border-radius: 8px; }
+  label { display: block; margin: 20px 0 8px; font-size: 14px; } input, button { font: inherit; min-height: 48px; width: 100%; border-radius: 8px; }
   input { padding: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); }
   button { margin-top: 12px; border: 0; background: var(--ink); color: var(--page); cursor: pointer; }
   button:hover:not(:disabled) { opacity: .87; }
   button:disabled { opacity: .6; cursor: wait; } input:focus-visible, button:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+  .tabs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 20px; }
+  .tab { margin-top: 0; min-height: 40px; border: 1px solid var(--border); background: var(--surface); color: var(--ink); }
+  .tab[aria-pressed="true"] { background: var(--ink); color: var(--page); border-color: var(--ink); }
+  .hidden { display: none; }
   #status { margin-block: 12px 0; color: var(--error); } #status:empty { margin: 0; }
   .note { border-top: 1px solid var(--border); margin-top: 24px; padding-top: 16px; font-size: 13px; }
 </style></head><body><main><div class="brand">Pilot · 远程工作台</div><h1>连接你的工作区</h1><p>发送任务、查看执行进度，或审核已经完成的成果。</p>
-<form id="connect"><label for="token">访问令牌</label><input id="token" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required maxlength="4096" aria-describedby="status"><button id="submit" type="submit">连接</button></form>
-<p id="status" role="alert" aria-live="polite"></p><p class="note">使用运行 Pilot 的电脑上配置的访问令牌。电脑需保持运行，设备之间需能通过局域网或已配置的 VPN 访问。此页面不会自动开启远程访问。</p>
+<div class="tabs" role="group" aria-label="连接方式"><button id="mode-code" class="tab" type="button" aria-pressed="true">一次性配对码</button><button id="mode-token" class="tab" type="button" aria-pressed="false">访问令牌</button></div>
+<form id="pair-form"><label for="code">一次性配对码</label><input id="code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required maxlength="256" placeholder="粘贴电脑端生成的配对码" aria-describedby="status"><label for="deviceName">设备名称（可选）</label><input id="deviceName" type="text" maxlength="80" placeholder="例如：办公室 MacBook / iPad"><button id="pair-submit" type="submit">配对并进入工作台</button></form>
+<form id="connect" class="hidden"><label for="token">访问令牌</label><input id="token" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required maxlength="4096" aria-describedby="status"><button id="submit" type="submit">连接</button></form>
+<p id="status" role="alert" aria-live="polite"></p><p class="note">使用运行 Pilot 的电脑生成的一次性配对码或配置的访问令牌。文件与凭据始终留在本机，电脑需保持运行，设备之间需能通过局域网或已配置的 VPN 访问。</p>
 </main><script nonce="__NONCE__">
-const form = document.getElementById('connect'), button = document.getElementById('submit'), status = document.getElementById('status'), token = document.getElementById('token');
-form.addEventListener('submit', async event => {
+const pairForm = document.getElementById('pair-form'), pairBtn = document.getElementById('pair-submit'), codeInput = document.getElementById('code'), deviceNameInput = document.getElementById('deviceName');
+const tokenForm = document.getElementById('connect'), tokenBtn = document.getElementById('submit'), tokenInput = document.getElementById('token');
+const modeCode = document.getElementById('mode-code'), modeToken = document.getElementById('mode-token'), statusEl = document.getElementById('status');
+function setMode(useCode) {
+  modeCode.setAttribute('aria-pressed', String(useCode));
+  modeToken.setAttribute('aria-pressed', String(!useCode));
+  pairForm.classList.toggle('hidden', !useCode);
+  tokenForm.classList.toggle('hidden', useCode);
+  statusEl.textContent = '';
+  (useCode ? codeInput : tokenInput).focus();
+}
+modeCode.addEventListener('click', () => setMode(true));
+modeToken.addEventListener('click', () => setMode(false));
+pairForm.addEventListener('submit', async event => {
   event.preventDefault();
-  if (button.disabled) return;
-  const credential = token.value.trim();
-  if (!credential) { status.textContent = '请输入访问令牌。'; token.focus(); return; }
-  button.disabled = true;
-  button.textContent = '正在连接…';
-  status.textContent = '';
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
+  if (pairBtn.disabled) return;
+  const code = codeInput.value.trim();
+  if (!code) { statusEl.textContent = '请输入一次性配对码。'; codeInput.focus(); return; }
+  pairBtn.disabled = true; pairBtn.textContent = '正在验证…'; statusEl.textContent = '';
+  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch('/api/access/exchange', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, deviceName: deviceNameInput.value.trim() }), signal: controller.signal });
+    if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || '配对失败，请重新生成配对码'); }
+    codeInput.value = ''; location.replace('/');
+  } catch (error) {
+    statusEl.textContent = error.name === 'AbortError' ? '连接超时，请检查网络后重试。' : error.message || '无法连接，请检查网络。';
+    pairBtn.disabled = false; pairBtn.textContent = '配对并进入工作台'; codeInput.focus();
+  } finally { clearTimeout(timer); }
+});
+tokenForm.addEventListener('submit', async event => {
+  event.preventDefault();
+  if (tokenBtn.disabled) return;
+  const credential = tokenInput.value.trim();
+  if (!credential) { statusEl.textContent = '请输入访问令牌。'; tokenInput.focus(); return; }
+  tokenBtn.disabled = true; tokenBtn.textContent = '正在连接…'; statusEl.textContent = '';
+  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch('/api/access/login', { method: 'POST', headers: { 'X-Pilot-Token': credential }, signal: controller.signal });
     if (!response.ok) { const body = await response.json().catch(() => ({})); throw new Error(body.message || '连接失败，请稍后重试'); }
-    token.value = ''; location.replace('/');
+    tokenInput.value = ''; location.replace('/');
   } catch (error) {
-    status.textContent = error.name === 'AbortError' ? '连接超时，请检查网络后重试。' : error.message || '无法连接，请检查网络。';
-    button.disabled = false;
-    button.textContent = '连接';
-    token.focus();
+    statusEl.textContent = error.name === 'AbortError' ? '连接超时，请检查网络后重试。' : error.message || '无法连接，请检查网络。';
+    tokenBtn.disabled = false; tokenBtn.textContent = '连接'; tokenInput.focus();
   } finally { clearTimeout(timer); }
 });
 </script></body></html>

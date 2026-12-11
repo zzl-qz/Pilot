@@ -15,7 +15,8 @@ class DeliveryVocabularyTest {
     void namesStayEqualToPersistedStrings() {
         assertEquals(List.of("PENDING", "SENDING", "RETRY", "DELIVERED", "FAILED", "CANCELLED"),
             Arrays.stream(DeliveryState.values()).map(Enum::name).toList());
-        assertEquals(List.of("DESKTOP", "WEBHOOK"), Arrays.stream(DeliveryChannel.values()).map(Enum::name).toList());
+        assertEquals(List.of("DESKTOP", "WEBHOOK", "MOBILE"),
+            Arrays.stream(DeliveryChannel.values()).map(Enum::name).toList());
     }
 
     @Test
