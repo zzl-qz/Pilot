@@ -404,9 +404,10 @@ html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flo
 
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-image .chip-remove {
   position: absolute;
-  /* 缩略图只有 44px，按钮收到 16px 贴内角，既避开图片主体又不会被 chip 的 overflow 裁掉 */
-  top: 3px;
-  right: 3px;
+  /* 44px 缩略图只留一圈 1px 边框，叉号贴图内 2px；用 inset 而不是 top/right，命中同一个角不受书写方向影响 */
+  inset-block-start: 2px;
+  inset-inline-end: 2px;
+  z-index: 2;
   width: 16px;
   height: 16px;
   border-radius: var(--radius-full);
@@ -428,6 +429,11 @@ html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flo
 html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-image .chip-remove:hover {
   background: var(--status-danger-ink);
   color: var(--ink-inverse);
+}
+
+/* 44px 缩略图上再放大 4% 会让图片边缘贴到芯片边框，叉号看着像换了位置；rail 里保持缩略图不缩放 */
+html[data-theme] .composer-wrap.conversation-composer .composer-attachments .flow-chip.is-image:hover .chip-thumb {
+  transform: none;
 }
 
 /* Image preview lightbox — zero blur, pure semantic tokens */

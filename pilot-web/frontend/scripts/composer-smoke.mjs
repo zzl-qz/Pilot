@@ -194,6 +194,42 @@ async function run(page, name) {
   assert.ok(thumbRemove.inside,'缩略图叉号不能溢出缩略图');
   assert.ok(thumbRemove.gapX >= 2 && thumbRemove.gapX <= 5 && thumbRemove.gapY >= 2 && thumbRemove.gapY <= 5,
     `缩略图叉号应贴内角 3px，实际右 ${thumbRemove.gapX}px 上 ${thumbRemove.gapY}px`);
+  // 缩略图要铺满芯片内框，否则叉号会相对图片偏到外面去
+  const thumbFit = await page.locator('[data-chip="attachment"].is-image').evaluate(chip => {
+    const chipRect = chip.getBoundingClientRect();
+    const thumbRect = chip.querySelector('.chip-thumb').getBoundingClientRect();
+    return { dw: chipRect.width - thumbRect.width, dh: chipRect.height - thumbRect.height };
+  });
+  assert.ok(thumbFit.dw <= 2 && thumbFit.dh <= 2, `缩略图应铺满芯片，实际差 ${thumbFit.dw}x${thumbFit.dh}px`);
+  // 悬停时缩略图不能缩放，否则叉号看着像换了位置
+  await page.locator('[data-chip="attachment"].is-image').hover();
+  await page.waitForTimeout(120);
+  const hoverRemove = await page.locator('[data-chip="attachment"].is-image').evaluate(chip => {
+    const chipRect = chip.getBoundingClientRect();
+    const removeRect = chip.querySelector('.chip-remove').getBoundingClientRect();
+    return { gapX: (chipRect.right - removeRect.right).toFixed(2), gapY: (removeRect.top - chipRect.top).toFixed(2) };
+  });
+  assert.equal(hoverRemove.gapX, thumbRemove.gapX.toFixed(2), '悬停时叉号不应位移');
+  assert.equal(hoverRemove.gapY, thumbRemove.gapY.toFixed(2), '悬停时叉号不应位移');
+  // 窄视口下同样得贴内角、不溢出
+  const restoredViewport = page.viewportSize();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.waitForTimeout(120);
+  const narrowRemove = await page.locator('[data-chip="attachment"].is-image').evaluate(chip => {
+    const chipRect = chip.getBoundingClientRect();
+    const removeRect = chip.querySelector('.chip-remove').getBoundingClientRect();
+    return {
+      width: Math.round(removeRect.width),
+      gapX: chipRect.right - removeRect.right,
+      gapY: removeRect.top - chipRect.top,
+      inside: removeRect.right <= chipRect.right && removeRect.top >= chipRect.top
+        && removeRect.left >= chipRect.left && removeRect.bottom <= chipRect.bottom
+    };
+  });
+  assert.equal(narrowRemove.width, 16, '窄视口下缩略图叉号仍应为 16px');
+  assert.ok(narrowRemove.inside && narrowRemove.gapX >= 2 && narrowRemove.gapX <= 5 && narrowRemove.gapY >= 2 && narrowRemove.gapY <= 5,
+    `窄视口下叉号应贴内角，实际右 ${narrowRemove.gapX}px 上 ${narrowRemove.gapY}px`);
+  if (restoredViewport) await page.setViewportSize(restoredViewport);
   // 缩略图本身就是查看入口：点一下在弹层里看原图，不需要先下载
   const thumbSrc = await page.locator('.chip-thumb').getAttribute('src');
   await page.locator('.chip-thumb').click();
