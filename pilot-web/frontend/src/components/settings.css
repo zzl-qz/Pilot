@@ -2172,3 +2172,163 @@
   font-size: var(--text-sm);
   color: var(--ink-primary);
 }
+
+/* ---------- 控件级设置搜索与定位高亮 ---------- */
+#settings .settings-control-search {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0 0 var(--space-5);
+  padding: var(--space-3);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+#settings .settings-control-search-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+#settings .settings-control-search-summary {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--ink-primary);
+}
+
+#settings .settings-control-search-hint {
+  font-size: var(--text-xs);
+  color: var(--ink-tertiary);
+}
+
+#settings .settings-control-list {
+  display: grid;
+  gap: 2px;
+  max-height: 224px;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+}
+
+#settings .settings-control-item.pilot-btn {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--ink-primary);
+  justify-content: stretch;
+  text-align: left;
+}
+
+#settings .settings-control-item.pilot-btn > span,
+#settings .settings-control-item.pilot-btn > span > span {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+}
+
+#settings .settings-control-item.pilot-btn + .settings-control-item.pilot-btn {
+  border-top: 1px solid var(--border-subtle);
+}
+
+#settings .settings-control-item.pilot-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+}
+
+#settings .settings-control-item.pilot-btn.is-selected {
+  background: var(--accent-surface-solid);
+}
+
+#settings .settings-control-copy {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+
+#settings .settings-control-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+#settings .settings-control-label {
+  font: 600 var(--text-md)/1.4 var(--font-sans);
+  color: var(--ink-primary);
+}
+
+#settings .settings-control-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--accent-border);
+  border-radius: var(--radius-pill);
+  background: var(--accent-surface-solid);
+  color: var(--accent-primary);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  line-height: 1.35;
+}
+
+#settings .settings-control-desc {
+  font-size: var(--text-sm);
+  line-height: 1.45;
+  color: var(--ink-tertiary);
+}
+
+@keyframes settings-search-pulse {
+  0% {
+    box-shadow: 0 0 0 2px var(--accent-primary);
+    background: var(--accent-surface-solid);
+  }
+  70% {
+    box-shadow: 0 0 0 2px var(--accent-border);
+    background: var(--accent-surface);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    background: transparent;
+  }
+}
+
+#settings .settings-search-hit {
+  border-radius: var(--radius-md);
+  outline: 1.5px solid var(--accent-primary);
+  outline-offset: 2px;
+  animation: settings-search-pulse 1800ms var(--ease-standard) 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #settings .settings-search-hit {
+    animation: none;
+    background: var(--accent-surface-solid);
+  }
+}
+
+/* ---------- 知识工作布局配置卡片 ---------- */
+#settings .settings-knowledge-layout-card {
+  display: grid;
+  gap: var(--space-2);
+}
+
+#settings .settings-knowledge-layout-hint {
+  margin: 0;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-subtle);
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}

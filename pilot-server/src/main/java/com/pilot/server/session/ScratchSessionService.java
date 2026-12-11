@@ -1,0 +1,348 @@
+package com.pilot.server.session;
+
+import java.io.IOException;
+import java.nio.file.FileVisitResult;
+import java.nio.file.Files;
+import java.nio.file.InvalidPathException;
+import java.nio.file.LinkOption;
+import java.nio.file.Path;
+import java.nio.file.SimpleFileVisitor;
+import java.nio.file.StandardCopyOption;
+import java.nio.file.attribute.BasicFileAttributes;
+import java.time.Clock;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.List;
+import java.util.Locale;
+import java.util.Objects;
+import java.util.Set;
+import java.util.UUID;
+
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Component;
+import org.springframework.web.server.ResponseStatusException;
+
+import com.pilot.core.permission.PermissionMode;
+import com.pilot.core.project.Project;
+import com.pilot.core.project.ProjectRepository;
+import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.util.FileTrees;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.permission.EffectivePermissionResolver;
+import com.pilot.server.session.lookup.SessionLookup;
+import com.pilot.server.store.PilotDataDir;
+import com.pilot.server.store.SqliteStore;
+
+/** 项目外随手会话（Scratch Session）服务：管理临时目录、收紧默认权限、文件清单、导出/转正式项目与安全清理。 */
+@Component
+public final class ScratchSessionService {
+    private static final String DEFAULT_TITLE = "随手会话";
+    private static final int MAX_TITLE_CODE_POINTS = 120;
+    private static final Set<String> EXCLUDED_ENTRIES = Set.of(".pilot", ".git");
+
+    private final SessionService sessions;
+    private final ProjectRepository projects;
+    private final PilotDataDir dataDir;
+    private final EffectivePermissionResolver permissions;
+    private final Clock clock;
+    private SessionCleanupService cleanup;
+    private SqliteStore sqliteStore;
+
+    @Autowired
+    public ScratchSessionService(SessionService sessions, ProjectRepository projects, PilotDataDir dataDir,
+        EffectivePermissionResolver permissions) {
+        this(sessions, projects, dataDir, permissions, Clock.systemUTC());
+    }
+
+    /** 供单测与非容器环境直接装配。 */
+    public ScratchSessionService(SessionService sessions, ProjectRepository projects, PilotDataDir dataDir,
+        EffectivePermissionResolver permissions, Clock clock) {
+        this.sessions = Objects.requireNonNull(sessions, "sessions must not be null");
+        this.projects = Objects.requireNonNull(projects, "projects must not be null");
+        this.dataDir = Objects.requireNonNull(dataDir, "dataDir must not be null");
+        this.permissions = Objects.requireNonNull(permissions, "permissions must not be null");
+        this.clock = clock == null ? Clock.systemUTC() : clock;
+    }
+
+    @Autowired(required = false)
+    public void setCleanup(SessionCleanupService cleanup) {
+        this.cleanup = cleanup;
+    }
+
+    @Autowired(required = false)
+    public void setSqliteStore(SqliteStore sqliteStore) {
+        this.sqliteStore = sqliteStore;
+    }
+
+    public Path scratchRoot() {
+        return dataDir.root().resolve("scratch").toAbsolutePath().normalize();
+    }
+
+    /** 创建随手会话：绑定独立临时目录并收紧默认权限（ASK / READ_ONLY，拒绝以 AUTO 创建）。 */
+    public CreatedScratchSession create(String title, String requestedPermissionMode) {
+        PermissionMode mode = resolveCreationMode(requestedPermissionMode);
+        boolean customTitle = title != null && !title.isBlank();
+        String effectiveTitle = customTitle ? title.strip() : DEFAULT_TITLE;
+        Checks.isTrue(effectiveTitle.codePointCount(0, effectiveTitle.length()) <= MAX_TITLE_CODE_POINTS,
+            () -> badRequest("标题不能超过 " + MAX_TITLE_CODE_POINTS + " 个字符"));
+        Session created = sessions.createSession(effectiveTitle, null, null, true);
+        Path scratchDir = requireInside(scratchRoot(), scratchRoot().resolve(created.id()), "随手会话目录越界");
+        try {
+            Files.createDirectories(scratchDir);
+            sessions.moveToWorkspace(created.id(), scratchDir.toString());
+            sessions.updateScratch(created.id(), true);
+            if (customTitle) {
+                sessions.rename(created.id(), effectiveTitle);
+            }
+            permissions.setSessionOverride(created.id(), mode, null);
+            return new CreatedScratchSession(created.id(), effectiveTitle, scratchDir.toString(), true, mode.name());
+        } catch (IOException | RuntimeException failure) {
+            permissions.clearSessionOverride(created.id());
+            sessions.delete(created.id());
+            safeDeleteScratchDir(scratchDir);
+            if (failure instanceof ResponseStatusException rse) {
+                throw rse;
+            }
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "创建随手会话目录失败：" + failure.getMessage(),
+                failure);
+        }
+    }
+
+    /** 列出随手会话临时目录中产生的文件（排除 .pilot / .git 与符号链接）。 */
+    public List<ScratchFileEntry> listFiles(String sessionId) {
+        Path dir = resolveScratchDir(requireScratchSession(sessionId), true);
+        if (dir == null) {
+            return List.of();
+        }
+        List<ScratchFileEntry> entries = new ArrayList<>();
+        walkScratchFiles(dir,
+            (file, attrs) -> entries.add(new ScratchFileEntry(dir.relativize(file).toString().replace('\\', '/'),
+                attrs.size(), attrs.lastModifiedTime().toInstant())));
+        entries.sort(Comparator.comparing(ScratchFileEntry::relativePath));
+        return List.copyOf(entries);
+    }
+
+    /** 导出随手会话文件到外部绝对目录，可选转为正式项目并清理原随手目录。 */
+    public ExportResult export(String sessionId, String targetDir, boolean convertToProject, String projectName,
+        boolean deleteScratchAfter) {
+        Session session = requireScratchSession(sessionId);
+        Path realTarget = validateAndPrepareTarget(targetDir);
+        Path sourceDir = resolveScratchDir(session, true);
+        int copiedFiles = sourceDir == null ? 0 : copyScratchTree(sourceDir, realTarget);
+        String projectId = null;
+        String resolvedName = null;
+        if (convertToProject) {
+            resolvedName = resolveProjectName(projectName, realTarget, session.title());
+            Project project = projects.create("prj_" + UUID.randomUUID(), resolvedName, List.of(realTarget.toString()),
+                null, clock.instant());
+            projectId = project.id();
+            sessions.moveToWorkspace(sessionId, realTarget.toString());
+            sessions.updateScratch(sessionId, false);
+            if (sqliteStore != null) {
+                sqliteStore.update("UPDATE sessions SET project_id = ? WHERE id = ?", stmt -> {
+                    stmt.setString(1, project.id());
+                    stmt.setString(2, sessionId);
+                }, "绑定随手会话到正式项目失败: " + sessionId);
+            }
+        }
+        boolean deleted = false;
+        if (deleteScratchAfter && sourceDir != null) {
+            safeDeleteScratchDir(sourceDir);
+            deleted = !Files.exists(sourceDir);
+        }
+        return new ExportResult(sessionId, realTarget.toString(), copiedFiles, convertToProject, projectId,
+            resolvedName, deleted);
+    }
+
+    /** 清空并删除随手会话：先释放会话与运行态，再安全删除随手目录。 */
+    public void delete(String sessionId) {
+        Session session = requireScratchSession(sessionId);
+        Path scratchDir = resolveScratchDir(session, false);
+        permissions.clearSessionOverride(sessionId);
+        boolean removed = cleanup != null ? cleanup.delete(sessionId) : sessions.delete(sessionId);
+        Checks.isTrue(removed, () -> SessionLookup.notFound(sessionId));
+        safeDeleteScratchDir(scratchDir);
+    }
+
+    private Session requireScratchSession(String sessionId) {
+        Session session = SessionLookup.require(sessions, sessionId);
+        Checks.isTrue(session.scratch(), () -> badRequest("该会话不是项目外随手会话"));
+        return session;
+    }
+
+    private Path resolveScratchDir(Session session, boolean resolveExisting) {
+        String ws = session.workspace();
+        Path declared = requireInside(scratchRoot(),
+            ws == null || ws.isBlank() ? scratchRoot().resolve(session.id()) : Path.of(ws), "随手会话工作区不在合法随手根目录内");
+        if (!resolveExisting || !Files.exists(declared, LinkOption.NOFOLLOW_LINKS)) {
+            return resolveExisting ? null : declared;
+        }
+        Checks.isTrue(!Files.isSymbolicLink(declared) && Files.isDirectory(declared, LinkOption.NOFOLLOW_LINKS),
+            () -> badRequest("随手会话目录无效或为符号链接"));
+        return requireInside(safeRealPath(scratchRoot()), safeRealPath(declared), "随手会话真实路径越界");
+    }
+
+    private Path validateAndPrepareTarget(String rawTargetDir) {
+        Checks.isTrue(rawTargetDir != null && !rawTargetDir.isBlank(), () -> badRequest("目标目录不能为空"));
+        String stripped = rawTargetDir.strip();
+        Checks.isTrue(stripped.indexOf('\0') < 0 && !Arrays.asList(stripped.split("[/\\\\]")).contains(".."),
+            () -> badRequest("目标目录包含非法路径段（禁止 .. 或空字符）"));
+        Path parsed;
+        try {
+            parsed = Path.of(stripped);
+        } catch (InvalidPathException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "目标目录路径格式不合法：" + stripped, e);
+        }
+        Checks.isTrue(parsed.isAbsolute(), () -> badRequest("目标目录必须是绝对路径"));
+        Path normalized = parsed.normalize();
+        Path root = scratchRoot();
+        Path realRoot = Files.exists(root) ? safeRealPath(root) : root;
+        Checks.isTrue(!normalized.startsWith(root) && !Files.isSymbolicLink(normalized),
+            () -> badRequest("目标目录不能位于随手会话根目录内或为符号链接"));
+        Checks.isTrue(!Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)
+            || Files.isDirectory(normalized, LinkOption.NOFOLLOW_LINKS), () -> badRequest("目标路径已存在且不是目录"));
+        Path existing = normalized;
+        while (existing != null && !Files.exists(existing, LinkOption.NOFOLLOW_LINKS)) {
+            existing = existing.getParent();
+        }
+        if (existing != null) {
+            Path resolved = safeRealPath(existing).resolve(existing.relativize(normalized)).normalize();
+            Checks.isTrue(!resolved.startsWith(realRoot), () -> badRequest("目标目录真实路径不能位于随手会话根目录内"));
+        }
+        try {
+            Files.createDirectories(normalized);
+            Path realTarget = normalized.toRealPath();
+            Checks.isTrue(!Files.isSymbolicLink(normalized) && !realTarget.startsWith(realRoot),
+                () -> badRequest("目标目录真实路径不能位于随手会话根目录内"));
+            return realTarget;
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法创建或访问目标目录：" + e.getMessage(), e);
+        }
+    }
+
+    private int copyScratchTree(Path realSourceDir, Path realTargetDir) {
+        int[] copied = {0};
+        walkScratchFiles(realSourceDir, (file, attrs) -> {
+            Path destination = realTargetDir.resolve(realSourceDir.relativize(file)).normalize();
+            Checks.isTrue(destination.startsWith(realTargetDir) && !Files.isSymbolicLink(destination),
+                () -> badRequest("导出目标路径越界或存在符号链接"));
+            Path parent = destination.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+                for (Path cur = parent; cur != null && !cur.equals(realTargetDir); cur = cur.getParent()) {
+                    Checks.isTrue(!Files.isSymbolicLink(cur), () -> badRequest("目标目录内存在符号链接子目录，已拒绝写入"));
+                }
+                Checks.isTrue(parent.toRealPath().startsWith(realTargetDir), () -> badRequest("导出目标子目录越界"));
+            }
+            Files.copy(file, destination, StandardCopyOption.REPLACE_EXISTING, LinkOption.NOFOLLOW_LINKS);
+            copied[0]++;
+        });
+        return copied[0];
+    }
+
+    private void walkScratchFiles(Path realDir, ScratchFileConsumer consumer) {
+        try {
+            Files.walkFileTree(realDir, new SimpleFileVisitor<>() {
+                @Override
+                public FileVisitResult preVisitDirectory(Path sub, BasicFileAttributes attrs) {
+                    boolean skip = !sub.equals(realDir)
+                        && (attrs.isSymbolicLink() || EXCLUDED_ENTRIES.contains(String.valueOf(sub.getFileName())));
+                    return skip ? FileVisitResult.SKIP_SUBTREE : FileVisitResult.CONTINUE;
+                }
+
+                @Override
+                public FileVisitResult visitFile(Path file, BasicFileAttributes attrs) throws IOException {
+                    if (attrs.isSymbolicLink() || Files.isSymbolicLink(file) || !attrs.isRegularFile()
+                        || EXCLUDED_ENTRIES.contains(String.valueOf(file.getFileName()))
+                        || !file.toRealPath().startsWith(realDir)) {
+                        return FileVisitResult.CONTINUE;
+                    }
+                    consumer.accept(file, attrs);
+                    return FileVisitResult.CONTINUE;
+                }
+            });
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "遍历随手会话目录失败：" + e.getMessage(), e);
+        }
+    }
+
+    private void safeDeleteScratchDir(Path scratchDir) {
+        Path root = scratchRoot();
+        Path realRoot = Files.exists(root) ? safeRealPath(root) : root;
+        Path normalized = scratchDir.toAbsolutePath().normalize();
+        Checks.isTrue(strictChild(root, normalized) || strictChild(realRoot, normalized),
+            () -> badRequest("拒绝删除随手根目录以外的路径"));
+        if (!Files.exists(normalized, LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        Checks.isTrue(!Files.isSymbolicLink(normalized), () -> badRequest("拒绝跟随符号链接删除目录"));
+        Path realDir = requireInside(realRoot, safeRealPath(normalized), "拒绝删除随手根目录以外的真实路径");
+        try {
+            FileTrees.deleteIfExists(realDir);
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR, "清理随手会话目录失败：" + e.getMessage(), e);
+        }
+    }
+
+    private static boolean strictChild(Path root, Path candidate) {
+        return candidate.startsWith(root) && !candidate.equals(root);
+    }
+
+    private static Path requireInside(Path root, Path candidate, String message) {
+        Path normalized = candidate.toAbsolutePath().normalize();
+        Checks.isTrue(strictChild(root, normalized), () -> badRequest(message));
+        return normalized;
+    }
+
+    private static PermissionMode resolveCreationMode(String raw) {
+        String normalized = raw == null || raw.isBlank() ? "ASK" : raw.strip().toUpperCase(Locale.ROOT);
+        return switch (normalized) {
+            case "ASK" -> PermissionMode.ASK;
+            case "READ_ONLY" -> PermissionMode.READ_ONLY;
+            default -> throw badRequest("随手会话默认采用收紧权限，创建时仅支持 ASK 或 READ_ONLY，已拒绝：" + raw.strip());
+        };
+    }
+
+    private static String resolveProjectName(String requested, Path targetDir, String fallbackTitle) {
+        if (requested != null && !requested.isBlank()) {
+            return requested.strip();
+        }
+        Path name = targetDir.getFileName();
+        if (name != null && !name.toString().isBlank()) {
+            return name.toString();
+        }
+        return fallbackTitle == null || fallbackTitle.isBlank() ? DEFAULT_TITLE : fallbackTitle.strip();
+    }
+
+    private static Path safeRealPath(Path path) {
+        try {
+            return path.toRealPath();
+        } catch (IOException e) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "无法解析目录路径：" + e.getMessage(), e);
+        }
+    }
+
+    private static ResponseStatusException badRequest(String message) {
+        return new ResponseStatusException(HttpStatus.BAD_REQUEST, message);
+    }
+
+    @FunctionalInterface
+    private interface ScratchFileConsumer {
+        void accept(Path file, BasicFileAttributes attrs) throws IOException;
+    }
+
+    public record CreatedScratchSession(String sessionId, String title, String workspace, boolean scratch,
+        String permissionMode) {
+    }
+
+    public record ScratchFileEntry(String relativePath, long sizeBytes, Instant updatedAt) {
+    }
+
+    public record ExportResult(String sessionId, String targetDir, int copiedFiles, boolean convertedToProject,
+        String projectId, String projectName, boolean scratchDeleted) {
+    }
+}

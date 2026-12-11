@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { UiState } from '../types/store.js';
+import { apiJson } from '../api.js';
+import { errorInfo } from '../lib/errors.js';
 import { useStore } from '../store.js';
 import { shortcut } from '../lib/interaction.js';
 import { Icon } from './Icon.jsx';
@@ -12,6 +14,10 @@ export function NavigationRail() {
   const searchOpen = useStore((state) => state.ui.searchOpen);
   const resultsOpen = useStore((state) => state.ui.resultsOpen);
   const ideasOpen = useStore((state) => state.ui.ideasOpen);
+  const agentManagerOpen = useStore((state) => Boolean(state.ui.agentManagerOpen));
+  const pendingAttentionCount = useStore(
+    (state) => (state.globalPendingApprovals?.length || 0) + (state.globalPendingQuestions?.length || 0)
+  );
   const themeMode = useStore((state) => state.ui.themeMode);
   const pendingMemoryDrafts = useStore((state) => state.pendingMemoryDrafts);
   const moreRef = useRef<HTMLDetailsElement>(null);
@@ -57,6 +63,40 @@ export function NavigationRail() {
           label="新任务"
           hint={shortcut('N')}
           onClick={() => useStore.getState().startNewSession()}
+        />
+        <RailButton
+          id="nav-agent-manager"
+          icon="agents"
+          label="多任务总览"
+          tooltip="Agent Manager：跨工作区查看活跃任务、待审批与产物"
+          active={agentManagerOpen}
+          count={pendingAttentionCount}
+          onClick={() => open({ agentManagerOpen: true })}
+        />
+        <RailButton
+          id="nav-scratch-session"
+          icon="spark"
+          label="随手会话"
+          tooltip="不绑定项目，在独立临时目录开启收紧权限的一次性会话"
+          onClick={() => {
+            void (async () => {
+              try {
+                const res = await apiJson<{ sessionId: string }>('/api/sessions/scratch', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json' },
+                  body: JSON.stringify({})
+                });
+                const store = useStore.getState();
+                await store.loadSessions();
+                if (res?.sessionId) {
+                  await store.activate(res.sessionId);
+                  store.showNotice('已创建项目外随手会话（默认收紧为询问权限，结束后可选择导出或清理）');
+                }
+              } catch (error) {
+                useStore.getState().showNotice(errorInfo(error).message || '创建随手会话失败');
+              }
+            })();
+          }}
         />
         <RailButton
           id="nav-message-search"

@@ -13,6 +13,8 @@ const ResultInbox = lazyPreloadable(() => import('../ResultInbox.jsx'));
 const IdeaLibrary = lazyPreloadable(() => import('../IdeaLibrary.jsx'));
 const Notifications = lazyPreloadable(() => import('../Notifications.jsx'));
 const WorkspaceDialog = lazyPreloadable(() => import('../WorkspaceDialog.jsx'));
+const AgentManagerModal = lazyPreloadable(() => import('../AgentManagerModal.js').then((m) => ({ default: m.AgentManagerModal })));
+const ScratchSessionModal = lazyPreloadable(() => import('../ScratchSessionModal.js').then((m) => ({ default: m.ScratchSessionModal })));
 const Modals = lazyPreloadable(() => import('../Modals.jsx').then(async (module) => {
   await module.preloadModalContents();
   return { default: module.Modals };
@@ -35,7 +37,7 @@ const clearDialogState = () => useStore.getState().setUi({
   searchOpen: false, resultsOpen: false, resultTarget: null, recurringOpen: false,
   ideasOpen: false, ideaSeed: null, notificationsOpen: false, projectEditor: null, picker: null,
   exportCopy: null, paletteOpen: false, checkpointDialog: null, confirm: null, workspaceConflict: null,
-  sandboxModal: null, shortcutsOpen: false, mobileConnectionOpen: false
+  sandboxModal: null, shortcutsOpen: false, mobileConnectionOpen: false, agentManagerOpen: false, scratchModalOpen: false
 });
 
 export function DeferredDialog({ name, close, reset = close, children }: {
@@ -133,7 +135,13 @@ export function WorkbenchDialogs() {
   const recurring = useStore((state) => state.ui.recurringOpen);
   const search = useStore((state) => state.ui.searchOpen);
   const ideas = useStore((state) => state.ui.ideasOpen);
+  const agentManager = useStore((state) => Boolean(state.ui.agentManagerOpen));
+  const scratchModal = useStore((state) => Boolean(state.ui.scratchModalOpen));
+  const sessionId = useStore((state) => state.sessionId);
+  const sessionTitle = useStore((state) => state.sessionTitle);
   const closeIdeas = () => useStore.getState().setUi({ ideasOpen: false, ideaSeed: null });
+  const closeAgentManager = () => useStore.getState().setUi({ agentManagerOpen: false });
+  const closeScratchModal = () => useStore.getState().setUi({ scratchModalOpen: false });
   useResultUnread(!results);
   useEffect(() => { preloadWorkbenchDialogs(); }, []);
   const setUi = useStore.getState().setUi;
@@ -165,6 +173,40 @@ export function WorkbenchDialogs() {
       {ideas && (
         <DeferredDialog name="想法库" close={closeIdeas}>
           <IdeaLibrary onClose={closeIdeas} />
+        </DeferredDialog>
+      )}
+      {agentManager && (
+        <DeferredDialog name="多任务总览" close={closeAgentManager}>
+          <AgentManagerModal
+            onClose={closeAgentManager}
+            onSelectSession={(targetId) => {
+              closeAgentManager();
+              void useStore.getState().activate(targetId);
+            }}
+          />
+        </DeferredDialog>
+      )}
+      {scratchModal && sessionId && (
+        <DeferredDialog name="整理随手会话" close={closeScratchModal}>
+          <ScratchSessionModal
+            sessionId={sessionId}
+            sessionTitle={sessionTitle || '随手会话'}
+            onClose={closeScratchModal}
+            onCompleted={(result) => {
+              closeScratchModal();
+              const store = useStore.getState();
+              void store.loadProjects?.();
+              void store.loadSessions();
+              if (result.action === 'delete') {
+                void store.startNewSession();
+                store.showNotice('已清空并删除随手会话');
+              } else if (result.action === 'project') {
+                store.showNotice('已将随手会话转为正式项目');
+              } else if (result.targetDir) {
+                store.showNotice(`已导出随手会话文件至 ${result.targetDir}`);
+              }
+            }}
+          />
         </DeferredDialog>
       )}
     </>

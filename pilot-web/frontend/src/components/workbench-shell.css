@@ -833,3 +833,26 @@ html[data-desktop-chrome="darwin"] body .app > .window-chrome {
 html[data-desktop-chrome="win32"] body .app > .window-chrome {
   padding-right: 140px;
 }
+
+/* === 双会话分屏对照宿主 === */
+.stage.has-split-pane {
+  display: flex;
+  min-width: 0;
+}
+
+.stage.has-split-pane > #thread-pane {
+  flex: 1 1 52%;
+  min-width: 320px;
+}
+
+.workbench-split-pane-host {
+  flex: 1 1 48%;
+  min-width: 340px;
+  max-width: 56%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  border-left: 1px solid var(--border-default);
+  background: var(--surface-canvas);
+  overflow: hidden;
+}

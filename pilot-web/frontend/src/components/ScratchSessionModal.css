@@ -1,0 +1,186 @@
+/* 随手会话整理弹窗（100% 语义 Token） */
+
+.scratch-modal-body {
+  display: grid;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-5) var(--space-5);
+}
+
+.scratch-modal-summary,
+.scratch-empty-card,
+.scratch-danger-copy {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.scratch-modal-title-row,
+.scratch-section-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.scratch-modal-session-title {
+  font: 600 var(--text-base)/1.4 var(--font-sans);
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.scratch-modal-subtitle,
+.scratch-empty-card p,
+.scratch-status,
+.scratch-feedback {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+  color: var(--ink-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.scratch-files-section {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--surface-subtle);
+}
+
+.scratch-section-head,
+.scratch-error-row,
+.scratch-danger-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-3);
+}
+
+.scratch-section-title h2 {
+  margin: 0;
+  font: 600 var(--text-md)/1.4 var(--font-sans);
+  color: var(--ink-primary);
+}
+
+.scratch-files-count,
+.scratch-file-meta {
+  font-size: var(--text-xs);
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.scratch-error-row,
+.scratch-feedback.is-error,
+.scratch-confirm-box p {
+  color: var(--status-danger-ink);
+}
+
+.scratch-empty-card {
+  padding: var(--space-3);
+  border: 1px dashed var(--border-default);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+}
+
+.scratch-empty-card strong,
+.scratch-danger-copy strong {
+  font-size: var(--text-md);
+  color: var(--ink-primary);
+}
+
+.scratch-file-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: var(--space-1);
+  max-height: 180px;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.scratch-file-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 6px var(--space-2);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-sm);
+  background: var(--surface-canvas);
+  min-width: 0;
+}
+
+.scratch-file-path {
+  font: var(--text-sm)/1.4 var(--font-mono);
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.scratch-file-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  flex-shrink: 0;
+}
+
+.scratch-form {
+  display: grid;
+  gap: var(--space-3);
+}
+
+.scratch-checkbox {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.scratch-primary-actions,
+.scratch-confirm-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.scratch-primary-actions {
+  padding-top: var(--space-1);
+}
+
+.scratch-danger-section {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--border-subtle);
+}
+
+.scratch-danger-copy span {
+  font-size: var(--text-sm);
+  color: var(--ink-tertiary);
+}
+
+.scratch-confirm-box {
+  display: grid;
+  gap: var(--space-2);
+  padding: var(--space-3);
+  border: 1px solid var(--status-danger-border);
+  border-radius: var(--radius-md);
+  background: var(--status-danger-bg);
+}
+
+.scratch-confirm-box p {
+  margin: 0;
+  font-size: var(--text-sm);
+  line-height: 1.5;
+}
+
+.scratch-feedback {
+  color: var(--ink-secondary);
+}

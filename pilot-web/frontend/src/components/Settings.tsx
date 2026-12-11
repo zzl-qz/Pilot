@@ -28,6 +28,16 @@ import { BrowserSettings } from "./settings/BrowserSettings.js";
 import { WebSearchSettings } from "./settings/WebSearchSettings.js";
 import { UsageSettings } from "./settings/UsageSettings.js";
 import { DiagnosticsSettings } from "./settings/DiagnosticsSettings.js";
+import { SettingsControlSearch } from "./settings/SettingsControlSearch.js";
+import {
+  WORKBENCH_LAYOUT_EVENT,
+  highlightSettingControl,
+  readWorkbenchLayout,
+  searchSettingsControls,
+  writeWorkbenchLayout,
+  type SettingsControlItem,
+  type WorkbenchLayout
+} from "../lib/settings-index.js";
 import "./settings.css";
 
 interface SettingsSection {
@@ -51,7 +61,7 @@ export const SECTION_GROUPS: readonly SettingsGroup[] = [
     label: '常规',
     items: [
       { id: 'model', label: '模型', icon: 'model', description: '配置聊天模型、语音输入，以及请求计价与缓存。', keywords: ['API', 'Key', 'Ollama', 'LM Studio', '语音', 'Whisper', '端点', '预设', '缓存', '计价', '推理'], Content: ModelSettings },
-      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题与强调色，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '检查记录', '桌宠', 'doro', '伙伴'], Content: AppearanceSettings },
+      { id: 'appearance', label: '外观', icon: 'sun', description: '调整工作区主题、强调色与工作台布局，更改即时生效。', keywords: ['主题', '浅色', '深色', '强调色', '工作台布局', '知识工作布局', '检查记录', '桌宠', 'doro', '伙伴'], Content: AppearanceSettings },
       { id: 'search', label: '搜索', icon: 'search', description: '配置联网搜索提供商、API 密钥、本机 SearXNG 与自动回退。', keywords: ['联网', 'SearXNG', '代理', 'Tavily', '博查', 'Brave', 'Exa', 'Serper', '回退'], Content: WebSearchSettings },
       { id: 'alerts', label: '提醒', icon: 'bell', description: '管理完成提示音、窗口外悬浮提醒、系统通知与任务栏提示。', keywords: ['勿扰', '声音', '提示音', '通知', '快捷键', '托盘', '悬浮窗', '休眠', 'Webhook'], Content: AlertSettings }
     ]
@@ -101,9 +111,12 @@ export function SettingsModal() {
   const selected = useStore(state => state.ui.settingsSection);
   const pendingMemoryDrafts = useStore(state => state.pendingMemoryDrafts);
   const navRef = useRef<HTMLElement>(null);
+  const highlightCleanupRef = useRef<(() => void) | null>(null);
   const [navQuery, setNavQuery] = useState('');
+  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
   const [systemExpanded, setSystemExpanded] = useState(false);
   const filteredGroups = useMemo(() => filterSettingsGroups(SECTION_GROUPS, navQuery), [navQuery]);
+  const controlMatches = useMemo(() => searchSettingsControls(navQuery), [navQuery]);
   const section = SECTIONS.find(item => item.id === selected) ?? SECTIONS[0];
   const { Content } = section;
   const navigate = (id: string) => useStore.getState().setUi({ settingsSection: id });
@@ -114,6 +127,16 @@ export function SettingsModal() {
     return `${item.label} (${pendingMemoryDrafts > 99 ? '99+' : pendingMemoryDrafts})`;
   };
   const filteredItems = useMemo(() => filteredGroups.flatMap((group) => group.items), [filteredGroups]);
+
+  useEffect(() => { setActiveMatchIndex(0); }, [navQuery]);
+  useEffect(() => () => { highlightCleanupRef.current?.(); }, []);
+
+  const selectControl = (item: SettingsControlItem) => {
+    navigate(item.sectionId);
+    highlightCleanupRef.current?.();
+    highlightCleanupRef.current = highlightSettingControl(item);
+  };
+
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>, focusFirstNav = false) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === 'Escape' && navQuery) {
@@ -122,12 +145,26 @@ export function SettingsModal() {
       setNavQuery('');
       return;
     }
+    if (navQuery.trim() && controlMatches.length > 0) {
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setActiveMatchIndex((index) => (index + 1) % controlMatches.length);
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setActiveMatchIndex((index) => (index - 1 + controlMatches.length) % controlMatches.length);
+        return;
+      }
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        selectControl(controlMatches[activeMatchIndex] ?? controlMatches[0]);
+        return;
+      }
+    }
     if (focusFirstNav && event.key === 'ArrowDown') {
       const first = navRef.current?.querySelector<HTMLButtonElement>('.settings-category');
-      if (first) {
-        event.preventDefault();
-        first.focus();
-      }
+      if (first) { event.preventDefault(); first.focus(); }
       return;
     }
     if (event.key === 'Enter' && navQuery.trim() && filteredItems[0]) {
@@ -137,61 +174,34 @@ export function SettingsModal() {
   };
   return (
     <Modal id="settings" title={<><span className="settings-product" aria-hidden="true">Pilot</span>设置</>}
-      onClose={() => {
-        setNavQuery('');
-        useStore.getState().setUi({ settingsOpen: false });
-      }} wide>
+      onClose={() => { setNavQuery(''); useStore.getState().setUi({ settingsOpen: false }); }} wide>
       <div className="settings-layout">
-        <nav
-          ref={navRef}
-          className="settings-nav"
-          aria-label="设置分类"
+        <nav ref={navRef} className="settings-nav" aria-label="设置分类"
           onKeyDown={(event) => {
             if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
             const buttons = [...(navRef.current?.querySelectorAll<HTMLButtonElement>('.settings-category') || [])];
-            if (!buttons.length) return;
             const index = buttons.findIndex((button) => button === event.target);
-            if (index === -1) return;
+            if (!buttons.length || index === -1) return;
             event.preventDefault();
-            const next = event.key === 'Home'
-              ? 0
-              : event.key === 'End'
-                ? buttons.length - 1
-                : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+            let next = index;
+            if (event.key === 'Home') next = 0;
+            else if (event.key === 'End') next = buttons.length - 1;
+            else next = (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
             buttons[next].focus();
-          }}
-        >
-          <TextInput
-            id="settings-nav-search"
-            type="search"
-            size="sm"
-            width="100%"
-            label="查找设置"
-            isLabelHidden
-            placeholder="查找设置…"
-            autoComplete="off"
-            hasSpellCheck={false}
-            hasClear
-            startIcon={<Icon name="search" />}
-            value={navQuery}
-            onChange={setNavQuery}
-            onKeyDown={(event) => handleSearchKeyDown(event, true)}
-          />
+          }}>
+          <TextInput id="settings-nav-search" type="search" size="sm" width="100%" label="查找设置" isLabelHidden
+            placeholder="查找设置或控件…" autoComplete="off" hasSpellCheck={false} hasClear
+            startIcon={<Icon name="search" />} value={navQuery} onChange={setNavQuery}
+            onKeyDown={(event) => handleSearchKeyDown(event, true)} />
           {filteredGroups.map((group) => {
             const collapsible = group.id === 'system' && !navQuery.trim();
             const expanded = group.id !== 'system' || showSystemItems;
             return (
               <div key={group.id} className="settings-nav-group" role="group" aria-labelledby={`settings-group-${group.id}`}>
                 {collapsible ? (
-                  <ActionButton
-                    id="settings-system-toggle"
-                    variant="ghost"
-                    size="xs"
-                    className="settings-nav-heading-btn"
-                    label={expanded ? `收起${group.label}` : `展开${group.label}`}
-                    aria-expanded={expanded}
-                    onClick={() => setSystemExpanded((open) => !open)}
-                  >
+                  <ActionButton id="settings-system-toggle" variant="ghost" size="xs" className="settings-nav-heading-btn"
+                    label={expanded ? `收起${group.label}` : `展开${group.label}`} aria-expanded={expanded}
+                    onClick={() => setSystemExpanded((open) => !open)}>
                     <span id={`settings-group-${group.id}`} className="settings-nav-heading-copy">{group.label}</span>
                     <Icon name="chevron" className={`settings-nav-chevron${expanded ? ' is-open' : ''}`} />
                   </ActionButton>
@@ -199,43 +209,24 @@ export function SettingsModal() {
                   <div id={`settings-group-${group.id}`} className="settings-nav-heading">{group.label}</div>
                 )}
                 {expanded && group.items.map(item => (
-                  <ActionButton
-                    key={item.id}
-                    label={navLabel(item)}
-                    icon={<Icon name={item.icon} />}
-                    variant="ghost"
-                    size="md"
-                    className="settings-category"
-                    aria-current={section.id === item.id ? 'page' : undefined}
-                    aria-controls="settings-page"
-                    onClick={() => navigate(item.id)}
-                  />
+                  <ActionButton key={item.id} label={navLabel(item)} icon={<Icon name={item.icon} />}
+                    variant="ghost" size="md" className="settings-category"
+                    aria-current={section.id === item.id ? 'page' : undefined} aria-controls="settings-page"
+                    onClick={() => navigate(item.id)} />
                 ))}
               </div>
             );
           })}
-          {!filteredGroups.length && (
+          {!filteredGroups.length && !controlMatches.length && (
             <p className="settings-status" role="status">没有匹配的设置项。</p>
           )}
         </nav>
         <div className="settings-mobile-bar">
           <div className="settings-mobile-bar-row">
-            <TextInput
-              id="settings-mobile-search"
-              type="search"
-              size="sm"
-              width="100%"
-              label="查找设置"
-              isLabelHidden
-              placeholder="查找设置…"
-              autoComplete="off"
-              hasSpellCheck={false}
-              hasClear
-              startIcon={<Icon name="search" />}
-              value={navQuery}
-              onChange={setNavQuery}
-              onKeyDown={(event) => handleSearchKeyDown(event)}
-            />
+            <TextInput id="settings-mobile-search" type="search" size="sm" width="100%" label="查找设置" isLabelHidden
+              placeholder="查找设置或控件…" autoComplete="off" hasSpellCheck={false} hasClear
+              startIcon={<Icon name="search" />} value={navQuery} onChange={setNavQuery}
+              onKeyDown={(event) => handleSearchKeyDown(event)} />
             <label className="settings-section-select">
               分类
               <select value={section.id} aria-label="设置分类" aria-controls="settings-page" onChange={event => navigate(event.target.value)}>
@@ -247,26 +238,22 @@ export function SettingsModal() {
               </select>
             </label>
           </div>
-          {navQuery.trim() && (
-            filteredItems.length > 0 ? (
-              <div className="settings-mobile-matches" role="region" aria-label="匹配的设置分类">
-                {filteredItems.map((item) => (
-                  <ActionButton
-                    key={item.id}
-                    size="xs"
-                    variant={section.id === item.id ? 'primary' : 'subtle'}
-                    label={navLabel(item)}
-                    aria-current={section.id === item.id ? 'page' : undefined}
-                    onClick={() => navigate(item.id)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <p className="settings-status" role="status">没有匹配的设置项。</p>
-            )
+          {navQuery.trim() && filteredItems.length > 0 && (
+            <div className="settings-mobile-matches" role="region" aria-label="匹配的设置分类">
+              {filteredItems.map((item) => (
+                <ActionButton key={item.id} size="xs" variant={section.id === item.id ? 'primary' : 'subtle'}
+                  label={navLabel(item)} aria-current={section.id === item.id ? 'page' : undefined}
+                  onClick={() => navigate(item.id)} />
+              ))}
+            </div>
+          )}
+          {navQuery.trim() && !filteredItems.length && !controlMatches.length && (
+            <p className="settings-status" role="status">没有匹配的设置项。</p>
           )}
         </div>
         <section className="settings-body" id="settings-page" key={section.id} aria-labelledby="settings-page-title" tabIndex={0}>
+          <SettingsControlSearch query={navQuery} matches={controlMatches} activeIndex={activeMatchIndex}
+            onActiveIndexChange={setActiveMatchIndex} onSelect={selectControl} onClear={() => setNavQuery('')} />
           <header className="settings-page-heading">
             <h2 id="settings-page-title">{section.label}</h2>
             <p>{section.description}</p>
@@ -278,19 +265,10 @@ export function SettingsModal() {
   );
 }
 
-const THEME_MODES = [
-  { mode: 'light', label: '浅色' },
-  { mode: 'dark', label: '深色' },
-  { mode: 'system', label: '跟随系统' }
-] as const;
-
+const THEME_MODES = [{ mode: 'light', label: '浅色' }, { mode: 'dark', label: '深色' }, { mode: 'system', label: '跟随系统' }] as const;
 const ACCENTS = [
-  { name: 'sky', label: '天蓝' },
-  { name: 'blue', label: '靛蓝' },
-  { name: 'violet', label: '紫罗兰' },
-  { name: 'green', label: '松绿' },
-  { name: 'amber', label: '暖橙' },
-  { name: 'rose', label: '玫红' }
+  { name: 'sky', label: '天蓝' }, { name: 'blue', label: '靛蓝' }, { name: 'violet', label: '紫罗兰' },
+  { name: 'green', label: '松绿' }, { name: 'amber', label: '暖橙' }, { name: 'rose', label: '玫红' }
 ] as const;
 
 function AppearanceSettings() {
@@ -299,6 +277,20 @@ function AppearanceSettings() {
   const showTurnStats = useStore(state => Boolean(state.ui.showTurnStats));
   const showChecksSummary = useStore(state => Boolean(state.ui.showChecksSummary));
   const showPet = useStore(state => Boolean(state.ui.showPet));
+  const [workbenchLayout, setWorkbenchLayout] = useState<WorkbenchLayout>(readWorkbenchLayout);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return undefined;
+    const sync = () => setWorkbenchLayout(readWorkbenchLayout());
+    window.addEventListener(WORKBENCH_LAYOUT_EVENT, sync);
+    return () => window.removeEventListener(WORKBENCH_LAYOUT_EVENT, sync);
+  }, []);
+
+  const chooseLayout = (next: WorkbenchLayout) => {
+    setWorkbenchLayout(next);
+    writeWorkbenchLayout(next);
+  };
+
   return <>
     <section className="settings-group settings-row">
       <div><h3>主题</h3><p>跟随系统时，Pilot 会随系统切换浅色与深色。</p></div>
@@ -310,19 +302,28 @@ function AppearanceSettings() {
       <div><h3>强调色</h3><p>应用于工作区内的高亮和提示。</p></div>
       <div className="settings-accents" id="accent-options" role="group" aria-label="强调色">
         {ACCENTS.map(item => (
-          <IconActionButton
-            key={item.name}
-            label={item.label}
-            variant="ghost"
-            size="md"
-            className="settings-swatch"
-            icon={<span className={`settings-color is-${item.name}`} />}
-            aria-pressed={accent === item.name}
-            onClick={() => useStore.getState().setAccent(item.name)}
-          />
+          <IconActionButton key={item.name} label={item.label} variant="ghost" size="md" className="settings-swatch"
+            icon={<span className={`settings-color is-${item.name}`} />} aria-pressed={accent === item.name}
+            onClick={() => useStore.getState().setAccent(item.name)} />
         ))}
         <p aria-live="polite">当前为 {ACCENTS.find(item => item.name === accent)?.label || '天蓝'}</p>
       </div>
+    </section>
+    <section className="settings-group settings-knowledge-layout-card" id="settings-workbench-layout">
+      <div className="settings-row">
+        <div>
+          <h3>工作台布局</h3>
+          <p>{workbenchLayout === 'knowledge'
+            ? '当前：知识工作布局（隐藏 Git/IDE/命令，专注对话、文档与产物）。'
+            : '当前：编码工作台（默认），保留完整的代码编辑、Git 变更与命令面板。'}</p>
+        </div>
+        <SegmentedControl id="workbench-layout-options" label="工作台布局" value={workbenchLayout}
+          onChange={value => chooseLayout(value === 'knowledge' ? 'knowledge' : 'coding')}>
+          <SegmentedControlItem value="coding" label="编码工作台（默认）" />
+          <SegmentedControlItem value="knowledge" label="知识工作布局" />
+        </SegmentedControl>
+      </div>
+      <p className="settings-knowledge-layout-hint">知识工作布局（隐藏 Git/IDE/命令，专注对话、文档与产物），切换后即时保存并生效。</p>
     </section>
     <section className="settings-group settings-row">
       <div><h3>每轮用量显示</h3><p>简洁模式下默认淡化每轮耗时与缓存条，悬停或展开时清晰呈现。</p></div>

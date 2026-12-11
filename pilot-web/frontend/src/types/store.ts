@@ -111,6 +111,14 @@ export interface UiState {
   workbenchFileId?: string | null;
   /** 是否处于 Antigravity + JetBrains 风格 AI-Native IDE 双视角工作台模式。 */
   ideMode?: boolean;
+  /** 跨工作区多代理编排总览（Agent Manager）弹窗开关。 */
+  agentManagerOpen?: boolean;
+  /** 双会话分屏对照时的右侧会话 ID（null 表示未分屏）。 */
+  splitCompareSessionId?: string | null;
+  /** 项目外随手会话（Scratch Session）结束整理/导出/转项目弹窗开关。 */
+  scratchModalOpen?: boolean;
+  /** 工作台布局：coding（默认编码工作台）或 knowledge（隐藏 Git/IDE/命令，聚焦对话、文档与产物）。 */
+  workbenchLayout?: 'coding' | 'knowledge';
 }
 /** 命令面板也接受历史版本的 id 字段。 */
 export type CommandTask = Partial<S.CommandTaskManagerTask> & { id?: string };

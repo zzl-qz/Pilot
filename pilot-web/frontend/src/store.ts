@@ -70,6 +70,10 @@ export const initialUi = (): UiState => ({
   showPet: readPetEnabled(localStore),
   workbenchFileId: null,
   ideMode: false,
+  agentManagerOpen: false,
+  splitCompareSessionId: null,
+  scratchModalOpen: false,
+  workbenchLayout: localStore.getItem('pilot.workbench.layout') === 'knowledge' ? 'knowledge' : 'coding',
   shortcutsOpen: false,
   reviewExpanded: false,
   filters: 'all',
@@ -774,9 +778,15 @@ export const useStore = create<StoreState>()(immer((set, get) => {
         get().composerApi?.setText?.(session.input);
         get().composerApi?.focus?.();
       }
-      get().showNotice(session.worktreeBranch
-        ? `已创建独立分支 ${session.worktreeBranch}，原聊天与原目录均不受影响`
-        : '已创建对话分支，原聊天保留');
+      get().showNotice(
+        session.worktreeBranch
+          ? `已创建独立分支 ${session.worktreeBranch}，原聊天与原目录均不受影响`
+          : '已创建对话分支，原聊天保留',
+        {
+          label: '并排对照原对话',
+          onAction: () => get().setUi({ splitCompareSessionId: sessionId, ideMode: false })
+        }
+      );
     } catch (error) {
       if (!ownsDialog()) return;
       set((draft) => {

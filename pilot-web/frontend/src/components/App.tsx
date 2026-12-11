@@ -31,11 +31,13 @@ import {
   useWorkbenchBridge,
   useWorkbenchShortcuts
 } from './shell/useWorkbenchShell.js';
+import { WORKBENCH_LAYOUT_EVENT, readWorkbenchLayout } from '../lib/settings-index.js';
 import '../harness.css';
 import './workbench-shell.css';
 import './ide/ide-workspace.css';
 
 const IdeWorkspace = lazy(() => import('./ide/IdeWorkspace.js').then((module) => ({ default: module.IdeWorkspace })));
+const SplitSessionPane = lazy(() => import('./SplitSessionPane.js').then((module) => ({ default: module.SplitSessionPane })));
 
 type ResizeKind = 'sidebar' | 'activity' | 'ide-agent';
 
@@ -92,6 +94,10 @@ function Workbench() {
   const inspectorTab = useStore((state) => state.ui.inspectorTab);
   const showPet = useStore((state) => Boolean(state.ui.showPet));
   const ideMode = useStore((state) => Boolean(state.ui.ideMode));
+  const sessionId = useStore((state) => state.sessionId);
+  const splitCompareSessionId = useStore((state) => state.ui.splitCompareSessionId || null);
+  const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
+  const splitActive = !ideMode && Boolean(splitCompareSessionId) && splitCompareSessionId !== sessionId;
   const reviewExpanded = useStore((state) => !state.ui.ideMode && state.ui.reviewExpanded && state.ui.inspectorOpen && state.ui.inspectorTab === 'changes');
 
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
@@ -107,6 +113,21 @@ function Workbench() {
   useWorkbenchBridge(ready);
   useWorkbenchShortcuts();
   useDrawerFocusTrap(appRef, sidebarOpen, narrowViewport);
+
+  useEffect(() => {
+    const syncLayout = () => {
+      const next = readWorkbenchLayout();
+      useStore.getState().setUi((ui) => ({
+        workbenchLayout: next,
+        ideMode: next === 'knowledge' ? false : ui.ideMode,
+        inspectorTab: next === 'knowledge' && (ui.inspectorTab === 'changes' || ui.inspectorTab === 'commands')
+          ? 'products'
+          : ui.inspectorTab
+      }));
+    };
+    window.addEventListener(WORKBENCH_LAYOUT_EVENT, syncLayout);
+    return () => window.removeEventListener(WORKBENCH_LAYOUT_EVENT, syncLayout);
+  }, []);
 
   useEffect(() => {
     const narrow = window.matchMedia('(max-width: 960px)');
@@ -224,6 +245,7 @@ function Workbench() {
   return (
     <div
       ref={appRef}
+      data-workbench-layout={workbenchLayout}
       className={`app${sidebarOpen ? ' sidebar-open' : ' sidebar-collapsed'}${inspectorOpen && !ideMode ? '' : ' inspector-collapsed'}${inspectorTab === 'preview' && !ideMode ? ' inspector-preview' : ''}${resizing ? ' is-resizing' : ''}${reviewExpanded ? ' review-expanded' : ''}${ideMode ? ' ide-mode' : ''}`}
       style={appStyle}
     >
@@ -261,7 +283,7 @@ function Workbench() {
         <NoticeBanner />
         <BackgroundAttentionBar />
         <div
-          className={`stage${ideMode ? ' is-ide-mode' : ''}${ideMode && !ideAgentOpen ? ' ide-agent-collapsed' : ''}`}
+          className={`stage${ideMode ? ' is-ide-mode' : ''}${ideMode && !ideAgentOpen ? ' ide-agent-collapsed' : ''}${splitActive ? ' has-split-pane' : ''}`}
           style={stageStyle}
         >
           {ideMode && (
@@ -297,6 +319,27 @@ function Workbench() {
             <ErrorBoundary name="假设账本"><ThreadHypothesisBridge /></ErrorBoundary>
             <ErrorBoundary name="输入框"><Composer /></ErrorBoundary>
           </section>
+          {splitActive && splitCompareSessionId && (
+            <div className="workbench-split-pane-host">
+              <ErrorBoundary
+                name="并排会话对照"
+                onReset={() => useStore.getState().setUi({ splitCompareSessionId: null })}
+              >
+                <Suspense fallback={null}>
+                  <SplitSessionPane
+                    primarySessionId={sessionId}
+                    compareSessionId={splitCompareSessionId}
+                    onChangeCompareSession={(nextId) => useStore.getState().setUi({ splitCompareSessionId: nextId })}
+                    onSwitchPrimary={(nextId) => {
+                      useStore.getState().setUi({ splitCompareSessionId: sessionId || null });
+                      void useStore.getState().activate(nextId);
+                    }}
+                    onClose={() => useStore.getState().setUi({ splitCompareSessionId: null })}
+                  />
+                </Suspense>
+              </ErrorBoundary>
+            </div>
+          )}
           {!ideMode && (
             <div
               id="gutter-right"

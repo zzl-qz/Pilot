@@ -37,6 +37,13 @@ export function WorkbenchTopbar({
   const syncError = useStore((state) => state.ui.syncError);
   const inspectorOpen = useStore((state) => state.ui.inspectorOpen);
   const ideMode = useStore((state) => Boolean(state.ui.ideMode));
+  const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
+  const splitCompareSessionId = useStore((state) => state.ui.splitCompareSessionId || null);
+  const sessionId = useStore((state) => state.sessionId);
+  const sessions = useStore((state) => state.sessions);
+  const activeSession = sessions.find((item) => item.id === sessionId);
+  const isScratchSession = Boolean(activeSession?.scratch);
+  const isKnowledgeLayout = workbenchLayout === 'knowledge';
   const trackedCount = useStore((state) => countChangeFiles(state.changeReport).tracked);
   const untrackedCount = useStore((state) => countChangeFiles(state.changeReport).untracked);
   const changeCount = trackedCount > 0 ? trackedCount : untrackedCount;
@@ -97,31 +104,84 @@ export function WorkbenchTopbar({
       </div>
 
       <div className="topbar-right">
-        <div className="workbench-mode-switch" role="group" aria-label="对话与 IDE 双视角切换">
+        {isScratchSession && (
           <ActionButton
-            id="workbench-mode-chat"
-            className={`workbench-mode-btn${!ideMode ? ' is-selected' : ''}`}
+            id="topbar-scratch-finish"
+            className="workbench-control"
+            variant="subtle"
+            size="xs"
+            label="整理随手会话"
+            title="查看临时目录文件，导出、转为项目或清理随手会话"
+            onClick={() => useStore.getState().setUi({ scratchModalOpen: true })}
+          >
+            整理随手会话
+          </ActionButton>
+        )}
+        {!isKnowledgeLayout && (
+          <div className="workbench-mode-switch" role="group" aria-label="对话与 IDE 双视角切换">
+            <ActionButton
+              id="workbench-mode-chat"
+              className={`workbench-mode-btn${!ideMode ? ' is-selected' : ''}`}
+              variant="ghost"
+              size="xs"
+              active={!ideMode}
+              title={`对话视角 (${ideModeShortcut})`}
+              onClick={() => setWorkbenchIdeMode(false)}
+            >
+              对话
+            </ActionButton>
+            <ActionButton
+              id="workbench-mode-ide"
+              className={`workbench-mode-btn${ideMode ? ' is-selected' : ''}`}
+              variant="ghost"
+              size="xs"
+              active={ideMode}
+              icon={<Icon name="code" />}
+              title={`AI-Native IDE 视角 (${ideModeShortcut})`}
+              onClick={() => setWorkbenchIdeMode(true)}
+            >
+              IDE
+            </ActionButton>
+          </div>
+        )}
+        {isKnowledgeLayout && (
+          <ActionButton
+            id="topbar-knowledge-badge"
+            className="workbench-control"
             variant="ghost"
             size="xs"
-            active={!ideMode}
-            title={`对话视角 (${ideModeShortcut})`}
-            onClick={() => setWorkbenchIdeMode(false)}
+            label="当前为知识工作布局，点击前往外观设置切换"
+            title="知识工作布局已隐藏 Git/IDE/命令；点击可切回编码工作台"
+            onClick={() => useStore.getState().setUi({ settingsOpen: true, settingsSection: 'appearance' })}
           >
-            对话
+            知识工作
           </ActionButton>
+        )}
+        {!ideMode && sessions.length > 1 && sessionId && (
           <ActionButton
-            id="workbench-mode-ide"
-            className={`workbench-mode-btn${ideMode ? ' is-selected' : ''}`}
-            variant="ghost"
+            id="topbar-split-toggle"
+            className="workbench-control"
+            variant={splitCompareSessionId ? 'secondary' : 'ghost'}
             size="xs"
-            active={ideMode}
-            icon={<Icon name="code" />}
-            title={`AI-Native IDE 视角 (${ideModeShortcut})`}
-            onClick={() => setWorkbenchIdeMode(true)}
+            active={Boolean(splitCompareSessionId)}
+            label={splitCompareSessionId ? '关闭双会话并排对照' : '并排对照另一会话'}
+            title={splitCompareSessionId ? '关闭右侧对照分屏' : '打开双会话并排对照与 Worktree 差异'}
+            onClick={() => {
+              if (splitCompareSessionId) {
+                useStore.getState().setUi({ splitCompareSessionId: null });
+                return;
+              }
+              const preferred = activeSession?.forkedFromSessionId
+                || sessions.find((item) => item.id !== sessionId && !item.archived)?.id
+                || null;
+              if (preferred) {
+                useStore.getState().setUi({ splitCompareSessionId: preferred, ideMode: false });
+              }
+            }}
           >
-            IDE
+            并排
           </ActionButton>
-        </div>
+        )}
         {agentCount > 0 && (
           <ActionButton
             id="agents-chip"

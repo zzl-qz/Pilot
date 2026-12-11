@@ -61,6 +61,10 @@ export function Inspector() {
   const tab = useStore((state) => state.ui.inspectorTab);
   const open = useStore((state) => state.ui.inspectorOpen);
   const sessionId = useStore((state) => state.sessionId);
+  const workbenchLayout = useStore((state) => state.ui.workbenchLayout || 'coding');
+  const visiblePrimaryTabs = workbenchLayout === 'knowledge'
+    ? TABS.filter((item) => item.id !== 'changes' && item.id !== 'commands')
+    : TABS;
   const browserBusy = useStore((state) => Boolean(state.ui.browserDot) || state.ui.mirror.mode === 'live');
   const navRef = useRef<HTMLDivElement>(null);
   const lastPrimaryTabRef = useRef<string>('changes');
@@ -129,7 +133,7 @@ export function Inspector() {
                   buttons[next].focus();
                 }}
               >
-                {TABS.map((item) => {
+                {visiblePrimaryTabs.map((item) => {
                   const active = tab === item.id;
                   return (
                     <ActionButton
