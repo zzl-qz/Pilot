@@ -1,7 +1,7 @@
 import { setDiagnostics } from '@codemirror/lint';
 import { MergeView, goToNextChunk, goToPreviousChunk, unifiedMergeView } from '@codemirror/merge';
-import { Compartment, EditorState } from '@codemirror/state';
-import { EditorView } from '@codemirror/view';
+import { Compartment, EditorState, Prec } from '@codemirror/state';
+import { EditorView, keymap } from '@codemirror/view';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { normalizePath } from '../../lib/diff.js';
 import { isImeComposing } from '../../lib/ime-guard.js';
@@ -17,7 +17,9 @@ import { buildPreviewPairPrompt, extractSelectedCodeSnippet, formatLineSelection
 import { ActionButton, EmptyState, IconActionButton, StatusPill } from '../ui/index.js';
 import { IdeFileIcon, IdeIcon } from './IdeIcons.js';
 import { IdeBreakpointPopover, IdeGutterRunPopover, type BreakpointPopoverState } from './IdeGutterRunPopover.js';
+import { IdeInlineEditOverlay, captureInlineEditTarget, type InlineEditTarget } from './IdeInlineEditOverlay.js';
 import { IdeTabBar } from './IdeTabBar.js';
+import { createTabCompletionExtension } from './ide-tab-completion.js';
 import {
   buildDefaultImportFoldEffect, detectGutterRunnables, setGutterRunnablesEffect,
   type GutterRunClickPayload
@@ -88,6 +90,10 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
   const [askMode, setAskMode] = useState<'ask' | 'revise' | null>(null);
   const [askInput, setAskInput] = useState('');
   const [sendingAi, setSendingAi] = useState(false);
+  const [inlineEdit, setInlineEdit] = useState<InlineEditTarget | null>(null);
+  const openInlineEdit = useCallback((view: EditorView | null) => {
+    if (view && !readOnlyRef.current) setInlineEdit(captureInlineEditTarget(view));
+  }, []);
   const [bpPopover, setBpPopover] = useState<BreakpointPopoverState | null>(null);
   const [runPopover, setRunPopover] = useState<GutterRunClickPayload | null>(null);
   const autoFoldedPathsRef = useRef<Set<string>>(new Set());
@@ -239,6 +245,11 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       onCloseTab: () => useIdeStore.getState().closeTab(activePath)
     };
 
+    const tabCompletion = createTabCompletionExtension({
+      sessionId, workspace, path: activePath, language: detectLanguageId(activePath),
+      enabled: () => !readOnlyRef.current && activeDiffMode === 'code'
+    });
+    const inlineEditKeymap = Prec.high(keymap.of([{ key: 'Mod-k', run: (v) => { openInlineEdit(v); return true; } }]));
     const editableExtensions = createIdeEditableExtensions({
       keymapScheme,
       readOnly: readOnlyRef.current,
@@ -247,7 +258,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       breakpointHandlers: bpHandlers,
       navHandlers,
       onGutterRun: (payload) => { setBpPopover(null); setRunPopover(payload); },
-      extra: [cmdClickHandler, updateListener]
+      extra: [cmdClickHandler, updateListener, tabCompletion, inlineEditKeymap]
     });
 
     if (activeDiffMode === 'split') {
@@ -278,10 +289,10 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
       if (foldEff) viewRef.current.dispatch({ effects: foldEff });
       autoFoldedPathsRef.current.add(activePath);
     }
-    return () => { destroyInstances(); };
+    return () => { setInlineEdit(null); destroyInstances(); };
   }, [
     activePath, activeDiffMode, activeLoading, effectiveDiffBase,
-    keymapScheme, sessionId, workspace, destroyInstances, openBpEditor, triggerDefinition, triggerReferences
+    keymapScheme, sessionId, workspace, destroyInstances, openBpEditor, openInlineEdit, triggerDefinition, triggerReferences
   ]);
 
   useEffect(() => {
@@ -467,6 +478,20 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
               onClose={() => setRunPopover(null)}
             />
 
+            {inlineEdit && activeTab && (
+              <IdeInlineEditOverlay
+                sessionId={sessionId} filePath={activeTab.path} language={detectLanguageId(activeTab.path) ?? 'text'}
+                {...inlineEdit}
+                onAccept={(replacement) => {
+                  const view = viewRef.current;
+                  if (view) { view.dispatch({ changes: { from: inlineEdit.from, to: inlineEdit.to, insert: replacement }, selection: { anchor: inlineEdit.from + replacement.length } }); view.focus(); }
+                  setInlineEdit(null);
+                  useIdeStore.getState().setNotice({ tone: 'ok', text: '已应用行内 AI 改写（可撤回或手动保存）' });
+                }}
+                onClose={() => { setInlineEdit(null); viewRef.current?.focus(); }}
+              />
+            )}
+
             {selection && (
               <aside className="ide-selection-bar" aria-label="选区 AI 结对操作条">
                 <div className="ide-selection-row">
@@ -474,6 +499,7 @@ export function CodeMirrorEditor({ sessionId, workspace, onSendToChat }: CodeMir
                     {formatLineSelectionLabel(activeTab.path, selection.startLine, selection.endLine)}
                   </span>
                   <div className="ide-selection-actions">
+                    <ActionButton size="xs" variant="primary" disabled={sendingAi || activeReadOnly} title="行内自然语言改写并预览局部 Diff (⌘K / Ctrl+K)" onClick={() => openInlineEdit(viewRef.current)}>行内改写</ActionButton>
                     <ActionButton size="xs" variant="secondary" disabled={sendingAi} onClick={() => setAskMode(askMode === 'ask' ? null : 'ask')}>问 Pilot</ActionButton>
                     <ActionButton size="xs" variant="secondary" disabled={sendingAi} onClick={() => { void dispatchPromptToChat('explain'); }}>架构师讲解</ActionButton>
                     <ActionButton size="xs" variant="secondary" disabled={sendingAi} onClick={() => { void dispatchPromptToChat('review'); }}>审查这段</ActionButton>

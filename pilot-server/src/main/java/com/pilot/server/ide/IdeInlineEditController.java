@@ -1,0 +1,154 @@
+package com.pilot.server.ide;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.Objects;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
+
+import jakarta.annotation.PreDestroy;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import com.pilot.server.api.ApiErrors;
+import com.pilot.server.ide.IdeInlineEditService.InlineEditRequest;
+import com.pilot.server.ide.IdeInlineEditService.InlineEditResponse;
+
+import tools.jackson.databind.ObjectMapper;
+
+import lombok.extern.slf4j.Slf4j;
+
+/** IDE 行内自然语言代码改写控制器（Cmd/Ctrl+K）：支持草稿态与会话态的同步 JSON 与 SSE 流式接口。 */
+@RestController
+@RequestMapping("/api/ide")
+@Slf4j
+public class IdeInlineEditController {
+    private static final long SSE_TIMEOUT_MS = 120_000L;
+
+    private final IdeInlineEditService service;
+    private final ObjectMapper objectMapper;
+    private final ExecutorService executor = Executors.newVirtualThreadPerTaskExecutor();
+
+    public IdeInlineEditController(IdeInlineEditService service, ObjectMapper objectMapper) {
+        this.service = Objects.requireNonNull(service, "service must not be null");
+        this.objectMapper = Objects.requireNonNull(objectMapper, "objectMapper must not be null");
+    }
+
+    @PostMapping("/inline-edit")
+    public InlineEditResponse editDraft(@RequestBody(required = false) InlineEditRequest request) {
+        return service.edit("", request);
+    }
+
+    @PostMapping("/sessions/{sessionId}/inline-edit")
+    public InlineEditResponse editSession(@PathVariable String sessionId,
+        @RequestBody(required = false) InlineEditRequest request) {
+        return service.edit(sessionId, request);
+    }
+
+    @PostMapping(value = "/inline-edit/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<SseEmitter> streamDraft(@RequestBody(required = false) InlineEditRequest request) {
+        return startStream("", request);
+    }
+
+    @PostMapping(value = "/sessions/{sessionId}/inline-edit/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public ResponseEntity<SseEmitter> streamSession(@PathVariable String sessionId,
+        @RequestBody(required = false) InlineEditRequest request) {
+        return startStream(sessionId, request);
+    }
+
+    @ExceptionHandler(IllegalArgumentException.class)
+    public ResponseEntity<Map<String, String>> onInvalidRequest(IllegalArgumentException error) {
+        String msg =
+            error.getMessage() == null || error.getMessage().isBlank() ? ApiErrors.FALLBACK : error.getMessage();
+        return ResponseEntity.status(HttpStatus.BAD_REQUEST).contentType(MediaType.APPLICATION_JSON)
+            .body(Map.of(ApiErrors.MESSAGE, msg));
+    }
+
+    @PreDestroy
+    public void shutdown() {
+        executor.shutdownNow();
+    }
+
+    private ResponseEntity<SseEmitter> startStream(String sessionId, InlineEditRequest request) {
+        InlineEditRequest validated = service.validate(request);
+        SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MS);
+        AtomicBoolean closed = new AtomicBoolean(false);
+        AtomicReference<Thread> workerRef = new AtomicReference<>();
+        Runnable cancel = () -> {
+            closed.set(true);
+            Thread worker = workerRef.get();
+            if (worker != null) {
+                worker.interrupt();
+            }
+        };
+        emitter.onCompletion(cancel);
+        emitter.onTimeout(() -> {
+            cancel.run();
+            completeQuietly(emitter);
+        });
+        emitter.onError(error -> {
+            log.debug("IDE 行内改写 SSE 中断：{}", error == null ? "" : error.getMessage());
+            cancel.run();
+        });
+        executor.submit(() -> runStream(sessionId, validated, emitter, closed, workerRef));
+        return ResponseEntity.ok().contentType(new MediaType(MediaType.TEXT_EVENT_STREAM, StandardCharsets.UTF_8))
+            .header("Cache-Control", "no-cache").header("X-Accel-Buffering", "no").body(emitter);
+    }
+
+    private void runStream(String sessionId, InlineEditRequest request, SseEmitter emitter, AtomicBoolean closed,
+        AtomicReference<Thread> workerRef) {
+        workerRef.set(Thread.currentThread());
+        try {
+            InlineEditResponse response = service.streamEdit(sessionId, request, chunk -> {
+                if (!closed.get()) {
+                    sendEvent(emitter, closed, "delta", Map.of("text", chunk));
+                }
+            });
+            if (!closed.get()) {
+                sendEvent(emitter, closed, "done", response);
+                completeQuietly(emitter);
+            }
+        } catch (RuntimeException error) {
+            if (!closed.get()) {
+                String msg =
+                    error.getMessage() == null || error.getMessage().isBlank() ? "行内改写失败，请重试" : error.getMessage();
+                log.warn("IDE 行内改写流式调用失败：{}", msg);
+                sendEvent(emitter, closed, "error", Map.of(ApiErrors.MESSAGE, msg));
+                completeQuietly(emitter);
+            }
+        } finally {
+            workerRef.set(null);
+            closed.set(true);
+        }
+    }
+
+    private void sendEvent(SseEmitter emitter, AtomicBoolean closed, String eventName, Object payload) {
+        try {
+            emitter.send(SseEmitter.event().name(eventName).data(objectMapper.writeValueAsString(payload),
+                MediaType.APPLICATION_JSON));
+        } catch (IOException | IllegalStateException error) {
+            closed.set(true);
+            log.debug("IDE 行内改写 SSE 推送终止（event={}）：{}", eventName, error.getMessage());
+        }
+    }
+
+    private static void completeQuietly(SseEmitter emitter) {
+        try {
+            emitter.complete();
+        } catch (IllegalStateException error) {
+            log.debug("IDE 行内改写 SSE 结束时连接已关闭：{}", error.getMessage());
+        }
+    }
+}
