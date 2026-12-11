@@ -18,12 +18,15 @@ import { StatusPill } from '../../ui/StatusPill.js';
 import { Icon } from '../../Icon.jsx';
 import { AgentControlBar, HandoffBanner } from './AgentControlBar.js';
 import { BrowserEvidenceView } from './BrowserEvidenceView.js';
+import { BrowserTabOwnershipStrip as BrowserTabStrip } from './BrowserTabOwnershipStrip.js';
+import { BrowserHumanToolbar } from './BrowserHumanToolbar.js';
+import { BrowserPerfDrawer } from './BrowserPerfDrawer.js';
+import { sendUnifiedAnnotationToComposer } from '../../../lib/unified-annotations.js';
 import {
   AgentTargetOverlay,
   BrowserAddressForm,
   BrowserConsoleDrawer,
   BrowserNavBar,
-  BrowserTabStrip,
   BrowserViewSwitch,
   cleanLaunchNote,
   countDiagnosticIssuesFromText,
@@ -83,6 +86,10 @@ export function WebBrowserPanel({
   const [naturalSize, setNaturalSize] = useState({ width: 0, height: 0 });
   const [pickMode, setPickMode] = useState(false);
   const [consoleOpen, setConsoleOpen] = useState(false);
+  const [perfOpen, setPerfOpen] = useState(false);
+  const [pageQuoteOpen, setPageQuoteOpen] = useState(false);
+  const [pageQuoteText, setPageQuoteText] = useState('');
+  const [pageQuoteComment, setPageQuoteComment] = useState('');
   const [networkLog, setNetworkLog] = useState(false);
   const [consoleErrorsOnly, setConsoleErrorsOnly] = useState(false);
   const [failedOnly, setFailedOnly] = useState(false);
@@ -93,7 +100,7 @@ export function WebBrowserPanel({
   const [diagCounts, setDiagCounts] = useState({ consoleErrors: 0, failedRequests: 0 });
   const [tabs, setTabs] = useState<BrowserTabItem[]>([]);
   const [activeTabId, setActiveTabId] = useState('');
-  const [tabsLoading, setTabsLoading] = useState(false);
+  const [, setTabsLoading] = useState(false);
   const [tabsBusy, setTabsBusy] = useState(false);
   const [emulatedScheme, setEmulatedScheme] = useState<'system' | 'dark' | 'light'>('system');
   const [emulatedOffline, setEmulatedOffline] = useState(false);
@@ -1448,14 +1455,13 @@ export function WebBrowserPanel({
         <div className="browser-chrome">
           {showTabStrip && (
             <BrowserTabStrip
+              sessionId={sessionId}
               tabs={stripTabs}
               activeTabId={activeTabId}
-              loading={tabsLoading}
-              disabled={Boolean(mirror.agentControlled || tabsBusy)}
-              onSelect={(tabId) => { void handleSelectTab(tabId); }}
-              onClose={(tabId) => { void handleCloseTab(tabId); }}
+              onSelectTab={(tabId) => { void handleSelectTab(tabId); }}
+              onStopTab={() => { void syncTabs(); }}
+              onCloseTab={(tabId) => { void handleCloseTab(tabId); }}
               onNewTab={() => { void handleNewTab(); }}
-              onRefresh={() => { void syncTabs(); }}
             />
           )}
           <div className="browser-bar">
@@ -1552,6 +1558,30 @@ export function WebBrowserPanel({
                   icon={<Icon name="pulse" />}
                 />
               )}
+            <ActionButton
+              id="browser-perf-btn"
+              size="xs"
+              variant={perfOpen ? 'primary' : 'ghost'}
+              active={perfOpen}
+              label="性能审计与节流"
+              title="Core Web Vitals、Lighthouse 审计、CPU/网络节流与录像导出"
+              disabled={!sessionId}
+              onClick={() => setPerfOpen((v) => !v)}
+            >
+              性能
+            </ActionButton>
+            <ActionButton
+              id="browser-annotate-btn"
+              size="xs"
+              variant={pageQuoteOpen ? 'primary' : 'ghost'}
+              active={pageQuoteOpen}
+              label="网页正文批注"
+              title="引用或批注当前网页正文，锚定 URL 发回对话"
+              disabled={!sessionId || !mirror.url}
+              onClick={() => setPageQuoteOpen((v) => !v)}
+            >
+              批注
+            </ActionButton>
             <div className="browser-menu" data-workbench-menu-open={menuOpen || undefined}>
               <DropdownMenu
                 placement="below"
@@ -1575,6 +1605,56 @@ export function WebBrowserPanel({
               />
             </div>
           </div>
+          <BrowserHumanToolbar
+            sessionId={sessionId}
+            currentUrl={mirror.url || address}
+            activeHandoff={mirror.handoffs?.[0] ? {
+              id: mirror.handoffs[0].handoffId || mirror.handoffs[0].browserSessionId || '',
+              reason: mirror.handoffs[0].reason,
+              kind: mirror.handoffs[0].kind,
+              url: mirror.handoffs[0].url
+            } : null}
+            onOpenExternal={(url) => { window.open(url, '_blank', 'noopener,noreferrer'); }}
+            onOpenBackground={() => { void handleNewTab(); }}
+            onHandoffResumed={() => { void useStore.getState().loadBrowserStatus(); }}
+          />
+          {perfOpen && <BrowserPerfDrawer sessionId={sessionId} latestRecordingId="latest" />}
+          {pageQuoteOpen && (
+            <form
+              className="browser-evidence-modal-foot"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!pageQuoteText.trim()) return;
+                sendUnifiedAnnotationToComposer([{
+                  kind: 'webpage',
+                  url: mirror.url || address,
+                  title: mirror.title || '',
+                  quote: pageQuoteText.trim(),
+                  comment: pageQuoteComment.trim() || undefined,
+                  mode: pageQuoteComment.trim() ? 'comment' : 'quote'
+                }]);
+                setPageQuoteText('');
+                setPageQuoteComment('');
+                setPageQuoteOpen(false);
+              }}
+            >
+              <input
+                type="text"
+                aria-label="粘贴或输入网页正文摘录"
+                placeholder="粘贴网页正文片段（锚定当前 URL）…"
+                value={pageQuoteText}
+                onChange={(e) => setPageQuoteText(e.target.value)}
+              />
+              <input
+                type="text"
+                aria-label="批注说明（可选）"
+                placeholder="补充批注（留空则为引用）…"
+                value={pageQuoteComment}
+                onChange={(e) => setPageQuoteComment(e.target.value)}
+              />
+              <ActionButton type="submit" size="xs" variant="primary" disabled={!pageQuoteText.trim()}>发回对话</ActionButton>
+            </form>
+          )}
           {isLoading && <div className="browser-loading-bar" aria-hidden="true" />}
         </div>
       )}

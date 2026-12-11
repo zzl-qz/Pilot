@@ -19,6 +19,7 @@ import { Icon } from '../Icon.jsx';
 import { MarkdownBody } from '../MarkdownBody.jsx';
 import { SandboxFrame } from '../SandboxFrame.js';
 import { StructuredDocumentView } from '../files/StructuredDocumentView.jsx';
+import { NotebookViewer } from '../files/NotebookViewer.js';
 import { ActionButton } from '../ui/ActionButton.js';
 import { EmptyState } from '../ui/EmptyState.jsx';
 import { IconActionButton } from '../ui/IconActionButton.js';
@@ -242,11 +243,12 @@ export function PreviewPanel() {
   const isHtml = Boolean(activePath && (/\.html?$|\.xhtml$/i.test(activePath) || mimeLower === 'text/html'));
   const isSandboxable = Boolean((isHtml || isSvg) && kind === 'text' && !data?.binary && data?.content);
   const isMarkdown = kind === 'text' && (/\.(md|markdown|mdx)$/i.test(activePath || '') || mimeLower === 'text/markdown');
+  const isNotebook = kind === 'text' && /\.ipynb$/i.test(activePath || '');
   const isTabular = kind === 'text' && /\.(csv|tsv)$/i.test(activePath || '');
-  const hasPreviewSourceSwitch = Boolean((isSandboxable || isMarkdown) && data?.content);
+  const hasPreviewSourceSwitch = Boolean((isSandboxable || isMarkdown || isNotebook) && data?.content);
   const codeLang = useMemo(
-    () => (kind === 'text' && !isMarkdown && !isTabular ? detectCodeLanguage(activePath || '') : null),
-    [kind, isMarkdown, isTabular, activePath]
+    () => (kind === 'text' && !isMarkdown && !isTabular && !isNotebook ? detectCodeLanguage(activePath || '') : null),
+    [kind, isMarkdown, isTabular, isNotebook, activePath]
   );
   const content = data?.content || '';
   const virtualFile = isVirtualPreviewData(data as PreviewDataWithVirtual | null | undefined);
@@ -968,6 +970,10 @@ export function PreviewPanel() {
           />
         </div>
       );
+    }
+    if (isNotebook) {
+      if (viewMode === 'source') return renderCodeLines(Boolean(target));
+      return <NotebookViewer content={content} filePath={activePath || 'notebook.ipynb'} />;
     }
     if (isTabular) return <StructuredDocumentView text={content} filename={activePath} />;
     if (content) return renderCodeLines(false);
