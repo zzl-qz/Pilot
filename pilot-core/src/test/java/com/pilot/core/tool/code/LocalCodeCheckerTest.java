@@ -179,4 +179,38 @@ class LocalCodeCheckerTest {
         assertNotNull(gPlan);
         assertEquals(List.of("gradle", ":services:billing:compileTestJava", "--console=plain"), gPlan.command());
     }
+
+    @Test
+    void diagnoseStructuredReturnsEntriesMetadataAndKeepsLegacySummaryIdentical() throws Exception {
+        Path frontend = Files.createDirectories(workspace.resolve("web/src"));
+        Files.writeString(workspace.resolve("web/tsconfig.json"), "{}");
+        Files.writeString(frontend.resolve("App.tsx"), "export const a: number = 'bad';\n");
+        Files.writeString(frontend.resolve("Other.tsx"), "export const b = 1;\n");
+
+        String tscOut = "src/App.tsx(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+            + "src/Other.tsx(1,7): warning TS6133: 'b' is declared but its value is never read.\n";
+        LocalCodeChecker checker = new LocalCodeChecker(workspace, "tsc"::equals, (dir, cmd) -> tscOut);
+
+        LocalCodeChecker.StructuredResult all = checker.diagnoseStructured("");
+        assertTrue(all.available());
+        assertFalse(all.timedOut());
+        assertEquals("tsc", all.checker());
+        assertEquals(2, all.entries().size());
+        assertEquals("web/src/App.tsx", all.entries().get(0).path());
+        assertEquals(1, all.entries().get(0).line());
+        assertEquals(14, all.entries().get(0).column());
+        assertEquals(LocalCodeChecker.Severity.ERROR, all.entries().get(0).severity());
+        assertEquals(LocalCodeChecker.Severity.WARNING, all.entries().get(1).severity());
+        assertEquals(checker.diagnose(""), all.rawSummary());
+
+        LocalCodeChecker.StructuredResult singleFile = checker.diagnoseStructured("web/src/App.tsx");
+        assertEquals(1, singleFile.entries().size());
+        assertEquals("web/src/App.tsx", singleFile.entries().get(0).path());
+        assertEquals(checker.diagnose("web/src/App.tsx"), singleFile.rawSummary());
+
+        LocalCodeChecker.StructuredResult escaped = checker.diagnoseStructured("../escape.ts");
+        assertFalse(escaped.available());
+        assertTrue(escaped.entries().isEmpty());
+        assertTrue(escaped.rawSummary().startsWith("ERROR:"));
+    }
 }

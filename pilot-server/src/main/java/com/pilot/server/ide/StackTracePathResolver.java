@@ -1,0 +1,369 @@
+package com.pilot.server.ide;
+
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
+import com.pilot.core.util.HostOs;
+import com.pilot.core.workspace.PathValidator;
+
+/**
+ * 堆栈帧路径映射器：将 Java 类名/内部类（含 {@code Outer$Inner.java}）、绝对路径、{@code file://} URI、
+ * Vite URL 与相对路径精准映射为工作区相对路径，区分项目源码帧与第三方依赖帧。
+ */
+final class StackTracePathResolver {
+    private static final Logger LOGGER = LoggerFactory.getLogger(StackTracePathResolver.class);
+    private static final Pattern HTTP_DEV_URL = Pattern.compile("^https?://[^/]+/(.*)$");
+    private static final List<String> EXTERNAL_PATH_MARKERS =
+        List.of("/node_modules/", "node_modules/", "/site-packages/", "site-packages/", "/.venv/", ".venv/", "/venv/",
+            "venv/", "/.cargo/registry/", "/rustc/", "/go/pkg/mod/", "/go/src/runtime/", "/usr/local/go/", "/usr/lib/",
+            "/usr/local/lib/", "/Library/Frameworks/", "node:internal/", "/.git/", "/.pilot/");
+    private static final List<String> EXTERNAL_JAVA_PREFIXES = List.of("java.", "javax.", "jakarta.", "jdk.", "sun.",
+        "com.sun.", "org.springframework.", "org.apache.", "org.junit.", "org.mockito.", "org.slf4j.",
+        "ch.qos.logback.", "io.netty.", "reactor.", "com.fasterxml.", "tools.jackson.", "kotlin.", "kotlinx.", "scala.",
+        "groovy.", "org.gradle.", "org.codehaus.", "net.bytebuddy.");
+
+    private final PathValidator validator;
+    private final String workspaceRootSlash;
+    private final Set<String> exactPaths = new HashSet<>();
+    private final Map<String, String> lowerToExact = new HashMap<>();
+    private final Map<String, List<String>> byFileName = new HashMap<>();
+
+    StackTracePathResolver(PathValidator validator, List<String> workspaceFiles) {
+        this.validator = validator;
+        this.workspaceRootSlash = normalizeSlash(validator.root().toString());
+        for (String rel : workspaceFiles) {
+            String normalized = normalizeSlash(rel);
+            exactPaths.add(normalized);
+            lowerToExact.putIfAbsent(normalized.toLowerCase(Locale.ROOT), normalized);
+            int slash = normalized.lastIndexOf('/');
+            String fileName = (slash >= 0 ? normalized.substring(slash + 1) : normalized).toLowerCase(Locale.ROOT);
+            byFileName.computeIfAbsent(fileName, ignored -> new ArrayList<>()).add(normalized);
+        }
+    }
+
+    record ResolvedPath(String path, boolean inProject) {
+    }
+
+    /** 解析 Java 堆栈帧（支持模块前缀、内部类 {@code Outer$Inner} 及异常工具生成的 {@code Outer$Inner.java}）。 */
+    ResolvedPath resolveJavaFrame(String rawClassAndMethod, String rawFileName) {
+        String className = extractJavaClassName(rawClassAndMethod);
+        String cleanFile = sanitizeJavaFileName(rawFileName, className);
+        if (cleanFile.isEmpty() || isExternalJavaClass(className)) {
+            return new ResolvedPath(cleanFile.isEmpty() ? rawFileName : cleanFile, false);
+        }
+        String packageSlash = extractJavaPackagePath(className);
+        String expectedSuffix = packageSlash.isEmpty() ? cleanFile : packageSlash + "/" + cleanFile;
+        List<String> candidates = byFileName.getOrDefault(cleanFile.toLowerCase(Locale.ROOT), List.of());
+        if (candidates.isEmpty()) {
+            return new ResolvedPath(expectedSuffix, false);
+        }
+        List<String> suffixMatches = new ArrayList<>();
+        String suffixLower = ("/" + expectedSuffix).toLowerCase(Locale.ROOT);
+        String exactLower = expectedSuffix.toLowerCase(Locale.ROOT);
+        for (String candidate : candidates) {
+            String candLower = candidate.toLowerCase(Locale.ROOT);
+            if (candLower.equals(exactLower) || candLower.endsWith(suffixLower)) {
+                suffixMatches.add(candidate);
+            }
+        }
+        if (!suffixMatches.isEmpty()) {
+            return new ResolvedPath(pickBestJavaCandidate(suffixMatches, className), true);
+        }
+        if (packageSlash.isEmpty() && candidates.size() == 1) {
+            return new ResolvedPath(candidates.getFirst(), true);
+        }
+        return new ResolvedPath(expectedSuffix, false);
+    }
+
+    /** 解析通用文件路径（绝对路径、{@code file://} URI、Vite URL、相对路径或容器路径后缀）。 */
+    ResolvedPath resolveFileLocation(String rawLocation) {
+        String cleaned = cleanRawLocation(rawLocation);
+        if (cleaned.isEmpty() || isExternalRawPath(cleaned)) {
+            return new ResolvedPath(cleaned, false);
+        }
+        String direct = tryDirectWorkspacePath(cleaned);
+        if (direct != null) {
+            return new ResolvedPath(direct, !isExternalRawPath(direct));
+        }
+        String fromRelative = tryRelativeLookup(cleaned);
+        if (fromRelative != null) {
+            return new ResolvedPath(fromRelative, !isExternalRawPath(fromRelative));
+        }
+        String fromSuffix = trySuffixMatch(cleaned);
+        if (fromSuffix != null) {
+            return new ResolvedPath(fromSuffix, !isExternalRawPath(fromSuffix));
+        }
+        return new ResolvedPath(cleaned, false);
+    }
+
+    private String tryDirectWorkspacePath(String cleaned) {
+        String slash = normalizeSlash(cleaned);
+        String rootPrefix = workspaceRootSlash.endsWith("/") ? workspaceRootSlash : workspaceRootSlash + "/";
+        boolean matchesPrefix = HostOs.isWindows() ? slash.regionMatches(true, 0, rootPrefix, 0, rootPrefix.length())
+            : slash.startsWith(rootPrefix);
+        if (matchesPrefix) {
+            String rel = slash.substring(rootPrefix.length());
+            String verified = verifyExistingRelative(rel);
+            if (verified != null) {
+                return verified;
+            }
+        }
+        try {
+            Path parsed = Path.of(cleaned);
+            if (parsed.isAbsolute() && Files.isRegularFile(parsed)) {
+                Path canonical = parsed.toRealPath();
+                if (canonical.startsWith(validator.root()) && validator.allows(canonical)) {
+                    String rel = validator.root().relativize(canonical).toString().replace('\\', '/');
+                    return isProtectedOrExcluded(rel) ? null : rel;
+                }
+            }
+        } catch (Exception e) {
+            LOGGER.debug("解析绝对路径失败 {}: {}", cleaned, e.getMessage());
+        }
+        return null;
+    }
+
+    private String tryRelativeLookup(String cleaned) {
+        String rel = stripLeadingDotSlash(normalizeSlash(cleaned));
+        if (rel.isEmpty() || rel.startsWith("/") || looksLikeWindowsAbsolute(rel)) {
+            return null;
+        }
+        if (exactPaths.contains(rel)) {
+            return rel;
+        }
+        String ciMatch = lowerToExact.get(rel.toLowerCase(Locale.ROOT));
+        if (ciMatch != null) {
+            return ciMatch;
+        }
+        return verifyExistingRelative(rel);
+    }
+
+    private String trySuffixMatch(String cleaned) {
+        String slash = stripLeadingDotSlash(normalizeSlash(cleaned));
+        int lastSlash = slash.lastIndexOf('/');
+        String fileName = lastSlash >= 0 ? slash.substring(lastSlash + 1) : slash;
+        if (fileName.isEmpty()) {
+            return null;
+        }
+        List<String> candidates = byFileName.getOrDefault(fileName.toLowerCase(Locale.ROOT), List.of());
+        if (candidates.isEmpty()) {
+            return null;
+        }
+        String best = null;
+        int bestDepth = 0;
+        int bestTieCount = 0;
+        String rootName = validator.root().getFileName() == null ? ""
+            : validator.root().getFileName().toString().toLowerCase(Locale.ROOT);
+        String[] rawSegs = slash.toLowerCase(Locale.ROOT).split("/");
+        for (String candidate : candidates) {
+            String fullWithRoot = rootName.isEmpty() ? candidate.toLowerCase(Locale.ROOT)
+                : rootName + "/" + candidate.toLowerCase(Locale.ROOT);
+            String[] candSegs = fullWithRoot.split("/");
+            int matched = commonTrailingSegments(rawSegs, candSegs);
+            if (matched > bestDepth) {
+                bestDepth = matched;
+                best = candidate;
+                bestTieCount = 1;
+            } else if (matched == bestDepth) {
+                bestTieCount++;
+            }
+        }
+        if (best != null && (bestDepth >= 2 || (bestDepth == 1 && bestTieCount == 1 && !slash.contains("/")))) {
+            return best;
+        }
+        return null;
+    }
+
+    private String verifyExistingRelative(String rel) {
+        if (rel == null || rel.isBlank() || isProtectedOrExcluded(rel)) {
+            return null;
+        }
+        try {
+            Path resolved = validator.resolve(rel);
+            if (Files.isRegularFile(resolved)) {
+                return validator.display(resolved).replace('\\', '/');
+            }
+        } catch (RuntimeException e) {
+            LOGGER.debug("工作区相对路径校验未命中 {}: {}", rel, e.getMessage());
+        }
+        return null;
+    }
+
+    static String cleanRawLocation(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        String text = raw.strip();
+        if (text.startsWith("file://")) {
+            text = decodeFileUri(text);
+        }
+        Matcher http = HTTP_DEV_URL.matcher(text);
+        if (http.matches()) {
+            text = http.group(1);
+            if (text.startsWith("@fs/")) {
+                text = text.substring(3);
+            }
+        }
+        int query = text.indexOf('?');
+        if (query > 0) {
+            text = text.substring(0, query);
+        }
+        int hash = text.indexOf('#');
+        if (hash > 0) {
+            text = text.substring(0, hash);
+        }
+        // Windows Maven/URL 常见前导斜杠 /C:/path/Foo.java
+        if (text.length() >= 3 && text.charAt(0) == '/' && text.charAt(2) == ':'
+            && Character.isLetter(text.charAt(1))) {
+            text = text.substring(1);
+        }
+        return text.strip();
+    }
+
+    private static String decodeFileUri(String rawUri) {
+        try {
+            return Path.of(URI.create(rawUri)).toString();
+        } catch (RuntimeException e) {
+            LOGGER.debug("标准 URI 解析失败，回退 URL 解码 {}: {}", rawUri, e.getMessage());
+            String stripped = rawUri.replaceFirst("^file:///?", "/");
+            return URLDecoder.decode(stripped, StandardCharsets.UTF_8);
+        }
+    }
+
+    private static String extractJavaClassName(String rawClassAndMethod) {
+        if (rawClassAndMethod == null || rawClassAndMethod.isBlank()) {
+            return "";
+        }
+        String text = rawClassAndMethod.strip();
+        int moduleSlash = text.lastIndexOf('/');
+        if (moduleSlash >= 0 && moduleSlash + 1 < text.length()) {
+            text = text.substring(moduleSlash + 1);
+        }
+        int lastDot = text.lastIndexOf('.');
+        return lastDot > 0 ? text.substring(0, lastDot) : text;
+    }
+
+    private static String sanitizeJavaFileName(String rawFileName, String className) {
+        if (rawFileName == null || rawFileName.isBlank()) {
+            return "";
+        }
+        String clean = rawFileName.strip();
+        if ("Native Method".equalsIgnoreCase(clean) || "Unknown Source".equalsIgnoreCase(clean)) {
+            return "";
+        }
+        // 兼容异常或字节码工具输出的 Outer$Inner.java -> Outer.java
+        int dollar = clean.indexOf('$');
+        int dot = clean.lastIndexOf('.');
+        if (dollar > 0 && dot > dollar) {
+            clean = clean.substring(0, dollar) + clean.substring(dot);
+        } else if (dollar > 0 && dot < 0) {
+            clean = clean.substring(0, dollar) + ".java";
+        }
+        if (clean.indexOf('.') < 0 && !className.isEmpty()) {
+            int lastDot = className.lastIndexOf('.');
+            String simple = lastDot >= 0 ? className.substring(lastDot + 1) : className;
+            int clsDollar = simple.indexOf('$');
+            String outer = clsDollar > 0 ? simple.substring(0, clsDollar) : simple;
+            return outer + ".java";
+        }
+        return clean;
+    }
+
+    private static String extractJavaPackagePath(String className) {
+        if (className == null || className.isEmpty()) {
+            return "";
+        }
+        int lastDot = className.lastIndexOf('.');
+        return lastDot > 0 ? className.substring(0, lastDot).replace('.', '/') : "";
+    }
+
+    private static String pickBestJavaCandidate(List<String> matches, String className) {
+        boolean expectsTest = className.endsWith("Test") || className.endsWith("Tests") || className.contains("Test$");
+        String best = matches.getFirst();
+        for (String candidate : matches) {
+            boolean isTest = candidate.contains("/src/test/");
+            if (expectsTest == isTest) {
+                return candidate;
+            }
+        }
+        return best;
+    }
+
+    private static boolean isExternalJavaClass(String className) {
+        if (className == null || className.isEmpty()) {
+            return false;
+        }
+        for (String prefix : EXTERNAL_JAVA_PREFIXES) {
+            if (className.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isExternalRawPath(String path) {
+        String lower = normalizeSlash(path).toLowerCase(Locale.ROOT);
+        if (lower.startsWith("<") || lower.startsWith("internal/") || lower.startsWith("node:")) {
+            return true;
+        }
+        for (String marker : EXTERNAL_PATH_MARKERS) {
+            if (lower.contains(marker)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isProtectedOrExcluded(String rel) {
+        String lower = normalizeSlash(rel).toLowerCase(Locale.ROOT);
+        for (String segment : lower.split("/")) {
+            if (".pilot".equals(segment) || ".git".equals(segment) || "node_modules".equals(segment)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static int commonTrailingSegments(String[] a, String[] b) {
+        int ia = a.length - 1;
+        int ib = b.length - 1;
+        int matched = 0;
+        while (ia >= 0 && ib >= 0 && a[ia].equals(b[ib])) {
+            matched++;
+            ia--;
+            ib--;
+        }
+        return matched;
+    }
+
+    private static boolean looksLikeWindowsAbsolute(String path) {
+        return path.length() >= 2 && Character.isLetter(path.charAt(0)) && path.charAt(1) == ':';
+    }
+
+    private static String stripLeadingDotSlash(String path) {
+        String current = path;
+        while (current.startsWith("./")) {
+            current = current.substring(2);
+        }
+        return current;
+    }
+
+    private static String normalizeSlash(String path) {
+        return path == null ? "" : path.replace('\\', '/');
+    }
+}

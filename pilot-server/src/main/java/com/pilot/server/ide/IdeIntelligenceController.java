@@ -1,0 +1,106 @@
+package com.pilot.server.ide;
+
+import java.nio.file.Path;
+import java.util.Map;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
+import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.server.ResponseStatusException;
+
+import com.pilot.core.session.SessionService;
+import com.pilot.core.session.model.Session;
+import com.pilot.core.workspace.PathValidator;
+import com.pilot.core.workspace.WorkspaceViolationException;
+import com.pilot.kit.util.Checks;
+import com.pilot.server.api.ApiErrors;
+import com.pilot.server.session.lookup.SessionLookup;
+
+import lombok.RequiredArgsConstructor;
+
+/**
+ * IDE 智能代码导航与诊断 REST 接口：暴露 Search Everywhere、文件大纲、跳转定义/查找引用、
+ * 结构化诊断与异常堆栈解析；所有端点均校验会话归属与 {@link PathValidator} 工作区路径边界。
+ */
+@RestController
+@RequestMapping("/api/sessions/{id}/ide")
+@RequiredArgsConstructor
+public class IdeIntelligenceController {
+    private final SessionService sessions;
+    private final IdeIntelligenceService ide;
+    private final StackTraceAnalyzer stackTraceAnalyzer;
+
+    @GetMapping("/search-everywhere")
+    public IdeIntelligenceService.SearchEverywhereResponse searchEverywhere(@PathVariable String id,
+        @RequestParam(name = "q", required = false, defaultValue = "") String query,
+        @RequestParam(name = "scope", required = false, defaultValue = "all") String scope,
+        @RequestParam(name = "limit", required = false, defaultValue = "40") Integer limit) {
+        Path workspace = requireWorkspace(id);
+        return ide.searchEverywhere(workspace, query, scope, limit);
+    }
+
+    @GetMapping("/outline")
+    public IdeIntelligenceService.OutlineResponse outline(@PathVariable String id, @RequestParam("path") String path) {
+        Path workspace = requireWorkspace(id);
+        return ide.outline(workspace, path);
+    }
+
+    @GetMapping("/definition")
+    public IdeIntelligenceService.NavigationResponse definition(@PathVariable String id,
+        @RequestParam("path") String path, @RequestParam("line") int line,
+        @RequestParam(name = "column", required = false) Integer column,
+        @RequestParam(name = "symbol", required = false) String symbol) {
+        Path workspace = requireWorkspace(id);
+        return ide.definition(workspace, path, line, column, symbol);
+    }
+
+    @GetMapping("/references")
+    public IdeIntelligenceService.NavigationResponse references(@PathVariable String id,
+        @RequestParam("path") String path, @RequestParam("line") int line,
+        @RequestParam(name = "column", required = false) Integer column,
+        @RequestParam(name = "symbol", required = false) String symbol) {
+        Path workspace = requireWorkspace(id);
+        return ide.references(workspace, path, line, column, symbol);
+    }
+
+    @PostMapping("/diagnostics")
+    public IdeIntelligenceService.DiagnosticsResponse diagnostics(@PathVariable String id,
+        @RequestBody(required = false) DiagnosticsRequest request) {
+        Path workspace = requireWorkspace(id);
+        String path = request == null ? null : request.path();
+        return ide.diagnostics(workspace, path);
+    }
+
+    @PostMapping("/analyze-stacktrace")
+    public StackTraceAnalyzer.StackTraceAnalysis analyzeStackTrace(@PathVariable String id,
+        @RequestBody(required = false) StackTraceRequest request) {
+        Path workspace = requireWorkspace(id);
+        String text = request == null ? null : request.text();
+        return stackTraceAnalyzer.analyze(workspace, text);
+    }
+
+    @ExceptionHandler({WorkspaceViolationException.class, IllegalArgumentException.class})
+    public ResponseEntity<Map<String, String>> onInvalidRequest(RuntimeException e) {
+        return ApiErrors.message(HttpStatus.BAD_REQUEST, e.getMessage() == null ? "非法请求参数" : e.getMessage());
+    }
+
+    private Path requireWorkspace(String sessionId) {
+        Session session = SessionLookup.require(sessions, sessionId);
+        String workspace = Checks.isNotBlank(session.workspace(),
+            () -> new ResponseStatusException(HttpStatus.BAD_REQUEST, "该会话未绑定工作区"));
+        return new PathValidator(Path.of(workspace)).root();
+    }
+
+    public record DiagnosticsRequest(String path) {
+    }
+
+    public record StackTraceRequest(String text) {
+    }
+}

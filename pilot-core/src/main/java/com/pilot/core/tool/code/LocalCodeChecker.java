@@ -34,6 +34,7 @@ public final class LocalCodeChecker {
     private static final Pattern OUTLINE = Pattern.compile(
         "^\\s*(?:public\\s+|private\\s+|protected\\s+)?(?:class|interface|enum|func|function|def|type)\\s+(\\w+)");
     private static final int MAX_LINES = 50;
+    private static final int MAX_STRUCTURED_ENTRIES = 200;
     private static final int OTHER_FILE_PREVIEW = 10;
     private static final int MAX_CAPTURE_BYTES = 512 * 1024;
     private static final long FAST_TIMEOUT_SECONDS = 25;
@@ -68,53 +69,83 @@ public final class LocalCodeChecker {
     }
 
     public String diagnose(String relative) {
+        return diagnoseStructured(relative).rawSummary();
+    }
+
+    /** 执行工作区或指定文件的本地检查，返回结构化诊断明细与耗时，供 IDE 编辑器波浪线与 Problems 面板消费。 */
+    public StructuredResult diagnoseStructured(String relative) {
+        long startedNanos = System.nanoTime();
         Path target = null;
         if (relative != null && !relative.isBlank()) {
             target = resolveWithinWorkspace(relative);
             if (target == null) {
-                return "ERROR: 路径超出工作区范围: " + relative;
+                return new StructuredResult(List.of(), "", false, false, -1, elapsedMillis(startedNanos),
+                    "ERROR: 路径超出工作区范围: " + relative);
             }
         }
         CheckPlan plan = resolvePlan(target);
         if (plan == null) {
-            return "ERROR: 没有可用的代码检查器";
+            return new StructuredResult(List.of(), "", false, false, 0, elapsedMillis(startedNanos),
+                "ERROR: 没有可用的代码检查器");
         }
         ProcessOutcome outcome = executePlan(plan);
+        long durationMs = elapsedMillis(startedNanos);
         if (outcome.timedOut()) {
-            return "ERROR: 代码检查超时（" + plan.label + " 已中止，可传入更具体的子模块或文件路径）";
+            return new StructuredResult(List.of(), plan.label, true, true, outcome.exitCode(), durationMs,
+                "ERROR: 代码检查超时（" + plan.label + " 已中止，可传入更具体的子模块或文件路径）");
         }
         String output = outcome.output();
         if (output == null || output.isBlank()) {
-            return outcome.exitCode() == 0 ? "" : "ERROR: " + plan.label + " 检查失败（退出码 " + outcome.exitCode() + "）";
+            String summary =
+                outcome.exitCode() == 0 ? "" : "ERROR: " + plan.label + " 检查失败（退出码 " + outcome.exitCode() + "）";
+            return new StructuredResult(List.of(), plan.label, true, false, outcome.exitCode(), durationMs, summary);
         }
         List<DiagnosticEntry> parsed = parseDiagnostics(output, plan.workingDir, plan.kind);
         if (parsed.isEmpty()) {
-            if (plan.kind == Kind.MAVEN && output.contains("[ERROR]")) {
-                String fallback = extractMavenSummaryError(output);
-                if (!fallback.isEmpty()) {
-                    return fallback;
-                }
-            }
-            if (outcome.exitCode() != 0) {
-                String summary = summarizeFailureOutput(output);
-                if (!summary.isEmpty()) {
-                    return "ERROR: " + plan.label + " 检查失败：\n" + summary;
-                }
-                return "ERROR: " + plan.label + " 检查失败（退出码 " + outcome.exitCode() + "）";
-            }
-            return "";
+            String summary = emptyParsedSummary(plan, outcome, output);
+            return new StructuredResult(List.of(), plan.label, true, false, outcome.exitCode(), durationMs, summary);
         }
+        return buildParsedStructuredResult(target, plan, outcome, durationMs, parsed);
+    }
+
+    private StructuredResult buildParsedStructuredResult(Path target, CheckPlan plan, ProcessOutcome outcome,
+        long durationMs, List<DiagnosticEntry> parsed) {
         if (target != null && Files.isRegularFile(target)) {
             String targetRel = toRelativeSlash(target);
             List<DiagnosticEntry> matched =
-                parsed.stream().filter(entry -> samePath(entry.path, targetRel)).limit(MAX_LINES).toList();
+                parsed.stream().filter(entry -> samePath(entry.path, targetRel)).limit(MAX_STRUCTURED_ENTRIES).toList();
             if (!matched.isEmpty()) {
-                return formatEntries(matched);
+                String summary = formatEntries(matched.stream().limit(MAX_LINES).toList());
+                return new StructuredResult(matched, plan.label, true, false, outcome.exitCode(), durationMs, summary);
             }
             List<DiagnosticEntry> preview = parsed.stream().limit(OTHER_FILE_PREVIEW).toList();
-            return "当前文件无诊断错误（同项目其他文件存在 " + parsed.size() + " 处诊断）：\n" + formatEntries(preview);
+            String summary = "当前文件无诊断错误（同项目其他文件存在 " + parsed.size() + " 处诊断）：\n" + formatEntries(preview);
+            return new StructuredResult(List.of(), plan.label, true, false, outcome.exitCode(), durationMs, summary);
         }
-        return formatEntries(parsed.stream().limit(MAX_LINES).toList());
+        List<DiagnosticEntry> capped = parsed.stream().limit(MAX_STRUCTURED_ENTRIES).toList();
+        String summary = formatEntries(capped.stream().limit(MAX_LINES).toList());
+        return new StructuredResult(capped, plan.label, true, false, outcome.exitCode(), durationMs, summary);
+    }
+
+    private String emptyParsedSummary(CheckPlan plan, ProcessOutcome outcome, String output) {
+        if (plan.kind == Kind.MAVEN && output.contains("[ERROR]")) {
+            String fallback = extractMavenSummaryError(output);
+            if (!fallback.isEmpty()) {
+                return fallback;
+            }
+        }
+        if (outcome.exitCode() != 0) {
+            String summary = summarizeFailureOutput(output);
+            if (!summary.isEmpty()) {
+                return "ERROR: " + plan.label + " 检查失败：\n" + summary;
+            }
+            return "ERROR: " + plan.label + " 检查失败（退出码 " + outcome.exitCode() + "）";
+        }
+        return "";
+    }
+
+    private static long elapsedMillis(long startedNanos) {
+        return Math.max(0L, TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos));
     }
 
     public String outline(String relative) {
@@ -828,7 +859,7 @@ public final class LocalCodeChecker {
         TYPESCRIPT, MAVEN, GRADLE, GO, PYTHON, RUST
     }
 
-    enum Severity {
+    public enum Severity {
         ERROR, WARNING, INFO
     }
 
@@ -838,15 +869,25 @@ public final class LocalCodeChecker {
     record StructuredOutcome(List<DiagnosticEntry> entries, boolean timedOut, int exitCode) {
     }
 
+    public record StructuredResult(List<DiagnosticEntry> entries, String checker, boolean available, boolean timedOut,
+        int exitCode, long durationMs, String rawSummary) {
+        public StructuredResult {
+            entries = entries == null ? List.of() : List.copyOf(entries);
+            checker = checker == null ? "" : checker;
+            rawSummary = rawSummary == null ? "" : rawSummary;
+            durationMs = Math.max(0L, durationMs);
+        }
+    }
+
     private record ProcessOutcome(int exitCode, String output, boolean timedOut) {
     }
 
-    record DiagnosticEntry(String path, int line, int column, Severity severity, String message) {
-        String format() {
+    public record DiagnosticEntry(String path, int line, int column, Severity severity, String message) {
+        public String format() {
             return path + ":" + line + ": " + message;
         }
 
-        String formatWithColumn() {
+        public String formatWithColumn() {
             return column > 0 ? path + ":" + line + ":" + column + ": " + message : format();
         }
     }
