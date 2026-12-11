@@ -42,6 +42,7 @@ import {
   type LineSelectionState,
   type PreviewPairPromptKind
 } from './preview-pair.js';
+import { IdeFontViewer, IdeHexViewer } from '../ide/IdeBinaryAndDataViewers.js';
 import { OfficePreview, PdfPreview } from './PreviewMedia.jsx';
 import { ImageFileViewer, MediaFileViewer, previewRawUrl } from './UniversalPreview.jsx';
 import './inspector.css';
@@ -939,10 +940,33 @@ export function PreviewPanel() {
     if (kind === 'image' && rawUrl) return <ImageFileViewer url={rawUrl} name={activePath} />;
     if (kind === 'pdf' && rawUrl) return <PdfPreview url={rawUrl} name={activePath} />;
     if ((kind === 'audio' || kind === 'video') && rawUrl) return <MediaFileViewer kind={kind} url={rawUrl} mimeType={data.mimeType} />;
-    if ((kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'archive') && data.structured) {
+    if ((kind === 'docx' || kind === 'xlsx' || kind === 'pptx' || kind === 'archive' || kind === 'sqlite') && data.structured) {
       return <OfficePreview structured={data.structured} />;
     }
+    if (kind === 'font' && rawUrl) {
+      return (
+        <IdeFontViewer
+          url={rawUrl}
+          name={activePath.split(/[\\/]/).pop() || activePath}
+          onOpenNative={!virtualFile ? () => { void openNative('open'); } : undefined}
+          onDownload={triggerDownload}
+        />
+      );
+    }
     if (data.binary || kind === 'binary') {
+      const head4kUrl = !virtualFile && activePath ? api.fileRawUrl(sessionId, workspace, activePath, false, 4096) : '';
+      if (head4kUrl) {
+        return (
+          <IdeHexViewer
+            headUrl={head4kUrl}
+            path={activePath}
+            size={data.size}
+            onOpenNative={() => { void openNative('open'); }}
+            onReveal={() => { void openNative('reveal'); }}
+            onDownload={triggerDownload}
+          />
+        );
+      }
       return (
         <EmptyState
           className="preview-empty-card"
@@ -985,7 +1009,7 @@ export function PreviewPanel() {
   const switcherDir = location?.dir ? `${location.dir}/` : '';
 
   const showSourceToolbar = Boolean(data && kind === 'text' && (!hasPreviewSourceSwitch || viewMode === 'source' || editing));
-  const canRichPreview = Boolean(data && (!data.binary || kind !== 'binary'));
+  const canRichPreview = Boolean(data && (kind !== 'binary' || (!virtualFile && Boolean(activePath))));
 
   return (
     <div id="panel-preview" className={`panel${canRichPreview ? ' has-content' : ''}`}>

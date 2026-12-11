@@ -37,7 +37,16 @@
   font-variant-numeric: tabular-nums;
 }
 
+.upv-dim-badge {
+  margin-left: auto;
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+  color: var(--ink-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
 .upv-image-stage {
+  position: relative;
   flex: 1 1 auto;
   min-height: 220px;
   overflow: auto;
@@ -48,12 +57,43 @@
   background-color: var(--surface-subtle);
 }
 
+.upv-image-stage.is-backdrop-light {
+  background-color: var(--surface-canvas);
+}
+
+.upv-image-stage.is-backdrop-dark {
+  background-color: var(--surface-tooltip);
+}
+
+.upv-checker-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.upv-checker-a {
+  fill: var(--surface-canvas);
+}
+
+.upv-checker-b {
+  fill: var(--surface-elevated);
+}
+
 .upv-image {
+  position: relative;
+  z-index: 1;
   display: block;
   margin: auto;
   border-radius: var(--radius-sm);
   border: 1px solid var(--border-subtle);
   box-shadow: var(--shadow-card);
+}
+
+.upv-image.is-pixelated {
+  image-rendering: pixelated;
 }
 
 .upv-image:not(.is-fit) {
@@ -274,6 +314,24 @@
 .upv-archive {
   flex: 1 1 auto;
   padding: 0 10px 10px;
+}
+
+.upv-archive-filter {
+  flex: 0 1 220px;
+  min-width: 120px;
+  height: var(--control-xs);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-xs);
+  background: var(--surface-canvas);
+  color: var(--ink-primary);
+  font-size: var(--text-xs);
+}
+
+.upv-archive-filter:focus-visible {
+  outline: none;
+  border-color: var(--border-focus);
+  box-shadow: var(--focus-shadow);
 }
 
 .upv-trunc {
